@@ -31,6 +31,7 @@ pub mod catalog;
 pub mod choice;
 pub mod host;
 pub mod join;
+pub mod library;
 pub mod pages;
 pub mod public;
 pub mod setup;
@@ -302,6 +303,13 @@ pub fn refresh_catalog(world: &mut World) {
             let scan = catalog::scan_user_routes(&dirs, &w.name, w.net.as_deref());
             c.user_routes = scan.routes;
             c.skipped_routes = scan.skipped;
+            // The route library's routes of this world (spec 2.7), from
+            // the cached routes.json; a package route's twin is left out.
+            let names: Vec<&str> = w.routes.iter().map(|r| r.name.as_str()).collect();
+            c.library_routes = library::entries(&args, &w.details.id, &names);
+            c.library_error = world
+                .get_resource::<library::LibraryDownload>()
+                .and_then(|d| d.error.clone());
             c.world = Some(world::loaded_world(w));
         }
         c.current = Some(cur.choice);
@@ -347,6 +355,7 @@ impl Plugin for RidePlugin {
         join::build(app);
         public::build(app);
         host::build(app);
+        library::build(app);
     }
 }
 
@@ -356,6 +365,7 @@ fn refresh_on_menu_open(world: &mut World, mut was_open: Local<bool>) {
         .get_resource::<crate::menu::MenuState>()
         .is_some_and(|m| m.menu.is_open());
     if open && !*was_open {
+        library::refresh_index(world);
         refresh_catalog(world);
     }
     *was_open = open;
@@ -2604,6 +2614,174 @@ mod tests {
         let out = import_gpx(app.world_mut(), &file, &dir, true).unwrap();
         assert!(out.contains("loading example, route"), "{out}");
         assert!(app.world().resource::<Loading>().0.is_some());
+    }
+
+    /// Navi → Routes with the route library (spec 2.7 *The route
+    /// library*): a local test `routes.json` in the world cache lists its
+    /// route of the loaded world once beside the package's (its twin of a
+    /// package route and another world's route are not listed); choosing
+    /// it downloads it from the library, checks its SHA-256, keeps it and
+    /// rides it as a GPX route; a file that does not match is refused with
+    /// a note in the list.
+    #[test]
+    fn the_route_list_shows_and_rides_a_library_route() {
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        use ocw_worldstore::route_library::{LibraryRoute, RouteIndex};
+        let (mut app, rides) = app("library");
+        let origin = (47.1, 9.5);
+        let proj = ocw_world::geo::Projection::local(origin.0, origin.1);
+        app.world_mut().resource_mut::<CurrentRide>().world = Some(CurrentWorld {
+            spec: "example.ocwpkg".into(),
+            file: None,
+            name: "Example Land".into(),
+            routes: vec![world::RouteInfo {
+                name: "Valley sprint".into(),
+                length_m: 400.0,
+                climb_m: None,
+            }],
+            net: Some(line_network()),
+            projection: proj,
+            details: world::WorldDetails {
+                id: "fiction/example".into(),
+                ..world::WorldDetails::default()
+            },
+        });
+        // The library's root, trusted by this run (`--trust-root`).
+        let now = ocw_worldstore::now_unix_s();
+        let root = RootKeyPair::from_seed("Route library test root", [31; 32]);
+        let cert = root.certify(
+            "route library test key",
+            SigningKeyPair::public_key_of([32; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([32; 32], cert).unwrap();
+        std::fs::create_dir_all(&rides).unwrap();
+        let root_file = rides.join("library-root.pub.json");
+        std::fs::write(&root_file, root.public().to_json()).unwrap();
+        app.world_mut()
+            .resource_mut::<Args>()
+            .trust_root
+            .push(root_file);
+        // A GPS track along the road, 30 m to 370 m.
+        let mut gpx = String::from("<gpx><trk><name>Along the road</name><trkseg>");
+        for i in 0..=34 {
+            let (lat, lon) = proj.unproject([30.0 + f64::from(i) * 10.0, 1.5]);
+            gpx.push_str(&format!("<trkpt lat=\"{lat:.7}\" lon=\"{lon:.7}\"/>"));
+        }
+        gpx.push_str("</trkseg></trk></gpx>");
+        let entry = |id: &str, world: &str, name: &str, bytes: &[u8]| LibraryRoute {
+            id: id.into(),
+            version: 1,
+            world: world.into(),
+            name: name.into(),
+            length_m: 340.0,
+            climb_m: 0.0,
+            sha256: ocw_world::manifest::sha256(bytes).to_string(),
+            size: bytes.len() as u64,
+            path: LibraryRoute::standard_path(id, 1),
+        };
+        let index = RouteIndex::new(
+            now - 60,
+            vec![
+                entry(
+                    "example/along-the-road",
+                    "fiction/example",
+                    "Along the road",
+                    gpx.as_bytes(),
+                ),
+                // The package's own route: listed once (the package's).
+                entry(
+                    "example/valley-sprint",
+                    "fiction/example",
+                    "Valley Sprint",
+                    gpx.as_bytes(),
+                ),
+                // Another world's.
+                entry("hills/ridge", "fiction/hills", "Hill ridge", gpx.as_bytes()),
+                // Its file on the site is not the one signed for.
+                entry(
+                    "example/bent",
+                    "fiction/example",
+                    "Bent road",
+                    gpx.as_bytes(),
+                ),
+            ],
+        );
+        let site = ocw_worldstore::serve::RangeServer::memory([
+            (
+                "routes/example/along-the-road/1/route.gpx".to_string(),
+                gpx.clone().into_bytes(),
+            ),
+            (
+                "routes/example/bent/1/route.gpx".to_string(),
+                gpx.replace("Along", "Bent!").into_bytes(),
+            ),
+        ]);
+        app.insert_resource(library::RouteLibrarySite {
+            url: format!("{}/routes/routes.json", site.url()),
+        });
+        // The cached copy of routes.json (offline: no fetch of it here).
+        let cache = library::cache(app.world().resource::<Args>());
+        std::fs::create_dir_all(cache.dir()).unwrap();
+        std::fs::write(cache.dir().join("routes.json"), index.to_signed_json(&key)).unwrap();
+        refresh_catalog(app.world_mut());
+        let labels = |w: &World| -> Vec<String> {
+            pages::rows(
+                crate::settings::pages::Page::Routes,
+                &w.resource::<RideCatalog>().0,
+            )
+            .iter()
+            .map(|r| format!("{}: {}", r.label, r.value.clone().unwrap_or_default()))
+            .collect()
+        };
+        assert_eq!(
+            labels(app.world()),
+            [
+                "Valley sprint: 0.4 km",
+                "Along the road: 0.3 km, download",
+                "Bent road: 0.3 km, download",
+            ]
+        );
+        // An unsigned routes.json is not used.
+        std::fs::write(cache.dir().join("routes.json"), index.to_unsigned_json()).unwrap();
+        refresh_catalog(app.world_mut());
+        assert_eq!(labels(app.world()), ["Valley sprint: 0.4 km"]);
+        std::fs::write(cache.dir().join("routes.json"), index.to_signed_json(&key)).unwrap();
+        // Chosen: downloaded, checked, kept and ridden.
+        let out = run(&mut app, "ride.library-route example/along-the-road");
+        assert!(out.contains("downloading Along the road"), "{out}");
+        assert!(update_until(&mut app, |w| {
+            w.resource::<Loading>()
+                .0
+                .as_deref()
+                .is_some_and(|l| l.contains("GPX route"))
+        }));
+        let kept = cache.cached(&index.routes[0]).expect("kept");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), gpx);
+        refresh_catalog(app.world_mut());
+        assert!(
+            labels(app.world()).contains(&"Along the road: 0.3 km, library".to_string()),
+            "{:?}",
+            labels(app.world())
+        );
+        // The bent file: refused, not kept, a note in the list.
+        app.world_mut().resource_mut::<Pending>().0 = None;
+        app.world_mut().resource_mut::<Loading>().0 = None;
+        let out = run(&mut app, "ride.library-route example/bent");
+        assert!(out.contains("downloading Bent road"), "{out}");
+        assert!(update_until(&mut app, |w| {
+            w.resource::<library::LibraryDownload>().error.is_some()
+        }));
+        assert!(cache.cached(&index.routes[3]).is_none());
+        let l = labels(app.world());
+        assert!(
+            l.iter().any(|r| r.starts_with("Library route failed")),
+            "{l:?}"
+        );
+        // Another world's route is not ridden here.
+        let out = run(&mut app, "ride.library-route hills/ridge");
+        assert!(out.contains("not of the loaded world"), "{out}");
     }
 
     /// A graph route on `line_network` for package `pkg` (`None`: no

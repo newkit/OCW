@@ -5,8 +5,8 @@
 #   scripts/remote.sh marge run scripts/build-liechtenstein.sh
 #
 # Writes into data/pilot/ (git-ignored): liechtenstein.ocwpkg (+ manifest)
-# with the package route "Vaduz - Malbun", and vaduz-malbun.route (the same
-# route as an ocw-route file). Terrain: swissALTI3D 2 m (data/pilot/
+# with the routes of routes/liechtenstein/*.gpx (spec 2.7: "Vaduz - Malbun"),
+# and vaduz-malbun.route (the same route as an ocw-route file). Terrain: swissALTI3D 2 m (data/pilot/
 # swissalti3d; Liechtenstein and Switzerland), SRTM on the Austrian side
 # (feathered into it, spec §4.3).
 #
@@ -51,6 +51,8 @@ WB=target/release/world-builder
 . scripts/world-patches.sh
 # The build recipe shipped next to the package (spec 16H Q17).
 . scripts/world-recipe.sh
+# The routes from routes/<world>/*.gpx (spec 2.7).
+. scripts/world-routes.sh
 recipe_start "$OUT"
 # Region calibration (spec §14 Phase 8 T3) if the imagery covers the package.
 # The forest type and density (section FRST, spec §14 Phase 8 T3) of
@@ -86,9 +88,9 @@ scripts/measure.py --label "package liechtenstein" --out "$OUT/measure.log" -- \
   $WB package "${SRC[@]}" --name Liechtenstein "${ATTR[@]}" \
   ${OCW_SIGN_KEY:+--sign-key "$OCW_SIGN_KEY"} "${PATCH_ARGS[@]}" --out "$out"
 if [ -z "${OCW_SRTM_ONLY:-}" ]; then
-  # Vaduz (455 m) - Triesenberg - Steg tunnel - Malbun (1,600 m).
-  $WB route "${SRC[@]}" --name "Vaduz - Malbun" --out "$D/vaduz-malbun.route"
-  $WB route --world "$out" --name "Vaduz - Malbun" --from 47.1395,9.5220 --to 47.1013,9.6094
+  # The routes of routes/liechtenstein/ (spec 2.7), matched strictly: Vaduz
+  # (455 m) - Triesenberg - Steg tunnel - Malbun (1,600 m).
+  world_routes liechtenstein "$out" "$D" "${SRC[@]}"
   calibrate "$out" "$D/liechtenstein.osm.pbf"
   recipe_write "$out" pilot liechtenstein scripts/build-liechtenstein.sh
   if [ -n "${OCW_SIGN_KEY:-}" ]; then

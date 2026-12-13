@@ -61,6 +61,8 @@ WB=target/release/world-builder
 . scripts/world-patches.sh
 # The build recipe shipped next to the package (spec 16H Q17).
 . scripts/world-recipe.sh
+# The routes from routes/<world>/*.gpx (spec 2.7).
+. scripts/world-routes.sh
 recipe_start "$OUT"
 # Region calibration (spec §14 Phase 8 T3) if the imagery covers the package.
 # The forest type and density (section FRST, spec §14 Phase 8 T3) of
@@ -102,28 +104,13 @@ if [ -n "${OCW_SRTM_ONLY:-}" ]; then
   $WB check --world "$out" --peak "$TEIDE" | grep -E "terrain above|peak|tiles"
   exit 0
 fi
-# Signature routes (spec §2.7): route files for --route-file, and the same
-# start and end on the package's graph as package routes.
-route() { # name file from to
-  $WB route "${SRC[@]}" --name "$1" --out "$D/$2" --from "$3" --to "$4"
-  $WB route --world "$out" --name "$1" --from "$3" --to "$4"
-}
-# Puerto de la Cruz, Plaza del Charco (5 m) - La Orotava - TF-21 through
-# Aguamansa and the pine forest - El Portillo (2,050 m) - Las Cañadas -
-# Teide cable car base station (2,356 m).
-route "Puerto de la Cruz - Teide" puerto-teide.route 28.4148,-16.5486 28.2554,-16.6165
-# Los Cristianos (10 m) - Arona - TF-51 Vilaflor (1,400 m, the highest
-# village of Spain) - TF-21 Boca de Tauce - Parador - cable car (2,356 m).
-route "Los Cristianos - Teide" loscristianos-teide.route 28.0515,-16.7170 28.2554,-16.6165
-# Masca (600 m, the roundabout on the TF-436) - the hairpins up to the
-# Cherfe pass (1,100 m) - Santiago del Teide (TF-436 / TF-82 junction).
-route "Masca - Santiago del Teide" masca-santiago.route 28.3053,-16.8397 28.2968,-16.8176
-# The whole TF-436: Buenavista del Norte (El Palmar junction, 80 m) - El
-# Palmar - Masca - Cherfe pass - Santiago del Teide.
-route "Buenavista - Masca - Santiago del Teide" buenavista-masca.route 28.3699,-16.8498 28.2968,-16.8176
-# La Laguna (550 m) - Las Mercedes - TF-12 through the laurel forest of
-# Anaga - Cruz del Carmen (920 m) - the TF-114 junction to the Pico del Inglés.
-route "La Laguna - Anaga" laguna-anaga.route 28.4876,-16.3157 28.5331,-16.2641
+# Signature routes (spec 2.7): the routes of routes/tenerife/*.gpx, matched
+# strictly, and their route files for --route-file: Puerto de la Cruz -
+# Teide (TF-21 through Aguamansa and Las Cañadas to the cable car, 2,356 m),
+# Los Cristianos - Teide (TF-51 Vilaflor, Boca de Tauce), Masca - Santiago
+# del Teide and Buenavista - Masca - Santiago del Teide (the TF-436), La
+# Laguna - Anaga (TF-12 to Cruz del Carmen).
+world_routes tenerife "$out" "$D" "${SRC[@]}"
 # The TF-21 through Las Cañadas, Boca de Tauce (2,050 m) - Parador -
 # Roques de García - El Portillo: route file only (the scene
 # showcase-tf-teide-iconic; at 18 and 24 km the road points at the summit).

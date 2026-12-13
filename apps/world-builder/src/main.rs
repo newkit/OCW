@@ -5,6 +5,8 @@
 //! world-builder graph [--pbf data/pilot/liechtenstein.osm.pbf] [--poly data/pilot/liechtenstein.poly | --bbox S,W,N,E] [--svg graph.svg]
 //! world-builder gpx --world PKG --gpx FILE [--name NAME] [--route-file FILE]   # GPX → package route
 //! world-builder routes --world PKG [--from OLD_PKG] [--remove NAME] [--export-gpx]
+//! world-builder gpx-routes --world PKG --dir routes/WORLD [--dry-run]   # the routes of routes/WORLD/*.gpx, matched strictly
+//! world-builder route-index --world ID --gpx-dir routes/WORLD --out DIR [--key KEY]   # a route library tree (routes.json, spec 4.7.1)
 //! world-builder route --world PKG --from LAT,LON --to LAT,LON --name NAME
 //! world-builder route [--pbf ... --poly ... --bbox S,W,N,E --origin LAT,LON] --from ... --to ... --out FILE.route
 //! world-builder areas --pbf FILE --at LAT,LON        # land-use diagnostics
@@ -47,6 +49,7 @@ mod recipe_cmd;
 mod road_rules_cmd;
 mod roads_cmd;
 mod roofs_cmd;
+mod route_index_cmd;
 mod traffic_counts_cmd;
 #[cfg(test)]
 mod zone_seam_tests;
@@ -1334,6 +1337,10 @@ enum Cmd {
         /// to this world package's routes (spec §2.7), on its road graph.
         #[arg(long, value_name = "PKG")]
         world: Option<PathBuf>,
+        /// Take the name, start and end from this GPX file (a route of
+        /// `routes/<world>/`, spec 2.7) instead of --name, --from, --to.
+        #[arg(long, value_name = "FILE")]
+        gpx: Option<PathBuf>,
     },
     /// Import a GPX track or route (spec §2.7): match it onto the package's
     /// road graph and store it in the package (section ROUT), optionally
@@ -1357,6 +1364,40 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// A route library tree from the GPX files of a folder (spec 2.7 *The
+    /// route library*, 4.7.1 *Routes*): OUT/<id>/<version>/route.gpx and
+    /// OUT/routes.json, signed with --key (unsigned without). For local
+    /// libraries and tests; an index already in OUT keeps its other routes.
+    RouteIndex {
+        /// The package id the routes are ridden on (europe/liechtenstein).
+        #[arg(long)]
+        world: String,
+        /// The folder of GPX files (routes/<world>/).
+        #[arg(long, value_name = "DIR")]
+        gpx_dir: PathBuf,
+        /// The library tree to write.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Signing key file (from `keys new-signing`).
+        #[arg(long, value_name = "KEY")]
+        key: Option<PathBuf>,
+    },
+    /// Write the package's routes (section ROUT) from the GPX files of a
+    /// folder of this repository, `routes/<world>/*.gpx` (spec 2.7 *Routes
+    /// come from GPX files*): each matched strictly onto the package's
+    /// road graph, named by its GPX track name. The build fails (exit 1)
+    /// on a route that no longer matches, naming the route, the file and
+    /// the place; the package is then left as it was.
+    GpxRoutes {
+        #[arg(long, default_value = "data/pilot/liechtenstein.ocwpkg")]
+        world: PathBuf,
+        /// The folder of GPX files (one route per file).
+        #[arg(long, value_name = "DIR")]
+        dir: PathBuf,
+        /// Only check, write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// List a package's routes and check them against its road graph; with
     /// --from, carry the routes of an older build over (by stable edge ID,
     /// re-matching the broken ones, spec §4.4).
@@ -1373,6 +1414,10 @@ enum Cmd {
         /// in other tools; GPX elevation from the road profile).
         #[arg(long)]
         export_gpx: bool,
+        /// Write the GPX files into this folder instead (e.g. to start a
+        /// world's `routes/<world>/`, spec 2.7).
+        #[arg(long, value_name = "DIR")]
+        export_dir: Option<PathBuf>,
     },
 }
 
@@ -1499,8 +1544,42 @@ fn route_streets(net: &ocw_world::RoadNetwork, plan: &ocw_world::RoutePlan) -> V
     v
 }
 
+/// Points (x, height, z) along a plan every `step_m` metres and at every
+/// step's ends (the heights of the road profile, for GPX elevation).
+fn plan_points_3d(
+    plan: &ocw_world::RoutePlan,
+    net: &ocw_world::RoadNetwork,
+    step_m: f64,
+) -> Vec<[f64; 3]> {
+    let mut out: Vec<[f64; 3]> = Vec::new();
+    for s in &plan.steps {
+        let ocw_world::Segment::Edge { edge, from_m, to_m } = *s else {
+            continue;
+        };
+        let g = net.geometry(edge);
+        let n = ((to_m - from_m).abs() / step_m.max(0.5)).ceil().max(1.0) as usize;
+        for k in 0..=n {
+            let p = g.point_at(from_m + (to_m - from_m) * k as f64 / n as f64);
+            if out
+                .last()
+                .is_none_or(|l| (l[0] - p[0]).hypot(l[2] - p[2]) > 0.01)
+            {
+                out.push([p[0], p[1], p[2]]);
+            }
+        }
+    }
+    out
+}
+
 /// `world-builder routes`: list, check, carry over, remove, export.
-fn routes(world: PathBuf, from: Option<PathBuf>, remove: Option<String>, export_gpx: bool) {
+fn routes(
+    world: PathBuf,
+    from: Option<PathBuf>,
+    remove: Option<String>,
+    export_gpx: bool,
+    export_dir: Option<PathBuf>,
+) {
+    let export_gpx = export_gpx || export_dir.is_some();
     let mut pkg = read_package(&world);
     let net = package_network(&pkg, &world);
     let mut changed = false;
@@ -1560,22 +1639,25 @@ fn routes(world: PathBuf, from: Option<PathBuf>, remove: Option<String>, export_
                     route_streets(&net, &plan).join(" > ")
                 );
                 if export_gpx {
-                    let pts: Vec<ocw_world::gpx::GpxPoint> = plan
-                        .points(&net, 10.0)
+                    let pts: Vec<ocw_world::gpx::GpxPoint> = plan_points_3d(&plan, &net, 10.0)
                         .into_iter()
                         .map(|p| {
-                            let (lat, lon) = proj.unproject(p);
+                            let (lat, lon) = proj.unproject([p[0], p[2]]);
                             ocw_world::gpx::GpxPoint {
                                 lat,
                                 lon,
-                                ele: None,
+                                ele: Some(p[1]),
                             }
                         })
                         .collect();
-                    let file = world.with_file_name(format!(
-                        "{}.gpx",
-                        route.name.replace(['/', '\\', ' '], "_")
-                    ));
+                    let name = format!("{}.gpx", route.name.replace(['/', '\\', ' '], "_"));
+                    let file = match &export_dir {
+                        Some(d) => {
+                            let _ = std::fs::create_dir_all(d);
+                            d.join(name)
+                        }
+                        None => world.with_file_name(name),
+                    };
                     std::fs::write(&file, ocw_world::gpx::Gpx::to_text(&route.name, &pts))
                         .expect("write gpx");
                     println!("  gpx: {}", file.display());
@@ -1591,6 +1673,171 @@ fn routes(world: PathBuf, from: Option<PathBuf>, remove: Option<String>, export_
         write_package(&pkg, &world);
         println!("package: {}", world.display());
     }
+}
+
+/// A GPX file of `routes/<world>/` read for the build, or the reason why
+/// not.
+fn read_route_gpx(path: &std::path::Path) -> Result<ocw_world::gpx::Gpx, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let gpx = ocw_world::gpx::Gpx::parse(&text)?;
+    if gpx.points.len() < 2 {
+        return Err("the GPX file has fewer than two points".into());
+    }
+    Ok(gpx)
+}
+
+/// `route --gpx FILE`: the name (the GPX track's, else the file name),
+/// start and end of the route come from the GPX file.
+fn gpx_ends(
+    gpx: Option<&std::path::Path>,
+    name: String,
+    from: (f64, f64),
+    to: (f64, f64),
+) -> (String, (f64, f64), (f64, f64)) {
+    let Some(path) = gpx else {
+        return (name, from, to);
+    };
+    let g = read_route_gpx(path).unwrap_or_else(|e| {
+        eprintln!("{}: {e}", path.display());
+        std::process::exit(1);
+    });
+    let (a, b) = (g.points[0], g.points[g.points.len() - 1]);
+    let name = g.name.clone().unwrap_or_else(|| {
+        path.file_stem()
+            .map_or("GPX route".into(), |s| s.to_string_lossy().into_owned())
+    });
+    (name, (a.lat, a.lon), (b.lat, b.lon))
+}
+
+/// The `.gpx` files of `dir`, sorted by name.
+fn gpx_files_in(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| {
+            eprintln!("{}: {e}", dir.display());
+            std::process::exit(1);
+        })
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("gpx")))
+        .collect();
+    files.sort();
+    files
+}
+
+/// `world-builder gpx-routes --world PKG --dir routes/<world>`: the
+/// package's routes from the repository's GPX files (spec 2.7 *Routes come
+/// from GPX files*), matched strictly; any route that does not match fails
+/// the build with its name, file and place, and nothing is written.
+fn gpx_routes(world: &std::path::Path, dir: &std::path::Path, dry_run: bool) {
+    let mut pkg = read_package(world);
+    let net = package_network(&pkg, world);
+    let proj = pkg.projection();
+    let files = gpx_files_in(dir);
+    if files.is_empty() {
+        eprintln!(
+            "error: {}: no GPX files (routes/<world>/*.gpx)",
+            dir.display()
+        );
+        std::process::exit(1);
+    }
+    let mut routes: Vec<ocw_world::GraphRoute> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for file in &files {
+        let gpx = match read_route_gpx(file) {
+            Ok(g) => g,
+            Err(e) => {
+                failed.push(format!("{}: {e}", file.display()));
+                continue;
+            }
+        };
+        let name = gpx.name.clone().unwrap_or_else(|| {
+            file.file_stem()
+                .map_or("GPX route".into(), |s| s.to_string_lossy().into_owned())
+        });
+        if routes.iter().any(|r| r.name.eq_ignore_ascii_case(&name)) {
+            failed.push(format!(
+                "route {name:?} ({}): a second route of this name",
+                file.display()
+            ));
+            continue;
+        }
+        let pts: Vec<[f64; 2]> = gpx
+            .points
+            .iter()
+            .map(|p| proj.project(p.lat, p.lon))
+            .collect();
+        match ocw_world::matching::match_strict(
+            &net,
+            &pts,
+            gpx.length_m(),
+            &name,
+            &ocw_world::matching::MatchParams::default(),
+            &ocw_world::matching::StrictParams::default(),
+        ) {
+            Ok(report) => {
+                println!(
+                    "{name}: {:.2} km (GPX {:.2} km), {} steps, matched - via {}",
+                    report.plan.length_m() / 1000.0,
+                    report.gps_length_m / 1000.0,
+                    report.plan.steps.len(),
+                    route_streets(&net, &report.plan).join(" > ")
+                );
+                routes.push(ocw_world::GraphRoute::from_plan(&report.plan, &net));
+            }
+            Err(mismatches) => {
+                for m in mismatches {
+                    let place = m
+                        .point
+                        .and_then(|i| gpx.points.get(i).map(|p| (i, p)))
+                        .map(|(i, p)| format!(" near {:.5},{:.5} (GPX point {i})", p.lat, p.lon))
+                        .unwrap_or_default();
+                    failed.push(format!(
+                        "route {name:?} ({}) no longer matches {}{place}: {}",
+                        file.display(),
+                        pkg.name,
+                        m.why
+                    ));
+                }
+            }
+        }
+    }
+    if !failed.is_empty() {
+        for f in &failed {
+            eprintln!("error: {f}");
+        }
+        eprintln!(
+            "error: {} problem(s) with the routes of {}: fix the GPX files (or the world patches) and build again; {} is left unchanged",
+            failed.len(),
+            dir.display(),
+            world.display()
+        );
+        std::process::exit(1);
+    }
+    let gone: Vec<&str> = pkg
+        .routes
+        .iter()
+        .filter(|r| !routes.iter().any(|n| n.name == r.name))
+        .map(|r| r.name.as_str())
+        .collect();
+    if !gone.is_empty() {
+        println!(
+            "routes not in {} removed: {}",
+            dir.display(),
+            gone.join(", ")
+        );
+    }
+    if dry_run {
+        println!("{} route(s) match (dry run, nothing written)", routes.len());
+        return;
+    }
+    pkg.routes = routes;
+    write_package(&pkg, world);
+    println!(
+        "package: {} ({} routes from {})",
+        world.display(),
+        pkg.routes.len(),
+        dir.display()
+    );
 }
 
 /// `world-builder route --world PKG`: the shortest path (preferring main
@@ -6761,14 +7008,19 @@ fn main() {
             from,
             remove,
             export_gpx,
-        } => routes(world, from, remove, export_gpx),
+            export_dir,
+        } => routes(world, from, remove, export_gpx, export_dir),
         Cmd::Route {
             world: Some(world),
             from,
             to,
             name,
+            gpx,
             ..
-        } => package_route(world, from, to, name),
+        } => {
+            let (name, from, to) = gpx_ends(gpx.as_deref(), name, from, to);
+            package_route(world, from, to, name)
+        }
         Cmd::Route {
             src,
             from,
@@ -6781,17 +7033,37 @@ fn main() {
             projection,
             no_clean,
             world: None,
-        } => route(RouteArgs {
-            src,
-            from,
-            to,
-            name,
-            margin,
+            gpx,
+        } => {
+            let (name, from, to) = gpx_ends(gpx.as_deref(), name, from, to);
+            route(RouteArgs {
+                src,
+                from,
+                to,
+                name,
+                margin,
+                out,
+                bbox,
+                origin,
+                projection,
+                no_clean,
+            })
+        }
+        Cmd::GpxRoutes {
+            world,
+            dir,
+            dry_run,
+        } => gpx_routes(&world, &dir, dry_run),
+        Cmd::RouteIndex {
+            world,
+            gpx_dir,
             out,
-            bbox,
-            origin,
-            projection,
-            no_clean,
+            key,
+        } => route_index_cmd::run(route_index_cmd::Args {
+            world,
+            gpx_dir,
+            out,
+            key,
         }),
         Cmd::Graph {
             src,

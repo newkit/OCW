@@ -181,6 +181,104 @@ pub fn match_gpx(
     Ok(r)
 }
 
+/// How strictly a route of the repository (`routes/<world>/*.gpx`, spec
+/// 2.7 *Routes come from GPX files*) must match a new build: the build
+/// fails on a route that breaks one of these.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrictParams {
+    /// Largest difference between the matched length and the GPX track's,
+    /// as a share of the track (a detour or a short cut where a road is
+    /// gone).
+    pub max_length_share: f64,
+    /// … but never less than this many metres (short routes).
+    pub min_length_diff_m: f64,
+    /// Stretches away from the roads ([`MatchReport::off_road`]) are
+    /// allowed. Off by default: every point of a repository route lies on
+    /// a road of the package. (Routes with off-road parts, the M7 branch's
+    /// track steps, will turn this on for the parts they mark.)
+    pub allow_off_road: bool,
+}
+
+impl Default for StrictParams {
+    fn default() -> Self {
+        Self {
+            max_length_share: 0.05,
+            min_length_diff_m: 200.0,
+            allow_off_road: false,
+        }
+    }
+}
+
+/// One reason a route does not match a build, at a GPS point (input index)
+/// where there is one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mismatch {
+    pub why: String,
+    pub point: Option<usize>,
+}
+
+/// Matches `points` (local x, z; `gps_length_m` the track's own length) as
+/// a route of the repository: like [`match_track`], but every problem the
+/// report would list is an error (spec 2.7 *Routes come from GPX files*:
+/// the build fails on a route that no longer matches, naming the place).
+pub fn match_strict(
+    net: &RoadNetwork,
+    points: &[[f64; 2]],
+    gps_length_m: f64,
+    name: &str,
+    params: &MatchParams,
+    strict: &StrictParams,
+) -> Result<MatchReport, Vec<Mismatch>> {
+    let mut r = match match_track(net, points, name, params) {
+        Ok(r) => r,
+        Err(e) => {
+            let point = match e {
+                MatchError::Broken { point } => Some(point),
+                _ => None,
+            };
+            return Err(vec![Mismatch {
+                why: e.to_string(),
+                point,
+            }]);
+        }
+    };
+    r.gps_length_m = gps_length_m;
+    let mut out = Vec::new();
+    if !strict.allow_off_road {
+        for o in &r.off_road {
+            out.push(Mismatch {
+                why: if o.max_distance_m.is_finite() {
+                    format!(
+                        "points {}-{} are up to {:.0} m from the matched road",
+                        o.first, o.last, o.max_distance_m
+                    )
+                } else {
+                    format!("no road near points {}-{} (skipped)", o.first, o.last)
+                },
+                point: Some(o.first),
+            });
+        }
+    }
+    let diff = r.plan.length_m() - gps_length_m;
+    if gps_length_m > 0.0
+        && diff.abs()
+            > strict
+                .min_length_diff_m
+                .max(strict.max_length_share * gps_length_m)
+    {
+        out.push(Mismatch {
+            why: format!(
+                "the matched route is {:.2} km, the GPX track {:.2} km ({:+.0} m: a road is gone or a detour was taken)",
+                r.plan.length_m() / 1000.0,
+                gps_length_m / 1000.0,
+                diff
+            ),
+            point: None,
+        });
+    }
+    if out.is_empty() { Ok(r) } else { Err(out) }
+}
+
 /// How a stored route came through a package rebuild (spec §4.4: "routes
 /// are re-matched automatically and the world builder flags any that
 /// break").
@@ -1076,5 +1174,111 @@ mod tests {
             crate::graph_route::RouteStep::Edge { id: EdgeId(_), .. }
         ));
         assert_eq!(stored.resolve(&net).unwrap(), r.plan);
+    }
+
+    fn polyline_length(line: &[[f64; 2]]) -> f64 {
+        line.windows(2).map(|w| dist2(w[0], w[1]).sqrt()).sum()
+    }
+
+    #[test]
+    fn a_repository_route_on_the_roads_matches_strictly() {
+        let net = grid();
+        let line = [[0.0, 0.0], [400.0, 0.0], [400.0, 400.0]];
+        let r = match_strict(
+            &net,
+            &sample(&line, 10.0, 0.0),
+            polyline_length(&line),
+            "Ada's corner",
+            &MatchParams::default(),
+            &StrictParams::default(),
+        )
+        .unwrap();
+        assert!((r.plan.length_m() - 800.0).abs() < 1.0, "{}", r.summary());
+    }
+
+    #[test]
+    fn a_repository_route_off_the_roads_fails_naming_the_points() {
+        let net = grid();
+        // East along the top row, then 120 m south of the roads (between
+        // rows 0 and 1 the grid has no road), back up to the road at 600.
+        let line = [
+            [0.0, 0.0],
+            [200.0, 0.0],
+            [300.0, 100.0],
+            [400.0, 100.0],
+            [600.0, 0.0],
+        ];
+        let errs = match_strict(
+            &net,
+            &sample(&line, 10.0, 0.0),
+            polyline_length(&line),
+            "Bea's shortcut",
+            &MatchParams::default(),
+            &StrictParams::default(),
+        )
+        .unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|m| m.point.is_some() && m.why.contains("road")),
+            "{errs:?}"
+        );
+        // Allowed off-road parts (routes with marked off-road steps) pass
+        // that check.
+        let lenient = StrictParams {
+            allow_off_road: true,
+            max_length_share: 1.0,
+            ..StrictParams::default()
+        };
+        assert!(
+            match_strict(
+                &net,
+                &sample(&line, 10.0, 0.0),
+                polyline_length(&line),
+                "Bea's shortcut",
+                &MatchParams::default(),
+                &lenient,
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_repository_route_whose_road_is_gone_fails_at_the_gap() {
+        // Only the top row's first edge and an edge 2 km away: nothing
+        // connects them.
+        let net = RoadNetwork::new(graph(
+            &[[0.0, 0.0], [200.0, 0.0], [2200.0, 0.0], [2400.0, 0.0]],
+            &[(0, 1), (2, 3)],
+        ));
+        let line = [[0.0, 0.0], [2400.0, 0.0]];
+        let errs = match_strict(
+            &net,
+            &sample(&line, 10.0, 0.0),
+            2400.0,
+            "Cy's gap",
+            &MatchParams::default(),
+            &StrictParams::default(),
+        )
+        .unwrap_err();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].point.is_some(), "{errs:?}");
+        assert!(errs[0].why.contains("do not connect"), "{errs:?}");
+    }
+
+    #[test]
+    fn a_repository_route_much_longer_on_the_roads_fails() {
+        let net = grid();
+        let line = [[0.0, 0.0], [400.0, 0.0], [400.0, 400.0]];
+        // The GPX claims 500 m; the roads make 800 m.
+        let errs = match_strict(
+            &net,
+            &sample(&line, 10.0, 0.0),
+            500.0,
+            "Dee's detour",
+            &MatchParams::default(),
+            &StrictParams::default(),
+        )
+        .unwrap_err();
+        assert!(errs[0].why.contains("0.80 km"), "{errs:?}");
     }
 }

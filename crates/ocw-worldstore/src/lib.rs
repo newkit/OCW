@@ -27,6 +27,8 @@
 //!   mirrors (4.7.1, 4.7.4 S-2); [`download`]: whole packages into the
 //!   cache with progress, pause, cancel and the disk check (4.7.1 W1)
 //! - [`serve`]: a local range server for tests and app runs
+//! - [`route_library`]: the signed `routes.json` of the files site, its
+//!   routes for the route lists, cached and checked by SHA-256 (2.7)
 //! - [`regions`]: region downloads for offline rides (spec 4.7.4 R-2):
 //!   an area's chunks of its packages, content-addressed, pause, resume,
 //!   cancel, update, delete
@@ -57,6 +59,8 @@ pub mod neighbours;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod region_http;
 pub mod regions;
+// The route library of the files site (spec 2.7, 4.7.1 *Routes*).
+pub mod route_library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serve;
 pub mod stream;
