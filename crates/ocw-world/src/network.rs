@@ -241,6 +241,28 @@ pub struct RoadNetwork {
     /// The tiles on the device while a streamed world is offline (spec
     /// 4.7.4, [`crate::cached_area`]); shared by every clone.
     cached_area: crate::cached_area::CachedAreaHandle,
+    /// Who loads the world's tiles near the riders (spec 4.7.4 *The
+    /// server's lean world load*: a game server riding a grid zone keeps
+    /// only the tiles around its riders); `None`: every tile is there.
+    tile_feed: Option<std::sync::Arc<dyn TileFeed>>,
+}
+
+/// Loads the tiles of a world on demand for those who read them (spec
+/// 4.7.4 *The server's lean world load*): the ground, road feel, leaves,
+/// obstacles and woods of a [`RoadNetwork`] hold only the tiles near the
+/// places asked for. Calls are synchronous: when one returns, the tiles
+/// asked for are in those maps exactly as a whole load has them.
+pub trait TileFeed: Send + Sync + std::fmt::Debug {
+    /// Makes the tiles near each of `places` (x, z, package metres)
+    /// resident and drops those near none of them (and none of the boxes
+    /// of [`TileFeed::cover`] since the last call).
+    fn around(&self, places: &[[f64; 2]]);
+    /// Makes the tiles of the box `lo`–`hi` (x, z) resident too, until
+    /// the next [`TileFeed::around`] (a route's off-road parts filled
+    /// from the ground when it is loaded).
+    fn cover(&self, lo: [f64; 2], hi: [f64; 2]);
+    /// The tiles in memory now (the log, the tests).
+    fn resident(&self) -> Vec<crate::TileKey>;
 }
 
 /// Cell size of the edge index (m).
@@ -316,7 +338,20 @@ impl RoadNetwork {
             traffic_country: crate::traffic::Country::Other,
             closure_gates: Default::default(),
             cached_area: Default::default(),
+            tile_feed: None,
         }
+    }
+
+    /// The same network with tiles loaded on demand by `feed` (spec 4.7.4
+    /// *The server's lean world load*).
+    pub fn with_tile_feed(mut self, feed: Option<std::sync::Arc<dyn TileFeed>>) -> Self {
+        self.tile_feed = feed;
+        self
+    }
+
+    /// Who loads the tiles near the riders, if they are loaded on demand.
+    pub fn tile_feed(&self) -> Option<&std::sync::Arc<dyn TileFeed>> {
+        self.tile_feed.as_ref()
     }
 
     /// Limits riding to the tiles on the device (`None`: online, every
