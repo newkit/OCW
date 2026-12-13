@@ -16,12 +16,17 @@ use super::pages::{Activate, Page, Row};
 use crate::riders::Rider;
 
 /// The character's pages, the categories of N10.
-pub const PAGES: [Page; 4] = [
+pub const PAGES: [Page; 5] = [
     Page::CharacterBody,
     Page::CharacterFace,
     Page::CharacterHair,
     Page::CharacterFacialHair,
+    Page::CharacterMakeup,
 ];
+
+/// The editor's sub-pages under a category (4S F4: grey hair and the
+/// hairline under Hair).
+pub const SUB_PAGES: [Page; 1] = [Page::CharacterHairAge];
 
 /// A `character` line.
 fn line(args: &str) -> String {
@@ -88,6 +93,23 @@ fn hairline_row(c: &ocw_core::Character) -> Row {
         k => format!("--hairline {}", Hairline::ALL[k - 1].id()),
     };
     stepper("Hairline", value, at, Hairline::ALL.len() + 1, arg)
+}
+
+/// The face slider's place as the rows and tiles name it (4S F3).
+pub fn slider_name(v: u8) -> String {
+    match v {
+        0 => "Female".into(),
+        ch::FACE_SLIDER_MALE => "Male".into(),
+        v => format!("{v} of {}", ch::FACE_SLIDER_MALE),
+    }
+}
+
+/// The name of make-up choice `i` of `list` (0: none).
+fn makeup_name(list: &[(&'static str, Rgb)], i: u8) -> &'static str {
+    ch::makeup_names(list)
+        .get(usize::from(i))
+        .copied()
+        .unwrap_or("None")
 }
 
 /// The hair palette's name of `c`, or its hex code (a custom colour).
@@ -160,6 +182,15 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     ),
                 ),
                 open("Facial hair", Page::CharacterFacialHair, facial),
+                // The eyes, the glasses and the make-up (4S F3): no value,
+                // so the row stays one line in the side panel.
+                Row {
+                    label: "Eyes and make-up".into(),
+                    value: None,
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Open(Page::CharacterMakeup)),
+                },
             ]
         }
         Page::CharacterBody => {
@@ -206,6 +237,24 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     FACES.len(),
                     |i| format!("--face {}", ch::list_id(&FACES, i as u8)),
                 ),
+                // Its female-to-male slider (4S F3): ← / → a step, no
+                // wrap from male to female.
+                {
+                    let v = c.face_slider;
+                    let step = |d: i8| {
+                        let n = v as i8 + d;
+                        (0..=ch::FACE_SLIDER_MALE as i8)
+                            .contains(&n)
+                            .then(|| line(&format!("--face-slider {n}")))
+                    };
+                    Row {
+                        label: "Female – male".into(),
+                        value: Some(slider_name(v)),
+                        left: step(-1),
+                        right: step(1),
+                        confirm: None,
+                    }
+                },
                 stepper("Age", c.age.id().into(), age_at, Age::ALL.len(), |i| {
                     format!("--age {}", Age::ALL[i].id())
                 }),
@@ -216,31 +265,13 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     SKIN_TONES.len(),
                     |i| format!("--skin {}", i + 1),
                 ),
-                stepper(
-                    "Eye colour",
-                    ocw_core::character::EYES[c.eyes as usize].into(),
-                    c.eyes as usize,
-                    ocw_core::character::EYES.len(),
-                    |i| {
-                        format!(
-                            "--eyes {}",
-                            ocw_core::character::list_id(&ocw_core::character::EYES, i as u8)
-                        )
-                    },
-                ),
-                stepper(
-                    "Glasses",
-                    GLASSES[c.glasses as usize].into(),
-                    c.glasses as usize,
-                    GLASSES.len(),
-                    |i| format!("--glasses {}", i + 1),
-                ),
             ]
         }
         Page::CharacterHair => {
             let colour_at = palette_at(c.hair_colour);
             let n = HAIR_PALETTE.len();
             let colour = |i: usize| format!("--hair-colour {}", HAIR_PALETTE[i].1);
+            let on = |b: bool| if b { "on" } else { "off" };
             vec![
                 stepper(
                     "Hair style",
@@ -249,6 +280,17 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     HAIR_STYLES.len(),
                     |i| format!("--hair {}", ch::hair_id(i as u8)),
                 ),
+                // The fringe on any style (4S F4): a press switches it.
+                Row {
+                    label: "Fringe".into(),
+                    value: Some(on(c.fringe).into()),
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Command(line(&format!(
+                        "--fringe {}",
+                        on(!c.fringe)
+                    )))),
+                },
                 Row {
                     label: "Hair colour".into(),
                     value: Some(colour_name(c.hair_colour)),
@@ -256,8 +298,30 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     right: Some(line(&colour(colour_at.map_or(0, |i| (i + 1) % n)))),
                     confirm: None,
                 },
+                // The hair tie's colour (4S F4: tails, braids and buns).
+                stepper(
+                    "Hair tie",
+                    ch::HAIR_TIES[c.hair_tie as usize].0.into(),
+                    c.hair_tie as usize,
+                    ch::HAIR_TIES.len(),
+                    |i| format!("--hair-tie {}", ch::hair_tie_id(i as u8)),
+                ),
+                // Grey hair and the hairline on their own page (4S F4: the
+                // side panel holds five rows and Back at 16:9).
+                // (No value: the row stays one line in the side panel.)
+                Row {
+                    label: "Hair with age".into(),
+                    value: None,
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Open(Page::CharacterHairAge)),
+                },
+            ]
+        }
+        Page::CharacterHairAge => {
+            vec![
                 // (On the face page until the face shapes took its place
-                // there, 4N Q35: the side panel holds six rows.)
+                // there, 4N Q35; on the hair page until 4S F4.)
                 Row {
                     label: "Grey hair with age".into(),
                     value: Some(if c.greying { "on" } else { "off" }.into()),
@@ -315,6 +379,46 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                 ),
             ]
         }
+        // The eyes and the make-up (4S F3; the eye colour was on the face
+        // page until the slider took its place: the side panel holds five
+        // rows and Back).
+        Page::CharacterMakeup => vec![
+            stepper(
+                "Eye colour",
+                ocw_core::character::EYES[c.eyes as usize].into(),
+                c.eyes as usize,
+                ocw_core::character::EYES.len(),
+                |i| {
+                    format!(
+                        "--eyes {}",
+                        ocw_core::character::list_id(&ocw_core::character::EYES, i as u8)
+                    )
+                },
+            ),
+            // The glasses beside the eyes (moved from the face page, 4S F3).
+            stepper(
+                "Glasses",
+                GLASSES[c.glasses as usize].into(),
+                c.glasses as usize,
+                GLASSES.len(),
+                |i| format!("--glasses {}", i + 1),
+            ),
+            // The make-up (4S F3): none, then its colours.
+            stepper(
+                "Lip colour",
+                makeup_name(&ch::LIP_MAKEUP, c.lip_makeup).into(),
+                usize::from(c.lip_makeup),
+                ch::LIP_MAKEUP.len() + 1,
+                |i| format!("--lips {}", ch::makeup_id(&ch::LIP_MAKEUP, i as u8)),
+            ),
+            stepper(
+                "Eyeliner",
+                makeup_name(&ch::EYELINERS, c.eyeliner).into(),
+                usize::from(c.eyeliner),
+                ch::EYELINERS.len() + 1,
+                |i| format!("--eyeliner {}", ch::makeup_id(&ch::EYELINERS, i as u8)),
+            ),
+        ],
         _ => Vec::new(),
     }
 }
@@ -335,10 +439,17 @@ pub enum Attr {
     Moustache,
     Beard,
     FacialColour,
+    /// The face from female to male (4S F3).
+    FaceSlider,
+    /// The make-up (4S F3).
+    LipColour,
+    Eyeliner,
+    /// The hair tie's colour (4S F4).
+    HairTie,
 }
 
 impl Attr {
-    pub const ALL: [Attr; 11] = [
+    pub const ALL: [Attr; 15] = [
         Attr::Base,
         Attr::Shape,
         Attr::FaceShape,
@@ -350,6 +461,10 @@ impl Attr {
         Attr::Moustache,
         Attr::Beard,
         Attr::FacialColour,
+        Attr::FaceSlider,
+        Attr::LipColour,
+        Attr::Eyeliner,
+        Attr::HairTie,
     ];
 
     /// The row of the category pages that opens its tiles.
@@ -366,6 +481,10 @@ impl Attr {
             Attr::Moustache => "Moustache",
             Attr::Beard => "Beard",
             Attr::FacialColour => "Colour",
+            Attr::FaceSlider => "Female – male",
+            Attr::LipColour => "Lip colour",
+            Attr::Eyeliner => "Eyeliner",
+            Attr::HairTie => "Hair tie",
         }
     }
 
@@ -383,6 +502,10 @@ impl Attr {
             Attr::Moustache => "Moustache",
             Attr::Beard => "Beard",
             Attr::FacialColour => "Beard colour",
+            Attr::FaceSlider => "Face: female to male",
+            Attr::LipColour => "Lip colour",
+            Attr::Eyeliner => "Eyeliner",
+            Attr::HairTie => "Hair tie",
         }
     }
 
@@ -390,9 +513,19 @@ impl Attr {
     pub fn page(self) -> Page {
         match self {
             Attr::Base | Attr::Shape => Page::CharacterBody,
-            Attr::FaceShape | Attr::Age | Attr::Skin | Attr::Glasses => Page::CharacterFace,
-            Attr::HairStyle | Attr::HairColour => Page::CharacterHair,
+            Attr::FaceShape | Attr::FaceSlider | Attr::Age | Attr::Skin => Page::CharacterFace,
+            Attr::HairStyle | Attr::HairColour | Attr::HairTie => Page::CharacterHair,
             Attr::Moustache | Attr::Beard | Attr::FacialColour => Page::CharacterFacialHair,
+            Attr::Glasses | Attr::LipColour | Attr::Eyeliner => Page::CharacterMakeup,
+        }
+    }
+
+    /// The columns of its tiles: [`TILE_COLUMNS`], six for the 29 hair
+    /// styles (4S F4: five rows and Back fit a 16:9 window).
+    pub fn columns(self) -> usize {
+        match self {
+            Attr::HairStyle => 6,
+            _ => TILE_COLUMNS,
         }
     }
 
@@ -442,8 +575,9 @@ pub fn tiles(attr: Attr, rider: &Rider) -> Vec<Tile> {
         Attr::Base => BaseBody::ALL
             .into_iter()
             .map(|b| {
+                // Pictures only, no words (4N Q7, 4S).
                 tile(
-                    b.name().into(),
+                    String::new(),
                     None,
                     format!("--body {}", b.id()),
                     C { base: b, ..c },
@@ -552,6 +686,55 @@ pub fn tiles(attr: Attr, rider: &Rider) -> Vec<Tile> {
                 )
             })
             .collect(),
+        Attr::FaceSlider => (0..=ch::FACE_SLIDER_MALE)
+            .map(|v| {
+                tile(
+                    slider_name(v),
+                    None,
+                    format!("--face-slider {v}"),
+                    C {
+                        face_slider: v,
+                        ..c
+                    },
+                )
+            })
+            .collect(),
+        // The make-up's swatches: "None" shows the lips' own colour, or
+        // the skin without a liner.
+        Attr::LipColour => (0..=ch::LIP_MAKEUP.len() as u8)
+            .map(|i| {
+                let p = C { lip_makeup: i, ..c };
+                tile(
+                    makeup_name(&ch::LIP_MAKEUP, i).into(),
+                    Some(p.lip_colour()),
+                    format!("--lips {}", ch::makeup_id(&ch::LIP_MAKEUP, i)),
+                    p,
+                )
+            })
+            .collect(),
+        Attr::Eyeliner => (0..=ch::EYELINERS.len() as u8)
+            .map(|i| {
+                let p = C { eyeliner: i, ..c };
+                tile(
+                    makeup_name(&ch::EYELINERS, i).into(),
+                    Some(p.liner_colour().unwrap_or_else(|| p.skin_colour())),
+                    format!("--eyeliner {}", ch::makeup_id(&ch::EYELINERS, i)),
+                    p,
+                )
+            })
+            .collect(),
+        // The hair tie: "Hair colour" is the hair's own, darker.
+        Attr::HairTie => (0..ch::HAIR_TIES.len() as u8)
+            .map(|i| {
+                let p = C { hair_tie: i, ..c };
+                tile(
+                    ch::HAIR_TIES[i as usize].0.into(),
+                    Some(p.hair_tie_colour()),
+                    format!("--hair-tie {}", ch::hair_tie_id(i)),
+                    p,
+                )
+            })
+            .collect(),
         Attr::FacialColour => std::iter::once(tile(
             "Hair's".into(),
             Some(
@@ -605,10 +788,18 @@ pub fn thumb_shot(attr: Attr) -> Option<ocw_render::thumbs::RiderShot> {
     match attr {
         Attr::Base | Attr::Shape => Some(RiderShot::Body),
         Attr::Glasses => Some(RiderShot::FaceFront),
-        Attr::FaceShape | Attr::Age | Attr::HairStyle | Attr::Moustache | Attr::Beard => {
-            Some(RiderShot::Face)
-        }
-        Attr::Skin | Attr::HairColour | Attr::FacialColour => None,
+        Attr::FaceShape
+        | Attr::FaceSlider
+        | Attr::Age
+        | Attr::HairStyle
+        | Attr::Moustache
+        | Attr::Beard => Some(RiderShot::Face),
+        Attr::Skin
+        | Attr::HairColour
+        | Attr::FacialColour
+        | Attr::LipColour
+        | Attr::Eyeliner
+        | Attr::HairTie => None,
     }
 }
 
@@ -657,7 +848,7 @@ pub fn grid_for(
 ) -> ocw_render::menu::MenuGrid {
     use ocw_render::menu::{GridCell, MenuGrid};
     MenuGrid {
-        columns: TILE_COLUMNS,
+        columns: attr.columns(),
         cells: tiles(attr, rider)
             .into_iter()
             .map(|t| GridCell {
@@ -706,7 +897,9 @@ pub fn is_editor_page(page: Page) -> bool {
             | Page::CharacterBody
             | Page::CharacterFace
             | Page::CharacterHair
+            | Page::CharacterHairAge
             | Page::CharacterFacialHair
+            | Page::CharacterMakeup
             | Page::CharacterPick(_)
     )
 }
@@ -851,22 +1044,43 @@ mod tests {
         let r = rider(75.0, Some(178.0));
         let top = rows(Page::Character, &r);
         let labels: Vec<&str> = top.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, ["Body", "Face and age", "Hair", "Facial hair"]);
+        assert_eq!(
+            labels,
+            [
+                "Body",
+                "Face and age",
+                "Hair",
+                "Facial hair",
+                "Eyes and make-up"
+            ]
+        );
         for (row, page) in top.iter().zip(PAGES) {
             assert_eq!(row.confirm, Some(Activate::Open(page)));
             assert!(!rows(page, &r).is_empty(), "{page:?}");
-            // The ten-foot rule: Back makes at most seven items.
-            assert!(rows(page, &r).len() <= 6, "{page:?}");
+            // The ten-foot rule: Back makes at most seven items; the
+            // side panel holds five rows and Back at 16:9 (4S F3).
+            assert!(rows(page, &r).len() <= 5, "{page:?}");
         }
         assert_eq!(top[0].value.as_deref(), Some("Body A, normal"));
         assert_eq!(top[1].value.as_deref(), Some("classic, 30s, skin 5 of 16"));
         let face = rows(Page::CharacterFace, &r);
         // The face's shape (4N Q35 (b)): first on the face page, ← / →
-        // through the five, Confirm opens their tiles.
+        // through the seven (4S F3: Oval and Heart last), Confirm opens
+        // their tiles.
         assert_eq!(face[0].label, "Shape");
         assert_eq!(face[0].value.as_deref(), Some("Classic"));
         assert_eq!(face[0].right.as_deref(), Some("character --face fine"));
-        assert_eq!(face[0].left.as_deref(), Some("character --face long"));
+        assert_eq!(face[0].left.as_deref(), Some("character --face heart"));
+        // The slider (4S F3) under it: male by default, ← towards female,
+        // no step past male; Confirm opens its tiles.
+        let slider = row(&face, "Female – male");
+        assert_eq!(slider.value.as_deref(), Some("Male"));
+        assert_eq!(slider.left.as_deref(), Some("character --face-slider 9"));
+        assert_eq!(slider.right, None);
+        assert_eq!(
+            slider.confirm,
+            Some(Activate::Open(Page::CharacterPick(Attr::FaceSlider)))
+        );
         assert_eq!(
             face[0].confirm,
             Some(Activate::Open(Page::CharacterPick(Attr::FaceShape)))
@@ -880,8 +1094,9 @@ mod tests {
             Some("character --age 20s")
         );
         let hair = rows(Page::CharacterHair, &r);
+        let age = rows(Page::CharacterHairAge, &r);
         assert_eq!(
-            row(&hair, "Grey hair with age").confirm,
+            row(&age, "Grey hair with age").confirm,
             Some(Activate::Command("character --greying off".into()))
         );
         assert_eq!(row(&hair, "Hair style").value.as_deref(), Some("Short"));
@@ -891,7 +1106,7 @@ mod tests {
         );
         assert_eq!(
             row(&hair, "Hair style").left.as_deref(),
-            Some("character --hair cornrows")
+            Some("character --hair long-wavy")
         );
         assert_eq!(
             row(&hair, "Hair colour").value.as_deref(),
@@ -903,24 +1118,78 @@ mod tests {
         );
         // The hairline (4N Q36 (c)): by age in the 30s – full –, then
         // picked by hand.
+        assert_eq!(row(&age, "Hairline").value.as_deref(), Some("By age: full"));
         assert_eq!(
-            row(&hair, "Hairline").value.as_deref(),
-            Some("By age: full")
-        );
-        assert_eq!(
-            row(&hair, "Hairline").right.as_deref(),
+            row(&age, "Hairline").right.as_deref(),
             Some("character --hairline full")
         );
         assert_eq!(
-            row(&hair, "Hairline").left.as_deref(),
+            row(&age, "Hairline").left.as_deref(),
             Some("character --hairline both")
         );
+        // The fringe, the hair tie and the page with grey hair and the
+        // hairline (4S F4).
+        let labels: Vec<_> = hair.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Hair style",
+                "Fringe",
+                "Hair colour",
+                "Hair tie",
+                "Hair with age"
+            ]
+        );
+        assert_eq!(
+            row(&hair, "Fringe").confirm,
+            Some(Activate::Command("character --fringe on".into()))
+        );
+        assert_eq!(row(&hair, "Hair tie").value.as_deref(), Some("Hair colour"));
+        assert_eq!(
+            row(&hair, "Hair tie").right.as_deref(),
+            Some("character --hair-tie black")
+        );
+        assert_eq!(
+            row(&hair, "Hair tie").confirm,
+            Some(Activate::Open(Page::CharacterPick(Attr::HairTie)))
+        );
+        assert_eq!(
+            row(&hair, "Hair with age").confirm,
+            Some(Activate::Open(Page::CharacterHairAge))
+        );
+        assert_eq!(row(&hair, "Hair with age").value, None);
+        assert_eq!(Page::CharacterHairAge.parent(), Some(Page::CharacterHair));
+        for page in SUB_PAGES {
+            assert!(rows(page, &r).len() <= 5, "{page:?}");
+        }
+        let ties = tiles(Attr::HairTie, &r);
+        assert_eq!(ties.len(), ch::HAIR_TIES.len());
+        assert!(ties[0].current && ties.iter().all(|t| t.swatch.is_some()));
         let facial = rows(Page::CharacterFacialHair, &r);
         assert_eq!(
             row(&facial, "Beard").right.as_deref(),
             Some("character --beard stubble")
         );
         assert_eq!(row(&facial, "Colour").value.as_deref(), Some("the hair's"));
+        // The make-up (4S F3): none by default, ← / → through the colours.
+        let makeup = rows(Page::CharacterMakeup, &r);
+        assert_eq!(row(&makeup, "Eye colour").value.as_deref(), Some("Brown"));
+        // The glasses beside the eyes (from the face page, so both pages
+        // fit the side panel at 16:9).
+        assert_eq!(
+            row(&makeup, "Glasses").confirm,
+            Some(Activate::Open(Page::CharacterPick(Attr::Glasses)))
+        );
+        assert_eq!(Attr::Glasses.page(), Page::CharacterMakeup);
+        assert!(face.iter().all(|r| r.label != "Glasses"));
+        assert_eq!(top[4].value, None);
+        let lips = row(&makeup, "Lip colour");
+        assert_eq!(lips.value.as_deref(), Some("None"));
+        assert_eq!(lips.right.as_deref(), Some("character --lips nude"));
+        assert_eq!(lips.left.as_deref(), Some("character --lips coral"));
+        let liner = row(&makeup, "Eyeliner");
+        assert_eq!(liner.value.as_deref(), Some("None"));
+        assert_eq!(liner.right.as_deref(), Some("character --eyeliner black"));
     }
 
     /// The shape row reaches every shape for any weight (4N Q23) and
@@ -999,23 +1268,35 @@ mod tests {
         let r = rider(75.0, Some(178.0));
         let c = r.character();
         let counts = [
-            (Attr::Base, 3),
+            (Attr::Base, 5),
             (Attr::Shape, 7),
-            (Attr::FaceShape, 5),
+            (Attr::FaceShape, 7),
             (Attr::Age, 6),
             (Attr::Skin, 16),
             (Attr::Glasses, 3),
-            (Attr::HairStyle, 21),
+            (Attr::HairStyle, 29),
             (Attr::HairColour, 12),
             (Attr::Moustache, 6),
             (Attr::Beard, 8),
             (Attr::FacialColour, 13),
+            (Attr::FaceSlider, 11),
+            (Attr::LipColour, 6),
+            (Attr::Eyeliner, 5),
+            (Attr::HairTie, 8),
         ];
         for (a, n) in counts {
             let t = tiles(a, &r);
             assert_eq!(t.len(), n, "{a:?}");
             assert_eq!(t.iter().filter(|t| t.current).count(), 1, "{a:?}");
-            let colours = matches!(a, Attr::Skin | Attr::HairColour | Attr::FacialColour);
+            let colours = matches!(
+                a,
+                Attr::Skin
+                    | Attr::HairColour
+                    | Attr::FacialColour
+                    | Attr::LipColour
+                    | Attr::Eyeliner
+                    | Attr::HairTie
+            );
             assert!(t.iter().all(|t| t.swatch.is_some() == colours), "{a:?}");
             assert!(t.iter().all(|t| t.line.starts_with("character --")));
             // Each tile previews a different character; the current one is
@@ -1028,7 +1309,11 @@ mod tests {
             let g = grid(a, &r);
             assert_eq!(g.cells.len(), n + 1);
             assert_eq!(g.cells.last().unwrap().label, "Back");
-            assert_eq!(g.columns, TILE_COLUMNS);
+            assert_eq!(g.columns, a.columns());
+            assert!(
+                (n + 1).div_ceil(g.columns) <= 5,
+                "{a:?}: five rows with Back at most"
+            );
             assert_eq!(tile_rows(a, &r).len(), n);
             assert_eq!(preview(a, n, &r), None, "Back previews nothing");
             // Each attribute's row opens its tiles.

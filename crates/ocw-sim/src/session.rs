@@ -3881,6 +3881,34 @@ mod tests {
         assert_eq!(s.take_build_changes(), vec![me]);
     }
 
+    /// 4S F5 / spec 2.5: the seeded looks of the world's riders never
+    /// change the physics – the same bot with a female or a male look
+    /// (body, height, face, hair, the women's cut) rides exactly the same.
+    #[test]
+    fn female_and_male_looks_ride_exactly_the_same() {
+        use ocw_core::looks;
+        let ride = |look: RiderLook| {
+            let mut s = Session::new(Route::test_loop());
+            let id = s.add_bot_with("b", 230.0, RiderProfile::default(), look);
+            for _ in 0..3_000 {
+                s.step();
+            }
+            let r = s.snapshot().into_iter().find(|r| r.id == id).unwrap();
+            (
+                r.state.distance.to_bits(),
+                r.state.speed.to_bits(),
+                r.power_w.to_bits(),
+            )
+        };
+        let base = ride(RiderLook::default());
+        for seed in 0..6u64 {
+            for female in [true, false] {
+                let look = looks::wear(RiderLook::default(), looks::person(seed, female));
+                assert_eq!(ride(look), base, "seed {seed}, female {female}");
+            }
+        }
+    }
+
     /// The workshop's bike applies at once outside events; an entrant
     /// keeps the bike it started with until the event is over (from the
     /// next start), and the change is reported once for the others.

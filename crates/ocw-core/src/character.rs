@@ -64,38 +64,53 @@ impl BodyBuild {
     }
 }
 
-/// The base body (4N N2, Q6b): the same rig, node names and anchors;
-/// they differ in the shoulders, the hips (thighs) and the chest. Shown
-/// with neutral captions; nothing else depends on it.
+/// The base body (4N N2, Q6b; 4S F2): the same rig, node names, anchors
+/// and limb lengths; they differ in the shoulders, the waist, the hips
+/// (thighs), the chest, the neck, hands and feet. Three feminine shapes
+/// (B, B-athletic, B-curvy, 4S F2) beside A and C. Shown as pictures
+/// only (4N Q7); nothing else depends on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
 pub enum BaseBody {
     /// Broader shoulders, narrower hips, a flat chest (today's model is
     /// closest to it: existing characters keep it).
     #[default]
     A,
-    /// Narrower shoulders, wider hips, a chest.
+    /// Feminine, average: shoulders about 10 % narrower and hips about
+    /// 8 % wider than A, a waist, a chest (4S F2).
     B,
     /// In between.
     C,
+    /// Feminine, athletic: narrower hips and a flatter chest than B,
+    /// more muscle in the legs and shoulders (4S F2).
+    BAthletic,
+    /// Feminine, curvy: wider hips, a fuller chest and thighs, a stronger
+    /// waist line than B (4S F2).
+    BCurvy,
 }
 
 impl BaseBody {
-    pub const ALL: [BaseBody; 3] = [Self::A, Self::B, Self::C];
+    /// In the editor's order: A, the three feminine shapes, C (C stays
+    /// in between).
+    pub const ALL: [BaseBody; 5] = [Self::A, Self::B, Self::BAthletic, Self::BCurvy, Self::C];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::A => "a",
             Self::B => "b",
             Self::C => "c",
+            Self::BAthletic => "b-athletic",
+            Self::BCurvy => "b-curvy",
         }
     }
 
-    /// "Body A".
+    /// "Body A" (help lines and logs; the editor shows pictures only).
     pub fn name(self) -> &'static str {
         match self {
             Self::A => "Body A",
             Self::B => "Body B",
             Self::C => "Body C",
+            Self::BAthletic => "Body B-athletic",
+            Self::BCurvy => "Body B-curvy",
         }
     }
 
@@ -103,9 +118,17 @@ impl BaseBody {
     pub fn about(self) -> &'static str {
         match self {
             Self::A => "broader shoulders, narrower hips, flat chest",
-            Self::B => "narrower shoulders, wider hips, a chest",
+            Self::B => "narrower shoulders, a waist, wider hips, a chest",
             Self::C => "in between",
+            Self::BAthletic => "narrower shoulders, a waist, a flatter chest, muscular legs",
+            Self::BCurvy => "narrower shoulders, a strong waist line, wide hips, a full chest",
         }
+    }
+
+    /// One of the three feminine shapes (4S F2): the kit's automatic cut
+    /// is the women's on them ([`crate::kit::KitCut`]).
+    pub fn is_feminine(self) -> bool {
+        matches!(self, Self::B | Self::BAthletic | Self::BCurvy)
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -114,18 +137,37 @@ impl BaseBody {
             .strip_prefix("body ")
             .or_else(|| s.strip_prefix("Body "))
             .unwrap_or(s);
+        let s = s.replace(['_', ' '], "-");
         Self::ALL
             .into_iter()
-            .find(|b| b.id().eq_ignore_ascii_case(s))
+            .find(|b| b.id().eq_ignore_ascii_case(&s))
     }
 
+    /// The wire number (`RiderLook.body_kind`): 0 A, 1 B, 2 C,
+    /// 3 B-athletic, 4 B-curvy.
     pub fn wire(self) -> u32 {
         self as u32
     }
 
+    /// The number older apps read (`RiderLook.body_type`, 0 – 2): the
+    /// feminine shapes are body B there.
+    pub fn legacy_wire(self) -> u32 {
+        match self {
+            Self::BAthletic | Self::BCurvy => Self::B as u32,
+            b => b as u32,
+        }
+    }
+
     /// Unknown numbers are body A.
     pub fn from_wire(n: u32) -> Self {
-        Self::ALL.get(n as usize).copied().unwrap_or_default()
+        match n {
+            0 => Self::A,
+            1 => Self::B,
+            2 => Self::C,
+            3 => Self::BAthletic,
+            4 => Self::BCurvy,
+            _ => Self::A,
+        }
     }
 }
 
@@ -487,16 +529,69 @@ pub fn skin_to_legacy(i: u8) -> u8 {
 /// (a square jaw, a strong brow), *Round* (full cheeks, a soft jaw, a
 /// short nose) and *Long* (narrow cheeks, a long nose, a tall chin). An
 /// index is the wire's `face_shape` and, as a lower-case id, the file's
-/// `face_shape`; riders saved before have none and keep *Classic*.
-pub const FACES: [&str; 5] = ["Classic", "Fine", "Square", "Round", "Long"];
+/// `face_shape`; riders saved before have none and keep *Classic*. Since
+/// 4S F3 also *Oval* (balanced, a gently rounded jaw and chin, cheekbones
+/// a little high) and *Heart* (wide cheekbones and brow, a narrow,
+/// pointed chin), each its own file like the others.
+pub const FACES: [&str; 7] = [
+    "Classic", "Fine", "Square", "Round", "Long", "Oval", "Heart",
+];
+
+/// The steps of the face's female-to-male slider (4S F3): 0 is the
+/// female end – a softer, narrower jaw and chin, a smaller brow ridge,
+/// higher cheekbones, fuller lips, a finer nose, slightly larger eyes
+/// with eyelashes, thinner arched eyebrows –, [`FACE_SLIDER_MALE`] the
+/// male end, which is every face as drawn before (the default: old looks
+/// keep their face). One shape change per face file (a morph target,
+/// N8); nothing stores a sex or gender.
+pub const FACE_SLIDER_MALE: u8 = 10;
+
+/// The lip colours of the make-up (4S F3; 0 on the wire and in files is
+/// none: the lips' own colour, [`Character::lip_colour`]).
+pub const LIP_MAKEUP: [(&str, Rgb); 5] = [
+    ("Nude", Rgb(0xB9746C)),
+    ("Rose", Rgb(0xC0566A)),
+    ("Red", Rgb(0xB01E2C)),
+    ("Berry", Rgb(0x7C2446)),
+    ("Coral", Rgb(0xDA5E52)),
+];
+
+/// The eyeliner's colours (4S F3; 0 is none).
+pub const EYELINERS: [(&str, Rgb); 4] = [
+    ("Black", Rgb(0x121014)),
+    ("Brown", Rgb(0x3C2618)),
+    ("Navy", Rgb(0x1A2850)),
+    ("Green", Rgb(0x1E4430)),
+];
+
+/// The make-up choices' names with "None" first (an index is the wire's
+/// and the file's value): `makeup_names(&LIP_MAKEUP)`.
+pub fn makeup_names(list: &[(&'static str, Rgb)]) -> Vec<&'static str> {
+    std::iter::once("None")
+        .chain(list.iter().map(|(n, _)| *n))
+        .collect()
+}
+
+/// The id of make-up choice `i` of `list` ("none", "rose", …).
+pub fn makeup_id(list: &[(&'static str, Rgb)], i: u8) -> String {
+    list_id(&makeup_names(list), i)
+}
+
+/// A make-up choice of `list` by its id, its name or its number
+/// (0 = none).
+pub fn makeup_parse(list: &[(&'static str, Rgb)], s: &str) -> Option<u8> {
+    list_parse(&makeup_names(list), s)
+}
 
 /// The W4 faces, which held the facial hair (migrated, [`legacy_face`]).
 pub const LEGACY_FACES: [&str; 4] = ["Classic", "Beard", "Moustache", "Stubble"];
 
 /// Hair styles (generated meshes; "Bald": none). Today's six keep their
-/// indices (wire and files), the 4N catalogue follows (N5); every style
-/// is drawn under every helmet (tails out through the helmet's back).
-pub const HAIR_STYLES: [&str; 21] = [
+/// indices (wire and files), the 4N catalogue follows (N5), then the
+/// women's styles of 4S F4 (French braid … Long wavy; *Long* is the long
+/// straight hair); every style is drawn under every helmet (tails and
+/// braids out at the back below the helmet's cradle).
+pub const HAIR_STYLES: [&str; 29] = [
     "Short",
     "Buzz cut",
     "Long",
@@ -518,7 +613,79 @@ pub const HAIR_STYLES: [&str; 21] = [
     "Low bun",
     "Locs tied back",
     "Cornrows",
+    "French braid",
+    "Boxer braids",
+    "Messy bun",
+    "Braided bun",
+    "Half-up",
+    "Bob",
+    "Long bob",
+    "Long wavy",
 ];
+
+/// The first hair style of 4S F4 (an app before F4 knows the styles
+/// below it).
+pub const HAIR_F4_FIRST: u8 = 21;
+
+/// The style an app before 4S F4 draws for hair style `i` (wire field
+/// `hair` keeps it, `hair_style` carries the new one): the nearest of
+/// the 21 styles it knows.
+pub fn hair_fallback(i: u8) -> u8 {
+    match HAIR_STYLES.get(i as usize).copied() {
+        Some("French braid") => 16,
+        Some("Boxer braids") => 17,
+        Some("Messy bun" | "Braided bun") => 4,
+        Some("Half-up" | "Long wavy") => 2,
+        Some("Bob" | "Long bob") => 13,
+        Some(_) => i,
+        None => 0,
+    }
+}
+
+/// Whether hair style `i` has what swings as the rider pedals (4S F4:
+/// the ponytails and the braids that hang free).
+pub fn hair_swings(i: u8) -> bool {
+    matches!(
+        HAIR_STYLES.get(i as usize).copied(),
+        Some(
+            "Ponytail"
+                | "Low ponytail"
+                | "Single braid"
+                | "Two braids"
+                | "French braid"
+                | "Boxer braids"
+        )
+    )
+}
+
+/// The hair tie's colours (4S F4; index 0, the default, is a dark tie
+/// in the hair's own colour, as drawn before): the wire's and the
+/// files' values are the indices.
+pub const HAIR_TIES: [(&str, Rgb); 8] = [
+    ("Hair colour", Rgb(0)),
+    ("Black", Rgb(0x141416)),
+    ("White", Rgb(0xEDEDE8)),
+    ("Red", Rgb(0xC62828)),
+    ("Pink", Rgb(0xEC6FA4)),
+    ("Blue", Rgb(0x1E63C8)),
+    ("Green", Rgb(0x2E8B4E)),
+    ("Yellow", Rgb(0xF2C230)),
+];
+
+/// The hair ties' names (an index is the wire's and the file's value).
+pub fn hair_tie_names() -> Vec<&'static str> {
+    HAIR_TIES.iter().map(|(n, _)| *n).collect()
+}
+
+/// The id of hair tie `i` ("hair-colour", "red", …).
+pub fn hair_tie_id(i: u8) -> String {
+    list_id(&hair_tie_names(), i)
+}
+
+/// A hair tie by its id, its name or its number.
+pub fn hair_tie_parse(s: &str) -> Option<u8> {
+    list_parse(&hair_tie_names(), s)
+}
 
 /// The hair style ids for files and the console (lower case, dashes).
 pub fn hair_id(i: u8) -> String {
@@ -798,7 +965,9 @@ pub fn proposed_hairline(base: BaseBody, age: Age) -> Hairline {
         (BaseBody::A, Sixties | Seventies) => Hairline::Both,
         (BaseBody::C, Sixties) => Hairline::Receding,
         (BaseBody::C, Seventies) => Hairline::Both,
-        (BaseBody::B, Seventies) => Hairline::ThinningCrown,
+        (BaseBody::B | BaseBody::BAthletic | BaseBody::BCurvy, Seventies) => {
+            Hairline::ThinningCrown
+        }
         _ => Hairline::Full,
     }
 }
@@ -806,7 +975,8 @@ pub fn proposed_hairline(base: BaseBody, age: Age) -> Hairline {
 /// Whether hair style `i` ([`HAIR_STYLES`]) thins with the hairline: not
 /// *Bald* (no hair), the *Afro* (its volume would show the skin as a
 /// dome), *Locs tied back* and *Cornrows* (the scalp's pattern is the
-/// style); every other style – braids, ponytails and buns on their
+/// style); every other style – the plaits on the scalp of 4S F4 thin on
+/// the scalp beside them – – braids, ponytails and buns on their
 /// scraped scalp included – does (`ocw_assets::hair` gives those four no
 /// rank).
 pub fn hairline_applies(i: u8) -> bool {
@@ -850,6 +1020,18 @@ pub struct Character {
     /// The glasses' lens tint ([`LENSES`] or any colour; `None`: the
     /// glasses' own – dark on the sport wrap, clear on round frames).
     pub lens: Option<Rgb>,
+    /// The face's place on the female-to-male slider (4S F3): 0 the
+    /// female end … [`FACE_SLIDER_MALE`] the male end (the default, every
+    /// face as drawn before).
+    pub face_slider: u8,
+    /// The lip colour of the make-up: 0 none, else `LIP_MAKEUP[i - 1]`.
+    pub lip_makeup: u8,
+    /// The eyeliner: 0 none, else `EYELINERS[i - 1]`.
+    pub eyeliner: u8,
+    /// A fringe over the forehead, on any hair style (4S F4).
+    pub fringe: bool,
+    /// The hair tie's colour: index into [`HAIR_TIES`] (0: the hair's).
+    pub hair_tie: u8,
 }
 
 impl Default for Character {
@@ -874,6 +1056,11 @@ impl Default for Character {
             eyes: 0,
             hairline: None,
             lens: None,
+            face_slider: FACE_SLIDER_MALE,
+            lip_makeup: 0,
+            eyeliner: 0,
+            fringe: false,
+            hair_tie: 0,
         }
     }
 }
@@ -914,7 +1101,36 @@ impl Character {
             eyes: pick(self.eyes, EYE_COLOURS.len(), d.eyes),
             hairline: self.hairline,
             lens: self.lens.map(|c| Rgb::from_wire(c.0)),
+            face_slider: self.face_slider.min(FACE_SLIDER_MALE),
+            lip_makeup: pick(self.lip_makeup, LIP_MAKEUP.len() + 1, 0),
+            eyeliner: pick(self.eyeliner, EYELINERS.len() + 1, 0),
+            fringe: self.fringe,
+            hair_tie: pick(self.hair_tie, HAIR_TIES.len(), 0),
         }
+    }
+
+    /// How far the face is moved to its female end (4S F3): the face
+    /// files' morph target's weight, 0 (the male end, the face as drawn
+    /// before) … 1.
+    pub fn face_female(&self) -> f32 {
+        let c = self.validated();
+        f32::from(FACE_SLIDER_MALE - c.face_slider) / f32::from(FACE_SLIDER_MALE)
+    }
+
+    /// The hair tie's colour as drawn: the chosen one, or (index 0) the
+    /// hair's as drawn, darker.
+    pub fn hair_tie_colour(&self) -> Rgb {
+        let c = self.validated();
+        match c.hair_tie {
+            0 => blend(self.hair_shown(), Rgb(0x000000), 0.55),
+            i => HAIR_TIES[i as usize].1,
+        }
+    }
+
+    /// The eyeliner's colour (`None`: no eyeliner).
+    pub fn liner_colour(&self) -> Option<Rgb> {
+        let c = self.validated();
+        (c.eyeliner > 0).then(|| EYELINERS[c.eyeliner as usize - 1].1)
     }
 
     /// The scale of the rider model's lengths (1 = 1.78 m).
@@ -942,8 +1158,18 @@ impl Character {
     /// same strength – a little darker than light and medium skin, as
     /// light as or lighter than very dark skin (measured lips are redder
     /// than the skin round them in every group, darker in all but the
-    /// darkest skins). Never a paint colour of its own.
+    /// darkest skins). With a lip colour of the make-up (4S F3) that
+    /// colour, a touch of the lips' own showing through.
     pub fn lip_colour(&self) -> Rgb {
+        let natural = self.natural_lip_colour();
+        match self.validated().lip_makeup {
+            0 => natural,
+            i => blend(LIP_MAKEUP[i as usize - 1].1, natural, 0.15),
+        }
+    }
+
+    /// The lips' own colour (without make-up).
+    fn natural_lip_colour(&self) -> Rgb {
         let skin = self.skin_colour();
         let [r, g, b] = skin.channels().map(f32::from);
         let light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
@@ -1083,6 +1309,65 @@ pub const LOCKED_MIRROR: &str =
 mod tests {
     use super::*;
 
+    /// The face's slider and the make-up (4S F3): the default is the male
+    /// end – the face as drawn before – and no make-up; the slider's weight
+    /// runs 0 … 1 to the female end; values past the lists are made valid;
+    /// a lip colour paints the lips, the eyeliner has its colour.
+    #[test]
+    fn the_face_slider_and_the_makeup_have_their_defaults_and_ranges() {
+        let d = Character::default();
+        assert_eq!(
+            (d.face_slider, d.lip_makeup, d.eyeliner),
+            (FACE_SLIDER_MALE, 0, 0)
+        );
+        assert_eq!(d.face_female(), 0.0);
+        let female = Character {
+            face_slider: 0,
+            ..d
+        };
+        assert_eq!(female.face_female(), 1.0);
+        let middle = Character {
+            face_slider: FACE_SLIDER_MALE / 2,
+            ..d
+        };
+        assert!((middle.face_female() - 0.5).abs() < 1e-6);
+        let odd = Character {
+            face_slider: 200,
+            lip_makeup: 99,
+            eyeliner: 99,
+            face: 99,
+            ..d
+        }
+        .validated();
+        assert_eq!(
+            (odd.face_slider, odd.lip_makeup, odd.eyeliner, odd.face),
+            (FACE_SLIDER_MALE, 0, 0, 0)
+        );
+        assert_eq!(d.liner_colour(), None);
+        for (i, (_, rgb)) in EYELINERS.iter().enumerate() {
+            let c = Character {
+                eyeliner: i as u8 + 1,
+                ..d
+            };
+            assert_eq!(c.liner_colour(), Some(*rgb));
+        }
+        let mut seen = vec![d.lip_colour()];
+        for i in 1..=LIP_MAKEUP.len() as u8 {
+            let c = Character { lip_makeup: i, ..d }.lip_colour();
+            assert!(!seen.contains(&c), "{i}: {c}");
+            seen.push(c);
+        }
+        // Names and ids, "none" first.
+        assert_eq!(makeup_names(&LIP_MAKEUP)[0], "None");
+        assert_eq!(makeup_id(&LIP_MAKEUP, 3), "red");
+        assert_eq!(makeup_parse(&LIP_MAKEUP, "Red"), Some(3));
+        assert_eq!(makeup_parse(&EYELINERS, "none"), Some(0));
+        assert_eq!(makeup_parse(&EYELINERS, "navy"), Some(3));
+        assert_eq!(makeup_parse(&EYELINERS, "purple"), None);
+        assert_eq!(FACES[5], "Oval");
+        assert_eq!(FACES[6], "Heart");
+    }
+
     /// The skin tones (spec §14 Phase 4, 4N, asked 2026-11-17) cover the
     /// range of human skin evenly: from very pale (L* > 90) to very dark
     /// (L* < 13), lighter to darker in every step, no step much larger
@@ -1204,6 +1489,14 @@ mod tests {
             assert_eq!(BaseBody::from_wire(b.wire()), b);
         }
         assert_eq!(BaseBody::from_wire(5), BaseBody::A);
+        // 4S F2: the feminine shapes are body B for older apps, and an
+        // old saved body B stays body B.
+        assert_eq!(BaseBody::BAthletic.legacy_wire(), 1);
+        assert_eq!(BaseBody::BCurvy.legacy_wire(), 1);
+        assert_eq!(BaseBody::from_wire(1), BaseBody::B);
+        assert_eq!(BaseBody::parse("B-athletic"), Some(BaseBody::BAthletic));
+        assert_eq!(BaseBody::parse("b_curvy"), Some(BaseBody::BCurvy));
+        assert_eq!(BaseBody::ALL.iter().filter(|b| b.is_feminine()).count(), 3);
     }
 
     /// The *Match my weight* proposal (4N Q13, Q23): the shape of the
@@ -1300,7 +1593,7 @@ mod tests {
 
     #[test]
     fn facial_hair_and_hair_catalogue() {
-        assert_eq!(HAIR_STYLES.len(), 21);
+        assert_eq!(HAIR_STYLES.len(), 29);
         // Today's six keep their indices.
         assert_eq!(
             &HAIR_STYLES[..6],
@@ -1329,6 +1622,76 @@ mod tests {
             };
             assert_eq!(c.legacy_face(), f, "round trip of face {f}");
         }
+    }
+
+    /// The women's styles of 4S F4 follow the 21 older ones (their
+    /// indices kept), each with the older style an app before F4 draws;
+    /// the fringe and the hair tie have their defaults and ranges; the
+    /// ponytails and the braids that hang free are the styles that swing.
+    #[test]
+    fn the_f4_styles_the_fringe_and_the_hair_tie() {
+        let f4 = [
+            "French braid",
+            "Boxer braids",
+            "Messy bun",
+            "Braided bun",
+            "Half-up",
+            "Bob",
+            "Long bob",
+            "Long wavy",
+        ];
+        assert_eq!(&HAIR_STYLES[HAIR_F4_FIRST as usize..], &f4);
+        assert_eq!(HAIR_STYLES[20], "Cornrows");
+        for i in 0..HAIR_STYLES.len() as u8 {
+            let old = hair_fallback(i);
+            assert!(old < HAIR_F4_FIRST, "{}", HAIR_STYLES[i as usize]);
+            if i < HAIR_F4_FIRST {
+                assert_eq!(old, i);
+            } else {
+                assert_ne!(HAIR_STYLES[old as usize], "Bald");
+            }
+        }
+        assert_eq!(hair_parse("french-braid"), Some(21));
+        assert_eq!(hair_parse("Long wavy"), Some(28));
+        assert_eq!(hair_id(27), "long-bob");
+        let swing: Vec<&str> = (0..HAIR_STYLES.len() as u8)
+            .filter(|i| hair_swings(*i))
+            .map(|i| HAIR_STYLES[i as usize])
+            .collect();
+        assert_eq!(
+            swing,
+            [
+                "Ponytail",
+                "Low ponytail",
+                "Single braid",
+                "Two braids",
+                "French braid",
+                "Boxer braids"
+            ]
+        );
+        let d = Character::default();
+        assert!(!d.fringe);
+        assert_eq!(d.hair_tie, 0);
+        let odd = Character {
+            hair_tie: 99,
+            fringe: true,
+            ..d
+        }
+        .validated();
+        assert_eq!((odd.hair_tie, odd.fringe), (0, true));
+        for i in 0..HAIR_TIES.len() as u8 {
+            assert_eq!(hair_tie_parse(&hair_tie_id(i)), Some(i));
+        }
+        assert_eq!(hair_tie_id(0), "hair-colour");
+        assert_eq!(hair_tie_parse("Red"), Some(3));
+        // The default tie: the hair's colour, darker; a chosen one its own.
+        let tie = d.hair_tie_colour();
+        assert_ne!(tie, d.hair_shown());
+        let sum = |c: Rgb| c.channels().iter().map(|v| u32::from(*v)).sum::<u32>();
+        assert!(sum(tie) < sum(d.hair_shown()));
+        let red = Character { hair_tie: 3, ..d };
+        assert_eq!(red.hair_tie_colour(), HAIR_TIES[3].1);
+        assert!((HAIR_F4_FIRST..29).all(hairline_applies));
     }
 
     #[test]

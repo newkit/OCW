@@ -317,7 +317,7 @@ pub fn posed_worlds(m: &Model, pose: Option<&Pose>, body: &Character) -> Vec<Aff
             .enumerate()
             .map(|(i, n)| crate::model::Node {
                 primitives: Vec::new(),
-                translation: rider::node_translation(m, i, body),
+                translation: rider::node_translation_girth(m, i, body),
                 ..n.clone()
             })
             .collect(),

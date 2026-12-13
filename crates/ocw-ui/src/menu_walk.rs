@@ -154,7 +154,9 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::CharacterBody
         | P::CharacterFace
         | P::CharacterHair
+        | P::CharacterHairAge
         | P::CharacterFacialHair
+        | P::CharacterMakeup
         | P::CharacterPick(_) => Absent("the character is edited in the dressing room"),
         P::WorldHome => Walk,
         // The browser's World page has no Change world and no About row.
@@ -253,7 +255,9 @@ pub fn all_pages() -> Vec<Page> {
         P::CharacterBody,
         P::CharacterFace,
         P::CharacterHair,
+        P::CharacterHairAge,
         P::CharacterFacialHair,
+        P::CharacterMakeup,
         P::WorldHome,
         P::Worlds,
         P::World(0),

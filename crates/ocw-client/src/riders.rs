@@ -493,6 +493,7 @@ mod tests {
                 gloves: Some(Rgb(0xE53935)),
                 helmet_finish: Finish::Matte,
                 shoe_finish: Finish::Matte,
+                cut: ocw_core::KitCut::Women,
             },
             ..r.active().look()
         };
@@ -501,6 +502,7 @@ mod tests {
         assert!(text.contains("race_number = 42"), "{text}");
         assert!(text.contains("helmet_finish = \"matte\""), "{text}");
         assert!(text.contains("kit = \"gradient\""), "{text}");
+        assert!(text.contains("kit_cut = \"women\""), "{text}");
         let (again, warnings) = Riders::parse(&text).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(again.active().look(), look);
@@ -516,6 +518,41 @@ mod tests {
         let (b, warnings) = Riders::parse(bad).unwrap();
         assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert_eq!(b.active().design(), KitDesign::default());
+    }
+
+    /// The feminine bodies and the kit's cut (4S F2) round-trip through
+    /// `riders.toml`; an old saved body B stays body B with the automatic
+    /// cut; an unknown cut is warned about and is auto.
+    #[test]
+    fn feminine_bodies_and_the_cut_round_trip() {
+        use ocw_core::{BaseBody, KitCut};
+        for base in BaseBody::ALL {
+            for cut in KitCut::ALL {
+                let mut r = Riders::default();
+                r.add(rider("Bea Climber", 61.0)).unwrap();
+                let mut look = r.active().look();
+                look.character.base = base;
+                look.design.cut = cut;
+                r.riders[0].set_look(look);
+                r.riders[0].set_character(look.character);
+                let text = r.to_toml();
+                assert_eq!(text.contains("kit_cut"), cut != KitCut::Auto, "{text}");
+                let (again, warnings) = Riders::parse(&text).unwrap();
+                assert!(warnings.is_empty(), "{warnings:?}");
+                assert_eq!(again.active().look(), look, "{base:?} {cut:?}");
+            }
+        }
+        let old = "[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 58.0\n\
+                   character_version = 2\nbody = \"b\"\n";
+        let (o, warnings) = Riders::parse(old).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(o.active().look().character.base, BaseBody::B);
+        assert_eq!(o.active().design().cut, KitCut::Auto);
+        assert!(o.active().design().cut.women_on(BaseBody::B));
+        let bad = "[[rider]]\nname = \"Dana Descender\"\nweight_kg = 66.0\nkit_cut = \"baggy\"\n";
+        let (b, warnings) = Riders::parse(bad).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(b.active().design().cut, KitCut::Auto);
     }
 
     /// The skin tone (spec §14 Phase 4, 4N, v4.51): a file with only the
@@ -781,6 +818,118 @@ ftp_w = 5000
         assert_eq!(odd.character().face, 2);
         odd.face_shape = Some("triangle".into());
         assert_eq!(odd.character().face, 0);
+    }
+
+    /// The fringe and the hair tie (4S F4) are kept as `fringe` and
+    /// `hair_tie`, written only when set, and the women's styles in
+    /// `hair_style` with the nearest older style in `hair` for older apps;
+    /// a rider saved before has neither and loads with no fringe and the
+    /// hair's tie; an unknown tie warns and is the hair's.
+    #[test]
+    fn the_fringe_the_hair_tie_and_the_f4_styles_are_saved() {
+        use ocw_core::character::{HAIR_STYLES, hair_fallback, hair_parse};
+        let mut riders = Riders::default();
+        riders.add(rider("Fay Climber", 58.0)).unwrap();
+        let plain = riders.active();
+        let saved = riders.to_toml();
+        assert!(
+            !saved.contains("fringe") && !saved.contains("hair_tie"),
+            "{saved}"
+        );
+        for (hair, fringe, tie) in [
+            ("french-braid", true, 3u8),
+            ("bob", false, 7),
+            ("ponytail", true, 0),
+        ] {
+            let h = hair_parse(hair).unwrap();
+            let mut r = plain.clone();
+            let c = Character {
+                hair: h,
+                fringe,
+                hair_tie: tie,
+                ..r.character()
+            };
+            r.set_character(c);
+            let text = toml::to_string(&r).unwrap();
+            assert_eq!(text.contains("fringe"), fringe, "{text}");
+            assert_eq!(text.contains("hair_tie"), tie != 0, "{text}");
+            assert!(text.contains(&format!("hair_style = \"{hair}\"")), "{text}");
+            assert!(
+                text.contains(&format!("hair = {}\n", hair_fallback(h))),
+                "{text}"
+            );
+            let back: Rider = toml::from_str(&text).unwrap();
+            assert_eq!(back.character(), c, "{text}");
+        }
+        let (odd, warnings) = Riders::parse(
+            "[[rider]]\nname = \"Gia Rouleur\"\nweight_kg = 61.0\nhair_style = \"long-wavy\"\nfringe = true\nhair_tie = \"glitter\"\n",
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let c = odd.active().character();
+        assert_eq!(HAIR_STYLES[c.hair as usize], "Long wavy");
+        assert_eq!((c.fringe, c.hair_tie), (true, 0));
+    }
+
+    /// The face's slider and the make-up (4S F3) are kept as
+    /// `face_slider`, `lip_color` and `eyeliner`, written only when set;
+    /// a rider saved before has none and loads with the face as drawn
+    /// before (the male end) and no make-up; unknown values warn and are
+    /// the default.
+    #[test]
+    fn the_face_slider_and_the_makeup_are_saved_and_older_riders_keep_their_face() {
+        use ocw_core::character::{EYELINERS, FACE_SLIDER_MALE, LIP_MAKEUP};
+        let mut riders = Riders::default();
+        riders.add(rider("Cleo Sprinter", 61.0)).unwrap();
+        let plain = riders.active();
+        assert_eq!(plain.character().face_slider, FACE_SLIDER_MALE);
+        let saved = riders.to_toml();
+        for key in ["face_slider", "lip_color", "eyeliner"] {
+            assert!(!saved.contains(key), "{saved}");
+        }
+        for (slider, lips, liner) in [(0u8, 3u8, 1u8), (5, 0, 4), (FACE_SLIDER_MALE, 5, 0)] {
+            let mut r = plain.clone();
+            let c = Character {
+                face: 6,
+                face_slider: slider,
+                lip_makeup: lips,
+                eyeliner: liner,
+                ..r.character()
+            };
+            r.set_character(c);
+            let text = toml::to_string(&r).unwrap();
+            assert_eq!(
+                text.contains("face_slider"),
+                slider != FACE_SLIDER_MALE,
+                "{text}"
+            );
+            assert_eq!(text.contains("lip_color"), lips != 0, "{text}");
+            assert_eq!(text.contains("eyeliner"), liner != 0, "{text}");
+            let back: Rider = toml::from_str(&text).unwrap();
+            assert_eq!(back.character(), c, "{text}");
+        }
+        let mut red = plain.clone();
+        red.set_character(Character {
+            lip_makeup: 3,
+            ..red.character()
+        });
+        assert!(
+            toml::to_string(&red)
+                .unwrap()
+                .contains("lip_color = \"red\"")
+        );
+        let (odd, warnings) = Riders::parse(
+            "[[rider]]\nname = \"Dana Descender\"\nweight_kg = 66.0\nface_slider = 40\nlip_color = \"glitter\"\neyeliner = \"Navy\"\n",
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let c = odd.active().character();
+        assert_eq!(
+            (c.face_slider, c.lip_makeup, c.eyeliner),
+            (FACE_SLIDER_MALE, 0, 3)
+        );
+        assert_eq!(LIP_MAKEUP.len(), 5);
+        assert_eq!(EYELINERS.len(), 4);
     }
 
     /// The hairline (4N Q36 (c)) is kept in the profile as `hairline`

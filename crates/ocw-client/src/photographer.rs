@@ -601,7 +601,13 @@ impl Photographer {
                                 ..shot
                             },
                             flight_s: flight,
-                            seed,
+                            // The photographer's look (4S F5): the n-th
+                            // photo's photographer is female by pairs of
+                            // the ride's seed – exactly half of them.
+                            seed: ocw_core::looks::photographer_seed(
+                                seed,
+                                ocw_core::looks::female_in(self.seed, self.taken.len() as u32),
+                            ),
                         });
                     }
                 }
@@ -1317,6 +1323,8 @@ mod tests {
         let speed = 8.0;
         let mut t = 0.0;
         let mut photos = Vec::new();
+        let mut seeds = Vec::new();
+        let mut last_seed = None;
         let mut seen_before = false;
         let flat = FnScene {
             ground: |_, _| Some(-5.0),
@@ -1343,12 +1351,27 @@ mod tests {
             {
                 seen_before = true;
             }
+            if let Some(s) = &sc {
+                last_seed = Some(s.seed);
+            }
             if let Some(ph) = ev.photo {
                 assert_eq!(ev.shutter, Some(ph.pose.eye));
                 photos.push(ph);
+                seeds.push(last_seed.expect("the photographer's scene before the photo"));
             }
             t += dt;
         }
+        // 4S F5: the photographers of the ride's photos are female by
+        // pairs – exactly half (odd: the extra one by the ride's seed).
+        let women = seeds
+            .iter()
+            .filter(|s| ocw_core::looks::seed_female(**s))
+            .count();
+        assert_eq!(
+            women,
+            ocw_core::looks::females_among(7, seeds.len() as u32) as usize,
+            "{seeds:?}"
+        );
         let gap = Limits::scaled(10.0).gap_s;
         assert!(!photos.is_empty(), "photos on the loop");
         assert!(photos.len() <= 5);

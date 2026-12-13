@@ -99,6 +99,11 @@ pub fn random_look(r: &mut Rng) -> RiderLook {
             eyes: small(r, EYE_COLOURS.len()),
             hairline: r.coin().then(|| r.pick(&Hairline::ALL)),
             lens: r.some_rgb(),
+            face_slider: small(r, usize::from(ocw_core::character::FACE_SLIDER_MALE) + 1),
+            lip_makeup: small(r, ocw_core::character::LIP_MAKEUP.len() + 1),
+            eyeliner: small(r, ocw_core::character::EYELINERS.len() + 1),
+            fringe: r.coin(),
+            hair_tie: small(r, ocw_core::character::HAIR_TIES.len()),
         },
         design: KitDesign {
             second: r.some_rgb(),
@@ -111,6 +116,7 @@ pub fn random_look(r: &mut Rng) -> RiderLook {
             gloves: r.some_rgb(),
             helmet_finish: r.pick(&Finish::ALL),
             shoe_finish: r.pick(&Finish::ALL),
+            cut: r.pick(&ocw_core::KitCut::ALL),
         },
     }
 }
@@ -127,7 +133,7 @@ mod tests {
         let l = fields("RiderLook");
         assert!(l.iter().any(|f| f == "hairline"), "{l:?}");
         // The reserved number 27 is no field.
-        assert_eq!(l.len(), 33, "{l:?}");
+        assert_eq!(l.len(), 41, "{l:?}");
         assert!(fields("NoSuchMessage").is_empty());
     }
 

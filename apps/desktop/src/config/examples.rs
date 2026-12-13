@@ -293,8 +293,9 @@ pub fn hand() -> Vec<Example> {
             "hair",
             "3".into(),
             format!(
-                "Hair style's number (version 1, kept for older apps); default: the default look's; 0 to {}",
-                ch::HAIR_STYLES.len() - 1
+                "Hair style's number (version 1, kept for older apps: the nearest of their \
+                 styles, 4S F4); default: the default look's; 0 to {}",
+                ch::HAIR_F4_FIRST - 1
             ),
         ),
         ex(C, rider, "hair_color", s("#6B4426"), colour("Hair colour")),
@@ -444,6 +445,66 @@ pub fn hand() -> Vec<Example> {
         ex(
             C,
             rider,
+            "face_slider",
+            "5".into(),
+            format!(
+                "The face's female-to-male slider (4S F3: a softer jaw and chin, a smaller brow, \
+                 higher cheekbones, fuller lips, a finer nose, larger eyes with lashes, thinner \
+                 arched brows towards 0); default {} (the male end: every face as drawn before); \
+                 0 (female) to {}",
+                ch::FACE_SLIDER_MALE,
+                ch::FACE_SLIDER_MALE
+            ),
+        ),
+        ex(
+            C,
+            rider,
+            "lip_color",
+            s(&ch::makeup_id(&ch::LIP_MAKEUP, 2)),
+            format!(
+                "Lip colour of the make-up (4S F3); default: none (the lips' own colour); {}",
+                ch::LIP_MAKEUP
+                    .map(|(n, _)| n.to_lowercase())
+                    .join(", ")
+            ),
+        ),
+        ex(
+            C,
+            rider,
+            "eyeliner",
+            s(&ch::makeup_id(&ch::EYELINERS, 1)),
+            format!(
+                "Eyeliner of the make-up (4S F3); default: none; {}",
+                ch::EYELINERS
+                    .map(|(n, _)| n.to_lowercase())
+                    .join(", ")
+            ),
+        ),
+        ex(
+            C,
+            rider,
+            "fringe",
+            "true".into(),
+            "A fringe over the forehead, on any hair style (4S F4); default: false (none); true or false"
+                .into(),
+        ),
+        ex(
+            C,
+            rider,
+            "hair_tie",
+            s(&ch::hair_tie_id(3)),
+            format!(
+                "The hair tie's colour (4S F4: ponytails, braids, buns); default: the hair's own, \
+                 darker; {}",
+                (1..ch::HAIR_TIES.len() as u8)
+                    .map(ch::hair_tie_id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ),
+        ex(
+            C,
+            rider,
             "hairline",
             s(ch::Hairline::Receding.id()),
             format!(
@@ -508,6 +569,16 @@ pub fn hand() -> Vec<Example> {
             format!(
                 "Shoe finish; default gloss; {}",
                 ids(&Finish::ALL, Finish::id)
+            ),
+        ),
+        ex(
+            C,
+            rider,
+            "kit_cut",
+            s(ocw_core::KitCut::Women.id()),
+            format!(
+                "The cut of jersey and bib shorts (4S F2: the women's cut follows the waist); default auto (the women's cut on bodies b, b-athletic and b-curvy, else the standard one); {}",
+                ids(&ocw_core::KitCut::ALL, ocw_core::KitCut::id)
             ),
         ),
         // Remembered devices (spec 3.4, Settings -> Devices).

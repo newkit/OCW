@@ -588,7 +588,8 @@ pub fn distance_label(length_m: f64, laps: Option<u32>) -> String {
 
 /// Bike and look of the `i`-th bot: the bike types in turn (road, TT,
 /// gravel, MTB, then the other road profiles), colours from the palette,
-/// so a small field shows every bike model (spec §2.5).
+/// so a small field shows every bike model (spec §2.5); the character
+/// from [`ocw_core::looks`] (every other bot by pairs female, 4S F5).
 pub fn bot_bike(i: u32) -> (ocw_core::ProfileId, ocw_core::RiderLook) {
     use ocw_core::ProfileId::*;
     use ocw_core::bike::PALETTE;
@@ -639,6 +640,14 @@ pub fn bot_bike(i: u32) -> (ocw_core::ProfileId, ocw_core::RiderLook) {
     } else {
         look
     };
+    // The character (spec 14 Phase 4, 4S F5): exactly half of the bots
+    // female, each with its own seeded body, face and hair – the shared
+    // helper, so the server, both apps and `ocw-bot` agree. Looks only:
+    // the profile above is the same for every look (spec 2.5).
+    let look = ocw_core::looks::wear(
+        look,
+        ocw_core::looks::member(ocw_core::looks::Group::Bots, i as u32),
+    );
     (bike, look)
 }
 
@@ -3908,6 +3917,39 @@ mod tests {
             assert_ne!(look.jersey, ocw_core::RiderLook::default().jersey);
         }
         assert_ne!(bot_bike(0).0.bike(), bot_bike(1).0.bike());
+    }
+
+    /// 4S F5: the server's bots are exactly half female (odd fields: one
+    /// more of either), each bot's look the same every time, and the
+    /// profile follows only the bike, never the look (spec 2.5).
+    #[test]
+    fn half_of_the_servers_bots_are_female() {
+        use ocw_core::looks;
+        for n in [1u32, 2, 5, 9, 12, 50] {
+            let server = GameServer::new(
+                Route::test_loop(),
+                ServerConfig {
+                    bots: n,
+                    ..Default::default()
+                },
+            );
+            let riders = server.session().snapshot();
+            assert_eq!(riders.len(), n as usize);
+            let women = riders
+                .iter()
+                .filter(|r| looks::reads_female(&r.look.character))
+                .count() as u32;
+            assert!(women == n / 2 || women == n.div_ceil(2), "{n}: {women}");
+            for (i, r) in riders.iter().enumerate() {
+                let (bike, look) = bot_bike(i as u32);
+                assert_eq!((r.bike, r.look), (bike, look), "bot {i}");
+                assert_eq!(bot_bike(i as u32), (bike, look), "stable");
+                assert_eq!(
+                    server.session().rider_profile(r.id),
+                    Some(ocw_core::RiderProfile::curated(bike, 75.0))
+                );
+            }
+        }
     }
 
     fn line_network(name: &str, length: f64) -> Arc<RoadNetwork> {

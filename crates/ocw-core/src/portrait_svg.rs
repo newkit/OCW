@@ -46,11 +46,15 @@ fn flat(hair: u8) -> Flat {
         "Bald" => Flat::None,
         "Shaved" | "Buzz cut" | "Cornrows" => Flat::Thin,
         "Short curly" => Flat::Curly,
-        "Long" | "Mid-length" | "Long curly" => Flat::Long,
-        "Ponytail" | "Low ponytail" | "Single braid" | "Locs tied back" => Flat::Tail,
-        "Bun" | "Low bun" => Flat::Bun,
+        "Long" | "Mid-length" | "Long curly" | "Half-up" | "Bob" | "Long bob" | "Long wavy" => {
+            Flat::Long
+        }
+        "Ponytail" | "Low ponytail" | "Single braid" | "Locs tied back" | "French braid" => {
+            Flat::Tail
+        }
+        "Bun" | "Low bun" | "Messy bun" | "Braided bun" => Flat::Bun,
         "Afro" => Flat::Afro,
-        "Two braids" => Flat::Braids,
+        "Two braids" | "Boxer braids" => Flat::Braids,
         _ => Flat::Cap,
     }
 }

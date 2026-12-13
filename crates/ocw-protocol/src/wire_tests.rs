@@ -61,8 +61,14 @@ fn every_look_survives_the_wire() {
             format!("glasses {}", c.glasses),
             format!("eyes {}", c.eyes),
             format!("greying {}", c.greying),
+            format!("face slider {}", c.face_slider),
+            format!("lip makeup {}", c.lip_makeup),
+            format!("eyeliner {}", c.eyeliner),
+            format!("fringe {}", c.fringe),
+            format!("hair tie {}", c.hair_tie),
             format!("helmet finish {:?}", d.helmet_finish),
             format!("shoe finish {:?}", d.shoe_finish),
+            format!("cut {:?}", d.cut),
             format!("helmet pattern {}", d.helmet_pattern),
             format!("number {}", d.number > 0),
         ] {
@@ -84,6 +90,12 @@ fn every_look_survives_the_wire() {
         + EYE_COLOURS.len()
         + 2
         + 2 * Finish::ALL.len()
+        + ocw_core::KitCut::ALL.len()
+        + (usize::from(ocw_core::character::FACE_SLIDER_MALE) + 1)
+        + (ocw_core::character::LIP_MAKEUP.len() + 1)
+        + (ocw_core::character::EYELINERS.len() + 1)
+        + 2
+        + ocw_core::character::HAIR_TIES.len()
         + 2
         + 2;
     assert_eq!(seen.len(), wanted, "{seen:?}");
@@ -116,12 +128,12 @@ fn a_full_look_fills_every_wire_field() {
         pattern: KitPattern::Chevrons,
         character: Character {
             height_cm: 190,
-            base: BaseBody::C,
+            base: BaseBody::BCurvy,
             shape: BodyShape::Ample,
             age: Age::Sixties,
             skin: 9,
             face: 3,
-            hair: 2,
+            hair: 24,
             hair_colour: Rgb(0x332211),
             greying: false,
             moustache: 2,
@@ -131,6 +143,11 @@ fn a_full_look_fills_every_wire_field() {
             eyes: 5,
             hairline: Some(Hairline::Both),
             lens: Some(Rgb(0x2F6FD6)),
+            face_slider: 3,
+            lip_makeup: 2,
+            eyeliner: 1,
+            fringe: true,
+            hair_tie: 2,
         },
         design: KitDesign {
             second: Some(Rgb(0x010203)),
@@ -143,6 +160,7 @@ fn a_full_look_fills_every_wire_field() {
             gloves: Some(Rgb(0x101112)),
             helmet_finish: Finish::Matte,
             shoe_finish: Finish::Matte,
+            cut: ocw_core::KitCut::Women,
         },
     };
     let wire: v1::RiderLook = look.into();

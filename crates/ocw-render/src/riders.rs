@@ -373,6 +373,10 @@ pub struct AvatarColours {
     pub lips: Color,
     /// The iris (4N *Faces*: the character's eye colour).
     pub eye: Color,
+    /// The eyeliner of the make-up (4S F3; its node is hidden without).
+    pub liner: Color,
+    /// The hair tie (4S F4): its chosen colour, or the hair's darker.
+    pub hair_tie: Color,
     /// The glasses' lens (4C *Dressing room*, v7.96; `None`: the glasses'
     /// own) and whether it is a mirror lens.
     pub lens: Option<(Color, bool)>,
@@ -500,6 +504,10 @@ pub fn avatar_colours(id: RiderId, is_local: bool, look: Option<&RiderLook>) -> 
         skin_line: rgb(character.skin_line_colour()),
         lips: rgb(character.lip_colour()),
         eye: rgb(character.eye_colour()),
+        liner: rgb(character
+            .liner_colour()
+            .unwrap_or(ocw_core::character::EYELINERS[0].1)),
+        hair_tie: rgb(character.hair_tie_colour()),
         lens: character
             .validated()
             .lens
@@ -537,6 +545,8 @@ pub fn tint_color(slot: &str, model_color: [f32; 4], colours: &AvatarColours) ->
         Tint::SkinLine => colours.skin_line,
         Tint::Lips => colours.lips,
         Tint::Eye => colours.eye,
+        Tint::Liner => colours.liner,
+        Tint::HairTie => colours.hair_tie,
         Tint::FingerTip if colours.gloved_tips => colours.kit.gloves.unwrap_or(model),
         Tint::FingerTip => colours.skin,
     }
@@ -875,16 +885,28 @@ pub enum PartMaterial {
     Plain(Handle<StandardMaterial>),
 }
 
+/// A fitted bike's key: the profile, the part variants and the rider's
+/// figure (the far rider in its `lod1`, 4S F2).
+type FittedKey = (ProfileId, Vec<String>, ocw_assets::figure::Figure);
+
 /// The shipped models on the GPU, their rigs, and the materials by slot
 /// and colour (riders in the same colours share them).
 struct Library {
     rider: Meshes,
+    /// The rider's meshes for the other figures (base body and the kit's
+    /// cut, spec 14 Phase 4, 4S F2), uploaded once each.
+    figures: HashMap<ocw_assets::figure::Figure, Meshes>,
+    /// The face's nodes baked at a place of the female-to-male slider
+    /// (4S F3, N8: once per face shape and step), by (shape, step).
+    faces: HashMap<(u8, u8), FaceMeshes>,
     bikes: Vec<Meshes>,
     rider_rig: RiderRig,
     bike_rigs: Vec<BikeRig>,
     /// Bikes with fitted parts (the others' and the own, spec §14 Phase 4,
     /// 4G), built and uploaded once per profile and variant set.
-    fitted: HashMap<(ProfileId, Vec<String>), (std::sync::Arc<Model>, Meshes)>,
+    /// Since 4S F2 also per figure: the far rider in the bike's `lod1`
+    /// has the figure's outline and chest.
+    fitted: HashMap<FittedKey, (std::sync::Arc<Model>, Meshes)>,
     /// Far materials by slot and colour; gear materials by surface.
     materials: HashMap<(&'static str, [u8; 4]), Handle<StandardMaterial>>,
     gear: HashMap<Vec<u32>, Handle<GearMaterial>>,
@@ -908,6 +930,8 @@ impl Library {
                 .collect(),
             rider_rig,
             bike_rigs,
+            figures: HashMap::new(),
+            faces: HashMap::new(),
             fitted: HashMap::new(),
             materials: HashMap::new(),
             gear: HashMap::new(),
@@ -967,23 +991,105 @@ impl Library {
     }
 }
 
+/// The meshes of a face shape's nodes baked at one place of its slider
+/// (4S F3): (node, its meshes) for every node with a morph target.
+pub(crate) type FaceMeshes = Vec<(usize, Vec<(Handle<Mesh>, usize)>)>;
+
+/// Face shape `face`'s nodes of the rider `model` (every node with a
+/// morph target: the face, its lips, lids, lines, jaw, eyeliner and its
+/// facial hair) baked at slider step `slider` (4S F3, N8) and uploaded:
+/// rest frames and regions as [`Meshes::new`] gives them, so they replace
+/// those nodes' meshes one for one. Empty at the male end (the meshes as
+/// shipped).
+pub(crate) fn bake_face(
+    model: &Model,
+    face: u8,
+    slider: u8,
+    meshes: &mut Assets<Mesh>,
+) -> FaceMeshes {
+    let c = ocw_core::Character {
+        face,
+        face_slider: slider,
+        ..Default::default()
+    };
+    let w = c.face_female();
+    if w == 0.0 {
+        return Vec::new();
+    }
+    ocw_assets::faces::morph_nodes(model, c.validated().face)
+        .into_iter()
+        .map(|i| {
+            let (rest, region) = gear::rest_frame(model, i, true);
+            let list = model.nodes[i]
+                .primitives
+                .iter()
+                .map(|p| {
+                    (
+                        meshes.add(gear::gear_mesh(&p.morphed(&[w]), rest, region)),
+                        p.material,
+                    )
+                })
+                .collect();
+            (i, list)
+        })
+        .collect()
+}
+
 impl Library {
+    /// The rider's meshes for `look` (4S F2, F3): its figure's
+    /// ([`Library::rider_meshes`]) with its face shape's nodes baked at
+    /// its place of the female-to-male slider.
+    fn look_meshes(&mut self, look: Option<&RiderLook>, meshes: &mut Assets<Mesh>) -> Meshes {
+        let figure = look.map(ocw_assets::figure::Figure::of).unwrap_or_default();
+        let mut list = self.rider_meshes(figure, meshes);
+        let c = look.map(|l| l.character.validated()).unwrap_or_default();
+        let baked = self
+            .faces
+            .entry((c.face, c.face_slider))
+            .or_insert_with(|| {
+                bake_face(
+                    ocw_assets::shipped::rider_model(),
+                    c.face,
+                    c.face_slider,
+                    meshes,
+                )
+            });
+        for (i, m) in baked.iter() {
+            list.0[*i] = m.clone();
+        }
+        list
+    }
+
+    /// The rider's meshes for figure `f` (4S F2): the shipped model's
+    /// for body A in the standard cut, the shaped model's otherwise.
+    fn rider_meshes(&mut self, f: ocw_assets::figure::Figure, meshes: &mut Assets<Mesh>) -> Meshes {
+        if f.is_plain() {
+            return Meshes(self.rider.0.clone());
+        }
+        let list = self
+            .figures
+            .entry(f)
+            .or_insert_with(|| Meshes::new(ocw_assets::shipped::rider_model_for(f), meshes, true));
+        Meshes(list.0.clone())
+    }
+
     /// The bike of `profile` with the part `variants` (none: the shipped
     /// model) and its meshes.
     fn bike(
         &mut self,
         profile: ProfileId,
         variants: &[String],
+        figure: ocw_assets::figure::Figure,
         meshes: &mut Assets<Mesh>,
     ) -> (Option<std::sync::Arc<Model>>, Meshes) {
-        if variants.is_empty() {
+        if variants.is_empty() && figure.is_plain() {
             return (None, Meshes(self.bikes[profile_index(profile)].0.clone()));
         }
         let (m, list) = self
             .fitted
-            .entry((profile, variants.to_vec()))
+            .entry((profile, variants.to_vec(), figure))
             .or_insert_with(|| {
-                let low = ocw_assets::shipped::rider_low_model();
+                let low = ocw_assets::shipped::rider_low_model_for(figure);
                 let ids: Vec<&str> = variants.iter().map(String::as_str).collect();
                 let m = ocw_assets::bikes::build_with(
                     profile,
@@ -1035,6 +1141,19 @@ pub struct AvatarRig {
     lids: Vec<Entity>,
     blink_seed: u32,
     lids_closed: f32,
+    /// The swinging ponytails and braids of the hair shown (4S F4): per
+    /// lock its joints' entities, its reach and its spring; empty for the
+    /// ghost and the styles without a free lock.
+    locks: Vec<HairLock>,
+}
+
+/// One swinging lock of an avatar's hair (4S F4).
+struct HairLock {
+    joints: Vec<Entity>,
+    reach: f32,
+    swing: ocw_assets::hair_swing::Swing,
+    /// Whether the joints are turned now (a still lock is not written).
+    moving: bool,
 }
 
 impl AvatarRig {
@@ -1075,6 +1194,41 @@ impl AvatarRig {
     pub fn mouth_open(&self) -> f32 {
         self.mouth.open()
     }
+
+    /// The swinging locks' whole turns (back, side; rad) now (tests; 4S
+    /// F4): empty without a free lock.
+    pub fn hair_swing(&self) -> Vec<Vec2> {
+        self.locks
+            .iter()
+            .map(|l| l.swing.total() * l.reach)
+            .collect()
+    }
+}
+
+/// The swinging locks of the hair pieces shown in `model` (4S F4): the
+/// nodes not skipped (`rider_e` holds a placeholder for those).
+fn hair_locks(model: &Model, rider_e: &[Entity], seed: u32) -> Vec<HairLock> {
+    let mut out = Vec::new();
+    for (i, n) in model.nodes.iter().enumerate() {
+        if !n.name.starts_with("hair_") || rider_e[i] == Entity::PLACEHOLDER {
+            continue;
+        }
+        for chain in ocw_assets::rider::swing_chains(model, &n.name) {
+            let joints: Vec<Entity> = chain.iter().map(|j| rider_e[*j]).collect();
+            if joints.contains(&Entity::PLACEHOLDER) {
+                continue;
+            }
+            out.push(HairLock {
+                joints,
+                reach: ocw_assets::hair::swing_reach(&n.name),
+                swing: ocw_assets::hair_swing::Swing::new(
+                    seed.wrapping_mul(31).wrapping_add(out.len() as u32),
+                ),
+                moving: false,
+            });
+        }
+    }
+    out
 }
 
 /// A lamp's lens on a bike (the near model's `light_front` /
@@ -1223,7 +1377,14 @@ fn spawn_avatar(
     let ghost = id == GHOST_ID;
     let b = profile_index(built.bike);
     // The fitted parts' variants (the stock bike: the shipped model).
-    let (fitted, bike_list) = lib.bike(built.bike, &built.variants, meshes);
+    // The figure (4S F2): the near rider's meshes and the far rider in
+    // the bike's `lod1`.
+    let figure = built
+        .look
+        .as_ref()
+        .map(ocw_assets::figure::Figure::of)
+        .unwrap_or_default();
+    let (fitted, bike_list) = lib.bike(built.bike, &built.variants, figure, meshes);
     let bike_model: &Model = fitted
         .as_deref()
         .unwrap_or_else(|| ocw_assets::shipped::bike_model(built.bike));
@@ -1258,7 +1419,9 @@ fn spawn_avatar(
         Vec::new()
     };
     // Handles are cheap to clone; the copies free `lib` for the materials.
-    let rider_list = Meshes(lib.rider.0.clone());
+    // The figure's meshes with the face at its place of the slider (4S F2,
+    // F3).
+    let rider_list = lib.look_meshes(built.look.as_ref(), meshes);
     let bike_nodes_e = spawn_model(
         commands,
         sway,
@@ -1411,6 +1574,11 @@ fn spawn_avatar(
         },
         blink_seed: ocw_assets::blink::seed(id.0),
         lids_closed: 0.0,
+        locks: if ghost {
+            Vec::new()
+        } else {
+            hair_locks(rider_model, &rider_e, id.0)
+        },
     };
     commands.entity(root).insert(rig);
     // The status signs (spec §2.6): worn at the head, the phone in the
@@ -1585,6 +1753,52 @@ pub(crate) fn animate(
                 for lid in &rig.lids {
                     if let Ok(mut t) = transforms.get_mut(*lid) {
                         t.rotation = turn;
+                    }
+                }
+            }
+        }
+        // The ponytails and braids (4S F4): they swing near the camera
+        // and keep the still pose beyond (and far away, in the lod1).
+        if !rig.locks.is_empty() {
+            // (No camera: posed as near, like the pose above.)
+            let distance = eye.map_or(0.0, |e| e.distance(at.translation()));
+            let near = !far && ocw_assets::hair_swing::active(distance);
+            let wind = if avatar.is_local {
+                view.weather.as_ref().and_then(|w| w.rider_wind)
+            } else {
+                None
+            };
+            let gust = view.weather.as_ref().map_or(0.0, |w| w.gust);
+            let swing_in = ocw_assets::hair_swing::Input {
+                dt,
+                // (Others send no cadence: pedalling at a usual 85 rpm.)
+                cadence_rpm: input
+                    .cadence_rpm
+                    .map_or(if input.power_w > 20.0 { 85.0 } else { 0.0 }, |c| c as f32),
+                // The airflow: the speed and the headwind.
+                speed_mps: (input.speed_mps as f32 + wind.map_or(0.0, |w| w.head_mps as f32))
+                    .max(0.0),
+                // From the rider's right blows the lock left (+).
+                wind_side_mps: -wind.map_or(0.0, |w| w.cross_mps as f32),
+                gust,
+                gravity: Vec3::NEG_Y,
+                time_s: time_s as f32,
+            };
+            for lock in &mut rig.locks {
+                let turns = if near {
+                    lock.swing.step(&swing_in);
+                    lock.moving = true;
+                    lock.swing.rotations_at(lock.reach)
+                } else if lock.moving {
+                    lock.swing.rest();
+                    lock.moving = false;
+                    ocw_assets::hair_swing::still()
+                } else {
+                    continue;
+                };
+                for (e, q) in lock.joints.iter().zip(turns) {
+                    if let Ok(mut t) = transforms.get_mut(*e) {
+                        t.rotation = q;
                     }
                 }
             }
@@ -1826,6 +2040,59 @@ mod tests {
             let hue = Hsla::from(jersey_color(RiderId(id), false)).hue;
             assert!((150.0..=290.0).contains(&hue), "rider {id}: hue {hue}");
         }
+    }
+
+    /// 4S F5: every seeded look of the world's riders (bots, traffic,
+    /// show, photographers; female and male) is valid and its drawn rider
+    /// – the figure's model with the nodes the look hides left out and
+    /// one hand shape – stays within the rider budget (9,000 triangles).
+    #[test]
+    fn every_seeded_look_is_valid_and_within_the_budget() {
+        use ocw_core::looks::{self, Group};
+        let hands = ocw_assets::rider::hand::others(ocw_assets::rider::hand::HandShape::Relaxed);
+        let mut heaviest = 0;
+        let mut seen_women = 0;
+        for g in Group::ALL {
+            for i in 0..60 {
+                let c = looks::member(g, i);
+                assert_eq!(c, c.validated(), "{g:?} {i}");
+                let look = looks::wear(RiderLook::default(), c);
+                seen_women += usize::from(looks::reads_female(&c));
+                let model = ocw_assets::shipped::rider_model_of(&look);
+                let hidden: Vec<&str> = hidden_rider_nodes(Some(&look), &[])
+                    .into_iter()
+                    .chain(hands.iter().copied())
+                    .collect();
+                // A hidden node hides everything below it (a face shape's
+                // lines and jaw, a hair style's swing joints).
+                let drawn = |mut i: usize| loop {
+                    if hidden.contains(&model.nodes[i].name.as_str()) {
+                        break false;
+                    }
+                    match model.nodes[i].parent {
+                        Some(p) => i = p,
+                        None => break true,
+                    }
+                };
+                let tris: usize = (0..model.nodes.len())
+                    .filter(|&i| drawn(i))
+                    .map(|i| {
+                        model.nodes[i]
+                            .primitives
+                            .iter()
+                            .map(|p| p.triangles())
+                            .sum::<usize>()
+                    })
+                    .sum();
+                heaviest = heaviest.max(tris);
+                assert!(
+                    tris <= ocw_assets::manifest::MAX_TRIANGLES_RIDER,
+                    "{g:?} {i}: {tris} triangles ({c:?})"
+                );
+            }
+        }
+        assert_eq!(seen_women, 4 * 30);
+        println!("heaviest seeded look: {heaviest} triangles");
     }
 
     #[test]
@@ -2546,6 +2813,85 @@ mod tests {
         let level = (params.crank - std::f32::consts::FRAC_PI_2).abs() < 0.01
             || (params.crank - 3.0 * std::f32::consts::FRAC_PI_2).abs() < 0.01;
         assert!(level, "crank {}", params.crank);
+    }
+
+    /// The ponytails and braids swing (spec 14 Phase 4, 4S F4): a riding
+    /// rider's ponytail and two braids turn their joints, within the
+    /// swing's limits; short hair has no lock; far from the camera (beyond
+    /// 25 m) every lock is back in the still pose and stays there.
+    #[test]
+    fn the_ponytails_and_braids_swing_near_and_rest_far() {
+        use ocw_assets::hair_swing::{MAX_BACK, MAX_FORWARD, MAX_SIDE};
+        let mut view = view(vec![[0.0, 0.0, 0.0], [0.0, 0.0, -500.0]]);
+        let looks = [3u8, 17, 0];
+        for (k, hair) in looks.iter().enumerate() {
+            let mut r = rider(k as u32 + 1, ProfileId::Road, false);
+            r.power_w = 250.0;
+            r.state.speed = 9.0;
+            r.look = Some(RiderLook {
+                character: ocw_core::Character {
+                    hair: *hair,
+                    base: ocw_core::BaseBody::B,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            view.riders.push(r);
+        }
+        let mut app = app(view);
+        let ents = |app: &App| app.world().resource::<RiderEntities>().0.clone();
+        let mut most = [0.0f32; 3];
+        for _ in 0..120 {
+            app.update();
+            let e = ents(&app);
+            for k in 0..3 {
+                let rig = app
+                    .world()
+                    .get::<AvatarRig>(e[&RiderId(k as u32 + 1)])
+                    .unwrap();
+                for t in rig.hair_swing() {
+                    assert!(t.x <= MAX_BACK + 1e-4 && t.x >= -MAX_FORWARD - 1e-4, "{t}");
+                    assert!(t.y.abs() <= MAX_SIDE + 1e-4, "{t}");
+                    most[k] = most[k].max(t.length());
+                }
+            }
+        }
+        let e = ents(&app);
+        let locks = |app: &App, id: u32| {
+            app.world()
+                .get::<AvatarRig>(e[&RiderId(id)])
+                .unwrap()
+                .locks
+                .iter()
+                .map(|l| l.joints.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(locks(&app, 1).len(), 1, "one ponytail");
+        assert_eq!(locks(&app, 2).len(), 2, "two braids");
+        assert!(locks(&app, 3).is_empty(), "short hair");
+        assert!(most[0] > 0.05 && most[1] > 0.02, "they swing: {most:?}");
+        let turned = |app: &App| {
+            locks(app, 1)
+                .iter()
+                .flatten()
+                .map(|j| app.world().get::<Transform>(*j).unwrap().rotation)
+                .any(|q| q.angle_between(Quat::IDENTITY) > 1e-3)
+        };
+        assert!(turned(&app));
+        // Far away: back to the still pose.
+        app.world_mut().spawn((
+            Transform::from_xyz(0.0, 0.0, 400.0),
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 400.0)),
+            crate::camera::FollowCamera,
+        ));
+        for _ in 0..30 {
+            app.update();
+            let rig = app.world().get::<AvatarRig>(e[&RiderId(1)]).unwrap();
+            assert!(rig.hair_swing().iter().all(|t| *t == Vec2::ZERO) || !turned(&app));
+        }
+        assert!(!turned(&app), "the still pose far away");
+        let rig = app.world().get::<AvatarRig>(e[&RiderId(1)]).unwrap();
+        assert!(rig.hair_swing().iter().all(|t| *t == Vec2::ZERO));
     }
 
     /// The lips while heard speaking (spec 14 Phase 4 Q24 (a)): the lower

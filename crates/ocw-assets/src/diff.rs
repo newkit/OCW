@@ -465,6 +465,30 @@ fn same_corner(a: &Corner, b: &Corner, skip: Skip) -> bool {
 }
 
 fn same_primitive(p: &Primitive, q: &Primitive, skip: Skip) -> bool {
+    if p.targets.len() != q.targets.len() {
+        return false;
+    }
+    if !same_base(p, q, skip) {
+        return false;
+    }
+    // Morph targets (4S F3): each target applied alone draws the same
+    // (normals skipped: they follow the moved triangles, and re-indexed
+    // vertices smooth differently).
+    (0..p.targets.len()).all(|k| {
+        let mut w = vec![0.0; p.targets.len()];
+        w[k] = 1.0;
+        same_base(
+            &p.morphed(&w),
+            &q.morphed(&w),
+            Skip {
+                normals: true,
+                colours: skip.colours,
+            },
+        )
+    })
+}
+
+fn same_base(p: &Primitive, q: &Primitive, skip: Skip) -> bool {
     if p.indices.len() != q.indices.len()
         || p.normals.is_empty() != q.normals.is_empty()
         || p.colors.is_empty() != q.colors.is_empty()

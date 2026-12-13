@@ -770,6 +770,30 @@ message RiderLook {
   // 0xRRGGBB; absent: the glasses' own lens (the sport wrap's dark smoke,
   // the round frames' clear glass). The mirror lenses are drawn shiny.
   optional fixed32 lens_rgb = 38;
+  // The base body with the three feminine shapes (spec 14 Phase 4, 4S
+  // F2): 0 A, 1 B, 2 C, 3 B-athletic, 4 B-curvy; sent only for
+  // B-athletic and B-curvy, which `body_type` (22) carries as body B for
+  // older apps. Absent: `body_type`.
+  optional uint32 body_kind = 39;
+  // The kit's cut (4S F2): 0 auto (the women's cut on the feminine
+  // bodies), 1 standard, 2 women's; absent: auto.
+  optional uint32 kit_cut = 40;
+  // The face's female-to-male slider (4S F3): 0 the female end … 10 the
+  // male end; absent: 10 (every face as drawn before).
+  optional uint32 face_slider = 41;
+  // The make-up (4S F3): the lip colour (1 … 5, `LIP_MAKEUP`) and the
+  // eyeliner (1 … 4, `EYELINERS`); absent or 0: none.
+  optional uint32 lip_makeup = 42;
+  optional uint32 eyeliner = 43;
+  // The women's hair styles of 4S F4 (French braid … Long wavy, 21 …
+  // 28 of `HAIR_STYLES`): sent only for them, while `hair` (10) carries
+  // the nearest older style for older apps; absent: `hair` as is.
+  optional uint32 hair_style = 44;
+  // A fringe over the forehead, on any style (4S F4); absent: none.
+  optional bool fringe = 45;
+  // The hair tie's colour (4S F4: 1 … 7 of `HAIR_TIES`); absent or 0:
+  // the hair's own, darker.
+  optional uint32 hair_tie = 46;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

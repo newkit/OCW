@@ -47,6 +47,10 @@
 #                    route; Black Forest north: "Baden-Baden - Mummelsee",
 #                    south: "Freiburg - Schauinsland"; Tenerife: "Puerto de la
 #                    Cruz - Teide"; Andorra: "Ordino - Arcalís")
+#   OCW_KIOSK_SHOW_RIDER  the show rider's seeded look (`character --seeded N`,
+#                    4S F5; default by world: Black Forest 0, Tenerife 1,
+#                    Liechtenstein 2, Andorra 3 – 0/1 and 2/3 are a woman
+#                    and a man)
 #   OCW_KIOSK_ARGS   content of ocw-desktop.args (overrides the two above;
 #                    "" writes an empty file)
 #
@@ -82,6 +86,8 @@ data=${OCW_WORLD_DATA:-data}
 kiosk_world=${OCW_KIOSK_WORLD:-keep}
 case "$kiosk_world" in liechtenstein|blackforest|tenerife|andorra|keep) ;; *) echo "OCW_KIOSK_WORLD: liechtenstein, blackforest, tenerife or andorra" >&2; exit 2 ;; esac
 route_b64=$(printf '%s' "${OCW_KIOSK_ROUTE-}" | base64 -w0)
+show_rider=${OCW_KIOSK_SHOW_RIDER:-}
+case "$show_rider" in ''|*[!0-9]*) [ -z "$show_rider" ] || { echo "OCW_KIOSK_SHOW_RIDER: a number" >&2; exit 2; } ;; esac
 args_set=${OCW_KIOSK_ARGS+set}
 args_b64=$(printf '%s' "${OCW_KIOSK_ARGS-}" | base64 -w0)
 # A deploy is allowed on a machine disabled for building in the build
@@ -175,6 +181,14 @@ OCW_REMOTE_DEPLOY=1 scripts/remote.sh "$machine" run "
     else
       grep -v '^#' scripts/kiosk-show.args >> \"\$D/.args.tmp\"
     fi
+    # The show rider's seeded look (spec 14 Phase 4, 4S F5): one number per
+    # kiosk world, so marge's (Black Forest, 0) and leela's (Tenerife, 1) are
+    # one woman and one man (show riders pair up: 0/1, 2/3).
+    sr='$show_rider'
+    if [ -z \"\$sr\" ]; then
+      case \"\$kw\" in blackforest) sr=0 ;; tenerife) sr=1 ;; liechtenstein) sr=2 ;; *) sr=3 ;; esac
+    fi
+    printf '%s\\n' \"--cmd \\\"character --seeded \$sr\\\"\" >> \"\$D/.args.tmp\"
     [ -f \"\$D/kiosk-local.args\" ] && grep -v '^#' \"\$D/kiosk-local.args\" >> \"\$D/.args.tmp\"
   fi
   true

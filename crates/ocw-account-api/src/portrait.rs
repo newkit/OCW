@@ -60,6 +60,11 @@ pub const LOOK_KEYS: &[&str] = &[
     "facial_hair_color",
     "lens",
     "skin_tone",
+    "face_slider",
+    "lip_color",
+    "eyeliner",
+    "fringe",
+    "hair_tie",
     // The kit's colours.
     "jersey_color",
     "helmet_color",
@@ -75,6 +80,7 @@ pub const LOOK_KEYS: &[&str] = &[
     "helmet_pattern",
     "helmet_finish",
     "shoe_finish",
+    "kit_cut",
 ];
 
 /// 64-bit FNV-1a: a stable, dependency-free hash (a file name, not a

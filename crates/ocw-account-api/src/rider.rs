@@ -86,6 +86,11 @@ pub const PARTS: &[(&str, &[&str])] = &[
             "facial_hair_color",
             "lens",
             "skin_tone",
+            "face_slider",
+            "lip_color",
+            "eyeliner",
+            "fringe",
+            "hair_tie",
         ],
     ),
     (
@@ -98,6 +103,7 @@ pub const PARTS: &[(&str, &[&str])] = &[
             "helmet_pattern",
             "helmet_finish",
             "shoe_finish",
+            "kit_cut",
         ],
     ),
     (

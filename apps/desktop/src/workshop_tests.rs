@@ -1616,3 +1616,221 @@ fn signed_in_the_workshop_is_the_accounts() {
     assert!(label(&app).contains("local test wallet"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Opens the dressing room's tab named `slot` (any section) by clicks.
+fn open_slot(app: &mut App, slot: &str) {
+    let n = view(app).tabs.expect("the tabs").sections.len();
+    for s in 0..n {
+        app.world_mut()
+            .resource_mut::<WorkshopPointer>()
+            .0
+            .push(WorkshopPointerEvent::Section(s));
+        frames(app, 2);
+        let tabs = view(app).tabs.unwrap();
+        if let Some(i) = tabs.slots.iter().position(|t| t == slot) {
+            app.world_mut()
+                .resource_mut::<WorkshopPointer>()
+                .0
+                .push(WorkshopPointerEvent::Tab(i));
+            frames(app, 45);
+            return;
+        }
+    }
+    panic!("no tab {slot:?}");
+}
+
+/// The feminine bodies and the kit's cut in the dressing room (spec 14
+/// Phase 4, 4S F2, 4R): the base body's five tiles show pictures only (no
+/// words, 4N Q7); hovering a tile only previews it, a press applies it
+/// (and keeps it in the rider); the jersey designer's *Cut* row steps
+/// auto → standard → women's with clicks and Confirm applies it – on any
+/// body.
+#[test]
+fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
+    use ocw_core::{BaseBody, KitCut};
+    let mut app = app();
+    to_mirror(&mut app);
+    open_slot(&mut app, "Base body");
+    let p = view(&app).picker.expect("the base bodies");
+    assert_eq!(p.rows.len(), BaseBody::ALL.len());
+    assert!(
+        p.rows.iter().all(|r| r.left.is_empty()),
+        "pictures only: {:?}",
+        p.rows.iter().map(|r| &r.left).collect::<Vec<_>>()
+    );
+    let curvy = BaseBody::ALL
+        .iter()
+        .position(|b| *b == BaseBody::BCurvy)
+        .unwrap();
+    let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
+    // A hover previews only (4R).
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Row(curvy));
+    frames(&mut app, 3);
+    assert_eq!(
+        riding(&app).character.base,
+        BaseBody::A,
+        "a hover only previews"
+    );
+    // A press applies it.
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(curvy));
+    frames(&mut app, 3);
+    let look = riding(&app);
+    assert_eq!(look.character.base, BaseBody::BCurvy);
+    assert!(
+        ocw_assets::figure::Figure::of(&look).women_cut,
+        "the automatic cut on a feminine body is the women's"
+    );
+    // The cut in the jersey designer: back to body A first (any body may
+    // wear either cut).
+    run(&mut app, "character --body a");
+    open_slot(&mut app, "Jersey designer");
+    let p = view(&app).picker.expect("the jersey designer");
+    let cut = p
+        .rows
+        .iter()
+        .position(|r| r.left == "Cut")
+        .expect("the cut's row");
+    for _ in 0..2 {
+        app.world_mut()
+            .resource_mut::<WorkshopPointer>()
+            .0
+            .push(WorkshopPointerEvent::RowClick(cut));
+        frames(&mut app, 2);
+    }
+    assert_eq!(
+        riding(&app).design.cut,
+        KitCut::Auto,
+        "a draft until Confirm"
+    );
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    let look = riding(&app);
+    assert_eq!(look.design.cut, KitCut::Women);
+    assert_eq!(look.character.base, BaseBody::A);
+    assert!(ocw_assets::figure::Figure::of(&look).women_cut);
+}
+
+/// The face's female-to-male slider and the make-up in the dressing room
+/// (spec 14 Phase 4, 4S F3, 4R): the slider's eleven tiles start on the
+/// male end (today's face); arrows only move the preview, Enter applies;
+/// the lip colour's and the eyeliner's tiles (none first, then the
+/// colours) preview on a hover and apply on a press – kept in the rider.
+#[test]
+fn the_face_slider_and_the_makeup_are_chosen_by_a_press() {
+    use ocw_core::character::{EYELINERS, FACE_SLIDER_MALE, LIP_MAKEUP};
+    let mut app = app();
+    to_mirror(&mut app);
+    let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
+    assert_eq!(riding(&app).character.face_slider, FACE_SLIDER_MALE);
+    open_slot(&mut app, "Female to male");
+    let p = view(&app).picker.expect("the slider's tiles");
+    assert_eq!(p.rows.len(), usize::from(FACE_SLIDER_MALE) + 1);
+    for _ in 0..3 {
+        tap(&mut app, KeyCode::ArrowLeft);
+        frames(&mut app, 2);
+    }
+    assert_eq!(
+        riding(&app).character.face_slider,
+        FACE_SLIDER_MALE,
+        "arrows only preview"
+    );
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(riding(&app).character.face_slider, FACE_SLIDER_MALE - 3);
+    // The lip colour: a hover previews, a press applies.
+    open_slot(&mut app, "Lip colour");
+    let p = view(&app).picker.expect("the lip colours");
+    assert_eq!(p.rows.len(), LIP_MAKEUP.len() + 1);
+    let red = 1 + LIP_MAKEUP.iter().position(|(n, _)| *n == "Red").unwrap();
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Row(red));
+    frames(&mut app, 3);
+    assert_eq!(
+        riding(&app).character.lip_makeup,
+        0,
+        "a hover only previews"
+    );
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(red));
+    frames(&mut app, 3);
+    assert_eq!(riding(&app).character.lip_makeup, red as u8);
+    // The eyeliner.
+    open_slot(&mut app, "Eyeliner");
+    let p = view(&app).picker.expect("the eyeliners");
+    assert_eq!(p.rows.len(), EYELINERS.len() + 1);
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Row(2));
+    frames(&mut app, 3);
+    assert_eq!(riding(&app).character.eyeliner, 0, "a hover only previews");
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(2));
+    frames(&mut app, 3);
+    let c = riding(&app).character;
+    assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (7, red as u8, 2));
+    assert_eq!(c.liner_colour(), Some(EYELINERS[1].1));
+}
+
+/// The fringe, the hair tie and the F4 hair styles in the dressing room
+/// (spec 14 Phase 4, 4S F4, 4R): the hair's tiles hold all 29 styles; a
+/// hover on a style or a tie colour only previews, a press applies – kept
+/// in the rider; the fringe's two tiles switch it.
+#[test]
+fn the_f4_hair_the_fringe_and_the_hair_tie_are_chosen_by_a_press() {
+    use ocw_core::character::{HAIR_STYLES, HAIR_TIES};
+    let mut app = app();
+    to_mirror(&mut app);
+    let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
+    let before = riding(&app).character;
+    open_slot(&mut app, "Hair");
+    let p = view(&app).picker.expect("the hair styles");
+    assert_eq!(p.rows.len(), HAIR_STYLES.len());
+    let boxer = HAIR_STYLES
+        .iter()
+        .position(|s| *s == "Boxer braids")
+        .unwrap();
+    let pointer = |app: &mut App, e: WorkshopPointerEvent| {
+        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
+        frames(app, 3);
+    };
+    pointer(&mut app, WorkshopPointerEvent::Row(boxer));
+    assert_eq!(
+        riding(&app).character.hair,
+        before.hair,
+        "a hover only previews"
+    );
+    pointer(&mut app, WorkshopPointerEvent::RowClick(boxer));
+    assert_eq!(riding(&app).character.hair, boxer as u8);
+    // The hair tie: none of its own first (the hair's colour, darker).
+    open_slot(&mut app, "Hair tie");
+    let p = view(&app).picker.expect("the hair ties");
+    assert_eq!(p.rows.len(), HAIR_TIES.len());
+    let pink = HAIR_TIES.iter().position(|(n, _)| *n == "Pink").unwrap();
+    pointer(&mut app, WorkshopPointerEvent::Row(pink));
+    assert_eq!(riding(&app).character.hair_tie, 0, "a hover only previews");
+    pointer(&mut app, WorkshopPointerEvent::RowClick(pink));
+    assert_eq!(riding(&app).character.hair_tie, pink as u8);
+    // The fringe: off, then on by a press.
+    open_slot(&mut app, "Fringe");
+    let p = view(&app).picker.expect("the fringe's tiles");
+    assert_eq!(p.rows.len(), 2);
+    pointer(&mut app, WorkshopPointerEvent::Row(1));
+    assert!(!riding(&app).character.fringe, "a hover only previews");
+    pointer(&mut app, WorkshopPointerEvent::RowClick(1));
+    let c = riding(&app).character;
+    assert!(c.fringe);
+    assert_eq!((c.hair, c.hair_tie), (boxer as u8, pink as u8));
+}

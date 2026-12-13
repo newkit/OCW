@@ -543,7 +543,51 @@ impl Parts {
                     .map(|n| inv.transform_vector3(*n).normalize().to_array())
                     .collect(),
                 indices: shape.indices,
+                targets: Vec::new(),
             });
+        }
+    }
+
+    /// [`Parts::attach`] with one morph target (spec 14 Phase 4, 4S F3):
+    /// `target` is the same parts built for the target's end (the face's
+    /// female end) – the same slots with the same triangles, only moved;
+    /// each primitive gets the offsets to it in the node's frame. Panics
+    /// when a slot's triangles differ (a generator that changes the
+    /// triangles between the ends: the morph would tear).
+    pub fn attach_morph(self, target: &Parts, model: &mut Model, node: usize) {
+        let inv = model.world(node).inverse();
+        let first = model.nodes[node].primitives.len();
+        let slots: Vec<(&'static str, usize)> = self
+            .by_slot
+            .iter()
+            .filter(|(_, s)| !s.indices.is_empty())
+            .map(|(k, s)| (*k, s.positions.len()))
+            .collect();
+        for (slot, n) in &slots {
+            let t = target
+                .by_slot
+                .get(slot)
+                .unwrap_or_else(|| panic!("morph target without slot {slot}"));
+            assert!(
+                t.positions.len() == *n && t.indices == self.by_slot[slot].indices,
+                "morph target of slot {slot}: other triangles ({} vertices against {n})",
+                t.positions.len()
+            );
+        }
+        let offsets: Vec<Vec<[f32; 3]>> = slots
+            .iter()
+            .map(|(slot, _)| {
+                let (a, b) = (&self.by_slot[slot], &target.by_slot[slot]);
+                a.positions
+                    .iter()
+                    .zip(&b.positions)
+                    .map(|(p, q)| inv.transform_vector3(*q - *p).to_array())
+                    .collect()
+            })
+            .collect();
+        self.attach(model, node);
+        for (k, d) in offsets.into_iter().enumerate() {
+            model.nodes[node].primitives[first + k].targets = vec![d];
         }
     }
 }

@@ -39,10 +39,14 @@ pub enum Page {
     /// … face and age: the face shape (4N Q35), the appearance age, skin,
     /// eye colour, glasses.
     CharacterFace,
-    /// … hair: style, colour and *Grey hair with age* (off).
+    /// … hair: style, fringe, colour, hair tie (4S F4) and the page below.
     CharacterHair,
+    /// … hair with age: *Grey hair with age* and the hairline (4S F4).
+    CharacterHairAge,
     /// … facial hair: moustache, beard, their colour.
     CharacterFacialHair,
+    /// … eyes and make-up: eye colour, lip colour, eyeliner (4S F3).
+    CharacterMakeup,
     /// One attribute's choices as tiles (4N *Visual editor*): a grid, the
     /// focused tile shown on the rider at once, Confirm applies it.
     CharacterPick(super::character::Attr),
@@ -344,7 +348,9 @@ impl Page {
             Self::CharacterBody => "Character: body",
             Self::CharacterFace => "Character: face and age",
             Self::CharacterHair => "Character: hair",
+            Self::CharacterHairAge => "Character: hair with age",
             Self::CharacterFacialHair => "Character: facial hair",
+            Self::CharacterMakeup => "Character: eyes and make-up",
             Self::CharacterPick(a) => a.title(),
             Self::WorldHome => "World",
             Self::Worlds => "Change world",
@@ -494,7 +500,7 @@ impl Page {
             // The month grid moves by its own rules (`calendar::navigate`).
             Self::Calendar(_) => Some(super::calendar::COLUMNS),
             // The character editor's tiles (spec §14 Phase 4, 4N).
-            Self::CharacterPick(_) => Some(super::character::TILE_COLUMNS),
+            Self::CharacterPick(a) => Some(a.columns()),
             _ => None,
         }
     }
@@ -594,7 +600,9 @@ impl Page {
             Self::CharacterBody
             | Self::CharacterFace
             | Self::CharacterHair
-            | Self::CharacterFacialHair => Some(Self::Character),
+            | Self::CharacterFacialHair
+            | Self::CharacterMakeup => Some(Self::Character),
+            Self::CharacterHairAge => Some(Self::CharacterHair),
             Self::CharacterPick(a) => Some(a.page()),
             Self::World(_) => Some(Self::Worlds),
             Self::WorldRoutes(i) | Self::WorldParts(i) => Some(Self::World(i)),
@@ -660,18 +668,18 @@ impl Page {
             Self::Riders => &[
                 "Your local riders (kept in ocw.toml): weight, height, FTP. Ride locally rides the one chosen in the Workshop.",
             ],
-            Self::Character => &[
-                "Who you are on the road: free, for everyone, and never physics (the weight stays the profile's).",
-            ],
+            Self::Character => &["Who you are on the road: a look only, never physics."],
             Self::CharacterBody => {
                 &["Any shape; Match my weight picks the one your weight and height suggest."]
             }
             Self::Rider(_) => &["Changes apply from the next start (Restart)."],
             Self::CharacterFace => &["Age shows on face, body, skin and hair."],
             Self::CharacterHair => &["Every style fits under every helmet."],
+            Self::CharacterHairAge => &["By age: the hairline your age and body propose."],
             Self::CharacterFacialHair => {
                 &["The colour follows your hair (greying too) or is its own."]
             }
+            Self::CharacterMakeup => &["Make-up is a look only, off by default."],
             Self::CharacterPick(_) => &["Confirm keeps the focused one."],
             Self::Trainer => &[super::devices::TRAINER_NOTE],
             Self::Strava => &[
@@ -2056,7 +2064,9 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::CharacterBody
         | Page::CharacterFace
         | Page::CharacterHair
+        | Page::CharacterHairAge
         | Page::CharacterFacialHair
+        | Page::CharacterMakeup
         | Page::CharacterPick(_) => super::character::rows(page, &riders.active()),
     }
 }

@@ -209,7 +209,22 @@ fn merge_by_material(prims: Vec<Primitive>) -> Vec<Primitive> {
             material: mat,
             ..Default::default()
         };
+        // Morph targets (4S F3): as many as the most of the merged ones
+        // have, zero offsets where one has fewer.
+        let n_targets = prims
+            .iter()
+            .filter(|p| p.material == mat)
+            .map(|p| p.targets.len())
+            .max()
+            .unwrap_or(0);
+        q.targets = vec![Vec::new(); n_targets];
         for p in prims.iter().filter(|p| p.material == mat) {
+            for (k, t) in q.targets.iter_mut().enumerate() {
+                match p.targets.get(k).filter(|t| t.len() == p.positions.len()) {
+                    Some(d) => t.extend_from_slice(d),
+                    None => t.extend(std::iter::repeat_n([0.0; 3], p.positions.len())),
+                }
+            }
             let base = q.positions.len() as u32;
             q.positions.extend_from_slice(&p.positions);
             q.normals.extend_from_slice(&p.normals);

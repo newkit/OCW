@@ -308,12 +308,19 @@ impl RiderRig {
     /// The rig of the model drawn for the character `c` (spec §14 Phase
     /// 4, 4N): the hip joints as wide as its seat
     /// ([`crate::rider::node_translation`]; bug 2026-11-19), so the legs
-    /// reach the pedals from where they are drawn. The shoulders keep the
-    /// rest rig's (the hands find the bar from either).
+    /// reach the pedals from where they are drawn. The shoulders follow
+    /// the base body's width (4S F2; the build's girth they leave to the
+    /// rest rig: the hands find the bar from either). Body A's rig is
+    /// the rest rig's but for the build's hips, as before.
     pub fn for_body(&self, c: &ocw_core::Character) -> Self {
         let g = crate::rider::girth_of(nodes::TORSO, c);
+        let p = crate::figure::proportions(c.validated().base);
+        let k = p.shoulder_joints();
         Self {
-            hips: self.hips.map(|h| Vec3::new(h.x * g.x, h.y, h.z)),
+            hips: self
+                .hips
+                .map(|h| Vec3::new(h.x * g.x * p.hip_joints(), h.y, h.z)),
+            shoulders: self.shoulders.map(|s| Vec3::new(s.x * k, s.y, s.z)),
             ..*self
         }
     }
@@ -2599,6 +2606,25 @@ mod hand_tests {
     use ocw_core::ProfileId;
 
     /// The near rider posed with `p` at body scale `scale` (bike frame).
+    /// [`posed`] with the joints spread for the base body of `c` (4S F2:
+    /// the shoulders and hips as [`RiderRig::for_body`] has them).
+    fn posed_for(m: &Model, p: &Pose, scale: f32, c: &ocw_core::Character) -> Model {
+        let mut m = m.clone();
+        let f = crate::figure::proportions(c.validated().base);
+        let g = crate::rider::girth_of(nodes::TORSO, c);
+        for (names, k) in [
+            (nodes::UPPER_ARM, f.shoulder_joints()),
+            (nodes::THIGH, f.hip_joints() * g.x),
+        ] {
+            for n in names {
+                if let Some(i) = m.node(n) {
+                    m.nodes[i].translation.x *= k;
+                }
+            }
+        }
+        posed(&m, p, scale)
+    }
+
     fn posed(m: &Model, p: &Pose, scale: f32) -> Model {
         let mut m = m.clone();
         p.apply(&mut m);
@@ -3461,7 +3487,7 @@ mod hand_tests {
                         let body = BodyFit::new(&rig0.for_body(&c), &bike, scale);
                         for (name, params) in &positions {
                             let p = pose(&body.rider, &body.bike, &body.fit, params);
-                            let m = posed(&near, &p, scale);
+                            let m = posed_for(&near, &p, scale, &c);
                             let what =
                                 format!("{profile:?} {name} {base:?} {shape:?} {height_cm} cm");
                             for side in 0..2 {

@@ -62,6 +62,64 @@ impl Finish {
     }
 }
 
+/// The kit's cut (spec 14 Phase 4, 4S F2): the standard cut or the
+/// women's cut – a jersey that follows the waist and bib shorts with
+/// women's straps. A kit option every rider may choose on every body;
+/// *Auto* (the default) is the women's cut on the three feminine bodies
+/// and the standard cut on A and C. Looks only, never physics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum KitCut {
+    /// The women's cut on a feminine body, else the standard one.
+    #[default]
+    Auto,
+    Standard,
+    Women,
+}
+
+impl KitCut {
+    pub const ALL: [KitCut; 3] = [KitCut::Auto, KitCut::Standard, KitCut::Women];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Standard => "standard",
+            Self::Women => "women",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Standard => "Standard cut",
+            Self::Women => "Women's cut",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim().to_ascii_lowercase();
+        let s = s.trim_end_matches(" cut").trim_end_matches("'s");
+        Self::ALL.into_iter().find(|c| c.id() == s)
+    }
+
+    pub fn wire(self) -> u32 {
+        self as u32
+    }
+
+    /// Unknown numbers are *Auto*.
+    pub fn from_wire(n: u32) -> Self {
+        Self::ALL.get(n as usize).copied().unwrap_or_default()
+    }
+
+    /// Whether the kit is drawn in the women's cut on `base`.
+    pub fn women_on(self, base: crate::BaseBody) -> bool {
+        match self {
+            Self::Auto => base.is_feminine(),
+            Self::Standard => false,
+            Self::Women => true,
+        }
+    }
+}
+
 /// The kit design of a look (spec §14 Phase 8 T6). The pattern itself
 /// and the first (jersey) and helmet colours are [`RiderLook`]'s
 /// `pattern`, `jersey` and `helmet`; the default is the plain kit of the
@@ -86,6 +144,8 @@ pub struct KitDesign {
     pub gloves: Option<Rgb>,
     pub helmet_finish: Finish,
     pub shoe_finish: Finish,
+    /// The cut of jersey and bib shorts (4S F2).
+    pub cut: KitCut,
 }
 
 impl KitDesign {
@@ -141,6 +201,9 @@ impl KitDesign {
             d.helmet_finish.id(),
             d.shoe_finish.id()
         ));
+        if d.cut != KitCut::Auto {
+            parts.push(format!("{} cut", d.cut.id()));
+        }
         parts.join(", ")
     }
 }
@@ -542,6 +605,32 @@ pub fn torso_shares(pattern: KitPattern, three: bool) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The kit's cut (4S F2): ids, names and wire round-trip; *Auto* is
+    /// the women's cut on the three feminine bodies only; every rider may
+    /// choose either cut on every body.
+    #[test]
+    fn the_cut_is_a_choice_for_every_body() {
+        use crate::BaseBody;
+        for c in KitCut::ALL {
+            assert_eq!(KitCut::parse(c.id()), Some(c));
+            assert_eq!(KitCut::parse(c.name()), Some(c));
+            assert_eq!(KitCut::from_wire(c.wire()), c);
+        }
+        assert_eq!(KitCut::from_wire(9), KitCut::Auto);
+        assert_eq!(KitDesign::default().cut, KitCut::Auto);
+        for b in BaseBody::ALL {
+            assert_eq!(KitCut::Auto.women_on(b), b.is_feminine(), "{b:?}");
+            assert!(KitCut::Women.women_on(b));
+            assert!(!KitCut::Standard.women_on(b));
+        }
+        let d = KitDesign {
+            cut: KitCut::Women,
+            ..KitDesign::default()
+        };
+        assert!(d.summary().ends_with("women cut"), "{}", d.summary());
+        assert!(!KitDesign::default().summary().contains("cut"));
+    }
 
     #[test]
     fn finishes_and_validation() {

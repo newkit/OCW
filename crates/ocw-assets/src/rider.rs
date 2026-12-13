@@ -121,6 +121,18 @@ pub mod opt {
     pub const HAIR_BUN_LOW: &str = "hair_bun_low";
     pub const HAIR_LOCS: &str = "hair_locs";
     pub const HAIR_ROWS: &str = "hair_cornrows";
+    // The women's styles of 4S F4.
+    pub const HAIR_FRENCH_BRAID: &str = "hair_french_braid";
+    pub const HAIR_BOXER_BRAIDS: &str = "hair_boxer_braids";
+    pub const HAIR_BUN_MESSY: &str = "hair_bun_messy";
+    pub const HAIR_BUN_BRAIDED: &str = "hair_bun_braided";
+    pub const HAIR_HALF_UP: &str = "hair_half_up";
+    pub const HAIR_BOB: &str = "hair_bob";
+    pub const HAIR_BOB_LONG: &str = "hair_bob_long";
+    pub const HAIR_LONG_WAVY: &str = "hair_long_wavy";
+    /// The fringe (4S F4): an extra on any style, its own piece.
+    pub const HAIR_FRINGE: &str = "hair_fringe";
+    pub const HAIR_FRINGE_BARE: &str = "hair_fringe_bare";
     /// The moustaches of `ocw_core::character::MOUSTACHES` after "None"
     /// (4N N6; paint slot `facial_hair`).
     pub const MOUSTACHE: [&str; 5] = [
@@ -140,9 +152,16 @@ pub mod opt {
         "beard_chin_strap",
         "beard_long",
     ];
-    /// The base bodies' shoulders (A, B, C; 4N N2) and chests (B, C).
-    pub const SHOULDERS: [&str; 3] = ["shoulders_a", "shoulders_b", "shoulders_c"];
-    pub const CHEST: [&str; 2] = ["chest_b", "chest_c"];
+    /// The base bodies' shoulders (in `ocw_core::BaseBody::ALL`'s order:
+    /// A, B, B-athletic, B-curvy, C; 4N N2, 4S F2; the chests are the
+    /// torso's own shape since 2026-12-13).
+    pub const SHOULDERS: [&str; 5] = [
+        "shoulders_a",
+        "shoulders_b",
+        "shoulders_b_athletic",
+        "shoulders_b_curvy",
+        "shoulders_c",
+    ];
     /// The face's lines with the age (light, deeper) and the softer jaw
     /// (4N N3, Q12; paint slots `skin_line`, `skin`).
     pub const FACE_LINES: [&str; 2] = ["face_lines_light", "face_lines_deep"];
@@ -1061,16 +1080,16 @@ pub fn optional() -> Vec<&'static str> {
         .chain(crate::hair::PIECES.iter().copied())
         // Every face shape's face, lines, jaw and facial hair (4N Q35).
         .chain(all_face_nodes().flat_map(|f| {
-            [f.features, f.jaw]
+            [f.features, f.jaw, f.liner]
                 .into_iter()
                 .chain(f.lines)
                 .chain(f.beards)
                 .chain(f.moustaches)
         }))
         .chain(opt::SHOULDERS)
-        .chain(opt::CHEST)
         .chain(opt::HIP_NUMBER)
         .chain(HAIR_BARE.iter().map(|(_, b)| *b))
+        .chain([opt::HAIR_FRINGE, opt::HAIR_FRINGE_BARE])
         .collect();
     v.sort_unstable();
     v.dedup();
@@ -1091,7 +1110,7 @@ pub const HELMET_HIDDEN: &str = "helmet-hidden";
 
 /// Every hair piece and its bare-head shape (not pressed under a helmet:
 /// its full volume; `crate::hair`, [`crate::hair::Fit::Bare`]).
-pub const HAIR_BARE: [(&str, &str); 20] = [
+pub const HAIR_BARE: [(&str, &str); 28] = [
     (opt::HAIR_CAP, "hair_cap_bare"),
     (opt::HAIR_BUZZ, "hair_buzz_bare"),
     (opt::HAIR_LONG, "hair_long_bare"),
@@ -1112,6 +1131,14 @@ pub const HAIR_BARE: [(&str, &str); 20] = [
     (opt::HAIR_BUN_LOW, "hair_bun_low_bare"),
     (opt::HAIR_LOCS, "hair_locs_bare"),
     (opt::HAIR_ROWS, "hair_cornrows_bare"),
+    (opt::HAIR_FRENCH_BRAID, "hair_french_braid_bare"),
+    (opt::HAIR_BOXER_BRAIDS, "hair_boxer_braids_bare"),
+    (opt::HAIR_BUN_MESSY, "hair_bun_messy_bare"),
+    (opt::HAIR_BUN_BRAIDED, "hair_bun_braided_bare"),
+    (opt::HAIR_HALF_UP, "hair_half_up_bare"),
+    (opt::HAIR_BOB, "hair_bob_bare"),
+    (opt::HAIR_BOB_LONG, "hair_bob_long_bare"),
+    (opt::HAIR_LONG_WAVY, "hair_long_wavy_bare"),
 ];
 
 /// The bare-head shape of hair piece `piece`.
@@ -1180,6 +1207,14 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     } else {
         out.extend(hair_nodes(c.hair));
     }
+    // The fringe on any style (4S F4); not on a bald head.
+    if c.fringe && !hair_nodes(c.hair).is_empty() {
+        out.push(if bare {
+            opt::HAIR_FRINGE_BARE
+        } else {
+            opt::HAIR_FRINGE
+        });
+    }
     // The face's shape (4N Q35 (b)), its facial hair (N6) and the age's
     // face (N3).
     let face = face_nodes(c.face);
@@ -1198,18 +1233,13 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     if c.age.soft_jaw() {
         out.push(face.jaw);
     }
-    // The base body's shoulders and chest (N2).
-    use ocw_core::BaseBody;
-    out.push(match c.base {
-        BaseBody::A => opt::SHOULDERS[0],
-        BaseBody::B => opt::SHOULDERS[1],
-        BaseBody::C => opt::SHOULDERS[2],
-    });
-    match c.base {
-        BaseBody::A => {}
-        BaseBody::B => out.push(opt::CHEST[0]),
-        BaseBody::C => out.push(opt::CHEST[1]),
+    // The eyeliner of the make-up (4S F3).
+    if c.eyeliner > 0 {
+        out.push(face.liner);
     }
+    // The base body's shoulders (N2, 4S F2; the chest is the torso's
+    // own shape, `crate::figure::Chest`).
+    out.push(shoulders_node(c.base));
     if out.contains(&HELMET_AERO) {
         out.retain(|n| *n != CAP);
     } else {
@@ -1220,6 +1250,15 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
         });
     }
     out
+}
+
+/// The shoulders' caps of base body `b` (4N N2, 4S F2).
+pub fn shoulders_node(b: ocw_core::BaseBody) -> &'static str {
+    let k = ocw_core::BaseBody::ALL
+        .iter()
+        .position(|x| *x == b)
+        .unwrap_or(0);
+    opt::SHOULDERS[k]
 }
 
 /// The look of the shipped model and of the far LOD: the base kit and
@@ -1277,6 +1316,11 @@ pub const GIRTH_NODES: [&str; 10] = [
 ];
 
 /// The nearest rig node at or above node `i`.
+pub(crate) fn rig_node(m: &Model, i: usize) -> Option<usize> {
+    rig_of(m, i)
+}
+
+/// The nearest rig node at or above node `i`.
 fn rig_of(m: &Model, i: usize) -> Option<usize> {
     let mut at = Some(i);
     while let Some(n) = at {
@@ -1288,43 +1332,39 @@ fn rig_of(m: &Model, i: usize) -> Option<usize> {
     None
 }
 
-/// The girth of rig node `name` for the character `c` (spec 4C, 4N):
-/// x and z of its meshes (the limbs hang along −y at rest). The shape's
-/// torso girth on the torso and pelvis (the same on both: the jersey
-/// over the bib), wider for body B's hips, deeper with the age; the
-/// shape's limb girth on the limbs, the base body's on the thighs (hips)
-/// and upper arms (shoulders); 1 on the head, hands and feet.
+/// The girth of rig node `name` for the character `c` (spec 4C, 4N,
+/// 4S F2): x and z of its meshes (the limbs hang along −y at rest). The
+/// shape's torso girth on the torso and pelvis (the same on both: the
+/// jersey over the bib), deeper with the age – the base body's outline
+/// (waist, hips, shoulders) is its figure's ([`crate::figure`]); the
+/// shape's limb girth times the base body's on the limbs; the base body's
+/// neck, hands and feet (all three axes); 1 on the head.
 pub fn girth_of(name: &str, c: &ocw_core::Character) -> Vec3 {
-    use ocw_core::BaseBody;
     let c = c.validated();
     let (torso, limbs) = c.shape.girth();
     let (middle, muscle) = c.age.body();
-    // Body A is today's model (W4); B has wider hips and narrower arms,
-    // C is in between.
-    let hips = match c.base {
-        BaseBody::A => 1.0,
-        BaseBody::B => 1.03,
-        BaseBody::C => 1.015,
-    };
-    let (thigh, arm) = match c.base {
-        BaseBody::A => (1.0, 1.0),
-        BaseBody::B => (1.07, 0.94),
-        BaseBody::C => (1.035, 0.97),
-    };
+    let p = crate::figure::proportions(c.base);
     let l = limbs * muscle;
     if name == NECK {
         // The neck follows part of the torso's girth (bug 2026-11-28).
-        let k = 1.0 + neck::GIRTH_SHARE * (torso - 1.0);
+        let k = (1.0 + neck::GIRTH_SHARE * (torso - 1.0)) * p.neck;
         return Vec3::new(k, 1.0, k);
     }
+    let limb = |k: f32| Vec3::new(l * k, 1.0, l * k);
     if name == PELVIS || name == TORSO {
-        Vec3::new(torso * hips, 1.0, torso * middle)
+        Vec3::new(torso, 1.0, torso * middle)
     } else if THIGH.contains(&name) {
-        Vec3::new(l * thigh, 1.0, l * thigh)
+        limb(p.thigh)
+    } else if SHIN.contains(&name) {
+        limb(p.shin)
     } else if UPPER_ARM.contains(&name) {
-        Vec3::new(l * arm, 1.0, l * arm)
-    } else if GIRTH_NODES.contains(&name) {
-        Vec3::new(l, 1.0, l)
+        limb(p.upper_arm)
+    } else if FOREARM.contains(&name) {
+        limb(p.forearm)
+    } else if HAND.contains(&name) {
+        Vec3::splat(p.hands)
+    } else if FOOT.contains(&name) {
+        Vec3::splat(p.feet)
     } else {
         Vec3::ONE
     }
@@ -1345,6 +1385,15 @@ pub fn girth_centre(m: &Model, i: usize) -> Vec3 {
         return Vec3::ZERO;
     };
     let name = m.nodes[r].name.as_str();
+    // Hands about the grip (they stay on the bar), feet about the cleat
+    // (on the pedal; 4S F2: smaller hands and feet).
+    let end = if HAND.contains(&name) {
+        Some(GRIP)
+    } else if FOOT.contains(&name) {
+        Some(CLEAT)
+    } else {
+        None
+    };
     let at = if name == PELVIS || name == TORSO {
         // The pivot in the pelvis's frame.
         let pelvis = if name == PELVIS {
@@ -1353,6 +1402,11 @@ pub fn girth_centre(m: &Model, i: usize) -> Vec3 {
             m.nodes[r].parent.unwrap_or(r)
         };
         m.world(pelvis).transform_point3(v(body::TORSO_PIVOT))
+    } else if let Some(k) = end.and_then(|e| {
+        (0..m.nodes.len())
+            .find(|&k| m.nodes[k].parent == Some(r) && e.contains(&m.nodes[k].name.as_str()))
+    }) {
+        m.world(k).transform_point3(Vec3::ZERO)
     } else {
         m.world(r).transform_point3(Vec3::ZERO)
     };
@@ -1371,6 +1425,27 @@ pub fn girth_centre(m: &Model, i: usize) -> Vec3 {
 /// inside it). The pose's rig follows ([`crate::pose::RiderRig::for_body`]),
 /// so the feet stay on the pedals.
 pub fn node_translation(m: &Model, i: usize, c: &ocw_core::Character) -> Vec3 {
+    let t = node_translation_girth(m, i, c);
+    let name = m.nodes[i].name.as_str();
+    // The base body's shoulders and hips (4N N2, 4S F2).
+    let p = crate::figure::proportions(c.validated().base);
+    if UPPER_ARM.contains(&name) {
+        Vec3::new(t.x * p.shoulder_joints(), t.y, t.z)
+    } else if THIGH.contains(&name) {
+        Vec3::new(t.x * p.hip_joints(), t.y, t.z)
+    } else {
+        t
+    }
+}
+
+/// [`node_translation`] with the build's girth only, without the base
+/// body's spread of shoulders and hips: the frame of the unshaped model,
+/// in which the layer checks (`crate::clothing`, `crate::hips`) compare
+/// the bib, the seat and the thighs – the figure's outline
+/// ([`crate::figure::warp`]) scales the seat by the hips' factor just as
+/// the spread moves the hip joints, so what holds there holds for every
+/// base body.
+pub fn node_translation_girth(m: &Model, i: usize, c: &ocw_core::Character) -> Vec3 {
     let node = &m.nodes[i];
     let name = node.name.as_str();
     if !UPPER_ARM.contains(&name) && !THIGH.contains(&name) {
@@ -1397,11 +1472,74 @@ pub fn girth_transform(m: &Model, i: usize, c: &ocw_core::Character) -> (Vec3, V
 
 /// Adds node `name` under `parent` (at the parent's origin) with the
 /// shapes `f` builds (rest-pose model coordinates).
+/// The node of hair piece `k` (`crate::hair::PIECES`) worn with `fit`:
+/// near, what sits on the head in the node and each swinging lock as a
+/// chain of joint nodes below it ([`swing_node`]); far, the first
+/// generated shapes.
+#[allow(clippy::too_many_arguments)]
+fn hair_node(
+    m: &mut Model,
+    name: &str,
+    head: usize,
+    hi: bool,
+    fit: crate::hair::Fit,
+    k: usize,
+    skull: Vec3,
+    detail: Detail,
+) {
+    if !hi {
+        opt_node(m, name, head, |p| {
+            crate::hair::far::piece(p, k, skull, detail, fit == crate::hair::Fit::Bare)
+        });
+        return;
+    }
+    let piece = &crate::hair::pieces()[usize::from(fit == crate::hair::Fit::Bare)][k];
+    let node = opt_node(m, name, head, |p| *p = piece.parts.clone());
+    for (c, chain) in piece.chains.iter().enumerate() {
+        let mut parent = node;
+        for (j, (joint, seg)) in chain.joints.iter().zip(&chain.segments).enumerate() {
+            let local = m.world(parent).inverse().transform_point3(*joint);
+            let i = m.add(Node::new(&swing_node(name, c, j), Some(parent), local));
+            seg.clone().attach(m, i);
+            parent = i;
+        }
+    }
+}
+
+/// The name of joint `j` of swinging lock `c` of hair piece `piece` (4S
+/// F4): `hair_tail_sw0_1`; each joint is the child of the one before,
+/// the first of the piece's node.
+pub fn swing_node(piece: &str, c: usize, j: usize) -> String {
+    format!("{piece}_sw{c}_{j}")
+}
+
+/// The swinging locks of a hair piece's node in `m` (4S F4): per lock its
+/// joints' node indices from the root down (empty: nothing swings; the
+/// far model and the styles without a tail or a braid).
+pub fn swing_chains(m: &Model, piece: &str) -> Vec<Vec<usize>> {
+    (0..)
+        .map(|c| {
+            (0..crate::hair::SWING_SEGMENTS)
+                .map_while(|j| m.node(&swing_node(piece, c, j)))
+                .collect::<Vec<_>>()
+        })
+        .take_while(|v: &Vec<usize>| !v.is_empty())
+        .collect()
+}
+
 fn opt_node(m: &mut Model, name: &str, parent: usize, f: impl FnOnce(&mut Parts)) -> usize {
     let i = m.add(Node::new(name, Some(parent), Vec3::ZERO));
     let mut p = Parts::new();
     f(&mut p);
     p.attach(m, i);
+    i
+}
+
+/// [`opt_node`] holding `parts` with `target` as its morph target (the
+/// face's female end, 4S F3).
+fn morph_node(m: &mut Model, name: &str, parent: usize, parts: &Parts, target: &Parts) -> usize {
+    let i = m.add(Node::new(name, Some(parent), Vec3::ZERO));
+    parts.clone().attach_morph(target, m, i);
     i
 }
 
@@ -1614,6 +1752,96 @@ pub fn jersey_sides(detail: Detail) -> u32 {
         Detail::High => detail.sides() + 4,
         Detail::Low => detail.sides() + 6,
     }
+}
+
+/// The rows of the near jersey's shell over the chest between its rings
+/// (m above the torso's pivot; 4S F2 *The chest*): on the straight edges
+/// between the rings, so body A's shell is the same, and the chest of the
+/// feminine bodies ([`crate::figure::warp`]) has the loops to be round –
+/// 2 cm apart from the fullest point to the top edge, where it bends most.
+pub const JERSEY_CHEST_ROWS: [f32; 7] = [0.20, 0.25, 0.28, 0.32, 0.34, 0.36, 0.38];
+
+/// The heights (m above the torso's pivot) of the zip's points: the
+/// jersey's rows, so the zip follows the chest's arc.
+pub const ZIP_ROWS: [f32; 11] = [
+    0.42, 0.38, 0.36, 0.34, 0.32, 0.30, 0.28, 0.25, 0.20, 0.14, 0.05,
+];
+
+/// The zip's half width and how far it lies in front of the jersey (m).
+pub const ZIP_HALF_WIDTH: f32 = 0.003;
+pub const ZIP_OUT: f32 = 0.0015;
+
+/// The jersey's torso shell from the hem to the shoulders' ring as
+/// vertices and outward triangles: columns up the body, each with its
+/// rows. The far one is the loft of [`JERSEY_SHELL`]; the near one's
+/// front from 30° to 150° has four more columns (the middles of the
+/// front's edges) and the rows of [`JERSEY_CHEST_ROWS`] too, the strips
+/// between a front and a side column joined without gaps. Every added
+/// point lies on the faceted shell, so body A's shape is unchanged.
+pub fn jersey_body(detail: Detail) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let sides = jersey_sides(detail);
+    let rings = jersey_rings();
+    let pivot = v(body::TORSO_PIVOT);
+    let n = sides as f32;
+    let corner = |k: u32, h: f32, ring: Option<usize>| -> Vec3 {
+        let k = k % sides;
+        match ring {
+            Some(i) => {
+                let a = k as f32 / n * std::f32::consts::TAU;
+                let r = &rings[i];
+                r.centre + r.u * a.cos() + r.v * a.sin()
+            }
+            None => shell_corner(sides, k, pivot.y + h, 0.0).expect("below the shoulders"),
+        }
+    };
+    let coarse: Vec<(f32, Option<usize>)> = JERSEY_SHELL
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r[0], Some(i)))
+        .collect();
+    let mut fine = coarse.clone();
+    fine.extend(JERSEY_CHEST_ROWS.iter().map(|h| (*h, None)));
+    fine.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The columns: (corner, half step to the next corner?, rows).
+    let near = detail == Detail::High;
+    let in_front = |t: f32| near && (1.0 / 12.0 - 1e-4..=5.0 / 12.0 + 1e-4).contains(&t);
+    let mut columns: Vec<Vec<(f32, Vec3)>> = Vec::new();
+    for k in 0..sides {
+        let t = k as f32 / n;
+        let rows = if in_front(t) { &fine } else { &coarse };
+        columns.push(rows.iter().map(|(h, r)| (*h, corner(k, *h, *r))).collect());
+        if in_front(t) && in_front((k + 1) as f32 / n) {
+            columns.push(
+                fine.iter()
+                    .map(|(h, r)| (*h, (corner(k, *h, *r) + corner(k + 1, *h, *r)) * 0.5))
+                    .collect(),
+            );
+        }
+    }
+    let mut verts = Vec::new();
+    let mut starts = Vec::new();
+    for c in &columns {
+        starts.push(verts.len() as u32);
+        verts.extend(c.iter().map(|(_, p)| *p));
+    }
+    let mut tris = Vec::new();
+    let count = columns.len();
+    for j in 0..count {
+        let (l, r) = (&columns[j], &columns[(j + 1) % count]);
+        let (sl, sr) = (starts[j], starts[(j + 1) % count]);
+        let (mut i, mut k) = (0usize, 0usize);
+        while i + 1 < l.len() || k + 1 < r.len() {
+            let left = k + 1 >= r.len() || (i + 1 < l.len() && l[i + 1].0 <= r[k + 1].0);
+            if left {
+                tris.push([sl + i as u32, sr + k as u32, sl + i as u32 + 1]);
+                i += 1;
+            } else {
+                tris.push([sl + i as u32, sr + k as u32, sr + k as u32 + 1]);
+                k += 1;
+            }
+        }
+    }
+    (verts, tris)
 }
 
 /// Corner `k` (of `sides`, at angle `k / sides · 2π`: 0 the rider's
@@ -1902,26 +2130,32 @@ fn hair_and_face(m: &mut Model, head: usize, skull: Vec3, detail: Detail) {
     // `crate::faces`): the shapes above are the far model's. Every face
     // shape has its own (4N Q35 (b)): Classic's in the nodes above, the
     // others' in nodes of their own on the head.
+    // Each with the face's female end as its morph target (4S F3), so
+    // it fits the face at every place of the slider.
     if hi {
-        let set = crate::faces::set();
-        let mut put = |name: &str, parts: &Parts| {
+        let (set, target) = (crate::faces::set(), crate::faces::target(0));
+        let mut put = |name: &str, parts: &Parts, to: &Parts| {
             let i = m.node(name).expect("an optional node");
             m.nodes[i].primitives.clear();
-            parts.clone().attach(m, i);
+            parts.clone().attach_morph(to, m, i);
         };
         for (k, name) in opt::MOUSTACHE.iter().enumerate() {
-            put(name, &set.moustaches[k]);
+            put(name, &set.moustaches[k], &target.moustaches[k]);
         }
         for (k, name) in opt::BEARD.iter().enumerate() {
-            put(name, &set.beards[k]);
+            put(name, &set.beards[k], &target.beards[k]);
         }
         for shape in 1..crate::faces::SHAPES {
-            let (set, names) = (crate::faces::set_of(shape), face_nodes(shape as u8));
+            let (set, target, names) = (
+                crate::faces::set_of(shape),
+                crate::faces::target(shape),
+                face_nodes(shape as u8),
+            );
             for (k, name) in names.moustaches.iter().enumerate() {
-                opt_node(m, name, head, |p| *p = set.moustaches[k].clone());
+                morph_node(m, name, head, &set.moustaches[k], &target.moustaches[k]);
             }
             for (k, name) in names.beards.iter().enumerate() {
-                opt_node(m, name, head, |p| *p = set.beards[k].clone());
+                morph_node(m, name, head, &set.beards[k], &target.beards[k]);
             }
         }
     }
@@ -1946,7 +2180,12 @@ pub struct FaceNodes {
     pub jaw: &'static str,
     pub beards: [&'static str; 7],
     pub moustaches: [&'static str; 5],
+    /// The eyeliner (4S F3; under the face's node, shown when worn).
+    pub liner: &'static str,
 }
+
+/// The Classic face's eyeliner node (4S F3).
+pub const LINER: &str = "face_liner";
 
 /// The Classic face's blink lids (4N Q33 (b)).
 pub const LIDS: [&str; 2] = ["face_lid_l", "face_lid_r"];
@@ -1967,6 +2206,7 @@ pub fn face_nodes(k: u8) -> &'static FaceNodes {
                         jaw: opt::FACE_JAW,
                         beards: opt::BEARD,
                         moustaches: opt::MOUSTACHE,
+                        liner: LINER,
                     };
                 }
                 let id = crate::faces::CASTS[k].id;
@@ -1981,6 +2221,7 @@ pub fn face_nodes(k: u8) -> &'static FaceNodes {
                     jaw: named(opt::FACE_JAW),
                     beards: opt::BEARD.map(named),
                     moustaches: opt::MOUSTACHE.map(named),
+                    liner: named(LINER),
                 }
             })
             .collect()
@@ -2005,34 +2246,43 @@ pub fn all_face_nodes() -> impl Iterator<Item = &'static FaceNodes> {
 /// softer jaw.
 fn opt_node_face(m: &mut Model, head: usize, detail: Detail) {
     if detail != Detail::High {
-        m.add(Node::new(FACE, Some(head), Vec3::ZERO));
+        let f = m.add(Node::new(FACE, Some(head), Vec3::ZERO));
+        // (The eyeliner's node, empty: 4S F3.)
+        m.add(Node::new(LINER, Some(f), Vec3::ZERO));
         return;
     }
+    // Every part with the face's female end as its morph target (4S F3:
+    // the female-to-male slider; the male end is the face as before).
     for k in 0..crate::faces::SHAPES {
-        let (set, names) = (crate::faces::set_of(k), face_nodes(k as u8));
+        let (set, to, names) = (
+            crate::faces::set_of(k),
+            crate::faces::target(k),
+            face_nodes(k as u8),
+        );
         let i = m.add(Node::new(names.features, Some(head), Vec3::ZERO));
-        set.face.clone().attach(m, i);
+        set.face.clone().attach_morph(&to.face, m, i);
         let local = m
             .world(i)
             .inverse()
             .transform_point3(crate::faces::mouth_of(k));
         let lips = m.add(Node::new(names.lips, Some(i), local));
         let lower = m.add(Node::new(names.lip_lower, Some(lips), Vec3::ZERO));
-        set.lips.0.clone().attach(m, lips);
-        set.lips.1.clone().attach(m, lower);
+        set.lips.0.clone().attach_morph(&to.lips.0, m, lips);
+        set.lips.1.clone().attach_morph(&to.lips.1, m, lower);
         for side in 0..2 {
             let at = m
                 .world(i)
                 .inverse()
                 .transform_point3(crate::faces::eye_centre(side));
             let lid = m.add(Node::new(names.lids[side], Some(i), at));
-            set.lids[side].clone().attach(m, lid);
+            set.lids[side].clone().attach_morph(&to.lids[side], m, lid);
             m.nodes[lid].rotation = blink_lid_rotation(0.0);
         }
         for (k, name) in names.lines.iter().enumerate() {
-            opt_node(m, name, i, |p| *p = set.lines[k].clone());
+            morph_node(m, name, i, &set.lines[k], &to.lines[k]);
         }
-        opt_node(m, names.jaw, i, |p| *p = set.soft_jaw.clone());
+        morph_node(m, names.jaw, i, &set.soft_jaw, &to.soft_jaw);
+        morph_node(m, names.liner, i, &set.liner, &to.liner);
     }
 }
 
@@ -2239,13 +2489,10 @@ pub fn build(detail: Detail) -> Model {
     let mut p = Parts::new();
     let t = |y: f32, hw: f32, hd: f32, z: f32| ring(pivot.y + y, hw, hd, pivot.z + z);
     let neck = pivot + Vec3::Y * body::TORSO;
-    p.slot("jersey").loft(
-        &jersey_rings(),
-        jersey_sides(detail),
-        false,
-        Cap::Open,
-        Cap::Open,
-    );
+    {
+        let (verts, tris) = jersey_body(detail);
+        p.slot("jersey").add_smooth(&verts, &tris);
+    }
     // The shoulders slope up to the collar round the neck (the trapezius
     // under the jersey; bug 2026-11-28), whose opening dips into the
     // jersey: the neck goes into it, never stands on a flat cone.
@@ -2264,15 +2511,27 @@ pub fn build(detail: Detail) -> Model {
         Cap::Point(neck + Vec3::new(0.0, -neck::COLLAR_DIP, cz)),
     );
     if hi {
-        // The jersey's zip in the accent colour runs down the chest.
-        p.slot("accent").tube(
-            pivot + Vec3::new(0.0, 0.43, -0.103),
-            pivot + Vec3::new(0.0, 0.05, -0.108),
-            0.006,
-            0.006,
-            4,
-            false,
-        );
+        // The jersey's zip in the accent colour runs down the chest: a
+        // band 6 mm wide just in front of the jersey's middle, with a
+        // point on every row of the shell, so on the feminine bodies it
+        // follows the chest's arc ([`crate::figure::warp`]).
+        let sides = jersey_sides(detail);
+        let mut rows: Vec<f32> = ZIP_ROWS.to_vec();
+        rows.sort_by(|a, b| b.total_cmp(a));
+        let mut band = Vec::new();
+        for h in &rows {
+            let front = shell_corner(sides, sides / 4, pivot.y + h, 0.0).expect("on the shell");
+            for x in [-ZIP_HALF_WIDTH, ZIP_HALF_WIDTH] {
+                band.push(Vec3::new(x, front.y, front.z - ZIP_OUT));
+            }
+        }
+        let tris: Vec<[u32; 3]> = (0..rows.len() as u32 - 1)
+            .flat_map(|i| {
+                let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+                [[a, b, c], [b, d, c]]
+            })
+            .collect();
+        p.slot("accent").add_smooth(&band, &tris);
     }
     // The bib's top inside the jersey, carried by the torso: a lid in the
     // bib's colour across the jersey 2.5 cm above the hem's middle, 8 mm
@@ -2290,15 +2549,19 @@ pub fn build(detail: Detail) -> Model {
         .collect();
     p.slot("shorts").add_flat(&lid, &fan);
     p.attach(&mut m, torso);
-    // The base bodies (spec §14 Phase 4, 4N N2): the shoulders' caps –
-    // broader on A, narrower on B – and the chest of B and C, on the
-    // jersey (near model only: one far body for all three, N9).
+    // The base bodies (spec §14 Phase 4, 4N N2, 4S F2): the shoulders'
+    // caps, on the jersey (near model only: one far body
+    // for all, N9). The caps sit where body A's do; the figure's outline
+    // ([`crate::figure::warp`]) brings them in with the shoulders.
     for (k, name) in opt::SHOULDERS.iter().enumerate() {
-        // A: today's caps; B narrower; C in between.
+        // A: today's caps; B rounder and smaller; B-athletic fuller
+        // (shoulder muscle); B-curvy like B; C in between.
         let (inset, r) = [
             (0.01, Vec3::new(0.06, 0.055, 0.06)),
-            (0.026, Vec3::new(0.052, 0.05, 0.055)),
-            (0.018, Vec3::new(0.056, 0.052, 0.058)),
+            (0.012, Vec3::new(0.054, 0.05, 0.055)),
+            (0.008, Vec3::new(0.06, 0.056, 0.06)),
+            (0.012, Vec3::new(0.055, 0.05, 0.056)),
+            (0.011, Vec3::new(0.057, 0.052, 0.058)),
         ][k];
         opt_node(&mut m, name, torso, |p| {
             if hi {
@@ -2319,24 +2582,8 @@ pub fn build(detail: Detail) -> Model {
             }
         });
     }
-    for (name, r, z) in [
-        (opt::CHEST[0], Vec3::new(0.05, 0.044, 0.04), -0.097),
-        (opt::CHEST[1], Vec3::new(0.043, 0.037, 0.026), -0.1),
-    ] {
-        opt_node(&mut m, name, torso, |p| {
-            if hi {
-                for s in [-1.0f32, 1.0] {
-                    p.slot("jersey").ellipsoid(
-                        pivot + Vec3::new(s * 0.052, 0.3, z),
-                        r,
-                        Quat::from_rotation_x(-0.25),
-                        3,
-                        6,
-                    );
-                }
-            }
-        });
-    }
+    // The chests (4S F2) are no pieces of their own: the figure's warp
+    // shapes the jersey's front ([`crate::figure::Chest`]).
     // The back pockets (spec §2.6) and the anchors at their openings.
     let (panel, band, anchors) = pockets(detail);
     let i = m.add(Node::new(POCKETS, Some(torso), Vec3::ZERO));
@@ -2388,29 +2635,53 @@ pub fn build(detail: Detail) -> Model {
     p.attach(&mut m, head);
     // Hair styles (spec 4C: generated, own work; 4N *Hair*: one piece a
     // style, `crate::hair`; the far model keeps the first shapes).
+    // (4S F4: the near pieces' tails and braids hang from a short chain
+    // of joints below the piece's node, so they swing; the far model's
+    // keep a still pose.)
     for (k, name) in crate::hair::PIECES.iter().enumerate() {
-        opt_node(&mut m, name, head, |p| {
-            if hi {
-                *p = crate::hair::set().under[k].clone();
-            } else {
-                crate::hair::far::piece(p, k, skull, detail, false);
-            }
-        });
+        hair_node(
+            &mut m,
+            name,
+            head,
+            hi,
+            crate::hair::Fit::Helmet,
+            k,
+            skull,
+            detail,
+        );
     }
+    // The fringe (4S F4): an extra on any style.
+    opt_node(&mut m, opt::HAIR_FRINGE, head, |p| {
+        if hi {
+            *p = crate::hair::set().fringe[0].clone();
+        } else {
+            crate::hair::far::fringe(p, skull, detail, false);
+        }
+    });
     // The face (eyes, brows, ears, lips, chin).
     opt_node_face(&mut m, head, detail);
     hair_and_face(&mut m, head, skull, detail);
     // The bare-head hair (Q28): each piece with its full volume, as it
     // falls without a helmet.
     for (k, (_, name)) in HAIR_BARE.iter().enumerate() {
-        opt_node(&mut m, name, head, |p| {
-            if hi {
-                *p = crate::hair::set().bare[k].clone();
-            } else {
-                crate::hair::far::piece(p, k, skull, detail, true);
-            }
-        });
+        hair_node(
+            &mut m,
+            name,
+            head,
+            hi,
+            crate::hair::Fit::Bare,
+            k,
+            skull,
+            detail,
+        );
     }
+    opt_node(&mut m, opt::HAIR_FRINGE_BARE, head, |p| {
+        if hi {
+            *p = crate::hair::set().fringe[1].clone();
+        } else {
+            crate::hair::far::fringe(p, skull, detail, true);
+        }
+    });
     // Glasses (free): the sport wrap and round frames.
     opt_node(&mut m, opt::GLASSES_SPORT, head, |p| {
         if hi {
@@ -2899,10 +3170,17 @@ mod tests {
         // v2: the beards' soft edges, one ring of cells more each.)
         // (The hair's pieces, one per style and bare, 4N *Hair*: each
         // within its file's budget, `rider_split`.)
+        // (4S F4: with the swinging locks' joints below each piece, and
+        // the fringe.)
+        let below = |n: &str| -> Vec<usize> {
+            let i = m.node(n).unwrap();
+            (0..m.nodes.len()).filter(|j| m.is_below(*j, i)).collect()
+        };
         let hair: usize = crate::hair::PIECES
             .iter()
             .chain(HAIR_BARE.iter().map(|(_, b)| b))
-            .map(|n| triangles(&m, &[m.node(n).unwrap()]))
+            .chain([&opt::HAIR_FRINGE, &opt::HAIR_FRINGE_BARE])
+            .map(|n| triangles(&m, &below(n)))
             .sum::<usize>()
             // (The face shapes after Classic, 4N Q35 (b): their faces and
             // facial hair, each in its own file.)
@@ -2949,7 +3227,7 @@ mod tests {
             let near_only: Vec<&str> = all_face_nodes()
                 .skip(1)
                 .flat_map(|f| {
-                    [f.features, f.jaw]
+                    [f.features, f.jaw, f.liner]
                         .into_iter()
                         .chain(f.lines)
                         .chain(f.beards)
@@ -3121,7 +3399,10 @@ mod tests {
         };
         assert!(girth(&m, at(THIGH[0]), &b).x > 1.0);
         assert!(girth(&m, at(UPPER_ARM[0]), &b).x < 1.0);
-        assert!(girth(&m, at(PELVIS), &b).x > 1.0);
+        // The hips' width is the figure's outline and spread (4S F2).
+        assert!(node_translation(&m, at(THIGH[1]), &b).x > m.nodes[at(THIGH[1])].translation.x);
+        assert!(node_translation(&m, arm, &b).x < x);
+        assert_eq!(girth(&m, at(HAND[0]), &b), Vec3::splat(0.92));
         let strong = with(BodyShape::Obese);
         for n in [
             HEAD,
@@ -3423,7 +3704,7 @@ mod tests {
             let v = visible(&Character { base: b, ..c }, &[]);
             assert!(v.contains(&opt::SHOULDERS[k]), "{b:?}");
             assert_eq!(v.iter().filter(|n| n.starts_with("shoulders")).count(), 1);
-            assert_eq!(v.iter().any(|n| n.starts_with("chest")), b != BaseBody::A);
+            assert!(!v.iter().any(|n| n.starts_with("chest")), "{b:?}");
         }
         let face = |a: Age, k: u8| -> Vec<&str> {
             visible(

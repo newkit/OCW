@@ -207,7 +207,8 @@ impl Plugin for PhotographerPlugin {
 
 /// The look of the photographer of `seed`: plain clothes (a long-sleeved
 /// top and long trousers in everyday colours), no helmet, a varied
-/// character (height, build, skin, hair, glasses) – nobody's likeness.
+/// character (height, build, skin, face, hair, glasses; female when the
+/// seed's lowest bit is set, 4S F5) – nobody's likeness.
 pub fn look_of(seed: u64) -> (RiderLook, Vec<String>) {
     const TOPS: [u32; 8] = [
         0x3B5B7A, 0x7A3B3B, 0x4F6B3A, 0xC9B48A, 0x2E2E33, 0x8C8C91, 0xB8642E, 0x5A3F6E,
@@ -221,23 +222,14 @@ pub fn look_of(seed: u64) -> (RiderLook, Vec<String>) {
         helmet: Rgb(0x30302E),
         ..RiderLook::default()
     };
-    let c = &mut look.character;
-    c.height_cm = 158 + pick(3, 32) as u16;
-    c.shape = ocw_core::BodyShape::ALL[1 + pick(4, 5) as usize];
-    c.base = ocw_core::BaseBody::ALL[pick(11, 3) as usize];
-    c.age = ocw_core::Age::ALL[pick(12, 6) as usize];
-    // (`pick` shifts the seed by 5 bits per step: 12 is the last.)
-    c.skin = pick(5, ocw_core::character::SKIN_TONES.len() as u64) as u8;
-    c.hair = pick(6, ocw_core::character::HAIR_STYLES.len() as u64) as u8;
-    // Facial hair (4N N6): a moustache or a beard now and then.
-    match pick(7, 6) {
-        0 => c.moustache = 1 + pick(0, 5) as u8,
-        1 => c.beard = 1 + pick(0, 7) as u8,
-        _ => {}
+    // The character from the shared helper (4S F5): the seed's lowest
+    // bit says female or not, which the ride's photographer sets so that
+    // exactly half of its photographers are women
+    // (`ocw_core::looks::photographer_seed`).
+    look.character = ocw_core::looks::person(seed, ocw_core::looks::seed_female(seed));
+    if ocw_core::looks::reads_female(&look.character) {
+        look.design.cut = ocw_core::KitCut::Women;
     }
-    c.glasses = (pick(8, 3) == 0) as u8;
-    c.hair_colour = ocw_core::character::HAIR_COLOURS
-        [pick(9, ocw_core::character::HAIR_COLOURS.len() as u64) as usize];
     let mut kit = vec![
         "jersey-long-sleeve".to_string(),
         "shorts-tights".to_string(),
@@ -344,8 +336,9 @@ fn spawn_person(
     seed: u64,
     remote: bool,
 ) -> Person {
-    let model: &Model = ocw_assets::shipped::rider_model();
     let (look, kit) = look_of(seed);
+    // The figure's meshes (4S F2; the shipped model's nodes).
+    let model: &Model = ocw_assets::shipped::rider_model_of(&look);
     let c = look.character.validated();
     let colours = crate::riders::avatar_colours(ocw_core::RiderId(0), false, Some(&look));
     let hands = ocw_assets::rider::hand::others(ocw_assets::rider::hand::HandShape::Relaxed);
@@ -388,7 +381,16 @@ fn spawn_person(
             ))
             .id();
         let (girth, shift) = ocw_assets::rider::girth_transform(model, i, &c);
+        // The face at its place of the female-to-male slider (4S F3).
+        let w = c.face_female();
         for p in &node.primitives {
+            let baked;
+            let p = if w > 0.0 && !p.targets.is_empty() {
+                baked = p.morphed(&[w]);
+                &baked
+            } else {
+                p
+            };
             let m = &model.materials[p.material];
             let colour = crate::riders::tint_color(&m.name, m.color, &colours);
             commands.spawn((
@@ -1067,7 +1069,13 @@ mod tests {
         assert!(heights.len() >= 4);
         for (l, kit) in &looks {
             assert!(kit.iter().any(|k| k == "jersey-long-sleeve"));
-            assert!((158..190).contains(&l.character.height_cm));
+            assert!((155..192).contains(&l.character.height_cm));
+        }
+        // 4S F5: the seed's lowest bit is the female look (the ride's
+        // photographer sets it, half of its photographers).
+        for s in 0..40u64 {
+            let (l, _) = look_of(s);
+            assert_eq!(ocw_core::looks::reads_female(&l.character), s % 2 == 1);
         }
         // Helmets are hidden: their nodes are never drawn.
         let model = ocw_assets::shipped::rider_model();

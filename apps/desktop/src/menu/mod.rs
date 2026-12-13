@@ -247,7 +247,9 @@ mod tests {
             CharacterBody,
             CharacterFace,
             CharacterHair,
+            CharacterHairAge,
             CharacterFacialHair,
+            CharacterMakeup,
             Traffic,
             TrafficMore,
             HeartRate,
@@ -270,20 +272,20 @@ mod tests {
                 | Rides | GpxImport | Workouts | Voice | VoiceDevices | VoiceParticipants
                 | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
                 | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
-                | RidingAids | Bots | Folders | FilesMove | FilesMigrate | Graphics
-                | ViewDistance | WorldDetail | Photographer | Performance | Vr | RiderList
-                | UnicornControls | UnicornFlight | TouchHand | Bindings | BindGroup(_)
-                | BindReset | Accessibility | Camera | Hud | History | HistoryRides
-                | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks
-                | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting | EventRules
-                | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute
-                | HostTime | HostWeather | HostOptions | HostSummary | HostLink | Start
-                | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant | AntDriver
-                | AntAccess | Calendar(_) | CalendarDates(_) | Season | Character
-                | CharacterBody | CharacterFace | CharacterHair | CharacterFacialHair
-                | CharacterPick(_) | Traffic | TrafficMore | HeartRate | HeartRateScan
-                | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady | RegionDownloads
-                | RegionDownload(_) => {}
+                | RidingAids | Bots | Folders | FilesMove | FilesMigrate | Graphics | ViewDistance
+                | WorldDetail | Photographer | Performance | Vr | RiderList | UnicornControls
+                | UnicornFlight | TouchHand | Bindings | BindGroup(_) | BindReset
+                | Accessibility | Camera | Hud | History | HistoryRides | HistoryRide(_)
+                | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks | HistoryMonths
+                | HistoryBests | HistoryWaiting | StravaWaiting | EventRules | Account
+                | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime
+                | HostWeather | HostOptions | HostSummary | HostLink | Start | Devices
+                | Steering | DeviceSearch | Device(_) | Bridge | Ant | AntDriver | AntAccess
+                | Calendar(_) | CalendarDates(_) | Season | Character | CharacterBody
+                | CharacterFace | CharacterHair | CharacterHairAge | CharacterFacialHair
+                | CharacterMakeup | CharacterPick(_) | Traffic | TrafficMore | HeartRate
+                | HeartRateScan | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady
+                | RegionDownloads | RegionDownload(_) => {}
             }
         }
         all

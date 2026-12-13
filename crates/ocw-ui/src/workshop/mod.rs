@@ -1163,7 +1163,16 @@ fn kit_design_command() -> Command {
                 .help("gloss or matte"),
         );
     }
-    c
+    c.arg(
+        Arg::new("cut")
+            .long("cut")
+            .value_parser(|s: &str| {
+                ocw_core::KitCut::parse(s).ok_or_else(|| format!("{s:?}: auto, standard or women"))
+            })
+            .help(
+                "The kit's cut (4S F2): auto (women's on the feminine bodies), standard or women",
+            ),
+    )
 }
 
 /// The `kit.design` options in `m` applied to `l`.
@@ -1204,6 +1213,9 @@ fn apply_design_args(l: &mut RiderLook, m: &clap::ArgMatches) {
     }
     if let Some(f) = m.get_one::<ocw_core::Finish>("shoe_finish") {
         d.shoe_finish = *f;
+    }
+    if let Some(c) = m.get_one::<ocw_core::KitCut>("cut") {
+        d.cut = *c;
     }
 }
 
@@ -2739,7 +2751,7 @@ fn picker_view(
         _ if p.character.is_some() => {
             let f = p.preview_free();
             let mut d = vec![
-                f.map_or_else(String::new, |f| f.name()),
+                f.map_or_else(String::new, picker::Free::caption),
                 "Free – who you are never costs hearts, and never changes the physics.".into(),
             ];
             if matches!(
@@ -2945,6 +2957,33 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
             picker::Kind::Free(picker::Free::HairColour(c)) => row.swatch = Some(c),
             picker::Kind::Free(picker::Free::FacialHairColour(c)) => {
                 row.swatch = Some(c.unwrap_or_else(|| ctx.character.hair_shown()));
+            }
+            // The make-up's colours (4S F3; none: the lips' own, the skin).
+            picker::Kind::Free(picker::Free::Lips(i)) => {
+                row.swatch = Some(
+                    ocw_core::Character {
+                        lip_makeup: i,
+                        ..ctx.character
+                    }
+                    .lip_colour(),
+                );
+            }
+            // The hair tie's colours (4S F4; the first: the hair's own).
+            picker::Kind::Free(picker::Free::HairTie(i)) => {
+                row.swatch = Some(
+                    ocw_core::Character {
+                        hair_tie: i,
+                        ..ctx.character
+                    }
+                    .hair_tie_colour(),
+                );
+            }
+            picker::Kind::Free(picker::Free::Eyeliner(i)) => {
+                let c = ocw_core::Character {
+                    eyeliner: i,
+                    ..ctx.character
+                };
+                row.swatch = Some(c.liner_colour().unwrap_or_else(|| c.skin_colour()));
             }
             picker::Kind::Pattern(pattern) => {
                 let (character, kit) = scene.rider_look_with(ctx, None);

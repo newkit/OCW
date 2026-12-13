@@ -51,11 +51,55 @@ pub struct Primitive {
     /// Texture coordinates (glTF `TEXCOORD_0`); empty: none. The plants
     /// keep the height above the stem base in `u` (the wind sway).
     pub uvs: Vec<[f32; 2]>,
+    /// Morph targets (glTF `targets`, POSITION only): per target the
+    /// offset of every vertex; empty: none. The faces' one target is the
+    /// face's female end (spec 14 Phase 4, 4S F3; N8: baked on the CPU
+    /// once per look, [`Primitive::morphed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<Vec<[f32; 3]>>,
 }
 
 impl Primitive {
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3
+    }
+
+    /// This primitive with its morph targets applied at `weights` (a
+    /// missing weight is 0) and without targets: the positions moved, the
+    /// normals turned by as much as the smooth normals of the moved
+    /// triangles turn (the authored normals keep their creases). Without
+    /// targets or with all weights 0: a copy without targets.
+    pub fn morphed(&self, weights: &[f32]) -> Primitive {
+        let mut out = Primitive {
+            targets: Vec::new(),
+            ..self.clone()
+        };
+        let active: Vec<(&Vec<[f32; 3]>, f32)> = self
+            .targets
+            .iter()
+            .zip(weights)
+            .filter(|(t, w)| **w != 0.0 && t.len() == self.positions.len())
+            .map(|(t, w)| (t, *w))
+            .collect();
+        if active.is_empty() {
+            return out;
+        }
+        for (t, w) in active {
+            for (p, d) in out.positions.iter_mut().zip(t) {
+                for k in 0..3 {
+                    p[k] += d[k] * w;
+                }
+            }
+        }
+        let before = crate::glb::compute_normals(&self.positions, &self.indices);
+        let after = crate::glb::compute_normals(&out.positions, &out.indices);
+        for ((n, b), a) in out.normals.iter_mut().zip(&before).zip(&after) {
+            let turn = glam::Quat::from_rotation_arc(Vec3::from(*b), Vec3::from(*a));
+            *n = (turn * Vec3::from(*n))
+                .normalize_or(Vec3::from(*a))
+                .to_array();
+        }
+        out
     }
 }
 
@@ -321,6 +365,20 @@ impl Model {
     }
 
     /// Adds a node and returns its index.
+    /// This model with every morph target applied at `weights`
+    /// ([`Primitive::morphed`]; the faces' female end at `[w]`, 4S F3).
+    pub fn morphed(&self, weights: &[f32]) -> Model {
+        let mut m = self.clone();
+        for n in &mut m.nodes {
+            for p in &mut n.primitives {
+                if !p.targets.is_empty() {
+                    *p = p.morphed(weights);
+                }
+            }
+        }
+        m
+    }
+
     pub fn add(&mut self, node: Node) -> usize {
         debug_assert!(node.parent.is_none_or(|p| p < self.nodes.len()));
         self.nodes.push(node);

@@ -1,6 +1,6 @@
 //! The rider in several model files (spec §14 Phase 4, 4N N8; Q25
 //! resolved by following N8): the hair pieces, the moustaches and beards
-//! and the base bodies' shoulders and chests are their own files with
+//! and the base bodies' shoulders are their own files with
 //! their own budgets, so the near rider file has room for real hands.
 //!
 //! - `riders/rider-body.glb`: the rig, the body, the kit, the glasses –
@@ -13,8 +13,9 @@
 //!   pieces, [`crate::rider::hair_nodes`]), at the head;
 //! - `wear/<moustache|beard>-<id>.glb`: the facial hair, at the head
 //!   (fitted to the Classic face; `…-<id>-<shape>.glb` to the others);
-//! - `wear/body-<shoulders|chest>-<a|b|c>.glb`: the base bodies' parts,
-//!   at the torso / the jersey;
+//! - `wear/body-shoulders-<body>.glb`: the base bodies' shoulders' caps,
+//!   at the torso (the chests are the torso's own shape since 4S F2's
+//!   rework, `crate::figure::Chest`);
 //! - `wear/helmet-<style>.glb`: the four helmets, at the head, near and
 //!   far (spec 14 Phase 15 M3: the rider files hold no helmet; the shells
 //!   come from these files only, [`helmet_part`]).
@@ -46,6 +47,13 @@ pub static HAIR_PIECES: &[&str] = &crate::hair::PIECES;
 /// Triangle budgets of the part files (N8): a hair piece, a beard, a
 /// moustache, a base body's part.
 pub const HAIR_BUDGET: usize = 1_200;
+/// A hair piece worn under a helmet (4S F4): with the fringe and the
+/// heaviest helmet it keeps the rider within `MAX_TRIANGLES_RIDER` (the
+/// bare pieces are never worn with a helmet and keep [`HAIR_BUDGET`]).
+pub const HAIR_UNDER_BUDGET: usize = 1_000;
+/// The fringe (4S F4) bare and under a helmet.
+pub const FRINGE_BUDGET: usize = 200;
+pub const FRINGE_UNDER_BUDGET: usize = 64;
 pub const BEARD_BUDGET: usize = 600;
 pub const MOUSTACHE_BUDGET: usize = 150;
 pub const BODY_PART_BUDGET: usize = 600;
@@ -71,7 +79,18 @@ pub fn part_files() -> Vec<PartFile> {
         .chain(crate::rider::HAIR_BARE.iter().map(|(p, b)| PartFile {
             file: format!("wear/hair-bare-{}.glb", stem(p, "hair_")),
             node: b,
-        }));
+        }))
+        // The fringe (4S F4), under a helmet and bare.
+        .chain([
+            PartFile {
+                file: "wear/hair-fringe.glb".into(),
+                node: opt::HAIR_FRINGE,
+            },
+            PartFile {
+                file: "wear/hair-bare-fringe.glb".into(),
+                node: opt::HAIR_FRINGE_BARE,
+            },
+        ]);
     let moustache = opt::MOUSTACHE.iter().map(|n| PartFile {
         file: format!("wear/moustache-{}.glb", stem(n, "moustache_")),
         node: n,
@@ -109,7 +128,7 @@ pub fn part_files() -> Vec<PartFile> {
             });
             face.chain(hair.into_iter().flatten())
         });
-    let body = opt::SHOULDERS.iter().chain(&opt::CHEST).map(|n| PartFile {
+    let body = opt::SHOULDERS.iter().map(|n| PartFile {
         file: format!("wear/body-{}.glb", n.replace('_', "-")),
         node: n,
     });
@@ -135,8 +154,13 @@ pub fn budget(node: &str) -> usize {
         BEARD_BUDGET
     } else if faces().any(|f| f.features == node) {
         FACE_BUDGET
-    } else if HAIR_PIECES.contains(&node) || crate::rider::HAIR_BARE.iter().any(|(_, b)| *b == node)
-    {
+    } else if node == opt::HAIR_FRINGE {
+        FRINGE_UNDER_BUDGET
+    } else if node == opt::HAIR_FRINGE_BARE {
+        FRINGE_BUDGET
+    } else if HAIR_PIECES.contains(&node) {
+        HAIR_UNDER_BUDGET
+    } else if crate::rider::HAIR_BARE.iter().any(|(_, b)| *b == node) {
         HAIR_BUDGET
     } else if crate::rider::hand::of_node(node).is_some() {
         HAND_BUDGET
@@ -407,8 +431,10 @@ mod tests {
         let base = strip(&full);
         let files = part_files();
         // Hair, bare hair, moustaches, beards, the face shapes with the
-        // facial hair of the four after Classic, bodies, hands.
-        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 5 + 4 * 12 + 5 + 12);
+        // facial hair of the six after Classic (4S F3: Oval and Heart), the
+        // bodies' shoulders (the chests are the torso's own shape), hands;
+        // 4S F4: eight more hair styles and the fringe, each bare too.
+        assert_eq!(files.len(), 29 + 29 + 5 + 7 + 7 + 6 * 12 + 5 + 12);
         let mut seen = std::collections::BTreeSet::new();
         for p in &files {
             assert!(seen.insert(p.file.clone()), "{} twice", p.file);
@@ -430,13 +456,18 @@ mod tests {
         assert_eq!(budget("moustache_pencil_long"), MOUSTACHE_BUDGET);
         assert_eq!(budget(crate::rider::FACE), FACE_BUDGET);
         assert!(files.iter().any(|p| p.file == "wear/face-square.glb"));
+        assert!(files.iter().any(|p| p.file == "wear/face-oval.glb"));
+        assert!(files.iter().any(|p| p.file == "wear/beard-full-heart.glb"));
         assert!(
             files
                 .iter()
                 .any(|p| p.file == "wear/beard-chin-strap-fine.glb")
         );
         assert!(files.iter().any(|p| p.file == "wear/beard-full.glb"));
-        assert_eq!(budget("hair_afro"), HAIR_BUDGET);
+        assert_eq!(budget("hair_afro"), HAIR_UNDER_BUDGET);
+        assert_eq!(budget("hair_afro_bare"), HAIR_BUDGET);
+        assert_eq!(budget(opt::HAIR_FRINGE), FRINGE_UNDER_BUDGET);
+        assert!(files.iter().any(|p| p.file == "wear/hair-bare-fringe.glb"));
     }
 
     /// The budget of a rider (15B: 8,000 near) holds for the heaviest
@@ -447,19 +478,23 @@ mod tests {
         let full = build(Detail::High);
         let base = strip(&full);
         let tris = |n: &str| extract(&full, n).map_or(0, |m| m.triangles());
-        let hair = (0..ocw_core::character::HAIR_STYLES.len() as u8)
-            .map(|i| {
-                let under: usize = crate::rider::hair_nodes(i).iter().map(|n| tris(n)).sum();
-                let bare: usize = crate::rider::hair_nodes_bare(i)
-                    .iter()
-                    .map(|n| tris(n))
-                    .sum();
-                under.max(bare)
-            })
-            .max()
-            .unwrap();
+        // The hair with the fringe (4S F4): under a helmet, and bare – the
+        // bare pieces are only worn with the helmet off (4N Q28), so the
+        // heaviest look is the larger of the two cases.
+        let (mut under, mut bare) = (0, 0);
+        for i in 0..ocw_core::character::HAIR_STYLES.len() as u8 {
+            let u: usize = crate::rider::hair_nodes(i).iter().map(|n| tris(n)).sum();
+            let b: usize = crate::rider::hair_nodes_bare(i)
+                .iter()
+                .map(|n| tris(n))
+                .sum();
+            under = under.max(u);
+            bare = bare.max(b);
+        }
+        let under = under + tris(opt::HAIR_FRINGE);
+        let bare = bare + tris(opt::HAIR_FRINGE_BARE);
         let most = |ns: &[&str]| ns.iter().map(|n| tris(n)).max().unwrap_or(0);
-        let body = most(&opt::SHOULDERS) + most(&opt::CHEST);
+        let body = most(&opt::SHOULDERS);
         // One face shape is worn (4N Q35 (b): each its own file) with one
         // of its lines; and the facial hair of any shape.
         let below = |n: &str| {
@@ -494,14 +529,13 @@ mod tests {
         // One helmet is worn at a time (Phase 15 M3: from its file).
         let helmet = most(&helmet_nodes());
         assert!(helmet > 0);
-        let heaviest = base.triangles()
-            + face
-            + hair
-            + most(&moustaches)
-            + most(&beards)
-            + body
-            + hands
-            + helmet;
+        let rest = base.triangles() + face + most(&moustaches) + most(&beards) + body + hands;
+        let heaviest = (rest + under + helmet).max(rest + bare);
+        let hair = if rest + under + helmet >= rest + bare {
+            under
+        } else {
+            bare
+        };
         println!(
             "heaviest look {heaviest}: file {}, face {face}, hair {hair}, moustache {}, beard {}, body {body}, hands {hands}, helmet {helmet}",
             base.triangles(),

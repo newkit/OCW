@@ -40,13 +40,28 @@ pub fn command() -> Command {
     Command::new("character")
         .about("The rider's character: free choices, never physics (no options: the current one)")
         .arg(
+            Arg::new("seeded")
+                .long("seeded")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u32))
+                .help(
+                    "The N-th show rider's seeded look (body, face, hair, make-up; by pairs \
+                     every other one female, 4S F5); the other options apply on top",
+                ),
+        )
+        .arg(
             Arg::new("body")
                 .long("body")
-                .value_name("a|b|c")
+                .value_name("a|b|b-athletic|b-curvy|c")
                 .value_parser(|s: &str| {
-                    BaseBody::parse(s).ok_or_else(|| format!("{s:?}: body a, b or c"))
+                    BaseBody::parse(s)
+                        .ok_or_else(|| format!("{s:?}: body a, b, b-athletic, b-curvy or c"))
                 })
-                .help("Base body: a (broader shoulders), b (wider hips, a chest), c (in between)"),
+                .help(
+                    "Base body: a (broader shoulders), b (a waist, wider hips, a chest), \
+                     b-athletic (flatter chest, muscular legs), b-curvy (wide hips, full chest), \
+                     c (in between)",
+                ),
         )
         .arg(
             Arg::new("shape")
@@ -186,6 +201,67 @@ pub fn command() -> Command {
                 format!("no eye colour {s:?}: brown, dark-brown, hazel, amber, green, blue or grey")
             })
         }))
+        // The face's female-to-male slider and the make-up (4S F3).
+        .arg(
+            Arg::new("face_slider")
+                .long("face-slider")
+                .value_name("0-10")
+                .value_parser(
+                    clap::value_parser!(u8).range(0..=i64::from(ch::FACE_SLIDER_MALE)),
+                )
+                .help("The face from female (0) to male (10, the default)"),
+        )
+        .arg(
+            Arg::new("lips")
+                .long("lips")
+                .value_name("COLOUR")
+                .value_parser(|s: &str| {
+                    ch::makeup_parse(&ch::LIP_MAKEUP, s).ok_or_else(|| {
+                        format!(
+                            "no lip colour {s:?}: {}",
+                            ch::makeup_names(&ch::LIP_MAKEUP).join(", ").to_lowercase()
+                        )
+                    })
+                })
+                .help("The lip colour of the make-up (none: the lips' own)"),
+        )
+        .arg(
+            Arg::new("eyeliner")
+                .long("eyeliner")
+                .value_name("COLOUR")
+                .value_parser(|s: &str| {
+                    ch::makeup_parse(&ch::EYELINERS, s).ok_or_else(|| {
+                        format!(
+                            "no eyeliner {s:?}: {}",
+                            ch::makeup_names(&ch::EYELINERS).join(", ").to_lowercase()
+                        )
+                    })
+                })
+                .help("The eyeliner of the make-up (none, or its colour)"),
+        )
+        .arg(
+            Arg::new("fringe")
+                .long("fringe")
+                .value_parser(["on", "off"])
+                .help("A fringe over the forehead, on any hair style"),
+        )
+        .arg(
+            Arg::new("hair_tie")
+                .long("hair-tie")
+                .value_name("COLOUR")
+                .value_parser(|s: &str| {
+                    ch::hair_tie_parse(s).ok_or_else(|| {
+                        format!(
+                            "no hair tie {s:?}: {}",
+                            (0..ch::HAIR_TIES.len() as u8)
+                                .map(ch::hair_tie_id)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })
+                })
+                .help("The hair tie's colour (hair-colour: the hair's own, darker)"),
+        )
 }
 
 /// Applies the options to `c` for a rider of `weight_kg` and
@@ -198,6 +274,12 @@ pub fn apply(
     height_cm: Option<f64>,
 ) -> Result<(), String> {
     let marker = ch::weight_shape(weight_kg, height_cm);
+    if let Some(n) = m.get_one::<u32>("seeded") {
+        // The height stays the profile's.
+        let height = c.height_cm;
+        *c = ocw_core::looks::member(ocw_core::looks::Group::Show, *n);
+        c.height_cm = height;
+    }
     if let Some(b) = m.get_one::<BaseBody>("body") {
         c.base = *b;
     }
@@ -251,6 +333,21 @@ pub fn apply(
     }
     if let Some(v) = m.get_one::<u8>("eyes") {
         c.eyes = *v;
+    }
+    if let Some(v) = m.get_one::<u8>("face_slider") {
+        c.face_slider = *v;
+    }
+    if let Some(v) = m.get_one::<u8>("lips") {
+        c.lip_makeup = *v;
+    }
+    if let Some(v) = m.get_one::<u8>("eyeliner") {
+        c.eyeliner = *v;
+    }
+    if let Some(f) = m.get_one::<String>("fringe") {
+        c.fringe = f == "on";
+    }
+    if let Some(v) = m.get_one::<u8>("hair_tie") {
+        c.hair_tie = *v;
     }
     *c = c.validated();
     Ok(())
@@ -367,9 +464,11 @@ pub fn editor_orbit(_page: sub::Page) -> ocw_render::camera::CameraOrbit {
 pub fn frames_the_face(page: sub::Page) -> bool {
     match page {
         sub::Page::CharacterPick(a) => a.face(),
-        sub::Page::CharacterFace | sub::Page::CharacterHair | sub::Page::CharacterFacialHair => {
-            true
-        }
+        sub::Page::CharacterFace
+        | sub::Page::CharacterHair
+        | sub::Page::CharacterHairAge
+        | sub::Page::CharacterFacialHair
+        | sub::Page::CharacterMakeup => true,
         _ => false,
     }
 }
@@ -454,7 +553,9 @@ mod tests {
         for p in [
             sub::Page::CharacterFace,
             sub::Page::CharacterHair,
+            sub::Page::CharacterHairAge,
             sub::Page::CharacterFacialHair,
+            sub::Page::CharacterMakeup,
         ] {
             assert_eq!(
                 editor_close_up(p),
@@ -478,6 +579,29 @@ mod tests {
             assert!(half * 2.0 > 1.9, "{p:?}");
             assert!(o.yaw > 2.0, "in front");
         }
+    }
+
+    /// `character --seeded N` (4S F5): the N-th show rider's look, the
+    /// profile's height kept, other options on top; show riders 0 and 1
+    /// are one woman and one man.
+    #[test]
+    fn the_seeded_look_of_a_show_rider() {
+        use ocw_core::looks::{self, Group};
+        let mut a = Character::default();
+        run(&mut a, "--seeded 0", 75.0).unwrap();
+        let mut b = Character::default();
+        run(&mut b, "--seeded 1", 75.0).unwrap();
+        assert_eq!(a.height_cm, Character::default().height_cm);
+        let want = Character {
+            height_cm: a.height_cm,
+            ..looks::member(Group::Show, 0)
+        };
+        assert_eq!(a, want);
+        assert_ne!(looks::reads_female(&a), looks::reads_female(&b));
+        let mut c = Character::default();
+        run(&mut c, "--seeded 4 --glasses 3", 75.0).unwrap();
+        assert_eq!(c.glasses, 2);
+        assert_eq!(c.hair, looks::member(Group::Show, 4).hair);
     }
 
     #[test]
@@ -521,6 +645,34 @@ mod tests {
         run(&mut c, "--lens standard", 75.0).unwrap();
         assert_eq!(c.lens, None);
         assert!(run(&mut c, "--lens tinfoil", 75.0).is_err());
+        // The face's slider and the make-up (4S F3).
+        assert_eq!(c.face_slider, ch::FACE_SLIDER_MALE, "today's face");
+        run(&mut c, "--face-slider 2 --lips berry --eyeliner navy", 75.0).unwrap();
+        assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (2, 4, 3));
+        run(&mut c, "--lips none --eyeliner none --face-slider 10", 75.0).unwrap();
+        assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (10, 0, 0));
+        assert!(run(&mut c, "--face-slider 11", 75.0).is_err());
+        assert!(run(&mut c, "--lips glitter", 75.0).is_err());
+        // The F4 styles, the fringe and the hair tie (4S F4).
+        run(
+            &mut c,
+            "--hair boxer-braids --fringe on --hair-tie pink",
+            75.0,
+        )
+        .unwrap();
+        assert_eq!(ch::HAIR_STYLES[c.hair as usize], "Boxer braids");
+        assert!(c.fringe);
+        assert_eq!(ch::HAIR_TIES[c.hair_tie as usize].0, "Pink");
+        run(
+            &mut c,
+            "--hair long-wavy --fringe off --hair-tie hair-colour",
+            75.0,
+        )
+        .unwrap();
+        assert_eq!(ch::HAIR_STYLES[c.hair as usize], "Long wavy");
+        assert_eq!((c.fringe, c.hair_tie), (false, 0));
+        assert!(run(&mut c, "--hair-tie glitter", 75.0).is_err());
+        assert!(run(&mut c, "--fringe maybe", 75.0).is_err());
         assert!(run(&mut c, "--age 90s", 75.0).is_err());
     }
 

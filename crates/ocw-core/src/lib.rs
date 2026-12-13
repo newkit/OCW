@@ -8,6 +8,7 @@ pub mod bike;
 pub mod character;
 pub mod hearts;
 pub mod kit;
+pub mod looks;
 pub mod name;
 // The flat portrait drawing (spec 9.2.1 P2).
 pub mod portrait_svg;
@@ -19,7 +20,7 @@ pub use bike::{
     RiderLook,
 };
 pub use character::{Age, BaseBody, BodyBuild, BodyShape, Character, Hairline};
-pub use kit::{Finish, KitDesign};
+pub use kit::{Finish, KitCut, KitDesign};
 
 /// Physics tick rate on client and server (spec §5.2).
 pub const SIM_TICK_HZ: u32 = 50;
