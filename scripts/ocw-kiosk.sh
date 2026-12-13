@@ -65,6 +65,10 @@
 # kiosk-local.env first. A variable already set in the environment wins over
 # both. A deploy that changes one restarts the kiosk on it.
 #
+# Steering log: the app gets OCW_STEERING_LOG_DIR (default OCW_KIOSK_DIR/logs,
+# i.e. /var/tmp/ocw/logs; OCW_KIOSK_STEERING_LOG_DIR changes it, empty = the
+# app's own folder), so the build account can read it.
+#
 #   ocw-kiosk.sh dry-run [--monitor SPEC] [-- app args...]
 #       Print what `run` would start now (mode, join info, the app's command
 #       line and arguments file) without starting anything.
@@ -95,6 +99,17 @@ read_env_files() {
   export OCW_KIOSK_ENV_FROM_FILE="${from[*]}"
 }
 read_env_files
+# The steering debug log goes where the build account can read it (spec 5.2.1;
+# the app falls back to its own folder when this one cannot be written):
+# OCW_STEERING_LOG_DIR, else OCW_KIOSK_STEERING_LOG_DIR, else $dir/logs; an
+# empty OCW_KIOSK_STEERING_LOG_DIR leaves the app's default folder.
+if [ -z "${OCW_STEERING_LOG_DIR+set}" ]; then
+  steering_log_dir=${OCW_KIOSK_STEERING_LOG_DIR-$dir/logs}
+  if [ -n "$steering_log_dir" ]; then
+    mkdir -p "$steering_log_dir" 2>/dev/null && chmod 1777 "$steering_log_dir" 2>/dev/null
+    export OCW_STEERING_LOG_DIR=$steering_log_dir
+  fi
+fi
 bin=$dir/ocw-desktop
 server_bin=$dir/ocw-server
 listen=${OCW_KIOSK_LISTEN:-0.0.0.0:47800}

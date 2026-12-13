@@ -7,7 +7,10 @@
 //! status` says where it writes. While on, the desktop appends a line per
 //! frame (at most 50 a second) and the client's events to
 //! `<data dir>/ocw/logs/steering-YYYYMMDD-HHMMSS.jsonl` on a background
-//! thread (`OCW_DATA_DIR` moves it to `$OCW_DATA_DIR/logs`); the browser
+//! thread (`OCW_DATA_DIR` moves it to `$OCW_DATA_DIR/logs`;
+//! `OCW_STEERING_LOG_DIR` names the folder itself and wins, e.g. the
+//! kiosk's `/var/tmp/ocw/logs`; a folder that cannot be written falls back
+//! to the default one, with a warning); the browser
 //! keeps the last [`MEMORY_LINES`] lines in memory (no files there).
 //!
 //! The lines are written in `Last`, after the apps' input and
@@ -137,15 +140,66 @@ impl SteeringLog {
     }
 }
 
-/// The folder of the log files: `$OCW_DATA_DIR/logs`, else
-/// `<data dir>/ocw/logs`.
+/// The environment variable that names the log folder itself (spec 5.2.1
+/// *Steering debug log*); the kiosk script sets it to `/var/tmp/ocw/logs`.
+pub const ENV_DIR: &str = "OCW_STEERING_LOG_DIR";
+
+/// The folder of the log files: `$OCW_STEERING_LOG_DIR`, else
+/// `$OCW_DATA_DIR/logs`, else `<data dir>/ocw/logs`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn default_dir() -> Option<PathBuf> {
-    let base = match std::env::var_os(ocw_worldstore::home::ENV_DATA) {
-        Some(d) => PathBuf::from(d),
-        None => dirs::data_dir()?.join("ocw"),
+    folders(
+        std::env::var_os(ENV_DIR),
+        std::env::var_os(ocw_worldstore::home::ENV_DATA),
+        dirs::data_dir(),
+    )
+    .into_iter()
+    .next()
+}
+
+/// The folders to try, in order: the override (when set and not empty),
+/// then the default (`$OCW_DATA_DIR/logs`, else `<data dir>/ocw/logs`).
+#[cfg(not(target_arch = "wasm32"))]
+fn folders(
+    over: Option<std::ffi::OsString>,
+    data_env: Option<std::ffi::OsString>,
+    data_dir: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Some(o) = over.filter(|o| !o.is_empty()) {
+        v.push(PathBuf::from(o));
+    }
+    let base = match data_env {
+        Some(d) => Some(PathBuf::from(d)),
+        None => data_dir.map(|d| d.join("ocw")),
     };
-    Some(base.join("logs"))
+    if let Some(b) = base {
+        v.push(b.join("logs"));
+    }
+    v
+}
+
+/// Opens the log in the first folder that works; a folder that cannot be
+/// written is warned about and the next one tried, so the log is not lost.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_in(
+    dirs: &[PathBuf],
+    header: &str,
+) -> Result<ocw_client::steering_log::writer::FileLog, String> {
+    use ocw_client::steering_log::writer::{FileLog, Rotation};
+    let mut last = "no data folder".to_owned();
+    for (i, dir) in dirs.iter().enumerate() {
+        match FileLog::open(Rotation::new(dir), header.to_owned()) {
+            Ok(f) => return Ok(f),
+            Err(e) => {
+                last = format!("cannot write to {}: {e}", dir.display());
+                if i + 1 < dirs.len() {
+                    warn!("steering log: {last}; trying the default folder");
+                }
+            }
+        }
+    }
+    Err(last)
 }
 
 fn app_name(world: &World) -> String {
@@ -225,17 +279,15 @@ fn sync(world: &mut World) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn open_sink(world: &World, header: String) -> Result<Sink, String> {
-    let dir = world
-        .resource::<SteeringLog>()
-        .dir
-        .clone()
-        .or_else(default_dir)
-        .ok_or("no data folder")?;
-    let f = ocw_client::steering_log::writer::FileLog::open(
-        ocw_client::steering_log::writer::Rotation::new(&dir),
-        header,
-    )
-    .map_err(|e| format!("cannot write to {}: {e}", dir.display()))?;
+    let dirs = match world.resource::<SteeringLog>().dir.clone() {
+        Some(d) => vec![d],
+        None => folders(
+            std::env::var_os(ENV_DIR),
+            std::env::var_os(ocw_worldstore::home::ENV_DATA),
+            dirs::data_dir(),
+        ),
+    };
+    let f = open_in(&dirs, &header)?;
     info!("steering log: writing {}", f.path().display());
     Ok(Sink::File(f))
 }
@@ -342,4 +394,70 @@ fn register_command(app: &mut App) {
             Ok(status(world))
         },
     ));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ocw-steerlog-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_env_override_wins_over_the_data_folders() {
+        let v = folders(
+            Some(OsString::from("/var/tmp/ocw/logs")),
+            Some(OsString::from("/d")),
+            Some(PathBuf::from("/home/u/.local/share")),
+        );
+        assert_eq!(v[0], PathBuf::from("/var/tmp/ocw/logs"));
+        assert_eq!(v[1], PathBuf::from("/d/logs"));
+        let v = folders(None, None, Some(PathBuf::from("/h")));
+        assert_eq!(v, vec![PathBuf::from("/h/ocw/logs")]);
+        // An empty override is none.
+        let v = folders(Some(OsString::new()), Some(OsString::from("/d")), None);
+        assert_eq!(v, vec![PathBuf::from("/d/logs")]);
+    }
+
+    #[test]
+    fn the_override_folder_gets_the_file() {
+        let root = scratch("override");
+        let over = root.join("var-tmp-logs");
+        let dflt = root.join("default");
+        let f = open_in(&[over.clone(), dflt.clone()], "{}").unwrap();
+        assert!(f.path().starts_with(&over));
+        assert!(!dflt.exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_unwritable_override_falls_back_to_the_default() {
+        let root = scratch("fallback");
+        // A file where the folder should be: it cannot be created.
+        let blocked = root.join("blocked");
+        std::fs::write(&blocked, b"x").unwrap();
+        let dflt = root.join("default");
+        let f = open_in(&[blocked.join("logs"), dflt.clone()], "{}").unwrap();
+        assert!(f.path().starts_with(&dflt));
+        // With no fallback the error names the folder.
+        let e = open_in(&[blocked.join("logs")], "{}").err().unwrap();
+        assert!(e.contains("cannot write to"), "{e}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_log_file_is_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("mode");
+        let f = open_in(&[root.join("logs")], "{}").unwrap();
+        let mode = std::fs::metadata(f.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
