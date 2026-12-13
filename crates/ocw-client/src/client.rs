@@ -4945,6 +4945,106 @@ mod tests {
         assert_eq!(bea.event_view(h.time_s).map(|v| v.announcer), Some(voice));
     }
 
+    /// Spec 6.2 *Start pen*: each of the last ten seconds is spoken, then
+    /// "Gooo!", in the room's voice, from the server's countdown through
+    /// the client's event view and the shared audio feed (what both apps
+    /// run every frame) into the mixer: what it renders from each second
+    /// on is that second's number in that voice.
+    #[test]
+    fn the_last_ten_seconds_are_spoken_in_the_rooms_voice() {
+        use ocw_audio::cues::Cue;
+        use ocw_audio::mixer::{Mixer, MixerMsg};
+        use ocw_sim::event::{Announcer, StartCall, announcer_seed};
+        const T0_MS: i64 = 1_800_000_000_000;
+        const RATE: u32 = 48_000;
+        let go_s = T0_MS / 1000 + 14;
+        for voice in [Announcer::Female, Announcer::Male] {
+            // A room whose draw is this voice.
+            let room = (0..)
+                .map(|i| format!("race-{i}"))
+                .find(|r| Announcer::for_seed(announcer_seed(r, go_s)) == voice)
+                .expect("both voices are drawn");
+            let mut server = GameServer::new(
+                route(),
+                ServerConfig {
+                    real_epoch_ms: Some(T0_MS),
+                    ..Default::default()
+                },
+            );
+            server.set_scheduled_event(Some(ocw_server::scheduled::ScheduledEvent {
+                start_unix_s: go_s,
+                start: ocw_protocol::event_start(
+                    &ocw_sim::EventSpec::Race {
+                        laps: None,
+                        length_m: Some(400.0),
+                    },
+                    Some(0),
+                ),
+                pen_s: 13,
+                announcer_seed: announcer_seed(&room, go_s),
+            }));
+            let mut h = Harness::with(
+                server,
+                ClientCore::new(route(), "Ada Rider", RiderProfile::default()),
+            );
+            let mut feed = crate::audio::AudioFeed::default();
+            let mut mixer = Mixer::new(RATE, ocw_audio::mix::Mix::default().gains());
+            let step = (f64::from(RATE) * ocw_core::SIM_DT).round() as usize;
+            let mut buf = vec![0.0f32; step * 2];
+            let mut mono: Vec<f32> = Vec::new();
+            // (voice, call, seconds before GO, where in `mono` it starts)
+            let mut spoken = Vec::new();
+            let mut view = ocw_render::RideView::new(route());
+            while h.time_s < 16.0 {
+                let now_ms = T0_MS + (h.time_s * 1000.0).round() as i64;
+                h.server.poll_scheduled_event(now_ms);
+                if (h.time_s * 4.0).fract() < 1e-9
+                    && let Some(sample) = h.client.on_device_event(power(250.0, h.time_s))
+                {
+                    h.send(&sample);
+                }
+                for msg in h.server.tick() {
+                    h.receive(&msg);
+                }
+                h.client.predict_step();
+                h.time_s = ((h.time_s + ocw_core::SIM_DT) * 1000.0).round() / 1000.0;
+                let remaining = go_s as f64 - (T0_MS as f64 / 1000.0 + h.time_s);
+                view.event = h.client.event_view(h.time_s);
+                for m in feed.frame(&crate::audio::FeedFrame {
+                    view: Some(&view),
+                    ..Default::default()
+                }) {
+                    if let MixerMsg::Cue(Cue::Announce(v, c), _) = &m {
+                        spoken.push((*v, *c, remaining, mono.len()));
+                    }
+                    mixer.apply(m);
+                }
+                mixer.render(&mut buf, 2);
+                mono.extend(buf.chunks(2).map(|f| 0.5 * (f[0] + f[1])));
+            }
+            let calls: Vec<StartCall> = spoken.iter().map(|s| s.1).collect();
+            let want: Vec<StartCall> = (1..=10)
+                .rev()
+                .map(StartCall::Count)
+                .chain([StartCall::Go])
+                .collect();
+            assert_eq!(
+                calls, want,
+                "{voice:?}: each number once, in order, then GO"
+            );
+            for &(v, call, remaining, at) in &spoken {
+                assert_eq!(v, voice, "{call:?}");
+                // Timed to the count on the screen (the same view's call).
+                assert!(
+                    (remaining - call.remaining_s()).abs() < 0.25,
+                    "{voice:?} {call:?} spoken {remaining:.2} s before GO"
+                );
+                let heard = ocw_audio::announcer::heard(&mono[at..], RATE, voice, call);
+                assert!(heard > 0.9, "{voice:?} {call:?}: heard {heard:.2}");
+            }
+        }
+    }
+
     /// The world clock end to end (spec §14 Phase 9): the server's clock
     /// reaches the client with the welcome and the snapshots, the client
     /// predicts it between them, and a time-machine request changes it for

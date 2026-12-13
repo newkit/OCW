@@ -5,8 +5,10 @@
 //! server ([`ocw_sim::event::Announcer`]).
 //!
 //! The only recorded sounds of the game: short clips made with an
-//! open-licence text-to-speech engine (piper, voices trained on
-//! public-domain recordings), 16 kHz mono 16-bit WAV compiled in; every
+//! open-licence text-to-speech (the female voice: piper's
+//! en_US-ljspeech-high, trained on public-domain recordings; the male
+//! voice: Kokoro-82M's am_fenrir, Apache-2.0), 16 kHz mono 16-bit WAV
+//! compiled in; every
 //! file with its licence in `data/manifest.toml` (spec 13; a test checks
 //! it). `tools/announcer/` makes them again.
 
@@ -137,6 +139,27 @@ pub fn clip_sample(voice: Announcer, call: StartCall, t: f32) -> f32 {
     }
 }
 
+/// How much of `mono` (at `rate` Hz, starting where the clip starts)
+/// is `voice`'s clip of `call`: the normalised correlation over the
+/// clip's length, 1 for the clip alone at any volume, near 0 for another
+/// clip or silence. The apps' tests listen with it: what they render
+/// for a second of the countdown must be that second's number in the
+/// room's voice.
+pub fn heard(mono: &[f32], rate: u32, voice: Announcer, call: StartCall) -> f32 {
+    let n = ((clip_duration_s(voice, call) * rate as f32) as usize).min(mono.len());
+    let (mut xy, mut xx, mut yy) = (0.0f64, 0.0f64, 0.0f64);
+    for (k, &x) in mono[..n].iter().enumerate() {
+        let y = clip_sample(voice, call, k as f32 / rate as f32);
+        xy += f64::from(x) * f64::from(y);
+        xx += f64::from(x) * f64::from(x);
+        yy += f64::from(y) * f64::from(y);
+    }
+    if xx <= 0.0 || yy <= 0.0 {
+        return 0.0;
+    }
+    (xy / (xx * yy).sqrt()) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +181,36 @@ mod tests {
                 assert!(peak > 0.1, "{voice:?} {call:?}: silent ({peak})");
             }
         }
+    }
+
+    /// `heard` knows a clip from the other numbers and the other voice.
+    #[test]
+    fn heard_tells_the_clips_apart() {
+        let rate = 48_000;
+        let render = |v, c| -> Vec<f32> {
+            let n = (clip_duration_s(v, c) * rate as f32) as usize;
+            (0..n)
+                .map(|k| 0.3 * clip_sample(v, c, k as f32 / rate as f32))
+                .collect()
+        };
+        for voice in [Announcer::Female, Announcer::Male] {
+            let other = match voice {
+                Announcer::Female => Announcer::Male,
+                Announcer::Male => Announcer::Female,
+            };
+            for n in 1..=10 {
+                let c = StartCall::Count(n);
+                let mono = render(voice, c);
+                assert!(heard(&mono, rate, voice, c) > 0.99);
+                assert!(heard(&mono, rate, other, c) < 0.5, "{voice:?} {n}");
+                let next = StartCall::Count(n % 10 + 1);
+                assert!(heard(&mono, rate, voice, next) < 0.5, "{voice:?} {n}");
+            }
+        }
+        assert_eq!(
+            heard(&[0.0; 4800], rate, Announcer::Male, StartCall::Go),
+            0.0
+        );
     }
 
     #[test]

@@ -2,7 +2,9 @@
 # ~/ocw-tts (python3 -m venv venv; venv/bin/pip install piper-tts vosk;
 # the vosk-model-small-en-us-0.15 model for the check). Voices from
 # rhasspy/piper-voices v1.0.0 (MIT), trained on public-domain recordings:
-# female en_US-ljspeech-high, male en_US-john-medium.
+# female en_US-ljspeech-high, male en_US-john-medium (the first male
+# voice; since 2026-12-13 the male clips come from candidates.py:
+# Kokoro-82M am_fenrir, livelier).
 #
 # 1. generate.sh (this file): fetches the voices and makes a first set.
 # 2. countdown.sh VOICE DIR: the numbers cut from one spoken countdown
@@ -11,7 +13,10 @@
 #    minute calls and "Go!" -> good/DIR/. Used for the male voice.
 # 3. words.sh VOICE DIR: the numbers as single words, each checked and
 #    retried -> good/DIR/. Used for the female voice ("One" spelled "Won!").
-# Copy good/{female,male} to crates/ocw-audio/data/announcer/ and update
+# 4. candidates.py: the same lines with several voices (Kokoro-82M,
+#    piper bryce, a livelier john, ...) into cand/, with listening samples;
+#    the male voice is cand/kokoro-am_fenrir/.
+# Copy good/female and cand/kokoro-am_fenrir to crates/ocw-audio/data/announcer/{female,male}/ and update
 # data/manifest.toml (sizes, SHA-256).
 set -e
 cd ~/ocw-tts && rm -rf out && mkdir -p out/female out/male raw voices

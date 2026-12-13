@@ -1,9 +1,10 @@
 # The recorded sounds compiled into ocw-audio (spec 13): the start
 # announcer's spoken calls (spec 6.2 *Start pen*), two voices. Made on a
-# build machine with piper-tts 1.9.1 (the engine is GPL-3.0-or-later; its
-# output is ours) and voices of rhasspy/piper-voices v1.0.0 (MIT), each
-# trained on public-domain recordings; then cut and trimmed by
-# tools/announcer/ (16 kHz mono 16-bit WAV). Every file here needs an
+# build machine: the female voice with piper-tts 1.9.1 (the engine is
+# GPL-3.0-or-later; its output is ours) and the piper voice
+# en_US-ljspeech-high (MIT, trained on public-domain recordings), the male
+# voice with Kokoro-82M and its am_fenrir voice pack (Apache-2.0); then cut
+# and trimmed by tools/announcer/ (16 kHz mono 16-bit WAV). Every file here needs an
 # entry with its size and SHA-256 (a test checks it).
 
 [[file]]
@@ -148,140 +149,140 @@ used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-1.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"One.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"One!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 13484
-sha256 = "e412a01a4c728466fcd6af216090a4121db620cee0f76602959579381ab8fcd1"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13106
+sha256 = "13cea52dad85fd3e33bca91b85401a4fccbf9e5a0b24d74fb4bf8c0d2f3619b1"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-10.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Ten.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Ten!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 14764
-sha256 = "d59703de34f76d3069673c1390435ed49878b281b1414bf59ad316c2172da481"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13750
+sha256 = "5ba02943c09b7fe652220f5ac3bc2c01d3769c55efda8fab0c08a590e01a7e98"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-2.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Two.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Two!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 16044
-sha256 = "c85e2d18e0e62a5321f02b809aac6477469a29b2c7c885f91c3f2e6d2b077613"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 14812
+sha256 = "44bae0bd206f9eea71e8c086518131aa68ba1e0be821f3d0798bfd1ec06f238d"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-3.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Three.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Three!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 14124
-sha256 = "fc7b8733e21b971afb2f52ebb3c78dcd930470aafab40e19783d596fe7792afb"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 15088
+sha256 = "ad73c70647c347a78d4a3c48761bd54bbf3cb75a281b4e8f231f095cb98074a8"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-4.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Four.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Four!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 12204
-sha256 = "3d5f783acac3759c8996c8daca71ee4f9d7f27c1181027b1fe1a5c7abf220951"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13908
+sha256 = "4bb1d9428d3693277312ee94ff798aa592ca0fbc9f0cc319a79b8cf45602ec0b"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-5.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Five.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Five!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 18604
-sha256 = "fdf5234bdfde24d38693d7dd9cf37fccd019011831bedf7eb53bb3ff42e54f06"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 14252
+sha256 = "9247dfcf6495e21a083fda636825660c086a1ac4aefacace9920a05b450fae22"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-6.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Six.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Six!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 18604
-sha256 = "aefbc6d43b5bafcbb2b8d7f4a90edf1bbddfa3e4675321924c402a8535f0c7d8"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 15916
+sha256 = "4e135dde55ce0039cdb8cf53c064de3f5aecfad91360c94c8ef08d2a78d42ba3"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-7.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Seven.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Seven!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 13484
-sha256 = "80f1bfc538c676acf96d03cd962d84a4d5d8f3138284c33d744889843e8e2c0e"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 16618
+sha256 = "a00205acb006bd1167f8c9904a745a7acca9c2555d49805598532fedc16ec869"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-8.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Eight.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Eight!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 16684
-sha256 = "e322572ea2b2de8540654624b2fc183b0b8f9c60e4af0fc943997fb1d3f143de"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13896
+sha256 = "9cd391ec397f955b8681506d85770f2fc45db99a7f1dc4e028eccdf9f2c27d36"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/count-9.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Nine.\" from the spoken countdown \"Ten. Nine. ... One. Go.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Nine!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 16684
-sha256 = "f519dad8320a4e9fb0e7c4ff2a4f82d9247aba3d6627b8fac58ad9444ae9ee16"
-changes = "cut from the spoken countdown Ten ... One at its pauses; resampled to 16 kHz mono"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 14728
+sha256 = "31bfc932a6f2381129b654449ce84bcee2e3670f7d8bbbd9dbb09ed26be64e12"
+changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/go.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Go! (drawn out: length scale 2.0)\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Go!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 30686
-sha256 = "f8eeaefd3b8eecba5defdb242f770b8654fb0e0c8a296e01f6e13ceb54bcc27a"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 21728
+sha256 = "8786bfaa9de622992def5fcdfa176db9d01f50bcb6c01e7f69ebc20f47c7e9d5"
 changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/one-minute.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"One minute. Get ready, everybody!\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"One minute! Get ready, everybody!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 82308
-sha256 = "a4529c23cecf8ed83fae7bd5f347c80ef374ddbe7e026a7617a5d4fbe30b38c0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 50624
+sha256 = "08e5bc638d29142568640dd7b6c69938a9f7676f7cd0313edaaa97a7dd6be30b"
 changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/three-minutes.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Three minutes to the start.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Three minutes to the start!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 43432
-sha256 = "d5f34e0dfb5d85b0955a60f8e21d676da70e2f937b5e284f88fa0694d865d9cb"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 34818
+sha256 = "b0693846c7954983509965163ee321c2928e1e54413a3ceb976d3b3ffe00d7c5"
 changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
 
 [[file]]
 path = "announcer/male/two-minutes.wav"
-source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-john-medium (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/john/medium): \"Two minutes to the start.\""
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Two minutes to the start!\" (tools/announcer/candidates.py, checked by speech recognition)"
 licence = "CC0-1.0"
-attribution = "Announcer clip made for OCW with the open piper voice en_US-john-medium (MIT), trained on LibriVox recordings (public domain), fine-tuned from the kristin voice, itself trained from scratch on LibriVox recordings (public domain)"
-size = 47378
-sha256 = "52a44f3bb9ac85f8ce17d0eb6d3f1fb302d0cf2c2ff51f3e5d7ff31a961ea7b7"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 34768
+sha256 = "c0596e4e0dfa23d04c3c24e0d0c1493c8aab891723bff87ceaf5a0ee464961b1"
 changes = "silence trimmed; resampled to 16 kHz mono"
 used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
