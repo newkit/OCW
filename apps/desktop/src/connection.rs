@@ -264,6 +264,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
         Course::Route(route) => crate::start_point(&args, route),
         Course::FreeRide { .. } | Course::RouteRide { .. } => 0.0,
     };
+    let bot_power = crate::settings::bot_power_at_start(world);
     // A link made by Join / Host (see [`PendingLink`]).
     let pending = world
         .get_resource_mut::<PendingLink>()
@@ -307,7 +308,7 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             collision_access: ocw_server::ClockAccess::Host,
             // The bundled voice server of this hosting (§7.1.6 V2).
             voice: h.voice,
-            ..local_config_at(&args, start_m, geo)
+            ..local_config_at(&args, start_m, geo, bot_power)
         };
         let (conn, counts) = LocalServer::spawn_hosting(course, config, h.net)
             .expect("failed to start the hosted server thread");
@@ -321,11 +322,11 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
         // Frame capture: the server shares the client's fixed-step game time.
         ServerLink::Stepped(Box::new(SteppedServer::with_config(
             course,
-            local_config_at(&args, start_m, geo),
+            local_config_at(&args, start_m, geo, bot_power),
         )))
     } else {
         ServerLink::Threaded(
-            LocalServer::spawn_with(course, local_config_at(&args, start_m, geo))
+            LocalServer::spawn_with(course, local_config_at(&args, start_m, geo, bot_power))
                 .expect("failed to start local server thread"),
         )
     };
@@ -421,8 +422,10 @@ fn local_config_at(
     args: &Args,
     start_m: f64,
     geo: Option<ocw_world::geo::Projection>,
+    bot_power: ocw_server::botpower::BotPower,
 ) -> ocw_server::ServerConfig {
     ocw_server::ServerConfig {
+        bot_power,
         geo_origin: geo.map(|p| p.origin()),
         geo_projection: geo,
         ..ocw_server::local::local_config(args.bots, start_m)

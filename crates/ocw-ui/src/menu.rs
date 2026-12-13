@@ -206,6 +206,7 @@ impl Plugin for MenuPlugin {
                                 "camera",
                                 "echo-test",
                                 "folders",
+                                "bots",
                             ])
                             .default_value("toggle"),
                     )
@@ -246,6 +247,9 @@ impl Plugin for MenuPlugin {
                         // Navi → Riders in this ride (scenes: the Echo
                         // rider's row, spec 7 *Echo bot*).
                         Some("riders") => Action::OpenSub(sub::Page::RiderList),
+                        // Settings → Controls → … → Bots (the bots' power
+                        // range; scenes, tests).
+                        Some("bots") => Action::OpenSub(sub::Page::Bots),
                         // Settings → Voice (spec 7.1.7 Q16; scenes, tests).
                         Some("voice") => Action::OpenSub(sub::Page::Voice),
                         // World → Time → Season (spec 14 Phase 9 Q13; scenes).

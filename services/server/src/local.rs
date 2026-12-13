@@ -40,6 +40,7 @@ pub fn local_config(bots: u32, start_m: f64) -> ServerConfig {
         // settings change them (RulesRequest), the single player decides.
         collisions: true,
         chaotic_bots: false,
+        bot_power: crate::botpower::BotPower::default(),
         damage: false,
         collision_access: crate::ClockAccess::Anyone,
         // The single player sets the weather (spec §14 Phase 9, Q2).
@@ -375,6 +376,14 @@ impl FrameServer {
     pub fn new(course: impl Into<Course>, bots: u32, start_m: f64) -> Self {
         Self {
             stepped: SteppedServer::new(course, bots, start_m),
+            backlog_us: 0,
+        }
+    }
+
+    /// [`FrameServer::new`] with its configuration.
+    pub fn with_config(course: impl Into<Course>, config: ServerConfig) -> Self {
+        Self {
+            stepped: SteppedServer::with_config(course, config),
             backlog_us: 0,
         }
     }

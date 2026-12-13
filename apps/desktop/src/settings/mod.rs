@@ -59,6 +59,14 @@ pub fn autodrive_at_start(world: &World) -> bool {
         .is_none_or(|s| s.value("controls.autodrive").as_bool().expect("a switch"))
 }
 
+/// The bots' power range from the settings (`bots.power_*`), read when a
+/// session starts; the defaults without settings.
+pub fn bot_power_at_start(world: &World) -> ocw_server::botpower::BotPower {
+    world
+        .get_resource::<UserSettings>()
+        .map_or_else(Default::default, |s| s.settings.bot_power())
+}
+
 /// What [`load`] found, for the app's resources.
 pub struct Loaded {
     pub settings: UserSettings,

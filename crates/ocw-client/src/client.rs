@@ -4698,6 +4698,20 @@ mod tests {
     /// on a fixed clock and weather seed: left to the wall clock, every
     /// run drew other gusts (the seed comes from the clock) and so another
     /// ride – a test on it passed or failed by the time it ran.
+    /// The bots of these tests ride at the fixed powers the field had before
+    /// `bots.power_*` (85 - 280 W): their timing was tuned on them.
+    fn pin_old_bot_powers(server: &mut GameServer) {
+        const OLD_W: [f64; 12] = [
+            210.0, 110.0, 160.0, 85.0, 250.0, 135.0, 185.0, 95.0, 280.0, 120.0, 230.0, 145.0,
+        ];
+        let bots = server.session().bots();
+        for (i, id) in bots.into_iter().enumerate() {
+            server
+                .session_mut_for_tests()
+                .set_bot_power(id, OLD_W[i % OLD_W.len()], false);
+        }
+    }
+
     fn local_config_fixed(bots: u32, seed: u64) -> ServerConfig {
         ServerConfig {
             real_epoch_ms: Some(1_795_000_000_000),
@@ -4820,6 +4834,7 @@ mod tests {
         }
 
         fn with(mut server: GameServer, client: ClientCore) -> Self {
+            pin_old_bot_powers(&mut server);
             let conn = server.connect();
             let mut h = Self {
                 server,

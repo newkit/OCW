@@ -174,7 +174,12 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::VoiceRider(_) => Data("a rider in the voice room"),
         P::VoiceBlocked => Walk,
         P::TimeMachine | P::Calendar(_) | P::CalendarDates(_) | P::Season => Walk,
-        P::RidingAids | P::Graphics | P::ViewDistance | P::WorldDetail | P::Photographer => Walk,
+        P::RidingAids
+        | P::Bots
+        | P::Graphics
+        | P::ViewDistance
+        | P::WorldDetail
+        | P::Photographer => Walk,
         P::Performance => Walk,
         P::Vr | P::Accessibility | P::Hud | P::Camera => Walk,
         P::Folders => only_desktop("the browser has no folders"),
@@ -277,6 +282,7 @@ pub fn all_pages() -> Vec<Page> {
         P::CalendarDates(cal),
         P::Season,
         P::RidingAids,
+        P::Bots,
         P::Folders,
         P::FilesMove,
         P::FilesMigrate,

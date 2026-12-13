@@ -8,6 +8,7 @@
 //!   over WebTransport (`--webtransport`, spec §14 Phase 10 B3).
 
 // The headphones per viewer (spec §7.1.7 Q17).
+pub mod botpower;
 pub mod compact;
 pub mod headphones;
 // The plain headless server's options and game loop (`ocw-server`), with
@@ -146,6 +147,9 @@ pub struct ServerConfig {
     pub collisions: bool,
     /// `ride.chaotic_bots` (Phase 12 Q3, off by default).
     pub chaotic_bots: bool,
+    /// The bots' average power range and spread (`bots.power_min`,
+    /// `bots.power_max`, `bots.power_spread`; default 50 - 400 W, random).
+    pub bot_power: botpower::BotPower,
     /// `ride.damage` (spec §14 Phase 12A, 12E; Q1: off by default; only
     /// with collisions on), `ocw-server --damage on|off`. Changed with
     /// the collision rules (`collision_access`).
@@ -535,14 +539,6 @@ pub fn reject_message(reason: impl Into<String>) -> Vec<u8> {
     })))
 }
 
-/// Base power of the bots, from easy riders to strong ones, so they spread
-/// out on the road instead of riding as one bunch: twelve distinct
-/// strengths from 85 to 280 W, easy and strong ones interleaved so even a
-/// small field mixes them.
-pub const BOT_POWERS_W: [f64; 12] = [
-    210.0, 110.0, 160.0, 85.0, 250.0, 135.0, 185.0, 95.0, 280.0, 120.0, 230.0, 145.0,
-];
-
 /// Most bots in an event's field.
 pub const MAX_EVENT_BOTS: u32 = 50;
 
@@ -556,11 +552,6 @@ pub fn distance_label(length_m: f64, laps: Option<u32>) -> String {
         ),
         None => format!("{:.1} km", length_m / 1000.0),
     }
-}
-
-/// Base power of the `i`-th bot.
-pub fn bot_power_w(i: u32) -> f64 {
-    BOT_POWERS_W[i as usize % BOT_POWERS_W.len()]
 }
 
 /// Bike and look of the `i`-th bot: the bike types in turn (road, TT,
@@ -620,7 +611,7 @@ pub fn bot_bike(i: u32) -> (ocw_core::ProfileId, ocw_core::RiderLook) {
 }
 
 /// Adds the `i`-th server bot ("Bot i+1") with its power, bike and look
-/// from [`bot_power_w`] and [`bot_bike`]: the same field for the server's
+/// from [`botpower::BotPower`] and [`bot_bike`]: the same field for the server's
 /// startup bots and an event's bots.
 /// The organiser's rules in the event start's answer (spec §14 Phase 12
 /// K6): ", riding aids not allowed, neutral service, time limit 300 s".
@@ -656,11 +647,11 @@ fn organiser_summary(ev: &ocw_sim::Event) -> String {
     s
 }
 
-fn add_numbered_bot(session: &mut Session, i: u32) -> RiderId {
+fn add_numbered_bot(session: &mut Session, i: u32, n: u32, power: &botpower::BotPower) -> RiderId {
     let (bike, look) = bot_bike(i);
     session.add_bot_with(
         format!("Bot {}", i + 1),
-        bot_power_w(i),
+        power.power_w(i, n),
         ocw_core::RiderProfile::curated(bike, 75.0),
         look,
     )
@@ -996,6 +987,12 @@ impl GameServer {
 
     pub fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// The session, changeable: for tests that pin a field of bots.
+    #[doc(hidden)]
+    pub fn session_mut_for_tests(&mut self) -> &mut Session {
+        &mut self.session
     }
 
     /// Session time (s): the simulation ticks so far.
@@ -2705,7 +2702,7 @@ impl GameServer {
                         self.session.remove_rider(id);
                     }
                     for i in 0..n {
-                        add_numbered_bot(&mut self.session, i);
+                        add_numbered_bot(&mut self.session, i, n, &self.config.bot_power);
                     }
                 }
                 // The organiser's rules (spec §14 Phase 12 K6): collisions,
@@ -3281,7 +3278,7 @@ fn new_session(course: Course, config: &ServerConfig) -> Session {
         Course::RouteRide { net, plan } => Session::route_ride(net, plan),
     };
     for i in 0..config.bots {
-        add_numbered_bot(&mut session, i);
+        add_numbered_bot(&mut session, i, config.bots, &config.bot_power);
     }
     session.set_collisions(config.collisions);
     session.set_chaotic_bots(config.chaotic_bots);
@@ -5474,27 +5471,30 @@ mod tests {
     }
 
     #[test]
-    fn bots_ride_at_different_strengths() {
-        let n = BOT_POWERS_W.len() as u32;
-        assert!(n >= 10);
-        let powers: Vec<f64> = (0..n).map(bot_power_w).collect();
-        // Some are clearly slower, some faster, and they are all different.
-        assert!(
-            powers.iter().filter(|&&p| p < 140.0).count() >= 4,
-            "{powers:?}"
-        );
-        assert!(powers.iter().filter(|&&p| p > 200.0).count() >= 3);
-        assert!(powers.iter().all(|&p| (85.0..=280.0).contains(&p)));
-        let mut sorted = powers.clone();
-        sorted.sort_by(f64::total_cmp);
-        sorted.dedup();
-        assert_eq!(sorted.len(), n as usize);
-        // The first bots (a small server) already mix slow and fast.
-        assert!(bot_power_w(1) < bot_power_w(0) - 50.0);
-        let first: Vec<f64> = (0..4).map(bot_power_w).collect();
-        assert!(first.iter().any(|&p| p < 100.0) && first.iter().any(|&p| p > 200.0));
-        // Deterministic, and it repeats for big fields.
-        assert_eq!(bot_power_w(n + 3), bot_power_w(3));
+    fn bots_ride_at_the_configured_powers() {
+        let power_of = |config: ServerConfig| -> Vec<f64> {
+            let server = GameServer::new(Route::test_loop(), config);
+            let s = server.session();
+            s.bots()
+                .into_iter()
+                .map(|id| s.bot_base_power(id).unwrap())
+                .collect()
+        };
+        // Default 50 - 400 W, random: in range, all different.
+        let p = power_of(ServerConfig {
+            bots: 12,
+            ..Default::default()
+        });
+        assert_eq!(p.len(), 12);
+        assert!(p.iter().all(|w| (50.0..=400.0).contains(w)), "{p:?}");
+        assert!(p.windows(2).any(|w| w[0] != w[1]));
+        // Even over 50 - 150 W: exact spacing.
+        let p = power_of(ServerConfig {
+            bots: 5,
+            bot_power: botpower::BotPower::new(50.0, 150.0, botpower::BotSpread::Even),
+            ..Default::default()
+        });
+        assert_eq!(p, vec![50.0, 75.0, 100.0, 125.0, 150.0]);
     }
 
     #[test]

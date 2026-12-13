@@ -88,6 +88,16 @@ pub fn init_tracing() {
         .init();
 }
 
+fn parse_bot_power(s: &str) -> Result<(f64, f64), String> {
+    ocw_server::botpower::BotPower::parse_range(s)
+        .ok_or_else(|| format!("'{s}': expected MIN-MAX in watts, e.g. 50-400"))
+}
+
+fn parse_bot_spread(s: &str) -> Result<ocw_server::botpower::BotSpread, String> {
+    ocw_server::botpower::BotSpread::parse(s)
+        .ok_or_else(|| format!("'{s}': expected random or even"))
+}
+
 fn parse_time_control(s: &str) -> Result<ocw_server::ClockAccess, String> {
     match s {
         "host" => Ok(ocw_server::ClockAccess::Host),
@@ -192,6 +202,16 @@ pub struct Args {
     /// Chaotic bots that sometimes make mistakes (Phase 12 Q3).
     #[arg(long)]
     pub chaotic_bots: bool,
+    /// The range of the bots' average power in watts, `MIN-MAX` (0 - 1500;
+    /// reversed ends are swapped): each bot rides around its own average
+    /// inside it (spec 14 Phase 12 *Bots' power range*).
+    #[arg(long, value_name = "MIN-MAX", default_value = "50-400", value_parser = parse_bot_power)]
+    pub bot_power: (f64, f64),
+    /// How the bots' averages are spread over `--bot-power`: `random`
+    /// (each bot drawn at random, seeded) or `even` (evenly from the lowest
+    /// to the highest).
+    #[arg(long, default_value = "random", value_parser = parse_bot_spread)]
+    pub bot_spread: ocw_server::botpower::BotSpread,
     /// Damage (spec §14 Phase 12E, off by default, Q1): hits take off the
     /// riders' condition and damage their bikes; only with collisions on.
     #[arg(long, default_value = "off", value_parser = ["on", "off"])]
@@ -919,6 +939,11 @@ pub fn run(args: &Args, extras: Extras) {
         allow_echo_bot: args.echo_bot,
         collisions: args.collisions == "on",
         chaotic_bots: args.chaotic_bots,
+        bot_power: ocw_server::botpower::BotPower::new(
+            args.bot_power.0,
+            args.bot_power.1,
+            args.bot_spread,
+        ),
         damage: args.damage == "on",
         collision_access: args.collision_control,
         weather_access: args.weather_control,
