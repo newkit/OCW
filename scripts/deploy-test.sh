@@ -109,6 +109,10 @@ OCW_REMOTE_DEPLOY=1 scripts/remote.sh "$machine" run "
     if [ \"\$W\" = data ]; then scripts/build-liechtenstein.sh > /dev/null; else echo \"(not in \$W: build it there)\"; fi
   fi
   mkdir -p \"\$D\" && chmod 755 \"\$D\"
+  # The steering log's folder (spec 5.2.1): sticky and world-writable like
+  # /tmp, so the desktop user's app writes and the build account reads; its
+  # files are kept by every deploy (nothing here deletes logs/).
+  mkdir -p \"\$D/logs\" && chmod 1777 \"\$D/logs\"
   put 755 scripts/ocw-kiosk.sh ocw-kiosk.sh
   # The kiosk's settings (join the public server, the deploy server since 2026-11-29; machine-local
   # changes in kiosk-local.env, kept).

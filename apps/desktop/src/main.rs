@@ -514,6 +514,9 @@ pub struct Args {
     /// rider as predicted and confirmed, plus junction, link and device
     /// events, to `<data dir>/ocw/logs/steering-YYYYMMDD-HHMMSS.jsonl`.
     /// Also the setting `debug.steering_log` and `steering.log on|off`.
+    /// The environment variable `OCW_STEERING_LOG_DIR` names the folder
+    /// instead (the kiosk uses `/var/tmp/ocw/logs`); a folder that cannot
+    /// be written falls back to the default one.
     #[arg(long)]
     pub steering_log: bool,
     /// Ride in a VR headset (spec §14 Phase 11, X1): an OpenXR session

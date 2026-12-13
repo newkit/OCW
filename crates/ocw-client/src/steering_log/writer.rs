@@ -80,8 +80,23 @@ impl Rotator {
         };
         loop {
             let path = dir.join(file_name(&st, n));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(f) => return Ok((BufWriter::with_capacity(64 * 1024, f), path, (st, n))),
+            let mut oo = OpenOptions::new();
+            oo.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut oo, 0o644);
+            match oo.open(&path) {
+                Ok(f) => {
+                    // Readable by others whatever the umask: the log is
+                    // read by another account (the kiosk's /var/tmp/ocw/logs).
+                    #[cfg(unix)]
+                    {
+                        let _ = fs::set_permissions(
+                            &path,
+                            std::os::unix::fs::PermissionsExt::from_mode(0o644),
+                        );
+                    }
+                    return Ok((BufWriter::with_capacity(64 * 1024, f), path, (st, n)));
+                }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
                 Err(e) => return Err(e),
             }
