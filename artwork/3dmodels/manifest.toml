@@ -1438,10 +1438,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/beard-chin-strap-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_chin_strap_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/beard-chin-strap-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_chin_strap_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/beard-chin-strap-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_chin_strap_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1483,10 +1501,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/beard-full-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_full_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/beard-full-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_full_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/beard-full-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_full_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1528,10 +1564,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/beard-goatee-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_goatee_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/beard-goatee-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_goatee_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/beard-goatee-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_goatee_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1573,10 +1627,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/beard-long-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_long_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/beard-long-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_long_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/beard-long-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_long_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1618,10 +1690,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/beard-short-boxed-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_short_boxed_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/beard-short-boxed-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_short_boxed_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/beard-short-boxed-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_short_boxed_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1663,10 +1753,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/beard-short-stubble-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_short_stubble_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/beard-short-stubble-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_short_stubble_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/beard-short-stubble-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_short_stubble_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1708,10 +1816,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/beard-stubble-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_stubble_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/beard-stubble-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_stubble_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/beard-stubble-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "beard_stubble_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -1843,10 +1969,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/face-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "face_features_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/face-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "face_features_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/face-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "face_features_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -2407,10 +2551,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/moustache-chevron-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_chevron_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/moustache-chevron-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_chevron_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/moustache-chevron-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_chevron_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -2452,10 +2614,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/moustache-classic-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_classic_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/moustache-classic-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_classic_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/moustache-classic-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_classic_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -2497,10 +2677,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/moustache-handlebar-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_handlebar_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/moustache-handlebar-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_handlebar_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/moustache-handlebar-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_handlebar_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -2542,10 +2740,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/moustache-horseshoe-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_horseshoe_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/moustache-horseshoe-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_horseshoe_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/moustache-horseshoe-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_horseshoe_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
@@ -2587,10 +2803,28 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/moustache-pencil-heart.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_pencil_heart")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/moustache-pencil-long.glb"
 kind = "wearable"
 anchor = "head"
 generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_pencil_long")'
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
+file = "wear/moustache-pencil-oval.glb"
+kind = "wearable"
+anchor = "head"
+generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "moustache_pencil_oval")'
 license = "MIT OR Apache-2.0"
 source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"

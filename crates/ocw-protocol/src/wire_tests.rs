@@ -61,6 +61,9 @@ fn every_look_survives_the_wire() {
             format!("glasses {}", c.glasses),
             format!("eyes {}", c.eyes),
             format!("greying {}", c.greying),
+            format!("face slider {}", c.face_slider),
+            format!("lip makeup {}", c.lip_makeup),
+            format!("eyeliner {}", c.eyeliner),
             format!("helmet finish {:?}", d.helmet_finish),
             format!("shoe finish {:?}", d.shoe_finish),
             format!("cut {:?}", d.cut),
@@ -86,6 +89,9 @@ fn every_look_survives_the_wire() {
         + 2
         + 2 * Finish::ALL.len()
         + ocw_core::KitCut::ALL.len()
+        + (usize::from(ocw_core::character::FACE_SLIDER_MALE) + 1)
+        + (ocw_core::character::LIP_MAKEUP.len() + 1)
+        + (ocw_core::character::EYELINERS.len() + 1)
         + 2
         + 2;
     assert_eq!(seen.len(), wanted, "{seen:?}");
@@ -133,6 +139,9 @@ fn a_full_look_fills_every_wire_field() {
             eyes: 5,
             hairline: Some(Hairline::Both),
             lens: Some(Rgb(0x2F6FD6)),
+            face_slider: 3,
+            lip_makeup: 2,
+            eyeliner: 1,
         },
         design: KitDesign {
             second: Some(Rgb(0x010203)),

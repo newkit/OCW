@@ -86,6 +86,9 @@ pub const PARTS: &[(&str, &[&str])] = &[
             "facial_hair_color",
             "lens",
             "skin_tone",
+            "face_slider",
+            "lip_color",
+            "eyeliner",
         ],
     ),
     (

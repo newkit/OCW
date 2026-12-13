@@ -529,8 +529,59 @@ pub fn skin_to_legacy(i: u8) -> u8 {
 /// (a square jaw, a strong brow), *Round* (full cheeks, a soft jaw, a
 /// short nose) and *Long* (narrow cheeks, a long nose, a tall chin). An
 /// index is the wire's `face_shape` and, as a lower-case id, the file's
-/// `face_shape`; riders saved before have none and keep *Classic*.
-pub const FACES: [&str; 5] = ["Classic", "Fine", "Square", "Round", "Long"];
+/// `face_shape`; riders saved before have none and keep *Classic*. Since
+/// 4S F3 also *Oval* (balanced, a gently rounded jaw and chin, cheekbones
+/// a little high) and *Heart* (wide cheekbones and brow, a narrow,
+/// pointed chin), each its own file like the others.
+pub const FACES: [&str; 7] = [
+    "Classic", "Fine", "Square", "Round", "Long", "Oval", "Heart",
+];
+
+/// The steps of the face's female-to-male slider (4S F3): 0 is the
+/// female end – a softer, narrower jaw and chin, a smaller brow ridge,
+/// higher cheekbones, fuller lips, a finer nose, slightly larger eyes
+/// with eyelashes, thinner arched eyebrows –, [`FACE_SLIDER_MALE`] the
+/// male end, which is every face as drawn before (the default: old looks
+/// keep their face). One shape change per face file (a morph target,
+/// N8); nothing stores a sex or gender.
+pub const FACE_SLIDER_MALE: u8 = 10;
+
+/// The lip colours of the make-up (4S F3; 0 on the wire and in files is
+/// none: the lips' own colour, [`Character::lip_colour`]).
+pub const LIP_MAKEUP: [(&str, Rgb); 5] = [
+    ("Nude", Rgb(0xB9746C)),
+    ("Rose", Rgb(0xC0566A)),
+    ("Red", Rgb(0xB01E2C)),
+    ("Berry", Rgb(0x7C2446)),
+    ("Coral", Rgb(0xDA5E52)),
+];
+
+/// The eyeliner's colours (4S F3; 0 is none).
+pub const EYELINERS: [(&str, Rgb); 4] = [
+    ("Black", Rgb(0x121014)),
+    ("Brown", Rgb(0x3C2618)),
+    ("Navy", Rgb(0x1A2850)),
+    ("Green", Rgb(0x1E4430)),
+];
+
+/// The make-up choices' names with "None" first (an index is the wire's
+/// and the file's value): `makeup_names(&LIP_MAKEUP)`.
+pub fn makeup_names(list: &[(&'static str, Rgb)]) -> Vec<&'static str> {
+    std::iter::once("None")
+        .chain(list.iter().map(|(n, _)| *n))
+        .collect()
+}
+
+/// The id of make-up choice `i` of `list` ("none", "rose", …).
+pub fn makeup_id(list: &[(&'static str, Rgb)], i: u8) -> String {
+    list_id(&makeup_names(list), i)
+}
+
+/// A make-up choice of `list` by its id, its name or its number
+/// (0 = none).
+pub fn makeup_parse(list: &[(&'static str, Rgb)], s: &str) -> Option<u8> {
+    list_parse(&makeup_names(list), s)
+}
 
 /// The W4 faces, which held the facial hair (migrated, [`legacy_face`]).
 pub const LEGACY_FACES: [&str; 4] = ["Classic", "Beard", "Moustache", "Stubble"];
@@ -894,6 +945,14 @@ pub struct Character {
     /// The glasses' lens tint ([`LENSES`] or any colour; `None`: the
     /// glasses' own – dark on the sport wrap, clear on round frames).
     pub lens: Option<Rgb>,
+    /// The face's place on the female-to-male slider (4S F3): 0 the
+    /// female end … [`FACE_SLIDER_MALE`] the male end (the default, every
+    /// face as drawn before).
+    pub face_slider: u8,
+    /// The lip colour of the make-up: 0 none, else `LIP_MAKEUP[i - 1]`.
+    pub lip_makeup: u8,
+    /// The eyeliner: 0 none, else `EYELINERS[i - 1]`.
+    pub eyeliner: u8,
 }
 
 impl Default for Character {
@@ -918,6 +977,9 @@ impl Default for Character {
             eyes: 0,
             hairline: None,
             lens: None,
+            face_slider: FACE_SLIDER_MALE,
+            lip_makeup: 0,
+            eyeliner: 0,
         }
     }
 }
@@ -958,7 +1020,24 @@ impl Character {
             eyes: pick(self.eyes, EYE_COLOURS.len(), d.eyes),
             hairline: self.hairline,
             lens: self.lens.map(|c| Rgb::from_wire(c.0)),
+            face_slider: self.face_slider.min(FACE_SLIDER_MALE),
+            lip_makeup: pick(self.lip_makeup, LIP_MAKEUP.len() + 1, 0),
+            eyeliner: pick(self.eyeliner, EYELINERS.len() + 1, 0),
         }
+    }
+
+    /// How far the face is moved to its female end (4S F3): the face
+    /// files' morph target's weight, 0 (the male end, the face as drawn
+    /// before) … 1.
+    pub fn face_female(&self) -> f32 {
+        let c = self.validated();
+        f32::from(FACE_SLIDER_MALE - c.face_slider) / f32::from(FACE_SLIDER_MALE)
+    }
+
+    /// The eyeliner's colour (`None`: no eyeliner).
+    pub fn liner_colour(&self) -> Option<Rgb> {
+        let c = self.validated();
+        (c.eyeliner > 0).then(|| EYELINERS[c.eyeliner as usize - 1].1)
     }
 
     /// The scale of the rider model's lengths (1 = 1.78 m).
@@ -986,8 +1065,18 @@ impl Character {
     /// same strength – a little darker than light and medium skin, as
     /// light as or lighter than very dark skin (measured lips are redder
     /// than the skin round them in every group, darker in all but the
-    /// darkest skins). Never a paint colour of its own.
+    /// darkest skins). With a lip colour of the make-up (4S F3) that
+    /// colour, a touch of the lips' own showing through.
     pub fn lip_colour(&self) -> Rgb {
+        let natural = self.natural_lip_colour();
+        match self.validated().lip_makeup {
+            0 => natural,
+            i => blend(LIP_MAKEUP[i as usize - 1].1, natural, 0.15),
+        }
+    }
+
+    /// The lips' own colour (without make-up).
+    fn natural_lip_colour(&self) -> Rgb {
         let skin = self.skin_colour();
         let [r, g, b] = skin.channels().map(f32::from);
         let light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0;
@@ -1126,6 +1215,65 @@ pub const LOCKED_MIRROR: &str =
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The face's slider and the make-up (4S F3): the default is the male
+    /// end – the face as drawn before – and no make-up; the slider's weight
+    /// runs 0 … 1 to the female end; values past the lists are made valid;
+    /// a lip colour paints the lips, the eyeliner has its colour.
+    #[test]
+    fn the_face_slider_and_the_makeup_have_their_defaults_and_ranges() {
+        let d = Character::default();
+        assert_eq!(
+            (d.face_slider, d.lip_makeup, d.eyeliner),
+            (FACE_SLIDER_MALE, 0, 0)
+        );
+        assert_eq!(d.face_female(), 0.0);
+        let female = Character {
+            face_slider: 0,
+            ..d
+        };
+        assert_eq!(female.face_female(), 1.0);
+        let middle = Character {
+            face_slider: FACE_SLIDER_MALE / 2,
+            ..d
+        };
+        assert!((middle.face_female() - 0.5).abs() < 1e-6);
+        let odd = Character {
+            face_slider: 200,
+            lip_makeup: 99,
+            eyeliner: 99,
+            face: 99,
+            ..d
+        }
+        .validated();
+        assert_eq!(
+            (odd.face_slider, odd.lip_makeup, odd.eyeliner, odd.face),
+            (FACE_SLIDER_MALE, 0, 0, 0)
+        );
+        assert_eq!(d.liner_colour(), None);
+        for (i, (_, rgb)) in EYELINERS.iter().enumerate() {
+            let c = Character {
+                eyeliner: i as u8 + 1,
+                ..d
+            };
+            assert_eq!(c.liner_colour(), Some(*rgb));
+        }
+        let mut seen = vec![d.lip_colour()];
+        for i in 1..=LIP_MAKEUP.len() as u8 {
+            let c = Character { lip_makeup: i, ..d }.lip_colour();
+            assert!(!seen.contains(&c), "{i}: {c}");
+            seen.push(c);
+        }
+        // Names and ids, "none" first.
+        assert_eq!(makeup_names(&LIP_MAKEUP)[0], "None");
+        assert_eq!(makeup_id(&LIP_MAKEUP, 3), "red");
+        assert_eq!(makeup_parse(&LIP_MAKEUP, "Red"), Some(3));
+        assert_eq!(makeup_parse(&EYELINERS, "none"), Some(0));
+        assert_eq!(makeup_parse(&EYELINERS, "navy"), Some(3));
+        assert_eq!(makeup_parse(&EYELINERS, "purple"), None);
+        assert_eq!(FACES[5], "Oval");
+        assert_eq!(FACES[6], "Heart");
+    }
 
     /// The skin tones (spec §14 Phase 4, 4N, asked 2026-11-17) cover the
     /// range of human skin evenly: from very pale (L* > 90) to very dark

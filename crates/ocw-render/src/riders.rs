@@ -373,6 +373,8 @@ pub struct AvatarColours {
     pub lips: Color,
     /// The iris (4N *Faces*: the character's eye colour).
     pub eye: Color,
+    /// The eyeliner of the make-up (4S F3; its node is hidden without).
+    pub liner: Color,
     /// The glasses' lens (4C *Dressing room*, v7.96; `None`: the glasses'
     /// own) and whether it is a mirror lens.
     pub lens: Option<(Color, bool)>,
@@ -500,6 +502,9 @@ pub fn avatar_colours(id: RiderId, is_local: bool, look: Option<&RiderLook>) -> 
         skin_line: rgb(character.skin_line_colour()),
         lips: rgb(character.lip_colour()),
         eye: rgb(character.eye_colour()),
+        liner: rgb(character
+            .liner_colour()
+            .unwrap_or(ocw_core::character::EYELINERS[0].1)),
         lens: character
             .validated()
             .lens
@@ -537,6 +542,7 @@ pub fn tint_color(slot: &str, model_color: [f32; 4], colours: &AvatarColours) ->
         Tint::SkinLine => colours.skin_line,
         Tint::Lips => colours.lips,
         Tint::Eye => colours.eye,
+        Tint::Liner => colours.liner,
         Tint::FingerTip if colours.gloved_tips => colours.kit.gloves.unwrap_or(model),
         Tint::FingerTip => colours.skin,
     }
@@ -882,6 +888,9 @@ struct Library {
     /// The rider's meshes for the other figures (base body and the kit's
     /// cut, spec 14 Phase 4, 4S F2), uploaded once each.
     figures: HashMap<ocw_assets::figure::Figure, Meshes>,
+    /// The face's nodes baked at a place of the female-to-male slider
+    /// (4S F3, N8: once per face shape and step), by (shape, step).
+    faces: HashMap<(u8, u8), FaceMeshes>,
     bikes: Vec<Meshes>,
     rider_rig: RiderRig,
     bike_rigs: Vec<BikeRig>,
@@ -912,6 +921,7 @@ impl Library {
             rider_rig,
             bike_rigs,
             figures: HashMap::new(),
+            faces: HashMap::new(),
             fitted: HashMap::new(),
             materials: HashMap::new(),
             gear: HashMap::new(),
@@ -971,7 +981,75 @@ impl Library {
     }
 }
 
+/// The meshes of a face shape's nodes baked at one place of its slider
+/// (4S F3): (node, its meshes) for every node with a morph target.
+pub(crate) type FaceMeshes = Vec<(usize, Vec<(Handle<Mesh>, usize)>)>;
+
+/// Face shape `face`'s nodes of the rider `model` (every node with a
+/// morph target: the face, its lips, lids, lines, jaw, eyeliner and its
+/// facial hair) baked at slider step `slider` (4S F3, N8) and uploaded:
+/// rest frames and regions as [`Meshes::new`] gives them, so they replace
+/// those nodes' meshes one for one. Empty at the male end (the meshes as
+/// shipped).
+pub(crate) fn bake_face(
+    model: &Model,
+    face: u8,
+    slider: u8,
+    meshes: &mut Assets<Mesh>,
+) -> FaceMeshes {
+    let c = ocw_core::Character {
+        face,
+        face_slider: slider,
+        ..Default::default()
+    };
+    let w = c.face_female();
+    if w == 0.0 {
+        return Vec::new();
+    }
+    ocw_assets::faces::morph_nodes(model, c.validated().face)
+        .into_iter()
+        .map(|i| {
+            let (rest, region) = gear::rest_frame(model, i, true);
+            let list = model.nodes[i]
+                .primitives
+                .iter()
+                .map(|p| {
+                    (
+                        meshes.add(gear::gear_mesh(&p.morphed(&[w]), rest, region)),
+                        p.material,
+                    )
+                })
+                .collect();
+            (i, list)
+        })
+        .collect()
+}
+
 impl Library {
+    /// The rider's meshes for `look` (4S F2, F3): its figure's
+    /// ([`Library::rider_meshes`]) with its face shape's nodes baked at
+    /// its place of the female-to-male slider.
+    fn look_meshes(&mut self, look: Option<&RiderLook>, meshes: &mut Assets<Mesh>) -> Meshes {
+        let figure = look.map(ocw_assets::figure::Figure::of).unwrap_or_default();
+        let mut list = self.rider_meshes(figure, meshes);
+        let c = look.map(|l| l.character.validated()).unwrap_or_default();
+        let baked = self
+            .faces
+            .entry((c.face, c.face_slider))
+            .or_insert_with(|| {
+                bake_face(
+                    ocw_assets::shipped::rider_model(),
+                    c.face,
+                    c.face_slider,
+                    meshes,
+                )
+            });
+        for (i, m) in baked.iter() {
+            list.0[*i] = m.clone();
+        }
+        list
+    }
+
     /// The rider's meshes for figure `f` (4S F2): the shipped model's
     /// for body A in the standard cut, the shaped model's otherwise.
     fn rider_meshes(&mut self, f: ocw_assets::figure::Figure, meshes: &mut Assets<Mesh>) -> Meshes {
@@ -1275,12 +1353,9 @@ fn spawn_avatar(
         Vec::new()
     };
     // Handles are cheap to clone; the copies free `lib` for the materials.
-    let figure = built
-        .look
-        .as_ref()
-        .map(ocw_assets::figure::Figure::of)
-        .unwrap_or_default();
-    let rider_list = lib.rider_meshes(figure, meshes);
+    // The figure's meshes with the face at its place of the slider (4S F2,
+    // F3).
+    let rider_list = lib.look_meshes(built.look.as_ref(), meshes);
     let bike_nodes_e = spawn_model(
         commands,
         sway,

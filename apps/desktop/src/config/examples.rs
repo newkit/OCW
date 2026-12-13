@@ -444,6 +444,44 @@ pub fn hand() -> Vec<Example> {
         ex(
             C,
             rider,
+            "face_slider",
+            "5".into(),
+            format!(
+                "The face's female-to-male slider (4S F3: a softer jaw and chin, a smaller brow, \
+                 higher cheekbones, fuller lips, a finer nose, larger eyes with lashes, thinner \
+                 arched brows towards 0); default {} (the male end: every face as drawn before); \
+                 0 (female) to {}",
+                ch::FACE_SLIDER_MALE,
+                ch::FACE_SLIDER_MALE
+            ),
+        ),
+        ex(
+            C,
+            rider,
+            "lip_color",
+            s(&ch::makeup_id(&ch::LIP_MAKEUP, 2)),
+            format!(
+                "Lip colour of the make-up (4S F3); default: none (the lips' own colour); {}",
+                ch::LIP_MAKEUP
+                    .map(|(n, _)| n.to_lowercase())
+                    .join(", ")
+            ),
+        ),
+        ex(
+            C,
+            rider,
+            "eyeliner",
+            s(&ch::makeup_id(&ch::EYELINERS, 1)),
+            format!(
+                "Eyeliner of the make-up (4S F3); default: none; {}",
+                ch::EYELINERS
+                    .map(|(n, _)| n.to_lowercase())
+                    .join(", ")
+            ),
+        ),
+        ex(
+            C,
+            rider,
             "hairline",
             s(ch::Hairline::Receding.id()),
             format!(

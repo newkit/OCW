@@ -191,6 +191,44 @@ pub fn command() -> Command {
                 format!("no eye colour {s:?}: brown, dark-brown, hazel, amber, green, blue or grey")
             })
         }))
+        // The face's female-to-male slider and the make-up (4S F3).
+        .arg(
+            Arg::new("face_slider")
+                .long("face-slider")
+                .value_name("0-10")
+                .value_parser(
+                    clap::value_parser!(u8).range(0..=i64::from(ch::FACE_SLIDER_MALE)),
+                )
+                .help("The face from female (0) to male (10, the default)"),
+        )
+        .arg(
+            Arg::new("lips")
+                .long("lips")
+                .value_name("COLOUR")
+                .value_parser(|s: &str| {
+                    ch::makeup_parse(&ch::LIP_MAKEUP, s).ok_or_else(|| {
+                        format!(
+                            "no lip colour {s:?}: {}",
+                            ch::makeup_names(&ch::LIP_MAKEUP).join(", ").to_lowercase()
+                        )
+                    })
+                })
+                .help("The lip colour of the make-up (none: the lips' own)"),
+        )
+        .arg(
+            Arg::new("eyeliner")
+                .long("eyeliner")
+                .value_name("COLOUR")
+                .value_parser(|s: &str| {
+                    ch::makeup_parse(&ch::EYELINERS, s).ok_or_else(|| {
+                        format!(
+                            "no eyeliner {s:?}: {}",
+                            ch::makeup_names(&ch::EYELINERS).join(", ").to_lowercase()
+                        )
+                    })
+                })
+                .help("The eyeliner of the make-up (none, or its colour)"),
+        )
 }
 
 /// Applies the options to `c` for a rider of `weight_kg` and
@@ -256,6 +294,15 @@ pub fn apply(
     }
     if let Some(v) = m.get_one::<u8>("eyes") {
         c.eyes = *v;
+    }
+    if let Some(v) = m.get_one::<u8>("face_slider") {
+        c.face_slider = *v;
+    }
+    if let Some(v) = m.get_one::<u8>("lips") {
+        c.lip_makeup = *v;
+    }
+    if let Some(v) = m.get_one::<u8>("eyeliner") {
+        c.eyeliner = *v;
     }
     *c = c.validated();
     Ok(())
@@ -526,6 +573,14 @@ mod tests {
         run(&mut c, "--lens standard", 75.0).unwrap();
         assert_eq!(c.lens, None);
         assert!(run(&mut c, "--lens tinfoil", 75.0).is_err());
+        // The face's slider and the make-up (4S F3).
+        assert_eq!(c.face_slider, ch::FACE_SLIDER_MALE, "today's face");
+        run(&mut c, "--face-slider 2 --lips berry --eyeliner navy", 75.0).unwrap();
+        assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (2, 4, 3));
+        run(&mut c, "--lips none --eyeliner none --face-slider 10", 75.0).unwrap();
+        assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (10, 0, 0));
+        assert!(run(&mut c, "--face-slider 11", 75.0).is_err());
+        assert!(run(&mut c, "--lips glitter", 75.0).is_err());
         assert!(run(&mut c, "--age 90s", 75.0).is_err());
     }
 

@@ -2926,6 +2926,23 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
             picker::Kind::Free(picker::Free::FacialHairColour(c)) => {
                 row.swatch = Some(c.unwrap_or_else(|| ctx.character.hair_shown()));
             }
+            // The make-up's colours (4S F3; none: the lips' own, the skin).
+            picker::Kind::Free(picker::Free::Lips(i)) => {
+                row.swatch = Some(
+                    ocw_core::Character {
+                        lip_makeup: i,
+                        ..ctx.character
+                    }
+                    .lip_colour(),
+                );
+            }
+            picker::Kind::Free(picker::Free::Eyeliner(i)) => {
+                let c = ocw_core::Character {
+                    eyeliner: i,
+                    ..ctx.character
+                };
+                row.swatch = Some(c.liner_colour().unwrap_or_else(|| c.skin_colour()));
+            }
             picker::Kind::Pattern(pattern) => {
                 let (character, kit) = scene.rider_look_with(ctx, None);
                 row.thumb = Some(ThumbKey::Rider(RiderThumb {

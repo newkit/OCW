@@ -407,8 +407,8 @@ mod tests {
         let base = strip(&full);
         let files = part_files();
         // Hair, bare hair, moustaches, beards, the face shapes with the
-        // facial hair of the four after Classic, bodies, hands.
-        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 5 + 4 * 12 + 9 + 12);
+        // facial hair of the six after Classic (4S F3: Oval and Heart), bodies, hands.
+        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 7 + 6 * 12 + 9 + 12);
         let mut seen = std::collections::BTreeSet::new();
         for p in &files {
             assert!(seen.insert(p.file.clone()), "{} twice", p.file);
@@ -430,6 +430,8 @@ mod tests {
         assert_eq!(budget("moustache_pencil_long"), MOUSTACHE_BUDGET);
         assert_eq!(budget(crate::rider::FACE), FACE_BUDGET);
         assert!(files.iter().any(|p| p.file == "wear/face-square.glb"));
+        assert!(files.iter().any(|p| p.file == "wear/face-oval.glb"));
+        assert!(files.iter().any(|p| p.file == "wear/beard-full-heart.glb"));
         assert!(
             files
                 .iter()

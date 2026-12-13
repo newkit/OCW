@@ -44,7 +44,10 @@ EXPORT_PRESET = {
     "export_lights": False,
     "export_animations": False,
     "export_skins": False,
-    "export_morph": False,
+    "export_morph": True,  # the faces' female end (4S F3): shape keys as POSITION targets
+    "export_morph_normal": False,
+    "export_morph_tangent": False,
+    "export_try_sparse_sk": False,
 }
 
 IMPORT_PRESET = {

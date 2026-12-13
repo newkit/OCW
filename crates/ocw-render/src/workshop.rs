@@ -2398,10 +2398,28 @@ pub(crate) fn spawn_rider_model(
     // nodes as the shipped model's).
     let shaped = ocw_assets::shipped::rider_model_of(look);
     let ptr = shaped as *const Model as usize;
-    let handles = mesh_cache
+    let mut handles = mesh_cache
         .entry(ptr)
         .or_insert_with(|| upload(shaped, meshes, true))
         .clone();
+    // The face at its place of the female-to-male slider (4S F3): its
+    // nodes baked once per shape and step (kept under a key no model's
+    // address takes).
+    if c.face_slider != ocw_core::character::FACE_SLIDER_MALE {
+        let key = usize::MAX - (usize::from(c.face) << 8 | usize::from(c.face_slider));
+        let baked = mesh_cache.entry(key).or_insert_with(|| {
+            let mut all: NodeMeshes = vec![Vec::new(); rider_model.nodes.len()];
+            for (i, m) in crate::riders::bake_face(rider_model, c.face, c.face_slider, meshes) {
+                all[i] = m;
+            }
+            all
+        });
+        for (i, m) in baked.iter().enumerate() {
+            if !m.is_empty() {
+                handles[i] = m.clone();
+            }
+        }
+    }
     let root = commands
         .spawn((Transform::default(), Visibility::default(), layer.clone()))
         .id();

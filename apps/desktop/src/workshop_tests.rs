@@ -1538,3 +1538,71 @@ fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
     assert_eq!(look.character.base, BaseBody::A);
     assert!(ocw_assets::figure::Figure::of(&look).women_cut);
 }
+
+/// The face's female-to-male slider and the make-up in the dressing room
+/// (spec 14 Phase 4, 4S F3, 4R): the slider's eleven tiles start on the
+/// male end (today's face); arrows only move the preview, Enter applies;
+/// the lip colour's and the eyeliner's tiles (none first, then the
+/// colours) preview on a hover and apply on a press – kept in the rider.
+#[test]
+fn the_face_slider_and_the_makeup_are_chosen_by_a_press() {
+    use ocw_core::character::{EYELINERS, FACE_SLIDER_MALE, LIP_MAKEUP};
+    let mut app = app();
+    to_mirror(&mut app);
+    let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
+    assert_eq!(riding(&app).character.face_slider, FACE_SLIDER_MALE);
+    open_slot(&mut app, "Female to male");
+    let p = view(&app).picker.expect("the slider's tiles");
+    assert_eq!(p.rows.len(), usize::from(FACE_SLIDER_MALE) + 1);
+    for _ in 0..3 {
+        tap(&mut app, KeyCode::ArrowLeft);
+        frames(&mut app, 2);
+    }
+    assert_eq!(
+        riding(&app).character.face_slider,
+        FACE_SLIDER_MALE,
+        "arrows only preview"
+    );
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(riding(&app).character.face_slider, FACE_SLIDER_MALE - 3);
+    // The lip colour: a hover previews, a press applies.
+    open_slot(&mut app, "Lip colour");
+    let p = view(&app).picker.expect("the lip colours");
+    assert_eq!(p.rows.len(), LIP_MAKEUP.len() + 1);
+    let red = 1 + LIP_MAKEUP.iter().position(|(n, _)| *n == "Red").unwrap();
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Row(red));
+    frames(&mut app, 3);
+    assert_eq!(
+        riding(&app).character.lip_makeup,
+        0,
+        "a hover only previews"
+    );
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(red));
+    frames(&mut app, 3);
+    assert_eq!(riding(&app).character.lip_makeup, red as u8);
+    // The eyeliner.
+    open_slot(&mut app, "Eyeliner");
+    let p = view(&app).picker.expect("the eyeliners");
+    assert_eq!(p.rows.len(), EYELINERS.len() + 1);
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Row(2));
+    frames(&mut app, 3);
+    assert_eq!(riding(&app).character.eyeliner, 0, "a hover only previews");
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(2));
+    frames(&mut app, 3);
+    let c = riding(&app).character;
+    assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (7, red as u8, 2));
+    assert_eq!(c.liner_colour(), Some(EYELINERS[1].1));
+}

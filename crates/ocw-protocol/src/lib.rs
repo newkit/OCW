@@ -128,6 +128,9 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             eyes,
             hairline,
             lens,
+            face_slider,
+            lip_makeup,
+            eyeliner,
         } = c;
         let ocw_core::KitDesign {
             second,
@@ -181,6 +184,10 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             helmet_finish: Some(helmet_finish.wire()),
             shoe_finish: Some(shoe_finish.wire()),
             kit_cut: (cut != ocw_core::KitCut::Auto).then_some(cut.wire()),
+            face_slider: (face_slider != ocw_core::character::FACE_SLIDER_MALE)
+                .then_some(u32::from(face_slider)),
+            lip_makeup: (lip_makeup != 0).then_some(u32::from(lip_makeup)),
+            eyeliner: (eyeliner != 0).then_some(u32::from(eyeliner)),
         }
     }
 }
@@ -199,8 +206,11 @@ pub fn snapshot_look(l: &ocw_core::RiderLook) -> v1::RiderLook {
 }
 
 /// The largest encoded `RiderLook` a server takes (spec §14 Phase 4, 4N
-/// N12): a larger one is replaced by the default look.
-pub const MAX_LOOK_BYTES: usize = 128;
+/// N12): a larger one is replaced by the default look. 160 since the face
+/// slider and the make-up (4S F3: the fullest look 137 bytes; it was 128,
+/// which a server before F3 still applies – there only a look with nearly
+/// every field set falls back to the default).
+pub const MAX_LOOK_BYTES: usize = 160;
 
 /// A look a client sent (Hello, BikeChange), as the server takes it
 /// (spec §14 Phase 4, 4N N12): the default look when it is larger than
@@ -267,6 +277,11 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
         eyes: small(l.eye_colour, d.eyes),
         hairline: l.hairline.and_then(ocw_core::Hairline::from_wire),
         lens: l.lens_rgb.map(ocw_core::Rgb::from_wire),
+        // The face's slider and the make-up (4S F3); an older app's look
+        // has none: the face as drawn before, no make-up.
+        face_slider: small(l.face_slider, d.face_slider),
+        lip_makeup: small(l.lip_makeup, 0),
+        eyeliner: small(l.eyeliner, 0),
     }
     .validated()
 }
@@ -332,6 +347,9 @@ impl From<&v1::RiderLook> for ocw_core::RiderLook {
             face_shape: _,
             hairline: _,
             lens_rgb: _,
+            face_slider: _,
+            lip_makeup: _,
+            eyeliner: _,
             // Read by `kit_design`:
             kit_second_rgb: _,
             kit_third_rgb: _,
@@ -2307,7 +2325,7 @@ mod tests {
         };
         let wire: v1::RiderLook = full.into();
         let bytes = prost::Message::encode_to_vec(&wire);
-        assert!(bytes.len() <= 128, "{} bytes", bytes.len());
+        assert!(bytes.len() <= MAX_LOOK_BYTES, "{} bytes", bytes.len());
         // What an older app reads: the nearest build, the W4 face.
         assert_eq!(wire.body_build, Some(ocw_core::BodyBuild::Strong.wire()));
         assert_eq!(wire.face, Some(1), "a long beard reads as the W4 beard");
@@ -2363,6 +2381,9 @@ mod tests {
         huge.body_build = Some(u32::MAX);
         huge.face = Some(u32::MAX);
         huge.face_shape = Some(u32::MAX);
+        huge.face_slider = Some(u32::MAX);
+        huge.lip_makeup = Some(u32::MAX);
+        huge.eyeliner = Some(u32::MAX);
         for c in [
             &mut huge.kit_second_rgb,
             &mut huge.kit_third_rgb,
@@ -2893,6 +2914,65 @@ mod tests {
         assert_eq!(character(&odd).eyes, 0);
     }
 
+    /// The face's slider and the make-up (4S F3) cross the wire in
+    /// `face_slider` (41), `lip_makeup` (42) and `eyeliner` (43), sent only
+    /// when they differ from the default; every value round-trips with the
+    /// two new face shapes; a look without them (an older app) has the face
+    /// as drawn before (the male end) and no make-up; values past the lists
+    /// read as the default; the biggest look stays within the server's
+    /// bytes.
+    #[test]
+    fn the_face_slider_and_the_makeup_round_trip_and_older_looks_keep_their_face() {
+        use ocw_core::character::{EYELINERS, FACE_SLIDER_MALE, FACES, LIP_MAKEUP};
+        for face in [0u8, 5, 6] {
+            for slider in 0..=FACE_SLIDER_MALE {
+                for (lips, liner) in [(0u8, 0u8), (1, 0), (0, 4), (5, 2)] {
+                    let c = ocw_core::Character {
+                        face,
+                        face_slider: slider,
+                        lip_makeup: lips,
+                        eyeliner: liner,
+                        ..Default::default()
+                    };
+                    let look = ocw_core::RiderLook {
+                        character: c,
+                        ..Default::default()
+                    };
+                    let wire: v1::RiderLook = look.into();
+                    assert_eq!(
+                        wire.face_slider,
+                        (slider != FACE_SLIDER_MALE).then_some(u32::from(slider))
+                    );
+                    assert_eq!(wire.lip_makeup, (lips != 0).then_some(u32::from(lips)));
+                    assert_eq!(wire.eyeliner, (liner != 0).then_some(u32::from(liner)));
+                    assert_eq!(character(&wire), c.validated(), "{face} {slider}");
+                    assert!(prost::Message::encoded_len(&wire) <= MAX_LOOK_BYTES);
+                }
+            }
+        }
+        assert_eq!(FACES.len(), 7);
+        let old = v1::RiderLook {
+            face_shape: Some(2),
+            ..Default::default()
+        };
+        let c = character(&old);
+        assert_eq!(
+            (c.face, c.face_slider, c.lip_makeup, c.eyeliner),
+            (2, FACE_SLIDER_MALE, 0, 0)
+        );
+        let odd = v1::RiderLook {
+            face_slider: Some(99),
+            lip_makeup: Some(LIP_MAKEUP.len() as u32 + 1),
+            eyeliner: Some(EYELINERS.len() as u32 + 1),
+            ..Default::default()
+        };
+        let c = character(&odd);
+        assert_eq!(
+            (c.face_slider, c.lip_makeup, c.eyeliner),
+            (FACE_SLIDER_MALE, 0, 0)
+        );
+    }
+
     /// The face's shape (4N Q35 (b)) crosses the wire in `face_shape`
     /// (36): Classic is not sent; every shape round-trips with every
     /// facial hair, whose W4 face in `face` (8) an older app still reads;
@@ -3069,6 +3149,9 @@ mod tests {
                 hairline: Some(Hairline::Both),
                 face: (ocw_core::character::FACES.len() - 1) as u8,
                 lens: rgb,
+                face_slider: 0,
+                lip_makeup: ocw_core::character::LIP_MAKEUP.len() as u8,
+                eyeliner: ocw_core::character::EYELINERS.len() as u8,
             },
             design: ocw_core::KitDesign {
                 second: rgb,

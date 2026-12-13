@@ -8,8 +8,10 @@
 //! uses the `gltf` crate (the one Bevy's loader uses) and accepts any
 //! triangle-mesh glTF: a `.glb`, or a `.gltf` whose buffers are data URIs
 //! or files next to it ([`read_with`]); only node TRS transforms are
-//! supported (no skins, morph targets or textures yet – the app's assets
-//! are rigid parts, spec §2.6 decision), and an extension in
+//! supported (no skins or textures yet – the app's assets are rigid
+//! parts, spec §2.6 decision), morph targets with POSITION offsets only
+//! (the faces' female end, spec 14 Phase 4, 4S F3: the mesh's `weights`
+//! are 0 and `extras.targetNames` names them), and an extension in
 //! `extensionsRequired` is an error naming it.
 
 use glam::{Quat, Vec3};
@@ -48,6 +50,23 @@ fn err(s: impl Into<String>) -> GlbError {
 fn q(v: f32) -> f32 {
     (v * 65536.0).round() / 65536.0
 }
+
+/// The names of a mesh's morph targets: the faces' one target is the
+/// face's female end (4S F3).
+fn target_names(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|k| {
+            if k == 0 {
+                FEMALE_TARGET.to_string()
+            } else {
+                format!("target_{k}")
+            }
+        })
+        .collect()
+}
+
+/// The name of the faces' morph target (4S F3: the face's female end).
+pub const FEMALE_TARGET: &str = "female";
 
 /// Writes `model` as a `.glb`.
 pub fn write(model: &Model) -> Vec<u8> {
@@ -88,6 +107,14 @@ pub fn write(model: &Model) -> Vec<u8> {
         }
         if !node.primitives.is_empty() {
             let mut prims = Vec::new();
+            // glTF: every primitive of a mesh has the same number of
+            // morph targets (zero offsets where one has fewer).
+            let n_targets = node
+                .primitives
+                .iter()
+                .map(|p| p.targets.len())
+                .max()
+                .unwrap_or(0);
             for p in &node.primitives {
                 let pos: Vec<[f32; 3]> = p.positions.iter().map(|v| flip(*v).map(q)).collect();
                 let nrm: Vec<[f32; 3]> = p
@@ -161,12 +188,45 @@ pub fn write(model: &Model) -> Vec<u8> {
                     }));
                     attributes["TEXCOORD_0"] = json!(accessors.len() - 1);
                 }
-                prims.push(json!({
+                let mut prim = json!({
                     "attributes": attributes,
                     "indices": ia, "material": p.material, "mode": 4
-                }));
+                });
+                // Morph targets: POSITION offsets (4S F3).
+                let mut targets = Vec::new();
+                for k in 0..n_targets {
+                    let d: Vec<[f32; 3]> = match p.targets.get(k) {
+                        Some(t) if t.len() == p.positions.len() => {
+                            t.iter().map(|v| flip(*v).map(q)).collect()
+                        }
+                        _ => vec![[0.0; 3]; p.positions.len()],
+                    };
+                    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+                    for v in &d {
+                        for k in 0..3 {
+                            min[k] = min[k].min(v[k]);
+                            max[k] = max[k].max(v[k]);
+                        }
+                    }
+                    let bytes: Vec<u8> = d.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+                    let tv = add_view(&mut bin, &bytes, 34962);
+                    accessors.push(json!({
+                        "bufferView": tv, "componentType": 5126, "count": d.len(),
+                        "type": "VEC3", "min": min, "max": max
+                    }));
+                    targets.push(json!({ "POSITION": accessors.len() - 1 }));
+                }
+                if !targets.is_empty() {
+                    prim["targets"] = json!(targets);
+                }
+                prims.push(prim);
             }
-            meshes.push(json!({ "name": node.name, "primitives": prims }));
+            let mut mesh = json!({ "name": node.name, "primitives": prims });
+            if n_targets > 0 {
+                mesh["weights"] = json!(vec![0.0; n_targets]);
+                mesh["extras"] = json!({ "targetNames": target_names(n_targets) });
+            }
+            meshes.push(mesh);
             n["mesh"] = json!(meshes.len() - 1);
         }
         nodes.push(n);
@@ -470,6 +530,20 @@ pub fn read_opts(
                 let material = p.material().index().ok_or_else(|| {
                     err(format!("node {}: primitive without material", node.name))
                 })?;
+                // Morph targets: their POSITION offsets (normal and
+                // tangent offsets are not kept: the baking turns the
+                // normals with the moved triangles, `Primitive::morphed`).
+                let mut targets = Vec::new();
+                for (pos, _, _) in reader.read_morph_targets() {
+                    let d: Vec<[f32; 3]> = match pos {
+                        Some(d) => d.map(flip).collect(),
+                        None => vec![[0.0; 3]; positions.len()],
+                    };
+                    if d.len() != positions.len() {
+                        return Err(err(format!("node {}: broken morph target", node.name)));
+                    }
+                    targets.push(d);
+                }
                 node.primitives.push(Primitive {
                     material,
                     positions,
@@ -477,6 +551,7 @@ pub fn read_opts(
                     indices,
                     colors,
                     uvs,
+                    targets,
                 });
             }
         }
@@ -556,6 +631,69 @@ mod tests {
         let a = m.position("anchor").unwrap();
         assert!(a.distance(back.position("anchor").unwrap()) < 1e-4);
         assert!(a.distance(Vec3::new(0.0, 1.2, -2.1)) < 1e-5);
+    }
+
+    /// Morph targets (4S F3: the faces' female end) are written as glTF
+    /// POSITION targets – the mesh's weights 0, the target named – and
+    /// read back; baked at 0 a primitive is itself, at 1 its positions
+    /// moved by the offsets, its normals turned with them; a model
+    /// without targets writes none.
+    #[test]
+    fn morph_targets_round_trip_and_bake() {
+        let mut m = sample();
+        let c = m.node("child").unwrap();
+        let n = m.nodes[c].primitives[0].positions.len();
+        let offsets: Vec<[f32; 3]> = (0..n)
+            .map(|i| [0.001 * (i % 3) as f32, 0.002, -0.003])
+            .collect();
+        for p in &mut m.nodes[c].primitives {
+            let k = p.positions.len();
+            p.targets = vec![offsets.iter().copied().cycle().take(k).collect()];
+        }
+        let bytes = write(&m);
+        let json = json_of(&bytes).unwrap();
+        let mesh = json["meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "child")
+            .unwrap();
+        assert_eq!(mesh["weights"], json!([0.0]));
+        assert_eq!(mesh["extras"]["targetNames"], json!([FEMALE_TARGET]));
+        assert!(mesh["primitives"][0]["targets"][0]["POSITION"].is_u64());
+        let back = read(&bytes).unwrap();
+        let (a, b) = (&m.nodes[c].primitives[0], &back.nodes[c].primitives[0]);
+        assert_eq!(b.targets.len(), 1);
+        for (x, y) in a.targets[0].iter().zip(&b.targets[0]) {
+            assert!(Vec3::from(*x).distance(Vec3::from(*y)) < 1e-4);
+        }
+        let rest = b.morphed(&[0.0]);
+        assert!(rest.targets.is_empty());
+        assert_eq!(rest.positions, b.positions);
+        assert_eq!(rest.normals, b.normals);
+        let full = b.morphed(&[1.0]);
+        for ((p, q), d) in full.positions.iter().zip(&b.positions).zip(&b.targets[0]) {
+            let want = Vec3::from(*q) + Vec3::from(*d);
+            assert!(Vec3::from(*p).distance(want) < 1e-6);
+        }
+        assert!(
+            full.normals
+                .iter()
+                .all(|v| (Vec3::from(*v).length() - 1.0).abs() < 1e-4)
+        );
+        let half = b.morphed(&[0.5]);
+        let mid = Vec3::from(b.positions[0]) + 0.5 * Vec3::from(b.targets[0][0]);
+        assert!(Vec3::from(half.positions[0]).distance(mid) < 1e-6);
+        // Without targets: nothing of them in the file.
+        let plain = write(&sample());
+        let j = json_of(&plain).unwrap();
+        assert!(
+            j["meshes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v.get("weights").is_none())
+        );
     }
 
     #[test]

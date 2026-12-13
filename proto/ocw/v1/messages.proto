@@ -723,6 +723,13 @@ message RiderLook {
   // The kit's cut (4S F2): 0 auto (the women's cut on the feminine
   // bodies), 1 standard, 2 women's; absent: auto.
   optional uint32 kit_cut = 40;
+  // The face's female-to-male slider (4S F3): 0 the female end … 10 the
+  // male end; absent: 10 (every face as drawn before).
+  optional uint32 face_slider = 41;
+  // The make-up (4S F3): the lip colour (1 … 5, `LIP_MAKEUP`) and the
+  // eyeliner (1 … 4, `EYELINERS`); absent or 0: none.
+  optional uint32 lip_makeup = 42;
+  optional uint32 eyeliner = 43;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

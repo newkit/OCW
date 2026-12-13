@@ -820,6 +820,67 @@ ftp_w = 5000
         assert_eq!(odd.character().face, 0);
     }
 
+    /// The face's slider and the make-up (4S F3) are kept as
+    /// `face_slider`, `lip_color` and `eyeliner`, written only when set;
+    /// a rider saved before has none and loads with the face as drawn
+    /// before (the male end) and no make-up; unknown values warn and are
+    /// the default.
+    #[test]
+    fn the_face_slider_and_the_makeup_are_saved_and_older_riders_keep_their_face() {
+        use ocw_core::character::{EYELINERS, FACE_SLIDER_MALE, LIP_MAKEUP};
+        let mut riders = Riders::default();
+        riders.add(rider("Cleo Sprinter", 61.0)).unwrap();
+        let plain = riders.active();
+        assert_eq!(plain.character().face_slider, FACE_SLIDER_MALE);
+        let saved = riders.to_toml();
+        for key in ["face_slider", "lip_color", "eyeliner"] {
+            assert!(!saved.contains(key), "{saved}");
+        }
+        for (slider, lips, liner) in [(0u8, 3u8, 1u8), (5, 0, 4), (FACE_SLIDER_MALE, 5, 0)] {
+            let mut r = plain.clone();
+            let c = Character {
+                face: 6,
+                face_slider: slider,
+                lip_makeup: lips,
+                eyeliner: liner,
+                ..r.character()
+            };
+            r.set_character(c);
+            let text = toml::to_string(&r).unwrap();
+            assert_eq!(
+                text.contains("face_slider"),
+                slider != FACE_SLIDER_MALE,
+                "{text}"
+            );
+            assert_eq!(text.contains("lip_color"), lips != 0, "{text}");
+            assert_eq!(text.contains("eyeliner"), liner != 0, "{text}");
+            let back: Rider = toml::from_str(&text).unwrap();
+            assert_eq!(back.character(), c, "{text}");
+        }
+        let mut red = plain.clone();
+        red.set_character(Character {
+            lip_makeup: 3,
+            ..red.character()
+        });
+        assert!(
+            toml::to_string(&red)
+                .unwrap()
+                .contains("lip_color = \"red\"")
+        );
+        let (odd, warnings) = Riders::parse(
+            "[[rider]]\nname = \"Dana Descender\"\nweight_kg = 66.0\nface_slider = 40\nlip_color = \"glitter\"\neyeliner = \"Navy\"\n",
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        let c = odd.active().character();
+        assert_eq!(
+            (c.face_slider, c.lip_makeup, c.eyeliner),
+            (FACE_SLIDER_MALE, 0, 3)
+        );
+        assert_eq!(LIP_MAKEUP.len(), 5);
+        assert_eq!(EYELINERS.len(), 4);
+    }
+
     /// The hairline (4N Q36 (c)) is kept in the profile as `hairline`
     /// only when picked by hand; a rider saved before has none and shows
     /// the one the age proposes – which follows the age as it changes.

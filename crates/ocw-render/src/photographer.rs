@@ -389,7 +389,16 @@ fn spawn_person(
             ))
             .id();
         let (girth, shift) = ocw_assets::rider::girth_transform(model, i, &c);
+        // The face at its place of the female-to-male slider (4S F3).
+        let w = c.face_female();
         for p in &node.primitives {
+            let baked;
+            let p = if w > 0.0 && !p.targets.is_empty() {
+                baked = p.morphed(&[w]);
+                &baked
+            } else {
+                p
+            };
             let m = &model.materials[p.material];
             let colour = crate::riders::tint_color(&m.name, m.color, &colours);
             commands.spawn((

@@ -977,15 +977,18 @@ mod tests {
     /// face the straps are fitted to).
     #[test]
     fn the_buckle_sits_under_the_chin() {
+        // (Both ends of the female-to-male slider, 4S F3.)
         for k in 0..crate::faces::SHAPES {
-            buckle_under_the_chin(k);
+            for female in [false, true] {
+                buckle_under_the_chin(k, female);
+            }
         }
     }
 
-    fn buckle_under_the_chin(k: usize) {
+    fn buckle_under_the_chin(k: usize, female: bool) {
         let m = rider::build(Detail::High);
         let skull = rider::skull_centre();
-        let f = crate::faces::Face::of(k);
+        let f = crate::faces::Face::of_end(k, female);
         assert!(skull.distance(f.skull()) < 1e-6);
         for h in Helmet::ALL {
             let pts: Vec<Vec3> = node_tris(&m, h.node(), Some(DETAIL))
@@ -1036,40 +1039,48 @@ mod tests {
     /// or the buckle of any helmet.
     #[test]
     fn the_straps_run_over_every_beard() {
-        let m = rider::build(Detail::High);
+        let built = rider::build(Detail::High);
         let mut clips = Vec::new();
-        for h in Helmet::ALL {
-            let straps = node_tris(&m, h.node(), Some(DETAIL));
-            assert!(!straps.is_empty(), "{h:?}");
-            // Every face shape's (4N Q35 (b)): the facial hair, the face
-            // (with the jaw since the bug of 2026-11-25), the lips, the
-            // older riders' softer jaw; and the head itself.
-            let items: Vec<&str> = rider::all_face_nodes()
-                .flat_map(|f| {
-                    f.moustaches.into_iter().chain(f.beards).chain([
-                        f.features,
-                        f.lips,
-                        f.lip_lower,
-                        f.jaw,
-                    ])
-                })
-                .chain([HEAD])
-                .collect();
-            for item in &items {
-                let skull = rider::skull_centre();
-                let hits: Vec<Vec3> = node_tris(&m, item, None)
-                    .iter()
-                    .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
-                    .filter_map(|(a, b)| {
-                        straps.iter().find_map(|s| {
-                            crossing(a, b, s)
-                                .filter(|k| (1e-4..1.0 - 1e-4).contains(k))
-                                .map(|k| a + (b - a) * k - skull)
-                        })
+        // At both ends of the female-to-male slider and in the middle
+        // (4S F3: the face files' morph target baked).
+        for w in [0.0, 0.5, 1.0] {
+            let m = built.morphed(&[w]);
+            for h in Helmet::ALL {
+                let straps = node_tris(&m, h.node(), Some(DETAIL));
+                assert!(!straps.is_empty(), "{h:?}");
+                // Every face shape's (4N Q35 (b)): the facial hair, the face
+                // (with the jaw since the bug of 2026-11-25), the lips, the
+                // older riders' softer jaw; and the head itself.
+                let items: Vec<&str> = rider::all_face_nodes()
+                    .flat_map(|f| {
+                        f.moustaches.into_iter().chain(f.beards).chain([
+                            f.features,
+                            f.lips,
+                            f.lip_lower,
+                            f.jaw,
+                        ])
                     })
+                    .chain([HEAD])
                     .collect();
-                if let Some(at) = hits.first() {
-                    clips.push(format!("{h:?} x {item}: {} edges, at {at}", hits.len()));
+                for item in &items {
+                    let skull = rider::skull_centre();
+                    let hits: Vec<Vec3> = node_tris(&m, item, None)
+                        .iter()
+                        .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+                        .filter_map(|(a, b)| {
+                            straps.iter().find_map(|s| {
+                                crossing(a, b, s)
+                                    .filter(|k| (1e-4..1.0 - 1e-4).contains(k))
+                                    .map(|k| a + (b - a) * k - skull)
+                            })
+                        })
+                        .collect();
+                    if let Some(at) = hits.first() {
+                        clips.push(format!(
+                            "{h:?} x {item} (slider {w}): {} edges, at {at}",
+                            hits.len()
+                        ));
+                    }
                 }
             }
         }
@@ -1082,15 +1093,20 @@ mod tests {
     /// shape (4N Q35 (b)), with the blink lids (Q33 (b)) open and closed.
     #[test]
     fn the_glasses_clear_the_face() {
-        let mut m = rider::build(Detail::High);
-        for k in 0..crate::faces::SHAPES as u8 {
-            let f = rider::face_nodes(k);
-            for closed in [0.0, 0.5, 1.0] {
-                for lid in f.lids {
-                    let i = m.node(lid).unwrap();
-                    m.nodes[i].rotation = rider::blink_lid_rotation(closed);
+        let built = rider::build(Detail::High);
+        // At both ends of the female-to-male slider and in the middle
+        // (4S F3).
+        for w in [0.0, 0.5, 1.0] {
+            let mut m = built.morphed(&[w]);
+            for k in 0..crate::faces::SHAPES as u8 {
+                let f = rider::face_nodes(k);
+                for closed in [0.0, 0.5, 1.0] {
+                    for lid in f.lids {
+                        let i = m.node(lid).unwrap();
+                        m.nodes[i].rotation = rider::blink_lid_rotation(closed);
+                    }
+                    glasses_clear(&m, f);
                 }
-                glasses_clear(&m, f);
             }
         }
     }

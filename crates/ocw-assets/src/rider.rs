@@ -1068,7 +1068,7 @@ pub fn optional() -> Vec<&'static str> {
         .chain(crate::hair::PIECES.iter().copied())
         // Every face shape's face, lines, jaw and facial hair (4N Q35).
         .chain(all_face_nodes().flat_map(|f| {
-            [f.features, f.jaw]
+            [f.features, f.jaw, f.liner]
                 .into_iter()
                 .chain(f.lines)
                 .chain(f.beards)
@@ -1204,6 +1204,10 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     }
     if c.age.soft_jaw() {
         out.push(face.jaw);
+    }
+    // The eyeliner of the make-up (4S F3).
+    if c.eyeliner > 0 {
+        out.push(face.liner);
     }
     // The base body's shoulders and chest (N2, 4S F2).
     out.push(shoulders_node(c.base));
@@ -1457,6 +1461,14 @@ fn opt_node(m: &mut Model, name: &str, parent: usize, f: impl FnOnce(&mut Parts)
     let mut p = Parts::new();
     f(&mut p);
     p.attach(m, i);
+    i
+}
+
+/// [`opt_node`] holding `parts` with `target` as its morph target (the
+/// face's female end, 4S F3).
+fn morph_node(m: &mut Model, name: &str, parent: usize, parts: &Parts, target: &Parts) -> usize {
+    let i = m.add(Node::new(name, Some(parent), Vec3::ZERO));
+    parts.clone().attach_morph(target, m, i);
     i
 }
 
@@ -1976,26 +1988,32 @@ fn hair_and_face(m: &mut Model, head: usize, skull: Vec3, detail: Detail) {
     // `crate::faces`): the shapes above are the far model's. Every face
     // shape has its own (4N Q35 (b)): Classic's in the nodes above, the
     // others' in nodes of their own on the head.
+    // Each with the face's female end as its morph target (4S F3), so
+    // it fits the face at every place of the slider.
     if hi {
-        let set = crate::faces::set();
-        let mut put = |name: &str, parts: &Parts| {
+        let (set, target) = (crate::faces::set(), crate::faces::target(0));
+        let mut put = |name: &str, parts: &Parts, to: &Parts| {
             let i = m.node(name).expect("an optional node");
             m.nodes[i].primitives.clear();
-            parts.clone().attach(m, i);
+            parts.clone().attach_morph(to, m, i);
         };
         for (k, name) in opt::MOUSTACHE.iter().enumerate() {
-            put(name, &set.moustaches[k]);
+            put(name, &set.moustaches[k], &target.moustaches[k]);
         }
         for (k, name) in opt::BEARD.iter().enumerate() {
-            put(name, &set.beards[k]);
+            put(name, &set.beards[k], &target.beards[k]);
         }
         for shape in 1..crate::faces::SHAPES {
-            let (set, names) = (crate::faces::set_of(shape), face_nodes(shape as u8));
+            let (set, target, names) = (
+                crate::faces::set_of(shape),
+                crate::faces::target(shape),
+                face_nodes(shape as u8),
+            );
             for (k, name) in names.moustaches.iter().enumerate() {
-                opt_node(m, name, head, |p| *p = set.moustaches[k].clone());
+                morph_node(m, name, head, &set.moustaches[k], &target.moustaches[k]);
             }
             for (k, name) in names.beards.iter().enumerate() {
-                opt_node(m, name, head, |p| *p = set.beards[k].clone());
+                morph_node(m, name, head, &set.beards[k], &target.beards[k]);
             }
         }
     }
@@ -2020,7 +2038,12 @@ pub struct FaceNodes {
     pub jaw: &'static str,
     pub beards: [&'static str; 7],
     pub moustaches: [&'static str; 5],
+    /// The eyeliner (4S F3; under the face's node, shown when worn).
+    pub liner: &'static str,
 }
+
+/// The Classic face's eyeliner node (4S F3).
+pub const LINER: &str = "face_liner";
 
 /// The Classic face's blink lids (4N Q33 (b)).
 pub const LIDS: [&str; 2] = ["face_lid_l", "face_lid_r"];
@@ -2041,6 +2064,7 @@ pub fn face_nodes(k: u8) -> &'static FaceNodes {
                         jaw: opt::FACE_JAW,
                         beards: opt::BEARD,
                         moustaches: opt::MOUSTACHE,
+                        liner: LINER,
                     };
                 }
                 let id = crate::faces::CASTS[k].id;
@@ -2055,6 +2079,7 @@ pub fn face_nodes(k: u8) -> &'static FaceNodes {
                     jaw: named(opt::FACE_JAW),
                     beards: opt::BEARD.map(named),
                     moustaches: opt::MOUSTACHE.map(named),
+                    liner: named(LINER),
                 }
             })
             .collect()
@@ -2079,34 +2104,43 @@ pub fn all_face_nodes() -> impl Iterator<Item = &'static FaceNodes> {
 /// softer jaw.
 fn opt_node_face(m: &mut Model, head: usize, detail: Detail) {
     if detail != Detail::High {
-        m.add(Node::new(FACE, Some(head), Vec3::ZERO));
+        let f = m.add(Node::new(FACE, Some(head), Vec3::ZERO));
+        // (The eyeliner's node, empty: 4S F3.)
+        m.add(Node::new(LINER, Some(f), Vec3::ZERO));
         return;
     }
+    // Every part with the face's female end as its morph target (4S F3:
+    // the female-to-male slider; the male end is the face as before).
     for k in 0..crate::faces::SHAPES {
-        let (set, names) = (crate::faces::set_of(k), face_nodes(k as u8));
+        let (set, to, names) = (
+            crate::faces::set_of(k),
+            crate::faces::target(k),
+            face_nodes(k as u8),
+        );
         let i = m.add(Node::new(names.features, Some(head), Vec3::ZERO));
-        set.face.clone().attach(m, i);
+        set.face.clone().attach_morph(&to.face, m, i);
         let local = m
             .world(i)
             .inverse()
             .transform_point3(crate::faces::mouth_of(k));
         let lips = m.add(Node::new(names.lips, Some(i), local));
         let lower = m.add(Node::new(names.lip_lower, Some(lips), Vec3::ZERO));
-        set.lips.0.clone().attach(m, lips);
-        set.lips.1.clone().attach(m, lower);
+        set.lips.0.clone().attach_morph(&to.lips.0, m, lips);
+        set.lips.1.clone().attach_morph(&to.lips.1, m, lower);
         for side in 0..2 {
             let at = m
                 .world(i)
                 .inverse()
                 .transform_point3(crate::faces::eye_centre(side));
             let lid = m.add(Node::new(names.lids[side], Some(i), at));
-            set.lids[side].clone().attach(m, lid);
+            set.lids[side].clone().attach_morph(&to.lids[side], m, lid);
             m.nodes[lid].rotation = blink_lid_rotation(0.0);
         }
         for (k, name) in names.lines.iter().enumerate() {
-            opt_node(m, name, i, |p| *p = set.lines[k].clone());
+            morph_node(m, name, i, &set.lines[k], &to.lines[k]);
         }
-        opt_node(m, names.jaw, i, |p| *p = set.soft_jaw.clone());
+        morph_node(m, names.jaw, i, &set.soft_jaw, &to.soft_jaw);
+        morph_node(m, names.liner, i, &set.liner, &to.liner);
     }
 }
 
@@ -3029,7 +3063,7 @@ mod tests {
             let near_only: Vec<&str> = all_face_nodes()
                 .skip(1)
                 .flat_map(|f| {
-                    [f.features, f.jaw]
+                    [f.features, f.jaw, f.liner]
                         .into_iter()
                         .chain(f.lines)
                         .chain(f.beards)

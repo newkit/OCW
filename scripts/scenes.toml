@@ -11103,3 +11103,184 @@ args = ["--route", "hills", "--bots", "0", "--power", "220", "--window", "1280x7
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\n"
 at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.5=hud off", "0.5=hud.profile off", "1=character --body b --hair ponytail --hair-colour #8D3B1F --skin 9 --glasses 1", "1.1=kit.design --jersey #00897B --shorts #1E1E22", "1.5=teleport 0.81", "1.6=camera.orbit 0 8 3.6"]
 video = 5
+
+# 4S F3 (female faces): every face at the female end, the middle and the
+# male end, bare-headed in the dressing room's face close-up; the face
+# shape and the slider each their own line (older trees ignore them).
+# Made-up rider names only.
+
+[[scene]]
+name = "f3-classic-0"
+description = "4S F3: Ada Rider, face classic, slider 0 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 60.0\nheight_cm = 168.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 30s --hair pixie --hair-colour #3B2A20 --skin 4 --glasses 1", "1.5=character --face classic", "1.55=character --face-slider 0", "1.6=kit.design --pattern plain --jersey #1E88E5", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-classic-5"
+description = "4S F3: Ada Rider, face classic, slider 5 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 60.0\nheight_cm = 168.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 30s --hair pixie --hair-colour #3B2A20 --skin 4 --glasses 1", "1.5=character --face classic", "1.55=character --face-slider 5", "1.6=kit.design --pattern plain --jersey #1E88E5", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-classic-10"
+description = "4S F3: Ada Rider, face classic, slider 10 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 60.0\nheight_cm = 168.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 30s --hair pixie --hair-colour #3B2A20 --skin 4 --glasses 1", "1.5=character --face classic", "1.55=character --face-slider 10", "1.6=kit.design --pattern plain --jersey #1E88E5", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-fine-0"
+description = "4S F3: Bea Climber, face fine, slider 0 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 55.0\nheight_cm = 164.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b-athletic --age 20s --hair ponytail --hair-colour blond --skin 2 --glasses 1", "1.5=character --face fine", "1.55=character --face-slider 0", "1.6=kit.design --pattern plain --jersey #D81B60", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-fine-5"
+description = "4S F3: Bea Climber, face fine, slider 5 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 55.0\nheight_cm = 164.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b-athletic --age 20s --hair ponytail --hair-colour blond --skin 2 --glasses 1", "1.5=character --face fine", "1.55=character --face-slider 5", "1.6=kit.design --pattern plain --jersey #D81B60", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-fine-10"
+description = "4S F3: Bea Climber, face fine, slider 10 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 55.0\nheight_cm = 164.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b-athletic --age 20s --hair ponytail --hair-colour blond --skin 2 --glasses 1", "1.5=character --face fine", "1.55=character --face-slider 10", "1.6=kit.design --pattern plain --jersey #D81B60", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-square-0"
+description = "4S F3: Cyd Sprinter, face square, slider 0 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 78.0\nheight_cm = 182.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body c --age 40s --hair crew-cut --hair-colour black --skin 11 --glasses 1", "1.5=character --face square", "1.55=character --face-slider 0", "1.6=kit.design --pattern plain --jersey #43A047", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-square-5"
+description = "4S F3: Cyd Sprinter, face square, slider 5 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 78.0\nheight_cm = 182.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body c --age 40s --hair crew-cut --hair-colour black --skin 11 --glasses 1", "1.5=character --face square", "1.55=character --face-slider 5", "1.6=kit.design --pattern plain --jersey #43A047", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-square-10"
+description = "4S F3: Cyd Sprinter, face square, slider 10 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 78.0\nheight_cm = 182.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body c --age 40s --hair crew-cut --hair-colour black --skin 11 --glasses 1", "1.5=character --face square", "1.55=character --face-slider 10", "1.6=kit.design --pattern plain --jersey #43A047", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-round-0"
+description = "4S F3: Dee Tourer, face round, slider 0 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Dee Tourer\"\n[[rider]]\nname = \"Dee Tourer\"\nweight_kg = 72.0\nheight_cm = 170.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b-curvy --age 50s --hair bun --hair-colour auburn --skin 7 --glasses 1", "1.5=character --face round", "1.55=character --face-slider 0", "1.6=kit.design --pattern plain --jersey #FB8C00", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-round-5"
+description = "4S F3: Dee Tourer, face round, slider 5 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Dee Tourer\"\n[[rider]]\nname = \"Dee Tourer\"\nweight_kg = 72.0\nheight_cm = 170.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b-curvy --age 50s --hair bun --hair-colour auburn --skin 7 --glasses 1", "1.5=character --face round", "1.55=character --face-slider 5", "1.6=kit.design --pattern plain --jersey #FB8C00", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-round-10"
+description = "4S F3: Dee Tourer, face round, slider 10 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Dee Tourer\"\n[[rider]]\nname = \"Dee Tourer\"\nweight_kg = 72.0\nheight_cm = 170.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b-curvy --age 50s --hair bun --hair-colour auburn --skin 7 --glasses 1", "1.5=character --face round", "1.55=character --face-slider 10", "1.6=kit.design --pattern plain --jersey #FB8C00", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-long-0"
+description = "4S F3: Eli Rouleur, face long, slider 0 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Eli Rouleur\"\n[[rider]]\nname = \"Eli Rouleur\"\nweight_kg = 74.0\nheight_cm = 180.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body a --age 30s --hair short --hair-colour brown --skin 9 --glasses 1", "1.5=character --face long", "1.55=character --face-slider 0", "1.6=kit.design --pattern plain --jersey #7E57C2", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-long-5"
+description = "4S F3: Eli Rouleur, face long, slider 5 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Eli Rouleur\"\n[[rider]]\nname = \"Eli Rouleur\"\nweight_kg = 74.0\nheight_cm = 180.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body a --age 30s --hair short --hair-colour brown --skin 9 --glasses 1", "1.5=character --face long", "1.55=character --face-slider 5", "1.6=kit.design --pattern plain --jersey #7E57C2", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-long-10"
+description = "4S F3: Eli Rouleur, face long, slider 10 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Eli Rouleur\"\n[[rider]]\nname = \"Eli Rouleur\"\nweight_kg = 74.0\nheight_cm = 180.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body a --age 30s --hair short --hair-colour brown --skin 9 --glasses 1", "1.5=character --face long", "1.55=character --face-slider 10", "1.6=kit.design --pattern plain --jersey #7E57C2", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-oval-0"
+description = "4S F3: Fay Gravel, face oval, slider 0 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Fay Gravel\"\n[[rider]]\nname = \"Fay Gravel\"\nweight_kg = 62.0\nheight_cm = 172.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 20s --hair low-bun --hair-colour #8D3B1F --skin 13 --glasses 1", "1.5=character --face oval", "1.55=character --face-slider 0", "1.6=kit.design --pattern plain --jersey #00897B", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-oval-5"
+description = "4S F3: Fay Gravel, face oval, slider 5 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Fay Gravel\"\n[[rider]]\nname = \"Fay Gravel\"\nweight_kg = 62.0\nheight_cm = 172.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 20s --hair low-bun --hair-colour #8D3B1F --skin 13 --glasses 1", "1.5=character --face oval", "1.55=character --face-slider 5", "1.6=kit.design --pattern plain --jersey #00897B", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-oval-10"
+description = "4S F3: Fay Gravel, face oval, slider 10 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Fay Gravel\"\n[[rider]]\nname = \"Fay Gravel\"\nweight_kg = 62.0\nheight_cm = 172.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 20s --hair low-bun --hair-colour #8D3B1F --skin 13 --glasses 1", "1.5=character --face oval", "1.55=character --face-slider 10", "1.6=kit.design --pattern plain --jersey #00897B", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-heart-0"
+description = "4S F3: Gia Puncheur, face heart, slider 0 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Gia Puncheur\"\n[[rider]]\nname = \"Gia Puncheur\"\nweight_kg = 58.0\nheight_cm = 166.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 40s --hair low-ponytail --hair-colour black --skin 15 --glasses 1", "1.5=character --face heart", "1.55=character --face-slider 0", "1.6=kit.design --pattern plain --jersey #FDD835", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-heart-5"
+description = "4S F3: Gia Puncheur, face heart, slider 5 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Gia Puncheur\"\n[[rider]]\nname = \"Gia Puncheur\"\nweight_kg = 58.0\nheight_cm = 166.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 40s --hair low-ponytail --hair-colour black --skin 15 --glasses 1", "1.5=character --face heart", "1.55=character --face-slider 5", "1.6=kit.design --pattern plain --jersey #FDD835", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-heart-10"
+description = "4S F3: Gia Puncheur, face heart, slider 10 (0 female, 10 male), bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Gia Puncheur\"\n[[rider]]\nname = \"Gia Puncheur\"\nweight_kg = 58.0\nheight_cm = 166.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 40s --hair low-ponytail --hair-colour black --skin 15 --glasses 1", "1.5=character --face heart", "1.55=character --face-slider 10", "1.6=kit.design --pattern plain --jersey #FDD835", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22
+
+[[scene]]
+name = "f3-makeup"
+description = "4S F3: Hana Rider with red lips and black eyeliner, oval face near the female end, bare-headed close-up"
+args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
+riders = "active = \"Hana Rider\"\n[[rider]]\nname = \"Hana Rider\"\nweight_kg = 61.0\nheight_cm = 169.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 30s --hair bun --hair-colour #3B2A20 --skin 6 --glasses 1", "1.5=character --face oval", "1.55=character --face-slider 1", "1.58=character --lips red", "1.59=character --eyeliner black", "1.6=kit.design --pattern plain --jersey #E53935", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
+shot = 22

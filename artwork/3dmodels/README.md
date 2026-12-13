@@ -174,7 +174,9 @@ exported file is what its generator makes, mesh by mesh and byte for byte.
 Import: *File → Import → glTF 2.0*. Export: *File → Export → glTF 2.0* with
 **glTF Binary (.glb)**, *Include → Selected Objects* and *Custom Properties*
 on, *Transform → +Y Up* on, *Mesh → Apply Modifiers* on, *Materials →
-Export*, no Draco compression. Keep material names as paint-slot names and
+Export*, no Draco compression; *Data → Shape Keys* on (the face files' one
+shape key, `female`, is the face's female end, spec 14 Phase 4, 4S F3:
+positions only – *Shape Key Normals* off, no sparse accessors). Keep material names as paint-slot names and
 node names as they are (Blender adds `.001` to duplicate names: rename them
 back). Then validate the folder before committing.
 
