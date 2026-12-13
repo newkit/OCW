@@ -1000,7 +1000,7 @@ mod tests {
         let r = rider(75.0, Some(178.0));
         let c = r.character();
         let counts = [
-            (Attr::Base, 3),
+            (Attr::Base, 5),
             (Attr::Shape, 7),
             (Attr::FaceShape, 5),
             (Attr::Age, 6),

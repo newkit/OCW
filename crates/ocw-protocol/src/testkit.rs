@@ -128,7 +128,7 @@ mod tests {
         let l = fields("RiderLook");
         assert!(l.iter().any(|f| f == "hairline"), "{l:?}");
         // The reserved number 27 is no field.
-        assert_eq!(l.len(), 33, "{l:?}");
+        assert_eq!(l.len(), 35, "{l:?}");
         assert!(fields("NoSuchMessage").is_empty());
     }
 

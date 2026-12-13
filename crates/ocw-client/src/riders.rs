@@ -534,6 +534,7 @@ mod tests {
                 look.character.base = base;
                 look.design.cut = cut;
                 r.riders[0].set_look(look);
+                r.riders[0].set_character(look.character);
                 let text = r.to_toml();
                 assert_eq!(text.contains("kit_cut"), cut != KitCut::Auto, "{text}");
                 let (again, warnings) = Riders::parse(&text).unwrap();
