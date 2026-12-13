@@ -341,6 +341,116 @@ pub fn for_world<'a>(
     out
 }
 
+/// The route library in the browser app (spec 2.7 Q1 (a)): the index and
+/// the chosen routes fetched with the page's `fetch()`
+/// ([`crate::stream::RangeFetch`]) and kept in the page's storage (OPFS,
+/// [`crate::stream::ChunkStore`]); wasm-safe and async, the same checks as
+/// the desktop's [`LibraryCache`] (natively the tests drive it with the
+/// in-memory fetch and store).
+pub mod page {
+    use ocw_world::manifest::TrustStore;
+
+    use super::{
+        LibraryRoute, MAX_INDEX_BYTES, MAX_ROUTE_BYTES, ROUTES_FILE, RouteIndex, check_route_bytes,
+        read_verified,
+    };
+    use crate::stream::{ChunkStore, RangeFetch};
+
+    /// The store's name of a kept route version: one flat file name (OPFS
+    /// folders are not needed), `route-<id with / as ~>-v<version>.gpx`.
+    pub fn store_name(route: &LibraryRoute) -> String {
+        format!(
+            "route-{}-v{}.gpx",
+            route.id.replace('/', "~"),
+            route.version
+        )
+    }
+
+    async fn get<F: RangeFetch>(fetch: &F, url: &str, max: u64) -> Result<Vec<u8>, String> {
+        let r = fetch.get(url, None).await?;
+        if r.status != 200 {
+            return Err(format!("{url}: HTTP {}", r.status));
+        }
+        if r.body.len() as u64 > max {
+            return Err(format!("{url}: larger than {} MB", max >> 20));
+        }
+        Ok(r.body)
+    }
+
+    /// The kept index, verified again (`None`: none, or it no longer
+    /// verifies).
+    pub async fn kept_index<S: ChunkStore>(
+        store: &S,
+        trust: &TrustStore,
+        now_unix_s: i64,
+    ) -> Option<RouteIndex> {
+        let bytes = store.read(ROUTES_FILE).await.ok()??;
+        read_verified(&bytes, trust, now_unix_s).ok()
+    }
+
+    /// The index the page lists: `routes.json` fetched from `url` (when
+    /// `fetch` is given), verified and kept in `store` unless the kept one
+    /// is newer; without the network (or when the fetched one does not
+    /// verify) the kept one. `Err`: neither (the reason of the fetch).
+    pub async fn index<F: RangeFetch, S: ChunkStore>(
+        fetch: Option<&F>,
+        store: &S,
+        url: &str,
+        trust: &TrustStore,
+        now_unix_s: i64,
+    ) -> Result<RouteIndex, String> {
+        let kept = kept_index(store, trust, now_unix_s).await;
+        let fetched = match fetch {
+            Some(f) => get(f, url, MAX_INDEX_BYTES)
+                .await
+                .and_then(|b| read_verified(&b, trust, now_unix_s).map(|i| (i, b))),
+            None => Err("offline".to_string()),
+        };
+        match (fetched, kept) {
+            (Ok((new, bytes)), old) if old.as_ref().is_none_or(|o| new.newer_than(o)) => {
+                store.write(ROUTES_FILE, &bytes).await?;
+                Ok(new)
+            }
+            (Ok(_), Some(old)) => Ok(old),
+            (Err(_), Some(old)) => Ok(old),
+            (Err(e), None) => Err(e),
+            (Ok(_), None) => unreachable!("handled by the first arm"),
+        }
+    }
+
+    /// The kept GPX file of `route` if it is there and still matches its
+    /// SHA-256.
+    pub async fn kept_route<S: ChunkStore>(store: &S, route: &LibraryRoute) -> Option<Vec<u8>> {
+        let bytes = store.read(&store_name(route)).await.ok()??;
+        check_route_bytes(route, &bytes).ok().map(|()| bytes)
+    }
+
+    /// The GPX file of `route`: the kept one (also offline), else fetched
+    /// from the library (`index_url`: where its `routes.json` is), checked
+    /// by its size and SHA-256 and kept. A file that does not match is
+    /// refused and not kept.
+    pub async fn route<F: RangeFetch, S: ChunkStore>(
+        fetch: Option<&F>,
+        store: &S,
+        index_url: &str,
+        route: &LibraryRoute,
+    ) -> Result<Vec<u8>, String> {
+        if let Some(b) = kept_route(store, route).await {
+            return Ok(b);
+        }
+        let fetch = fetch.ok_or_else(|| {
+            format!(
+                "route {:?} is not kept on this page and there is no network",
+                route.name
+            )
+        })?;
+        let bytes = get(fetch, &route.url(index_url), MAX_ROUTE_BYTES).await?;
+        check_route_bytes(route, &bytes)?;
+        store.write(&store_name(route), &bytes).await?;
+        Ok(bytes)
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::*;
 
@@ -780,5 +890,86 @@ pub(crate) mod tests {
         assert!(cache.cached(&got.routes[1]).is_none());
         // Missing on the site: an error, nothing kept.
         assert!(fetch_route(&config, &url, &got.routes[2], &cache).is_err());
+    }
+
+    /// The browser's library (spec 2.7 Q1 (a)): the index fetched with
+    /// the page's fetch and kept in its storage, a chosen route checked by
+    /// SHA-256 before it is kept (a file that does not match is refused and
+    /// not kept), and the kept index and route used again offline.
+    #[test]
+    fn the_page_library_fetches_checks_keeps_and_rides_offline() {
+        use crate::stream::cache::ready;
+        use crate::stream::{MemoryFetch, MemoryStore};
+        let (root, key) = keys();
+        let trust = TrustStore::new([root.public()]);
+        let url = "https://files.example.org/routes/routes.json";
+        let idx = index();
+        // The site serves a different file for the second route.
+        let good = gpx("Ada's climb");
+        let fetch = MemoryFetch::with([
+            (url.to_string(), idx.to_signed_json(&key).into_bytes()),
+            (
+                "https://files.example.org/routes/valley/ada-climb/2/route.gpx".to_string(),
+                good.clone().into_bytes(),
+            ),
+            // Same size, other bytes: only the SHA-256 tells.
+            (
+                "https://files.example.org/routes/valley/valley-loop/1/route.gpx".to_string(),
+                gpx("Valley pool").into_bytes(),
+            ),
+        ]);
+        let store = MemoryStore::default();
+        let got = ready(page::index(Some(&fetch), &store, url, &trust, T)).unwrap();
+        assert_eq!(got, idx);
+        assert!(store.names().contains(&ROUTES_FILE.to_string()));
+        // An unsigned index from the network is not taken: the kept stays.
+        let unsigned = MemoryFetch::with([(url.to_string(), idx.to_unsigned_json().into_bytes())]);
+        assert_eq!(
+            ready(page::index(Some(&unsigned), &store, url, &trust, T)).unwrap(),
+            idx
+        );
+        // An older index does not replace the kept one.
+        let mut older = idx.clone();
+        older.generated_unix_s -= 100;
+        older.routes.truncate(1);
+        let old_fetch =
+            MemoryFetch::with([(url.to_string(), older.to_signed_json(&key).into_bytes())]);
+        assert_eq!(
+            ready(page::index(Some(&old_fetch), &store, url, &trust, T)).unwrap(),
+            idx
+        );
+        // Chosen: fetched, checked, kept.
+        let ada = idx.routes[0].clone();
+        let bytes = ready(page::route(Some(&fetch), &store, url, &ada)).unwrap();
+        assert_eq!(bytes, good.as_bytes());
+        assert!(store.names().contains(&page::store_name(&ada)));
+        // The site's file does not match the signed SHA-256: refused, not kept.
+        let bent = idx.routes[1].clone();
+        let e = ready(page::route(Some(&fetch), &store, url, &bent)).unwrap_err();
+        assert!(e.contains("SHA-256"), "{e}");
+        assert!(!store.names().contains(&page::store_name(&bent)));
+        // Offline: the kept index lists, the kept route rides, the other
+        // one says why.
+        let none: Option<&MemoryFetch> = None;
+        assert_eq!(
+            ready(page::index(none, &store, url, &trust, T)).unwrap(),
+            idx
+        );
+        assert_eq!(
+            ready(page::route(none, &store, url, &ada)).unwrap(),
+            good.as_bytes()
+        );
+        let e = ready(page::route(none, &store, url, &bent)).unwrap_err();
+        assert!(e.contains("no network"), "{e}");
+        // A kept file that was changed is not used.
+        store
+            .files
+            .lock()
+            .unwrap()
+            .insert(page::store_name(&ada), b"<gpx/>".to_vec());
+        assert!(ready(page::kept_route(&store, &ada)).is_none());
+        // Nothing kept and no network: an error.
+        let empty = MemoryStore::default();
+        assert!(ready(page::index(none, &empty, url, &trust, T)).is_err());
     }
 }

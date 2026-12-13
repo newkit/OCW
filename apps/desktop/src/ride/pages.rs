@@ -10,9 +10,9 @@ use ocw_worldstore::discover::WorldEntry;
 
 use super::catalog::{RideEntry, SkippedRoute, UserRoute};
 use super::choice::{RideChoice, WorldMode};
-use super::library::LibraryEntry;
 use super::world::{RouteInfo, WorldDetails, km, route_value, short};
 use crate::settings::pages::{Activate, Page, Row};
+use ocw_client::menu::routes::{LibraryEntry, library_error_row, library_rows};
 
 /// What the lists show: read from disk when the menu opens and after a
 /// switch or an import (not every frame).
@@ -108,26 +108,7 @@ pub fn rows(page: Page, c: &Catalog) -> Vec<Row> {
                 .collect();
             // The route library's (spec 2.7): kept ones ride at once, the
             // others are downloaded and checked when chosen.
-            out.extend(c.library_routes.iter().map(|r| {
-                let info = RouteInfo {
-                    name: r.name.clone(),
-                    length_m: r.length_m,
-                    climb_m: Some(r.climb_m),
-                };
-                ask(
-                    short(&r.name, 24),
-                    format!(
-                        "{}, {}",
-                        route_value(&info),
-                        if r.cached.is_some() {
-                            "library"
-                        } else {
-                            "download"
-                        }
-                    ),
-                    format!("ride.library-route \"{}\"", r.id),
-                )
-            }));
+            out.extend(library_rows(&c.library_routes));
             out.extend(c.user_routes.iter().map(|r| {
                 ask(
                     short(&r.name, 24),
@@ -152,7 +133,7 @@ pub fn rows(page: Page, c: &Catalog) -> Vec<Row> {
                 )
             }));
             if let Some(e) = &c.library_error {
-                out.push(info("Library route failed", Some(short(e, 27))));
+                out.push(library_error_row(e));
             }
             out
         }
@@ -274,14 +255,14 @@ mod tests {
                 name: "Ada's climb".into(),
                 length_m: 8_200.0,
                 climb_m: 540.0,
-                cached: None,
+                kept: false,
             },
             LibraryEntry {
                 id: "w1/bea-ridge".into(),
                 name: "Bea's ridge".into(),
                 length_m: 21_000.0,
                 climb_m: 0.0,
-                cached: Some("/cache/routes/w1/bea-ridge/1/route.gpx".into()),
+                kept: true,
             },
         ];
         let rows_of = |p: Page| rows(p, &c);

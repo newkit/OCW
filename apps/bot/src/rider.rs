@@ -112,6 +112,7 @@ impl BotRider {
             // Compact and split snapshots (spec 6.2.1 T1 / T2), as the apps.
             compact_snapshots: true,
             room: None,
+            takes_route_edges: true,
         };
         // Exactly the profile the server will use for this hello.
         let profile = ocw_server::physics_profile(&hello);

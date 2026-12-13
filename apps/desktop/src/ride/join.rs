@@ -359,10 +359,26 @@ pub(super) fn course_choice_for(
         .find(|e| wanted.is_some_and(|(id, v)| e.id == id && v.is_none_or(|v| e.version == v)))
         .or(candidates.first())
         .copied();
-    let mode = if course.graph_route.is_empty() {
-        WorldMode::FreeRide { start: None }
-    } else {
-        WorldMode::Route(course.graph_route.clone())
+    // A route the host sent as an edge list (spec 2.7 Q2 (a): a library
+    // route): ridden from a route file of those edges.
+    let sent = match &course.route_edges {
+        Some(edges) => {
+            let args = world.resource::<crate::Args>().clone();
+            Some(
+                super::library::keep_sent_route(
+                    &args,
+                    edges,
+                    course.world.as_ref().map(|(n, h)| (n.as_str(), *h)),
+                )
+                .map_err(JoinFailure::Load)?,
+            )
+        }
+        None => None,
+    };
+    let mode = match sent {
+        Some(file) => WorldMode::Route(file.to_string_lossy().into_owned()),
+        None if course.graph_route.is_empty() => WorldMode::FreeRide { start: None },
+        None => WorldMode::Route(course.graph_route.clone()),
     };
     // Not installed: streamed from its manifest (spec 4.7.4 Q4 (a)) – the
     // one the public join found, else the link's `world=` URL.

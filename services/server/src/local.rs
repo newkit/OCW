@@ -48,6 +48,8 @@ pub fn local_config(bots: u32, start_m: f64) -> ServerConfig {
         weather_seed: None,
         geo_origin: None,
         geo_projection: None,
+        // No route from a host: the single player rides their own (2.7 Q2).
+        sent_route: None,
         real_weather: None,
         // Weather physics on in solo and free ride (spec §14 Phase 9, Q4);
         // the rider's `weather.physics` setting changes it.
@@ -439,6 +441,7 @@ mod tests {
                 rejoin_token: None,
                 compact_snapshots: false,
                 room: None,
+                takes_route_edges: false,
             }))))
             .unwrap();
         let mut welcomed = false;
@@ -478,6 +481,7 @@ mod tests {
             rejoin_token: None,
             compact_snapshots: false,
             room: None,
+            takes_route_edges: false,
         }))));
         let welcome = s.drain();
         // The welcome, then the bot's look (its kit design, spec §14
@@ -522,6 +526,7 @@ mod tests {
             rejoin_token: None,
             compact_snapshots: false,
             room: None,
+            takes_route_edges: false,
         })))
     }
 

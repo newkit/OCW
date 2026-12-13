@@ -20,13 +20,14 @@
 //! the files site's; tests set [`RouteLibrarySite`] (no test touches the
 //! network).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
+use ocw_protocol::v1;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_worldstore::route_library::{LibraryCache, LibraryRoute, RouteIndex};
 
@@ -37,17 +38,7 @@ use crate::Args;
 /// How often the menu fetches `routes.json` again.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(30 * 60);
 
-/// A library route as the route list shows it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LibraryEntry {
-    pub id: String,
-    pub name: String,
-    pub length_m: f64,
-    pub climb_m: f64,
-    /// The kept GPX file (rides without the network); `None`: downloaded
-    /// when chosen.
-    pub cached: Option<PathBuf>,
-}
+pub use ocw_client::menu::routes::LibraryEntry;
 
 /// The route library's URL for tests and app runs (instead of
 /// `OCW_ROUTE_LIBRARY` / the files site's).
@@ -97,7 +88,7 @@ pub fn entries(args: &Args, world_id: &str, package_names: &[&str]) -> Vec<Libra
             name: r.name.clone(),
             length_m: r.length_m,
             climb_m: r.climb_m,
-            cached: c.cached(r),
+            kept: c.cached(r).is_some(),
         })
         .collect()
 }
@@ -195,8 +186,93 @@ fn loaded_world(world: &World) -> Result<(String, String), String> {
     Ok((w.details.id.clone(), w.spec.clone()))
 }
 
-/// The ride of a kept library route: its GPX matched onto the package.
+/// The library route a kept file is (`<cache>/<id>/<version>/route.gpx`):
+/// its id and version; `None` for any other file.
+pub fn library_of(args: &Args, file: &Path) -> Option<(String, u32)> {
+    let rel = file.strip_prefix(cache(args).dir()).ok()?;
+    let parts: Vec<String> = rel
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let (last, rest) = parts.split_last()?;
+    if last != ocw_worldstore::route_library::ROUTE_FILE {
+        return None;
+    }
+    let (version, id) = rest.split_last()?;
+    if id.is_empty() {
+        return None;
+    }
+    Some((id.join("/"), version.parse().ok()?))
+}
+
+/// The edge list of a hosted ride on a library route (spec 2.7 Q2 (a),
+/// *Host a ride* while riding one): the route as the host's app matched it,
+/// named in every Welcome of the hosted server, so the riders who join ride
+/// the same edges. `None` for any other ride.
+pub fn hosted_route(args: &Args, course: &ocw_server::Course) -> Option<v1::RouteEdges> {
+    let file = args.route_gpx.as_ref()?;
+    let (id, version) = library_of(args, file)?;
+    let ocw_server::Course::RouteRide { net, plan } = course else {
+        return None;
+    };
+    Some(ocw_protocol::route_edges_to_wire(
+        &ocw_world::GraphRoute::from_plan(plan, net),
+        Some((&id, version)),
+    ))
+}
+
+/// Keeps a route the server sent as an edge list (spec 2.7 Q2 (a)) as a
+/// graph-route file, `<world cache>/routes/shared/<name>.route`, which the
+/// ride loads like a route file (`package`: the server's road graph name
+/// and fingerprint).
+pub fn keep_sent_route(
+    args: &Args,
+    edges: &v1::RouteEdges,
+    package: Option<(&str, u64)>,
+) -> Result<PathBuf, String> {
+    let route = ocw_protocol::route_edges_from_wire(edges)?;
+    let dir = cache(args).dir().join("shared");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut stem = ocw_worldstore::route_library::name_key(&route.name);
+    if stem.is_empty() {
+        stem = "route".into();
+    }
+    let file = dir.join(format!("{stem}.route"));
+    std::fs::write(&file, route.to_text(package))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file)
+}
+
+/// A shared ride (spec 2.7 Q2 (a)): the host's app matches the kept GPX
+/// file onto the loaded package and sends the server the edge list.
+fn share_file(world: &mut World, spec: String, file: PathBuf) -> Result<String, String> {
+    let args = world.resource::<Args>().clone();
+    let (net, projection) = {
+        let cur = world.resource::<CurrentRide>();
+        let w = cur.world.as_ref().ok_or("no world package loaded")?;
+        (
+            w.net
+                .clone()
+                .ok_or("this world package has no road graph")?,
+            w.projection,
+        )
+    };
+    let report = super::setup::match_gpx_file(&file, &net, projection)?;
+    let route = ocw_world::GraphRoute::from_plan(&report.plan, &net);
+    let lib = library_of(&args, &file);
+    let edges =
+        ocw_protocol::route_edges_to_wire(&route, lib.as_ref().map(|(i, v)| (i.as_str(), *v)));
+    super::ask_server_edges(world, &spec, edges)
+}
+
+/// The ride of a kept library route: its GPX matched onto the package
+/// (alone), or sent to the server as an edge list (a shared ride).
 fn ride_file(world: &mut World, spec: String, file: PathBuf) -> Result<String, String> {
+    if world.resource::<Args>().server.is_some()
+        && !world.contains_resource::<super::host::Hosting>()
+    {
+        return share_file(world, spec, file);
+    }
     super::begin_switch(
         world,
         RideChoice::World {

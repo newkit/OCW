@@ -1481,6 +1481,236 @@ mod tests {
         app
     }
 
+    /// A world app with the route library (spec 2.7 Q1 (a)): `opts` and
+    /// the library's site (`None`: offline) over the page's storage.
+    fn library_app(
+        opts: crate::world::WorldOptions,
+        site: Option<ocw_worldstore::stream::MemoryFetch>,
+        routes: std::sync::Arc<ocw_worldstore::stream::MemoryStore>,
+    ) -> App {
+        use crate::world::tests::{driver, server};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .insert_resource(driver(
+                server(),
+                std::sync::Arc::new(ocw_worldstore::stream::MemoryStore::default()),
+                &opts,
+            ))
+            .insert_resource(crate::routes::NativeRouteSite {
+                fetch: site,
+                store: routes,
+            })
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig {
+                    world: Some(opts),
+                    bots: 0,
+                    power_w: 300.0,
+                    ..SessionConfig::default()
+                },
+            });
+        app
+    }
+
+    /// Navi → Routes in the browser (spec 2.7 Q1 (a)): the page's world
+    /// package's route, then the library's routes of that world (its twin
+    /// of the package route and another world's route are not listed);
+    /// a chosen route is fetched with the page's fetch, checked by SHA-256
+    /// against the signed index and kept in the page's storage, then the
+    /// page starts again with `?route=<library id>` – which rides it, also
+    /// offline from the kept file; a file that does not match is refused,
+    /// not kept, and noted in the list.
+    #[test]
+    fn the_browser_route_list_fetches_checks_keeps_and_rides_library_routes() {
+        use crate::routes::{OpenedRoute, WebRouteLibrary};
+        use ocw_world::gpx::{Gpx, GpxPoint};
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        use ocw_worldstore::route_library::{LibraryRoute, RouteIndex, page};
+        let now = ocw_server::unix_now_ms() / 1000;
+        let root = RootKeyPair::from_seed("Browser route library test root", [51; 32]);
+        let cert = root.certify(
+            "browser routes",
+            SigningKeyPair::public_key_of([52; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([52; 32], cert).unwrap();
+        // GPS tracks along the strip's road (z = 500).
+        let proj = crate::world::tests::package().projection();
+        let track = |name: &str, from: f64, to: f64| {
+            let pts: Vec<GpxPoint> = (0..=((to - from) / 10.0) as usize)
+                .map(|i| {
+                    let (lat, lon) = proj.unproject([from + i as f64 * 10.0, 501.5]);
+                    GpxPoint {
+                        lat,
+                        lon,
+                        ele: None,
+                    }
+                })
+                .collect();
+            Gpx::to_text(name, &pts)
+        };
+        let sprint = track("Ada's sprint", 1000.0, 3000.0);
+        let bent = track("Bent road", 1500.0, 2500.0);
+        let entry = |id: &str, world: &str, name: &str, bytes: &str| LibraryRoute {
+            id: id.into(),
+            version: 1,
+            world: world.into(),
+            name: name.into(),
+            length_m: 2000.0,
+            climb_m: 0.0,
+            sha256: ocw_world::manifest::sha256(bytes.as_bytes()).to_string(),
+            size: bytes.len() as u64,
+            path: LibraryRoute::standard_path(id, 1),
+        };
+        let index = RouteIndex::new(
+            now - 60,
+            vec![
+                entry("strip/ada-sprint", "test/strip", "Ada's sprint", &sprint),
+                // The package's own route: listed once (the package's).
+                entry(
+                    "strip/vaduz-malbun",
+                    "test/strip",
+                    "Vaduz - Malbun",
+                    &sprint,
+                ),
+                // Its file on the site is not the one signed for.
+                entry("strip/bent", "test/strip", "Bent road", &bent),
+                entry("hills/ridge", "fiction/hills", "Bea's ridge", &sprint),
+            ],
+        );
+        let site = || {
+            ocw_worldstore::stream::MemoryFetch::with([
+                (
+                    "routes/routes.json".to_string(),
+                    index.to_signed_json(&key).into_bytes(),
+                ),
+                (
+                    "routes/strip/ada-sprint/1/route.gpx".to_string(),
+                    sprint.clone().into_bytes(),
+                ),
+                (
+                    "routes/strip/bent/1/route.gpx".to_string(),
+                    bent.replace("Bent", "Bend").into_bytes(),
+                ),
+            ])
+        };
+        let opts = |route: &str| crate::world::WorldOptions {
+            route: Some(route.into()),
+            library: Some("routes/routes.json".into()),
+            trust_roots: vec![root.public().public_key.0],
+            ..crate::world::tests::options()
+        };
+        let store = std::sync::Arc::new(ocw_worldstore::stream::MemoryStore::default());
+        let mut app = library_app(opts("vaduz-malbun"), Some(site()), store.clone());
+        run_for(&mut app, 300);
+        assert!(app.world().contains_resource::<Session>(), "riding");
+        let labels = |app: &App| -> Vec<String> {
+            crate::ui::route_rows(app.world())
+                .iter()
+                .map(|r| format!("{}: {}", r.label, r.value.clone().unwrap_or_default()))
+                .collect()
+        };
+        assert_eq!(
+            labels(&app),
+            [
+                "Vaduz–Malbun: 4.8 km",
+                "Ada's sprint: 2.0 km, download",
+                "Bent road: 2.0 km, download",
+            ]
+        );
+        // The rows run the browser's commands.
+        let rows = crate::ui::route_rows(app.world());
+        assert_eq!(
+            rows[1].confirm,
+            Some(ocw_client::menu::pages::Activate::Ask(
+                "ride.library-route \"strip/ada-sprint\"".into()
+            ))
+        );
+        // The bent file: refused, not kept, a note in the list; the page
+        // stays.
+        let console = |app: &mut App, line: &str| {
+            app.world_mut().resource_mut::<ConsoleState>().queue(line);
+            app.update();
+            app.update();
+        };
+        console(&mut app, "ride.library-route strip/bent");
+        let lib = app.world().resource::<WebRouteLibrary>().clone();
+        assert!(
+            lib.error().is_some_and(|e| e.contains("SHA-256")),
+            "{:?}",
+            lib.error()
+        );
+        assert!(!store.names().iter().any(|n| n.contains("bent")));
+        assert!(
+            labels(&app)
+                .iter()
+                .any(|l| l.starts_with("Library route failed")),
+            "{:?}",
+            labels(&app)
+        );
+        assert_eq!(app.world().resource::<OpenedRoute>().0, None);
+        // Another world's route is not ridden here.
+        assert!(crate::routes::choose(app.world_mut(), "hills/ridge").is_err());
+        // Ada's sprint: fetched, checked, kept; the page starts again on it.
+        console(&mut app, "ride.library-route strip/ada-sprint");
+        assert_eq!(
+            app.world().resource::<OpenedRoute>().0.as_deref(),
+            Some("strip/ada-sprint")
+        );
+        let kept = page::store_name(&index.routes[0]);
+        assert_eq!(
+            store.files.lock().unwrap().get(&kept).map(Vec::as_slice),
+            Some(sprint.as_bytes())
+        );
+        assert!(
+            labels(&app).contains(&"Ada's sprint: 2.0 km, library".to_string()),
+            "{:?}",
+            labels(&app)
+        );
+        assert_eq!(
+            crate::route_query(
+                "?world=test/strip&route=vaduz-malbun&free=1&bots=1",
+                "strip/ada-sprint"
+            ),
+            "?world=test/strip&bots=1&route=strip/ada-sprint"
+        );
+        // The new page: `?route=<library id>` rides the kept route –
+        // offline (no site): the kept index and file.
+        let (c, _) = crate::parse_query(
+            "world=test/strip&route=strip/ada-sprint&routes=routes/routes.json",
+            true,
+        );
+        let w = c.world.unwrap();
+        assert_eq!(w.route.as_deref(), Some("strip/ada-sprint"));
+        assert_eq!(w.library.as_deref(), Some("routes/routes.json"));
+        let mut again = library_app(opts("strip/ada-sprint"), None, store.clone());
+        run_for(&mut again, 400);
+        let session = &again.world().resource::<Session>().0;
+        let plan = session.client.route_plan().expect("a route ride");
+        assert_eq!(plan.name, "Ada's sprint");
+        assert!(
+            (plan.length_m() - 2000.0).abs() < 60.0,
+            "{}",
+            plan.length_m()
+        );
+        assert!(
+            crate::world::stages()
+                .iter()
+                .any(|l| l.contains("ride prepared: library route Ada's sprint (strip/ada-sprint)")),
+        );
+        // A library route this page does not keep, offline: the load says why.
+        let mut gone = library_app(opts("strip/bent"), None, store.clone());
+        run_for(&mut gone, 200);
+        let why = gone
+            .world()
+            .resource::<crate::world::WorldStream>()
+            .failed_to_load()
+            .expect("not loaded");
+        assert!(why.contains("not kept on this page"), "{why}");
+    }
+
     fn run_for(app: &mut App, ms: u64) {
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_millis(ms) {

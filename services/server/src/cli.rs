@@ -540,6 +540,7 @@ fn pump_world_switch(
             let spec = entry.spec.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             let route = req.route.clone();
+            let edges = req.route_edges.clone();
             let (neighbours, seed) = (!args.no_neighbours, args.seed);
             // The package the session rides already (a free ride on the
             // same file, byte for byte): its road network is used again
@@ -562,9 +563,17 @@ fn pump_world_switch(
                         let _ = tx.send(course.map(|c| (c, r.change, r.origin)));
                         return;
                     }
-                    let r = ocw_server::worlds::load_course_at(
+                    // A route the host's app sent as an edge list (spec
+                    // 2.7 Q2 (a)): checked against the package, nothing
+                    // fetched.
+                    let which = match (&edges, route.as_deref()) {
+                        (Some(e), _) => ocw_server::worlds::CourseRoute::Edges(e),
+                        (None, Some(name)) => ocw_server::worlds::CourseRoute::Package(name),
+                        (None, None) => ocw_server::worlds::CourseRoute::Free,
+                    };
+                    let r = ocw_server::worlds::load_course_route(
                         &spec,
-                        route.as_deref(),
+                        which,
                         &opts,
                         neighbours,
                         seed,
@@ -934,6 +943,8 @@ pub fn run(args: &Args, extras: Extras) {
         weather_seed: None,
         geo_origin: geo_projection.map(|p: ocw_world::geo::Projection| p.origin()),
         geo_projection,
+        // A route the host sent comes with its world switch (spec 2.7 Q2).
+        sent_route: None,
         real_weather: (args.weather.as_deref() == Some("real")).then_some(args.weather_provider),
         weather_physics: args.weather_physics == "on",
         auth,

@@ -331,6 +331,9 @@ impl Default for WebUiPlugin {
 
 impl Plugin for WebUiPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<crate::routes::WebRoutesPlugin>() {
+            app.add_plugins(crate::routes::WebRoutesPlugin);
+        }
         app.insert_resource(MenuHooks {
             rows: web_rows,
             ..MenuHooks::default()
@@ -501,7 +504,7 @@ fn fit_backend() -> Option<Box<dyn crate::fitstore::FitBackend>> {
 }
 
 /// The page's query now (empty natively).
-fn page_query() -> String {
+pub(crate) fn page_query() -> String {
     #[cfg(target_arch = "wasm32")]
     return web_sys::window()
         .and_then(|w| w.location().search().ok())
@@ -511,7 +514,7 @@ fn page_query() -> String {
 }
 
 /// Opens the page with `query` (the ride starts again with it).
-fn open_page(query: &str) -> Result<(), String> {
+pub(crate) fn open_page(query: &str) -> Result<(), String> {
     #[cfg(target_arch = "wasm32")]
     {
         let l = web_sys::window().ok_or("no window")?.location();
@@ -1056,11 +1059,40 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
                 .and_then(|s| s.0.devices.workout.now());
             Some(sub::workout_rows(now.as_ref(), &sub::example_workouts()))
         }
+        // Navi → Routes (spec 2.7 Q1 (a)): the page's world package's
+        // routes and the route library's of that world, the shared list.
+        sub::Page::Routes => Some(route_rows(world)),
         // The desktop's files, switches and profiles are not in the
         // browser's menu (`ocw_client::menu::model::Platform`).
         p if p.is_ride_page() => Some(Vec::new()),
         _ => None,
     }
+}
+
+/// Navi → Routes in the browser (spec 2.7 Q1 (a)): the package's routes
+/// (`ride.route NAME`), the library's (`ride.library-route ID`: fetched,
+/// checked and kept on choice), the last download's error.
+pub(crate) fn route_rows(world: &World) -> Vec<Row> {
+    use ocw_client::menu::routes;
+    let Some(stream) = world.get_resource::<crate::world::WorldStream>() else {
+        return vec![ocw_client::menu::pages::info_row(
+            "No world on this page",
+            Some("?world=ID".into()),
+        )];
+    };
+    let names: Vec<&str> = stream.routes.iter().map(|r| r.name.as_str()).collect();
+    let lib = world.get_resource::<crate::routes::WebRouteLibrary>();
+    let library = match (lib, &stream.world_id) {
+        (Some(l), Some(id)) => l.entries(id, &names),
+        _ => Vec::new(),
+    };
+    let error = lib.and_then(crate::routes::WebRouteLibrary::error);
+    routes::route_rows(
+        &stream.routes,
+        |n| format!("{} \"{n}\"", crate::routes::ROUTE_COMMAND),
+        &library,
+        error.as_deref(),
+    )
 }
 
 fn unix_now() -> i64 {
@@ -1611,8 +1643,9 @@ mod tests {
         assert_eq!(view(&app).title, "Navi");
         assert_eq!(
             view(&app).items,
-            ["Training history", "Riders in this ride", "Back"]
+            ["Routes", "Training history", "Riders in this ride", "Back"]
         );
+        tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::ArrowDown);
         tap(&mut app, KeyCode::Enter);
         let v = view(&app);

@@ -61,6 +61,7 @@ fn hello(name: &str) -> Vec<u8> {
         rejoin_token: None,
         compact_snapshots: false,
         room: None,
+        takes_route_edges: false,
     })))
 }
 

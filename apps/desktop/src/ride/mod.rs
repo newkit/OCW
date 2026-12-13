@@ -464,6 +464,43 @@ fn ask_server(world: &mut World, choice: &RideChoice) -> Result<String, String> 
     ))
 }
 
+/// A shared ride on a library route (spec 2.7 Q2 (a)): the host's app
+/// matched it onto the package (`edges`) and asks the server to ride that
+/// edge list on the package `spec` (it checks it against its own; every
+/// rider gets the same edges with the session).
+pub(super) fn ask_server_edges(
+    world: &mut World,
+    spec: &str,
+    edges: ocw_protocol::v1::RouteEdges,
+) -> Result<String, String> {
+    let client = &world.resource::<ClientState>().0;
+    if !client.may_switch_world() {
+        return Err(format!(
+            "{} sets the route of this shared ride",
+            client.world_control()
+        ));
+    }
+    let worlds = world.resource::<RideCatalog>().0.worlds.clone();
+    let (name, _) = server_request(
+        &worlds,
+        &RideChoice::World {
+            world: spec.to_owned(),
+            mode: WorldMode::FreeRide { start: None },
+        },
+    )?;
+    let route = edges.name.clone();
+    let steps = edges.steps.len();
+    world
+        .resource::<connection::Link>()
+        .send_bytes(ocw_protocol::encode(&ocw_protocol::world_request_edges(
+            &name, edges,
+        )));
+    info!(world = %name, %route, steps, "asked the server to ride a library route");
+    Ok(format!(
+        "asked the server to ride {route} on {name}; everyone joins again when it has loaded it"
+    ))
+}
+
 /// The server switched the world (a shared ride): load the same package
 /// from what is installed here and join again on the same connection.
 fn follow_world_change(world: &mut World) {
@@ -498,12 +535,34 @@ fn follow_world_change(world: &mut World) {
         }
         return;
     };
+    // A route the host sent as an edge list (spec 2.7 Q2 (a)): ridden
+    // from a route file of those edges, not looked up in the package.
+    let sent = match &change.route_edges {
+        Some(edges) => {
+            let args = world.resource::<Args>().clone();
+            let package = change
+                .world
+                .as_ref()
+                .map(|w| (w.name.as_str(), w.graph_hash));
+            match library::keep_sent_route(&args, edges, package) {
+                Ok(file) => Some(file),
+                Err(e) => {
+                    warn!("the host's route: {e}");
+                    world
+                        .resource_mut::<ConsoleState>()
+                        .print(format!("The host's route could not be kept: {e}"));
+                    return;
+                }
+            }
+        }
+        None => None,
+    };
     let choice = RideChoice::World {
         world: entry.spec.clone(),
-        mode: if change.route.is_empty() {
-            WorldMode::FreeRide { start: None }
-        } else {
-            WorldMode::Route(change.route.clone())
+        mode: match sent {
+            Some(file) => WorldMode::Route(file.to_string_lossy().into_owned()),
+            None if change.route.is_empty() => WorldMode::FreeRide { start: None },
+            None => WorldMode::Route(change.route.clone()),
         },
     };
     // The host chose a world signed by a user key nobody here trusts
@@ -1697,6 +1756,7 @@ mod tests {
             free_ride: true,
             graph_route: String::new(),
             route_id: String::new(),
+            route_edges: None,
         };
         // A probe as `join` makes it, with a link naming a manifest URL.
         let link = ocw_protocol::join::JoinLink::parse(
@@ -1730,6 +1790,7 @@ mod tests {
             free_ride: false,
             graph_route: String::new(),
             route_id: Route::test_hills().id().to_owned(),
+            route_edges: None,
         };
         assert_eq!(
             join::course_choice_for(app.world_mut(), &link, &course).unwrap(),
@@ -2540,6 +2601,57 @@ mod tests {
                 .0
                 .is_none()
         );
+    }
+
+    /// Spec 2.7 Q2 (a): a route the server sent as an edge list (the
+    /// host's library route) is kept as a route file that the ride loads –
+    /// the same edges on this package –, and a kept library file names its
+    /// library id and version (what the host sends with the edges).
+    #[test]
+    fn a_sent_route_is_kept_as_a_route_file_of_the_same_edges() {
+        use ocw_world::graph::EdgeId;
+        use ocw_world::{GraphRoute, RouteStep};
+        let (app, _) = app("sent-route");
+        let args = app.world().resource::<Args>().clone();
+        let net = line_network();
+        let route = GraphRoute {
+            name: "Ada's climb".into(),
+            steps: vec![
+                RouteStep::Edge {
+                    id: EdgeId(100),
+                    from_m: 10.0,
+                    to_m: 200.0,
+                },
+                RouteStep::Edge {
+                    id: EdgeId(101),
+                    from_m: 0.0,
+                    to_m: 150.0,
+                },
+            ],
+            is_loop: false,
+        };
+        let wire = ocw_protocol::route_edges_to_wire(&route, Some(("example/ada-climb", 3)));
+        let file =
+            library::keep_sent_route(&args, &wire, Some(("Example Land", net.fingerprint())))
+                .unwrap();
+        assert!(
+            file.ends_with("shared/ada-s-climb.route"),
+            "{}",
+            file.display()
+        );
+        let plan = setup::read_graph_route(&file, &net, "Example Land").unwrap();
+        assert_eq!(GraphRoute::from_plan(&plan, &net), route);
+        let kept = library::cache(&args)
+            .dir()
+            .join("example")
+            .join("ada-climb")
+            .join("3")
+            .join("route.gpx");
+        assert_eq!(
+            library::library_of(&args, &kept),
+            Some(("example/ada-climb".to_string(), 3))
+        );
+        assert_eq!(library::library_of(&args, &file), None);
     }
 
     /// A straight road 0 – 1 – 2 along x (400 m), as a package's network.

@@ -25,7 +25,7 @@ pub const CONNECT_TIMEOUT_S: f64 = 20.0;
 pub const MAX_RECENT: usize = 5;
 
 /// What a server rides, from its `Welcome`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerCourse {
     /// A world package's road graph (free ride or one of its routes).
     pub world: Option<(String, u64)>,
@@ -34,6 +34,9 @@ pub struct ServerCourse {
     pub graph_route: String,
     /// The route id of a route ride (test route, route file).
     pub route_id: String,
+    /// The route is an edge list the host sent (a library route, spec 2.7
+    /// Q2 (a)): ridden on the package, not looked up in it by name.
+    pub route_edges: Option<ocw_protocol::v1::RouteEdges>,
 }
 
 impl ServerCourse {
@@ -43,6 +46,7 @@ impl ServerCourse {
             free_ride: w.free_ride,
             graph_route: w.graph_route.clone(),
             route_id: w.route_id.clone(),
+            route_edges: w.route_edges.clone(),
         }
     }
 
