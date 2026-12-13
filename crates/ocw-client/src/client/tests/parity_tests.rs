@@ -271,7 +271,7 @@ parity_rows! {
          "RiderLook.moustache", "RiderLook.beard", "RiderLook.facial_hair_rgb",
          "RiderLook.greying", "RiderLook.eye_colour", "RiderLook.body_shape",
          "RiderLook.skin_tone", "RiderLook.face_shape", "RiderLook.hairline",
-         "RiderLook.lens_rgb"] => look;
+         "RiderLook.lens_rgb", "RiderLook.body_kind", "RiderLook.kit_cut"] => look;
     parity_crash_and_down: "crash / down", ["RiderUpdate.crash"] => crash;
     parity_bump_wobble: "soft bump (wobble)", ["RiderUpdate.bump"] => bump;
     parity_damage: "damage drawn on bike and rider", ["RiderUpdate.damage"] => damage;

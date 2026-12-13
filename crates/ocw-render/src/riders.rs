@@ -879,6 +879,9 @@ pub enum PartMaterial {
 /// and colour (riders in the same colours share them).
 struct Library {
     rider: Meshes,
+    /// The rider's meshes for the other figures (base body and the kit's
+    /// cut, spec 14 Phase 4, 4S F2), uploaded once each.
+    figures: HashMap<ocw_assets::figure::Figure, Meshes>,
     bikes: Vec<Meshes>,
     rider_rig: RiderRig,
     bike_rigs: Vec<BikeRig>,
@@ -908,6 +911,7 @@ impl Library {
                 .collect(),
             rider_rig,
             bike_rigs,
+            figures: HashMap::new(),
             fitted: HashMap::new(),
             materials: HashMap::new(),
             gear: HashMap::new(),
@@ -968,6 +972,19 @@ impl Library {
 }
 
 impl Library {
+    /// The rider's meshes for figure `f` (4S F2): the shipped model's
+    /// for body A in the standard cut, the shaped model's otherwise.
+    fn rider_meshes(&mut self, f: ocw_assets::figure::Figure, meshes: &mut Assets<Mesh>) -> Meshes {
+        if f.is_plain() {
+            return Meshes(self.rider.0.clone());
+        }
+        let list = self
+            .figures
+            .entry(f)
+            .or_insert_with(|| Meshes::new(ocw_assets::shipped::rider_model_for(f), meshes, true));
+        Meshes(list.0.clone())
+    }
+
     /// The bike of `profile` with the part `variants` (none: the shipped
     /// model) and its meshes.
     fn bike(
@@ -1258,7 +1275,12 @@ fn spawn_avatar(
         Vec::new()
     };
     // Handles are cheap to clone; the copies free `lib` for the materials.
-    let rider_list = Meshes(lib.rider.0.clone());
+    let figure = built
+        .look
+        .as_ref()
+        .map(ocw_assets::figure::Figure::of)
+        .unwrap_or_default();
+    let rider_list = lib.rider_meshes(figure, meshes);
     let bike_nodes_e = spawn_model(
         commands,
         sway,

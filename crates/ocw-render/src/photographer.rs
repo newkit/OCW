@@ -344,8 +344,9 @@ fn spawn_person(
     seed: u64,
     remote: bool,
 ) -> Person {
-    let model: &Model = ocw_assets::shipped::rider_model();
     let (look, kit) = look_of(seed);
+    // The figure's meshes (4S F2; the shipped model's nodes).
+    let model: &Model = ocw_assets::shipped::rider_model_of(&look);
     let c = look.character.validated();
     let colours = crate::riders::avatar_colours(ocw_core::RiderId(0), false, Some(&look));
     let hands = ocw_assets::rider::hand::others(ocw_assets::rider::hand::HandShape::Relaxed);

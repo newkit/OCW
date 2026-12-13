@@ -510,6 +510,16 @@ pub fn hand() -> Vec<Example> {
                 ids(&Finish::ALL, Finish::id)
             ),
         ),
+        ex(
+            C,
+            rider,
+            "kit_cut",
+            s(ocw_core::KitCut::Women.id()),
+            format!(
+                "The cut of jersey and bib shorts (4S F2: the women's cut follows the waist); default auto (the women's cut on bodies b, b-athletic and b-curvy, else the standard one); {}",
+                ids(&ocw_core::KitCut::ALL, ocw_core::KitCut::id)
+            ),
+        ),
         // Remembered devices (spec 3.4, Settings -> Devices).
         ex(
             C,

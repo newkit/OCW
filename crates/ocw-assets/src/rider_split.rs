@@ -408,7 +408,7 @@ mod tests {
         let files = part_files();
         // Hair, bare hair, moustaches, beards, the face shapes with the
         // facial hair of the four after Classic, bodies, hands.
-        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 5 + 4 * 12 + 5 + 12);
+        assert_eq!(files.len(), 20 + 20 + 5 + 7 + 5 + 4 * 12 + 9 + 12);
         let mut seen = std::collections::BTreeSet::new();
         for p in &files {
             assert!(seen.insert(p.file.clone()), "{} twice", p.file);

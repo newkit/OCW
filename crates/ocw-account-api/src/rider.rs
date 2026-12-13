@@ -98,6 +98,7 @@ pub const PARTS: &[(&str, &[&str])] = &[
             "helmet_pattern",
             "helmet_finish",
             "shoe_finish",
+            "kit_cut",
         ],
     ),
     (

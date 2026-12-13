@@ -2394,10 +2394,13 @@ pub(crate) fn spawn_rider_model(
         .into_iter()
         .filter_map(|n| rider_model.node(n))
         .collect();
-    let ptr = rider_model as *const Model as usize;
+    // The figure's meshes (4S F2: base body and the kit's cut; the same
+    // nodes as the shipped model's).
+    let shaped = ocw_assets::shipped::rider_model_of(look);
+    let ptr = shaped as *const Model as usize;
     let handles = mesh_cache
         .entry(ptr)
-        .or_insert_with(|| upload(rider_model, meshes, true))
+        .or_insert_with(|| upload(shaped, meshes, true))
         .clone();
     let root = commands
         .spawn((Transform::default(), Visibility::default(), layer.clone()))

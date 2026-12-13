@@ -19,7 +19,7 @@ pub use bike::{
     RiderLook,
 };
 pub use character::{Age, BaseBody, BodyBuild, BodyShape, Character, Hairline};
-pub use kit::{Finish, KitDesign};
+pub use kit::{Finish, KitCut, KitDesign};
 
 /// Physics tick rate on client and server (spec §5.2).
 pub const SIM_TICK_HZ: u32 = 50;

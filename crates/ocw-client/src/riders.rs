@@ -493,6 +493,7 @@ mod tests {
                 gloves: Some(Rgb(0xE53935)),
                 helmet_finish: Finish::Matte,
                 shoe_finish: Finish::Matte,
+                cut: ocw_core::KitCut::Women,
             },
             ..r.active().look()
         };
@@ -501,6 +502,7 @@ mod tests {
         assert!(text.contains("race_number = 42"), "{text}");
         assert!(text.contains("helmet_finish = \"matte\""), "{text}");
         assert!(text.contains("kit = \"gradient\""), "{text}");
+        assert!(text.contains("kit_cut = \"women\""), "{text}");
         let (again, warnings) = Riders::parse(&text).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(again.active().look(), look);
@@ -516,6 +518,40 @@ mod tests {
         let (b, warnings) = Riders::parse(bad).unwrap();
         assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert_eq!(b.active().design(), KitDesign::default());
+    }
+
+    /// The feminine bodies and the kit's cut (4S F2) round-trip through
+    /// `riders.toml`; an old saved body B stays body B with the automatic
+    /// cut; an unknown cut is warned about and is auto.
+    #[test]
+    fn feminine_bodies_and_the_cut_round_trip() {
+        use ocw_core::{BaseBody, KitCut};
+        for base in BaseBody::ALL {
+            for cut in KitCut::ALL {
+                let mut r = Riders::default();
+                r.add(rider("Bea Climber", 61.0)).unwrap();
+                let mut look = r.active().look();
+                look.character.base = base;
+                look.design.cut = cut;
+                r.riders[0].set_look(look);
+                let text = r.to_toml();
+                assert_eq!(text.contains("kit_cut"), cut != KitCut::Auto, "{text}");
+                let (again, warnings) = Riders::parse(&text).unwrap();
+                assert!(warnings.is_empty(), "{warnings:?}");
+                assert_eq!(again.active().look(), look, "{base:?} {cut:?}");
+            }
+        }
+        let old = "[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 58.0\n\
+                   character_version = 2\nbody = \"b\"\n";
+        let (o, warnings) = Riders::parse(old).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(o.active().look().character.base, BaseBody::B);
+        assert_eq!(o.active().design().cut, KitCut::Auto);
+        assert!(o.active().design().cut.women_on(BaseBody::B));
+        let bad = "[[rider]]\nname = \"Dana Descender\"\nweight_kg = 66.0\nkit_cut = \"baggy\"\n";
+        let (b, warnings) = Riders::parse(bad).unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(b.active().design().cut, KitCut::Auto);
     }
 
     /// The skin tone (spec §14 Phase 4, 4N, v4.51): a file with only the

@@ -42,11 +42,16 @@ pub fn command() -> Command {
         .arg(
             Arg::new("body")
                 .long("body")
-                .value_name("a|b|c")
+                .value_name("a|b|b-athletic|b-curvy|c")
                 .value_parser(|s: &str| {
-                    BaseBody::parse(s).ok_or_else(|| format!("{s:?}: body a, b or c"))
+                    BaseBody::parse(s)
+                        .ok_or_else(|| format!("{s:?}: body a, b, b-athletic, b-curvy or c"))
                 })
-                .help("Base body: a (broader shoulders), b (wider hips, a chest), c (in between)"),
+                .help(
+                    "Base body: a (broader shoulders), b (a waist, wider hips, a chest), \
+                     b-athletic (flatter chest, muscular legs), b-curvy (wide hips, full chest), \
+                     c (in between)",
+                ),
         )
         .arg(
             Arg::new("shape")

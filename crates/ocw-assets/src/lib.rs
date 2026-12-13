@@ -40,6 +40,7 @@ pub mod export;
 pub mod faces;
 #[cfg(feature = "tools")]
 pub mod fetch;
+pub mod figure;
 pub mod glb;
 pub mod hair;
 pub mod helmet;
@@ -168,6 +169,36 @@ pub mod shipped {
             crate::rider_split::merge(&base, &refs)
                 .unwrap_or_else(|e| panic!("shipped rider parts: {e}"))
         })
+    }
+
+    /// The rider model drawn for figure `f` (spec 14 Phase 4, 4S F2: the
+    /// base body and the kit's cut): [`rider_model`] with the torso's
+    /// and pelvis's meshes moved to the figure's outline
+    /// ([`crate::figure::shaped`]), built once per figure. Every node,
+    /// name, anchor and transform is [`rider_model`]'s, so node indices,
+    /// rigs and poses taken from it hold here; body A in the standard
+    /// cut is [`rider_model`] itself.
+    pub fn rider_model_for(f: crate::figure::Figure) -> &'static Model {
+        use crate::figure::Figure;
+        static M: OnceLock<Vec<(Figure, Model)>> = OnceLock::new();
+        if f.is_plain() {
+            return rider_model();
+        }
+        let all = M.get_or_init(|| {
+            Figure::all()
+                .filter(|f| !f.is_plain())
+                .map(|f| (f, crate::figure::shaped(rider_model(), f)))
+                .collect()
+        });
+        all.iter()
+            .find(|(g, _)| *g == f)
+            .map_or_else(rider_model, |(_, m)| m)
+    }
+
+    /// The rider model drawn for `look` ([`rider_model_for`] of its
+    /// figure).
+    pub fn rider_model_of(look: &ocw_core::RiderLook) -> &'static Model {
+        rider_model_for(crate::figure::Figure::of(look))
     }
 
     /// The rider's far model (the bikes' `lod1` riders are built from it):
@@ -445,7 +476,15 @@ mod tests {
                     }
                     for i in 0..near.nodes.len() {
                         let (s, t) = rider::girth_transform(near, i, &c);
-                        assert!(s.is_finite() && t.is_finite() && s.y == 1.0);
+                        assert!(s.is_finite() && t.is_finite());
+                        // Hands and feet shrink as a whole (4S F2), the
+                        // rest only across.
+                        let name = near.nodes[i].name.as_str();
+                        let whole = rider::rig_node(near, i).is_some_and(|r| {
+                            let n = near.nodes[r].name.as_str();
+                            pose::nodes::HAND.contains(&n) || pose::nodes::FOOT.contains(&n)
+                        });
+                        assert!(s.y == 1.0 || (whole && s.x == s.y && s.y == s.z), "{name}");
                         assert!((0.6..1.6).contains(&s.x) && (0.6..1.6).contains(&s.z));
                     }
                     let head = near.node(pose::nodes::HEAD).unwrap();

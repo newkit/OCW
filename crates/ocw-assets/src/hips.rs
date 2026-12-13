@@ -377,7 +377,8 @@ mod tests {
             for (s, name) in nodes::THIGH.iter().enumerate() {
                 let i = m.node(name).unwrap();
                 let x = rider::node_translation(&m, i, &b).x;
-                assert!((x - m.nodes[i].translation.x * g.x).abs() < 1e-6);
+                let hips = crate::figure::proportions(b.base).hip_joints();
+                assert!((x - m.nodes[i].translation.x * g.x * hips).abs() < 1e-6);
                 assert!((rig.for_body(&b).hips[s].x - x).abs() < 1e-6);
             }
         }

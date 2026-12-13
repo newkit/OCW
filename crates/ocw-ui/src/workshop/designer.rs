@@ -29,6 +29,7 @@ impl DesignPage {
         match self {
             Self::Jersey => &[
                 Field::Pattern,
+                Field::Cut,
                 Field::First,
                 Field::Second,
                 Field::Third,
@@ -64,6 +65,8 @@ pub enum Field {
     Helmet,
     HelmetFinish,
     ShoeFinish,
+    /// The kit's cut (4S F2): auto, standard, women's.
+    Cut,
     /// The glasses' lens (the glasses' colour row in the dressing room,
     /// 4C *Dressing room*, v7.96; a `character` line, not `kit.design`).
     Lens,
@@ -108,6 +111,7 @@ impl Field {
             Self::Helmet => "Helmet colour",
             Self::HelmetFinish => "Helmet finish",
             Self::ShoeFinish => "Shoe finish",
+            Self::Cut => "Cut",
             Self::Lens => "Lens",
         }
     }
@@ -132,6 +136,9 @@ impl Field {
             }
             Self::Helmet => "The shell's colour without the pattern.",
             Self::HelmetFinish | Self::ShoeFinish => "Gloss: a clear coat; matte: rough, no shine.",
+            Self::Cut => {
+                "The women's cut: a jersey that follows the waist and bib shorts with women's straps. Auto: the women's cut on the feminine bodies. For every body."
+            }
             Self::Lens => {
                 "Standard: the glasses' own (dark on the sport wrap, clear on round frames); a dark lens makes sunglasses, the mirror lenses shine."
             }
@@ -161,6 +168,13 @@ impl Field {
             Self::Helmet => l.helmet.to_string(),
             Self::HelmetFinish => d.helmet_finish.name().into(),
             Self::ShoeFinish => d.shoe_finish.name().into(),
+            Self::Cut => match d.cut {
+                ocw_core::KitCut::Auto if d.cut.women_on(l.character.base) => {
+                    "auto (women's cut)".into()
+                }
+                ocw_core::KitCut::Auto => "auto (standard cut)".into(),
+                c => c.name().into(),
+            },
             Self::Lens => l.character.lens.map_or_else(
                 || "standard (the glasses' own)".into(),
                 |c| ocw_core::character::lens_name(c).map_or_else(|| c.to_string(), str::to_string),
@@ -266,6 +280,10 @@ impl Field {
             Self::Helmet => l.helmet = step_colour(l.helmet, d),
             Self::HelmetFinish => k.helmet_finish = step_finish(k.helmet_finish, d),
             Self::ShoeFinish => k.shoe_finish = step_finish(k.shoe_finish, d),
+            Self::Cut => {
+                let n = ocw_core::KitCut::ALL.len() as i32;
+                k.cut = ocw_core::KitCut::ALL[(k.cut.wire() as i32 + d).rem_euclid(n) as usize];
+            }
             Self::Lens => {
                 let all = self.swatch_colours();
                 let n = all.len() as i32;
@@ -293,7 +311,7 @@ pub fn line(l: &RiderLook) -> String {
     let opt = |c: Option<Rgb>, none: &str| c.map_or_else(|| none.to_string(), |c| c.to_string());
     format!(
         "kit.design --pattern {} --jersey {} --second {} --third {} --number {} --helmet-pattern {} \
-         --shorts {} --socks {} --shoes {} --gloves {} --helmet {} --helmet-finish {} --shoe-finish {}",
+         --shorts {} --socks {} --shoes {} --gloves {} --helmet {} --helmet-finish {} --shoe-finish {} --cut {}",
         l.pattern.id(),
         l.jersey,
         opt(d.second, "auto"),
@@ -311,6 +329,7 @@ pub fn line(l: &RiderLook) -> String {
         l.helmet,
         d.helmet_finish.id(),
         d.shoe_finish.id(),
+        d.cut.id(),
     )
 }
 

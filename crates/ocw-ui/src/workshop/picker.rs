@@ -216,7 +216,16 @@ impl Free {
         }
     }
 
-    /// The row's name.
+    /// What the row or tile shows as its text: its name, but nothing
+    /// for the base bodies (4N Q7, 4S: pictures only, no words).
+    pub fn caption(self) -> String {
+        match self {
+            Self::Base(_) => String::new(),
+            f => f.name(),
+        }
+    }
+
+    /// The row's name (logs and tests; the editor shows [`Self::caption`]).
     pub fn name(self) -> String {
         match self {
             Self::Base(b) => format!("{} – {}", b.name(), b.about()),
@@ -814,7 +823,7 @@ pub fn row_text(cat: &Catalogue, row: &Row, balance: i64) -> (String, String, bo
         return (colour_name(c), "free".into(), false);
     }
     if let Kind::Free(f) = row.kind {
-        return (f.name(), "free".into(), false);
+        return (f.caption(), "free".into(), false);
     }
     if let Kind::Design(f) = row.kind {
         return (f.name().into(), "free".into(), false);

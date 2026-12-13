@@ -140,6 +140,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             gloves,
             helmet_finish,
             shoe_finish,
+            cut,
         } = design.validated();
         Self {
             // The snapshots' part (`snapshot_look`).
@@ -161,7 +162,8 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             face_shape: (face != 0).then_some(u32::from(face)),
             hairline: hairline.map(ocw_core::Hairline::wire),
             lens_rgb: lens.map(|c| c.0),
-            body_type: Some(base.wire()),
+            body_type: Some(base.legacy_wire()),
+            body_kind: (base.legacy_wire() != base.wire()).then_some(base.wire()),
             appearance_age: Some(age.wire()),
             moustache: Some(u32::from(moustache)),
             beard: Some(u32::from(beard)),
@@ -178,6 +180,7 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             gloves_rgb: gloves.map(|c| c.0),
             helmet_finish: Some(helmet_finish.wire()),
             shoe_finish: Some(shoe_finish.wire()),
+            kit_cut: (cut != ocw_core::KitCut::Auto).then_some(cut.wire()),
         }
     }
 }
@@ -235,7 +238,10 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
         height_cm: l
             .height_cm
             .map_or(d.height_cm, |h| h.min(u32::from(u16::MAX)) as u16),
-        base: l.body_type.map_or(d.base, ocw_core::BaseBody::from_wire),
+        base: l
+            .body_kind
+            .or(l.body_type)
+            .map_or(d.base, ocw_core::BaseBody::from_wire),
         shape,
         age: l
             .appearance_age
@@ -286,6 +292,9 @@ pub fn kit_design(l: &v1::RiderLook) -> ocw_core::KitDesign {
         shoe_finish: l
             .shoe_finish
             .map_or_else(Default::default, ocw_core::Finish::from_wire),
+        cut: l
+            .kit_cut
+            .map_or_else(Default::default, ocw_core::KitCut::from_wire),
     }
     .validated()
 }
@@ -311,6 +320,7 @@ impl From<&v1::RiderLook> for ocw_core::RiderLook {
             hair_rgb: _,
             glasses: _,
             body_type: _,
+            body_kind: _,
             appearance_age: _,
             moustache: _,
             beard: _,
@@ -333,6 +343,7 @@ impl From<&v1::RiderLook> for ocw_core::RiderLook {
             gloves_rgb: _,
             helmet_finish: _,
             shoe_finish: _,
+            kit_cut: _,
         } = l;
         Self {
             frame: ocw_core::Rgb::from_wire(*frame_rgb),
@@ -2149,6 +2160,7 @@ mod tests {
                 gloves: Some(ocw_core::Rgb(0xE53935)),
                 helmet_finish: ocw_core::Finish::Matte,
                 shoe_finish: ocw_core::Finish::Gloss,
+                cut: ocw_core::KitCut::Standard,
             },
             ..look
         };
@@ -2265,7 +2277,7 @@ mod tests {
             pattern: ocw_core::KitPattern::Gradient,
             character: Character {
                 height_cm: 205,
-                base: BaseBody::C,
+                base: BaseBody::BAthletic,
                 shape: BodyShape::Obese,
                 age: Age::Seventies,
                 skin: 11,
@@ -2290,6 +2302,7 @@ mod tests {
                 gloves: Some(Rgb(0xFFFFFF)),
                 helmet_finish: ocw_core::Finish::Matte,
                 shoe_finish: ocw_core::Finish::Matte,
+                cut: ocw_core::KitCut::Women,
             },
         };
         let wire: v1::RiderLook = full.into();
@@ -3041,7 +3054,7 @@ mod tests {
             pattern: ocw_core::KitPattern::Gradient,
             character: ocw_core::Character {
                 height_cm: 205,
-                base: ocw_core::BaseBody::C,
+                base: ocw_core::BaseBody::BCurvy,
                 shape: ocw_core::BodyShape::Obese,
                 age: Age::Seventies,
                 skin: 15,
@@ -3068,6 +3081,7 @@ mod tests {
                 gloves: rgb,
                 helmet_finish: ocw_core::Finish::Matte,
                 shoe_finish: ocw_core::Finish::Matte,
+                cut: ocw_core::KitCut::Women,
             },
         };
         let wire: v1::RiderLook = fullest.into();

@@ -63,6 +63,7 @@ fn every_look_survives_the_wire() {
             format!("greying {}", c.greying),
             format!("helmet finish {:?}", d.helmet_finish),
             format!("shoe finish {:?}", d.shoe_finish),
+            format!("cut {:?}", d.cut),
             format!("helmet pattern {}", d.helmet_pattern),
             format!("number {}", d.number > 0),
         ] {
@@ -84,6 +85,7 @@ fn every_look_survives_the_wire() {
         + EYE_COLOURS.len()
         + 2
         + 2 * Finish::ALL.len()
+        + ocw_core::KitCut::ALL.len()
         + 2
         + 2;
     assert_eq!(seen.len(), wanted, "{seen:?}");
@@ -116,7 +118,7 @@ fn a_full_look_fills_every_wire_field() {
         pattern: KitPattern::Chevrons,
         character: Character {
             height_cm: 190,
-            base: BaseBody::C,
+            base: BaseBody::BCurvy,
             shape: BodyShape::Ample,
             age: Age::Sixties,
             skin: 9,
@@ -143,6 +145,7 @@ fn a_full_look_fills_every_wire_field() {
             gloves: Some(Rgb(0x101112)),
             helmet_finish: Finish::Matte,
             shoe_finish: Finish::Matte,
+            cut: ocw_core::KitCut::Women,
         },
     };
     let wire: v1::RiderLook = look.into();

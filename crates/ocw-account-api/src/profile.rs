@@ -122,6 +122,10 @@ pub struct Rider {
     pub helmet_finish: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shoe_finish: Option<String>,
+    /// The kit's cut (4S F2): "standard" or "women"; unset: auto (the
+    /// women's cut on the feminine bodies).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit_cut: Option<String>,
 }
 
 impl Default for Rider {
@@ -172,6 +176,7 @@ impl Default for Rider {
             gloves_color: None,
             helmet_finish: None,
             shoe_finish: None,
+            kit_cut: None,
         }
     }
 }
@@ -225,6 +230,11 @@ impl Rider {
             gloves: colour(&self.gloves_color),
             helmet_finish: finish(&self.helmet_finish),
             shoe_finish: finish(&self.shoe_finish),
+            cut: self
+                .kit_cut
+                .as_deref()
+                .and_then(ocw_core::KitCut::parse)
+                .unwrap_or_default(),
         }
         .validated()
     }
@@ -244,6 +254,7 @@ impl Rider {
         self.gloves_color = colour(d.gloves);
         self.helmet_finish = finish(d.helmet_finish);
         self.shoe_finish = finish(d.shoe_finish);
+        self.kit_cut = (d.cut != ocw_core::KitCut::Auto).then(|| d.cut.id().to_string());
     }
 
     /// Whether the character keys are version 2 (4N N11).
@@ -516,6 +527,9 @@ impl Rider {
         let finish = |v: &str| Finish::parse(v).map(|f| f.id().to_string());
         check(&mut self.helmet_finish, "helmet finish", &finish);
         check(&mut self.shoe_finish, "shoe finish", &finish);
+        check(&mut self.kit_cut, "kit cut", &|v| {
+            ocw_core::KitCut::parse(v).map(|c| c.id().to_string())
+        });
         if let Some(n) = self.race_number
             && n > ocw_core::kit::MAX_RACE_NUMBER
         {

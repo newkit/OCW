@@ -111,6 +111,7 @@ pub fn random_look(r: &mut Rng) -> RiderLook {
             gloves: r.some_rgb(),
             helmet_finish: r.pick(&Finish::ALL),
             shoe_finish: r.pick(&Finish::ALL),
+            cut: r.pick(&ocw_core::KitCut::ALL),
         },
     }
 }

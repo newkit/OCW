@@ -64,38 +64,53 @@ impl BodyBuild {
     }
 }
 
-/// The base body (4N N2, Q6b): the same rig, node names and anchors;
-/// they differ in the shoulders, the hips (thighs) and the chest. Shown
-/// with neutral captions; nothing else depends on it.
+/// The base body (4N N2, Q6b; 4S F2): the same rig, node names, anchors
+/// and limb lengths; they differ in the shoulders, the waist, the hips
+/// (thighs), the chest, the neck, hands and feet. Three feminine shapes
+/// (B, B-athletic, B-curvy, 4S F2) beside A and C. Shown as pictures
+/// only (4N Q7); nothing else depends on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
 pub enum BaseBody {
     /// Broader shoulders, narrower hips, a flat chest (today's model is
     /// closest to it: existing characters keep it).
     #[default]
     A,
-    /// Narrower shoulders, wider hips, a chest.
+    /// Feminine, average: shoulders about 10 % narrower and hips about
+    /// 8 % wider than A, a waist, a chest (4S F2).
     B,
     /// In between.
     C,
+    /// Feminine, athletic: narrower hips and a flatter chest than B,
+    /// more muscle in the legs and shoulders (4S F2).
+    BAthletic,
+    /// Feminine, curvy: wider hips, a fuller chest and thighs, a stronger
+    /// waist line than B (4S F2).
+    BCurvy,
 }
 
 impl BaseBody {
-    pub const ALL: [BaseBody; 3] = [Self::A, Self::B, Self::C];
+    /// In the editor's order: A, the three feminine shapes, C (C stays
+    /// in between).
+    pub const ALL: [BaseBody; 5] = [Self::A, Self::B, Self::BAthletic, Self::BCurvy, Self::C];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::A => "a",
             Self::B => "b",
             Self::C => "c",
+            Self::BAthletic => "b-athletic",
+            Self::BCurvy => "b-curvy",
         }
     }
 
-    /// "Body A".
+    /// "Body A" (help lines and logs; the editor shows pictures only).
     pub fn name(self) -> &'static str {
         match self {
             Self::A => "Body A",
             Self::B => "Body B",
             Self::C => "Body C",
+            Self::BAthletic => "Body B-athletic",
+            Self::BCurvy => "Body B-curvy",
         }
     }
 
@@ -103,9 +118,17 @@ impl BaseBody {
     pub fn about(self) -> &'static str {
         match self {
             Self::A => "broader shoulders, narrower hips, flat chest",
-            Self::B => "narrower shoulders, wider hips, a chest",
+            Self::B => "narrower shoulders, a waist, wider hips, a chest",
             Self::C => "in between",
+            Self::BAthletic => "narrower shoulders, a waist, a flatter chest, muscular legs",
+            Self::BCurvy => "narrower shoulders, a strong waist line, wide hips, a full chest",
         }
+    }
+
+    /// One of the three feminine shapes (4S F2): the kit's automatic cut
+    /// is the women's on them ([`crate::kit::KitCut`]).
+    pub fn is_feminine(self) -> bool {
+        matches!(self, Self::B | Self::BAthletic | Self::BCurvy)
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -114,18 +137,37 @@ impl BaseBody {
             .strip_prefix("body ")
             .or_else(|| s.strip_prefix("Body "))
             .unwrap_or(s);
+        let s = s.replace(['_', ' '], "-");
         Self::ALL
             .into_iter()
-            .find(|b| b.id().eq_ignore_ascii_case(s))
+            .find(|b| b.id().eq_ignore_ascii_case(&s))
     }
 
+    /// The wire number (`RiderLook.body_kind`): 0 A, 1 B, 2 C,
+    /// 3 B-athletic, 4 B-curvy.
     pub fn wire(self) -> u32 {
         self as u32
     }
 
+    /// The number older apps read (`RiderLook.body_type`, 0 – 2): the
+    /// feminine shapes are body B there.
+    pub fn legacy_wire(self) -> u32 {
+        match self {
+            Self::BAthletic | Self::BCurvy => Self::B as u32,
+            b => b as u32,
+        }
+    }
+
     /// Unknown numbers are body A.
     pub fn from_wire(n: u32) -> Self {
-        Self::ALL.get(n as usize).copied().unwrap_or_default()
+        match n {
+            0 => Self::A,
+            1 => Self::B,
+            2 => Self::C,
+            3 => Self::BAthletic,
+            4 => Self::BCurvy,
+            _ => Self::A,
+        }
     }
 }
 
@@ -798,7 +840,9 @@ pub fn proposed_hairline(base: BaseBody, age: Age) -> Hairline {
         (BaseBody::A, Sixties | Seventies) => Hairline::Both,
         (BaseBody::C, Sixties) => Hairline::Receding,
         (BaseBody::C, Seventies) => Hairline::Both,
-        (BaseBody::B, Seventies) => Hairline::ThinningCrown,
+        (BaseBody::B | BaseBody::BAthletic | BaseBody::BCurvy, Seventies) => {
+            Hairline::ThinningCrown
+        }
         _ => Hairline::Full,
     }
 }
@@ -1204,6 +1248,14 @@ mod tests {
             assert_eq!(BaseBody::from_wire(b.wire()), b);
         }
         assert_eq!(BaseBody::from_wire(5), BaseBody::A);
+        // 4S F2: the feminine shapes are body B for older apps, and an
+        // old saved body B stays body B.
+        assert_eq!(BaseBody::BAthletic.legacy_wire(), 1);
+        assert_eq!(BaseBody::BCurvy.legacy_wire(), 1);
+        assert_eq!(BaseBody::from_wire(1), BaseBody::B);
+        assert_eq!(BaseBody::parse("B-athletic"), Some(BaseBody::BAthletic));
+        assert_eq!(BaseBody::parse("b_curvy"), Some(BaseBody::BCurvy));
+        assert_eq!(BaseBody::ALL.iter().filter(|b| b.is_feminine()).count(), 3);
     }
 
     /// The *Match my weight* proposal (4N Q13, Q23): the shape of the

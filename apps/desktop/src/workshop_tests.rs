@@ -1439,3 +1439,102 @@ fn signed_in_the_workshop_is_the_accounts() {
     assert!(label(&app).contains("local test wallet"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Opens the dressing room's tab named `slot` (any section) by clicks.
+fn open_slot(app: &mut App, slot: &str) {
+    let n = view(app).tabs.expect("the tabs").sections.len();
+    for s in 0..n {
+        app.world_mut()
+            .resource_mut::<WorkshopPointer>()
+            .0
+            .push(WorkshopPointerEvent::Section(s));
+        frames(app, 2);
+        let tabs = view(app).tabs.unwrap();
+        if let Some(i) = tabs.slots.iter().position(|t| t == slot) {
+            app.world_mut()
+                .resource_mut::<WorkshopPointer>()
+                .0
+                .push(WorkshopPointerEvent::Tab(i));
+            frames(app, 45);
+            return;
+        }
+    }
+    panic!("no tab {slot:?}");
+}
+
+/// The feminine bodies and the kit's cut in the dressing room (spec 14
+/// Phase 4, 4S F2, 4R): the base body's five tiles show pictures only (no
+/// words, 4N Q7); hovering a tile only previews it, a press applies it
+/// (and keeps it in the rider); the jersey designer's *Cut* row steps
+/// auto → standard → women's with clicks and Confirm applies it – on any
+/// body.
+#[test]
+fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
+    use ocw_core::{BaseBody, KitCut};
+    let mut app = app();
+    to_mirror(&mut app);
+    open_slot(&mut app, "Base body");
+    let p = view(&app).picker.expect("the base bodies");
+    assert_eq!(p.rows.len(), BaseBody::ALL.len());
+    assert!(
+        p.rows.iter().all(|r| r.left.is_empty()),
+        "pictures only: {:?}",
+        p.rows.iter().map(|r| &r.left).collect::<Vec<_>>()
+    );
+    let curvy = BaseBody::ALL
+        .iter()
+        .position(|b| *b == BaseBody::BCurvy)
+        .unwrap();
+    let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
+    // A hover previews only (4R).
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::Row(curvy));
+    frames(&mut app, 3);
+    assert_eq!(
+        riding(&app).character.base,
+        BaseBody::A,
+        "a hover only previews"
+    );
+    // A press applies it.
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(curvy));
+    frames(&mut app, 3);
+    let look = riding(&app);
+    assert_eq!(look.character.base, BaseBody::BCurvy);
+    assert!(
+        ocw_assets::figure::Figure::of(&look).women_cut,
+        "the automatic cut on a feminine body is the women's"
+    );
+    // The cut in the jersey designer: back to body A first (any body may
+    // wear either cut).
+    run(&mut app, "character --body a");
+    open_slot(&mut app, "Jersey designer");
+    let p = view(&app).picker.expect("the jersey designer");
+    let cut = p
+        .rows
+        .iter()
+        .position(|r| r.left == "Cut")
+        .expect("the cut's row");
+    for _ in 0..2 {
+        app.world_mut()
+            .resource_mut::<WorkshopPointer>()
+            .0
+            .push(WorkshopPointerEvent::RowClick(cut));
+        frames(&mut app, 2);
+    }
+    assert_eq!(
+        riding(&app).design.cut,
+        KitCut::Auto,
+        "a draft until Confirm"
+    );
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    let look = riding(&app);
+    assert_eq!(look.design.cut, KitCut::Women);
+    assert_eq!(look.character.base, BaseBody::A);
+    assert!(ocw_assets::figure::Figure::of(&look).women_cut);
+}

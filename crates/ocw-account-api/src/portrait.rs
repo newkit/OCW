@@ -75,6 +75,7 @@ pub const LOOK_KEYS: &[&str] = &[
     "helmet_pattern",
     "helmet_finish",
     "shoe_finish",
+    "kit_cut",
 ];
 
 /// 64-bit FNV-1a: a stable, dependency-free hash (a file name, not a

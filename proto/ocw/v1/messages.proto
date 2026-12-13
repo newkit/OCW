@@ -715,6 +715,14 @@ message RiderLook {
   // 0xRRGGBB; absent: the glasses' own lens (the sport wrap's dark smoke,
   // the round frames' clear glass). The mirror lenses are drawn shiny.
   optional fixed32 lens_rgb = 38;
+  // The base body with the three feminine shapes (spec 14 Phase 4, 4S
+  // F2): 0 A, 1 B, 2 C, 3 B-athletic, 4 B-curvy; sent only for
+  // B-athletic and B-curvy, which `body_type` (22) carries as body B for
+  // older apps. Absent: `body_type`.
+  optional uint32 body_kind = 39;
+  // The kit's cut (4S F2): 0 auto (the women's cut on the feminine
+  // bodies), 1 standard, 2 women's; absent: auto.
+  optional uint32 kit_cut = 40;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

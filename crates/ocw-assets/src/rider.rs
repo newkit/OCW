@@ -140,9 +140,16 @@ pub mod opt {
         "beard_chin_strap",
         "beard_long",
     ];
-    /// The base bodies' shoulders (A, B, C; 4N N2) and chests (B, C).
-    pub const SHOULDERS: [&str; 3] = ["shoulders_a", "shoulders_b", "shoulders_c"];
-    pub const CHEST: [&str; 2] = ["chest_b", "chest_c"];
+    /// The base bodies' shoulders (in `ocw_core::BaseBody::ALL`'s order:
+    /// A, B, B-athletic, B-curvy, C; 4N N2, 4S F2) and chests (all but A).
+    pub const SHOULDERS: [&str; 5] = [
+        "shoulders_a",
+        "shoulders_b",
+        "shoulders_b_athletic",
+        "shoulders_b_curvy",
+        "shoulders_c",
+    ];
+    pub const CHEST: [&str; 4] = ["chest_b", "chest_b_athletic", "chest_b_curvy", "chest_c"];
     /// The face's lines with the age (light, deeper) and the softer jaw
     /// (4N N3, Q12; paint slots `skin_line`, `skin`).
     pub const FACE_LINES: [&str; 2] = ["face_lines_light", "face_lines_deep"];
@@ -1198,18 +1205,9 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     if c.age.soft_jaw() {
         out.push(face.jaw);
     }
-    // The base body's shoulders and chest (N2).
-    use ocw_core::BaseBody;
-    out.push(match c.base {
-        BaseBody::A => opt::SHOULDERS[0],
-        BaseBody::B => opt::SHOULDERS[1],
-        BaseBody::C => opt::SHOULDERS[2],
-    });
-    match c.base {
-        BaseBody::A => {}
-        BaseBody::B => out.push(opt::CHEST[0]),
-        BaseBody::C => out.push(opt::CHEST[1]),
-    }
+    // The base body's shoulders and chest (N2, 4S F2).
+    out.push(shoulders_node(c.base));
+    out.extend(chest_node(c.base));
     if out.contains(&HELMET_AERO) {
         out.retain(|n| *n != CAP);
     } else {
@@ -1220,6 +1218,27 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
         });
     }
     out
+}
+
+/// The shoulders' caps of base body `b` (4N N2, 4S F2).
+pub fn shoulders_node(b: ocw_core::BaseBody) -> &'static str {
+    let k = ocw_core::BaseBody::ALL
+        .iter()
+        .position(|x| *x == b)
+        .unwrap_or(0);
+    opt::SHOULDERS[k]
+}
+
+/// The chest of base body `b` (none on A; 4N N2, 4S F2).
+pub fn chest_node(b: ocw_core::BaseBody) -> Option<&'static str> {
+    use ocw_core::BaseBody;
+    match b {
+        BaseBody::A => None,
+        BaseBody::B => Some(opt::CHEST[0]),
+        BaseBody::BAthletic => Some(opt::CHEST[1]),
+        BaseBody::BCurvy => Some(opt::CHEST[2]),
+        BaseBody::C => Some(opt::CHEST[3]),
+    }
 }
 
 /// The look of the shipped model and of the far LOD: the base kit and
@@ -1277,6 +1296,11 @@ pub const GIRTH_NODES: [&str; 10] = [
 ];
 
 /// The nearest rig node at or above node `i`.
+pub(crate) fn rig_node(m: &Model, i: usize) -> Option<usize> {
+    rig_of(m, i)
+}
+
+/// The nearest rig node at or above node `i`.
 fn rig_of(m: &Model, i: usize) -> Option<usize> {
     let mut at = Some(i);
     while let Some(n) = at {
@@ -1288,43 +1312,39 @@ fn rig_of(m: &Model, i: usize) -> Option<usize> {
     None
 }
 
-/// The girth of rig node `name` for the character `c` (spec 4C, 4N):
-/// x and z of its meshes (the limbs hang along −y at rest). The shape's
-/// torso girth on the torso and pelvis (the same on both: the jersey
-/// over the bib), wider for body B's hips, deeper with the age; the
-/// shape's limb girth on the limbs, the base body's on the thighs (hips)
-/// and upper arms (shoulders); 1 on the head, hands and feet.
+/// The girth of rig node `name` for the character `c` (spec 4C, 4N,
+/// 4S F2): x and z of its meshes (the limbs hang along −y at rest). The
+/// shape's torso girth on the torso and pelvis (the same on both: the
+/// jersey over the bib), deeper with the age – the base body's outline
+/// (waist, hips, shoulders) is its figure's ([`crate::figure`]); the
+/// shape's limb girth times the base body's on the limbs; the base body's
+/// neck, hands and feet (all three axes); 1 on the head.
 pub fn girth_of(name: &str, c: &ocw_core::Character) -> Vec3 {
-    use ocw_core::BaseBody;
     let c = c.validated();
     let (torso, limbs) = c.shape.girth();
     let (middle, muscle) = c.age.body();
-    // Body A is today's model (W4); B has wider hips and narrower arms,
-    // C is in between.
-    let hips = match c.base {
-        BaseBody::A => 1.0,
-        BaseBody::B => 1.03,
-        BaseBody::C => 1.015,
-    };
-    let (thigh, arm) = match c.base {
-        BaseBody::A => (1.0, 1.0),
-        BaseBody::B => (1.07, 0.94),
-        BaseBody::C => (1.035, 0.97),
-    };
+    let p = crate::figure::proportions(c.base);
     let l = limbs * muscle;
     if name == NECK {
         // The neck follows part of the torso's girth (bug 2026-11-28).
-        let k = 1.0 + neck::GIRTH_SHARE * (torso - 1.0);
+        let k = (1.0 + neck::GIRTH_SHARE * (torso - 1.0)) * p.neck;
         return Vec3::new(k, 1.0, k);
     }
+    let limb = |k: f32| Vec3::new(l * k, 1.0, l * k);
     if name == PELVIS || name == TORSO {
-        Vec3::new(torso * hips, 1.0, torso * middle)
+        Vec3::new(torso, 1.0, torso * middle)
     } else if THIGH.contains(&name) {
-        Vec3::new(l * thigh, 1.0, l * thigh)
+        limb(p.thigh)
+    } else if SHIN.contains(&name) {
+        limb(p.shin)
     } else if UPPER_ARM.contains(&name) {
-        Vec3::new(l * arm, 1.0, l * arm)
-    } else if GIRTH_NODES.contains(&name) {
-        Vec3::new(l, 1.0, l)
+        limb(p.upper_arm)
+    } else if FOREARM.contains(&name) {
+        limb(p.forearm)
+    } else if HAND.contains(&name) {
+        Vec3::splat(p.hands)
+    } else if FOOT.contains(&name) {
+        Vec3::splat(p.feet)
     } else {
         Vec3::ONE
     }
@@ -1345,6 +1365,15 @@ pub fn girth_centre(m: &Model, i: usize) -> Vec3 {
         return Vec3::ZERO;
     };
     let name = m.nodes[r].name.as_str();
+    // Hands about the grip (they stay on the bar), feet about the cleat
+    // (on the pedal; 4S F2: smaller hands and feet).
+    let end = if HAND.contains(&name) {
+        Some(GRIP)
+    } else if FOOT.contains(&name) {
+        Some(CLEAT)
+    } else {
+        None
+    };
     let at = if name == PELVIS || name == TORSO {
         // The pivot in the pelvis's frame.
         let pelvis = if name == PELVIS {
@@ -1353,6 +1382,11 @@ pub fn girth_centre(m: &Model, i: usize) -> Vec3 {
             m.nodes[r].parent.unwrap_or(r)
         };
         m.world(pelvis).transform_point3(v(body::TORSO_PIVOT))
+    } else if let Some(k) = end.and_then(|e| {
+        (0..m.nodes.len())
+            .find(|&k| m.nodes[k].parent == Some(r) && e.contains(&m.nodes[k].name.as_str()))
+    }) {
+        m.world(k).transform_point3(Vec3::ZERO)
     } else {
         m.world(r).transform_point3(Vec3::ZERO)
     };
@@ -1371,6 +1405,27 @@ pub fn girth_centre(m: &Model, i: usize) -> Vec3 {
 /// inside it). The pose's rig follows ([`crate::pose::RiderRig::for_body`]),
 /// so the feet stay on the pedals.
 pub fn node_translation(m: &Model, i: usize, c: &ocw_core::Character) -> Vec3 {
+    let t = node_translation_girth(m, i, c);
+    let name = m.nodes[i].name.as_str();
+    // The base body's shoulders and hips (4N N2, 4S F2).
+    let p = crate::figure::proportions(c.validated().base);
+    if UPPER_ARM.contains(&name) {
+        Vec3::new(t.x * p.shoulder_joints(), t.y, t.z)
+    } else if THIGH.contains(&name) {
+        Vec3::new(t.x * p.hip_joints(), t.y, t.z)
+    } else {
+        t
+    }
+}
+
+/// [`node_translation`] with the build's girth only, without the base
+/// body's spread of shoulders and hips: the frame of the unshaped model,
+/// in which the layer checks (`crate::clothing`, `crate::hips`) compare
+/// the bib, the seat and the thighs – the figure's outline
+/// ([`crate::figure::warp`]) scales the seat by the hips' factor just as
+/// the spread moves the hip joints, so what holds there holds for every
+/// base body.
+pub fn node_translation_girth(m: &Model, i: usize, c: &ocw_core::Character) -> Vec3 {
     let node = &m.nodes[i];
     let name = node.name.as_str();
     if !UPPER_ARM.contains(&name) && !THIGH.contains(&name) {
@@ -1403,6 +1458,25 @@ fn opt_node(m: &mut Model, name: &str, parent: usize, f: impl FnOnce(&mut Parts)
     f(&mut p);
     p.attach(m, i);
     i
+}
+
+/// The chests of the base bodies (4S F2): node, the lobes' half-axes,
+/// their height above the torso's pivot and their distance from the
+/// middle (m). B modest, B-athletic flatter, B-curvy fuller, C small.
+pub const CHESTS: [(&str, Vec3, f32, f32); 4] = [
+    (opt::CHEST[0], Vec3::new(0.058, 0.05, 0.036), 0.275, 0.046),
+    (opt::CHEST[1], Vec3::new(0.056, 0.044, 0.025), 0.285, 0.046),
+    (opt::CHEST[2], Vec3::new(0.062, 0.056, 0.046), 0.27, 0.048),
+    (opt::CHEST[3], Vec3::new(0.052, 0.042, 0.022), 0.28, 0.046),
+];
+
+/// The chest lobes' centre's z offset from the torso's pivot for a lobe
+/// of half depth `rz`: its front `0.75 rz` ahead of the jersey's front
+/// (body A's; the figure's outline keeps the depth at the chest).
+pub fn chest_z(rz: f32) -> f32 {
+    // The jersey's front at the chest's height (`JERSEY_SHELL`: −0.1 at
+    // the waist ring, −0.11 at the chest ring, z offsets included).
+    -0.108 + 0.25 * rz
 }
 
 /// The centre of the skull (rest-pose model coordinates): what the head
@@ -2290,15 +2364,19 @@ pub fn build(detail: Detail) -> Model {
         .collect();
     p.slot("shorts").add_flat(&lid, &fan);
     p.attach(&mut m, torso);
-    // The base bodies (spec §14 Phase 4, 4N N2): the shoulders' caps –
-    // broader on A, narrower on B – and the chest of B and C, on the
-    // jersey (near model only: one far body for all three, N9).
+    // The base bodies (spec §14 Phase 4, 4N N2, 4S F2): the shoulders'
+    // caps and the chests, on the jersey (near model only: one far body
+    // for all, N9). The caps sit where body A's do; the figure's outline
+    // ([`crate::figure::warp`]) brings them in with the shoulders.
     for (k, name) in opt::SHOULDERS.iter().enumerate() {
-        // A: today's caps; B narrower; C in between.
+        // A: today's caps; B rounder and smaller; B-athletic fuller
+        // (shoulder muscle); B-curvy like B; C in between.
         let (inset, r) = [
             (0.01, Vec3::new(0.06, 0.055, 0.06)),
-            (0.026, Vec3::new(0.052, 0.05, 0.055)),
-            (0.018, Vec3::new(0.056, 0.052, 0.058)),
+            (0.012, Vec3::new(0.054, 0.05, 0.055)),
+            (0.008, Vec3::new(0.06, 0.056, 0.06)),
+            (0.012, Vec3::new(0.055, 0.05, 0.056)),
+            (0.011, Vec3::new(0.057, 0.052, 0.058)),
         ][k];
         opt_node(&mut m, name, torso, |p| {
             if hi {
@@ -2319,19 +2397,21 @@ pub fn build(detail: Detail) -> Model {
             }
         });
     }
-    for (name, r, z) in [
-        (opt::CHEST[0], Vec3::new(0.05, 0.044, 0.04), -0.097),
-        (opt::CHEST[1], Vec3::new(0.043, 0.037, 0.026), -0.1),
-    ] {
+    // The chests as under a sports bra or a jersey (4S F2: modest,
+    // kit-appropriate): two lobes close together, so they merge into
+    // one shelf with a soft line between, lifted and flattened at the
+    // top, the lower edge tucked in (tilted); the back half inside the
+    // jersey.
+    for (name, r, h, x) in CHESTS {
         opt_node(&mut m, name, torso, |p| {
             if hi {
                 for s in [-1.0f32, 1.0] {
                     p.slot("jersey").ellipsoid(
-                        pivot + Vec3::new(s * 0.052, 0.3, z),
+                        pivot + Vec3::new(s * x, h, chest_z(r.z)),
                         r,
-                        Quat::from_rotation_x(-0.25),
-                        3,
-                        6,
+                        Quat::from_rotation_x(-0.3) * Quat::from_rotation_z(s * 0.12),
+                        4,
+                        8,
                     );
                 }
             }
@@ -3121,7 +3201,10 @@ mod tests {
         };
         assert!(girth(&m, at(THIGH[0]), &b).x > 1.0);
         assert!(girth(&m, at(UPPER_ARM[0]), &b).x < 1.0);
-        assert!(girth(&m, at(PELVIS), &b).x > 1.0);
+        // The hips' width is the figure's outline and spread (4S F2).
+        assert!(node_translation(&m, at(THIGH[1]), &b).x > m.nodes[at(THIGH[1])].translation.x);
+        assert!(node_translation(&m, arm, &b).x < x);
+        assert_eq!(girth(&m, at(HAND[0]), &b), Vec3::splat(0.92));
         let strong = with(BodyShape::Obese);
         for n in [
             HEAD,

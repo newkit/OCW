@@ -442,8 +442,9 @@ pub fn tiles(attr: Attr, rider: &Rider) -> Vec<Tile> {
         Attr::Base => BaseBody::ALL
             .into_iter()
             .map(|b| {
+                // Pictures only, no words (4N Q7, 4S).
                 tile(
-                    b.name().into(),
+                    String::new(),
                     None,
                     format!("--body {}", b.id()),
                     C { base: b, ..c },
