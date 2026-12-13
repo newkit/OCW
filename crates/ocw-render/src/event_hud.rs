@@ -32,6 +32,9 @@ const LOCAL: Color = Color::srgb(1.0, 0.55, 0.75);
 
 #[derive(Component)]
 struct CountdownText;
+/// The countdown's full-width row; its `top` follows the text.
+#[derive(Component)]
+struct CountdownBox;
 #[derive(Component)]
 struct EventPanel;
 #[derive(Component)]
@@ -109,18 +112,32 @@ pub fn countdown_font_vh(text: &str) -> f32 {
     if text.chars().count() <= 6 { 16.0 } else { 6.5 }
 }
 
+/// Where the countdown's top edge sits (share of the window height, %),
+/// clear of the event panel (top 21 %, about 20 % high in the pen): a
+/// minute call in the free band under the top HUD, the big numbers and
+/// "Gooo!" just below the panel, in the middle of the picture.
+pub fn countdown_top_pct(text: &str) -> f32 {
+    if text.chars().count() <= 6 {
+        41.0
+    } else {
+        10.0
+    }
+}
+
 fn spawn_event_hud(mut commands: Commands) {
-    // The countdown, centred a little above the middle.
+    // The countdown, centred; its height follows the text
+    // (`countdown_top_pct`).
     commands
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
                 width: percent(100),
-                top: percent(22),
+                top: percent(41),
                 justify_content: JustifyContent::Center,
                 ..default()
             },
             Pickable::IGNORE,
+            CountdownBox,
         ))
         .with_child((
             Text::new(""),
@@ -230,6 +247,15 @@ fn set_display(node: &mut Node, show: bool) {
 fn update_event_hud(
     view: Res<RideView>,
     mut countdown: Query<(&mut Text, &mut TextFont, &mut Visibility), With<CountdownText>>,
+    mut countdown_box: Query<
+        &mut Node,
+        (
+            With<CountdownBox>,
+            Without<EventPanel>,
+            Without<ResultsPanel>,
+            Without<ResultsRow>,
+        ),
+    >,
     mut panel: Query<&mut Node, (With<EventPanel>, Without<ResultsPanel>, Without<ResultsRow>)>,
     mut title: Texts<(
         With<EventTitle>,
@@ -279,6 +305,12 @@ fn update_event_hud(
         let size = FontSize::Vh(countdown_font_vh(c));
         if font.font_size != size {
             font.font_size = size;
+        }
+        if let Ok(mut node) = countdown_box.single_mut() {
+            let top = Val::Percent(countdown_top_pct(c));
+            if node.top != top {
+                node.top = top;
+            }
         }
         vis.set_if_neq(if c.is_empty() {
             Visibility::Hidden
@@ -412,6 +444,15 @@ mod tests {
         assert_eq!(countdown_font_vh("3"), 16.0);
         assert_eq!(countdown_font_vh("Gooo!"), 16.0);
         assert!(countdown_font_vh("One minute - get ready, everybody") < 8.0);
+        // Neither runs over the event panel (top 21 %, ending near 40 %):
+        // a call above it, a number below it.
+        let call = "One minute - get ready, everybody";
+        assert!(countdown_top_pct(call) + countdown_font_vh(call) < 21.0);
+        assert!(countdown_top_pct("3") >= 40.0);
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&Node, With<CountdownBox>>();
+        assert_eq!(q.single(app.world()).unwrap().top, Val::Percent(41.0));
         // Results: the rows given, the rest hidden.
         app.world_mut().resource_mut::<RideView>().event = Some(EventView {
             results: Some(ResultsView {
