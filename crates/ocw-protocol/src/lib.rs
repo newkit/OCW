@@ -1793,6 +1793,7 @@ mod tests {
                 },
             ],
             is_loop: false,
+            off_road: Default::default(),
         };
         let wire = route_edges_to_wire(&route, Some(("valley/ada-climb", 2)));
         let bytes = encode(&world_request_edges("fiction/valley", wire));

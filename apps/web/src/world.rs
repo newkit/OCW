@@ -537,13 +537,15 @@ fn library_wait(world: &World, opts: &WorldOptions) -> LibraryWait {
     }
 }
 
-/// A stored route's length (m): its edge steps' metres.
+/// A stored route's length (m): its edge steps' metres and its off-road
+/// parts' points.
 fn graph_route_length_m(r: &ocw_world::GraphRoute) -> f64 {
     r.steps
         .iter()
         .map(|s| match s {
             ocw_world::RouteStep::Edge { from_m, to_m, .. } => (to_m - from_m).abs(),
             ocw_world::RouteStep::Turnaround => 0.0,
+            ocw_world::RouteStep::Track(t) => t.length_m(),
         })
         .sum()
 }

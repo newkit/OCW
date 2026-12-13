@@ -2907,6 +2907,7 @@ mod tests {
                 },
             ],
             is_loop: false,
+            off_road: Default::default(),
         };
         let wire = ocw_protocol::route_edges_to_wire(&route, Some(("example/ada-climb", 3)));
         let file =

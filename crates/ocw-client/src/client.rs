@@ -5095,7 +5095,7 @@ mod tests {
                 .iter()
                 .map(|s| match s {
                     ocw_world::RouteStep::Edge { id, .. } => Some(id.0),
-                    ocw_world::RouteStep::Turnaround => None,
+                    ocw_world::RouteStep::Turnaround | ocw_world::RouteStep::Track(_) => None,
                 })
                 .collect()
         };

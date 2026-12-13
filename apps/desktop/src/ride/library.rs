@@ -257,7 +257,14 @@ fn share_file(world: &mut World, spec: String, file: PathBuf) -> Result<String, 
             w.projection,
         )
     };
-    let report = super::setup::match_gpx_file(&file, &net, projection)?;
+    // Library routes lie on the roads (spec 2.7 *Routes come from GPX
+    // files*); an edge list carries road steps only.
+    let report = super::setup::match_gpx_file(
+        &file,
+        &net,
+        projection,
+        &ocw_world::matching::MatchParams::default(),
+    )?;
     let route = ocw_world::GraphRoute::from_plan(&report.plan, &net);
     let lib = library_of(&args, &file);
     let edges =

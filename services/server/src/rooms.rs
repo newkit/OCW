@@ -829,6 +829,7 @@ mod tests {
                 to_m: 500.0,
             }],
             is_loop: false,
+            off_road: Default::default(),
         };
         let text = route.to_text(Some(("Test Land", net.fingerprint())));
         let plan = route_from_text(&text, &net).unwrap();
