@@ -82,6 +82,17 @@ class DecisionTest(unittest.TestCase):
         names = {a["path"].split("/")[0] for a in p["actions"]}
         self.assertFalse(names & {"OCW-worktree-agent-young", "OCW-worktree-agent-busy", "OCW"})
 
+    def test_low_free_space_also_deletes_merged_recent_builds(self):
+        facts = rules.make_facts(["main", "merge-hud", "fix-open"], merged=["main", "merge-hud"], own=["merge-hud"],
+                                 worktrees=["main"])
+        inv = {"now": NOW, "disk": dict(disk(50), free=2 * GB),
+               "checkouts": [co("OCW", 30, 0.1), co("OCW-merge-hud", 20, 1), co("OCW-fix-open", 20, 1)]}
+        p = j.plan_machine(inv, facts, NOW, LIM)
+        self.assertEqual([a["path"] for a in p["actions"]], ["OCW-merge-hud/target"])
+        self.assertIn("low disk", p["actions"][0]["reason"])
+        inv["disk"] = disk(50)  # plenty free: the recent build stays
+        self.assertEqual(j.plan_machine(inv, facts, NOW, LIM)["actions"], [])
+
     def test_busy_main_checkout_is_not_swept(self):
         p = j.plan_machine(self.inv(80, busy_main=True), FACTS, NOW, LIM, {"bytes": 5 * GB, "units": 12})
         self.assertNotIn("sweep", [a["kind"] for a in p["actions"]])

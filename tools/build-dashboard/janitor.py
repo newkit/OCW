@@ -122,7 +122,9 @@ def plan_machine(inv: dict, facts: dict, now: float | None = None, lim: dict | N
     disk = inv.get("disk") or {}
     pct = disk_pct(disk)
     level = level_for(pct, disk.get("free"), free_min)
+    lim = rules.limits() if lim is None else lim
     p = rules.plan(inv, facts, lim, now)
+    rules.apply_low_disk(p, disk, lim)
     actions = [dict(_action(i), level=0) for i in p["items"] if i["delete"]]
     if level >= LEVEL_MERGED:
         main = next((c for c in inv.get("checkouts", []) if c["cls"] == "main"), None)

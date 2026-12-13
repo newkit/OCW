@@ -275,7 +275,29 @@ fn read(w: &Path) -> Result<WorldPackage, String> {
     WorldPackage::from_bytes(&bytes).map_err(|e| format!("{}: {e}", w.display()))
 }
 
+/// Blocks over this size get a warning: the streaming client refuses a
+/// block over 64 MB (`ocw_worldstore::stream::MAX_BLOCK_BYTES`, spec 4.7.4).
+const BLOCK_WARN_BYTES: u64 = 48 << 20;
+
+/// The warning for each block of `zone` near or over the client's limit.
+fn big_block_warnings(blocks: &[ocw_world::grid::files::BlockEntry]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter(|b| b.size > BLOCK_WARN_BYTES)
+        .map(|b| {
+            format!(
+                "warning: block {} is {:.1} MB, over 48 MB; the streaming client refuses blocks over 64 MB",
+                b.name,
+                b.size as f64 / 1e6
+            )
+        })
+        .collect()
+}
+
 fn print_blocks(zone: &ZoneEntry) {
+    for w in big_block_warnings(&zone.blocks) {
+        eprintln!("{w}");
+    }
     let tile_bytes: u64 = zone.tiles.iter().map(|t| t.size).sum();
     let block_bytes: u64 = zone.blocks.iter().map(|b| b.size).sum();
     for b in &zone.blocks {
@@ -407,4 +429,27 @@ fn reproject(g: &RoadGraph, from: &Projection, to: &Projection) -> RoadGraph {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod block_warning_tests {
+    use super::*;
+    use ocw_world::grid::files::BlockEntry;
+
+    fn block(name: &str, mb: u64) -> BlockEntry {
+        BlockEntry {
+            name: name.into(),
+            path: format!("{name}.ocwblock"),
+            size: mb << 20,
+            sha256: ocw_world::manifest::sha256(b""),
+            tiles: 1,
+        }
+    }
+
+    #[test]
+    fn blocks_over_48_mb_are_warned_about() {
+        let w = big_block_warnings(&[block("a", 10), block("b", 48), block("c", 49)]);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("block c") && w[0].contains("64 MB"), "{w:?}");
+    }
 }

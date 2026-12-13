@@ -183,14 +183,22 @@ pub fn tick_in(
             (s, _) => s,
         }
     };
-    *scraping = physics::apply_steering(
-        state,
-        steering,
-        track.curvature(state.distance),
-        limit,
-        controls.wild,
-        dt,
-    );
+    // In wild mode on a road-graph path the route does not bind the
+    // direction (spec 5.2.1 *Wild mode rides in any direction*): the
+    // rider turns square across the road, and on beyond turns round
+    // ([`crate::wild::turn_round`]).
+    *scraping = if controls.wild && track.turns_round() {
+        physics::apply_wild_steering_round(state, steering, track.curvature(state.distance), dt)
+    } else {
+        physics::apply_steering(
+            state,
+            steering,
+            track.curvature(state.distance),
+            limit,
+            controls.wild,
+            dt,
+        )
+    };
     // A bump costs a little speed (never a sideways step).
     if let Some(from) = wheel_before
         && let Some(b) =

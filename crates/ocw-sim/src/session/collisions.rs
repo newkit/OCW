@@ -1483,6 +1483,92 @@ mod world_tests {
         );
     }
 
+    /// A free ride on one straight 2 km road along +x (lateral = +z).
+    fn straight_ride() -> Session {
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let vertices = vec![[0.0, 0.0], [2000.0, 0.0]];
+        let edge = Edge {
+            id: EdgeId(1),
+            from: VertexId(0),
+            to: VertexId(1),
+            points: vertices.clone(),
+            class: RoadClass::Tertiary,
+            name: None,
+            width_m: 6.0,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            osm_way: 1,
+            profile: Vec::new(),
+        };
+        let net = Arc::new(RoadNetwork::new(RoadGraph {
+            edges: vec![edge],
+            vertices,
+            boundary_vertices: Default::default(),
+        }));
+        Session::free_ride(
+            net,
+            FreeRideStart {
+                edge: 0,
+                offset_m: 0.0,
+                forward: true,
+            },
+        )
+    }
+
+    /// Wild mode rides in any direction (spec 5.2.1, v9.51) and still
+    /// never through a house (the user's report of 2026-12-12 on a video
+    /// recorded with collisions off): a wild rider turning round towards
+    /// a house beside the road hits it – pushed out, slowed – and is never
+    /// inside it, also across the path turned round (the contacts run on
+    /// the path the rider rides after the turn).
+    #[test]
+    fn a_wild_turn_round_never_passes_through_a_house() {
+        // Long houses on both sides of the road, 4 m from its middle: a
+        // turn-round to either side has to meet one.
+        let house = |z0: f32, z1: f32| ocw_world::buildings::Building {
+            kind: ocw_world::buildings::BuildingKind::House,
+            outline: vec![[280.0, z0], [420.0, z0], [420.0, z1], [280.0, z1]],
+            holes: Vec::new(),
+            base_y: 0.0,
+            eave_y: 6.0,
+            roof: ocw_world::buildings::Roof::Flat,
+            tags: Default::default(),
+            parts: Default::default(),
+        };
+        let mut pkg = empty_package();
+        pkg.buildings = Some(BTreeMap::from([(
+            TileKey { x: 0, z: 0 },
+            vec![house(4.5, 40.0), house(-40.0, -4.5)],
+        )]));
+        let inside =
+            |p: [f64; 3]| p[0] > 280.05 && p[0] < 419.95 && p[2].abs() > 4.55 && p[2].abs() < 39.95;
+        for (start, lean) in [(300.0, 0.5), (320.0, -0.5), (340.0, 1.0), (360.0, -1.0)] {
+            let mut s = straight_ride();
+            s.set_collisions(true);
+            s.set_obstacles(WorldObstacles::from_package(&pkg).map(Arc::new));
+            let id = wild_rider(&mut s, start, 0.0, 0.0, 6.0);
+            s.riders.get_mut(&id).unwrap().steering = Steering::Lean(lean);
+            let mut touched = false;
+            for _ in 0..400 {
+                s.step();
+                let st = s.rider_state(id).unwrap();
+                let at = s
+                    .track(id)
+                    .sample(st.distance)
+                    .offset_position(st.lateral_offset);
+                assert!(
+                    !inside(at),
+                    "start {start}: inside a house at {at:?} {st:?}"
+                );
+                touched |= s.riders[&id].bump.is_some() || s.crash(id).is_some();
+            }
+            assert!(touched, "start {start}, lean {lean}: never met a house");
+        }
+    }
+
     #[test]
     fn a_slow_hit_stops_the_rider_without_a_crash_or_overlap() {
         let mut s = world(
