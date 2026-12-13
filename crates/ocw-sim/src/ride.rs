@@ -207,6 +207,19 @@ pub fn tick_in(
         state.speed = (state.speed - crate::road_feel::speed_loss(&b, state.speed)).max(0.0);
     }
     stop_at_finish(state, track);
+    stop_at_start(state, track);
+}
+
+/// Reversing (spec 3.2 *Negative watts reverse*) stops where the track
+/// begins: a route's start (0 m, also on a loop: distances are never
+/// negative on the wire), a free-ride path's first metre kept. Server and
+/// prediction share it.
+pub fn stop_at_start(state: &mut RiderState, track: &dyn Track) {
+    let begin = track.extent().map_or(0.0, |(from, _)| from).max(0.0);
+    if state.distance < begin {
+        state.distance = begin;
+        state.speed = state.speed.max(0.0);
+    }
 }
 
 /// At the end of a route that ends ([`Track::finish`]) the rider stops:

@@ -776,17 +776,33 @@ pub fn main_line(
 /// beside the total (spec 3.2 *Power source and the power keys*):
 /// "220 W (+100 keys)   …"; unchanged when it is 0.
 pub fn with_key_power(line: String, key_power_w: f64) -> String {
-    if key_power_w < 0.5 {
+    if key_power_w.abs() < 0.5 {
         return line;
     }
     match line.find(" W") {
         Some(i) => format!(
-            "{} (+{key_power_w:.0} keys){}",
+            "{} ({key_power_w:+.0} keys){}",
             &line[..i + 2],
             &line[i + 2..]
         ),
         None => line,
     }
+}
+
+/// The main line while the rider reverses (spec 3.2 *Negative watts
+/// reverse*): "REVERSE" after the power ("-75 W REVERSE   3.6 km/h …");
+/// unchanged at 0 W and more.
+pub fn with_reverse(line: String, power_w: f64) -> String {
+    if power_w > -0.5 {
+        return line;
+    }
+    // After the power and the keys' part.
+    let end = match (line.find(" keys)"), line.find(" W")) {
+        (Some(k), _) => k + " keys)".len(),
+        (None, Some(w)) => w + 2,
+        (None, None) => return line,
+    };
+    format!("{} REVERSE{}", &line[..end], &line[end..])
 }
 
 /// Colour of a profile bar of gradient band `band` (dimmed behind the
@@ -1576,7 +1592,8 @@ fn update_hud(
     let line = with_key_power(
         main_line(
             local.power_w,
-            mps_to_kmh(local.state.speed),
+            // The speed's size: reversing shows "REVERSE" instead.
+            mps_to_kmh(local.state.speed.abs()),
             local.cadence_rpm,
             grade,
             Some(avg),
@@ -1585,6 +1602,7 @@ fn update_hud(
         ),
         view.key_power_w,
     );
+    let line = with_reverse(line, local.power_w);
     // The weather (spec §14 Phase 9, S4) and the world clock of the
     // rider's place (spec §14 Phase 9; the ISO timestamp of captures is
     // separate, top right). Compact (a phone): shortened, in the small
@@ -1992,6 +2010,30 @@ mod tests {
             super::with_key_power(line.clone(), 100.0)
         );
         assert_eq!(super::with_key_power(line.clone(), 0.0), line);
+    }
+
+    /// Negative watts (spec 3.2 *Negative watts reverse*): the negative
+    /// total, the keys' negative part on a trainer and "REVERSE".
+    #[test]
+    fn negative_watts_show_reverse() {
+        let line = super::main_line(-75.0, 3.6, None, 0.0, None, None, Units::Metric);
+        assert!(line.starts_with(" -75 W "), "{line:?}");
+        let shown = super::with_reverse(line.clone(), -75.0);
+        assert!(
+            shown.starts_with(" -75 W REVERSE     3.6 km/h"),
+            "{shown:?}"
+        );
+        let trainer = super::with_key_power(
+            super::main_line(-100.0, 2.0, Some(80.0), 0.0, None, None, Units::Metric),
+            -250.0,
+        );
+        let shown = super::with_reverse(trainer, -100.0);
+        assert!(
+            shown.starts_with("-100 W (-250 keys) REVERSE "),
+            "{shown:?}"
+        );
+        assert_eq!(super::with_reverse(line.clone(), 0.0), line);
+        assert_eq!(super::with_reverse(line.clone(), 120.0), line);
     }
 
     #[test]

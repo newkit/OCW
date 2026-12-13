@@ -180,7 +180,8 @@ pub fn tick(
             ..before
         };
     }
-    state.speed = state.speed.clamp(0.0, MAX_SPEED_MPS);
+    // Backing at walking pace at most (spec 3.2 *Negative watts reverse*).
+    state.speed = state.speed.clamp(-physics::REVERSE_MAX_MPS, MAX_SPEED_MPS);
     // At most the bound's step along the track.
     let max_step = MAX_SPEED_MPS * dt;
     if state.distance - before.distance > max_step {

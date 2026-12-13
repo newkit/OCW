@@ -1013,7 +1013,7 @@ fn register_commands(app: &mut App) {
         Permission::User,
         Command::new("rider.wild")
             .about(
-                "Wild mode on (not bound to the road, ride anywhere; autodrive off) or off (key W)",
+                "Wild mode on (not bound to the road, ride anywhere; autodrive off) or off (key W; switching autodrive on leaves it too)",
             )
             .arg(Arg::new("on").required(true).value_parser(["on", "off"])),
         |world, m| {
@@ -1398,7 +1398,7 @@ pub(crate) mod tests {
             run(&mut app, "sim.power 9000")
                 .last()
                 .unwrap()
-                .contains("between 0 and 2500")
+                .contains("between -100 and 2500")
         );
         assert_eq!(
             run(&mut app, "sim.power 320").last().unwrap(),

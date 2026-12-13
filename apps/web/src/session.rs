@@ -1069,13 +1069,19 @@ pub(crate) mod tests {
         s.throttle(&mut key, down, 0.0, now + 1.0);
         ride(&mut s, 0.5, &mut now);
         assert_eq!(s.client.power_w(), 200.0);
-        for i in 0..10 {
+        for i in 0..8 {
             s.throttle(&mut key, down, 0.0, now + 2.0 + f64::from(i));
         }
         ride(&mut s, 0.5, &mut now);
         assert_eq!((s.power_w(), s.client.power_w()), (0.0, 0.0));
         assert!(!s.client.braking());
         assert!(!s.status_line().contains("BRAKE"));
+        // Two more: the keys go below 0 W and the rider reverses (v9.77).
+        for i in 0..2 {
+            s.throttle(&mut key, down, 0.0, now + 10.0 + f64::from(i));
+        }
+        assert_eq!((s.power_w(), s.client.power_w()), (0.0, -50.0));
+        assert!(s.client.reversing());
         for i in 0..50 {
             s.throttle(&mut key, up, 0.0, now + 20.0 + f64::from(i));
         }

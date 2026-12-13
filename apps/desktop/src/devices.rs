@@ -2274,20 +2274,34 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::Dev,
         Command::new("sim.power")
-            .about("Set the virtual trainer's power in watts")
+            .about("Set the virtual trainer's power in watts (below 0, to -100: the virtual trainer at 0 W and the keys' part negative - the rider reverses)")
             .arg(
                 Arg::new("watts")
                     .required(true)
+                    .allow_negative_numbers(true)
                     .value_parser(value_parser!(f64)),
             ),
         |world, m| {
             let watts = *m.get_one::<f64>("watts").expect("required");
-            if !(0.0..=2500.0).contains(&watts) {
-                return Err("power must be between 0 and 2500 W".into());
+            let min = ocw_sim::physics::MIN_POWER_W;
+            if !(min..=2500.0).contains(&watts) {
+                return Err(format!("power must be between {min:.0} and 2500 W"));
             }
             world
                 .resource::<Devices>()
-                .command_all(DeviceCommand::SetVirtualPower(watts));
+                .command_all(DeviceCommand::SetVirtualPower(watts.max(0.0)));
+            // Below 0 W the keys' part makes the total negative (spec 3.2
+            // *Negative watts reverse*); at 0 W and more it is 0.
+            let sample = world
+                .resource_mut::<ClientState>()
+                .0
+                .override_key_power(watts.min(0.0));
+            if let Some(s) = sample {
+                world.resource::<ServerLink>().send_bytes(s);
+            }
+            if watts < 0.0 {
+                return Ok(format!("virtual power 0 W, keys {watts:.0} W: reverse"));
+            }
             Ok(format!("virtual power {watts:.0} W"))
         },
     ));

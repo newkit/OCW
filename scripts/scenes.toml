@@ -10937,3 +10937,76 @@ kit = "chevrons"
 """
 at = ["2=workshop open", "2.6=workshop select", "3.6=workshop orbit 200"]
 shot = 12
+
+# --- Reverse and autodrive from wild mode (spec 3.2 *Negative watts reverse*,
+# 5.2.1 *Autodrive leaves wild mode*, v9.77) ----------------------------------
+# Render once with main and once with the branch for the before / after video
+# of autodrive in wild mode (main has no dev.house and no negative sim.power).
+
+[[scene]]
+name = "wild-autodrive-return"
+description = "Video: wild mode on the Rhine dam road at Vaduz, a lean off the road onto the meadow, then `rider.autodrive on` (as the key A): the rider is put back on the nearest road with autodrive and wild mode ends (before v9.77 the next snapshot switched autodrive off again and the rider rode on into the fence) (spec 5.2.1)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3679,2171", "--bots", "0", "--power", "400"]
+riders = """
+active = "Nora Switchback"
+
+[[rider]]
+name = "Nora Switchback"
+weight_kg = 59.0
+ftp_w = 215
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#FF7043"
+helmet_color = "#F2F2EE"
+kit = "dots"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "1=camera.orbit 0 50 40", "3=rider.wild on", "3.5=rider.lean -25", "6=rider.lean 0", "6.5=rider.state", "8=rider.autodrive on", "9=rider.state", "11=rider.state", "13=rider.state", "15=rider.state"]
+warmup = 3
+video = 14
+pick = false
+
+[[scene]]
+name = "reverse-house-wall"
+description = "Video: wild mode beside the Rhine dam road at Vaduz, `dev.house` puts the rider before a house wall, it stops there (collisions on); then the power at -100 W: the rider backs off the wall at walking pace (5 km/h at most), the HUD reads -100 W REVERSE (spec 3.2 *Negative watts reverse*)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-3679,2171", "--bots", "0", "--power", "150"]
+riders = """
+active = "Oskar Backpedal"
+
+[[rider]]
+name = "Oskar Backpedal"
+weight_kg = 84.0
+ftp_w = 270
+bike = "mtb"
+frame_color = "#FDD835"
+jersey_color = "#1E88E5"
+helmet_color = "#212121"
+kit = "chevrons"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "1=camera.orbit 120 25 12", "3=rider.wild on", "3.5=dev.house", "7=rider.state", "8=sim.power -100", "10=rider.state", "13=rider.state"]
+warmup = 4
+video = 11
+pick = false
+
+[[scene]]
+name = "reverse-hud"
+description = "The HUD while reversing in Vaduz: power -75 W and REVERSE in the main line, the speed as its size (about 3.6 km/h backwards) (spec 3.2 *Negative watts reverse*)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "120"]
+riders = """
+active = "Lina Kehrwende"
+
+[[rider]]
+name = "Lina Kehrwende"
+weight_kg = 66.0
+ftp_w = 240
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#F2F2EE"
+helmet_color = "#C62828"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-15 11:00", "1=camera.orbit 160 16 9", "3=sim.power 0", "6=sim.power -75", "11=rider.state"]
+shot = 16
+pick = false

@@ -1306,10 +1306,14 @@ impl Session {
         match self.riders.get_mut(&id) {
             Some(r) if r.control == Control::Client && seq > r.last_input_seq => {
                 r.last_input_seq = seq;
-                r.input = RiderInput {
-                    power_w: input.power_w.max(0.0),
-                    ..input
+                // Down to the reverse's floor (spec 3.2 *Negative watts
+                // reverse*): a negative power backs the rider.
+                let power_w = if input.power_w.is_finite() {
+                    input.power_w.max(crate::physics::MIN_POWER_W)
+                } else {
+                    0.0
                 };
+                r.input = RiderInput { power_w, ..input };
                 true
             }
             _ => false,

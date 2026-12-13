@@ -212,6 +212,15 @@ pub fn register_commands(app: &mut App) {
             |world, _| {
                 send_or_err(world, ClientCore::stage_lamp_message())
             },
+        ))
+        .console_command(ConsoleCommand::new(
+            Permission::Dev,
+            Command::new("dev.house").about(
+                "Stage a stop at a house wall (wild mode on first): you are put 5 m before the nearest house wall beside the road ahead, riding slowly at it (then reverse: power below 0 W)",
+            ),
+            |world, _| {
+                send_or_err(world, ClientCore::stage_house_message())
+            },
         ));
 }
 

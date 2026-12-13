@@ -99,6 +99,11 @@ pub struct PadRide {
 pub struct RidePads {
     was: (bool, bool),
     rest: std::collections::HashMap<Entity, [Option<f32>; 2]>,
+    /// The pads whose left stick was seen centred: before that its Y does
+    /// not count. An axis that rests deflected (a device that reads −1 at
+    /// rest, a drifting stick) held "stop" for good, which took every ↑
+    /// back at once (v9.77).
+    centred: std::collections::HashSet<Entity>,
 }
 
 impl RidePads {
@@ -130,8 +135,13 @@ impl RidePads {
                 p.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
                 &mut rest[1],
             );
+            let y = p.get(GamepadAxis::LeftStickY).unwrap_or(0.0);
+            if y.abs() < ocw_client::input::STICK_DEAD_ZONE {
+                self.centred.insert(e);
+            }
+            let y = if self.centred.contains(&e) { y } else { 0.0 };
             let (pu, pd) = pad_throttle(
-                p.get(GamepadAxis::LeftStickY).unwrap_or(0.0),
+                y,
                 bindings.pad_pressed(Action::Faster, [p]),
                 bindings.pad_pressed(Action::Stop, [p]),
                 rt,
@@ -145,6 +155,7 @@ impl RidePads {
             }
         }
         self.rest.retain(|e, _| seen.contains(e));
+        self.centred.retain(|e| seen.contains(e));
         let out = PadRide {
             up,
             up_pressed: up && !self.was.0,
@@ -612,6 +623,26 @@ mod tests {
         assert!(r.down && !r.down_pressed, "held");
         let t = throttle_keys(&crate::bindings::ActiveBindings::default(), &keys(&[]), &r);
         assert!(t.down_held && !t.down_pressed);
+    }
+
+    /// A device whose stick axis rests deflected (reads −1 from its first
+    /// frame) is no held "stop": it would take every ↑ back at once
+    /// (v9.77). Once seen centred the stick stops as before.
+    #[test]
+    fn a_stick_resting_deflected_never_holds_stop() {
+        let mut pads = RidePads::default();
+        let mut pad = Gamepad::default();
+        let e = Entity::from_raw_u32(9).unwrap();
+        pad.analog_mut().set(GamepadAxis::LeftStickY, -1.0);
+        for _ in 0..5 {
+            let r = pads.read([(e, &pad)]);
+            assert!(!r.down && !r.down_pressed, "{r:?}");
+        }
+        pad.analog_mut().set(GamepadAxis::LeftStickY, 0.0);
+        assert_eq!(pads.read([(e, &pad)]), PadRide::default());
+        pad.analog_mut().set(GamepadAxis::LeftStickY, -0.9);
+        let r = pads.read([(e, &pad)]);
+        assert!(r.down && r.down_pressed, "{r:?}");
     }
 
     /// Spec 3.2 Q6 (2026-11-19: "yes, the zoom on a d-pad direction"):

@@ -243,17 +243,23 @@ fn row(a: Action, via: Via) {
             assert!(!r.client().braking(), "no brake");
             let after = r.on_server().power_w;
             assert!(after < before - 5.0, "server power {before} → {after}");
-            // More steps reach 0 W and no lower, still without a brake.
+            // More steps reach 0 W and on below it to −100 W, the reverse
+            // (spec 3.2 *Negative watts reverse*, v9.77), and no lower –
+            // still without a brake.
+            let floor = ocw_sim::physics::MIN_POWER_W;
             for _ in 0..200 {
-                if r.client().power_w() == 0.0 {
+                if r.client().power_w() == floor {
                     break;
                 }
                 r.frames(8);
                 r.press(a, via, 1);
             }
-            assert_eq!(r.client().clone_power(), (0.0, false), "0 W, no brake");
+            r.frames(8);
+            r.press(a, via, 1);
+            assert_eq!(r.client().power_w(), floor, "-100 W and no lower");
+            assert_eq!(r.client().clone_power(), (floor, false), "no brake");
             assert!(
-                r.until(100, |r| r.on_server().power_w == 0.0),
+                r.until(100, |r| r.on_server().power_w == floor),
                 "the server's power: {}",
                 r.on_server().power_w
             );
@@ -701,11 +707,125 @@ fn up_adds_to_a_trainers_power_on_the_server() {
         "the server rides {}",
         r.on_server().power_w
     );
-    for _ in 0..6 {
+    // ↓ until the keys' part is gone: the press that crosses 0 W stops
+    // there (below it the keys would reverse, v9.77).
+    for _ in 0..8 {
+        if r.client().key_power_w() <= 0.0 {
+            break;
+        }
         r.press(Action::Stop, Via::Key, 1);
         r.frames(8);
         assert!(!r.client().braking(), "↓ never brakes");
     }
     ride(&mut r, 100.0, 60);
     assert_eq!(r.client().power_w(), 100.0);
+}
+
+/// The test ride of 2026-12-13 (v9.77): "the Up key doesn't raise the
+/// watts; Down works" – in the browser's key path too: Up raises the power
+/// after Down lowered the virtual trainer's, at its default and at the show
+/// mode's 500 W, on the client, in the HUD's number and on the server.
+#[test]
+fn up_raises_the_watts_after_down() {
+    for start in [None, Some(500.0)] {
+        let mut r = Rig::new(Fixture::Route);
+        if let Some(w) = start {
+            r.app
+                .world_mut()
+                .resource_mut::<crate::plugin::Session>()
+                .0
+                .set_power(w);
+        }
+        r.frames(30);
+        let first = r.client().power_w();
+        if let Some(w) = start {
+            assert_eq!(first, w, "the virtual trainer's sample");
+        }
+        r.press(Action::Stop, Via::Key, 1);
+        r.frames(8);
+        let low = r.client().power_w();
+        assert!(low < first - 5.0, "{start:?}: {first} -> {low}");
+        for _ in 0..3 {
+            r.press(Action::Faster, Via::Key, 1);
+            r.frames(8);
+        }
+        let up = r.client().power_w();
+        assert!(up > low + 60.0, "{start:?}: {low} -> {up}");
+        let own = r.own();
+        let hud = r
+            .view()
+            .riders
+            .iter()
+            .find(|v| v.id == own)
+            .unwrap()
+            .power_w;
+        assert_eq!(hud, up, "the HUD's number");
+        r.frames(30);
+        assert_eq!(r.client().power_w(), up, "kept after the trainer's samples");
+        assert!(
+            r.until(100, |r| (r.on_server().power_w - up).abs() < 0.5),
+            "the server rides {}",
+            r.on_server().power_w
+        );
+    }
+}
+
+/// Negative watts reverse (spec 3.2, v9.77) in the browser: Down below
+/// 0 W backs the rider on the server at walking pace.
+#[test]
+fn down_below_zero_reverses_on_the_server() {
+    use ocw_sim::physics::{MIN_POWER_W, REVERSE_MAX_MPS};
+    let mut r = Rig::new(Fixture::Route);
+    // Far enough from the start that backing never reaches it.
+    r.frames(1500);
+    assert!(r.on_server().state.speed > 2.0);
+    for _ in 0..80 {
+        if r.client().power_w() == MIN_POWER_W {
+            break;
+        }
+        r.press(Action::Stop, Via::Key, 1);
+        r.frames(3);
+    }
+    assert_eq!(r.client().power_w(), MIN_POWER_W);
+    r.frames(30);
+    assert_eq!(r.client().power_w(), MIN_POWER_W, "kept");
+    let before = r.on_server().state.distance;
+    r.frames(600);
+    let st = r.on_server().state;
+    assert!((st.speed + REVERSE_MAX_MPS).abs() < 1e-6, "{st:?}");
+    assert!(st.distance < before - 3.0, "{before} -> {st:?}");
+    r.assert_view_follows_server();
+}
+
+/// Autodrive turned on in wild mode (v9.77: "once in wild mode, i can't
+/// turn autodrive back on") through the browser's A key and the pad's
+/// South: wild mode ends and the rider comes back onto the road.
+#[test]
+fn autodrive_from_wild_mode_rejoins_the_road() {
+    for via in [Via::Key, Via::Pad] {
+        let mut r = Rig::new(Fixture::Route);
+        r.frames(150);
+        r.press(Action::Wild, Via::Key, 1);
+        assert!(r.client().wild() && !r.client().autodrive());
+        r.press(Action::SteerLeft, Via::Key, 60);
+        r.frames(150);
+        let width = r
+            .client()
+            .track()
+            .road_width_at(r.client().state().distance);
+        let limit = ocw_sim::physics::lateral_limit(width);
+        let off = r.on_server().state.lateral_offset;
+        assert!(off.abs() > limit + 1.0, "{via:?}: off the road at {off}");
+        r.press(Action::Autodrive, via, 1);
+        assert!(r.client().autodrive() && !r.client().wild(), "{via:?}");
+        assert!(
+            r.until(2500, |r| r.on_server().state.lateral_offset.abs()
+                <= limit + 0.05),
+            "{via:?}: back on the road ({})",
+            r.on_server().state.lateral_offset
+        );
+        r.frames(100);
+        assert!(r.client().autodrive() && !r.client().wild());
+        r.assert_view_follows_server();
+    }
 }

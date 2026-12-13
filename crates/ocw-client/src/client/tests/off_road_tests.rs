@@ -331,3 +331,47 @@ fn others_see_the_rider_on_the_terrain() {
     // Drawn slightly in the past (the interpolation delay).
     assert!((at[0] - p.x).hypot(at[2] - p.z) < 5.0, "{at:?} vs {p:?}");
 }
+
+/// Autodrive switched on off the road in wild mode (v9.77, the test ride's
+/// bug "once in wild mode, i can't turn autodrive back on"): the server
+/// puts the rider on the nearest road (as J), wild mode ends, autodrive
+/// rides the road – and stays on: no snapshot of the terrain while the
+/// request travels switches it off again.
+#[test]
+fn autodrive_off_the_road_rejoins_the_nearest_road() {
+    let mut h = Harness::off_road();
+    h.ride(0.0, 0.5);
+    h.land_at(900.0, 800.0, EAST);
+    let me = h.me();
+    assert!(h.server.session().off_road(me).is_some());
+    assert!(h.client.wild() && !h.client.autodrive());
+    h.ride(200.0, 3.0);
+    h.client.set_autodrive(true);
+    assert!(h.client.autodrive() && !h.client.wild());
+    assert!(h.client.rejoining_road());
+    assert!(!h.client.steering_status().contains("WILD"));
+    let msg = h
+        .client
+        .steer_message(h.time_s)
+        .expect("autodrive's intent");
+    match ocw_protocol::decode_client(&msg).unwrap() {
+        C::Steer(s) => assert!(s.rejoin_road && !s.wild && !s.lean_steering, "{s:?}"),
+        other => panic!("unexpected {other:?}"),
+    }
+    // A snapshot of the terrain before the server took it keeps autodrive.
+    h.ride(200.0, 0.2);
+    assert!(h.client.autodrive() && !h.client.wild());
+    h.send(&msg);
+    h.ride(200.0, 1.0);
+    assert!(h.server.session().off_road(me).is_none(), "on the road");
+    assert!(h.client.predictor.off_road().is_none(), "the client too");
+    assert!(!h.client.rejoining_road());
+    assert!(h.client.autodrive() && !h.client.wild());
+    // On the road along z = 500, riding it by itself.
+    h.ride(200.0, 8.0);
+    let (mine, theirs) = h.places();
+    assert!(close(mine, theirs, 1.0), "{mine:?} vs {theirs:?}");
+    assert!((theirs[2] - 500.0).abs() < 4.0, "{theirs:?}");
+    assert!(h.client.state().speed > 2.0);
+    assert!(h.server.session().off_road(me).is_none());
+}
