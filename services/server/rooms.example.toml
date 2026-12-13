@@ -1,0 +1,107 @@
+# Rooms besides `main` (spec 6.2 *Rooms*): what a hosting service asks
+# a game server to run, e.g. for its scheduled rides. The hosting kit
+# writes the same keys as JSON (`{"rooms": [{…}, …]}`,
+# `ocw_server::rooms::RoomsDocument`); every key but `id` and `world` may
+# be left out, and keys a server does not know are ignored. A room that
+# is not valid does not open (the reason is in the server's log).
+
+# A free ride: only the two keys every room needs.
+[[rooms]]
+# What clients name: a-z, 0-9 and "-", 1 to 40 characters, not "main".
+id = "sunday-ride"
+# The world as `ocw-server --world` takes it: a package path or a cached id.
+world = "liechtenstein@10"
+# What riders see (default: the id).
+# title = "Sunday ride"
+# A route of the package by name (default: a free ride). Not with route_text.
+# route = "Vaduz Loop"
+# When the ride starts (Unix s), shown in the join info (default: the
+# event's start_unix_s, else none).
+# starts_at_unix_s = 1800000000
+# Server-side bots (default: as the main room, `--bots`).
+# bots = 2
+# The local time of day at the room's opening (hours, 0 to 24, e.g. 18.5 =
+# 18:30; default: the real time); the clock runs on from there.
+# time_of_day = 18.5
+
+# An organiser's race on a route made in a route planner.
+[[rooms]]
+id = "evening-race"
+title = "Evening race"
+world = "/srv/ocw/worlds/liechtenstein.ocwpkg"
+# A route as `ocw-graph-route 1` text, ridden instead of `route`. Its
+# `package NAME FINGERPRINT` line must name the room's world (its package
+# name and road graph fingerprint), else the room does not open.
+route_text = """
+ocw-graph-route 1
+name Rhine Loop
+package Liechtenstein 9f3c2a01b2c3d4e5
+loop yes
+edge 1234567890 0.00 312.50
+"""
+# The organiser's account (the access token's `sub`, default: none): that
+# rider is the room's host (time, weather, rules, god mode as the server
+# allows a host) and may cancel the event or start another; nobody else may.
+organiser = "acc-0000-example"
+
+# The organiser's scheduled event (needs a route). The server starts it by
+# itself: its start pen opens pen_s before start_unix_s and the countdown
+# ends exactly then; riders can neither start nor change it. Absent keys:
+# the event's usual defaults.
+[rooms.event]
+# group_ride, race or time_trial.
+kind = "race"
+# GO (Unix s).
+start_unix_s = 1800000600
+# The start pen (s, 0 to 900; default 120): from then the riders there
+# stand in the start formation in the order they came (first come, first
+# served), later ones behind them, all held until GO, with the countdown and
+# the announcer's calls at 3:00, 2:00, 1:00 and 10 ... 1, Gooo!. 0: only the
+# 5 s countdown.
+pen_s = 180
+# Group ride only: its length from GO (s, 600 to 36000 = 10 to 600
+# minutes); then it is finished and the results list the distance each
+# rider rode. Default: it runs until the room is closed.
+# duration_s = 5400
+# Group ride: the bots' pace (W, 50 to 600; default 150).
+# target_w = 180
+# Race / time trial: laps of a loop (1 to 100) or length_m (m, at least
+# 100), not both (default: one lap of a loop, 5 km of a route that ends).
+laps = 2
+# length_m = 20000
+# Bots in a race or group ride (0 to 50; default: the room's). None in a
+# time trial.
+bots = 4
+# Collisions: off, soft (bumps only) or full (default: group rides soft,
+# races full).
+collisions = "full"
+# Race mode: open (parts count, capped), profile (only the frame's
+# profile) or equal (one bike for all); default profile, time trials open.
+physics = "profile"
+# The event's weather: "real" (the place's real weather from the room's
+# opening), a preset with optional fields ("rain", "fog visibility=800"),
+# "custom FIELD=VALUE…", "random SEED" or "auto SEED" (the simulation);
+# default: the room's weather. Riders cannot change it.
+weather = "rain"
+# Damage on or off (default: the server's `--damage`).
+damage = true
+# A badly injured rider is DNF (default false).
+dnf_injured = false
+# Neutral service: a spare bike for a broken one (default false), and its
+# wait (s, 0 to 600; only with neutral_service).
+neutral_service = true
+service_s = 30
+# The weather affects the physics: wind, air density, wet roads (default false).
+weather_physics = true
+# The riding aids allowed: last-moment warning, proximity arrow, bell
+# (default true).
+aids = true
+# Chaotic bots (default: the server's `--chaotic-bots`).
+chaotic_bots = false
+# The time limit after the winner (s, 30 to 7200; default 120 s or a
+# quarter of the winner's time, whichever is longer).
+time_limit_s = 600
+# Road traffic: off, light, normal, busy or lunatic (default: none).
+road_traffic = "light"
+# With road traffic: polite, mostly_polite or some_realism (default polite).
+driver_manners = "polite"

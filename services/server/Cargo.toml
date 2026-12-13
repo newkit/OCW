@@ -91,6 +91,8 @@ ocw-winres.workspace = true
 ed25519-dalek.workspace = true
 # Temporary world packages in tests (MIT OR Apache-2.0).
 tempfile = "3"
+# The rooms example parsed in a test (spec 6.2 *Rooms*).
+toml.workspace = true
 
 [lints]
 workspace = true

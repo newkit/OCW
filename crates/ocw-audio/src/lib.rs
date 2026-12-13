@@ -16,6 +16,8 @@
 //!   speed with Doppler, the eight nearest heard (spec 14 Phase 18, T7);
 //! - [`aircraft`]: the simulated aircraft – jets, propellers, rotors, a
 //!   glider's whistle, a balloon's burner (spec 14 Phase 18, T8);
+//! - [`announcer`]: the start's spoken calls (spec 6.2 *Start pen*), the
+//!   one set of recorded clips (open-licence TTS, `data/manifest.toml`);
 //! - [`cues`]: one-shot sounds (UI, countdown, finish, workout steps, gear
 //!   shift, crashes and bumps, the buckled wheel's rub, test tones) and when
 //!   they play;
@@ -25,14 +27,15 @@
 //!   B5) – how far ahead the mixer renders into Web Audio buffers, and the
 //!   autoplay rule (audio starts on the first user gesture).
 //!
-//! Every sound is synthesised in code – our own work, no sample files and
-//! no third-party recordings (spec §13). Pure: no threads, devices, files
+//! Every sound but the announcer's calls is synthesised in code – our own
+//! work, no sample files and no third-party recordings (spec §13). Pure: no threads, devices, files
 //! or clocks (the cue timestamps use `web_time::Instant`, std's on native),
 //! so it builds for `wasm32-unknown-unknown`. The outputs are the apps':
 //! cpal on its own thread on the desktop, Web Audio buffers scheduled from
 //! the frame loop in the browser.
 
 pub mod aircraft;
+pub mod announcer;
 pub mod cues;
 #[cfg(test)]
 mod demo;

@@ -11,11 +11,11 @@
 use ocw_core::{RiderId, SIM_DT};
 use ocw_protocol::EventInfo;
 use ocw_render::{AnimCue, EventView, FINISH_CUE_S, FinishCue, ResultRow, ResultsView};
-use ocw_sim::event::GHOST_SAMPLE_S;
+use ocw_sim::event::{GHOST_SAMPLE_S, StartCall};
 use ocw_sim::{EventKind, EventPhase, GhostTrace, Standing};
 
-/// "GO!" stays this long after the start (s).
-pub const GO_SHOW_S: f64 = 1.5;
+/// "Gooo!" stays this long after the start (s).
+pub const GO_SHOW_S: f64 = ocw_sim::event::GO_CALL_SHOW_S;
 /// The results panel closes by itself after this long (s).
 pub const RESULTS_SHOW_S: f64 = 30.0;
 /// Most rows of the results panel (ten-foot UI), plus the local rider's.
@@ -108,18 +108,37 @@ pub fn gap(seconds: f64) -> String {
 }
 
 /// The big countdown text `remaining_s` before GO (negative after it):
-/// "Get ready" above 3 s, then "3", "2", "1", and "GO!" for
-/// [`GO_SHOW_S`].
+/// the start's calls (spec 6.2 *Start pen*, [`StartCall::at`]): "3
+/// minutes to the start", "2 minutes to the start", "One minute – get
+/// ready, everybody" for a few seconds each, then "10" … "1", and "Gooo!"
+/// for [`GO_SHOW_S`].
 pub fn countdown_text(remaining_s: f64) -> Option<String> {
-    if remaining_s > 3.0 {
-        Some("Get ready".into())
-    } else if remaining_s > 0.0 {
-        Some(format!("{}", remaining_s.ceil() as u32))
-    } else if remaining_s > -GO_SHOW_S {
-        Some("GO!".into())
+    StartCall::at(remaining_s).map(StartCall::text)
+}
+
+/// "1:45", "12:03", "1:02:03": a whole-second clock of `seconds` (rounded
+/// up, so it reads 0:00 only at the moment itself).
+pub fn clock_mm_ss(seconds: f64) -> String {
+    let s = seconds.max(0.0).ceil() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
-        None
+        format!("{}:{:02}", s / 60, s % 60)
     }
+}
+
+/// The start pen's line (spec 6.2 *Start pen*): "Start at 18:00 | in
+/// 1:45" – the start time on the rider's own clock (`offset_s` east of
+/// UTC) and the time left.
+pub fn start_line(go_unix_ms: i64, offset_s: i32, remaining_s: f64) -> String {
+    let local = go_unix_ms.div_euclid(1000) + i64::from(offset_s);
+    let in_day = local.rem_euclid(86_400);
+    format!(
+        "Start at {:02}:{:02} | in {}",
+        in_day / 3600,
+        in_day / 60 % 60,
+        clock_mm_ss(remaining_s)
+    )
 }
 
 /// "1 lap (4.0 km)", "5.0 km".
@@ -610,15 +629,26 @@ impl EventClient {
         let info = self.info.as_ref()?;
         let t = info.race_time_s(tick);
         let progress = own_distance - info.start_line_m;
+        let call = match info.phase {
+            EventPhase::Scheduled | EventPhase::Countdown => StartCall::at(-t.min(-1e-9)),
+            EventPhase::Running => StartCall::at(-t),
+            EventPhase::Finished => None,
+        };
         let mut view = EventView {
-            countdown: match info.phase {
-                EventPhase::Scheduled | EventPhase::Countdown => countdown_text(-t.min(-1e-9)),
-                EventPhase::Running => countdown_text(-t),
-                EventPhase::Finished => None,
-            },
+            countdown: call.map(StartCall::text),
+            call,
+            announcer: info.announcer,
             title: title(&info.kind),
             ..Default::default()
         };
+        // The start pen (spec 6.2 *Start pen*): the start time and the
+        // time left, on top.
+        if info.phase < EventPhase::Running
+            && let Some(go) = info.go_unix_ms
+        {
+            let offset = ocw_render::media::local_offset_s(go.div_euclid(1000));
+            view.lines.push(start_line(go, offset, -t));
+        }
         let mine = own.and_then(|id| info.standings.iter().find(|s| s.id == id));
         // The race mode on the start line (spec §2.5, 4G: shown in the
         // event's info).
@@ -640,6 +670,22 @@ impl EventClient {
                 let ahead = (!others.is_empty())
                     .then(|| own_distance - others.iter().sum::<f64>() / others.len() as f64);
                 view.lines.push(group_line(others.len() + 1, ahead));
+                // A group ride with a duration (spec 6.2 Q2): the time
+                // left, then the distance ridden.
+                if let Some(d) = info.duration_s {
+                    match info.phase {
+                        EventPhase::Running => {
+                            view.lines
+                                .push(format!("Time left {}", clock_mm_ss(d - t.max(0.0))));
+                        }
+                        EventPhase::Finished => {
+                            let ridden = mine.map_or(progress.max(0.0), |m| m.progress_m);
+                            view.lines
+                                .push(format!("Group ride over: {:.1} km ridden", ridden / 1000.0));
+                        }
+                        _ => {}
+                    }
+                }
             }
             EventKind::Race { .. } | EventKind::TimeTrial { .. } => {
                 let is_tt = matches!(info.kind, EventKind::TimeTrial { .. });
@@ -781,6 +827,9 @@ mod tests {
             chaotic_bots: false,
             time_limit_s: None,
             conditions: Vec::new(),
+            go_unix_ms: None,
+            duration_s: None,
+            announcer: Default::default(),
         }
     }
 
@@ -846,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    fn countdown_says_get_ready_then_3_2_1_go() {
+    fn countdown_counts_the_last_seconds_down_to_go() {
         let texts: Vec<Option<String>> = [5.0, 3.5, 3.0, 2.2, 1.0, 0.01, 0.0, -1.0, -1.6]
             .iter()
             .map(|&r| countdown_text(r))
@@ -855,14 +904,14 @@ mod tests {
         assert_eq!(
             texts,
             [
-                s("Get ready"),
-                s("Get ready"),
+                s("5"),
+                s("4"),
                 s("3"),
                 s("3"),
                 s("1"),
                 s("1"),
-                s("GO!"),
-                s("GO!"),
+                s("Gooo!"),
+                s("Gooo!"),
                 None
             ]
         );
@@ -906,7 +955,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(v.title, "Race - 2 laps (8.0 km)");
-        assert_eq!(v.countdown.as_deref(), Some("GO!"));
+        assert_eq!(v.countdown.as_deref(), Some("Gooo!"));
         assert_eq!(
             v.lines,
             [
@@ -936,7 +985,7 @@ mod tests {
         assert!(c.holds(Some(RiderId(1))));
         assert!(!c.holds(Some(RiderId(2))), "joined later: not in it");
         let v = c.view(0.0, 10.0, Some(RiderId(1)), 100.0, &[]).unwrap();
-        assert_eq!(v.countdown.as_deref(), Some("Get ready"));
+        assert_eq!(v.countdown.as_deref(), Some("5"));
         // The race mode and the organiser's rules (K6) are in the event's
         // info on the start line (4G).
         assert_eq!(

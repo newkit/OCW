@@ -78,6 +78,28 @@ at = ["1=event race --km 0.4 --bots 5", "1=sim.power 700"]
 shot = 50
 
 [[scene]]
+name = "start-pen-2min"
+description = "Start pen of a race (spec 6.2 Start pen, event race --pen 125) on the Loop test route: the call '2 minutes to the start' as the big text, the panel's 'Start at HH:MM | in 2:00', six riders lined up first come, first served, held; orbit camera from the front"
+args = ["--route", "loop", "--bots", "0"]
+at = ["1=event race --km 2 --bots 5 --pen 125", "1.5=camera.orbit 160 18 14"]
+shot = 8
+
+[[scene]]
+name = "start-pen-field"
+description = "Start pen with eight riders on the Loop test route (event race --pen 120 --bots 7), between the calls: the panel's start time and time left, every bot on its own bike and kit, everyone held; orbit camera from the side"
+args = ["--route", "loop", "--bots", "0"]
+at = ["1=event race --km 2 --bots 7 --pen 120", "1.5=camera.orbit 120 14 12"]
+shot = 14
+
+[[scene]]
+name = "start-pen-go-video"
+description = "Video (no sound in tests): the last 12 s of a start pen (event race --pen 15 --bots 5) - the numbers 10 ... 1 counting down as the big text and 'Gooo!' at GO, then the field rides off; orbit camera from the front"
+args = ["--route", "loop", "--bots", "0", "--power", "320"]
+at = ["0.5=event race --km 2 --bots 5 --pen 15", "0.6=camera.orbit 160 18 14"]
+warmup = 3.5
+video = 14
+
+[[scene]]
 name = "tt-ghost"
 description = "Time trial on the Loop test route, second attempt: your translucent ghost from the first run rides beside you, ghost gap in the event HUD"
 args = ["--route", "loop", "--bots", "0"]

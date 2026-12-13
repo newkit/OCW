@@ -424,6 +424,34 @@ pub fn edges_plan(
     })
 }
 
+/// [`load_course_at`] riding a room's `route_text` (spec 6.2 *Rooms*): an
+/// `ocw-graph-route 1` text made for this world (its package name and
+/// graph fingerprint), refused otherwise
+/// ([`crate::rooms::route_from_text`]).
+pub fn load_course_text(
+    spec: &str,
+    route_text: &str,
+    opts: &LoadOptions,
+    neighbours: bool,
+    seed: u64,
+) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
+    let (course, mut change, origin) = load_course_at(spec, None, opts, neighbours, seed)?;
+    let net = match course {
+        Course::FreeRide { net, .. } | Course::RouteRide { net, .. } => net,
+        Course::Route(_) => return Err("a route text needs a road graph".into()),
+    };
+    let plan = crate::rooms::route_from_text(route_text, &net)?;
+    change.route = plan.name.clone();
+    Ok((
+        Course::RouteRide {
+            net,
+            plan: Arc::new(plan),
+        },
+        change,
+        origin,
+    ))
+}
+
 /// A free ride on `net` from its seeded start: one start place for everyone
 /// on the server (spec 6.1 *One start place*), a proper road, never a
 /// service road or track.

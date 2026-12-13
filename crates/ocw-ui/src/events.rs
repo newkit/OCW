@@ -87,6 +87,12 @@ pub fn event_command() -> Command {
                 .help("Time limit after the winner (minutes, 0.5 to 120; default: 2 min or a quarter of the winner's time)"),
         )
         .arg(
+            Arg::new("pen")
+                .long("pen")
+                .value_parser(value_parser!(u32).range(0..=900))
+                .help("A start pen: the field lines up first come, first served and is held this long before GO, with the countdown and the announcer's calls (s, 0 to 900; default: the 5 s countdown)"),
+        )
+        .arg(
             Arg::new("service-s")
                 .long("service-s")
                 .value_parser(value_parser!(u32).range(0..=600))
@@ -341,6 +347,11 @@ pub fn organiser_rules(
         aids: on_off(opt("aids"), &defaults.aids),
         chaotic_bots: on_off(opt("chaotic-bots"), &defaults.chaotic_bots),
         time_limit_s,
+        pen_s: args
+            .try_get_one::<u32>("pen")
+            .ok()
+            .flatten()
+            .map(|p| f64::from(*p)),
         ..Default::default()
     })
 }

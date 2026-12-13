@@ -77,6 +77,9 @@ pub enum Cue {
     UfoWhoosh,
     /// A test tone on a bus (`audio.play test-music` …).
     Test(Bus),
+    /// The start's announcer speaking a call (spec 6.2 *Start pen*; a
+    /// clip, [`crate::announcer`]).
+    Announce(ocw_sim::event::Announcer, ocw_sim::event::StartCall),
 }
 
 impl Cue {
@@ -157,6 +160,7 @@ impl Cue {
             Cue::VehicleBehind => 0.36,
             Cue::UfoWhoosh => 1.5,
             Cue::Test(_) => 0.8,
+            Cue::Announce(v, c) => crate::announcer::clip_duration_s(v, c),
         }
     }
 }
@@ -222,6 +226,9 @@ impl CueVoice {
             Cue::UiConfirm => tone(t, 0.0, 0.06, 880.0, 0.2) + tone(t, 0.05, 0.07, 1320.0, 0.2),
             Cue::UiBack => tone(t, 0.0, 0.06, 990.0, 0.18) + tone(t, 0.05, 0.07, 660.0, 0.18),
             Cue::CountdownBeep => tone(t, 0.0, 0.2, 880.0, 0.4) + tone(t, 0.0, 0.2, 1760.0, 0.08),
+            // The clips peak near full scale: about the level of the
+            // loudest cues.
+            Cue::Announce(v, c) => 0.6 * crate::announcer::clip_sample(v, c, t),
             Cue::CountdownGo => tone(t, 0.0, 0.6, 1760.0, 0.4) + tone(t, 0.0, 0.6, 880.0, 0.15),
             // C6 E6 G6 C7, overlapping.
             Cue::Finish => {
@@ -479,17 +486,18 @@ pub fn menu_cue(prev: &MenuSnapshot, now: &MenuSnapshot) -> Option<Cue> {
     }
 }
 
-/// The cue for the event countdown's change from `prev` to `now` (the
-/// HUD's big text: "Get ready", "3", "2", "1", "GO!").
-pub fn countdown_cue(prev: Option<&str>, now: Option<&str>) -> Option<Cue> {
+/// The announcer's cue for the start's call changing from `prev` to `now`
+/// (spec 6.2 *Start pen*: the HUD's call; spoken once, in the event's
+/// voice).
+pub fn start_call_cue(
+    prev: Option<ocw_sim::event::StartCall>,
+    now: Option<ocw_sim::event::StartCall>,
+    voice: ocw_sim::event::Announcer,
+) -> Option<Cue> {
     if prev == now {
         return None;
     }
-    match now? {
-        "3" | "2" | "1" => Some(Cue::CountdownBeep),
-        "GO!" => Some(Cue::CountdownGo),
-        _ => None,
-    }
+    now.map(|c| Cue::Announce(voice, c))
 }
 
 /// The finish chime: the results panel came up.
@@ -716,31 +724,27 @@ mod tests {
     }
 
     #[test]
-    fn countdown_beeps_once_per_number_and_go() {
-        let seq = [
-            None,
-            Some("Get ready"),
-            Some("Get ready"),
-            Some("3"),
-            Some("3"),
-            Some("2"),
-            Some("1"),
-            Some("GO!"),
-            Some("GO!"),
-            None,
-        ];
-        let cues: Vec<Cue> = seq
+    fn the_announcer_speaks_each_call_once() {
+        use ocw_sim::event::{Announcer, StartCall};
+        // The HUD's calls frame by frame through the last 2:05.
+        let mut calls = Vec::new();
+        let mut r = 125.0;
+        while r > -3.0 {
+            calls.push(StartCall::at(r));
+            r -= 1.0 / 60.0;
+        }
+        let cues: Vec<Cue> = calls
             .windows(2)
-            .filter_map(|w| countdown_cue(w[0], w[1]))
+            .filter_map(|w| start_call_cue(w[0], w[1], Announcer::Male))
             .collect();
+        let mut want = vec![StartCall::TwoMinutes, StartCall::OneMinute];
+        want.extend((1..=10).rev().map(StartCall::Count));
+        want.push(StartCall::Go);
         assert_eq!(
             cues,
-            [
-                Cue::CountdownBeep,
-                Cue::CountdownBeep,
-                Cue::CountdownBeep,
-                Cue::CountdownGo
-            ]
+            want.into_iter()
+                .map(|c| Cue::Announce(Announcer::Male, c))
+                .collect::<Vec<_>>()
         );
     }
 

@@ -1,0 +1,288 @@
+# The recorded sounds compiled into ocw-audio (spec 13): the start
+# announcer's spoken calls (spec 6.2 *Start pen*), two voices. Made on a
+# build machine: the female voice with piper-tts 1.9.1 (the engine is
+# GPL-3.0-or-later; its output is ours) and the piper voice
+# en_US-ljspeech-high (MIT, trained on public-domain recordings), the male
+# voice with Kokoro-82M and its am_fenrir voice pack (Apache-2.0); then cut
+# and trimmed by tools/announcer/ (16 kHz mono 16-bit WAV). Every file here needs an
+# entry with its size and SHA-256 (a test checks it).
+
+[[file]]
+path = "announcer/female/count-1.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Won!\" (said \"one\"; the spelling the voice says clearly)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 11362
+sha256 = "6e4d6b76e6c9805c4a85e1682cb49b37ae41c1b4a918211633a29f2fe20ff49c"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-10.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Ten\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 10062
+sha256 = "2eb9d478c10fdbea88de93ebdc686833e3ae82c82f24d71324497e14887a6c56"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-2.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Two\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 9558
+sha256 = "8af5eef0f8a8f64d5ba01e5922356a473f8382b47513fdc9f3fe9b40d421ae87"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-3.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Three\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 10444
+sha256 = "a6ca152c33644f81b4c949492a97050faa829cfb108bf6c99cd93cfeea3f9e5f"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-4.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Four\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 10674
+sha256 = "d10502adc2c0adce20a3284f40bacdb91887a06a398b24a177c318ec98c73c7a"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-5.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Five\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 10656
+sha256 = "43850a365131e43f635a3cd5b982475ffc9a557b1d16e7b7a020c6207653cf97"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-6.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Six\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 18230
+sha256 = "6afda4397be66c8401fae5ad9266a5198083dfbdc90de309a51fb7a862e42dcb"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-7.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Seven\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 15132
+sha256 = "ac30b20bf679e92b0d3a9b9a4dc8bee91c09de0f958a78da218a04e2d5ac8eba"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-8.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Eight\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 13316
+sha256 = "ddd628f450c982c92b6c3f68cc640db69ba253ff507f337fd1f29d5c6c848c7c"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/count-9.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Nine\" (a single word)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 13654
+sha256 = "51549dcdb357bc39a5d27777407513620dcf2af67979756bf412769aa4ea304d"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/go.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Go! (drawn out: length scale 2.0)\""
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 13094
+sha256 = "1f1d3de8c330f898970912feb98234ab1c2c3327b79695dcd425b1b1c6c54960"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/one-minute.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"One minute. Get ready, everybody!\""
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 61686
+sha256 = "4f5ea0745c3c0ee434681c53e3af80dbc23774a4c4a64f127d857fa343c6aec4"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/three-minutes.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Three minutes to the start.\""
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 46866
+sha256 = "00e14eba160c8da9c5fcbfaf32b0d3e19a7e118ca1881bce4ed7e228d39245c3"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/female/two-minutes.wav"
+source = "generated 2026-12-13 with piper-tts 1.9.1, voice en_US-ljspeech-high (https://huggingface.co/rhasspy/piper-voices/tree/v1.0.0/en/en_US/ljspeech/high): \"Two minutes to the start.\""
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open piper voice en_US-ljspeech-high (MIT), trained on the LJ Speech dataset (public domain, https://keithito.com/LJ-Speech-Dataset/), trained from scratch"
+size = 42562
+sha256 = "bcfded05555f3fcdfd8944fe389d5ee19ba05cd3e207f4b7d5c69a6257d2cf07"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-1.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"One!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13106
+sha256 = "13cea52dad85fd3e33bca91b85401a4fccbf9e5a0b24d74fb4bf8c0d2f3619b1"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-10.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Ten!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13750
+sha256 = "5ba02943c09b7fe652220f5ac3bc2c01d3769c55efda8fab0c08a590e01a7e98"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-2.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Two!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 14812
+sha256 = "44bae0bd206f9eea71e8c086518131aa68ba1e0be821f3d0798bfd1ec06f238d"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-3.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Three!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 15088
+sha256 = "ad73c70647c347a78d4a3c48761bd54bbf3cb75a281b4e8f231f095cb98074a8"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-4.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Four!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13908
+sha256 = "4bb1d9428d3693277312ee94ff798aa592ca0fbc9f0cc319a79b8cf45602ec0b"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-5.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Five!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 14252
+sha256 = "9247dfcf6495e21a083fda636825660c086a1ac4aefacace9920a05b450fae22"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-6.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Six!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 15916
+sha256 = "4e135dde55ce0039cdb8cf53c064de3f5aecfad91360c94c8ef08d2a78d42ba3"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-7.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Seven!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 16618
+sha256 = "a00205acb006bd1167f8c9904a745a7acca9c2555d49805598532fedc16ec869"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-8.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Eight!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 13896
+sha256 = "9cd391ec397f955b8681506d85770f2fc45db99a7f1dc4e028eccdf9f2c27d36"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/count-9.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Nine!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 14728
+sha256 = "31bfc932a6f2381129b654449ce84bcee2e3670f7d8bbbd9dbb09ed26be64e12"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/go.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Go!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 21728
+sha256 = "8786bfaa9de622992def5fcdfa176db9d01f50bcb6c01e7f69ebc20f47c7e9d5"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/one-minute.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"One minute! Get ready, everybody!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 50624
+sha256 = "08e5bc638d29142568640dd7b6c69938a9f7676f7cd0313edaaa97a7dd6be30b"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/three-minutes.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Three minutes to the start!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 34818
+sha256 = "b0693846c7954983509965163ee321c2928e1e54413a3ceb976d3b3ffe00d7c5"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"
+
+[[file]]
+path = "announcer/male/two-minutes.wav"
+source = "generated 2026-12-13 with Kokoro-82M (https://huggingface.co/hexgrad/Kokoro-82M, revision f3ff3571791e39611d31c381e3a41a3af07b4987) through kokoro-onnx 0.6.1 (MIT; its model-files-v1.0 conversion), voice pack am_fenrir (voices/am_fenrir.pt of that repository): \"Two minutes to the start!\" (tools/announcer/candidates.py, checked by speech recognition)"
+licence = "CC0-1.0"
+attribution = "Announcer clip made for OCW with the open Kokoro-82M model and its am_fenrir voice pack (both Apache-2.0, https://huggingface.co/hexgrad/Kokoro-82M), trained on permissive and public-domain audio; the model is not shipped, only these clips"
+size = 34768
+sha256 = "c0596e4e0dfa23d04c3c24e0d0c1493c8aab891723bff87ceaf5a0ee464961b1"
+changes = "silence trimmed; resampled to 16 kHz mono"
+used_by = "crates/ocw-audio/src/announcer.rs (include_bytes!)"

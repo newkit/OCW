@@ -39,6 +39,7 @@ mod line_tests;
 mod off_road_tests;
 #[cfg(test)]
 mod route_ends_tests;
+mod pen_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]
@@ -800,6 +801,15 @@ impl Session {
         match self.riders.get_mut(&id) {
             Some(r) => {
                 r.name = name.into();
+                // A rider who joined the held field under another name
+                // (the server checks names after joining).
+                if let Some(e) = self
+                    .event
+                    .as_mut()
+                    .and_then(|ev| ev.entrants.iter_mut().find(|e| e.id == id))
+                {
+                    e.name = r.name.clone();
+                }
                 true
             }
             None => false,
@@ -971,7 +981,33 @@ impl Session {
                 restarts: 0,
             },
         );
+        self.join_held_field(id);
         id
+    }
+
+    /// A rider who joined while an event holds its field (the start pen,
+    /// spec 6.2 *Start pen*) is in it: in the next place of the start
+    /// formation, behind everyone already there. The Echo rider is in no
+    /// event.
+    fn join_held_field(&mut self, id: RiderId) {
+        let Some(r) = self.riders.get(&id) else {
+            return;
+        };
+        if r.control == Control::Echo {
+            return;
+        }
+        let name = r.name.clone();
+        let Some(ev) = self.event.as_mut() else {
+            return;
+        };
+        let slot = ev.entrants.len();
+        let start_line = ev.start_line_m;
+        if !ev.join(id, name) {
+            return;
+        }
+        let (back, lateral) = formation_slot(slot, self.start_width());
+        self.place(id, slot, (start_line - back).max(0.0), lateral);
+        self.refresh_physics();
     }
 
     /// The start pose `back` metres behind the formation's front at the
@@ -2368,6 +2404,19 @@ impl Session {
     /// formation's length on a route that ends - and held there through
     /// the countdown. Needs a fixed course (a route; not free ride).
     pub fn start_event(&mut self, spec: EventSpec) -> Result<&Event, String> {
+        self.start_event_with_countdown(spec, event::COUNTDOWN_TICKS)
+    }
+
+    /// [`Session::start_event`] with a countdown of `countdown_ticks` (a
+    /// scheduled event's start pen, spec 6.2 *Start pen*): the riders
+    /// there line up in joining order (the first come in front, first
+    /// served) and are held until GO; whoever joins before GO is added
+    /// behind them ([`Event::join`]).
+    pub fn start_event_with_countdown(
+        &mut self,
+        spec: EventSpec,
+        countdown_ticks: u64,
+    ) -> Result<&Event, String> {
         let (course_m, is_loop) = self
             .course_length()
             .ok_or("events need a route (free ride has no fixed course)")?;
@@ -2424,7 +2473,8 @@ impl Session {
             .collect();
         let id = self.next_event_id;
         self.next_event_id += 1;
-        let mut ev = Event::new(id, kind, self.tick, start_line, entrants);
+        let mut ev =
+            Event::with_countdown(id, kind, self.tick, countdown_ticks, start_line, entrants);
         let changes = ev.update(self.tick, &[]);
         self.event_changes.extend(changes);
         self.event = Some(ev);
@@ -3882,12 +3932,15 @@ mod tests {
         assert_eq!(s.rider_profile(me), Some(mtb));
         assert_eq!(s.rider_build(me), None);
         assert_eq!(s.take_build_changes(), vec![me]);
-        // Riders not in the event change at once even while it runs.
+        // Riders not in the event change at once even while it runs
+        // (joined after GO: one joining during the countdown is in it,
+        // spec 6.2 *Start pen*).
         s.start_event(EventSpec::Race {
             laps: None,
             length_m: Some(400.0),
         })
         .unwrap();
+        steps(&mut s, event::COUNTDOWN_S + 0.5);
         let late = s.add_rider("late", RiderProfile::default());
         assert_eq!(s.set_bike(late, mtb, None), Some(BikeApplied::Now));
         assert_eq!(s.physics_mode(late), PhysicsMode::Open);

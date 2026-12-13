@@ -520,6 +520,14 @@ message EventStart {
   // cannot change it until the event is over.
   optional RoadTrafficLevel road_traffic = 14;
   optional DriverManners driver_manners = 15;
+  // A group ride's length from GO (s, 600 - 36000; spec 6.2 *Rooms*, Q2):
+  // then it is finished, the results list the distance ridden. Absent: no
+  // end (races and time trials ignore it).
+  optional uint32 duration_s = 16;
+  // A start pen (s, 0 - 900; spec 6.2 *Start pen*): the countdown's length
+  // for an event started on demand (`event ... --pen`); the field lines up
+  // first come, first served and is held until GO. Absent: the 5 s.
+  optional uint32 pen_s = 17;
 }
 
 // An event's weather (spec §14 Phase 9, S5, Q4: the organizer decides).
@@ -1419,6 +1427,22 @@ message EventState {
   // absent: none), shown in the event's info.
   RoadTrafficLevel road_traffic = 21;
   DriverManners driver_manners = 22;
+  // A scheduled event's GO as wall time (Unix ms; spec 6.2 *Start pen*):
+  // the HUD shows the start time. Absent: an event started on demand.
+  optional int64 go_unix_ms = 23;
+  // A group ride's length from GO (s; spec 6.2 Q2). Absent: no end.
+  optional uint32 duration_s = 24;
+  // The start's announcer voice, drawn by the server per event so every
+  // rider hears the same (spec 6.2 *Start pen*). Unspecified (an older
+  // server): the client draws it from the event id.
+  AnnouncerVoice announcer = 25;
+}
+
+// The voice that announces an event's start (spec 6.2 *Start pen*).
+enum AnnouncerVoice {
+  ANNOUNCER_VOICE_UNSPECIFIED = 0;
+  ANNOUNCER_VOICE_FEMALE = 1;
+  ANNOUNCER_VOICE_MALE = 2;
 }
 
 message EventStanding {

@@ -406,6 +406,106 @@ mod tests {
         assert!(run(&mut app, "audio.play trumpet")[0].starts_with("error: unknown sound"));
     }
 
+    /// Spec 6.2 *Start pen*, spec 11.4: with `OCW_AUDIO=off` the app takes
+    /// the null backend, so the announcer's calls (played like any cue)
+    /// reach no speaker – there is no output at all.
+    #[test]
+    fn announcer_calls_are_silent_with_ocw_audio_off() {
+        use clap::Parser;
+        use ocw_sim::event::{Announcer, StartCall};
+        let backend = crate::Args::parse_from(["ocw-desktop"])
+            .audio_backend_with(ocw_core::audio_env::off_value(Some("off")));
+        assert_eq!(backend, Backend::Null);
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            ConsoleCorePlugin,
+            GameAudioPlugin { backend },
+        ));
+        app.update();
+        for call in StartCall::ALL {
+            app.world()
+                .resource::<GameAudio>()
+                .play(Cue::Announce(Announcer::Male, call));
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.update();
+            let s = app.world().resource::<GameAudio>().status().clone();
+            if !s.message.is_empty() {
+                assert_eq!(s.current, None, "no output device");
+                assert!(s.message.starts_with("no audio output"), "{}", s.message);
+                break;
+            }
+            assert!(Instant::now() < deadline, "no status");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// Spec 6.2 *Start pen*: in the app, each of the last ten seconds of
+    /// the count on the screen is spoken in the room's voice, then
+    /// "Gooo!": the view's call goes through the app's feed system and the
+    /// engine into the mixer the device (or a recording) plays, rendered
+    /// here after every frame as a device would pull it.
+    #[test]
+    fn each_of_the_last_ten_seconds_speaks_its_number_in_the_rooms_voice() {
+        use ocw_render::EventView;
+        use ocw_sim::event::{Announcer, StartCall};
+        const FPS: usize = 50;
+        for voice in [Announcer::Female, Announcer::Male] {
+            let mut app = app();
+            let mixer = app.world().resource::<GameAudio>().recording_source().0;
+            let rate = mixer.lock().unwrap().sample_rate();
+            let mut buf = vec![0.0f32; rate as usize / FPS * 2];
+            let mut mono: Vec<f32> = Vec::new();
+            let mut shown = Vec::new();
+            let mut prev = None;
+            for i in 0..12 * FPS {
+                let remaining = 10.5 - i as f64 / FPS as f64;
+                let call = StartCall::at(remaining);
+                let mut view = RideView::new(ocw_world::Route::test_loop());
+                view.event = Some(EventView {
+                    countdown: call.map(StartCall::text),
+                    call,
+                    announcer: voice,
+                    ..Default::default()
+                });
+                app.insert_resource(view);
+                app.update();
+                if call != prev
+                    && let Some(c) = call
+                {
+                    shown.push((c, mono.len()));
+                }
+                prev = call;
+                mixer.lock().unwrap().render(&mut buf, 2);
+                mono.extend(buf.chunks(2).map(|f| 0.5 * (f[0] + f[1])));
+            }
+            let calls: Vec<StartCall> = shown.iter().map(|s| s.0).collect();
+            let want: Vec<StartCall> = (1..=10)
+                .rev()
+                .map(StartCall::Count)
+                .chain([StartCall::Go])
+                .collect();
+            assert_eq!(calls, want);
+            let other = match voice {
+                Announcer::Female => Announcer::Male,
+                Announcer::Male => Announcer::Female,
+            };
+            for &(call, at) in &shown {
+                // From the frame the number appears on: its clip, in this
+                // voice, not the other one.
+                let mine = ocw_audio::announcer::heard(&mono[at..], rate, voice, call);
+                let theirs = ocw_audio::announcer::heard(&mono[at..], rate, other, call);
+                assert!(mine > 0.9, "{voice:?} {call:?}: heard {mine:.2}");
+                assert!(
+                    theirs < 0.5,
+                    "{voice:?} {call:?}: the other voice {theirs:.2}"
+                );
+            }
+        }
+    }
+
     /// Without a device (the null backend, like a headless run) the app
     /// starts and says so.
     #[test]
