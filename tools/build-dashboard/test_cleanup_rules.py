@@ -286,6 +286,58 @@ class LeftoverTest(unittest.TestCase):
         self.assertEqual([i["name"] for i in c], ["OCW-fix-open", "OCW-worktree-agent-open"])
 
 
+class LowDiskTest(unittest.TestCase):
+    def inv(self):
+        return {"now": NOW, "checkouts": [
+            co(""), co("HEAD"), co("release-0.2.7"),
+            co("worktree-agent-done", idle=3 * H, gb=10),     # merged, recent: candidate
+            co("merge-hud", idle=10 * H, gb=12),
+            co("fix-saddle", idle=20 * H, gb=8),
+            co("worktree-agent-open", idle=2 * H, gb=20),     # open: never
+            co("fix-open", idle=22 * H, gb=20),
+            co("worktree-agent-donelive", idle=1 * H, gb=9, busy=True)]}
+
+    def planned(self, free_gb):
+        p = r.plan(self.inv(), FACTS, LIM)
+        disk = {"free": free_gb * GB}
+        return p, r.apply_low_disk(p, disk, LIM)
+
+    def test_default_threshold_is_documented(self):
+        self.assertEqual(LIM["low_free_gb"], 15 * GB)
+        self.assertIn("OCW_GC_LOW_FREE_GB", r.limits_help())
+        self.assertEqual(r.limits({"OCW_GC_LOW_FREE_GB": "5"})["low_free_gb"], 5 * GB)
+
+    def test_not_low_does_nothing(self):
+        p, got = self.planned(20)
+        self.assertEqual(got, [])
+        self.assertFalse(any(i["delete"] for i in p["items"]))
+
+    def test_oldest_first_and_stops_at_the_threshold(self):
+        # 0.1 GB free, need 15: fix-saddle (idle 20 h, 8 GB), then merge-hud
+        # (10 h, 12 GB) - 20 GB, enough; worktree-agent-done (3 h) stays.
+        p, got = self.planned(0.1)
+        self.assertEqual([i["name"] for i in got], ["OCW-fix-saddle", "OCW-merge-hud"])
+        self.assertIn("low disk", got[0]["reason"])
+        self.assertIn("merged into main", got[0]["reason"])
+        deleted = {i["name"] for i in p["items"] if i["delete"]}
+        self.assertEqual(deleted, {"OCW-fix-saddle", "OCW-merge-hud"})
+
+    def test_everything_merged_when_far_below(self):
+        p = r.plan(self.inv(), FACTS, LIM)
+        got = r.apply_low_disk(p, {"free": 0}, r.limits({"OCW_GC_LOW_FREE_GB": "100"}))
+        self.assertEqual([i["name"] for i in got], ["OCW-fix-saddle", "OCW-merge-hud", "OCW-worktree-agent-done"])
+
+    def test_open_main_head_release_and_busy_are_kept(self):
+        p, got = self.planned(0.0)
+        names = {i["name"] for i in p["items"] if i["delete"]}
+        self.assertFalse(names & {"OCW", "OCW-HEAD", "OCW-release-0.2.7", "OCW-worktree-agent-open", "OCW-fix-open",
+                                  "OCW-worktree-agent-donelive"})
+
+    def test_unknown_free_space_does_nothing(self):
+        p = r.plan(self.inv(), FACTS, LIM)
+        self.assertEqual(r.apply_low_disk(p, {}, LIM), [])
+
+
 class SafetyTest(unittest.TestCase):
     def test_ops(self):
         ok = ["target|OCW-merge-hud", "checkout|OCW-worktree-agent-a1", "stray|OCW-HEAD/target.ocw-gc.5",
@@ -458,6 +510,18 @@ class PosixRunTest(unittest.TestCase):
                          {"target|OCW-merge-hud": "would", "temp|ocw-chromium-abc": "would"})
         self.assertGreater(res["target|OCW-merge-hud"]["bytes"], 0)
         self.assertTrue((self.repo.parent / "OCW-merge-hud" / "target").is_dir())
+
+    def test_rename_fails_deletes_in_place(self):
+        # a `mv` that always fails (a full disk): the target/ is still deleted
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        (bindir / "mv").write_text("#!/bin/sh\nexit 1\n")
+        (bindir / "mv").chmod(0o755)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env["PATH"]
+        res = self.delete(["target|OCW-merge-hud"])
+        self.assertEqual(res["target|OCW-merge-hud"]["result"], "deleted")
+        self.assertFalse((self.repo.parent / "OCW-merge-hud" / "target").exists())
+        self.assertTrue((self.repo.parent / "OCW-merge-hud" / "crates" / "lib.rs").is_file())
 
     def test_deletes_what_it_is_told_and_nothing_else(self):
         src = self.repo.parent
