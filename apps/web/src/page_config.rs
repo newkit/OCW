@@ -308,6 +308,54 @@ mod tests {
         );
     }
 
+    /// Spec 4.7.4 *The join of a grid world*, the browser's side: a join
+    /// info naming `world_grid_version` (the test server's, 2026-12-13)
+    /// becomes `world=` the version's root on the join info's site with
+    /// the zone (index.html, the rule of `ocw_client::public::
+    /// grid_root_url`), which the app streams as a grid; the rejoin does
+    /// not take that URL for the join info's id `grid/32n`.
+    #[test]
+    fn a_grid_worlds_join_info_rides_the_grid_by_its_root() {
+        let page = include_str!("../web/index.html");
+        assert!(
+            page.contains("info.world_grid_version")
+                && page.contains("\"/worlds/grid/\" + gridVersion + \"/root.json\""),
+            "index.html makes the grid's root URL"
+        );
+        let info = ocw_client::public::JoinInfo::parse(&format!(
+            r#"{{"webtransport": "https://203.0.113.7:47811", "cert_hashes": ["{}"],
+                "world": "grid/32n", "world_sha256": "{}", "world_grid_version": "bf-2pass"}}"#,
+            "ab".repeat(32),
+            "cd".repeat(32)
+        ))
+        .unwrap();
+        let root = info
+            .grid_root_url("https://ocw-test.example.org:44433/join.json")
+            .unwrap();
+        assert_eq!(
+            root,
+            "https://ocw-test.example.org:44433/worlds/grid/bf-2pass/root.json#32N"
+        );
+        let c = PageConfig::parse(r#"{"server": "https://ocw-test.example.org:44433/join.json"}"#)
+            .unwrap();
+        let q = format!(
+            "together=1&server=https%3A%2F%2F203.0.113.7%3A47811&cert-hash={}&world={}",
+            "ab".repeat(32),
+            root.replace(':', "%3A")
+                .replace('/', "%2F")
+                .replace('#', "%23")
+        );
+        let (mut s, mut w) = crate::parse_query(&q, false);
+        c.apply(&mut s, false, &mut w);
+        assert!(w.is_empty(), "{w:?}");
+        let spec = &s.world.as_ref().expect("a world").spec;
+        assert_eq!(spec, &root);
+        assert!(ocw_worldstore::stream::grid::is_grid_url(spec));
+        let (_, joined) = crate::together_info(&q, c.join_info(), &s).expect("together");
+        assert_eq!(joined.world, None, "the URL is not the id");
+        assert_eq!(ocw_client::reconnect::world_changed(&joined, &info), None);
+    }
+
     #[test]
     fn bad_configs_are_refused() {
         for text in [

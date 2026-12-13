@@ -34,6 +34,9 @@ pub struct ServerCourse {
     pub graph_route: String,
     /// The route id of a route ride (test route, route file).
     pub route_id: String,
+    /// A grid world: the version, root and zone the server rides (spec
+    /// 4.7.4 S-3c, `Welcome.world_grid`); `None` for a package.
+    pub grid: Option<ocw_protocol::v1::WorldGridId>,
 }
 
 impl ServerCourse {
@@ -43,6 +46,7 @@ impl ServerCourse {
             free_ride: w.free_ride,
             graph_route: w.graph_route.clone(),
             route_id: w.route_id.clone(),
+            grid: w.world_grid.clone(),
         }
     }
 
