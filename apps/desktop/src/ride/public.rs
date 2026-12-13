@@ -413,11 +413,13 @@ fn download_world(
 }
 
 /// The join info → what to do (the background step's core, without the
-/// network: `fetch` gets the text).
+/// network: `fetch` gets the text). `grid_here`: the grid world ridden
+/// now, if any.
 fn resolve(
     url: &str,
     fetch: &dyn Fn(&str) -> Result<String, String>,
     installed: &[Installed],
+    grid_here: Option<&ocw_protocol::v1::WorldGridId>,
 ) -> Outcome {
     let info = match fetch(url)
         .and_then(|t| JoinInfo::parse(&t).map_err(|e| format!("join info {url}: {e}")))
@@ -425,6 +427,9 @@ fn resolve(
         Ok(i) => i,
         Err(e) => return Outcome::Failed(e),
     };
+    if info.world_grid_version.is_some() {
+        return grid_outcome(url, info, grid_here);
+    }
     match public::match_world(&info, installed, &mut sha256_file) {
         WorldMatch::NotNeeded | WorldMatch::Installed(_) => Outcome::Join(info),
         WorldMatch::Missing { why, download } => Outcome::Missing {
@@ -433,6 +438,65 @@ fn resolve(
             hint: public::install_hint(&info.world_spec().unwrap_or_default()),
         },
     }
+}
+
+/// A server on a grid world (spec 4.7.4 *The join of a grid world*): no
+/// package to find. The grid ridden here when it is the server's version
+/// and root (the join info's `world_grid_version` and `world_sha256`),
+/// else that version streamed from the join info's own site
+/// (`<origin>/worlds/grid/<version>/root.json#<zone>`); the join checks
+/// the loaded root against the server's.
+fn grid_outcome(
+    url: &str,
+    info: JoinInfo,
+    grid_here: Option<&ocw_protocol::v1::WorldGridId>,
+) -> Outcome {
+    let version = info.world_grid_version.clone().unwrap_or_default();
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if let Some(g) = grid_here
+        && g.version == version
+        && info
+            .world_sha256
+            .as_deref()
+            .is_none_or(|sha| sha == hex(&g.root_sha256))
+    {
+        info!(version = %version, "the public server rides the grid loaded here");
+        return Outcome::Join(info);
+    }
+    let spec = info.world_spec().unwrap_or_default();
+    match info.grid_root_url(url) {
+        Some(root) => Outcome::Stream(info, root),
+        None => Outcome::Missing {
+            why: format!("the public server rides the grid world {spec}, which is not loaded here"),
+            download: None,
+            hint: "ride it from its files site: ocw-desktop --world https://…/worlds/grid/VERSION/root.json --join public".into(),
+        },
+    }
+}
+
+/// The grid world streamed on join, if it may be (`worlds.streaming` on,
+/// a pinned host); else what to say – a grid is never downloaded whole.
+fn grid_stream(info: JoinInfo, root: String, plan: &JoinWorld) -> Outcome {
+    let spec = info.world_spec().unwrap_or_default();
+    let hint = format!("ride it: ocw-desktop --world {root} --join public");
+    if plan.streaming.trim() == "off" {
+        return Outcome::Missing {
+            why: format!(
+                "the public server rides the grid world {spec}, which is streamed, and worlds.streaming is off"
+            ),
+            download: None,
+            hint: format!("turn worlds.streaming on and {hint}"),
+        };
+    }
+    if let Err(e) = plan.hosts().check(&root) {
+        return Outcome::Missing {
+            why: format!("the public server rides the grid world {spec}: {e}"),
+            download: None,
+            hint: format!("add its host to worlds.extra_hosts, or {hint}"),
+        };
+    }
+    info!("the server's grid world streams on join from {root}");
+    Outcome::Stream(info, root)
 }
 
 /// `join public` / `join.public [--download]`.
@@ -465,6 +529,9 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
         return Err("the public server names no download for its world".into());
     }
     let installed = installed(world);
+    let grid_here = world
+        .get_resource::<crate::connection::ClientState>()
+        .and_then(|c| c.0.world_grid().cloned());
     let fetch = world.resource::<PublicFetcher>().0.clone();
     let opts = crate::worlds::load_options(world.resource::<Args>())?;
     let plan = JoinWorld::of(world);
@@ -476,7 +543,8 @@ pub fn start(world: &mut World, download: bool) -> Result<String, String> {
     std::thread::Builder::new()
         .name("ocw-public-join".into())
         .spawn(move || {
-            let outcome = match resolve(&task_url, &*fetch, &installed) {
+            let outcome = match resolve(&task_url, &*fetch, &installed, grid_here.as_ref()) {
+                Outcome::Stream(info, root) => grid_stream(info, root, &plan),
                 Outcome::Missing {
                     why, download: m, ..
                 } => match fetch(&task_url).and_then(|t| JoinInfo::parse(&t)) {
@@ -629,11 +697,11 @@ mod tests {
             version: 10,
             path: None,
         }];
-        match resolve(public::PUBLIC_JOIN_INFO, &fetch, &here) {
+        match resolve(public::PUBLIC_JOIN_INFO, &fetch, &here, None) {
             Outcome::Join(i) => assert!(i.link.starts_with("ocw://203.0.113.7?cert=")),
             _ => panic!("expected a join"),
         }
-        match resolve(public::PUBLIC_JOIN_INFO, &fetch, &[]) {
+        match resolve(public::PUBLIC_JOIN_INFO, &fetch, &[], None) {
             Outcome::Missing {
                 why,
                 download,
@@ -646,7 +714,7 @@ mod tests {
         }
         let down = |_: &str| Err("join info not fetched: timed out".to_string());
         assert!(matches!(
-            resolve(public::PUBLIC_JOIN_INFO, &down, &here),
+            resolve(public::PUBLIC_JOIN_INFO, &down, &here, None),
             Outcome::Failed(e) if e.contains("timed out")
         ));
     }

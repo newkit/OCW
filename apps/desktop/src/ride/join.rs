@@ -344,6 +344,12 @@ pub(super) fn course_choice_for(
             ))),
         };
     };
+    // A grid world (spec 4.7.4 *The join of a grid world*): no package
+    // to look up – the grid loaded here if it is the server's version,
+    // else streamed from its files site.
+    if let Some(grid) = &course.grid {
+        return grid_choice(world, link, name, grid, found_stream, course_mode(course));
+    }
     super::refresh_catalog(world);
     let worlds = world.resource::<RideCatalog>().0.worlds.clone();
     let wanted = link.world_id();
@@ -359,11 +365,7 @@ pub(super) fn course_choice_for(
         .find(|e| wanted.is_some_and(|(id, v)| e.id == id && v.is_none_or(|v| e.version == v)))
         .or(candidates.first())
         .copied();
-    let mode = if course.graph_route.is_empty() {
-        WorldMode::FreeRide { start: None }
-    } else {
-        WorldMode::Route(course.graph_route.clone())
-    };
+    let mode = course_mode(course);
     // Not installed: streamed from its manifest (spec 4.7.4 Q4 (a)) – the
     // one the public join found, else the link's `world=` URL.
     if entry.is_none()
@@ -392,6 +394,107 @@ pub(super) fn course_choice_for(
         world: entry.spec.clone(),
         mode,
     })
+}
+
+/// The server's course as a ride on a world: its route, or a free ride.
+fn course_mode(course: &ServerCourse) -> WorldMode {
+    if course.graph_route.is_empty() {
+        WorldMode::FreeRide { start: None }
+    } else {
+        WorldMode::Route(course.graph_route.clone())
+    }
+}
+
+/// `grid/32n, version V (root 8abbcc2e…)`: a grid version for people.
+pub(super) fn grid_label(grid: &ocw_protocol::v1::WorldGridId) -> String {
+    let root: String = grid
+        .root_sha256
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let zone = if grid.zone.is_empty() {
+        String::new()
+    } else {
+        format!("grid/{}, ", grid.zone.to_ascii_lowercase())
+    };
+    if root.is_empty() {
+        format!("{zone}version {} (unsigned)", grid.version)
+    } else {
+        format!("{zone}version {} (root {root}…)", grid.version)
+    }
+}
+
+/// Where the server's grid version is on the selected server's files
+/// site (`<origin>/worlds/grid/<version>/root.json#<zone>`, spec 4.7.4
+/// *The join of a grid world*): what a failure names.
+pub(super) fn grid_url_hint(grid: &ocw_protocol::v1::WorldGridId) -> Option<String> {
+    let zone = (!grid.zone.is_empty()).then(|| grid.zone.to_ascii_uppercase());
+    ocw_client::public::grid_root_url(
+        ocw_client::public::selected().join_info(),
+        &grid.version,
+        zone,
+    )
+}
+
+/// The ride for a server on a grid world (spec 4.7.4 *The join of a grid
+/// world*): the grid loaded here when it is the server's version and root
+/// (no catalogue entry needed), else the grid the public join found
+/// (`found_stream`, from the join info's `world_grid_version`), the
+/// link's `world=` URL, or the server's version on the files site the
+/// grid ridden here comes from; else what to ride.
+fn grid_choice(
+    world: &mut World,
+    link: &JoinLink,
+    name: &str,
+    grid: &ocw_protocol::v1::WorldGridId,
+    found_stream: Option<String>,
+    mode: WorldMode,
+) -> Result<RideChoice, JoinFailure> {
+    let spec_here = world.resource::<Args>().world.clone();
+    let ours = world
+        .get_resource::<crate::connection::ClientState>()
+        .and_then(|c| c.0.world_grid().cloned());
+    let label = grid_label(grid);
+    if let (Some(spec), Some(ours)) = (&spec_here, &ours)
+        && ours.version == grid.version
+        && ours.root_sha256 == grid.root_sha256
+    {
+        // A grid on a files site by its version's root (a `latest` may
+        // have moved on since), else as it was opened.
+        let spec = crate::world_stream::session_version_spec(spec, &grid.version)
+            .unwrap_or_else(|| spec.clone());
+        info!(world = %spec, "the server rides the grid loaded here ({label}): joining with it");
+        return Ok(RideChoice::World { world: spec, mode });
+    }
+    let streaming = streaming_on(world);
+    let url = found_stream
+        .or_else(|| link.world_url().map(str::to_owned))
+        .or_else(|| {
+            spec_here
+                .as_deref()
+                .and_then(|s| crate::world_stream::session_version_spec(s, &grid.version))
+        });
+    if streaming && let Some(url) = url {
+        info!(grid = %url, "the server's grid world ({label}) streams on join");
+        return Ok(RideChoice::World { world: url, mode });
+    }
+    let here = match &ours {
+        Some(o) => format!(" (you ride {})", grid_label(o)),
+        None => String::new(),
+    };
+    let how = match grid_url_hint(grid) {
+        Some(url) if streaming => format!(
+            "ride it from its files site: ocw-desktop --world {url} --join LINK (or --join public)"
+        ),
+        Some(url) => format!(
+            "turn worlds.streaming on (a grid world is streamed) and ride it: ocw-desktop --world {url} --join LINK"
+        ),
+        None => "ride the server's grid version from its files site (ocw-desktop --world https://…/worlds/grid/VERSION/root.json)".into(),
+    };
+    Err(JoinFailure::WorldMissing(format!(
+        "the server rides the grid world {name} ({label}), which is not loaded here{here}: {how}"
+    )))
 }
 
 /// The trust dialog first for a world signed by an unknown user key
@@ -424,14 +527,31 @@ fn load(world: &mut World, choice: RideChoice) -> Result<String, String> {
         .get_resource::<Probe>()
         .and_then(|p| p.course.clone())
         .ok_or("no join in progress")?;
+    let name = course
+        .world
+        .as_ref()
+        .map_or_else(|| course.route_id.clone(), |(n, _)| n.clone());
+    // A grid world: the root loaded must be the server's (its SHA-256 is
+    // the world's content hash, spec 4.7.4 S-3c).
+    let (name, sha256, hint) = match &course.grid {
+        Some(g) if !g.root_sha256.is_empty() => (
+            format!("{name} ({})", grid_label(g)),
+            g.root_sha256.clone(),
+            Some(match grid_url_hint(g) {
+                Some(url) => {
+                    format!("ride the server's version: ocw-desktop --world {url} --join LINK")
+                }
+                None => "ride the server's grid version".to_owned(),
+            }),
+        ),
+        _ => (name, Vec::new(), None),
+    };
     let follow = Follow {
-        name: course
-            .world
-            .as_ref()
-            .map_or_else(|| course.route_id.clone(), |(n, _)| n.clone()),
-        sha256: Vec::new(),
+        name,
+        sha256,
         graph_hash: course.world.as_ref().map(|(_, h)| *h),
         then: Then::Join,
+        hint,
     };
     super::start_load(world, choice, Some(follow))
 }

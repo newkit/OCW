@@ -1084,7 +1084,21 @@
         for (const k of ["server", "cert-hash", "join"]) p.delete(k);
         p.set("server", info.webtransport);
         p.set("cert-hash", hashes.join(","));
-        if (info.world) {
+        // A grid world (spec 4.7.4 *The join of a grid world*): no package
+        // by its id – the version's root on the join info's own site, with
+        // the zone (ocw_client::public::grid_root_url, the same rule).
+        const gridVersion = /^[A-Za-z0-9._-]{1,64}$/.test(info.world_grid_version || "")
+          && ![".", ".."].includes(info.world_grid_version) ? info.world_grid_version : "";
+        const gridZone = /^grid\/(\d{1,2}[ns])$/.exec(info.world || "");
+        if (info.world && gridVersion) {
+          for (const k of ["world", "route", "free"]) p.delete(k);
+          const named = typeof info.world_manifest === "string"
+            && /^https:\/\/[^ "#?]+$/.test(info.world_manifest)
+            && info.world_manifest.endsWith("/" + gridVersion + "/root.json") ? info.world_manifest : "";
+          p.set("world", (named || new URL(url).origin + "/worlds/grid/" + gridVersion + "/root.json")
+            + (gridZone ? "#" + gridZone[1].toUpperCase() : ""));
+          if (info.route) p.set("route", info.route);
+        } else if (info.world) {
           for (const k of ["world", "route", "free"]) p.delete(k);
           p.set("world", info.world);
           if (info.route) p.set("route", info.route);

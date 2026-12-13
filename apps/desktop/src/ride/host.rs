@@ -342,6 +342,7 @@ pub fn start(world: &mut World) -> Result<String, String> {
         sha256: Vec::new(),
         graph_hash: None,
         then: Then::Host,
+        hint: None,
     };
     match super::start_load(world, choice, Some(follow)) {
         Ok(m) => Ok(format!("hosting: {m}")),

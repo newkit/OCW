@@ -102,6 +102,9 @@ struct Follow {
     /// have the same.
     graph_hash: Option<u64>,
     then: Then,
+    /// What to say instead of "install the same package" when the copy
+    /// differs (a grid world: the version and where it is).
+    hint: Option<String>,
 }
 
 /// What a loaded ride is for.
@@ -529,6 +532,7 @@ fn follow_world_change(world: &mut World) {
         sha256: change.content_sha256.clone(),
         graph_hash: None,
         then: Then::Follow,
+        hint: None,
     };
     if let Err(e) = start_load(world, choice, Some(follow)) {
         world
@@ -587,6 +591,7 @@ fn follow_session_version(world: &mut World) {
         sha256: theirs.root_sha256.clone(),
         graph_hash: None,
         then: Then::Rejoin,
+        hint: None,
     };
     let msg = match start_load(world, choice, Some(follow)) {
         Ok(_) => format!(
@@ -716,8 +721,9 @@ fn finish_switch(world: &mut World) {
                 (
                     args,
                     Err(format!(
-                        "your copy of {} differs from the server's (another version or build); install the same package",
-                        f.name
+                        "your copy of {} differs from the server's (another version or build); {}",
+                        f.name,
+                        f.hint.as_deref().unwrap_or("install the same package")
                     )),
                 )
             }
@@ -1687,6 +1693,7 @@ mod tests {
             free_ride: true,
             graph_route: String::new(),
             route_id: String::new(),
+            grid: None,
         };
         // A probe as `join` makes it, with a link naming a manifest URL.
         let link = ocw_protocol::join::JoinLink::parse(
@@ -1720,6 +1727,7 @@ mod tests {
             free_ride: false,
             graph_route: String::new(),
             route_id: Route::test_hills().id().to_owned(),
+            grid: None,
         };
         assert_eq!(
             join::course_choice_for(app.world_mut(), &link, &course).unwrap(),
@@ -1731,6 +1739,20 @@ mod tests {
     /// desktop's fixed one (`random_start(1)`).
     fn streamtown_server(
         net: std::sync::Arc<ocw_world::RoadNetwork>,
+    ) -> (
+        std::net::SocketAddr,
+        String,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<()>,
+    ) {
+        world_server(net, None)
+    }
+
+    /// [`streamtown_server`] on `net`, naming the grid version `grid` in
+    /// its `Welcome` (spec 4.7.4 S-3c) when it rides one.
+    fn world_server(
+        net: std::sync::Arc<ocw_world::RoadNetwork>,
+        grid: Option<ocw_protocol::v1::WorldGridId>,
     ) -> (
         std::net::SocketAddr,
         String,
@@ -1759,6 +1781,7 @@ mod tests {
                 },
                 ocw_server::ServerConfig::default(),
             );
+            game.set_world_grid(grid);
             while !s.load(Ordering::SeqCst) {
                 server.pump(&mut game);
                 let out = game.tick();
@@ -2248,6 +2271,228 @@ mod tests {
         assert!(run(&mut app, "host stop").contains("hosting stopped"));
         assert!(update_until(&mut app, |_| table.lock().unwrap().is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Spec 4.7.4 *The join of a grid world*, at the app's layer (11.4.3
+    /// T4): the user's bug of 2026-12-13 – the test server rides the
+    /// streamed grid and its join info names `world: grid/32n`,
+    /// `world_grid_version` and the root's SHA-256, no manifest; the join
+    /// failed with "which is not installed here". Here a made-up signed
+    /// grid on a local files site (`/worlds/grid/<version>/…` beside the
+    /// join info) and an in-memory server riding it:
+    /// 1. `join public` streams the version from the join info's own site
+    ///    (`…/worlds/grid/<version>/root.json#32N`) and joins;
+    /// 2. a rider who already rides that grid joins a plain link
+    ///    (`world=grid/32n`, no URL) with it – no catalogue entry;
+    /// 3. a server on another build of the version (another root) is
+    ///    refused, saying the version and where to ride it; without
+    ///    streaming the failure names the grid's URL, never an empty `#`.
+    #[test]
+    fn joins_a_server_on_a_grid_world() {
+        use ocw_client::join::JoinState;
+        use ocw_world::grid::{files, root};
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        let (mut app, rides) = app("join-grid");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let root_key = RootKeyPair::from_seed("Grid join test root", [41; 32]);
+        let cert = root_key.certify(
+            "grid join test key",
+            SigningKeyPair::public_key_of([42; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([42; 32], cert).unwrap();
+        std::fs::create_dir_all(&rides).unwrap();
+        let root_file = rides.join("grid-root.pub.json");
+        std::fs::write(&root_file, root_key.public().to_json()).unwrap();
+        {
+            let mut args = app.world_mut().resource_mut::<Args>();
+            args.trust_root.push(root_file);
+            args.random_start = Some(false);
+        }
+        // Streamtown as a grid zone of UTM 32N, version "fictional-2pass".
+        let version = "fictional-2pass";
+        let mut pkg = crate::world_stream::tests::package();
+        pkg.set_projection(ocw_world::geo::Projection::Utm(ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
+            easting0: 766_000.0,
+            northing0: 5_232_000.0,
+        }));
+        let pkg = ocw_world::WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+        let (zone, grid_files) = files::grid_files(&pkg).unwrap();
+        let index = files::GridIndex {
+            format: files::INDEX_FORMAT,
+            version: version.into(),
+            source: pkg.name.clone(),
+            zones: vec![zone],
+        };
+        let built = root::build(Some(&index), None, version, now - 60).unwrap();
+        let root_json = root::to_signed_json(&built.root, &key);
+        let root_sha = ocw_world::manifest::sha256(root_json.as_bytes());
+        let mut site_files: Vec<(String, Vec<u8>)> = grid_files
+            .iter()
+            .chain(built.files.iter())
+            .map(|(p, b)| (format!("worlds/grid/{version}/{p}"), b.clone()))
+            .collect();
+        site_files.push((
+            format!("worlds/grid/{version}/{}", root::ROOT_FILE),
+            root_json.clone().into_bytes(),
+        ));
+        site_files.push((
+            format!("worlds/grid/{}", root::LATEST_FILE),
+            format!("{version}\n").into_bytes(),
+        ));
+        // The server loads the same version from files on its computer.
+        let disk = rides.join("server-files");
+        for (p, b) in &site_files {
+            let f = disk.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b).unwrap();
+        }
+        let site = ocw_worldstore::serve::RangeServer::memory(site_files);
+        let opts = crate::worlds::load_options(app.world().resource::<Args>()).unwrap();
+        let server_spec = disk.join(format!("worlds/grid/{version}"));
+        let (course, change) =
+            ocw_server::worlds::load_course(server_spec.to_str().unwrap(), None, &opts, false, 1)
+                .unwrap();
+        let grid = change.grid.clone().expect("a grid world");
+        assert_eq!(grid.root_sha256, root_sha.0.to_vec());
+        assert_eq!(change.package_id, "grid/32n");
+        let net = match course {
+            ocw_server::Course::FreeRide { net, .. } => net,
+            _ => panic!("a free ride"),
+        };
+        let (addr, fp, stop, thread) = world_server(net.clone(), Some(grid.clone()));
+        let port = addr.port();
+        // The test server's join info (2026-12-13), on the files site.
+        let info = format!(
+            r#"{{"join": "ocw://127.0.0.1:{port}?cert={fp}&world=grid/32n",
+                "world": "grid/32n", "world_sha256": "{root_sha}",
+                "world_grid_version": "{version}"}}"#
+        );
+        app.insert_resource(public::PublicFetcher(std::sync::Arc::new(
+            move |_: &str| Ok(info.clone()),
+        )));
+        let join_info = format!("{}/join.json", site.url());
+        app.insert_resource(settings_with(&[(
+            ocw_client::public::SETTING,
+            join_info.as_str(),
+        )]));
+        let grid_url = format!("{}/worlds/grid/{version}/root.json#32N", site.url());
+        let joined = |w: &World| matches!(join_state(w), JoinState::Joined { .. });
+        let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        // 1. The public join streams the server's grid version and joins.
+        run(&mut app, "join public");
+        assert!(
+            update_until(&mut app, |w| joined(w)),
+            "{:?} {}",
+            join_state(app.world()),
+            log_of(&app)
+        );
+        assert_eq!(
+            app.world().resource::<Args>().world.as_deref(),
+            Some(grid_url.as_str())
+        );
+        assert_eq!(client(app.world()).world_grid(), Some(&grid));
+        assert!(
+            site.log().iter().any(|l| l.path.ends_with("root.json")),
+            "the root came from the join info's site"
+        );
+        // 2. Riding that grid, a plain link (no URL, the link of the
+        // join info's `join`) joins with it.
+        run(&mut app, "leave");
+        assert!(update_until(&mut app, |w| {
+            matches!(join_state(w), JoinState::Idle) && w.resource::<Args>().server.is_none()
+        }));
+        assert!(update_until(&mut app, |w| client(w).world_grid() == Some(&grid)));
+        app.world_mut().remove_resource::<public::PublicFetcher>();
+        app.insert_resource(public::PublicFetcher(std::sync::Arc::new(|_: &str| {
+            Err("no join info in this step".to_string())
+        })));
+        run(
+            &mut app,
+            &format!("join \"ocw://127.0.0.1:{port}?cert={fp}&world=grid/32n\""),
+        );
+        assert!(
+            update_until(&mut app, |w| joined(w)),
+            "{:?} {}",
+            join_state(app.world()),
+            log_of(&app)
+        );
+        assert!(
+            log_of(&app).contains("the server rides the grid loaded here")
+                || app.world().resource::<Args>().world.as_deref() == Some(grid_url.as_str()),
+            "{}",
+            log_of(&app)
+        );
+        assert_eq!(client(app.world()).world_grid(), Some(&grid));
+        run(&mut app, "leave");
+        assert!(update_until(&mut app, |w| {
+            matches!(join_state(w), JoinState::Idle) && w.resource::<Args>().server.is_none()
+        }));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        thread.join().unwrap();
+        // 3. A server on another build of the version (another root):
+        // the root streamed is not the server's – refused, plainly.
+        let mut other = grid.clone();
+        other.root_sha256 = vec![0xee; 32];
+        let (addr, fp, stop, thread) = world_server(net.clone(), Some(other));
+        let port = addr.port();
+        run(
+            &mut app,
+            &format!("join \"ocw://127.0.0.1:{port}?cert={fp}&world=grid/32n\""),
+        );
+        assert!(update_until(&mut app, |w| matches!(
+            join_state(w),
+            JoinState::Failed { .. }
+        )));
+        let failed = match join_state(app.world()) {
+            JoinState::Failed { why, .. } => why.message(),
+            s => panic!("{s:?}"),
+        };
+        assert!(
+            failed.contains("differs from the server's")
+                && failed.contains(&format!("version {version} (root eeeeeeee…)"))
+                && failed.contains("--world https://"),
+            "{failed}"
+        );
+        assert!(
+            app.world().resource::<Args>().server.is_none(),
+            "the ride goes on alone"
+        );
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        thread.join().unwrap();
+        // Another version without streaming: said with the grid's URL.
+        let course = ocw_client::join::ServerCourse {
+            world: Some(("Streamtown".into(), net.fingerprint())),
+            free_ride: true,
+            graph_route: String::new(),
+            route_id: String::new(),
+            grid: Some(ocw_protocol::v1::WorldGridId {
+                version: "fictional-3pass".into(),
+                root_sha256: vec![0xab; 32],
+                zone: "32N".into(),
+                blocks: Vec::new(),
+            }),
+        };
+        app.insert_resource(settings_with(&[(ocw_client::public::STREAMING, "off")]));
+        let link = ocw_protocol::join::JoinLink::parse("ocw://localhost?world=grid/32n").unwrap();
+        let why = join::course_choice_for(app.world_mut(), &link, &course)
+            .unwrap_err()
+            .message();
+        assert!(
+            why.contains(
+                "grid world Streamtown (grid/32n, version fictional-3pass (root abababab…))"
+            ) && why.contains("/worlds/grid/fictional-3pass/root.json#32N")
+                && why.contains(&format!("you ride grid/32n, version {version}"))
+                && !why.contains("#)"),
+            "{why}"
+        );
+        let _ = std::fs::remove_dir_all(&rides);
     }
 
     #[test]

@@ -1631,7 +1631,13 @@ pub fn together_info(
     if !together || config.remote.is_none() {
         return None;
     }
-    let world = config.world.as_ref().map(|w| w.spec.clone());
+    // A world by its URL (a grid's root, spec 4.7.4 *The join of a grid
+    // world*) is not the join info's id (`grid/32n`): not compared.
+    let world = config
+        .world
+        .as_ref()
+        .map(|w| w.spec.clone())
+        .filter(|s| !s.contains("://"));
     let route = match &config.world {
         Some(w) => w.route.clone(),
         None => Some(config.route.id().to_owned()),
