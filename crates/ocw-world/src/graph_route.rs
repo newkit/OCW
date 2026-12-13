@@ -421,19 +421,50 @@ fn resolve_track(net: &RoadNetwork, step: usize, t: &TrackStep) -> Result<TrackP
         .zip(&cum)
         .map(|(p, &c)| p.1.unwrap_or_else(|| height(c)))
         .collect();
+    let raw = ys.clone();
     ease_ends(
         &mut ys,
         &cum,
         TRACK_MAX_GRADE,
         [from.is_some(), to.is_some()],
     );
-    let pts: Vec<([f64; 3], Surface)> = flat
-        .iter()
-        .zip(&ys)
-        .map(|(p, &y)| ([p.0[0], y, p.0[1]], p.2))
-        .collect();
-    let pts = smooth(pts, 2);
+    let line = |y: &[f64]| -> Vec<([f64; 3], Surface)> {
+        flat.iter()
+            .zip(y)
+            .map(|(p, &y)| ([p.0[0], y, p.0[1]], p.2))
+            .collect()
+    };
+    let pts = smooth(line(&ys), 2);
     let (pts, bends, blocked) = bend_round_trunks(pts, &t.trunks);
+    // On the drawn ground (the network's, where it covers the part): the
+    // line every [`DRAPE_STEP_M`] at the terrain's height plus its height
+    // over the ground at the joins and in the ease towards the roads (the
+    // same line with that as its height, so it runs through the same
+    // points). The points are added on the line's
+    // legs: its horizontal length – the path's distances – stays as
+    // without the ground.
+    let pts = match net.ground() {
+        Some(ground) => {
+            // The height over the ground: the road's at the joins, the
+            // ease after them, nothing elsewhere.
+            let last = flat.len() - 1;
+            let ease: Vec<f64> = flat
+                .iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    let joins = (i == 0 && from.is_some()) || (i == last && to.is_some());
+                    let road = ground
+                        .height(p.0[0], p.0[1])
+                        .filter(|_| joins)
+                        .map_or(0.0, |h| raw[i] - h);
+                    ys[i] - raw[i] + road
+                })
+                .collect();
+            let (eased, _, _) = bend_round_trunks(smooth(line(&ease), 2), &t.trunks);
+            drape(&pts, &eased, ground)
+        }
+        None => pts,
+    };
     let points: Vec<[f64; 3]> = pts.iter().map(|p| p.0).collect();
     let surfaces = pts.iter().map(|p| p.1).collect();
     let length_m = horizontal_len(&points);
@@ -447,6 +478,48 @@ fn resolve_track(net: &RoadNetwork, step: usize, t: &TrackStep) -> Result<TrackP
         bends,
         blocked,
     })
+}
+
+/// Spacing (m) of an off-road part's points on the drawn ground: the
+/// terrain is a 10 m grid of triangles, so a line of 1 m chords lies
+/// within a few centimetres of it.
+pub const DRAPE_STEP_M: f64 = 1.0;
+
+/// The line `pts` laid on `ground`: every leg cut into chords of at most
+/// [`DRAPE_STEP_M`], each point at the ground's height plus the ease of
+/// `eased` (the same line with the ease towards the roads as its height;
+/// interpolated along each leg). Points off the ground keep the line's
+/// height.
+fn drape(
+    pts: &[([f64; 3], Surface)],
+    eased: &[([f64; 3], Surface)],
+    ground: &crate::ground::GroundMap,
+) -> Vec<([f64; 3], Surface)> {
+    if pts.len() < 2 || eased.len() != pts.len() {
+        return pts.to_vec();
+    }
+    let mut out = Vec::with_capacity(pts.len() * 4);
+    for (i, w) in pts.windows(2).enumerate() {
+        let (a, b) = (w[0].0, w[1].0);
+        let (ea, eb) = (eased[i].0[1], eased[i + 1].0[1]);
+        let n = ((b[0] - a[0]).hypot(b[2] - a[2]) / DRAPE_STEP_M)
+            .ceil()
+            .max(1.0) as usize;
+        for k in 0..n {
+            let t = k as f64 / n as f64;
+            let (x, z) = (a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t);
+            let y = match ground.height(x, z) {
+                Some(h) => h + ea + (eb - ea) * t,
+                None => a[1] + (b[1] - a[1]) * t,
+            };
+            out.push(([x, y, z], w[0].1));
+        }
+    }
+    let (last, s) = pts[pts.len() - 1];
+    let e = eased[eased.len() - 1].0[1];
+    let y = ground.height(last[0], last[2]).map_or(last[1], |h| h + e);
+    out.push(([last[0], y, last[2]], s));
+    out
 }
 
 /// Distance (m) from `c` to the polyline `pts` (x, z of the points) and
@@ -1931,6 +2004,112 @@ mod tests {
     /// A route that starts and ends off the road resolves: the first part
     /// from the GPX's first point to the road, the last from the road to
     /// its last point; riders start on the first and turn after the last.
+    /// Ground over the crossroads (four 1 km tiles round the centre, a
+    /// 10 m grid): bumps of a few metres every 20 – 30 m.
+    fn bumpy_ground() -> Arc<crate::ground::GroundMap> {
+        let h = |x: f64, z: f64| 1.2 * (x / 9.0).sin() + 0.8 * (z / 7.0).cos();
+        let mut pkg = crate::ground::tests::package(1, h);
+        pkg.tiles.clear();
+        for (tx, tz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
+            let key = crate::package::TileKey { x: tx, z: tz };
+            let o = key.origin(1000.0);
+            let mut heights = Vec::new();
+            for k in 0..101 {
+                for i in 0..101 {
+                    heights.push(h(o[0] + f64::from(i) * 10.0, o[1] + f64::from(k) * 10.0) as f32);
+                }
+            }
+            pkg.tiles.insert(
+                key,
+                crate::package::Tile {
+                    key,
+                    heights,
+                    roads: Vec::new(),
+                },
+            );
+        }
+        Arc::new(crate::ground::GroundMap::from_package(&pkg))
+    }
+
+    /// The car-park start's video (2026-12-13): the rider rides on the
+    /// drawn ground along an off-road part, also between GPX points 20 m
+    /// apart on bumpy ground – before, the line ran straight from point
+    /// to point, through the bumps and over the hollows by up to a metre.
+    #[test]
+    fn the_rider_rides_on_the_drawn_ground_along_an_off_road_part() {
+        use crate::path::RidePath;
+        use crate::track::Track;
+        let ground = bumpy_ground();
+        let n = Arc::new(net().with_ground(Some(ground.clone())));
+        let points: Vec<TrackPoint> = (0..6)
+            .map(|i| {
+                let f = f64::from(i);
+                tp(
+                    -160.0 + 10.0 * f + 3.0 * (f * 1.3).sin(),
+                    -120.0 + 18.0 * f,
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        let r = GraphRoute {
+            name: "Bumpy car park".into(),
+            steps: vec![
+                RouteStep::Track(TrackStep {
+                    points,
+                    from_edge: None,
+                    to_edge: Some((EdgeId(1000), 100.0)),
+                    trunks: Vec::new(),
+                }),
+                RouteStep::Edge {
+                    id: EdgeId(1000),
+                    from_m: 100.0,
+                    to_m: 0.0,
+                },
+            ],
+            is_loop: false,
+            off_road: Default::default(),
+        };
+        let plan = Arc::new(r.resolve(&n).unwrap().with_ground(&n));
+        let part = &plan.tracks[0];
+        let p = RidePath::on_route(n.clone(), plan.clone(), 0.0, 0);
+        // Along the part but for its last 45 m: the ease down to the road,
+        // which lies 2 m under this ground (no road cut drawn here).
+        let mut d = 0.0;
+        let mut worst: (f64, f64) = (0.0, 0.0);
+        while d < part.length_m - 45.0 {
+            let q = p.sample(d).position;
+            let h = ground.height(q[0], q[2]).unwrap();
+            if (q[1] - h).abs() > worst.0.abs() {
+                worst = (q[1] - h, d);
+            }
+            d += 0.25;
+        }
+        let pw = part
+            .points
+            .iter()
+            .map(|q| q[1] - ground.height(q[0], q[2]).unwrap())
+            .fold(0.0f64, |a, b| if b.abs() > a.abs() { b } else { a });
+        assert!(
+            worst.0.abs() < 0.05,
+            "the wheels {:+.3} m off the ground at {:.2} m of {:.1} (points {pw:+.3}, {} of them)",
+            worst.0,
+            worst.1,
+            part.length_m,
+            part.points.len()
+        );
+        // And it ends on the road, at the road's height.
+        let end = *part.points.last().unwrap();
+        let road = n.geometry(0).point_at(100.0);
+        assert!((end[1] - road[1]).abs() < 1e-6, "{end:?} vs {road:?}");
+        // Without the ground (a network without it) the same line, the same
+        // length: the riders' distances agree.
+        let bare = GraphRoute::from_plan(&plan, &n)
+            .resolve(&Arc::new(net()))
+            .unwrap();
+        assert!((bare.tracks[0].length_m - part.length_m).abs() < 1e-9);
+    }
+
     #[test]
     fn a_route_may_start_and_end_off_the_road() {
         use crate::path::RidePath;

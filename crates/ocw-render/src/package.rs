@@ -594,6 +594,11 @@ pub struct TileLook {
     /// models of the trees are half of a forested tile's GPU memory (11 of
     /// 21 MB on the northern Black Forest; spec 14 Phase 10 B7, v5.42).
     pub plant_thinning: u8,
+    /// The lines of the ride's off-road parts (package metres x, z of
+    /// this member): the fields' stands leave a lane free along them
+    /// ([`crate::vegetation::LANE_CLEAR_M`]; 2.7, the rider rides on the
+    /// ground, not through a cereal canopy).
+    pub lanes: Arc<Vec<Vec<[f64; 2]>>>,
 }
 
 /// The renderer's [`TileLook::plant_thinning`] (the app sets it; 0 by
@@ -640,7 +645,14 @@ impl TileLook {
             season: None,
             snow: ocw_sky::season::Ramp::default(),
             plant_thinning: 0,
+            lanes: Arc::default(),
         }
+    }
+
+    /// The look with the ride's off-road `lanes` (this member's metres).
+    pub fn with_lanes(mut self, lanes: Vec<Vec<[f64; 2]>>) -> Self {
+        self.lanes = Arc::new(lanes);
+        self
     }
 
     /// The look with the season of the world date (spec §14 Phase 9, S8).
@@ -1860,8 +1872,15 @@ pub fn build_tile_meshes_with(
     let solid = kept
         .as_deref()
         .map_or_else(SolidFootprints::default, |b| building_footprints(b, &specs));
-    let mut plants =
-        crate::vegetation::tile_plants(pkg, key, &classed, keep, look.season.as_deref(), &ground);
+    let mut plants = crate::vegetation::tile_plants_with(
+        pkg,
+        key,
+        &classed,
+        keep,
+        look.season.as_deref(),
+        &ground,
+        &look.lanes,
+    );
     plants.crowns.shrink_to_fit();
     let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
     let obstacles = crate::obstacles::tile_obstacle_meshes(pkg, key, keep, &ground);
@@ -1981,6 +2000,59 @@ pub(crate) struct TileStreamer {
     /// Loaded tiles to build again (the season or world set changed; the
     /// old meshes stay until the new ones are uploaded).
     stale: HashSet<TileId>,
+    /// The ride's off-road lines the loaded tiles' stands keep free
+    /// ([`ride_lanes`]; world metres x, z).
+    lanes: Arc<Vec<Vec<[f64; 2]>>>,
+}
+
+/// The lines of the off-road parts of the routes the riders ride (world
+/// metres x, z; spec 2.7): the fields' stands leave a lane free along
+/// them ([`crate::vegetation::LANE_CLEAR_M`]). Each route once.
+pub fn ride_lanes(view: &RideView) -> Vec<Vec<[f64; 2]>> {
+    let mut seen: Vec<*const ocw_world::RoutePlan> = Vec::new();
+    let mut lanes = Vec::new();
+    for path in view.paths.values() {
+        let Some(plan) = path.plan() else {
+            continue;
+        };
+        if seen.contains(&Arc::as_ptr(plan)) {
+            continue;
+        }
+        seen.push(Arc::as_ptr(plan));
+        for t in plan.route_tracks() {
+            lanes.push(t.points.iter().map(|p| [p[0], p[2]]).collect());
+        }
+    }
+    lanes
+}
+
+/// The loaded tiles of `set` a lane in `a` or `b` (world metres) runs
+/// through or near: their stands are built again when the lanes change.
+fn tiles_near_lanes(
+    set: &ocw_world::world_set::WorldSet,
+    loaded: impl Iterator<Item = TileId>,
+    a: &[Vec<[f64; 2]>],
+    b: &[Vec<[f64; 2]>],
+) -> HashSet<TileId> {
+    let margin = crate::vegetation::LANE_CLEAR_M + 10.0;
+    loaded
+        .filter(|&(m, key)| {
+            let Some(member) = set.members().get(m) else {
+                return false;
+            };
+            let size = member
+                .package()
+                .map_or(1000.0, |p| f64::from(p.tile_size_m));
+            let o = key.origin(size);
+            a.iter().chain(b).flatten().any(|&p| {
+                let q = member.frame.invert(p);
+                q[0] > o[0] - margin
+                    && q[0] < o[0] + size + margin
+                    && q[1] > o[1] - margin
+                    && q[1] < o[1] + size + margin
+            })
+        })
+        .collect()
 }
 
 /// Neighbour tiles being loaded.
@@ -2309,6 +2381,19 @@ fn stream_tiles(
         Some(c) => (c.enabled, c.day(&view), c.snow(&view)),
         None => (false, None, ocw_sky::season::Ramp::default()),
     };
+    // The lanes through the fields along the ride's off-road parts (2.7):
+    // the tiles they touch are built again when they change.
+    let lanes = ride_lanes(&view);
+    if *streamer.lanes != lanes {
+        let near = tiles_near_lanes(
+            set,
+            streamer.loaded.keys().copied(),
+            &streamer.lanes,
+            &lanes,
+        );
+        streamer.stale.extend(near);
+        streamer.lanes = Arc::new(lanes.clone());
+    }
     // The look of each member package: the ground set of its region, tinted
     // by its measured look (spec §14 Phase 8 T3).
     let looks: Vec<TileLook> = set
@@ -2327,6 +2412,12 @@ fn stream_tiles(
             }
             .with_season(season_day.clone(), snow)
             .with_plant_thinning(thinning)
+            .with_lanes(
+                lanes
+                    .iter()
+                    .map(|l| l.iter().map(|&p| m.frame.invert(p)).collect())
+                    .collect(),
+            )
         })
         .collect();
     let look = move |i: usize| looks.get(i).cloned().unwrap_or_default();
