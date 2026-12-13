@@ -1416,6 +1416,11 @@ pub struct Picker {
     /// gloves; 4N Q30 (a)): the kit's own colours, the selected one shown
     /// live on the rider through `design`'s draft.
     pub swatches: Option<Swatches>,
+    /// The look the rider has saved (spec 4R): what the draft goes back to
+    /// when the focus leaves a field or a colour, or the pointer leaves.
+    /// Set where `design` is; moved on to the draft when a choice is
+    /// pressed.
+    pub saved_look: Option<ocw_core::RiderLook>,
 }
 
 /// A kit picker's row of colour swatches above its item tiles (spec §14
@@ -1428,6 +1433,9 @@ pub struct Swatches {
     pub field: Field,
     pub colours: Vec<Option<Rgb>>,
     pub focus: ocw_client::part_tiles::SwatchFocus,
+    /// The swatch the rider has now (spec 4R: the others are previews
+    /// until a press).
+    pub saved: usize,
 }
 
 impl Swatches {
@@ -1450,6 +1458,7 @@ impl Swatches {
                 swatch,
                 tile: 0,
             },
+            saved: swatch,
         }
     }
 
@@ -1504,6 +1513,7 @@ impl Picker {
             design: None,
             bench: None,
             swatches: None,
+            saved_look: None,
         }
     }
 
@@ -1515,6 +1525,7 @@ impl Picker {
         Self {
             design: field.map(|_| (DesignPage::Kit, look)),
             swatches: field.map(|f| Swatches::new(f, &look)),
+            saved_look: field.map(|_| look),
             ..Self::new(slot, rows)
         }
     }
@@ -1533,11 +1544,16 @@ impl Picker {
         let Some(s) = &mut self.swatches else {
             return self.step_tiles(dir);
         };
+        let was_on_row = s.focus.on_swatches;
         s.focus.tile = focus;
         s.focus = s
             .focus
             .step(s.colours.len(), n, ocw_client::part_tiles::COLUMNS, dir);
         self.focus = s.focus.tile;
+        // Leaving the colour row puts the rider's colour back (spec 4R).
+        if was_on_row && !s.focus.on_swatches {
+            s.focus.swatch = s.saved;
+        }
         self.sync_swatch();
     }
 
@@ -1556,9 +1572,90 @@ impl Picker {
     pub fn focus_tile(&mut self, i: usize) {
         self.focus = i;
         if let Some(s) = &mut self.swatches {
+            // Leaving the colour row puts the rider's colour back (4R).
+            if s.focus.on_swatches {
+                s.focus.swatch = s.saved;
+            }
             s.focus.on_swatches = false;
             s.focus.tile = i;
         }
+        self.sync_swatch();
+    }
+
+    /// The swatch row's colour is the rider's now (a press, spec 4R).
+    pub fn swatch_chosen(&mut self) {
+        if let Some(s) = &mut self.swatches {
+            s.saved = s.focus.swatch;
+        }
+        self.saved_look = self.design.map(|(_, l)| l);
+    }
+
+    /// The pointer left the rows or the focus moved off: every preview
+    /// ends, the draft shows the rider's saved look again (spec 4R).
+    pub fn restore_saved(&mut self) {
+        if let Some(s) = &mut self.swatches {
+            s.focus.swatch = s.saved;
+        }
+        if let (Some(saved), Some((_, d))) = (self.saved_look, &mut self.design) {
+            *d = saved;
+        }
+    }
+
+    /// Whether row `i` is what the rider has now (spec 4R: shown ✓ with a
+    /// solid frame); the rest of the tiles are previews until pressed.
+    pub fn is_chosen(&self, i: usize, look: &ocw_core::RiderLook) -> bool {
+        match self.rows.get(i).map(|r| &r.kind) {
+            Some(Kind::Equipped { .. }) => true,
+            Some(Kind::Free(f)) => self
+                .character
+                .is_some_and(|c| c.current(&look.character) == *f),
+            Some(Kind::Pattern(p)) => look.pattern == *p,
+            _ => false,
+        }
+    }
+
+    /// The row the rider has now, if the tiles tell.
+    pub fn chosen_row(&self, look: &ocw_core::RiderLook) -> Option<usize> {
+        (0..self.rows.len()).find(|&i| self.is_chosen(i, look))
+    }
+
+    /// Row `i` is shown only as a preview now: the focused tile that is
+    /// not the rider's choice (spec 4R).
+    pub fn is_previewed(&self, i: usize, look: &ocw_core::RiderLook) -> bool {
+        self.tiles()
+            && i == self.focus
+            && !self.on_swatches()
+            && !self.is_chosen(i, look)
+            && matches!(
+                self.rows.get(i).map(|r| &r.kind),
+                Some(Kind::Free(_) | Kind::Pattern(_) | Kind::Owned { .. } | Kind::Shop)
+            )
+    }
+
+    /// The swatch row's selected colour is not the rider's yet (a preview).
+    pub fn swatch_previewed(&self) -> bool {
+        self.swatches
+            .as_ref()
+            .is_some_and(|s| s.focus.on_swatches && s.focus.swatch != s.saved)
+    }
+
+    /// The designer's focused field in the draft differs from the saved
+    /// look (a preview until pressed).
+    pub fn field_previewed(&self) -> bool {
+        match (self.design_field(), self.design, self.saved_look) {
+            (Some(f), Some((_, draft)), Some(saved)) if self.is_designer() => {
+                f.value(&draft) != f.value(&saved)
+            }
+            _ => false,
+        }
+    }
+
+    /// Something is previewed now (spec 4R): the hint "Press A / Enter /
+    /// click to choose" shows.
+    pub fn previewing(&self, look: &ocw_core::RiderLook) -> bool {
+        self.swatch_previewed()
+            || self.field_previewed()
+            || (0..self.rows.len()).any(|i| self.is_previewed(i, look))
     }
 
     /// The draft takes the selected swatch's colour.
@@ -1586,6 +1683,7 @@ impl Picker {
             .collect();
         Self {
             design: Some((page, look)),
+            saved_look: Some(look),
             ..Self::new(Slot::Paint, rows)
         }
     }
@@ -1621,6 +1719,7 @@ impl Picker {
             character: Some(slot),
             focus,
             design: lens.map(|_| (DesignPage::Kit, *look)),
+            saved_look: lens.map(|_| *look),
             swatches: lens.map(|f| Swatches::new(f, look)),
             ..Self::new(Slot::Paint, rows)
         };
@@ -1650,6 +1749,7 @@ impl Picker {
         Self {
             focus,
             design: Some((DesignPage::Jersey, look)),
+            saved_look: Some(look),
             swatches: Some(s),
             ..Self::new(Slot::Jersey, rows)
         }
