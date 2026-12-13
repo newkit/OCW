@@ -431,6 +431,80 @@ mod tests {
         assert_eq!(again.value("ride.bots"), Value::Int(3));
     }
 
+    /// The Bots page's rows change `bots.power_*` through the console, and
+    /// the session that starts next has bots in that range (both apps read
+    /// `Settings::bot_power` when they start a session).
+    #[test]
+    fn the_bots_page_sets_the_power_range_of_the_next_bots() {
+        use ocw_client::menu::pages::{Page, rows};
+        use ocw_server::{GameServer, ServerConfig, botpower::BotSpread};
+        use ocw_world::Route;
+        let bot_powers = |us: &UserSettings, n: u32| -> Vec<f64> {
+            let config = ServerConfig {
+                bots: n,
+                bot_power: us.settings.bot_power(),
+                ..Default::default()
+            };
+            let server = GameServer::new(Route::test_loop(), config);
+            let s = server.session();
+            s.bots()
+                .into_iter()
+                .map(|id| s.bot_base_power(id).unwrap())
+                .collect()
+        };
+        for platform in [Platform::Desktop, Platform::Browser] {
+            let mem = MemoryStore::default();
+            let mut app = app(platform, &mem);
+            let page = |app: &App| {
+                let us = app.world().resource::<UserSettings>();
+                rows(Page::Bots, &us.settings, &Default::default())
+            };
+            // Defaults: 50 - 400 W, random, in range.
+            let us = app.world().resource::<UserSettings>();
+            assert_eq!(us.settings.bot_power().spread, BotSpread::Random);
+            assert!(
+                bot_powers(us, 10)
+                    .iter()
+                    .all(|w| (50.0..=400.0).contains(w))
+            );
+            // The spread row steps to even through the console.
+            let spread = page(&app)
+                .into_iter()
+                .find(|r| r.label == "Power spread")
+                .expect("a spread row");
+            assert_eq!(spread.value.as_deref(), Some("random"));
+            run(&mut app, &spread.right.unwrap());
+            // The range rows: the highest power down in steps of 10 W.
+            let max = page(&app)
+                .into_iter()
+                .find(|r| r.label == "Highest power (W)")
+                .expect("a highest-power row");
+            assert_eq!(max.value.as_deref(), Some("400"));
+            run(&mut app, &max.right.unwrap());
+            let log = run(&mut app, "set bots.power_max 150");
+            assert!(log.contains("bots.power_max = 150"), "{log}");
+            run(&mut app, "set bots.power_min 50");
+            let us = app.world().resource::<UserSettings>();
+            assert_eq!(
+                bot_powers(us, 5),
+                vec![50.0, 75.0, 100.0, 125.0, 150.0],
+                "{platform:?}"
+            );
+            // Out of range: refused; min above max: swapped at use.
+            let log = run(&mut app, "set bots.power_max 9999");
+            assert!(log.contains("out of range"), "{log}");
+            run(&mut app, "set bots.power_min 300");
+            let us = app.world().resource::<UserSettings>();
+            let p = us.settings.bot_power();
+            assert_eq!((p.min_w, p.max_w), (150.0, 300.0));
+            assert!(
+                bot_powers(us, 6)
+                    .iter()
+                    .all(|w| (150.0..=300.0).contains(w))
+            );
+        }
+    }
+
     /// Regression (v4.68): a negative number is a value of `set`, not a
     /// flag (`vr.computer_tilt` is the first setting below zero).
     #[test]

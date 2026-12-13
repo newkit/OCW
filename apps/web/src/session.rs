@@ -53,6 +53,8 @@ pub struct SessionConfig {
     pub route: Route,
     pub name: String,
     pub bots: u32,
+    /// The bots' power range (`bots.power_*`).
+    pub bot_power: ocw_server::botpower::BotPower,
     pub start_m: f64,
     pub power_w: f64,
     /// A world package streamed over HTTP (spec §14 Phase 10 B2): the
@@ -115,6 +117,7 @@ impl Default for SessionConfig {
             route: Route::test_hills(),
             name: "Rider".into(),
             bots: DEFAULT_BOTS,
+            bot_power: Default::default(),
             start_m: 0.0,
             power_w: DEFAULT_POWER_W,
             world: None,
@@ -281,7 +284,13 @@ impl WebSession {
                 t,
                 config.power_w,
             ),
-            _ => Self::ride(course, client, config.bots, config.start_m, config.power_w),
+            _ => Self::ride_with(
+                course,
+                client,
+                (config.bots, config.bot_power),
+                config.start_m,
+                config.power_w,
+            ),
         };
         let mut session = session.with_ftp(config.ftp_w);
         if !config.autodrive {
@@ -302,7 +311,24 @@ impl WebSession {
 
     /// A session on the local server.
     pub fn ride(course: Course, client: ClientCore, bots: u32, start_m: f64, power_w: f64) -> Self {
-        let mut server = FrameServer::new(course, bots, start_m);
+        Self::ride_with(course, client, (bots, Default::default()), start_m, power_w)
+    }
+
+    /// [`WebSession::ride`] with the bots' power range.
+    pub fn ride_with(
+        course: Course,
+        client: ClientCore,
+        (bots, bot_power): (u32, ocw_server::botpower::BotPower),
+        start_m: f64,
+        power_w: f64,
+    ) -> Self {
+        let mut server = FrameServer::with_config(
+            course,
+            ocw_server::ServerConfig {
+                bot_power,
+                ..ocw_server::local::local_config(bots, start_m)
+            },
+        );
         server.send(&client.hello());
         let devices = WebDevices::new(
             client.effective_profile(),

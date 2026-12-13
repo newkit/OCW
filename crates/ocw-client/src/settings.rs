@@ -748,6 +748,41 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::NextStart,
         apply: Apply::Arg("bots"),
     },
+    // The bots' average power (decision 2026-12-13; spec 14 Phase 12
+    // *Bots' power range*): read when a session starts (R restarts); a
+    // minimum above the maximum is swapped.
+    SettingDef {
+        key: "bots.power_min",
+        kind: Kind::Int {
+            min: 0,
+            max: 1500,
+            step: 10,
+        },
+        default: "50",
+        description: "Bots: the lowest average power of a bot (W); a minimum above the maximum is swapped with it",
+        scope: Scope::NextStart,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "bots.power_max",
+        kind: Kind::Int {
+            min: 0,
+            max: 1500,
+            step: 10,
+        },
+        default: "400",
+        description: "Bots: the highest average power of a bot (W)",
+        scope: Scope::NextStart,
+        apply: Apply::App,
+    },
+    SettingDef {
+        key: "bots.power_spread",
+        kind: Kind::Choice(&["random", "even"]),
+        default: "random",
+        description: "Bots: how their average powers lie in the range: random (each bot drawn at random, the same every ride) or even (spread evenly from lowest to highest)",
+        scope: Scope::NextStart,
+        apply: Apply::App,
+    },
     SettingDef {
         key: "ride.random_start",
         kind: Kind::Bool,
@@ -1846,6 +1881,27 @@ impl Settings {
             Some(v) => (v, Source::File),
             None => (d.default_value(), Source::Default),
         })
+    }
+
+    /// The bots' power range and spread from `bots.power_min`,
+    /// `bots.power_max` and `bots.power_spread` (a minimum above the
+    /// maximum is swapped; spec 14 Phase 12 *Bots' power range*).
+    pub fn bot_power(&self) -> ocw_server::botpower::BotPower {
+        use ocw_server::botpower::{BotPower, BotSpread};
+        let d = BotPower::default();
+        let w = |k: &str, d: f64| match self.get(k) {
+            Ok(Value::Int(n)) => n as f64,
+            _ => d,
+        };
+        let spread = match self.get("bots.power_spread") {
+            Ok(Value::Text(t)) => BotSpread::parse(&t).unwrap_or_default(),
+            _ => BotSpread::default(),
+        };
+        BotPower::new(
+            w("bots.power_min", d.min_w),
+            w("bots.power_max", d.max_w),
+            spread,
+        )
     }
 
     pub fn get(&self, key: &str) -> Result<Value, String> {

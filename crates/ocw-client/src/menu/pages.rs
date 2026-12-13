@@ -131,6 +131,10 @@ pub enum Page {
     /// chaotic bots, the proximity cue and arrow, the "last moment"
     /// warning, the camera shake.
     RidingAids,
+    /// Settings → Controls → Bots and riding aids → Bots (decision
+    /// 2026-12-13): how many bots, the range of their average power and
+    /// how it is spread over them.
+    Bots,
     /// Settings → Account → Folders (desktop; spec 3.2.4a): the OCW
     /// folder – the one folder for everything OCW saves – with *Change* (a
     /// folder picker) and *Default* (rows from `menu::files`).
@@ -373,6 +377,7 @@ impl Page {
             Self::CalendarDates(_) => "Calendar: dates",
             Self::Season => "Season",
             Self::RidingAids => "Bots and riding aids",
+            Self::Bots => "Bots",
             Self::Folders => "Folders",
             Self::FilesMove => "Move your data?",
             Self::FilesMigrate => "One folder for your data",
@@ -604,6 +609,7 @@ impl Page {
             // took Voice's place on the Settings page).
             Self::Voice => Some(Self::Audio),
             Self::RidingAids | Self::UnicornControls | Self::Bindings => Some(Self::Controls),
+            Self::Bots => Some(Self::RidingAids),
             Self::BindGroup(_) | Self::BindReset => Some(Self::Bindings),
             Self::Graphics | Self::Accessibility | Self::Hud | Self::Camera | Self::Performance => {
                 Some(Self::Display)
@@ -760,6 +766,9 @@ impl Page {
             Self::Folders => &[super::files::FOLDERS_NOTE],
             Self::FilesMove => &[super::files::MOVE_QUESTION],
             Self::FilesMigrate => &[super::files::MIGRATE_QUESTION],
+            Self::Bots => &[
+                "Each bot rides around its own average power in the range: random or evenly spread. From the next ride (R restarts).",
+            ],
             Self::RidingAids => &[
                 "Chaotic bots make mistakes that can cause crashes. The aids never steer: an arrow to a rider close by, a warning before a hit or a slide.",
             ],
@@ -1160,6 +1169,22 @@ pub fn setting_row(settings: &Settings, key: &str, label: &str) -> Row {
         right: Some(set(1)),
         confirm,
     }
+}
+
+/// The Bots row's value: "10, 50-400 W, random".
+fn bots_summary(settings: &Settings) -> String {
+    let get = |k: &str| {
+        settings
+            .get(k)
+            .map_or_else(|_| "?".into(), |v| v.to_string())
+    };
+    format!(
+        "{}, {}-{} W, {}",
+        get("ride.bots"),
+        get("bots.power_min"),
+        get("bots.power_max"),
+        get("bots.power_spread")
+    )
 }
 
 /// The Bots and riding aids row's value: what is on ("chaotic bots,
@@ -1728,7 +1753,14 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "event.dnf_injured", "DNF when badly injured"),
         ],
         Page::Folders => folder_rows(settings),
+        Page::Bots => vec![
+            setting_row(settings, "ride.bots", "Number of bots"),
+            setting_row(settings, "bots.power_min", "Lowest power (W)"),
+            setting_row(settings, "bots.power_max", "Highest power (W)"),
+            setting_row(settings, "bots.power_spread", "Power spread"),
+        ],
         Page::RidingAids => vec![
+            open_row("Bots", Some(bots_summary(settings)), Page::Bots),
             setting_row(settings, "ride.chaotic_bots", "Chaotic bots"),
             setting_row(settings, "ride.proximity_cue", "Proximity arrow and bell"),
             setting_row(settings, "ride.hit_warning", "Last-moment warning"),

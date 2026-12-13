@@ -815,6 +815,14 @@ impl Session {
         true
     }
 
+    /// A bot's base (average) power in watts; `None` for non-bots.
+    pub fn bot_base_power(&self, id: RiderId) -> Option<f64> {
+        match self.riders.get(&id)?.control {
+            Control::Bot { base_power_w, .. } => Some(base_power_w),
+            _ => None,
+        }
+    }
+
     /// Sets a bot's base power; `steady`: exactly that power, without the
     /// gentle variation (comparisons of two bikes). False for non-bots.
     pub fn set_bot_power(&mut self, id: RiderId, watts: f64, steady: bool) -> bool {

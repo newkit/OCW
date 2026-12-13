@@ -126,6 +126,8 @@ pub fn apply_to_config(settings: &WebSettings, config: &mut SessionConfig, query
     {
         config.bots = n.clamp(0, 50) as u32;
     }
+    // The bots' power range has no page option: the settings only.
+    config.bot_power = settings.settings.bot_power();
     if !given("power")
         && let Value::Int(w) = settings.value("trainer.virtual_power")
         && settings
