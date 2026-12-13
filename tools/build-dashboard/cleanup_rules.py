@@ -34,6 +34,16 @@ worktree uses the branch and it holds no file under `test-output/` or
 `data/` (output that may never have been fetched: such a checkout stays and
 the plan says so).
 
+Low-disk mode (`low_free_gb`, default 15 GB): when the checkouts' disk has
+less free space than that, the target/ of every agent, merge and other
+checkout whose branch is merged into main (or gone) is deleted too, even
+when it was synced within `recent_h`, oldest first, until the free space,
+with what the plan already frees, is back above the threshold; each
+deletion says "low disk (X free, below Y)". Open (unmerged) branches, the
+main checkout, `<repo>-HEAD`, release checkouts and busy checkouts stay.
+If the rename of a target/ to `target.ocw-gc.PID` fails (a full disk), it is
+deleted in place instead (`rm -rf`; on Windows the long-path delete).
+
 Other trees: `scripts/remote.sh` also builds other repositories next to
 this one (`OCW_REMOTE_TREE`, the private hosting repository `ocw-server`),
 into the sibling of the machine's repo_path named like the tree
@@ -88,6 +98,9 @@ LIMITS = {
     "checkout_days": (30.0, 86400, "the whole checkout directory goes after this many days (no test-output/, data/)"),
     "stray_h": (1.0, 3600, "leftover of a failed deletion (target.ocw-gc.*): older than this many hours"),
     "temp_h": (24.0, 3600, "browser profile of a web test in the temp directory: older than this many hours"),
+    "low_free_gb": (15.0, 1e9, "low-disk mode: when the checkouts' disk has less free space than this many GB, also "
+                               "delete the target/ of merged branches synced within recent_h, oldest first, "
+                               "until this much is free (open branches stay)"),
 }
 
 
@@ -265,8 +278,8 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
     live = suffix in facts.get("worktrees", ())
     out = {"cls": cls, "state": state, "idle": idle}
 
-    def keep(reason):
-        return dict(out, action="keep", reason=reason)
+    def keep(reason, merged_recent=False):
+        return dict(out, action="keep", reason=reason, merged_recent=merged_recent)
 
     if cls == "main":
         return keep("main checkout")
@@ -290,7 +303,7 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
             if idle >= lim["agent_days"]:
                 why = "merged into main (with its own commits), not synced for %s" % ago
             else:
-                return keep("merged into main, synced %s ago (worktree exists)" % ago)
+                return keep("merged into main, synced %s ago (worktree exists)" % ago, True)
         elif state == "merged-fresh":
             if idle < lim["other_days"]:
                 return keep("new agent branch (no commits of its own yet)")
@@ -327,7 +340,7 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
         else:
             return keep("branch open")
     if recent:
-        return keep("%s, but synced %s ago" % (why, ago))
+        return keep("%s, but synced %s ago" % (why, ago), True)
     has_target = c.get("target_bytes") is not None
     if final and idle >= lim["checkout_days"] and not live:
         if c.get("out_bytes"):
@@ -365,7 +378,8 @@ def plan(inv: dict, facts: dict, lim: dict | None = None, now: float | None = No
             "bytes": whole if kind == "checkout" else (tb or 0), "delete": d["action"] != "keep",
             "reason": d["reason"], "note": d.get("note"), "idle": d["idle"], "busy": bool(c.get("busy")),
             "has_target": tb is not None, "rest_bytes": (c.get("other_bytes") or 0) + (c.get("out_bytes") or 0),
-            "out_bytes": c.get("out_bytes") or 0, "state": d["state"]})
+            "out_bytes": c.get("out_bytes") or 0, "state": d["state"],
+            "merged_recent": bool(d.get("merged_recent"))})
         for s in c.get("strays", []):
             items.append(_aged("stray", c["cls"], c["name"] + "/" + s["name"], c["name"] + "/" + s["name"], s, now,
                                lim["stray_h"], "left by a failed deletion", c.get("busy")))
@@ -415,6 +429,36 @@ def lru_candidates(p: dict, idle_s: float) -> list:
     c = [i for i in p["items"] if i["kind"] == "target" and not i["delete"] and i.get("has_target") and not i["busy"]
          and i["cls"] in ("agent", "merge", "other") and i["idle"] is not None and i["idle"] >= idle_s]
     return sorted(c, key=lambda i: -i["idle"])
+
+
+def low_disk_candidates(p: dict) -> list:
+    """Low-disk mode: kept checkouts of merged (or gone) branches – agent,
+    merge and other – whose target/ stays only because it was synced within
+    `recent_h`; oldest first. Open branches, the main checkout, HEAD,
+    releases and busy checkouts are never in it."""
+    c = [i for i in p["items"] if i["kind"] == "target" and not i["delete"] and i.get("has_target") and not i["busy"]
+         and i.get("merged_recent") and i["cls"] in ("agent", "merge", "other")]
+    return sorted(c, key=lambda i: -(i["idle"] or 0))
+
+
+def apply_low_disk(p: dict, disk: dict, lim: dict) -> list:
+    """Marks for deletion (in place: delete, reason) the low-disk
+    candidates, oldest first, until the disk's free space, with what the
+    plan already frees, is back at `low_free_gb`. Returns the marked items;
+    nothing when the free space is not below the threshold or unknown."""
+    free, need = disk.get("free"), lim.get("low_free_gb")
+    if free is None or not need or free >= need:
+        return []
+    free += sum(i["bytes"] or 0 for i in p["items"] if i["delete"])
+    out = []
+    for i in low_disk_candidates(p):
+        if free >= need:
+            break
+        i["delete"] = True
+        i["reason"] = "low disk (%s free, below %s): %s" % (gb(disk["free"]), gb(need), i["reason"])
+        free += i["bytes"] or 0
+        out.append(i)
+    return out
 
 
 def totals(items: list) -> dict:
@@ -566,7 +610,7 @@ while read -r k n; do
   if [ "$k" = relout ] && ls "$x" 2>/dev/null | grep -qi "^world"; then echo "@@kept $k $n"; continue; fi
   s=$(du -sk "$x" 2>/dev/null | cut -f1)
   if [ "$dry" = 1 ]; then echo "@@would $k $n ${s:-0}"; continue; fi
-  if [ -n "$g" ]; then mv "$x" "$g" 2>/dev/null || { echo "@@failed $k $n"; continue; }; x=$g; fi
+  if [ -n "$g" ] && mv "$x" "$g" 2>/dev/null; then x=$g; fi  # rename failed (full disk): delete in place
   rm -rf "$x" 2>/dev/null
   if [ -e "$x" ]; then echo "@@failed $k $n"; else echo "@@deleted $k $n ${s:-0}"; fi
 done
@@ -666,7 +710,7 @@ foreach ($op in @(@OPS@)) {
   if ($k -eq 'relout' -and @(Get-ChildItem -LiteralPath $x -Force | Where-Object { $_.Name -like 'world*' }).Count) { '@@kept ' + $tag; continue }
   $kb = [int64]((Sz $x) / 1024)
   if ($dry) { '@@would ' + $tag + ' ' + $kb; continue }
-  if ($g) { Rename-Item -LiteralPath $x -NewName $g; $x = Join-Path (Split-Path $x) $g; if (-not (Test-Path -LiteralPath $x)) { '@@failed ' + $tag; continue } }
+  if ($g) { $y = Join-Path (Split-Path $x) $g; Rename-Item -LiteralPath $x -NewName $g; if (Test-Path -LiteralPath $y) { $x = $y } }  # rename failed (full disk): delete in place
   OcwRemove $x
   if (Test-Path -LiteralPath $x) { '@@failed ' + $tag } else { '@@deleted ' + $tag + ' ' + $kb }
 }

@@ -127,6 +127,7 @@ def gc_tree(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool,
         else:
             inv = janitor.inventory(ssh, m)
             p = rules.plan(inv, facts, lim, time.time())
+            rules.apply_low_disk(p, inv.get("disk") or {}, lim)
             if only:
                 p = dict(p, items=[i for i in p["items"] if only in i["path"]])
             items = p["items"]
