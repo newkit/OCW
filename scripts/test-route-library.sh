@@ -76,13 +76,15 @@ shot() { # NAME CACHE [APP ARGS...]
   shift 2
   mkdir -p "$work/$name/config" "$work/$name/data"
   printf '%s' "$rider" >"$work/$name/config/riders.toml"
-  # Resume, Ride, World, Workshop, Navi, Settings: Navi -> Routes.
+  # Resume, Ride, World, Workshop, Navi, Settings: Navi -> Routes (all at
+  # one game time: the open menu holds the ride's clock).
   OCW_CONFIG_DIR="$work/$name/config" OCW_DATA_DIR="$work/$name/data" \
-    .claude/skills/run-ocw/drive.sh shot "$out/$name.jpg" 10 -- \
+    OCW_PROFILE=release OCW_SIZE=1920x1080 \
+    .claude/skills/run-ocw/drive.sh shot "$out/$name.jpg" 16 -- \
     --virtual --bots 0 --world "$pkg" --allow-unsigned --world-cache "$cache" \
-    --at "3=menu open" --at "3.4=menu down" --at "3.6=menu down" \
-    --at "3.8=menu down" --at "4.0=menu down" --at "4.4=menu select" \
-    --at "5.0=menu select" "$@" >"$work/$name.txt" 2>&1 || {
+    --at "2.5=menu open" --at "2.5=menu down" --at "2.5=menu down" \
+    --at "2.5=menu down" --at "2.5=menu down" --at "2.5=menu select" \
+    --at "2.5=menu select" "$@" >"$work/$name.txt" 2>&1 || {
     tail -40 "$work/$name.txt"
     return 1
   }
