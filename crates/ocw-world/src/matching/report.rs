@@ -44,7 +44,9 @@ pub struct RouteMatch {
     /// The matcher's full report (the [`crate::RoutePlan`] on the network).
     pub report: MatchReport,
     /// The stored route as text (`ocw-graph-route 1`,
-    /// [`GraphRoute::to_text`]), with the package line when one was given.
+    /// [`GraphRoute::to_text`]), with the package line when one was given;
+    /// off-road parts of at least [`super::TRACK_MIN_M`] inside the track
+    /// are its `track` steps (spec 2.2.1, M7).
     pub text: String,
     /// The share of the GPS track's length on the matched roads (0 – 100):
     /// 100 minus the off-road parts' share.
@@ -252,6 +254,9 @@ mod tests {
             r.matched_pct
         );
         assert!(r.text.contains("edge "));
+        // The bow is the route's off-road part (spec 2.2.1, M7).
+        assert!(r.text.contains("\ntrack from "), "{}", r.text);
+        assert_eq!(r.report.plan.tracks.len(), 1);
         assert!(!r.text.contains("package"));
     }
 

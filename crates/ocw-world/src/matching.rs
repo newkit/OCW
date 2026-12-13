@@ -29,7 +29,7 @@ use std::collections::{BinaryHeap, HashMap};
 use crate::geo::Projection;
 use crate::gpx::Gpx;
 use crate::graph::VertexId;
-use crate::graph_route::{RouteBreak, RoutePlan};
+use crate::graph_route::{GraphRoute, RouteBreak, RoutePlan, RouteStep, TrackPoint, TrackStep};
 use crate::network::RoadNetwork;
 use crate::path::{Segment, TurnReason};
 
@@ -127,10 +127,24 @@ impl MatchReport {
                 ));
             } else {
                 s.push_str(&format!(
-                    "\n  no road nearby: points {}-{} (skipped)",
-                    o.first, o.last
+                    "\n  no road nearby: points {}-{}{}",
+                    o.first,
+                    o.last,
+                    if self.plan.tracks.is_empty() {
+                        " (skipped)"
+                    } else {
+                        ""
+                    }
                 ));
             }
+        }
+        // The off-road parts the route rides (spec 2.7).
+        for (i, t) in self.plan.tracks.iter().enumerate() {
+            s.push_str(&format!(
+                "\n  off-road part {}: {:.0} m, ridden through the terrain",
+                i + 1,
+                t.length_m
+            ));
         }
         s
     }
@@ -184,9 +198,235 @@ pub fn match_gpx(
         .iter()
         .map(|p| proj.project(p.lat, p.lon))
         .collect();
-    let mut r = match_track(net, &pts, name, params)?;
+    let ele: Vec<Option<f64>> = gpx.points.iter().map(|p| p.ele).collect();
+    let mut r = match_with_tracks(net, &pts, &ele, name, params)?;
     r.gps_length_m = gpx.length_m();
     Ok(r)
+}
+
+/// Shortest stretch of a track away from the roads (m of GPS track,
+/// along its own points) that becomes an off-road
+/// part of the route ([`match_with_tracks`]); shorter ones are GPS noise
+/// and the matcher bridges them on the roads as before.
+pub const TRACK_MIN_M: f64 = 80.0;
+/// Shortest stretch near the roads between two off-road parts that is
+/// matched onto them (m); shorter ones (a path crossing a road) stay in
+/// the off-road part.
+pub const ROAD_RUN_MIN_M: f64 = 80.0;
+/// How far from the roads (m) an off-road stretch beside a short road run
+/// must reach for the run to count as a crossing; GPS drifting 30 – 40 m
+/// beside a road never does.
+pub const CROSSING_FAR_M: f64 = 45.0;
+
+/// Matches a track of local points (x, z) with their GPS heights onto
+/// `net`, with **off-road parts** (spec 2.2.1, 4.4; M7): stretches of at
+/// least [`TRACK_MIN_M`] whose points are all further than
+/// [`MatchParams::off_road_m`] from every road become track steps of the
+/// route – a polyline from where the matched road part before them ends
+/// to where the one after them starts – instead of a detour on the roads
+/// or a break. The road parts between are matched as by [`match_track`];
+/// off-road stretches at the very start or end are left out (reported).
+/// Without such a stretch this is [`match_track`].
+pub fn match_with_tracks(
+    net: &RoadNetwork,
+    points: &[[f64; 2]],
+    ele: &[Option<f64>],
+    name: &str,
+    params: &MatchParams,
+) -> Result<MatchReport, MatchError> {
+    let runs = off_road_runs(net, points, params);
+    if !runs.iter().any(|r| r.off) {
+        return match_track(net, points, name, params);
+    }
+    // The road runs between the off-road ones.
+    let on: Vec<&Run> = runs.iter().filter(|r| !r.off).collect();
+    if on.is_empty() {
+        return Err(MatchError::NoRoadNearby);
+    }
+    let mut steps: Vec<RouteStep> = Vec::new();
+    let mut off_road: Vec<OffRoad> = Vec::new();
+    let (mut used, mut uturns) = (0, 0);
+    for (k, run) in on.iter().enumerate() {
+        let sub = match_track(net, &points[run.a..=run.b], name, params).map_err(|e| match e {
+            MatchError::Broken { point } => MatchError::Broken {
+                point: point + run.a,
+            },
+            e => e,
+        })?;
+        used += sub.used;
+        uturns += sub.uturns;
+        off_road.extend(sub.off_road.iter().map(|o| OffRoad {
+            first: o.first + run.a,
+            last: o.last + run.a,
+            max_distance_m: o.max_distance_m,
+        }));
+        let sub_steps = GraphRoute::from_plan(&sub.plan, net).steps;
+        if k > 0 {
+            // The off-road part from the previous road run to this one.
+            let prev = on[k - 1];
+            let (
+                Some(RouteStep::Edge { id: fid, to_m, .. }),
+                Some(RouteStep::Edge {
+                    id: tid, from_m, ..
+                }),
+            ) = (steps.last(), sub_steps.first())
+            else {
+                return Err(MatchError::Invalid(RouteBreak::Track { step: steps.len() }));
+            };
+            let (first, last) = (prev.b + 1, run.a - 1);
+            off_road.push(OffRoad {
+                first,
+                last,
+                max_distance_m: runs
+                    .iter()
+                    .filter(|r| r.off && r.a >= first && r.b <= last)
+                    .map(|r| r.max_m)
+                    .fold(0.0, f64::max),
+            });
+            let t = TrackStep {
+                points: (first..=last)
+                    .map(|i| TrackPoint {
+                        x: points[i][0],
+                        z: points[i][1],
+                        y: ele.get(i).copied().flatten(),
+                        surface: None,
+                    })
+                    .collect(),
+                from_edge: Some((*fid, *to_m)),
+                to_edge: Some((*tid, *from_m)),
+            };
+            steps.push(RouteStep::Track(t));
+        }
+        steps.extend(sub_steps);
+    }
+    // Off-road stretches before the first and after the last road run.
+    let (a0, bn) = (on[0].a, on[on.len() - 1].b);
+    if a0 > 0 {
+        off_road.push(OffRoad {
+            first: 0,
+            last: a0 - 1,
+            max_distance_m: f64::INFINITY,
+        });
+    }
+    if bn + 1 < points.len() {
+        off_road.push(OffRoad {
+            first: bn + 1,
+            last: points.len() - 1,
+            max_distance_m: f64::INFINITY,
+        });
+    }
+    off_road.sort_by_key(|o| o.first);
+    let route = GraphRoute {
+        name: name.to_owned(),
+        steps,
+        is_loop: false,
+    };
+    let plan = route.resolve(net).map_err(MatchError::Invalid)?;
+    let gps_length_m = points.windows(2).map(|w| dist2(w[0], w[1]).sqrt()).sum();
+    Ok(MatchReport {
+        plan,
+        off_road,
+        points: points.len(),
+        used,
+        uturns,
+        gps_length_m,
+    })
+}
+
+/// A stretch of consecutive track points, near the roads or away from
+/// them (`off`).
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    a: usize,
+    b: usize,
+    off: bool,
+    /// Largest distance to a road (m; infinite: none in the search radius).
+    max_m: f64,
+}
+
+/// Splits a track into road runs and off-road runs of at least
+/// [`TRACK_MIN_M`] (shorter off-road stretches stay in the road runs,
+/// road runs shorter than [`ROAD_RUN_MIN_M`] between two off-road runs
+/// join them).
+fn off_road_runs(net: &RoadNetwork, points: &[[f64; 2]], params: &MatchParams) -> Vec<Run> {
+    let index = EdgeIndex::new(net, params.search_radius_m);
+    let dist: Vec<f64> = points
+        .iter()
+        .map(|&p| {
+            candidates(net, &index, p, params)
+                .iter()
+                .map(|s| s.dist)
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    let mut runs: Vec<Run> = Vec::new();
+    for (i, &d) in dist.iter().enumerate() {
+        let off = d > params.off_road_m;
+        match runs.last_mut() {
+            Some(r) if r.off == off => {
+                r.b = i;
+                r.max_m = r.max_m.max(d);
+            }
+            _ => runs.push(Run {
+                a: i,
+                b: i,
+                off,
+                max_m: d,
+            }),
+        }
+    }
+    // GPS length of a run along its own points (the legs to the
+    // neighbouring runs' points do not count: a 40 m lay-by beside the
+    // road stays short however far from the road it lies).
+    let span = |r: &Run| -> f64 {
+        points[r.a..=r.b]
+            .windows(2)
+            .map(|w| dist2(w[0], w[1]).sqrt())
+            .sum()
+    };
+    let merge = |runs: Vec<Run>| -> Vec<Run> {
+        let mut out: Vec<Run> = Vec::new();
+        for r in runs {
+            match out.last_mut() {
+                Some(l) if l.off == r.off => {
+                    l.b = r.b;
+                    l.max_m = l.max_m.max(r.max_m);
+                }
+                _ => out.push(r),
+            }
+        }
+        out
+    };
+    // Short road runs between two excursions of which one at least is
+    // clear (a path crossing a road, a shortcut across the switchbacks it
+    // cuts) join them first, one by one: a joined run is clear too.
+    let clear = |r: &Run| r.max_m >= CROSSING_FAR_M;
+    let mut runs = merge(runs);
+    while let Some(k) = (1..runs.len().saturating_sub(1)).find(|&k| {
+        !runs[k].off
+            && runs[k - 1].off
+            && runs[k + 1].off
+            && (clear(&runs[k - 1]) || clear(&runs[k + 1]))
+            && span(&runs[k]) < ROAD_RUN_MIN_M
+    }) {
+        runs[k].off = true;
+        runs = merge(runs);
+    }
+    // Short off-road stretches inside the track are noise.
+    for r in &mut runs {
+        if r.off && r.a > 0 && r.b + 1 < points.len() && span(r) < TRACK_MIN_M {
+            r.off = false;
+        }
+    }
+    let runs = merge(runs);
+    // A road run needs two points to be matched.
+    let mut runs: Vec<Run> = runs;
+    for r in &mut runs {
+        if !r.off && r.b == r.a {
+            r.off = true;
+        }
+    }
+    merge(runs)
 }
 
 /// How a stored route came through a package rebuild (spec §4.4: "routes
@@ -235,7 +475,10 @@ pub fn carry_over(
         sigma_m: 4.0,
         ..MatchParams::default()
     };
-    let mut report = match_track(new, &pts, &route.name, &params)
+    // Off-road parts stay off-road parts (spec 2.2.1): their heights come
+    // back from the ground when the route is ridden.
+    let ele = vec![None; pts.len()];
+    let mut report = match_with_tracks(new, &pts, &ele, &route.name, &params)
         .map_err(|e| format!("{why}; re-matching failed: {e}"))?;
     if route.is_loop && report.plan.closes(new) && !report.plan.is_loop {
         report.plan = RoutePlan::new(new, &route.name, report.plan.steps.clone(), true)
@@ -837,7 +1080,7 @@ mod tests {
             .iter()
             .filter_map(|s| match *s {
                 Segment::Edge { edge, from_m, to_m } => Some((edge, to_m >= from_m)),
-                Segment::Turnaround(_) => None,
+                Segment::Turnaround(_) | Segment::Track(_) => None,
             })
             .collect()
     }
@@ -1005,6 +1248,93 @@ mod tests {
             match_track(&net, &[[0.0, 0.0]], "x", &MatchParams::default()).unwrap_err(),
             MatchError::TooFewPoints
         );
+    }
+
+    #[test]
+    fn a_shortcut_through_a_block_becomes_an_off_road_part() {
+        let net = grid();
+        // Along the top row to 200 m, diagonally through the block to the
+        // second row at x = 400, along it to 600 m.
+        let line = [[0.0, 0.0], [200.0, 0.0], [400.0, 200.0], [600.0, 200.0]];
+        let pts = sample(&line, 10.0, 2.0);
+        let ele: Vec<Option<f64>> = (0..pts.len()).map(|i| Some(400.0 + i as f64)).collect();
+        let r = match_with_tracks(&net, &pts, &ele, "shortcut", &MatchParams::default()).unwrap();
+        assert_eq!(r.plan.tracks.len(), 1, "{}", r.summary());
+        let k = r
+            .plan
+            .steps
+            .iter()
+            .position(|s| matches!(s, Segment::Track(0)))
+            .expect("a track step");
+        assert!(k > 0 && k + 1 < r.plan.steps.len());
+        let part = r.plan.track(0).unwrap();
+        // It cuts through the block (not round it on the roads).
+        assert!(
+            part.points
+                .iter()
+                .any(|p| (p[0] - 300.0).abs() < 30.0 && (p[2] - 100.0).abs() < 30.0),
+            "{:?}",
+            part.points
+        );
+        assert!(
+            part.length_m > 200.0 && part.length_m < 330.0,
+            "{}",
+            part.length_m
+        );
+        // The GPX heights carry over.
+        assert!(part.stored.points.iter().all(|p| p.y.is_some()));
+        // About as long as the GPS track, not the 200 m detour longer.
+        assert!(
+            (r.plan.length_m() - r.gps_length_m).abs() < 60.0,
+            "{}",
+            r.summary()
+        );
+        assert!(r.off_road.iter().any(|o| o.max_distance_m > 50.0));
+        // The stored route keeps the part and resolves to the same plan.
+        let stored = GraphRoute::from_plan(&r.plan, &net);
+        assert!(stored.has_tracks());
+        assert_eq!(stored.resolve(&net).unwrap(), r.plan);
+        // The plain matcher goes round on the roads instead.
+        let plain = match_track(&net, &pts, "shortcut", &MatchParams::default()).unwrap();
+        assert!(plain.plan.tracks.is_empty());
+    }
+
+    /// A shortcut across the switchbacks it cuts crosses a road on its
+    /// way: one off-road part over the crossing, not two parts and a
+    /// stretch of road between (the Triesenberg GPX, spec 2.7).
+    #[test]
+    fn a_shortcut_crossing_a_road_stays_one_off_road_part() {
+        let net = grid();
+        let line = [[0.0, 0.0], [100.0, 0.0], [100.0, 400.0], [400.0, 400.0]];
+        let pts = sample(&line, 10.0, 1.0);
+        let ele = vec![None; pts.len()];
+        let r = match_with_tracks(&net, &pts, &ele, "x", &MatchParams::default()).unwrap();
+        assert_eq!(r.plan.tracks.len(), 1, "{}", r.summary());
+        let part = r.plan.track(0).unwrap();
+        assert!(part.length_m > 380.0, "{}", part.length_m);
+        // GPS drifting 35 m beside a road, again and again: no part.
+        let mut pts = sample(&[[0.0, 0.0], [600.0, 0.0]], 10.0, 0.0);
+        for (i, p) in pts.iter_mut().enumerate() {
+            if i % 7 < 2 {
+                p[1] = -35.0;
+            }
+        }
+        let ele = vec![None; pts.len()];
+        let r = match_with_tracks(&net, &pts, &ele, "x", &MatchParams::default()).unwrap();
+        assert!(r.plan.tracks.is_empty(), "{}", r.summary());
+    }
+
+    #[test]
+    fn short_excursions_stay_on_the_roads() {
+        let net = grid();
+        // 40 m north of the road for 50 m: GPS noise or a lay-by.
+        let mut pts = sample(&[[0.0, 0.0], [600.0, 0.0]], 10.0, 0.0);
+        for p in pts.iter_mut().skip(20).take(5) {
+            p[1] = -40.0;
+        }
+        let ele = vec![None; pts.len()];
+        let r = match_with_tracks(&net, &pts, &ele, "x", &MatchParams::default()).unwrap();
+        assert!(r.plan.tracks.is_empty(), "{}", r.summary());
     }
 
     #[test]

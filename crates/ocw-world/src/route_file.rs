@@ -19,6 +19,12 @@
 //! 453 454 455
 //! ```
 
+/// Points of a route file made from a GPX lie at least this far apart (m).
+pub const GPX_STEP_M: f64 = 5.0;
+/// GPX heights of a route file are averaged over this much track before
+/// and after each point (m).
+pub const GPX_SMOOTH_M: f64 = 25.0;
+
 /// Terrain heights on a regular grid (local metres, rows along +z).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ElevationGrid {
@@ -226,6 +232,103 @@ impl RouteFile {
         .with_projection(self.geo_projection()))
     }
 
+    /// A route file from a GPX track that lies outside every world (spec
+    /// 2.2.1 *Off-road parts of a route*): its points around the track's
+    /// first point (the local rule), the GPX heights (missing ones
+    /// interpolated, none at all: flat at 0 m), thinned to points at least
+    /// [`GPX_STEP_M`] apart, the heights smoothed over ±[`GPX_SMOOTH_M`]
+    /// (GPS height noise); a 4 m wide road, no terrain grid.
+    pub fn from_gpx(gpx: &crate::gpx::Gpx, name: &str) -> Result<Self, String> {
+        let first = gpx.points.first().ok_or("the GPX has no points")?;
+        let origin = (first.lat, first.lon);
+        let proj = crate::geo::Projection::local(origin.0, origin.1);
+        let mut pts: Vec<([f64; 2], Option<f64>)> = Vec::new();
+        for p in &gpx.points {
+            let q = proj.project(p.lat, p.lon);
+            if pts
+                .last()
+                .is_none_or(|l| (l.0[0] - q[0]).hypot(l.0[1] - q[1]) >= GPX_STEP_M)
+            {
+                pts.push((q, p.ele));
+            }
+        }
+        if pts.len() < 2 {
+            return Err("the GPX track is shorter than a few metres".into());
+        }
+        let mut cum = vec![0.0];
+        for w in pts.windows(2) {
+            let d = (w[1].0[0] - w[0].0[0]).hypot(w[1].0[1] - w[0].0[1]);
+            cum.push(cum.last().expect("not empty") + d);
+        }
+        let known: Vec<(f64, f64)> = pts
+            .iter()
+            .zip(&cum)
+            .filter_map(|(p, &c)| p.1.map(|h| (c, h)))
+            .collect();
+        let raw: Vec<f64> = cum
+            .iter()
+            .map(|&c| {
+                let i = known.partition_point(|k| k.0 <= c);
+                match (i.checked_sub(1).map(|j| known[j]), known.get(i)) {
+                    (Some(a), Some(b)) if b.0 > a.0 => a.1 + (b.1 - a.1) * (c - a.0) / (b.0 - a.0),
+                    (Some(a), _) => a.1,
+                    (None, Some(b)) => b.1,
+                    (None, None) => 0.0,
+                }
+            })
+            .collect();
+        let (mut lo, mut hi) = (0, 0);
+        let mut sum = 0.0;
+        let heights: Vec<f64> = cum
+            .iter()
+            .map(|&c| {
+                while hi < raw.len() && cum[hi] <= c + GPX_SMOOTH_M {
+                    sum += raw[hi];
+                    hi += 1;
+                }
+                while cum[lo] < c - GPX_SMOOTH_M {
+                    sum -= raw[lo];
+                    lo += 1;
+                }
+                sum / (hi - lo) as f64
+            })
+            .collect();
+        Ok(Self {
+            name: name.to_owned(),
+            origin,
+            projection: None,
+            width_m: 4.0,
+            points: pts
+                .iter()
+                .zip(heights)
+                .map(|(p, h)| [p.0[0], h, p.0[1]])
+                .collect(),
+            surfaces: Vec::new(),
+            grid: None,
+        })
+    }
+
+    /// The route file of a ridden route (what a server without a world
+    /// sends its clients, `Welcome.route_file_text`): its points, width,
+    /// surfaces and projection, no terrain grid. A route without a
+    /// projection is placed at (0, 0).
+    pub fn of_route(route: &crate::Route) -> Self {
+        let (origin, projection) = match route.geo_projection() {
+            Some(crate::geo::Projection::Utm(u)) => (u.origin(), Some(u)),
+            Some(p) => (p.origin(), None),
+            None => ((0.0, 0.0), None),
+        };
+        Self {
+            name: route.name().to_owned(),
+            origin,
+            projection,
+            width_m: route.road_width_m(),
+            points: route.points().to_vec(),
+            surfaces: route.surfaces().to_vec(),
+            grid: None,
+        }
+    }
+
     /// The projection of the file's metres.
     pub fn geo_projection(&self) -> crate::geo::Projection {
         match self.projection {
@@ -300,6 +403,48 @@ mod tests {
             Some(crate::geo::Projection::local(47.15, 9.55))
         );
         assert!(RouteFile::parse("ocw-route 1\nprojection lambert 1 2 3\n").is_err());
+    }
+
+    #[test]
+    fn a_gpx_outside_every_world_becomes_a_route_file() {
+        use crate::gpx::{Gpx, GpxPoint};
+        let proj = crate::geo::Projection::local(46.0, 7.0);
+        let points: Vec<GpxPoint> = (0..=100)
+            .map(|i| {
+                let (lat, lon) = proj.unproject([f64::from(i) * 10.0, 0.0]);
+                GpxPoint {
+                    lat,
+                    lon,
+                    // A 5 % climb with a missing height in the middle.
+                    ele: (i != 50).then_some(1000.0 + f64::from(i) * 0.5),
+                }
+            })
+            .collect();
+        let gpx = Gpx::parse(&Gpx::to_text("Cleo's col", &points)).unwrap();
+        let f = RouteFile::from_gpx(&gpx, "Cleo's col").unwrap();
+        assert_eq!(f.points.len(), 101);
+        assert!(f.grid.is_none() && f.projection.is_none());
+        assert!((f.origin.0 - 46.0).abs() < 1e-9);
+        let r = f.to_route().unwrap();
+        assert!((r.length() - 1000.0).abs() < 1.0, "{}", r.length());
+        // The climb survives (smoothed at the ends), the gap is filled.
+        let mid = f.points[50][1];
+        assert!((mid - 1025.0).abs() < 0.5, "{mid}");
+        assert!(f.points[100][1] > f.points[0][1] + 40.0);
+        // It survives the text form (what a room's clients get).
+        let back = RouteFile::parse(&f.to_text()).unwrap();
+        assert_eq!(back.points.len(), f.points.len());
+        // Without heights it is flat; too short is refused.
+        let flat: Vec<GpxPoint> = points
+            .iter()
+            .map(|p| GpxPoint { ele: None, ..*p })
+            .collect();
+        let f = RouteFile::from_gpx(&Gpx::parse(&Gpx::to_text("f", &flat)).unwrap(), "f").unwrap();
+        assert!(f.points.iter().all(|p| p[1] == 0.0));
+        assert!(
+            RouteFile::from_gpx(&Gpx::parse(&Gpx::to_text("s", &points[..1])).unwrap(), "s")
+                .is_err()
+        );
     }
 
     #[test]

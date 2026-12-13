@@ -802,6 +802,7 @@ impl ClientCore {
             // Compact and split snapshots with RiderInfo (spec 6.2.1 T1).
             compact_snapshots: true,
             room: self.room.clone(),
+            route_tracks: true,
         })))
     }
 
@@ -1502,10 +1503,18 @@ impl ClientCore {
         } else {
             None
         };
+        // Every path may ride the route's off-road parts (spec 2.2.1).
+        let tracks = fr.plan.as_ref().map(|p| p.tracks.clone());
         let fresh = || {
-            RidePath::from_segments(net.clone(), &segments, u.start_m, u.first_index)
-                .ok()
-                .map(|p| Arc::new(p.with_plan(plan.clone())))
+            RidePath::from_segments_with(
+                net.clone(),
+                tracks.clone(),
+                &segments,
+                u.start_m,
+                u.first_index,
+            )
+            .ok()
+            .map(|p| Arc::new(p.with_plan(plan.clone())))
         };
         // The own path before (spec 6.2.1 P3: a swap is blended) and the
         // junction it ended at (the server may lock it first).
@@ -2616,6 +2625,26 @@ impl ClientCore {
         }
         let ours = fr.plan.as_ref().map(|p| p.name.clone());
         let theirs = Some(w.graph_route.clone()).filter(|n| !n.is_empty());
+        // The server sent its route (spec 2.2.1: with its off-road parts):
+        // ride that one, as the server rides it.
+        if let Some(plan) = Some(&w.graph_route_text)
+            .filter(|t| !t.is_empty())
+            .and_then(|t| ocw_world::GraphRoute::parse(t).ok())
+            .and_then(|(r, _)| r.resolve(&fr.net).ok())
+        {
+            if fr.plan.as_deref() == Some(&plan) {
+                fr.served = None;
+                return;
+            }
+            let plan = Arc::new(plan);
+            if let Some(own) = fr.own.take() {
+                fr.own = Some(Arc::new((*own).clone().with_plan(Some(plan.clone()))));
+            }
+            fr.plan = Some(plan);
+            fr.choice = None;
+            fr.served = None;
+            return;
+        }
         if ours == theirs {
             fr.served = None;
             return;
@@ -6885,6 +6914,102 @@ mod tests {
                 ClientCore::free_ride(net, "Routed", RiderProfile::default()).with_route_plan(plan),
             )
         }
+    }
+
+    /// Spec 2.7 *Off-road parts of a route*: a client that joins a route
+    /// ride without having the route takes it from the Welcome, off-road
+    /// part included, and its own rider rides across the field between the
+    /// two roads – where the server has it – and on to the finish.
+    #[test]
+    fn a_joined_route_with_an_off_road_part_is_ridden_across_the_field() {
+        use ocw_world::Track as _;
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let edge = |id: u64, a: u32, b: u32, z: f64| Edge {
+            id: EdgeId(id),
+            from: VertexId(a),
+            to: VertexId(b),
+            points: vec![[0.0, z], [400.0, z]],
+            class: RoadClass::Tertiary,
+            name: Some("Field Road".into()),
+            width_m: 6.0,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            osm_way: id as i64,
+            profile: Vec::new(),
+        };
+        let net = Arc::new(
+            RoadNetwork::new(RoadGraph {
+                vertices: vec![[0.0, 0.0], [400.0, 0.0], [0.0, 200.0], [400.0, 200.0]],
+                edges: vec![edge(9, 0, 1, 0.0), edge(10, 2, 3, 200.0)],
+                boundary_vertices: Default::default(),
+            })
+            .with_package_name("Fieldland"),
+        );
+        let text = "ocw-graph-route 1\nname Field\nedge 9 0 150\ntrack from 9 150 to 10 250\npoint 170 60 - grass\npoint 230 140 - grass\nedge 10 250 400\n";
+        let (route, _) = ocw_world::GraphRoute::parse(text).unwrap();
+        let plan = Arc::new(route.resolve(&net).unwrap());
+        let server = GameServer::new(
+            ocw_server::Course::RouteRide {
+                net: net.clone(),
+                plan: plan.clone(),
+            },
+            ServerConfig {
+                bots: 0,
+                start_m: 0.0,
+                voice: None,
+                ..Default::default()
+            },
+        );
+        // The client knows the world, not the route.
+        let mut h = Harness::with(
+            server,
+            ClientCore::free_ride(net, "Cleo Gravel", RiderProfile::default()),
+        );
+        assert!(h.client.rider_id().is_some(), "joined: {:?}", h.notices);
+        let fr = h.client.free.as_ref().unwrap();
+        assert_eq!(fr.plan.as_deref(), Some(&*plan), "the server's route");
+        assert_eq!(fr.plan.as_ref().unwrap().tracks.len(), 1);
+        let mut crossed = false;
+        for _ in 0..240 {
+            h.ride(300.0, 0.5);
+            let d = h.client.state().distance;
+            let own = h.client.free.as_ref().unwrap().own.clone().unwrap();
+            if own.off_road_at(d).is_some() {
+                let p = own.sample(d).position;
+                // In the field, well away from both roads.
+                if p[2] > 60.0 && p[2] < 140.0 {
+                    crossed = true;
+                    assert_eq!(own.name_at(d), ocw_world::path::OFF_ROAD_NAME);
+                    let server_d = h
+                        .server
+                        .session()
+                        .rider_state(h.client.rider_id().unwrap())
+                        .map(|s| s.distance)
+                        .unwrap();
+                    assert!(
+                        (server_d - d).abs() < 5.0,
+                        "client {d:.1} server {server_d:.1}"
+                    );
+                }
+            }
+            if h.client
+                .route_status()
+                .is_some_and(|s| s.contains("(finished)"))
+            {
+                break;
+            }
+        }
+        assert!(crossed, "the rider rode across the field");
+        assert!(
+            h.client
+                .route_status()
+                .is_some_and(|s| s.contains("(finished)")),
+            "{:?}",
+            h.client.route_status()
+        );
     }
 
     /// Regression (spec 3.40): `with_route_plan` replaced the route with a

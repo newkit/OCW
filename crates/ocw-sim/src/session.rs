@@ -55,6 +55,20 @@ pub struct RiderInput {
     pub brake: bool,
 }
 
+/// A bot's path on a route with off-road parts: a free ride on the roads
+/// from the route's start ([`Session::bot_on_roads`]).
+fn bot_road_path(
+    net: &Arc<RoadNetwork>,
+    plan: &RoutePlan,
+    first_index: u64,
+    distance: f64,
+) -> RidePath {
+    let (edge, from_m, forward) = plan.start();
+    let mut p = RidePath::start(net.clone(), edge, from_m, forward, 0.0, first_index);
+    p.extend(distance, &mut |j| j.default);
+    p
+}
+
 /// How a rider's power is produced.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Control {
@@ -873,6 +887,11 @@ impl Session {
                     .collect();
                 for (other, s) in spots {
                     let (path, distance) = self.start_spot(formation_slot(s, width).0);
+                    let path = if matches!(self.riders[&other].control, Control::Bot { .. }) {
+                        self.bot_on_roads(path, distance)
+                    } else {
+                        path
+                    };
                     let r = self.riders.get_mut(&other).expect("listed rider");
                     r.state.distance = distance;
                     if path.is_some() {
@@ -884,6 +903,11 @@ impl Session {
             }
         }
         let (path, distance, line, rel) = self.start_pose(back, rel, width);
+        let path = if matches!(control, Control::Bot { .. }) {
+            self.bot_on_roads(path, distance)
+        } else {
+            path
+        };
         let lateral_offset = line + rel;
         let (steer, avoid) = start_steering(control, false, rel, lateral_offset);
         self.riders.insert(
@@ -2384,6 +2408,19 @@ impl Session {
         ev
     }
 
+    /// Bots stay on the road network (spec 2.2.1 *Off-road parts of a
+    /// route*): on a route with off-road parts a bot's start path rides
+    /// free from the route's start (default exits) instead of following
+    /// the route over its off-road parts. Any other path stays.
+    fn bot_on_roads(&self, path: Option<RidePath>, distance: f64) -> Option<RidePath> {
+        match (&self.free, &self.plan, &path) {
+            (Some((net, _)), Some(plan), Some(p)) if !plan.tracks.is_empty() => {
+                Some(bot_road_path(net, plan, p.first_index(), distance))
+            }
+            _ => path,
+        }
+    }
+
     /// Moves a rider to `distance` in formation place `slot`, standing.
     fn place(&mut self, id: RiderId, slot: usize, distance: f64, lateral: f64) {
         let net_plan = match (&self.free, &self.plan) {
@@ -2396,7 +2433,11 @@ impl Session {
         let rel = r.lane.unwrap_or(lateral);
         if let Some((net, plan)) = net_plan {
             let next = r.path.as_ref().map_or(0, RidePath::next_index);
-            let mut p = RidePath::on_route(net, plan, 0.0, next);
+            let mut p = if matches!(r.control, Control::Bot { .. }) && !plan.tracks.is_empty() {
+                bot_road_path(&net, &plan, next, distance)
+            } else {
+                RidePath::on_route(net, plan, 0.0, next)
+            };
             p.extend(distance, &mut |j| j.default);
             p.trim_behind(distance);
             r.path = Some(p);

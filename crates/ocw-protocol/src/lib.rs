@@ -872,8 +872,18 @@ pub fn path_update(c: &ocw_sim::PathChange, net: &RoadNetwork) -> v1::PathUpdate
                     from_m,
                     to_m,
                     turnaround: 0,
+                    track: 0,
+                },
+                // Off-road part i of the route (spec 2.2.1, M7): 1-based.
+                Segment::Track(i) => v1::PathStep {
+                    edge_id: 0,
+                    from_m: 0.0,
+                    to_m: 0.0,
+                    turnaround: 0,
+                    track: i + 1,
                 },
                 Segment::Turnaround(r) => v1::PathStep {
+                    track: 0,
                     edge_id: 0,
                     from_m: 0.0,
                     to_m: 0.0,
@@ -895,6 +905,9 @@ pub fn path_segments(u: &v1::PathUpdate, net: &RoadNetwork) -> Result<Vec<Segmen
     u.steps
         .iter()
         .map(|s| {
+            if s.track > 0 {
+                return Ok(Segment::Track(s.track - 1));
+            }
             Ok(match s.turnaround {
                 0 => {
                     let edge = net
@@ -2039,9 +2052,13 @@ mod tests {
                     from_m: 70.0,
                     to_m: 0.0,
                 },
+                // An off-road part of the route (spec 2.2.1, M7).
+                Segment::Track(0),
             ],
         };
         let u = path_update(&change, &net);
+        assert_eq!(u.steps[4].track, 1);
+        assert_eq!(u.steps[0].track, 0);
         assert_eq!(u.steps[0].edge_id, u64::MAX - 7);
         let bytes = encode(&server_message(v1::server_message::Msg::Path(u.clone())));
         let v1::server_message::Msg::Path(back) = decode_server(&bytes).unwrap() else {

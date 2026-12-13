@@ -438,7 +438,7 @@ pub fn plan_leg(
     rev.reverse();
     rev.retain(|s| match *s {
         Segment::Edge { from_m, to_m, .. } => (to_m - from_m).abs() > EPS,
-        Segment::Turnaround(_) => true,
+        Segment::Turnaround(_) | Segment::Track(_) => true,
     });
     Some(rev)
 }
@@ -491,7 +491,7 @@ pub fn join_legs(legs: &[Vec<Segment>]) -> Vec<Segment> {
     // A merge can leave a step of zero length (there and back again).
     out.retain(|s| match *s {
         Segment::Edge { from_m, to_m, .. } => (to_m - from_m).abs() > 1e-6,
-        Segment::Turnaround(_) => true,
+        Segment::Turnaround(_) | Segment::Track(_) => true,
     });
     // ... and with it two U-turns in a row, or one at an end.
     let mut clean: Vec<Segment> = Vec::with_capacity(out.len());

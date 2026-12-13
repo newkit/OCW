@@ -25,7 +25,7 @@ pub const CONNECT_TIMEOUT_S: f64 = 20.0;
 pub const MAX_RECENT: usize = 5;
 
 /// What a server rides, from its `Welcome`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServerCourse {
     /// A world package's road graph (free ride or one of its routes).
     pub world: Option<(String, u64)>,
@@ -34,6 +34,12 @@ pub struct ServerCourse {
     pub graph_route: String,
     /// The route id of a route ride (test route, route file).
     pub route_id: String,
+    /// The graph route as `ocw-graph-route 1` text (with its off-road
+    /// parts, spec 2.2.1); empty from older servers and without a route.
+    pub graph_route_text: String,
+    /// A route ride without a world as `ocw-route 1` text (a GPX outside
+    /// every world, a route file); empty otherwise.
+    pub route_file_text: String,
 }
 
 impl ServerCourse {
@@ -43,6 +49,8 @@ impl ServerCourse {
             free_ride: w.free_ride,
             graph_route: w.graph_route.clone(),
             route_id: w.route_id.clone(),
+            graph_route_text: w.graph_route_text.clone(),
+            route_file_text: w.route_file_text.clone(),
         }
     }
 

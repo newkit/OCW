@@ -76,7 +76,9 @@ pub mod woods;
 pub mod world_set;
 
 pub use gradient::{AVERAGE_AHEAD_M, ElevationProfile, GradeBand, ProfileSpec, average_grade};
-pub use graph_route::{GraphRoute, RouteBreak, RoutePlan, RouteStep};
+pub use graph_route::{
+    GraphRoute, RouteBreak, RoutePlan, RouteStep, TrackPart, TrackPoint, TrackStep,
+};
 pub use lamps::RoadLit;
 pub use manifest::{Manifest, PackageIdentity, SignedManifest, TrustStore};
 pub use network::{Exit, Junction, RoadNetwork, TurnClass};

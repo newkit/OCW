@@ -1687,6 +1687,7 @@ mod tests {
             free_ride: true,
             graph_route: String::new(),
             route_id: String::new(),
+            ..Default::default()
         };
         // A probe as `join` makes it, with a link naming a manifest URL.
         let link = ocw_protocol::join::JoinLink::parse(
@@ -1720,6 +1721,7 @@ mod tests {
             free_ride: false,
             graph_route: String::new(),
             route_id: Route::test_hills().id().to_owned(),
+            ..Default::default()
         };
         assert_eq!(
             join::course_choice_for(app.world_mut(), &link, &course).unwrap(),

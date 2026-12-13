@@ -108,6 +108,8 @@ pub struct Palette {
     pub route_casing: Rgba,
     pub route_behind: Rgba,
     pub exit: Rgba,
+    /// A route's off-road parts (spec 2.2.1): drawn over the route line.
+    pub route_off_road: Rgba,
     /// Other riders' dots and their ring.
     pub rider_dot: Rgba,
     pub rider_ring: Rgba,
@@ -139,6 +141,7 @@ impl Palette {
                 route_casing: [255, 255, 255, 255],
                 route_behind: [214, 38, 160, 110],
                 exit: [92, 112, 140, 255],
+                route_off_road: [176, 104, 24, 255],
                 rider_dot: [30, 140, 230, 255],
                 rider_ring: [255, 255, 255, 255],
             },
@@ -165,6 +168,7 @@ impl Palette {
                 route_casing: [20, 20, 26, 255],
                 route_behind: [255, 80, 200, 110],
                 exit: [150, 170, 200, 255],
+                route_off_road: [240, 160, 70, 255],
                 rider_dot: [90, 190, 255, 255],
                 rider_ring: [16, 18, 22, 255],
             },

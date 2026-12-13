@@ -439,6 +439,7 @@ mod tests {
                 rejoin_token: None,
                 compact_snapshots: false,
                 room: None,
+                route_tracks: true,
             }))))
             .unwrap();
         let mut welcomed = false;
@@ -478,6 +479,7 @@ mod tests {
             rejoin_token: None,
             compact_snapshots: false,
             room: None,
+            route_tracks: true,
         }))));
         let welcome = s.drain();
         // The welcome, then the bot's look (its kit design, spec §14
@@ -522,6 +524,7 @@ mod tests {
             rejoin_token: None,
             compact_snapshots: false,
             room: None,
+            route_tracks: true,
         })))
     }
 

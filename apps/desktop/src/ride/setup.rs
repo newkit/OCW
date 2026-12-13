@@ -178,6 +178,18 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
             parts.route_points =
                 crate::world_stream::route_points(setup.free.as_ref(), &setup.route);
             let (stream, first) = crate::world_stream::start(o, start, &ahead, parts)?;
+            // A route's off-road parts take the terrain's heights and cover
+            // now that their tiles are in (spec 2.7: they streamed in with
+            // the road ahead; before, only the GPX heights were known).
+            if let Some(f) = setup.free.as_mut()
+                && let Some(plan) = f.plan.take()
+            {
+                f.plan = Some(if plan.tracks.is_empty() {
+                    plan
+                } else {
+                    Arc::new((*plan).clone().with_ground(&f.net))
+                });
+            }
             let set = &mut hood.set;
             set.set_streamed(0, Some(first));
             set.set_far(0, o.far.take().map(Arc::new));
@@ -354,6 +366,7 @@ pub fn graph_route_length_m(r: &ocw_world::GraphRoute) -> f64 {
         .map(|s| match s {
             ocw_world::RouteStep::Edge { from_m, to_m, .. } => (to_m - from_m).abs(),
             ocw_world::RouteStep::Turnaround => 0.0,
+            ocw_world::RouteStep::Track(t) => t.length_m(),
         })
         .sum()
 }
@@ -457,7 +470,8 @@ fn graph_route_plan(
     if let Some(path) = &args.route_gpx {
         let report = match_gpx_file(path, net, pkg.projection())?;
         println!("{}", report.summary());
-        return Ok(report.plan);
+        // Off-road parts ride the world's terrain (spec 2.2.1, M7).
+        return Ok(report.plan.with_ground(net));
     }
     let file = std::path::Path::new(args.route_name());
     if file.is_file() {

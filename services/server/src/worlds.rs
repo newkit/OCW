@@ -123,6 +123,18 @@ pub fn load_course_at(
     neighbours: bool,
     seed: u64,
 ) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
+    // A route without a world (a room's GPX outside every world, spec
+    // 2.2.1 *Off-road parts of a route*): ridden as a route file.
+    let path = std::path::Path::new(spec);
+    if is_route_file(path) {
+        let (course, file) = route_file_course(path)?;
+        let change = v1::WorldChange {
+            name: file.name.clone(),
+            route: file.name.clone(),
+            ..Default::default()
+        };
+        return Ok((course, change, file.geo_projection()));
+    }
     let world = load_world(spec, opts).map_err(|e| match e {
         // A rider's own world whose key this server was not given (spec
         // §4.7 *User keys*): the operator decides, never a client.
@@ -223,13 +235,7 @@ pub fn load_course_at(
     let pkg = &world.package;
     let origin = pkg.projection();
     if let Some(name) = route {
-        let stored = pkg.route(name).ok_or_else(|| {
-            let names: Vec<&str> = pkg.routes.iter().map(|r| r.name.as_str()).collect();
-            format!("no route {name:?} (the package has: {})", names.join(", "))
-        })?;
-        let plan = stored
-            .resolve(&net)
-            .map_err(|e| format!("route {name:?} does not fit the road graph: {e}"))?;
+        let plan = route_plan(pkg, &net, name)?;
         return Ok((
             Course::RouteRide {
                 net,
@@ -240,6 +246,116 @@ pub fn load_course_at(
         ));
     }
     Ok((free_ride_on(net, seed)?, change, origin))
+}
+
+/// The route `name` on `net`: a route of the package by name, or a file –
+/// an `ocw-graph-route` text or a GPX track matched onto the roads now,
+/// its off-road parts kept (spec 2.2.1 *Off-road parts of a route*,
+/// 6.2 *Rooms*: `--room ID=WORLD#FILE`). Off-road parts take the world's
+/// terrain heights and land cover where it has them.
+pub fn route_plan(
+    pkg: &ocw_world::WorldPackage,
+    net: &RoadNetwork,
+    name: &str,
+) -> Result<ocw_world::RoutePlan, String> {
+    let file = std::path::Path::new(name);
+    let plan = if file.is_file() {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{name}: {e}"))?;
+        let plan = route_plan_from_text(net, pkg.projection(), &text, file)?.with_ground(net);
+        // Ridden as its text says, which is what the clients get
+        // (`Welcome.graph_route_text`: two decimals).
+        let text = ocw_world::GraphRoute::from_plan(&plan, net).to_text(None);
+        return ocw_world::GraphRoute::parse(&text)
+            .and_then(|(r, _)| r.resolve(net).map_err(|e| e.to_string()))
+            .map_err(|e| format!("{name}: {e}"));
+    } else {
+        let stored = pkg.route(name).ok_or_else(|| {
+            let names: Vec<&str> = pkg.routes.iter().map(|r| r.name.as_str()).collect();
+            format!("no route {name:?} (the package has: {})", names.join(", "))
+        })?;
+        stored
+            .resolve(net)
+            .map_err(|e| format!("route {name:?} does not fit the road graph: {e}"))?
+    };
+    Ok(plan.with_ground(net))
+}
+
+/// A route file's text as a plan on `net`: `ocw-graph-route 1` or GPX.
+fn route_plan_from_text(
+    net: &RoadNetwork,
+    proj: ocw_world::geo::Projection,
+    text: &str,
+    file: &std::path::Path,
+) -> Result<ocw_world::RoutePlan, String> {
+    let shown = file.display();
+    if text.trim_start().starts_with("ocw-graph-route") {
+        let (route, _) = ocw_world::GraphRoute::parse(text).map_err(|e| format!("{shown}: {e}"))?;
+        return route
+            .resolve(net)
+            .map_err(|e| format!("{shown} does not fit the road graph: {e}"));
+    }
+    let gpx = ocw_world::gpx::Gpx::parse(text).map_err(|e| format!("{shown}: {e}"))?;
+    let name = gpx.name.clone().unwrap_or_else(|| {
+        file.file_stem()
+            .map_or_else(|| "GPX route".into(), |s| s.to_string_lossy().into_owned())
+    });
+    let report = ocw_world::matching::match_gpx(
+        net,
+        &gpx,
+        proj,
+        &name,
+        &ocw_world::matching::MatchParams::default(),
+    )
+    .map_err(|e| format!("{shown}: {e}"))?;
+    tracing::info!(summary = %report.summary(), "GPX route matched");
+    Ok(report.plan)
+}
+
+/// A route ridden without a world package (spec 2.2.1 *Off-road parts of
+/// a route*: a GPX that lies outside every world): an `ocw-route 1` file
+/// as it is, or a GPX track turned into one ([`ocw_world::RouteFile::from_gpx`]:
+/// its own heights, no terrain). Its room rides it as [`Course::Route`].
+pub fn route_file_course(path: &std::path::Path) -> Result<(Course, ocw_world::RouteFile), String> {
+    let shown = path.display();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
+    let file = if text.trim_start().starts_with("ocw-route") {
+        ocw_world::RouteFile::parse(&text).map_err(|e| format!("{shown}: {e}"))?
+    } else {
+        let gpx = ocw_world::gpx::Gpx::parse(&text).map_err(|e| format!("{shown}: {e}"))?;
+        let name = gpx.name.clone().unwrap_or_else(|| {
+            path.file_stem()
+                .map_or_else(|| "GPX route".into(), |s| s.to_string_lossy().into_owned())
+        });
+        ocw_world::RouteFile::from_gpx(&gpx, &name).map_err(|e| format!("{shown}: {e}"))?
+    };
+    // Ridden as its text says, which is what the clients get
+    // (`Welcome.route_file_text`).
+    let file = ocw_world::RouteFile::parse(&file.to_text()).map_err(|e| format!("{shown}: {e}"))?;
+    let route = file.to_route().map_err(|e| format!("{shown}: {e}"))?;
+    Ok((Course::Route(route), file))
+}
+
+/// Whether `path` is a route to ride without a world: a GPX file or an
+/// `ocw-route 1` file (not a package, not an `ocw-graph-route`).
+pub fn is_route_file(path: &std::path::Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
+    if ext.as_deref() == Some("gpx") {
+        return true;
+    }
+    if ext.as_deref() == Some("ocwpkg") {
+        return false;
+    }
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    let n = std::fs::File::open(path)
+        .and_then(|mut f| f.read(&mut head))
+        .unwrap_or(0);
+    head[..n].starts_with(b"ocw-route 1")
 }
 
 /// A free ride on `net` from its seeded start: one start place for everyone
