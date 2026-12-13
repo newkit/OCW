@@ -1642,9 +1642,9 @@ fn open_slot(app: &mut App, slot: &str) {
 /// The feminine bodies and the kit's cut in the dressing room (spec 14
 /// Phase 4, 4S F2, 4R): the base body's five tiles show pictures only (no
 /// words, 4N Q7); hovering a tile only previews it, a press applies it
-/// (and keeps it in the rider); the jersey designer's *Cut* row steps
-/// auto → standard → women's with clicks and Confirm applies it – on any
-/// body.
+/// (and keeps it in the rider); the jersey designer's *Cut* row, selected
+/// by a click, steps auto → standard → women's with → and Confirm applies
+/// it – on any body.
 #[test]
 fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
     use ocw_core::{BaseBody, KitCut};
@@ -1696,17 +1696,20 @@ fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
         .iter()
         .position(|r| r.left == "Cut")
         .expect("the cut's row");
+    // A click selects the row (4R P1: it no longer steps the value); → twice
+    // previews auto → standard → women's.
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .push(WorkshopPointerEvent::RowClick(cut));
+    frames(&mut app, 2);
     for _ in 0..2 {
-        app.world_mut()
-            .resource_mut::<WorkshopPointer>()
-            .0
-            .push(WorkshopPointerEvent::RowClick(cut));
-        frames(&mut app, 2);
+        tap(&mut app, KeyCode::ArrowRight);
     }
     assert_eq!(
         riding(&app).design.cut,
         KitCut::Auto,
-        "a draft until Confirm"
+        "a preview until Confirm"
     );
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 3);
