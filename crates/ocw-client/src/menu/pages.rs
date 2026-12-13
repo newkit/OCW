@@ -43,6 +43,8 @@ pub enum Page {
     CharacterHair,
     /// … facial hair: moustache, beard, their colour.
     CharacterFacialHair,
+    /// … eyes and make-up: eye colour, lip colour, eyeliner (4S F3).
+    CharacterMakeup,
     /// One attribute's choices as tiles (4N *Visual editor*): a grid, the
     /// focused tile shown on the rider at once, Confirm applies it.
     CharacterPick(super::character::Attr),
@@ -341,6 +343,7 @@ impl Page {
             Self::CharacterFace => "Character: face and age",
             Self::CharacterHair => "Character: hair",
             Self::CharacterFacialHair => "Character: facial hair",
+            Self::CharacterMakeup => "Character: eyes and make-up",
             Self::CharacterPick(a) => a.title(),
             Self::WorldHome => "World",
             Self::Worlds => "Change world",
@@ -589,7 +592,8 @@ impl Page {
             Self::CharacterBody
             | Self::CharacterFace
             | Self::CharacterHair
-            | Self::CharacterFacialHair => Some(Self::Character),
+            | Self::CharacterFacialHair
+            | Self::CharacterMakeup => Some(Self::Character),
             Self::CharacterPick(a) => Some(a.page()),
             Self::World(_) => Some(Self::Worlds),
             Self::WorldRoutes(i) | Self::WorldParts(i) => Some(Self::World(i)),
@@ -666,6 +670,7 @@ impl Page {
             Self::CharacterFacialHair => {
                 &["The colour follows your hair (greying too) or is its own."]
             }
+            Self::CharacterMakeup => &["Make-up is a look only, off by default."],
             Self::CharacterPick(_) => &["Confirm keeps the focused one."],
             Self::Trainer => &[super::devices::TRAINER_NOTE],
             Self::Strava => &[
@@ -2025,6 +2030,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::CharacterFace
         | Page::CharacterHair
         | Page::CharacterFacialHair
+        | Page::CharacterMakeup
         | Page::CharacterPick(_) => super::character::rows(page, &riders.active()),
     }
 }

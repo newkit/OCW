@@ -240,6 +240,7 @@ mod tests {
             CharacterFace,
             CharacterHair,
             CharacterFacialHair,
+            CharacterMakeup,
             Traffic,
             TrafficMore,
             HeartRate,
@@ -272,9 +273,10 @@ mod tests {
                 | HostWeather | HostOptions | HostSummary | HostLink | Start | Devices
                 | Steering | DeviceSearch | Device(_) | Bridge | Ant | AntDriver | AntAccess
                 | Calendar(_) | CalendarDates(_) | Season | Character | CharacterBody
-                | CharacterFace | CharacterHair | CharacterFacialHair | CharacterPick(_)
-                | Traffic | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_)
-                | Regions | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_) => {}
+                | CharacterFace | CharacterHair | CharacterFacialHair | CharacterMakeup
+                | CharacterPick(_) | Traffic | TrafficMore | HeartRate | HeartRateScan
+                | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady | RegionDownloads
+                | RegionDownload(_) => {}
             }
         }
         all

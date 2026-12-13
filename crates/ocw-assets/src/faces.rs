@@ -1076,7 +1076,10 @@ fn eyes(f: &Face, p: &mut Parts) {
                 |_, _| true,
             );
         }
-        // The lash line along the upper lid's edge, thinning inwards.
+        // The lash line along the upper lid's edge, thinning inwards; at
+        // the female end (4S F3) its upper edge stands out as the
+        // eyelashes – up and forward, longest towards the outer corner (no
+        // triangles of their own: the riders' budget).
         grid(
             p.slot("eye"),
             (N + 1, 2),
@@ -1085,35 +1088,16 @@ fn eyes(f: &Face, p: &mut Parts) {
                 let up = f.lid_edges(t).0;
                 let thick = 0.0003 + 0.0011 * smooth((t + 1.0) / 0.9) * smooth((1.02 - t) / 0.25);
                 let p = if k == 0 {
+                    let long = smooth((t + 1.0) / 0.7)
+                        * (0.55 + 0.45 * smooth((t + 0.2) / 0.9))
+                        * smooth((1.06 - t) / 0.22);
+                    let len = f.m.lash * 0.0026 * long;
                     ball(c, side, t * f.eye_half(), up + thick, rl + 0.0003)
+                        + Vec3::new(side * 0.18 * t * len, 0.62 * len, -0.78 * len)
                 } else {
                     ball(c, side, t * f.eye_half(), up - 0.0004, rl + 0.0009)
                 };
                 (p, grey(1.0))
-            },
-            out,
-            |_, _| true,
-        );
-        // The eyelashes (4S F3): a fringe from the lash line, up and
-        // forward, longest towards the outer corner; at the male end they
-        // lie in the lash line (a sliver, never seen).
-        grid(
-            p.slot("eye"),
-            (N + 1, 2),
-            |m, k| {
-                let t = t_of(m);
-                let up = f.lid_edges(t).0;
-                let thick = 0.0003 + 0.0011 * smooth((t + 1.0) / 0.9) * smooth((1.02 - t) / 0.25);
-                let base = ball(c, side, t * f.eye_half(), up + thick * 0.55, rl + 0.0005);
-                if k == 0 {
-                    return (base, grey(1.0));
-                }
-                let long = smooth((t + 1.0) / 0.7)
-                    * (0.55 + 0.45 * smooth((t + 0.2) / 0.9))
-                    * smooth((1.06 - t) / 0.22);
-                let len = 0.00012 + f.m.lash * 0.0026 * long;
-                let tip = base + Vec3::new(side * 0.18 * t * len, 0.62 * len, -0.78 * len);
-                (tip, grey(1.0))
             },
             out,
             |_, _| true,
@@ -1127,8 +1111,8 @@ fn eyes(f: &Face, p: &mut Parts) {
 /// and up onto the skin. Its own node ([`rider::FaceNodes::liner`]), shown
 /// when the rider wears eyeliner; it follows the slider like the eyes.
 fn liner(f: &Face) -> Parts {
-    const N: usize = 6;
-    const WING: usize = 2;
+    const N: usize = 3;
+    const WING: usize = 1;
     let mut p = Parts::new();
     for (c, side) in eye_centres(f.skull) {
         let rl = at::BALL + at::LID;
@@ -2649,7 +2633,7 @@ mod tests {
         for k in 0..2 * SHAPES {
             let (f, set) = (face_end(k), set_end(k));
             let s = shape(&set.liner, "liner");
-            assert_eq!(s.triangles(), 2 * 16, "{k}");
+            assert_eq!(s.triangles(), 2 * 8, "{k}");
             for p in &s.positions {
                 let q = *p - f.skull;
                 assert!(

@@ -419,9 +419,10 @@ pub fn editor_orbit(_page: sub::Page) -> ocw_render::camera::CameraOrbit {
 pub fn frames_the_face(page: sub::Page) -> bool {
     match page {
         sub::Page::CharacterPick(a) => a.face(),
-        sub::Page::CharacterFace | sub::Page::CharacterHair | sub::Page::CharacterFacialHair => {
-            true
-        }
+        sub::Page::CharacterFace
+        | sub::Page::CharacterHair
+        | sub::Page::CharacterFacialHair
+        | sub::Page::CharacterMakeup => true,
         _ => false,
     }
 }
@@ -507,6 +508,7 @@ mod tests {
             sub::Page::CharacterFace,
             sub::Page::CharacterHair,
             sub::Page::CharacterFacialHair,
+            sub::Page::CharacterMakeup,
         ] {
             assert_eq!(
                 editor_close_up(p),
