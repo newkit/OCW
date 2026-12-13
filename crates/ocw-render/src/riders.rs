@@ -875,6 +875,10 @@ pub enum PartMaterial {
     Plain(Handle<StandardMaterial>),
 }
 
+/// A fitted bike's key: the profile, the part variants and the rider's
+/// figure (the far rider in its `lod1`, 4S F2).
+type FittedKey = (ProfileId, Vec<String>, ocw_assets::figure::Figure);
+
 /// The shipped models on the GPU, their rigs, and the materials by slot
 /// and colour (riders in the same colours share them).
 struct Library {
@@ -889,10 +893,7 @@ struct Library {
     /// 4G), built and uploaded once per profile and variant set.
     /// Since 4S F2 also per figure: the far rider in the bike's `lod1`
     /// has the figure's outline and chest.
-    fitted: HashMap<
-        (ProfileId, Vec<String>, ocw_assets::figure::Figure),
-        (std::sync::Arc<Model>, Meshes),
-    >,
+    fitted: HashMap<FittedKey, (std::sync::Arc<Model>, Meshes)>,
     /// Far materials by slot and colour; gear materials by surface.
     materials: HashMap<(&'static str, [u8; 4]), Handle<StandardMaterial>>,
     gear: HashMap<Vec<u32>, Handle<GearMaterial>>,
