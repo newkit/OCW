@@ -997,6 +997,39 @@ pub(crate) mod tests {
 
     /// The browser's signed-out rider is a new rider: the folding bike
     /// (the user, 2026-12-01), with the plain anonymous look.
+    /// 4S F5, server and browser parity: the browser's local ride (the
+    /// frame-stepped server) shows the very bots the game server makes –
+    /// the same seeded characters, exactly half of them female.
+    #[test]
+    fn the_browsers_bots_are_the_servers_half_female_field() {
+        use ocw_core::looks;
+        for bots in [5u32, 8] {
+            let mut s = WebSession::new(
+                SessionConfig {
+                    bots,
+                    ..SessionConfig::default()
+                },
+                None,
+            );
+            let mut now = 0.0;
+            ride(&mut s, 3.0, &mut now);
+            let view = s.client.view(now, 1.0);
+            let me = s.client.rider_id();
+            let others: Vec<_> = view.iter().filter(|r| Some(r.id) != me).collect();
+            assert_eq!(others.len(), bots as usize);
+            let mut women = 0;
+            for (i, r) in others.iter().enumerate() {
+                let (bike, look) = ocw_server::bot_bike(i as u32);
+                assert_eq!((r.bike, r.look), (bike, Some(look)), "bot {i}");
+                women += u32::from(looks::reads_female(&look.character));
+            }
+            assert!(
+                women == bots / 2 || women == bots.div_ceil(2),
+                "{bots}: {women}"
+            );
+        }
+    }
+
     #[test]
     fn the_signed_out_rider_rides_the_folding_bike() {
         let s = WebSession::new(SessionConfig::default(), None);

@@ -2042,6 +2042,59 @@ mod tests {
         }
     }
 
+    /// 4S F5: every seeded look of the world's riders (bots, traffic,
+    /// show, photographers; female and male) is valid and its drawn rider
+    /// – the figure's model with the nodes the look hides left out and
+    /// one hand shape – stays within the rider budget (9,000 triangles).
+    #[test]
+    fn every_seeded_look_is_valid_and_within_the_budget() {
+        use ocw_core::looks::{self, Group};
+        let hands = ocw_assets::rider::hand::others(ocw_assets::rider::hand::HandShape::Relaxed);
+        let mut heaviest = 0;
+        let mut seen_women = 0;
+        for g in Group::ALL {
+            for i in 0..60 {
+                let c = looks::member(g, i);
+                assert_eq!(c, c.validated(), "{g:?} {i}");
+                let look = looks::wear(RiderLook::default(), c);
+                seen_women += usize::from(looks::reads_female(&c));
+                let model = ocw_assets::shipped::rider_model_of(&look);
+                let hidden: Vec<&str> = hidden_rider_nodes(Some(&look), &[])
+                    .into_iter()
+                    .chain(hands.iter().copied())
+                    .collect();
+                // A hidden node hides everything below it (a face shape's
+                // lines and jaw, a hair style's swing joints).
+                let drawn = |mut i: usize| loop {
+                    if hidden.contains(&model.nodes[i].name.as_str()) {
+                        break false;
+                    }
+                    match model.nodes[i].parent {
+                        Some(p) => i = p,
+                        None => break true,
+                    }
+                };
+                let tris: usize = (0..model.nodes.len())
+                    .filter(|&i| drawn(i))
+                    .map(|i| {
+                        model.nodes[i]
+                            .primitives
+                            .iter()
+                            .map(|p| p.triangles())
+                            .sum::<usize>()
+                    })
+                    .sum();
+                heaviest = heaviest.max(tris);
+                assert!(
+                    tris <= ocw_assets::manifest::MAX_TRIANGLES_RIDER,
+                    "{g:?} {i}: {tris} triangles ({c:?})"
+                );
+            }
+        }
+        assert_eq!(seen_women, 4 * 30);
+        println!("heaviest seeded look: {heaviest} triangles");
+    }
+
     #[test]
     fn riders_wear_their_look() {
         let look = RiderLook {

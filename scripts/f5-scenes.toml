@@ -1,0 +1,55 @@
+# 4S F5 "Women in the world": before / after scenes (scripts/render-scenes.sh
+# --scenes scripts/f5-scenes.toml). The same scenes on the F4 tip (before) and
+# on the F5 branch (after); only the kiosk frame differs: after, the show
+# rider takes its seeded look (`character --seeded 1`, leela's kiosk), as
+# scripts/deploy-test.sh writes it. The own rider keeps the default look in
+# the other scenes, so only the bots change.
+
+[defaults]
+args = ["--virtual", "--window", "1920x1080"]
+
+[[scene]]
+name = "f5-start-group"
+description = "4S F5: ten bots and the own rider at the start of the Hills test route, seen from the front"
+args = ["--route", "hills", "--bots", "10", "--power", "150"]
+at = ["0.5=time 2026-06-21 11:00", "0.5=time pause", "0.5=hud off", "1=camera.orbit 165 10 10"]
+shot = 6
+
+[[scene]]
+name = "f5-start-close"
+description = "4S F5: the bots beside the own rider at the start, closer: bodies, faces and hair"
+args = ["--route", "hills", "--bots", "10", "--power", "150"]
+at = ["0.5=time 2026-06-21 11:00", "0.5=time pause", "0.5=hud off", "1=camera.orbit 120 6 5"]
+shot = 6
+
+[[scene]]
+name = "f5-traffic"
+description = "4S F5: road traffic (busy) in Vaduz with eight bots riding among the cars"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "8", "--power", "180"]
+at = ["0.5=time 2026-06-21 11:00", "0.5=time pause", "0.5=hud off", "1=traffic road busy", "3=camera.orbit 25 18 14"]
+shot = 14
+
+[[scene]]
+name = "f5-kiosk-before"
+description = "4S F5 before: a kiosk show frame (virtual trainer at 500 W, collisions off) leaving Vaduz, the show rider in the default look"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--power", "500", "--cmd", "ride.collisions off", "--no-hearts", "--cmd", "camera.shake off"]
+at = ["0.5=time 2026-06-21 11:00", "0.5=time pause"]
+shot = 16
+
+[[scene]]
+name = "f5-kiosk-after"
+description = "4S F5 after: the same kiosk show frame, the show rider in its seeded look (character --seeded 1, leela's kiosk)"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--power", "500", "--cmd", "ride.collisions off", "--no-hearts", "--cmd", "camera.shake off", "--cmd", "character --seeded 1"]
+at = ["0.5=time 2026-06-21 11:00", "0.5=time pause"]
+shot = 16
+
+[[scene]]
+name = "f5-group-video"
+description = "4S F5: a short ride of a mixed group of eight bots on the Hills test route, the camera orbiting beside them"
+args = ["--route", "hills", "--bots", "8", "--power", "170"]
+at = ["0.5=time 2026-06-21 11:00", "0.5=time pause", "0.5=hud off", "1=camera.orbit 110 8 7"]
+warmup = 4
+video = 6

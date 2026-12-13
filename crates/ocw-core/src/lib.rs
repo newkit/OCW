@@ -8,6 +8,7 @@ pub mod bike;
 pub mod character;
 pub mod hearts;
 pub mod kit;
+pub mod looks;
 pub mod name;
 // The flat portrait drawing (spec 9.2.1 P2).
 pub mod portrait_svg;

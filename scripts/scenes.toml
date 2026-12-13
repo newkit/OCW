@@ -130,14 +130,14 @@ shot = 10
 name = "menu-echo-test-echo-bot"
 description = "The echo test page's Test via server with a simulated Echo bot (voice.echo-test-fake speech --echo 300, spec 7.1.14): the returned echo's level and waveform, the round trip measured near 300 ms"
 args = ["--route", "hills", "--bots", "0"]
-at = ["0.5=time 2026-03-20 09:15", "0.6=character --body b --hair bun --hair-colour #6D4C41 --skin 10 --glasses 1", "1=voice.echo-test-fake speech --echo 300", "1.2=menu echo-test", "2=voice.echo-test server"]
+at = ["0.5=time 2026-03-20 09:15", "0.6=character --body b --hair bun --hair-colour #6D4C41 --skin 10 --glasses 1 --face-slider 2 --lips rose", "1=voice.echo-test-fake speech --echo 300", "1.2=menu echo-test", "2=voice.echo-test server"]
 shot = 11
 
 [[scene]]
 name = "menu-echo-test-clip"
 description = "The echo test page with a made-up microphone that is far too loud (voice.echo-test-fake loud, spec 7.1.14): the red range, the clip lamp and the warning Clipping"
 args = ["--route", "hills", "--bots", "2"]
-at = ["0.5=time 2026-06-21 19:00", "0.6=character --body c --hair long --hair-colour #212121 --skin 14", "1=voice.echo-test-fake loud", "1.2=menu echo-test"]
+at = ["0.5=time 2026-06-21 19:00", "0.6=character --seeded 3", "1=voice.echo-test-fake loud", "1.2=menu echo-test"]
 shot = 6
 
 [[scene]]
@@ -696,7 +696,7 @@ description = "Inside the Steg tunnel (km 9.1) at noon: the sprayed-concrete vau
 world = true
 args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "2", "--power", "240"]
 riders = "active = \"Jo Climber\"\n[[rider]]\nname = \"Jo Climber\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road\"\nframe_color = \"#00838F\"\njersey_color = \"#FF7043\"\nhelmet_color = \"#FAFAFA\"\nkit = \"band\"\n"
-at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #6B3E26 --skin 4", "1=dev.bot_bike 1 --bike gravel", "2.5=teleport 9.1"]
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body b-athletic --hair ponytail --hair-colour #6B3E26 --skin 4 --face-slider 1 --eyeliner brown", "1=dev.bot_bike 1 --bike gravel", "2.5=teleport 9.1"]
 shot = 9
 
 [[scene]]

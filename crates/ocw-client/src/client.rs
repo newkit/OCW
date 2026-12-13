@@ -5293,6 +5293,46 @@ mod tests {
         }
     }
 
+    /// 4S F5 at the app layer: the bots of a local ride arrive in the
+    /// render view with their characters, exactly half of them female
+    /// (odd and even fields), each the shared helper's seeded look, and
+    /// with the bike profile of their number whatever the look (2.5).
+    #[test]
+    fn a_local_rides_bots_are_half_female_in_the_view() {
+        use ocw_core::looks::{self, Group};
+        for n in [4u32, 7, 10] {
+            let server = GameServer::new(
+                route(),
+                ServerConfig {
+                    bots: n,
+                    ..Default::default()
+                },
+            );
+            let client = ClientCore::new(route(), "Ada Rider", RiderProfile::default());
+            let mut h = Harness::with(server, client);
+            h.ride(150.0, 2.0);
+            let view = h.client.view(h.time_s, 1.0);
+            let others: Vec<_> = view[1..].iter().collect();
+            assert_eq!(others.len(), n as usize);
+            let mut women = 0;
+            for (i, r) in others.iter().enumerate() {
+                let look = r.look.expect("a bot's look");
+                let female = looks::reads_female(&look.character);
+                assert_eq!(female, looks::female(Group::Bots, i as u32), "bot {i}");
+                assert_eq!(look.character, looks::member(Group::Bots, i as u32));
+                if female {
+                    women += 1;
+                    assert!(look.design.cut.women_on(look.character.base));
+                }
+                assert_eq!(r.bike, ocw_server::bot_bike(i as u32).0);
+            }
+            assert!(
+                women == n / 2 || women == n.div_ceil(2),
+                "{n} bots: {women} women"
+            );
+        }
+    }
+
     /// Setting `controls.autodrive off`: the ride starts with lean steering.
     #[test]
     fn autodrive_can_be_off_at_the_start() {

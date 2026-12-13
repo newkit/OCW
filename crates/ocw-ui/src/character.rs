@@ -40,6 +40,16 @@ pub fn command() -> Command {
     Command::new("character")
         .about("The rider's character: free choices, never physics (no options: the current one)")
         .arg(
+            Arg::new("seeded")
+                .long("seeded")
+                .value_name("N")
+                .value_parser(clap::value_parser!(u32))
+                .help(
+                    "The N-th show rider's seeded look (body, face, hair, make-up; by pairs \
+                     every other one female, 4S F5); the other options apply on top",
+                ),
+        )
+        .arg(
             Arg::new("body")
                 .long("body")
                 .value_name("a|b|b-athletic|b-curvy|c")
@@ -264,6 +274,12 @@ pub fn apply(
     height_cm: Option<f64>,
 ) -> Result<(), String> {
     let marker = ch::weight_shape(weight_kg, height_cm);
+    if let Some(n) = m.get_one::<u32>("seeded") {
+        // The height stays the profile's.
+        let height = c.height_cm;
+        *c = ocw_core::looks::member(ocw_core::looks::Group::Show, *n);
+        c.height_cm = height;
+    }
     if let Some(b) = m.get_one::<BaseBody>("body") {
         c.base = *b;
     }
@@ -563,6 +579,29 @@ mod tests {
             assert!(half * 2.0 > 1.9, "{p:?}");
             assert!(o.yaw > 2.0, "in front");
         }
+    }
+
+    /// `character --seeded N` (4S F5): the N-th show rider's look, the
+    /// profile's height kept, other options on top; show riders 0 and 1
+    /// are one woman and one man.
+    #[test]
+    fn the_seeded_look_of_a_show_rider() {
+        use ocw_core::looks::{self, Group};
+        let mut a = Character::default();
+        run(&mut a, "--seeded 0", 75.0).unwrap();
+        let mut b = Character::default();
+        run(&mut b, "--seeded 1", 75.0).unwrap();
+        assert_eq!(a.height_cm, Character::default().height_cm);
+        let want = Character {
+            height_cm: a.height_cm,
+            ..looks::member(Group::Show, 0)
+        };
+        assert_eq!(a, want);
+        assert_ne!(looks::reads_female(&a), looks::reads_female(&b));
+        let mut c = Character::default();
+        run(&mut c, "--seeded 4 --glasses 3", 75.0).unwrap();
+        assert_eq!(c.glasses, 2);
+        assert_eq!(c.hair, looks::member(Group::Show, 4).hair);
     }
 
     #[test]
