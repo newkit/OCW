@@ -2537,8 +2537,8 @@ mod tests {
     fn the_female_end_of_every_shape_has_the_same_triangles_and_is_softer() {
         let classic = Face::get();
         let (nx, ny) = classic.size();
-        for k in 0..SHAPES {
-            let id = CASTS[k].id;
+        for (k, cast) in CASTS.iter().enumerate() {
+            let id = cast.id;
             assert!(std::ptr::eq(set_of(k), set_of_end(k, false)));
             let (male, fem) = (set_of(k), target(k));
             let pairs = [
