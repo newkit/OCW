@@ -371,6 +371,9 @@ pub struct GameServer {
     next_connection: u64,
     /// The event changed outside a tick (cancelled): send its state.
     event_dirty: bool,
+    /// An event started on demand with a start pen: its id and GO as real
+    /// time (Unix ms; spec 6.2 *Start pen*).
+    pen_go_ms: Option<(u32, i64)>,
     /// Display names from the hellos (voice tokens carry them).
     names: BTreeMap<ConnectionId, String>,
     /// The names held in this session (spec §14 Phase 4, 4N Q22: unique
@@ -707,6 +710,7 @@ impl GameServer {
             statuses: BTreeMap::new(),
             next_connection: 1,
             event_dirty: false,
+            pen_go_ms: None,
             names: BTreeMap::new(),
             taken: name::NameBook::new(),
             voice_issued: BTreeMap::new(),
@@ -1719,6 +1723,11 @@ impl GameServer {
         }
         if joined && self.session.event().is_some() {
             out.push(encode(&server_message(S::Event(self.event_state()))));
+            // Joined the held field (spec 6.2 *Start pen*): everyone sees
+            // the new rider on the start line.
+            if self.session.event().is_some_and(ocw_sim::Event::holds) {
+                self.event_dirty = true;
+            }
         }
         // A compact client gets every rider's name, bike and look once
         // (spec 6.2.1 T1), then only the changes.
@@ -2715,6 +2724,31 @@ impl GameServer {
     /// from a room's organiser, a room's scheduled event at its time (spec
     /// 6.2 *Rooms*). The answer's text either way.
     fn begin_event(&mut self, start: &v1::EventStart) -> (bool, String) {
+        // A start pen asked for (`event … --pen`, spec 6.2 *Start pen*).
+        let pen_ticks = start
+            .pen_s
+            .map(|p| (f64::from(p.min(ocw_sim::event::MAX_PEN_S)) / ocw_core::SIM_DT) as u64)
+            .unwrap_or(0)
+            .max(ocw_sim::event::COUNTDOWN_TICKS);
+        let r = self.begin_event_with(start, pen_ticks);
+        // Its start time on the riders' clocks: the real time at GO.
+        self.pen_go_ms = match (r.0, self.session.event()) {
+            (true, Some(ev)) if start.pen_s.is_some() => {
+                let t = self.session_time_s();
+                let real = self.clock.real(t);
+                Some((
+                    ev.id,
+                    real + (pen_ticks as f64 * ocw_core::SIM_DT * 1000.0).round() as i64,
+                ))
+            }
+            _ => None,
+        };
+        r
+    }
+
+    /// [`GameServer::begin_event`] with a countdown of `countdown_ticks`
+    /// (a scheduled event's start pen, spec 6.2 *Start pen*).
+    fn begin_event_with(&mut self, start: &v1::EventStart, countdown_ticks: u64) -> (bool, String) {
         let result = |ok: bool, message: String| (ok, message);
         let Some(spec) = ocw_protocol::event_spec(start) else {
             return result(false, "unknown event kind".into());
@@ -2748,7 +2782,10 @@ impl GameServer {
         // The organiser's road traffic (spec 14 Phase 18, Q2;
         // absent: none, races included).
         let road = ocw_protocol::traffic::event_traffic(start);
-        let started = self.session.start_event(spec).map(|e| e.id);
+        let started = self
+            .session
+            .start_event_with_countdown(spec, countdown_ticks)
+            .map(|e| e.id);
         if let Ok(id) = started {
             self.session.set_event_rules(&rules);
             self.set_event_weather(id, weather);
@@ -2786,7 +2823,7 @@ impl GameServer {
                         if ev.entrants.len() == 1 { "" } else { "s" },
                         ev.physics.name(),
                         ev.physics.describe(),
-                        ocw_sim::event::COUNTDOWN_S
+                        countdown_ticks as f64 * ocw_core::SIM_DT
                     ),
                 )
             }
@@ -2837,6 +2874,14 @@ impl GameServer {
                 .as_ref()
                 .filter(|(id, _)| *id == ev.id)
                 .map(|(_, w)| ocw_protocol::event_weather_to_wire(w));
+            // A scheduled event's start time and announcer (spec 6.2
+            // *Start pen*).
+            if let Some((go_ms, voice)) = self.scheduled_extras(ev.id) {
+                e.go_unix_ms = Some(go_ms);
+                e.announcer = ocw_protocol::announcer_to_wire(voice) as i32;
+            } else if let Some((_, go_ms)) = self.pen_go_ms.filter(|(id, _)| *id == ev.id) {
+                e.go_unix_ms = Some(go_ms);
+            }
             // The organiser's road traffic (spec 14 Phase 18, Q2).
             if let Some((_, r)) = self.traffic.event.filter(|(id, _)| *id == ev.id) {
                 e.road_traffic = ocw_protocol::traffic::road_to_wire(r.level);

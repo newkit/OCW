@@ -11,8 +11,8 @@
 use std::collections::BTreeSet;
 
 use ocw_audio::cues::{
-    ContactRider, ContactWatch, Cue, MenuSnapshot, contact_cues, countdown_cue, finish_cue,
-    menu_cue, rub_hz, workout_cue,
+    ContactRider, ContactWatch, Cue, MenuSnapshot, contact_cues, finish_cue, menu_cue, rub_hz,
+    start_call_cue, workout_cue,
 };
 use ocw_audio::mix::Mix;
 use ocw_audio::mixer::MixerMsg;
@@ -53,7 +53,8 @@ pub struct FeedFrame<'a> {
 #[derive(Debug, Default)]
 struct CueWatch {
     menu: MenuSnapshot,
-    countdown: Option<String>,
+    /// The start's call last frame (spec 6.2 *Start pen*).
+    call: Option<ocw_sim::event::StartCall>,
     results: bool,
     workout: Option<u64>,
     /// Unicorn mode: flying, and the wing beat's phase.
@@ -453,14 +454,14 @@ impl AudioFeed {
                 placed.push((c.cue, c.from.and_then(|id| contact_place(r, RiderId(id)))));
             }
             let event = r.event.as_ref();
-            let countdown = event.and_then(|e| e.countdown.clone());
-            cues.extend(countdown_cue(
-                watch.countdown.as_deref(),
-                countdown.as_deref(),
-            ));
+            // The announcer speaks each of the start's calls once, in the
+            // event's voice (spec 6.2 *Start pen*).
+            let call = event.and_then(|e| e.call);
+            let voice = event.map(|e| e.announcer).unwrap_or_default();
+            cues.extend(start_call_cue(watch.call, call, voice));
             let results = event.is_some_and(|e| e.results.is_some());
             cues.extend(finish_cue(watch.results, results));
-            watch.countdown = countdown;
+            watch.call = call;
             watch.results = results;
             // Unicorn mode: the chime of the transformation (in and out),
             // soft wing beats while the wings beat (spec §14 Phase 13C).

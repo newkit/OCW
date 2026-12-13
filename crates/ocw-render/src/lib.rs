@@ -443,7 +443,8 @@ impl RideView {
 /// texts (Bevy-free), the HUD only lays them out.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EventView {
-    /// The big centre text: "Get ready", "3", "2", "1", "GO!".
+    /// The big centre text: the start's calls ("2 minutes to the start",
+    /// "10" … "1", "Gooo!").
     pub countdown: Option<String>,
     /// "Race - 1 lap (4.0 km)".
     pub title: String,
@@ -451,6 +452,11 @@ pub struct EventView {
     pub lines: Vec<String>,
     /// The results panel, until dismissed.
     pub results: Option<ResultsView>,
+    /// The start's announcement now (spec 6.2 *Start pen*): the big text
+    /// shows it, the audio speaks it once when it changes.
+    pub call: Option<ocw_sim::event::StartCall>,
+    /// Whose voice speaks the calls (drawn per event by the server).
+    pub announcer: ocw_sim::event::Announcer,
 }
 
 /// The results panel of a race or time trial.

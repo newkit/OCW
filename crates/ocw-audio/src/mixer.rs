@@ -545,6 +545,39 @@ mod tests {
         assert_eq!(m.playing(), 0);
     }
 
+    /// Spec 6.2 *Start pen*: the announcer's calls play through the mixer
+    /// on the effects bus – heard at the usual volumes, silent when muted
+    /// or with the effects at 0 %, over after the clip.
+    #[test]
+    fn the_announcer_follows_the_volumes() {
+        use ocw_sim::event::{Announcer, StartCall};
+        let level = |effects: u8, mute: bool| {
+            let g = Mix {
+                master: 80,
+                effects,
+                mute,
+                ..Mix::default()
+            }
+            .gains();
+            let mut m = Mixer::new(SR, g);
+            m.apply(MixerMsg::Cue(
+                Cue::Announce(Announcer::Female, StartCall::OneMinute),
+                Instant::now(),
+            ));
+            let out = render(&mut m, 2.5, 2);
+            render(&mut m, 1.0, 2);
+            assert_eq!(m.playing(), 0, "over after the clip");
+            rms(&out)
+        };
+        assert!(level(80, false) > 0.01, "heard");
+        assert_eq!(level(80, true), 0.0, "muted");
+        assert_eq!(level(0, false), 0.0, "effects at 0 %");
+        assert_eq!(
+            Cue::Announce(Announcer::Male, StartCall::Go).bus(),
+            Bus::Effects
+        );
+    }
+
     #[test]
     fn stale_cues_are_dropped_and_voices_are_capped() {
         let mut m = Mixer::new(SR, full());

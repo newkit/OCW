@@ -14,10 +14,155 @@
 
 use ocw_core::{RiderId, SIM_DT};
 
-/// Length of the countdown before the start (s): "Get ready", then 3-2-1.
+/// Length of the countdown before an event started on demand (s): "5" …
+/// "1", then "Gooo!" (a scheduled event's start pen is longer, spec 6.2
+/// *Start pen*).
 pub const COUNTDOWN_S: f64 = 5.0;
 /// Ticks of the countdown.
 pub const COUNTDOWN_TICKS: u64 = (COUNTDOWN_S / SIM_DT) as u64;
+/// A scheduled event's start pen (spec 6.2 *Start pen*): opened by
+/// default this long before GO (s) …
+pub const DEFAULT_PEN_S: u32 = 120;
+/// … and at most this long (s); 0 = no pen (the [`COUNTDOWN_S`] only).
+pub const MAX_PEN_S: u32 = 900;
+/// A scheduled group ride's length (spec 6.2 *Rooms*, Q2): 10 to 600
+/// minutes (s).
+pub const MIN_GROUP_DURATION_S: u32 = 600;
+pub const MAX_GROUP_DURATION_S: u32 = 36_000;
+
+/// The start's announcements (spec 6.2 *Start pen*): written on the HUD
+/// and spoken – 3:00 and 2:00 to go, "One minute – get ready, everybody"
+/// at 1:00, then "10", "9" … "1" and "Gooo!" at GO.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StartCall {
+    ThreeMinutes,
+    TwoMinutes,
+    OneMinute,
+    /// 10 … 1.
+    Count(u8),
+    Go,
+}
+
+/// The minute calls stay on the HUD this long (s).
+pub const MINUTE_CALL_SHOW_S: f64 = 4.0;
+/// "Gooo!" stays on the HUD this long after GO (s).
+pub const GO_CALL_SHOW_S: f64 = 1.5;
+
+impl StartCall {
+    /// Every call, in the order of a start.
+    pub const ALL: [StartCall; 14] = [
+        StartCall::ThreeMinutes,
+        StartCall::TwoMinutes,
+        StartCall::OneMinute,
+        StartCall::Count(10),
+        StartCall::Count(9),
+        StartCall::Count(8),
+        StartCall::Count(7),
+        StartCall::Count(6),
+        StartCall::Count(5),
+        StartCall::Count(4),
+        StartCall::Count(3),
+        StartCall::Count(2),
+        StartCall::Count(1),
+        StartCall::Go,
+    ];
+
+    /// The call on the HUD `remaining_s` before GO (negative after it):
+    /// a minute call for [`MINUTE_CALL_SHOW_S`] from its minute, each
+    /// number of the last 10 s for its second, "Gooo!" for
+    /// [`GO_CALL_SHOW_S`] after GO; `None` in between.
+    pub fn at(remaining_s: f64) -> Option<StartCall> {
+        let r = remaining_s;
+        for (at, call) in [
+            (180.0, StartCall::ThreeMinutes),
+            (120.0, StartCall::TwoMinutes),
+            (60.0, StartCall::OneMinute),
+        ] {
+            if r <= at && r > at - MINUTE_CALL_SHOW_S {
+                return Some(call);
+            }
+        }
+        if r > 0.0 && r <= 10.0 {
+            return Some(StartCall::Count(r.ceil().clamp(1.0, 10.0) as u8));
+        }
+        (r <= 0.0 && r > -GO_CALL_SHOW_S).then_some(StartCall::Go)
+    }
+
+    /// The seconds before GO at which the call is made.
+    pub fn remaining_s(self) -> f64 {
+        match self {
+            StartCall::ThreeMinutes => 180.0,
+            StartCall::TwoMinutes => 120.0,
+            StartCall::OneMinute => 60.0,
+            StartCall::Count(n) => f64::from(n),
+            StartCall::Go => 0.0,
+        }
+    }
+
+    /// The HUD's text.
+    pub fn text(self) -> String {
+        match self {
+            StartCall::ThreeMinutes => "3 minutes to the start".into(),
+            StartCall::TwoMinutes => "2 minutes to the start".into(),
+            StartCall::OneMinute => "One minute - get ready, everybody".into(),
+            StartCall::Count(n) => n.to_string(),
+            StartCall::Go => "Gooo!".into(),
+        }
+    }
+
+    /// The announcer clip's name ("count-10", "go").
+    pub fn clip(self) -> String {
+        match self {
+            StartCall::ThreeMinutes => "three-minutes".into(),
+            StartCall::TwoMinutes => "two-minutes".into(),
+            StartCall::OneMinute => "one-minute".into(),
+            StartCall::Count(n) => format!("count-{n}"),
+            StartCall::Go => "go".into(),
+        }
+    }
+}
+
+/// The start's announcer (spec 6.2 *Start pen*): a female or a male voice,
+/// drawn 50 / 50 per event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Announcer {
+    #[default]
+    Female,
+    Male,
+}
+
+impl Announcer {
+    /// The voice for an event's seed: the same seed always the same voice,
+    /// half of all seeds each (a SplitMix64 bit). A room's scheduled event
+    /// is seeded by its room and start ([`announcer_seed`]), any other
+    /// event by its id; the server sends it, so every rider hears the same.
+    pub fn for_seed(seed: u64) -> Self {
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        if z & 1 == 0 { Self::Female } else { Self::Male }
+    }
+
+    /// "female", "male": the clips' folder.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Female => "female",
+            Self::Male => "male",
+        }
+    }
+}
+
+/// The announcer seed of a room's scheduled event: its room id and GO
+/// (FNV-1a), so the same event always gets the same voice.
+pub fn announcer_seed(room: &str, start_unix_s: i64) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in room.bytes().chain(start_unix_s.to_le_bytes()) {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
 /// After the first finisher, the others have this long (s), or
 /// [`DNF_GRACE_SHARE`] of the winner's time if that is longer, before
 /// they are DNF.
@@ -161,6 +306,9 @@ pub struct Entrant {
     pub dnf: bool,
     /// Why (spec §14 Phase 12 K6: the results say it).
     pub dnf_reason: Option<DnfReason>,
+    /// Distance ridden from the start line while the event ran (m; kept
+    /// when the rider leaves: a group ride's result, spec 6.2 Q2).
+    pub ridden_m: f64,
 }
 
 /// Why an entrant did not finish (spec §14 Phase 12 K6, the DNF rules).
@@ -214,6 +362,13 @@ pub struct Rules {
     /// The time limit after the winner (s; [`DNF_GRACE_MIN_S`] or
     /// [`DNF_GRACE_SHARE`] of the winner's time).
     pub time_limit_s: Option<f64>,
+    /// A group ride's length from GO (s; spec 6.2 *Rooms*, Q2): then it is
+    /// finished. `None`: it runs until it is cancelled.
+    pub duration_s: Option<f64>,
+    /// A start pen before GO (s, up to [`MAX_PEN_S`]; spec 6.2 *Start
+    /// pen*): the countdown's length for an event started on demand
+    /// (`event … --pen`). `None` or under [`COUNTDOWN_S`]: the 5 s.
+    pub pen_s: Option<f64>,
 }
 
 /// A rider's place in the standings.
@@ -287,6 +442,8 @@ pub struct Event {
     /// The organiser's time limit after the winner (s; `None`: the
     /// default rule, [`Event::time_limit_s`]).
     pub time_limit_s: Option<f64>,
+    /// A group ride's length from GO (s; spec 6.2 Q2; `None`: no end).
+    pub duration_s: Option<f64>,
 }
 
 impl Event {
@@ -299,12 +456,32 @@ impl Event {
         start_line_m: f64,
         entrants: Vec<(RiderId, String)>,
     ) -> Self {
+        Self::with_countdown(
+            id,
+            kind,
+            countdown_tick,
+            COUNTDOWN_TICKS,
+            start_line_m,
+            entrants,
+        )
+    }
+
+    /// An event whose countdown lasts `countdown_ticks` (a scheduled
+    /// event's start pen, spec 6.2 *Start pen*: GO at its start time).
+    pub fn with_countdown(
+        id: u32,
+        kind: EventKind,
+        countdown_tick: u64,
+        countdown_ticks: u64,
+        start_line_m: f64,
+        entrants: Vec<(RiderId, String)>,
+    ) -> Self {
         Self {
             id,
             kind,
             phase: Phase::Scheduled,
             countdown_tick,
-            go_tick: countdown_tick + COUNTDOWN_TICKS,
+            go_tick: countdown_tick + countdown_ticks.max(1),
             finished_tick: None,
             collisions: None,
             physics: crate::build::PhysicsMode::for_event(&kind),
@@ -313,6 +490,7 @@ impl Event {
             aids: None,
             chaotic_bots: None,
             time_limit_s: None,
+            duration_s: None,
             start_line_m,
             entrants: entrants
                 .into_iter()
@@ -322,9 +500,28 @@ impl Event {
                     finish_s: None,
                     dnf: false,
                     dnf_reason: None,
+                    ridden_m: 0.0,
                 })
                 .collect(),
         }
+    }
+
+    /// A rider joining while the field is held (spec 6.2 *Start pen*):
+    /// added to the field behind everyone there (first come, first
+    /// served). False once it runs, or if already in it.
+    pub fn join(&mut self, id: RiderId, name: String) -> bool {
+        if !self.holds() || self.entrant(id).is_some() {
+            return false;
+        }
+        self.entrants.push(Entrant {
+            id,
+            name,
+            finish_s: None,
+            dnf: false,
+            dnf_reason: None,
+            ridden_m: 0.0,
+        });
+        true
     }
 
     /// Whether riders are held at the start line (before GO).
@@ -370,6 +567,16 @@ impl Event {
             .time_limit_s
             .filter(|t| t.is_finite())
             .map(|t| t.clamp(MIN_TIME_LIMIT_S, MAX_TIME_LIMIT_S));
+        // Only a group ride has a duration (spec 6.2 Q2).
+        self.duration_s = r
+            .duration_s
+            .filter(|d| d.is_finite() && matches!(self.kind, EventKind::GroupRide { .. }))
+            .map(|d| {
+                d.clamp(
+                    f64::from(MIN_GROUP_DURATION_S),
+                    f64::from(MAX_GROUP_DURATION_S),
+                )
+            });
     }
 
     /// Whether the riding aids are allowed: the organiser's rule, by
@@ -406,7 +613,28 @@ impl Event {
         if self.phase != Phase::Running {
             return out;
         }
+        // The distance each entrant has ridden (kept when one leaves).
+        for e in &mut self.entrants {
+            if let Some(p) = riders.iter().find(|p| p.id == e.id) {
+                e.ridden_m = (p.after_m - self.start_line_m).max(0.0);
+            }
+        }
         let Some(length) = self.kind.length_m() else {
+            // A group ride with a duration ends at it (spec 6.2 Q2): who
+            // left before is out of it ("left"), the rest finished.
+            if let Some(d) = self.duration_s
+                && self.race_time_s(tick) >= d
+            {
+                for e in &mut self.entrants {
+                    if !riders.iter().any(|p| p.id == e.id) && !e.dnf {
+                        e.dnf = true;
+                        e.dnf_reason = Some(DnfReason::Left);
+                    }
+                }
+                self.phase = Phase::Finished;
+                self.finished_tick = Some(tick);
+                out.push(EventChange::Phase(Phase::Finished));
+            }
             return out;
         };
         let finish = self.start_line_m + length;
@@ -473,10 +701,13 @@ impl Event {
             .entrants
             .iter()
             .map(|e| {
-                let (d, _) = at(e.id).unwrap_or((self.start_line_m, 0.0));
-                let progress = match (e.finish_s, self.kind.length_m()) {
-                    (Some(_), Some(l)) => l,
-                    _ => d - self.start_line_m,
+                let progress = match (e.finish_s, self.kind.length_m(), at(e.id)) {
+                    (Some(_), Some(l), _) => l,
+                    // A finished group ride, or a rider who left: the
+                    // distance ridden in the event (spec 6.2 Q2).
+                    (_, None, _) if self.phase == Phase::Finished => e.ridden_m,
+                    (_, _, None) => e.ridden_m,
+                    (_, _, Some((d, _))) => d - self.start_line_m,
                 };
                 Standing {
                     id: e.id,
@@ -950,5 +1181,162 @@ mod tests {
         // Past the ghost's end: against its finish time.
         assert_eq!(g.gap_s(25.0, 160.0), Some(5.0));
         assert_eq!(GhostTrace::default().gap_s(1.0, 1.0), None);
+    }
+
+    /// Spec 6.2 *Start pen*: the start's calls by the clock – 3:00, 2:00,
+    /// "One minute – get ready, everybody" at 1:00, then 10 … 1 and
+    /// "Gooo!" at GO, each made once, at its moment.
+    #[test]
+    fn the_start_calls_follow_the_clock() {
+        let mut made: Vec<(StartCall, f64)> = Vec::new();
+        let mut last = None;
+        let mut tick = 0u64;
+        let go = (200.0 / SIM_DT) as u64;
+        while tick < go + 200 {
+            let remaining = (go as f64 - tick as f64) * SIM_DT;
+            let now = StartCall::at(remaining);
+            if now != last
+                && let Some(c) = now
+            {
+                made.push((c, remaining));
+            }
+            last = now;
+            tick += 1;
+        }
+        let mut want: Vec<StartCall> = vec![
+            StartCall::ThreeMinutes,
+            StartCall::TwoMinutes,
+            StartCall::OneMinute,
+        ];
+        want.extend((1..=10).rev().map(StartCall::Count));
+        want.push(StartCall::Go);
+        assert_eq!(made.iter().map(|m| m.0).collect::<Vec<_>>(), want);
+        assert_eq!(want, StartCall::ALL);
+        for (call, at) in &made {
+            assert!((at - call.remaining_s()).abs() < 1e-9, "{call:?} at {at}");
+        }
+        assert_eq!(
+            StartCall::OneMinute.text(),
+            "One minute - get ready, everybody"
+        );
+        assert_eq!(StartCall::Go.text(), "Gooo!");
+        assert_eq!(StartCall::at(100.0), None, "nothing between the calls");
+        assert_eq!(
+            StartCall::at(176.5),
+            Some(StartCall::ThreeMinutes),
+            "shown 4 s"
+        );
+        assert_eq!(StartCall::at(175.9), None);
+        assert_eq!(StartCall::at(-1.6), None);
+    }
+
+    /// Spec 6.2 *Start pen*: the announcer is drawn 50 / 50 per event,
+    /// the same seed always the same voice; a room's event by its room
+    /// and start.
+    #[test]
+    fn the_announcer_is_drawn_half_and_half_and_stays() {
+        let n = 10_000u64;
+        let male = (0..n)
+            .filter(|i| Announcer::for_seed(*i) == Announcer::Male)
+            .count();
+        assert!((4_800..=5_200).contains(&male), "{male} of {n} male");
+        let rooms = (0..n)
+            .filter(|i| {
+                Announcer::for_seed(announcer_seed(&format!("ride-{i}"), 1_800_000_000))
+                    == Announcer::Male
+            })
+            .count();
+        assert!(
+            (4_800..=5_200).contains(&rooms),
+            "{rooms} of {n} rooms male"
+        );
+        for i in 0..100 {
+            assert_eq!(Announcer::for_seed(i), Announcer::for_seed(i));
+        }
+        assert_eq!(
+            announcer_seed("evening-race", 1_800_000_600),
+            announcer_seed("evening-race", 1_800_000_600)
+        );
+        assert_ne!(
+            announcer_seed("evening-race", 1_800_000_600),
+            announcer_seed("evening-race", 1_800_004_200)
+        );
+    }
+
+    /// Spec 6.2 Q2 (b): a group ride with a duration is finished then;
+    /// the standings are the distance ridden, a rider who left keeps his.
+    #[test]
+    fn a_group_ride_ends_at_its_duration_with_the_distances() {
+        let (a, b, c) = (RiderId(1), RiderId(2), RiderId(3));
+        let mut e = Event::new(
+            1,
+            EventKind::GroupRide { target_w: 150.0 },
+            0,
+            100.0,
+            vec![(a, "Ada".into()), (b, "Bea".into()), (c, "Cy".into())],
+        );
+        e.set_rules(&Rules {
+            duration_s: Some(600.0),
+            ..Default::default()
+        });
+        assert_eq!(e.duration_s, Some(600.0));
+        let go = e.go_tick;
+        let at = |t: u64, v: f64| 100.0 + v * (t - go.min(t)) as f64 * SIM_DT;
+        let mut tick = 0;
+        while e.phase != Phase::Finished && tick < go + 40_000 {
+            tick += 1;
+            let mut riders = vec![
+                Progress {
+                    id: a,
+                    before_m: at(tick - 1, 10.0),
+                    after_m: at(tick, 10.0),
+                    speed: 10.0,
+                },
+                Progress {
+                    id: b,
+                    before_m: at(tick - 1, 8.0),
+                    after_m: at(tick, 8.0),
+                    speed: 8.0,
+                },
+            ];
+            // Cy leaves after 5 minutes.
+            if tick <= go + 15_000 {
+                riders.push(Progress {
+                    id: c,
+                    before_m: at(tick - 1, 9.0),
+                    after_m: at(tick, 9.0),
+                    speed: 9.0,
+                });
+            }
+            e.update(tick, &riders);
+        }
+        assert_eq!(e.phase, Phase::Finished);
+        assert_eq!(e.finished_tick, Some(go + 30_000), "600 s after GO");
+        let st = e.standings(&[(a, 6100.0, 10.0), (b, 4900.0, 8.0)]);
+        let rows: Vec<(RiderId, f64, bool)> = st
+            .iter()
+            .map(|s| (s.id, (s.progress_m * 10.0).round() / 10.0, s.dnf))
+            .collect();
+        assert_eq!(
+            rows,
+            [(a, 6000.0, false), (b, 4800.0, false), (c, 2700.0, true)]
+        );
+        assert_eq!(st[2].dnf_reason, Some(DnfReason::Left));
+        // Races ignore a duration.
+        let mut r = Event::new(
+            2,
+            EventKind::Race {
+                length_m: 1000.0,
+                laps: None,
+            },
+            0,
+            0.0,
+            vec![],
+        );
+        r.set_rules(&Rules {
+            duration_s: Some(600.0),
+            ..Default::default()
+        });
+        assert_eq!(r.duration_s, None);
     }
 }

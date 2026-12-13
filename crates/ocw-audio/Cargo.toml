@@ -19,5 +19,9 @@ ocw-weather.workspace = true
 # Instant that works in the browser (std's panics on wasm32-unknown-unknown).
 web-time.workspace = true
 
+[dev-dependencies]
+# The clips' checksums in data/manifest.toml (tests/data_manifest.rs).
+sha2.workspace = true
+
 [lints]
 workspace = true

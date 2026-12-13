@@ -724,6 +724,8 @@ pub fn event_rules(s: &v1::EventStart) -> ocw_sim::event::Rules {
         aids: s.aids,
         chaotic_bots: s.chaotic_bots,
         time_limit_s: s.time_limit_s.map(f64::from),
+        duration_s: s.duration_s.map(f64::from),
+        pen_s: s.pen_s.map(f64::from),
     }
 }
 
@@ -739,6 +741,12 @@ pub fn with_event_rules(start: v1::EventStart, r: &ocw_sim::event::Rules) -> v1:
         time_limit_s: r
             .time_limit_s
             .map(|t| t.round().clamp(0.0, f64::from(u32::MAX)) as u32),
+        duration_s: r
+            .duration_s
+            .map(|t| t.round().clamp(0.0, f64::from(u32::MAX)) as u32),
+        pen_s: r
+            .pen_s
+            .map(|t| t.round().clamp(0.0, f64::from(ocw_sim::event::MAX_PEN_S)) as u32),
         ..start
     }
 }
@@ -1102,6 +1110,8 @@ pub fn event_start(spec: &EventSpec, bots: Option<u32>) -> v1::EventStart {
         // No road traffic unless the organiser asks (spec 14 Phase 18, Q2).
         road_traffic: None,
         driver_manners: None,
+        duration_s: None,
+        pen_s: None,
     }
 }
 
@@ -1192,6 +1202,31 @@ pub fn event_state(ev: Option<&Event>, standings: &[Standing], tick: u64) -> v1:
         // The organiser's road traffic: set by the server (it owns it).
         road_traffic: 0,
         driver_manners: 0,
+        // A scheduled event's start time: set by the server (it knows
+        // the schedule).
+        go_unix_ms: None,
+        duration_s: ev
+            .duration_s
+            .map(|d| d.round().clamp(0.0, f64::from(u32::MAX)) as u32),
+        announcer: announcer_to_wire(ocw_sim::event::Announcer::for_seed(u64::from(ev.id))) as i32,
+    }
+}
+
+/// The announcer voice on the wire (spec 6.2 *Start pen*).
+pub fn announcer_to_wire(a: ocw_sim::event::Announcer) -> v1::AnnouncerVoice {
+    match a {
+        ocw_sim::event::Announcer::Female => v1::AnnouncerVoice::Female,
+        ocw_sim::event::Announcer::Male => v1::AnnouncerVoice::Male,
+    }
+}
+
+/// The announcer voice of a received event: the server's, or (an older
+/// server) drawn from the event id as the server would.
+pub fn announcer_from_wire(v: i32, event_id: u32) -> ocw_sim::event::Announcer {
+    match v1::AnnouncerVoice::try_from(v) {
+        Ok(v1::AnnouncerVoice::Female) => ocw_sim::event::Announcer::Female,
+        Ok(v1::AnnouncerVoice::Male) => ocw_sim::event::Announcer::Male,
+        _ => ocw_sim::event::Announcer::for_seed(u64::from(event_id)),
     }
 }
 
@@ -1231,6 +1266,13 @@ pub struct EventInfo {
     /// Per rider: crashes and the final condition (rider, bike; spec §14
     /// Phase 12E: the results show them).
     pub conditions: Vec<(RiderId, u32, Option<f64>, Option<f64>)>,
+    /// A scheduled event's GO as wall time (Unix ms; spec 6.2 *Start
+    /// pen*); `None`: started on demand.
+    pub go_unix_ms: Option<i64>,
+    /// A group ride's length from GO (s; spec 6.2 Q2).
+    pub duration_s: Option<f64>,
+    /// The start's announcer (spec 6.2 *Start pen*).
+    pub announcer: ocw_sim::event::Announcer,
 }
 
 impl EventInfo {
@@ -1303,6 +1345,9 @@ pub fn event_info(e: &v1::EventState) -> Option<EventInfo> {
         aids: e.aids.unwrap_or(true),
         chaotic_bots: e.chaotic_bots,
         time_limit_s: e.time_limit_s.map(f64::from),
+        go_unix_ms: e.go_unix_ms,
+        duration_s: e.duration_s.map(f64::from),
+        announcer: announcer_from_wire(e.announcer, e.event_id),
         standings: e
             .standings
             .iter()
@@ -2670,6 +2715,9 @@ mod tests {
             aids: Some(true),
             chaotic_bots: Some(true),
             time_limit_s: Some(300.0),
+            duration_s: None,
+            // A start pen asked for (spec 6.2 *Start pen*).
+            pen_s: Some(90.0),
         };
         let spec = EventSpec::Race {
             laps: Some(1),

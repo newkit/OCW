@@ -1,5 +1,5 @@
 //! The event overlay (spec §2.3): the big countdown in the middle
-//! ("Get ready", 3-2-1, GO!), the event panel on the right (title,
+//! (the start's calls: "2 minutes to the start", 10 … 1, "Gooo!"), the event panel on the right (title,
 //! position and gaps, distance to go, the ghost's gap) and the results
 //! panel in the middle after the finish. It only lays out
 //! [`RideView::event`]; the texts come from the app (Bevy-free, tested
@@ -100,6 +100,13 @@ pub fn header_line() -> String {
         "Gap",
         w = NAME_CHARS
     )
+}
+
+/// The big countdown's height (share of the window height, vh): the
+/// numbers and "Gooo!" big, a minute call ("One minute – get ready,
+/// everybody") smaller so it fits a 16:9 window on one line.
+pub fn countdown_font_vh(text: &str) -> f32 {
+    if text.chars().count() <= 6 { 16.0 } else { 6.5 }
 }
 
 fn spawn_event_hud(mut commands: Commands) {
@@ -222,7 +229,7 @@ fn set_display(node: &mut Node, show: bool) {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 fn update_event_hud(
     view: Res<RideView>,
-    mut countdown: Query<(&mut Text, &mut Visibility), With<CountdownText>>,
+    mut countdown: Query<(&mut Text, &mut TextFont, &mut Visibility), With<CountdownText>>,
     mut panel: Query<&mut Node, (With<EventPanel>, Without<ResultsPanel>, Without<ResultsRow>)>,
     mut title: Texts<(
         With<EventTitle>,
@@ -266,9 +273,13 @@ fn update_event_hud(
 ) {
     let empty = EventView::default();
     let ev = view.event.as_ref().unwrap_or(&empty);
-    if let Ok((mut text, mut vis)) = countdown.single_mut() {
+    if let Ok((mut text, mut font, mut vis)) = countdown.single_mut() {
         let c = ev.countdown.as_deref().unwrap_or("");
         set_text(&mut text, c);
+        let size = FontSize::Vh(countdown_font_vh(c));
+        if font.font_size != size {
+            font.font_size = size;
+        }
         vis.set_if_neq(if c.is_empty() {
             Visibility::Hidden
         } else {
@@ -387,6 +398,7 @@ mod tests {
             title: "Race - 0.3 km".into(),
             lines: vec!["P1/4".into()],
             results: None,
+            ..Default::default()
         });
         app.update();
         assert!(shown::<EventPanel>(&mut app));
@@ -396,6 +408,10 @@ mod tests {
             .query_filtered::<(&Text, &Visibility), With<CountdownText>>();
         let (t, v) = q.single(app.world()).unwrap();
         assert_eq!((t.0.as_str(), *v), ("3", Visibility::Inherited));
+        // A minute call is set smaller, so it fits on one line.
+        assert_eq!(countdown_font_vh("3"), 16.0);
+        assert_eq!(countdown_font_vh("Gooo!"), 16.0);
+        assert!(countdown_font_vh("One minute - get ready, everybody") < 8.0);
         // Results: the rows given, the rest hidden.
         app.world_mut().resource_mut::<RideView>().event = Some(EventView {
             results: Some(ResultsView {

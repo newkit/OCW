@@ -45,13 +45,24 @@ edge 1234567890 0.00 312.50
 organiser = "acc-0000-example"
 
 # The organiser's scheduled event (needs a route). The server starts it by
-# itself: the 5 s countdown ends at start_unix_s; riders can neither start
-# nor change it. Absent keys: the event's usual defaults.
+# itself: its start pen opens pen_s before start_unix_s and the countdown
+# ends exactly then; riders can neither start nor change it. Absent keys:
+# the event's usual defaults.
 [rooms.event]
 # group_ride, race or time_trial.
 kind = "race"
 # GO (Unix s).
 start_unix_s = 1800000600
+# The start pen (s, 0 to 900; default 120): from then the riders there
+# stand in the start formation in the order they came (first come, first
+# served), later ones behind them, all held until GO, with the countdown and
+# the announcer's calls at 3:00, 2:00, 1:00 and 10 ... 1, Gooo!. 0: only the
+# 5 s countdown.
+pen_s = 180
+# Group ride only: its length from GO (s, 600 to 36000 = 10 to 600
+# minutes); then it is finished and the results list the distance each
+# rider rode. Default: it runs until the room is closed.
+# duration_s = 5400
 # Group ride: the bots' pace (W, 50 to 600; default 150).
 # target_w = 180
 # Race / time trial: laps of a loop (1 to 100) or length_m (m, at least

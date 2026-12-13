@@ -406,6 +406,42 @@ mod tests {
         assert!(run(&mut app, "audio.play trumpet")[0].starts_with("error: unknown sound"));
     }
 
+    /// Spec 6.2 *Start pen*, spec 11.4: with `OCW_AUDIO=off` the app takes
+    /// the null backend, so the announcer's calls (played like any cue)
+    /// reach no speaker – there is no output at all.
+    #[test]
+    fn announcer_calls_are_silent_with_ocw_audio_off() {
+        use clap::Parser;
+        use ocw_sim::event::{Announcer, StartCall};
+        let backend = crate::Args::parse_from(["ocw-desktop"])
+            .audio_backend_with(ocw_core::audio_env::off_value(Some("off")));
+        assert_eq!(backend, Backend::Null);
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            ConsoleCorePlugin,
+            GameAudioPlugin { backend },
+        ));
+        app.update();
+        for call in StartCall::ALL {
+            app.world()
+                .resource::<GameAudio>()
+                .play(Cue::Announce(Announcer::Male, call));
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.update();
+            let s = app.world().resource::<GameAudio>().status().clone();
+            if !s.message.is_empty() {
+                assert_eq!(s.current, None, "no output device");
+                assert!(s.message.starts_with("no audio output"), "{}", s.message);
+                break;
+            }
+            assert!(Instant::now() < deadline, "no status");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     /// Without a device (the null backend, like a headless run) the app
     /// starts and says so.
     #[test]

@@ -4833,6 +4833,118 @@ mod tests {
         }
     }
 
+    /// Spec 6.2 *Start pen* through the client: a room's scheduled race
+    /// with a two-minute pen – the HUD shows the start time and the time
+    /// left, the calls "2 minutes to the start", "One minute – get ready,
+    /// everybody", "5" and "Gooo!" at their moments, the own rider stays at
+    /// the start line with 300 W from the trainer until GO, and a second
+    /// rider of the same room gets the same announcer voice.
+    #[test]
+    fn the_start_pen_shows_its_countdown_and_holds_the_rider() {
+        const T0_MS: i64 = 1_800_000_000_000;
+        let go_s = T0_MS / 1000 + 125;
+        let mut server = GameServer::new(
+            route(),
+            ServerConfig {
+                real_epoch_ms: Some(T0_MS),
+                ..Default::default()
+            },
+        );
+        server.set_scheduled_event(Some(ocw_server::scheduled::ScheduledEvent {
+            start_unix_s: go_s,
+            start: ocw_protocol::event_start(
+                &ocw_sim::EventSpec::Race {
+                    laps: None,
+                    length_m: Some(400.0),
+                },
+                Some(0),
+            ),
+            pen_s: 120,
+            announcer_seed: ocw_sim::event::announcer_seed("evening-race", go_s),
+        }));
+        let mut h = Harness::with(
+            server,
+            ClientCore::new(route(), "Ada Rider", RiderProfile::default()),
+        );
+        // A second rider in the same room, fed the same broadcasts.
+        let conn = h.server.connect();
+        let mut bea = ClientCore::new(route(), "Bea Climber", RiderProfile::default());
+        for reply in h.server.handle(conn, &bea.hello()) {
+            bea.on_server_message(&reply, 0.0);
+        }
+        let mut views = Vec::new();
+        let mut start_distance = None;
+        let mut gone = None;
+        while h.time_s < 128.0 {
+            let now_ms = T0_MS + (h.time_s * 1000.0).round() as i64;
+            h.server.poll_scheduled_event(now_ms);
+            let before = h.time_s;
+            if (h.time_s * 4.0).fract() < 1e-9
+                && let Some(sample) = h.client.on_device_event(power(300.0, h.time_s))
+            {
+                h.send(&sample);
+            }
+            for msg in h.server.tick() {
+                h.receive(&msg);
+                bea.on_server_message(&msg, before);
+            }
+            h.client.predict_step();
+            h.time_s = ((h.time_s + ocw_core::SIM_DT) * 1000.0).round() / 1000.0;
+            let remaining = go_s as f64 - (T0_MS as f64 / 1000.0 + h.time_s);
+            if let Some(v) = h.client.event_view(h.time_s) {
+                // Placed in the pen when it opened (the teleport reaches
+                // the client with the next snapshots), then held.
+                if start_distance.is_none() && remaining <= 115.0 {
+                    start_distance = Some(h.client.state().distance);
+                }
+                if remaining > 0.1 && remaining <= 115.0 {
+                    let d = h.client.state().distance - start_distance.unwrap();
+                    assert!(d.abs() < 1e-6, "moved {d} m {remaining:.2} s before GO");
+                } else if remaining < -2.5 && gone.is_none() {
+                    gone = Some(h.client.state().distance - start_distance.unwrap());
+                }
+                for at in [119.5, 59.5, 4.5, -0.5] {
+                    if (remaining - at).abs() < 0.011 {
+                        views.push((at, v.clone()));
+                    }
+                }
+            }
+        }
+        let view = |at: f64| &views.iter().find(|(a, _)| *a == at).expect("a view").1;
+        let two = view(119.5);
+        assert_eq!(two.countdown.as_deref(), Some("2 minutes to the start"));
+        assert_eq!(two.call, Some(ocw_sim::event::StartCall::TwoMinutes));
+        let offset = ocw_render::media::local_offset_s(go_s);
+        assert_eq!(
+            two.lines[0],
+            crate::event::start_line(go_s * 1000, offset, 119.5),
+            "{:?}",
+            two.lines
+        );
+        assert!(two.lines[0].ends_with("| in 2:00"), "{:?}", two.lines);
+        assert!(
+            two.lines.iter().any(|l| l == "2 riders on the start line"),
+            "{:?}",
+            two.lines
+        );
+        assert_eq!(
+            view(59.5).countdown.as_deref(),
+            Some("One minute - get ready, everybody")
+        );
+        let five = view(4.5);
+        assert_eq!(five.countdown.as_deref(), Some("5"));
+        assert!(five.lines[0].ends_with("| in 0:05"), "{:?}", five.lines);
+        assert_eq!(view(-0.5).countdown.as_deref(), Some("Gooo!"));
+        assert!(gone.unwrap() > 0.0, "riding after GO");
+        // The same voice for both riders of the room: the server's draw.
+        let voice = ocw_sim::event::Announcer::for_seed(ocw_sim::event::announcer_seed(
+            "evening-race",
+            go_s,
+        ));
+        assert_eq!(five.announcer, voice);
+        assert_eq!(bea.event_view(h.time_s).map(|v| v.announcer), Some(voice));
+    }
+
     /// The world clock end to end (spec §14 Phase 9): the server's clock
     /// reaches the client with the welcome and the snapshots, the client
     /// predicts it between them, and a time-machine request changes it for

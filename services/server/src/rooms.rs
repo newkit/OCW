@@ -88,8 +88,19 @@ pub enum RoomEventKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomEvent {
     pub kind: RoomEventKind,
-    /// GO (Unix s); the countdown runs the 5 s before it.
+    /// GO (Unix s); the start pen opens `pen_s` before it.
     pub start_unix_s: i64,
+    /// The start pen (s, 0 – 900; default 120; spec 6.2 *Start pen*): from
+    /// then the riders there stand in the start formation in the order
+    /// they came, held until GO, with the countdown and the start's
+    /// announcements; 0: only the 5 s countdown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pen_s: Option<u32>,
+    /// A group ride's length (s, 600 – 36000, i.e. 10 – 600 minutes;
+    /// spec 6.2 Q2): then it is finished and the results list each
+    /// rider's distance. Default: it runs until the room closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<u32>,
     /// Group ride: the pace (W, 50 – 600; default 150).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_w: Option<u32>,
@@ -167,6 +178,13 @@ impl RoomEvent {
                 {
                     return Err(format!("target_w {w}: 50 to 600 W"));
                 }
+                if let Some(d) = self.duration_s
+                    && !(ocw_sim::event::MIN_GROUP_DURATION_S
+                        ..=ocw_sim::event::MAX_GROUP_DURATION_S)
+                        .contains(&d)
+                {
+                    return Err(format!("duration_s {d}: 600 to 36000 (10 to 600 minutes)"));
+                }
                 EventSpec::GroupRide {
                     target_w: self.target_w.map(f64::from),
                 }
@@ -174,6 +192,9 @@ impl RoomEvent {
             RoomEventKind::Race | RoomEventKind::TimeTrial => {
                 if self.target_w.is_some() {
                     return Err("target_w is for group rides".into());
+                }
+                if self.duration_s.is_some() {
+                    return Err("duration_s is for group rides".into());
                 }
                 match (self.laps, self.length_m) {
                     (Some(_), Some(_)) => return Err("give laps or length_m, not both".into()),
@@ -196,6 +217,11 @@ impl RoomEvent {
                 }
             }
         };
+        if let Some(p) = self.pen_s
+            && p > ocw_sim::event::MAX_PEN_S
+        {
+            return Err(format!("pen_s {p}: 0 to {}", ocw_sim::event::MAX_PEN_S));
+        }
         if let Some(b) = self.bots
             && b > crate::MAX_EVENT_BOTS
         {
@@ -256,6 +282,9 @@ impl RoomEvent {
             aids: self.aids,
             chaotic_bots: self.chaotic_bots,
             time_limit_s: self.time_limit_s.map(f64::from),
+            duration_s: self.duration_s.map(f64::from),
+            // The room's pen is the schedule's (`ScheduledEvent::pen_s`).
+            pen_s: None,
         };
         let traffic = match word(&self.road_traffic) {
             None if self.driver_manners.is_some() => {
@@ -287,12 +316,27 @@ impl RoomEvent {
         ))
     }
 
-    /// What the server starts at the time (see [`RoomEvent::to_start`]).
+    /// What the server starts at the time (see [`RoomEvent::to_start`]),
+    /// its announcer drawn for room `room` (spec 6.2 *Start pen*).
     pub fn scheduled(&self) -> Result<ScheduledEvent, String> {
+        self.scheduled_in("")
+    }
+
+    /// [`RoomEvent::scheduled`] in room `room`: the announcer's seed is
+    /// the room and the start ([`ocw_sim::event::announcer_seed`]).
+    pub fn scheduled_in(&self, room: &str) -> Result<ScheduledEvent, String> {
         Ok(ScheduledEvent {
             start_unix_s: self.start_unix_s,
             start: self.to_start()?.0,
+            pen_s: self.pen_s.unwrap_or(ocw_sim::event::DEFAULT_PEN_S),
+            announcer_seed: ocw_sim::event::announcer_seed(room, self.start_unix_s),
         })
+    }
+
+    /// The announcer seed of room `room`'s event starting at
+    /// `start_unix_s` (spec 6.2 *Start pen*).
+    pub fn announcer_seed_for(room: &str, start_unix_s: i64) -> u64 {
+        ocw_sim::event::announcer_seed(room, start_unix_s)
     }
 
     /// Whether the room rides the place's real weather (`weather = "real"`).
@@ -454,9 +498,12 @@ pub fn check_id(id: &str) -> Result<(), String> {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum RoomOrder {
-    /// Open this room (its world is loaded first; refused – in the log –
-    /// when its id runs already, `--max-rooms` rooms run, or the room is
-    /// not valid, [`RoomSpec::checked`]).
+    /// Open this room (its world is loaded first; refused – in the log
+    /// and as a `failed` room in the status, spec 6.2 Q3 – when
+    /// `--max-rooms` rooms run, the room is not valid
+    /// ([`RoomSpec::checked`]), or its world or route text does not load;
+    /// an id that runs already is only logged: that room runs). Asking
+    /// again for a failed room clears its failure first.
     Open(RoomSpec),
     /// Close this room: its riders get `reason` and are disconnected.
     Close { id: String, reason: String },
@@ -469,14 +516,19 @@ pub enum RoomState {
     Loading,
     /// Riders may join.
     Open,
+    /// It did not open: [`RoomStatus::error`] says why (spec 6.2 Q3). Only
+    /// in the status, never in the riders' join info; listed until the
+    /// room is closed or asked for again.
+    Failed,
 }
 
 impl RoomState {
-    /// The join info's word for it.
+    /// The join info's (and the status's) word for it.
     pub fn word(self) -> &'static str {
         match self {
             Self::Loading => "loading",
             Self::Open => "open",
+            Self::Failed => "failed",
         }
     }
 }
@@ -495,6 +547,8 @@ pub struct RoomStatus {
     /// Its scheduled event: where it is, when it finished, the results
     /// (none: the room has no event).
     pub event: Option<RoomEventStatus>,
+    /// Why it did not open ([`RoomState::Failed`], spec 6.2 Q3).
+    pub error: Option<String>,
 }
 
 /// Opens and closes rooms (a hosted server's scheduled rides): asked once
@@ -554,6 +608,8 @@ mod tests {
             event: Some(RoomEvent {
                 kind: RoomEventKind::Race,
                 start_unix_s: 1_800_000_600,
+                pen_s: Some(180),
+                duration_s: None,
                 target_w: None,
                 laps: Some(2),
                 length_m: None,
@@ -644,6 +700,7 @@ mod tests {
         keys.push("route".into());
         keys.push("target_w".into());
         keys.push("length_m".into());
+        keys.push("duration_s".into());
         for k in keys {
             let named = text.lines().any(|l| {
                 let l = l.trim_start_matches(['#', ' ']);
