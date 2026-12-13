@@ -268,6 +268,7 @@ mod tests {
                 to_m: 1500.0,
             }],
             is_loop: false,
+            off_road: Default::default(),
         };
         std::fs::write(
             d.join("a.ocw-graph-route"),

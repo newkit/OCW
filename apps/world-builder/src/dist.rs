@@ -755,6 +755,7 @@ mod tests {
         pkg.put_route(ocw_world::GraphRoute {
             name: "R".into(),
             is_loop: false,
+            off_road: Default::default(),
             steps: vec![],
         });
         let bytes = pkg.to_bytes();

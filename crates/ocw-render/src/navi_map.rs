@@ -1831,6 +1831,7 @@ mod tests {
                     points: vec![pt(100.0, 60.0), pt(100.0, 140.0)],
                     from_edge: Some((e01, 100.0)),
                     to_edge: Some((e45, 100.0)),
+                    trunks: Vec::new(),
                 }),
                 RouteStep::Edge {
                     id: e45,
@@ -1839,6 +1840,7 @@ mod tests {
                 },
             ],
             is_loop: false,
+            off_road: Default::default(),
         };
         let plan = Arc::new(route.resolve(&net).unwrap());
         let mut path = RidePath::on_route(net.clone(), plan, 0.0, 0);

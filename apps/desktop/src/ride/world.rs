@@ -836,6 +836,7 @@ pub(crate) mod tests {
                             to_m: 12_400.0,
                         }],
                         is_loop: false,
+                        off_road: Default::default(),
                     })
                     .collect(),
                 ..PackageSummary::default()

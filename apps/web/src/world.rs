@@ -370,8 +370,8 @@ pub fn world_ride(
                 .resolve(&net)
                 .map_err(|e| format!("route {:?} does not fit the road graph: {e}", route.name))?,
         );
-        let (edge, offset, _) = plan.start();
-        let p = net.geometry(edge).point_at(offset);
+        // On the terrain for a route that starts off the road (2.7 Q1 (b)).
+        let p = plan.start_point(&net);
         let description = format!(
             "route {} of {}: {:.1} km",
             route.name,
@@ -1172,6 +1172,7 @@ pub(crate) mod tests {
             routes: vec![GraphRoute {
                 name: "Vaduz–Malbun".into(),
                 is_loop: false,
+                off_road: Default::default(),
                 steps: vec![RouteStep::Edge {
                     id: EdgeId(7),
                     from_m: 0.0,

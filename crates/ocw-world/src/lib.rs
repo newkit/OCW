@@ -67,6 +67,7 @@ pub mod surface;
 mod terrain;
 pub mod terrain_shadow;
 pub mod track;
+pub mod track_trees;
 pub mod traffic;
 pub mod trees;
 pub mod tunnels;
@@ -77,7 +78,8 @@ pub mod world_set;
 
 pub use gradient::{AVERAGE_AHEAD_M, ElevationProfile, GradeBand, ProfileSpec, average_grade};
 pub use graph_route::{
-    GraphRoute, RouteBreak, RoutePlan, RouteStep, TrackPart, TrackPoint, TrackStep,
+    GraphRoute, OffRoadRule, RouteBreak, RoutePlan, RouteStep, StoredTrunk, TrackPart, TrackPoint,
+    TrackStep,
 };
 pub use lamps::RoadLit;
 pub use manifest::{Manifest, PackageIdentity, SignedManifest, TrustStore};

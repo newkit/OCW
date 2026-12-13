@@ -308,13 +308,25 @@ impl RidePath {
         first_index: u64,
     ) -> Result<Self, String> {
         let first = *segments.first().ok_or("a path needs a segment")?;
-        let Segment::Edge { edge, .. } = first else {
-            return Err("a path starts on an edge".into());
+        // On an edge – or on an off-road part (a route that starts off the
+        // road, 2.7 Q1 (b); a path trimmed to one).
+        let part = match first {
+            Segment::Edge { edge, .. } => {
+                if edge >= net.graph().edges.len() {
+                    return Err(format!("edge {edge} out of range"));
+                }
+                None
+            }
+            Segment::Track(i) => Some(
+                tracks
+                    .as_ref()
+                    .and_then(|t| t.get(i as usize))
+                    .ok_or_else(|| format!("off-road part {i} is not known"))?
+                    .clone(),
+            ),
+            Segment::Turnaround(_) => return Err("a path starts on an edge".into()),
         };
-        if edge >= net.graph().edges.len() {
-            return Err(format!("edge {edge} out of range"));
-        }
-        let mut step = make_step(&net, first, None, None, 0.0, start_m);
+        let mut step = make_step(&net, first, part.as_ref(), None, 0.0, start_m);
         step.rebuild(0.0);
         let mut path = Self {
             route: placeholder_route(),
@@ -339,9 +351,15 @@ impl RidePath {
         first_index: u64,
     ) -> Self {
         let first = plan.steps[0];
-        Self::from_segments(net, &[first], start_m, first_index)
-            .expect("a route starts on an edge")
-            .with_plan(Some(plan))
+        Self::from_segments_with(
+            net,
+            Some(plan.tracks.clone()),
+            &[first],
+            start_m,
+            first_index,
+        )
+        .expect("a route starts on an edge or its off-road part")
+        .with_plan(Some(plan))
     }
 
     /// The same path following `plan` (or none); whether each step is on
@@ -466,6 +484,10 @@ impl RidePath {
                 .map(|i| (advance(i, lap), Some(i)))
         };
         match prev {
+            // A route that starts off the road starts on its first part.
+            None if matches!(seg, Segment::Track(_)) && rides(seg, &plan.steps[0]) => {
+                (advance(0, 0), Some(0))
+            }
             None => rejoin(0, 0).unwrap_or((RouteState::Off { left_at: 0, lap: 0 }, None)),
             Some(RouteState::On { next, lap }) => {
                 if rides(seg, &plan.steps[next]) {
@@ -885,6 +907,12 @@ impl RidePath {
                         Planned::Mismatch => {}
                     }
                 }
+                // After a finish in the field (2.7 Q1 (b)): a U-turn there
+                // and back over the part to the road, then free ride.
+                if let Some(first) = self.return_from_field() {
+                    mark(first, &mut changed);
+                    continue;
+                }
                 let (Some(v), Some((edge, forward))) = (self.end_vertex(), self.arrival()) else {
                     break;
                 };
@@ -1018,6 +1046,51 @@ impl RidePath {
         self.steps[n - 1] = step;
     }
 
+    /// Where the path ends on the route's last part, in the field (a route
+    /// that ends off the road, 2.7 Q1 (b)): appends a U-turn loop there,
+    /// the part back to the road ([`RoutePlan::return_track`]) and the
+    /// road on from where the part joined it, back the way the route came
+    /// (a dead end's U-turn, so free ride goes on). Returns the first
+    /// appended step's index; `None` elsewhere.
+    fn return_from_field(&mut self) -> Option<u64> {
+        let last = self.steps.last()?;
+        let Segment::Track(i) = last.seg else {
+            return None;
+        };
+        let plan = self.plan.clone()?;
+        let back = plan.return_track()?;
+        let part = self.track_part(i)?;
+        if part.to.is_some() || back == i {
+            return None;
+        }
+        let (edge, m) = part.from?;
+        let len = self.net.geometry(edge).length();
+        // The last edge step's direction: back against it, unless that is
+        // no way at all (the part left right at the edge's start).
+        let came_forward = plan.steps.iter().rev().find_map(|s| match *s {
+            Segment::Edge {
+                edge: e,
+                from_m,
+                to_m,
+            } if e == edge => Some(to_m >= from_m),
+            _ => None,
+        })?;
+        let mut to_m = if came_forward { 0.0 } else { len };
+        if (to_m - m).abs() < 1.0 {
+            to_m = len - to_m;
+        }
+        let first = self.next_index();
+        self.push(Segment::Turnaround(TurnReason::DeadEnd)).ok()?;
+        self.push(Segment::Track(back)).ok()?;
+        self.push(Segment::Edge {
+            edge,
+            from_m: m,
+            to_m,
+        })
+        .ok()?;
+        Some(first)
+    }
+
     /// Appends a U-turn loop and the way back along the last edge.
     fn push_turnaround(&mut self, reason: TurnReason) {
         let last = self.steps.last().expect("never empty");
@@ -1041,8 +1114,20 @@ impl RidePath {
         if let Some((_, at)) = self.next_junction() {
             return rider_m >= at - lock_distance(speed);
         }
-        (self.end_vertex().is_some() || self.planned().is_some())
+        (self.end_vertex().is_some() || self.planned().is_some() || self.ends_in_field())
             && self.end_m() - rider_m < HORIZON_M
+    }
+
+    /// Whether the path ends at a route's finish in the field (its last
+    /// off-road part, 2.7 Q1 (b)): [`Self::extend`] turns there.
+    fn ends_in_field(&self) -> bool {
+        let Some(Segment::Track(i)) = self.steps.last().map(|s| s.seg) else {
+            return false;
+        };
+        self.plan
+            .as_ref()
+            .and_then(|p| p.return_track())
+            .is_some_and(|b| b != i && self.track_part(i).is_some_and(|p| p.to.is_none()))
     }
 
     /// What to do with the route's next step `seg` where the path ends.
@@ -1050,9 +1135,9 @@ impl RidePath {
         let last = self.steps.last().expect("never empty").seg;
         // An off-road part starts where the edge step before it ends.
         if let Segment::Track(i) = seg {
-            return match (last, self.track_part(i)) {
-                (Segment::Edge { edge, to_m, .. }, Some(p))
-                    if p.from.0 == edge && (p.from.1 - to_m).abs() <= 0.5 =>
+            return match (last, self.track_part(i).and_then(|p| p.from)) {
+                (Segment::Edge { edge, to_m, .. }, Some(f))
+                    if f.0 == edge && (f.1 - to_m).abs() <= 0.5 =>
                 {
                     Planned::Push
                 }
@@ -1064,8 +1149,8 @@ impl RidePath {
         };
         // The edge step after an off-road part starts where it ends.
         if let Segment::Track(i) = last {
-            return match self.track_part(i) {
-                Some(p) if p.to.0 == edge && (p.to.1 - from_m).abs() <= 0.5 => Planned::Push,
+            return match self.track_part(i).and_then(|p| p.to) {
+                Some(t) if t.0 == edge && (t.1 - from_m).abs() <= 0.5 => Planned::Push,
                 _ => Planned::Mismatch,
             };
         }
@@ -1725,7 +1810,7 @@ fn make_step(
         Segment::Edge { edge, from_m, to_m } => (net.geometry(edge).slice(from_m, to_m), edge),
         Segment::Track(_) => {
             let p = part.expect("an off-road step has its part");
-            (p.points.clone(), p.from.0)
+            (p.points.clone(), p.edge())
         }
         Segment::Turnaround(_) => {
             let p = prev.expect("a turnaround follows a step");

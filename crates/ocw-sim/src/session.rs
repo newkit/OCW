@@ -38,6 +38,8 @@ mod line_tests;
 #[cfg(test)]
 mod off_road_tests;
 #[cfg(test)]
+mod route_ends_tests;
+#[cfg(test)]
 mod start_tests;
 #[cfg(test)]
 mod woods_tests;
@@ -1114,6 +1116,10 @@ impl Session {
     /// Road width at the start point.
     fn start_width(&self) -> f64 {
         match &self.free {
+            // A route that starts off the road: its track (2.7 Q1 (b)).
+            Some((net, _)) if self.plan.is_some() => {
+                self.plan.as_ref().expect("checked").start_width_m(net)
+            }
             Some((net, s)) => net.edge(s.edge).width_m,
             None => self.route.road_width_m(),
         }

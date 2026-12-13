@@ -443,6 +443,7 @@ pub fn match_gpx_file(
     path: &std::path::Path,
     net: &RoadNetwork,
     projection: ocw_world::geo::Projection,
+    params: &ocw_world::matching::MatchParams,
 ) -> Result<ocw_world::matching::MatchReport, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let gpx = ocw_world::gpx::Gpx::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -450,14 +451,8 @@ pub fn match_gpx_file(
         path.file_stem()
             .map_or("GPX route".into(), |s| s.to_string_lossy().into_owned())
     });
-    ocw_world::matching::match_gpx(
-        net,
-        &gpx,
-        projection,
-        &name,
-        &ocw_world::matching::MatchParams::default(),
-    )
-    .map_err(|e| format!("{}: {e}", path.display()))
+    ocw_world::matching::match_gpx(net, &gpx, projection, &name, params)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The route to ride on the road graph: a GPX file matched now, an
@@ -468,7 +463,12 @@ fn graph_route_plan(
     net: &RoadNetwork,
 ) -> Result<ocw_world::RoutePlan, String> {
     if let Some(path) = &args.route_gpx {
-        let report = match_gpx_file(path, net, pkg.projection())?;
+        let report = match_gpx_file(
+            path,
+            net,
+            pkg.projection(),
+            &ocw_world::matching::MatchParams::default(),
+        )?;
         println!("{}", report.summary());
         // Off-road parts ride the world's terrain (spec 2.2.1, M7).
         return Ok(report.plan.with_ground(net));
@@ -677,6 +677,7 @@ mod tests {
                 },
             ],
             is_loop: false,
+            off_road: Default::default(),
         };
         assert_eq!(graph_route_length_m(&r), 220.0);
     }
