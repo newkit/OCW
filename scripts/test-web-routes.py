@@ -183,12 +183,22 @@ def main():
             shots[name] = path
             return path
 
-        def routes_page():
-            ui.close_menu()
-            ui.console("menu open")
-            ok = ui.open_item("Navi", "Navi") and ui.open_item("Routes", "Routes")
-            ui.pump(0.8)
-            return ok, ui.menu()
+        def routes_page(want=None, timeout=90.0):
+            # The menu opens once the page is past "Getting ready"; the
+            # library's rows come when its index is in. Try again until then.
+            end = time.time() + timeout
+            while True:
+                ui.close_menu()
+                ui.console("menu open")
+                ok = ui.open_item("Navi", "Navi") and ui.open_item("Routes", "Routes")
+                ui.pump(0.8)
+                m = ui.menu()
+                items = m.get("items") or []
+                done = ok and (want is None or any(i.startswith(want) for i in items))
+                if done or time.time() > end:
+                    return ok, m
+                ui.close_menu()
+                ui.pump(3.0)
 
         # 1. The list.
         mark = len(cdp.events)
@@ -196,7 +206,7 @@ def main():
         ready = wait(lambda: said(r"local server running.*ticks", mark), a.timeout)
         check("start: the package route rides", ready)
         ui.pump(3.0)
-        ok, m = routes_page()
+        ok, m = routes_page(LIB_ROUTE)
         items = m.get("items") or []
         values = " | ".join(items)
         check("list: Navi -> Routes opens in the browser", ok, m.get("title"))
