@@ -38,9 +38,9 @@ mod line_tests;
 #[cfg(test)]
 mod off_road_tests;
 #[cfg(test)]
-mod route_ends_tests;
-#[cfg(test)]
 mod pen_tests;
+#[cfg(test)]
+mod route_ends_tests;
 #[cfg(test)]
 mod start_tests;
 #[cfg(test)]
