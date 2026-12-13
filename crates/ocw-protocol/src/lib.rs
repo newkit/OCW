@@ -1538,7 +1538,11 @@ pub fn world_request_edges(world: &str, route: v1::RouteEdges) -> v1::ClientMess
 pub const MAX_ROUTE_EDGE_STEPS: usize = 100_000;
 
 /// A route as an edge list on the wire (spec 2.7 Q2 (a)); `library`: the
-/// library route it was matched from (id, version).
+/// library route it was matched from (id, version). An edge list carries
+/// only road steps: off-road parts (`RouteStep::Track`, spec 2.2.1) are
+/// not in it – library routes lie on the roads (2.7 *Routes come from GPX
+/// files*), and a route with off-road parts reaches the clients as text
+/// (`Welcome.graph_route_text`).
 pub fn route_edges_to_wire(
     route: &ocw_world::GraphRoute,
     library: Option<(&str, u32)>,
@@ -1548,17 +1552,18 @@ pub fn route_edges_to_wire(
         steps: route
             .steps
             .iter()
-            .map(|s| match *s {
-                ocw_world::RouteStep::Edge { id, from_m, to_m } => v1::RouteEdgeStep {
+            .filter_map(|s| match *s {
+                ocw_world::RouteStep::Edge { id, from_m, to_m } => Some(v1::RouteEdgeStep {
                     edge_id: id.0,
                     from_mm: (from_m * 1000.0).round() as i64,
                     to_mm: (to_m * 1000.0).round() as i64,
                     turnaround: false,
-                },
-                ocw_world::RouteStep::Turnaround => v1::RouteEdgeStep {
+                }),
+                ocw_world::RouteStep::Turnaround => Some(v1::RouteEdgeStep {
                     turnaround: true,
                     ..Default::default()
-                },
+                }),
+                ocw_world::RouteStep::Track(_) => None,
             })
             .collect(),
         is_loop: route.is_loop,
@@ -1609,6 +1614,7 @@ pub fn route_edges_from_wire(m: &v1::RouteEdges) -> Result<ocw_world::GraphRoute
         name: name.to_owned(),
         steps,
         is_loop: m.is_loop,
+        off_road: ocw_world::OffRoadRule::default(),
     })
 }
 
