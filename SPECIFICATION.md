@@ -3,7 +3,7 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 9.70 – December 2026
+Version 9.71 – December 2026
 
 | Version | Change |
 |---|---|
