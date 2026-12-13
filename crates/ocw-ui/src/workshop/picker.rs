@@ -169,6 +169,9 @@ pub enum Free {
     /// The make-up (4S F3): 0 none, else the colour's number.
     Lips(u8),
     Eyeliner(u8),
+    /// The fringe on any style and the hair tie's colour (4S F4).
+    Fringe(bool),
+    HairTie(u8),
 }
 
 impl Free {
@@ -197,6 +200,8 @@ impl Free {
             Self::Eyeliner(i) => {
                 format!("character --eyeliner {}", ch::makeup_id(&ch::EYELINERS, i))
             }
+            Self::Fringe(on) => format!("character --fringe {}", if on { "on" } else { "off" }),
+            Self::HairTie(i) => format!("character --hair-tie {}", ch::hair_tie_id(i)),
         }
     }
 
@@ -226,6 +231,8 @@ impl Free {
             Self::FaceSlider(face_slider) => Character { face_slider, ..c },
             Self::Lips(lip_makeup) => Character { lip_makeup, ..c },
             Self::Eyeliner(eyeliner) => Character { eyeliner, ..c },
+            Self::Fringe(fringe) => Character { fringe, ..c },
+            Self::HairTie(hair_tie) => Character { hair_tie, ..c },
         }
     }
 
@@ -272,6 +279,9 @@ impl Free {
             Self::Eyeliner(i) => {
                 format!("Eyeliner: {}", ch::makeup_names(&ch::EYELINERS)[i as usize])
             }
+            Self::Fringe(true) => "Fringe".to_string(),
+            Self::Fringe(false) => "No fringe".to_string(),
+            Self::HairTie(i) => format!("Hair tie: {}", ch::HAIR_TIES[i as usize].0),
         }
     }
 }
@@ -304,6 +314,9 @@ pub enum CharSlot {
     FaceSlider,
     Lips,
     Eyeliner,
+    /// The fringe and the hair tie (4S F4).
+    Fringe,
+    HairTie,
 }
 
 impl CharSlot {
@@ -326,6 +339,8 @@ impl CharSlot {
             Self::FaceSlider => "Female to male",
             Self::Lips => "Lip colour",
             Self::Eyeliner => "Eyeliner",
+            Self::Fringe => "Fringe",
+            Self::HairTie => "Hair tie",
         }
     }
 
@@ -357,6 +372,8 @@ impl CharSlot {
             Self::FaceSlider => (0..=ch::FACE_SLIDER_MALE).map(Free::FaceSlider).collect(),
             Self::Lips => n(ch::LIP_MAKEUP.len() + 1).map(Free::Lips).collect(),
             Self::Eyeliner => n(ch::EYELINERS.len() + 1).map(Free::Eyeliner).collect(),
+            Self::Fringe => vec![Free::Fringe(false), Free::Fringe(true)],
+            Self::HairTie => n(ch::HAIR_TIES.len()).map(Free::HairTie).collect(),
         }
     }
 
@@ -381,6 +398,8 @@ impl CharSlot {
             Self::FaceSlider => Free::FaceSlider(c.face_slider),
             Self::Lips => Free::Lips(c.lip_makeup),
             Self::Eyeliner => Free::Eyeliner(c.eyeliner),
+            Self::Fringe => Free::Fringe(c.fringe),
+            Self::HairTie => Free::HairTie(c.hair_tie),
         }
     }
 }
@@ -400,11 +419,13 @@ pub enum MirrorSlot {
 }
 
 impl MirrorSlot {
-    pub const ALL: [MirrorSlot; 28] = [
+    pub const ALL: [MirrorSlot; 30] = [
         MirrorSlot::Kit(Slot::Helmet),
         MirrorSlot::Kit(Slot::Cap),
         MirrorSlot::Char(CharSlot::Hair),
+        MirrorSlot::Char(CharSlot::Fringe),
         MirrorSlot::Char(CharSlot::HairColour),
+        MirrorSlot::Char(CharSlot::HairTie),
         MirrorSlot::Char(CharSlot::Greying),
         MirrorSlot::Char(CharSlot::Hairline),
         MirrorSlot::Char(CharSlot::Glasses),
@@ -603,7 +624,9 @@ impl Section {
                 M::Char(C::Lips),
                 M::Char(C::Eyeliner),
                 M::Char(C::Hair),
+                M::Char(C::Fringe),
                 M::Char(C::HairColour),
+                M::Char(C::HairTie),
                 M::Char(C::Greying),
                 M::Char(C::Hairline),
                 M::Char(C::Moustache),
@@ -615,7 +638,9 @@ impl Section {
                 M::Kit(Slot::Helmet),
                 M::Kit(Slot::Cap),
                 M::Char(C::Hair),
+                M::Char(C::Fringe),
                 M::Char(C::HairColour),
+                M::Char(C::HairTie),
                 M::Char(C::Greying),
                 M::Char(C::Hairline),
             ],
@@ -2255,6 +2280,7 @@ mod tests {
                 Attr::FaceSlider => CharSlot::FaceSlider,
                 Attr::LipColour => CharSlot::Lips,
                 Attr::Eyeliner => CharSlot::Eyeliner,
+                Attr::HairTie => CharSlot::HairTie,
             };
             assert!(tab.contains(&MirrorSlot::Char(want)), "{a:?}");
         }

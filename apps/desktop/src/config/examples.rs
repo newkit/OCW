@@ -293,8 +293,9 @@ pub fn hand() -> Vec<Example> {
             "hair",
             "3".into(),
             format!(
-                "Hair style's number (version 1, kept for older apps); default: the default look's; 0 to {}",
-                ch::HAIR_STYLES.len() - 1
+                "Hair style's number (version 1, kept for older apps: the nearest of their \
+                 styles, 4S F4); default: the default look's; 0 to {}",
+                ch::HAIR_F4_FIRST - 1
             ),
         ),
         ex(C, rider, "hair_color", s("#6B4426"), colour("Hair colour")),
@@ -476,6 +477,28 @@ pub fn hand() -> Vec<Example> {
                 "Eyeliner of the make-up (4S F3); default: none; {}",
                 ch::EYELINERS
                     .map(|(n, _)| n.to_lowercase())
+                    .join(", ")
+            ),
+        ),
+        ex(
+            C,
+            rider,
+            "fringe",
+            "true".into(),
+            "A fringe over the forehead, on any hair style (4S F4); default: false (none); true or false"
+                .into(),
+        ),
+        ex(
+            C,
+            rider,
+            "hair_tie",
+            s(&ch::hair_tie_id(3)),
+            format!(
+                "The hair tie's colour (4S F4: ponytails, braids, buns); default: the hair's own, \
+                 darker; {}",
+                (1..ch::HAIR_TIES.len() as u8)
+                    .map(ch::hair_tie_id)
+                    .collect::<Vec<_>>()
                     .join(", ")
             ),
         ),

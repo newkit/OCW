@@ -154,6 +154,7 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::CharacterBody
         | P::CharacterFace
         | P::CharacterHair
+        | P::CharacterHairAge
         | P::CharacterFacialHair
         | P::CharacterMakeup
         | P::CharacterPick(_) => Absent("the character is edited in the dressing room"),
@@ -246,6 +247,7 @@ pub fn all_pages() -> Vec<Page> {
         P::CharacterBody,
         P::CharacterFace,
         P::CharacterHair,
+        P::CharacterHairAge,
         P::CharacterFacialHair,
         P::CharacterMakeup,
         P::WorldHome,

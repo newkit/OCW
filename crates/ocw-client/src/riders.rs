@@ -820,6 +820,57 @@ ftp_w = 5000
         assert_eq!(odd.character().face, 0);
     }
 
+    /// The fringe and the hair tie (4S F4) are kept as `fringe` and
+    /// `hair_tie`, written only when set, and the women's styles in
+    /// `hair_style` with the nearest older style in `hair` for older apps;
+    /// a rider saved before has neither and loads with no fringe and the
+    /// hair's tie; an unknown tie warns and is the hair's.
+    #[test]
+    fn the_fringe_the_hair_tie_and_the_f4_styles_are_saved() {
+        use ocw_core::character::{HAIR_STYLES, hair_fallback, hair_parse};
+        let mut riders = Riders::default();
+        riders.add(rider("Fay Climber", 58.0)).unwrap();
+        let plain = riders.active();
+        let saved = riders.to_toml();
+        assert!(
+            !saved.contains("fringe") && !saved.contains("hair_tie"),
+            "{saved}"
+        );
+        for (hair, fringe, tie) in [
+            ("french-braid", true, 3u8),
+            ("bob", false, 7),
+            ("ponytail", true, 0),
+        ] {
+            let h = hair_parse(hair).unwrap();
+            let mut r = plain.clone();
+            let c = Character {
+                hair: h,
+                fringe,
+                hair_tie: tie,
+                ..r.character()
+            };
+            r.set_character(c);
+            let text = toml::to_string(&r).unwrap();
+            assert_eq!(text.contains("fringe"), fringe, "{text}");
+            assert_eq!(text.contains("hair_tie"), tie != 0, "{text}");
+            assert!(text.contains(&format!("hair_style = \"{hair}\"")), "{text}");
+            assert!(
+                text.contains(&format!("hair = {}\n", hair_fallback(h))),
+                "{text}"
+            );
+            let back: Rider = toml::from_str(&text).unwrap();
+            assert_eq!(back.character(), c, "{text}");
+        }
+        let (odd, warnings) = Riders::parse(
+            "[[rider]]\nname = \"Gia Rouleur\"\nweight_kg = 61.0\nhair_style = \"long-wavy\"\nfringe = true\nhair_tie = \"glitter\"\n",
+        )
+        .unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let c = odd.active().character();
+        assert_eq!(HAIR_STYLES[c.hair as usize], "Long wavy");
+        assert_eq!((c.fringe, c.hair_tie), (true, 0));
+    }
+
     /// The face's slider and the make-up (4S F3) are kept as
     /// `face_slider`, `lip_color` and `eyeliner`, written only when set;
     /// a rider saved before has none and loads with the face as drawn

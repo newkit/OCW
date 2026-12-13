@@ -730,6 +730,15 @@ message RiderLook {
   // eyeliner (1 … 4, `EYELINERS`); absent or 0: none.
   optional uint32 lip_makeup = 42;
   optional uint32 eyeliner = 43;
+  // The women's hair styles of 4S F4 (French braid … Long wavy, 21 …
+  // 28 of `HAIR_STYLES`): sent only for them, while `hair` (10) carries
+  // the nearest older style for older apps; absent: `hair` as is.
+  optional uint32 hair_style = 44;
+  // A fringe over the forehead, on any style (4S F4); absent: none.
+  optional bool fringe = 45;
+  // The hair tie's colour (4S F4: 1 … 7 of `HAIR_TIES`); absent or 0:
+  // the hair's own, darker.
+  optional uint32 hair_tie = 46;
 }
 
 // Identifies a world package's road graph: its name and a fingerprint of

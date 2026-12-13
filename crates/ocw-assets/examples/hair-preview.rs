@@ -150,6 +150,39 @@ struct Look {
     style: u8,
     c: Character,
     what: String,
+    /// The pictures' name after the style's id ("-fringe": the same
+    /// rider with a fringe, 4S F4).
+    tag: &'static str,
+}
+
+/// `l` with a fringe and hair tie `tie` (4S F4), its pictures tagged.
+fn with_fringe(mut l: Look, tie: u8) -> Look {
+    l.c.fringe = true;
+    l.c.hair_tie = tie;
+    l.what = format!(
+        "{}, a fringe, hair tie {}",
+        l.what,
+        ocw_core::character::HAIR_TIES[tie as usize]
+            .0
+            .to_lowercase()
+    );
+    l.tag = "-fringe";
+    l
+}
+
+/// `l` with hair tie `tie` (4S F4).
+fn with_tie(mut l: Look, tie: u8) -> Look {
+    l.c.hair_tie = tie;
+    if tie != 0 {
+        l.what = format!(
+            "{}, hair tie {}",
+            l.what,
+            ocw_core::character::HAIR_TIES[tie as usize]
+                .0
+                .to_lowercase()
+        );
+    }
+    l
 }
 
 fn look(name: &'static str, style: &str, age: Age, skin: u8, colour: u32, base: BaseBody) -> Look {
@@ -177,7 +210,12 @@ fn look(name: &'static str, style: &str, age: Age, skin: u8, colour: u32, base: 
             String::new()
         }
     );
-    Look { style: s, c, what }
+    Look {
+        style: s,
+        c,
+        what,
+        tag: "",
+    }
 }
 
 fn triangles(m: &Model, c: &Character, variants: &[&str]) -> Vec<Tri> {
@@ -207,6 +245,7 @@ fn triangles(m: &Model, c: &Character, variants: &[&str]) -> Vec<Tri> {
                 "facial_hair" => linear(c.facial_hair_shown()),
                 "skin_line" => linear(c.skin_line_colour()),
                 "lips" => linear(c.lip_colour()),
+                "hair_tie" => linear(c.hair_tie_colour()),
                 "iris" => linear(c.eye_colour()),
                 "helmet" => Vec3::new(0.62, 0.05, 0.04),
                 _ => Vec3::new(mat.color[0], mat.color[1], mat.color[2]),
@@ -359,9 +398,16 @@ fn main() {
     std::fs::create_dir_all(&dir).expect("the output folder");
     let m = rider::build(Detail::High);
     let low = rider::build(Detail::Low);
+    // (With the swinging locks' joints below the piece, 4S F4.)
     let tris = |m: &Model, name: &str| -> usize {
         m.node(name)
-            .map(|i| m.nodes[i].primitives.iter().map(|p| p.triangles()).sum())
+            .map(|i| {
+                (0..m.nodes.len())
+                    .filter(|j| *j == i || m.is_below(*j, i))
+                    .flat_map(|j| m.nodes[j].primitives.iter())
+                    .map(|p| p.triangles())
+                    .sum()
+            })
             .unwrap_or(0)
     };
     for i in 0..HAIR_STYLES.len() as u8 {
@@ -407,6 +453,30 @@ fn main() {
         look("sol", "low-bun", Age::Seventies, 4, 0x6B4426, B),
         look("tam", "locs-tied-back", Age::Thirties, 14, 0x3B2A20, A),
         look("uli", "cornrows", Age::Twenties, 12, 0x15110F, A),
+        // The women's styles (4S F4), varied riders and ties.
+        with_tie(
+            look("vera", "french-braid", Age::Thirties, 5, 0x7E3A24, B),
+            4,
+        ),
+        with_tie(
+            look("wen", "boxer-braids", Age::Twenties, 13, 0x15110F, B),
+            3,
+        ),
+        look("xia", "messy-bun", Age::Forties, 2, 0xD8B27A, B),
+        with_tie(
+            look("yara", "braided-bun", Age::Thirties, 10, 0x3B2A20, B),
+            5,
+        ),
+        look("zoe", "half-up", Age::Twenties, 1, 0xB3482A, B),
+        look("ama", "bob", Age::Fifties, 8, 0x15110F, B),
+        look("bea", "long-bob", Age::Thirties, 4, 0x6B4426, B),
+        look("cleo", "long-wavy", Age::Twenties, 11, 0x3B2A20, B),
+        // The fringe on a few styles (any style takes it).
+        with_fringe(look("dora", "ponytail", Age::Twenties, 6, 0xC0682E, B), 6),
+        with_fringe(look("eve", "long", Age::Thirties, 9, 0x15110F, B), 0),
+        with_fringe(look("fay", "bob", Age::Forties, 3, 0xD8B27A, B), 0),
+        with_fringe(look("gia", "two-braids", Age::Twenties, 14, 0x15110F, B), 2),
+        with_fringe(look("hal", "short", Age::Thirties, 7, 0x6B4426, A), 0),
     ];
     let views = [
         ("front", 0f32, 4f32),
@@ -416,7 +486,7 @@ fn main() {
     ];
     let mut index = String::new();
     for l in &looks {
-        let id = hair_id(l.style);
+        let id = format!("{}{}", hair_id(l.style), l.tag);
         if only.as_deref().is_some_and(|o| !id.contains(o)) {
             continue;
         }

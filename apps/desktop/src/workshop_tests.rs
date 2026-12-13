@@ -1606,3 +1606,54 @@ fn the_face_slider_and_the_makeup_are_chosen_by_a_press() {
     assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (7, red as u8, 2));
     assert_eq!(c.liner_colour(), Some(EYELINERS[1].1));
 }
+
+/// The fringe, the hair tie and the F4 hair styles in the dressing room
+/// (spec 14 Phase 4, 4S F4, 4R): the hair's tiles hold all 29 styles; a
+/// hover on a style or a tie colour only previews, a press applies – kept
+/// in the rider; the fringe's two tiles switch it.
+#[test]
+fn the_f4_hair_the_fringe_and_the_hair_tie_are_chosen_by_a_press() {
+    use ocw_core::character::{HAIR_STYLES, HAIR_TIES};
+    let mut app = app();
+    to_mirror(&mut app);
+    let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
+    let before = riding(&app).character;
+    open_slot(&mut app, "Hair");
+    let p = view(&app).picker.expect("the hair styles");
+    assert_eq!(p.rows.len(), HAIR_STYLES.len());
+    let boxer = HAIR_STYLES
+        .iter()
+        .position(|s| *s == "Boxer braids")
+        .unwrap();
+    let pointer = |app: &mut App, e: WorkshopPointerEvent| {
+        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
+        frames(app, 3);
+    };
+    pointer(&mut app, WorkshopPointerEvent::Row(boxer));
+    assert_eq!(
+        riding(&app).character.hair,
+        before.hair,
+        "a hover only previews"
+    );
+    pointer(&mut app, WorkshopPointerEvent::RowClick(boxer));
+    assert_eq!(riding(&app).character.hair, boxer as u8);
+    // The hair tie: none of its own first (the hair's colour, darker).
+    open_slot(&mut app, "Hair tie");
+    let p = view(&app).picker.expect("the hair ties");
+    assert_eq!(p.rows.len(), HAIR_TIES.len());
+    let pink = HAIR_TIES.iter().position(|(n, _)| *n == "Pink").unwrap();
+    pointer(&mut app, WorkshopPointerEvent::Row(pink));
+    assert_eq!(riding(&app).character.hair_tie, 0, "a hover only previews");
+    pointer(&mut app, WorkshopPointerEvent::RowClick(pink));
+    assert_eq!(riding(&app).character.hair_tie, pink as u8);
+    // The fringe: off, then on by a press.
+    open_slot(&mut app, "Fringe");
+    let p = view(&app).picker.expect("the fringe's tiles");
+    assert_eq!(p.rows.len(), 2);
+    pointer(&mut app, WorkshopPointerEvent::Row(1));
+    assert!(!riding(&app).character.fringe, "a hover only previews");
+    pointer(&mut app, WorkshopPointerEvent::RowClick(1));
+    let c = riding(&app).character;
+    assert!(c.fringe);
+    assert_eq!((c.hair, c.hair_tie), (boxer as u8, pink as u8));
+}

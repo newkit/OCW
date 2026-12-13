@@ -549,6 +549,8 @@ impl Workshop {
                         | C::FaceSlider
                         | C::Lips
                         | C::Eyeliner
+                        | C::Fringe
+                        | C::HairTie
                 )
             )
     }
@@ -2395,6 +2397,8 @@ pub(crate) mod tests {
                         | picker::CharSlot::FaceSlider
                         | picker::CharSlot::Lips
                         | picker::CharSlot::Eyeliner
+                        | picker::CharSlot::Fringe
+                        | picker::CharSlot::HairTie
                 )
             );
             assert_eq!(w.helmet_off(), bare, "{slot:?}");
@@ -2420,6 +2424,8 @@ pub(crate) mod tests {
                             | picker::CharSlot::FaceSlider
                             | picker::CharSlot::Lips
                             | picker::CharSlot::Eyeliner
+                            | picker::CharSlot::Fringe
+                            | picker::CharSlot::HairTie
                     )
             );
             assert!(

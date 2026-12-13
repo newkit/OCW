@@ -32,6 +32,8 @@ pub enum Tint {
     Eye,
     /// The eyeliner: the make-up's colour (4S F3).
     Liner,
+    /// The hair tie (4S F4): its chosen colour, or the hair's darker.
+    HairTie,
     /// The kit colours of the jersey designer (spec §14 Phase 8 T6; free):
     /// `KitDesign::{shorts, socks, shoes, gloves}`, the asset's colour
     /// when not chosen.
@@ -67,7 +69,7 @@ const fn slot(name: &'static str, tint: Tint, color: u32, metallic: f32, roughne
 }
 
 /// All slots.
-pub const ALL: [Slot; 123] = [
+pub const ALL: [Slot; 124] = [
     slot("frame", Tint::Frame, 0x1E1E22, 0.1, 0.32),
     slot("tyre", Tint::Fixed, 0x1A1A1A, 0.0, 0.85),
     slot("tyre_wall", Tint::Fixed, 0x8A6A45, 0.0, 0.8),
@@ -103,6 +105,8 @@ pub const ALL: [Slot; 123] = [
     // The eyeliner of the make-up (4S F3): the chosen colour, a little
     // sheen.
     slot("liner", Tint::Liner, 0x121014, 0.0, 0.35),
+    // The hair tie of the ponytails, braids and buns (4S F4).
+    slot("hair_tie", Tint::HairTie, 0x1A1614, 0.0, 0.55),
     // The round glasses' clear lenses (the renderer draws them see-through).
     slot("lens_clear", Tint::Fixed, 0xDDE8EE, 0.0, 0.06),
     // The kit's variants (spec 4C): aero socks, race shoes, overshoes,
@@ -292,6 +296,7 @@ mod tests {
             Tint::Lips,
             Tint::Eye,
             Tint::Liner,
+            Tint::HairTie,
             Tint::Shorts,
             Tint::Socks,
             Tint::Shoes,

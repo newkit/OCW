@@ -43,6 +43,7 @@ pub mod fetch;
 pub mod figure;
 pub mod glb;
 pub mod hair;
+pub mod hair_swing;
 pub mod helmet;
 pub mod hips;
 pub mod import;

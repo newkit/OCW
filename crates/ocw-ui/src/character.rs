@@ -229,6 +229,29 @@ pub fn command() -> Command {
                 })
                 .help("The eyeliner of the make-up (none, or its colour)"),
         )
+        .arg(
+            Arg::new("fringe")
+                .long("fringe")
+                .value_parser(["on", "off"])
+                .help("A fringe over the forehead, on any hair style"),
+        )
+        .arg(
+            Arg::new("hair_tie")
+                .long("hair-tie")
+                .value_name("COLOUR")
+                .value_parser(|s: &str| {
+                    ch::hair_tie_parse(s).ok_or_else(|| {
+                        format!(
+                            "no hair tie {s:?}: {}",
+                            (0..ch::HAIR_TIES.len() as u8)
+                                .map(ch::hair_tie_id)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    })
+                })
+                .help("The hair tie's colour (hair-colour: the hair's own, darker)"),
+        )
 }
 
 /// Applies the options to `c` for a rider of `weight_kg` and
@@ -303,6 +326,12 @@ pub fn apply(
     }
     if let Some(v) = m.get_one::<u8>("eyeliner") {
         c.eyeliner = *v;
+    }
+    if let Some(f) = m.get_one::<String>("fringe") {
+        c.fringe = f == "on";
+    }
+    if let Some(v) = m.get_one::<u8>("hair_tie") {
+        c.hair_tie = *v;
     }
     *c = c.validated();
     Ok(())
@@ -421,6 +450,7 @@ pub fn frames_the_face(page: sub::Page) -> bool {
         sub::Page::CharacterPick(a) => a.face(),
         sub::Page::CharacterFace
         | sub::Page::CharacterHair
+        | sub::Page::CharacterHairAge
         | sub::Page::CharacterFacialHair
         | sub::Page::CharacterMakeup => true,
         _ => false,
@@ -507,6 +537,7 @@ mod tests {
         for p in [
             sub::Page::CharacterFace,
             sub::Page::CharacterHair,
+            sub::Page::CharacterHairAge,
             sub::Page::CharacterFacialHair,
             sub::Page::CharacterMakeup,
         ] {
@@ -583,6 +614,26 @@ mod tests {
         assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (10, 0, 0));
         assert!(run(&mut c, "--face-slider 11", 75.0).is_err());
         assert!(run(&mut c, "--lips glitter", 75.0).is_err());
+        // The F4 styles, the fringe and the hair tie (4S F4).
+        run(
+            &mut c,
+            "--hair boxer-braids --fringe on --hair-tie pink",
+            75.0,
+        )
+        .unwrap();
+        assert_eq!(ch::HAIR_STYLES[c.hair as usize], "Boxer braids");
+        assert!(c.fringe);
+        assert_eq!(ch::HAIR_TIES[c.hair_tie as usize].0, "Pink");
+        run(
+            &mut c,
+            "--hair long-wavy --fringe off --hair-tie hair-colour",
+            75.0,
+        )
+        .unwrap();
+        assert_eq!(ch::HAIR_STYLES[c.hair as usize], "Long wavy");
+        assert_eq!((c.fringe, c.hair_tie), (false, 0));
+        assert!(run(&mut c, "--hair-tie glitter", 75.0).is_err());
+        assert!(run(&mut c, "--fringe maybe", 75.0).is_err());
         assert!(run(&mut c, "--age 90s", 75.0).is_err());
     }
 

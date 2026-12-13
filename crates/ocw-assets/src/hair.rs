@@ -77,7 +77,7 @@ pub enum Fit {
 
 /// The hair's pieces, one per style of `ocw_core::character::HAIR_STYLES`
 /// (none for *Bald*), in the styles' order.
-pub static PIECES: [&str; 20] = [
+pub static PIECES: [&str; 28] = [
     rider::opt::HAIR_CAP,
     rider::opt::HAIR_BUZZ,
     rider::opt::HAIR_LONG,
@@ -98,6 +98,14 @@ pub static PIECES: [&str; 20] = [
     rider::opt::HAIR_BUN_LOW,
     rider::opt::HAIR_LOCS,
     rider::opt::HAIR_ROWS,
+    rider::opt::HAIR_FRENCH_BRAID,
+    rider::opt::HAIR_BOXER_BRAIDS,
+    rider::opt::HAIR_BUN_MESSY,
+    rider::opt::HAIR_BUN_BRAIDED,
+    rider::opt::HAIR_HALF_UP,
+    rider::opt::HAIR_BOB,
+    rider::opt::HAIR_BOB_LONG,
+    rider::opt::HAIR_LONG_WAVY,
 ];
 
 /// The piece of hair style `i` (`None`: bald).
@@ -105,8 +113,7 @@ pub fn piece(i: u8) -> Option<&'static str> {
     match i {
         5 => None,
         0..5 => Some(PIECES[i as usize]),
-        6..=20 => Some(PIECES[i as usize - 1]),
-        _ => Some(PIECES[0]),
+        _ => Some(*PIECES.get(i as usize - 1).unwrap_or(&PIECES[0])),
     }
 }
 
@@ -1225,7 +1232,7 @@ fn tie(s: &mut Shape, at: Vec3, axis: Vec3, r: f32) {
             a.any_orthonormal_vector()
         }
     };
-    const SEG: usize = 8;
+    const SEG: usize = 7;
     const SIDES: usize = 3;
     let mut verts = Vec::new();
     let mut colours = Vec::new();
@@ -1235,7 +1242,8 @@ fn tie(s: &mut Shape, at: Vec3, axis: Vec3, r: f32) {
         for k in 0..SIDES {
             let v = k as f32 / SIDES as f32 * 2.0 * PI;
             verts.push(at + e * (r + 0.0028 * v.cos()) + a * 0.0028 * v.sin());
-            colours.push(rgba(1.0, 0.3, 0.02, Texture::Straight));
+            let g = 0.78 + 0.22 * v.sin().max(0.0);
+            colours.push([g, g, g, 1.0]);
         }
     }
     let mut tris = Vec::new();
@@ -1258,7 +1266,11 @@ fn tie(s: &mut Shape, at: Vec3, axis: Vec3, r: f32) {
             t.swap(1, 2);
         }
     }
+    let from = s.positions.len();
     add(s, &verts, &tris, &colours);
+    // (Texture coordinates of its own, zero: a file's primitive without
+    // them comes back from Blender with them, 15F.)
+    s.uv_from(from, |_| [0.0, 0.0]);
 }
 
 // ---------------------------------------------------------------------
@@ -1488,12 +1500,16 @@ fn pixie(s: &mut Shape, fit: Fit) {
             * (1.0
                 - smooth((phd - hairline(thd) - 6.0 - 6.0 * smooth((-thd - 140.0) / 30.0)) / 6.0));
         let dense = natural(a.th, a.ph, 5.5).max(fringe);
+        // (4S F4: tapered close at the sides and the nape, textured
+        // and fuller on top, so it reads as a pixie and not a bowl.)
+        let b = bumps(a, 12.0, 17);
+        let t = top(a);
         V {
             dense,
-            lift: (0.0025 + 0.008 * top(a) + 0.004 * front(a) * top(a))
+            lift: (0.0021 + 0.009 * t * t + 0.004 * t * b + 0.004 * front(a) * t)
                 * k
                 * (1.0 - 0.5 * (1.0 - natural(a.th, a.ph, 5.5)) * fringe),
-            shade: 1.0,
+            shade: 0.86 + 0.14 * b,
             flow: flow_crown(a),
         }
     };
@@ -1518,6 +1534,7 @@ fn curtain(
     texture: Texture,
     curl: f32,
     seed: i32,
+    cut: Cut,
 ) {
     let head = Head::get();
     let skull = head.skull;
@@ -1526,7 +1543,9 @@ fn curtain(
     let cols: Vec<f32> = (0..=2 * n)
         .map(|i| (-reach + i as f32 * reach / n as f32).to_radians())
         .collect();
-    const ROWS_N: usize = 7;
+    // (4S F4: one row more than before, closer near the head, so the
+    // hair flares out from under the scalp without a step.)
+    const ROWS_N: usize = 8;
     let nx = cols.len();
     let ny = ROWS_N;
     // Horizontal rays from the vertical axis through the skull.
@@ -1581,12 +1600,13 @@ fn curtain(
         // comes from the sides' hair).
         let y_top = 0.028 - 0.04 * smooth((th.to_degrees().abs() - 75.0) / 35.0);
         // The ends: in locks of uneven length, shorter towards the face.
-        let ragged = if i % 2 == 0 { 0.012 } else { -0.008 } * (0.5 + hash(i as i32, seed, 5));
+        let ragged =
+            if i % 2 == 0 { 0.012 } else { -0.008 } * (0.5 + hash(i as i32, seed, 5)) * cut.ragged;
         let end = length * (1.0 - 0.22 * smooth((side - 0.55) / 0.45)) + ragged;
         let mut widest = 0.0f32;
         for j in 0..ny {
             let t = j as f32 / (ny - 1) as f32;
-            let y = y_top - (end + y_top) * t.powf(0.9);
+            let y = y_top - (end + y_top) * t.powf(1.15);
             let w = outline(th, y);
             widest = widest.max(w);
             let down = (y_top - y).max(0.0);
@@ -1608,12 +1628,19 @@ fn curtain(
             } else {
                 w + 0.45 * (widest - w)
             };
+            // The flare grows over the first rows (4S F4: no step below
+            // the scalp's edge).
+            let ease = smooth(t * 3.2);
+            // The waves (long wavy) and the turned-in ends (the bobs).
+            let wave = cut.wave * (down / 0.045 * 2.0 * PI).sin() * smooth(t * 2.5);
+            let turn = cut.turn_in * smooth((t - 0.55) / 0.45);
             let mut ro = hang
                 + lift * (0.62 + 0.25 * falling)
-                + out * falling
-                + 0.012 * round * falling * (1.0 - 0.5 * t)
+                + (out + 0.012 * round * (1.0 - 0.5 * t)) * falling * ease
                 + if fit == Fit::Bare { 0.06 } else { 0.015 } * down * down / length
-                + b * falling;
+                + (b + wave) * falling
+                - turn * falling;
+            ro = ro.max(w + thick + 0.002);
             if j == 0 {
                 // Under the scalp's shell (bare, over the ears' envelope,
                 // which the scalp's cells cut a little).
@@ -1630,7 +1657,12 @@ fn curtain(
             skin[k] = w;
             thick_v[k] = if j == ny - 1 { 0.0015 } else { thick };
             let flow = flow_fall(d);
-            let hollow = if curl > 0.0 { 0.3 * (1.0 - hb) } else { 0.0 };
+            let hollow = if curl > 0.0 { 0.3 * (1.0 - hb) } else { 0.0 }
+                + if cut.wave > 0.0 {
+                    0.12 * (0.5 - 0.5 * (down / 0.045 * 2.0 * PI).cos())
+                } else {
+                    0.0
+                };
             col_o[k] = rgba(1.0, 1.0 - 0.1 * t - hollow, flow, texture);
             col_i[k] = rgba(1.0, 0.55, flow, texture);
         }
@@ -1842,7 +1874,37 @@ fn long_scalp(s: &mut Shape, fit: Fit, texture: Texture, lift: f32, curl: f32, s
     scalp(s, &sc);
 }
 
-fn long_style(s: &mut Shape, fit: Fit, length: f32, texture: Texture, curl: f32, seed: i32) {
+/// How the long hair's ends are cut (4S F4): `ragged` the share of the
+/// uneven locks (1: as the long styles had them), `turn_in` how far the
+/// ends turn in towards the neck (m; the bobs), `wave` the waves' depth
+/// (m; long wavy).
+#[derive(Debug, Clone, Copy)]
+struct Cut {
+    ragged: f32,
+    turn_in: f32,
+    wave: f32,
+}
+
+impl Default for Cut {
+    fn default() -> Self {
+        Self {
+            ragged: 1.0,
+            turn_in: 0.0,
+            wave: 0.0,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn long_style(
+    s: &mut Shape,
+    fit: Fit,
+    length: f32,
+    texture: Texture,
+    curl: f32,
+    seed: i32,
+    cut: Cut,
+) {
     let lift = if fit == Fit::Bare { 0.011 } else { 0.007 } + curl;
     long_scalp(s, fit, texture, lift, curl, seed);
     let reach = if fit == Fit::Bare { 112.0 } else { 44.0 };
@@ -1858,7 +1920,7 @@ fn long_style(s: &mut Shape, fit: Fit, length: f32, texture: Texture, curl: f32,
     } else {
         curl * 0.5
     };
-    curtain(s, fit, length, reach, lift, out, texture, bulge, seed);
+    curtain(s, fit, length, reach, lift, out, texture, bulge, seed, cut);
 }
 
 /// Hair combed back to a tie at `tie` (from the skull's centre), pulled
@@ -1895,34 +1957,264 @@ fn scraped(s: &mut Shape, fit: Fit, tie: Vec3, texture: Texture, part: bool) {
     scalp(s, &sc);
 }
 
+/// What a style builds (4S F4): its shapes – the hair and the hair tie
+/// (paint slot `hair_tie`, the look's tie colour) – and the locks that
+/// hang free and swing as the rider pedals ([`Chain`]).
+pub struct Out {
+    pub parts: Parts,
+    chains: Vec<Hang>,
+}
+
+/// A lock that hangs free: its path (from the root down) and the
+/// vertices it was built with in each slot (`[hair, tie]`, from … to).
+struct Hang {
+    path: Vec<Vec3>,
+    from: [usize; 2],
+    to: [usize; 2],
+    reach: f32,
+}
+
+impl Out {
+    fn new() -> Self {
+        Self {
+            parts: Parts::new(),
+            chains: Vec::new(),
+        }
+    }
+
+    fn hair(&mut self) -> &mut Shape {
+        self.parts.slot("hair")
+    }
+
+    fn tie(&mut self) -> &mut Shape {
+        self.parts.slot(TIE_SLOT)
+    }
+
+    /// The vertices built so far in `[hair, tie]`.
+    fn mark(&mut self) -> [usize; 2] {
+        [self.hair().positions.len(), self.tie().positions.len()]
+    }
+
+    /// Everything built since `from` hangs free along `path` (from its
+    /// root down) and swings.
+    fn hang(&mut self, from: [usize; 2], path: Vec<Vec3>, reach: f32) {
+        let to = self.mark();
+        self.chains.push(Hang {
+            path,
+            from,
+            to,
+            reach,
+        });
+    }
+}
+
+/// The hair tie's paint slot (4S F4).
+pub const TIE_SLOT: &str = "hair_tie";
+
+/// The segments of a swinging lock (4S F4): joints at its root and at a
+/// third and two thirds of its length.
+pub const SWING_SEGMENTS: usize = 3;
+
+/// The share of a lock's length at its root that stays on the head (its
+/// tie and where it leaves the head); the first joint is there.
+pub const SWING_ROOT: f32 = 0.12;
+
+/// A lock that swings (4S F4): its joints (rest pose, model coordinates;
+/// the first at its root) and each segment's shapes, which turn about
+/// their joint – a short chain, each joint below the one before.
+#[derive(Debug, Clone)]
+pub struct Chain {
+    pub joints: [Vec3; SWING_SEGMENTS],
+    pub segments: Vec<Parts>,
+    /// The share of the swing's range (`crate::hair_swing`) this lock
+    /// turns (1: a tail at the middle; less for the braids at the sides,
+    /// beside the helmets' straps and the ears).
+    pub reach: f32,
+}
+
+/// A hair piece as the rider file holds it: what sits on the head and
+/// the chains that swing.
+#[derive(Debug, Clone)]
+pub struct Piece {
+    pub parts: Parts,
+    pub chains: Vec<Chain>,
+}
+
+/// The triangles `tris` (indices of triangles) of `s` as a shape of their
+/// own (the vertices they use, in order).
+fn sub_shape(s: &Shape, tris: &[usize]) -> Shape {
+    let mut map = vec![u32::MAX; s.positions.len()];
+    let mut out = Shape::default();
+    let colours = s.colours();
+    let uvs = s.uv_list();
+    let (mut cs, mut us) = (Vec::new(), Vec::new());
+    for t in tris {
+        for k in 0..3 {
+            let v = s.indices[t * 3 + k] as usize;
+            if map[v] == u32::MAX {
+                map[v] = out.positions.len() as u32;
+                out.positions.push(s.positions[v]);
+                out.normals.push(s.normals[v]);
+                cs.push(colours.get(v).copied().unwrap_or([1.0; 4]));
+                us.push(uvs.get(v).copied().unwrap_or([0.0; 2]));
+            }
+            out.indices.push(map[v]);
+        }
+    }
+    if !s.colors.is_empty() {
+        out.colors = cs;
+    }
+    if !s.uvs.is_empty() {
+        out.uvs = us;
+    }
+    out
+}
+
+/// Where along `path` (m from its start) the point nearest to `p` lies.
+fn along(path: &[Vec3], p: Vec3) -> f32 {
+    let mut best = (f32::MAX, 0.0f32);
+    let mut run = 0.0;
+    for w in path.windows(2) {
+        let d = w[1] - w[0];
+        let len = d.length().max(1e-9);
+        let u = ((p - w[0]).dot(d) / (len * len)).clamp(0.0, 1.0);
+        let dist = p.distance(w[0] + d * u);
+        if dist < best.0 {
+            best = (dist, run + u * len);
+        }
+        run += len;
+    }
+    best.1
+}
+
+/// The point `s` m along `path`.
+fn point_along(path: &[Vec3], s: f32) -> Vec3 {
+    let mut run = 0.0;
+    for w in path.windows(2) {
+        let len = w[0].distance(w[1]);
+        if run + len >= s {
+            return w[0] + (w[1] - w[0]) * ((s - run) / len.max(1e-9));
+        }
+        run += len;
+    }
+    path[path.len() - 1]
+}
+
+impl Out {
+    /// The piece: the chains' triangles moved to their segments (by
+    /// where along the lock each triangle's middle lies), the rest stays
+    /// on the head.
+    fn split(self) -> Piece {
+        let mut fixed = Parts::new();
+        let mut chains: Vec<Chain> = self
+            .chains
+            .iter()
+            .map(|h| {
+                let total: f32 = h.path.windows(2).map(|w| w[0].distance(w[1])).sum();
+                let start = total * SWING_ROOT;
+                Chain {
+                    joints: std::array::from_fn(|k| {
+                        point_along(
+                            &h.path,
+                            start + (total - start) * k as f32 / SWING_SEGMENTS as f32,
+                        )
+                    }),
+                    segments: vec![Parts::new(); SWING_SEGMENTS],
+                    reach: h.reach,
+                }
+            })
+            .collect();
+        for (slot, shape) in self.parts.shapes() {
+            let k = usize::from(slot == TIE_SLOT);
+            let mut keep = Vec::new();
+            let mut seg: Vec<Vec<Vec<usize>>> =
+                vec![vec![Vec::new(); SWING_SEGMENTS]; self.chains.len()];
+            for t in 0..shape.indices.len() / 3 {
+                let v = shape.indices[t * 3] as usize;
+                let c = self
+                    .chains
+                    .iter()
+                    .position(|h| (h.from[k]..h.to[k]).contains(&v));
+                // (The root of the lock, where it leaves the head and its
+                // tie, stays on the head.)
+                let at = c.and_then(|c| {
+                    let h = &self.chains[c];
+                    let mid = (0..3)
+                        .map(|j| shape.positions[shape.indices[t * 3 + j] as usize])
+                        .sum::<Vec3>()
+                        / 3.0;
+                    let total: f32 = h.path.windows(2).map(|w| w[0].distance(w[1])).sum();
+                    let s = along(&h.path, mid) / total.max(1e-6);
+                    (s >= SWING_ROOT).then(|| {
+                        let u = (s - SWING_ROOT) / (1.0 - SWING_ROOT);
+                        (
+                            c,
+                            ((u * SWING_SEGMENTS as f32) as usize).min(SWING_SEGMENTS - 1),
+                        )
+                    })
+                });
+                match at {
+                    None => keep.push(t),
+                    Some((c, i)) => seg[c][i].push(t),
+                }
+            }
+            *fixed.slot(slot) = sub_shape(shape, &keep);
+            for (c, segs) in seg.iter().enumerate() {
+                for (i, tris) in segs.iter().enumerate() {
+                    if !tris.is_empty() {
+                        *chains[c].segments[i].slot(slot) = sub_shape(shape, tris);
+                    }
+                }
+            }
+        }
+        Piece {
+            parts: fixed,
+            chains,
+        }
+    }
+}
+
 /// A ponytail from the tie at `tie_at` (from the skull's centre), out
-/// along `out` and falling `drop` (m).
-fn tail(s: &mut Shape, tie_at: Vec3, out: Vec3, drop: f32, girth: f32) {
-    let t0 = on_head(tie_at, 0.011);
+/// along `out` and falling `drop` (m); it swings (4S F4). Reworked in
+/// F4 so it reads as a ponytail: fuller from the tie, swelling and
+/// tapering to a soft point.
+fn tail(o: &mut Out, tie_at: Vec3, out: Vec3, drop: f32, girth: f32) {
+    let t0 = on_head(tie_at, 0.012);
     let out = out.normalize();
     let down = Vec3::new(0.0, -1.0, 0.18).normalize();
-    const N: usize = 10;
+    const N: usize = 11;
     let path: Vec<Vec3> = (0..N)
         .map(|k| {
             let u = k as f32 / (N - 1) as f32;
-            t0 - out * 0.006 + out * 0.04 * (1.0 - (1.0 - u).powi(3)) + down * drop * u.powf(1.35)
+            t0 - out * 0.006 + out * 0.045 * (1.0 - (1.0 - u).powi(3)) + down * drop * u.powf(1.3)
         })
         .collect();
     let radii: Vec<f32> = (0..N)
         .map(|k| {
             let u = k as f32 / (N - 1) as f32;
-            let swell = 1.0 + 0.55 * (u * PI * 1.1).sin().max(0.0);
-            girth * (0.55 + 0.3 * smooth(u * 4.0)) * swell * (1.0 - 0.85 * u.powf(2.2))
+            let swell = 1.0 + 0.7 * (u * PI * 1.05).sin().max(0.0);
+            girth * (0.4 + 0.45 * smooth(u * 4.0)) * swell * (1.0 - 0.88 * u.powf(2.0))
         })
         .collect();
-    lock(s, &path, &radii, 7, Texture::Straight, 0.0, None, |t| {
-        1.0 - 0.12 * t
-    });
-    tie(s, t0 + out * 0.003, out, girth * 0.6);
+    let from = o.mark();
+    lock(
+        o.hair(),
+        &path,
+        &radii,
+        8,
+        Texture::Straight,
+        0.0,
+        None,
+        |t| 1.0 - 0.12 * t,
+    );
+    o.hang(from, path, 1.0);
+    tie(o.tie(), t0 + out * 0.003, out, girth * 0.55);
 }
 
-/// A bun at `at` (from the skull's centre), its tie towards the head.
-fn bun(s: &mut Shape, centre: Vec3, toward: Vec3, r: Vec3) {
+/// A bun at `centre` (from the skull's centre), its tie towards the head
+/// (`toward`); `messy`: loose and uneven, `braided`: a plait wound round
+/// its base.
+fn bun(o: &mut Out, centre: Vec3, toward: Vec3, r: Vec3, messy: f32, braided: bool) {
     let c = on_head(centre, r.z * 1.05);
     // Wound round its axis (towards the head): the flow spirals.
     let axis = toward.normalize();
@@ -1930,27 +2222,33 @@ fn bun(s: &mut Shape, centre: Vec3, toward: Vec3, r: Vec3) {
     let e2 = axis.cross(e1);
     const SIDES: usize = 10;
     const BANDS: usize = 6;
+    let texture = if braided {
+        Texture::Braided
+    } else {
+        Texture::Straight
+    };
     let mut verts = vec![c - axis * r.z];
-    let mut colours = vec![rgba(1.0, 0.85, 0.02, Texture::Straight)];
+    let mut colours = vec![rgba(1.0, 0.85, 0.02, texture)];
     for b in 1..BANDS {
         let v = b as f32 / BANDS as f32 * PI;
         for i in 0..SIDES {
             let u = i as f32 / SIDES as f32 * 2.0 * PI;
             let e = e1 * u.cos() + e2 * u.sin();
-            let wob = 1.0 + 0.05 * ((u * 3.0 + v * 2.0).sin());
+            let lump = messy * (hash(i as i32, b as i32, 41) - 0.5);
+            let wob = 1.0 + 0.05 * ((u * 3.0 + v * 2.0).sin()) + lump;
             verts.push(c - axis * r.z * v.cos() + e * r.x * v.sin() * wob);
             let around = if u > PI { 2.0 * PI - u } else { u };
             colours.push(rgba(
                 1.0,
-                0.8 + 0.2 * v.sin(),
+                (0.8 + 0.2 * v.sin()) * (1.0 - 1.2 * lump.abs()),
                 0.02 + around * 0.02 + v * 0.03,
-                Texture::Straight,
+                texture,
             ));
         }
     }
     let back = verts.len() as u32;
     verts.push(c + axis * r.z);
-    colours.push(rgba(1.0, 0.6, 0.02, Texture::Straight));
+    colours.push(rgba(1.0, 0.6, 0.02, texture));
     let mut tris = Vec::new();
     for i in 0..SIDES as u32 {
         let n = SIDES as u32;
@@ -1970,16 +2268,59 @@ fn bun(s: &mut Shape, centre: Vec3, toward: Vec3, r: Vec3) {
             t.swap(1, 2);
         }
     }
-    add(s, &verts, &tris, &colours);
-    tie(s, c + axis * r.z * 0.75, axis, r.x * 0.5);
+    add(o.hair(), &verts, &tris, &colours);
+    if braided {
+        // A plait round the bun's base, where it meets the head.
+        let ring: Vec<Vec3> = (0..=14)
+            .map(|k| {
+                let u = k as f32 / 14.0 * 2.0 * PI * 0.93;
+                c - axis * r.z * 0.15 + (e1 * u.cos() + e2 * u.sin()) * r.x * 0.95
+            })
+            .collect();
+        let radii = vec![r.x * 0.26; ring.len()];
+        lock(
+            o.hair(),
+            &ring,
+            &radii,
+            5,
+            Texture::Braided,
+            0.45,
+            Some((0.02, 0.22)),
+            |_| 0.95,
+        );
+    }
+    if messy > 0.0 {
+        // Loose strands out of the bun.
+        for k in 0..3i32 {
+            let a = k as f32 * 2.1 + 0.4;
+            let dir = (e1 * a.cos() + e2 * a.sin()).normalize();
+            let start = c + dir * r.x * 0.8 - axis * r.z * 0.2;
+            let path = [
+                start,
+                start + dir * 0.012 - axis * 0.006,
+                start + dir * 0.022 + Vec3::new(0.0, -0.01, 0.0) - axis * 0.004,
+            ];
+            lock(
+                o.hair(),
+                &path,
+                &[0.004, 0.003, 0.0015],
+                4,
+                Texture::Straight,
+                0.0,
+                None,
+                |_| 0.9,
+            );
+        }
+    }
+    tie(o.tie(), c + axis * r.z * 0.75, axis, r.x * 0.5);
 }
 
 /// A plait from `from` to `to` (from the skull's centre), its end tied
-/// with a tuft.
-fn braid(s: &mut Shape, from: Vec3, to: Vec3, girth: f32) {
+/// with a tuft; it swings (4S F4). Reworked in F4: thicker, the plait's
+/// lobes deeper, so it reads as a braid and not as a cord.
+fn braid(o: &mut Out, from: Vec3, to: Vec3, girth: f32, sides: usize, n: usize, reach: f32) {
     let skull = rider::skull_centre();
     let (a, b) = (on_head(from, girth * 0.6), skull + to);
-    let n = 13;
     let path: Vec<Vec3> = (0..n)
         .map(|k| {
             let u = k as f32 / (n - 1) as f32;
@@ -1993,42 +2334,143 @@ fn braid(s: &mut Shape, from: Vec3, to: Vec3, girth: f32) {
             if k == n - 2 {
                 girth * 0.45
             } else {
-                girth * (1.0 - 0.45 * u)
+                girth * (1.0 - 0.4 * u)
             }
         })
         .collect();
+    let from = o.mark();
     lock(
-        s,
+        o.hair(),
         &path[..n - 1],
         &radii[..n - 1],
-        6,
+        sides,
         Texture::Braided,
         0.45,
-        Some((0.024, 0.16)),
+        Some((girth * 1.9, 0.26)),
         |_| 1.0,
     );
     // The tuft below the tie.
     let end = path[n - 2];
     let tuft = [end, end + (b - end) * 1.6];
     let dir = (tuft[1] - tuft[0]).normalize();
-    tie(s, end, dir, girth * 0.42);
+    tie(o.tie(), end, dir, girth * 0.42);
     lock(
-        s,
+        o.hair(),
         &[end - dir * 0.002, end + dir * 0.012, end + dir * 0.03],
         &[girth * 0.4, girth * 0.62, girth * 0.3],
-        5,
+        4,
         Texture::Straight,
         0.0,
         None,
         |_| 0.95,
     );
+    let mut chain = path[..n - 1].to_vec();
+    chain.push(end + dir * 0.03);
+    o.hang(from, chain, reach);
+}
+
+/// A plait lying on the scalp (4S F4: the French braid down the middle,
+/// the boxer braids either side): a strip of the scalp's grid along the
+/// plane `x = x0` (m from the middle) from the hairline over the crown
+/// to the nape, standing out as a ridge; under a helmet pressed under it
+/// as every scalp is.
+fn ridge(s: &mut Shape, fit: Fit, x0: f32, half: f32, height: f32) {
+    // Rows: degrees from the side axis (the pole at +x), around 90 ∓ the
+    // offset; columns round the side axis from the forehead over the top
+    // to the nape.
+    let r0 = (x0 / 0.078).clamp(-0.9, 0.9).acos().to_degrees();
+    let rows: Vec<f32> = (0..=4)
+        .map(|k| (r0 - half + k as f32 * half / 2.0).to_radians())
+        .collect();
+    // (Under a helmet only below its rim at the back, where it shows:
+    // over the crown the shell covers it and presses it flat.)
+    let (first, n, step) = if fit == Fit::Bare {
+        (-75.0, 15, 16.5)
+    } else {
+        (94.0, 6, 13.0)
+    };
+    let cols: Vec<f32> = (0..n)
+        .map(|k| (first + k as f32 * step).to_radians())
+        .collect();
+    let last = first + (n - 1) as f32 * step;
+    let frame = Frame {
+        pole: Vec3::X,
+        back: Vec3::Y,
+        side: Vec3::Z,
+    };
+    let style = move |a: At| {
+        let (cth, cph) = frame.angles(a.d);
+        let off = (cph.to_degrees() - r0).abs() / half;
+        let across = (1.0 - off * off).max(0.0);
+        // The plait's crossings along it.
+        let along = cth.to_degrees();
+        let lobe = 0.5 + 0.5 * (along / 7.0 * PI).cos() * (1.0 - 2.0 * f32::from(off > 0.5));
+        let ends = smooth((along - first) / 14.0) * smooth((last - along) / 14.0);
+        let dense = natural(a.th, a.ph, 4.0) * smooth(across * 2.2) * ends;
+        V {
+            dense,
+            lift: 0.003 + height * across.sqrt() * (0.8 + 0.2 * lobe),
+            shade: 0.8 + 0.2 * lobe,
+            flow: 0.02 + off * 0.03 + 0.5 * cth.abs() * 0.09,
+        }
+    };
+    let sc = Scalp {
+        frame,
+        cols,
+        rows,
+        ears: false,
+        wrap: false,
+        texture: Texture::Braided,
+        fit,
+        style: &style,
+    };
+    scalp(s, &sc);
+}
+
+/// Where the tails and braids come out under a helmet (4S F4): at the
+/// nape below every helmet's strap cradle (and the TT helmet's tail).
+const UNDER_TIE: Vec3 = Vec3::new(0.0, -0.088, 0.075);
+
+/// The share of the swing's range the braids at the sides use (beside
+/// the helmets' straps and the ears).
+const SIDE_REACH: f32 = 0.5;
+
+/// The share of the swing's range the locks of hair piece node `piece`
+/// (bare or under a helmet) use: [`Chain::reach`] by the node's name, for
+/// the renderer, which has only the nodes.
+pub fn swing_reach(piece: &str) -> f32 {
+    let base = piece.strip_suffix("_bare").unwrap_or(piece);
+    if base == rider::opt::HAIR_BRAIDS || base == rider::opt::HAIR_BOXER_BRAIDS {
+        SIDE_REACH
+    } else {
+        1.0
+    }
+}
+
+/// The bun under a helmet, low at the nape (half axes, m; as built since
+/// 4N *Hair*: it clears every helmet's cradle).
+const UNDER_BUN: Vec3 = Vec3::new(0.033, 0.028, 0.024);
+
+/// Hair combed back to a tie at `tie` (as [`scraped`]) with a messy
+/// lift: bumps over the scalp, loose at the hairline.
+fn scraped_messy(s: &mut Shape, fit: Fit, tie: Vec3) {
+    let style = move |a: At| {
+        let b = bumps(a, 11.0, 23);
+        V {
+            dense: natural(a.th, a.ph, 6.5),
+            lift: 0.0034 + 0.0035 * top(a) + 0.0035 * b,
+            shade: 0.82 + 0.18 * b,
+            flow: flow_to(a.d, tie),
+        }
+    };
+    scalp(s, &plain(fit, Texture::Wavy, &style));
 }
 
 /// Locs tied back at the nape: the scalp in ropes, seven locs from the
 /// tie, fanning out a little and of uneven length.
-fn locs(s: &mut Shape, fit: Fit) {
+fn locs(o: &mut Out, fit: Fit) {
     let tie_at = Vec3::new(0.0, -0.095, 0.075);
-    scraped(s, fit, tie_at, Texture::Locs, false);
+    scraped(o.hair(), fit, tie_at, Texture::Locs, false);
     let t0 = on_head(tie_at, 0.007);
     for k in 0..7i32 {
         let x = (k as f32 - 3.0) * 0.0045;
@@ -2047,12 +2489,12 @@ fn locs(s: &mut Shape, fit: Fit) {
             })
             .collect();
         let radii: Vec<f32> = (0..6).map(|j| 0.0058 - 0.0012 * j as f32 / 5.0).collect();
-        lock(s, &path, &radii, 5, Texture::Locs, 0.3, None, |t| {
+        lock(o.hair(), &path, &radii, 5, Texture::Locs, 0.3, None, |t| {
             0.92 + 0.08 * t
         });
     }
     tie(
-        s,
+        o.tie(),
         t0 + Vec3::new(0.0, 0.0, 0.004),
         Vec3::new(0.0, -0.4, 1.0),
         0.016,
@@ -2111,6 +2553,8 @@ pub struct Set {
     /// By [`PIECES`]: under a helmet, bare.
     pub under: Vec<Parts>,
     pub bare: Vec<Parts>,
+    /// The fringe (4S F4): under a helmet, bare.
+    pub fringe: [Parts; 2],
 }
 
 /// The pieces (built once per process).
@@ -2122,36 +2566,59 @@ pub fn set() -> &'static Set {
         Set {
             under: build(Fit::Helmet),
             bare: build(Fit::Bare),
+            fringe: [fringe_parts(Fit::Helmet), fringe_parts(Fit::Bare)],
         }
     })
 }
 
-/// The shapes of piece `k` ([`PIECES`]).
+/// The pieces split into what sits on the head and the chains that swing
+/// (4S F4; built once per process).
+pub fn pieces() -> &'static [Vec<Piece>; 2] {
+    static P: OnceLock<[Vec<Piece>; 2]> = OnceLock::new();
+    P.get_or_init(|| {
+        [Fit::Helmet, Fit::Bare].map(|fit| {
+            (0..PIECES.len())
+                .map(|k| style_out(k, fit).split())
+                .collect()
+        })
+    })
+}
+
+/// The shapes of piece `k` ([`PIECES`]), the swinging locks included.
 pub fn style_parts(k: usize, fit: Fit) -> Parts {
-    let mut p = Parts::new();
-    let s = p.slot("hair");
+    style_out(k, fit).parts
+}
+
+/// Piece `k` split for the rider file ([`Piece`]).
+pub fn style_piece(k: usize, fit: Fit) -> Piece {
+    style_out(k, fit).split()
+}
+
+/// What piece `k` ([`PIECES`]) builds.
+fn style_out(k: usize, fit: Fit) -> Out {
+    let mut o = Out::new();
     let bare_fit = fit == Fit::Bare;
+    let cut = Cut::default();
     match k {
-        0 => short(s, fit),
-        1 => buzz(s, fit),
-        2 => long_style(s, fit, 0.2, Texture::Straight, 0.0, 2),
+        0 => short(o.hair(), fit),
+        1 => buzz(o.hair(), fit),
+        2 => long_style(o.hair(), fit, 0.2, Texture::Straight, 0.0, 2, cut),
         3 => {
-            // High; under a helmet out through its rear opening.
-            // Under a helmet below the retention band and the TT
+            // High; under a helmet below the retention band and the TT
             // helmet's tail, at the nape.
             let at = if bare_fit {
                 Vec3::new(0.0, 0.035, 0.094)
             } else {
-                Vec3::new(0.0, -0.088, 0.075)
+                UNDER_TIE
             };
-            scraped(s, fit, at, Texture::Straight, false);
+            scraped(o.hair(), fit, at, Texture::Straight, false);
             // (Under a helmet out and down below the TT helmet's tail.)
             let out = if bare_fit {
-                Vec3::new(0.0, 0.25, 1.0)
+                Vec3::new(0.0, 0.3, 1.0)
             } else {
                 Vec3::new(0.0, -0.6, 1.0)
             };
-            tail(s, at, out, 0.15, 0.016);
+            tail(&mut o, at, out, 0.17, 0.022);
         }
         4 => {
             // On the crown; under a helmet worn low at the nape.
@@ -2161,51 +2628,64 @@ pub fn style_parts(k: usize, fit: Fit) -> Parts {
                 (Vec3::new(0.0, -0.098, 0.086), Vec3::new(0.0, 0.25, -1.0))
             };
             let tie_at = at - toward.normalize() * 0.02;
-            scraped(s, fit, tie_at, Texture::Straight, false);
+            scraped(o.hair(), fit, tie_at, Texture::Straight, false);
             if bare_fit {
                 bun(
-                    s,
+                    &mut o,
                     at + toward.normalize() * -0.008,
                     toward,
-                    Vec3::new(0.034, 0.03, 0.026),
+                    Vec3::new(0.039, 0.034, 0.029),
+                    0.0,
+                    false,
                 );
             } else {
-                bun(s, at, toward, Vec3::new(0.033, 0.028, 0.024));
+                bun(&mut o, at, toward, UNDER_BUN, 0.0, false);
             }
         }
-        5 => shaved(s, fit),
-        6 => crew_cut(s, fit),
-        7 => textured(s, fit),
-        8 => side_part(s, fit),
-        9 => curls(s, fit),
-        10 => afro(s, fit),
-        11 => pixie(s, fit),
-        12 => long_style(s, fit, 0.13, Texture::Straight, 0.0, 3),
-        13 => long_style(s, fit, 0.19, Texture::Curly, 0.005, 5),
+        5 => shaved(o.hair(), fit),
+        6 => crew_cut(o.hair(), fit),
+        7 => textured(o.hair(), fit),
+        8 => side_part(o.hair(), fit),
+        9 => curls(o.hair(), fit),
+        10 => afro(o.hair(), fit),
+        11 => pixie(o.hair(), fit),
+        12 => long_style(o.hair(), fit, 0.13, Texture::Straight, 0.0, 3, cut),
+        13 => long_style(o.hair(), fit, 0.19, Texture::Curly, 0.0075, 5, cut),
         14 => {
-            let at = Vec3::new(0.0, -0.088, 0.075);
-            scraped(s, fit, at, Texture::Straight, false);
-            tail(s, at, Vec3::new(0.0, -0.6, 1.0).normalize(), 0.15, 0.015);
+            scraped(o.hair(), fit, UNDER_TIE, Texture::Straight, false);
+            tail(
+                &mut o,
+                UNDER_TIE,
+                Vec3::new(0.0, -0.6, 1.0).normalize(),
+                0.17,
+                0.021,
+            );
         }
         15 => {
             let at = Vec3::new(0.0, -0.075, 0.084);
-            scraped(s, fit, at, Texture::Straight, false);
+            scraped(o.hair(), fit, at, Texture::Straight, false);
             braid(
-                s,
+                &mut o,
                 at + Vec3::new(0.0, -0.004, 0.008),
                 Vec3::new(0.0, -0.25, 0.1),
-                0.014,
+                0.019,
+                6,
+                13,
+                1.0,
             );
         }
         16 => {
             let at = Vec3::new(0.052, -0.07, 0.066);
-            scraped(s, fit, at, Texture::Straight, true);
+            scraped(o.hair(), fit, at, Texture::Straight, true);
             for side in [-1.0f32, 1.0] {
                 braid(
-                    s,
+                    &mut o,
                     Vec3::new(side * at.x, at.y, at.z + 0.006),
                     Vec3::new(side * 0.072, -0.235, 0.082),
-                    0.011,
+                    0.0155,
+                    6,
+                    if bare_fit { 13 } else { 12 },
+                    SIDE_REACH,
                 );
             }
         }
@@ -2213,17 +2693,236 @@ pub fn style_parts(k: usize, fit: Fit) -> Parts {
             let at = Vec3::new(0.0, -0.098, 0.086);
             let toward = Vec3::new(0.0, 0.25, -1.0);
             scraped(
-                s,
+                o.hair(),
                 fit,
                 at - toward.normalize() * 0.02,
                 Texture::Straight,
                 false,
             );
-            bun(s, at, toward, Vec3::new(0.033, 0.028, 0.024));
+            bun(&mut o, at, toward, UNDER_BUN, 0.0, false);
         }
-        18 => locs(s, fit),
-        _ => cornrows(s, fit),
+        18 => locs(&mut o, fit),
+        19 => cornrows(o.hair(), fit),
+        // 4S F4: the French braid – down the middle of the scalp, then
+        // hanging free from the nape.
+        20 => {
+            let at = Vec3::new(0.0, -0.082, 0.08);
+            scraped(o.hair(), fit, at, Texture::Straight, false);
+            ridge(o.hair(), fit, 0.0, 13.0, 0.006);
+            braid(
+                &mut o,
+                at + Vec3::new(0.0, -0.004, 0.006),
+                Vec3::new(0.0, -0.24, 0.1),
+                0.017,
+                6,
+                13,
+                1.0,
+            );
+        }
+        // Two boxer braids, close to the head either side of a parting,
+        // hanging free from the nape.
+        21 => {
+            let at = Vec3::new(0.036, -0.084, 0.074);
+            // (Under a helmet the parting is under the shell: none.)
+            scraped(o.hair(), fit, at, Texture::Straight, bare_fit);
+            for side in [-1.0f32, 1.0] {
+                ridge(o.hair(), fit, side * 0.03, 11.0, 0.0055);
+                braid(
+                    &mut o,
+                    Vec3::new(side * at.x, at.y, at.z + 0.004),
+                    Vec3::new(side * 0.05, -0.23, 0.092),
+                    0.0145,
+                    if bare_fit { 6 } else { 5 },
+                    11,
+                    SIDE_REACH,
+                );
+            }
+        }
+        // A messy bun: high bare, at the nape under a helmet.
+        22 => {
+            let (at, toward) = if bare_fit {
+                (Vec3::new(0.0, 0.07, 0.09), Vec3::new(0.0, -0.6, -0.8))
+            } else {
+                (Vec3::new(0.0, -0.098, 0.086), Vec3::new(0.0, 0.25, -1.0))
+            };
+            scraped_messy(o.hair(), fit, at - toward.normalize() * 0.02);
+            let r = if bare_fit {
+                Vec3::new(0.041, 0.035, 0.03)
+            } else {
+                UNDER_BUN
+            };
+            bun(
+                &mut o,
+                at,
+                toward,
+                r,
+                if bare_fit { 0.16 } else { 0.08 },
+                false,
+            );
+        }
+        // A braided bun: a bun with a plait wound round it.
+        23 => {
+            let (at, toward) = if bare_fit {
+                (Vec3::new(0.0, 0.06, 0.094), Vec3::new(0.0, -0.55, -0.85))
+            } else {
+                (Vec3::new(0.0, -0.098, 0.086), Vec3::new(0.0, 0.25, -1.0))
+            };
+            scraped(
+                o.hair(),
+                fit,
+                at - toward.normalize() * 0.02,
+                Texture::Straight,
+                false,
+            );
+            let r = if bare_fit {
+                Vec3::new(0.038, 0.033, 0.028)
+            } else {
+                UNDER_BUN * 0.92
+            };
+            bun(&mut o, at, toward, r, 0.0, true);
+        }
+        // Half-up: long hair, the top part tied at the back of the head.
+        24 => {
+            long_style(o.hair(), fit, 0.17, Texture::Straight, 0.0, 7, cut);
+            let (at, out) = if bare_fit {
+                (Vec3::new(0.0, 0.0, 0.1), Vec3::new(0.0, -0.2, 1.0))
+            } else {
+                (Vec3::new(0.0, -0.075, 0.086), Vec3::new(0.0, -0.5, 1.0))
+            };
+            let t0 = on_head(at, if bare_fit { 0.016 } else { 0.012 });
+            let dir = out.normalize();
+            let path = [
+                t0 - dir * 0.004,
+                t0 + dir * 0.01 + Vec3::new(0.0, -0.012, 0.0),
+                t0 + dir * 0.016 + Vec3::new(0.0, -0.04, 0.0),
+                t0 + dir * 0.014 + Vec3::new(0.0, -0.065, 0.0),
+            ];
+            lock(
+                o.hair(),
+                &path,
+                &[0.009, 0.011, 0.008, 0.003],
+                6,
+                Texture::Straight,
+                0.0,
+                None,
+                |t| 1.0 - 0.1 * t,
+            );
+            tie(o.tie(), t0, dir, 0.007);
+        }
+        // Bob: chin length, the ends turned in, an even cut.
+        25 => long_style(
+            o.hair(),
+            fit,
+            0.095,
+            Texture::Straight,
+            0.0,
+            9,
+            Cut {
+                ragged: 0.25,
+                turn_in: 0.009,
+                wave: 0.0,
+            },
+        ),
+        // Long bob: to the neck, the ends turned in.
+        26 => long_style(
+            o.hair(),
+            fit,
+            0.145,
+            Texture::Straight,
+            0.0,
+            11,
+            Cut {
+                ragged: 0.35,
+                turn_in: 0.007,
+                wave: 0.0,
+            },
+        ),
+        // Long wavy: long hair in soft waves.
+        _ => long_style(
+            o.hair(),
+            fit,
+            0.2,
+            Texture::Wavy,
+            0.0,
+            13,
+            Cut {
+                ragged: 0.8,
+                turn_in: 0.0,
+                wave: 0.0045,
+            },
+        ),
     }
+    o
+}
+
+/// The fringe (4S F4: a fringe as an extra on any style): hair from
+/// behind the front hairline combed forward onto the forehead, cut
+/// straight a finger's breadth above the brows; its top thins away under
+/// the style's own hair. Under a helmet it is pressed under the shell
+/// and the band like every scalp and falls from under the brim.
+pub fn fringe_parts(fit: Fit) -> Parts {
+    let mut p = Parts::new();
+    // (Under a helmet a little fuller: the coarser grid stays off the
+    // brows and the temples.)
+    let k = if fit == Fit::Bare { 1.2 } else { 1.6 };
+    let style = move |a: At| {
+        let thd = a.th.to_degrees();
+        let phd = a.ph.to_degrees();
+        // Across the forehead between the temples (azimuth 180 the
+        // middle), from 14° behind the hairline to 22° in front of it.
+        // (Under a helmet narrower: it falls from under the brim.)
+        let across = if fit == Fit::Bare {
+            smooth((thd.abs() - 124.0) / 18.0)
+        } else {
+            smooth((thd.abs() - 141.0) / 14.0)
+        };
+        let line = hairline(thd);
+        // (Under a helmet only what falls from under the brim.)
+        let behind = if fit == Fit::Bare {
+            smooth((phd - (line - 16.0)) / 6.0)
+        } else {
+            smooth((phd - 69.0) / 6.0)
+        };
+        // The cut: straight across, a little lower in the middle.
+        let cut = line + 18.0 + 3.0 * smooth((thd.abs() - 150.0) / 30.0);
+        let ends = 1.0 - smooth((phd - cut) / 4.0);
+        let b = bumps(a, 6.0, 31);
+        V {
+            dense: across * behind * ends,
+            lift: (0.0045 + 0.002 * b) * k * (0.6 + 0.4 * smooth((phd - line + 4.0) / 8.0)),
+            shade: 0.88 + 0.12 * b,
+            // Combed forward: lines down the forehead.
+            flow: 0.02 + (thd.abs() - 128.0).max(0.0).to_radians() * 0.09,
+        }
+    };
+    // (Under a helmet a coarser grid: the fringe falls from under the
+    // brim, and with the heaviest piece and helmet the rider keeps its
+    // budget, `rider_split::FRINGE_UNDER_BUDGET`.)
+    let (rows, cols): (&[f32], &[f32]) = if fit == Fit::Bare {
+        (
+            &[54.0, 62.0, 69.0, 76.0, 83.0, 90.0, 96.0, 102.0],
+            &[
+                118.0, 128.0, 138.0, 148.0, 158.0, 169.0, 180.0, -169.0, -158.0, -148.0, -138.0,
+                -128.0, -118.0,
+            ],
+        )
+    } else {
+        (
+            &[68.0, 77.0, 85.0, 93.0, 102.0],
+            &[
+                140.0, 150.0, 160.0, 170.0, 180.0, -170.0, -160.0, -150.0, -140.0,
+            ],
+        )
+    };
+    let rows: Vec<f32> = rows.iter().map(|r| r.to_radians()).collect();
+    let cols: Vec<f32> = cols.iter().map(|c| c.to_radians()).collect();
+    let sc = Scalp {
+        cols,
+        rows,
+        wrap: false,
+        ..plain(fit, Texture::Straight, &style)
+    };
+    scalp(p.slot("hair"), &sc);
     p
 }
 
@@ -2249,6 +2948,22 @@ mod tests {
 
     fn shape(p: &Parts) -> &Shape {
         p.shapes().find(|(s, _)| *s == "hair").expect("hair").1
+    }
+
+    /// Every piece worn with `fit` and its name, the fringe last (4S F4).
+    fn named(fit: Fit) -> Vec<(&'static str, &'static Parts)> {
+        let s = set();
+        let (list, fringe) = if fit == Fit::Helmet {
+            (&s.under, &s.fringe[0])
+        } else {
+            (&s.bare, &s.fringe[1])
+        };
+        PIECES
+            .iter()
+            .copied()
+            .zip(list.iter())
+            .chain([(rider::opt::HAIR_FRINGE, fringe)])
+            .collect()
     }
 
     /// Every piece the same, bit for bit, built twice; every number
@@ -2281,7 +2996,7 @@ mod tests {
     #[test]
     fn the_curtains_face_their_way_on_every_platform() {
         for fit in [Fit::Helmet, Fit::Bare] {
-            for k in [2, 12, 13] {
+            for k in [2, 12, 13, 24, 25, 26, 27] {
                 let p = style_parts(k, fit);
                 let s = shape(&p);
                 assert!(!s.indices.is_empty(), "{}", PIECES[k]);
@@ -2308,30 +3023,53 @@ mod tests {
         assert!(n(a[0]).dot(out) > 0.0 && n(b[0]).dot(out) > 0.0);
     }
 
-    /// Every piece in its file's budget (`rider_split::HAIR_BUDGET`).
+    /// Every piece in its file's budget (`rider_split::HAIR_BUDGET` bare,
+    /// `HAIR_UNDER_BUDGET` under a helmet, 4S F4), the fringe in its own;
+    /// the split pieces keep every triangle.
     #[test]
     fn every_piece_keeps_its_budget() {
-        for (name, set) in [("under", &set().under), ("bare", &set().bare)] {
-            for (k, p) in set.iter().enumerate() {
+        use crate::rider_split::{
+            FRINGE_BUDGET, FRINGE_UNDER_BUDGET, HAIR_BUDGET, HAIR_UNDER_BUDGET,
+        };
+        let mut over = Vec::new();
+        for (fit, cap, fringe_cap) in [
+            (Fit::Helmet, HAIR_UNDER_BUDGET, FRINGE_UNDER_BUDGET),
+            (Fit::Bare, HAIR_BUDGET, FRINGE_BUDGET),
+        ] {
+            for (k, (name, p)) in named(fit).into_iter().enumerate() {
                 let t = p.triangles();
-                eprintln!("{} {name}: {t}", PIECES[k]);
-                assert!(
-                    (100..=crate::rider_split::HAIR_BUDGET).contains(&t),
-                    "{} {name}: {t}",
-                    PIECES[k]
-                );
+                eprintln!("{name} {fit:?}: {t}");
+                if name == rider::opt::HAIR_FRINGE {
+                    if !(20..=fringe_cap).contains(&t) {
+                        over.push(format!("{name} {fit:?}: {t}"));
+                    }
+                    continue;
+                }
+                if !(100..=cap).contains(&t) {
+                    over.push(format!("{name} {fit:?}: {t}"));
+                }
+                let piece = &pieces()[usize::from(fit == Fit::Bare)][k];
+                let split = piece.parts.triangles()
+                    + piece
+                        .chains
+                        .iter()
+                        .flat_map(|c| &c.segments)
+                        .map(Parts::triangles)
+                        .sum::<usize>();
+                assert_eq!(split, t, "{name} {fit:?}");
             }
         }
+        assert!(over.is_empty(), "{over:#?}");
     }
 
     /// No clipping under a helmet: no edge of any piece crosses any of
     /// the four helmets' shells, retention bands or straps (one piece is
-    /// worn under each).
+    /// worn under each) – the fringe included, and the hair ties (4S F4).
     #[test]
     fn no_hair_through_any_helmet() {
         let h = Helmets::get();
         let mut clips = Vec::new();
-        for (k, p) in set().under.iter().enumerate() {
+        for (name, p) in named(Fit::Helmet) {
             let s = shape(p);
             // (Where the hair has thinned out the shell lies on the skin:
             // a helmet part that dips into the skin – the retention
@@ -2354,14 +3092,107 @@ mod tests {
                 .collect();
             if !hits.is_empty() {
                 clips.push(format!(
-                    "{}: {} edges, at {:?}",
-                    PIECES[k],
+                    "{name}: {} edges, at {:?}",
                     hits.len(),
                     &hits[..hits.len().min(4)]
                 ));
             }
         }
+        for (name, p) in named(Fit::Helmet) {
+            for (slot, s) in p.shapes().filter(|(s, _)| *s == TIE_SLOT) {
+                let n = s
+                    .indices
+                    .chunks(3)
+                    .flat_map(|t| [(t[0], t[1]), (t[1], t[2])])
+                    .filter(|(a, b)| h.crossed(s.positions[*a as usize], s.positions[*b as usize]))
+                    .count();
+                if n > 0 {
+                    clips.push(format!("{name} {slot}: {n} edges"));
+                }
+            }
+        }
         assert!(clips.is_empty(), "{clips:#?}");
+    }
+
+    /// Where segment `j` of `chain` is with the joints turned `a` (each
+    /// relative to the one above).
+    fn swung(chain: &Chain, a: &[glam::Vec2; SWING_SEGMENTS], j: usize, v: Vec3) -> Vec3 {
+        let mut p = v;
+        for k in (0..=j).rev() {
+            let r = crate::hair_swing::rotation(a[k]);
+            p = chain.joints[k] + r * (p - chain.joints[k]);
+        }
+        p
+    }
+
+    /// The ponytails and braids swing (4S F4): exactly the styles that
+    /// `ocw_core::character::hair_swings` names have chains, under a
+    /// helmet and bare, each with its joints going down the lock; at
+    /// every corner of the swing's range (`hair_swing::corners`: the
+    /// whole lock at its limits back, forward and to both sides) no edge
+    /// of a swung segment – hair or tie – crosses any of the four
+    /// helmets, none passes into the head, and the lock stays behind the
+    /// neck's middle (it never swings into the rider's neck or back).
+    #[test]
+    fn the_swinging_locks_stay_clear_of_the_helmets_and_the_head() {
+        let h = Helmets::get();
+        let head = Head::get();
+        let mut bad = Vec::new();
+        for (fi, fit) in [Fit::Helmet, Fit::Bare].into_iter().enumerate() {
+            for (k, name) in PIECES.iter().enumerate() {
+                let style = if k < 5 { k as u8 } else { k as u8 + 1 };
+                let piece = &pieces()[fi][k];
+                assert_eq!(
+                    !piece.chains.is_empty(),
+                    ocw_core::character::hair_swings(style),
+                    "{name} {fit:?}"
+                );
+                for chain in &piece.chains {
+                    assert!(
+                        chain.joints.windows(2).all(|w| w[1].y < w[0].y),
+                        "{name}: the joints go down the lock"
+                    );
+                    assert!(chain.segments.iter().all(|s| s.triangles() > 0), "{name}");
+                    assert!(chain.reach > 0.0 && chain.reach <= 1.0);
+                    assert_eq!(chain.reach, swing_reach(name), "{name}");
+                    for a in crate::hair_swing::corners() {
+                        let a = a.map(|x| x * chain.reach);
+                        for (j, seg) in chain.segments.iter().enumerate() {
+                            for (slot, s) in seg.shapes() {
+                                let at: Vec<Vec3> = s
+                                    .positions
+                                    .iter()
+                                    .map(|v| swung(chain, &a, j, *v))
+                                    .collect();
+                                for t in s.indices.chunks(3) {
+                                    for (x, y) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                                        let (p, q) = (at[x as usize], at[y as usize]);
+                                        if fit == Fit::Helmet && h.crossed(p, q) {
+                                            bad.push(format!("{name} {slot} at {a:?}: helmet"));
+                                        }
+                                    }
+                                }
+                                for p in &at {
+                                    let q = *p - head.skull;
+                                    if q.y > -0.075 && q.length() < head.mesh(q.normalize(), true) {
+                                        bad.push(format!(
+                                            "{name} {fit:?} {slot} at {a:?}: in the head"
+                                        ));
+                                    }
+                                    if q.y < -0.06 && q.z < 0.02 {
+                                        bad.push(format!(
+                                            "{name} {fit:?} {slot} at {a:?}: at the neck {q}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bad.dedup();
+        assert!(bad.is_empty(), "{:#?}", &bad[..bad.len().min(12)]);
     }
 
     /// Where a piece has hair (density over a third at both ends of an
@@ -2383,8 +3214,8 @@ mod tests {
         // where the nape's hair lies on it in the rest pose says little.)
         let crosses = |a: Vec3, b: Vec3, _full: bool| through(&head.own, a, b);
         let mut bad = Vec::new();
-        for (fit, set) in [("under", &set().under), ("bare", &set().bare)] {
-            for (k, p) in set.iter().enumerate() {
+        for fit in [Fit::Helmet, Fit::Bare] {
+            for (name, p) in named(fit) {
                 let s = shape(p);
                 let dense = |i: u32| s.colors[i as usize][0] > 0.33;
                 let mut n = 0;
@@ -2418,8 +3249,7 @@ mod tests {
                 let under = unders.len();
                 if n + under > 0 {
                     bad.push(format!(
-                        "{} {fit}: {n} edges through the skin {:?}, {under} dense vertices under it {:?}",
-                        PIECES[k],
+                        "{name} {fit:?}: {n} edges through the skin {:?}, {under} dense vertices under it {:?}",
                         &at[..at.len().min(3)],
                         &unders[..under.min(3)]
                     ));
@@ -2436,8 +3266,8 @@ mod tests {
     #[test]
     fn the_hairline_fades_into_the_skin() {
         let head = Head::get();
-        for (fit, set) in [("under", &set().under), ("bare", &set().bare)] {
-            for (k, p) in set.iter().enumerate() {
+        for fit in [Fit::Helmet, Fit::Bare] {
+            for (name, p) in named(fit) {
                 let s = shape(p);
                 // (Welded by position: the ends of the long hair join its
                 // surfaces with vertices of their own.)
@@ -2463,11 +3293,7 @@ mod tests {
                     .filter(|(_, n)| **n == 1)
                     .flat_map(|((a, b), _)| [*a, *b])
                     .collect();
-                assert!(
-                    !open.is_empty() || PIECES[k] == rider::opt::HAIR_ROWS,
-                    "{}",
-                    PIECES[k]
-                );
+                assert!(!open.is_empty() || name == rider::opt::HAIR_ROWS, "{name}");
                 // The dense triangles' reach along rays from the skull.
                 let dense_tris: Vec<[Vec3; 3]> = s
                     .indices
@@ -2484,8 +3310,7 @@ mod tests {
                             .min(head.mesh(q.normalize(), true));
                         assert!(
                             q.length() < skin + 0.0006,
-                            "{} {fit}: a bare edge {:.1} mm over the skin at {q}",
-                            PIECES[k],
+                            "{name} {fit:?}: a bare edge {:.1} mm over the skin at {q}",
                             (q.length() - skin) * 1e3
                         );
                     } else {
@@ -2493,7 +3318,7 @@ mod tests {
                         let covered = dense_tris.iter().any(|t| {
                             ray_triangle(head.skull, d, t).is_some_and(|r| r > q.length() + 1e-4)
                         });
-                        assert!(covered, "{} {fit}: an open dense edge at {q}", PIECES[k]);
+                        assert!(covered, "{name} {fit:?}: an open dense edge at {q}");
                     }
                 }
             }
@@ -2632,7 +3457,7 @@ pub mod far {
 
     /// Each piece's old shapes and how much fuller each is bare (the old
     /// bare-head scale about the skull's centre).
-    pub const PIECES: [&[(&str, f32)]; 20] = [
+    pub const PIECES: [&[(&str, f32)]; 28] = [
         &[("cap", 1.08)],
         &[("buzz", 1.02)],
         &[("cap", 1.08), ("long", 1.05)],
@@ -2653,7 +3478,28 @@ pub mod far {
         &[("cap", 1.08), ("bun_low", 1.04)],
         &[("cap", 1.08), ("locs", 1.07)],
         &[("buzz", 1.02), ("rows", 1.02)],
+        // 4S F4: the French braid, the boxer braids, the messy and the
+        // braided bun, half-up, bob, long bob, long wavy.
+        &[("cap", 1.08), ("braid", 1.03)],
+        &[("cap", 1.08), ("braids", 1.03)],
+        &[("cap", 1.08), ("bun", 1.06)],
+        &[("cap", 1.08), ("bun", 1.04)],
+        &[("cap", 1.08), ("mid", 1.08)],
+        &[("cap", 1.08), ("mid", 1.0)],
+        &[("cap", 1.08), ("mid", 1.06)],
+        &[("cap", 1.08), ("long", 1.07)],
     ];
+
+    /// The fringe's far shape (4S F4): the first generated fringe.
+    pub fn fringe(p: &mut Parts, skull: Vec3, detail: Detail, bare: bool) {
+        let from = p.slot("hair").positions.len();
+        shape(p, "fringe", skull, detail);
+        if bare {
+            for v in &mut p.slot("hair").positions[from..] {
+                *v = skull + (*v - skull) * 1.07;
+            }
+        }
+    }
 
     /// Piece `k`'s far shapes (`bare`: each old shape scaled as the old
     /// bare-head pieces were).

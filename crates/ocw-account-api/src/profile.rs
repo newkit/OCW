@@ -138,6 +138,13 @@ pub struct Rider {
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eyeliner: Option<String>,
+    /// A fringe over the forehead, on any hair style (4S F4); unset: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fringe: Option<bool>,
+    /// The hair tie's colour (4S F4): "black", "white", "red", "pink",
+    /// "blue", "green" or "yellow"; unset: the hair's own, darker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hair_tie: Option<String>,
 }
 
 impl Default for Rider {
@@ -192,6 +199,8 @@ impl Default for Rider {
             face_slider: None,
             lip_color: None,
             eyeliner: None,
+            fringe: None,
+            hair_tie: None,
         }
     }
 }
@@ -367,6 +376,12 @@ impl Rider {
                 .as_deref()
                 .and_then(|s| ch::makeup_parse(&ch::EYELINERS, s))
                 .unwrap_or(0),
+            fringe: self.fringe.unwrap_or(false),
+            hair_tie: self
+                .hair_tie
+                .as_deref()
+                .and_then(ch::hair_tie_parse)
+                .unwrap_or(0),
         }
         .with_height(self.height_cm)
     }
@@ -399,12 +414,16 @@ impl Rider {
         self.face_slider = (c.face_slider != ch::FACE_SLIDER_MALE).then_some(c.face_slider);
         self.lip_color = (c.lip_makeup != 0).then(|| ch::makeup_id(&ch::LIP_MAKEUP, c.lip_makeup));
         self.eyeliner = (c.eyeliner != 0).then(|| ch::makeup_id(&ch::EYELINERS, c.eyeliner));
+        // The fringe and the hair tie (4S F4): only when set.
+        self.fringe = c.fringe.then_some(true);
+        self.hair_tie = (c.hair_tie != 0).then(|| ch::hair_tie_id(c.hair_tie));
         // For older apps (N11).
         self.body_build = Some(c.shape.nearest_build().id().into());
         self.skin = Some(ocw_core::character::skin_to_legacy(c.skin));
         self.skin_tone = Some(c.skin);
         self.face = Some(c.legacy_face());
-        self.hair = Some(c.hair);
+        // (An app before 4S F4 draws the nearest of the styles it knows.)
+        self.hair = Some(ch::hair_fallback(c.hair));
         self.hair_color = Some(c.hair_colour.to_string());
         self.glasses = Some(c.glasses);
     }
@@ -554,6 +573,13 @@ impl Rider {
                 if field.as_deref() == Some("none") {
                     *field = None;
                 }
+            }
+            // The hair tie (4S F4); the hair's colour is the unset key.
+            check(&mut self.hair_tie, "hair tie", &|v| {
+                ch::hair_tie_parse(v).map(ch::hair_tie_id)
+            });
+            if self.hair_tie.as_deref() == Some(ch::hair_tie_id(0).as_str()) {
+                self.hair_tie = None;
             }
         }
         for (field, what) in [

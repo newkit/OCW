@@ -2936,6 +2936,16 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
                     .lip_colour(),
                 );
             }
+            // The hair tie's colours (4S F4; the first: the hair's own).
+            picker::Kind::Free(picker::Free::HairTie(i)) => {
+                row.swatch = Some(
+                    ocw_core::Character {
+                        hair_tie: i,
+                        ..ctx.character
+                    }
+                    .hair_tie_colour(),
+                );
+            }
             picker::Kind::Free(picker::Free::Eyeliner(i)) => {
                 let c = ocw_core::Character {
                     eyeliner: i,

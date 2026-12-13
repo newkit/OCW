@@ -375,6 +375,8 @@ pub struct AvatarColours {
     pub eye: Color,
     /// The eyeliner of the make-up (4S F3; its node is hidden without).
     pub liner: Color,
+    /// The hair tie (4S F4): its chosen colour, or the hair's darker.
+    pub hair_tie: Color,
     /// The glasses' lens (4C *Dressing room*, v7.96; `None`: the glasses'
     /// own) and whether it is a mirror lens.
     pub lens: Option<(Color, bool)>,
@@ -505,6 +507,7 @@ pub fn avatar_colours(id: RiderId, is_local: bool, look: Option<&RiderLook>) -> 
         liner: rgb(character
             .liner_colour()
             .unwrap_or(ocw_core::character::EYELINERS[0].1)),
+        hair_tie: rgb(character.hair_tie_colour()),
         lens: character
             .validated()
             .lens
@@ -543,6 +546,7 @@ pub fn tint_color(slot: &str, model_color: [f32; 4], colours: &AvatarColours) ->
         Tint::Lips => colours.lips,
         Tint::Eye => colours.eye,
         Tint::Liner => colours.liner,
+        Tint::HairTie => colours.hair_tie,
         Tint::FingerTip if colours.gloved_tips => colours.kit.gloves.unwrap_or(model),
         Tint::FingerTip => colours.skin,
     }
@@ -1137,6 +1141,19 @@ pub struct AvatarRig {
     lids: Vec<Entity>,
     blink_seed: u32,
     lids_closed: f32,
+    /// The swinging ponytails and braids of the hair shown (4S F4): per
+    /// lock its joints' entities, its reach and its spring; empty for the
+    /// ghost and the styles without a free lock.
+    locks: Vec<HairLock>,
+}
+
+/// One swinging lock of an avatar's hair (4S F4).
+struct HairLock {
+    joints: Vec<Entity>,
+    reach: f32,
+    swing: ocw_assets::hair_swing::Swing,
+    /// Whether the joints are turned now (a still lock is not written).
+    moving: bool,
 }
 
 impl AvatarRig {
@@ -1177,6 +1194,41 @@ impl AvatarRig {
     pub fn mouth_open(&self) -> f32 {
         self.mouth.open()
     }
+
+    /// The swinging locks' whole turns (back, side; rad) now (tests; 4S
+    /// F4): empty without a free lock.
+    pub fn hair_swing(&self) -> Vec<Vec2> {
+        self.locks
+            .iter()
+            .map(|l| l.swing.total() * l.reach)
+            .collect()
+    }
+}
+
+/// The swinging locks of the hair pieces shown in `model` (4S F4): the
+/// nodes not skipped (`rider_e` holds a placeholder for those).
+fn hair_locks(model: &Model, rider_e: &[Entity], seed: u32) -> Vec<HairLock> {
+    let mut out = Vec::new();
+    for (i, n) in model.nodes.iter().enumerate() {
+        if !n.name.starts_with("hair_") || rider_e[i] == Entity::PLACEHOLDER {
+            continue;
+        }
+        for chain in ocw_assets::rider::swing_chains(model, &n.name) {
+            let joints: Vec<Entity> = chain.iter().map(|j| rider_e[*j]).collect();
+            if joints.contains(&Entity::PLACEHOLDER) {
+                continue;
+            }
+            out.push(HairLock {
+                joints,
+                reach: ocw_assets::hair::swing_reach(&n.name),
+                swing: ocw_assets::hair_swing::Swing::new(
+                    seed.wrapping_mul(31).wrapping_add(out.len() as u32),
+                ),
+                moving: false,
+            });
+        }
+    }
+    out
 }
 
 /// A lamp's lens on a bike (the near model's `light_front` /
@@ -1522,6 +1574,11 @@ fn spawn_avatar(
         },
         blink_seed: ocw_assets::blink::seed(id.0),
         lids_closed: 0.0,
+        locks: if ghost {
+            Vec::new()
+        } else {
+            hair_locks(rider_model, &rider_e, id.0)
+        },
     };
     commands.entity(root).insert(rig);
     // The status signs (spec §2.6): worn at the head, the phone in the
@@ -1696,6 +1753,52 @@ pub(crate) fn animate(
                 for lid in &rig.lids {
                     if let Ok(mut t) = transforms.get_mut(*lid) {
                         t.rotation = turn;
+                    }
+                }
+            }
+        }
+        // The ponytails and braids (4S F4): they swing near the camera
+        // and keep the still pose beyond (and far away, in the lod1).
+        if !rig.locks.is_empty() {
+            // (No camera: posed as near, like the pose above.)
+            let distance = eye.map_or(0.0, |e| e.distance(at.translation()));
+            let near = !far && ocw_assets::hair_swing::active(distance);
+            let wind = if avatar.is_local {
+                view.weather.as_ref().and_then(|w| w.rider_wind)
+            } else {
+                None
+            };
+            let gust = view.weather.as_ref().map_or(0.0, |w| w.gust);
+            let swing_in = ocw_assets::hair_swing::Input {
+                dt,
+                // (Others send no cadence: pedalling at a usual 85 rpm.)
+                cadence_rpm: input
+                    .cadence_rpm
+                    .map_or(if input.power_w > 20.0 { 85.0 } else { 0.0 }, |c| c as f32),
+                // The airflow: the speed and the headwind.
+                speed_mps: (input.speed_mps as f32 + wind.map_or(0.0, |w| w.head_mps as f32))
+                    .max(0.0),
+                // From the rider's right blows the lock left (+).
+                wind_side_mps: -wind.map_or(0.0, |w| w.cross_mps as f32),
+                gust,
+                gravity: Vec3::NEG_Y,
+                time_s: time_s as f32,
+            };
+            for lock in &mut rig.locks {
+                let turns = if near {
+                    lock.swing.step(&swing_in);
+                    lock.moving = true;
+                    lock.swing.rotations_at(lock.reach)
+                } else if lock.moving {
+                    lock.swing.rest();
+                    lock.moving = false;
+                    ocw_assets::hair_swing::still()
+                } else {
+                    continue;
+                };
+                for (e, q) in lock.joints.iter().zip(turns) {
+                    if let Ok(mut t) = transforms.get_mut(*e) {
+                        t.rotation = q;
                     }
                 }
             }
@@ -2657,6 +2760,85 @@ mod tests {
         let level = (params.crank - std::f32::consts::FRAC_PI_2).abs() < 0.01
             || (params.crank - 3.0 * std::f32::consts::FRAC_PI_2).abs() < 0.01;
         assert!(level, "crank {}", params.crank);
+    }
+
+    /// The ponytails and braids swing (spec 14 Phase 4, 4S F4): a riding
+    /// rider's ponytail and two braids turn their joints, within the
+    /// swing's limits; short hair has no lock; far from the camera (beyond
+    /// 25 m) every lock is back in the still pose and stays there.
+    #[test]
+    fn the_ponytails_and_braids_swing_near_and_rest_far() {
+        use ocw_assets::hair_swing::{MAX_BACK, MAX_FORWARD, MAX_SIDE};
+        let mut view = view(vec![[0.0, 0.0, 0.0], [0.0, 0.0, -500.0]]);
+        let looks = [3u8, 17, 0];
+        for (k, hair) in looks.iter().enumerate() {
+            let mut r = rider(k as u32 + 1, ProfileId::Road, false);
+            r.power_w = 250.0;
+            r.state.speed = 9.0;
+            r.look = Some(RiderLook {
+                character: ocw_core::Character {
+                    hair: *hair,
+                    base: ocw_core::BaseBody::B,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            view.riders.push(r);
+        }
+        let mut app = app(view);
+        let ents = |app: &App| app.world().resource::<RiderEntities>().0.clone();
+        let mut most = [0.0f32; 3];
+        for _ in 0..120 {
+            app.update();
+            let e = ents(&app);
+            for k in 0..3 {
+                let rig = app
+                    .world()
+                    .get::<AvatarRig>(e[&RiderId(k as u32 + 1)])
+                    .unwrap();
+                for t in rig.hair_swing() {
+                    assert!(t.x <= MAX_BACK + 1e-4 && t.x >= -MAX_FORWARD - 1e-4, "{t}");
+                    assert!(t.y.abs() <= MAX_SIDE + 1e-4, "{t}");
+                    most[k] = most[k].max(t.length());
+                }
+            }
+        }
+        let e = ents(&app);
+        let locks = |app: &App, id: u32| {
+            app.world()
+                .get::<AvatarRig>(e[&RiderId(id)])
+                .unwrap()
+                .locks
+                .iter()
+                .map(|l| l.joints.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(locks(&app, 1).len(), 1, "one ponytail");
+        assert_eq!(locks(&app, 2).len(), 2, "two braids");
+        assert!(locks(&app, 3).is_empty(), "short hair");
+        assert!(most[0] > 0.05 && most[1] > 0.02, "they swing: {most:?}");
+        let turned = |app: &App| {
+            locks(app, 1)
+                .iter()
+                .flatten()
+                .map(|j| app.world().get::<Transform>(*j).unwrap().rotation)
+                .any(|q| q.angle_between(Quat::IDENTITY) > 1e-3)
+        };
+        assert!(turned(&app));
+        // Far away: back to the still pose.
+        app.world_mut().spawn((
+            Transform::from_xyz(0.0, 0.0, 400.0),
+            GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 400.0)),
+            crate::camera::FollowCamera,
+        ));
+        for _ in 0..30 {
+            app.update();
+            let rig = app.world().get::<AvatarRig>(e[&RiderId(1)]).unwrap();
+            assert!(rig.hair_swing().iter().all(|t| *t == Vec2::ZERO) || !turned(&app));
+        }
+        assert!(!turned(&app), "the still pose far away");
+        let rig = app.world().get::<AvatarRig>(e[&RiderId(1)]).unwrap();
+        assert!(rig.hair_swing().iter().all(|t| *t == Vec2::ZERO));
     }
 
     /// The lips while heard speaking (spec 14 Phase 4 Q24 (a)): the lower

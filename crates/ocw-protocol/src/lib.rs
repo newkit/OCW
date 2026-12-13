@@ -131,6 +131,8 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             face_slider,
             lip_makeup,
             eyeliner,
+            fringe,
+            hair_tie,
         } = c;
         let ocw_core::KitDesign {
             second,
@@ -158,7 +160,12 @@ impl From<ocw_core::RiderLook> for v1::RiderLook {
             skin: Some(u32::from(ocw_core::character::skin_to_legacy(skin))),
             skin_tone: Some(u32::from(skin)),
             face: Some(u32::from(c.legacy_face())),
-            hair: Some(u32::from(hair)),
+            // An older app draws the nearest of the styles it knows (4S
+            // F4); the new style comes in `hair_style`.
+            hair: Some(u32::from(ocw_core::character::hair_fallback(hair))),
+            hair_style: (hair >= ocw_core::character::HAIR_F4_FIRST).then_some(u32::from(hair)),
+            fringe: fringe.then_some(true),
+            hair_tie: (hair_tie != 0).then_some(u32::from(hair_tie)),
             hair_rgb: Some(hair_colour.0),
             glasses: Some(u32::from(glasses)),
             eye_colour: (eyes != 0).then_some(u32::from(eyes)),
@@ -209,7 +216,8 @@ pub fn snapshot_look(l: &ocw_core::RiderLook) -> v1::RiderLook {
 /// N12): a larger one is replaced by the default look. 160 since the face
 /// slider and the make-up (4S F3: the fullest look 137 bytes; it was 128,
 /// which a server before F3 still applies – there only a look with nearly
-/// every field set falls back to the default).
+/// every field set falls back to the default); the hair style, fringe and
+/// tie of 4S F4 add up to 9 bytes (the fullest look 146).
 pub const MAX_LOOK_BYTES: usize = 160;
 
 /// A look a client sent (Hello, BikeChange), as the server takes it
@@ -267,7 +275,12 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
         // The face's shape (4N Q35): its own field; `face` (8) is the W4
         // face of the facial hair in every app's look.
         face: small(l.face_shape, d.face),
-        hair: small(l.hair, d.hair),
+        // The women's styles (4S F4) in their own field; an older app's
+        // look has only `hair`.
+        hair: match l.hair_style {
+            Some(h) if h < ocw_core::character::HAIR_STYLES.len() as u32 => h as u8,
+            _ => small(l.hair, d.hair),
+        },
         hair_colour: l.hair_rgb.map_or(d.hair_colour, ocw_core::Rgb::from_wire),
         greying: l.greying.unwrap_or(d.greying),
         moustache,
@@ -282,6 +295,9 @@ pub fn character(l: &v1::RiderLook) -> ocw_core::Character {
         face_slider: small(l.face_slider, d.face_slider),
         lip_makeup: small(l.lip_makeup, 0),
         eyeliner: small(l.eyeliner, 0),
+        // The fringe and the hair tie (4S F4): none, the hair's.
+        fringe: l.fringe.unwrap_or(false),
+        hair_tie: small(l.hair_tie, 0),
     }
     .validated()
 }
@@ -350,6 +366,9 @@ impl From<&v1::RiderLook> for ocw_core::RiderLook {
             face_slider: _,
             lip_makeup: _,
             eyeliner: _,
+            hair_style: _,
+            fringe: _,
+            hair_tie: _,
             // Read by `kit_design`:
             kit_second_rgb: _,
             kit_third_rgb: _,
@@ -2384,6 +2403,9 @@ mod tests {
         huge.face_slider = Some(u32::MAX);
         huge.lip_makeup = Some(u32::MAX);
         huge.eyeliner = Some(u32::MAX);
+        huge.hair_style = Some(u32::MAX);
+        huge.hair_tie = Some(u32::MAX);
+        huge.fringe = Some(true);
         for c in [
             &mut huge.kit_second_rgb,
             &mut huge.kit_third_rgb,
@@ -2914,6 +2936,57 @@ mod tests {
         assert_eq!(character(&odd).eyes, 0);
     }
 
+    /// The hair of 4S F4 crosses the wire: the women's styles in
+    /// `hair_style` (44) with the nearest older style in `hair` (10) for
+    /// older apps, which read that one; the older styles only in `hair`;
+    /// the fringe (45) and the hair tie (46) only when set; a look
+    /// without them (an older app) has no fringe and the hair's tie;
+    /// values past the lists read as the default.
+    #[test]
+    fn the_f4_hair_round_trips_and_older_apps_read_the_nearest_style() {
+        use ocw_core::character::{HAIR_F4_FIRST, HAIR_STYLES, HAIR_TIES, hair_fallback};
+        for hair in 0..HAIR_STYLES.len() as u8 {
+            for (fringe, tie) in [(false, 0u8), (true, 0), (false, 3), (true, 7)] {
+                let c = ocw_core::Character {
+                    hair,
+                    fringe,
+                    hair_tie: tie,
+                    ..Default::default()
+                };
+                let wire: v1::RiderLook = ocw_core::RiderLook {
+                    character: c,
+                    ..Default::default()
+                }
+                .into();
+                assert_eq!(wire.hair, Some(u32::from(hair_fallback(hair))));
+                assert!(wire.hair.unwrap() < u32::from(HAIR_F4_FIRST));
+                assert_eq!(
+                    wire.hair_style,
+                    (hair >= HAIR_F4_FIRST).then_some(u32::from(hair))
+                );
+                assert_eq!(wire.fringe, fringe.then_some(true));
+                assert_eq!(wire.hair_tie, (tie != 0).then_some(u32::from(tie)));
+                assert_eq!(character(&wire), c.validated(), "{hair}");
+                // What an app before F4 reads: the nearest style.
+                let older = v1::RiderLook {
+                    hair_style: None,
+                    fringe: None,
+                    hair_tie: None,
+                    ..wire
+                };
+                assert_eq!(character(&older).hair, hair_fallback(hair));
+            }
+        }
+        let odd = v1::RiderLook {
+            hair: Some(2),
+            hair_style: Some(99),
+            hair_tie: Some(HAIR_TIES.len() as u32),
+            ..Default::default()
+        };
+        let c = character(&odd);
+        assert_eq!((c.hair, c.fringe, c.hair_tie), (2, false, 0));
+    }
+
     /// The face's slider and the make-up (4S F3) cross the wire in
     /// `face_slider` (41), `lip_makeup` (42) and `eyeliner` (43), sent only
     /// when they differ from the default; every value round-trips with the
@@ -3138,7 +3211,7 @@ mod tests {
                 shape: ocw_core::BodyShape::Obese,
                 age: Age::Seventies,
                 skin: 15,
-                hair: 20,
+                hair: (ocw_core::character::HAIR_STYLES.len() - 1) as u8,
                 hair_colour: ocw_core::Rgb(0xFE_FE_FE),
                 greying: false,
                 moustache: 5,
@@ -3152,6 +3225,8 @@ mod tests {
                 face_slider: 0,
                 lip_makeup: ocw_core::character::LIP_MAKEUP.len() as u8,
                 eyeliner: ocw_core::character::EYELINERS.len() as u8,
+                fringe: true,
+                hair_tie: (ocw_core::character::HAIR_TIES.len() - 1) as u8,
             },
             design: ocw_core::KitDesign {
                 second: rgb,

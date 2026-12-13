@@ -24,6 +24,10 @@ pub const PAGES: [Page; 5] = [
     Page::CharacterMakeup,
 ];
 
+/// The editor's sub-pages under a category (4S F4: grey hair and the
+/// hairline under Hair).
+pub const SUB_PAGES: [Page; 1] = [Page::CharacterHairAge];
+
 /// A `character` line.
 fn line(args: &str) -> String {
     format!("character {args}")
@@ -267,6 +271,7 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
             let colour_at = palette_at(c.hair_colour);
             let n = HAIR_PALETTE.len();
             let colour = |i: usize| format!("--hair-colour {}", HAIR_PALETTE[i].1);
+            let on = |b: bool| if b { "on" } else { "off" };
             vec![
                 stepper(
                     "Hair style",
@@ -275,6 +280,17 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     HAIR_STYLES.len(),
                     |i| format!("--hair {}", ch::hair_id(i as u8)),
                 ),
+                // The fringe on any style (4S F4): a press switches it.
+                Row {
+                    label: "Fringe".into(),
+                    value: Some(on(c.fringe).into()),
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Command(line(&format!(
+                        "--fringe {}",
+                        on(!c.fringe)
+                    )))),
+                },
                 Row {
                     label: "Hair colour".into(),
                     value: Some(colour_name(c.hair_colour)),
@@ -282,8 +298,30 @@ fn category_rows(page: Page, rider: &Rider) -> Vec<Row> {
                     right: Some(line(&colour(colour_at.map_or(0, |i| (i + 1) % n)))),
                     confirm: None,
                 },
+                // The hair tie's colour (4S F4: tails, braids and buns).
+                stepper(
+                    "Hair tie",
+                    ch::HAIR_TIES[c.hair_tie as usize].0.into(),
+                    c.hair_tie as usize,
+                    ch::HAIR_TIES.len(),
+                    |i| format!("--hair-tie {}", ch::hair_tie_id(i as u8)),
+                ),
+                // Grey hair and the hairline on their own page (4S F4: the
+                // side panel holds five rows and Back at 16:9).
+                // (No value: the row stays one line in the side panel.)
+                Row {
+                    label: "Hair with age".into(),
+                    value: None,
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::Open(Page::CharacterHairAge)),
+                },
+            ]
+        }
+        Page::CharacterHairAge => {
+            vec![
                 // (On the face page until the face shapes took its place
-                // there, 4N Q35: the side panel holds six rows.)
+                // there, 4N Q35; on the hair page until 4S F4.)
                 Row {
                     label: "Grey hair with age".into(),
                     value: Some(if c.greying { "on" } else { "off" }.into()),
@@ -406,10 +444,12 @@ pub enum Attr {
     /// The make-up (4S F3).
     LipColour,
     Eyeliner,
+    /// The hair tie's colour (4S F4).
+    HairTie,
 }
 
 impl Attr {
-    pub const ALL: [Attr; 14] = [
+    pub const ALL: [Attr; 15] = [
         Attr::Base,
         Attr::Shape,
         Attr::FaceShape,
@@ -424,6 +464,7 @@ impl Attr {
         Attr::FaceSlider,
         Attr::LipColour,
         Attr::Eyeliner,
+        Attr::HairTie,
     ];
 
     /// The row of the category pages that opens its tiles.
@@ -443,6 +484,7 @@ impl Attr {
             Attr::FaceSlider => "Female – male",
             Attr::LipColour => "Lip colour",
             Attr::Eyeliner => "Eyeliner",
+            Attr::HairTie => "Hair tie",
         }
     }
 
@@ -463,6 +505,7 @@ impl Attr {
             Attr::FaceSlider => "Face: female to male",
             Attr::LipColour => "Lip colour",
             Attr::Eyeliner => "Eyeliner",
+            Attr::HairTie => "Hair tie",
         }
     }
 
@@ -471,9 +514,18 @@ impl Attr {
         match self {
             Attr::Base | Attr::Shape => Page::CharacterBody,
             Attr::FaceShape | Attr::FaceSlider | Attr::Age | Attr::Skin => Page::CharacterFace,
-            Attr::HairStyle | Attr::HairColour => Page::CharacterHair,
+            Attr::HairStyle | Attr::HairColour | Attr::HairTie => Page::CharacterHair,
             Attr::Moustache | Attr::Beard | Attr::FacialColour => Page::CharacterFacialHair,
             Attr::Glasses | Attr::LipColour | Attr::Eyeliner => Page::CharacterMakeup,
+        }
+    }
+
+    /// The columns of its tiles: [`TILE_COLUMNS`], six for the 29 hair
+    /// styles (4S F4: five rows and Back fit a 16:9 window).
+    pub fn columns(self) -> usize {
+        match self {
+            Attr::HairStyle => 6,
+            _ => TILE_COLUMNS,
         }
     }
 
@@ -671,6 +723,18 @@ pub fn tiles(attr: Attr, rider: &Rider) -> Vec<Tile> {
                 )
             })
             .collect(),
+        // The hair tie: "Hair colour" is the hair's own, darker.
+        Attr::HairTie => (0..ch::HAIR_TIES.len() as u8)
+            .map(|i| {
+                let p = C { hair_tie: i, ..c };
+                tile(
+                    ch::HAIR_TIES[i as usize].0.into(),
+                    Some(p.hair_tie_colour()),
+                    format!("--hair-tie {}", ch::hair_tie_id(i)),
+                    p,
+                )
+            })
+            .collect(),
         Attr::FacialColour => std::iter::once(tile(
             "Hair's".into(),
             Some(
@@ -730,9 +794,12 @@ pub fn thumb_shot(attr: Attr) -> Option<ocw_render::thumbs::RiderShot> {
         | Attr::HairStyle
         | Attr::Moustache
         | Attr::Beard => Some(RiderShot::Face),
-        Attr::Skin | Attr::HairColour | Attr::FacialColour | Attr::LipColour | Attr::Eyeliner => {
-            None
-        }
+        Attr::Skin
+        | Attr::HairColour
+        | Attr::FacialColour
+        | Attr::LipColour
+        | Attr::Eyeliner
+        | Attr::HairTie => None,
     }
 }
 
@@ -781,7 +848,7 @@ pub fn grid_for(
 ) -> ocw_render::menu::MenuGrid {
     use ocw_render::menu::{GridCell, MenuGrid};
     MenuGrid {
-        columns: TILE_COLUMNS,
+        columns: attr.columns(),
         cells: tiles(attr, rider)
             .into_iter()
             .map(|t| GridCell {
@@ -830,6 +897,7 @@ pub fn is_editor_page(page: Page) -> bool {
             | Page::CharacterBody
             | Page::CharacterFace
             | Page::CharacterHair
+            | Page::CharacterHairAge
             | Page::CharacterFacialHair
             | Page::CharacterMakeup
             | Page::CharacterPick(_)
@@ -989,8 +1057,9 @@ mod tests {
         for (row, page) in top.iter().zip(PAGES) {
             assert_eq!(row.confirm, Some(Activate::Open(page)));
             assert!(!rows(page, &r).is_empty(), "{page:?}");
-            // The ten-foot rule: Back makes at most seven items.
-            assert!(rows(page, &r).len() <= 6, "{page:?}");
+            // The ten-foot rule: Back makes at most seven items; the
+            // side panel holds five rows and Back at 16:9 (4S F3).
+            assert!(rows(page, &r).len() <= 5, "{page:?}");
         }
         assert_eq!(top[0].value.as_deref(), Some("Body A, normal"));
         assert_eq!(top[1].value.as_deref(), Some("classic, 30s, skin 5 of 16"));
@@ -1025,8 +1094,9 @@ mod tests {
             Some("character --age 20s")
         );
         let hair = rows(Page::CharacterHair, &r);
+        let age = rows(Page::CharacterHairAge, &r);
         assert_eq!(
-            row(&hair, "Grey hair with age").confirm,
+            row(&age, "Grey hair with age").confirm,
             Some(Activate::Command("character --greying off".into()))
         );
         assert_eq!(row(&hair, "Hair style").value.as_deref(), Some("Short"));
@@ -1036,7 +1106,7 @@ mod tests {
         );
         assert_eq!(
             row(&hair, "Hair style").left.as_deref(),
-            Some("character --hair cornrows")
+            Some("character --hair long-wavy")
         );
         assert_eq!(
             row(&hair, "Hair colour").value.as_deref(),
@@ -1048,18 +1118,53 @@ mod tests {
         );
         // The hairline (4N Q36 (c)): by age in the 30s – full –, then
         // picked by hand.
+        assert_eq!(row(&age, "Hairline").value.as_deref(), Some("By age: full"));
         assert_eq!(
-            row(&hair, "Hairline").value.as_deref(),
-            Some("By age: full")
-        );
-        assert_eq!(
-            row(&hair, "Hairline").right.as_deref(),
+            row(&age, "Hairline").right.as_deref(),
             Some("character --hairline full")
         );
         assert_eq!(
-            row(&hair, "Hairline").left.as_deref(),
+            row(&age, "Hairline").left.as_deref(),
             Some("character --hairline both")
         );
+        // The fringe, the hair tie and the page with grey hair and the
+        // hairline (4S F4).
+        let labels: Vec<_> = hair.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Hair style",
+                "Fringe",
+                "Hair colour",
+                "Hair tie",
+                "Hair with age"
+            ]
+        );
+        assert_eq!(
+            row(&hair, "Fringe").confirm,
+            Some(Activate::Command("character --fringe on".into()))
+        );
+        assert_eq!(row(&hair, "Hair tie").value.as_deref(), Some("Hair colour"));
+        assert_eq!(
+            row(&hair, "Hair tie").right.as_deref(),
+            Some("character --hair-tie black")
+        );
+        assert_eq!(
+            row(&hair, "Hair tie").confirm,
+            Some(Activate::Open(Page::CharacterPick(Attr::HairTie)))
+        );
+        assert_eq!(
+            row(&hair, "Hair with age").confirm,
+            Some(Activate::Open(Page::CharacterHairAge))
+        );
+        assert_eq!(row(&hair, "Hair with age").value, None);
+        assert_eq!(Page::CharacterHairAge.parent(), Some(Page::CharacterHair));
+        for page in SUB_PAGES {
+            assert!(rows(page, &r).len() <= 5, "{page:?}");
+        }
+        let ties = tiles(Attr::HairTie, &r);
+        assert_eq!(ties.len(), ch::HAIR_TIES.len());
+        assert!(ties[0].current && ties.iter().all(|t| t.swatch.is_some()));
         let facial = rows(Page::CharacterFacialHair, &r);
         assert_eq!(
             row(&facial, "Beard").right.as_deref(),
@@ -1169,7 +1274,7 @@ mod tests {
             (Attr::Age, 6),
             (Attr::Skin, 16),
             (Attr::Glasses, 3),
-            (Attr::HairStyle, 21),
+            (Attr::HairStyle, 29),
             (Attr::HairColour, 12),
             (Attr::Moustache, 6),
             (Attr::Beard, 8),
@@ -1177,6 +1282,7 @@ mod tests {
             (Attr::FaceSlider, 11),
             (Attr::LipColour, 6),
             (Attr::Eyeliner, 5),
+            (Attr::HairTie, 8),
         ];
         for (a, n) in counts {
             let t = tiles(a, &r);
@@ -1189,6 +1295,7 @@ mod tests {
                     | Attr::FacialColour
                     | Attr::LipColour
                     | Attr::Eyeliner
+                    | Attr::HairTie
             );
             assert!(t.iter().all(|t| t.swatch.is_some() == colours), "{a:?}");
             assert!(t.iter().all(|t| t.line.starts_with("character --")));
@@ -1202,7 +1309,11 @@ mod tests {
             let g = grid(a, &r);
             assert_eq!(g.cells.len(), n + 1);
             assert_eq!(g.cells.last().unwrap().label, "Back");
-            assert_eq!(g.columns, TILE_COLUMNS);
+            assert_eq!(g.columns, a.columns());
+            assert!(
+                (n + 1).div_ceil(g.columns) <= 5,
+                "{a:?}: five rows with Back at most"
+            );
             assert_eq!(tile_rows(a, &r).len(), n);
             assert_eq!(preview(a, n, &r), None, "Back previews nothing");
             // Each attribute's row opens its tiles.

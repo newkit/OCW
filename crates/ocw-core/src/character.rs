@@ -587,9 +587,11 @@ pub fn makeup_parse(list: &[(&'static str, Rgb)], s: &str) -> Option<u8> {
 pub const LEGACY_FACES: [&str; 4] = ["Classic", "Beard", "Moustache", "Stubble"];
 
 /// Hair styles (generated meshes; "Bald": none). Today's six keep their
-/// indices (wire and files), the 4N catalogue follows (N5); every style
-/// is drawn under every helmet (tails out through the helmet's back).
-pub const HAIR_STYLES: [&str; 21] = [
+/// indices (wire and files), the 4N catalogue follows (N5), then the
+/// women's styles of 4S F4 (French braid … Long wavy; *Long* is the long
+/// straight hair); every style is drawn under every helmet (tails and
+/// braids out at the back below the helmet's cradle).
+pub const HAIR_STYLES: [&str; 29] = [
     "Short",
     "Buzz cut",
     "Long",
@@ -611,7 +613,79 @@ pub const HAIR_STYLES: [&str; 21] = [
     "Low bun",
     "Locs tied back",
     "Cornrows",
+    "French braid",
+    "Boxer braids",
+    "Messy bun",
+    "Braided bun",
+    "Half-up",
+    "Bob",
+    "Long bob",
+    "Long wavy",
 ];
+
+/// The first hair style of 4S F4 (an app before F4 knows the styles
+/// below it).
+pub const HAIR_F4_FIRST: u8 = 21;
+
+/// The style an app before 4S F4 draws for hair style `i` (wire field
+/// `hair` keeps it, `hair_style` carries the new one): the nearest of
+/// the 21 styles it knows.
+pub fn hair_fallback(i: u8) -> u8 {
+    match HAIR_STYLES.get(i as usize).copied() {
+        Some("French braid") => 16,
+        Some("Boxer braids") => 17,
+        Some("Messy bun" | "Braided bun") => 4,
+        Some("Half-up" | "Long wavy") => 2,
+        Some("Bob" | "Long bob") => 13,
+        Some(_) => i,
+        None => 0,
+    }
+}
+
+/// Whether hair style `i` has what swings as the rider pedals (4S F4:
+/// the ponytails and the braids that hang free).
+pub fn hair_swings(i: u8) -> bool {
+    matches!(
+        HAIR_STYLES.get(i as usize).copied(),
+        Some(
+            "Ponytail"
+                | "Low ponytail"
+                | "Single braid"
+                | "Two braids"
+                | "French braid"
+                | "Boxer braids"
+        )
+    )
+}
+
+/// The hair tie's colours (4S F4; index 0, the default, is a dark tie
+/// in the hair's own colour, as drawn before): the wire's and the
+/// files' values are the indices.
+pub const HAIR_TIES: [(&str, Rgb); 8] = [
+    ("Hair colour", Rgb(0)),
+    ("Black", Rgb(0x141416)),
+    ("White", Rgb(0xEDEDE8)),
+    ("Red", Rgb(0xC62828)),
+    ("Pink", Rgb(0xEC6FA4)),
+    ("Blue", Rgb(0x1E63C8)),
+    ("Green", Rgb(0x2E8B4E)),
+    ("Yellow", Rgb(0xF2C230)),
+];
+
+/// The hair ties' names (an index is the wire's and the file's value).
+pub fn hair_tie_names() -> Vec<&'static str> {
+    HAIR_TIES.iter().map(|(n, _)| *n).collect()
+}
+
+/// The id of hair tie `i` ("hair-colour", "red", …).
+pub fn hair_tie_id(i: u8) -> String {
+    list_id(&hair_tie_names(), i)
+}
+
+/// A hair tie by its id, its name or its number.
+pub fn hair_tie_parse(s: &str) -> Option<u8> {
+    list_parse(&hair_tie_names(), s)
+}
 
 /// The hair style ids for files and the console (lower case, dashes).
 pub fn hair_id(i: u8) -> String {
@@ -901,7 +975,8 @@ pub fn proposed_hairline(base: BaseBody, age: Age) -> Hairline {
 /// Whether hair style `i` ([`HAIR_STYLES`]) thins with the hairline: not
 /// *Bald* (no hair), the *Afro* (its volume would show the skin as a
 /// dome), *Locs tied back* and *Cornrows* (the scalp's pattern is the
-/// style); every other style – braids, ponytails and buns on their
+/// style); every other style – the plaits on the scalp of 4S F4 thin on
+/// the scalp beside them – – braids, ponytails and buns on their
 /// scraped scalp included – does (`ocw_assets::hair` gives those four no
 /// rank).
 pub fn hairline_applies(i: u8) -> bool {
@@ -953,6 +1028,10 @@ pub struct Character {
     pub lip_makeup: u8,
     /// The eyeliner: 0 none, else `EYELINERS[i - 1]`.
     pub eyeliner: u8,
+    /// A fringe over the forehead, on any hair style (4S F4).
+    pub fringe: bool,
+    /// The hair tie's colour: index into [`HAIR_TIES`] (0: the hair's).
+    pub hair_tie: u8,
 }
 
 impl Default for Character {
@@ -980,6 +1059,8 @@ impl Default for Character {
             face_slider: FACE_SLIDER_MALE,
             lip_makeup: 0,
             eyeliner: 0,
+            fringe: false,
+            hair_tie: 0,
         }
     }
 }
@@ -1023,6 +1104,8 @@ impl Character {
             face_slider: self.face_slider.min(FACE_SLIDER_MALE),
             lip_makeup: pick(self.lip_makeup, LIP_MAKEUP.len() + 1, 0),
             eyeliner: pick(self.eyeliner, EYELINERS.len() + 1, 0),
+            fringe: self.fringe,
+            hair_tie: pick(self.hair_tie, HAIR_TIES.len(), 0),
         }
     }
 
@@ -1032,6 +1115,16 @@ impl Character {
     pub fn face_female(&self) -> f32 {
         let c = self.validated();
         f32::from(FACE_SLIDER_MALE - c.face_slider) / f32::from(FACE_SLIDER_MALE)
+    }
+
+    /// The hair tie's colour as drawn: the chosen one, or (index 0) the
+    /// hair's as drawn, darker.
+    pub fn hair_tie_colour(&self) -> Rgb {
+        let c = self.validated();
+        match c.hair_tie {
+            0 => blend(self.hair_shown(), Rgb(0x000000), 0.55),
+            i => HAIR_TIES[i as usize].1,
+        }
     }
 
     /// The eyeliner's colour (`None`: no eyeliner).
@@ -1500,7 +1593,7 @@ mod tests {
 
     #[test]
     fn facial_hair_and_hair_catalogue() {
-        assert_eq!(HAIR_STYLES.len(), 21);
+        assert_eq!(HAIR_STYLES.len(), 29);
         // Today's six keep their indices.
         assert_eq!(
             &HAIR_STYLES[..6],
@@ -1529,6 +1622,76 @@ mod tests {
             };
             assert_eq!(c.legacy_face(), f, "round trip of face {f}");
         }
+    }
+
+    /// The women's styles of 4S F4 follow the 21 older ones (their
+    /// indices kept), each with the older style an app before F4 draws;
+    /// the fringe and the hair tie have their defaults and ranges; the
+    /// ponytails and the braids that hang free are the styles that swing.
+    #[test]
+    fn the_f4_styles_the_fringe_and_the_hair_tie() {
+        let f4 = [
+            "French braid",
+            "Boxer braids",
+            "Messy bun",
+            "Braided bun",
+            "Half-up",
+            "Bob",
+            "Long bob",
+            "Long wavy",
+        ];
+        assert_eq!(&HAIR_STYLES[HAIR_F4_FIRST as usize..], &f4);
+        assert_eq!(HAIR_STYLES[20], "Cornrows");
+        for i in 0..HAIR_STYLES.len() as u8 {
+            let old = hair_fallback(i);
+            assert!(old < HAIR_F4_FIRST, "{}", HAIR_STYLES[i as usize]);
+            if i < HAIR_F4_FIRST {
+                assert_eq!(old, i);
+            } else {
+                assert_ne!(HAIR_STYLES[old as usize], "Bald");
+            }
+        }
+        assert_eq!(hair_parse("french-braid"), Some(21));
+        assert_eq!(hair_parse("Long wavy"), Some(28));
+        assert_eq!(hair_id(27), "long-bob");
+        let swing: Vec<&str> = (0..HAIR_STYLES.len() as u8)
+            .filter(|i| hair_swings(*i))
+            .map(|i| HAIR_STYLES[i as usize])
+            .collect();
+        assert_eq!(
+            swing,
+            [
+                "Ponytail",
+                "Low ponytail",
+                "Single braid",
+                "Two braids",
+                "French braid",
+                "Boxer braids"
+            ]
+        );
+        let d = Character::default();
+        assert!(!d.fringe);
+        assert_eq!(d.hair_tie, 0);
+        let odd = Character {
+            hair_tie: 99,
+            fringe: true,
+            ..d
+        }
+        .validated();
+        assert_eq!((odd.hair_tie, odd.fringe), (0, true));
+        for i in 0..HAIR_TIES.len() as u8 {
+            assert_eq!(hair_tie_parse(&hair_tie_id(i)), Some(i));
+        }
+        assert_eq!(hair_tie_id(0), "hair-colour");
+        assert_eq!(hair_tie_parse("Red"), Some(3));
+        // The default tie: the hair's colour, darker; a chosen one its own.
+        let tie = d.hair_tie_colour();
+        assert_ne!(tie, d.hair_shown());
+        let sum = |c: Rgb| c.channels().iter().map(|v| u32::from(*v)).sum::<u32>();
+        assert!(sum(tie) < sum(d.hair_shown()));
+        let red = Character { hair_tie: 3, ..d };
+        assert_eq!(red.hair_tie_colour(), HAIR_TIES[3].1);
+        assert!((HAIR_F4_FIRST..29).all(hairline_applies));
     }
 
     #[test]
