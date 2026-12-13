@@ -887,7 +887,12 @@ struct Library {
     bike_rigs: Vec<BikeRig>,
     /// Bikes with fitted parts (the others' and the own, spec §14 Phase 4,
     /// 4G), built and uploaded once per profile and variant set.
-    fitted: HashMap<(ProfileId, Vec<String>), (std::sync::Arc<Model>, Meshes)>,
+    /// Since 4S F2 also per figure: the far rider in the bike's `lod1`
+    /// has the figure's outline and chest.
+    fitted: HashMap<
+        (ProfileId, Vec<String>, ocw_assets::figure::Figure),
+        (std::sync::Arc<Model>, Meshes),
+    >,
     /// Far materials by slot and colour; gear materials by surface.
     materials: HashMap<(&'static str, [u8; 4]), Handle<StandardMaterial>>,
     gear: HashMap<Vec<u32>, Handle<GearMaterial>>,
@@ -991,16 +996,17 @@ impl Library {
         &mut self,
         profile: ProfileId,
         variants: &[String],
+        figure: ocw_assets::figure::Figure,
         meshes: &mut Assets<Mesh>,
     ) -> (Option<std::sync::Arc<Model>>, Meshes) {
-        if variants.is_empty() {
+        if variants.is_empty() && figure.is_plain() {
             return (None, Meshes(self.bikes[profile_index(profile)].0.clone()));
         }
         let (m, list) = self
             .fitted
-            .entry((profile, variants.to_vec()))
+            .entry((profile, variants.to_vec(), figure))
             .or_insert_with(|| {
-                let low = ocw_assets::shipped::rider_low_model();
+                let low = ocw_assets::shipped::rider_low_model_for(figure);
                 let ids: Vec<&str> = variants.iter().map(String::as_str).collect();
                 let m = ocw_assets::bikes::build_with(
                     profile,
@@ -1240,7 +1246,14 @@ fn spawn_avatar(
     let ghost = id == GHOST_ID;
     let b = profile_index(built.bike);
     // The fitted parts' variants (the stock bike: the shipped model).
-    let (fitted, bike_list) = lib.bike(built.bike, &built.variants, meshes);
+    // The figure (4S F2): the near rider's meshes and the far rider in
+    // the bike's `lod1`.
+    let figure = built
+        .look
+        .as_ref()
+        .map(ocw_assets::figure::Figure::of)
+        .unwrap_or_default();
+    let (fitted, bike_list) = lib.bike(built.bike, &built.variants, figure, meshes);
     let bike_model: &Model = fitted
         .as_deref()
         .unwrap_or_else(|| ocw_assets::shipped::bike_model(built.bike));
@@ -1275,11 +1288,6 @@ fn spawn_avatar(
         Vec::new()
     };
     // Handles are cheap to clone; the copies free `lib` for the materials.
-    let figure = built
-        .look
-        .as_ref()
-        .map(ocw_assets::figure::Figure::of)
-        .unwrap_or_default();
     let rider_list = lib.rider_meshes(figure, meshes);
     let bike_nodes_e = spawn_model(
         commands,

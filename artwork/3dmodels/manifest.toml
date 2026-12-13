@@ -1744,42 +1744,6 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
-file = "wear/body-chest-b-athletic.glb"
-kind = "wearable"
-anchor = "torso"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "chest_b_athletic")'
-license = "MIT OR Apache-2.0"
-source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
-author = "Open Cycling World contributors"
-
-[[asset]]
-file = "wear/body-chest-b-curvy.glb"
-kind = "wearable"
-anchor = "torso"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "chest_b_curvy")'
-license = "MIT OR Apache-2.0"
-source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
-author = "Open Cycling World contributors"
-
-[[asset]]
-file = "wear/body-chest-b.glb"
-kind = "wearable"
-anchor = "torso"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "chest_b")'
-license = "MIT OR Apache-2.0"
-source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
-author = "Open Cycling World contributors"
-
-[[asset]]
-file = "wear/body-chest-c.glb"
-kind = "wearable"
-anchor = "torso"
-generator = 'ocw_assets::rider_split::extract(rider::build(Detail::High), "chest_c")'
-license = "MIT OR Apache-2.0"
-source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
-author = "Open Cycling World contributors"
-
-[[asset]]
 file = "wear/body-shoulders-a.glb"
 kind = "wearable"
 anchor = "torso"

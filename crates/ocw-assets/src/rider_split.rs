@@ -1,6 +1,6 @@
 //! The rider in several model files (spec §14 Phase 4, 4N N8; Q25
 //! resolved by following N8): the hair pieces, the moustaches and beards
-//! and the base bodies' shoulders and chests are their own files with
+//! and the base bodies' shoulders are their own files with
 //! their own budgets, so the near rider file has room for real hands.
 //!
 //! - `riders/rider-body.glb`: the rig, the body, the kit, the glasses –
@@ -13,8 +13,9 @@
 //!   pieces, [`crate::rider::hair_nodes`]), at the head;
 //! - `wear/<moustache|beard>-<id>.glb`: the facial hair, at the head
 //!   (fitted to the Classic face; `…-<id>-<shape>.glb` to the others);
-//! - `wear/body-<shoulders|chest>-<a|b|c>.glb`: the base bodies' parts,
-//!   at the torso / the jersey;
+//! - `wear/body-shoulders-<body>.glb`: the base bodies' shoulders' caps,
+//!   at the torso (the chests are the torso's own shape since 4S F2's
+//!   rework, `crate::figure::Chest`);
 //! - `wear/helmet-<style>.glb`: the four helmets, at the head, near and
 //!   far (spec 14 Phase 15 M3: the rider files hold no helmet; the shells
 //!   come from these files only, [`helmet_part`]).
@@ -109,7 +110,7 @@ pub fn part_files() -> Vec<PartFile> {
             });
             face.chain(hair.into_iter().flatten())
         });
-    let body = opt::SHOULDERS.iter().chain(&opt::CHEST).map(|n| PartFile {
+    let body = opt::SHOULDERS.iter().map(|n| PartFile {
         file: format!("wear/body-{}.glb", n.replace('_', "-")),
         node: n,
     });
@@ -459,7 +460,7 @@ mod tests {
             .max()
             .unwrap();
         let most = |ns: &[&str]| ns.iter().map(|n| tris(n)).max().unwrap_or(0);
-        let body = most(&opt::SHOULDERS) + most(&opt::CHEST);
+        let body = most(&opt::SHOULDERS);
         // One face shape is worn (4N Q35 (b): each its own file) with one
         // of its lines; and the facial hair of any shape.
         let below = |n: &str| {

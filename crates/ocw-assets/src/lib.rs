@@ -214,6 +214,28 @@ pub mod shipped {
         })
     }
 
+    /// The far model drawn for figure `f` (4S F2: the same outline and a
+    /// simpler chest on the far shell's rings): [`rider_low_model`] with
+    /// the torso's and pelvis's meshes moved by [`crate::figure::shaped`],
+    /// built once per figure; body A in the standard cut is
+    /// [`rider_low_model`] itself.
+    pub fn rider_low_model_for(f: crate::figure::Figure) -> &'static Model {
+        use crate::figure::Figure;
+        static M: OnceLock<Vec<(Figure, Model)>> = OnceLock::new();
+        if f.is_plain() {
+            return rider_low_model();
+        }
+        let all = M.get_or_init(|| {
+            Figure::all()
+                .filter(|f| !f.is_plain())
+                .map(|f| (f, crate::figure::shaped(rider_low_model(), f)))
+                .collect()
+        });
+        all.iter()
+            .find(|(g, _)| *g == f)
+            .map_or_else(rider_low_model, |(_, m)| m)
+    }
+
     /// The bike model of `p`.
     pub fn bike_model(p: ProfileId) -> &'static Model {
         static M: OnceLock<Vec<Arc<Model>>> = OnceLock::new();

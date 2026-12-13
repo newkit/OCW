@@ -141,7 +141,8 @@ pub mod opt {
         "beard_long",
     ];
     /// The base bodies' shoulders (in `ocw_core::BaseBody::ALL`'s order:
-    /// A, B, B-athletic, B-curvy, C; 4N N2, 4S F2) and chests (all but A).
+    /// A, B, B-athletic, B-curvy, C; 4N N2, 4S F2; the chests are the
+    /// torso's own shape since 2026-12-13).
     pub const SHOULDERS: [&str; 5] = [
         "shoulders_a",
         "shoulders_b",
@@ -149,7 +150,6 @@ pub mod opt {
         "shoulders_b_curvy",
         "shoulders_c",
     ];
-    pub const CHEST: [&str; 4] = ["chest_b", "chest_b_athletic", "chest_b_curvy", "chest_c"];
     /// The face's lines with the age (light, deeper) and the softer jaw
     /// (4N N3, Q12; paint slots `skin_line`, `skin`).
     pub const FACE_LINES: [&str; 2] = ["face_lines_light", "face_lines_deep"];
@@ -1075,7 +1075,6 @@ pub fn optional() -> Vec<&'static str> {
                 .chain(f.moustaches)
         }))
         .chain(opt::SHOULDERS)
-        .chain(opt::CHEST)
         .chain(opt::HIP_NUMBER)
         .chain(HAIR_BARE.iter().map(|(_, b)| *b))
         .collect();
@@ -1205,9 +1204,9 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     if c.age.soft_jaw() {
         out.push(face.jaw);
     }
-    // The base body's shoulders and chest (N2, 4S F2).
+    // The base body's shoulders (N2, 4S F2; the chest is the torso's
+    // own shape, `crate::figure::Chest`).
     out.push(shoulders_node(c.base));
-    out.extend(chest_node(c.base));
     if out.contains(&HELMET_AERO) {
         out.retain(|n| *n != CAP);
     } else {
@@ -1227,18 +1226,6 @@ pub fn shoulders_node(b: ocw_core::BaseBody) -> &'static str {
         .position(|x| *x == b)
         .unwrap_or(0);
     opt::SHOULDERS[k]
-}
-
-/// The chest of base body `b` (none on A; 4N N2, 4S F2).
-pub fn chest_node(b: ocw_core::BaseBody) -> Option<&'static str> {
-    use ocw_core::BaseBody;
-    match b {
-        BaseBody::A => None,
-        BaseBody::B => Some(opt::CHEST[0]),
-        BaseBody::BAthletic => Some(opt::CHEST[1]),
-        BaseBody::BCurvy => Some(opt::CHEST[2]),
-        BaseBody::C => Some(opt::CHEST[3]),
-    }
 }
 
 /// The look of the shipped model and of the far LOD: the base kit and
@@ -1460,25 +1447,6 @@ fn opt_node(m: &mut Model, name: &str, parent: usize, f: impl FnOnce(&mut Parts)
     i
 }
 
-/// The chests of the base bodies (4S F2): node, the lobes' half-axes,
-/// their height above the torso's pivot and their distance from the
-/// middle (m). B modest, B-athletic flatter, B-curvy fuller, C small.
-pub const CHESTS: [(&str, Vec3, f32, f32); 4] = [
-    (opt::CHEST[0], Vec3::new(0.058, 0.05, 0.036), 0.275, 0.046),
-    (opt::CHEST[1], Vec3::new(0.056, 0.044, 0.025), 0.285, 0.046),
-    (opt::CHEST[2], Vec3::new(0.062, 0.056, 0.046), 0.27, 0.048),
-    (opt::CHEST[3], Vec3::new(0.052, 0.042, 0.022), 0.28, 0.046),
-];
-
-/// The chest lobes' centre's z offset from the torso's pivot for a lobe
-/// of half depth `rz`: its front `0.75 rz` ahead of the jersey's front
-/// (body A's; the figure's outline keeps the depth at the chest).
-pub fn chest_z(rz: f32) -> f32 {
-    // The jersey's front at the chest's height (`JERSEY_SHELL`: −0.1 at
-    // the waist ring, −0.11 at the chest ring, z offsets included).
-    -0.108 + 0.25 * rz
-}
-
 /// The centre of the skull (rest-pose model coordinates): what the head
 /// wear is built round.
 pub fn skull_centre() -> Vec3 {
@@ -1688,6 +1656,96 @@ pub fn jersey_sides(detail: Detail) -> u32 {
         Detail::High => detail.sides() + 4,
         Detail::Low => detail.sides() + 6,
     }
+}
+
+/// The rows of the near jersey's shell over the chest between its rings
+/// (m above the torso's pivot; 4S F2 *The chest*): on the straight edges
+/// between the rings, so body A's shell is the same, and the chest of the
+/// feminine bodies ([`crate::figure::warp`]) has the loops to be round –
+/// 2 cm apart from the fullest point to the top edge, where it bends most.
+pub const JERSEY_CHEST_ROWS: [f32; 7] = [0.20, 0.25, 0.28, 0.32, 0.34, 0.36, 0.38];
+
+/// The heights (m above the torso's pivot) of the zip's points: the
+/// jersey's rows, so the zip follows the chest's arc.
+pub const ZIP_ROWS: [f32; 11] = [
+    0.42, 0.38, 0.36, 0.34, 0.32, 0.30, 0.28, 0.25, 0.20, 0.14, 0.05,
+];
+
+/// The zip's half width and how far it lies in front of the jersey (m).
+pub const ZIP_HALF_WIDTH: f32 = 0.003;
+pub const ZIP_OUT: f32 = 0.0015;
+
+/// The jersey's torso shell from the hem to the shoulders' ring as
+/// vertices and outward triangles: columns up the body, each with its
+/// rows. The far one is the loft of [`JERSEY_SHELL`]; the near one's
+/// front from 30° to 150° has four more columns (the middles of the
+/// front's edges) and the rows of [`JERSEY_CHEST_ROWS`] too, the strips
+/// between a front and a side column joined without gaps. Every added
+/// point lies on the faceted shell, so body A's shape is unchanged.
+pub fn jersey_body(detail: Detail) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let sides = jersey_sides(detail);
+    let rings = jersey_rings();
+    let pivot = v(body::TORSO_PIVOT);
+    let n = sides as f32;
+    let corner = |k: u32, h: f32, ring: Option<usize>| -> Vec3 {
+        let k = k % sides;
+        match ring {
+            Some(i) => {
+                let a = k as f32 / n * std::f32::consts::TAU;
+                let r = &rings[i];
+                r.centre + r.u * a.cos() + r.v * a.sin()
+            }
+            None => shell_corner(sides, k, pivot.y + h, 0.0).expect("below the shoulders"),
+        }
+    };
+    let coarse: Vec<(f32, Option<usize>)> = JERSEY_SHELL
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r[0], Some(i)))
+        .collect();
+    let mut fine = coarse.clone();
+    fine.extend(JERSEY_CHEST_ROWS.iter().map(|h| (*h, None)));
+    fine.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // The columns: (corner, half step to the next corner?, rows).
+    let near = detail == Detail::High;
+    let in_front = |t: f32| near && (1.0 / 12.0 - 1e-4..=5.0 / 12.0 + 1e-4).contains(&t);
+    let mut columns: Vec<Vec<(f32, Vec3)>> = Vec::new();
+    for k in 0..sides {
+        let t = k as f32 / n;
+        let rows = if in_front(t) { &fine } else { &coarse };
+        columns.push(rows.iter().map(|(h, r)| (*h, corner(k, *h, *r))).collect());
+        if in_front(t) && in_front((k + 1) as f32 / n) {
+            columns.push(
+                fine.iter()
+                    .map(|(h, r)| (*h, (corner(k, *h, *r) + corner(k + 1, *h, *r)) * 0.5))
+                    .collect(),
+            );
+        }
+    }
+    let mut verts = Vec::new();
+    let mut starts = Vec::new();
+    for c in &columns {
+        starts.push(verts.len() as u32);
+        verts.extend(c.iter().map(|(_, p)| *p));
+    }
+    let mut tris = Vec::new();
+    let count = columns.len();
+    for j in 0..count {
+        let (l, r) = (&columns[j], &columns[(j + 1) % count]);
+        let (sl, sr) = (starts[j], starts[(j + 1) % count]);
+        let (mut i, mut k) = (0usize, 0usize);
+        while i + 1 < l.len() || k + 1 < r.len() {
+            let left = k + 1 >= r.len() || (i + 1 < l.len() && l[i + 1].0 <= r[k + 1].0);
+            if left {
+                tris.push([sl + i as u32, sr + k as u32, sl + i as u32 + 1]);
+                i += 1;
+            } else {
+                tris.push([sl + i as u32, sr + k as u32, sr + k as u32 + 1]);
+                k += 1;
+            }
+        }
+    }
+    (verts, tris)
 }
 
 /// Corner `k` (of `sides`, at angle `k / sides · 2π`: 0 the rider's
@@ -2313,13 +2371,10 @@ pub fn build(detail: Detail) -> Model {
     let mut p = Parts::new();
     let t = |y: f32, hw: f32, hd: f32, z: f32| ring(pivot.y + y, hw, hd, pivot.z + z);
     let neck = pivot + Vec3::Y * body::TORSO;
-    p.slot("jersey").loft(
-        &jersey_rings(),
-        jersey_sides(detail),
-        false,
-        Cap::Open,
-        Cap::Open,
-    );
+    {
+        let (verts, tris) = jersey_body(detail);
+        p.slot("jersey").add_smooth(&verts, &tris);
+    }
     // The shoulders slope up to the collar round the neck (the trapezius
     // under the jersey; bug 2026-11-28), whose opening dips into the
     // jersey: the neck goes into it, never stands on a flat cone.
@@ -2338,15 +2393,27 @@ pub fn build(detail: Detail) -> Model {
         Cap::Point(neck + Vec3::new(0.0, -neck::COLLAR_DIP, cz)),
     );
     if hi {
-        // The jersey's zip in the accent colour runs down the chest.
-        p.slot("accent").tube(
-            pivot + Vec3::new(0.0, 0.43, -0.103),
-            pivot + Vec3::new(0.0, 0.05, -0.108),
-            0.006,
-            0.006,
-            4,
-            false,
-        );
+        // The jersey's zip in the accent colour runs down the chest: a
+        // band 6 mm wide just in front of the jersey's middle, with a
+        // point on every row of the shell, so on the feminine bodies it
+        // follows the chest's arc ([`crate::figure::warp`]).
+        let sides = jersey_sides(detail);
+        let mut rows: Vec<f32> = ZIP_ROWS.to_vec();
+        rows.sort_by(|a, b| b.total_cmp(a));
+        let mut band = Vec::new();
+        for h in &rows {
+            let front = shell_corner(sides, sides / 4, pivot.y + h, 0.0).expect("on the shell");
+            for x in [-ZIP_HALF_WIDTH, ZIP_HALF_WIDTH] {
+                band.push(Vec3::new(x, front.y, front.z - ZIP_OUT));
+            }
+        }
+        let tris: Vec<[u32; 3]> = (0..rows.len() as u32 - 1)
+            .flat_map(|i| {
+                let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
+                [[a, b, c], [b, d, c]]
+            })
+            .collect();
+        p.slot("accent").add_smooth(&band, &tris);
     }
     // The bib's top inside the jersey, carried by the torso: a lid in the
     // bib's colour across the jersey 2.5 cm above the hem's middle, 8 mm
@@ -2365,7 +2432,7 @@ pub fn build(detail: Detail) -> Model {
     p.slot("shorts").add_flat(&lid, &fan);
     p.attach(&mut m, torso);
     // The base bodies (spec §14 Phase 4, 4N N2, 4S F2): the shoulders'
-    // caps and the chests, on the jersey (near model only: one far body
+    // caps, on the jersey (near model only: one far body
     // for all, N9). The caps sit where body A's do; the figure's outline
     // ([`crate::figure::warp`]) brings them in with the shoulders.
     for (k, name) in opt::SHOULDERS.iter().enumerate() {
@@ -2397,26 +2464,8 @@ pub fn build(detail: Detail) -> Model {
             }
         });
     }
-    // The chests as under a sports bra or a jersey (4S F2: modest,
-    // kit-appropriate): two lobes close together, so they merge into
-    // one shelf with a soft line between, lifted and flattened at the
-    // top, the lower edge tucked in (tilted); the back half inside the
-    // jersey.
-    for (name, r, h, x) in CHESTS {
-        opt_node(&mut m, name, torso, |p| {
-            if hi {
-                for s in [-1.0f32, 1.0] {
-                    p.slot("jersey").ellipsoid(
-                        pivot + Vec3::new(s * x, h, chest_z(r.z)),
-                        r,
-                        Quat::from_rotation_x(-0.3) * Quat::from_rotation_z(s * 0.12),
-                        4,
-                        8,
-                    );
-                }
-            }
-        });
-    }
+    // The chests (4S F2) are no pieces of their own: the figure's warp
+    // shapes the jersey's front ([`crate::figure::Chest`]).
     // The back pockets (spec §2.6) and the anchors at their openings.
     let (panel, band, anchors) = pockets(detail);
     let i = m.add(Node::new(POCKETS, Some(torso), Vec3::ZERO));
@@ -3506,7 +3555,7 @@ mod tests {
             let v = visible(&Character { base: b, ..c }, &[]);
             assert!(v.contains(&opt::SHOULDERS[k]), "{b:?}");
             assert_eq!(v.iter().filter(|n| n.starts_with("shoulders")).count(), 1);
-            assert_eq!(v.iter().any(|n| n.starts_with("chest")), b != BaseBody::A);
+            assert!(!v.iter().any(|n| n.starts_with("chest")), "{b:?}");
         }
         let face = |a: Age, k: u8| -> Vec<&str> {
             visible(
