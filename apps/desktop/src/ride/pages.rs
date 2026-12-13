@@ -12,6 +12,7 @@ use super::catalog::{RideEntry, SkippedRoute, UserRoute};
 use super::choice::{RideChoice, WorldMode};
 use super::world::{RouteInfo, WorldDetails, km, route_value, short};
 use crate::settings::pages::{Activate, Page, Row};
+use ocw_client::menu::routes::{LibraryEntry, library_error_row, library_rows};
 
 /// What the lists show: read from disk when the menu opens and after a
 /// switch or an import (not every frame).
@@ -29,6 +30,11 @@ pub struct Catalog {
     pub user_routes: Vec<UserRoute>,
     /// Route files there that could not be read (listed as notes).
     pub skipped_routes: Vec<SkippedRoute>,
+    /// The route library's routes of the loaded world (spec 2.7 *The route
+    /// library*), without those that are package routes.
+    pub library_routes: Vec<LibraryEntry>,
+    /// The last library download's error (a note after the routes).
+    pub library_error: Option<String>,
     pub rides: Vec<RideEntry>,
     pub gpx: Vec<PathBuf>,
     /// The local rider's position in the package's metres (x, z).
@@ -113,6 +119,9 @@ pub fn rows(page: Page, c: &Catalog) -> Vec<Row> {
                 .iter()
                 .map(|r| ask(short(&r.name, 24), route_value(r), route(&r.name)))
                 .collect();
+            // The route library's (spec 2.7): kept ones ride at once, the
+            // others are downloaded and checked when chosen.
+            out.extend(library_rows(&c.library_routes));
             out.extend(c.user_routes.iter().map(|r| {
                 ask(
                     short(&r.name, 24),
@@ -136,6 +145,9 @@ pub fn rows(page: Page, c: &Catalog) -> Vec<Row> {
                     Some(short(&format!("skipped: {kind}"), 27)),
                 )
             }));
+            if let Some(e) = &c.library_error {
+                out.push(library_error_row(e));
+            }
             out
         }
         Page::Rides => {
@@ -210,6 +222,8 @@ mod tests {
                 source: super::super::catalog::RouteSource::NextToPackage,
             }],
             skipped_routes: Vec::new(),
+            library_routes: Vec::new(),
+            library_error: None,
             rides: vec![RideEntry {
                 file: "2026-11-11_17-30-05.fit".into(),
                 date: "2026-11-11 17:30".into(),
@@ -243,6 +257,48 @@ mod tests {
             m.apply_with(Action::Click(i), rows);
         }
         m
+    }
+
+    #[test]
+    fn library_routes_are_listed_after_the_package_routes_and_download_on_choice() {
+        let mut c = catalog();
+        c.library_routes = vec![
+            LibraryEntry {
+                id: "w1/ada-climb".into(),
+                name: "Ada's climb".into(),
+                length_m: 8_200.0,
+                climb_m: 540.0,
+                kept: false,
+            },
+            LibraryEntry {
+                id: "w1/bea-ridge".into(),
+                name: "Bea's ridge".into(),
+                length_m: 21_000.0,
+                climb_m: 0.0,
+                kept: true,
+            },
+        ];
+        let rows_of = |p: Page| rows(p, &c);
+        let mut m = open(&c, &[4, 0]);
+        assert_eq!(
+            m.labels(),
+            [
+                "Valley:  12.4 km",
+                "Ada's climb:  8.2 km, 540 m up, download",
+                "Bea's ridge:  21.0 km, library",
+                "My tour:  5.0 km, yours",
+                "Back"
+            ]
+        );
+        m.apply_with(Action::Click(1), rows_of);
+        assert_eq!(m.pending(), Some("ride.library-route \"w1/ada-climb\""));
+        // A failed download is a note after the routes.
+        c.library_error = Some("route \"Ada's climb\": the file's SHA-256 is 00".into());
+        let labels = open(&c, &[4, 0]).labels();
+        assert!(
+            labels.iter().any(|l| l.starts_with("Library route failed")),
+            "{labels:?}"
+        );
     }
 
     #[test]

@@ -167,7 +167,10 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         P::WorldParts(_) => Data("a world package with neighbours"),
         P::WorldSource(_) => Data("a world package (a test route has no data sources)"),
         P::Weather | P::WeatherPresets | P::WeatherCustom | P::WeatherAir | P::WeatherReal => Walk,
-        P::Routes | P::Rides | P::GpxImport => only_desktop("files: desktop only"),
+        // The browser lists the page world's routes and the library's
+        // (spec 2.7 Q1 (a)); saved rides and GPX import need files.
+        P::Routes => Walk,
+        P::Rides | P::GpxImport => only_desktop("files: desktop only"),
         P::Workouts => Walk,
         P::Voice | P::VoiceDevices | P::VoiceParticipants | P::VoiceSelect | P::AudioVoice => Walk,
         P::EchoTest => Walk,

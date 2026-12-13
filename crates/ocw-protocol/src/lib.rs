@@ -1473,7 +1473,98 @@ pub fn world_request(world: &str, route: Option<&str>) -> v1::ClientMessage {
     client_message(v1::client_message::Msg::World(v1::WorldRequest {
         world: world.to_owned(),
         route: route.unwrap_or_default().to_owned(),
+        route_edges: None,
     }))
+}
+
+/// A world switch request with a route the host's app matched onto the
+/// package itself (spec 2.7 Q2 (a): a library route), sent as its edge
+/// list.
+pub fn world_request_edges(world: &str, route: v1::RouteEdges) -> v1::ClientMessage {
+    client_message(v1::client_message::Msg::World(v1::WorldRequest {
+        world: world.to_owned(),
+        route: route.name.clone(),
+        route_edges: Some(route),
+    }))
+}
+
+/// Most steps a sent route may have (a 300 km route crosses some 10 000
+/// edges).
+pub const MAX_ROUTE_EDGE_STEPS: usize = 100_000;
+
+/// A route as an edge list on the wire (spec 2.7 Q2 (a)); `library`: the
+/// library route it was matched from (id, version).
+pub fn route_edges_to_wire(
+    route: &ocw_world::GraphRoute,
+    library: Option<(&str, u32)>,
+) -> v1::RouteEdges {
+    v1::RouteEdges {
+        name: route.name.clone(),
+        steps: route
+            .steps
+            .iter()
+            .map(|s| match *s {
+                ocw_world::RouteStep::Edge { id, from_m, to_m } => v1::RouteEdgeStep {
+                    edge_id: id.0,
+                    from_mm: (from_m * 1000.0).round() as i64,
+                    to_mm: (to_m * 1000.0).round() as i64,
+                    turnaround: false,
+                },
+                ocw_world::RouteStep::Turnaround => v1::RouteEdgeStep {
+                    turnaround: true,
+                    ..Default::default()
+                },
+            })
+            .collect(),
+        is_loop: route.is_loop,
+        library_id: library.map(|(id, _)| id.to_owned()).unwrap_or_default(),
+        library_version: library.map_or(0, |(_, v)| v),
+    }
+}
+
+/// A sent edge list as a route (whether it fits the road graph is
+/// checked by `GraphRoute::resolve`): at least one edge step, at most
+/// [`MAX_ROUTE_EDGE_STEPS`], metres within an edge's reach (100 km), a
+/// name.
+pub fn route_edges_from_wire(m: &v1::RouteEdges) -> Result<ocw_world::GraphRoute, String> {
+    if m.steps.len() > MAX_ROUTE_EDGE_STEPS {
+        return Err(format!(
+            "the route has {} steps (at most {MAX_ROUTE_EDGE_STEPS})",
+            m.steps.len()
+        ));
+    }
+    let name = m.name.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err("the route needs a name of at most 120 characters".into());
+    }
+    let mut steps = Vec::with_capacity(m.steps.len());
+    const MAX_MM: i64 = 100_000_000;
+    for (i, s) in m.steps.iter().enumerate() {
+        if s.turnaround {
+            steps.push(ocw_world::RouteStep::Turnaround);
+        } else if (0..=MAX_MM).contains(&s.from_mm) && (0..=MAX_MM).contains(&s.to_mm) {
+            steps.push(ocw_world::RouteStep::Edge {
+                id: ocw_world::graph::EdgeId(s.edge_id),
+                from_m: s.from_mm as f64 / 1000.0,
+                to_m: s.to_mm as f64 / 1000.0,
+            });
+        } else {
+            return Err(format!(
+                "step {i}: the metres along the edge are out of range"
+            ));
+        }
+    }
+    if !steps
+        .iter()
+        .any(|s| matches!(s, ocw_world::RouteStep::Edge { .. }))
+    {
+        return Err("the route has no edges".into());
+    }
+    Ok(ocw_world::GraphRoute {
+        name: name.to_owned(),
+        steps,
+        is_loop: m.is_loop,
+    })
 }
 
 /// Restart the ride at the session's start place (spec 6.1 *Restart on a
@@ -1580,6 +1671,52 @@ mod wire_tests;
 mod tests {
     use super::*;
     use v1::client_message::Msg;
+
+    /// A route sent as an edge list (spec 2.7 Q2 (a)) arrives as the same
+    /// `GraphRoute`; empty, nameless or non-finite lists are refused.
+    #[test]
+    fn route_edges_round_trip_and_bad_lists_are_refused() {
+        use ocw_world::graph::EdgeId;
+        use ocw_world::{GraphRoute, RouteStep};
+        let route = GraphRoute {
+            name: "Ada's climb".into(),
+            steps: vec![
+                RouteStep::Edge {
+                    id: EdgeId(100),
+                    from_m: 30.0,
+                    to_m: 400.0,
+                },
+                RouteStep::Turnaround,
+                RouteStep::Edge {
+                    id: EdgeId(100),
+                    from_m: 400.0,
+                    to_m: 10.5,
+                },
+            ],
+            is_loop: false,
+        };
+        let wire = route_edges_to_wire(&route, Some(("valley/ada-climb", 2)));
+        let bytes = encode(&world_request_edges("fiction/valley", wire));
+        let Msg::World(w) = decode_client(&bytes).unwrap() else {
+            panic!("not a world request")
+        };
+        assert_eq!(w.route, "Ada's climb");
+        let e = w.route_edges.unwrap();
+        assert_eq!(
+            (e.library_id.as_str(), e.library_version),
+            ("valley/ada-climb", 2)
+        );
+        assert_eq!(route_edges_from_wire(&e).unwrap(), route);
+        let mut bad = e.clone();
+        bad.steps.clear();
+        assert!(route_edges_from_wire(&bad).is_err());
+        let mut bad = e.clone();
+        bad.name = " ".into();
+        assert!(route_edges_from_wire(&bad).is_err());
+        let mut bad = e;
+        bad.steps[0].to_mm = -5;
+        assert!(route_edges_from_wire(&bad).is_err());
+    }
 
     #[test]
     fn world_requests_and_access_round_trip() {

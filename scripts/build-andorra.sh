@@ -71,6 +71,8 @@ WB=target/release/world-builder
 . scripts/world-patches.sh
 # The build recipe shipped next to the package (spec 16H Q17).
 . scripts/world-recipe.sh
+# The routes from routes/<world>/*.gpx (spec 2.7).
+. scripts/world-routes.sh
 recipe_start "$OUT"
 # Region calibration (spec 14 Phase 8 T3) if the imagery covers the package.
 # The forest type and density (section FRST, spec 14 Phase 8 T3) of
@@ -109,26 +111,14 @@ if [ -n "${OCW_SRTM_ONLY:-}" ]; then
   $WB check --world "$out" --peak "$PEAK" | grep -E "terrain above|peak|tiles"
   exit 0
 fi
-# Signature climbs (spec 2.7): route files for --route-file, and the same
-# start and end on the package's graph as package routes. Bikes may not
-# use the Envalira tunnel (OSM bicycle=no: not in the graph), so the
-# Envalira route takes the old road over the pass.
-route() { # name file from to
-  $WB route "${SRC[@]}" --name "$1" --out "$D/$2" --from "$3" --to "$4"
-  $WB route --world "$out" --name "$1" --from "$3" --to "$4"
-}
-# Andorra la Vella, Plaça del Poble (1,050 m) - Escaldes - Encamp - Canillo
-# - Soldeu - Grau Roig - Port d'Envalira (2,408 m, the highest paved pass
-# of the Pyrenees): the CG-2.
-route "Andorra la Vella - Port d'Envalira" andorra-envalira.route 42.5067,1.5223 42.5402,1.7194
-# Ordino (1,300 m) - La Cortinada - El Serrat - the CG-3 hairpins to the
-# Arcalís ski station (about 2,230 m), a Vuelta summit finish.
-route "Ordino - Arcalís" ordino-arcalis.route 42.5562,1.5335 42.6295,1.4825
-# Ordino (1,300 m) - CS-340 - Coll d'Ordino (1,980 m).
-route "Ordino - Coll d'Ordino" ordino-coll.route 42.5562,1.5335 42.5561,1.5723
-# Sant Julià de Lòria (910 m) - the CS-130 / CS-111 - Coll de la Gallina
-# (1,910 m).
-route "Sant Julià de Lòria - Coll de la Gallina" santjulia-gallina.route 42.4669,1.4923 42.4594,1.4500
+# Signature climbs (spec 2.7): the routes of routes/andorra/*.gpx, matched
+# strictly, and their route files for --route-file. Bikes may not use the
+# Envalira tunnel (OSM bicycle=no: not in the graph), so the Envalira route
+# takes the old road over the pass. Andorra la Vella - Port d'Envalira
+# (2,408 m, the CG-2), Ordino - Arcalís (the CG-3 hairpins, a Vuelta summit
+# finish), Ordino - Coll d'Ordino (CS-340), Sant Julià de Lòria - Coll de la
+# Gallina (CS-130 / CS-111).
+world_routes andorra "$out" "$D" "${SRC[@]}"
 calibrate "$out" "$D/andorra.osm.pbf"
 recipe_write "$out" andorra andorra scripts/build-andorra.sh
 # Adding the routes rewrote the manifest unsigned (next version): sign again.

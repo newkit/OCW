@@ -230,6 +230,10 @@ pub struct ServerConfig {
     /// Seed of the session's simulated aircraft and UFOs (`Welcome.
     /// air_seed`, 18A; `None`: from the session's start instant).
     pub air_seed: Option<u64>,
+    /// The course is a route the host's app matched itself (spec 2.7 Q2
+    /// (a): a library route; the desktop's *Host a ride* on one): its edge
+    /// list, named in every Welcome ([`GameServer::set_sent_route`]).
+    pub sent_route: Option<v1::RouteEdges>,
 }
 
 /// What an account owns, as its garage last said.
@@ -404,6 +408,10 @@ pub struct GameServer {
     /// The grid world's version, signed root and blocks the session rides
     /// (spec 4.7.4 S-3c), named in every Welcome; none for a package.
     world_grid: Option<v1::WorldGridId>,
+    /// The route the host's app sent as an edge list (spec 2.7 Q2 (a): a
+    /// library route), named in every Welcome; clients that do not take
+    /// edge lists are refused while it is ridden.
+    sent_route: Option<v1::RouteEdges>,
     /// The organiser's weather of the current event (spec §14 Phase 9,
     /// S5): its id and weather; locks the weather until the event is over.
     event_weather: Option<(u32, ocw_weather::machine::EventWeather)>,
@@ -493,7 +501,7 @@ pub struct GameServer {
 /// for the embedding (`ocw-server`) to load the package
 /// ([`GameServer::take_world_switch`], then [`GameServer::switch_world`] or
 /// [`result_message`] to the asker on failure).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorldSwitch {
     pub conn: ConnectionId,
     pub rider: RiderId,
@@ -504,6 +512,10 @@ pub struct WorldSwitch {
     pub world: String,
     /// A route of the package (`None`: a free ride).
     pub route: Option<String>,
+    /// A route the host's app matched onto the package itself, as its
+    /// edge list (spec 2.7 Q2 (a): a library route); checked against the
+    /// package when it is loaded. `route` is then its name.
+    pub route_edges: Option<v1::RouteEdges>,
 }
 
 /// An encoded `DevCommandResult` (the answer to a request).
@@ -684,6 +696,7 @@ impl GameServer {
             .real_weather
             .map(|c| realweather::RealSession::new(c, 0.0));
         let traffic = traffic::ServerTraffic::new(&config, epoch);
+        let sent_route = config.sent_route.clone();
         Self {
             traffic,
             vehicles: Default::default(),
@@ -706,6 +719,7 @@ impl GameServer {
             time_base_s: 0.0,
             pending_world: None,
             world_grid: None,
+            sent_route,
             event_weather: None,
             real,
             fetcher: None,
@@ -920,6 +934,19 @@ impl GameServer {
         self.world_grid.as_ref()
     }
 
+    /// The route ridden is an edge list the host's app sent (spec 2.7 Q2
+    /// (a)): named in every Welcome. Set by [`Self::switch_world`] from
+    /// its change, or by an embedding whose course came from such a route
+    /// (the desktop's hosted ride on a library route).
+    pub fn set_sent_route(&mut self, route: Option<v1::RouteEdges>) {
+        self.sent_route = route;
+    }
+
+    /// The edge list the session rides, if the host sent one.
+    pub fn sent_route(&self) -> Option<&v1::RouteEdges> {
+        self.sent_route.as_ref()
+    }
+
     /// Ends the session and starts a new one on `course` (another world,
     /// spec §3.2.1): the bots ride again, the world clock goes on, every
     /// rider leaves the session (connections stay) and joins again with a
@@ -940,6 +967,7 @@ impl GameServer {
         }
         self.session = new_session(course, &self.config);
         self.world_grid = change.grid.clone();
+        self.sent_route = change.route_edges.clone();
         // The vehicles of the old graph are gone (spec 18E T5).
         self.vehicles.world_changed();
         // The live aircraft were for the old place (18E T10).
@@ -980,14 +1008,23 @@ impl GameServer {
         if self.pending_world.is_some() {
             return result(false, "another world is being loaded".into());
         }
-        let route = (!req.route.trim().is_empty()).then(|| req.route.trim().to_owned());
-        tracing::info!(%rider, %world, ?route, "world switch asked");
+        let mut route = (!req.route.trim().is_empty()).then(|| req.route.trim().to_owned());
+        // A route sent as an edge list (spec 2.7 Q2 (a)): its form checked
+        // here, whether it fits the package when the package is loaded.
+        if let Some(e) = &req.route_edges {
+            match ocw_protocol::route_edges_from_wire(e) {
+                Ok(r) => route = Some(r.name),
+                Err(why) => return result(false, format!("the route you sent: {why}")),
+            }
+        }
+        tracing::info!(%rider, %world, ?route, edges = req.route_edges.as_ref().map(|e| e.steps.len()), "world switch asked");
         self.pending_world = Some(WorldSwitch {
             conn,
             rider,
             by: self.names.get(&conn).cloned().unwrap_or_default(),
             world: world.clone(),
             route,
+            route_edges: req.route_edges,
         });
         result(true, format!("the server loads {world} ..."))
     }
@@ -1853,6 +1890,22 @@ impl GameServer {
                 name_taken: false,
             });
         }
+        // A route the host sent as an edge list (spec 2.7 Q2 (a)): an app
+        // that does not take one would look its name up in the package
+        // and not find it – refused with the reason.
+        if let Some(r) = &self.sent_route
+            && !hello.takes_route_edges
+        {
+            tracing::info!(?conn, route = %r.name, "hello refused: the app does not take sent routes");
+            return S::Reject(v1::Reject {
+                reason: format!(
+                    "this shared ride follows the route \"{}\", which the host chose from the route library; this app is too old to ride it: update the app and join again",
+                    r.name
+                ),
+                auth: false,
+                name_taken: false,
+            });
+        }
         // Sign-in (spec §9.1): a signed-in rider rides under the
         // account's name; a bad token is refused, no token is anonymous.
         let account = match self.account_of(&hello) {
@@ -2048,6 +2101,7 @@ impl GameServer {
             compact_snapshots: hello.compact_snapshots,
             input_ack: true,
             world_grid: self.world_grid.clone(),
+            route_edges: self.sent_route.clone(),
         })
     }
 
@@ -3421,6 +3475,7 @@ mod tests {
             compact_snapshots: false,
             room: None,
             route_tracks: true,
+            takes_route_edges: false,
         })))
     }
 
@@ -3444,6 +3499,7 @@ mod tests {
                 compact_snapshots: false,
                 room: None,
                 route_tracks: true,
+                takes_route_edges: false,
             }))),
         );
         match decode_server(&reply[0]).unwrap() {
@@ -5921,6 +5977,7 @@ mod tests {
                 compact_snapshots: false,
                 room: None,
                 route_tracks: true,
+                takes_route_edges: false,
             };
             let conn = server.connect();
             let reply = server.handle(conn, &encode(&client_message(C::Hello(hello))));

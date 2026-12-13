@@ -89,6 +89,7 @@ pub mod page_config;
 pub mod photo_wall;
 pub mod plugin;
 pub mod profile;
+pub mod routes;
 // Touches and the cursor at a capped pixel ratio (10G *Pixel ratio*).
 pub mod pointer_scale;
 pub mod screen;
@@ -299,6 +300,9 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             ("farview", Some(w)) if !value.trim().is_empty() => {
                 w.far_view = Some(value.trim().into())
             }
+            // The route library (spec 2.7 Q1 (a)): `routes.json`'s URL or
+            // `off`.
+            ("routes", Some(_)) => {}
             // The neighbour tiles meshed near the rider only (10G).
             ("reach", Some(w)) => match (value.as_str(), value.parse::<f64>()) {
                 ("off", _) => w.near_reach = Some(None),
@@ -478,6 +482,15 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             Err(e) => warnings.push(format!("join={value}: {e}")),
         }
     }
+    // The route library of the world (spec 2.7 Q1 (a)): `?routes=`, else
+    // the files site's (beside the page on a development page).
+    if let Some(w) = world.as_mut() {
+        let q = pairs
+            .iter()
+            .find(|(k, _)| k == "routes")
+            .map(|(_, v)| v.as_str());
+        w.library = routes::library_url(q, None, dev_page);
+    }
     config.world = world;
     config.room = room_option(&pairs);
     config.remote = remote;
@@ -619,6 +632,15 @@ pub fn leave_query(query: &str) -> String {
     } else {
         format!("?{}", out.join("&"))
     }
+}
+
+/// The page's query for riding `route` (spec 2.7 Q1 (a): Navi → Routes
+/// in the browser): `route=` replaces the page's route (and a free ride);
+/// its other options stay.
+pub fn route_query(query: &str, route: &str) -> String {
+    let mut out = kept_pairs(query, &["route", "free"]);
+    out.push(format!("route={}", escape(route)));
+    format!("?{}", out.join("&"))
 }
 
 fn kept_pairs(query: &str, drop: &[&str]) -> Vec<String> {

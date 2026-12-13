@@ -32,6 +32,7 @@ pub mod model;
 pub mod pages;
 // World → Regions (spec 4.7.4 R-2).
 pub mod regions;
+pub mod routes;
 pub mod sharing;
 pub mod start;
 pub mod steering;

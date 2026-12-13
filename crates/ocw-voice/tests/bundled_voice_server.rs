@@ -62,6 +62,7 @@ fn hello(name: &str) -> Vec<u8> {
         compact_snapshots: false,
         room: None,
         route_tracks: true,
+        takes_route_edges: false,
     })))
 }
 

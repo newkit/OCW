@@ -823,6 +823,7 @@ impl ClientCore {
             compact_snapshots: true,
             room: self.room.clone(),
             route_tracks: true,
+            takes_route_edges: true,
         })))
     }
 
@@ -2757,6 +2758,41 @@ impl ClientCore {
         if !w.free_ride {
             return;
         }
+        // A route the host sent as an edge list (spec 2.7 Q2 (a): a
+        // library route): ridden on this client's graph too, the same
+        // edges as the server's; one that does not fit falls back to the
+        // name below (the HUD names it, no route of its own).
+        if let Some(edges) = &w.route_edges {
+            let plan = ocw_protocol::route_edges_from_wire(edges)
+                .and_then(|r| r.resolve(&fr.net).map_err(|e| e.to_string()));
+            if let Ok(plan) = plan {
+                let same = fr.plan.as_ref().is_some_and(|p| {
+                    p.name == plan.name && (p.length_m() - plan.length_m()).abs() < 1.0
+                });
+                fr.served = None;
+                if same {
+                    return;
+                }
+                let plan = Arc::new(plan);
+                fr.choice = None;
+                if let Some(own) = fr.own.take() {
+                    fr.own = Some(Arc::new((*own).clone().with_plan(Some(plan.clone()))));
+                }
+                fr.plan = Some(plan.clone());
+                let v = self.route.points()[0];
+                let route = Route::from_points(
+                    plan.name.clone(),
+                    plan.name.clone(),
+                    vec![v, [v[0] + 1.0, v[1], v[2]]],
+                    false,
+                    5.0,
+                )
+                .expect("two distinct points");
+                self.route = route.with_geo_of(&self.route);
+                self.event = EventClient::new(plan.name.clone());
+                return;
+            }
+        }
         let ours = fr.plan.as_ref().map(|p| p.name.clone());
         let theirs = Some(w.graph_route.clone()).filter(|n| !n.is_empty());
         // The server sent its route (spec 2.2.1: with its off-road parts):
@@ -2805,6 +2841,12 @@ impl ClientCore {
         self.route = route.with_geo_of(&self.route);
         self.event = EventClient::new(id);
         fr.served = theirs;
+    }
+
+    /// The route this client rides on the road graph (its own, or the
+    /// one the server sent, spec 2.7 Q2 (a)); `None`: a free ride.
+    pub fn route_plan(&self) -> Option<&Arc<RoutePlan>> {
+        self.free.as_ref()?.plan.as_ref()
     }
 
     /// Route ride: whether the rider is on the route right now.
@@ -4940,6 +4982,158 @@ mod tests {
         // Without a welcome yet (a local server before joining): no limit.
         let fresh = ClientCore::new(route(), "New", RiderProfile::default());
         assert!(fresh.may_switch_world());
+    }
+
+    /// Spec 2.7 Q2 (a): on a shared ride the host's app matches the chosen
+    /// library route onto the package and sends the server its edge list;
+    /// the server checks it against its own graph and switches; a second
+    /// rider who joins rides exactly the same edges (from the Welcome),
+    /// an older app is refused with the reason, and an edge list that
+    /// does not fit the server's package is refused.
+    #[test]
+    fn a_library_route_the_host_sends_is_ridden_by_every_rider() {
+        let net = Arc::new(RoadNetwork::new(grid()).with_package_name("Grid"));
+        let edge = (0..net.graph().edges.len())
+            .find(|&e| net.edge(e).from.0 == 1 && net.edge(e).to.0 == 2)
+            .unwrap();
+        let config = || ServerConfig {
+            world_access: ocw_protocol::ClockAccess::Host,
+            bots: 0,
+            start_m: 0.0,
+            voice: None,
+            ..Default::default()
+        };
+        let server = GameServer::new(
+            ocw_server::Course::FreeRide {
+                net: net.clone(),
+                start: ocw_sim::FreeRideStart {
+                    edge,
+                    offset_m: 50.0,
+                    forward: true,
+                },
+            },
+            config(),
+        );
+        let mut host = Harness::with(
+            server,
+            ClientCore::free_ride(net.clone(), "Ada Rider", RiderProfile::default()),
+        );
+        host.ride(150.0, 0.5);
+        assert!(host.client.may_switch_world());
+        // The host's app: the library route's GPS track (every 10 m from
+        // vertex 1 east, down and east again) matched onto its package.
+        let corners = [[300.0, 0.0], [600.0, 0.0], [600.0, 600.0], [900.0, 600.0]];
+        let mut track = Vec::new();
+        for w in corners.windows(2) {
+            let (a, b): ([f64; 2], [f64; 2]) = (w[0], w[1]);
+            let n = ((b[0] - a[0]).hypot(b[1] - a[1]) / 10.0) as usize;
+            for k in 0..n {
+                let t = k as f64 / n as f64;
+                track.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + 1.5]);
+            }
+        }
+        track.push([900.0, 601.5]);
+        let matched = ocw_world::matching::match_track(
+            &net,
+            &track,
+            "Bea's climb",
+            &ocw_world::matching::MatchParams::default(),
+        )
+        .expect("the track is on the roads");
+        let sent = ocw_world::GraphRoute::from_plan(&matched.plan, &net);
+        let wire = ocw_protocol::route_edges_to_wire(&sent, Some(("grid/bea-climb", 1)));
+        host.send(&encode(&ocw_protocol::world_request_edges(
+            "fiction/grid",
+            wire.clone(),
+        )));
+        // The server (its embedding): checks the edges against its graph,
+        // fetches nothing, switches.
+        let req = host.server.take_world_switch().expect("asked");
+        assert_eq!(req.route.as_deref(), Some("Bea's climb"));
+        let edges = req.route_edges.clone().expect("the edge list");
+        let route = ocw_protocol::route_edges_from_wire(&edges).unwrap();
+        let plan = ocw_server::worlds::edges_plan(&route, &net, "Grid").unwrap();
+        let (conns, bytes) = host.server.switch_world(
+            ocw_server::Course::RouteRide {
+                net: net.clone(),
+                plan: Arc::new(plan),
+            },
+            v1::WorldChange {
+                package_id: "fiction/grid".into(),
+                version: 1,
+                name: "Grid".into(),
+                route: edges.name.clone(),
+                route_edges: Some(edges.clone()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(conns, vec![host.conn]);
+        let Ok(S::WorldChange(change)) = ocw_protocol::decode_server(&bytes) else {
+            panic!("a world change");
+        };
+        assert_eq!(change.route_edges.as_ref(), Some(&wire));
+        // A second rider joins the shared ride: the same edges, from the
+        // Welcome, on its own copy of the package.
+        let own = Arc::new(RoadNetwork::new(grid()).with_package_name("Grid"));
+        let conn = host.server.connect();
+        let mut bea = ClientCore::free_ride(own.clone(), "Bea Climber", RiderProfile::default());
+        let mut welcome = None;
+        for reply in host.server.handle(conn, &bea.hello()) {
+            if let Ok(S::Welcome(w)) = ocw_protocol::decode_server(&reply) {
+                welcome = Some(w);
+            }
+            bea.on_server_message(&reply, 0.0);
+        }
+        let w = welcome.expect("welcomed");
+        assert_eq!(w.graph_route, "Bea's climb");
+        assert_eq!(w.route_edges.as_ref(), Some(&wire));
+        assert_eq!(bea.course_name(), "Bea's climb");
+        let theirs = ocw_world::GraphRoute::from_plan(bea.route_plan().expect("a route"), &own);
+        assert_eq!(theirs, route, "the same edge list as the server's");
+        let ids = |r: &ocw_world::GraphRoute| -> Vec<Option<u64>> {
+            r.steps
+                .iter()
+                .map(|s| match s {
+                    ocw_world::RouteStep::Edge { id, .. } => Some(id.0),
+                    ocw_world::RouteStep::Turnaround => None,
+                })
+                .collect()
+        };
+        assert_eq!(ids(&theirs), ids(&sent), "the host's edges");
+        for b in (0..10).flat_map(|_| host.server.tick()) {
+            bea.on_server_message(&b, 0.2);
+        }
+        assert!(bea.rider_id().is_some());
+        // An app that does not take sent routes: refused with the reason.
+        let Ok(C::Hello(mut old)) = ocw_protocol::decode_client(&bea.hello()) else {
+            panic!("a hello");
+        };
+        old.takes_route_edges = false;
+        old.display_name = "Cleo Sprinter".into();
+        let conn = host.server.connect();
+        let reply = host
+            .server
+            .handle(conn, &encode(&client_message(C::Hello(old))));
+        let Ok(S::Reject(r)) = ocw_protocol::decode_server(&reply[0]) else {
+            panic!("refused");
+        };
+        assert!(
+            r.reason.contains("too old") && r.reason.contains("Bea's climb"),
+            "{}",
+            r.reason
+        );
+        // An edge list that does not fit the server's package: refused.
+        let mut bent = route.clone();
+        bent.steps[0] = ocw_world::RouteStep::Edge {
+            id: ocw_world::graph::EdgeId(77),
+            from_m: 0.0,
+            to_m: 100.0,
+        };
+        let e = ocw_server::worlds::edges_plan(&bent, &net, "Grid").unwrap_err();
+        assert!(
+            e.contains("does not fit this server's package of Grid"),
+            "{e}"
+        );
     }
 
     impl Harness {

@@ -69,6 +69,8 @@ WB=target/release/world-builder
 . scripts/world-patches.sh
 # The build recipe shipped next to each package (spec 16H Q17).
 . scripts/world-recipe.sh
+# The routes from routes/<world>/*.gpx (spec 2.7).
+. scripts/world-routes.sh
 recipe_start "$OUT"
 # Region calibration (spec §14 Phase 8 T3) if the imagery covers the package.
 # The forest type and density (section FRST, spec §14 Phase 8 T3) of
@@ -109,34 +111,13 @@ for part in "${parts[@]}"; do
   scripts/measure.py --label "package $part" --out "$OUT/measure.log" -- \
     $WB package "${SRC[@]}" --name "${NAME[$part]}" --id "${ID[$part]}" \
     "${DEM[@]:2}" ${OCW_SIGN_KEY:+--sign-key "$OCW_SIGN_KEY"} "${PATCH_ARGS[@]}" --out "$out"
-  # Signature routes (spec §2.7): route files for --route-file, and the same
-  # start and end on the package's graph as package routes.
-  route() { # name file from to
-    $WB route "${SRC[@]}" --name "$1" --out "$D/$2" --from "$3" --to "$4"
-    $WB route --world "$out" --name "$1" --from "$3" --to "$4"
-  }
   [ -z "${OCW_SRTM_ONLY:-}" ] || { $WB check --world "$out" | grep -E "terrain above"; continue; }
-  case $part in
-    south)
-      # Freiburg, Bertoldsbrunnen (278 m) - Günterstal - Schauinslandstraße - summit (~1,220 m road end).
-      route "Freiburg - Schauinsland" freiburg-schauinsland.route 47.99485,7.84945 47.9110,7.8975
-      # Titisee, Seestraße (850 m) - B317 - Feldberg-Passhöhe (1,231 m).
-      route "Titisee - Feldberg" titisee-feldberg.route 47.9030,8.1560 47.8616,8.0337
-      ;;
-    middle)
-      # Hornberg (380 m) - B33 / B500 Gutachtal - Triberg, at the waterfalls (~700 m).
-      route "Hornberg - Triberg" hornberg-triberg.route 48.2105,8.2335 48.1318,8.2306
-      ;;
-    north)
-      # Baden-Baden, Leopoldsplatz (160 m) - Geroldsau - B500
-      # Schwarzwaldhochstraße via Bühlerhöhe, Sand, Hundseck - Mummelsee (1,030 m).
-      route "Baden-Baden - Mummelsee" badenbaden-mummelsee.route 48.7606,8.2408 48.5977,8.2006
-      # Sasbachwalden (260 m) - Brandmatt - Unterstmatt - Mummelsee below the Hornisgrinde.
-      route "Sasbachwalden - Mummelsee" sasbachwalden-mummelsee.route 48.6170,8.1270 48.5977,8.2006
-      # Bühl (135 m) - Bühlertal - Bühlerhöhe (760 m).
-      route "Bühl - Bühlerhöhe" buehl-buehlerhoehe.route 48.6953,8.1350 48.6648,8.2240
-      ;;
-  esac
+  # Signature routes (spec 2.7): the routes of routes/<package>/*.gpx,
+  # matched strictly, and their route files for --route-file. South:
+  # Freiburg - Schauinsland, Titisee - Feldberg; middle: Hornberg - Triberg;
+  # north: Baden-Baden - Mummelsee (B500 Schwarzwaldhochstraße), Sasbachwalden
+  # - Mummelsee, Bühl - Bühlerhöhe.
+  world_routes "${FILE[$part]}" "$out" "$D" "${SRC[@]}"
   calibrate "$out" "$D/freiburg-regbez.osm.pbf" "$D/karlsruhe-regbez.osm.pbf"
   recipe_write "$out" blackforest blackforest scripts/build-blackforest.sh
   # Adding the routes rewrote the manifest unsigned (next version): sign again.

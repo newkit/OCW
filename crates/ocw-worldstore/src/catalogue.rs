@@ -62,6 +62,18 @@ pub struct RouteRef {
     /// The route file (`.route`), if one is published.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<FileRef>,
+    /// The same route in the files site's route library (spec 2.7 *The
+    /// route library*): `routes/<id>/<version>/route.gpx`, listed in its
+    /// signed `routes.json` ([`crate::route_library`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<LibraryRef>,
+}
+
+/// A route of the route library, by id and version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryRef {
+    pub id: String,
+    pub version: u32,
 }
 
 /// Where a world lies.
@@ -318,6 +330,9 @@ impl Catalogue {
             for r in &w.routes {
                 if let Some(f) = &r.file {
                     check_path(&f.path)?;
+                }
+                if let Some(l) = &r.library {
+                    check_path(&l.id)?;
                 }
             }
             for p in &w.previous {
@@ -715,6 +730,10 @@ mod tests {
                     size: 20_000,
                     sha256: "ef".repeat(32),
                 }),
+                library: Some(LibraryRef {
+                    id: "valley/valley-loop".into(),
+                    version: 2,
+                }),
             }],
             neighbours: vec![],
             group: String::new(),
@@ -752,6 +771,21 @@ mod tests {
         let loaded = read(text.as_bytes()).unwrap();
         assert!(loaded.is_signed());
         assert_eq!(loaded.catalogue, cat);
+        // The route's library entry (spec 2.7 *The route library*) is read
+        // back; a route without one writes no field; a bad id is refused.
+        assert_eq!(
+            loaded.catalogue.worlds[0].routes[0].library,
+            Some(LibraryRef {
+                id: "valley/valley-loop".into(),
+                version: 2
+            })
+        );
+        let mut plain = cat.clone();
+        plain.worlds[0].routes[0].library = None;
+        assert!(!plain.to_unsigned_json().contains("\"library\""));
+        let mut bad = cat.clone();
+        bad.worlds[0].routes[0].library.as_mut().unwrap().id = "../x".into();
+        assert!(bad.check().is_err());
         let trust = TrustStore::new([root.public()]);
         loaded.verify(&trust, 6_000).unwrap();
         // Another root: refused.

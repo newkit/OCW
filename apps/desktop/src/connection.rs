@@ -308,6 +308,9 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             collision_access: ocw_server::ClockAccess::Host,
             // The bundled voice server of this hosting (§7.1.6 V2).
             voice: h.voice,
+            // Hosting a ride on a library route (spec 2.7 Q2 (a)): the
+            // riders who join get its edge list with the Welcome.
+            sent_route: crate::ride::library::hosted_route(&args, &course),
             ..local_config_at(&args, start_m, geo, bot_power)
         };
         let (conn, counts) = LocalServer::spawn_hosting(course, config, h.net)

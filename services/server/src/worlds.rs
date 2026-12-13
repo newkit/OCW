@@ -123,6 +123,39 @@ pub fn load_course_at(
     neighbours: bool,
     seed: u64,
 ) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
+    let route = match route {
+        Some(name) => CourseRoute::Package(name),
+        None => CourseRoute::Free,
+    };
+    load_course_route(spec, route, opts, neighbours, seed)
+}
+
+/// What a loaded package is ridden on.
+#[derive(Debug, Clone, Copy)]
+pub enum CourseRoute<'a> {
+    /// A free ride from the seeded start.
+    Free,
+    /// The package's route of this name.
+    Package(&'a str),
+    /// A route the host's app matched onto the package and sent as its
+    /// edge list (spec 2.7 Q2 (a): a library route). The server only
+    /// checks that it fits the package's road graph; it fetches nothing.
+    Edges(&'a v1::RouteEdges),
+}
+
+/// [`load_course_at`] for any [`CourseRoute`].
+pub fn load_course_route(
+    spec: &str,
+    route: CourseRoute<'_>,
+    opts: &LoadOptions,
+    neighbours: bool,
+    seed: u64,
+) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
+    // A sent edge list's form first (nothing is loaded for a bad one).
+    let sent = match route {
+        CourseRoute::Edges(e) => Some((ocw_protocol::route_edges_from_wire(e)?, e)),
+        _ => None,
+    };
     // A route without a world (a room's GPX outside every world, spec
     // 2.2.1 *Off-road parts of a route*): ridden as a route file.
     let path = std::path::Path::new(spec);
@@ -227,14 +260,30 @@ pub fn load_course_at(
             .as_ref()
             .map_or_else(|| world.package.name.clone(), |m| m.name.clone()),
         world: Some(ocw_protocol::world_id(&net)),
-        route: route.unwrap_or_default().to_owned(),
+        route: match route {
+            CourseRoute::Free => String::new(),
+            CourseRoute::Package(name) => name.to_owned(),
+            CourseRoute::Edges(e) => e.name.clone(),
+        },
+        route_edges: sent.as_ref().map(|(_, e)| (*e).clone()),
         content_sha256: world.identity.content_hash.0.to_vec(),
         by: String::new(),
         grid: world.grid.as_ref().map(grid_id),
     };
     let pkg = &world.package;
     let origin = pkg.projection();
-    if let Some(name) = route {
+    if let Some((sent, _)) = &sent {
+        let plan = edges_plan(sent, &net, &change.name)?;
+        return Ok((
+            Course::RouteRide {
+                net,
+                plan: Arc::new(plan),
+            },
+            change,
+            origin,
+        ));
+    }
+    if let CourseRoute::Package(name) = route {
         let plan = route_plan(pkg, &net, name)?;
         return Ok((
             Course::RouteRide {
@@ -356,6 +405,23 @@ pub fn is_route_file(path: &std::path::Path) -> bool {
         .and_then(|mut f| f.read(&mut head))
         .unwrap_or(0);
     head[..n].starts_with(b"ocw-route 1")
+}
+
+/// The plan of a route sent as an edge list (spec 2.7 Q2 (a)), checked
+/// against the package's road graph `net` (`world`: its name, for the
+/// message): every edge must be there and each step must start where the
+/// last one ended.
+pub fn edges_plan(
+    route: &ocw_world::GraphRoute,
+    net: &RoadNetwork,
+    world: &str,
+) -> Result<ocw_world::RoutePlan, String> {
+    route.resolve(net).map_err(|e| {
+        format!(
+            "the route \"{}\" does not fit this server's package of {world}: {e} (the host's app and the server must have the same world version)",
+            route.name
+        )
+    })
 }
 
 /// A free ride on `net` from its seeded start: one start place for everyone

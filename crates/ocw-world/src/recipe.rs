@@ -57,11 +57,21 @@ pub const SUFFIX: &str = "recipe.toml";
 
 /// The `world-builder` commands a recipe runs (the ones that make or
 /// change the package; listing, checking and signing are not steps).
-pub const STEPS: [&str; 5] = ["package", "route", "calibrate", "forest", "vegetation"];
+/// `gpx-routes` writes the package's routes from the repository's GPX
+/// files (spec 2.7 *Routes come from GPX files*).
+pub const STEPS: [&str; 6] = [
+    "package",
+    "route",
+    "gpx-routes",
+    "calibrate",
+    "forest",
+    "vegetation",
+];
 
 /// The flags whose value is source data, and what it is.
-pub const SOURCE_FLAGS: [(&str, &str); 7] = [
+pub const SOURCE_FLAGS: [(&str, &str); 8] = [
     ("--pbf", "OSM extract"),
+    ("--dir", "route GPX files (folder)"),
     ("--poly", "region boundary (polygon)"),
     ("--hgt", "SRTM elevation tile"),
     ("--dem", "elevation model (DTM folder)"),
@@ -544,6 +554,28 @@ mod tests {
         );
         assert_eq!(r2.steps.len(), 1);
         assert_eq!(r2.sources.len(), 1, "only what is used");
+    }
+
+    #[test]
+    fn the_routes_from_the_repositorys_gpx_files_are_a_step_with_their_folder() {
+        let mut l = log();
+        // Today's build (spec 2.7): the route file from the GPX file, the
+        // package's routes from the folder.
+        l.retain(|a| !(a[0] == "route" && a.contains(&"--world".to_string())));
+        l.push(line(
+            "route|--pbf|d/li.osm.pbf|--gpx|routes/li/vaduz-malbun.gpx|--out|d/vaduz-malbun.route",
+        ));
+        l.push(line("gpx-routes|--world|d/li.ocwpkg|--dir|routes/li"));
+        let r = Recipe::from_log("europe/liechtenstein", Path::new("d/li.ocwpkg"), &l, info);
+        let steps: Vec<&str> = r.steps.iter().map(|s| s.step.as_str()).collect();
+        assert_eq!(steps, ["package", "calibrate", "vegetation", "gpx-routes"]);
+        assert_eq!(
+            r.steps[3].args.join(" "),
+            "--world {package} --dir {src:li}"
+        );
+        let gpx = r.source("li").unwrap();
+        assert_eq!(gpx.what, "route GPX files (folder)");
+        assert!(gpx.dir);
     }
 
     #[test]

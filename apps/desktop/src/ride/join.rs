@@ -355,7 +355,8 @@ pub(super) fn course_choice_for(
     // to look up – the grid loaded here if it is the server's version,
     // else streamed from its files site.
     if let Some(grid) = &course.grid {
-        return grid_choice(world, link, name, grid, found_stream, course_mode(course)?);
+        let mode = course_mode(world, course)?;
+        return grid_choice(world, link, name, grid, found_stream, mode);
     }
     super::refresh_catalog(world);
     let worlds = world.resource::<RideCatalog>().0.worlds.clone();
@@ -372,7 +373,7 @@ pub(super) fn course_choice_for(
         .find(|e| wanted.is_some_and(|(id, v)| e.id == id && v.is_none_or(|v| e.version == v)))
         .or(candidates.first())
         .copied();
-    let mode = course_mode(course)?;
+    let mode = course_mode(world, course)?;
     // Not installed: streamed from its manifest (spec 4.7.4 Q4 (a)) – the
     // one the public join found, else the link's `world=` URL.
     if entry.is_none()
@@ -403,8 +404,21 @@ pub(super) fn course_choice_for(
     })
 }
 
-/// The server's course as a ride on a world: its route, or a free ride.
-fn course_mode(course: &ServerCourse) -> Result<WorldMode, JoinFailure> {
+/// The server's course as a ride on a world: the route it sent (edges
+/// or text), its package route, or a free ride.
+fn course_mode(world: &World, course: &ServerCourse) -> Result<WorldMode, JoinFailure> {
+    // A route the host sent as an edge list (spec 2.7 Q2 (a): a library
+    // route): ridden from a route file of those edges.
+    if let Some(edges) = &course.route_edges {
+        let args = world.resource::<crate::Args>().clone();
+        let file = super::library::keep_sent_route(
+            &args,
+            edges,
+            course.world.as_ref().map(|(n, h)| (n.as_str(), *h)),
+        )
+        .map_err(JoinFailure::Load)?;
+        return Ok(WorldMode::Route(file.to_string_lossy().into_owned()));
+    }
     Ok(if course.graph_route.is_empty() {
         WorldMode::FreeRide { start: None }
     } else if !course.graph_route_text.is_empty() {

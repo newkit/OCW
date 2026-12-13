@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     prost_build::Config::new()
         .type_attribute(".ocw.v1.WorldGridId", "#[derive(Eq, Hash)]")
         .type_attribute(".ocw.v1.WorldChange", "#[derive(Eq, Hash)]")
+        .type_attribute(".ocw.v1.RouteEdges", "#[derive(Eq, Hash)]")
         .compile_fds(descriptors)?;
     Ok(())
 }

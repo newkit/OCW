@@ -400,13 +400,11 @@ const EVENT_LIST_ITEMS: &[Item] = &[
 ];
 const HOST_BROWSER_ITEMS: &[Item] = &[BACK];
 const NAVI_ITEMS: &[Item] = &[
-    // Another route needs a ride switch, the rides and GPX files are
-    // files, Strava goes through the backend (Phase 5): desktop only.
-    only(
-        Platform::Desktop,
-        "Routes",
-        ItemKind::Open(Page::Sub(sub::Page::Routes)),
-    ),
+    // The routes of the world (the package's and the route library's):
+    // both apps (spec 2.7 Q1 (a): in the browser another route starts the
+    // page again on it). The rides and GPX files are files, Strava goes
+    // through the backend (Phase 5): desktop only.
+    item("Routes", ItemKind::Open(Page::Sub(sub::Page::Routes))),
     only(
         Platform::Desktop,
         "Rides",
@@ -2406,7 +2404,7 @@ mod tests {
         m.apply(Action::Click(4));
         assert_eq!(
             labels(&m),
-            ["Training history", "Riders in this ride", "Back"]
+            ["Routes", "Training history", "Riders in this ride", "Back"]
         );
         m.apply(Action::Back);
         m.apply(Action::Click(5));

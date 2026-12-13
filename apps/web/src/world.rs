@@ -147,6 +147,9 @@ pub struct WorldOptions {
     /// `?farview=URL|off`: the far view's `lod.json` (spec 4.7.4 S-3b);
     /// `None`: the one beside a `grid.json` world.
     pub far_view: Option<String>,
+    /// The route library's `routes.json` (spec 2.7 Q1 (a); `?routes=`,
+    /// see `crate::routes::library_url`); `None`: none.
+    pub library: Option<String>,
 }
 
 impl WorldOptions {
@@ -167,6 +170,7 @@ impl WorldOptions {
             skip_sections: BROWSER_SKIPPED_SECTIONS.to_vec(),
             near_reach: None,
             far_view: None,
+            library: None,
         }
     }
 
@@ -281,15 +285,56 @@ pub struct WorldRide {
     pub description: String,
 }
 
-/// The ride the options ask for on `pkg` (its base: graph and routes): a
-/// route of the package (`?route=`, default its first), else a free ride.
-/// `landuse`: a streamed package's encoded land use, for the leaves on the
-/// roads (spec 4.6.2 Q6; `None`: `pkg`'s own).
+/// [`world_ride_with`] without a library route.
 pub fn world_ride(
     pkg: &WorldPackage,
     landuse: Option<&ocw_world::landuse::LandUseIndex>,
     opts: &WorldOptions,
     name: &str,
+) -> Result<WorldRide, String> {
+    world_ride_with(pkg, landuse, opts, name, None)
+}
+
+/// A library route's plan on the package's roads (spec 2.7 Q1 (a)): its
+/// GPX file (checked by SHA-256 when it was fetched or read) matched onto
+/// the road graph, as the desktop matches it.
+pub fn library_plan(
+    net: &RoadNetwork,
+    pkg: &WorldPackage,
+    lib: &crate::routes::LibraryRide,
+) -> Result<ocw_world::RoutePlan, String> {
+    let text = std::str::from_utf8(&lib.gpx)
+        .map_err(|_| format!("library route {}: the file is not UTF-8", lib.route.id))?;
+    let gpx = ocw_world::gpx::Gpx::parse(text)
+        .map_err(|e| format!("library route {}: {e}", lib.route.id))?;
+    let report = ocw_world::matching::match_gpx(
+        net,
+        &gpx,
+        pkg.projection(),
+        &lib.route.name,
+        &ocw_world::matching::MatchParams::default(),
+    )
+    .map_err(|e| {
+        format!(
+            "library route {:?} does not fit {}: {e}",
+            lib.route.name, pkg.name
+        )
+    })?;
+    Ok(report.plan)
+}
+
+/// The ride the options ask for on `pkg` (its base: graph and routes): a
+/// route of the package (`?route=`, default its first), the route
+/// library's route `library` when `?route=` names it (spec 2.7 Q1 (a)),
+/// else a free ride.
+/// `landuse`: a streamed package's encoded land use, for the leaves on the
+/// roads (spec 4.6.2 Q6; `None`: `pkg`'s own).
+pub fn world_ride_with(
+    pkg: &WorldPackage,
+    landuse: Option<&ocw_world::landuse::LandUseIndex>,
+    opts: &WorldOptions,
+    name: &str,
+    library: Option<&crate::routes::LibraryRide>,
 ) -> Result<WorldRide, String> {
     let graph = pkg.graph.clone().ok_or_else(|| {
         format!(
@@ -346,6 +391,36 @@ pub fn world_ride(
         (Some(r), false) => Some(r.clone()),
         (None, false) => pkg.routes.first().map(|r| r.name.clone()),
     };
+    // A library route (spec 2.7 Q1 (a)): its kept GPX file matched onto
+    // the package's roads.
+    let library = library.filter(|l| {
+        route_name.as_deref() == Some(l.route.id.as_str())
+            && !pkg.routes.iter().any(|r| {
+                r.name.eq_ignore_ascii_case(&l.route.id) || slug(&r.name) == slug(&l.route.id)
+            })
+    });
+    if let Some(lib) = library {
+        let plan = Arc::new(library_plan(&net, pkg, lib)?);
+        let (edge, offset, _) = plan.start();
+        let p = net.geometry(edge).point_at(offset);
+        let description = format!(
+            "library route {} ({}) of {}: {:.1} km",
+            plan.name,
+            lib.route.id,
+            pkg.name,
+            plan.length_m() / 1000.0
+        );
+        let client = ClientCore::free_ride(net.clone(), name, profile)
+            .with_look(RiderLook::anonymous())
+            .with_projection(pkg.projection())
+            .with_route_plan(plan.clone());
+        return Ok(WorldRide {
+            course: Course::RouteRide { net, plan },
+            client,
+            start: [p[0], p[2]],
+            description,
+        });
+    }
     if let Some(route_name) = route_name {
         let route = pkg
             .routes
@@ -428,6 +503,49 @@ fn wanted_route<'a>(
     pkg.routes
         .iter()
         .find(|r| r.name.eq_ignore_ascii_case(&name) || slug(&r.name) == slug(&name))
+}
+
+/// The library route the ride waits for.
+enum LibraryWait {
+    /// No library route, or its file is here.
+    Go(Option<crate::routes::LibraryRide>),
+    /// Being fetched.
+    Hold,
+    Fail(String),
+}
+
+fn library_wait(world: &World, opts: &WorldOptions) -> LibraryWait {
+    let Some(id) = opts
+        .route
+        .as_deref()
+        .filter(|r| !opts.free_ride && crate::routes::is_library_id(r))
+    else {
+        return LibraryWait::Go(None);
+    };
+    let Some(lib) = world.get_resource::<crate::routes::WebRouteLibrary>() else {
+        return LibraryWait::Fail(format!(
+            "?route={id} names a library route, but this page has no route library (?routes=off)"
+        ));
+    };
+    match lib.start() {
+        crate::routes::StartRoute::Ready(r) => LibraryWait::Go(Some(r)),
+        crate::routes::StartRoute::Waiting(_) => LibraryWait::Hold,
+        crate::routes::StartRoute::Failed(e) => LibraryWait::Fail(e),
+        crate::routes::StartRoute::None => LibraryWait::Fail(format!(
+            "library route {id}: the route library did not start it"
+        )),
+    }
+}
+
+/// A stored route's length (m): its edge steps' metres.
+fn graph_route_length_m(r: &ocw_world::GraphRoute) -> f64 {
+    r.steps
+        .iter()
+        .map(|s| match s {
+            ocw_world::RouteStep::Edge { from_m, to_m, .. } => (to_m - from_m).abs(),
+            ocw_world::RouteStep::Turnaround => 0.0,
+        })
+        .sum()
 }
 
 /// The tiles within `rings` of the ride's course: along the route (a
@@ -567,6 +685,10 @@ pub struct WorldStream {
     last_ahead_s: f64,
     /// The ride's road network (the junctions ahead in free ride).
     net: Option<Arc<RoadNetwork>>,
+    /// The package's id (`europe/liechtenstein`) and its routes, for Navi
+    /// → Routes (spec 2.7 Q1 (a)).
+    pub world_id: Option<String>,
+    pub routes: Vec<ocw_client::menu::routes::PackageRoute>,
 }
 
 impl WorldStream {
@@ -600,6 +722,8 @@ impl WorldStream {
             ahead: Vec::new(),
             last_ahead_s: f64::NEG_INFINITY,
             net: None,
+            world_id: None,
+            routes: Vec::new(),
         }
     }
 
@@ -653,10 +777,34 @@ impl WorldStream {
 }
 
 /// The base arrived: the ride is prepared and the first tiles requested.
-fn on_base(stream: &mut WorldStream, base: StreamBase) -> Result<(), String> {
+fn on_base(
+    stream: &mut WorldStream,
+    base: StreamBase,
+    library: Option<&crate::routes::LibraryRide>,
+) -> Result<(), String> {
     // (A phone's base came cut to its course: `StreamConfig::keep`.)
     let m = &base.manifest;
     stream.identity = Some(format!("{}@{}", m.id, m.version));
+    stream.world_id = Some(m.id.clone());
+    stream.routes = base
+        .package
+        .base()
+        .routes
+        .iter()
+        .map(|r| ocw_client::menu::routes::PackageRoute {
+            name: r.name.clone(),
+            length_m: graph_route_length_m(r),
+            climb_m: None,
+        })
+        .collect();
+    if let Some(l) = library
+        && l.route.world != m.id
+    {
+        return Err(format!(
+            "library route {} is a route of {}, not of {}",
+            l.route.id, l.route.world, m.id
+        ));
+    }
     info!(
         "world {}@{}: {} ({}), {} tiles, trust: {}",
         m.id,
@@ -666,11 +814,12 @@ fn on_base(stream: &mut WorldStream, base: StreamBase) -> Result<(), String> {
         base.package.head.tile_count,
         base.trust
     );
-    let mut ride = world_ride(
+    let mut ride = world_ride_with(
         base.package.base(),
         base.package.land_use(),
         &stream.options,
         &stream.session.name,
+        library,
     )?;
     // A grid zone whose tiles carry their details (spec 4.7.4 Q11 (a)):
     // the obstacles and leaves come with the tiles (`detail_tiles`).
@@ -787,10 +936,19 @@ pub fn stream_world(world: &mut World) {
         );
         info!("{msg}");
     }
-    let base = stream.shared.lock().expect("not poisoned").base.take();
-    if let Some(base) = base
-        && let Err(e) = on_base(&mut stream, base)
-    {
+    // `?route=` names a library route (spec 2.7 Q1 (a)): the base waits
+    // until its GPX file is here (fetched, or kept on this page).
+    let wait = library_wait(world, &stream.options);
+    let base = match wait {
+        LibraryWait::Hold => None,
+        _ => stream.shared.lock().expect("not poisoned").base.take(),
+    };
+    let ride = base.map(|base| match wait {
+        LibraryWait::Fail(e) => Err(e),
+        LibraryWait::Go(lib) => on_base(&mut stream, base, lib.as_ref()),
+        LibraryWait::Hold => unreachable!("no base taken while held"),
+    });
+    if let Some(Err(e)) = ride {
         error!("world: {e}");
         let mut s = stream.shared.lock().expect("not poisoned");
         s.progress.stage = Stage::Failed;
@@ -1030,6 +1188,20 @@ impl Plugin for WebWorldPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(WorldStream::new(self.options.clone(), self.session.clone()))
             .add_systems(PreUpdate, stream_world);
+        // The route library of the page's world (spec 2.7 Q1 (a)).
+        if let Some(url) = &self.options.library {
+            app.insert_resource(crate::routes::WebRouteLibrary::new(
+                url.clone(),
+                self.options.trust_store(),
+                self.options
+                    .route
+                    .as_deref()
+                    .filter(|_| !self.options.free_ride),
+            ));
+        }
+        if !app.is_plugin_added::<crate::routes::WebRoutesPlugin>() {
+            app.add_plugins(crate::routes::WebRoutesPlugin);
+        }
         // The far view from the grid's pyramid (spec 4.7.4 S-3b).
         if let Some(index) = self.options.far_view_index() {
             #[cfg(target_arch = "wasm32")]

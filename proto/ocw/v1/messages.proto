@@ -254,6 +254,37 @@ message WorldRequest {
   string world = 1;
   // A route of the package by name; empty: a free ride.
   string route = 2;
+  // A route the host's app matched onto this package itself (spec 2.7 Q2
+  // (a): a route of the route library): its edge list. The server checks
+  // that it fits the package's road graph (it fetches nothing) and rides
+  // it; `route` is then ignored. Absent: the package's route `route`.
+  RouteEdges route_edges = 3;
+}
+
+// A route as an edge list on a world package's road graph (spec 2.7 Q2
+// (a), `ocw_world::GraphRoute`): stable edge ids with the millimetres along
+// each edge, as in an `ocw-graph-route 1` file.
+message RouteEdges {
+  string name = 1;
+  repeated RouteEdgeStep steps = 2;
+  // The last step ends where the first starts: ridden in laps.
+  bool is_loop = 3;
+  // The route library's route it was matched from (spec 2.7 *The route
+  // library*), if any: its id and version, for people and logs.
+  string library_id = 4;
+  uint32 library_version = 5;
+}
+
+// One step of a RouteEdges: along an edge, or a U-turn where the previous
+// step ends.
+message RouteEdgeStep {
+  // The edge's stable id (`EdgeId`); unused for a U-turn.
+  uint64 edge_id = 1;
+  // Millimetres from the edge's first vertex; from_mm > to_mm = against
+  // its direction.
+  sint64 from_mm = 2;
+  sint64 to_mm = 3;
+  bool turnaround = 4;
 }
 
 // Time machine (spec §14 Phase 9, 9D): changes the session's world clock.
@@ -624,6 +655,11 @@ message Hello {
   // without it with a Reject that says to update the app; absent (every
   // older client): refused there, joins every other room as before.
   bool route_tracks = 15;
+  // The client rides a route sent as an edge list (Welcome.route_edges,
+  // WorldChange.route_edges; spec 2.7 Q2 (a)). Absent: an older client,
+  // which a server riding such a route refuses with a reason (it would
+  // look the route up in its package and not find it).
+  bool takes_route_edges = 16;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1288,6 +1324,10 @@ message WorldChange {
   // A grid world: the version, signed root and graph blocks the session
   // rides (spec 4.7.4 S-3c); absent for a package.
   WorldGridId grid = 8;
+  // The route is an edge list the host's app sent (a library route, spec
+  // 2.7 Q2 (a)); `route` is then its name. Clients ride these edges on
+  // the package instead of looking `route` up in it.
+  RouteEdges route_edges = 9;
 }
 
 // The grid world a session rides (spec 4.7.4 S-3c *One world version per
@@ -1549,6 +1589,10 @@ message Welcome {
   // rides the same route. Empty for world rides, test routes and from
   // older servers.
   string route_file_text = 34;
+  // The session rides a route the host's app sent as an edge list (a
+  // library route, spec 2.7 Q2 (a)); graph_route is its name. Only sent
+  // to clients that said Hello.takes_route_edges (others are refused).
+  RouteEdges route_edges = 35;
 }
 
 enum ClockMode {
