@@ -492,7 +492,7 @@ impl HttpRangeFetch {
         }
         let limit = match &range {
             Some(r) => r.end - r.start,
-            None => crate::stream::MAX_MANIFEST_BYTES,
+            None => crate::stream::MAX_BLOCK_BYTES,
         };
         let mut body = Vec::new();
         a.body
@@ -501,9 +501,14 @@ impl HttpRangeFetch {
             .read_to_end(&mut body)
             .map_err(|e| NetError::Down(format!("{url}: {e}")))?;
         if body.len() as u64 > limit {
-            return Err(NetError::Refused(format!(
-                "{url}: more bytes than asked for (cut off)"
-            )));
+            return Err(NetError::Refused(if range.is_some() {
+                format!("{url}: more bytes than asked for (cut off)")
+            } else {
+                format!(
+                    "{url}: larger than the {} MB limit for a whole file (cut off)",
+                    crate::stream::MAX_BLOCK_BYTES >> 20
+                )
+            }));
         }
         self.received
             .fetch_add(body.len() as u64, Ordering::Relaxed);
@@ -772,5 +777,62 @@ mod tests {
             .get_blocking(&format!("{}/w/a.bin", srv.url()), Some(0..100))
             .unwrap_err();
         assert!(e.contains("more bytes than asked"), "{e}");
+    }
+
+    /// A graph block between the old 16 MB cap and the 64 MB block limit
+    /// loads; one over the limit is refused with a clear message.
+    #[test]
+    fn a_block_over_16_mb_loads_and_one_over_64_mb_is_refused() {
+        use crate::stream::{MAX_BLOCK_BYTES, MAX_MANIFEST_BYTES};
+        assert_eq!(MAX_MANIFEST_BYTES, 16 << 20);
+        assert_eq!(MAX_BLOCK_BYTES, 64 << 20);
+        let big = vec![7u8; 34 << 20];
+        let huge = vec![7u8; (MAX_BLOCK_BYTES + 1) as usize];
+        let srv = RangeServer::memory([
+            ("w/big.ocwblock".to_string(), big.clone()),
+            ("w/huge.ocwblock".to_string(), huge),
+        ]);
+        let f = HttpRangeFetch::new(HttpConfig::fast(HostList::local_only()));
+        let r = f
+            .get_blocking(&format!("{}/w/big.ocwblock", srv.url()), None)
+            .unwrap();
+        assert_eq!(r.body.len(), big.len());
+        let e = f
+            .get_blocking(&format!("{}/w/huge.ocwblock", srv.url()), None)
+            .unwrap_err();
+        assert!(e.contains("64 MB limit"), "{e}");
+    }
+
+    #[test]
+    fn a_manifest_is_still_capped_at_16_mb() {
+        let text = " ".repeat((crate::stream::MAX_MANIFEST_BYTES + 1) as usize);
+        let e = crate::stream::accept_manifest(
+            &text,
+            &ocw_world::manifest::TrustStore::default(),
+            ocw_world::manifest::UnsignedPolicy::Warn,
+            0,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("too large"), "{e}");
+    }
+
+    /// The files server answers a range with 206 and the part (what a
+    /// block fetched in parts relies on, also `world-builder serve`'s).
+    #[test]
+    fn a_block_over_loopback_comes_in_parts() {
+        let data: Vec<u8> = (0..30usize << 20).map(|i| (i % 253) as u8).collect();
+        let srv = RangeServer::memory([("w/b.ocwblock".to_string(), data.clone())]);
+        let f = HttpRangeFetch::new(HttpConfig::fast(HostList::local_only()));
+        let url = format!("{}/w/b.ocwblock", srv.url());
+        let got = crate::stream::cache::ready(crate::stream::grid::get_block(
+            &f,
+            &url,
+            data.len() as u64,
+        ))
+        .unwrap();
+        assert!(got == data);
+        let log = srv.log();
+        assert_eq!(log.len(), 8, "{log:?}");
+        assert!(log.iter().all(|l| l.status == 206 && l.range.is_some()));
     }
 }

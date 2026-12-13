@@ -615,6 +615,90 @@ impl GridOpened {
     }
 }
 
+/// The refusal of a block over [`super::MAX_BLOCK_BYTES`].
+fn block_too_large(path: &str, size: u64) -> String {
+    format!(
+        "{path}: block of {} MB is over the {} MB limit",
+        size.div_ceil(1 << 20),
+        super::MAX_BLOCK_BYTES >> 20
+    )
+}
+
+/// Tries per part before the block fails (each try has the transport's own
+/// back-off).
+const PART_TRIES: u32 = 3;
+
+/// One graph block of `size` bytes: over [`super::BLOCK_PARTS_OVER`] in
+/// parts of [`super::BLOCK_PART_BYTES`] with range requests – each part
+/// tried again on its own, so a broken connection resumes at the last
+/// complete part – else, or when the server does not answer ranges with
+/// 206, whole under the [`super::MAX_BLOCK_BYTES`] cap. The caller checks
+/// the whole block against its SHA-256; nothing here is trusted.
+pub async fn get_block<F: RangeFetch>(fetch: &F, url: &str, size: u64) -> Result<Vec<u8>, String> {
+    if size <= super::BLOCK_PARTS_OVER {
+        return get_all(fetch, url).await;
+    }
+    let mut out = Vec::with_capacity(size as usize);
+    while (out.len() as u64) < size {
+        let from = out.len() as u64;
+        let range = from..(from + super::BLOCK_PART_BYTES).min(size);
+        let want = range.end - range.start;
+        let mut last = String::new();
+        let mut part = None;
+        for _ in 0..PART_TRIES {
+            match fetch.get(url, Some(range.clone())).await {
+                Ok(r) if r.status == 206 && r.body.len() as u64 == want => {
+                    part = Some(r.body);
+                    break;
+                }
+                Ok(r) if r.status == 200 || r.status == 416 => {
+                    // No ranges here: the whole block, under the cap.
+                    if from == 0 {
+                        return get_all(fetch, url).await;
+                    }
+                    last = format!("{url}: the server stopped answering ranges");
+                }
+                Ok(r) => {
+                    last = format!(
+                        "{url}: part {from}..{}: HTTP status {} with {} bytes",
+                        range.end,
+                        r.status,
+                        r.body.len()
+                    )
+                }
+                Err(e) => {
+                    if from == 0 && e.contains("changed") {
+                        // A transport that refuses a whole file for a range.
+                        return get_all(fetch, url).await;
+                    }
+                    last = e;
+                }
+            }
+        }
+        match part {
+            Some(b) => out.extend(b),
+            None => return Err(last),
+        }
+    }
+    Ok(out)
+}
+
+/// [`get_block`] checked against `sha`; a block that does not match (a
+/// part damaged on the way) is fetched once more. The result may still not
+/// match: the caller refuses it.
+async fn get_block_checked<F: RangeFetch>(
+    fetch: &F,
+    url: &str,
+    size: u64,
+    sha: &ocw_world::manifest::Sha256Hash,
+) -> Result<Vec<u8>, String> {
+    let bytes = get_block(fetch, url, size).await?;
+    if sha256(&bytes) == *sha && bytes.len() as u64 == size {
+        return Ok(bytes);
+    }
+    get_block(fetch, url, size).await
+}
+
 async fn get_all<F: RangeFetch>(fetch: &F, url: &str) -> Result<Vec<u8>, String> {
     let r = fetch.get(url, None).await?;
     if r.status != 200 {
@@ -655,7 +739,11 @@ pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
         let bytes = match kept(keep, &b.sha256).await {
             Some(k) => k,
             None => {
-                let bytes = get_all(fetch, &format!("{base_url}{}", b.path)).await?;
+                if b.size > super::MAX_BLOCK_BYTES {
+                    return Err(block_too_large(&b.path, b.size));
+                }
+                let url = format!("{base_url}{}", b.path);
+                let bytes = get_block_checked(fetch, &url, b.size, &b.sha256).await?;
                 if sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
                     return Err(format!(
                         "{}: does not match its SHA-256 in the {}",
@@ -704,6 +792,7 @@ mod signed_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Range;
 
     #[test]
     fn grid_urls() {
@@ -735,5 +824,134 @@ mod tests {
         assert_eq!(split_spec("grid.json"), (".".into(), None));
         // Not a zone: part of the path.
         assert_eq!(split_spec("/w/a#b"), ("/w/a#b".into(), None));
+    }
+
+    #[test]
+    fn a_block_over_the_limit_is_refused_by_name() {
+        let e = block_too_large("blocks/b.ocwblock", (64 << 20) + 1);
+        assert!(
+            e.contains("blocks/b.ocwblock") && e.contains("65 MB") && e.contains("64 MB limit"),
+            "{e}"
+        );
+    }
+
+    use super::super::cache::ready;
+    use super::super::load::MemoryFetch;
+
+    const URL: &str = "https://files.invalid/g/v1/blocks/b.ocwblock";
+
+    fn block(mb: usize) -> Vec<u8> {
+        (0..mb << 20).map(|i| (i * 31 % 251) as u8).collect()
+    }
+
+    fn served(data: &[u8]) -> MemoryFetch {
+        MemoryFetch::with([(URL.to_string(), data.to_vec())])
+    }
+
+    #[test]
+    fn a_big_block_comes_in_parts() {
+        let data = block(30);
+        let f = served(&data);
+        let got = ready(get_block(&f, URL, data.len() as u64)).unwrap();
+        assert!(got == data);
+        let reqs = f.requests();
+        assert_eq!(reqs.len(), 8, "30 MB in parts of 4 MB");
+        assert!(
+            reqs.iter()
+                .all(|(_, r)| r.as_ref().is_some_and(|r| r.end - r.start <= 4 << 20))
+        );
+        // A small block is one whole request.
+        let small = block(2);
+        let f = served(&small);
+        ready(get_block(&f, URL, small.len() as u64)).unwrap();
+        assert_eq!(f.requests(), vec![(URL.to_string(), None)]);
+    }
+
+    /// Fails the n-th request once, answers the others from `inner`.
+    struct Cut {
+        inner: MemoryFetch,
+        n: std::sync::atomic::AtomicU32,
+        cut_at: u32,
+    }
+    impl RangeFetch for Cut {
+        async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
+            let k = self.n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if k == self.cut_at {
+                return Err("connection reset".into());
+            }
+            self.inner.get(url, range).await
+        }
+    }
+
+    #[test]
+    fn a_cut_connection_resumes_at_the_last_complete_part() {
+        let data = block(30);
+        let f = Cut {
+            inner: served(&data),
+            n: 0.into(),
+            cut_at: 4,
+        };
+        let got = ready(get_block(&f, URL, data.len() as u64)).unwrap();
+        assert!(got == data);
+        // The cut request never reached the server; the earlier parts were not fetched again.
+        let reqs = f.inner.requests();
+        assert_eq!(reqs.len(), 8, "{reqs:?}");
+        assert_eq!(f.n.load(std::sync::atomic::Ordering::Relaxed), 9);
+    }
+
+    #[test]
+    fn a_part_that_never_arrives_fails_the_block() {
+        let data = block(12);
+        let f = Cut {
+            inner: served(&data),
+            n: 0.into(),
+            cut_at: u32::MAX,
+        };
+        // A server that always fails the third part.
+        struct Never(Cut);
+        impl RangeFetch for Never {
+            async fn get(&self, u: &str, r: Option<Range<u64>>) -> Result<HttpResponse, String> {
+                if r.as_ref().is_some_and(|r| r.start >= 8 << 20) {
+                    return Err("reset".into());
+                }
+                self.0.get(u, r).await
+            }
+        }
+        let e = ready(get_block(&Never(f), URL, data.len() as u64)).unwrap_err();
+        assert!(e.contains("reset"), "{e}");
+    }
+
+    #[test]
+    fn a_damaged_part_fails_the_hash_and_is_fetched_again() {
+        let data = block(20);
+        let sha = sha256(&data);
+        let f = served(&data);
+        // Flip a byte in the third part, once.
+        f.corrupt
+            .lock()
+            .unwrap()
+            .insert((URL.to_string(), 9 << 20), 1);
+        let got = ready(get_block_checked(&f, URL, data.len() as u64, &sha)).unwrap();
+        assert!(got == data);
+        // Damaged for good: the result stays wrong, so the caller refuses it.
+        let f = served(&data);
+        f.corrupt
+            .lock()
+            .unwrap()
+            .insert((URL.to_string(), 9 << 20), 9);
+        let got = ready(get_block_checked(&f, URL, data.len() as u64, &sha)).unwrap();
+        assert_ne!(sha256(&got), sha);
+    }
+
+    #[test]
+    fn a_server_without_ranges_gets_the_whole_block() {
+        let data = block(20);
+        let mut f = served(&data);
+        f.ignore_ranges = true;
+        let got = ready(get_block(&f, URL, data.len() as u64)).unwrap();
+        assert!(got == data);
+        let reqs = f.requests();
+        assert_eq!(reqs.len(), 2, "one try of a part, then the whole file");
+        assert_eq!(reqs[1].1, None);
     }
 }

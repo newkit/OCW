@@ -55,6 +55,15 @@ pub const MANIFEST_FILE: &str = "manifest.json";
 pub const LATEST_FILE: &str = "latest";
 /// Largest manifest accepted (a 500 MB region has ~1000 tile chunks).
 pub const MAX_MANIFEST_BYTES: u64 = 16 << 20;
+/// Largest graph block (`.ocwblock`) or other whole file fetched without a
+/// range (spec 4.7.4). A block is fetched and held whole (the browser
+/// holds it twice while copying it from the response), so this is also the
+/// peak memory of one block: ~64 MB, ~128 MB in the browser.
+pub const MAX_BLOCK_BYTES: u64 = 64 << 20;
+/// A block over this size is fetched in parts with range requests.
+pub const BLOCK_PARTS_OVER: u64 = 8 << 20;
+/// The size of one part of a block (the last part may be shorter).
+pub const BLOCK_PART_BYTES: u64 = 4 << 20;
 
 /// Parses a manifest and checks its signature chain (spec §4.7) under
 /// `policy`: what both the download (`--fetch-world`) and the streaming

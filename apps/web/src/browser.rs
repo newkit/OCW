@@ -278,6 +278,24 @@ impl RangeFetch for BrowserFetch {
             .dyn_into()
             .map_err(js)?;
         let status = resp.status();
+        // A whole file (no range) is a graph block or small file: refuse one
+        // over the block limit before reading it (it is held twice in memory
+        // while it is copied out of the response).
+        if range.is_none()
+            && let Some(n) = resp
+                .headers()
+                .get("Content-Length")
+                .ok()
+                .flatten()
+                .and_then(|v| v.parse::<u64>().ok())
+            && n > ocw_worldstore::stream::MAX_BLOCK_BYTES
+        {
+            return Err(format!(
+                "{url}: {} MB is over the {} MB limit for a whole file",
+                n.div_ceil(1 << 20),
+                ocw_worldstore::stream::MAX_BLOCK_BYTES >> 20
+            ));
+        }
         let buf = JsFuture::from(resp.array_buffer().map_err(js)?)
             .await
             .map_err(|e| format!("{url}: {}", js(e)))?;
