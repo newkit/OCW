@@ -76,7 +76,7 @@ impl ClientCore {
         let out = steerer.output(now_s);
         let pred = self.predictor.state();
         let intent = match (self.steer_sent, self.steer_seq) {
-            (Some(((lean_steering, value, wild), at)), seq) => Some(IntentLine {
+            (Some(((lean_steering, value, wild, _rejoin), at)), seq) => Some(IntentLine {
                 lean_steering,
                 lean_mrad: if lean_steering { value } else { 0 },
                 target_cm: if lean_steering { 0 } else { value },

@@ -283,6 +283,8 @@ parity_rows! {
     parity_echo_only_for_its_owner: "Echo rider: only its owner sees it",
         ["RiderUpdate.echo"] => echo;
     parity_off_road_pose: "off-road pose on the terrain", ["RiderUpdate.off_road"] => off_road;
+    parity_reverse: "reverse: negative power, backwards",
+        ["RiderUpdate.backwards", "RiderUpdate.power_negative"] => reverse;
 }
 
 /// The table is complete: every field of the per-rider messages has a
@@ -360,6 +362,43 @@ fn power_row() {
         own.power_w,
         seen.power_w
     );
+}
+
+/// Rider A at -100 W (spec 3.2 *Negative watts reverse*): B sees A
+/// backing at the same speed with the same negative power, the signs on
+/// the wire.
+fn reverse() {
+    let mut p = Parity::on_route(|_| {});
+    p.run(20.0);
+    // The trainer's 230 W and the keys' -330 W: -100 W in all.
+    let m = p.a.client.override_key_power(-330.0).expect("sent at once");
+    p.send_a(&m);
+    p.run(15.0);
+    let (own, seen) = p.both();
+    assert!(own.power_w < -99.0, "{}", own.power_w);
+    assert!(
+        (own.power_w - seen.power_w).abs() < 1.0,
+        "{} vs {}",
+        own.power_w,
+        seen.power_w
+    );
+    assert!(own.state.speed < -1.0, "{:?}", own.state);
+    assert!(
+        (own.state.speed - seen.state.speed).abs() < 0.1,
+        "{} vs {}",
+        own.state.speed,
+        seen.state.speed
+    );
+    let a = p.a.id();
+    let u =
+        p.b.snapshot
+            .as_ref()
+            .unwrap()
+            .riders
+            .iter()
+            .find(|u| u.rider_id == a.0)
+            .unwrap();
+    assert!(u.backwards && u.power_negative, "{u:?}");
 }
 
 fn name() {

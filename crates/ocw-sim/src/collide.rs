@@ -986,8 +986,13 @@ pub fn resolve_static(body: &Body, solids: &[Solid], mode: Mode, max_heading: f6
     let along = dot(vel, body.road);
     let side = dot(vel, body.road_right());
     let speed = dot(vel, vel).sqrt();
-    if along <= 0.05 || speed < 0.05 {
-        // Stopped by it (head-on), or bounced back: standing.
+    if body.speed < 0.0 && along < -0.05 {
+        // Backing along it (spec 3.2 *Negative watts reverse*): still
+        // backing, the bike's heading kept.
+        out.speed = Some(along);
+    } else if along <= 0.05 || speed < 0.05 {
+        // Stopped by it (head-on, or backed into), or bounced back:
+        // standing.
         out.speed = Some(0.0);
     } else {
         out.speed = Some(speed);

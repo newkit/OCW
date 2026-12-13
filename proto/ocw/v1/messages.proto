@@ -552,6 +552,11 @@ message SteerIntent {
   sint32 lean_mrad = 4;
   // Wild mode: the rider is not bound to the road (spec §2.2).
   bool wild = 5;
+  // Autodrive was switched on in wild mode off the road (spec 5.2.1
+  // *Autodrive leaves wild mode*): the server puts the rider on the
+  // nearest road (as RouteRejoin off the road) and wild mode ends. Taken
+  // once per seq; ignored on a road.
+  bool rejoin_road = 6;
 }
 
 // First message on a connection.
@@ -855,6 +860,10 @@ message StageContact {
   // nearest street lamp's pole beside the road ahead, riding slowly at it
   // (a bump).
   bool lamp = 3;
+  // `dev.house` (spec 3.2 *Negative watts reverse*): the same before the
+  // nearest house wall beside the road ahead, riding slowly at it (a stop
+  // at the wall).
+  bool house = 4;
 }
 
 message TeleportPoint {
@@ -1809,6 +1818,12 @@ message RiderUpdate {
   // missed"; the client repeats more inputs while it is not 0). Only for
   // clients that send client_tick; 0 (and older servers): none missed.
   uint32 inputs_missed = 26;
+  // The rider rolls backwards (spec 3.2 *Negative watts reverse*):
+  // speed_mm_s is the size of the negative speed. Absent: forwards.
+  bool backwards = 27;
+  // The rider's power is negative (the power keys below 0 W, at most
+  // -100 W): power_w is its size. Absent: 0 W or more.
+  bool power_negative = 28;
 }
 
 // A rider's place off the road (spec §14 Phase 13A): local millimetres

@@ -181,6 +181,9 @@ fn steer_band(
         (false, _) => MAX_HEADING,
     };
     let k = match steering {
+        // Backing (spec 3.2 *Negative watts reverse*): the bike keeps its
+        // heading to the road, autodrive and the lean do not steer.
+        _ if v < 0.0 => road_curvature,
         Steering::Auto(target) => {
             let error = target.clamp(-limit, limit) - state.lateral_offset;
             let lookahead = (v * AUTO_LOOKAHEAD_S).max(4.0);
@@ -446,7 +449,10 @@ pub fn resistance(profile: &RiderProfile, env: &Environment, speed: f64) -> Resi
 /// they never roll backwards (speed is never negative; at 0 W they stop).
 /// With the brake key held ([`Environment::brake_holds`]) the old floor
 /// applies (the force as if riding at [`MIN_PROPULSION_SPEED`]), so the
-/// brake still holds a pedalling rider at standstill.
+/// brake still holds a pedalling rider at standstill. A negative power
+/// (the power keys below 0 W, spec 3.2 *Negative watts reverse*) backs
+/// the rider at walking pace instead (`reverse_step`): the only way the
+/// speed goes below 0.
 pub fn step(
     state: &mut RiderState,
     profile: &RiderProfile,
@@ -454,6 +460,10 @@ pub fn step(
     env: &Environment,
     dt: f64,
 ) {
+    if power_w < 0.0 || state.speed < 0.0 {
+        reverse_step(state, profile, power_w, env, dt);
+        return;
+    }
     let m = profile.total_mass_kg() + WHEEL_INERTIA_MASS_KG;
     let drive = profile.drivetrain_efficiency * power_w.max(0.0);
     let resist = resistance(profile, env, state.speed).total();
@@ -465,6 +475,67 @@ pub fn step(
     } else {
         let accel = (drive / v0.max(MIN_PROPULSION_SPEED) - resist) / m;
         (v0 + (accel - env.brake_mps2) * dt).max(0.0)
+    };
+    state.distance += state.speed * dt;
+}
+
+/// The lowest power a rider may ask for (W): the power keys go below 0 W
+/// down to this (spec 3.2 *Negative watts reverse*, v9.71) – a real
+/// trainer's power is never negative, the keys' part makes the total so.
+pub const MIN_POWER_W: f64 = -100.0;
+/// The fastest a rider reverses (m/s): walking pace, 5 km/h.
+pub const REVERSE_MAX_MPS: f64 = 5.0 / 3.6;
+/// The negative power that reverses at [`REVERSE_MAX_MPS`] (W); less
+/// negative power reverses proportionally slower (−50 W: 2.5 km/h).
+pub const REVERSE_FULL_W: f64 = -MIN_POWER_W;
+/// How fast the reverse speed is reached or left (m/s²): a rider walking
+/// the bike back, never a jolt.
+pub const REVERSE_ACCEL_MPS2: f64 = 1.0;
+/// A rider still rolling forward with a negative power slows down at
+/// this (m/s², on top of the resistance) before backing (a firm stop,
+/// as the brake: the brake key's own deceleration).
+pub const REVERSE_BRAKE_MPS2: f64 = BRAKE_DECELERATION_MPS2;
+
+/// The reverse speed (m/s, ≤ 0) a power asks for: 0 for 0 W and more,
+/// −[`REVERSE_MAX_MPS`] at [`MIN_POWER_W`] and below.
+pub fn reverse_target(power_w: f64) -> f64 {
+    if power_w >= 0.0 {
+        return 0.0;
+    }
+    -REVERSE_MAX_MPS * (-power_w / REVERSE_FULL_W).min(1.0)
+}
+
+/// [`step`] with a negative power or while rolling backwards (spec 3.2
+/// *Negative watts reverse*): not pedalling physics but a rider walking the
+/// bike – still rolling forward it first stops ([`REVERSE_BRAKE_MPS2`]
+/// on top of the resistance), then backs at the speed the power asks for
+/// ([`reverse_target`], at most walking pace) whatever the gradient, and
+/// back at 0 W or more (or with the brake held) it stops again; the
+/// forward physics take over at standstill.
+fn reverse_step(
+    state: &mut RiderState,
+    profile: &RiderProfile,
+    power_w: f64,
+    env: &Environment,
+    dt: f64,
+) {
+    let v0 = state.speed;
+    state.speed = if v0 > 0.0 {
+        let m = profile.total_mass_kg() + WHEEL_INERTIA_MASS_KG;
+        let resist = resistance(profile, env, v0).total().max(0.0);
+        (v0 - (resist / m + REVERSE_BRAKE_MPS2 + env.brake_mps2) * dt).max(0.0)
+    } else {
+        let target = if env.brake_holds {
+            0.0
+        } else {
+            reverse_target(power_w)
+        };
+        let dv = REVERSE_ACCEL_MPS2 * dt;
+        if v0 < target {
+            (v0 + dv).min(target)
+        } else {
+            (v0 - dv).max(target)
+        }
     };
     state.distance += state.speed * dt;
 }
@@ -993,5 +1064,66 @@ mod tests {
         for id in ocw_core::ProfileId::ALL {
             assert_eq!(RiderProfile::curated(id, 70.0).surface_factor(1.0), 1.0);
         }
+    }
+
+    /// Negative watts reverse (spec 3.2, v9.71): a rider rolling forward
+    /// stops first, then backs at walking pace, capped at 5 km/h however
+    /// negative the power and whatever the gradient; back at 0 W the rider
+    /// stops and pedals forward again from standstill.
+    #[test]
+    fn negative_power_reverses_at_walking_pace() {
+        let p = RiderProfile::default();
+        let flat = Environment::with_grade(0.0);
+        let mut s = RiderState {
+            speed: 8.0,
+            distance: 100.0,
+            ..Default::default()
+        };
+        // Rolling at 29 km/h: stops within a few seconds, never jumps back.
+        let mut t = 0.0;
+        while s.speed > 0.0 {
+            let before = s.speed;
+            step(&mut s, &p, -100.0, &flat, SIM_DT);
+            assert!(s.speed < before && s.speed >= 0.0);
+            t += SIM_DT;
+            assert!(t < 4.0, "{s:?}");
+        }
+        let stopped_at = s.distance;
+        // Backing: the speed goes to −5 km/h and no further, the distance
+        // goes back.
+        for _ in 0..500 {
+            step(&mut s, &p, -400.0, &flat, SIM_DT);
+            assert!(s.speed >= -REVERSE_MAX_MPS - 1e-12, "{s:?}");
+        }
+        assert!((s.speed + REVERSE_MAX_MPS).abs() < 1e-9, "{s:?}");
+        assert!(s.distance < stopped_at - 5.0, "{s:?}");
+        // Half the power: half the speed; uphill or downhill the same.
+        for grade in [-0.15, 0.0, 0.2] {
+            let env = Environment::with_grade(grade);
+            for _ in 0..300 {
+                step(&mut s, &p, -50.0, &env, SIM_DT);
+            }
+            assert!(
+                (s.speed + REVERSE_MAX_MPS / 2.0).abs() < 1e-9,
+                "{grade} {s:?}"
+            );
+        }
+        // The brake holds a backing rider too.
+        for _ in 0..100 {
+            step(&mut s, &p, -100.0, &flat.with_brake(true), SIM_DT);
+        }
+        assert_eq!(s.speed, 0.0);
+        // 0 W: stops, then pedalling rides forward as before.
+        s.speed = -1.0;
+        for _ in 0..100 {
+            step(&mut s, &p, 0.0, &flat, SIM_DT);
+        }
+        assert_eq!(s.speed, 0.0);
+        for _ in 0..100 {
+            step(&mut s, &p, 200.0, &flat, SIM_DT);
+        }
+        assert!(s.speed > 1.0, "{s:?}");
+        assert_eq!(reverse_target(0.0), 0.0);
+        assert_eq!(reverse_target(-1000.0), -REVERSE_MAX_MPS);
     }
 }

@@ -2359,7 +2359,9 @@ impl GameServer {
                 }
             }
             Some(v1::dev_command::Cmd::Stage(st)) => {
-                let what = if st.lamp {
+                let what = if st.house {
+                    ocw_sim::session::Stage::House
+                } else if st.lamp {
                     ocw_sim::session::Stage::Lamp
                 } else if st.tree {
                     ocw_sim::session::Stage::Tree
@@ -3145,16 +3147,28 @@ impl GameServer {
 
     /// A steering intent (from the stream, or its copy in a sample).
     fn apply_steer(&mut self, rider: RiderId, steer: &v1::SteerIntent) {
+        let off_road = self.session.off_road(rider).is_some();
         self.session.set_wild(rider, steer.wild);
-        if steer.lean_steering {
+        let fresh = if steer.lean_steering {
             self.session
-                .set_lean(rider, steer.seq, f64::from(steer.lean_mrad) / 1000.0);
+                .set_lean(rider, steer.seq, f64::from(steer.lean_mrad) / 1000.0)
         } else {
             self.session.set_lateral_target(
                 rider,
                 steer.seq,
                 f64::from(steer.lateral_target_cm) / 100.0,
-            );
+            )
+        };
+        // Autodrive switched on in wild mode off the road (spec 5.2.1
+        // *Autodrive leaves wild mode*): on the nearest road, as J, and
+        // wild mode off there.
+        if fresh && off_road && steer.rejoin_road && !steer.wild {
+            match self.session.rejoin_route(rider, None) {
+                Ok(()) => {
+                    self.session.set_wild(rider, false);
+                }
+                Err(e) => tracing::debug!(%rider, %e, "autodrive's rejoin refused"),
+            }
         }
     }
 

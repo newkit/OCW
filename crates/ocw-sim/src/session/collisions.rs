@@ -76,7 +76,17 @@ pub enum Stage {
     /// A rider in wild mode put [`STAGE_LAMP_M`] before the nearest street
     /// lamp's pole beside the road ahead, riding slowly at it (a bump).
     Lamp,
+    /// A rider in wild mode put [`STAGE_HOUSE_M`] before the nearest house
+    /// wall beside the road ahead that stands across the way along the
+    /// road, riding slowly square at it (`dev.house`: stopped at the wall,
+    /// the reverse's test scene, spec 3.2 *Negative watts reverse*).
+    House,
 }
+
+/// `dev.house` puts the rider this far before the house wall (m)…
+pub const STAGE_HOUSE_M: f64 = 5.0;
+/// …riding at it this fast (m/s: a stop, below the crash speed).
+pub const STAGE_HOUSE_MPS: f64 = 2.0;
 
 /// `dev.tree` puts the rider this far before the tree (m).
 pub const STAGE_TREE_M: f64 = 8.0;
@@ -537,6 +547,9 @@ impl Session {
         if matches!(what, Stage::Tree | Stage::Lamp) {
             return self.stage_tree(id, mode, what == Stage::Lamp);
         }
+        if what == Stage::House {
+            return self.stage_house(id, mode);
+        }
         match (mode, what) {
             (Mode::Off, _) => return Err("collisions are off (set ride.collisions on)".into()),
             (Mode::Soft, Stage::Crash) => {
@@ -578,7 +591,7 @@ impl Session {
                 st.speed.max(4.0),
                 -side * 0.12,
             ),
-            Stage::Crash | Stage::Tree | Stage::Lamp => (
+            Stage::Crash | Stage::Tree | Stage::Lamp | Stage::House => (
                 st.distance + 1.55,
                 st.lateral_offset + side * 0.3,
                 (st.speed - 2.5).max(0.0),
@@ -618,7 +631,7 @@ impl Session {
         }
         Ok(match what {
             Stage::Bump => format!("{name} bumps into you from the side"),
-            Stage::Crash | Stage::Tree | Stage::Lamp => {
+            Stage::Crash | Stage::Tree | Stage::Lamp | Stage::House => {
                 format!("{name} cuts in front of you: wheel touch")
             }
         })
@@ -626,6 +639,99 @@ impl Session {
 }
 
 impl Session {
+    /// `dev.house` (local server only): the rider (in wild mode) is put
+    /// [`STAGE_HOUSE_M`] before the nearest house wall beside the road
+    /// ahead (within 150 m along and 55 m beside) that stands across the
+    /// way along the road – the near face, nothing of a house between –
+    /// riding square at it at [`STAGE_HOUSE_MPS`].
+    fn stage_house(&mut self, id: RiderId, mode: Mode) -> Result<String, String> {
+        if mode == Mode::Off {
+            return Err("collisions are off (set ride.collisions on)".into());
+        }
+        let me = self.riders.get(&id).ok_or("no such rider")?;
+        if !me.wild {
+            return Err("wild mode first (rider.wild on)".into());
+        }
+        let st = me.state;
+        let track = self.track(id);
+        let p = track.sample(st.distance);
+        let width = track.road_width_at(st.distance);
+        let at = p.offset_position(0.0);
+        let (lo, hi) = (
+            [at[0] - 160.0, at[2] - 160.0],
+            [at[0] + 160.0, at[2] + 160.0],
+        );
+        let mut solids = Vec::new();
+        self.world.solids_near(lo, hi, self.tick, &mut solids);
+        let track = self.track(id);
+        let frame = |c: [f64; 2]| {
+            let mut s =
+                st.distance + (c[0] - at[0]) * p.direction[0] + (c[1] - at[2]) * p.direction[1];
+            let mut d = 0.0;
+            for _ in 0..3 {
+                let q = track.sample(s);
+                let r = q.right();
+                d = (c[0] - q.position[0]) * r[0] + (c[1] - q.position[2]) * r[1];
+                s += (c[0] - q.position[0]) * q.direction[0]
+                    + (c[1] - q.position[2]) * q.direction[1];
+            }
+            (s, d)
+        };
+        // Every house wall in the rider's frame: (s, d) of both ends.
+        let walls: Vec<[(f64, f64); 2]> = solids
+            .iter()
+            .filter(|w| w.kind == collide::ObstacleKind::Building)
+            .filter_map(|w| match w.shape {
+                ocw_world::obstacles::Shape::Segment { a, b, .. } => Some([frame(a), frame(b)]),
+                ocw_world::obstacles::Shape::Circle { .. } => None,
+            })
+            .collect();
+        // Where a wall crosses the line beside the road at `d`, if it does.
+        let crossing = |w: &[(f64, f64); 2], d: f64| {
+            let ((s0, d0), (s1, d1)) = (w[0], w[1]);
+            if (d0 - d) * (d1 - d) > 0.0 || (d1 - d0).abs() < 1e-9 {
+                return None;
+            }
+            Some(s0 + (s1 - s0) * (d - d0) / (d1 - d0))
+        };
+        let target = walls
+            .iter()
+            .filter_map(|w| {
+                let ((s0, d0), (s1, d1)) = (w[0], w[1]);
+                // Across the way along the road, at least 3 m wide.
+                if (d1 - d0).abs() < 3.0 || (d1 - d0).abs() < 2.0 * (s1 - s0).abs() {
+                    return None;
+                }
+                let (s, d) = ((s0 + s1) / 2.0, (d0 + d1) / 2.0);
+                let ok = s > st.distance + STAGE_HOUSE_M + 1.0
+                    && s < st.distance + 150.0
+                    && d.abs() > width / 2.0 + 2.0
+                    && d.abs() < 55.0;
+                // The near face: no wall crosses the run-up or the 20 m
+                // before it (never a far wall, the rider inside the house).
+                let clear = walls.iter().all(|o| {
+                    crossing(o, d).is_none_or(|x| x <= s - STAGE_HOUSE_M - 25.0 || x >= s - 0.3)
+                });
+                (ok && clear).then_some((s, d))
+            })
+            .min_by(|a, b| (a.0 + a.1.abs()).total_cmp(&(b.0 + b.1.abs())))
+            .ok_or("no house wall beside the road ahead")?;
+        let r = self.riders.get_mut(&id).expect("checked");
+        r.state = RiderState {
+            distance: target.0 - STAGE_HOUSE_M,
+            lateral_offset: target.1,
+            heading: 0.0,
+            speed: STAGE_HOUSE_MPS,
+            turn_curvature: 0.0,
+        };
+        r.steering = Steering::Lean(0.0);
+        r.avoid = AvoidState::default();
+        Ok(format!(
+            "riding at a house wall {STAGE_HOUSE_M:.0} m ahead, {:.1} m beside the road",
+            target.1
+        ))
+    }
+
     /// `dev.tree` (K3, local server only): the rider (in wild mode) is put
     /// [`STAGE_TREE_M`] before the nearest tree off the road ahead (within
     /// 120 m along and 55 m beside), riding straight at it at least 7 m/s;
@@ -1567,6 +1673,150 @@ mod world_tests {
             }
             assert!(touched, "start {start}, lean {lean}: never met a house");
         }
+    }
+
+    /// Negative watts reverse (spec 3.2, v9.71): a wild rider stuck at a
+    /// house's wall backs off it at walking pace with the collisions on,
+    /// and backing into a wall behind stops there – the house and the
+    /// wall stay solid, the rider is never inside either.
+    #[test]
+    fn a_wild_rider_backs_off_a_house_wall_and_walls_stay_solid() {
+        let house = ocw_world::buildings::Building {
+            kind: ocw_world::buildings::BuildingKind::House,
+            outline: vec![[300.0, 12.0], [320.0, 12.0], [320.0, 28.0], [300.0, 28.0]],
+            holes: Vec::new(),
+            base_y: 0.0,
+            eave_y: 6.0,
+            roof: ocw_world::buildings::Roof::Flat,
+            tags: Default::default(),
+            parts: Default::default(),
+        };
+        let mut s = world(
+            TileObstacles {
+                lines: vec![wall(ObstacleKind::Wall, [290.0, 10.0], [290.0, 30.0])],
+                ..Default::default()
+            },
+            |pkg| {
+                pkg.buildings = Some(BTreeMap::from([(TileKey { x: 0, z: 0 }, vec![house])]));
+            },
+        );
+        let id = wild_rider(&mut s, 297.0, 20.0, 0.0, 2.0);
+        let push = |s: &mut Session, seq: u32, watts: f64| {
+            assert!(s.apply_input(
+                id,
+                seq,
+                RiderInput {
+                    power_w: watts,
+                    ..RiderInput::default()
+                },
+            ));
+        };
+        // Pedalling into the house: stopped at its wall, standing there.
+        push(&mut s, 1, 150.0);
+        ride(&mut s, 3.0);
+        assert!(s.crash(id).is_none());
+        let st = s.rider_state(id).unwrap();
+        let front = st.distance + collide::BODY_LENGTH_M / 2.0;
+        assert!(front <= 300.01 && front > 299.0, "{front} {st:?}");
+        assert!(st.speed.abs() < 0.5, "{st:?}");
+        // −100 W: backs off the wall at 5 km/h at most.
+        push(&mut s, 2, -100.0);
+        let mut fastest: f64 = 0.0;
+        for _ in 0..(2.5 / SIM_DT) as usize {
+            s.step();
+            fastest = fastest.min(s.rider_state(id).unwrap().speed);
+        }
+        let st = s.rider_state(id).unwrap();
+        assert!(st.distance < 298.0 - 1.0, "backed off: {st:?}");
+        assert!(fastest >= -physics::REVERSE_MAX_MPS - 1e-9, "{fastest}");
+        assert!(fastest < -1.0, "{fastest}");
+        // On into the wall behind (at x = 290): stopped there.
+        ride(&mut s, 8.0);
+        let st = s.rider_state(id).unwrap();
+        let back = st.distance - collide::BODY_LENGTH_M / 2.0;
+        assert!(back > 290.05 && back < 291.0, "{back} {st:?}");
+        // Held there: each step's reverse push is stopped by the wall
+        // again (at most one step's 1 m/s² left in the speed).
+        assert!(st.speed.abs() < 0.1, "{st:?}");
+        ride(&mut s, 1.0);
+        let held = s.rider_state(id).unwrap();
+        assert!(
+            (held.distance - st.distance).abs() < 0.01,
+            "{st:?} -> {held:?}"
+        );
+        // Pedalling again rides forward from there.
+        push(&mut s, 3, 150.0);
+        ride(&mut s, 2.0);
+        assert!(s.rider_state(id).unwrap().speed > 0.5);
+    }
+
+    /// `dev.house` (the reverse's test scene): a wild rider is put before
+    /// the near face of the nearest house beside the road ahead and stops
+    /// at it without a crash; not in wild mode it refuses.
+    #[test]
+    fn dev_house_stages_a_stop_at_a_house_wall() {
+        let house = ocw_world::buildings::Building {
+            kind: ocw_world::buildings::BuildingKind::House,
+            outline: vec![[300.0, 12.0], [320.0, 12.0], [320.0, 28.0], [300.0, 28.0]],
+            holes: Vec::new(),
+            base_y: 0.0,
+            eave_y: 6.0,
+            roof: ocw_world::buildings::Roof::Flat,
+            tags: Default::default(),
+            parts: Default::default(),
+        };
+        let mut s = world(TileObstacles::default(), |pkg| {
+            pkg.buildings = Some(BTreeMap::from([(TileKey { x: 0, z: 0 }, vec![house])]));
+        });
+        let id = s.add_rider("Ada Rider", RiderProfile::default());
+        s.riders.get_mut(&id).unwrap().solid = true;
+        s.riders.get_mut(&id).unwrap().state.distance = 250.0;
+        assert!(s.stage(id, Stage::House).is_err(), "wild mode first");
+        s.riders.get_mut(&id).unwrap().wild = true;
+        let said = s.stage(id, Stage::House).unwrap();
+        assert!(said.contains("house wall"), "{said}");
+        let st = s.rider_state(id).unwrap();
+        assert!(
+            (st.distance - (300.0 - STAGE_HOUSE_M)).abs() < 0.5,
+            "{st:?}"
+        );
+        assert!((st.lateral_offset - 20.0).abs() < 0.5, "{st:?}");
+        ride(&mut s, 4.0);
+        assert!(s.crash(id).is_none());
+        let st = s.rider_state(id).unwrap();
+        let front = st.distance + collide::BODY_LENGTH_M / 2.0;
+        assert!(front <= 300.01 && front > 299.0, "{front} {st:?}");
+    }
+
+    /// `dev.house` never stages the rider inside a house: a house whose
+    /// near face is slanted (not across the way) and whose far wall is
+    /// square has no wall to ride at – before, the far wall was taken and
+    /// the rider put inside the footprint.
+    #[test]
+    fn dev_house_never_stages_inside_a_house() {
+        let house = ocw_world::buildings::Building {
+            kind: ocw_world::buildings::BuildingKind::House,
+            outline: vec![[300.0, 12.0], [320.0, 12.0], [320.0, 28.0], [309.0, 28.0]],
+            holes: Vec::new(),
+            base_y: 0.0,
+            eave_y: 6.0,
+            roof: ocw_world::buildings::Roof::Flat,
+            tags: Default::default(),
+            parts: Default::default(),
+        };
+        let mut s = world(TileObstacles::default(), |pkg| {
+            pkg.buildings = Some(BTreeMap::from([(TileKey { x: 0, z: 0 }, vec![house])]));
+        });
+        let id = s.add_rider("Bea Climber", RiderProfile::default());
+        s.riders.get_mut(&id).unwrap().solid = true;
+        s.riders.get_mut(&id).unwrap().state.distance = 250.0;
+        s.riders.get_mut(&id).unwrap().wild = true;
+        assert!(
+            s.stage(id, Stage::House).is_err(),
+            "{:?}",
+            s.rider_state(id)
+        );
+        assert!((s.rider_state(id).unwrap().distance - 250.0).abs() < 1e-9);
     }
 
     #[test]

@@ -87,23 +87,25 @@ impl Rig {
     /// The desktop's ride glue on its stepped server, 20 ms a frame,
     /// joined.
     fn new(f: Fixture, name: &str) -> Self {
+        Self::new_with(f, name, &["--virtual", "--power", "250"])
+    }
+
+    /// [`Self::new`] with the power arguments `power_args` (e.g. the show
+    /// mode's `--virtual --power 500`, or none: no remembered devices,
+    /// the virtual trainer at its default).
+    fn new_with(f: Fixture, name: &str, power_args: &[&str]) -> Self {
         let dir =
             std::env::temp_dir().join(format!("ocw-input-effect-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temp dir");
         let d = |s: &str| dir.join(s).to_string_lossy().into_owned();
-        let args = crate::Args::parse_from([
-            "ocw-desktop",
-            "--bots",
-            "0",
-            "--virtual",
-            "--power",
-            "250",
-            "--capture",
-            &d("frames"),
-            "--video-dir",
-            &d("videos"),
-        ]);
+        let (frames, videos, devices) = (d("frames"), d("videos"), d("devices.toml"));
+        // No remembered devices (never the machine's file: a build
+        // machine may remember a real trainer).
+        let mut argv = vec!["ocw-desktop", "--bots", "0", "--devices-file", &devices];
+        argv.extend_from_slice(power_args);
+        argv.extend(["--capture", &frames, "--video-dir", &videos]);
+        let args = crate::Args::parse_from(argv);
         let route = Route::test_loop();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
@@ -331,17 +333,23 @@ fn row(a: Action, via: Via) {
             assert!(!r.client().braking(), "no brake");
             let after = r.on_server().power_w;
             assert!(after < before - 5.0, "server power {before} → {after}");
-            // More steps reach 0 W and no lower, still without a brake.
+            // More steps reach 0 W and on below it to −100 W, the reverse
+            // (spec 3.2 *Negative watts reverse*, v9.71), and no lower –
+            // still without a brake.
+            let floor = ocw_sim::physics::MIN_POWER_W;
             for _ in 0..200 {
-                if r.client().power_w() == 0.0 {
+                if r.client().power_w() == floor {
                     break;
                 }
                 r.frames(8);
                 r.press(a, via, 1);
             }
-            assert_eq!(r.client().clone_power(), (0.0, false), "0 W, no brake");
+            r.frames(8);
+            r.press(a, via, 1);
+            assert_eq!(r.client().power_w(), floor, "-100 W and no lower");
+            assert_eq!(r.client().clone_power(), (floor, false), "no brake");
             assert!(
-                r.until_wall(5.0, |r| r.on_server().power_w == 0.0),
+                r.until_wall(5.0, |r| r.on_server().power_w == floor),
                 "the server's power: {}",
                 r.on_server().power_w
             );
@@ -859,7 +867,12 @@ fn up_adds_to_a_trainers_power_on_the_server() {
         "the server rides {}",
         r.on_server().power_w
     );
-    for _ in 0..6 {
+    // ↓ until the keys' part is gone: the press that crosses 0 W stops
+    // there (below it the keys would reverse, v9.71).
+    for _ in 0..8 {
+        if r.client().key_power_w() <= 0.0 {
+            break;
+        }
         r.press(Action::Stop, Via::Key, 1);
         r.frames(8);
         assert!(!r.client().braking(), "↓ never brakes");
@@ -867,4 +880,201 @@ fn up_adds_to_a_trainers_power_on_the_server() {
     ride(&mut r, 100.0, 60);
     assert_eq!(r.client().power_w(), 100.0, "back to the legs' power");
     assert!(r.until_wall(5.0, |r| (r.on_server().power_w - 100.0).abs() < 0.5));
+}
+
+/// The test ride of 2026-12-13 (v9.71): "the Up key doesn't raise the
+/// watts; Down works". Up through the desktop's key path raises the power
+/// – in the show mode (the virtual trainer at 500 W, also after Down
+/// lowered it) and in a normal ride (no remembered devices: the virtual
+/// trainer at its default) – on the client, in the HUD's number and on the
+/// server.
+#[test]
+fn up_raises_the_watts_in_the_show_mode_and_a_normal_ride() {
+    for (name, args, start) in [
+        ("up-show", &["--virtual", "--power", "500"][..], 500.0),
+        ("up-normal", &[][..], 200.0),
+    ] {
+        let mut r = Rig::new_with(Fixture::Route, name, args);
+        assert!(
+            r.until_wall(5.0, |r| (r.client().power_w() - start).abs() < 0.5),
+            "{name}: the virtual trainer's {start} W, not {}",
+            r.client().power_w()
+        );
+        // Down first (it worked on the ride): the virtual trainer's power.
+        r.press(Action::Stop, Via::Key, 1);
+        r.frames(8);
+        let low = r.client().power_w();
+        assert!(low < start - 5.0, "{name}: {low}");
+        // Up three times: up again, and on beyond.
+        for _ in 0..3 {
+            r.press(Action::Faster, Via::Key, 1);
+            r.frames(8);
+        }
+        let up = r.client().power_w();
+        assert!(up > low + 60.0, "{name}: {low} -> {up}");
+        let own = r.own();
+        let hud = r
+            .view()
+            .riders
+            .iter()
+            .find(|v| v.id == own)
+            .unwrap()
+            .power_w;
+        assert_eq!(hud, up, "{name}: the HUD's number");
+        // A virtual trainer sample later it holds.
+        r.until_wall(0.6, |_| false);
+        assert_eq!(r.client().power_w(), up, "{name}: kept");
+        assert!(
+            r.until_wall(5.0, |r| (r.on_server().power_w - up).abs() < 0.5),
+            "{name}: the server rides {}",
+            r.on_server().power_w
+        );
+    }
+}
+
+/// A trainer whose link drops and comes back (a flaky Bluetooth link,
+/// marge's KICKR) keeps what Up added: before v9.71 each reconnect set the
+/// keys' part back to 0 W, so Up looked dead while Down still went down.
+#[test]
+fn up_survives_a_trainer_reconnect() {
+    let mut r = Rig::new(Fixture::Route, "keys-reconnect");
+    let mut t = 0.0;
+    for _ in 0..8 {
+        trainer_sample(&mut r, 120.0, t);
+        t += 0.25;
+        r.frames(12);
+    }
+    for _ in 0..3 {
+        r.press(Action::Faster, Via::Key, 1);
+        r.frames(8);
+    }
+    let keys = r.client().key_power_w();
+    assert!(keys > 70.0, "{keys}");
+    for _ in 0..3 {
+        // Lost (as poll_devices on a failed link), then sending again.
+        let lost = r.client_mut().power_source_lost();
+        if let Some(s) = lost {
+            r.app.world().resource::<Link>().send_bytes(s);
+        }
+        r.frames(12);
+        trainer_sample(&mut r, 120.0, t);
+        t += 0.25;
+        r.frames(12);
+        assert_eq!(r.client().key_power_w(), keys, "the keys' part kept");
+        assert_eq!(r.client().power_w(), 120.0 + keys);
+    }
+    assert!(
+        r.until_wall(5.0, |r| (r.on_server().power_w - (120.0 + keys)).abs()
+            < 0.5)
+    );
+}
+
+/// Negative watts reverse (spec 3.2, v9.71) through the desktop's keys:
+/// Down takes the virtual trainer's power to 0 W, then the keys' part to
+/// -100 W; the rider backs on the server at walking pace, the client's
+/// view with it.
+#[test]
+fn down_below_zero_reverses_on_the_server() {
+    use ocw_sim::physics::{MIN_POWER_W, REVERSE_MAX_MPS};
+    let mut r = Rig::new_with(Fixture::Route, "reverse", &["--virtual", "--power", "150"]);
+    assert!(r.until_wall(5.0, |r| (r.client().power_w() - 150.0).abs() < 0.5));
+    // Far enough from the start that backing never reaches it.
+    r.frames(1500);
+    assert!(r.on_server().state.speed > 2.0);
+    for _ in 0..40 {
+        r.press(Action::Stop, Via::Key, 1);
+        r.frames(3);
+    }
+    assert_eq!(r.client().power_w(), MIN_POWER_W);
+    assert_eq!(
+        r.client().device_power_w(),
+        0.0,
+        "the virtual trainer at 0 W"
+    );
+    let own = r.own();
+    let hud = r
+        .view()
+        .riders
+        .iter()
+        .find(|v| v.id == own)
+        .unwrap()
+        .power_w;
+    assert_eq!(hud, MIN_POWER_W, "the HUD's number");
+    let before = r.on_server().state.distance;
+    // A virtual trainer sample at 0 W does not undo it.
+    r.until_wall(0.6, |_| false);
+    assert_eq!(r.client().power_w(), MIN_POWER_W);
+    r.frames(600);
+    let st = r.on_server().state;
+    assert!((st.speed + REVERSE_MAX_MPS).abs() < 1e-6, "{st:?}");
+    assert!(st.distance < before - 3.0, "{before} -> {st:?}");
+    assert!(
+        (r.client().state().speed - st.speed).abs() < 0.05,
+        "{:?} vs {st:?}",
+        r.client().state()
+    );
+    r.assert_view_follows_server();
+}
+
+/// Autodrive turned on in wild mode (the test ride's bug, v9.71: "once in
+/// wild mode, i can't turn autodrive back on") through the desktop's A key
+/// and the pad's South: wild mode ends and the rider comes back onto the
+/// road on the server.
+#[test]
+fn autodrive_from_wild_mode_rejoins_the_road() {
+    for via in [Via::Key, Via::Pad] {
+        let mut r = Rig::new(Fixture::Route, &format!("wild-autodrive-{via:?}"));
+        r.frames(150);
+        r.press(Action::Wild, Via::Key, 1);
+        assert!(r.client().wild() && !r.client().autodrive());
+        // Lean off the road for a while.
+        r.press(Action::SteerLeft, Via::Key, 60);
+        r.frames(150);
+        let limit = ocw_sim::physics::lateral_limit(Route::test_loop().road_width_m());
+        let off = r.on_server().state.lateral_offset;
+        assert!(off.abs() > limit + 1.0, "{via:?}: off the road at {off}");
+        r.press(Action::Autodrive, via, 1);
+        assert!(r.client().autodrive(), "{via:?}: autodrive on");
+        assert!(!r.client().wild(), "{via:?}: wild mode off");
+        assert!(
+            r.until(2500, |r| r.on_server().state.lateral_offset.abs()
+                <= limit + 0.05),
+            "{via:?}: back on the road ({:?}; client {:?}, autodrive {}, wild {})",
+            r.on_server(),
+            r.client().state(),
+            r.client().autodrive(),
+            r.client().wild()
+        );
+        r.frames(100);
+        assert!(r.client().autodrive() && !r.client().wild());
+        assert!(r.on_server().state.lateral_offset.abs() <= limit + 0.05);
+        r.assert_view_follows_server();
+    }
+}
+
+/// `sim.power` below 0 W (the scenes' way to reverse): the console takes
+/// a negative number (clap read "-100" as a flag before) and the keys'
+/// part makes the total negative with the virtual trainer at 0 W.
+#[test]
+fn sim_power_below_zero_reverses() {
+    let mut r = Rig::new_with(
+        Fixture::Route,
+        "sim-power",
+        &["--virtual", "--power", "150"],
+    );
+    assert!(r.until_wall(5.0, |r| (r.client().power_w() - 150.0).abs() < 0.5));
+    // Far enough from the start that backing never reaches it.
+    r.frames(1500);
+    assert_eq!(
+        ocw_render::console::check_line(r.app.world(), "sim.power -60"),
+        Ok(())
+    );
+    r.app
+        .world_mut()
+        .resource_mut::<ConsoleState>()
+        .queue("sim.power -60");
+    assert!(r.until_wall(3.0, |r| (r.client().power_w() + 60.0).abs() < 0.5));
+    assert_eq!(r.client().device_power_w(), 0.0);
+    r.frames(600);
+    assert!(r.on_server().state.speed < 0.0, "{:?}", r.on_server().state);
 }

@@ -361,11 +361,16 @@ pub fn quantize(s: &ocw_sim::RiderSnapshot) -> v1::RiderUpdate {
         distance_cm: (s.state.distance * 100.0)
             .round()
             .clamp(0.0, u32::MAX as f64) as u32,
-        speed_mm_s: (s.state.speed * 1000.0).round().clamp(0.0, u32::MAX as f64) as u32,
+        speed_mm_s: (s.state.speed.abs() * 1000.0)
+            .round()
+            .clamp(0.0, u32::MAX as f64) as u32,
+        // Reversing (spec 3.2 *Negative watts reverse*).
+        backwards: s.state.speed < -0.0005,
+        power_negative: s.power_w < -0.5,
         lateral_offset_cm: (s.state.lateral_offset * 100.0).round() as i32,
         animation_state: 0,
         last_input_seq: s.last_input_seq,
-        power_w: s.power_w.round().max(0.0) as u32,
+        power_w: s.power_w.abs().round().min(u32::MAX as f64) as u32,
         display_name: s.name.clone(),
         bike_profile: s.bike.id().into(),
         look: Some(snapshot_look(&s.look)),
@@ -781,6 +786,7 @@ pub fn stage_contact(crash: bool) -> v1::ClientMessage {
             crash,
             tree: false,
             lamp: false,
+            house: false,
         })),
     }))
 }
@@ -792,6 +798,17 @@ pub fn stage_tree() -> v1::ClientMessage {
             crash: false,
             tree: true,
             lamp: false,
+            house: false,
+        })),
+    }))
+}
+
+/// `dev.house`: ride slowly at the nearest house wall beside the road.
+pub fn stage_house() -> v1::ClientMessage {
+    client_message(v1::client_message::Msg::Dev(v1::DevCommand {
+        cmd: Some(v1::dev_command::Cmd::Stage(v1::StageContact {
+            house: true,
+            ..Default::default()
         })),
     }))
 }
@@ -803,6 +820,7 @@ pub fn stage_lamp() -> v1::ClientMessage {
             crash: false,
             tree: false,
             lamp: true,
+            house: false,
         })),
     }))
 }
@@ -952,13 +970,20 @@ pub fn world_id(net: &RoadNetwork) -> v1::WorldPackageId {
     }
 }
 
+/// A received rider's power (W): negative while the power keys reverse
+/// (spec 3.2 *Negative watts reverse*).
+pub fn update_power_w(u: &v1::RiderUpdate) -> f64 {
+    let w = f64::from(u.power_w);
+    if u.power_negative { -w } else { w }
+}
+
 /// Converts a received rider update back to simulation units.
 pub fn dequantize(u: &v1::RiderUpdate) -> (RiderId, RiderState) {
     (
         RiderId(u.rider_id),
         RiderState {
             distance: f64::from(u.distance_cm) / 100.0,
-            speed: f64::from(u.speed_mm_s) / 1000.0,
+            speed: f64::from(u.speed_mm_s) / 1000.0 * if u.backwards { -1.0 } else { 1.0 },
             lateral_offset: f64::from(u.lateral_offset_cm) / 100.0,
             heading: f64::from(u.heading_mrad) / 1000.0,
             turn_curvature: f64::from(u.turn_curvature_e4) / 1e4,
@@ -1906,8 +1931,26 @@ mod tests {
             look: Default::default(),
             build_hash: 0,
         });
-        assert_eq!((u.distance_cm, u.speed_mm_s, u.power_w), (0, 0, 0));
+        assert_eq!(u.distance_cm, 0);
         assert_eq!(u.lateral_offset_cm, 0);
+        // A negative speed and power travel as their sizes with a sign
+        // flag (spec 3.2 *Negative watts reverse*).
+        assert_eq!((u.speed_mm_s, u.power_w), (1000, 5));
+        assert!(u.backwards && u.power_negative);
+        assert_eq!(dequantize(&u).1.speed, -1.0);
+        assert_eq!(update_power_w(&u), -5.0);
+    }
+
+    /// Forwards and 0 W or more: no flags, as older servers send.
+    #[test]
+    fn forward_riders_carry_no_reverse_flags() {
+        let u = v1::RiderUpdate {
+            speed_mm_s: 8000,
+            power_w: 250,
+            ..Default::default()
+        };
+        assert_eq!(dequantize(&u).1.speed, 8.0);
+        assert_eq!(update_power_w(&u), 250.0);
     }
 
     /// God mode (spec §14 Phase 13E): the mode and the unicorn's pose

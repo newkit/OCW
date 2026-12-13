@@ -882,15 +882,25 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("sim.power")
-            .about("Set the virtual trainer's power (W)")
+            .about("Set the virtual trainer's power (W; below 0, to -100: the virtual trainer at 0 W and the keys' part negative - the rider reverses)")
             .arg(
                 Arg::new("watts")
                     .required(true)
+                    .allow_negative_numbers(true)
                     .value_parser(value_parser!(f64)),
             ),
         |world, m| {
             let w = *m.get_one::<f64>("watts").expect("required");
-            let set = session_mut(world)?.set_power(w);
+            let s = session_mut(world)?;
+            let set = s.set_power(w);
+            // Below 0 W the keys' part makes the total negative (spec 3.2
+            // *Negative watts reverse*); at 0 W and more it is 0.
+            if let Some(msg) = s.client.override_key_power(w.min(0.0)) {
+                s.send(&msg);
+            }
+            if w < 0.0 {
+                return Ok(format!("virtual power 0 W, keys {:.0} W: reverse", s.client.key_power_w()));
+            }
             Ok(format!("virtual power {set:.0} W"))
         },
     ))

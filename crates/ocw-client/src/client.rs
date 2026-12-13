@@ -32,6 +32,11 @@ pub use sync::SyncStats;
 
 /// Minimum time between steering messages while the target changes.
 pub const STEER_SEND_INTERVAL_S: f64 = 0.05;
+/// How many snapshots that still show the own rider off the road a
+/// rejoin asked by autodrive ([`ClientCore::set_autodrive`] in wild mode
+/// off the road) waits for the server before wild mode comes back (3 s at
+/// 10 Hz: the server found no road).
+pub const REJOIN_WAIT_SNAPSHOTS: u32 = 30;
 /// The junction overlay appears within this distance, or within
 /// [`JUNCTION_LOOKAHEAD_S`] of riding, whichever is larger (spec §2.2.1).
 pub const JUNCTION_LOOKAHEAD_M: f64 = 150.0;
@@ -217,7 +222,7 @@ pub struct ClientCore {
     autodrive_at_start: bool,
     steer_seq: u32,
     /// Last steering intent sent ((lean mode, mrad or cm, wild)) and when.
-    steer_sent: Option<((bool, i32, bool), f64)>,
+    steer_sent: Option<((bool, i32, bool, bool), f64)>,
     /// The others' states by server tick (spec 6.2.1 R1, R3).
     others: SnapshotBuffer,
     /// The tick the others are drawn at (6.2.1 R1, R2).
@@ -271,6 +276,10 @@ pub struct ClientCore {
     /// trainer started sending: back to 0 W), so `input::KeyThrottle`
     /// follows.
     key_power_epoch: u32,
+    /// A trainer or power meter sent in this ride: its reconnect after a
+    /// lost link keeps the keyboard part (only the first one starts it at
+    /// 0 W).
+    trainer_seen: bool,
     /// The power device is virtual (the virtual trainer): no hearts
     /// (spec §14 Phase 4, 4E).
     virtual_device: bool,
@@ -299,6 +308,14 @@ pub struct ClientCore {
     v540_bug: bool,
     /// The steering mode saved while the menu holds autodrive.
     menu_hold: Option<HeldSteering>,
+    /// Autodrive asked off the road in wild mode (spec 5.2.1 *Autodrive
+    /// leaves wild mode*): the steering intents ask the server to put the
+    /// rider on the nearest road; the snapshots left to wait for it.
+    rejoin_road: Option<u32>,
+    /// Autodrive asked beside the road in wild mode: the intents stay wild
+    /// (the server's band holds the rider, no sideways jump) while
+    /// autodrive steers back onto the road; wild mode ends there.
+    wild_return: bool,
     /// A steering plate (spec 3.4.3): its state and calibration, the
     /// junction gesture and what it did to the steering mode
     /// (`client/steer_device.rs`).
@@ -486,6 +503,7 @@ impl ClientCore {
             sensors: Vec::new(),
             key_power_w: 0.0,
             key_power_epoch: 0,
+            trainer_seen: false,
             virtual_device: false,
             hearts: 0,
             braking: false,
@@ -499,6 +517,8 @@ impl ClientCore {
             #[cfg(test)]
             v540_bug: false,
             menu_hold: None,
+            rejoin_road: None,
+            wild_return: false,
             steer_device: Default::default(),
             steer_log: Default::default(),
             confirmed: None,
@@ -915,10 +935,17 @@ impl ClientCore {
             self.predictor.set_braking(self.paused);
         }
         // A trainer starts sending: the keyboard part starts at 0 W (the
-        // legs alone until ↑), then it is added to the trainer's power.
-        if self.power_gate.measured() && !was_measured && self.key_power_w != 0.0 {
-            self.key_power_w = 0.0;
-            self.key_power_epoch = self.key_power_epoch.wrapping_add(1);
+        // legs alone until ↑), then it is added to the trainer's power. A
+        // trainer sending again after a lost link (a flaky Bluetooth link
+        // drops and reconnects every few seconds) keeps it: before, each
+        // reconnect took back what ↑ had added, so ↑ looked dead while ↓
+        // still went down (the test ride of 2026-12-13, v9.71).
+        if self.power_gate.measured() && !was_measured {
+            if !self.trainer_seen && self.key_power_w != 0.0 {
+                self.key_power_w = 0.0;
+                self.key_power_epoch = self.key_power_epoch.wrapping_add(1);
+            }
+            self.trainer_seen = true;
         }
         self.cadence_rpm = match self.sensor_cadence {
             Some(sensor) => sensor,
@@ -1022,7 +1049,7 @@ impl ClientCore {
         let source = self.power_source();
         let mut s = format!(" | {}", source.label());
         // The keys' part on top of a trainer (spec 3.2, 2026-12-12).
-        if self.key_power_on_trainer_w() > 0.0 {
+        if self.key_power_on_trainer_w() != 0.0 {
             s.push_str(" + keys");
         }
         if self.braking {
@@ -1923,8 +1950,10 @@ impl ClientCore {
             } else if let Some(g) = god {
                 gods.push((id, g));
             }
-            self.names
-                .insert(id, (u.display_name.clone(), f64::from(u.power_w)));
+            self.names.insert(
+                id,
+                (u.display_name.clone(), ocw_protocol::update_power_w(u)),
+            );
             // Accounts come once a second (spec §7.1.7 Q9): kept between.
             if !u.account_id.is_empty() {
                 self.accounts.insert(id, u.account_id.clone());
@@ -1999,7 +2028,16 @@ impl ClientCore {
                     self.avoid = Default::default();
                 }
                 self.was_down = down;
-                if off.is_some() && !self.wild {
+                if off.is_none() {
+                    self.rejoin_road = None;
+                } else if let Some(left) = &mut self.rejoin_road {
+                    // Autodrive asked for the road: wait for the server.
+                    *left = left.saturating_sub(1);
+                    if *left == 0 {
+                        self.rejoin_road = None;
+                    }
+                }
+                if off.is_some() && !self.wild && self.rejoin_road.is_none() {
                     // Landed on the ground or out of the band: wild mode,
                     // as the server switched it on.
                     self.wild = true;
@@ -2120,8 +2158,9 @@ impl ClientCore {
                 }
                 None if self.predictor.off_road().is_some() => {
                     // The server put the rider on a road (riding onto it,
-                    // J): its state on the new path.
+                    // J, autodrive): its state on the new path.
                     self.predictor.set_off_road(None);
+                    self.predictor.set_wild(self.wild);
                     self.predictor.set_state(state);
                     self.prev_state = state;
                 }
@@ -2267,13 +2306,57 @@ impl ClientCore {
 
     /// Switches autodrive on (to the riding line: the middle of the lane
     /// on the driving side, spec 5.2.1) or off (upright, steering by
-    /// leaning from now on).
+    /// leaning from now on). On in wild mode it leaves wild mode and
+    /// rejoins the road (spec 5.2.1 *Autodrive leaves wild mode*, v9.71):
+    /// beside the road autodrive steers back onto it; off the road on the
+    /// terrain the server puts the rider on the nearest road, as J does
+    /// (the next steering intent asks for it).
     pub fn set_autodrive(&mut self, on: bool) {
         if on {
+            if self.wild {
+                self.leave_wild_for_autodrive();
+            }
             self.steer_to(0.0);
         } else {
             self.set_lean(0.0);
         }
+    }
+
+    /// Wild mode off for autodrive (see [`Self::set_autodrive`]).
+    fn leave_wild_for_autodrive(&mut self) {
+        if self.predictor.off_road().is_some() {
+            // The prediction rides the terrain until the server's snapshot
+            // shows the rider on the road.
+            self.wild = false;
+            self.rejoin_road = Some(REJOIN_WAIT_SNAPSHOTS);
+        } else if self.beside_road() {
+            // Steered back onto the road within the band, then wild off.
+            self.wild = false;
+            self.wild_return = true;
+        } else {
+            self.set_wild(false);
+        }
+    }
+
+    /// Whether the own rider is beside the road (beyond its edge, in wild
+    /// mode's band).
+    fn beside_road(&self) -> bool {
+        let st = self.predictor.state();
+        let width = self.track().road_width_at(st.distance);
+        st.lateral_offset.abs() > ocw_sim::physics::lateral_limit(width) + 0.05
+    }
+
+    /// Ends autodrive's way back onto the road once the rider is on it.
+    fn check_wild_return(&mut self) {
+        if self.wild_return && !self.beside_road() {
+            self.wild_return = false;
+            self.predictor.set_wild(self.wild);
+        }
+    }
+
+    /// Whether autodrive waits for the server to put the rider on the road.
+    pub fn rejoining_road(&self) -> bool {
+        self.rejoin_road.is_some()
     }
 
     /// The autodrive line as its offset from the riding line (m, positive
@@ -2322,6 +2405,8 @@ impl ClientCore {
         // Phase 13A); wild mode goes off once back on a road.
         let wild = wild || self.predictor.off_road().is_some();
         self.wild = wild;
+        self.wild_return = false;
+        self.rejoin_road = None;
         self.predictor.set_wild(wild);
         if wild {
             self.set_autodrive(false);
@@ -2388,12 +2473,16 @@ impl ClientCore {
     /// The steering intent to send now, if the target changed (at most
     /// every `STEER_SEND_INTERVAL_S` while it keeps changing).
     pub fn steer_message(&mut self, now_s: f64) -> Option<Vec<u8>> {
+        self.check_wild_return();
+        let rejoin = self.rejoin_road.is_some();
+        let wild = self.wild || self.wild_return;
         let key = match self.lean {
-            Some(l) => (true, (l * 1000.0).round() as i32, self.wild),
+            Some(l) => (true, (l * 1000.0).round() as i32, wild, rejoin),
             None => (
                 false,
                 (self.lateral_target? * 100.0).round() as i32,
-                self.wild,
+                wild,
+                rejoin,
             ),
         };
         if let Some((sent, at)) = self.steer_sent
@@ -2403,13 +2492,14 @@ impl ClientCore {
         }
         self.steer_seq += 1;
         self.steer_sent = Some((key, now_s));
-        let (lean_steering, value, wild) = key;
+        let (lean_steering, value, wild, rejoin_road) = key;
         let intent = v1::SteerIntent {
             seq: self.steer_seq,
             lateral_target_cm: if lean_steering { 0 } else { value },
             lean_steering,
             lean_mrad: if lean_steering { value } else { 0 },
             wild,
+            rejoin_road,
         };
         // Repeated in every sample too (spec 6.2.1 O5).
         self.note_steer(intent);
@@ -3563,6 +3653,11 @@ impl ClientCore {
         encode(&ocw_protocol::stage_tree())
     }
 
+    /// `dev.house` for the local server: ride at a house wall.
+    pub fn stage_house_message() -> Vec<u8> {
+        encode(&ocw_protocol::stage_house())
+    }
+
     /// `dev.lamp` for the local server: ride at a street lamp's pole.
     pub fn stage_lamp_message() -> Vec<u8> {
         encode(&ocw_protocol::stage_lamp())
@@ -4261,7 +4356,28 @@ impl ClientCore {
         if self.paused {
             return 0.0;
         }
-        self.power_w + self.key_power_w
+        // Below 0 W the rider reverses, down to −100 W (spec 3.2
+        // *Negative watts reverse*).
+        (self.power_w + self.key_power_w).max(ocw_sim::physics::MIN_POWER_W)
+    }
+
+    /// The power device's own power (W): the trainer's or power meter's
+    /// measured power, the virtual trainer's set power – without the keys.
+    pub fn device_power_w(&self) -> f64 {
+        self.power_w
+    }
+
+    /// The lowest keyboard part (W, ≤ 0) now: the one that makes the total
+    /// `physics::MIN_POWER_W` (−100 W, the full reverse) on top of the
+    /// device's power (spec 3.2 *Negative watts reverse*: a trainer's power
+    /// is never negative, the keys' part makes the total so).
+    pub fn key_power_floor_w(&self) -> f64 {
+        (ocw_sim::physics::MIN_POWER_W - self.power_w.max(0.0)).min(0.0)
+    }
+
+    /// Whether the rider reverses: the power asked for is below 0 W.
+    pub fn reversing(&self) -> bool {
+        self.power_w() < 0.0
     }
 
     /// The rider's own power: a trainer's or power meter's measured power
@@ -4282,6 +4398,8 @@ impl ClientCore {
     /// ("220 W (+100 keys)"); 0 without a trainer (the keys are then the
     /// power, with or after the virtual trainer's).
     pub fn key_power_on_trainer_w(&self) -> f64 {
+        // Negative on a trainer while the keys reverse ("-100 W (-250
+        // keys)").
         if self.power_gate.measured() && !self.paused {
             self.key_power_w
         } else {
@@ -4331,7 +4449,7 @@ impl ClientCore {
     /// Whether the power sent is virtual: the virtual trainer, or keyboard
     /// power on top of a real device.
     pub fn virtual_power(&self) -> bool {
-        self.virtual_device || self.key_power_w > 0.0
+        self.virtual_device || self.key_power_w != 0.0
     }
 
     /// Hearts the server credited the own rider in this session so far
@@ -4397,16 +4515,26 @@ impl ClientCore {
         self.key_power_w
     }
 
+    /// Sets the keyboard part from outside the keys (the console's
+    /// `sim.power` below 0 W, spec 3.2 *Negative watts reverse*): like
+    /// [`Self::set_key_power`], and `input::KeyThrottle` follows it (a new
+    /// [`Self::key_power_epoch`]) instead of setting its own back.
+    pub fn override_key_power(&mut self, watts: f64) -> Option<Vec<u8>> {
+        self.key_power_epoch = self.key_power_epoch.wrapping_add(1);
+        self.set_key_power(watts)
+    }
+
     /// The keyboard power and the brake (the touch zones' tests).
     pub fn clone_power(&self) -> (f64, bool) {
         (self.key_power_w, self.braking)
     }
 
-    /// Sets the keyboard power (0 – [`crate::input::MAX_KEY_POWER_W`],
-    /// added to the device's); returns a sample to send when it changed
-    /// (the next device sample may be 250 ms away).
+    /// Sets the keyboard power ([`Self::key_power_floor_w`] –
+    /// [`crate::input::MAX_KEY_POWER_W`], added to the device's); returns a
+    /// sample to send when it changed (the next device sample may be
+    /// 250 ms away).
     pub fn set_key_power(&mut self, watts: f64) -> Option<Vec<u8>> {
-        let watts = watts.clamp(0.0, crate::input::MAX_KEY_POWER_W);
+        let watts = watts.clamp(self.key_power_floor_w(), crate::input::MAX_KEY_POWER_W);
         if (watts - self.key_power_w).abs() < 1e-9 {
             return None;
         }
@@ -6039,14 +6167,39 @@ mod tests {
         let server = h.server.session().rider_state(own).unwrap();
         assert!(server.lateral_offset < -limit - 1.0, "{server:?}");
         assert!((h.client.state().lateral_offset - server.lateral_offset).abs() < 0.3);
-        // Autodrive switched on in wild mode stays on when wild goes off.
+        // Autodrive switched on in wild mode leaves wild mode and steers
+        // back onto the road (v9.71, the test ride's bug: "once in wild
+        // mode, i can't turn autodrive back on"): no sideways jump, the
+        // intents stay wild until the rider is on the road.
         h.client.set_autodrive(true);
-        h.client.set_wild(false);
-        assert!(h.client.autodrive());
+        assert!(h.client.autodrive() && !h.client.wild());
         assert!(!h.client.steering_status().contains("WILD"));
-        // Manual steering also stays manual.
+        let msg = h.client.steer_message(h.time_s + 3.0).expect("autodrive");
+        match ocw_protocol::decode_client(&msg).unwrap() {
+            C::Steer(s) => assert!(s.wild && !s.lean_steering, "{s:?}"),
+            other => panic!("unexpected {other:?}"),
+        }
+        h.send(&msg);
+        let mut was = server.lateral_offset;
+        let mut sent_tame = false;
+        for i in 0..80 {
+            h.ride(250.0, 0.1);
+            if let Some(m) = h.client.steer_message(h.time_s + 4.0 + f64::from(i)) {
+                if let C::Steer(s) = ocw_protocol::decode_client(&m).unwrap() {
+                    sent_tame |= !s.wild;
+                }
+                h.send(&m);
+            }
+            let now = h.server.session().rider_state(own).unwrap().lateral_offset;
+            assert!((now - was).abs() < 0.5, "a jump {was} -> {now}");
+            was = now;
+        }
+        assert!(sent_tame, "wild mode ended on the road");
+        let server = h.server.session().rider_state(own).unwrap();
+        assert!(server.lateral_offset.abs() <= limit + 0.05, "{server:?}");
+        assert!((h.client.state().lateral_offset - server.lateral_offset).abs() < 0.3);
+        // Manual steering stays manual when wild mode goes off.
         h.client.set_wild(true);
-        h.client.set_autodrive(true);
         h.client.set_lean(0.1);
         h.client.set_wild(false);
         assert_eq!(h.client.lean(), Some(0.1));
@@ -6121,11 +6274,12 @@ mod tests {
         assert!(h.client.lateral_target().unwrap().abs() <= limit);
         h.client.release_steering();
         assert!(h.client.wild() && !h.client.autodrive());
-        // Wild with autodrive: both come back.
+        // Autodrive in wild mode leaves wild mode (v9.71): the menu keeps it.
         h.client.set_autodrive(true);
+        assert!(!h.client.wild() && h.client.autodrive());
         h.client.hold_steering();
         h.client.release_steering();
-        assert!(h.client.wild() && h.client.autodrive());
+        assert!(!h.client.wild() && h.client.autodrive());
     }
 
     /// While the menu is open the next junction takes its default exit.
@@ -6182,6 +6336,71 @@ mod tests {
         h.send(&msg);
         h.ride(250.0, 3.0);
         assert!(h.client.state().speed > 1.0);
+    }
+
+    /// Negative watts reverse (spec 3.2, v9.71): ↓ takes the power below
+    /// 0 W to −100 W, the rider stops and backs at walking pace on the
+    /// server, and the prediction backs with it (the snapshot's speed and
+    /// power carry their sign); ↑ rides forward again.
+    #[test]
+    fn negative_watts_reverse_and_the_prediction_agrees() {
+        use crate::input::{KeyThrottle, ThrottleKeys};
+        use ocw_sim::physics::{MIN_POWER_W, REVERSE_MAX_MPS};
+        let mut h = Harness::new(0, false);
+        h.ride(200.0, 8.0);
+        let own = h.client.rider_id().unwrap();
+        assert!(h.client.state().speed > 3.0);
+        h.ride(0.0, 0.5);
+        let mut t = KeyThrottle::default();
+        let down = ThrottleKeys {
+            down_pressed: true,
+            down_held: true,
+            ..ThrottleKeys::default()
+        };
+        for i in 0..12 {
+            let (msgs, _) = t.update(&mut h.client, down, 0.1, h.time_s + f64::from(i) * 0.1);
+            for m in msgs {
+                h.send(&m);
+            }
+        }
+        assert_eq!(h.client.power_w(), MIN_POWER_W);
+        assert!(h.client.reversing());
+        h.ride(0.0, 10.0);
+        let at = h.server.session().rider_state(own).unwrap();
+        assert!(at.speed < 0.0, "backing: {at:?}");
+        h.ride(0.0, 5.0);
+        let server = h.server.session().rider_state(own).unwrap();
+        let client = h.client.state();
+        assert!((server.speed + REVERSE_MAX_MPS).abs() < 1e-6, "{server:?}");
+        assert!(server.distance < at.distance - 6.0, "{at:?} -> {server:?}");
+        assert!(
+            (client.speed - server.speed).abs() < 0.05,
+            "{client:?} vs {server:?}"
+        );
+        assert!(
+            (client.distance - server.distance).abs() < 0.3,
+            "{client:?} vs {server:?}"
+        );
+        assert!(h.client.prediction_error().abs() < 0.3);
+        // The snapshot says the power is negative too.
+        let snap = h.server.session().snapshot();
+        assert!(snap.iter().any(|r| r.id == own && r.power_w == MIN_POWER_W));
+        // ↑ back to 0 W and more: stops, then rides forward.
+        let up = ThrottleKeys {
+            up_pressed: true,
+            up_held: true,
+            ..ThrottleKeys::default()
+        };
+        for i in 0..10 {
+            let (msgs, _) = t.update(&mut h.client, up, 0.1, h.time_s + 20.0 + f64::from(i) * 0.1);
+            for m in msgs {
+                h.send(&m);
+            }
+        }
+        assert!(h.client.power_w() > 50.0, "{}", h.client.power_w());
+        h.ride(0.0, 6.0);
+        assert!(h.client.state().speed > 1.0, "{:?}", h.client.state());
+        assert!(h.server.session().rider_state(own).unwrap().speed > 1.0);
     }
 
     /// The Sharing screen (spec 14 Phase 10, 10D.2): while the desktop
@@ -6317,8 +6536,8 @@ mod tests {
         // Pedalling harder: still added.
         h.ride(150.0, 1.0);
         assert_eq!(h.client.power_w(), 250.0);
-        // ↓ steps the keys' part back to 0 W, never lower, never a brake.
-        for i in 0..6 {
+        // ↓ steps the keys' part back to 0 W, never a brake.
+        for i in 0..4 {
             press(&mut h, &mut keys, down(), 10.0 + f64::from(i));
             assert!(!h.client.braking());
         }
@@ -6326,6 +6545,16 @@ mod tests {
         h.ride(150.0, 1.0);
         assert_eq!(h.client.power_w(), 150.0);
         assert_eq!(h.client.key_power_on_trainer_w(), 0.0);
+        // On below: the keys' part makes the total negative, to −100 W
+        // (spec 3.2 *Negative watts reverse*, v9.71), and no lower.
+        for i in 0..14 {
+            press(&mut h, &mut keys, down(), 20.0 + f64::from(i));
+            assert!(!h.client.braking());
+        }
+        assert_eq!(h.client.key_power_w(), -250.0);
+        assert_eq!(h.client.power_w(), ocw_sim::physics::MIN_POWER_W);
+        assert_eq!(h.client.key_power_on_trainer_w(), -250.0);
+        assert!(h.client.reversing() && h.client.virtual_power());
     }
 
     /// ↓ never brakes (2026-12-12): with the trainer at 0 W and no keys
@@ -6349,9 +6578,10 @@ mod tests {
     }
 
     /// The trainer switched off mid-ride: its last power no longer counts
-    /// and the keys set the power; switched on again, the keyboard part
-    /// starts at 0 W and is added from there. The HUD says which source
-    /// rides.
+    /// and the keys set the power; switched on again, the keyboard part is
+    /// kept (v9.71: a link that drops and comes back must not take back
+    /// the ↑ presses) and added to the trainer's. The HUD says which
+    /// source rides.
     #[test]
     fn switching_the_trainer_off_and_on_mid_ride() {
         use crate::power_source::PowerSource;
@@ -6366,23 +6596,24 @@ mod tests {
         assert!(h.client.power_status(false).contains("power: keys"));
         press(&mut h, &mut keys, up(), 6.0);
         assert_eq!(h.client.power_w(), crate::input::POWER_STEP_W);
-        // The trainer is back: the keys' part starts at 0 W again.
+        // The trainer is back: the keys' part is kept.
+        let step = crate::input::POWER_STEP_W;
         h.ride(120.0, 1.0);
         assert_eq!(h.client.power_source(), PowerSource::Trainer);
-        assert_eq!(h.client.power_w(), 120.0);
+        assert_eq!(h.client.power_w(), 120.0 + step);
         press(
             &mut h,
             &mut keys,
             crate::input::ThrottleKeys::default(),
             8.0,
         );
-        assert_eq!(keys.watts, 0.0, "the throttle follows the client");
+        assert_eq!(keys.watts, step, "the throttle follows the client");
         press(&mut h, &mut keys, up(), 9.0);
-        assert_eq!(h.client.power_w(), 120.0 + crate::input::POWER_STEP_W);
+        assert_eq!(h.client.power_w(), 120.0 + 2.0 * step);
         // A late sample of the virtual trainer is not mixed in.
         h.client.set_virtual_device(true);
         assert!(h.client.on_device_event(power(500.0, 10.0)).is_none());
-        assert_eq!(h.client.power_w(), 120.0 + crate::input::POWER_STEP_W);
+        assert_eq!(h.client.power_w(), 120.0 + 2.0 * step);
     }
 
     /// Without a trainer ↑ adds to the virtual trainer's power (the show
@@ -6415,9 +6646,11 @@ mod tests {
             }
         }
         assert_eq!(virtual_w, 0.0);
-        // The virtual trainer now sends 0 W.
+        // The virtual trainer now sends 0 W; the presses past 0 W took the
+        // keys' part down to the floor (v9.71: reverse).
         h.ride(0.0, 1.0);
-        assert_eq!(h.client.power_w(), 0.0);
+        assert_eq!(h.client.power_w(), ocw_sim::physics::MIN_POWER_W);
+        assert!(h.client.reversing());
         assert!(!h.client.braking());
         for i in 0..50 {
             press(&mut h, &mut keys, up(), 40.0 + f64::from(i));

@@ -181,16 +181,19 @@ impl ThrottleKeys {
 }
 
 /// Keyboard power (↑ / ↓; the touch zones' steps; the gamepad's triggers),
-/// 0 – [`MAX_KEY_POWER_W`], always **added** to the device's power: a
+/// up to [`MAX_KEY_POWER_W`] and down below 0 W to a total of
+/// `ocw_sim::physics::MIN_POWER_W` (−100 W: the rider reverses, spec 3.2
+/// *Negative watts reverse*, v9.71), always **added** to the device's power: a
 /// trainer's or power meter's (100 W pedalled + 100 W of keys = 200 W in
 /// the physics; the trainer's SIM / ERG control never sees the keys), or
 /// alone without one. ↑ adds [`POWER_STEP_W`] per press and ramps while
-/// held; ↓ takes the same steps and ramp off, down to 0 W – it never
-/// brakes (spec 3.2 *Power source and the power keys*, 2026-12-12). With
-/// no keyboard power left, ↓ lowers the virtual trainer's power (e.g. the
-/// show mode's 500 W; [`ClientCore::lower_virtual_power`]), so without a
-/// trainer ↓ always reaches 0 W. The same rules in the desktop and the
-/// browser app.
+/// held; ↓ takes the same steps and ramp off – it never brakes (spec 3.2
+/// *Power source and the power keys*, 2026-12-12). With no keyboard power
+/// left, ↓ lowers the virtual trainer's power first (e.g. the show mode's
+/// 500 W; [`ClientCore::lower_virtual_power`]) to 0 W, then the keys' part
+/// goes negative until the total is −100 W ([`ClientCore::key_power_floor_w`];
+/// on a trainer the keys' part makes the total negative). The same rules
+/// in the desktop and the browser app.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct KeyThrottle {
     pub watts: f64,
@@ -232,21 +235,33 @@ impl KeyThrottle {
         } else {
             0.0
         };
-        let wanted = self.watts - step_down - ramp_down + power_delta(keys.plus_10, keys.minus_10);
-        self.watts = wanted.clamp(0.0, MAX_KEY_POWER_W);
-        // What ↓ could not take off the keys comes off the virtual
-        // trainer's power (to 0 W).
-        let mut virtual_w = None;
-        if wanted < 0.0
-            && let Some((w, sample)) = client.lower_virtual_power(-wanted)
-        {
-            out.push(sample);
-            virtual_w = Some(w);
+        let before = self.watts;
+        let mut wanted = before - step_down - ramp_down + power_delta(keys.plus_10, keys.minus_10);
+        // A press that crosses 0 W of keys stops there (the legs' or the
+        // virtual trainer's own power, exactly); the next one goes on.
+        if step_down > 0.0 && before > 0.0 && wanted < 0.0 {
+            wanted = 0.0;
         }
+        // What ↓ takes below 0 W of keys comes off the virtual trainer's
+        // power first (to 0 W), then the keys' part goes negative (spec 3.2
+        // *Negative watts reverse*, v9.71): down to a total of
+        // `physics::MIN_POWER_W`, which backs the rider.
+        let mut virtual_w = None;
+        let below = before.min(0.0) - wanted;
+        if below > 0.0 {
+            let device = client.device_power_w();
+            if let Some((w, sample)) = client.lower_virtual_power(below) {
+                out.push(sample);
+                virtual_w = Some(w);
+                wanted += device - w;
+            }
+        }
+        self.watts = wanted.clamp(client.key_power_floor_w(), MAX_KEY_POWER_W);
         // Send the rider's new power at most every KEY_SEND_INTERVAL_S
-        // while it changes, and at once when it reached 0.
+        // while it changes, and at once when it reached 0 or the floor.
         let changed = (self.watts - client.key_power_w()).abs() > 1e-9;
-        if changed && (now - self.last_sent_s >= KEY_SEND_INTERVAL_S || self.watts == 0.0) {
+        let edge = self.watts == 0.0 || self.watts == client.key_power_floor_w();
+        if changed && (now - self.last_sent_s >= KEY_SEND_INTERVAL_S || edge) {
             self.last_sent_s = now;
             out.extend(client.set_key_power(self.watts));
         }
@@ -452,10 +467,11 @@ mod tests {
         t.update(&mut client, down_held, 0.2, 3.0);
         assert_eq!(client.key_power_w(), 100.0 - POWER_STEP_W - 50.0);
         t.update(&mut client, down_held, 2.0, 4.0);
-        assert_eq!(client.key_power_w(), 0.0);
+        // No device: below 0 W to −100 W, the reverse (v9.71), no lower.
+        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W);
         let (msgs, _) = t.update(&mut client, DOWN, 0.0, 5.0);
-        assert!(msgs.is_empty(), "nothing below 0 W");
-        assert_eq!(client.key_power_w(), 0.0);
+        assert!(msgs.is_empty(), "nothing below −100 W");
+        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W);
         assert!(!client.braking());
         // The touch +10 W adds 10 W.
         let page = ThrottleKeys {
@@ -463,7 +479,7 @@ mod tests {
             ..ThrottleKeys::default()
         };
         t.update(&mut client, page, 0.01, 6.0);
-        assert_eq!(client.key_power_w(), 10.0);
+        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W + 10.0);
     }
 
     #[test]
@@ -480,9 +496,10 @@ mod tests {
     }
 
     /// The screen's bottom zone (spec 3.2.3): a tap takes 10 W of the
-    /// keyboard power, down to 0 W; held it ramps down; never a brake.
+    /// keyboard power, below 0 W to −100 W (the reverse, v9.71); held it
+    /// ramps down; never a brake.
     #[test]
-    fn slower_steps_down_to_0_w_and_a_hold_ramps_down() {
+    fn slower_steps_down_to_the_floor_and_a_hold_ramps_down() {
         let mut client = client();
         let mut t = KeyThrottle::default();
         client.set_key_power(25.0);
@@ -491,7 +508,8 @@ mod tests {
             slower_pressed: true,
             ..ThrottleKeys::default()
         };
-        for (i, want) in [15.0, 5.0, 0.0, 0.0].into_iter().enumerate() {
+        // The press that would cross 0 W stops there.
+        for (i, want) in [15.0, 5.0, 0.0, -10.0].into_iter().enumerate() {
             t.update(&mut client, slower, 0.01, 1.0 + i as f64);
             assert!(!client.braking());
             assert_eq!(t.watts, want);
@@ -505,7 +523,7 @@ mod tests {
         assert_eq!(t.watts, 200.0);
         t.update(&mut client, held, 2.0, 9.0);
         assert!(!client.braking());
-        assert_eq!(t.watts, 0.0);
-        assert_eq!(client.key_power_w(), 0.0);
+        assert_eq!(t.watts, ocw_sim::physics::MIN_POWER_W);
+        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W);
     }
 }
