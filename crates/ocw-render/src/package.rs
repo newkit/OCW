@@ -2768,6 +2768,10 @@ fn upload_tile(
         return;
     };
     let frame = member.frame;
+    // A limited tree range: the far plant meshes are built from the
+    // recipes near the camera (`vegetation::LazyPlants::far`), not uploaded
+    // for every resident tile.
+    let lazy_far_trees = preset.tree_view_m.filter(|m| m.is_finite() && *m > 0.0);
     // Buildings are camera-solid: the camera stays out of and above them
     // (the camera asks in home metres).
     let tile = (t.key.x, t.key.z);
@@ -2984,9 +2988,13 @@ fn upload_tile(
             }
             for chunk in std::mem::take(&mut t.plants.chunks) {
                 let at = Transform::from_translation(Vec3::from(chunk.origin));
-                if !chunk.near.is_empty() {
+                let near = std::sync::Arc::new(chunk.near);
+                if !near.is_empty() {
                     c.spawn((
-                        crate::vegetation::LazyPlants::near(chunk.near, materials.trees.clone()),
+                        crate::vegetation::LazyPlants::near_shared(
+                            near.clone(),
+                            materials.trees.clone(),
+                        ),
                         at,
                         Visibility::default(),
                         CameraInteraction::SeeThrough,
@@ -2994,7 +3002,26 @@ fn upload_tile(
                         crate::quality::near_tree_range(),
                     ));
                 }
-                if !chunk.far.indices.is_empty() {
+                // A limited tree range: the far mesh only near the camera,
+                // built from the recipes (spec 14 Phase 10, 10G).
+                if let Some(tree_m) = lazy_far_trees
+                    && !chunk.far.indices.is_empty()
+                    && !near.plants.is_empty()
+                {
+                    c.spawn((
+                        crate::vegetation::LazyPlants::far(
+                            near.clone(),
+                            materials.trees.clone(),
+                            tree_m,
+                        ),
+                        at,
+                        Visibility::default(),
+                        CameraInteraction::SeeThrough,
+                        TileDetail,
+                        crate::quality::far_tree_range(None),
+                        crate::quality::TileTrees,
+                    ));
+                } else if !chunk.far.indices.is_empty() {
                     c.spawn((
                         Mesh3d(crate::mesh_kind::add(
                             meshes,
@@ -4385,6 +4412,119 @@ mod tests {
             .resource::<crate::far_terrain::FarTerrain>()
             .tile_count();
         assert_eq!(count::<crate::far_terrain::FarTile>(&mut app), far);
+    }
+
+    /// The far plant meshes on the GPU now: (meshes, vertices) and the
+    /// lazy far chunks without a mesh.
+    fn far_plants(app: &mut App) -> (usize, usize, usize) {
+        let ids: Vec<AssetId<Mesh>> = {
+            let w = app.world_mut();
+            w.query_filtered::<&Mesh3d, With<crate::quality::TileTrees>>()
+                .iter(w)
+                .map(|m| m.0.id())
+                .collect()
+        };
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let n = ids.len();
+        let v: usize = ids
+            .iter()
+            .map(|id| meshes.get(*id).map_or(0, |m| m.count_vertices()))
+            .sum();
+        let w = app.world_mut();
+        let waiting = w
+            .query_filtered::<&crate::vegetation::LazyPlants, Without<Mesh3d>>()
+            .iter(w)
+            .filter(|l| l.far)
+            .count();
+        (n, v, waiting)
+    }
+
+    /// The user's log of 2026-12-14 (Firefox, WebGL 2, quality low, Black
+    /// Forest north): the far plant meshes of every resident tile grew to
+    /// 292 MB of GPU memory (6.6 M vertices in 750 meshes for 49 – 81
+    /// tiles) while the trees are drawn to 1.2 km only, and the page was
+    /// killed. With a limited tree range a chunk's far mesh is built only
+    /// near the camera and dropped behind it; unlimited (High) keeps the
+    /// far meshes of every tile.
+    #[test]
+    fn far_plants_are_built_only_within_the_tree_range() {
+        let mut pkg = landuse_package();
+        let key0 = TileKey { x: 0, z: 0 };
+        let tile = pkg.tiles[&key0].clone();
+        let lu = pkg.landuse.as_ref().unwrap().tiles[&key0].clone();
+        let keys: Vec<TileKey> = (0..4).map(|x| TileKey { x, z: 0 }).collect();
+        pkg.tiles = keys
+            .iter()
+            .map(|&key| {
+                (
+                    key,
+                    Tile {
+                        key,
+                        ..tile.clone()
+                    },
+                )
+            })
+            .collect();
+        pkg.landuse.as_mut().unwrap().tiles = keys.iter().map(|&k| (k, lu.clone())).collect();
+        let camera_at = |app: &mut App, x: f32| {
+            let w = app.world_mut();
+            let mut cams = w.query_filtered::<&mut GlobalTransform, With<Camera3d>>();
+            for mut g in cams.iter_mut(w) {
+                *g = GlobalTransform::from_translation(Vec3::new(x, 7.0, 50.0));
+            }
+        };
+        let idle = |app: &mut App| {
+            for _ in 0..60 {
+                app.update();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let start = |tree_m: Option<f32>| {
+            let mut app = stream_app(pkg.clone());
+            // The chunks' places (MinimalPlugins has no propagation).
+            app.add_plugins(TransformPlugin);
+            let preset = crate::quality::QualityPreset {
+                tree_view_m: tree_m,
+                ..Default::default()
+            };
+            app.insert_resource(crate::quality::RenderQuality(preset));
+            app.insert_resource(StreamRadius(3));
+            until(&mut app, "the tiles", |app| tiles(app).1 >= 3);
+            app
+        };
+        // Unlimited (High): every chunk's far mesh with its tile.
+        let mut all = start(None);
+        until(&mut all, "far plants", |app| far_plants(app).0 > 0);
+        idle(&mut all);
+        let (n_all, v_all, lazy_all) = far_plants(&mut all);
+        assert_eq!(lazy_all, 0, "unlimited: built with the tiles");
+        // A tree range of 300 m with the camera 1.5 km from the forest
+        // (the tiles resident, the trees out of range): no far mesh.
+        let mut near = start(Some(300.0));
+        camera_at(&mut near, 1_500.0);
+        idle(&mut near);
+        let (n, _, waiting) = far_plants(&mut near);
+        assert_eq!(n, 0, "no far plants out of range");
+        assert_eq!(waiting, n_all, "every chunk waits");
+        // The camera comes to the forest: the far meshes within the range
+        // and its margin, the same as the tile's own.
+        camera_at(&mut near, 50.0);
+        until(&mut near, "far plants near", |app| {
+            let busy = {
+                let w = app.world_mut();
+                w.query::<&crate::vegetation::LazyBuild>().iter(w).count()
+            };
+            far_plants(app).0 > 0 && busy == 0
+        });
+        idle(&mut near);
+        let (n, v, waiting) = far_plants(&mut near);
+        assert_eq!((n, waiting), (n_all, 0), "the forest lies within 600 m");
+        assert_eq!(v, v_all, "the same far models");
+        // It rides away: the far meshes go again.
+        camera_at(&mut near, 1_500.0);
+        until(&mut near, "far plants dropped", |app| {
+            far_plants(app).0 == 0
+        });
     }
 
     /// The late helpers on their own: an insert into a despawned entity, a
