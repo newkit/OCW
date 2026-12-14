@@ -46,6 +46,11 @@ pub const MAX_WAIT_S: f64 = 8.0;
 /// ready or not (s; a sign-in that never comes back must not leave a
 /// dark window). A ride's cover has no such limit.
 pub const MAX_WORKSHOP_COVER_S: f64 = 45.0;
+/// … or, while render pipelines still wait to be compiled, this long (s):
+/// on WebGL 2 each compiles on the page's thread (1 – 1.6 s each in
+/// Firefox on an old GPU, the user's log of 2026-12-14), better under the
+/// cover with the trainer held than in the first minute of the ride.
+pub const MAX_COMPILE_WAIT_S: f64 = 30.0;
 
 /// The pure rule: is the frame time steady?
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -54,6 +59,9 @@ pub struct SettleGate {
     window: Vec<f64>,
     /// Time since the scene was ready (s).
     pub ready_s: Option<f64>,
+    /// Render pipelines wait to be compiled (set by the app each frame):
+    /// the max wait grows to [`MAX_COMPILE_WAIT_S`].
+    pub compiling: bool,
 }
 
 /// Why the cover went.
@@ -114,7 +122,7 @@ impl SettleGate {
         }
         if self.steady() {
             Some(Opened::Settled)
-        } else if waited >= MAX_WAIT_S {
+        } else if waited >= MAX_WAIT_S && !(self.compiling && waited < MAX_COMPILE_WAIT_S) {
             Some(Opened::MaxWait)
         } else {
             None
@@ -273,6 +281,7 @@ fn step_cover(
     ride: Res<RideReady>,
     view: Option<Res<ocw_render::workshop::WorkshopView>>,
     nodes: Query<Entity, With<CoverNode>>,
+    gpu: Option<Res<crate::quality::QualityContext>>,
 ) {
     let Some(mut cover) = cover else {
         for e in &nodes {
@@ -286,6 +295,10 @@ fn step_cover(
         CoverFor::Ride => ride.0,
     };
     let was = cover.covered();
+    // WebGL 2 compiles on the page's thread: the frames stall until the
+    // pipelines are done (WebGPU compiles off it).
+    cover.gate.compiling = gpu.is_some_and(|g| g.api == ocw_client::quality::GpuApi::WebGl2)
+        && ocw_render::switches::pipelines_pending() > 0;
     let covered = cover.frame(time.delta_secs_f64(), ready);
     if was && !covered {
         cover.first_shown = Some(if workshop_open { "workshop" } else { "ride" });
@@ -392,6 +405,48 @@ mod tests {
         };
         assert_eq!(o, Opened::MaxWait);
         assert!((MAX_WAIT_S..MAX_WAIT_S + 0.7).contains(&t), "{t}");
+    }
+
+    /// The user's log of 2026-12-14 (Firefox, WebGL 2, an old GPU): each
+    /// pipeline took 1 – 1.6 s to compile on the page's thread, and the
+    /// cover went after its 8 s while they still came – the ride began at
+    /// 3 – 4 fps. While pipelines wait the gate holds up to
+    /// [`MAX_COMPILE_WAIT_S`]; once they are compiled it opens as before.
+    #[test]
+    fn the_gate_waits_for_the_pipelines() {
+        let mut g = SettleGate {
+            compiling: true,
+            ..Default::default()
+        };
+        let mut t = 0.0;
+        // A compile a frame: 1.2 s frames between short ones.
+        let mut i = 0;
+        let o = loop {
+            i += 1;
+            let dt = if i % 2 == 0 { 1.2 } else { 0.02 };
+            t += dt;
+            if t > 15.0 {
+                g.compiling = false;
+            }
+            if let Some(o) = g.frame(dt, true) {
+                break o;
+            }
+        };
+        assert_eq!(o, Opened::MaxWait);
+        assert!((15.0..17.0).contains(&t), "after the compiles: {t}");
+        // Pipelines that never finish: no longer than the compile wait.
+        let mut g = SettleGate {
+            compiling: true,
+            ..Default::default()
+        };
+        let mut t = 0.0;
+        while g.frame(0.5, true).is_none() && t < 100.0 {
+            t += 0.5;
+        }
+        assert!(
+            (MAX_COMPILE_WAIT_S - 1.0..MAX_COMPILE_WAIT_S + 1.0).contains(&t),
+            "{t}"
+        );
     }
 
     /// The cover: covered until ready and settled, the trace kept; a

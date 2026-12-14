@@ -328,8 +328,18 @@ pub struct Params {
     /// not what limits: back there, no steps down for this long …
     pub no_gain_share: f32,
     pub no_gain_hold_s: f64,
-    /// … unless the frame rate falls below this share of what it was.
+    /// … unless the frame rate stays below this share of what it was for
+    /// `worse_after_s`. While the hold lasts the distance is not raised
+    /// either: it went back up to where the cutting began, and a step up
+    /// from there would be judged by frames the distance does not limit.
     pub worse_ratio: f64,
+    pub worse_after_s: f64,
+    /// After each own step the frames are ignored this long: the change
+    /// itself costs frames (meshes and pipelines for the new distance, the
+    /// tile ring), and the stall it makes must not read as "too far" (the
+    /// user's log of 2026-12-14: each step down met the stall of the step
+    /// before and the distance fell from 31 to 1.5 km in a row).
+    pub step_settle_s: f64,
 }
 
 impl Default for Params {
@@ -357,6 +367,8 @@ impl Default for Params {
             no_gain_share: 0.25,
             no_gain_hold_s: 300.0,
             worse_ratio: 0.6,
+            worse_after_s: 5.0,
+            step_settle_s: 1.0,
         }
     }
 }
@@ -439,9 +451,11 @@ pub struct Controller {
     before_up: Option<f32>,
     /// Where the cutting began or the frame rate last rose: (m, fps).
     anchor: Option<(f32, f64)>,
-    /// No steps down for this many seconds, unless below this share of
-    /// that frame rate (the distance is not the limit).
+    /// No steps for this many seconds, unless below this share of that
+    /// frame rate for `worse_after_s` (the distance is not the limit).
     no_gain: Option<(f64, f64)>,
+    /// How long the frame rate has been clearly worse than at the hold.
+    worse_s: f64,
     last: Option<Step>,
 }
 
@@ -473,6 +487,7 @@ impl Controller {
             before_up: None,
             anchor: None,
             no_gain: None,
+            worse_s: 0.0,
             last: None,
         }
     }
@@ -505,12 +520,18 @@ impl Controller {
         // A new place: what limits the frame rate may differ.
         self.anchor = None;
         self.no_gain = None;
+        self.worse_s = 0.0;
     }
 
     fn changed(&mut self, from: f32, why: Why) -> Option<Step> {
         self.slow_s = 0.0;
         self.fast_s = 0.0;
         self.since_change_s = 0.0;
+        // The frames right after the own change say nothing about the new
+        // distance.
+        if why != Why::Limit {
+            self.grace_s = self.grace_s.max(self.params.step_settle_s);
+        }
         let step = Step {
             from: opt(from),
             to: opt(self.distance),
@@ -580,13 +601,22 @@ impl Controller {
         let mut down = (self.slow_s >= p.slow_after_s && self.since_change_s >= p.spacing_s)
             || (very_slow && self.slow_s >= p.window_s && self.since_change_s >= p.window_s);
         // The distance was found not to be what limits the frame rate: no
-        // steps down unless it gets clearly worse than it was.
+        // steps (down, nor up again) unless it stays clearly worse than it
+        // was.
+        let mut hold_up = false;
         if let Some((left, anchor_fps)) = &mut self.no_gain {
             *left -= dt;
-            if *left <= 0.0 || fps < p.worse_ratio * *anchor_fps {
+            if fps < p.worse_ratio * *anchor_fps {
+                self.worse_s += dt;
+            } else {
+                self.worse_s = 0.0;
+            }
+            if *left <= 0.0 || self.worse_s >= p.worse_after_s {
                 self.no_gain = None;
+                self.worse_s = 0.0;
             } else {
                 down = false;
+                hold_up = true;
                 self.slow_s = 0.0;
             }
         }
@@ -615,6 +645,7 @@ impl Controller {
                 self.distance = anchor.0.min(ceiling);
                 self.anchor = None;
                 self.no_gain = Some((p.no_gain_hold_s, anchor.1.min(fps)));
+                self.worse_s = 0.0;
                 return self.changed(from, Why::NoGain { fps });
             }
             match self.before_up.filter(|_| self.since_up_s <= p.failed_up_s) {
@@ -654,7 +685,11 @@ impl Controller {
             };
             return self.changed(from, why);
         }
+        if hold_up {
+            self.fast_s = 0.0;
+        }
         if self.distance < ceiling
+            && !hold_up
             && self.fast_s >= p.fast_after_s
             && self.since_change_s >= p.spacing_s
         {
@@ -847,8 +882,10 @@ mod tests {
     }
 
     /// A slow GPU (60 fps up to about 12 km) converges below the target
-    /// within 23 s after the settle window (from unlimited) and stays without oscillating –
-    /// with vsync (the rate drops to 30 past the limit) and without.
+    /// within 33 s after the settle window (from unlimited; each step waits
+    /// out its own stall, [`Params::step_settle_s`]) and stays without
+    /// oscillating – with vsync (the rate drops to 30 past the limit) and
+    /// without.
     #[test]
     fn a_slow_gpu_converges_and_stays() {
         for vsync in [None, Some(60.0)] {
@@ -858,16 +895,16 @@ mod tests {
             };
             let mut c = Controller::new(None);
             let run = simulate(&mut c, &gpu, 60.0, None, 400.0, &never);
-            let (d, fps) = run.at(28.0);
+            let (d, fps) = run.at(38.0);
             let d = d.expect("came down from unlimited");
             assert!((FLOOR_M..=14.5 * KM).contains(&d), "{vsync:?}: {d}");
-            assert!(fps >= 54.0, "{vsync:?}: {fps}");
+            assert!(fps >= 54.0, "{vsync:?}: {fps} at {d}: {:?}", run.steps);
             // After that: at the target nearly all the time, few changes
             // (a failed probe now and then, ever rarer).
             assert!(
-                run.share_at_least(35.0, 54.0) >= 0.9,
+                run.share_at_least(42.0, 54.0) >= 0.9,
                 "{vsync:?}: {}",
-                run.share_at_least(35.0, 54.0)
+                run.share_at_least(42.0, 54.0)
             );
             let late = run.changes_between(100.0, 400.0);
             assert!(late <= 4, "{vsync:?}: {late} changes: {:?}", run.steps);
@@ -1008,6 +1045,116 @@ mod tests {
         };
         let run = simulate(&mut c, &worse, 144.0, None, 20.0, &never);
         assert!(!run.steps.is_empty(), "steps again");
+    }
+
+    /// Runs `c` against a GPU at 60 fps (vsync) whatever the distance,
+    /// whose every change of the distance costs a stall of `stall_s` at
+    /// 4 fps (meshes, pipelines and tiles for the new distance); returns
+    /// the steps with their times.
+    fn with_stalls(c: &mut Controller, ceiling: Option<f32>, stall_s: f64, secs: f64) -> Run {
+        let mut meter = FrameRateMeter::default();
+        let (mut t, mut changed_at) = (0.0, f64::NEG_INFINITY);
+        let mut run = Run {
+            trace: Vec::new(),
+            steps: Vec::new(),
+        };
+        while t < secs {
+            let dt = if t - changed_at < stall_s {
+                0.25
+            } else {
+                1.0 / 60.0
+            };
+            t += dt;
+            meter.record(dt);
+            let fps = meter.fps();
+            if let Some(step) = c.update(Input {
+                dt_s: dt,
+                fps,
+                worst_ms: meter.worst_ms(),
+                target_fps: 60.0,
+                ceiling,
+                hold: false,
+            }) {
+                changed_at = t;
+                run.steps.push((t, step));
+            }
+            run.trace.push((t, c.distance(), fps.unwrap_or(0.0)));
+        }
+        run
+    }
+
+    /// The user's log of 2026-12-14 (Chrome, WebGPU, Black Forest north):
+    /// "1.5 → 1.7 km: 62 fps, room to spare", then 3 – 5 fps and one step
+    /// down a second all the way to the floor – each step met the stall of
+    /// the change before it. The frames right after an own step are not
+    /// judged now: a step's stall never makes the next one.
+    #[test]
+    fn the_stall_of_a_step_does_not_make_the_next() {
+        let ceiling = Some(30.0 * KM);
+        let mut c = Controller::new(ceiling);
+        c.distance = 10.0 * KM;
+        let run = with_stalls(&mut c, ceiling, 0.75, 120.0);
+        let downs: Vec<_> = run
+            .steps
+            .iter()
+            .filter(|(_, s)| !matches!(s.why, Why::Headroom { .. }))
+            .collect();
+        assert!(downs.is_empty(), "{:?}", run.steps);
+        assert_eq!(c.distance(), ceiling, "up to the slider: {:?}", run.steps);
+        // Without the settle time (as before): the steps cascade down.
+        let mut c = Controller::with_params(
+            ceiling,
+            Params {
+                step_settle_s: 0.0,
+                ..Params::default()
+            },
+        );
+        c.distance = 10.0 * KM;
+        let run = with_stalls(&mut c, ceiling, 0.75, 120.0);
+        let downs = run
+            .steps
+            .iter()
+            .filter(|(_, s)| matches!(s.why, Why::VerySlow { .. } | Why::Slow { .. }))
+            .count();
+        assert!(downs >= 3, "the old cascade: {:?}", run.steps);
+    }
+
+    /// "Still 4 fps with a quarter of the distance: the distance is not the
+    /// limit" went back up to where the cutting began – and the distance
+    /// rose again from there as soon as the frames came back. After that
+    /// step it stays (no step up, no step down) for the hold.
+    #[test]
+    fn not_the_limit_holds_the_distance() {
+        // 4 fps for 40 s whatever the distance (a stall elsewhere), then 60.
+        let gpu = |t: f64| Gpu {
+            ms: Box::new(move |_| if t < 40.0 { 250.0 } else { 1000.0 / 60.0 }),
+            vsync_hz: Some(60.0),
+        };
+        let mut c = Controller::new(None);
+        c.distance = 12.0 * KM;
+        let run = simulate(&mut c, &gpu, 60.0, None, 200.0, &never);
+        let (at, last) = *run
+            .steps
+            .iter()
+            .find(|(_, s)| matches!(s.why, Why::NoGain { .. }))
+            .expect("not the limit");
+        assert_eq!(last.to, Some(12.0 * KM), "{:?}", run.steps);
+        assert_eq!(
+            run.steps.iter().filter(|(t, _)| *t > at).count(),
+            0,
+            "{:?}",
+            run.steps
+        );
+        assert_eq!(c.distance(), Some(12.0 * KM));
+        // A frame rate clearly worse than at the hold for 5 s ends it; a
+        // short dip does not.
+        let mut c2 = c.clone();
+        let dip = |t: f64| Gpu {
+            ms: Box::new(move |_| if t < 3.0 { 1000.0 } else { 1000.0 / 60.0 }),
+            vsync_hz: Some(60.0),
+        };
+        let run = simulate(&mut c2, &dip, 60.0, None, 20.0, &never);
+        assert!(run.steps.is_empty(), "{:?}", run.steps);
     }
 
     /// Bounds: never below the floor, never above the slider; a lower

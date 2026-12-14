@@ -303,6 +303,10 @@ fn drive(world: &mut World) {
     let menu_open = world
         .get_resource::<crate::menu::MenuState>()
         .is_some_and(|m| m.menu.is_open());
+    // The start cover: the frames under it compile pipelines and upload the
+    // first tiles (the first step of a ride came from them, 8 → 6.8 km at
+    // 4 fps as the cover went).
+    let covered = crate::start_cover::holds_ride(world);
     let ceiling = world
         .resource::<ViewDistanceState>()
         .setting
@@ -325,7 +329,8 @@ fn drive(world: &mut World) {
     } || matches!((state.last_clock_ms, clock), (Some(a), Some(b)) if (a - b).abs() > CLOCK_JUMP_MS);
     state.last_position = focus;
     state.last_clock_ms = clock;
-    if jumped {
+    // Under the start cover and for the settle window after it: nothing.
+    if jumped || covered {
         state.controller.settle();
         // A new place: its tiles stream anyway.
         state.radius = None;
@@ -338,9 +343,9 @@ fn drive(world: &mut World) {
             worst_ms,
             target_fps: target,
             ceiling,
-            // No rider yet (the loading screen) or the menu: the frame rate
-            // says nothing about the ride's view.
-            hold: menu_open || focus.is_none(),
+            // No rider yet (the loading screen), the start cover or the
+            // menu: the frame rate says nothing about the ride's view.
+            hold: menu_open || covered || focus.is_none(),
         })
     {
         info!("view distance: {}", step.describe(target));
@@ -643,6 +648,65 @@ mod tests {
         // and the dynamic mode holds still (no popping in the headset).
         assert!(out.contains("held in the VR headset"), "{out}");
         assert_eq!(a.world().resource::<ViewDistanceState>().target_fps, 72.0);
+    }
+
+    /// The browser's ride of 2026-12-14 (WebGL 2): the first step down
+    /// ("8 → 6.8 km: 4 fps") came from the frames under the start cover,
+    /// where the pipelines compile and the first tiles upload. Under the
+    /// cover and for the settle window after it the distance holds; a ride
+    /// that stays slow after it still steps down.
+    #[test]
+    fn the_start_cover_holds_the_distance() {
+        use crate::start_cover::{CoverFor, Opened, StartCover};
+        use bevy::time::TimeUpdateStrategy;
+        use ocw_render::frame_rate::RenderRate;
+        let mut a = app(GpuApi::Native);
+        let mut view = ocw_render::RideView::new(ocw_world::Route::test_loop());
+        view.riders.push(ocw_render::RiderView {
+            id: ocw_core::RiderId(1),
+            name: "Ada Rider".into(),
+            state: Default::default(),
+            power_w: 0.0,
+            cadence_rpm: None,
+            heart_rate_bpm: None,
+            is_local: true,
+            bike: Default::default(),
+            look: None,
+            parts: Vec::new(),
+            crash: None,
+            wobble: 0.0,
+            damage: None,
+            cue: Default::default(),
+            signs: Default::default(),
+        });
+        // 4 fps, frame after frame.
+        let mut rate = RenderRate::default();
+        for _ in 0..40 {
+            rate.meter.record(0.25);
+        }
+        a.insert_resource(view)
+            .insert_resource(rate)
+            .insert_resource(StartCover::new(CoverFor::Ride))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(250),
+            ));
+        for _ in 0..120 {
+            a.update();
+        }
+        let s = a.world().resource::<ViewDistanceState>();
+        assert_eq!(s.distance, None, "unlimited under the cover");
+        assert!(s.controller.last().is_none());
+        // The cover goes: the settle window, then the steps.
+        a.world_mut().resource_mut::<StartCover>().opened = Some((30.0, Opened::Settled));
+        for _ in 0..16 {
+            a.update();
+        }
+        assert_eq!(a.world().resource::<ViewDistanceState>().distance, None);
+        for _ in 0..40 {
+            a.update();
+        }
+        let s = a.world().resource::<ViewDistanceState>();
+        assert!(s.controller.last().is_some(), "slow after the cover");
     }
 
     /// A screenshot run holds the distance at the slider.

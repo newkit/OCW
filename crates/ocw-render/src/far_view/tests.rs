@@ -670,3 +670,147 @@ fn the_blended_switches_draw_every_pixel_once() {
     }
     assert!(checked > 10_000, "{checked}");
 }
+
+/// A ride on `pkg` with the renderer's package systems (the rider 50 m
+/// along a road at z = 50 m) and the far view's pyramid tiles over it.
+fn far_app(pkg: &WorldPackage) -> App {
+    use crate::package::PackagePlugin;
+    use ocw_core::RiderId;
+    use ocw_world::Route;
+    let pts = (0..=100)
+        .map(|i| [f64::from(i) * 10.0, 5.0, 50.0])
+        .collect();
+    let route = Route::from_points("r", "R", pts, false, 6.0).unwrap();
+    let mut view = crate::RideView::new(route);
+    view.riders.push(crate::RiderView {
+        id: RiderId(1),
+        name: "Ada Rider".into(),
+        state: ocw_sim::RiderState {
+            distance: 50.0,
+            ..default()
+        },
+        power_w: 0.0,
+        cadence_rpm: None,
+        heart_rate_bpm: None,
+        is_local: true,
+        bike: Default::default(),
+        look: None,
+        parts: Vec::new(),
+        crash: None,
+        wobble: 0.0,
+        damage: None,
+        cue: Default::default(),
+        signs: Default::default(),
+    });
+    let src = PackageGround::new(pkg);
+    let mut fv = FarView::default();
+    for n in l1_of_package(pkg, z32()) {
+        fv.insert(build_tile(n, &[&src]));
+    }
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<crate::see_through::SeeThroughMaterial>()
+        .init_asset::<crate::ground::TerrainMaterial>()
+        .init_asset::<crate::water::WaterMaterial>()
+        .init_asset::<FarMaterial>()
+        .init_resource::<crate::camera::CameraObstacles>()
+        .insert_resource(PackageWorld::single(Arc::new(pkg.clone())))
+        .insert_resource(view)
+        .insert_resource(fv)
+        .add_plugins(PackagePlugin);
+    app
+}
+
+/// The far view's sub-meshes now.
+fn far_subs(app: &mut App) -> HashSet<Entity> {
+    let w = app.world_mut();
+    w.query_filtered::<Entity, With<FarViewSub>>()
+        .iter(w)
+        .collect()
+}
+
+/// Updates until `done` (the meshes are built on the task pool), bounded
+/// by wall time; each frame's sub-mesh count into `seen`.
+fn far_until(app: &mut App, seen: &mut Vec<usize>, mut done: impl FnMut(&App) -> bool) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(120) {
+        app.update();
+        seen.push(far_subs(app).len());
+        if done(app) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the far view's meshes were not built in time");
+}
+
+/// The user's log of 2026-12-14 (Black Forest north as a streamed grid
+/// in the browser): every tile the page streamed in or out rebuilt the
+/// far view's ~8000 meshes – despawned at once and built again in
+/// batches, "far view" flipping between 82.8 MB in 8133 meshes and 16 –
+/// 64 MB every 2 – 4 s, the frame rate at 3 – 5 fps. A grid member's
+/// streamed tiles change nothing far now, and a real rebuild (a new world
+/// set) replaces the meshes tile by tile, never leaving the far view half
+/// empty.
+#[test]
+fn streamed_grid_tiles_never_rebuild_the_far_view() {
+    let pkg = package();
+    let mut app = far_app(&pkg);
+    let tiles = app.world().resource::<FarView>().len();
+    assert!(tiles >= 4, "{tiles}");
+    let mut seen = Vec::new();
+    far_until(&mut app, &mut seen, |a| {
+        a.world().resource::<FarViewMeshes>().built().0 == tiles
+    });
+    for _ in 0..5 {
+        app.update();
+    }
+    let before = far_subs(&mut app);
+    assert!(!before.is_empty());
+    let rebuilt = app.world().resource::<FarViewMeshes>().rebuilt;
+    {
+        let set = app.world().resource::<PackageWorld>().set.clone();
+        let replaced = app.world().resource::<FarView>().replaced(&set);
+        assert_eq!(replaced, vec![true], "the grid member is the pyramid's");
+        assert!(!follows_streamed_tiles(&set, &replaced));
+        assert!(!set.far_complete(), "no coarse far level of its own");
+    }
+    // The page publishes streamed tiles, again and again.
+    for _ in 0..6 {
+        {
+            let mut pw = app.world_mut().resource_mut::<PackageWorld>();
+            Arc::make_mut(&mut pw.set).update_tiles(0, Arc::new(pkg.clone()));
+        }
+        for _ in 0..10 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(far_subs(&mut app), before, "the same meshes");
+        assert_eq!(app.world().resource::<FarViewMeshes>().rebuilt, rebuilt);
+    }
+    // A new world set (another generation): rebuilt tile by tile – the
+    // far view never loses meshes on the way.
+    {
+        let mut pw = app.world_mut().resource_mut::<PackageWorld>();
+        let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
+        Arc::make_mut(&mut pw.set).set_tile_keys(0, keys);
+    }
+    let full = before.len();
+    let mut seen = Vec::new();
+    far_until(&mut app, &mut seen, |a| {
+        a.world().resource::<FarViewMeshes>().rebuilt >= rebuilt + tiles as u64
+    });
+    assert!(seen.iter().all(|n| *n >= full), "{seen:?} below {full}");
+    assert!(far_subs(&mut app).is_disjoint(&before), "new meshes");
+
+    // A package built with the local rule (not the pyramid's) draws its
+    // resident tiles far: they still count.
+    let mut local = pkg.clone();
+    local.set_projection(Projection::local(pkg.origin.0, pkg.origin.1));
+    let set = WorldSet::new("local", Arc::new(local));
+    let replaced = app.world().resource::<FarView>().replaced(&set);
+    assert!(follows_streamed_tiles(&set, &replaced));
+}
