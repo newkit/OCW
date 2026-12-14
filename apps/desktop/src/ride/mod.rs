@@ -158,8 +158,12 @@ pub fn insert_setup(world: &mut World, setup: RideSetup) {
                 projection: w.projection,
                 details: w.details,
             });
+            let grid = w.info.grid.is_some();
             world.insert_resource(w.info);
             world.insert_resource(w.render);
+            if grid {
+                remember_grid(world, &current);
+            }
             // The streamed home package (spec 4.7.4 S-1); the old ride's
             // stream (its tile thread) ends with it.
             match w.stream {
@@ -262,6 +266,70 @@ pub(crate) fn streamed_worlds(args: &Args) -> Vec<ocw_worldstore::discover::Stre
         .collect()
 }
 
+/// The grid version the ride now opened (spec 4.7.4): its pinned spec,
+/// name, zone and the routes its blocks carry; `None` off a grid.
+fn grid_now(world: &World, cur: Option<&CurrentRide>) -> Option<ocw_worldstore::grids::GridWorld> {
+    let info = world.get_resource::<crate::worlds::WorldInfo>()?;
+    let id = info.grid.as_ref()?;
+    let w = cur?.world.as_ref()?;
+    let root = (!id.root_sha256.is_empty()).then(|| {
+        id.root_sha256
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    });
+    ocw_worldstore::grids::GridWorld::opened(
+        &info.spec,
+        &w.name,
+        &id.version,
+        &id.zone,
+        root,
+        w.routes.iter().map(|r| r.name.clone()).collect(),
+    )
+}
+
+/// The list of the grid versions rides opened on this device (none in
+/// unit tests without their own world cache).
+fn known_grids(args: &Args) -> Option<ocw_worldstore::grids::KnownGrids> {
+    if cfg!(test) && args.world_cache.is_none() {
+        return None;
+    }
+    Some(ocw_worldstore::grids::KnownGrids::in_cache(
+        crate::worlds::cache(args).root(),
+    ))
+}
+
+/// Remembers the grid version the ride now opened (with its routes), so
+/// Host a ride and the World menu offer it later, offline too.
+fn remember_grid(world: &World, current: &CurrentRide) {
+    let Some(g) = grid_now(world, Some(current)) else {
+        return;
+    };
+    let Some(known) = world.get_resource::<Args>().and_then(known_grids) else {
+        return;
+    };
+    if let Err(e) = known.remember(g) {
+        warn!("cannot remember the grid world: {e}");
+    }
+}
+
+/// The streamed grid worlds this app knows (spec 4.7.4): the one ridden
+/// now, those kept on this device, the grids of `--streamed-world`.
+fn grid_worlds(
+    world: &World,
+    args: &Args,
+    cur: Option<&CurrentRide>,
+) -> Vec<ocw_worldstore::grids::GridWorld> {
+    let kept = known_grids(args).map(|k| k.load()).unwrap_or_default();
+    let listed: Vec<_> = streamed_worlds(args)
+        .iter()
+        .filter_map(|s| {
+            ocw_worldstore::grids::GridWorld::listed(&s.name, &s.url, s.route.as_deref())
+        })
+        .collect();
+    ocw_worldstore::grids::listing(grid_now(world, cur), &kept, &listed)
+}
+
 /// Reads the Ride / Navi lists again (directories, cache, rides).
 pub fn refresh_catalog(world: &mut World) {
     let args = world.resource::<Args>().clone();
@@ -275,15 +343,18 @@ pub fn refresh_catalog(world: &mut World) {
     let rides_dir = world
         .get_resource::<Recording>()
         .and_then(|r| r.dir.clone());
+    let grids = grid_worlds(world, &args, current.as_ref());
     let found = {
         let d = discovery(&args, current.as_ref());
         world.init_resource::<WorldMemo>();
         let mut memo = world.resource_mut::<WorldMemo>();
         let found = ocw_worldstore::discover::discover(&d, &mut memo.0);
-        ocw_worldstore::discover::with_streamed(found, &streamed_worlds(&args))
+        let found = ocw_worldstore::discover::with_streamed(found, &streamed_worlds(&args));
+        ocw_worldstore::discover::with_grids(found, &grids)
     };
     let mut c = Catalog {
         worlds: found,
+        grids,
         gpx: catalog::gpx_files(&gpx_dirs()),
         workouts: crate::workout::catalog(crate::workout::workouts_dir().as_deref()),
         workout_now: world
@@ -2086,6 +2157,220 @@ mod tests {
         );
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// A made-up signed grid version on a local files site
+    /// (`/worlds/grid/<version>/…`): Streamtown as a zone of UTM 32N with
+    /// the route "Long Road Out" in its graph blocks, its root key trusted
+    /// by `app`. The site, the version's root URL with its zone and the
+    /// root's SHA-256.
+    fn grid_site(
+        app: &mut App,
+        rides: &std::path::Path,
+        version: &str,
+    ) -> (
+        ocw_worldstore::serve::RangeServer,
+        String,
+        ocw_world::manifest::Sha256Hash,
+    ) {
+        use ocw_world::graph::EdgeId;
+        use ocw_world::graph_route::{GraphRoute, RouteStep};
+        use ocw_world::grid::{files, root};
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        let now = ocw_worldstore::now_unix_s();
+        let root_key = RootKeyPair::from_seed("Grid host test root", [51; 32]);
+        let cert = root_key.certify(
+            "grid host test key",
+            SigningKeyPair::public_key_of([52; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([52; 32], cert).unwrap();
+        std::fs::create_dir_all(rides).unwrap();
+        let root_file = rides.join("grid-host-root.pub.json");
+        std::fs::write(&root_file, root_key.public().to_json()).unwrap();
+        {
+            let mut args = app.world_mut().resource_mut::<Args>();
+            args.trust_root.push(root_file);
+            args.random_start = Some(false);
+        }
+        let mut pkg = crate::world_stream::tests::package();
+        pkg.routes = vec![GraphRoute {
+            name: "Long Road Out".into(),
+            steps: vec![RouteStep::Edge {
+                id: EdgeId(1),
+                from_m: 0.0,
+                to_m: 1500.0,
+            }],
+            is_loop: false,
+            off_road: Default::default(),
+        }];
+        pkg.set_projection(ocw_world::geo::Projection::Utm(ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
+            easting0: 766_000.0,
+            northing0: 5_232_000.0,
+        }));
+        let pkg = ocw_world::WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+        let (zone, grid_files) = files::grid_files(&pkg).unwrap();
+        let index = files::GridIndex {
+            format: files::INDEX_FORMAT,
+            version: version.into(),
+            source: pkg.name.clone(),
+            zones: vec![zone],
+        };
+        let built = root::build(Some(&index), None, version, now - 60).unwrap();
+        let root_json = root::to_signed_json(&built.root, &key);
+        let root_sha = ocw_world::manifest::sha256(root_json.as_bytes());
+        let mut site_files: Vec<(String, Vec<u8>)> = grid_files
+            .iter()
+            .chain(built.files.iter())
+            .map(|(p, b)| (format!("worlds/grid/{version}/{p}"), b.clone()))
+            .collect();
+        site_files.push((
+            format!("worlds/grid/{version}/{}", root::ROOT_FILE),
+            root_json.into_bytes(),
+        ));
+        site_files.push((
+            format!("worlds/grid/{}", root::LATEST_FILE),
+            format!("{version}\n").into_bytes(),
+        ));
+        let site = ocw_worldstore::serve::RangeServer::memory(site_files);
+        let url = format!("{}/worlds/grid/{version}/root.json#32N", site.url());
+        (site, url, root_sha)
+    }
+
+    /// Ride → Host a ride on a streamed grid world (spec 4.7.4; the user,
+    /// 2026-12-14: "make sure the host a ride sees the streaming worlds and
+    /// routes, not the packages"), at the app layer: a ride opens a made-up
+    /// signed grid from its files site – the app keeps it with the routes
+    /// its blocks carry; after a switch to a test route the wizard's world
+    /// page lists that grid and the test routes (no package), its route
+    /// page the grid's route; *Start hosting* rides the grid's version on
+    /// the app's server, whose Welcome names the version and root, and the
+    /// join link names the grid.
+    #[test]
+    fn hosts_a_ride_on_a_streamed_grid_world() {
+        use ocw_client::menu::pages::Page;
+        use ocw_server::net::{ClientOptions, NetClient, ServerTrust};
+        let (mut app, rides) = app("host-grid");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let version = "fictional-2pass";
+        let (_site, grid_url, root_sha) = grid_site(&mut app, &rides, version);
+        let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        // 1. A ride opens the grid: kept with its routes.
+        run(
+            &mut app,
+            &format!("ride.switch --world \"{grid_url}\" --free-ride"),
+        );
+        assert!(
+            update_until(&mut app, |w| w
+                .get_resource::<crate::worlds::WorldInfo>()
+                .is_some_and(|i| i.grid.is_some())
+                && client(w).rider_id().is_some()),
+            "{}",
+            log_of(&app)
+        );
+        let kept = ocw_worldstore::grids::KnownGrids::in_cache(&rides.join("no-cache")).load();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].spec, grid_url);
+        assert_eq!(kept[0].version.as_deref(), Some(version));
+        assert_eq!(kept[0].routes, ["Long Road Out"]);
+        // 2. Riding a test route, the wizard offers the kept grid.
+        run(&mut app, "ride.switch --route hills");
+        assert!(update_until(&mut app, |w| {
+            !w.contains_resource::<crate::worlds::WorldInfo>() && client(w).rider_id().is_some()
+        }));
+        refresh_catalog(app.world_mut());
+        let world_rows = host::rows(app.world(), Page::HostWorld).unwrap();
+        assert_eq!(
+            world_rows
+                .iter()
+                .map(|r| (r.label.as_str(), r.value.as_deref()))
+                .collect::<Vec<_>>(),
+            [("Streamtown", Some("chosen")), ("Test routes", None),]
+        );
+        let hosted = host::host_worlds(app.world_mut());
+        assert!(
+            hosted.iter().all(|h| h
+                .spec
+                .as_deref()
+                .is_none_or(ocw_worldstore::stream::grid::is_grid_url)),
+            "only grids and the test routes: {hosted:?}"
+        );
+        run(&mut app, "host.plan world 0");
+        let route_rows = host::rows(app.world(), Page::HostRoute).unwrap();
+        assert_eq!(
+            route_rows
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Free ride", "Long Road Out"]
+        );
+        // 3. Hosting it: the grid's version on the app's own server.
+        run(&mut app, "host.plan route Long Road Out");
+        run(&mut app, "host.plan bots 0");
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let log = run(&mut app, &format!("host start --port {port}"));
+        assert!(log.contains("hosting: loading"), "{log}");
+        assert!(
+            update_until(&mut app, |w| w.contains_resource::<host::Hosting>()
+                && client(w).rider_id().is_some()),
+            "{}",
+            log_of(&app)
+        );
+        assert_eq!(
+            app.world().resource::<Args>().world.as_deref(),
+            Some(grid_url.as_str())
+        );
+        assert!(matches!(
+            &app.world().resource::<CurrentRide>().choice,
+            RideChoice::World { mode: WorldMode::Route(r), .. } if r == "Long Road Out"
+        ));
+        let links = app.world().resource::<host::Hosting>().links.clone();
+        let link = ocw_protocol::join::JoinLink::parse(&links[0]).unwrap();
+        assert_eq!(link.world.as_deref(), Some(grid_url.as_str()), "{links:?}");
+        assert_eq!(link.route.as_deref(), Some("Long Road Out"));
+        // A rider who joins hears the grid's version and root.
+        let trust = ServerTrust::Pinned(
+            ocw_server::net::tls::parse_fingerprint(link.cert.as_deref().unwrap()).unwrap(),
+        );
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let guest =
+            NetClient::connect(addr, "localhost", &trust, ClientOptions::default()).unwrap();
+        guest.send(ocw_client::join::probe_hello(
+            &crate::client::ClientCore::new(
+                Route::test_loop(),
+                "Guest Ada".to_string(),
+                ocw_core::RiderProfile::default(),
+            )
+            .hello(),
+        ));
+        let welcome = std::sync::Mutex::new(None);
+        assert!(update_until(&mut app, |_| {
+            for bytes in guest.receive() {
+                if let Ok(ocw_protocol::v1::server_message::Msg::Welcome(w)) =
+                    ocw_protocol::decode_server(&bytes)
+                {
+                    *welcome.lock().unwrap() = Some(w);
+                }
+            }
+            welcome.lock().unwrap().is_some()
+        }));
+        let grid = welcome
+            .into_inner()
+            .unwrap()
+            .unwrap()
+            .world_grid
+            .expect("the Welcome names the grid");
+        assert_eq!(grid.version, version);
+        assert_eq!(grid.zone, "32N");
+        assert_eq!(grid.root_sha256, root_sha.0.to_vec());
+        run(&mut app, "host stop");
         let _ = std::fs::remove_dir_all(&rides);
     }
 

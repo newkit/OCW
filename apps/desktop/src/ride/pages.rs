@@ -20,6 +20,10 @@ use ocw_client::menu::routes::{LibraryEntry, library_error_row, library_rows};
 pub struct Catalog {
     /// World → Change world (`ocw_worldstore::discover`).
     pub worlds: Vec<WorldEntry>,
+    /// The streamed grid worlds this app knows (spec 4.7.4,
+    /// `ocw_worldstore::grids`): what Ride → Host a ride offers; also in
+    /// [`Catalog::worlds`].
+    pub grids: Vec<ocw_worldstore::grids::GridWorld>,
     /// The ride now.
     pub current: Option<RideChoice>,
     /// The loaded package: its spec, name and routes (name, m), and
@@ -203,6 +207,7 @@ mod tests {
     fn catalog() -> Catalog {
         Catalog {
             worlds: Vec::new(),
+            grids: Vec::new(),
             current: None,
             world: Some(LoadedWorld {
                 spec: "/data/w1.ocwpkg".into(),

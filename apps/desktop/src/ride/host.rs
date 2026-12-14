@@ -209,8 +209,8 @@ pub fn build(app: &mut App) {
     ));
 }
 
-/// The worlds to host on: the test routes, then the rideable packages
-/// with a road graph (from the ride catalog).
+/// The worlds to host on: the streamed grid worlds this app knows, then
+/// the test routes (from the ride catalog; spec 4.7.4 – no packages).
 pub fn host_worlds(world: &mut World) -> Vec<HostWorld> {
     if world.resource::<RideCatalog>().0.worlds.is_empty() {
         super::refresh_catalog(world);
@@ -218,28 +218,14 @@ pub fn host_worlds(world: &mut World) -> Vec<HostWorld> {
     worlds_of(&world.resource::<RideCatalog>().0)
 }
 
-/// [`host_worlds`] from a catalog (the menu's rows read it as it is).
+/// [`host_worlds`] from a catalog (the menu's rows read it as it is): the
+/// grids (the one ridden now, those kept on this device, those of
+/// `--streamed-world`), each hosted on its pinned version – the hosted
+/// server rides the course the app streamed and names the grid version
+/// in its Welcome, so riders who join stream the same one – then the test
+/// routes. Single world packages are not offered (deprecated).
 pub fn worlds_of(c: &super::pages::Catalog) -> Vec<HostWorld> {
-    let mut out = vec![HostWorld::test_routes()];
-    // A streamed world (spec 4.7.4 *Streaming pilot*) is ridden alone: the
-    // local server of a hosted session reads packages on this computer.
-    for e in c
-        .worlds
-        .iter()
-        .filter(|e| e.is_rideable() && e.source != ocw_worldstore::discover::Source::Streamed)
-    {
-        let Some(s) = &e.summary else { continue };
-        if !s.has_graph {
-            continue;
-        }
-        out.push(HostWorld {
-            label: e.name.clone(),
-            spec: Some(e.spec.clone()),
-            routes: s.routes.iter().map(|r| r.name.clone()).collect(),
-            free_ride: true,
-        });
-    }
-    out
+    ocw_client::host::host_worlds(&c.grids)
 }
 
 fn find_world(worlds: &[HostWorld], w: &str) -> Option<usize> {
@@ -405,7 +391,11 @@ pub(super) fn started(world: &mut World) {
             .map_or_else(
                 || spec.clone(),
                 |e| {
-                    if e.id.starts_with("local/") {
+                    if e.source == ocw_worldstore::discover::Source::Streamed {
+                        // A streamed grid: its URL, so riders who join
+                        // stream the same version (spec 4.7.4).
+                        e.spec.clone()
+                    } else if e.id.starts_with("local/") {
                         e.id.clone()
                     } else {
                         format!("{}@{}", e.id, e.version)
@@ -862,6 +852,7 @@ mod tests {
                 spec: Some("fiction/valley@2".into()),
                 routes: vec!["Lake Loop".into()],
                 free_ride: true,
+                detail: None,
             },
         ];
         assert_eq!(find_world(&worlds, "fiction/valley"), Some(1));
