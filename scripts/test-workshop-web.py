@@ -286,6 +286,34 @@ def main():
               offers.get("part") not in local, f"{len(local)} bytes")
         console(pg, "workshop.dress character", 3000)
         shot(pg, gpu, "signed-in-mirror", "Signed in: the account's rider at the mirror with the new jersey")
+        # Two pages of the same origin refresh at once (spec 9.1 *One
+        # refresh at a time*): the issuer revokes the whole sign-in when a
+        # rotated refresh token comes back, so both must stay signed in.
+        ok_in = lambda t: bool(t.get('signed_in') and (t.get('wallet') or {}).get('account'))
+        _, pg2, errors2, _ = session(browser, gpu, "second tab", "", ctx)
+        pg2.goto(f"{root}?gpu={gpu}&auth={issuer_url}")
+        s_b = wait(pg2, lambda t: t.get("signed_in") and (t.get("wallet") or {}).get("account") and not t.get("connecting"), 60)
+        check(f"{gpu}: a second page of the origin is signed in", bool(ok_in(s_b)), str(s_b.get("signed_in")))
+        before = sum("account: refreshed" in l for l in lines)
+        for page in (pg, pg2):
+            page.evaluate("() => { window.__ocwRefresh = () => window.ocw.console('account refresh'); }")
+        pg.evaluate("() => window.__ocwRefresh()")
+        pg2.evaluate("() => window.__ocwRefresh()")
+        end = time.time() + 30
+        while time.time() < end and sum("account: refreshed" in l for l in lines) < before + 2:
+            pg.wait_for_timeout(250)
+        s_a2 = wait(pg, lambda t: t.get("signed_in") and (t.get("wallet") or {}).get("account"), 10)
+        s_b2 = wait(pg2, lambda t: t.get("signed_in") and (t.get("wallet") or {}).get("account"), 10)
+        check(f"{gpu}: both pages refreshed at once and stay signed in",
+              ok_in(s_a2) and ok_in(s_b2)
+              and sum("account: refreshed" in l for l in lines) >= before + 2
+              and not any("reused" in l or "sign-in ended" in l for l in lines),
+              f"{s_a2.get('signed_in')} / {s_b2.get('signed_in')}; refreshes {sum('account: refreshed' in l for l in lines) - before}")
+        # A reload keeps the sign-in (the stored token is the current one).
+        pg2.reload()
+        s_b3 = wait(pg2, lambda t: t.get("signed_in") and (t.get("wallet") or {}).get("account") and not t.get("connecting"), 60)
+        check(f"{gpu}: signed in after a reload", bool(ok_in(s_b3)), str(s_b3.get("signed_in")))
+        check(f"{gpu}: signed in, no page errors in the second page", not errors2, errors2[:5])
         check(f"{gpu}: signed in, no page errors", not errors, errors[:5])
         ctx.close()
 
