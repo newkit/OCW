@@ -1066,6 +1066,7 @@ pub fn run(args: &Args, extras: Extras) {
         geo_projection,
         // A route the host sent comes with its world switch (spec 2.7 Q2).
         sent_route: None,
+        world_grid: None,
         real_weather: (args.weather.as_deref() == Some("real")).then_some(args.weather_provider),
         weather_physics: args.weather_physics == "on",
         auth,

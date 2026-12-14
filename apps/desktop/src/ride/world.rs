@@ -1193,16 +1193,31 @@ pub(crate) mod tests {
                 assert!(l.chars().count() <= MAX_ROW_CHARS, "{p:?}: {l}");
             }
         }
-        // A hosted session offers only the packages (its local server
-        // reads files on this computer).
+        // Host a ride offers the streamed grid and the test routes – not
+        // the packages beside it (spec 4.7.4: single packages deprecated).
+        drop(r);
+        c.grids = ocw_worldstore::grids::listing(
+            None,
+            &[],
+            &[ocw_worldstore::grids::GridWorld::listed(
+                &pilot.name,
+                &pilot.url,
+                pilot.route.as_deref(),
+            )
+            .unwrap()],
+        );
         let hosted = crate::ride::host::worlds_of(&c);
-        assert!(
+        assert_eq!(
             hosted
                 .iter()
-                .all(|h| h.spec.as_deref() != Some(pilot.url.as_str())),
-            "{:?}",
-            hosted.iter().map(|h| &h.label).collect::<Vec<_>>()
+                .map(|h| (h.label.as_str(), h.spec.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("Liechtenstein (streaming pilot)", Some(pilot.url.as_str())),
+                ("Test routes", None)
+            ]
         );
+        assert_eq!(hosted[0].routes, ["Vaduz - Malbun"]);
     }
 
     #[test]

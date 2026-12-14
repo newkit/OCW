@@ -313,6 +313,44 @@ pub fn with_streamed(mut entries: Vec<WorldEntry>, streamed: &[StreamedWorld]) -
     entries
 }
 
+/// A grid world of [`crate::grids`] as a list entry (spec 4.7.4): like a
+/// streamed world, with every route the grid's blocks carried when a ride
+/// opened it.
+pub fn grid_entry(g: &crate::grids::GridWorld) -> WorldEntry {
+    let mut e = StreamedWorld {
+        name: g.name.clone(),
+        url: g.spec.clone(),
+        route: None,
+    }
+    .entry();
+    if let Some(s) = e.summary.as_mut() {
+        s.routes = g
+            .routes
+            .iter()
+            .map(|r| ocw_world::graph_route::GraphRoute {
+                name: r.clone(),
+                steps: Vec::new(),
+                is_loop: false,
+                off_road: Default::default(),
+            })
+            .collect();
+    }
+    e
+}
+
+/// The grid worlds' entries appended to the list (one per spec, as
+/// [`with_streamed`]).
+pub fn with_grids(
+    mut entries: Vec<WorldEntry>,
+    grids: &[crate::grids::GridWorld],
+) -> Vec<WorldEntry> {
+    for g in grids {
+        entries.retain(|e| e.spec != g.spec);
+        entries.push(grid_entry(g));
+    }
+    entries
+}
+
 /// `host:port` of a URL ("127.0.0.1:47890").
 fn url_host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);

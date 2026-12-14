@@ -2,8 +2,11 @@
 //! plan and its pages, Bevy-free and shared by both apps (the browser
 //! shows the entry dimmed: hosting needs the desktop app).
 //!
-//! The steps: World (the worlds the World menu finds, and the test
-//! routes) → Route (the package's routes or free ride) → Date and time
+//! The steps: World (the streamed grid worlds this app knows –
+//! `ocw_worldstore::grids`: the grid ridden now, those kept on this
+//! device, those the options list – then the test routes; never a world
+//! package, spec 4.7.4) → Route (the routes the grid's blocks carry, or
+//! free ride) → Date and time
 //! (real time, or a time machine preset and a day offset) → Weather
 //! (simulated, real, or a preset of the weather machine, and who may
 //! change time and weather) → Options (bots, voice, the port, the
@@ -30,17 +33,20 @@ pub const TIME_PRESETS: [&str; 10] = [
     "new-moon",
 ];
 
-/// A world to host on (from the app's world list).
+/// A world to host on (from the app's grid worlds, spec 4.7.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostWorld {
     /// For people.
     pub label: String,
-    /// What `ride.switch --world` takes; `None`: the test routes.
+    /// What `ride.switch --world` takes (a grid version's root with its
+    /// zone); `None`: the test routes.
     pub spec: Option<String>,
-    /// The package's routes (or the test routes' names).
+    /// The grid's routes (or the test routes' names).
     pub routes: Vec<String>,
-    /// The package has a road graph (free ride possible).
+    /// The world has a road graph (free ride possible; every grid has).
     pub free_ride: bool,
+    /// What the row says beside the name ("grid 32N, 2026.12.14").
+    pub detail: Option<String>,
 }
 
 impl HostWorld {
@@ -51,8 +57,32 @@ impl HostWorld {
             spec: None,
             routes: vec!["hills".into(), "loop".into()],
             free_ride: false,
+            detail: None,
         }
     }
+
+    /// A streamed grid world: hosted on its version (the spec pins it),
+    /// with the routes its graph blocks carry, or a free ride.
+    pub fn of_grid(g: &ocw_worldstore::grids::GridWorld) -> Self {
+        Self {
+            label: g.name.clone(),
+            spec: Some(g.spec.clone()),
+            routes: g.routes.clone(),
+            free_ride: true,
+            detail: Some(g.detail()),
+        }
+    }
+}
+
+/// The worlds Ride → Host a ride offers (spec 3.2.1 *Host a ride*, 4.7.4):
+/// the streamed grid worlds, then the test routes – no world package
+/// (single packages are deprecated; the grid is what servers ride).
+pub fn host_worlds(grids: &[ocw_worldstore::grids::GridWorld]) -> Vec<HostWorld> {
+    grids
+        .iter()
+        .map(HostWorld::of_grid)
+        .chain(std::iter::once(HostWorld::test_routes()))
+        .collect()
 }
 
 /// The weather of a hosted ride.
@@ -394,7 +424,11 @@ pub fn rows(page: Page, plan: &HostPlan, worlds: &[HostWorld], sign_in: bool) ->
             .enumerate()
             .map(|(i, w)| Row {
                 label: w.label.clone(),
-                value: (i == plan.world).then(|| "chosen".to_owned()),
+                value: if i == plan.world {
+                    Some("chosen".to_owned())
+                } else {
+                    w.detail.clone()
+                },
                 left: None,
                 right: None,
                 confirm: Some(Activate::RunOpen(
@@ -714,6 +748,7 @@ mod tests {
                 spec: Some("local/valley.ocwpkg".into()),
                 routes: vec!["Up the Hill".into(), "Lake Loop".into()],
                 free_ride: true,
+                detail: None,
             },
         ]
     }
@@ -992,6 +1027,58 @@ mod tests {
         );
         net.web_udp = Some(47801);
         assert_eq!(net.port_list()[1], "UDP 47801 (game, browsers)");
+    }
+
+    /// The world page offers the streamed grid worlds with their routes
+    /// (spec 4.7.4) and the test routes – never a package; the default
+    /// plan hosts the first grid on its pinned version.
+    #[test]
+    fn the_wizard_offers_grid_worlds_and_their_routes_not_packages() {
+        use ocw_worldstore::grids::{GridWorld, listing};
+        let kept = GridWorld::opened(
+            "https://files.invalid:44433/worlds/grid/latest",
+            "Fictional Valley",
+            "2026.12.14",
+            "32N",
+            Some("cd".repeat(32)),
+            vec!["Up the Hill".into(), "Lake Loop".into()],
+        )
+        .unwrap();
+        let w = host_worlds(&listing(None, &[kept], &[]));
+        let mut p = HostPlan::default();
+        let r = rows(Page::HostWorld, &p, &w, false);
+        assert_eq!(
+            r.iter()
+                .map(|r| (r.label.as_str(), r.value.as_deref()))
+                .collect::<Vec<_>>(),
+            [("Fictional Valley", Some("chosen")), ("Test routes", None)]
+        );
+        assert!(
+            w.iter()
+                .all(|h| h.spec.as_deref().is_none_or(|s| !s.contains(".ocwpkg"))),
+            "{w:?}"
+        );
+        p.apply(&["world", "0"], &w).unwrap();
+        assert_eq!(
+            p.world_of(&w).unwrap().spec.as_deref(),
+            Some("https://files.invalid:44433/worlds/grid/2026.12.14/root.json#32N"),
+            "hosted on the version its routes belong to"
+        );
+        assert_eq!(
+            rows(Page::HostRoute, &p, &w, false)
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Free ride", "Up the Hill", "Lake Loop"]
+        );
+        p.apply(&["route", "lake", "loop"], &w).unwrap();
+        assert_eq!(p.route.as_deref(), Some("Lake Loop"));
+        // The other row's detail names the version.
+        p.apply(&["world", "1"], &w).unwrap();
+        assert_eq!(
+            rows(Page::HostWorld, &p, &w, false)[0].value.as_deref(),
+            Some("grid 32N, 2026.12.14")
+        );
     }
 
     #[test]

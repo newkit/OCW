@@ -2057,6 +2057,44 @@ mod tests {
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::HostRoute)));
     }
 
+    /// The shared menu model of both apps walks Host a ride over a streamed
+    /// grid world (spec 4.7.4): the grid and its routes, no package.
+    #[test]
+    fn the_host_wizard_walks_a_grid_world_and_its_routes() {
+        let grid = ocw_worldstore::grids::GridWorld::opened(
+            "https://files.invalid:44433/worlds/grid/2026.12.14/root.json#32N",
+            "Fictional Valley",
+            "2026.12.14",
+            "32N",
+            None,
+            vec!["Up the Hill".into()],
+        )
+        .unwrap();
+        let worlds = crate::host::host_worlds(&[grid]);
+        let mut plan = crate::host::HostPlan::default();
+        plan.apply(&["world", "0"], &worlds).unwrap();
+        let rows = |p: sub::Page| crate::host::rows(p, &plan, &worlds, false);
+        let mut m = Menu::default();
+        m.apply(Action::Open);
+        m.apply(Action::Click(1));
+        m.apply_with(Action::Click(3), rows);
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::HostWorld)));
+        assert_eq!(
+            m.labels(),
+            ["Fictional Valley:  chosen", "Test routes", "Back"]
+        );
+        assert_eq!(
+            m.apply_with(Action::Confirm, rows),
+            Effect::Command("host.plan world 0".into())
+        );
+        assert_eq!(m.labels(), ["Free ride:  chosen", "Up the Hill", "Back"]);
+        assert_eq!(
+            m.apply_with(Action::Click(1), rows),
+            Effect::Command("host.plan route \"Up the Hill\"".into())
+        );
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::HostTime)));
+    }
+
     #[test]
     fn settings_pages_change_values_with_left_and_right() {
         let (s, r) = (Settings::default(), riders());

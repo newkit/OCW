@@ -23,6 +23,8 @@
 //!   (the browser's OPFS, the desktop's [`stream::disk::DiskStore`]),
 //!   with the tiles kept resident around the rider
 //! - [`catalogue`]: the signed world catalogue of the files site (4.7.1)
+//! - [`grids`]: the streamed grid worlds this app knows (ridden now, kept
+//!   on this device, listed) – what Host a ride offers (4.7.4)
 //! - [`http`]: HTTP(S) with pinned hosts, `If-Range`, back-off and
 //!   mirrors (4.7.1, 4.7.4 S-2); [`download`]: whole packages into the
 //!   cache with progress, pause, cancel and the disk check (4.7.1 W1)
@@ -45,6 +47,7 @@ pub mod download;
 pub mod farview;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fetch;
+pub mod grids;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod home;
 #[cfg(not(target_arch = "wasm32"))]

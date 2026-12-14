@@ -311,6 +311,11 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             // Hosting a ride on a library route (spec 2.7 Q2 (a)): the
             // riders who join get its edge list with the Welcome.
             sent_route: crate::ride::library::hosted_route(&args, &course),
+            // A streamed grid world (spec 4.7.4): every Welcome names its
+            // version, so the riders who join stream the same one.
+            world_grid: world
+                .get_resource::<crate::worlds::WorldInfo>()
+                .and_then(|i| i.grid.clone()),
             ..local_config_at(&args, start_m, geo, bot_power)
         };
         let (conn, counts) = LocalServer::spawn_hosting(course, config, h.net)

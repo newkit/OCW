@@ -237,6 +237,11 @@ pub struct ServerConfig {
     /// (a): a library route; the desktop's *Host a ride* on one): its edge
     /// list, named in every Welcome ([`GameServer::set_sent_route`]).
     pub sent_route: Option<v1::RouteEdges>,
+    /// The grid world's version the course comes from (spec 4.7.4 S-3c):
+    /// named in every Welcome from the start ([`GameServer::set_world_grid`]),
+    /// so riders who join stream the same version – the desktop's *Host a
+    /// ride* on a streamed grid world.
+    pub world_grid: Option<v1::WorldGridId>,
 }
 
 /// What an account owns, as its garage last said.
@@ -719,6 +724,7 @@ impl GameServer {
             .map(|c| realweather::RealSession::new(c, 0.0));
         let traffic = traffic::ServerTraffic::new(&config, epoch);
         let sent_route = config.sent_route.clone();
+        let world_grid = config.world_grid.clone();
         Self {
             traffic,
             vehicles: Default::default(),
@@ -741,7 +747,7 @@ impl GameServer {
             ride_starts: (0, 0),
             time_base_s: 0.0,
             pending_world: None,
-            world_grid: None,
+            world_grid,
             sent_route,
             event_weather: None,
             real,
@@ -5681,6 +5687,19 @@ mod tests {
         // A switch to a package: none.
         server.switch_world(Route::test_loop(), v1::WorldChange::default());
         assert!(join(&mut server).1.world_grid.is_none());
+        // A server started on a grid's course (the desktop's Host a ride on
+        // a streamed grid) names its version from the first Welcome.
+        let mut hosted = GameServer::new(
+            Route::test_hills(),
+            ServerConfig {
+                world_grid: Some(grid("2026.12.14", 0xc3)),
+                ..ServerConfig::default()
+            },
+        );
+        assert_eq!(
+            join(&mut hosted).1.world_grid,
+            Some(grid("2026.12.14", 0xc3))
+        );
     }
 
     /// The switch itself: a new session (bots again, nobody joined), the
