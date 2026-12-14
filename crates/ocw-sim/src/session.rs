@@ -563,6 +563,45 @@ impl Session {
         self.free.as_ref().map(|f| &f.0)
     }
 
+    /// Where riders start (package metres x, z): a free ride's start
+    /// place, a route's first point (the join info's `world_start`: a
+    /// browser loads the grid's blocks around it first, spec 4.7.4 *The
+    /// browser's lean grid ride*).
+    pub fn start_place(&self) -> Option<[f64; 2]> {
+        if let (Some(plan), Some((net, _))) = (&self.plan, &self.free) {
+            let p = plan.start_point(net);
+            return Some([p[0], p[2]]);
+        }
+        let (net, s) = self.free.as_ref()?;
+        let p = net.geometry(s.edge).point_at(s.offset_m);
+        Some([p[0], p[2]])
+    }
+
+    /// The free ride's network replaced by `net`, a part of the same grid
+    /// zone's graph grown from it by appending (spec 4.7.4 *The browser's
+    /// lean grid ride*: the browser's local server rides the blocks around
+    /// its rider): every index stays, the riders' paths ride on.
+    pub fn grow_network(&mut self, net: Arc<RoadNetwork>) -> bool {
+        let Some((old, _)) = &self.free else {
+            return false;
+        };
+        if net.fingerprint() != old.fingerprint()
+            || net.graph().edges.len() < old.graph().edges.len()
+            || net.graph().vertices.len() < old.graph().vertices.len()
+        {
+            return false;
+        }
+        for r in self.riders.values_mut() {
+            if let Some(p) = r.path.as_mut() {
+                *p = p.rebased(net.clone());
+            }
+        }
+        if let Some(f) = self.free.as_mut() {
+            f.0 = net;
+        }
+        true
+    }
+
     /// A rider's free-ride path.
     pub fn path(&self, id: RiderId) -> Option<&RidePath> {
         self.riders.get(&id)?.path.as_ref()

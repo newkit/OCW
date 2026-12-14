@@ -3544,6 +3544,35 @@ impl ClientCore {
         self.free.as_ref().map(|f| &f.net)
     }
 
+    /// The free ride's road network replaced by `net`, a part of the same
+    /// grid zone's graph grown from it by appending (the next graph
+    /// blocks of a lean grid ride, spec 4.7.4 *The browser's lean grid
+    /// ride*): every edge and vertex index stays, so the paths ride on
+    /// unchanged. `false` (nothing changed) without a free ride, or for a
+    /// network of another graph or a smaller one.
+    pub fn grow_network(&mut self, net: Arc<RoadNetwork>) -> bool {
+        let Some(fr) = &mut self.free else {
+            return false;
+        };
+        let (old, new) = (fr.net.graph(), net.graph());
+        if net.fingerprint() != fr.net.fingerprint()
+            || new.edges.len() < old.edges.len()
+            || new.vertices.len() < old.vertices.len()
+        {
+            return false;
+        }
+        let re = |p: &Arc<RidePath>| Arc::new(p.rebased(net.clone()));
+        fr.own = fr.own.as_ref().map(re);
+        for p in fr.others.values_mut() {
+            *p = re(p);
+        }
+        for p in fr.jumps.values_mut() {
+            *p = re(p);
+        }
+        fr.net = net;
+        true
+    }
+
     /// The parked cars in force (tests: the server's are the same).
     pub fn parked_cars(&self) -> Option<&Arc<ocw_sim::traffic::parked::ParkedCars>> {
         self.parked.as_ref()
@@ -3591,7 +3620,7 @@ impl ClientCore {
             return Vec::new();
         };
         self.live_road
-            .events(fr.net.fingerprint())
+            .events_on(&fr.net)
             .into_iter()
             .map(|(e, _)| e)
             .filter(|e| e.kind == ocw_sim::traffic::live::LiveKind::Closed)

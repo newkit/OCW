@@ -3305,6 +3305,21 @@ impl JunctionSet {
         set
     }
 
+    /// [`JunctionSet::with_index`] with an index the caller checked
+    /// against `g` already (its fingerprint known: no second write of the
+    /// whole graph).
+    pub fn with_fitting_index(g: &RoadGraph, index: Arc<section::JunctionIndex>) -> Self {
+        let mut set = Self::new(g);
+        set.set_fitting_index(index);
+        set
+    }
+
+    /// Takes the stored rules of an index checked against this set's
+    /// graph (a set nothing has asked yet).
+    pub fn set_fitting_index(&mut self, index: Arc<section::JunctionIndex>) {
+        self.stored = Some(index);
+    }
+
     /// Per edge: a path drawn as a band of a road's side, not a road of
     /// its own (J7, [`alongside`]): it takes no part in the junctions.
     pub fn side_paths(&self) -> &[bool] {

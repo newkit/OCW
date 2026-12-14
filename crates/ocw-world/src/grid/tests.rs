@@ -1217,3 +1217,140 @@ fn a_region_in_pieces_gives_the_whole_regions_grid() {
         .unwrap_err();
     assert!(e.contains("is not the roads file's"), "{e}");
 }
+
+/// Spec 4.7.4 *The browser's lean grid ride*: a part of the blocks keeps
+/// the whole graph's numbering beside its own, grows by appending (every
+/// index made before stays) and is the whole graph's content once every
+/// block is in.
+#[test]
+fn a_graph_part_keeps_the_whole_numbering_and_grows_by_appending() {
+    use super::part::GraphPart;
+    let g = roads();
+    let blocks = cut_graph(&g, &frame());
+    let order: Vec<_> = blocks.keys().copied().collect();
+    let mut part = GraphPart::new();
+    let mut before: Option<RoadGraph> = None;
+    for (n, b) in order.iter().enumerate() {
+        assert!(part.add(*b, &blocks[b], None).unwrap());
+        assert!(!part.add(*b, &blocks[b], None).unwrap(), "once");
+        let pg = part.graph();
+        let num = part.numbering();
+        assert_eq!(num.fingerprint, g.fingerprint());
+        // Every local vertex and edge is the whole graph's, by number.
+        for (lv, p) in pg.vertices.iter().enumerate() {
+            let w = num.wire_vertex(VertexId(lv as u32));
+            assert_eq!(*p, g.vertices[w as usize]);
+            assert_eq!(num.local_vertex(w), Some(VertexId(lv as u32)));
+        }
+        for (le, e) in pg.edges.iter().enumerate() {
+            let w = &g.edges[num.wire_edge(le) as usize];
+            assert_eq!(e.id, w.id);
+            assert_eq!(e.points, w.points);
+            assert_eq!(e.profile, w.profile);
+            assert_eq!(num.wire_vertex(e.from), w.from.0);
+            assert_eq!(num.wire_vertex(e.to), w.to.0);
+            assert_eq!(num.local_edge(num.wire_edge(le)), Some(le));
+        }
+        // Appended: the vertices and edges of the blocks before keep
+        // their places.
+        if let Some(b0) = &before {
+            assert_eq!(&pg.vertices[..b0.vertices.len()], &b0.vertices[..]);
+            assert_eq!(&pg.edges[..b0.edges.len()], &b0.edges[..]);
+        }
+        // The far ends of the cut edges are boundary vertices until their
+        // block comes.
+        for v in part.frontier() {
+            assert!(pg.boundary_vertices.contains(&v));
+        }
+        assert_eq!(part.is_whole(), n + 1 == order.len());
+        before = Some(pg);
+    }
+    assert!(part.frontier().is_empty());
+    let all = part.graph();
+    assert_eq!(all.vertices.len(), g.vertices.len());
+    assert_eq!(all.edges.len(), g.edges.len());
+    let num = part.numbering();
+    let ids: BTreeSet<EdgeId> = all.edges.iter().map(|e| e.id).collect();
+    assert_eq!(ids, g.edges.iter().map(|e| e.id).collect());
+    let boundary: BTreeSet<u32> = all
+        .boundary_vertices
+        .iter()
+        .map(|v| num.wire_vertex(*v))
+        .collect();
+    assert_eq!(boundary, g.boundary_vertices.iter().map(|v| v.0).collect());
+    // A block of another graph is refused.
+    let mut other = roads();
+    other.vertices[7][0] += 1.0;
+    let foreign = cut_graph(&other, &frame());
+    let mut part = GraphPart::new();
+    part.add(order[0], &blocks[&order[0]], None).unwrap();
+    let e = part.add(order[1], &foreign[&order[1]], None).unwrap_err();
+    assert!(e.contains("another road graph"), "{e}");
+}
+
+/// The blocks' stored junction rules and mini-roundabouts follow the
+/// part's numbering; a ride on a part turns at its frontier (the road
+/// goes on in a block not loaded), and the network speaks the whole
+/// graph's numbers on the wire.
+#[test]
+fn a_lean_base_grows_from_blocks_with_its_junction_rules_remapped() {
+    use super::assemble::{grow_part, read_part_block};
+    use super::part::GraphPart;
+    let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let whole = pkg.graph.as_deref().unwrap().clone();
+    let (zone, files) = grid_files(&pkg).unwrap();
+    let by_path: BTreeMap<&str, &[u8]> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let read = |i: usize| read_part_block(&zone, by_path[zone.blocks[i].path.as_str()]).unwrap();
+    let mut part = GraphPart::new();
+    let (base, fp) = grow_part(&zone, &mut part, None, vec![read(0)]).unwrap();
+    let g = base.base().graph.clone().unwrap();
+    assert_eq!(g.fingerprint(), fp);
+    assert!(base.carries_tile_details());
+    assert_eq!(base.head.tile_count, zone.tiles.len() as u32);
+    assert!(base.base().traffic.is_none());
+    let check = |base: &crate::package::StreamedPackage, part: &GraphPart| {
+        let g = base.base().graph.clone().unwrap();
+        let j = base.base().junctions.as_ref().unwrap();
+        let ix = j.index_for(&g).expect("the remapped rules fit the part");
+        let num = part.numbering();
+        let wires: BTreeSet<u32> = ix
+            .rules
+            .iter()
+            .map(|r| num.wire_vertex(VertexId(r.0)))
+            .collect();
+        // The records of the vertices the loaded blocks own (a frontier
+        // vertex's come with its own block).
+        let want: BTreeSet<u32> = [1u32, 4, 5].into_iter().filter(|w| part.owns(*w)).collect();
+        assert_eq!(wires, want);
+        let minis = j.mini_roundabouts_for(&g).unwrap();
+        let mw: BTreeSet<u32> = minis
+            .vertices
+            .iter()
+            .map(|v| num.wire_vertex(VertexId(*v)))
+            .collect();
+        let want: BTreeSet<u32> = [1u32, 5].into_iter().filter(|w| part.owns(*w)).collect();
+        assert_eq!(mw, want);
+    };
+    check(&base, &part);
+    let first = g.clone();
+    let rest: Vec<_> = (1..zone.blocks.len()).map(read).collect();
+    let (base, _) = grow_part(&zone, &mut part, Some(base), rest).unwrap();
+    check(&base, &part);
+    let g = base.base().graph.clone().unwrap();
+    assert_eq!(&g.edges[..first.edges.len()], &first.edges[..]);
+    assert_eq!(g.edges.len(), whole.edges.len());
+    assert!(part.is_whole());
+    // The network names the whole graph and speaks its vertex numbers.
+    let net =
+        RoadNetwork::new(g.clone()).with_whole_numbering(Some(Arc::new(part.numbering().clone())));
+    assert_eq!(net.fingerprint(), whole.fingerprint());
+    for v in 0..g.vertices.len() as u32 {
+        let w = net.wire_vertex(VertexId(v));
+        assert_eq!(net.local_vertex(w), Some(VertexId(v)));
+        assert_eq!(g.vertices[v as usize], whole.vertices[w as usize]);
+    }
+    assert_eq!(net.local_vertex(9999), None);
+}

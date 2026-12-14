@@ -573,13 +573,19 @@ pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
             return;
         }
     };
-    wasm_bindgen_futures::spawn_local(drive(shared, config, opts.use_cache));
+    let remote = app
+        .world()
+        .get_resource::<WorldStream>()
+        .is_some_and(|s| s.session.remote.is_some());
+    let lean = opts.lean_focus(remote);
+    wasm_bindgen_futures::spawn_local(drive(shared, config, opts.use_cache, lean));
 }
 
 async fn drive(
     shared: Arc<Mutex<StreamShared>>,
     config: ocw_worldstore::stream::driver::StreamConfig,
     use_cache: bool,
+    lean: Option<[f64; 2]>,
 ) {
     let store = if use_cache {
         match OpfsStore::open().await {
@@ -610,14 +616,42 @@ async fn drive(
             now_unix_s: config.now_unix_s,
             policy: config.policy,
         };
-        let opened = ocw_worldstore::stream::grid::open_base(
-            &BrowserFetch,
-            &config.world,
-            &params,
-            store.as_ref(),
-        )
-        .await;
-        let g = match opened {
+        // The loading screen counts the graph blocks (spec 4.7.4 *The
+        // browser's lean grid ride*).
+        let progress = shared.clone();
+        let mut on_block = move |b: &ocw_worldstore::stream::grid::BlockProgress| {
+            progress
+                .lock()
+                .expect("not poisoned")
+                .progress
+                .set_blocks(b);
+        };
+        // A free ride loads the graph blocks around its start only, and the
+        // next ones as the rider nears them (`world::grow_lean`).
+        let opened = match lean {
+            Some(near) => ocw_worldstore::stream::grid::open_lean(
+                &BrowserFetch,
+                &config.world,
+                &params,
+                store.as_ref(),
+                None,
+                near,
+                &mut on_block,
+            )
+            .await
+            .map(|(g, zone, part)| (g, Some((zone, part)))),
+            None => ocw_worldstore::stream::grid::open_base_expecting(
+                &BrowserFetch,
+                &config.world,
+                &params,
+                store.as_ref(),
+                None,
+                &mut on_block,
+            )
+            .await
+            .map(|g| (g, None)),
+        };
+        let (g, lean) = match opened {
             Ok(g) => g,
             Err(e) => {
                 let mut s = shared.lock().expect("not poisoned");
@@ -626,17 +660,23 @@ async fn drive(
                 return;
             }
         };
+        let loaded = lean.as_ref().map(|(_, p)| p.blocks().len());
         info!(
             "grid zone {}: {} blocks, {} tiles{}",
             g.zone.zone,
             g.zone.blocks.len(),
             g.zone.tiles.len(),
-            if g.whole_graph {
-                ""
-            } else {
-                " (a part: joined at the cut ends)"
+            match loaded {
+                Some(n) => format!(
+                    " – the graph blocks around the start loaded ({n}), the others as the rider nears them"
+                ),
+                None if g.whole_graph => String::new(),
+                None => " (a part: joined at the cut ends)".to_string(),
             }
         );
+        if lean.is_some() {
+            wasm_bindgen_futures::spawn_local(fetch_blocks(shared.clone(), use_cache));
+        }
         let base = g.base.clone();
         let d = StreamDriver::new(g.fetch(BrowserFetch), store, config, Box::new(now_ms))
             .with_known_base(
@@ -650,12 +690,61 @@ async fn drive(
             s.progress.stage = Stage::FirstTiles;
             s.base = Some(base);
             s.grid = Some(g.world_id());
+            s.lean_zone = lean.as_ref().map(|(z, _)| Arc::new(z.clone()));
+            s.lean = lean;
         }
         run(d, shared).await;
         return;
     }
     let d = StreamDriver::new(BrowserFetch, store, config, Box::new(now_ms));
     run(d, shared).await;
+}
+
+/// A lean grid ride's next graph blocks (spec 4.7.4 *The browser's lean
+/// grid ride*): those the app asks for (`StreamShared::block_requests`,
+/// `world::grow_lean`) are fetched one at a time – from the device's
+/// store, else over the network, checked against their SHA-256 in the
+/// signed block manifest – and handed back (`blocks_arrived`).
+async fn fetch_blocks(shared: Arc<Mutex<StreamShared>>, use_cache: bool) {
+    let store = if use_cache {
+        OpfsStore::open().await.ok()
+    } else {
+        None
+    };
+    loop {
+        let next = {
+            let mut s = shared.lock().expect("not poisoned");
+            if s.progress.stage == Stage::Failed {
+                return;
+            }
+            let zone = s.lean_zone.clone();
+            match (zone, s.block_requests.is_empty()) {
+                (Some(z), false) => Some((z, s.block_requests.remove(0))),
+                _ => None,
+            }
+        };
+        let Some((zone, i)) = next else {
+            sleep(250).await;
+            continue;
+        };
+        let Some(entry) = zone.zone.blocks.get(i) else {
+            continue;
+        };
+        let got = ocw_worldstore::stream::grid::fetch_block(
+            &BrowserFetch,
+            &zone.base_url,
+            entry,
+            store.as_ref(),
+            zone.signed,
+        )
+        .await
+        .map(|(b, _)| b);
+        shared
+            .lock()
+            .expect("not poisoned")
+            .blocks_arrived
+            .push((i, got));
+    }
 }
 
 /// Steps the driver until it fails (the page lives as long as the ride).

@@ -384,6 +384,7 @@ fn a_hosted_grid_streams_over_http_and_follows_the_sessions_version() {
             },
             OpenParams::default(),
             expect,
+            &mut |_| {},
         )
     };
     let trust = TrustStore::new([rk.public()]);
@@ -444,4 +445,111 @@ fn a_hosted_grid_streams_over_http_and_follows_the_sessions_version() {
     server.set_down(true);
     let off = open(&latest, trust, None).unwrap();
     assert_eq!(off.world.identity.content_hash, root_b);
+}
+
+/// Spec 4.7.4 *The browser's lean grid ride*: a free ride opens a signed
+/// grid zone with only the graph blocks around its start (the root and
+/// manifests checked as for the whole zone), the progress counting
+/// them; the next block comes as the rider nears it – fetched, checked
+/// against the block manifest, kept – and the part grows to the whole
+/// graph, numbered and fingerprinted as the whole graph is (what the
+/// server speaks); a block that does not match its manifest is refused.
+#[test]
+fn a_lean_ride_opens_the_blocks_around_its_start_and_grows() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (rk, key) = keys(61);
+    let p = params(TrustStore::new([rk.public()]));
+    let (vd, zone) = write_version(tmp.path(), "2026.12.14", Some(&key), false);
+    assert_eq!(zone.blocks.len(), 2);
+    let spec = format!("{}#32N", vd.join(root::ROOT_FILE).display());
+    let keep = MemoryStore::default();
+    let mut seen = Vec::new();
+    let (g, lean, mut part) = ready(open_lean(
+        &LocalFiles::default(),
+        &spec,
+        &p,
+        Some(&keep),
+        None,
+        [100.0, 1500.0],
+        &mut |b| {
+            seen.push((
+                b.done,
+                b.wanted.len(),
+                b.done_bytes,
+                b.zone_blocks,
+                b.line(),
+            ))
+        },
+    ))
+    .unwrap();
+    assert!(g.version.trust.is_trusted());
+    assert!(!g.whole_graph);
+    assert_eq!(part.blocks().len(), 1, "only the start's block");
+    assert_eq!(seen.first().map(|s| (s.0, s.1, s.3)), Some((0, 1, 2)));
+    let last = seen.last().unwrap().clone();
+    assert_eq!((last.0, last.1), (1, 1));
+    assert!(last.2 > 0, "its bytes counted");
+    assert!(
+        last.4.contains(": map blocks 1 of 1, ") && last.4.ends_with("(0 from cache)"),
+        "{}",
+        last.4
+    );
+    // The base: the part's graph (the road across the block line whole),
+    // its tiles stream as the whole zone's.
+    let whole = grid_package().graph.unwrap();
+    let base_graph = g.base.package.base().graph.clone().unwrap();
+    assert_eq!(base_graph.edges.len(), whole.edges.len());
+    assert_eq!(g.base.package.head.tile_count as usize, zone.tiles.len());
+    assert_eq!(part.numbering().fingerprint, whole.fingerprint());
+    // The rider nears the next block.
+    let want = lean.wanted(&part, [1900.0, 1500.0]);
+    assert_eq!(want.len(), 1);
+    assert!(lean.wanted(&part, [100.0, 1500.0]).len() <= 1);
+    let b = &lean.zone.blocks[want[0]];
+    let (bytes, cached) = ready(fetch_block(
+        &LocalFiles::default(),
+        &lean.base_url,
+        b,
+        Some(&keep),
+        true,
+    ))
+    .unwrap();
+    assert!(!cached, "fetched");
+    assert!(keep.names().contains(&b.sha256.to_string()), "kept");
+    let (_, again) = ready(fetch_block(
+        &LocalFiles::default(),
+        &lean.base_url,
+        b,
+        Some(&keep),
+        true,
+    ))
+    .unwrap();
+    assert!(again, "the second time from the store");
+    let mut base = g.base.package;
+    let (_, grew) = ocw_world::grid::assemble::grow_part_into(
+        &mut part,
+        &mut base,
+        lean.read(&[bytes]).unwrap(),
+    )
+    .unwrap();
+    assert!(grew && part.is_whole());
+    assert!(lean.wanted(&part, [1900.0, 1500.0]).is_empty());
+    let net = ocw_world::RoadNetwork::new(base.base().graph.clone().unwrap())
+        .with_whole_numbering(Some(std::sync::Arc::new(part.numbering().clone())));
+    assert_eq!(net.fingerprint(), whole.fingerprint());
+    // A block file changed on the site: refused.
+    let bp = vd.join(&b.path);
+    let mut bad = std::fs::read(&bp).unwrap();
+    let n = bad.len();
+    bad[n - 3] ^= 0x01;
+    std::fs::write(&bp, &bad).unwrap();
+    let e = ready(fetch_block(
+        &LocalFiles::default(),
+        &lean.base_url,
+        b,
+        None::<&MemoryStore>,
+        true,
+    ))
+    .unwrap_err();
+    assert!(e.contains("block manifest"), "{e}");
 }

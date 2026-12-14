@@ -216,7 +216,23 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
     // A grid version on the files site (spec 4.7.4 S-3e): `…/grid/latest`
     // (pinned for this ride) or `…/grid/<version>/root.json`.
     let o = if ocw_worldstore::stream::grid::is_grid_url(url) {
-        ocw_worldstore::stream::file::open_grid_http(url, http, params, None)?
+        {
+            // The loading line both apps show (BlockProgress::line): on
+            // the console and in the log, every few blocks and at the end.
+            let mut shown = 0usize;
+            let o =
+                ocw_worldstore::stream::file::open_grid_http(url, http, params, None, &mut |b| {
+                    if b.done == b.wanted.len() || b.done >= shown + 4 || b.done == 0 {
+                        shown = b.done;
+                        let line = b.line();
+                        info!("{line}");
+                        println!("{line}");
+                    }
+                })?;
+            info!("Preparing the roads …");
+            println!("Preparing the roads …");
+            o
+        }
     } else {
         ocw_worldstore::stream::file::open_http(url, "", http, params)?
     };

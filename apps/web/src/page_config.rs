@@ -354,6 +354,28 @@ mod tests {
         let (_, joined) = crate::together_info(&q, c.join_info(), &s).expect("together");
         assert_eq!(joined.world, None, "the URL is not the id");
         assert_eq!(ocw_client::reconnect::world_changed(&joined, &info), None);
+        // The session's start (`world_start`, spec 4.7.4 *The browser's
+        // lean grid ride*): index.html passes it as `near=`, and the app
+        // loads the graph blocks around it – without it, a shared ride
+        // loads the whole zone (an older server: the start may be
+        // anywhere).
+        assert!(
+            page.contains("info.world_start") && page.contains("p.set(\"near\""),
+            "index.html passes the start"
+        );
+        let w = s.world.as_ref().unwrap();
+        assert_eq!(w.near, None);
+        assert_eq!(w.lean_focus(true), None, "the whole zone");
+        let (s2, warn) = crate::parse_query(&format!("{q}&near=-1250,3400"), false);
+        assert!(warn.is_empty(), "{warn:?}");
+        let w2 = s2.world.as_ref().unwrap();
+        assert_eq!(w2.near, Some([-1250.0, 3400.0]));
+        assert_eq!(w2.lean_focus(true), Some([-1250.0, 3400.0]));
+        let (s3, warn) = crate::parse_query(&format!("{q}&near=-1250,3400&lean=0"), false);
+        assert!(warn.is_empty(), "{warn:?}");
+        assert_eq!(s3.world.as_ref().unwrap().lean_focus(true), None);
+        let (_, warn) = crate::parse_query(&format!("{q}&near=nowhere"), false);
+        assert_eq!(warn.len(), 1, "{warn:?}");
     }
 
     #[test]

@@ -59,6 +59,30 @@ pub struct LoadProgress {
     pub error: Option<String>,
     /// Package file size (bytes), for "of 35.2 MB".
     pub package_bytes: u64,
+    /// A grid zone's graph blocks (spec 4.7.4 *The browser's lean grid
+    /// ride*): shown instead of the base's bytes.
+    pub blocks: Option<super::grid::BlockProgress>,
+    /// The long step under way, on the screen before it starts
+    /// ("Preparing the roads …").
+    pub step: Option<String>,
+}
+
+/// A grid spec's short name before its index is read:
+/// `…/grid/blackforest-north-2pass/root.json#32N` → "blackforest-north-2pass
+/// (zone 32N)".
+fn grid_title(spec: &str) -> String {
+    let (path, zone) = spec.split_once('#').unwrap_or((spec, ""));
+    let parts: Vec<&str> = path.trim_end_matches('/').rsplit('/').collect();
+    let name = match parts.first() {
+        Some(&"root.json") | Some(&"grid.json") | Some(&"latest") => parts.get(1).copied(),
+        other => other.copied(),
+    }
+    .unwrap_or(path);
+    if zone.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} (zone {zone})")
+    }
 }
 
 /// `12.3 MB` (10^6 bytes, as browsers show storage).
@@ -79,6 +103,14 @@ impl LoadProgress {
             world: world.into(),
             ..Self::default()
         }
+    }
+
+    /// A grid zone's graph blocks so far: the zone's display name
+    /// becomes the world's name, the stage the base's.
+    pub fn set_blocks(&mut self, b: &super::grid::BlockProgress) {
+        self.stage = Stage::Base;
+        self.package = Some(b.name.clone());
+        self.blocks = Some(b.clone());
     }
 
     /// Counts a chunk (base or first tiles).
@@ -112,9 +144,16 @@ impl LoadProgress {
                 "  "
             }
         };
+        let grid = super::grid::is_grid_url(&self.world);
         let mut out = vec![format!(
             "Loading world {}",
-            self.package.as_deref().unwrap_or(&self.world)
+            match (&self.package, grid) {
+                (Some(p), _) => p.clone(),
+                // A grid before its index is read: its version and zone,
+                // not the URL.
+                (None, true) => grid_title(&self.world),
+                (None, false) => self.world.clone(),
+            }
         )];
         out.push(format!(
             "{}manifest{}{}",
@@ -129,20 +168,45 @@ impl LoadProgress {
         if let Some(t) = &self.trust {
             out.push(format!("  {t}"));
         }
-        out.push(format!(
-            "{}road graph, routes, land use, buildings: {} of {}{}",
-            mark(Stage::Base),
-            mb(self.base_done),
-            mb(self.base_total),
-            Self::done(self.base_ms)
-        ));
-        out.push(format!(
-            "{}first tiles: {} of {}{}",
-            mark(Stage::FirstTiles),
-            self.tiles_done,
-            self.tiles_wanted,
-            Self::done(self.first_tiles_ms)
-        ));
+        match &self.blocks {
+            Some(b) => out.push(format!(
+                "{}{}{}",
+                mark(Stage::Base),
+                b.line(),
+                Self::done(self.base_ms)
+            )),
+            None if grid => out.push(format!(
+                "{}map blocks: reading the world's index",
+                mark(Stage::Base)
+            )),
+            None => out.push(format!(
+                "{}road graph, routes, land use, buildings: {} of {}{}",
+                mark(Stage::Base),
+                mb(self.base_done),
+                mb(self.base_total),
+                Self::done(self.base_ms)
+            )),
+        }
+        if let Some(step) = &self.step {
+            out.push(format!("… {step}"));
+        }
+        // Never "first tiles: 0 of 0": the count comes with the road
+        // network (the user's log of 2026-12-14).
+        out.push(if self.tiles_wanted == 0 {
+            format!("{}first tiles: after the roads", mark(Stage::FirstTiles))
+        } else {
+            format!(
+                "{}first tiles: {} of {}{}{}",
+                mark(Stage::FirstTiles),
+                self.tiles_done,
+                self.tiles_wanted,
+                self.blocks.as_ref().map_or(String::new(), |b| format!(
+                    " (of the zone's {})",
+                    b.zone_tiles
+                )),
+                Self::done(self.first_tiles_ms)
+            )
+        });
         let s = &self.stats;
         out.push(format!(
             "from cache {} ({} chunks), from network {} ({} chunks){}",
@@ -216,6 +280,56 @@ mod tests {
         assert_eq!(mb(98_000), "98 kB");
     }
 
+    /// Spec 4.7.4 *The browser's lean grid ride*: a grid load shows the
+    /// graph blocks it fetches and their bytes (the bug of 2026-12-14:
+    /// "0.0 MB of 0.0 MB, first tiles: 0 of 0" for minutes).
+    #[test]
+    fn a_grid_load_shows_its_blocks() {
+        let mut p = LoadProgress::new("https://h.invalid/worlds/grid/bf-2pass/root.json#32N");
+        p.stage = Stage::Base;
+        let l = p.lines();
+        assert_eq!(l[0], "Loading world bf-2pass (zone 32N)", "not the URL");
+        assert!(
+            l.iter()
+                .any(|x| x.contains("map blocks: reading the world's index")),
+            "{l:?}"
+        );
+        assert!(!l.join("\n").contains("0.0 MB of 0.0 MB"), "{l:?}");
+        let l = p.lines().join("\n");
+        assert!(l.contains("first tiles: after the roads"), "{l}");
+        assert!(!l.contains("0 of 0"), "{l}");
+        p.set_blocks(&super::super::grid::BlockProgress {
+            name: "Black Forest (north)".into(),
+            zone_blocks: 42,
+            zone_tiles: 8199,
+            wanted: (0..42).collect(),
+            wanted_bytes: 760_000_000,
+            done: 12,
+            done_bytes: 180_000_000,
+            cached: 30,
+        });
+        let l = p.lines().join("\n");
+        assert!(l.starts_with("Loading world Black Forest (north)"), "{l}");
+        assert!(
+            l.contains(
+                "… Black Forest (north): map blocks 12 of 42, 180 of 760 MB (30 from cache)"
+            ),
+            "{l}"
+        );
+        p.step = Some("Preparing the roads …".into());
+        assert!(p.lines().join("\n").contains("… Preparing the roads …"));
+        p.step = None;
+        p.stage = Stage::FirstTiles;
+        p.tiles_wanted = 9;
+        p.tiles_done = 4;
+        let l = p.lines().join("\n");
+        assert!(
+            l.contains("… first tiles: 4 of 9 (of the zone's 8199)"),
+            "{l}"
+        );
+        assert!(!l.contains("land use, buildings"), "{l}");
+    }
+
     #[test]
     fn the_loading_screen_shows_each_stage() {
         let mut p = LoadProgress::new("liechtenstein");
@@ -247,7 +361,7 @@ mod tests {
             l[3],
             "… road graph, routes, land use, buildings: 5.0 MB of 11.2 MB"
         );
-        assert_eq!(l[4], "  first tiles: 0 of 0");
+        assert_eq!(l[4], "  first tiles: after the roads");
         assert_eq!(
             l[5],
             "from cache 1 kB (1 chunks), from network 5.0 MB (1 chunks), package 35.2 MB"

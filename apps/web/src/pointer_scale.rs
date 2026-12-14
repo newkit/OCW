@@ -93,7 +93,11 @@ pub fn fix_pointer_positions(
         && *written != Some(p)
     {
         let fixed = p * k;
-        w.set_physical_cursor_position(Some(DVec2::new(f64::from(fixed.x), f64::from(fixed.y))));
+        // Without change detection: winit would move the OS cursor to it,
+        // which a browser refuses – Firefox logged "could not set cursor
+        // position" for every mouse move (the user's log of 2026-12-14).
+        w.bypass_change_detection()
+            .set_physical_cursor_position(Some(DVec2::new(f64::from(fixed.x), f64::from(fixed.y))));
         *written = Some(fixed);
     }
     if let Some(mut m) = touches {

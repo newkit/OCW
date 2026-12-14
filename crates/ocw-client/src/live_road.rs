@@ -148,11 +148,32 @@ impl LiveRoadClient {
             .unwrap_or_default()
     }
 
+    /// [`Self::events`] for `net`, their edges in its numbering (a part of
+    /// a grid zone's graph numbers its edges its own way, spec 4.7.4 *The
+    /// browser's lean grid ride*; events on edges it does not hold left
+    /// out).
+    pub fn events_on(&self, net: &ocw_world::RoadNetwork) -> Vec<(EdgeEvent, &str)> {
+        Self::local(self.events(net.fingerprint()), net)
+    }
+
+    fn local<'a>(
+        events: Vec<(EdgeEvent, &'a str)>,
+        net: &ocw_world::RoadNetwork,
+    ) -> Vec<(EdgeEvent, &'a str)> {
+        events
+            .into_iter()
+            .filter_map(|(mut e, n)| {
+                e.edge = net.local_edge(e.edge)? as u32;
+                Some((e, n))
+            })
+            .collect()
+    }
+
     /// The note for a closure on the rider's way ahead: the path from
     /// distance `d` on, within [`CLOSURE_AHEAD_M`] (riders may still ride
     /// it – only the cars are kept off).
     pub fn closure_ahead(&self, path: &RidePath, graph_hash: u64, d: f64) -> Option<String> {
-        let events = self.events(graph_hash);
+        let events = Self::local(self.events(graph_hash), path.network());
         if !events.iter().any(|(e, _)| e.kind == LiveKind::Closed) {
             return None;
         }

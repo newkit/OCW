@@ -422,6 +422,10 @@ impl FrameServer {
     pub fn server(&self) -> &GameServer {
         self.stepped.server()
     }
+
+    pub fn server_mut(&mut self) -> &mut GameServer {
+        self.stepped.server_mut()
+    }
 }
 
 #[cfg(test)]

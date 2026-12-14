@@ -111,3 +111,123 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
         details_in_tiles,
     })
 }
+
+/// One graph block read for a lean ride's [`super::part::GraphPart`]
+/// (spec 4.7.4 *The browser's lean grid ride*): its package without the
+/// road network parts (places, tunnels, regions … to absorb into the
+/// part's base), its cut graph and its stored junction rules (whole
+/// numbering).
+pub struct PartBlock {
+    pub block: super::GridBlock,
+    pub package: StreamedPackage,
+    pub graph: BlockGraph,
+    pub junctions: Option<Arc<crate::junction::section::JunctionData>>,
+    /// The block carries its tiles' details (`OCWBLK01`).
+    pub details: bool,
+}
+
+/// Reads block `bytes` (already checked against its SHA-256) of `zone`.
+pub fn read_part_block(zone: &ZoneEntry, bytes: &[u8]) -> Result<PartBlock, String> {
+    let frame = zone.frame()?;
+    let f = read_block(bytes)?;
+    if f.block.zone != frame.zone {
+        return Err(format!(
+            "block {} is not of zone {}",
+            f.block.name(),
+            zone.zone
+        ));
+    }
+    let mut package = StreamedPackage::from_parts(f.header, f.sections)
+        .map_err(|e| format!("block {}: {e}", f.block.name()))?;
+    let graph = package.base().graph.as_deref().cloned().unwrap_or_default();
+    let junctions = package.take_road_parts();
+    Ok(PartBlock {
+        block: f.block,
+        package,
+        graph: BlockGraph { graph, info: f.cut },
+        junctions,
+        details: f.details,
+    })
+}
+
+/// A lean ride's base from the blocks of `part` (spec 4.7.4 *The
+/// browser's lean grid ride*): `blocks` (read with [`read_part_block`])
+/// added to the part and their packages absorbed into `base` (`None`: the
+/// first blocks; the base is made from the first of them), then the
+/// part's graph and remapped junction rules set. Returns the base and the
+/// graph's [`crate::graph::RoadGraph::fingerprint`].
+pub fn grow_part(
+    zone: &ZoneEntry,
+    part: &mut super::part::GraphPart,
+    base: Option<StreamedPackage>,
+    blocks: Vec<PartBlock>,
+) -> Result<(StreamedPackage, u64), String> {
+    let mut base = base;
+    let had = part.blocks().len();
+    for b in blocks {
+        if b.details {
+            return Err(format!(
+                "block {}: carries its tiles' details (OCWBLK01, cut before spec 4.7.4 Q11): a lean ride needs OCWBLK02 blocks",
+                b.block.name()
+            ));
+        }
+        if !part.add(b.block, &b.graph, b.junctions)? {
+            continue;
+        }
+        match base.as_mut() {
+            Some(p) => p.absorb(b.package)?,
+            None => base = Some(b.package),
+        }
+    }
+    let mut base = base.ok_or_else(|| format!("zone {}: no graph blocks", zone.zone))?;
+    if had == 0 {
+        base.set_tile_details(true);
+        base.set_head(PackageHead {
+            version: 2,
+            name: zone.name.clone(),
+            origin: zone.origin,
+            tile_size_m: zone.tile_size_m,
+            samples: zone.samples,
+            tile_count: zone.tiles.len() as u32,
+        });
+    }
+    let g = part.graph();
+    let fp = g.fingerprint();
+    let junctions = part.junctions(&g, fp);
+    base.set_part_graph(Arc::new(g), fp, junctions);
+    Ok((base, fp))
+}
+
+/// [`grow_part`] on a base that is already riding (a lean ride's next
+/// graph blocks, spec 4.7.4 *The browser's lean grid ride*): the blocks
+/// are absorbed into `base` (its resident tiles' parts stay), the part's
+/// graph and junction rules replace the base's. Returns the part graph's
+/// fingerprint and whether anything was added.
+pub fn grow_part_into(
+    part: &mut super::part::GraphPart,
+    base: &mut StreamedPackage,
+    blocks: Vec<PartBlock>,
+) -> Result<(u64, bool), String> {
+    let mut added = false;
+    for b in blocks {
+        if b.details {
+            return Err(format!(
+                "block {}: carries its tiles' details (OCWBLK01): a lean ride needs OCWBLK02 blocks",
+                b.block.name()
+            ));
+        }
+        if !part.add(b.block, &b.graph, b.junctions)? {
+            continue;
+        }
+        base.absorb(b.package)?;
+        added = true;
+    }
+    if !added {
+        return Ok((0, false));
+    }
+    let g = part.graph();
+    let fp = g.fingerprint();
+    let junctions = part.junctions(&g, fp);
+    base.set_part_graph(Arc::new(g), fp, junctions);
+    Ok((fp, true))
+}

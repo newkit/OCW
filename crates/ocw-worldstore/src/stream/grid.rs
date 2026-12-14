@@ -718,7 +718,7 @@ pub async fn open_base<F: RangeFetch, S: super::ChunkStore>(
     params: &IndexParams,
     keep: Option<&S>,
 ) -> Result<GridOpened, String> {
-    open_base_expecting(fetch, spec, params, keep, None).await
+    open_base_expecting(fetch, spec, params, keep, None, &mut |_| {}).await
 }
 
 /// [`open_base`] pinned to the root manifest with the SHA-256 `expect`
@@ -729,36 +729,20 @@ pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
     params: &IndexParams,
     keep: Option<&S>,
     expect: Option<ocw_world::manifest::Sha256Hash>,
+    on_block: &mut dyn FnMut(&BlockProgress),
 ) -> Result<GridOpened, String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
     let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
     let mut blocks = Vec::with_capacity(zone.blocks.len());
+    let mut done = BlockProgress::of(&zone, (0..zone.blocks.len()).collect());
+    on_block(&done);
     for b in &zone.blocks {
-        let bytes = match kept(keep, &b.sha256).await {
-            Some(k) => k,
-            None => {
-                if b.size > super::MAX_BLOCK_BYTES {
-                    return Err(block_too_large(&b.path, b.size));
-                }
-                let url = format!("{base_url}{}", b.path);
-                let bytes = get_block_checked(fetch, &url, b.size, &b.sha256).await?;
-                if sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
-                    return Err(format!(
-                        "{}: does not match its SHA-256 in the {}",
-                        b.path,
-                        if version.root_sha256.is_some() {
-                            "block manifest"
-                        } else {
-                            "grid index"
-                        }
-                    ));
-                }
-                put_kept(keep, &bytes).await;
-                bytes
-            }
-        };
+        let (bytes, cached) =
+            fetch_block(fetch, &base_url, b, keep, version.root_sha256.is_some()).await?;
+        done.count(bytes.len() as u64, cached);
+        on_block(&done);
         blocks.push(bytes);
     }
     let a = ocw_world::grid::assemble::assemble(&zone, &blocks)?;
@@ -784,6 +768,255 @@ pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
         zone,
         version,
     })
+}
+
+/// How far the graph blocks of a grid load are (the loading screen, spec
+/// 4.7.4 *The browser's lean grid ride*: the rider sees what the load
+/// really does).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockProgress {
+    /// The zone's display name ("Black Forest (north)").
+    pub name: String,
+    /// The zone's blocks and tiles.
+    pub zone_blocks: usize,
+    pub zone_tiles: usize,
+    /// The blocks this load fetches (their places in the zone's list) and
+    /// their bytes.
+    pub wanted: Vec<usize>,
+    pub wanted_bytes: u64,
+    /// Fetched (or read from the device) so far …
+    pub done: usize,
+    pub done_bytes: u64,
+    /// … of them read from the device's store (OPFS, the disk cache).
+    pub cached: usize,
+}
+
+impl BlockProgress {
+    pub fn of(zone: &ZoneEntry, wanted: Vec<usize>) -> Self {
+        Self {
+            name: if zone.name.is_empty() {
+                zone.zone.clone()
+            } else {
+                zone.name.clone()
+            },
+            zone_blocks: zone.blocks.len(),
+            zone_tiles: zone.tiles.len(),
+            wanted_bytes: wanted.iter().map(|&i| zone.blocks[i].size).sum(),
+            wanted,
+            done: 0,
+            done_bytes: 0,
+            cached: 0,
+        }
+    }
+
+    fn count(&mut self, bytes: u64, cached: bool) {
+        self.done += 1;
+        self.done_bytes += bytes;
+        self.cached += usize::from(cached);
+    }
+
+    /// The loading screen's line, in both apps: "Black Forest (north):
+    /// map blocks 12 of 42, 180 of 760 MB (30 from cache)".
+    pub fn line(&self) -> String {
+        let total = self.wanted_bytes as f64 / 1e6;
+        let done = self.done_bytes as f64 / 1e6;
+        let bytes = if total >= 10.0 {
+            format!("{done:.0} of {total:.0} MB")
+        } else if total >= 1.0 {
+            format!("{done:.1} of {total:.1} MB")
+        } else {
+            format!(
+                "{} of {}",
+                super::progress::mb(self.done_bytes),
+                super::progress::mb(self.wanted_bytes)
+            )
+        };
+        format!(
+            "{}: map blocks {} of {}, {bytes} ({} from cache)",
+            self.name,
+            self.done,
+            self.wanted.len(),
+            self.cached
+        )
+    }
+}
+
+/// Graph block `b` of the version at `base_url`: from `keep` (by its
+/// SHA-256; `true` with the bytes) or over `fetch` (in parts for a big
+/// one), checked against its SHA-256 in the version's block manifest
+/// (`signed`) or index, and kept.
+pub async fn fetch_block<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    base_url: &str,
+    b: &ocw_world::grid::files::BlockEntry,
+    keep: Option<&S>,
+    signed: bool,
+) -> Result<(Vec<u8>, bool), String> {
+    if let Some(k) = kept(keep, &b.sha256).await {
+        return Ok((k, true));
+    }
+    if b.size > super::MAX_BLOCK_BYTES {
+        return Err(block_too_large(&b.path, b.size));
+    }
+    let url = format!("{base_url}{}", b.path);
+    let bytes = get_block_checked(fetch, &url, b.size, &b.sha256).await?;
+    if sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
+        return Err(format!(
+            "{}: does not match its SHA-256 in the {}",
+            b.path,
+            if signed {
+                "block manifest"
+            } else {
+                "grid index"
+            }
+        ));
+    }
+    put_kept(keep, &bytes).await;
+    Ok((bytes, false))
+}
+
+/// The blocks a lean ride loads at its start: within this distance (m)
+/// of its start place (spec 4.7.4 *The browser's lean grid ride*).
+pub const LEAN_START_REACH_M: f64 = 1500.0;
+/// While riding: the blocks within this distance of the rider are
+/// fetched (a block is 16 km: the rider is minutes from its border).
+pub const LEAN_GROW_REACH_M: f64 = 4000.0;
+
+/// The blocks of `zone` whose square lies within `reach_m` of `at`
+/// (package metres), nearest first; never none – the nearest block when
+/// none is that close.
+pub fn blocks_near(zone: &ZoneEntry, at: [f64; 2], reach_m: f64) -> Result<Vec<usize>, String> {
+    let frame = zone.frame()?;
+    let mut d: Vec<(f64, usize)> = zone
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let g = ocw_world::grid::GridBlock::parse(&b.name)
+                .ok_or_else(|| format!("{}: not a block", b.name))?;
+            let (lo, hi) = g.rect_in(&frame);
+            let dx = (lo[0] - at[0]).max(at[0] - hi[0]).max(0.0);
+            let dz = (lo[1] - at[1]).max(at[1] - hi[1]).max(0.0);
+            Ok((dx.hypot(dz), i))
+        })
+        .collect::<Result<_, String>>()?;
+    d.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let near: Vec<usize> = d
+        .iter()
+        .filter(|(m, _)| *m <= reach_m)
+        .map(|(_, i)| *i)
+        .collect();
+    Ok(if near.is_empty() {
+        d.first().map(|(_, i)| vec![*i]).unwrap_or_default()
+    } else {
+        near
+    })
+}
+
+/// What a lean grid ride keeps of its zone to load the next blocks (spec
+/// 4.7.4 *The browser's lean grid ride*).
+#[derive(Debug, Clone)]
+pub struct LeanZone {
+    pub zone: ZoneEntry,
+    /// The version's folder URL (ending in `/`).
+    pub base_url: String,
+    /// The version is signed (its blocks are checked against the block
+    /// manifests).
+    pub signed: bool,
+}
+
+impl LeanZone {
+    /// The blocks within [`LEAN_GROW_REACH_M`] of `at` that `part` does
+    /// not hold (places in the zone's list), nearest first.
+    pub fn wanted(&self, part: &ocw_world::grid::part::GraphPart, at: [f64; 2]) -> Vec<usize> {
+        blocks_near(&self.zone, at, LEAN_GROW_REACH_M)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&i| {
+                ocw_world::grid::GridBlock::parse(&self.zone.blocks[i].name)
+                    .is_some_and(|b| !part.has(&b))
+            })
+            .collect()
+    }
+
+    /// Reads fetched blocks for [`ocw_world::grid::assemble::grow_part`].
+    pub fn read(
+        &self,
+        blocks: &[Vec<u8>],
+    ) -> Result<Vec<ocw_world::grid::assemble::PartBlock>, String> {
+        blocks
+            .iter()
+            .map(|b| ocw_world::grid::assemble::read_part_block(&self.zone, b))
+            .collect()
+    }
+}
+
+/// A grid zone opened lean (spec 4.7.4 *The browser's lean grid ride*):
+/// the signed root and block manifests as [`open_base`] checks them, then
+/// only the graph blocks within [`LEAN_START_REACH_M`] of `near`, joined
+/// into a part of the zone's graph with the whole graph's numbering
+/// ([`ocw_world::grid::part::GraphPart`]); the tiles stream as for
+/// [`open_base`]. The ride loads the next blocks as the rider nears them
+/// ([`LeanZone::wanted`], [`fetch_block`]).
+#[allow(clippy::too_many_arguments)]
+pub async fn open_lean<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+    expect: Option<ocw_world::manifest::Sha256Hash>,
+    near: [f64; 2],
+    on_block: &mut dyn FnMut(&BlockProgress),
+) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
+    let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
+    let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
+    let base_url = version.base_url.clone();
+    let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
+    let want = blocks_near(&zone, near, LEAN_START_REACH_M)?;
+    let mut done = BlockProgress::of(&zone, want.clone());
+    on_block(&done);
+    let lean = LeanZone {
+        zone: zone.clone(),
+        base_url: base_url.clone(),
+        signed: version.root_sha256.is_some(),
+    };
+    let mut bytes = Vec::with_capacity(want.len());
+    for &i in &want {
+        let (b, cached) = fetch_block(fetch, &base_url, &zone.blocks[i], keep, lean.signed).await?;
+        done.count(b.len() as u64, cached);
+        on_block(&done);
+        bytes.push(b);
+    }
+    let blocks = lean.read(&bytes)?;
+    drop(bytes);
+    let mut part = ocw_world::grid::part::GraphPart::new();
+    let (package, _) = ocw_world::grid::assemble::grow_part(&zone, &mut part, None, blocks)?;
+    let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
+    let layout = std::sync::Arc::new(GridLayout::new(
+        &zone,
+        &file_name,
+        version.index_sha256,
+        true,
+    )?);
+    let manifest = layout.manifest(&zone, &version.version)?;
+    Ok((
+        GridOpened {
+            base: super::driver::StreamBase {
+                package,
+                manifest,
+                trust: version.trust.clone(),
+                file: layout.entry.clone(),
+                file_url: format!("{base_url}{file_name}"),
+            },
+            layout,
+            base_url,
+            whole_graph: false,
+            zone,
+            version,
+        },
+        lean,
+        part,
+    ))
 }
 
 #[cfg(test)]

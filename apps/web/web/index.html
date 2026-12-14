@@ -1098,6 +1098,13 @@
           p.set("world", (named || new URL(url).origin + "/worlds/grid/" + gridVersion + "/root.json")
             + (gridZone ? "#" + gridZone[1].toUpperCase() : ""));
           if (info.route) p.set("route", info.route);
+          // Where the session starts (spec 4.7.4 *The browser's lean grid
+          // ride*): the app loads the graph blocks around it, not the zone.
+          p.delete("near");
+          const start = info.world_start;
+          if (Array.isArray(start) && start.length === 2 && start.every((v) => Number.isFinite(v) && Math.abs(v) < 1e7)) {
+            p.set("near", start.map((v) => Math.round(v)).join(","));
+          }
         } else if (info.world) {
           for (const k of ["world", "route", "free"]) p.delete(k);
           p.set("world", info.world);
