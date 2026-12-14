@@ -638,19 +638,23 @@ pub fn build_osm_obstacles(
 /// `o` (replacing what it has), counted in `st`.
 fn set_trees(pkg: &WorldPackage, roads: &StripIndex, o: &mut Obstacles, st: &mut ObstacleStats) {
     let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
-    let trees = crate::par::map(&keys, crate::par::threads(), |key| {
+    // The trees as drawn (off every road surface, [`ocw_world::road_clear`])
+    // within the corridor; of them only the trunks the plants check
+    // accepts as stored trunks ([`stored_trunks_clear`]).
+    let both = crate::par::map(&keys, crate::par::threads(), |key| {
         let tile = &pkg.tiles[key];
-        ocw_world::trees::tree_cells(pkg, tile, |p| roads.nearest(p, CORRIDOR_M).is_some())
+        let cells =
+            ocw_world::trees::tree_cells(pkg, tile, |p| roads.nearest(p, CORRIDOR_M).is_some());
+        // The planted trees (spec §14 Phase 8 T8): the fruit trees of the
+        // orchards' rows and the mapped trees (section VEGE) that are solid.
+        let points = planted_points(pkg, *key, |p| roads.nearest(p, CORRIDOR_M).is_some());
+        stored_trunks_clear(pkg, *key, cells, points)
     });
+    let (trees, planted): (Vec<_>, Vec<_>) = both.into_iter().unzip();
     for t in o.tiles.values_mut() {
         t.trees.clear();
         t.points.retain(|p| p.kind != ObstacleKind::PlantedTree);
     }
-    // The planted trees (spec §14 Phase 8 T8): the fruit trees of the
-    // orchards' rows and the mapped trees (section VEGE) that are solid.
-    let planted = crate::par::map(&keys, crate::par::threads(), |key| {
-        planted_points(pkg, *key, |p| roads.nearest(p, CORRIDOR_M).is_some())
-    });
     for (key, points) in keys.iter().zip(planted) {
         if points.is_empty() {
             continue;
@@ -670,6 +674,57 @@ fn set_trees(pkg: &WorldPackage, roads: &StripIndex, o: &mut Obstacles, st: &mut
         o.tiles.entry(*key).or_default().set_tree_cells(&cells);
     }
     o.tiles.retain(|_, t| !t.is_empty());
+}
+
+/// Of the tree cells and planted trees of tile `key` that `OBST` would
+/// store, only those whose trunk stands off the road surfaces as the plants
+/// check judges a stored trunk ([`ocw_world::road_clear::stored_trunk_conflict`]):
+/// a shrub drawn under a road's deck (its top below the surface) passes
+/// as a plant, but its trunk in `OBST` would stand on the road above for
+/// the server and fail the check (Tenerife's J9 build, 2026-12-14: a
+/// tabaiba under a primary road the tunnel shaping left 1.6 m above the
+/// ground). The trunks `OBST` keeps at the OSM-mapped trees' feet stay:
+/// they stand where mapped (decision 2026-12-11), as the check counts
+/// them.
+pub fn stored_trunks_clear(
+    pkg: &WorldPackage,
+    key: TileKey,
+    cells: Option<Vec<u8>>,
+    mut points: Vec<PointObstacle>,
+) -> (Option<Vec<u8>>, Vec<PointObstacle>) {
+    use ocw_world::road_clear::{CELL_TRUNK_HEIGHT_M, RoadSpace, stored_trunk_conflict};
+    let space = RoadSpace::for_tile(pkg, key);
+    let cells = cells.map(|mut cells| {
+        let side = ocw_world::trees::cells_per_side(pkg.tile_size_m);
+        for (idx, c) in cells.iter_mut().enumerate() {
+            let Some(class) = (*c != 0)
+                .then(|| ocw_world::landuse::LandClass::from_code(*c - 1))
+                .flatten()
+            else {
+                continue;
+            };
+            let (p, _) =
+                ocw_world::trees::tree_at(key, pkg.tile_size_m, idx % side, idx / side, class);
+            if stored_trunk_conflict(pkg, &space, p, CELL_TRUNK_HEIGHT_M).is_some() {
+                *c = 0;
+            }
+        }
+        cells
+    });
+    if !points.is_empty() {
+        let bits = |p: [f32; 2]| (p[0].to_bits(), p[1].to_bits());
+        let mapped: std::collections::HashSet<(u32, u32)> =
+            ocw_world::plantings::mapped_trees(pkg, key)
+                .into_iter()
+                .map(|(f, _)| bits([f[0], f[2]]))
+                .collect();
+        points.retain(|q| {
+            mapped.contains(&bits(q.pos))
+                || stored_trunk_conflict(pkg, &space, q.pos.map(f64::from), f64::from(q.height_m))
+                    .is_none()
+        });
+    }
+    (cells, points)
 }
 
 /// The solid planted trees of tile `key` whose foot `keep` accepts
