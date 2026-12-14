@@ -226,6 +226,14 @@ impl ResidentTiles {
         &self.package
     }
 
+    /// The streamed package to change (a lean grid ride's next graph
+    /// blocks, spec 4.7.4 *The browser's lean grid ride*): the next
+    /// [`ResidentTiles::take_package`] has the change.
+    pub fn streamed_mut(&mut self) -> &mut StreamedPackage {
+        self.dirty = true;
+        &mut self.package
+    }
+
     /// The tile under `p` (package metres).
     pub fn tile_at(&self, p: [f64; 2]) -> TileKey {
         TileKey::containing(p, f64::from(self.package.head.tile_size_m))
@@ -282,6 +290,27 @@ impl ResidentTiles {
                 (k, self.chunks[&k])
             })
             .collect()
+    }
+
+    /// Forgets the pending tiles the rider left behind: beyond the keep
+    /// radius of `p` and not `ahead` (a fast unicorn flight or a jump
+    /// left 120 – 147 tiles queued in the user's log of 2026-12-14, the
+    /// page busy fetching tiles it dropped at once). Returns them, so
+    /// the caller takes those not yet fetched out of its queue; one
+    /// already on its way is dropped when it comes.
+    pub fn forget_left_behind(&mut self, p: [f64; 2], ahead: &[TileKey]) -> Vec<TileKey> {
+        let centre = self.tile_at(p);
+        let keep = self.policy.keep_radius;
+        let gone: Vec<TileKey> = self
+            .pending
+            .iter()
+            .filter(|k| k.ring(centre) > keep && !ahead.contains(k))
+            .copied()
+            .collect();
+        for k in &gone {
+            self.pending.remove(k);
+        }
+        gone
     }
 
     /// The orthophoto corridor's header (its tiles come with
@@ -681,5 +710,14 @@ mod tests {
         );
         r.failed(k);
         assert_eq!(r.tile_count(), 12);
+        // The rider flew on before the rest came: the tiles left behind
+        // are no longer pending (the queue does not grow), those ahead
+        // stay.
+        assert_eq!(r.pending(), 3);
+        let gone = r.forget_left_behind([100.0, 100.0], &[want[1].0]);
+        assert_eq!(gone.len(), 2, "{gone:?}");
+        assert!(!gone.contains(&want[1].0));
+        assert_eq!(r.pending(), 1);
+        assert!(r.forget_left_behind([3100.0, 100.0], &[]).is_empty());
     }
 }

@@ -195,6 +195,20 @@ pub struct StreamShared {
     /// A grid world: the version, root and blocks the ride pinned (spec
     /// 4.7.4 S-3c), set with the base.
     pub grid: Option<crate::stream::grid::GridWorldId>,
+    /// A lean grid ride (spec 4.7.4 *The browser's lean grid ride*): the
+    /// zone and the part of its graph the base holds, set with the base
+    /// (the app takes them) …
+    pub lean: Option<(
+        crate::stream::grid::LeanZone,
+        ocw_world::grid::part::GraphPart,
+    )>,
+    /// … the zone, for the task that fetches the next blocks …
+    pub lean_zone: Option<std::sync::Arc<crate::stream::grid::LeanZone>>,
+    /// … the graph blocks the app asks for next (places in the zone's
+    /// list) …
+    pub block_requests: Vec<usize>,
+    /// … and those fetched and checked, or why not.
+    pub blocks_arrived: Vec<(usize, Result<Vec<u8>, String>)>,
 }
 
 /// A user-signed package waiting for the user (spec §4.7 *User keys*).

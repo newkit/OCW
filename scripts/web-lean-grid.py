@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""The browser app riding a grid zone (spec 4.7.4 *The browser's lean grid
+ride*): time to the connection, to the first frame of riding, wasm memory
+at its peak and after riding, measured in headless Chromium (muted, a fake
+microphone):
+
+    scripts/web-lean-grid.py --url 'https://SITE/ride/?together=1&quality=low&memory=saver' \\
+        --label before [--seconds 300] [--ride 120] [--out DIR] [--gpu webgl2]
+
+    scripts/web-lean-grid.py --dir target/web --config CONFIG.json \\
+        --query 'together=1&quality=low&memory=saver' --label after
+
+The second form serves the local build (`make web`) with CONFIG.json as
+its config.json (the server's join info, its worlds), so the page rides
+together as the site does.
+
+    scripts/web-lean-grid.py --dir target/web-preview --local-server GRID_DIR \
+        [--server-bin target/release/ocw-server] --label after
+
+rides together on a game server of this checkout started here on the
+grid version GRID_DIR (its `root.json`; zone 32N): the page is served
+over https:// on 127.0.0.1 (a throwaway certificate) with the grid under
+worlds/grid/VERSION/ and the server's join info under /join.json, as the
+test server's site serves them. Rides until --ride seconds after the ride
+started (or --seconds after the start, whatever comes first), with the
+rider's name made up. Writes OUT/LABEL.json (timeline: wasm memory, heap,
+the stage and streaming lines, the times), OUT/LABEL-*.jpg (the loading
+screen, the ride after 10 s, at the end) and the console log; prints one
+summary line as JSON.
+"""
+import argparse
+import base64
+import datetime
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, file))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# What the log says when the page is connected, and when it rides.
+CONNECTED = re.compile(r"joined the (remote |game )?server|solo ride: session started|world load: session started", re.I)
+RIDING = re.compile(r"world load: scene rebuilt: riding|world ready:", re.I)
+
+
+def spki(cert):
+    """The certificate's SPKI hash for --ignore-certificate-errors-spki-list."""
+    pub = subprocess.run(["openssl", "x509", "-in", cert, "-pubkey", "-noout"],
+                         check=True, capture_output=True).stdout
+    der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=pub,
+                         check=True, capture_output=True).stdout
+    dig = subprocess.run(["openssl", "dgst", "-sha256", "-binary"], input=der,
+                         check=True, capture_output=True).stdout
+    return base64.b64encode(dig).decode()
+
+
+def free_port(kind=socket.SOCK_STREAM):
+    with socket.socket(socket.AF_INET, kind) as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
+def local_server(a, tw, out):
+    """The game server of this checkout on the grid `a.local_server` and an
+    https:// site on 127.0.0.1 with the page, the grid and /join.json
+    (passed on to the server's join info). Returns (url, httpd, server
+    process, Chromium flags)."""
+    grid = os.path.abspath(a.local_server)
+    version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
+    site = tempfile.mkdtemp(prefix="ocw-lean-site-")
+    site_dir = os.path.join(site, "web")
+    shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
+    os.makedirs(os.path.join(site_dir, "worlds", "grid"))
+    os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
+    port = free_port()
+    with open(os.path.join(site_dir, "config.json"), "w") as f:
+        json.dump({"server": f"https://127.0.0.1:{port}/join.json"}, f)
+    quic, wt, join = free_port(socket.SOCK_DGRAM), free_port(socket.SOCK_DGRAM), free_port()
+    slog = open(os.path.join(out, f"{a.label}-server.log"), "w")
+    server = subprocess.Popen(
+        [a.server_bin, "--world", f"{grid}/root.json#{a.zone}", "--allow-unsigned",
+         "--listen", f"127.0.0.1:{quic}", "--webtransport", f"127.0.0.1:{wt}",
+         "--join-http", f"127.0.0.1:{join}", "--join-upstream", "none",
+         "--voice", "off", "--voice-public-host", "127.0.0.1", "--seconds", str(int(a.seconds) + 120)],
+        stdout=slog, stderr=subprocess.STDOUT, env=dict(os.environ, OCW_AUDIO="off"))
+    # Until its join info answers (the zone's graph blocks loaded).
+    deadline = time.time() + 600
+    info = None
+    while time.time() < deadline and server.poll() is None:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{join}/join.json", timeout=2) as r:
+                info = json.load(r)
+                break
+        except Exception:  # noqa: BLE001
+            time.sleep(1)
+    if not info:
+        server.kill()
+        sys.exit(f"the local server did not answer (see {a.label}-server.log)")
+    print(f"local server: world {info.get('world')} version {info.get('world_grid_version')} "
+          f"start {info.get('world_start')}", flush=True)
+    serve = tw.web_serve()
+
+    class Site(serve.Handler):
+        def do_GET(self):
+            if self.path.split("?")[0] == "/join.json":
+                with urllib.request.urlopen(f"http://127.0.0.1:{join}/join.json", timeout=5) as r:
+                    body = r.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            super().do_GET()
+
+    httpd = serve.http.server.ThreadingHTTPServer(
+        ("127.0.0.1", port), serve.functools.partial(type("S", (Site,), {"stats": {}}), directory=site_dir))
+    keys = tempfile.mkdtemp(prefix="ocw-https-")
+    cert, key = os.path.join(keys, "cert.pem"), os.path.join(keys, "key.pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext",
+                    "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
+                   check=True, capture_output=True)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"https://127.0.0.1:{port}/?{a.query}"
+    return url, httpd, server, [f"--ignore-certificate-errors-spki-list={spki(cert)}"]
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--url", default=None, help="the page (e.g. the live site) instead of --dir")
+    p.add_argument("--dir", default="target/web")
+    p.add_argument("--config", default=None, help="with --dir: the config.json to serve")
+    p.add_argument("--query", default="together=1&quality=low&memory=saver")
+    p.add_argument("--label", default="run")
+    p.add_argument("--out", default=None)
+    p.add_argument("--seconds", type=float, default=360.0)
+    p.add_argument("--ride", type=float, default=120.0)
+    p.add_argument("--gpu", default="webgpu", choices=["webgpu", "webgl2"])
+    p.add_argument("--size", default="1280x720")
+    p.add_argument("--name", default="Ada Rider")
+    p.add_argument("--chromium", default=None)
+    p.add_argument("--local-server", default=None, metavar="GRID_DIR")
+    p.add_argument("--server-bin", default="target/release/ocw-server")
+    p.add_argument("--zone", default="32N")
+    a = p.parse_args()
+    sys.path.insert(0, HERE)
+    tw = load("test_web", "test-web.py")
+    import web_browser
+    chromium = a.chromium or web_browser.find()
+    out = a.out or os.path.join("test-output", datetime.date.today().isoformat(), "web-lean-grid")
+    os.makedirs(out, exist_ok=True)
+    httpd = None
+    server = None
+    extra_flags = []
+    if a.local_server:
+        url, httpd, server, extra_flags = local_server(a, tw, out)
+    elif a.url:
+        url = a.url
+    else:
+        site = tempfile.mkdtemp(prefix="ocw-lean-site-")
+        site_dir = os.path.join(site, "web")
+        shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
+        if a.config:
+            shutil.copy(a.config, os.path.join(site_dir, "config.json"))
+        httpd = tw.web_serve().server(site_dir, stats={})
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/?{a.query}"
+    sep = "&" if "?" in url else "?"
+    url += f"{sep}name={a.name.replace(' ', '%20')}"
+    w, h = (int(x) for x in a.size.split("x"))
+    profile = tempfile.mkdtemp(prefix="ocw-chromium-")
+    log = open(os.path.join(out, f"{a.label}-browser.log"), "w")
+    proc, cdp = tw.start_browser(chromium, tw.chromium_flags(profile, w, h, gpu=a.gpu) + extra_flags, log)
+    cdp.strict = False
+    timeline = []
+    lines = []
+    times = {}
+    seen = 0
+    shots = []
+    frame_summaries = []
+    try:
+        targets = cdp.call("Target.getTargets", session=False)["targetInfos"]
+        target = next(t for t in targets if t["type"] == "page")
+        cdp.session = cdp.call("Target.attachToTarget", {"targetId": target["targetId"], "flatten": True},
+                               session=False)["sessionId"]
+        for m in ("Runtime.enable", "Page.enable"):
+            cdp.call(m)
+        cdp.call("Page.navigate", {"url": url})
+        t0 = time.time()
+        last_sample = 0.0
+        while True:
+            now = time.time() - t0
+            cdp.pump(0.25)
+            evs = cdp.events
+            while seen < len(evs):
+                e = evs[seen]
+                seen += 1
+                if e["method"] != "Runtime.consoleAPICalled":
+                    continue
+                text = tw.console_text(e)
+                lines.append((round(now, 2), text))
+                if "connected" not in times and CONNECTED.search(text):
+                    times["connected"] = now
+                if "riding" not in times and RIDING.search(text):
+                    times["riding"] = now
+            if now - last_sample >= 1.0:
+                last_sample = now
+                raw = cdp.eval("JSON.stringify({w: window.ocw && window.ocw.wasmMemory ? window.ocw.wasmMemory() : null,"
+                               " h: window.ocw && window.ocw.heap ? window.ocw.heap() : null,"
+                               " s: (document.getElementById('ocw-status') || {}).textContent || ''})") or "{}"
+                try:
+                    v = json.loads(raw)
+                    heap = json.loads(v.get("h") or "{}")
+                except ValueError:
+                    v, heap = {}, {}
+                timeline.append({"t": round(now, 1), "wasm": v.get("w"), "live": heap.get("live"),
+                                 "peak": heap.get("peak"), "status": (v.get("s") or "")[:400]})
+                # The loading screen, once it shows the load's lines.
+                if ("screen" not in times and "riding" not in times
+                        and ("map blocks" in (v.get("s") or "") or now > 20)):
+                    times["screen"] = now
+                    shots.append(cdp.screenshot(os.path.join(out, f"{a.label}-loading.jpg")))
+            # The frame-time recorder's summary every 10 s of riding (its
+            # first answer may be an older record).
+            if "riding" in times and now - times.get("frames_at", 0) >= 10:
+                times["frames_at"] = now
+                got = cdp.eval("window.ocw && window.ocw.frames ? window.ocw.frames() : ''") or ""
+                try:
+                    fs = json.loads(got).get("summary") or {}
+                    if fs.get("frames"):
+                        frame_summaries.append(fs)
+                except ValueError:
+                    pass
+            if "riding" in times and "shot10" not in times and now - times["riding"] >= 10:
+                times["shot10"] = now
+                shots.append(cdp.screenshot(os.path.join(out, f"{a.label}-riding-10s.jpg")))
+            if "riding" in times and now - times["riding"] >= a.ride:
+                break
+            if now >= a.seconds:
+                break
+        shots.append(cdp.screenshot(os.path.join(out, f"{a.label}-end.jpg")))
+        # The first call may return an older record (renewed once a second).
+        frames = "{}"
+        for _ in range(3):
+            frames = cdp.eval("window.ocw && window.ocw.frames ? window.ocw.frames() : '{}'") or "{}"
+            cdp.pump(1.2)
+    finally:
+        try:
+            cdp.send("Browser.close", session=False)
+            proc.wait(timeout=10)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+        if httpd:
+            httpd.shutdown()
+        if server:
+            server.terminate()
+            try:
+                server.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                server.kill()
+    with open(os.path.join(out, f"{a.label}-console.log"), "w") as f:
+        for t, text in lines:
+            f.write(f"{t:8.2f} {text}\n")
+    wasm = [x["wasm"] for x in timeline if x.get("wasm")]
+    ride_start = times.get("riding")
+    after = [x for x in timeline if ride_start is not None and x["t"] >= ride_start]
+    try:
+        summary_fps = json.loads(frames).get("summary") or {}
+    except ValueError:
+        summary_fps = {}
+    if not summary_fps.get("frames") and frame_summaries:
+        summary_fps = frame_summaries[-1]
+    stream_lines = [t[t.index("world streaming:"):] for _, t in lines if "world streaming:" in t]
+    summary = {
+        "label": a.label,
+        "url": re.sub(r"(server|cert-hash)=[^&]*", r"\1=…", url),
+        "connected_s": round(times["connected"], 1) if "connected" in times else None,
+        "riding_s": round(ride_start, 1) if ride_start is not None else None,
+        "wasm_peak_mb": round(max(wasm) / 1048576) if wasm else None,
+        "wasm_end_mb": round(wasm[-1] / 1048576) if wasm else None,
+        "heap_live_end_mb": round(timeline[-1]["live"] / 1048576) if timeline and timeline[-1].get("live") else None,
+        "rode_s": round(after[-1]["t"] - ride_start, 1) if after else 0,
+        "last_streaming": stream_lines[-1] if stream_lines else None,
+        "fps": {k: summary_fps.get(k) for k in ("mean_fps", "low1_fps", "p50_ms", "p95_ms", "hitches_per_min")},
+        "shots": shots,
+    }
+    with open(os.path.join(out, f"{a.label}.json"), "w") as f:
+        json.dump({"summary": summary, "times": times, "timeline": timeline}, f, indent=1)
+    print(json.dumps(summary))
+
+
+if __name__ == "__main__":
+    main()

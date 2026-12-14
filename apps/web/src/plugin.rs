@@ -1721,6 +1721,182 @@ mod tests {
         assert!(why.contains("not kept on this page"), "{why}");
     }
 
+    /// The browser on a grid zone (spec 4.7.4 *The browser's lean grid
+    /// ride*; the user's logs of 2026-12-14: the page loaded all 42 graph
+    /// blocks of the Black Forest zone – 413 MB, a minute in Chrome, more
+    /// than three in Firefox – before it connected, its progress line at
+    /// "0.0 MB of 0.0 MB"): on a made-up signed grid of two blocks the
+    /// ride opens with the block around its start only, connects with the
+    /// tiles around the rider (not the zone's), its loading screen counts
+    /// the blocks, then the next block comes as the rider nears it and
+    /// the ride's road network grows – the same graph numbering and
+    /// fingerprint as the whole zone's, so a shared server would take it.
+    #[test]
+    fn a_grid_ride_connects_with_the_blocks_around_its_start_and_grows() {
+        use crate::world::{NativeGridDriver, WorldStream};
+        use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, VertexId};
+        use ocw_world::grid::files::{GridIndex, INDEX_FORMAT, grid_files};
+        use ocw_world::grid::root;
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        let now = ocw_server::unix_now_ms() / 1000;
+        let rk = RootKeyPair::from_seed("Lean grid test root", [71; 32]);
+        let cert = rk.certify(
+            "lean grid",
+            SigningKeyPair::public_key_of([72; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([72; 32], cert).unwrap();
+        // The strip on UTM kilometre lines: the block line at x = 2000; a
+        // spur in the second block.
+        let mut pkg = crate::world::tests::package();
+        pkg.routes.clear();
+        pkg.set_projection(Projection::Utm(UtmFrame {
+            zone: UtmZone::new(32, false).unwrap(),
+            easting0: 766_000.0,
+            northing0: 5_232_000.0,
+        }));
+        let mut g = (**pkg.graph.as_ref().unwrap()).clone();
+        g.vertices.push([4900.0, 1500.0]);
+        g.edges.push(Edge {
+            id: EdgeId(8),
+            from: VertexId(1),
+            to: VertexId(2),
+            points: vec![[4900.0, 500.0], [4900.0, 1500.0]],
+            class: RoadClass::Tertiary,
+            name: Some("Bea-Weg".into()),
+            width_m: 5.0,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            osm_way: 2,
+            profile: Vec::new(),
+        });
+        let whole_fp = g.fingerprint();
+        pkg.graph = Some(std::sync::Arc::new(g));
+        let pkg = ocw_world::WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+        let (zone, files) = grid_files(&pkg).unwrap();
+        assert_eq!(zone.blocks.len(), 2);
+        let site_url = "https://grid.invalid/worlds/grid/2026.12.14/";
+        let mut site_files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(p, b)| (format!("{site_url}{p}"), b.clone()))
+            .collect();
+        let index = GridIndex {
+            format: INDEX_FORMAT,
+            version: "2026.12.14".into(),
+            source: pkg.name.clone(),
+            zones: vec![zone.clone()],
+        };
+        let built = root::build(Some(&index), None, "2026.12.14", now).unwrap();
+        for (p, b) in &built.files {
+            site_files.push((format!("{site_url}{p}"), b.clone()));
+        }
+        site_files.push((
+            format!("{site_url}{}", root::ROOT_FILE),
+            root::to_signed_json(&built.root, &key).into_bytes(),
+        ));
+        let site = || ocw_worldstore::stream::MemoryFetch::with(site_files.clone());
+        let opts = crate::world::WorldOptions {
+            trust_roots: vec![rk.public().public_key.0],
+            free_ride: true,
+            route: None,
+            near: Some([100.0, 500.0]),
+            residency: ocw_worldstore::stream::resident::Residency {
+                fetch_radius: 1,
+                keep_radius: 2,
+                budget_bytes: u64::MAX,
+            },
+            ..crate::world::WorldOptions::new(&format!("{site_url}root.json#32N"))
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig {
+                    world: Some(opts.clone()),
+                    bots: 0,
+                    power_w: 200.0,
+                    ..SessionConfig::default()
+                },
+            });
+        let shared = app.world().resource::<WorldStream>().shared.clone();
+        let store = std::sync::Arc::new(ocw_worldstore::stream::MemoryStore::default());
+        let driver = NativeGridDriver::open(site, store, &opts, false, &shared).unwrap();
+        // The loading screen counted the block it fetched.
+        {
+            let s = shared.lock().unwrap();
+            let b = s.progress.blocks.clone().expect("blocks counted");
+            assert_eq!((b.done, b.wanted.len(), b.zone_blocks), (1, 1, 2), "{b:?}");
+            assert!(b.done_bytes > 0 && b.done_bytes == b.wanted_bytes);
+            let lines = s.progress.lines().join("\n");
+            assert!(lines.contains(": map blocks 1 of 1, "), "{lines}");
+            assert!(lines.contains("(0 from cache)"), "{lines}");
+            assert!(!lines.contains("first tiles: 0 of 0"), "{lines}");
+            assert!(lines.contains("first tiles: after the roads"), "{lines}");
+        }
+        app.insert_resource(driver);
+        // Until the session is there (connected to its server).
+        let start = std::time::Instant::now();
+        while !app.world().contains_resource::<Session>() {
+            assert!(start.elapsed().as_secs() < 20, "the ride never started");
+            app.update();
+        }
+        {
+            let s = app.world().resource::<WorldStream>();
+            let r = s.resident.as_ref().unwrap();
+            assert!(
+                r.len() < r.tile_count() / 2,
+                "connected with {} of {} tiles",
+                r.len(),
+                r.tile_count()
+            );
+            assert!(r.is_resident(ocw_world::TileKey { x: 0, z: 0 }));
+            assert!(!r.is_resident(ocw_world::TileKey { x: 4, z: 1 }));
+            assert_eq!(s.lean_blocks(), Some((1, 2)), "only the start's block");
+            let net = s.road_network().unwrap();
+            assert_eq!(
+                net.fingerprint(),
+                whole_fp,
+                "the whole graph's, for the server"
+            );
+            assert_eq!(net.graph().edges.len(), 1, "the spur is in the other block");
+            let p = &s.shared.lock().unwrap().progress;
+            assert!(p.tiles_wanted > 0 && p.tiles_done >= p.tiles_wanted);
+        }
+        // The next block (within reach of the rider): fetched, checked,
+        // joined; the ride takes the grown network.
+        let start = std::time::Instant::now();
+        while app.world().resource::<WorldStream>().lean_blocks() != Some((2, 2)) {
+            assert!(start.elapsed().as_secs() < 20, "the next block never came");
+            app.update();
+        }
+        let s = app.world().resource::<WorldStream>();
+        let net = s.road_network().unwrap().clone();
+        assert_eq!(net.graph().edges.len(), 2);
+        assert_eq!(net.fingerprint(), whole_fp);
+        let session = &app.world().resource::<Session>().0;
+        assert_eq!(
+            session.client.free_network().map(|n| n.graph().edges.len()),
+            Some(2)
+        );
+        let crate::session::ServerLink::Local(server) = &session.server else {
+            panic!("the page's own server");
+        };
+        assert_eq!(
+            server
+                .server()
+                .session()
+                .network()
+                .map(|n| n.graph().edges.len()),
+            Some(2)
+        );
+    }
+
     fn run_for(app: &mut App, ms: u64) {
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_millis(ms) {

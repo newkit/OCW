@@ -205,8 +205,10 @@ pub struct RoadNetwork {
     pub keep_left: bool,
     /// Name of the world package the graph comes from (empty if none).
     pub package: String,
-    /// [`RoadGraph::fingerprint`] of the graph.
-    fingerprint: u64,
+    /// [`RoadGraph::fingerprint`] of the graph, made when first asked for
+    /// (it writes the whole graph: seconds for a large zone in the
+    /// browser).
+    graph_fingerprint: std::sync::OnceLock<u64>,
     /// The static obstacles of the world the graph belongs to (spec §14
     /// Phase 12 K3: trees, buildings, walls, barriers, railings, tunnel
     /// walls), if its package has any.
@@ -245,6 +247,10 @@ pub struct RoadNetwork {
     /// server's lean world load*: a game server riding a grid zone keeps
     /// only the tiles around its riders); `None`: every tile is there.
     tile_feed: Option<std::sync::Arc<dyn TileFeed>>,
+    /// The whole graph's numbering of a part of a grid zone's graph (spec
+    /// 4.7.4 *The browser's lean grid ride*): the network then names the
+    /// whole graph's fingerprint and speaks its vertex numbers on the wire.
+    numbering: Option<std::sync::Arc<crate::grid::part::WholeNumbering>>,
 }
 
 /// Loads the tiles of a world on demand for those who read them (spec
@@ -317,7 +323,6 @@ impl RoadNetwork {
             .enumerate()
             .map(|(i, e)| (e.id, i))
             .collect();
-        let fingerprint = graph.fingerprint();
         let junctions = std::sync::Arc::new(crate::junction::JunctionSet::new(&graph));
         Self {
             junctions,
@@ -327,7 +332,7 @@ impl RoadNetwork {
             by_id,
             keep_left: false,
             package: String::new(),
-            fingerprint,
+            graph_fingerprint: std::sync::OnceLock::new(),
             obstacles: None,
             road_feel: None,
             leaves: None,
@@ -339,6 +344,48 @@ impl RoadNetwork {
             closure_gates: Default::default(),
             cached_area: Default::default(),
             tile_feed: None,
+            numbering: None,
+        }
+    }
+
+    /// The same network as a part of a grid zone's whole graph (spec
+    /// 4.7.4 *The browser's lean grid ride*): its fingerprint is the whole
+    /// graph's (what Hello and Welcome compare) and the junctions of turn
+    /// intents are the whole graph's vertex numbers.
+    pub fn with_whole_numbering(
+        mut self,
+        numbering: Option<std::sync::Arc<crate::grid::part::WholeNumbering>>,
+    ) -> Self {
+        self.numbering = numbering;
+        self
+    }
+
+    /// The whole graph's numbering, if this is a part of a grid zone's.
+    pub fn whole_numbering(&self) -> Option<&std::sync::Arc<crate::grid::part::WholeNumbering>> {
+        self.numbering.as_ref()
+    }
+
+    /// Vertex `v` as the wire names it (the whole graph's number for a
+    /// part, else `v`).
+    pub fn wire_vertex(&self, v: VertexId) -> u32 {
+        self.numbering.as_ref().map_or(v.0, |n| n.wire_vertex(v))
+    }
+
+    /// The vertex the wire's number `w` names here (`None`: not in this
+    /// graph).
+    pub fn local_vertex(&self, w: u32) -> Option<VertexId> {
+        match &self.numbering {
+            Some(n) => n.local_vertex(w),
+            None => ((w as usize) < self.graph.vertices.len()).then_some(VertexId(w)),
+        }
+    }
+
+    /// The edge the wire's edge index `w` names here (live road events,
+    /// traffic; `None`: not in this graph).
+    pub fn local_edge(&self, w: u32) -> Option<usize> {
+        match &self.numbering {
+            Some(n) => n.local_edge(w),
+            None => ((w as usize) < self.graph.edges.len()).then_some(w as usize),
         }
     }
 
@@ -532,21 +579,28 @@ impl RoadNetwork {
         mut self,
         index: Option<std::sync::Arc<crate::junction::section::JunctionIndex>>,
     ) -> Self {
-        if let Some(index) = index.filter(|i| i.fits(&self.graph)) {
-            self.junctions = std::sync::Arc::new(crate::junction::JunctionSet::with_index(
-                &self.graph,
-                Some(index),
-            ));
+        let fits = |i: &crate::junction::section::JunctionIndex| {
+            i.vertex_count as usize == self.graph.vertices.len()
+                && i.fingerprint == self.graph_fingerprint()
+        };
+        if let Some(index) = index.filter(|i| fits(i)) {
+            // The set made with the network gets the rules (no second set,
+            // no second fingerprint of the graph).
+            match std::sync::Arc::get_mut(&mut self.junctions) {
+                Some(set) => set.set_fitting_index(index),
+                None => {
+                    self.junctions = std::sync::Arc::new(
+                        crate::junction::JunctionSet::with_fitting_index(&self.graph, index),
+                    )
+                }
+            }
         }
         self
     }
 
     /// [`Self::with_junction_index`] from a package's junction sections.
     pub fn with_package_junctions(self, pkg: &crate::package::WorldPackage) -> Self {
-        let index = pkg
-            .junctions
-            .as_ref()
-            .and_then(|j| j.index_for(&self.graph));
+        let index = pkg.junctions.as_ref().and_then(|j| j.index.clone());
         self.with_junction_index(index)
     }
 
@@ -558,8 +612,20 @@ impl RoadNetwork {
 
     /// Fingerprint of the road graph (spec §6.5: client and server must use
     /// the same package).
+    /// A part of a grid zone's graph names the whole graph's
+    /// ([`Self::with_whole_numbering`]).
     pub fn fingerprint(&self) -> u64 {
-        self.fingerprint
+        match &self.numbering {
+            Some(n) => n.fingerprint,
+            None => self.graph_fingerprint(),
+        }
+    }
+
+    /// [`RoadGraph::fingerprint`] of this network's own graph (made once).
+    pub fn graph_fingerprint(&self) -> u64 {
+        *self
+            .graph_fingerprint
+            .get_or_init(|| self.graph.fingerprint())
     }
 
     pub fn graph(&self) -> &RoadGraph {

@@ -543,6 +543,18 @@ impl RidePath {
         &self.net
     }
 
+    /// The same path on `net`, a network grown from this one's by
+    /// appending (a lean grid ride's next blocks, spec 4.7.4 *The
+    /// browser's lean grid ride*): every edge index of the path names the
+    /// same edge there, so the steps and their geometry are kept.
+    pub fn rebased(&self, net: Arc<RoadNetwork>) -> Self {
+        debug_assert!(net.graph().edges.len() >= self.net.graph().edges.len());
+        Self {
+            net,
+            ..self.clone()
+        }
+    }
+
     /// Index of the oldest step kept.
     pub fn first_index(&self) -> u64 {
         self.first_index

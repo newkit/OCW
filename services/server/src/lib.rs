@@ -1058,6 +1058,13 @@ impl GameServer {
         &self.session
     }
 
+    /// The free ride's network grown by a lean grid ride's next blocks
+    /// ([`Session::grow_network`], spec 4.7.4 *The browser's lean grid
+    /// ride*).
+    pub fn grow_network(&mut self, net: std::sync::Arc<ocw_world::RoadNetwork>) -> bool {
+        self.session.grow_network(net)
+    }
+
     /// The session, changeable: for tests that pin a field of bots.
     #[doc(hidden)]
     pub fn session_mut_for_tests(&mut self) -> &mut Session {
@@ -3386,7 +3393,9 @@ impl GameServer {
             return;
         };
         let choice = ocw_protocol::turn_choice(turn, net);
-        let junction = ocw_world::graph::VertexId(turn.junction_id);
+        let Some(junction) = ocw_protocol::turn_junction(turn, net) else {
+            return;
+        };
         if self.session.set_turn(rider, turn.seq, junction, choice) && turn.chosen_at_cm > 0 {
             self.session.relock_turn(
                 rider,

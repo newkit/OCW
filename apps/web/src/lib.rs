@@ -276,6 +276,16 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             ("world", _) => {}
             ("route", Some(w)) if !value.trim().is_empty() => w.route = Some(value.trim().into()),
             ("free", Some(w)) => w.free_ride = value != "0",
+            // Where the ride starts (package metres `X,Z`; the join info's
+            // `world_start`): a grid zone's graph blocks around it are
+            // loaded, not the zone's (spec 4.7.4 *The browser's lean grid
+            // ride*).
+            ("near", Some(w)) => match world::parse_near(value) {
+                Some(p) => w.near = Some(p),
+                None => bad(),
+            },
+            // `lean=0`: the whole zone's graph as before (A/B).
+            ("lean", Some(w)) => w.lean = value != "0",
             ("tiles", Some(w)) => match value.parse::<i32>() {
                 Ok(r @ 1..=8) => {
                     w.residency.fetch_radius = r;

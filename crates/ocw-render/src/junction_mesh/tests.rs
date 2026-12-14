@@ -780,6 +780,97 @@ fn stored_junctions_and_strip_edges_shape_the_same_tiles() {
     }
 }
 
+/// The user's log of 2026-12-14 (the browser on a grid zone at 4 fps):
+/// each arrived tile brings its strip edges, which made the package's
+/// junction data a new `Arc` – and the renderer rebuilt the whole zone's
+/// junctions for every tile. The versions of a streamed package on the
+/// same graph and rules now share one `PackageJunctions`; the new tiles'
+/// strip edges are added to it.
+#[test]
+fn a_streamed_packages_new_tiles_do_not_rebuild_its_junctions() {
+    use ocw_world::junction::section::{FLAG_SETTLED, JunctionData, JunctionIndex, strip_edges_of};
+    let g = crossing([0.05, -0.04, 0.10, 0.0]);
+    let all: Vec<_> = tiles(&g)
+        .into_iter()
+        .map(|(key, roads)| {
+            (
+                key,
+                ocw_world::package::Tile {
+                    key,
+                    heights: vec![0.0; 4],
+                    roads,
+                },
+            )
+        })
+        .collect();
+    assert!(all.len() >= 2, "the fixture spans tiles");
+    let graph: Arc<RoadGraph> = Arc::new(g.clone());
+    let mut pkg = WorldPackage {
+        name: "Fixture".into(),
+        origin: (47.0, 9.0),
+        tile_size_m: SIZE as f32,
+        samples: 2,
+        tiles: all.iter().cloned().collect(),
+        graph: Some(graph.clone()),
+        landuse: None,
+        buildings: None,
+        bridges: None,
+        routes: vec![],
+        region: None,
+        time_zone: None,
+        look: Default::default(),
+        obstacles: None,
+        places: None,
+        junctions: None,
+        traffic: None,
+        aero: None,
+        projection: None,
+    };
+    let every = strip_edges_of(&pkg, &g);
+    let index = Arc::new(JunctionIndex::of_set(
+        &g,
+        &JunctionSet::new(&g),
+        FLAG_SETTLED,
+    ));
+    let (first_key, _) = all[0].clone();
+    let with_tiles = |keys: &[ocw_world::TileKey]| {
+        let mut s = every.clone();
+        s.tiles.retain(|k, _| keys.contains(k));
+        Arc::new(JunctionData {
+            index: Some(index.clone()),
+            strip_edges: Some(s),
+            mini_roundabouts: None,
+        })
+    };
+    // The first version: one tile's strip edges.
+    pkg.junctions = Some(with_tiles(&[first_key]));
+    let v1 = Arc::new(pkg.clone());
+    let a = package_junctions(&v1).expect("junctions");
+    // The next version: every tile's (a new JunctionData, same rules).
+    let keys: Vec<_> = all.iter().map(|(k, _)| *k).collect();
+    pkg.junctions = Some(with_tiles(&keys));
+    let v2 = Arc::new(pkg.clone());
+    let b = package_junctions(&v2).expect("junctions");
+    assert!(Arc::ptr_eq(&a, &b), "not rebuilt for the new tiles");
+    let plain = PackageJunctions::new(&v2).unwrap();
+    for (key, t) in &v2.tiles {
+        assert_eq!(
+            b.strip_edges(&g, *key, &t.roads),
+            plain.strip_edges(&g, *key, &t.roads)
+        );
+    }
+    // New rules (a lean ride's next graph blocks): built again.
+    pkg.junctions = Some(Arc::new(JunctionData {
+        index: Some(Arc::new((*index).clone())),
+        strip_edges: Some(every.clone()),
+        mini_roundabouts: None,
+    }));
+    let v3 = Arc::new(pkg);
+    let c = package_junctions(&v3).expect("junctions");
+    assert!(!Arc::ptr_eq(&a, &c));
+    drop((v1, v2, graph));
+}
+
 /// J3: a mini-roundabout (section `JMRB`) gets a disc on its junction
 /// surface: an overlay of the disc code round the vertex, at the patch's
 /// drawn heights (lifted as the other overlays), its radius from the

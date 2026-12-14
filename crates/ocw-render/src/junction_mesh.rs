@@ -42,8 +42,14 @@ pub struct PackageJunctions {
     pub set: JunctionSet,
     tile_edges: HashMap<TileKey, Vec<u32>>,
     /// The edge of every strip (section `RDGE`), if the package has it for
-    /// its graph: no geometric matching then.
-    strip_edges: Option<StripEdges>,
+    /// its graph: no geometric matching then. A streamed package's tiles
+    /// bring theirs as they come (spec 4.7.4 Q11 (a)): added here by
+    /// [`package_junctions`] for the same graph, never a rebuild (the
+    /// user's log of 2026-12-14: every arrived tile rebuilt the whole
+    /// zone's junctions, the browser at 4 fps).
+    strip_edges: std::sync::RwLock<Option<StripEdges>>,
+    /// The graph's fingerprint the strip edges must have (computed once).
+    graph_fingerprint: std::sync::OnceLock<u64>,
     /// The package's profiles are reconciled with the junction surfaces
     /// and its terrain is settled under them (section `JNCT`, J2): the
     /// renderer leaves the terrain as it is.
@@ -66,10 +72,20 @@ impl PackageJunctions {
         let g = pkg.graph.as_ref()?;
         let mut pj = Self::of_graph(g, f64::from(pkg.tile_size_m));
         if let Some(j) = &pkg.junctions {
-            let index = j.index_for(g);
+            // The graph's fingerprint once (it serialises the graph).
+            let fp = g.fingerprint();
+            let _ = pj.graph_fingerprint.set(fp);
+            let index = j
+                .index
+                .clone()
+                .filter(|i| i.vertex_count as usize == g.vertices.len() && i.fingerprint == fp);
             pj.settled = index.as_ref().is_some_and(|i| i.settled());
             pj.set = JunctionSet::with_index(g, index);
-            pj.strip_edges = j.strip_edges_for(g).cloned();
+            *pj.strip_edges.get_mut().unwrap_or_else(|e| e.into_inner()) = j
+                .strip_edges
+                .as_ref()
+                .filter(|s| s.fingerprint == fp)
+                .cloned();
             pj.mini_roundabouts = j
                 .mini_roundabouts_for(g)
                 .map(|m| m.vertices.clone())
@@ -144,7 +160,8 @@ impl PackageJunctions {
         Self {
             set,
             tile_edges: ocw_world::junction::section::tile_edges(g, size),
-            strip_edges: None,
+            strip_edges: std::sync::RwLock::new(None),
+            graph_fingerprint: std::sync::OnceLock::new(),
             settled: false,
             mini_roundabouts: Vec::new(),
             bands,
@@ -166,11 +183,14 @@ impl PackageJunctions {
         key: TileKey,
         strips: &[RoadStrip],
     ) -> Vec<Option<usize>> {
-        match self
+        let stored = self
             .strip_edges
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.tile(key, strips.len()))
-        {
+            .map(<[u32]>::to_vec);
+        match stored {
             Some(stored) => stored
                 .iter()
                 .map(|&e| (e != NO_EDGE && (e as usize) < g.edges.len()).then_some(e as usize))
@@ -178,31 +198,77 @@ impl PackageJunctions {
             None => match_strips(g, self.tile_edges(key), strips),
         }
     }
+
+    /// Adds the strip edges of `pkg`'s tiles this one does not have
+    /// (a streamed package's new tiles on the same graph; an edge of a
+    /// tile never changes while the graph is the same).
+    fn add_strip_edges(&self, g: &RoadGraph, pkg: &WorldPackage) {
+        let Some(new) = pkg.junctions.as_ref().and_then(|j| j.strip_edges.as_ref()) else {
+            return;
+        };
+        let fp = *self.graph_fingerprint.get_or_init(|| g.fingerprint());
+        if new.fingerprint != fp {
+            return;
+        }
+        let missing = {
+            let have = self.strip_edges.read().unwrap_or_else(|e| e.into_inner());
+            match have.as_ref() {
+                Some(h) => new.tiles.keys().any(|k| !h.tiles.contains_key(k)),
+                None => !new.tiles.is_empty(),
+            }
+        };
+        if !missing {
+            return;
+        }
+        let mut have = self.strip_edges.write().unwrap_or_else(|e| e.into_inner());
+        let h = have.get_or_insert_with(|| StripEdges {
+            fingerprint: fp,
+            tiles: Default::default(),
+        });
+        for (k, v) in &new.tiles {
+            h.tiles.entry(*k).or_insert_with(|| v.clone());
+        }
+    }
 }
 /// What a package's junctions are made of: its road graph, its stored
-/// junctions (sections `JNCT` / `RDGE`) and its tile size. The versions of
-/// a streamed package share the graph (spec §14 Phase 10 B2), so they
-/// share their junctions too.
+/// junction rules (section `JNCT`) and its tile size. The versions of a
+/// streamed package share the graph and the rules (spec §14 Phase 10 B2),
+/// so they share their junctions too; their tiles' strip edges (`RDGE`,
+/// which change with every arrived tile) are added to them
+/// ([`PackageJunctions::add_strip_edges`]).
 struct CacheEntry {
     graph: Weak<RoadGraph>,
-    stored: Option<Weak<ocw_world::junction::section::JunctionData>>,
+    index: Option<Weak<ocw_world::junction::section::JunctionIndex>>,
+    mini_roundabouts: usize,
     tile_size_m: f32,
     junctions: Option<Arc<PackageJunctions>>,
 }
 
+fn stored_index(pkg: &WorldPackage) -> Option<&Arc<ocw_world::junction::section::JunctionIndex>> {
+    pkg.junctions.as_ref().and_then(|j| j.index.as_ref())
+}
+
+fn mini_count(pkg: &WorldPackage) -> usize {
+    pkg.junctions
+        .as_ref()
+        .and_then(|j| j.mini_roundabouts.as_ref())
+        .map_or(0, |m| m.vertices.len())
+}
+
 impl CacheEntry {
     fn live(&self) -> bool {
-        self.graph.strong_count() > 0 && self.stored.as_ref().is_none_or(|s| s.strong_count() > 0)
+        self.graph.strong_count() > 0 && self.index.as_ref().is_none_or(|s| s.strong_count() > 0)
     }
 
     fn is_for(&self, graph: &Arc<RoadGraph>, pkg: &WorldPackage) -> bool {
-        let stored = match (&self.stored, &pkg.junctions) {
+        let index = match (&self.index, stored_index(pkg)) {
             (None, None) => true,
             (Some(w), Some(j)) => std::ptr::eq(w.as_ptr(), Arc::as_ptr(j)),
             _ => false,
         };
         std::ptr::eq(self.graph.as_ptr(), Arc::as_ptr(graph))
-            && stored
+            && index
+            && self.mini_roundabouts == mini_count(pkg)
             && self.tile_size_m == pkg.tile_size_m
     }
 }
@@ -222,12 +288,16 @@ pub fn package_junctions(pkg: &Arc<WorldPackage>) -> Option<Arc<PackageJunctions
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache.retain(CacheEntry::live);
     if let Some(e) = cache.iter().find(|e| e.is_for(graph, pkg)) {
+        if let Some(j) = &e.junctions {
+            j.add_strip_edges(graph, pkg);
+        }
         return e.junctions.clone();
     }
     let j = PackageJunctions::new(pkg).map(Arc::new);
     cache.push(CacheEntry {
         graph: Arc::downgrade(graph),
-        stored: pkg.junctions.as_ref().map(Arc::downgrade),
+        index: stored_index(pkg).map(Arc::downgrade),
+        mini_roundabouts: mini_count(pkg),
         tile_size_m: pkg.tile_size_m,
         junctions: j.clone(),
     });

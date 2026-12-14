@@ -77,22 +77,44 @@ impl MemoryGuard {
         Some(step)
     }
 
-    /// The residency after `step` (never more than before).
+    /// The residency after `step` (never more than before). Its floor
+    /// (the user's log of 2026-12-14: "0 of 8199 tiles resident … 41
+    /// loaded, 41 dropped" after the last step): the tiles under and
+    /// around the rider (the fetch ring) always stay
+    /// ([`Residency::plan_ahead`] never drops them, whatever the budget),
+    /// and one ring beyond them is kept, so a tile that arrives just
+    /// after the rider crossed into the next one is not dropped at once.
     pub fn residency(step: GuardStep, now: Residency) -> Residency {
         let (fetch, keep, budget) = match step {
-            GuardStep::Shrink => (1, 1, 16 << 20),
-            GuardStep::Least => (1, 1, 8 << 20),
+            GuardStep::Shrink => (1, 2, 24 << 20),
+            GuardStep::Least => (1, 2, GUARD_FLOOR_BYTES),
         };
+        let fetch = now.fetch_radius.min(fetch);
         Residency {
-            fetch_radius: now.fetch_radius.min(fetch),
-            keep_radius: now.keep_radius.min(keep).max(now.fetch_radius.min(fetch)),
+            fetch_radius: fetch,
+            keep_radius: now.keep_radius.min(keep).max(fetch),
             budget_bytes: now.budget_bytes.min(budget),
         }
+    }
+
+    /// What the guard counts: the bytes the app holds now – the live heap
+    /// (`crate::heap::live`; the wasm memory only where the heap is not
+    /// counted) and the GPU's meshes and textures. The wasm memory never
+    /// shrinks: a load that once took 1.6 GB (the whole grid zone, the
+    /// user's log of 2026-12-14) kept it over the budget for the rest of
+    /// the ride, and the guard dropped every tile it could.
+    pub fn used(live_heap: u64, wasm: Option<u64>, gpu: u64) -> Option<u64> {
+        let held = if live_heap > 0 { Some(live_heap) } else { wasm };
+        held.map(|h| h + gpu)
     }
 }
 
 /// How often the guard looks (s).
 const GUARD_INTERVAL_S: f64 = 2.0;
+
+/// The least tile budget the guard sets (bytes; the fetch ring stays
+/// over it anyway).
+pub const GUARD_FLOOR_BYTES: u64 = 16 << 20;
 
 /// [`MemoryMode::near_reach_m`] of the saver mode (m; the road ahead twice
 /// as far, `ocw_render::package::REACH_AHEAD`).
@@ -100,8 +122,8 @@ pub const SAVER_REACH_M: f64 = 300.0;
 /// … of the minimal mode and after the guard's last step (m).
 pub const MINIMAL_REACH_M: f64 = 200.0;
 
-/// The guard's system: every [`GUARD_INTERVAL_S`] the wasm memory and the
-/// GPU sums against the budget.
+/// The guard's system: every [`GUARD_INTERVAL_S`] the live heap and the
+/// GPU sums against the budget ([`MemoryGuard::used`]).
 pub fn guard_memory(world: &mut World) {
     let now = world.resource::<Time>().elapsed_secs_f64();
     let Some(mut guard) = world.get_resource::<MemoryGuard>().copied() else {
@@ -112,11 +134,14 @@ pub fn guard_memory(world: &mut World) {
         return;
     }
     world.insert_resource(GuardClock(now));
-    let Some(wasm) = crate::wasm_memory_bytes() else {
+    let g = crate::gpu_memory::GpuMemory::now();
+    let Some(used) = MemoryGuard::used(
+        crate::heap::live(),
+        crate::wasm_memory_bytes(),
+        g.slab_bytes.max(g.mesh_bytes) + g.image_bytes,
+    ) else {
         return;
     };
-    let g = crate::gpu_memory::GpuMemory::now();
-    let used = wasm + g.slab_bytes.max(g.mesh_bytes) + g.image_bytes;
     let Some(step) = guard.check(used) else {
         return;
     };
@@ -425,7 +450,7 @@ mod tests {
         let r = MemoryGuard::residency(GuardStep::Shrink, page);
         assert_eq!(
             (r.fetch_radius, r.keep_radius, r.budget_bytes),
-            (1, 1, 16 << 20)
+            (1, 2, 24 << 20)
         );
         let small = Residency {
             fetch_radius: 1,
@@ -433,6 +458,83 @@ mod tests {
             budget_bytes: 4 << 20,
         };
         assert_eq!(MemoryGuard::residency(GuardStep::Least, small), small);
+    }
+
+    /// The user's log of 2026-12-14 (Firefox, `memory=saver`): the wasm
+    /// memory had grown to 1.6 GB while the whole zone loaded and never
+    /// shrinks, so the guard took its last step and the world dropped
+    /// every tile ("0 of 8199 tiles resident"). It counts the live heap
+    /// now, and at its last step with the smallest budget the tiles under
+    /// and around the rider stay, the ring beyond them too while it fits.
+    #[test]
+    fn the_guard_at_a_low_budget_keeps_the_riders_tiles() {
+        use ocw_world::package::TileKey;
+        use std::collections::{BTreeMap, BTreeSet};
+        // The live heap, not the wasm memory that never shrinks.
+        assert_eq!(
+            MemoryGuard::used(300 << 20, Some(1691 << 20), 20 << 20),
+            Some(320 << 20)
+        );
+        assert_eq!(MemoryGuard::used(0, Some(200 << 20), 0), Some(200 << 20));
+        assert_eq!(MemoryGuard::used(0, None, 5), None);
+        let mut g = MemoryGuard::for_mode(MemoryMode::Saver).expect("saver");
+        assert_eq!(
+            g.check(320 << 20),
+            None,
+            "a held 320 MB is under 85 % of 400"
+        );
+        // The last step from the saver mode's residency.
+        let page = MemoryMode::Saver.residency(Residency::default());
+        let least = MemoryGuard::residency(GuardStep::Least, page);
+        assert_eq!((least.fetch_radius, least.keep_radius), (1, 2));
+        assert_eq!(least.budget_bytes, GUARD_FLOOR_BYTES);
+        // 7 × 7 tiles of 3 MB each resident (a grid tile with its
+        // details), the rider in the middle.
+        let available: BTreeMap<TileKey, ()> = (-3..=3)
+            .flat_map(|x| (-3..=3).map(move |z| (TileKey { x, z }, ())))
+            .collect();
+        let resident: BTreeMap<TileKey, u64> = available.keys().map(|k| (*k, 3 << 20)).collect();
+        let centre = TileKey { x: 0, z: 0 };
+        let plan = least.plan_ahead(
+            &available,
+            &resident,
+            &BTreeSet::new(),
+            centre,
+            &[],
+            3 << 20,
+        );
+        let kept: BTreeSet<TileKey> = resident
+            .keys()
+            .filter(|k| !plan.drop.contains(k))
+            .copied()
+            .collect();
+        for x in -1..=1 {
+            for z in -1..=1 {
+                assert!(
+                    kept.contains(&TileKey { x, z }),
+                    "the rider's tile {x},{z} stays"
+                );
+            }
+        }
+        assert!(plan.fetch.is_empty());
+        // Only what is beyond went (the ring beyond as far as the budget
+        // lets it, the farther ones all).
+        assert!(kept.iter().all(|k| k.ring(centre) <= 2), "{kept:?}");
+        assert!(kept.len() >= 9);
+        // Even a budget of one byte keeps the rider's ring.
+        let none = Residency {
+            budget_bytes: 1,
+            ..least
+        };
+        let plan = none.plan_ahead(
+            &available,
+            &resident,
+            &BTreeSet::new(),
+            centre,
+            &[],
+            3 << 20,
+        );
+        assert_eq!(resident.len() - plan.drop.len(), 9);
     }
 
     #[test]

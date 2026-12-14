@@ -2438,6 +2438,55 @@ impl StreamedPackage {
         self.edge_ids = None;
     }
 
+    /// Takes a graph block's road network parts out of its package – the
+    /// graph, the stored junction rules (returned) and the road traffic's
+    /// rules (dropped: a lean grid ride runs no traffic) – so the rest
+    /// (places, tunnels, regions …) can be absorbed into a part's base
+    /// (spec 4.7.4 *The browser's lean grid ride*,
+    /// [`crate::grid::part::GraphPart`]).
+    pub fn take_road_parts(&mut self) -> Option<Arc<crate::junction::section::JunctionData>> {
+        self.base.graph = None;
+        self.base.traffic = None;
+        self.edge_ids = None;
+        self.base.junctions.take()
+    }
+
+    /// The base's graph replaced by a grid part's (`fingerprint`: its
+    /// [`RoadGraph::fingerprint`]) with its remapped junction rules: the
+    /// strip edges of the tiles already here are kept – a part grows by
+    /// appending, so their edge indices stay right – and named for the
+    /// new graph.
+    pub fn set_part_graph(
+        &mut self,
+        graph: Arc<RoadGraph>,
+        fingerprint: u64,
+        junctions: Option<crate::junction::section::JunctionData>,
+    ) {
+        let strips = self
+            .base
+            .junctions
+            .as_ref()
+            .and_then(|j| j.strip_edges.clone())
+            .map(|mut s| {
+                s.fingerprint = fingerprint;
+                s
+            });
+        let mut j = junctions.unwrap_or_default();
+        j.strip_edges = strips;
+        let empty = j.index.is_none() && j.strip_edges.is_none() && j.mini_roundabouts.is_none();
+        self.base.junctions = (!empty).then(|| Arc::new(j));
+        self.edge_ids = Some(Arc::new((
+            fingerprint,
+            graph
+                .edges
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.id.0, i as u32))
+                .collect(),
+        )));
+        self.base.graph = Some(graph);
+    }
+
     /// Whether each tile chunk carries the tile's own details after its
     /// record (spec 4.7.4 Q11 (a): a grid zone whose blocks hold only the
     /// road network).

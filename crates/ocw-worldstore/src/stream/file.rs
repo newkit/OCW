@@ -1334,11 +1334,14 @@ pub fn open_http(
 /// `expect_root`: the root manifest's SHA-256 the ride must have (the
 /// session's version, spec 4.7.4 *One world version per ride*): another
 /// root is refused before any block or tile is read.
+/// `on_block`: the graph blocks' progress (`BlockProgress::line`, the
+/// loading screen's line of both apps), after each block.
 pub fn open_grid_http(
     spec: &str,
     opts: HttpOpen,
     params: OpenParams,
     expect_root: Option<ocw_world::manifest::Sha256Hash>,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
 ) -> Result<OpenedPackage, String> {
     let started = std::time::Instant::now();
     let inner = MetaHttp {
@@ -1358,6 +1361,7 @@ pub fn open_grid_http(
         &index,
         Some(&keep),
         expect_root,
+        on_block,
     ))?;
     let zone = opened.zone.clone();
     let world_id = opened.world_id();

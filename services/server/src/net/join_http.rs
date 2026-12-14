@@ -72,6 +72,13 @@ pub struct JoinInfo {
     /// option, as by every older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_manifest: Option<String>,
+    /// Where the session's riders start, in the world's metres (x, z,
+    /// rounded): a browser riding a grid zone loads the graph blocks
+    /// around it first instead of the whole zone (spec 4.7.4 *The
+    /// browser's lean grid ride*). Left out for a test route, as by every
+    /// older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_start: Option<[i64; 2]>,
     /// The route ridden (none: a free ride); a test route's name without a
     /// world.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -501,6 +508,7 @@ mod tests {
             world_sha256: Some("cc".repeat(32)),
             world_grid_version: None,
             world_manifest: None,
+            world_start: None,
             route: None,
             query: String::new(),
             join: Some(format!(
@@ -559,6 +567,20 @@ mod tests {
 
     /// `world_manifest` is in the join info and in a room's entry when
     /// set, and absent otherwise.
+    /// Spec 4.7.4 *The browser's lean grid ride*: the join info names
+    /// where the session starts (package metres), so a browser loads the
+    /// graph blocks around it; an older page ignores it, and without it
+    /// (a package world, or nothing set) it is left out.
+    #[test]
+    fn the_world_start_is_named_when_set() {
+        let none = serde_json::to_string(&info()).unwrap();
+        assert!(!none.contains("world_start"), "{none}");
+        let mut i = info();
+        i.world_start = Some([-12_345, 6_789]);
+        let v: serde_json::Value = serde_json::to_value(&i).unwrap();
+        assert_eq!(v["world_start"], serde_json::json!([-12_345, 6_789]));
+    }
+
     #[test]
     fn world_manifest_is_left_out_unless_set() {
         let none = serde_json::to_string(&info()).unwrap();

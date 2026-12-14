@@ -924,7 +924,7 @@ fn finish_room_loads(
                 server.set_air_fetcher(ocw_server::live_air::http::default_fetcher());
                 server.set_road_fetcher(ocw_server::live_road::http::default_fetcher());
                 done.push(Room {
-                    world: JoinWorld::of(&change),
+                    world: JoinWorld::of(&change).starting_at(&server),
                     spec,
                     server,
                     took: Duration::ZERO,
@@ -1074,6 +1074,9 @@ pub fn run(args: &Args, extras: Extras) {
         ownership,
     };
     let mut server = GameServer::new(course, base_config.clone());
+    if join_world.id.is_some() {
+        join_world = join_world.starting_at(&server);
+    }
     // A grid world: the version, root and blocks every Welcome names
     // (spec 4.7.4 S-3c).
     server.set_world_grid(ridden.as_ref().and_then(|r| r.change.grid.clone()));
@@ -1152,7 +1155,7 @@ pub fn run(args: &Args, extras: Extras) {
             &mut ridden,
         );
         if let Some(change) = &switched {
-            join_world = JoinWorld::of(change);
+            join_world = JoinWorld::of(change).starting_at(&server);
         }
         let mut join_changed = switched.is_some();
         if let Some(n) = &mut net
@@ -1678,6 +1681,9 @@ pub struct JoinWorld {
     pub route: Option<String>,
     /// A grid world's version (spec 4.7.4 S-3c).
     pub grid_version: Option<String>,
+    /// Where its riders start (metres x, z; the join info's
+    /// `world_start`, spec 4.7.4 *The browser's lean grid ride*).
+    pub start: Option<[i64; 2]>,
 }
 
 impl JoinWorld {
@@ -1695,7 +1701,17 @@ impl JoinWorld {
             }),
             route: (!change.route.is_empty()).then(|| change.route.clone()),
             grid_version: change.grid.as_ref().map(|g| g.version.clone()),
+            start: None,
         }
+    }
+
+    /// The same with the start place of `server`'s session.
+    pub fn starting_at(mut self, server: &GameServer) -> Self {
+        self.start = server
+            .session()
+            .start_place()
+            .map(|p| [p[0].round() as i64, p[1].round() as i64]);
+        self
     }
 }
 
@@ -1817,6 +1833,7 @@ fn join_info(
         world_sha256: world.sha256.clone(),
         world_grid_version: world.grid_version.clone(),
         world_manifest: manifest_url(args.world_manifest_url.as_deref(), world, room.is_some()),
+        world_start: world.start,
         route: world.route.clone(),
         query: String::new(),
         join: public_join_link(
