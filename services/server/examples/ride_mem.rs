@@ -41,8 +41,15 @@ fn main() {
             ocw_worldstore::WorldCache::new(ocw_worldstore::WorldCache::default_root()),
         )
     };
+    let t0 = std::time::Instant::now();
     let (course, _, _) =
         ocw_server::worlds::load_course_at(&pkg, None, &opts, true, 1).expect("load");
+    // A grid zone loads lean unless OCW_GRID_FULL_LOAD=1 (spec 4.7.4).
+    println!(
+        "loaded in {:.1} s: RSS {} MB",
+        t0.elapsed().as_secs_f64(),
+        rss_mb()
+    );
     let net = match &course {
         ocw_server::Course::FreeRide { net, .. } => Some(net.clone()),
         _ => None,
@@ -85,10 +92,13 @@ fn main() {
         }
         if s % 60 == 0 {
             println!(
-                "t {} min: RSS {} MB, edge geometry made {}",
+                "t {} min: RSS {} MB, edge geometry made {}, tiles resident {}",
                 s / 60,
                 rss_mb(),
-                net.as_ref().map_or(0, |n| n.geometry_made())
+                net.as_ref().map_or(0, |n| n.geometry_made()),
+                net.as_ref()
+                    .and_then(|n| n.tile_feed())
+                    .map_or_else(|| "all".to_string(), |f| f.resident().len().to_string())
             );
         }
     }

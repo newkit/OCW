@@ -1630,8 +1630,27 @@ impl GameServer {
         });
     }
 
+    /// Makes the world's tiles near every rider resident and drops the
+    /// others, when the course's world loads its tiles on demand (spec
+    /// 4.7.4 *The server's lean world load*: a grid zone); nothing else.
+    pub fn feed_tiles(&self) {
+        if let Some(feed) = self.session.network().and_then(|n| n.tile_feed()) {
+            feed.around(&self.session.places());
+        }
+    }
+
     /// Handles one encoded client message. Returns encoded replies for this connection.
     pub fn handle(&mut self, conn: ConnectionId, bytes: &[u8]) -> Vec<Vec<u8>> {
+        let riders = self.session.rider_count();
+        let out = self.handle_message(conn, bytes);
+        // A rider who joined (or left) has the tiles round them at once.
+        if self.session.rider_count() != riders {
+            self.feed_tiles();
+        }
+        out
+    }
+
+    fn handle_message(&mut self, conn: ConnectionId, bytes: &[u8]) -> Vec<Vec<u8>> {
         let msg = match decode_client(bytes) {
             Ok(m) => m,
             Err(e) => {
@@ -3026,6 +3045,9 @@ impl GameServer {
         let t0 = self.session_time_s();
         let physics = self.weather_physics_at(t0);
         self.session.set_weather(Some(physics));
+        // A lean world (spec 4.7.4 *The server's lean world load*): the
+        // tiles near every rider are there before anyone moves.
+        self.feed_tiles();
         // The season of the wet leaves on the road (spec 4.6.2 Q6): only
         // where the world has a leaf map.
         if self.session.has_leaf_map() {

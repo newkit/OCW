@@ -143,13 +143,28 @@ pub enum CourseRoute<'a> {
     Edges(&'a v1::RouteEdges),
 }
 
-/// [`load_course_at`] for any [`CourseRoute`].
+/// [`load_course_at`] for any [`CourseRoute`]; a grid zone loaded lean
+/// unless `OCW_GRID_FULL_LOAD=1` ([`grid_full_load`]).
 pub fn load_course_route(
     spec: &str,
     route: CourseRoute<'_>,
     opts: &LoadOptions,
     neighbours: bool,
     seed: u64,
+) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
+    load_course_as(spec, route, opts, neighbours, seed, !grid_full_load())
+}
+
+/// [`load_course_route`] with a grid zone loaded lean (`lean`, spec 4.7.4
+/// *The server's lean world load*) or whole; a package is always loaded
+/// whole.
+pub fn load_course_as(
+    spec: &str,
+    route: CourseRoute<'_>,
+    opts: &LoadOptions,
+    neighbours: bool,
+    seed: u64,
+    lean: bool,
 ) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
     // A sent edge list's form first (nothing is loaded for a bad one).
     let sent = match route {
@@ -168,16 +183,33 @@ pub fn load_course_route(
         };
         return Ok((course, change, file.geo_projection()));
     }
-    let world = load_world(spec, opts).map_err(|e| match e {
+    let fail = |e: ocw_worldstore::LoadError| match e {
         // A rider's own world whose key this server was not given (spec
         // §4.7 *User keys*): the operator decides, never a client.
-        ocw_worldstore::LoadError::Verify(_, ocw_world::manifest::VerifyError::UntrustedKey(id)) => {
+        ocw_worldstore::LoadError::Verify(
+            _,
+            ocw_world::manifest::VerifyError::UntrustedKey(id),
+        ) => {
             format!(
                 "this server does not trust the user key that signed it (key {id}); its operator can trust it with `ocw-server --trust-key` (spec §4.7)"
             )
         }
         e => e.to_string(),
-    })?;
+    };
+    // A grid zone is loaded lean (spec 4.7.4 *The server's lean world
+    // load*): its graph blocks now, the tiles around the riders as they
+    // ride. A world package is loaded whole.
+    let (world, lean) = match lean_grid_spec(spec, lean) {
+        Some(g) => {
+            let (w, l) = ocw_worldstore::stream::lean::open_lean_grid(&g, opts).map_err(fail)?;
+            tracing::info!(
+                tiles = l.tile_count(),
+                "grid zone loaded lean: tiles read around the riders (spec 4.7.4)"
+            );
+            (w, Some(l))
+        }
+        None => (load_world(spec, opts).map_err(fail)?, None),
+    };
     tracing::info!(world = %world.describe(), "world package");
     let hood = ocw_worldstore::neighbourhood(&world, spec, opts, neighbours);
     for line in &hood.log {
@@ -188,70 +220,10 @@ pub fn load_course_route(
         .graph()
         .cloned()
         .ok_or("no road graph (rebuild it with world-builder package)")?;
-    // The home package's obstacles (spec §14 Phase 12 K3; neighbours'
-    // are not loaded on the server).
-    let obstacles =
-        ocw_world::obstacles::WorldObstacles::from_package(&world.package).map(Arc::new);
-    if let Some(o) = &obstacles {
-        tracing::info!(
-            tiles = o.tiles().count(),
-            lamps = o.lamp_count(),
-            mb = o.approx_bytes() as f64 / 1e6,
-            "world obstacles (spec §14 Phase 12 K3)"
-        );
-    }
-    // The damaged roads under the wheels (spec Phase 8 Q12).
-    let road_feel = Arc::new(ocw_world::road_feel::RoadFeelMap::from_package(
-        &world.package,
-    ));
-    tracing::info!(
-        strips = road_feel.strip_count(),
-        "damaged road strips felt in the ride (spec Phase 8 Q12)"
-    );
-    let road_feel = Some(road_feel);
-    // Where leaves lie on the roads (spec 4.6.2 Q6: wet leaves in the
-    // ride), from the home package's land use.
-    let leaves = ocw_world::leaves::LeafMap::from_package(&world.package);
-    tracing::info!(
-        tiles = leaves.len(),
-        mb = leaves.approx_bytes() as f64 / 1e6,
-        "leaves on the roads (spec 4.6.2 Q6)"
-    );
-    // The ground away from the roads (spec §14 Phase 13A: riding off the
-    // road after a unicorn landing), from the home package's tiles.
-    let ground = ocw_world::ground::GroundMap::from_package(&world.package);
-    tracing::info!(
-        tiles = ground.tile_count(),
-        mb = ground.approx_bytes() as f64 / 1e6,
-        "ground for riding off the road (spec §14 Phase 13A)"
-    );
-    // Off the road every drawn tree is an obstacle (spec 14 Phase 13 Q10
-    // (a)): the trunks are made on demand near the riders there from the
-    // home package's trees, baked per tile here (the trees' inputs would
-    // be hundreds of MB).
-    let woods = (ground.tile_count() > 0 && world.package.landuse.is_some())
-        .then(|| Arc::new(bake_woods(&world.package)));
-    if let Some(w) = &woods {
-        tracing::info!(
-            tiles = world.package.tiles.len(),
-            mb = w.baked_bytes() as f64 / 1e6,
-            "trees off the road as trunks made on demand (spec 14 Phase 13 Q10)"
-        );
-    }
-    let net = Arc::new(
-        RoadNetwork::new(graph)
-            .with_package_name(hood.set.name())
-            // The junction surfaces the world builder stored (spec 4.8.10
-            // W2): the server rides what the apps draw.
-            .with_package_junctions(&world.package)
-            .with_obstacles(obstacles)
-            .with_road_feel(road_feel)
-            .with_leaves(Some(Arc::new(leaves)))
-            .with_ground((ground.tile_count() > 0).then(|| Arc::new(ground)))
-            .with_woods(woods)
-            // The road traffic's rules (spec 18E T5): its `TRFC`.
-            .with_traffic_of(&world.package),
-    );
+    let net = Arc::new(match &lean {
+        Some(l) => lean_network(graph, hood.set.name(), l),
+        None => whole_network(graph, hood.set.name(), &world.package),
+    });
     let change = v1::WorldChange {
         package_id: world.identity.id.clone(),
         version: world.identity.version,
@@ -272,29 +244,160 @@ pub fn load_course_route(
     };
     let pkg = &world.package;
     let origin = pkg.projection();
-    if let Some((sent, _)) = &sent {
-        let plan = edges_plan(sent, &net, &change.name)?;
-        return Ok((
-            Course::RouteRide {
-                net,
-                plan: Arc::new(plan),
-            },
-            change,
-            origin,
-        ));
+    let sent = sent.as_ref().map(|(r, _)| r);
+    let course = course_on(pkg, net, route, sent, &change.name, seed)?;
+    prime_tiles(&course);
+    Ok((course, change, origin))
+}
+
+/// What `route` rides on `net` (`sent`: the edge list sent for it, `name`
+/// the world's name for messages).
+fn course_on(
+    pkg: &ocw_world::WorldPackage,
+    net: Arc<RoadNetwork>,
+    route: CourseRoute<'_>,
+    sent: Option<&ocw_world::GraphRoute>,
+    name: &str,
+    seed: u64,
+) -> Result<Course, String> {
+    if let Some(sent) = sent {
+        let plan = edges_plan(sent, &net, name)?;
+        return Ok(Course::RouteRide {
+            net,
+            plan: Arc::new(plan),
+        });
     }
-    if let CourseRoute::Package(name) = route {
-        let plan = route_plan(pkg, &net, name)?;
-        return Ok((
-            Course::RouteRide {
-                net,
-                plan: Arc::new(plan),
-            },
-            change,
-            origin,
-        ));
+    if let CourseRoute::Package(route) = route {
+        let plan = route_plan(pkg, &net, route)?;
+        return Ok(Course::RouteRide {
+            net,
+            plan: Arc::new(plan),
+        });
     }
-    Ok((free_ride_on(net, seed)?, change, origin))
+    free_ride_on(net, seed)
+}
+
+/// Whether the server loads grid zones whole (`OCW_GRID_FULL_LOAD=1`: for
+/// comparisons and measurements; spec 4.7.4 *The server's lean world
+/// load*) instead of lean.
+pub fn grid_full_load() -> bool {
+    std::env::var("OCW_GRID_FULL_LOAD").is_ok_and(|v| v == "1")
+}
+
+/// The grid zone `spec` names when it is to be loaded lean.
+fn lean_grid_spec(spec: &str, lean: bool) -> Option<ocw_worldstore::stream::file::GridSpec> {
+    ocw_worldstore::stream::file::grid_spec(spec).filter(|_| lean)
+}
+
+/// The tiles round the course's start read before anyone joins (a lean
+/// world, spec 4.7.4): the session's first paths and the riders placed
+/// at the start have them.
+pub fn prime_tiles(course: &Course) {
+    let (net, edge, offset_m) = match course {
+        Course::Route(_) => return,
+        Course::FreeRide { net, start } => (net, start.edge, start.offset_m),
+        Course::RouteRide { net, plan } => {
+            let (edge, offset_m, _) = plan.start();
+            (net, edge, offset_m)
+        }
+    };
+    if let Some(feed) = net.tile_feed() {
+        let p = net.geometry(edge).point_at(offset_m);
+        feed.around(&[[p[0], p[2]]]);
+    }
+}
+
+/// The network of a lean grid zone (spec 4.7.4 *The server's lean world
+/// load*): the base's junction surfaces and traffic rules, the per-tile
+/// maps filled around the riders by `lean` (its tile feed).
+fn lean_network(
+    graph: ocw_world::graph::RoadGraph,
+    name: String,
+    lean: &Arc<ocw_worldstore::stream::lean::LeanGrid>,
+) -> RoadNetwork {
+    let p = lean.parts().clone();
+    let feed: Arc<dyn ocw_world::network::TileFeed> = lean.clone();
+    lean.with_base(|base| {
+        RoadNetwork::new(graph)
+            .with_package_name(name)
+            // The stored junction surfaces (spec 4.8.10 W2), as drawn.
+            .with_package_junctions(base)
+            .with_obstacles(Some(p.obstacles))
+            .with_road_feel(Some(p.road_feel))
+            .with_leaves(Some(p.leaves))
+            .with_ground(Some(p.ground))
+            .with_woods(p.woods)
+            .with_traffic_of(base)
+    })
+    .with_tile_feed(Some(feed))
+}
+
+/// The network of a world loaded whole (a package, or a grid zone with
+/// `OCW_GRID_FULL_LOAD=1`): every map made from all its tiles now.
+fn whole_network(
+    graph: ocw_world::graph::RoadGraph,
+    name: String,
+    pkg: &ocw_world::WorldPackage,
+) -> RoadNetwork {
+    // The home package's obstacles (spec §14 Phase 12 K3; neighbours'
+    // are not loaded on the server).
+    let obstacles = ocw_world::obstacles::WorldObstacles::from_package(pkg).map(Arc::new);
+    if let Some(o) = &obstacles {
+        tracing::info!(
+            tiles = o.tiles().count(),
+            lamps = o.lamp_count(),
+            mb = o.approx_bytes() as f64 / 1e6,
+            "world obstacles (spec §14 Phase 12 K3)"
+        );
+    }
+    // The damaged roads under the wheels (spec Phase 8 Q12).
+    let road_feel = Arc::new(ocw_world::road_feel::RoadFeelMap::from_package(pkg));
+    tracing::info!(
+        strips = road_feel.strip_count(),
+        "damaged road strips felt in the ride (spec Phase 8 Q12)"
+    );
+    let road_feel = Some(road_feel);
+    // Where leaves lie on the roads (spec 4.6.2 Q6: wet leaves in the
+    // ride), from the home package's land use.
+    let leaves = ocw_world::leaves::LeafMap::from_package(pkg);
+    tracing::info!(
+        tiles = leaves.len(),
+        mb = leaves.approx_bytes() as f64 / 1e6,
+        "leaves on the roads (spec 4.6.2 Q6)"
+    );
+    // The ground away from the roads (spec §14 Phase 13A: riding off the
+    // road after a unicorn landing), from the home package's tiles.
+    let ground = ocw_world::ground::GroundMap::from_package(pkg);
+    tracing::info!(
+        tiles = ground.tile_count(),
+        mb = ground.approx_bytes() as f64 / 1e6,
+        "ground for riding off the road (spec §14 Phase 13A)"
+    );
+    // Off the road every drawn tree is an obstacle (spec 14 Phase 13 Q10
+    // (a)): the trunks are made on demand near the riders there from the
+    // home package's trees, baked per tile here (the trees' inputs would
+    // be hundreds of MB).
+    let woods =
+        (ground.tile_count() > 0 && pkg.landuse.is_some()).then(|| Arc::new(bake_woods(pkg)));
+    if let Some(w) = &woods {
+        tracing::info!(
+            tiles = pkg.tiles.len(),
+            mb = w.baked_bytes() as f64 / 1e6,
+            "trees off the road as trunks made on demand (spec 14 Phase 13 Q10)"
+        );
+    }
+    RoadNetwork::new(graph)
+        .with_package_name(name)
+        // The junction surfaces the world builder stored (spec 4.8.10
+        // W2): the server rides what the apps draw.
+        .with_package_junctions(pkg)
+        .with_obstacles(obstacles)
+        .with_road_feel(road_feel)
+        .with_leaves(Some(Arc::new(leaves)))
+        .with_ground((ground.tile_count() > 0).then(|| Arc::new(ground)))
+        .with_woods(woods)
+        // The road traffic's rules (spec 18E T5): its `TRFC`.
+        .with_traffic_of(pkg)
 }
 
 /// The route `name` on `net`: a route of the package by name, or a file –

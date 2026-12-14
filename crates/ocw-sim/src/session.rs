@@ -2345,6 +2345,22 @@ impl Session {
         })
     }
 
+    /// Where every rider is (x, z, local metres): flying, off the road or
+    /// on their track – the places whose world tiles a lean server keeps
+    /// (spec 4.7.4 *The server's lean world load*).
+    pub fn places(&self) -> Vec<[f64; 2]> {
+        self.riders
+            .iter()
+            .map(|(id, r)| {
+                if let Some(g) = &r.god {
+                    return [g.pose.pos[0], g.pose.pos[2]];
+                }
+                let p = self.track(*id).sample(r.state.distance).position;
+                [p[0], p[2]]
+            })
+            .collect()
+    }
+
     /// Current state of all riders.
     pub fn snapshot(&self) -> Vec<RiderSnapshot> {
         self.riders

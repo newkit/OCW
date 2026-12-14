@@ -968,7 +968,7 @@ pub fn grid_spec(spec: &str) -> Option<GridSpec> {
 /// `grid.json` with a warning unless `--require-signed`), the zone and its
 /// blocks joined into the base (each checked against its SHA-256), with
 /// what [`crate::load_world`] would say about it.
-fn grid_base(
+pub(crate) fn grid_base(
     g: &GridSpec,
     opts: &LoadOptions,
 ) -> Result<(LoadedWorld, super::grid::GridOpened), LoadError> {

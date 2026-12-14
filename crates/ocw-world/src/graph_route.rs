@@ -819,6 +819,36 @@ impl GraphRoute {
         }
     }
 
+    /// The box (x, z) around each off-road part's points and the road
+    /// points it joins.
+    pub fn track_boxes(&self, net: &RoadNetwork) -> Vec<([f64; 2], [f64; 2])> {
+        let anchor = |a: Option<(EdgeId, f64)>| {
+            let (id, m) = a?;
+            let e = net.edge_index(id)?;
+            let p = net.geometry(e).point_at(m);
+            Some([p[0], p[2]])
+        };
+        let mut out = Vec::new();
+        for s in &self.steps {
+            if let RouteStep::Track(t) = s {
+                let mut b: Option<([f64; 2], [f64; 2])> = None;
+                let pts = t
+                    .points
+                    .iter()
+                    .map(|p| [p.x, p.z])
+                    .chain(anchor(t.from_edge))
+                    .chain(anchor(t.to_edge));
+                for p in pts {
+                    let (lo, hi) = b.get_or_insert((p, p));
+                    *lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+                    *hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+                }
+                out.extend(b);
+            }
+        }
+        out
+    }
+
     /// Fills every off-road part's heights and surfaces from the world's
     /// ground ([`TrackStep::fill_from_ground`]).
     pub fn fill_tracks_from_ground(&mut self, ground: &crate::ground::GroundMap) {
@@ -1226,6 +1256,17 @@ impl RoutePlan {
             return self;
         }
         let mut r = GraphRoute::from_plan(&self, net);
+        // A lean world (spec 4.7.4 *The server's lean world load*): the
+        // tiles under the off-road parts first.
+        if let Some(feed) = net.tile_feed() {
+            let reach = TRUNK_SEARCH_M + crate::woods::MAX_TRUNK_RADIUS_M;
+            for (lo, hi) in r.track_boxes(net) {
+                feed.cover(
+                    [lo[0] - reach, lo[1] - reach],
+                    [hi[0] + reach, hi[1] + reach],
+                );
+            }
+        }
         if let Some(ground) = net.ground() {
             r.fill_tracks_from_ground(ground);
         }

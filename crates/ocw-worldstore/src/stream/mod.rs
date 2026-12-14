@@ -36,6 +36,8 @@ pub mod driver;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file;
 pub mod grid;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lean;
 pub mod load;
 pub mod plan;
 pub mod progress;

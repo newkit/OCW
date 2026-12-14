@@ -277,6 +277,18 @@ impl RoadFeelMap {
         }
     }
 
+    /// Keeps only the tiles `keep` says yes to (a lean server's tiles
+    /// that left, spec 4.7.4 *The server's lean world load*); returns how
+    /// many were dropped.
+    pub fn retain(&self, keep: impl Fn(TileKey) -> bool) -> usize {
+        let Ok(mut tiles) = self.tiles.write() else {
+            return 0;
+        };
+        let before = tiles.len();
+        tiles.retain(|k, _| keep(*k));
+        before - tiles.len()
+    }
+
     /// Whether the map has `key` (the browser adds streamed tiles once).
     pub fn has_tile(&self, key: TileKey) -> bool {
         self.tiles.read().is_ok_and(|t| t.contains_key(&key))
