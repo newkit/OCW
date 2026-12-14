@@ -7,6 +7,7 @@
 //! on wasm32 the page's `fetch()`, `localStorage` and `sessionStorage`.
 
 pub mod account;
+pub mod refresh_lock;
 pub mod storage;
 pub mod workshop;
 

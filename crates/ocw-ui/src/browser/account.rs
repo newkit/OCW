@@ -29,6 +29,8 @@
 //!   only decides whether sign-in is offered at all. Signed in, *Manage
 //!   account* opens the server's account page in a new tab.
 
+#[cfg(target_arch = "wasm32")]
+use crate::browser::refresh_lock;
 use bevy::prelude::*;
 use ocw_auth::Provider;
 use ocw_auth::client::{self, Callback, PendingLogin, Session};
@@ -177,6 +179,16 @@ pub struct WebAccount {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 enum Event {
     Session(Session),
+    /// A refresh under the lock: the session is already in `localStorage`
+    /// (written before this reached the page; never written again, a
+    /// slower event must not put an older token back).
+    Refreshed(Session),
+    /// The kept sign-in is gone or another account's (another tab): this
+    /// page ends its own session, the storage stays as it is.
+    Dropped(String),
+    /// The page came back from the back/forward cache: what the storage
+    /// holds now (`None`: no sign-in).
+    Restored(Option<Session>),
     Failed {
         message: String,
         sign_out: bool,
@@ -267,6 +279,7 @@ impl Plugin for WebAccountPlugin {
                 .subcommand(clap::Command::new("link").arg(provider().required(true)))
                 .subcommand(clap::Command::new("unlink").arg(provider().required(true)))
                 .subcommand(clap::Command::new("signout"))
+                .subcommand(clap::Command::new("refresh").about("Refresh the sign-in now (under the one-at-a-time lock, spec 9.1)"))
                 .subcommand(clap::Command::new("cancel"))
                 .subcommand(
                     clap::Command::new("code")
@@ -341,6 +354,16 @@ impl Plugin for WebAccountPlugin {
                         sign_out(&mut a);
                         Ok("signed out".into())
                     }
+                    Some(("refresh", _)) => {
+                        if a.session.is_none() {
+                            return Err("not signed in".into());
+                        }
+                        if a.busy {
+                            return Err("a token call is on its way".into());
+                        }
+                        refresh(&mut a);
+                        Ok("refreshing …".into())
+                    }
                     Some(("cancel", _)) => {
                         a.state = a.signed_in_state();
                         Ok("cancelled".into())
@@ -359,6 +382,7 @@ fn begin(start: Option<Res<AccountStart>>, mut a: ResMut<WebAccount>) {
         return;
     };
     providers(&mut a);
+    watch_restore(&a);
     // Launched from the account page with a one-time sign-in code (spec
     // 9.2): its account, not the kept one – which waits (never refreshed
     // or shown) and ends when the code's session comes.
@@ -440,9 +464,32 @@ fn update(
             a.providers = Some(p);
             continue;
         }
+        if let Event::Restored(_) = &e {
+            let Event::Restored(stored) = e else {
+                unreachable!()
+            };
+            if !a.busy {
+                apply_restored(&mut a, stored);
+            }
+            continue;
+        }
         a.busy = false;
         match e {
             Event::Providers(_) => {}
+            Event::Refreshed(s) => {
+                info!(account = %s.account_id, "account: refreshed");
+                keep_tab(&s);
+                a.session = Some(s);
+                a.message = None;
+                a.state = a.signed_in_state();
+            }
+            Event::Dropped(message) => {
+                warn!("account: {message}");
+                a.session = None;
+                a.state = AccountState::SignedOut;
+                a.message = Some(message);
+            }
+            Event::Restored(_) => {}
             Event::Session(s) => {
                 info!(account = %s.account_id, "signed in as {}", s.name);
                 keep(&s);
@@ -497,6 +544,32 @@ fn update(
     }
 }
 
+/// A page out of the bfcache holds the token it had when it left, which
+/// another load may have rotated since: it takes the stored session (the
+/// same account) or ends its own when the sign-in is gone.
+fn apply_restored(a: &mut WebAccount, stored: Option<Session>) {
+    let Some(own) = a.session.as_ref() else {
+        return;
+    };
+    match stored {
+        Some(n) if n.account_id == own.account_id && n.issuer == own.issuer => {
+            if n.refresh_token != own.refresh_token {
+                // The access token comes with the next refresh (or the
+                // shared pair under the lock).
+                let mut n = n;
+                n.access_token = own.access_token.clone();
+                n.access_expires_at = own.access_expires_at;
+                a.session = Some(n);
+            }
+        }
+        _ => {
+            a.session = None;
+            a.state = AccountState::SignedOut;
+            a.message = Some("Signed out in another tab.".into());
+        }
+    }
+}
+
 fn now_s() -> i64 {
     crate::browser::unix_now_s()
 }
@@ -522,7 +595,9 @@ mod net {
         a.state = AccountState::SignedOut;
     }
     pub fn keep(_: &Session) {}
+    pub fn keep_tab(_: &Session) {}
     pub fn forget() {}
+    pub fn watch_restore(_: &WebAccount) {}
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -556,10 +631,28 @@ mod net {
         window()?.local_storage().ok()?
     }
 
+    /// Keeps the session: the refresh token (and the access token it came
+    /// with, for another load that finds the token rotated) in
+    /// `localStorage`, the access token in this tab.
     pub fn keep(s: &Session) {
-        if let (Some(l), Ok(json)) = (local(), serde_json::to_string(&stored(s))) {
-            let _ = l.set_item(SESSION_KEY, &json);
+        if let Some(l) = local() {
+            if let Ok(json) = serde_json::to_string(&stored(s)) {
+                let _ = l.set_item(SESSION_KEY, &json);
+            }
+            match refresh_lock::Shared::of(s).and_then(|x| serde_json::to_string(&x).ok()) {
+                Some(json) => {
+                    let _ = l.set_item(refresh_lock::SHARED_KEY, &json);
+                }
+                None => {
+                    let _ = l.remove_item(refresh_lock::SHARED_KEY);
+                }
+            }
         }
+        keep_tab(s);
+    }
+
+    /// The access token of this tab only.
+    pub fn keep_tab(s: &Session) {
         session_set(
             ACCESS_KEY,
             &format!("{} {}", s.access_expires_at, s.access_token),
@@ -569,8 +662,186 @@ mod net {
     pub fn forget() {
         if let Some(l) = local() {
             let _ = l.remove_item(SESSION_KEY);
+            let _ = l.remove_item(refresh_lock::SHARED_KEY);
         }
         session_remove(ACCESS_KEY);
+    }
+
+    fn shared_session() -> Option<refresh_lock::Shared> {
+        serde_json::from_str(&local()?.get_item(refresh_lock::SHARED_KEY).ok()??).ok()
+    }
+
+    fn now_ms() -> i64 {
+        web_sys::js_sys::Date::now() as i64
+    }
+
+    async fn sleep_ms(ms: i32) {
+        let p = web_sys::js_sys::Promise::new(&mut |resolve, _| {
+            if let Some(w) = window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+            }
+        });
+        let _ = JsFuture::from(p).await;
+    }
+
+    /// Runs `f` as the only refresh of this origin (all tabs and loads):
+    /// the Web Locks API where there is one, else a timestamped entry in
+    /// `localStorage` (taken, checked again after a short wait, dropped
+    /// after 15 s).
+    async fn with_lock<F>(f: F) -> Event
+    where
+        F: std::future::Future<Output = Event> + 'static,
+    {
+        use web_sys::js_sys::{Function, Reflect};
+        let locks = window()
+            .and_then(|w| Reflect::get(&w, &"navigator".into()).ok())
+            .and_then(|n| Reflect::get(&n, &"locks".into()).ok())
+            .filter(|l| l.is_object());
+        let request = locks.as_ref().and_then(|l| {
+            Reflect::get(l, &"request".into())
+                .ok()
+                .and_then(|r| r.dyn_into::<Function>().ok())
+        });
+        if let (Some(locks), Some(request)) = (locks, request) {
+            let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let out = slot.clone();
+            let cb = wasm_bindgen::closure::Closure::once_into_js(
+                move |_lock: wasm_bindgen::JsValue| {
+                    wasm_bindgen_futures::future_to_promise(async move {
+                        *out.borrow_mut() = Some(f.await);
+                        Ok(wasm_bindgen::JsValue::UNDEFINED)
+                    })
+                },
+            );
+            if let Ok(p) = request.call2(&locks, &refresh_lock::LOCK_NAME.into(), &cb)
+                && let Ok(p) = p.dyn_into::<web_sys::js_sys::Promise>()
+            {
+                let _ = JsFuture::from(p).await;
+            }
+            let e = slot.borrow_mut().take();
+            return e.unwrap_or(Event::Failed {
+                message: "the sign-in could not be refreshed".into(),
+                sign_out: false,
+            });
+        }
+        // The fallback.
+        let me = random_key();
+        let mut waited = 0;
+        loop {
+            let entry = local_get(refresh_lock::LOCK_KEY);
+            let parsed = entry.as_deref().and_then(refresh_lock::parse_lock_entry);
+            if refresh_lock::lock_free(parsed, &me, now_ms()) {
+                local_set(
+                    refresh_lock::LOCK_KEY,
+                    &refresh_lock::lock_entry(&me, now_ms()),
+                );
+                sleep_ms(60).await;
+                let now = local_get(refresh_lock::LOCK_KEY);
+                if now
+                    .as_deref()
+                    .and_then(refresh_lock::parse_lock_entry)
+                    .is_some_and(|(o, _)| o == me)
+                {
+                    break;
+                }
+            }
+            sleep_ms(100).await;
+            waited += 100;
+            if waited > refresh_lock::LOCK_TTL_MS as i32 + 2_000 {
+                break;
+            }
+        }
+        let e = f.await;
+        if local_get(refresh_lock::LOCK_KEY)
+            .as_deref()
+            .and_then(refresh_lock::parse_lock_entry)
+            .is_some_and(|(o, _)| o == me)
+            && let Some(l) = local()
+        {
+            let _ = l.remove_item(refresh_lock::LOCK_KEY);
+        }
+        e
+    }
+
+    /// Refreshes the sign-in under the lock: the storage is read again
+    /// first (another tab may have rotated the token), the new refresh
+    /// token is written before the new access token is used.
+    async fn refresh_locked(own: Session) -> Event {
+        let stored = stored_session();
+        let shared = shared_session();
+        match refresh_lock::decide(&own, stored.as_ref(), shared.as_ref(), now_s()) {
+            refresh_lock::Decision::UseStored(s) => Event::Refreshed(s),
+            refresh_lock::Decision::Dropped(why) => Event::Dropped(why.into()),
+            refresh_lock::Decision::Refresh(s) => {
+                let rt = s.refresh_token.clone().unwrap_or_default();
+                let form = client::refresh_form(&s.client_id, &rt);
+                match call("POST", &format!("{}/token", s.issuer), Some(&form), None).await {
+                    Ok((status, body)) => match client::parse_token_response(status, &body) {
+                        Ok(t) => match Session::from_response(
+                            &t,
+                            now_s(),
+                            &s.issuer,
+                            &s.client_id,
+                            None,
+                            Some(&s),
+                        ) {
+                            Ok(n) => {
+                                keep(&n);
+                                Event::Refreshed(n)
+                            }
+                            Err(m) => Event::Failed {
+                                message: m,
+                                sign_out: true,
+                            },
+                        },
+                        Err(client::TokenError::InvalidGrant(m)) => {
+                            // Someone may have rotated it while this call
+                            // was on its way (no lock): then the stored
+                            // sign-in stays.
+                            let moved = stored_session()
+                                .is_some_and(|k| k.refresh_token.as_deref() != Some(rt.as_str()));
+                            Event::Failed {
+                                message: format!("Your sign-in ended ({m}): sign in again."),
+                                sign_out: !moved,
+                            }
+                        }
+                        Err(e) => Event::Failed {
+                            message: e.to_string(),
+                            sign_out: false,
+                        },
+                    },
+                    // Offline: keep the session, try again later.
+                    Err(m) => Event::Failed {
+                        message: m,
+                        sign_out: false,
+                    },
+                }
+            }
+        }
+    }
+
+    /// A page restored from the bfcache (`pageshow`, `persisted`) reads the
+    /// storage again before it refreshes anything.
+    pub fn watch_restore(a: &WebAccount) {
+        let events = a.events.clone();
+        let cb = wasm_bindgen::closure::Closure::<dyn FnMut(wasm_bindgen::JsValue)>::new(
+            move |ev: wasm_bindgen::JsValue| {
+                let persisted = web_sys::js_sys::Reflect::get(&ev, &"persisted".into())
+                    .ok()
+                    .and_then(|p| p.as_bool())
+                    .unwrap_or(false);
+                if persisted {
+                    events
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(Event::Restored(stored_session()));
+                }
+            },
+        );
+        if let Some(w) = window() {
+            let _ = w.add_event_listener_with_callback("pageshow", cb.as_ref().unchecked_ref());
+        }
+        cb.forget();
     }
 
     /// The session kept in `localStorage`.
@@ -947,44 +1218,13 @@ mod net {
         let Some(s) = a.session.clone() else {
             return;
         };
-        let Some(rt) = s.refresh_token.clone() else {
+        if s.refresh_token.is_none() {
             return;
-        };
+        }
         let events = a.events.clone();
         a.busy = true;
         wasm_bindgen_futures::spawn_local(async move {
-            let form = client::refresh_form(&s.client_id, &rt);
-            let e = match call("POST", &format!("{}/token", s.issuer), Some(&form), None).await {
-                Ok((status, body)) => match client::parse_token_response(status, &body) {
-                    Ok(t) => match Session::from_response(
-                        &t,
-                        now_s(),
-                        &s.issuer,
-                        &s.client_id,
-                        None,
-                        Some(&s),
-                    ) {
-                        Ok(n) => Event::Session(n),
-                        Err(m) => Event::Failed {
-                            message: m,
-                            sign_out: true,
-                        },
-                    },
-                    Err(client::TokenError::InvalidGrant(m)) => Event::Failed {
-                        message: format!("Your sign-in ended ({m}): sign in again."),
-                        sign_out: true,
-                    },
-                    Err(e) => Event::Failed {
-                        message: e.to_string(),
-                        sign_out: false,
-                    },
-                },
-                // Offline: keep the session, try again later.
-                Err(m) => Event::Failed {
-                    message: m,
-                    sign_out: false,
-                },
-            };
+            let e = with_lock(refresh_locked(s)).await;
             events.lock().unwrap_or_else(|e| e.into_inner()).push(e);
         });
     }
@@ -1000,37 +1240,7 @@ mod net {
             match call("DELETE", &url, None, Some(&s.access_token)).await {
                 Ok((200, _)) => {
                     // New tokens name the providers now linked.
-                    let form = client::refresh_form(
-                        &s.client_id,
-                        s.refresh_token.as_deref().unwrap_or_default(),
-                    );
-                    let e = match call("POST", &format!("{}/token", s.issuer), Some(&form), None)
-                        .await
-                    {
-                        Ok((status, body)) => client::parse_token_response(status, &body)
-                            .map_err(|e| e.to_string())
-                            .and_then(|t| {
-                                Session::from_response(
-                                    &t,
-                                    now_s(),
-                                    &s.issuer,
-                                    &s.client_id,
-                                    None,
-                                    Some(&s),
-                                )
-                            })
-                            .map_or_else(
-                                |m| Event::Failed {
-                                    message: m,
-                                    sign_out: false,
-                                },
-                                Event::Session,
-                            ),
-                        Err(m) => Event::Failed {
-                            message: m,
-                            sign_out: false,
-                        },
-                    };
+                    let e = with_lock(refresh_locked(s)).await;
                     events.lock().unwrap_or_else(|e| e.into_inner()).push(e);
                 }
                 Ok((_, body)) => {
@@ -1079,8 +1289,8 @@ mod net {
 #[cfg(target_arch = "wasm32")]
 pub use net::{call_json, call_json_if_match, local_get, local_set, random_key};
 use net::{
-    exchange, exchange_signin_code, forget, go, keep, open_tab, providers, refresh, sign_out,
-    unlink,
+    exchange, exchange_signin_code, forget, go, keep, keep_tab, open_tab, providers, refresh,
+    sign_out, unlink, watch_restore,
 };
 
 /// The page start (wasm): the redirect's code, the original query back
@@ -1299,5 +1509,38 @@ mod tests {
         let menu = app.world().resource::<crate::menu::AccountMenu>();
         assert!(menu.issuer.is_none());
         assert!(menu.status().contains("anonymously"));
+    }
+
+    fn kept(rt: &str) -> Session {
+        Session {
+            issuer: "https://accounts.example.org".into(),
+            client_id: "ocw-web".into(),
+            access_token: "at".into(),
+            access_expires_at: 100,
+            refresh_token: Some(rt.into()),
+            account_id: "acc-ada".into(),
+            name: "Ada Rider".into(),
+            providers: vec![],
+        }
+    }
+
+    #[test]
+    fn a_page_out_of_the_bfcache_takes_the_stored_token() {
+        let mut a = WebAccount {
+            session: Some(kept("rt1")),
+            ..WebAccount::default()
+        };
+        a.state = a.signed_in_state();
+        // Another load rotated the token while this page slept.
+        apply_restored(&mut a, Some(kept("rt2")));
+        assert_eq!(
+            a.session.as_ref().unwrap().refresh_token.as_deref(),
+            Some("rt2")
+        );
+        assert!(matches!(a.state, AccountState::SignedIn { .. }));
+        // Signed out elsewhere: this page ends its own session.
+        apply_restored(&mut a, None);
+        assert!(a.session.is_none());
+        assert!(matches!(a.state, AccountState::SignedOut));
     }
 }
