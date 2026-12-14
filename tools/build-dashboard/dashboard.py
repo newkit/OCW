@@ -3316,6 +3316,11 @@ def main(argv=None) -> int:
     ap.add_argument("--janitor-plan", action="store_true",
                     help="dry run of the janitor on every reachable machine now (what the routine pass and each "
                          "threshold would delete), then exit")
+    ap.add_argument("--build-machines", type=Path, default=None, metavar="FILE",
+                    help="the machine settings file (default: build-machines.toml in the config directory; "
+                         "a scratch copy for tests – scripts/remote.sh reads OCW_BUILD_MACHINES the same way)")
+    ap.add_argument("--token-file", type=Path, default=None, metavar="FILE",
+                    help="the write token's file (default: dashboard-token in the config directory)")
     ap.add_argument("--no-answers", action="store_true",
                     help="no answering of the open questions on the page (read-only)")
     ap.add_argument("--no-machine-settings", action="store_true",
@@ -3344,7 +3349,7 @@ def main(argv=None) -> int:
     # Build machines enabled/disabled and their slots: config/build-machines.toml
     # (read by scripts/remote.sh); changes logged to build-log/DAY/machines.jsonl.
     dash.build_machines = build_machines.BuildMachines(
-        cfg / build_machines.FILE_NAME, a.record or (main_repo / "test-output" / "build-log"))
+        a.build_machines or cfg / build_machines.FILE_NAME, a.record or (main_repo / "test-output" / "build-log"))
     ssh = lambda m, script, timeout, stdin=None: run_ssh(m, script, timeout, stdin, dash.ctl)  # noqa: E731
     # The janitor and the battery probes never touch a deploy server.
     builders = deploy_servers.build_only(machines)
@@ -3393,7 +3398,7 @@ def main(argv=None) -> int:
     if a.no_machine_settings:
         dash.build_machines.read_only = True
     if dash.answers is not None or not a.no_machine_settings:
-        dash.token = answers.load_token(cfg / "dashboard-token")
+        dash.token = answers.load_token(a.token_file or cfg / "dashboard-token")
         print("writing (answers, machine settings): token in %s (enter it once on the page)"
               % (cfg / "dashboard-token").name)
     dash.started_at = time.time()

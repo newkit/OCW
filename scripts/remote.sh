@@ -126,7 +126,7 @@ field() {
 # The dashboard's settings (see the top): `ofield KEY` from
 # build-machines.toml, empty when it or the key is missing; `ounesc`
 # undoes its string escapes (\u0023 for #, \" and \\).
-over=$config_dir/build-machines.toml
+over=${OCW_BUILD_MACHINES:-$config_dir/build-machines.toml}  # OCW_BUILD_MACHINES: a scratch file for tests
 ofield() { if [ -f "$over" ]; then field "$1" "$over"; fi; }
 ounesc() { local s=$1 b='\' q='"' h='#'; s=${s//"${b}u0023"/"$h"}; s=${s//"$b$q"/"$q"}; s=${s//"$b$b"/"$b"}; printf '%s' "$s"; }
 build_enabled=$(ofield enabled)

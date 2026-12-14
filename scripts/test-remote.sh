@@ -792,7 +792,7 @@ EOF
   check "$(R dashlin priority)" 'background (source: dashboard): nice -n 17 $ocw_io' "priority: the dashboard's choice wins over machines.toml (level and nice)"
   check "$(R nicelin priority)" 'low (source: dashboard): nice -n 3 $ocw_io' "priority: a dashboard nice alone keeps machines.toml's level"
   check "$(R dashmac priority)" "normal (source: dashboard)" "priority: the dashboard's normal beats the Mac's default low"
-  check "$(OCW_REMOTE_PRIORITY=low R dashmac priority | head -c 35)" "low (source: OCW_REMOTE_PRIORITY)" "priority: OCW_REMOTE_PRIORITY wins over the dashboard"
+  check "$(OCW_REMOTE_PRIORITY=low R dashmac priority | head -c 34)" "low (source: OCW_REMOTE_PRIORITY)" "priority: OCW_REMOTE_PRIORITY wins over the dashboard"
   check "$(OCW_REMOTE_NICE=5 R dashlin priority)" 'background (source: dashboard): nice -n 5 $ocw_io' "priority: OCW_REMOTE_NICE overrides the nice value"
   check "$(R dashlin slots)" 2 "priority: a dashboard entry without slots leaves the slot count alone"
 

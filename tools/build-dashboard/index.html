@@ -108,6 +108,10 @@ details.qg summary .muted { font-weight: 400; }
 .mctl button.tog.off { background: var(--bad); border-color: var(--bad); color: #fff; }
 .stepper { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
 .stepper button { padding: 6px 0; font-size: 18px; line-height: 1; }
+.stepper.prio { flex-wrap: wrap; gap: 8px; width: 100%; }
+.stepper.prio button { font-size: 13px; padding: 6px 12px; }
+.stepper.prio select, .stepper.prio input[type=number] { font: inherit; font-size: 13px; min-height: 36px; padding: 4px 8px; border-radius: 8px; border: 1px solid #c9ced6; background: inherit; color: inherit; }
+.stepper.prio label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .stepper b { min-width: 2.2em; text-align: center; font-variant-numeric: tabular-nums; }
 .mctl .src { font-size: 12px; color: var(--muted); }
 /* Agents on the coordinator: "agents N of M", amber at the limit, red above it. */
@@ -281,7 +285,7 @@ function machineControls(m) {
         `<select data-prio="level" aria-label="Build priority level"${busy}>` +
         `<option value=""${pr.dashboard ? "" : " selected"}>default (${esc(pr.config ? pr.config.level : pr.level)})</option>${["normal", "low", "background"].map(lv).join("")}</select>` +
         `<input type="number" min="0" max="19" data-prio="nice" aria-label="Nice value 0-19 (empty = the level's own)" placeholder="nice"` +
-        ` value="${pr.dashboard && pr.nice_set ? esc(pr.nice) : ""}" style="width:3.6em"${busy}>` +
+        ` value="${pr.dashboard && pr.nice_set ? esc(pr.nice) : ""}" style="width:5em"${busy}>` +
         `<label title="When the priority changes, also re-prioritise the jobs of ours already running here (renice / ionice, taskpolicy, the Windows priority class). Raising a priority back may be refused."><input type="checkbox" data-prio="apply"${applyRunning() ? " checked" : ""}> apply to running jobs</label>` +
         `<button type="button" data-act="prio-apply" title="Apply the current priority to the running jobs now"${busy}>Apply now</button></span>`;
     }
