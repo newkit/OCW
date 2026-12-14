@@ -80,6 +80,7 @@ pub mod gpu_memory;
 pub mod heap;
 #[cfg(test)]
 mod input_effect;
+pub mod loading;
 pub mod memory;
 #[cfg(test)]
 mod memory_report;

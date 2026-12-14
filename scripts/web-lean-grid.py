@@ -163,6 +163,12 @@ def main():
     p.add_argument("--local-server", default=None, metavar="GRID_DIR")
     p.add_argument("--server-bin", default="target/release/ocw-server")
     p.add_argument("--zone", default="32N")
+    p.add_argument("--shots-at", default="", metavar="S,S,…",
+                   help="screenshots of the loading screen at these seconds after the start, while it shows "
+                        "(LABEL-load-Ss.jpg; 10G *One loading screen*)")
+    p.add_argument("--throttle-kbps", type=float, default=0.0,
+                   help="the page's HTTP downloads limited to this many kbit/s (Chromium's network "
+                        "emulation; a slow line, to see a long load)")
     a = p.parse_args()
     sys.path.insert(0, HERE)
     tw = load("test_web", "test-web.py")
@@ -206,6 +212,13 @@ def main():
                                session=False)["sessionId"]
         for m in ("Runtime.enable", "Page.enable"):
             cdp.call(m)
+        if a.throttle_kbps > 0:
+            cdp.call("Network.enable")
+            bps = a.throttle_kbps * 1000 / 8
+            cdp.call("Network.emulateNetworkConditions", {"offline": False, "latency": 40,
+                                                         "downloadThroughput": bps, "uploadThroughput": bps})
+        shots_at = sorted(float(x) for x in a.shots_at.split(",") if x.strip())
+        load_shots = []
         cdp.call("Page.navigate", {"url": url})
         t0 = time.time()
         last_sample = 0.0
@@ -224,6 +237,15 @@ def main():
                     times["connected"] = now
                 if "riding" not in times and RIDING.search(text):
                     times["riding"] = now
+            while shots_at and now >= shots_at[0]:
+                at = shots_at.pop(0)
+                st = cdp.eval("(() => { const s = document.getElementById('ocw-status');"
+                              " return s && !s.hidden ? s.innerText : ''; })()") or ""
+                if st:
+                    name = os.path.join(out, f"{a.label}-load-{int(at)}s.jpg")
+                    shots.append(cdp.screenshot(name))
+                    load_shots.append({"at_s": at, "taken_s": round(time.time() - t0, 1),
+                                       "file": os.path.basename(name), "status": st[:600]})
             if now - last_sample >= 1.0:
                 last_sample = now
                 raw = cdp.eval("JSON.stringify({w: window.ocw && window.ocw.wasmMemory ? window.ocw.wasmMemory() : null,"
@@ -304,6 +326,7 @@ def main():
         "last_streaming": stream_lines[-1] if stream_lines else None,
         "fps": {k: summary_fps.get(k) for k in ("mean_fps", "low1_fps", "p50_ms", "p95_ms", "hitches_per_min")},
         "shots": shots,
+        "load_shots": load_shots,
     }
     with open(os.path.join(out, f"{a.label}.json"), "w") as f:
         json.dump({"summary": summary, "times": times, "timeline": timeline}, f, indent=1)

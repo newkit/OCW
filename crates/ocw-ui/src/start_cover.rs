@@ -21,6 +21,14 @@
 //! none longer than [`SETTLE_RATIO`] × their median plus
 //! [`SETTLE_SLACK_S`] (stable, whatever the device's frame rate), at the
 //! latest [`MAX_WAIT_S`] after the scene was ready.
+//!
+//! A ride's cover has no fixed time limit (spec 14 Phase 10, 10G *One
+//! loading screen*): it stays until the ride is ready and settled, or
+//! until the app shows an error ([`StartCover::fail`]) – a large world
+//! on a slow connection may take minutes, and the loading screen says
+//! what it is doing meanwhile ([`crate::loading_screen`]). Only the
+//! workshop's cover goes after [`MAX_WORKSHOP_COVER_S`] (a sign-in that
+//! never comes back must not leave a dark window).
 
 use bevy::prelude::*;
 
@@ -34,9 +42,10 @@ pub const SETTLE_SLACK_S: f64 = 0.008;
 pub const STALL_S: f64 = 0.25;
 /// The cover goes at the latest this long after the scene was ready (s).
 pub const MAX_WAIT_S: f64 = 8.0;
-/// The cover goes at the latest this long after the start, ready or not
-/// (s; a sign-in that never comes back must not leave a dark window).
-pub const MAX_COVER_S: f64 = 45.0;
+/// The workshop's cover goes at the latest this long after the start,
+/// ready or not (s; a sign-in that never comes back must not leave a
+/// dark window). A ride's cover has no such limit.
+pub const MAX_WORKSHOP_COVER_S: f64 = 45.0;
 
 /// The pure rule: is the frame time steady?
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -54,8 +63,10 @@ pub enum Opened {
     Settled,
     /// [`MAX_WAIT_S`] after the scene was ready.
     MaxWait,
-    /// [`MAX_COVER_S`] after the start.
+    /// [`MAX_WORKSHOP_COVER_S`] after the start (the workshop only).
     Timeout,
+    /// The app shows an error instead of the scene ([`StartCover::fail`]).
+    Failed,
 }
 
 impl Opened {
@@ -64,6 +75,7 @@ impl Opened {
             Self::Settled => "settled",
             Self::MaxWait => "max wait",
             Self::Timeout => "timeout",
+            Self::Failed => "failed",
         }
     }
 }
@@ -180,15 +192,23 @@ impl StartCover {
             return false;
         }
         self.frames += 1;
-        let why = self
-            .gate
-            .frame(dt_s, ready)
-            .or_else(|| (self.elapsed_s >= MAX_COVER_S).then_some(Opened::Timeout));
+        let why = self.gate.frame(dt_s, ready).or_else(|| {
+            (self.cover == CoverFor::Workshop && self.elapsed_s >= MAX_WORKSHOP_COVER_S)
+                .then_some(Opened::Timeout)
+        });
         if let Some(w) = why {
             self.opened = Some((self.elapsed_s, w));
             return false;
         }
         true
+    }
+
+    /// The app shows an error instead of the scene (a world that failed
+    /// to load): the cover goes, the error is what the rider reads.
+    pub fn fail(&mut self) {
+        if self.opened.is_none() {
+            self.opened = Some((self.elapsed_s, Opened::Failed));
+        }
     }
 
     /// The state as JSON (`window.ocw.startCover()` in the browser).
@@ -227,11 +247,17 @@ struct CoverNode;
 /// [`StartCover`] is covered.
 pub struct StartCoverPlugin;
 
+/// The cover's step (the loading screen runs after it).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StartCoverSet;
+
 impl Plugin for StartCoverPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RideReady>().add_systems(
             Update,
-            step_cover.after(ocw_render::workshop::WorkshopDrawSet),
+            step_cover
+                .in_set(StartCoverSet)
+                .after(ocw_render::workshop::WorkshopDrawSet),
         );
     }
 }
@@ -368,8 +394,9 @@ mod tests {
         assert!((MAX_WAIT_S..MAX_WAIT_S + 0.7).contains(&t), "{t}");
     }
 
-    /// The cover: covered until ready and settled, the trace kept, the
-    /// timeout when the scene never comes.
+    /// The cover: covered until ready and settled, the trace kept; a
+    /// ride's cover waits as long as the ride takes (no fixed time), an
+    /// error ends it, the workshop's times out.
     #[test]
     fn the_cover_holds_until_the_scene_is_ready_and_times_out() {
         let mut c = StartCover::new(CoverFor::Ride);
@@ -387,9 +414,29 @@ mod tests {
         let mut t = 0.0;
         while never.frame(0.1, false) {
             t += 0.1;
-            assert!(t < MAX_COVER_S + 1.0);
+            assert!(t < MAX_WORKSHOP_COVER_S + 1.0);
         }
         assert_eq!(never.opened.map(|o| o.1), Some(Opened::Timeout));
+        // A ride that takes ten minutes to load (a large world, a slow
+        // line) stays covered all the time, then opens once settled.
+        let mut slow = StartCover::new(CoverFor::Ride);
+        for _ in 0..6000 {
+            assert!(slow.frame(0.1, false), "no fixed time limit");
+        }
+        assert!(slow.covered() && slow.elapsed_s > 599.0);
+        let n = (0..100)
+            .take_while(|_| slow.frame(1.0 / 60.0, true))
+            .count();
+        assert_eq!(n, SETTLE_FRAMES);
+        assert_eq!(slow.opened.map(|o| o.1), Some(Opened::Settled));
+        // An error ends it at once, and it stays open.
+        let mut failed = StartCover::new(CoverFor::Ride);
+        assert!(failed.frame(0.1, false));
+        failed.fail();
+        assert!(!failed.covered());
+        assert_eq!(failed.opened.map(|o| o.1), Some(Opened::Failed));
+        assert!(!failed.frame(0.1, true));
+        assert!(failed.json().contains("\"why\":\"failed\""));
     }
 
     /// In the app: the cover node is there from the first frame, goes

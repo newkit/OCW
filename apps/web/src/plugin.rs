@@ -191,6 +191,11 @@ impl Plugin for WebSessionPlugin {
             app.add_plugins(ocw_ui::start_cover::StartCoverPlugin);
         }
         app.add_systems(PreUpdate, cover_ride.before(frame));
+        // The one loading screen from the page's start to the ride, on the
+        // cover (10G *One loading screen*).
+        if !app.is_plugin_added::<crate::loading::LoadingPlugin>() {
+            app.add_plugins(crate::loading::LoadingPlugin);
+        }
         // The network overlay's numbers and the catch-up after a long
         // frame (spec 6.2.1 N12; shared with the desktop).
         if !app.is_plugin_added::<ocw_ui::net::NetPlugin>() {

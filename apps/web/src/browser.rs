@@ -548,7 +548,15 @@ fn take_brand_font(mut extra: ResMut<ocw_render::font::ExtraFonts>, mut done: Lo
 
 /// Starts the world's driver task (with `?world=`) and the loading screen.
 pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
-    app.add_systems(Update, (loading_screen, mark_the_workshop, take_brand_font));
+    app.insert_resource(crate::loading::PageClock(|| now_ms() / 1000.0))
+        .add_systems(
+            Update,
+            (
+                loading_screen.after(crate::loading::step_loading_screen),
+                mark_the_workshop,
+                take_brand_font,
+            ),
+        );
     let Some(opts) = world else { return };
     let Some(shared) = app
         .world()
@@ -801,20 +809,25 @@ fn mark_the_workshop(
     };
 }
 
-/// The page's status element shows the loading screen until the ride
-/// starts (and the error if loading failed).
-fn loading_screen(
-    stream: Option<Res<WorldStream>>,
-    dialog: Option<Res<ocw_ui::trust::TrustDialog>>,
-    mut shown: Local<Option<String>>,
-) {
-    let text = match &stream {
-        // The trust dialog has the screen (spec §4.7 *User keys*).
-        _ if dialog.as_ref().is_some_and(|d| d.is_pending()) => String::new(),
-        Some(s) if !s.started => s.screen.join("\n"),
-        _ => String::new(),
+/// The page's status element shows the one loading screen until the ride
+/// shows (`crate::loading`: the world's lines, the connect notice, the
+/// cover's line, the time since the page started and the still-working
+/// note; 10G *One loading screen*), and the error if loading failed. A
+/// message the page wrote itself (`data-owner="page"`: a GPU failure, a
+/// start that failed) is left alone.
+fn loading_screen(loading: Option<Res<crate::loading::Loading>>, mut shown: Local<Option<String>>) {
+    use ocw_ui::loading_screen::LoadingScreen;
+    let Some(loading) = loading else {
+        return;
     };
-    if shown.as_deref() == Some(text.as_str()) {
+    let class = match &loading.screen {
+        LoadingScreen::Hidden => "",
+        LoadingScreen::Loading { .. } => "loading",
+        LoadingScreen::Error(_) => "error",
+    };
+    let html = loading.screen.html();
+    let key = format!("{class}|{html}");
+    if shown.as_deref() == Some(key.as_str()) {
         return;
     }
     let Some(el) = web_sys::window()
@@ -823,17 +836,18 @@ fn loading_screen(
     else {
         return;
     };
-    if text.is_empty() {
+    if el.get_attribute("data-owner").as_deref() == Some("page") {
+        return;
+    }
+    let _ = el.set_attribute("data-owner", "app");
+    if class.is_empty() {
         let _ = el.set_attribute("hidden", "");
     } else {
         let _ = el.remove_attribute("hidden");
-        el.set_text_content(Some(&text));
-        let failed = stream
-            .as_ref()
-            .is_some_and(|s| s.failed_to_load().is_some());
-        let _ = el.set_attribute("class", if failed { "error" } else { "loading" });
+        el.set_inner_html(&html);
+        let _ = el.set_attribute("class", class);
     }
-    *shown = Some(text);
+    *shown = Some(key);
 }
 
 /// Whether the page holds the Pointer Lock (`document.pointerLockElement`;
