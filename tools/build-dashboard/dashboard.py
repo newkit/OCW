@@ -49,6 +49,7 @@ import fix_tests
 import smoothness
 import world_quality
 import janitor
+import priority_apply
 import spec_questions
 
 HERE = Path(__file__).resolve().parent
@@ -57,7 +58,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.17.1"
+VERSION = "1.18.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -95,14 +96,16 @@ PRIORITY_HOW = {
 }
 
 
-def priority_setting(value, nice, os_name: str) -> dict:
+def priority_setting(value, nice, os_name: str, source: str = "machines.toml") -> dict:
     """{level, source, nice, how} of a machine's build priority; a value
-    remote.sh refuses is reported as level "invalid"."""
+    remote.sh refuses is reported as level "invalid". `source` names where
+    a given value is from (machines.toml; the dashboard's build-machines.toml
+    sets "dashboard")."""
     os_name = str(os_name).lower()
     if value is None or value == "":
         level, source = OS_DEFAULT_PRIORITY.get(os_name, "normal"), "default"
     else:
-        level, source = str(value), "machines.toml"
+        level = str(value)
     if level not in PRIORITIES:
         return {"level": "invalid", "source": source, "nice": None, "how": "remote.sh refuses runs: %r" % level}
     n = 19 if level == "background" else 15
@@ -112,7 +115,7 @@ def priority_setting(value, nice, os_name: str) -> dict:
         except (TypeError, ValueError):
             n = -1
         if not 0 <= n <= 19:
-            return {"level": "invalid", "source": "machines.toml", "nice": None, "how": "remote.sh refuses runs: nice %r" % (nice,)}
+            return {"level": "invalid", "source": source, "nice": None, "how": "remote.sh refuses runs: nice %r" % (nice,)}
     plat = os_name if os_name in ("macos", "windows") else "linux"
     how = "" if level == "normal" else PRIORITY_HOW.get((plat, level), "")
     return {"level": level, "source": source, "nice": n, "how": how.format(n=n)}
@@ -260,6 +263,9 @@ class Machine:
         n = g("slots")
         self.slots_configured = isinstance(n, int) and not isinstance(n, bool) and n >= 0
         self.priority = None if self.deploy else priority_setting(g("priority"), g("nice"), self.os)
+        # The machines.toml values, for the dashboard's choice to build on
+        # (build_machines.effective_priority).
+        self.priority_cfg = (g("priority"), g("nice"))
 
     def secrets(self) -> list:
         # A deploy server's domains are machine config too: masked like hosts.
@@ -1605,7 +1611,9 @@ def apply_settings(states: list, machines: list, bm, guard=None) -> list:
                   slots=e["slots"], slots_source=e["slots_source"], slots_config=e["slots_config"],
                   note=e["note"], changed_by=e["changed_by"], changed_at=e["changed_at"],
                   disabled_by=e.get("disabled_by") or "")
-        if getattr(m, "priority", None):
+        if e.get("priority"):
+            st["priority"] = e["priority"]
+        elif getattr(m, "priority", None):
             st["priority"] = m.priority
         g = battery_guard.card_info(e, guard.pending(m.name) if guard is not None else None)
         if g:
@@ -2162,13 +2170,34 @@ def make_handler(dash: Dashboard):
             m = next((x for x in dash.machines if isinstance(name, str) and x.name == name), None)
             if m is None:
                 return self._json(400, {"error": "no such machine in machines.toml"})
+            by = body.get("by") or "dashboard"
+            apply_now = body.get("apply_running") is True
+            only_apply = apply_now and all(k not in body for k in (
+                "enabled", "slots", "reason", "note", "battery_guard", "priority", "nice"))
             try:
-                e = bm.update(m, body.get("enabled"), body.get("slots"), body.get("reason"), body.get("note"),
-                              body.get("by") or "dashboard", "dashboard", [x.name for x in dash.machines],
-                              **({"battery_guard": body["battery_guard"]} if "battery_guard" in body else {}))
+                if only_apply:
+                    if getattr(m, "deploy", False):
+                        raise ValueError("%s is a deploy server: it never builds" % m.name)
+                    e = bm.effective(m)
+                else:
+                    e = bm.update(m, body.get("enabled"), body.get("slots"), body.get("reason"), body.get("note"),
+                                  by, "dashboard", [x.name for x in dash.machines],
+                                  **({"battery_guard": body["battery_guard"]} if "battery_guard" in body else {}),
+                                  priority=body.get("priority"), nice=body.get("nice"))
             except ValueError as ex:
                 return self._json(400, {"error": str(ex)[:200]})
-            self._json(200, {"ok": True, "machine": m.name, "settings": e})
+            out = {"ok": True, "machine": m.name, "settings": e}
+            # "Apply to running jobs": the effective priority, now, to the
+            # jobs remote.sh already started there (priority_apply.py).
+            if apply_now and e.get("priority") and e["priority"]["level"] in priority_apply.LEVELS:
+                pr = e["priority"]
+                applier = getattr(dash, "priority_applier", None) or (
+                    lambda mm, lv, nc: priority_apply.apply_to_running(
+                        mm, lv, nc, lambda x, script, t: run_ssh(x, script, t, None, dash.ctl)))
+                res = applier(m, pr["level"], pr["nice"])
+                bm.log_apply(m, res, by)
+                out["applied"] = res
+            self._json(200, out)
 
         def _post_coordinator(self):
             """POST /api/coordinator {"max_agents", "by"?} with the token

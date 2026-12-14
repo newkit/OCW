@@ -23,7 +23,8 @@
 #                                            and exit 3 (no ssh)
 #   scripts/remote.sh MACHINE slots          print its effective build slots
 #   scripts/remote.sh MACHINE priority       print the build priority a run
-#                                            gets there and its prefix
+#                                            gets there, where it comes from
+#                                            and its prefix
 #   scripts/remote.sh MACHINE checkout       print the checkout a run there
 #                                            uses (branch, OCW_REMOTE_DIR,
 #                                            OCW_REMOTE_TREE applied; no ssh)
@@ -223,11 +224,30 @@ fi
 # Linux/macOS: the run's remote shell re-executes itself under the prefix
 # (`exec`), so its PID – the task marker's PID, the session's process
 # group – stays the same and killing the task still kills the build.
-priority=${OCW_REMOTE_PRIORITY:-$(field priority)}
+# Precedence (dashboard 1.18.0, spec 11.2 *Build priority*): OCW_REMOTE_PRIORITY
+# per call > the dashboard's choice (`priority` / `nice` of the machine in
+# build-machines.toml) > machines.toml > the OS default. A dashboard `nice`
+# without a `priority` keeps the machines.toml / OS level; with a
+# `priority` and no `nice`, the level's own nice value applies (machines.toml's
+# `nice` belongs to machines.toml's level). OCW_REMOTE_NICE overrides the nice.
+dash_prio=$(ofield priority); dash_nice=$(ofield nice)
+priority=""; prio_nice=""; prio_source=""
+if [ -n "${OCW_REMOTE_PRIORITY:-}" ]; then
+  priority=$OCW_REMOTE_PRIORITY; prio_source="OCW_REMOTE_PRIORITY"
+  if [ -n "$dash_prio" ]; then prio_nice=$dash_nice; else prio_nice=$(field nice); fi
+elif [ -n "$dash_prio" ]; then
+  priority=$dash_prio; prio_nice=$dash_nice; prio_source=dashboard
+elif [ -n "$dash_nice" ]; then
+  priority=$(field priority); prio_nice=$dash_nice; prio_source=dashboard
+  [ -n "$priority" ] || { if [ "$os" = macos ]; then priority=low; else priority=normal; fi; }
+else
+  priority=$(field priority); prio_nice=$(field nice); prio_source=machines.toml
+fi
 if [ -z "$priority" ]; then
   if [ "$os" = macos ]; then priority=low; else priority=normal; fi
+  prio_source=default
 fi
-prio_nice=$(field nice)
+[ -n "${OCW_REMOTE_NICE:-}" ] && prio_nice=$OCW_REMOTE_NICE
 prio_err=""
 case "$priority" in
   normal | low | background) ;;
@@ -240,7 +260,7 @@ case "$prio_nice" in
 esac
 # A wrong setting stops `run` (exit 2) before anything is copied; ssh,
 # field, fetch and put do not care.
-prio_check() { [ -z "$prio_err" ] && return 0; echo "remote.sh: $machine: $prio_err (machines.toml / OCW_REMOTE_PRIORITY)" >&2; exit 2; }
+prio_check() { [ -z "$prio_err" ] && return 0; echo "remote.sh: $machine: $prio_err (build dashboard / machines.toml / OCW_REMOTE_PRIORITY)" >&2; exit 2; }
 # The POSIX prefix (empty for normal and on Windows).
 prio_prefix() {
   [ "$priority" = normal ] && return 0
@@ -1045,7 +1065,7 @@ case "$action" in
     # The build priority a `run` applies here, and how (see prio_wrap).
     prio_check
     how=$(prio_prefix)$(prio_ps)
-    echo "$priority${how:+: $how}" ;;
+    echo "$priority (source: $prio_source)${how:+: $how}" ;;
   run)
     refuse_disabled
     prio_check
