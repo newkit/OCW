@@ -1040,6 +1040,29 @@ fn trunk_only(height_m: f64) -> PlantShape {
     }
 }
 
+/// The height the check gives a tree cell's stored trunk (m): the cells
+/// keep only the land class, not the tree's size, so the trunk counts as
+/// a tall tree's.
+pub const CELL_TRUNK_HEIGHT_M: f64 = 10.0;
+
+/// The conflict of a trunk the section `OBST` stores at `p` (x, z), as
+/// tall as `height_m`, with the road surfaces of `space`: only its centre
+/// counts, at the ground's height there ([`trunk_only`]). `None`: off the
+/// road (or no ground there). The one test of the stored trunks – the
+/// check ([`tile_stored`]) and the world builder, which stores only the
+/// trunks it passes (a low shrub may stand under a road's deck as drawn,
+/// but a trunk the server keeps there would stand on the road above it:
+/// the riders there collide with it).
+pub fn stored_trunk_conflict(
+    pkg: &WorldPackage,
+    space: &RoadSpace,
+    p: [f64; 2],
+    height_m: f64,
+) -> Option<Conflict> {
+    let y = pkg.height(p[0], p[1])?;
+    space.conflict([p[0], y, p[1]], &trunk_only(height_m))
+}
+
 /// What tile `key` of `pkg` stores of its trees: the mapped trees of
 /// `VEGE` as stored and the trunks of `OBST` (tree cells, planted trees).
 pub fn tile_stored(pkg: &WorldPackage, key: TileKey) -> Vec<Placed> {
@@ -1067,7 +1090,7 @@ pub fn tile_stored(pkg: &WorldPackage, key: TileKey) -> Vec<Placed> {
             .map(|c| crate::trees::trunks_from_cells(key, pkg.tile_size_m, &c))
             .unwrap_or_default()
             .into_iter()
-            .map(|(p, _)| (p, 10.0))
+            .map(|(p, _)| (p, CELL_TRUNK_HEIGHT_M))
             .collect();
         trunks.extend(
             o.points
