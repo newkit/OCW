@@ -1568,7 +1568,7 @@ impl NativeGridDriver {
                 &params,
                 Some(&store),
                 None,
-                near,
+                Some(near),
                 &mut seen,
             ))
             .map(|(g, z, p)| (g, Some((z, p))))?,

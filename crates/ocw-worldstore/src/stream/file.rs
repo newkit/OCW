@@ -972,18 +972,30 @@ pub(crate) fn grid_base(
     g: &GridSpec,
     opts: &LoadOptions,
 ) -> Result<(LoadedWorld, super::grid::GridOpened), LoadError> {
-    let params = super::grid::IndexParams {
-        trust: opts.trust.clone(),
-        now_unix_s: opts.now_unix_s,
-        policy: opts.policy(false),
-    };
     let opened = now(super::grid::open_base(
         &LocalFiles::default(),
         &g.spec(),
-        &params,
+        &local_index_params(opts),
         None::<&MemoryStore>,
     ))
     .map_err(|e| LoadError::Package(g.index.clone(), e))?;
+    let world = grid_world(&g.index, &opened)?;
+    Ok((world, opened))
+}
+
+/// How a grid version on this computer is checked: `opts`' trust store,
+/// local builds' unsigned roots with a warning unless `--require-signed`.
+fn local_index_params(opts: &LoadOptions) -> super::grid::IndexParams {
+    super::grid::IndexParams {
+        trust: opts.trust.clone(),
+        now_unix_s: opts.now_unix_s,
+        policy: opts.policy(false),
+    }
+}
+
+/// What [`crate::load_world`] would say about an opened grid zone: its
+/// identity (the root's hash), trust, and the skeleton of its base.
+fn grid_world(index: &Path, opened: &super::grid::GridOpened) -> Result<LoadedWorld, LoadError> {
     let zone = &opened.zone;
     let identity = match opened.version.root_sha256 {
         Some(sha) => PackageIdentity {
@@ -998,17 +1010,16 @@ pub(crate) fn grid_base(
     };
     let keys = zone
         .tile_keys()
-        .map_err(|e| LoadError::Package(g.index.clone(), e))?;
-    let world = LoadedWorld {
+        .map_err(|e| LoadError::Package(index.to_path_buf(), e))?;
+    Ok(LoadedWorld {
         package: grid_skeleton(opened.base.package.base(), keys.keys().copied()),
         identity,
         manifest: None,
         trust: opened.version.trust.clone(),
-        path: g.index.clone(),
+        path: index.to_path_buf(),
         manifest_path: None,
         grid: Some(opened.world_id()),
-    };
-    Ok((world, opened))
+    })
 }
 
 /// A zone of a grid version loaded whole (spec 4.7.4 S-3a): the blocks
@@ -1144,7 +1155,110 @@ pub fn open_grid(
     params: OpenParams,
 ) -> Result<OpenedPackage, LoadError> {
     let started = std::time::Instant::now();
-    let (mut world, opened) = grid_base(g, opts)?;
+    let (world, opened) = grid_base(g, opts)?;
+    serve_local_grid(g, opts, params, world, opened, started, false)
+}
+
+/// A grid zone opened from this computer's files with only some of its
+/// graph blocks (spec 4.7.4 *The browser's lean grid ride*; OCW Studio,
+/// spec 14 Phase 16 *Built (streamed grids)*): the opened zone that
+/// streams its tiles as [`open_grid`]'s, the part of the graph, and what
+/// fetches the next blocks.
+pub struct LeanOpened {
+    pub opened: OpenedPackage,
+    pub part: ocw_world::grid::part::GraphPart,
+    pub blocks: LeanBlocks,
+}
+
+/// Fetches the next graph blocks of a lean zone ([`LeanOpened`]): from the
+/// same files or site the zone was opened from, each checked against its
+/// SHA-256 in the block manifest (signed) or the index, kept in the
+/// stream's cache over HTTP. Blocking: call it off the frame.
+#[derive(Clone)]
+pub struct LeanBlocks {
+    pub zone: super::grid::LeanZone,
+    fetch: Arc<PackageFetch>,
+    keep: Option<PathBuf>,
+}
+
+impl LeanBlocks {
+    /// Graph block `i` of the zone (its place in the zone's list): the
+    /// checked bytes and whether they came from the cache.
+    pub fn get(&self, i: usize) -> Result<(Vec<u8>, bool), String> {
+        let lean = &self.zone;
+        let b = lean
+            .zone
+            .blocks
+            .get(i)
+            .ok_or_else(|| format!("zone {}: no graph block {i}", lean.zone.zone))?;
+        match &*self.fetch {
+            PackageFetch::Grid(g) => now(super::grid::fetch_block(
+                &g.inner,
+                &lean.base_url,
+                b,
+                None::<&MemoryStore>,
+                lean.signed,
+            )),
+            PackageFetch::GridHttp(g) => {
+                let keep = self.keep.as_ref().map(DiskStore::new);
+                now(super::grid::fetch_block(
+                    &g.inner,
+                    &lean.base_url,
+                    b,
+                    keep.as_ref(),
+                    lean.signed,
+                ))
+            }
+            _ => Err("not a grid zone".into()),
+        }
+    }
+}
+
+/// [`open_grid`] with only the graph blocks near `near` (`None`: the
+/// middle of the zone's tiles); the next ones through
+/// [`LeanOpened::blocks`].
+pub fn open_grid_lean(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    params: OpenParams,
+    near: Option<[f64; 2]>,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<LeanOpened, LoadError> {
+    let started = std::time::Instant::now();
+    let (opened, zone, part) = now(super::grid::open_lean(
+        &LocalFiles::default(),
+        &g.spec(),
+        &local_index_params(opts),
+        None::<&MemoryStore>,
+        None,
+        near,
+        on_block,
+    ))
+    .map_err(|e| LoadError::Package(g.index.clone(), e))?;
+    let world = grid_world(&g.index, &opened)?;
+    let o = serve_local_grid(g, opts, params, world, opened, started, true)?;
+    Ok(LeanOpened {
+        blocks: LeanBlocks {
+            zone,
+            fetch: o.fetch.clone(),
+            keep: None,
+        },
+        part,
+        opened: o,
+    })
+}
+
+/// The stream of an opened local grid zone: the driver over its virtual
+/// package file, the orthophotos, the far level.
+fn serve_local_grid(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    params: OpenParams,
+    mut world: LoadedWorld,
+    opened: super::grid::GridOpened,
+    started: std::time::Instant,
+    lean: bool,
+) -> Result<OpenedPackage, LoadError> {
     let err = |e: String| LoadError::Package(g.index.clone(), e);
     let layout = opened.layout.clone();
     let manifest = opened.base.manifest.clone();
@@ -1192,7 +1306,8 @@ pub fn open_grid(
         None => None,
     };
     world.package = light_package(&base.package, far.as_ref());
-    if !whole_graph {
+    // A lean zone has some of its blocks by design.
+    if !whole_graph && !lean {
         eprintln!(
             "warning: grid {}: its blocks do not cover the whole graph; joined at the cut ends",
             g.index.display()
@@ -1344,17 +1459,8 @@ pub fn open_grid_http(
     on_block: &mut dyn FnMut(&super::grid::BlockProgress),
 ) -> Result<OpenedPackage, String> {
     let started = std::time::Instant::now();
-    let inner = MetaHttp {
-        http: Box::new(opts.http),
-        meta: Some(opts.cache_dir.join("meta")),
-    };
-    let keep = DiskStore::new(&opts.cache_dir);
-    let index = super::grid::IndexParams {
-        trust: opts.trust.clone(),
-        now_unix_s: opts.now_unix_s,
-        // Never an unsigned or untrusted grid from the network (4.7.1).
-        policy: UnsignedPolicy::Refuse,
-    };
+    let (inner, index, tail) = http_grid_source(opts);
+    let keep = DiskStore::new(&tail.cache_dir);
     let opened = now(super::grid::open_base_expecting(
         &inner,
         spec,
@@ -1363,6 +1469,88 @@ pub fn open_grid_http(
         expect_root,
         on_block,
     ))?;
+    serve_http_grid(spec, inner, tail, opened, params, started, false)
+}
+
+/// [`open_grid_http`] with only the graph blocks near `near` (`None`: the
+/// middle of the zone's tiles), the next ones through
+/// [`LeanOpened::blocks`] (kept in the stream's cache like the first).
+pub fn open_grid_http_lean(
+    spec: &str,
+    opts: HttpOpen,
+    params: OpenParams,
+    near: Option<[f64; 2]>,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<LeanOpened, String> {
+    let started = std::time::Instant::now();
+    let (inner, index, tail) = http_grid_source(opts);
+    let keep_dir = tail.cache_dir.clone();
+    let keep = DiskStore::new(&keep_dir);
+    let (opened, zone, part) = now(super::grid::open_lean(
+        &inner,
+        spec,
+        &index,
+        Some(&keep),
+        None,
+        near,
+        on_block,
+    ))?;
+    let o = serve_http_grid(spec, inner, tail, opened, params, started, true)?;
+    Ok(LeanOpened {
+        blocks: LeanBlocks {
+            zone,
+            fetch: o.fetch.clone(),
+            keep: Some(keep_dir),
+        },
+        part,
+        opened: o,
+    })
+}
+
+/// What a grid on a files site is streamed with besides its fetch.
+struct HttpTail {
+    trust: TrustStore,
+    now_unix_s: i64,
+    cache_dir: PathBuf,
+    cache_budget: u64,
+    pinned: Option<Arc<dyn PinnedChunks>>,
+}
+
+/// A grid on a files site: the fetch keeping its small files, how its
+/// root is checked (never an unsigned or untrusted grid from the network,
+/// 4.7.1), and the rest of `opts`.
+fn http_grid_source(opts: HttpOpen) -> (MetaHttp, super::grid::IndexParams, HttpTail) {
+    let inner = MetaHttp {
+        http: Box::new(opts.http),
+        meta: Some(opts.cache_dir.join("meta")),
+    };
+    let index = super::grid::IndexParams {
+        trust: opts.trust.clone(),
+        now_unix_s: opts.now_unix_s,
+        policy: UnsignedPolicy::Refuse,
+    };
+    let tail = HttpTail {
+        trust: opts.trust,
+        now_unix_s: opts.now_unix_s,
+        cache_dir: opts.cache_dir,
+        cache_budget: opts.cache_budget,
+        pinned: opts.pinned,
+    };
+    (inner, index, tail)
+}
+
+/// The stream of a grid zone opened on a files site: the driver over its
+/// virtual package file with the disk cache, the far level from the tiles
+/// already on the device.
+fn serve_http_grid(
+    spec: &str,
+    inner: MetaHttp,
+    tail: HttpTail,
+    opened: super::grid::GridOpened,
+    params: OpenParams,
+    started: std::time::Instant,
+    lean: bool,
+) -> Result<OpenedPackage, String> {
     let zone = opened.zone.clone();
     let world_id = opened.world_id();
     let identity = PackageIdentity {
@@ -1384,11 +1572,11 @@ pub fn open_grid_http(
     let config = StreamConfig {
         world: spec.into(),
         source: WorldRef::Manifest(format!("{}{MANIFEST_FILE}", opened.base_url)),
-        trust: opts.trust,
+        trust: tail.trust,
         policy: UnsignedPolicy::Refuse,
-        now_unix_s: opts.now_unix_s,
+        now_unix_s: tail.now_unix_s,
         ranges: RangeParams::default(),
-        cache_budget: opts.cache_budget,
+        cache_budget: tail.cache_budget,
         batch_tiles: 16,
         keep: None,
         skip_sections: Vec::new(),
@@ -1397,11 +1585,11 @@ pub fn open_grid_http(
     };
     let driver: StreamDriver<Arc<PackageFetch>, DiskStore> = StreamDriver::new(
         fetch.clone(),
-        Some(DiskStore::new(&opts.cache_dir)),
+        Some(DiskStore::new(&tail.cache_dir)),
         config,
         Box::new(move || started.elapsed().as_secs_f64() * 1000.0),
     )
-    .with_pinned(opts.pinned)
+    .with_pinned(tail.pinned)
     .with_known_base(
         manifest,
         trust.clone(),
@@ -1422,7 +1610,7 @@ pub fn open_grid_http(
         )?),
         None => None,
     };
-    if !whole_graph {
+    if !whole_graph && !lean {
         eprintln!(
             "warning: grid {spec}: its blocks do not cover the whole graph; joined at the cut ends"
         );

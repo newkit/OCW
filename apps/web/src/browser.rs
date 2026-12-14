@@ -635,7 +635,7 @@ async fn drive(
                 &params,
                 store.as_ref(),
                 None,
-                near,
+                Some(near),
                 &mut on_block,
             )
             .await

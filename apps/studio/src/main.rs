@@ -34,6 +34,7 @@ mod build;
 mod consent;
 mod edit;
 mod flight;
+mod grid;
 mod icon;
 mod info;
 mod map;
@@ -70,8 +71,10 @@ use ocw_sim::god::FlightModel;
     about = "OCW Studio: the editor for models, worlds and routes"
 )]
 pub struct Args {
-    /// The world package to open (a .ocwpkg path or an installed id).
-    #[arg(long, value_name = "PATH|ID")]
+    /// The world to open: a package (a .ocwpkg path or an installed id) or
+    /// a streamed grid version – its folder or `root.json` (`#ZONE`), a
+    /// grid's `…/grid/latest`, or the same on a files site (`https://…`).
+    #[arg(long, value_name = "PATH|ID|URL")]
     pub world: Option<String>,
     /// The workspace to start in.
     #[arg(long, value_enum, default_value = "world")]
@@ -100,6 +103,10 @@ pub struct Args {
     /// Do not join the installed neighbouring packages.
     #[arg(long)]
     pub no_neighbours: bool,
+    /// More hosts a grid on a files site may come from (comma separated
+    /// `host[:port]`, as the game's `worlds.extra_hosts`).
+    #[arg(long, value_name = "HOSTS", default_value = "")]
+    pub world_hosts: String,
     /// Window size.
     #[arg(long, default_value = "1600x900", value_parser = parse_size)]
     pub window: (u32, u32),
@@ -151,6 +158,8 @@ fn main() -> AppExit {
         trust_root: args.trust_root.clone(),
         no_neighbours: args.no_neighbours,
         keys_file: None,
+        world_hosts: args.world_hosts.clone(),
+        ..Default::default()
     };
     // The package is loaded before the window opens (a bad path ends here,
     // like the game's `--world`). One signed by a user key not trusted
@@ -166,7 +175,7 @@ fn main() -> AppExit {
     };
     let loaded = match args.world.as_deref() {
         Some(spec) if consent.is_none() => {
-            Some(world::load(spec, &settings).unwrap_or_else(|e| fail(spec, e)))
+            Some(world::AnyLoaded::load(spec, &settings).unwrap_or_else(|e| fail(spec, e)))
         }
         _ => None,
     };
@@ -245,6 +254,7 @@ fn main() -> AppExit {
         models_cycle::CyclePlugin,
         // The game's trust dialog and trusted keys (spec 16H Q14 (a)).
         world::TrustDialogPlugin(settings),
+        grid::GridPlugin,
     ))
     .add_systems(Startup, startup_commands)
     .add_systems(Update, routes::update_routes);
@@ -269,7 +279,10 @@ fn main() -> AppExit {
         .add_plugins(ocw_render::autoshot::AutoScreenshotPlugin);
     }
     if let Some(l) = loaded {
-        world::show(app.world_mut(), l, 0.0, false);
+        let spec = args.world.clone().unwrap_or_default();
+        if let Err(e) = l.show(app.world_mut(), 0.0, false) {
+            fail(&spec, e);
+        }
     }
     if let (Some(request), Some(spec)) = (consent, args.world.as_deref()) {
         let line = world::open_line(spec);

@@ -470,7 +470,7 @@ fn a_lean_ride_opens_the_blocks_around_its_start_and_grows() {
         &p,
         Some(&keep),
         None,
-        [100.0, 1500.0],
+        Some([100.0, 1500.0]),
         &mut |b| {
             seen.push((
                 b.done,

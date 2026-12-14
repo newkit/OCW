@@ -951,9 +951,30 @@ impl LeanZone {
     }
 }
 
+/// The middle of a zone's tiles (package metres): where a lean open
+/// without a start place looks first (OCW Studio's camera, spec 14 Phase
+/// 16 *Built (streamed grids)*).
+pub fn zone_middle(zone: &ZoneEntry) -> Result<[f64; 2], String> {
+    let keys = zone.tile_keys()?;
+    let size = f64::from(zone.tile_size_m);
+    let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
+    for k in keys.keys() {
+        lo = [lo[0].min(k.x), lo[1].min(k.z)];
+        hi = [hi[0].max(k.x), hi[1].max(k.z)];
+    }
+    if lo[0] > hi[0] {
+        return Err(format!("zone {}: no tiles", zone.zone));
+    }
+    Ok([
+        f64::from(lo[0] + hi[0] + 1) * 0.5 * size,
+        f64::from(lo[1] + hi[1] + 1) * 0.5 * size,
+    ])
+}
+
 /// A grid zone opened lean (spec 4.7.4 *The browser's lean grid ride*):
 /// the signed root and block manifests as [`open_base`] checks them, then
-/// only the graph blocks within [`LEAN_START_REACH_M`] of `near`, joined
+/// only the graph blocks within [`LEAN_START_REACH_M`] of `near` (`None`:
+/// the middle of the zone's tiles, [`zone_middle`]), joined
 /// into a part of the zone's graph with the whole graph's numbering
 /// ([`ocw_world::grid::part::GraphPart`]); the tiles stream as for
 /// [`open_base`]. The ride loads the next blocks as the rider nears them
@@ -965,13 +986,17 @@ pub async fn open_lean<F: RangeFetch, S: super::ChunkStore>(
     params: &IndexParams,
     keep: Option<&S>,
     expect: Option<ocw_world::manifest::Sha256Hash>,
-    near: [f64; 2],
+    near: Option<[f64; 2]>,
     on_block: &mut dyn FnMut(&BlockProgress),
 ) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
     let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
+    let near = match near {
+        Some(p) => p,
+        None => zone_middle(&zone)?,
+    };
     let want = blocks_near(&zone, near, LEAN_START_REACH_M)?;
     let mut done = BlockProgress::of(&zone, want.clone());
     on_block(&done);
