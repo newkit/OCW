@@ -113,10 +113,12 @@ impl Square {
     }
 }
 
-/// A zone of the version: what its tiles' package header holds and its
-/// graph blocks in the order they join.
+/// A zone of the version: what its tiles' package header holds, its
+/// graph blocks in the order they join and its route list.
+///
+/// Unknown fields are ignored since v9.97 (the signature covers them; an
+/// app of v9.96 or before refuses a root with a route list).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RootZone {
     /// "32N".
     pub zone: String,
@@ -129,6 +131,11 @@ pub struct RootZone {
     /// The zone's graph blocks by name, in the order the index had them
     /// (they are joined in this order).
     pub blocks: Vec<String>,
+    /// The routes the zone's graph blocks carry (spec 4.7.4 *The route
+    /// list in the root*): what the apps list before any block is
+    /// fetched. Missing in roots signed before v9.97.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<super::routes::ZoneRoute>,
 }
 
 /// A block manifest in the root.
@@ -162,9 +169,9 @@ pub struct RootLod {
     pub licences: Vec<LodLicence>,
 }
 
-/// The root manifest (the signed JSON of `root.json`).
+/// The root manifest (the signed JSON of `root.json`). Unknown fields are
+/// ignored since v9.97 (fields are only added; the signature covers them).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RootManifest {
     pub format: u32,
     /// The world version ("2026.12.06", plus a build number when rebuilt
@@ -272,6 +279,7 @@ pub fn build(
                 tile_size_m: z.tile_size_m,
                 samples: z.samples,
                 blocks: z.blocks.iter().map(|b| b.name.clone()).collect(),
+                routes: z.routes.clone(),
             });
         }
     }
@@ -587,6 +595,7 @@ impl OpenedRoot {
                 samples: z.samples,
                 blocks: Vec::with_capacity(z.blocks.len()),
                 tiles: Vec::new(),
+                routes: z.routes.clone(),
             };
             for name in &z.blocks {
                 let b = blocks

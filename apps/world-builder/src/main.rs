@@ -6,7 +6,8 @@
 //! world-builder gpx --world PKG --gpx FILE [--name NAME] [--route-file FILE]   # GPX → package route
 //! world-builder routes --world PKG [--from OLD_PKG] [--remove NAME] [--export-gpx]
 //! world-builder gpx-routes --world PKG --dir routes/WORLD [--dry-run]   # the routes of routes/WORLD/*.gpx, matched strictly
-//! world-builder route-index --world ID --gpx-dir routes/WORLD --out DIR [--key KEY]   # a route library tree (routes.json, spec 4.7.1)
+//! world-builder route-index [--world ID|grid:ROOT[#ZONE] --gpx-dir DIR]... [--grid ROOT[#ZONE]]... --out DIR [--key KEY]   # a route library tree of several worlds (routes.json, spec 4.7.1, 4.7.4)
+//! world-builder grid-routes DIR --key KEY [--out FILE]   # add the route list to a version's signed root and sign it again (spec 4.7.4)
 //! world-builder route --world PKG --from LAT,LON --to LAT,LON --name NAME
 //! world-builder route [--pbf ... --poly ... --bbox S,W,N,E --origin LAT,LON] --from ... --to ... --out FILE.route
 //! world-builder areas --pbf FILE --at LAT,LON        # land-use diagnostics
@@ -932,6 +933,24 @@ enum Cmd {
         #[arg(long)]
         latest: bool,
     },
+    /// Adds the route list of every zone (spec 4.7.4 *The route list in
+    /// the root*: name, slug, length, climb, start block, start and end,
+    /// the edges' fingerprint) to the existing signed root of the version
+    /// in DIR, read from its graph blocks, and signs the root again with
+    /// --key – a version published before v9.97 gets the list without a
+    /// rebuild. Its root SHA-256 changes (servers pinned to the old root
+    /// keep riding it until they open the new).
+    GridRoutes {
+        /// The version's folder (with `root.json`, its block manifests and
+        /// graph blocks).
+        dir: PathBuf,
+        /// Signing key file (from `keys new-signing`).
+        #[arg(long, value_name = "KEY")]
+        key: PathBuf,
+        /// Write the new root here instead of DIR/root.json.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// The far view's L1 / L2 / L3 pyramid (spec 4.7.4 S-3b, Q12): L1 (4
     /// km, 100 m grid) from the worlds' level-0 tiles, L2 (16 km, 400 m)
     /// from 16 L1 tiles, L3 (64 km, 1.6 km) from 16 L2 tiles, and around
@@ -1372,12 +1391,20 @@ enum Cmd {
     /// OUT/routes.json, signed with --key (unsigned without). For local
     /// libraries and tests; an index already in OUT keeps its other routes.
     RouteIndex {
-        /// The package id the routes are ridden on (europe/liechtenstein).
+        /// The world id the next --gpx-dir's routes are ridden on
+        /// (europe/liechtenstein), or `grid:PATH/root.json[#ZONE]` for a
+        /// grid world's id (repeatable, each with its --gpx-dir).
         #[arg(long)]
-        world: String,
-        /// The folder of GPX files (routes/<world>/).
+        world: Vec<String>,
+        /// The folder of GPX files (routes/<world>/), one per --world.
         #[arg(long, value_name = "DIR")]
-        gpx_dir: PathBuf,
+        gpx_dir: Vec<PathBuf>,
+        /// A grid version's root, PATH/root.json[#ZONE] (repeatable): the
+        /// routes of its route list (spec 4.7.4 *The route list in the
+        /// root*), each a GPX file made from its edges in the graph blocks
+        /// beside the root, on the grid's world id.
+        #[arg(long, value_name = "ROOT")]
+        grid: Vec<String>,
         /// The library tree to write.
         #[arg(long, value_name = "DIR")]
         out: PathBuf,
@@ -6797,6 +6824,16 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Cmd::GridRoutes { dir, key, out } => {
+            let key = ocw_worldstore::keys::read_signing_key(&key).unwrap_or_else(|e| {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            });
+            if let Err(e) = grid_cmd::add_routes(&dir, &key, out.as_deref()) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
         Cmd::GridRoot {
             dir,
             key,
@@ -7060,14 +7097,28 @@ fn main() {
         Cmd::RouteIndex {
             world,
             gpx_dir,
+            grid,
             out,
             key,
-        } => route_index_cmd::run(route_index_cmd::Args {
-            world,
-            gpx_dir,
-            out,
-            key,
-        }),
+        } => {
+            if world.len() != gpx_dir.len() {
+                eprintln!(
+                    "error: {} --world but {} --gpx-dir: give each world its folder",
+                    world.len(),
+                    gpx_dir.len()
+                );
+                std::process::exit(1);
+            }
+            if let Err(e) = route_index_cmd::run(route_index_cmd::Args {
+                worlds: world.into_iter().zip(gpx_dir).collect(),
+                grids: grid,
+                out,
+                key,
+            }) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
         Cmd::Graph {
             src,
             bbox,

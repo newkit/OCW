@@ -853,6 +853,7 @@ mod tests {
                 routes: vec!["Lake Loop".into()],
                 free_ride: true,
                 detail: None,
+                route_values: Default::default(),
             },
         ];
         assert_eq!(find_world(&worlds, "fiction/valley"), Some(1));

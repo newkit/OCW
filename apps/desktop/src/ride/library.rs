@@ -300,7 +300,7 @@ pub fn choose(world: &mut World, id: &str, ride: bool) -> Result<String, String>
         .route(id)
         .cloned()
         .ok_or_else(|| format!("no library route {id:?}"))?;
-    if route.world != world_id {
+    if !ocw_world::grid::same_world(&route.world, &world_id) {
         return Err(format!(
             "{} is a route of {}, not of the loaded world ({world_id})",
             route.name, route.world

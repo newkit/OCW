@@ -840,6 +840,26 @@ impl WorldStream {
         )
     }
 
+    /// The routes Navi → Routes lists: on a grid the zone's route list from
+    /// its signed root (spec 4.7.4 *The route list in the root*) – known
+    /// as soon as the root is read, before any graph block is fetched,
+    /// and every route of the zone even on a lean ride –, else (a package,
+    /// a root without a list) the routes of the base.
+    pub fn route_list(&self) -> Vec<ocw_client::menu::routes::PackageRoute> {
+        let s = self.shared.lock().expect("not poisoned");
+        match s.progress.blocks.as_ref().map(|b| b.routes.clone()) {
+            Some(list) if !list.is_empty() => list
+                .iter()
+                .map(|r| ocw_client::menu::routes::PackageRoute {
+                    name: r.name.clone(),
+                    length_m: r.length_km * 1000.0,
+                    climb_m: Some(r.climb_m),
+                })
+                .collect(),
+            _ => self.routes.clone(),
+        }
+    }
+
     /// A lean grid ride's graph blocks: (loaded, the zone's).
     pub fn lean_blocks(&self) -> Option<(usize, usize)> {
         self.lean
@@ -889,7 +909,7 @@ fn on_base(
         })
         .collect();
     if let Some(l) = library
-        && l.route.world != m.id
+        && !ocw_world::grid::same_world(&l.route.world, &m.id)
     {
         return Err(format!(
             "library route {} is a route of {}, not of {}",

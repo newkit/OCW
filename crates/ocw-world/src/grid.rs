@@ -31,11 +31,71 @@ pub mod files;
 pub mod part;
 pub mod pieces;
 pub mod root;
+pub mod routes;
 #[cfg(test)]
 mod tests;
 
 use crate::geo::{UtmFrame, UtmZone};
 use crate::package::TileKey;
+
+/// What a grid world's id may be made of (spec 4.7.4 *The world id of a
+/// grid*): its zone ("32N"), the zone's world name ("Black Forest
+/// (north)"), the version ("2026.12.14") and the signed root's SHA-256
+/// (hex; `None` for an unsigned `grid.json`).
+#[derive(Debug, Clone, Copy)]
+pub struct GridWorldName<'a> {
+    pub zone: &'a str,
+    pub name: &'a str,
+    pub version: &'a str,
+    pub root_sha256: Option<&'a str>,
+}
+
+/// The id both apps, the game server and `world-builder route-index` name
+/// a grid world by – the `world` of a route library entry, the package id
+/// of a ride on the grid (spec 4.7.4 *The world id of a grid*, open question
+/// Q14). Built as the open question's proposal: the zone and the area's
+/// name, `grid/32n/black-forest-north` – the same for every version of an
+/// area, different for two areas of one zone. Changing what the id is made
+/// of is this one function.
+pub fn world_id(w: &GridWorldName) -> String {
+    format!(
+        "grid/{}/{}",
+        w.zone.to_ascii_lowercase(),
+        routes::slug(w.name)
+    )
+}
+
+/// The ids a grid world of `zone` had before [`world_id`] (spec 4.7.4,
+/// v9.97): the desktop's `grid/32n` and the browser's `local/grid-32n`.
+/// Routes saved under them are still read (for any world of the zone).
+pub fn legacy_world_ids(zone: &str) -> [String; 2] {
+    let z = zone.to_ascii_lowercase();
+    [format!("grid/{z}"), format!("local/grid-{z}")]
+}
+
+/// The zone a grid world's id names ("32N"): `grid/32n`, `grid/32n/…` or
+/// the browser's former `local/grid-32n`; `None` for any other id.
+pub fn world_id_zone(id: &str) -> Option<String> {
+    let z = match id.strip_prefix("grid/") {
+        Some(rest) => rest.split('/').next()?,
+        None => id.strip_prefix("local/grid-")?,
+    }
+    .to_ascii_uppercase();
+    crate::geo::UtmZone::parse(&z).map(|_| z)
+}
+
+/// Whether a route library entry's world `entry` belongs to the grid
+/// world `id`: the same id, or a former id of its zone
+/// ([`legacy_world_ids`]).
+pub fn same_world(entry: &str, id: &str) -> bool {
+    if entry == id {
+        return true;
+    }
+    match world_id_zone(id) {
+        Some(z) => legacy_world_ids(&z).iter().any(|l| l == entry),
+        None => false,
+    }
+}
 
 /// A grid tile's side (m).
 pub const TILE_M: f64 = 1000.0;

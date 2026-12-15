@@ -497,6 +497,11 @@ pub struct ZoneEntry {
     pub samples: u32,
     pub blocks: Vec<BlockEntry>,
     pub tiles: Vec<TileEntry>,
+    /// The zone's route list (spec 4.7.4 *The route list in the root*):
+    /// the routes its graph blocks carry, named before any block is
+    /// fetched. Empty in versions cut before it (v9.97).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<super::routes::ZoneRoute>,
 }
 
 impl ZoneEntry {
@@ -626,6 +631,7 @@ pub(crate) fn zone_entry(
         samples: pkg.samples,
         blocks,
         tiles,
+        routes: super::routes::package_routes(pkg).0,
     }
 }
 

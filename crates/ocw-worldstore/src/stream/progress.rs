@@ -307,6 +307,7 @@ mod tests {
             done: 12,
             done_bytes: 180_000_000,
             cached: 30,
+            routes: Default::default(),
         });
         let l = p.lines().join("\n");
         assert!(l.starts_with("Loading world Black Forest (north)"), "{l}");

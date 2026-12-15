@@ -1726,6 +1726,109 @@ mod tests {
         assert!(why.contains("not kept on this page"), "{why}");
     }
 
+    /// The browser's route choice on a grid (spec 4.7.4 *The route list in
+    /// the root*), at the app layer: a made-up signed grid whose files
+    /// site serves the root and the block manifests but no graph block –
+    /// Navi → Routes lists the zone's routes from the root, with length,
+    /// before (here: without) any block; the page's world id is the shared
+    /// grid world id.
+    #[test]
+    fn the_route_choice_on_a_grid_comes_from_the_root_before_any_block() {
+        use crate::world::{NativeGridDriver, WorldStream};
+        use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+        use ocw_world::grid::files::{GridIndex, INDEX_FORMAT, grid_files};
+        use ocw_world::grid::root;
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        let now = ocw_server::unix_now_ms() / 1000;
+        let rk = RootKeyPair::from_seed("Route list test root", [73; 32]);
+        let cert = rk.certify(
+            "route list",
+            SigningKeyPair::public_key_of([74; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([74; 32], cert).unwrap();
+        let mut pkg = crate::world::tests::package();
+        pkg.set_projection(Projection::Utm(UtmFrame {
+            zone: UtmZone::new(32, false).unwrap(),
+            easting0: 766_000.0,
+            northing0: 5_232_000.0,
+        }));
+        let pkg = ocw_world::WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+        let (zone, _files) = grid_files(&pkg).unwrap();
+        assert_eq!(zone.routes.len(), 1, "the cut lists the route");
+        let version = "2026.12.15";
+        let site_url = format!("https://grid.invalid/worlds/grid/{version}/");
+        let index = GridIndex {
+            format: INDEX_FORMAT,
+            version: version.into(),
+            source: pkg.name.clone(),
+            zones: vec![zone],
+        };
+        let built = root::build(Some(&index), None, version, now).unwrap();
+        // The root and the block manifests – no graph block, no tile.
+        let mut site_files: Vec<(String, Vec<u8>)> = built
+            .files
+            .iter()
+            .map(|(p, b)| (format!("{site_url}{p}"), b.clone()))
+            .collect();
+        site_files.push((
+            format!("{site_url}{}", root::ROOT_FILE),
+            root::to_signed_json(&built.root, &key).into_bytes(),
+        ));
+        let site = || ocw_worldstore::stream::MemoryFetch::with(site_files.clone());
+        let opts = crate::world::WorldOptions {
+            trust_roots: vec![rk.public().public_key.0],
+            free_ride: true,
+            route: None,
+            near: Some([100.0, 500.0]),
+            ..crate::world::WorldOptions::new(&format!("{site_url}root.json#32N"))
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig {
+                    world: Some(opts.clone()),
+                    bots: 0,
+                    power_w: 200.0,
+                    ..SessionConfig::default()
+                },
+            });
+        let shared = app.world().resource::<WorldStream>().shared.clone();
+        let store = std::sync::Arc::new(ocw_worldstore::stream::MemoryStore::default());
+        let e = NativeGridDriver::open(site, store, &opts, false, &shared)
+            .err()
+            .expect("no graph block on the site");
+        assert!(e.contains("ocwblock") || e.contains("404"), "{e}");
+        let rows = crate::ui::route_rows(app.world());
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.label.as_str(), r.value.as_deref()))
+                .collect::<Vec<_>>(),
+            [("Vaduz–Malbun", Some("4.8 km"))],
+            "the root's route list, before any block"
+        );
+        assert_eq!(
+            rows[0].confirm,
+            Some(ocw_client::menu::pages::Activate::Ask(
+                "ride.route \"Vaduz–Malbun\"".into()
+            ))
+        );
+        // The world id both apps name this grid by.
+        let s = &built.root.zones[0];
+        assert_eq!(
+            ocw_world::grid::world_id(&ocw_world::grid::GridWorldName {
+                zone: &s.zone,
+                name: &s.name,
+                version,
+                root_sha256: None,
+            }),
+            "grid/32n/strip"
+        );
+    }
+
     /// The browser on a grid zone (spec 4.7.4 *The browser's lean grid
     /// ride*; the user's logs of 2026-12-14: the page loaded all 42 graph
     /// blocks of the Black Forest zone – 413 MB, a minute in Chrome, more

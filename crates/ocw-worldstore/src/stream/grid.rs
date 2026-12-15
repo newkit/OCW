@@ -147,7 +147,7 @@ impl GridLayout {
     /// An unsigned manifest for the virtual file (the driver checks every
     /// chunk against it; the grid's own signatures come with S-3c).
     pub fn manifest(&self, zone: &ZoneEntry, version: &str) -> Result<Manifest, String> {
-        let id = format!("local/grid-{}", zone.zone.to_ascii_lowercase());
+        let id = world_id_of(zone, version, Some(self.entry.sha256));
         let mut m = Manifest::new(
             &id,
             &format!("{} ({}, grid {version})", zone.name, zone.zone),
@@ -159,6 +159,24 @@ impl GridLayout {
         m.files = vec![self.entry.clone()];
         Ok(m)
     }
+}
+
+/// The world id of a zone of a grid version (spec 4.7.4 *The world id of
+/// a grid*): [`ocw_world::grid::world_id`] of its zone, name, version and
+/// root hash – what both apps name the world by (its package id, the route
+/// library's `world`).
+pub fn world_id_of(
+    zone: &ZoneEntry,
+    version: &str,
+    root_sha256: Option<ocw_world::manifest::Sha256Hash>,
+) -> String {
+    let sha = root_sha256.map(|s| s.to_string());
+    ocw_world::grid::world_id(&ocw_world::grid::GridWorldName {
+        zone: &zone.zone,
+        name: &zone.name,
+        version,
+        root_sha256: sha.as_deref(),
+    })
 }
 
 /// The SHA-256 of a version index's bytes.
@@ -429,6 +447,146 @@ async fn put_kept<S: super::ChunkStore>(keep: Option<&S>, bytes: &[u8]) {
     }
 }
 
+/// A version's root manifest as read (not yet checked).
+struct RootRead {
+    base_url: String,
+    root_url: String,
+    /// The `latest` URL read on the way (its pin is written with the
+    /// root's).
+    pins: Vec<String>,
+    bytes: Vec<u8>,
+    offline: bool,
+}
+
+/// Reads the root manifest `src` names: a `latest` first (the version it
+/// names; offline the version the last ride pinned), then the version's
+/// `root.json` (offline the kept copy of the last ride's).
+async fn read_root<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    src: &GridSource,
+    keep: Option<&S>,
+) -> Result<RootRead, String> {
+    use ocw_world::grid::root;
+    // The root's URL (a `latest` names the version's folder).
+    let mut offline = false;
+    let (base_url, root_url, pins) = match src.kind {
+        IndexKind::Latest => {
+            let latest_url = src.url();
+            match get_all(fetch, &latest_url).await {
+                Ok(t) => {
+                    let v = root::read_latest(&String::from_utf8_lossy(&t))?;
+                    let base = format!("{}{v}/", src.dir);
+                    let root_url = format!("{base}{}", root::ROOT_FILE);
+                    (base, root_url, vec![latest_url])
+                }
+                Err(e) => {
+                    // Offline: the version the last ride used.
+                    let pin = match keep {
+                        Some(k) => k.read(&pin_name(&latest_url)).await.ok().flatten(),
+                        None => None,
+                    };
+                    let pin = pin.ok_or_else(|| format!("{e} (and no version kept here)"))?;
+                    let text = String::from_utf8_lossy(&pin).to_string();
+                    let v = text.split_whitespace().nth(1).unwrap_or_default();
+                    root::check_version(v)?;
+                    let base = format!("{}{v}/", src.dir);
+                    let root_url = format!("{base}{}", root::ROOT_FILE);
+                    (base, root_url, vec![latest_url])
+                }
+            }
+        }
+        _ => (src.dir.clone(), src.url(), Vec::new()),
+    };
+    let root_bytes = match get_all(fetch, &root_url).await {
+        Ok(b) => b,
+        Err(e) => {
+            let pinned = match keep {
+                Some(k) => k.read(&pin_name(&root_url)).await.ok().flatten(),
+                None => None,
+            };
+            let sha = pinned
+                .and_then(|p| {
+                    let t = String::from_utf8_lossy(&p).to_string();
+                    ocw_world::manifest::Hex::<32>::parse(t.split_whitespace().next()?).ok()
+                })
+                .ok_or_else(|| format!("{e} (and no root manifest kept here)"))?;
+            offline = true;
+            kept(keep, &sha)
+                .await
+                .ok_or_else(|| format!("{e} (the kept root manifest is gone or damaged)"))?
+        }
+    };
+    Ok(RootRead {
+        base_url,
+        root_url,
+        pins,
+        bytes: root_bytes,
+        offline,
+    })
+}
+
+/// The route list of the zone a grid spec names, from its signed root
+/// alone (spec 4.7.4 *The route list in the root*): no block manifest and
+/// no graph block is fetched. The root is checked as [`open_index`] checks
+/// it and kept in `keep` with its pin, so a ride opens it later offline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RootRoutes {
+    pub version: String,
+    pub root_sha256: ocw_world::manifest::Sha256Hash,
+    /// The zone ("32N") and its world's name.
+    pub zone: String,
+    pub name: String,
+    /// The world id ([`world_id_of`]).
+    pub world_id: String,
+    pub routes: Vec<ocw_world::grid::routes::ZoneRoute>,
+}
+
+/// Reads [`RootRoutes`] of `spec` (`…/root.json[#ZONE]`, `…/grid/latest`).
+pub async fn root_routes<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+) -> Result<RootRoutes, String> {
+    use ocw_world::grid::root;
+    let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
+    if src.kind == IndexKind::Unsigned {
+        return Err(format!("{spec}: an unsigned grid has no root manifest"));
+    }
+    let read = read_root(fetch, &src, keep).await?;
+    let opened = root::open_root(&read.bytes, &params.trust, params.now_unix_s, params.policy)
+        .map_err(|e| format!("{}: {e}", read.root_url))?;
+    let zones = &opened.root.zones;
+    let z = match &src.zone {
+        Some(want) => zones
+            .iter()
+            .find(|z| &z.zone == want)
+            .ok_or_else(|| format!("the grid has no zone {want}"))?,
+        None => zones.first().ok_or("the grid has no zones")?,
+    };
+    if let Some(k) = keep {
+        put_kept(keep, &read.bytes).await;
+        let pin = format!("{} {}", opened.sha256, opened.root.version);
+        for url in read.pins.iter().chain(std::iter::once(&read.root_url)) {
+            let _ = k.write(&pin_name(url), pin.as_bytes()).await;
+        }
+    }
+    let world_id = ocw_world::grid::world_id(&ocw_world::grid::GridWorldName {
+        zone: &z.zone,
+        name: &z.name,
+        version: &opened.root.version,
+        root_sha256: Some(&opened.sha256.to_string()),
+    });
+    Ok(RootRoutes {
+        version: opened.root.version.clone(),
+        root_sha256: opened.sha256,
+        zone: z.zone.clone(),
+        name: z.name.clone(),
+        world_id,
+        routes: z.routes.clone(),
+    })
+}
+
 /// Opens the index of the grid version `spec` names (spec 4.7.4 S-3c):
 /// - `root.json`: the root manifest's signature checked against
 ///   `params.trust`, then each block manifest checked against its hash in
@@ -482,55 +640,13 @@ pub async fn open_index_expecting<F: RangeFetch, S: super::ChunkStore>(
             offline: false,
         });
     }
-    // The root's URL (a `latest` names the version's folder).
-    let mut offline = false;
-    let (base_url, root_url, pins) = match src.kind {
-        IndexKind::Latest => {
-            let latest_url = src.url();
-            match get_all(fetch, &latest_url).await {
-                Ok(t) => {
-                    let v = root::read_latest(&String::from_utf8_lossy(&t))?;
-                    let base = format!("{}{v}/", src.dir);
-                    let root_url = format!("{base}{}", root::ROOT_FILE);
-                    (base, root_url, vec![latest_url])
-                }
-                Err(e) => {
-                    // Offline: the version the last ride used.
-                    let pin = match keep {
-                        Some(k) => k.read(&pin_name(&latest_url)).await.ok().flatten(),
-                        None => None,
-                    };
-                    let pin = pin.ok_or_else(|| format!("{e} (and no version kept here)"))?;
-                    let text = String::from_utf8_lossy(&pin).to_string();
-                    let v = text.split_whitespace().nth(1).unwrap_or_default();
-                    root::check_version(v)?;
-                    let base = format!("{}{v}/", src.dir);
-                    let root_url = format!("{base}{}", root::ROOT_FILE);
-                    (base, root_url, vec![latest_url])
-                }
-            }
-        }
-        _ => (src.dir.clone(), src.url(), Vec::new()),
-    };
-    let root_bytes = match get_all(fetch, &root_url).await {
-        Ok(b) => b,
-        Err(e) => {
-            let pinned = match keep {
-                Some(k) => k.read(&pin_name(&root_url)).await.ok().flatten(),
-                None => None,
-            };
-            let sha = pinned
-                .and_then(|p| {
-                    let t = String::from_utf8_lossy(&p).to_string();
-                    ocw_world::manifest::Hex::<32>::parse(t.split_whitespace().next()?).ok()
-                })
-                .ok_or_else(|| format!("{e} (and no root manifest kept here)"))?;
-            offline = true;
-            kept(keep, &sha)
-                .await
-                .ok_or_else(|| format!("{e} (the kept root manifest is gone or damaged)"))?
-        }
-    };
+    let RootRead {
+        base_url,
+        root_url,
+        pins,
+        bytes: root_bytes,
+        offline,
+    } = read_root(fetch, &src, keep).await?;
     if let Some(want) = expect
         && sha256(&root_bytes) != want
     {
@@ -789,6 +905,10 @@ pub struct BlockProgress {
     pub done_bytes: u64,
     /// … of them read from the device's store (OPFS, the disk cache).
     pub cached: usize,
+    /// The zone's route list from the signed root (spec 4.7.4 *The route
+    /// list in the root*): known with the first call, before any block is
+    /// fetched.
+    pub routes: std::sync::Arc<Vec<ocw_world::grid::routes::ZoneRoute>>,
 }
 
 impl BlockProgress {
@@ -806,6 +926,7 @@ impl BlockProgress {
             done: 0,
             done_bytes: 0,
             cached: 0,
+            routes: std::sync::Arc::new(zone.routes.clone()),
         }
     }
 

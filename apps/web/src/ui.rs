@@ -1084,7 +1084,8 @@ pub(crate) fn route_rows(world: &World) -> Vec<Row> {
             Some("?world=ID".into()),
         )];
     };
-    let names: Vec<&str> = stream.routes.iter().map(|r| r.name.as_str()).collect();
+    let list = stream.route_list();
+    let names: Vec<&str> = list.iter().map(|r| r.name.as_str()).collect();
     let lib = world.get_resource::<crate::routes::WebRouteLibrary>();
     let library = match (lib, &stream.world_id) {
         (Some(l), Some(id)) => l.entries(id, &names),
@@ -1092,7 +1093,7 @@ pub(crate) fn route_rows(world: &World) -> Vec<Row> {
     };
     let error = lib.and_then(crate::routes::WebRouteLibrary::error);
     routes::route_rows(
-        &stream.routes,
+        &list,
         |n| format!("{} \"{n}\"", crate::routes::ROUTE_COMMAND),
         &library,
         error.as_deref(),
