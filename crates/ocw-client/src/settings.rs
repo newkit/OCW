@@ -1012,6 +1012,14 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    SettingDef {
+        key: "recording.gpx",
+        kind: Kind::Bool,
+        default: "on",
+        description: "Every saved ride also gets a GPX file next to its FIT file (same name, .gpx; the virtual track with time, elevation, power, heart rate and cadence; also in the browser's downloads); off writes the FIT file only",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     // Audio (spec §3.3): volumes in percent, master × bus.
     SettingDef {
         key: "audio.master",

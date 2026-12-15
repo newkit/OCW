@@ -198,7 +198,22 @@ fn apply(world: &mut World, done: FitDone) {
             let Some(ride) = ride else { return };
             let name = ocw_client::recording::download_name(ride.start_unix_s);
             let downloads = world.resource::<crate::ui::Downloads>().clone();
+            let gpx = crate::ui::gpx_on(world)
+                .then(|| {
+                    ocw_client::ride_gpx::gpx_from_fit(
+                        &format!("Open Cycling World: {}", ride.route),
+                        &bytes,
+                    )
+                })
+                .flatten();
             (downloads.0)(&name, "application/vnd.ant.fit", bytes);
+            if let Some(g) = gpx {
+                (downloads.0)(
+                    &ocw_client::ride_gpx::gpx_name(&name),
+                    "application/gpx+xml",
+                    g.into_bytes(),
+                );
+            }
             say(world, format!("downloading {name}"));
         }
         FitDone::Read {
@@ -242,6 +257,18 @@ pub fn export(world: &mut World, ride: &RideEntry) -> Result<String, String> {
         .and_then(|h| h.fits.get(&ride.id).cloned())
     {
         let downloads = world.resource::<crate::ui::Downloads>().clone();
+        if crate::ui::gpx_on(world)
+            && let Some(g) = ocw_client::ride_gpx::gpx_from_fit(
+                &format!("Open Cycling World: {}", ride.route),
+                &bytes,
+            )
+        {
+            (downloads.0)(
+                &ocw_client::ride_gpx::gpx_name(&name),
+                "application/gpx+xml",
+                g.into_bytes(),
+            );
+        }
         (downloads.0)(&name, "application/vnd.ant.fit", bytes);
         return Ok(format!("downloading {name}"));
     }
@@ -407,6 +434,54 @@ mod tests {
         ocw_ui::history::add_ride(app.world_mut(), ride(id, start), Some(bytes.clone())).unwrap();
         app.world().resource::<FitKeeper>().keep(id, bytes);
         app.update();
+    }
+
+    /// The history's export of a ride with a GPS track downloads its FIT
+    /// file and the GPX file beside it (same name); with `recording.gpx`
+    /// off, or without positions, only the FIT file.
+    #[test]
+    fn the_export_offers_the_gpx_beside_the_fit() {
+        let activity = ocw_fit::Activity {
+            start_unix_s: 1_794_211_200,
+            records: (0..4)
+                .map(|i| ocw_fit::Record {
+                    elapsed_s: f64::from(i),
+                    distance_m: f64::from(i) * 8.0,
+                    speed_mps: 8.0,
+                    power_w: Some(200.0),
+                    cadence_rpm: Some(90.0),
+                    heart_rate_bpm: Some(140.0),
+                    altitude_m: Some(10.0),
+                    position: Some((28.4 + f64::from(i) * 1e-4, -16.5)),
+                })
+                .collect(),
+            product_name: "Open Cycling World".into(),
+            software_version: 1,
+            laps: vec![],
+            markers: vec![],
+            devices: vec![],
+        };
+        let bytes = ocw_fit::encode(&activity);
+        let store = MemoryStore::default();
+        let log = crate::ui::DownloadLog::default();
+        let mut app = page(Some(Box::new(MockFits::default())), &store, log.clone());
+        save(&mut app, "2026-11-19_10-00-00", 1_794_211_200, bytes);
+        run(&mut app, "history.export 1");
+        let got = log.lock().unwrap().clone();
+        assert_eq!(
+            got.len(),
+            2,
+            "{:?}",
+            got.iter().map(|g| &g.0).collect::<Vec<_>>()
+        );
+        let (fit, gpx) = (
+            got.iter().find(|g| g.0.ends_with(".fit")).unwrap(),
+            got.iter().find(|g| g.0.ends_with(".gpx")).unwrap(),
+        );
+        assert_eq!(gpx.0, fit.0.replace(".fit", ".gpx"));
+        assert_eq!(gpx.1, "application/gpx+xml");
+        let g = ocw_world::gpx::Gpx::parse(std::str::from_utf8(&gpx.2).unwrap()).unwrap();
+        assert_eq!(g.points.len(), 4);
     }
 
     /// OPFS (the mock): a saved ride's FIT file is written, the entry

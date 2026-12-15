@@ -78,6 +78,7 @@ pub mod quality;
 pub mod reconnect;
 // The region picker's selection, shared with the globe (spec 4.7.4 R-2).
 pub mod recording;
+pub mod ride_gpx;
 // What the region page's dropdowns (R-2) and the globe (R-3) share
 // (spec 4.7.4), and the shipped area index.
 pub mod region_selection;

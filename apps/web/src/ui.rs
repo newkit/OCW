@@ -22,6 +22,7 @@
 //!   plays), named the same way; the HUD shows REC as on the desktop,
 //! - **the ride's FIT file** (`ride.save`, Captures → Download this ride):
 //!   the shared recording (`ocw_client::recording`), `ocw-ride-<start>.fit`,
+//!   and its GPX file beside it (`ocw_client::ride_gpx`, setting `recording.gpx`),
 //! - **the simple Strava upload** (spec §2.8.1 *Simple upload*; a ride's
 //!   page in the training history, `strava.upload-manual N`): the ride's
 //!   FIT file as a download under its recognisable name
@@ -1151,7 +1152,15 @@ fn show_video(time: Res<Time>, video: Res<Video>, mut view: ResMut<RideView>) {
     }
 }
 
-/// `ride.save`: the ride so far as a FIT download; a new recording starts.
+/// Whether rides also download a GPX file (setting `recording.gpx`, on).
+pub fn gpx_on(world: &World) -> bool {
+    world
+        .get_resource::<crate::settings::WebSettings>()
+        .is_none_or(|s| ocw_client::ride_gpx::enabled(&s.settings))
+}
+
+/// `ride.save`: the ride so far as a FIT download (and a GPX file beside
+/// it, spec 3.2.4a); a new recording starts.
 fn save_ride(world: &mut World) -> Result<String, String> {
     // The ride ends: a Strava recording in it is written too.
     crate::strava::stop(world);
@@ -1179,6 +1188,15 @@ fn save_ride(world: &mut World) -> Result<String, String> {
     );
     let downloads = world.resource::<Downloads>().clone();
     (downloads.0)(&name, "application/vnd.ant.fit", bytes.clone());
+    if gpx_on(world)
+        && let Some(gpx) = ocw_client::ride_gpx::gpx_text(&ride.meta.name, &ride.activity)
+    {
+        (downloads.0)(
+            &ocw_client::ride_gpx::gpx_name(&name),
+            "application/gpx+xml",
+            gpx.into_bytes(),
+        );
+    }
     // The training history (spec §14 Phase 7), with the world of the page.
     let world_name = world
         .get_resource::<crate::world::WorldStream>()
@@ -1799,6 +1817,8 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         app.update();
         let downloads = log.lock().unwrap().clone();
+        // The test route has no GPS projection: no positions, so no GPX
+        // (the export test in `fitstore` covers the GPX download).
         assert_eq!(
             downloads.len(),
             1,
