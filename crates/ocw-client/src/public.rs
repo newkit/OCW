@@ -476,10 +476,13 @@ impl JoinInfo {
 }
 
 /// The zone of a grid world's id (`grid/32n` → `32N`, spec 4.7.4 S-3c:
-/// the server names a grid by its zone), `None` for any other id.
+/// the server names a grid by its zone; since v9.97 also the zone of
+/// `grid/32n/<area>`, [`ocw_world::grid::world_id`]), `None` for any other
+/// id.
 pub fn grid_zone(id: &str) -> Option<String> {
-    let z = id.strip_prefix("grid/")?.to_ascii_uppercase();
-    ocw_world::geo::UtmZone::parse(&z).map(|_| z)
+    id.starts_with("grid/")
+        .then(|| ocw_world::grid::world_id_zone(id))
+        .flatten()
 }
 
 /// A grid version's root on the site of `url` (any URL there: a join
@@ -1043,6 +1046,11 @@ mod tests {
         let bad = JoinInfo::parse(&json.replace("blackforest-north-2pass", "../x")).unwrap();
         assert_eq!(bad.world_grid_version, None);
         assert_eq!(grid_zone("grid/33s").as_deref(), Some("33S"));
+        assert_eq!(
+            grid_zone("grid/32n/black-forest-north").as_deref(),
+            Some("32N")
+        );
+        assert_eq!(grid_zone("local/grid-32n"), None);
         assert_eq!(grid_zone("grid/"), None);
         assert_eq!(grid_zone("europe/liechtenstein"), None);
         assert_eq!(grid_root_url("file:///x", "v1", None), None);

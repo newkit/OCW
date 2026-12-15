@@ -190,6 +190,38 @@ pub fn session_version_spec(spec: &str, version: &str) -> Option<String> {
     ocw_worldstore::stream::grid::version_spec(spec, version)
 }
 
+/// The route list of a grid version from its signed root alone (spec
+/// 4.7.4 *The route list in the root*): a files site's (the hosts this
+/// app may fetch worlds from, the root kept in the stream cache) or a
+/// path on this computer. Blocking: run it off the frame.
+pub fn grid_root_routes(
+    args: &crate::Args,
+    spec: &str,
+) -> Result<ocw_worldstore::stream::grid::RootRoutes, String> {
+    use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
+    use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
+    let opts = crate::worlds::load_options(args)?;
+    let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
+    if is_url(spec) {
+        hosts.check(spec)?;
+    }
+    let root = opts.cache.root().to_path_buf();
+    ocw_worldstore::stream::file::grid_root_routes(
+        spec,
+        ocw_worldstore::stream::file::HttpOpen {
+            trust: opts.trust.clone(),
+            now_unix_s: opts.now_unix_s,
+            cache_dir: root.join(STREAM_DIR),
+            cache_budget: budget_of_gb(args.world_cache_gb as i64),
+            pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
+            http: HttpRangeFetch::new(HttpConfig {
+                hosts,
+                ..HttpConfig::default()
+            }),
+        },
+    )
+}
+
 /// Opens the package at `url` on a files site (spec 4.7.4 S-2).
 pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> {
     use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};

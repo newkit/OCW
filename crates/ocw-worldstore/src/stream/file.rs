@@ -987,7 +987,7 @@ pub(crate) fn grid_base(
     let zone = &opened.zone;
     let identity = match opened.version.root_sha256 {
         Some(sha) => PackageIdentity {
-            id: format!("grid/{}", zone.zone.to_ascii_lowercase()),
+            id: super::grid::world_id_of(zone, &opened.version.version, Some(sha)),
             version: 0,
             content_hash: sha,
         },
@@ -1320,6 +1320,63 @@ pub fn open_http(
     })
 }
 
+/// The route list of a grid version's zone from its signed root alone
+/// (spec 4.7.4 *The route list in the root*; what Ride → Host a ride and
+/// the World menu list of a grid no ride opened yet): `spec` on a files
+/// site (`opts.http`, the root kept in `opts.cache_dir` with its pin) or a
+/// path on this computer. No block manifest and no graph block is read;
+/// the root's signature is checked against `opts.trust` (never an
+/// unsigned or untrusted root).
+pub fn grid_root_routes(spec: &str, opts: HttpOpen) -> Result<super::grid::RootRoutes, String> {
+    let params = super::grid::IndexParams {
+        trust: opts.trust.clone(),
+        now_unix_s: opts.now_unix_s,
+        policy: UnsignedPolicy::Refuse,
+    };
+    if spec.starts_with("http://") || spec.starts_with("https://") {
+        let inner = MetaHttp {
+            http: Box::new(opts.http),
+            meta: Some(opts.cache_dir.join("meta")),
+        };
+        let keep = DiskStore::new(&opts.cache_dir);
+        now(super::grid::root_routes(&inner, spec, &params, Some(&keep)))
+    } else {
+        now(super::grid::root_routes(
+            &LocalFiles::default(),
+            spec,
+            &params,
+            None::<&MemoryStore>,
+        ))
+    }
+}
+
+/// The route list kept with a grid version a ride opened (its root in
+/// the stream cache `cache_dir`, by `root_sha256`): read without the
+/// network; the root's signature was checked when it was kept, and its
+/// SHA-256 is checked now. `None` when it is not kept (or damaged).
+pub fn kept_root_routes(
+    cache_dir: &Path,
+    root_sha256: &str,
+    spec: &str,
+) -> Option<Vec<ocw_world::grid::routes::ZoneRoute>> {
+    use super::ChunkStore;
+    let sha = ocw_world::manifest::Hex::<32>::parse(root_sha256).ok()?;
+    let keep = DiskStore::new(cache_dir);
+    let bytes = now(keep.read(&sha.to_string())).ok()??;
+    if ocw_world::manifest::sha256(&bytes) != sha {
+        return None;
+    }
+    let opened =
+        ocw_world::grid::root::open_root(&bytes, &TrustStore::default(), 0, UnsignedPolicy::Warn)
+            .ok()?;
+    let zone = super::grid::source_of(spec).and_then(|s| s.zone);
+    let z = match zone {
+        Some(want) => opened.root.zones.iter().find(|z| z.zone == want)?,
+        None => opened.root.zones.first()?,
+    };
+    Some(z.routes.clone())
+}
+
 /// Opens a zone of a grid version on a files site (spec 4.7.4 S-3e):
 /// `spec` is `…/grid/latest` (the newest version, pinned for this ride),
 /// `…/grid/<version>/root.json` (that version), with an optional `#ZONE`.
@@ -1366,7 +1423,7 @@ pub fn open_grid_http(
     let zone = opened.zone.clone();
     let world_id = opened.world_id();
     let identity = PackageIdentity {
-        id: format!("grid/{}", zone.zone.to_ascii_lowercase()),
+        id: super::grid::world_id_of(&zone, &opened.version.version, opened.version.root_sha256),
         version: 0,
         content_hash: opened
             .version

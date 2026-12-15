@@ -220,6 +220,14 @@ pub fn root(
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
+    // The route list of every zone, from its graph blocks (spec 4.7.4
+    // *The route list in the root*): what the apps list before any block.
+    let mut grid = grid;
+    if let Some(g) = grid.as_mut() {
+        for z in &mut g.zones {
+            fill_routes(dir, z)?;
+        }
+    }
     let built = root::build(grid.as_ref(), lod.as_ref(), &version, created)?;
     let mut bytes = 0u64;
     for (path, b) in &built.files {
@@ -267,6 +275,140 @@ pub fn root(
         std::fs::write(&l, format!("{version}\n")).map_err(|e| format!("{}: {e}", l.display()))?;
         println!("{} → {version}", l.display());
     }
+    Ok(())
+}
+
+/// The graph blocks of `zone` from the version's folder `dir`, each
+/// checked against its SHA-256 in the index.
+pub fn read_blocks(dir: &Path, zone: &ZoneEntry) -> Result<Vec<Vec<u8>>, String> {
+    zone.blocks
+        .iter()
+        .map(|b| {
+            let p = dir.join(&b.path);
+            let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if ocw_world::manifest::sha256(&bytes) != b.sha256 {
+                return Err(format!(
+                    "{}: does not match its SHA-256 in the index",
+                    p.display()
+                ));
+            }
+            Ok(bytes)
+        })
+        .collect()
+}
+
+/// Lists the routes of `zone`'s graph blocks in its entry (spec 4.7.4
+/// *The route list in the root*), from the blocks in `dir`.
+fn fill_routes(dir: &Path, zone: &mut ZoneEntry) -> Result<(), String> {
+    if zone.blocks.is_empty() {
+        return Ok(());
+    }
+    let blocks = read_blocks(dir, zone)?;
+    let (list, skipped) = ocw_world::grid::routes::blocks_routes(zone, &blocks)
+        .map_err(|e| format!("zone {}: {e}", zone.zone))?;
+    for s in &skipped {
+        eprintln!(
+            "warning: zone {}: route left out of the list: {s}",
+            zone.zone
+        );
+    }
+    println!(
+        "zone {} ({}): {} route(s) listed in the root{}",
+        zone.zone,
+        ocw_world::grid::world_id(&ocw_world::grid::GridWorldName {
+            zone: &zone.zone,
+            name: &zone.name,
+            version: "",
+            root_sha256: None,
+        }),
+        list.len(),
+        if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(", {} left out", skipped.len())
+        }
+    );
+    zone.routes = list;
+    Ok(())
+}
+
+/// The checked root of the version in `dir` and its grid index (from the
+/// block manifests in `dir`). The signature is checked against `trust`;
+/// a root by a key not in it is read with a warning (the publisher's own
+/// tools), a damaged one refused.
+pub fn read_root(
+    dir: &Path,
+    trust: &ocw_world::manifest::TrustStore,
+) -> Result<(ocw_world::grid::root::OpenedRoot, Option<GridIndex>), String> {
+    use ocw_world::grid::root;
+    let p = dir.join(root::ROOT_FILE);
+    let bytes = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let opened = root::open_root(
+        &bytes,
+        trust,
+        now,
+        ocw_world::manifest::UnsignedPolicy::Warn,
+    )
+    .map_err(|e| format!("{}: {e}", p.display()))?;
+    if let ocw_world::manifest::TrustStatus::Untrusted(why) = &opened.trust
+        && !trust.roots.is_empty()
+    {
+        eprintln!("warning: {}: {why}", p.display());
+    }
+    let mut manifests = Vec::with_capacity(opened.root.manifests.len());
+    for r in &opened.root.manifests {
+        let mp = dir.join(&r.path);
+        let b = std::fs::read(&mp).map_err(|e| format!("{}: {e}", mp.display()))?;
+        manifests.push(opened.manifest(r, &b)?);
+    }
+    let ix = opened.index(&manifests)?;
+    Ok((opened, ix.grid))
+}
+
+/// `world-builder grid-routes` (spec 4.7.4 *The route list in the root*):
+/// adds the route list of every zone to the existing signed root of the
+/// version in `dir` – read from its graph blocks, nothing else changed but
+/// the signing time – and signs it again with `key` (`out`: where to write
+/// it, default `dir/root.json`). The root's SHA-256 changes: servers and
+/// rides pinned to the old root ride the old one until they open the new.
+pub fn add_routes(
+    dir: &Path,
+    key: &ocw_world::manifest::SigningKeyPair,
+    out: Option<&Path>,
+) -> Result<(), String> {
+    use ocw_world::grid::root;
+    let t0 = std::time::Instant::now();
+    let (opened, grid) = read_root(dir, &ocw_world::manifest::TrustStore::default())?;
+    let mut r = opened.root.clone();
+    let Some(grid) = grid else {
+        return Err(format!("{}: the root lists no zone", dir.display()));
+    };
+    for z in &mut r.zones {
+        let mut entry = grid
+            .zone(&z.zone)
+            .cloned()
+            .ok_or_else(|| format!("zone {} is not in the block manifests", z.zone))?;
+        fill_routes(dir, &mut entry)?;
+        z.routes = entry.routes;
+    }
+    r.created_unix_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let json = root::to_signed_json(&r, key);
+    let p = out.map_or_else(|| dir.join(root::ROOT_FILE), Path::to_path_buf);
+    std::fs::write(&p, &json).map_err(|e| format!("{}: {e}", p.display()))?;
+    println!(
+        "{}: version {}, {} route(s) listed, signed again; root SHA-256 {} -> {} ({:.0} ms)",
+        p.display(),
+        r.version,
+        r.zones.iter().map(|z| z.routes.len()).sum::<usize>(),
+        opened.sha256,
+        ocw_world::manifest::sha256(json.as_bytes()),
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
     Ok(())
 }
 

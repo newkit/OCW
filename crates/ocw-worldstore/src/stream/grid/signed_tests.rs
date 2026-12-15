@@ -553,3 +553,101 @@ fn a_lean_ride_opens_the_blocks_around_its_start_and_grows() {
     .unwrap_err();
     assert!(e.contains("block manifest"), "{e}");
 }
+
+/// A route stored as `ocw-graph-route` text on the whole grid zone (spec
+/// 4.7.4 *The route list in the root*: what a route library can ship for a
+/// grid) loads unchanged in a lean load of the same version – the same
+/// stable edge ids, the same graph fingerprint – and the root's route list
+/// is read from the root alone, before any block manifest or block.
+#[test]
+fn a_graph_route_of_the_whole_zone_loads_unchanged_in_a_lean_load() {
+    use ocw_world::graph::EdgeId;
+    use ocw_world::graph_route::{GraphRoute, RouteStep};
+    let tmp = tempfile::tempdir().unwrap();
+    let (rk, key) = keys(63);
+    let p = params(TrustStore::new([rk.public()]));
+    let (vd, zone) = write_version(tmp.path(), "2026.12.15", Some(&key), false);
+    let spec = format!("{}#32N", vd.join(root::ROOT_FILE).display());
+    // The whole zone: the route matched there, kept as text with the
+    // whole graph's name and fingerprint.
+    let whole = ready(open_base(
+        &LocalFiles::default(),
+        &spec,
+        &p,
+        None::<&MemoryStore>,
+    ))
+    .unwrap();
+    assert!(whole.whole_graph);
+    let whole_net = ocw_world::RoadNetwork::new(whole.base.package.base().graph.clone().unwrap());
+    let route = GraphRoute {
+        name: "Ada's crossing".into(),
+        steps: vec![RouteStep::Edge {
+            id: EdgeId(7),
+            from_m: 200.0,
+            to_m: 3600.0,
+        }],
+        is_loop: false,
+        off_road: Default::default(),
+    };
+    let plan = route.resolve(&whole_net).unwrap();
+    let stored = GraphRoute::from_plan(&plan, &whole_net);
+    let text = stored.to_text(Some((&zone.name, whole_net.fingerprint())));
+    // A lean load around the route's start: one block of two.
+    let keep = MemoryStore::default();
+    let (g, _lean, part) = ready(open_lean(
+        &LocalFiles::default(),
+        &spec,
+        &p,
+        Some(&keep),
+        None,
+        [300.0, 1500.0],
+        &mut |_| {},
+    ))
+    .unwrap();
+    assert_eq!(part.blocks().len(), 1, "only the start's block");
+    let lean_net = ocw_world::RoadNetwork::new(g.base.package.base().graph.clone().unwrap())
+        .with_whole_numbering(Some(std::sync::Arc::new(part.numbering().clone())));
+    let (loaded, package) = GraphRoute::parse(&text).unwrap();
+    let (name, fp) = package.expect("the text names its graph");
+    assert_eq!(name, zone.name);
+    assert_eq!(fp, lean_net.fingerprint(), "the same graph fingerprint");
+    assert_eq!(loaded.steps, stored.steps, "the same edge ids and metres");
+    let lean_plan = loaded
+        .resolve(&lean_net)
+        .expect("resolves on the lean load");
+    assert!((lean_plan.length_m() - plan.length_m()).abs() < 1e-6);
+    assert_eq!(
+        GraphRoute::from_plan(&lean_plan, &lean_net).to_text(Some((&name, fp))),
+        text,
+        "unchanged"
+    );
+    // The root's route list alone: no block manifest, no block read.
+    let files = LocalFiles::default();
+    let r = ready(root_routes(&files, &spec, &p, None::<&MemoryStore>)).unwrap();
+    let root_len = std::fs::metadata(vd.join(root::ROOT_FILE)).unwrap().len();
+    assert_eq!(
+        files.read_bytes.load(std::sync::atomic::Ordering::Relaxed),
+        root_len,
+        "the root only"
+    );
+    assert_eq!(r.version, "2026.12.15");
+    assert_eq!(r.zone, "32N");
+    assert_eq!(r.routes, zone.routes, "the cut's list, signed in the root");
+    assert_eq!(
+        r.world_id,
+        world_id_of(&zone, "2026.12.15", Some(r.root_sha256))
+    );
+    assert_eq!(
+        g.base.manifest.id, r.world_id,
+        "the ride's id is the list's"
+    );
+    // An untrusted root: refused.
+    let e = ready(root_routes(
+        &LocalFiles::default(),
+        &spec,
+        &params(TrustStore::default()),
+        None::<&MemoryStore>,
+    ))
+    .unwrap_err();
+    assert!(e.contains("root manifest"), "{e}");
+}

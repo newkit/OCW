@@ -327,7 +327,11 @@ pub fn for_world<'a>(
 ) -> Vec<&'a LibraryRoute> {
     let package: Vec<String> = package_names.iter().map(|n| name_key(n)).collect();
     let mut out: Vec<&LibraryRoute> = Vec::new();
-    for r in index.routes.iter().filter(|r| r.world == world_id) {
+    for r in index
+        .routes
+        .iter()
+        .filter(|r| ocw_world::grid::same_world(&r.world, world_id))
+    {
         if package.contains(&name_key(&r.name)) {
             continue;
         }
@@ -971,5 +975,47 @@ pub(crate) mod tests {
         // Nothing kept and no network: an error.
         let empty = MemoryStore::default();
         assert!(ready(page::index(none, &empty, url, &trust, T)).is_err());
+    }
+
+    /// A grid world's library routes (spec 4.7.4 *The world id of a
+    /// grid*): those of its id, and those saved under the zone's former
+    /// ids; never another area's of the same zone.
+    #[test]
+    fn grid_routes_are_listed_by_the_shared_id_and_the_former_ones() {
+        let i = RouteIndex::new(
+            1,
+            vec![
+                entry(
+                    "black-forest-north/kandel",
+                    1,
+                    "grid/32n/black-forest-north",
+                    "Kandel",
+                ),
+                entry(
+                    "liechtenstein/malbun",
+                    1,
+                    "grid/32n/liechtenstein",
+                    "Malbun",
+                ),
+                entry("old/feldberg", 1, "grid/32n", "Feldberg"),
+                entry("old/belchen", 1, "local/grid-32n", "Belchen"),
+                entry("old/teide", 1, "grid/28n", "Teide"),
+            ],
+        );
+        let names = |w: &str| -> Vec<String> {
+            for_world(&i, w, &[])
+                .iter()
+                .map(|r| r.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names("grid/32n/black-forest-north"),
+            ["Belchen", "Feldberg", "Kandel"]
+        );
+        assert_eq!(
+            names("grid/32n/liechtenstein"),
+            ["Belchen", "Feldberg", "Malbun"]
+        );
+        assert_eq!(names("grid/28n/tenerife"), ["Teide"]);
     }
 }

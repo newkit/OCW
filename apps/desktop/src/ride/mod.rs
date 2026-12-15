@@ -320,14 +320,132 @@ fn grid_worlds(
     args: &Args,
     cur: Option<&CurrentRide>,
 ) -> Vec<ocw_worldstore::grids::GridWorld> {
-    let kept = known_grids(args).map(|k| k.load()).unwrap_or_default();
+    let stream_dir = crate::worlds::cache(args)
+        .root()
+        .join(ocw_worldstore::stream::disk::STREAM_DIR);
+    // A kept grid's route list: from the root kept with it (spec 4.7.4
+    // *The route list in the root*; none in roots signed before v9.97).
+    let kept: Vec<_> = known_grids(args)
+        .map(|k| k.load())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| match (&g.root_sha256, g.route_list.is_empty()) {
+            (Some(sha), true) => {
+                let list =
+                    ocw_worldstore::stream::file::kept_root_routes(&stream_dir, sha, &g.spec)
+                        .unwrap_or_default();
+                g.with_route_list(list)
+            }
+            _ => g,
+        })
+        .collect();
+    // A listed grid no ride opened: the route list of its root, once read
+    // ([`GridRoots`]).
+    let roots = world.get_resource::<GridRoots>();
     let listed: Vec<_> = streamed_worlds(args)
         .iter()
         .filter_map(|s| {
             ocw_worldstore::grids::GridWorld::listed(&s.name, &s.url, s.route.as_deref())
         })
+        .map(|g| match roots.and_then(|r| r.got.get(&g.spec)) {
+            Some(Ok(root)) => g.with_root(root),
+            _ => g,
+        })
         .collect();
     ocw_worldstore::grids::listing(grid_now(world, cur), &kept, &listed)
+}
+
+/// A root read for its route list: (spec, the list or why not).
+type RootRead = (
+    String,
+    Result<ocw_worldstore::stream::grid::RootRoutes, String>,
+);
+
+/// The roots of the listed grids no ride opened, read off the frame for
+/// their route lists (spec 4.7.4 *The route list in the root*): Ride →
+/// Host a ride and the World menu list their routes before any graph
+/// block is fetched.
+#[derive(Resource, Default)]
+pub struct GridRoots {
+    /// By spec: the root's route list, or why it could not be read.
+    pub got: std::collections::BTreeMap<
+        String,
+        Result<ocw_worldstore::stream::grid::RootRoutes, String>,
+    >,
+    pending: std::collections::BTreeSet<String>,
+    inbox: Option<(std::sync::mpsc::Sender<RootRead>, Mutex<Receiver<RootRead>>)>,
+}
+
+impl GridRoots {
+    /// Whether no root is being read.
+    #[cfg(test)]
+    pub fn idle(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
+/// Starts reading the roots of the listed grids whose route list is not
+/// known yet (each once per run).
+fn read_grid_roots(world: &mut World, grids: &[ocw_worldstore::grids::GridWorld]) {
+    let args = world.resource::<Args>().clone();
+    world.init_resource::<GridRoots>();
+    let mut roots = world.resource_mut::<GridRoots>();
+    for g in grids {
+        if g.origin != ocw_worldstore::grids::GridOrigin::Listed
+            || !g.route_list.is_empty()
+            || roots.got.contains_key(&g.spec)
+            || roots.pending.contains(&g.spec)
+        {
+            continue;
+        }
+        let tx = roots
+            .inbox
+            .get_or_insert_with(|| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                (tx, Mutex::new(rx))
+            })
+            .0
+            .clone();
+        roots.pending.insert(g.spec.clone());
+        let (spec, args) = (g.spec.clone(), args.clone());
+        std::thread::spawn(move || {
+            let got = crate::world_stream::grid_root_routes(&args, &spec);
+            let _ = tx.send((spec, got));
+        });
+    }
+}
+
+/// Takes the roots read; the lists are read again when one arrived.
+fn finish_grid_roots(world: &mut World) {
+    let got: Vec<_> = {
+        let Some(roots) = world.get_resource::<GridRoots>() else {
+            return;
+        };
+        let Some((_, rx)) = &roots.inbox else {
+            return;
+        };
+        let rx = rx.lock().expect("not poisoned");
+        rx.try_iter().collect()
+    };
+    if got.is_empty() {
+        return;
+    }
+    {
+        let mut roots = world.resource_mut::<GridRoots>();
+        for (spec, r) in got {
+            match &r {
+                Ok(root) => info!(
+                    "grid {spec}: {} routes listed in its root (version {})",
+                    root.routes.len(),
+                    root.version
+                ),
+                Err(e) => warn!("grid {spec}: its root's route list: {e}"),
+            }
+            roots.pending.remove(&spec);
+            roots.got.insert(spec, r);
+        }
+    }
+    refresh_catalog(world);
 }
 
 /// Reads the Ride / Navi lists again (directories, cache, rides).
@@ -344,6 +462,7 @@ pub fn refresh_catalog(world: &mut World) {
         .get_resource::<Recording>()
         .and_then(|r| r.dir.clone());
     let grids = grid_worlds(world, &args, current.as_ref());
+    read_grid_roots(world, &grids);
     let found = {
         let d = discovery(&args, current.as_ref());
         world.init_resource::<WorldMemo>();
@@ -411,7 +530,7 @@ impl Plugin for RidePlugin {
             .init_resource::<WorldMemo>()
             .init_resource::<SharedRestart>()
             .add_systems(Startup, refresh_catalog)
-            .add_systems(Update, finish_shared_restart)
+            .add_systems(Update, (finish_shared_restart, finish_grid_roots))
             // The switch despawns the old world's scene: in `PreUpdate`
             // (like the browser's `stream_world`), so no system of `Update`
             // has commands for the old scene's entities pending when it
@@ -2374,6 +2493,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&rides);
     }
 
+    /// Ride → Host a ride on a grid no ride opened (spec 4.7.4 *The route
+    /// list in the root*), at the app layer: `--streamed-world` names a
+    /// made-up signed grid; the app reads its root alone – no block
+    /// manifest, no graph block – and the wizard's route page lists the
+    /// grid's route with its length from the root's route list.
+    #[test]
+    fn the_host_wizard_lists_a_never_opened_grids_routes_from_its_root() {
+        use ocw_client::menu::pages::Page;
+        let (mut app, rides) = app("host-grid-root");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let version = "fictional-roots";
+        let (site, grid_url, _) = grid_site(&mut app, &rides, version);
+        app.world_mut()
+            .resource_mut::<Args>()
+            .streamed_world
+            .push(format!("Bea's Hills|{grid_url}"));
+        refresh_catalog(app.world_mut());
+        assert!(
+            update_until(&mut app, |w| w
+                .get_resource::<GridRoots>()
+                .is_some_and(|r| r.idle() && r.got.contains_key(&grid_url))),
+            "the root was read"
+        );
+        let got = app.world().resource::<GridRoots>().got[&grid_url].clone();
+        let root = got.expect("a signed root with a route list");
+        assert_eq!(root.world_id, "grid/32n/streamtown");
+        assert_eq!(root.routes.len(), 1);
+        // Only the root was fetched: no block manifest, no graph block.
+        let paths: Vec<String> = site.log().iter().map(|l| l.path.clone()).collect();
+        assert!(
+            paths.iter().all(|p| p.ends_with("/root.json")),
+            "only the root: {paths:?}"
+        );
+        let world_rows = host::rows(app.world(), Page::HostWorld).unwrap();
+        assert_eq!(
+            world_rows
+                .iter()
+                .map(|r| r.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Bea's Hills", "Test routes"]
+        );
+        run(&mut app, "host.plan world 0");
+        let route_rows = host::rows(app.world(), Page::HostRoute).unwrap();
+        assert_eq!(
+            route_rows
+                .iter()
+                .map(|r| (r.label.as_str(), r.value.as_deref()))
+                .collect::<Vec<_>>(),
+            [
+                ("Free ride", Some("chosen")),
+                ("Long Road Out", Some("1.5 km"))
+            ]
+        );
+        assert!(
+            !app.world().contains_resource::<crate::worlds::WorldInfo>(),
+            "no ride opened it"
+        );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
     /// Ride → Host a ride: the app's own server takes another rider over
     /// QUIC; the host sees them; Stop rides on alone.
     #[test]
@@ -2749,7 +2928,10 @@ mod tests {
                 .unwrap();
         let grid = change.grid.clone().expect("a grid world");
         assert_eq!(grid.root_sha256, root_sha.0.to_vec());
-        assert_eq!(change.package_id, "grid/32n");
+        assert_eq!(
+            change.package_id, "grid/32n/streamtown",
+            "the shared grid world id"
+        );
         let net = match course {
             ocw_server::Course::FreeRide { net, .. } => net,
             _ => panic!("a free ride"),

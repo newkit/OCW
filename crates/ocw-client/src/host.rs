@@ -47,6 +47,10 @@ pub struct HostWorld {
     pub free_ride: bool,
     /// What the row says beside the name ("grid 32N, 2026.12.14").
     pub detail: Option<String>,
+    /// What a route's row says beside its name when it is not chosen
+    /// ("12.4 km, 830 m up", from the grid root's route list, spec 4.7.4
+    /// *The route list in the root*).
+    pub route_values: std::collections::BTreeMap<String, String>,
 }
 
 impl HostWorld {
@@ -58,6 +62,7 @@ impl HostWorld {
             routes: vec!["hills".into(), "loop".into()],
             free_ride: false,
             detail: None,
+            route_values: Default::default(),
         }
     }
 
@@ -70,6 +75,11 @@ impl HostWorld {
             routes: g.routes.clone(),
             free_ride: true,
             detail: Some(g.detail()),
+            route_values: g
+                .routes
+                .iter()
+                .filter_map(|r| Some((r.clone(), g.route_detail(r)?)))
+                .collect(),
         }
     }
 }
@@ -456,7 +466,11 @@ pub fn rows(page: Page, plan: &HostPlan, worlds: &[HostWorld], sign_in: bool) ->
             }
             out.extend(w.routes.iter().map(|r| Row {
                 label: r.clone(),
-                value: (plan.route.as_deref() == Some(r)).then(|| "chosen".to_owned()),
+                value: if plan.route.as_deref() == Some(r) {
+                    Some("chosen".to_owned())
+                } else {
+                    w.route_values.get(r).cloned()
+                },
                 left: None,
                 right: None,
                 confirm: Some(Activate::RunOpen(
@@ -749,6 +763,7 @@ mod tests {
                 routes: vec!["Up the Hill".into(), "Lake Loop".into()],
                 free_ride: true,
                 detail: None,
+                route_values: Default::default(),
             },
         ]
     }

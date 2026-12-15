@@ -15,8 +15,12 @@
 //!   (but the one named) until a ride opened it.
 //!
 //! A grid's routes live in its graph blocks (the routes that start in a
-//! block, `ocw_world::grid::cut`): they are known once the zone was
-//! opened, never from the root alone.
+//! block, `ocw_world::grid::cut`); since v9.97 the signed root lists them
+//! too (`ocw_world::grid::routes`, spec 4.7.4 *The route list in the
+//! root*), so a grid no ride opened shows its routes once its root was
+//! read – [`GridWorld::with_root`] – and a kept one from the root kept
+//! with it. Roots signed before carry no list: their routes are known
+//! once a ride opened the zone, as before.
 //!
 //! The list and its entries are pure and wasm-safe; the file is native.
 
@@ -37,7 +41,7 @@ pub enum GridOrigin {
 }
 
 /// A zone of a grid version to ride or host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridWorld {
     /// For people (the zone's world name).
     pub name: String,
@@ -51,9 +55,14 @@ pub struct GridWorld {
     /// The UTM zone ("32N").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
-    /// The routes of its graph blocks (names), as the ride found them.
+    /// The routes of its graph blocks (names), as the ride found them or
+    /// the root lists them.
     #[serde(default)]
     pub routes: Vec<String>,
+    /// The root's route list (length, climb, start …; empty for a root
+    /// without one, or not read yet).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_list: Vec<ocw_world::grid::routes::ZoneRoute>,
     /// The signed root's SHA-256 (hex) the ride opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_sha256: Option<String>,
@@ -90,8 +99,50 @@ impl GridWorld {
             version: (!version.is_empty()).then(|| version.to_owned()),
             zone: (!zone.is_empty()).then(|| zone.to_ascii_uppercase()),
             routes,
+            route_list: Vec::new(),
             root_sha256,
             origin: GridOrigin::Now,
+        })
+    }
+
+    /// With the root's route list `list` (spec 4.7.4 *The route list in
+    /// the root*): its names become the routes (none dropped that the ride
+    /// found); an empty list changes nothing.
+    pub fn with_route_list(mut self, list: Vec<ocw_world::grid::routes::ZoneRoute>) -> Self {
+        if list.is_empty() {
+            return self;
+        }
+        let mut names: Vec<String> = list.iter().map(|r| r.name.clone()).collect();
+        for r in &self.routes {
+            if !names.contains(r) {
+                names.push(r.clone());
+            }
+        }
+        self.routes = names;
+        self.route_list = list;
+        self
+    }
+
+    /// What the root of a grid no ride opened said
+    /// ([`crate::stream::grid::RootRoutes`]): its version, zone, root and
+    /// route list; the spec is kept (a `latest` stays the newest).
+    pub fn with_root(mut self, r: &crate::stream::grid::RootRoutes) -> Self {
+        self.version.get_or_insert_with(|| r.version.clone());
+        self.zone.get_or_insert_with(|| r.zone.clone());
+        if self.root_sha256.is_none() && self.version.as_deref() == Some(&r.version) {
+            self.root_sha256 = Some(r.root_sha256.to_string());
+        }
+        self.with_route_list(r.routes.clone())
+    }
+
+    /// "12.4 km, 830 m up" of the route `name`, when the root lists it.
+    pub fn route_detail(&self, name: &str) -> Option<String> {
+        let r = self.route_list.iter().find(|r| r.name == name)?;
+        let km = format!("{:.1} km", r.length_km);
+        Some(if r.climb_m >= 1.0 {
+            format!("{km}, {:.0} m up", r.climb_m)
+        } else {
+            km
         })
     }
 
@@ -115,6 +166,7 @@ impl GridWorld {
             version,
             zone: src.zone,
             routes: route.map(str::to_owned).into_iter().collect(),
+            route_list: Vec::new(),
             root_sha256: None,
             origin: GridOrigin::Listed,
         })
