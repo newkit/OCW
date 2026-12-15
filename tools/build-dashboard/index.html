@@ -108,6 +108,10 @@ details.qg summary .muted { font-weight: 400; }
 .mctl button.tog.off { background: var(--bad); border-color: var(--bad); color: #fff; }
 .stepper { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
 .stepper button { padding: 6px 0; font-size: 18px; line-height: 1; }
+.stepper.prio { flex-wrap: wrap; gap: 8px; width: 100%; }
+.stepper.prio button { font-size: 13px; padding: 6px 12px; }
+.stepper.prio select, .stepper.prio input[type=number] { font: inherit; font-size: 13px; min-height: 36px; padding: 4px 8px; border-radius: 8px; border: 1px solid #c9ced6; background: inherit; color: inherit; }
+.stepper.prio label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .stepper b { min-width: 2.2em; text-align: center; font-variant-numeric: tabular-nums; }
 .mctl .src { font-size: 12px; color: var(--muted); }
 /* Agents on the coordinator: "agents N of M", amber at the limit, red above it. */
@@ -245,6 +249,8 @@ function janitorLine(r, now) {
 const SLOTS_MIN = 1, SLOTS_MAX = 8;
 let machineSettings = false;
 const machineMsg = {}, machineBusy = {};
+const PRIO_SRC = { dashboard: "set here", "machines.toml": "machines.toml", default: "OS default" };
+function applyRunning() { try { return localStorage.getItem("ocw-apply-running") !== "0"; } catch (e) { return true; } }
 const SLOT_SRC = { dashboard: "set here", "machines.toml": "machines.toml", default: "OS default" };
 function machineControls(m) {
   const on = m.enabled !== false, n = m.slots;
@@ -265,10 +271,25 @@ function machineControls(m) {
   }
   html += `<span class="src">slots: ${esc(SLOT_SRC[m.slots_source] || m.slots_source || "")}` +
     (m.slots_source === "dashboard" && m.slots_config != null && m.slots_config !== n ? ` (machines.toml: ${esc(m.slots_config)})` : "") + `</span>`;
-  // Build priority of remote.sh runs (spec 11.2 *Build priority*).
+  // Build priority of remote.sh runs (spec 11.2 *Build priority*, dashboard 1.18.0):
+  // the effective value and where it comes from; the control sets it here.
   const pr = m.priority;
-  if (pr && pr.level) html += `<span class="src" title="Build priority of remote.sh runs here (${pr.source === "default" ? "the OS default" : "machines.toml"})">` +
-    `priority: ${esc(pr.level)}${pr.how ? ` (${esc(pr.how)})` : ""}</span>`;
+  if (pr && pr.level) {
+    const from = PRIO_SRC[pr.source] || pr.source;
+    const cfg = pr.dashboard && pr.config ? ` (machines.toml / OS: ${esc(pr.config.level)})` : "";
+    html += `<span class="src" title="Build priority of remote.sh runs here. OCW_REMOTE_PRIORITY per call wins over this; new runs get it.">` +
+      `priority: <b>${esc(pr.level)}</b>${pr.level !== "normal" && pr.nice != null ? ` nice ${esc(pr.nice)}` : ""}${pr.how ? ` – ${esc(pr.how)}` : ""} · ${esc(from)}${cfg}</span>`;
+    if (machineSettings) {
+      const lv = (x) => `<option value="${x}"${pr.dashboard && pr.level === x ? " selected" : ""}>${x}</option>`;
+      html += `<span class="stepper prio" role="group" aria-label="Build priority of ${esc(m.name)}">` +
+        `<select data-prio="level" aria-label="Build priority level"${busy}>` +
+        `<option value=""${pr.dashboard ? "" : " selected"}>default (${esc(pr.config ? pr.config.level : pr.level)})</option>${["normal", "low", "background"].map(lv).join("")}</select>` +
+        `<input type="number" min="0" max="19" data-prio="nice" aria-label="Nice value 0-19 (empty = the level's own)" placeholder="nice"` +
+        ` value="${pr.dashboard && pr.nice_set ? esc(pr.nice) : ""}" style="width:5em"${busy}>` +
+        `<label title="When the priority changes, also re-prioritise the jobs of ours already running here (renice / ionice, taskpolicy, the Windows priority class). Raising a priority back may be refused."><input type="checkbox" data-prio="apply"${applyRunning() ? " checked" : ""}> apply to running jobs</label>` +
+        `<button type="button" data-act="prio-apply" title="Apply the current priority to the running jobs now"${busy}>Apply now</button></span>`;
+    }
+  }
   if (machineMsg[m.name]) html += `<span class="mmsg">${esc(machineMsg[m.name])}</span>`;
   html += `</div>`;
   if (m.note) html += `<div class="mnote"><span class="k">Note</span>${esc(m.note)}</div>`;
@@ -295,11 +316,25 @@ async function changeMachine(name, change) {
     const res = await r.json().catch(() => ({}));
     if (r.status === 403) { setToken(""); machineMsg[name] = "The token was not accepted – try again."; }
     else if (!r.ok) machineMsg[name] = "Not saved: " + (res.error || r.status);
-    else machineMsg[name] = "Saved – applies to new runs (running ones keep their slot).";
+    else {
+      machineMsg[name] = "Saved – applies to new runs (running ones keep their slot).";
+      if (res.applied) machineMsg[name] = "Saved. Running jobs: " + (res.applied.summary || "done");
+    }
   } catch (e) { machineMsg[name] = "Not saved: " + e.message; }
   machineBusy[name] = false;
   await refresh();
 }
+
+$("cards").addEventListener("change", (e) => {
+  const t = e.target;
+  if (!t || !t.dataset || !t.dataset.prio || !lastStatus) return;
+  const box = t.closest(".mctl");
+  if (t.dataset.prio === "apply") { try { localStorage.setItem("ocw-apply-running", t.checked ? "1" : "0"); } catch (x) {} return; }
+  const level = box.querySelector("[data-prio=level]").value, nice = box.querySelector("[data-prio=nice]").value.trim();
+  const n = nice === "" ? "" : Number(nice);
+  if (n !== "" && !(Number.isInteger(n) && n >= 0 && n <= 19)) { machineMsg[box.dataset.m] = "Nice must be a whole number from 0 to 19."; render(lastStatus); return; }
+  changeMachine(box.dataset.m, { priority: level === "" ? "default" : level, nice: n, apply_running: applyRunning() });
+});
 
 $("cards").addEventListener("click", (e) => {
   const b = e.target.closest ? e.target.closest(".mctl button[data-act]") : null;
@@ -315,6 +350,7 @@ $("cards").addEventListener("click", (e) => {
     } else changeMachine(name, { enabled: true });
   } else if (act === "slots-") changeMachine(name, { slots: m.slots === 0 ? SLOTS_MAX : Math.max(SLOTS_MIN, m.slots - 1) });
   else if (act === "slots+") changeMachine(name, { slots: Math.min(SLOTS_MAX, m.slots + 1) });
+  else if (act === "prio-apply") changeMachine(name, { apply_running: true });
   else if (act === "note") {
     const note = window.prompt(`Note for ${name} (shown on its card; empty clears it):`, m.note || "");
     if (note !== null) changeMachine(name, { note });

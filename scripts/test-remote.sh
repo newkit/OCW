@@ -732,25 +732,69 @@ name = "badbox"
 os = "linux"
 host = "badbox.invalid"
 priority = "lowest"
+
+[[machine]]
+name = "dashlin"
+os = "linux"
+host = "dashlin.invalid"
+priority = "low"
+nice = 10
+
+[[machine]]
+name = "nicelin"
+os = "linux"
+host = "nicelin.invalid"
+priority = "low"
+nice = 10
+
+[[machine]]
+name = "dashmac"
+os = "macos"
+host = "dashmac.invalid"
+EOF
+  # The dashboard's choice (build-machines.toml, dashboard 1.18.0): wins over
+  # machines.toml and the OS default; a `nice` alone keeps the level.
+  cat >"$c/build-machines.toml" <<'EOF'
+[[machine]]
+name = "dashlin"
+enabled = true
+priority = "background"
+nice = 17
+
+[[machine]]
+name = "nicelin"
+enabled = true
+nice = 3
+
+[[machine]]
+name = "dashmac"
+enabled = true
+priority = "normal"
 EOF
   R() { OCW_BUILD_LOG=0 OCW_REMOTE_CONFIG=$c scripts/remote.sh "$@"; }
-  check "$(R macbox priority)" "low: /usr/sbin/taskpolicy -c utility -d throttle /usr/bin/nice -n 15" \
+  check "$(R macbox priority)" "low (source: default): /usr/sbin/taskpolicy -c utility -d throttle /usr/bin/nice -n 15" \
     "priority: macOS default is low – QoS utility, I/O throttled, nice 15"
-  check "$(R quietmac priority)" "background: /usr/sbin/taskpolicy -c background -d throttle /usr/bin/nice -n 19" \
+  check "$(R quietmac priority)" "background (source: machines.toml): /usr/sbin/taskpolicy -c background -d throttle /usr/bin/nice -n 19" \
     "priority: macOS background – efficiency cores, nice 19"
-  check "$(R normalmac priority)" normal "priority: normal on a Mac leaves runs unchanged"
-  check "$(R linbox priority)" normal "priority: Linux default is normal (build machines)"
-  check "$(R lowlin priority)" 'low: nice -n 10 $ocw_io' "priority: Linux low with nice 10 (ionice -c3 where installed)"
-  check "$(R winbox priority)" "low: try { (Get-Process -Id \$PID).PriorityClass = 'BelowNormal' } catch {}; " \
+  check "$(R normalmac priority)" "normal (source: machines.toml)" "priority: normal on a Mac leaves runs unchanged"
+  check "$(R linbox priority)" "normal (source: default)" "priority: Linux default is normal (build machines)"
+  check "$(R lowlin priority)" 'low (source: machines.toml): nice -n 10 $ocw_io' "priority: Linux low with nice 10 (ionice -c3 where installed)"
+  check "$(R winbox priority)" "low (source: machines.toml): try { (Get-Process -Id \$PID).PriorityClass = 'BelowNormal' } catch {}; " \
     "priority: Windows low = priority class BelowNormal"
   check "$(OCW_REMOTE_PRIORITY=background R winbox priority | grep -c "'Idle'")" 1 "priority: Windows background = Idle"
-  check "$(OCW_REMOTE_PRIORITY=normal R macbox priority)" normal "priority: OCW_REMOTE_PRIORITY wins over the default"
+  check "$(OCW_REMOTE_PRIORITY=normal R macbox priority)" "normal (source: OCW_REMOTE_PRIORITY)" "priority: OCW_REMOTE_PRIORITY wins over the default"
   out=$(R badbox priority 2>&1) && rc=0 || rc=$?
   check "$rc/$(printf '%s' "$out" | grep -c "priority 'lowest' is not one of normal, low, background")" 2/1 "priority: a wrong value is refused (exit 2)"
   out=$(R badbox run 'echo should-not-run' 2>&1) && rc=0 || rc=$?
   check "$rc/$(printf '%s' "$out" | grep -c should-not-run)" 2/0 "run: a wrong priority stops the run before anything is copied"
   check "$(R badbox field os)" linux "field: works with a wrong priority"
   check "$(OCW_REMOTE_PRIORITY=x R macbox priority 2>/dev/null; echo $?)" 2 "priority: a wrong OCW_REMOTE_PRIORITY is refused"
+  check "$(R dashlin priority)" 'background (source: dashboard): nice -n 17 $ocw_io' "priority: the dashboard's choice wins over machines.toml (level and nice)"
+  check "$(R nicelin priority)" 'low (source: dashboard): nice -n 3 $ocw_io' "priority: a dashboard nice alone keeps machines.toml's level"
+  check "$(R dashmac priority)" "normal (source: dashboard)" "priority: the dashboard's normal beats the Mac's default low"
+  check "$(OCW_REMOTE_PRIORITY=low R dashmac priority | head -c 33)" "low (source: OCW_REMOTE_PRIORITY)" "priority: OCW_REMOTE_PRIORITY wins over the dashboard"
+  check "$(OCW_REMOTE_NICE=5 R dashlin priority)" 'background (source: dashboard): nice -n 5 $ocw_io' "priority: OCW_REMOTE_NICE overrides the nice value"
+  check "$(R dashlin slots)" 2 "priority: a dashboard entry without slots leaves the slot count alone"
 
   # prio_wrap / prio_ps as remote.sh uses them (functions taken from it).
   fns=""

@@ -22,6 +22,11 @@ reads it with its `field` lookup:
 - `slots`: the machine's build slot count; wins over machines.toml and the
   OS default; OCW_REMOTE_SLOTS still wins for a single call. A new count
   applies to runs started after the change.
+- `priority`, `nice` (dashboard 1.18.0): the machine's build priority for
+  runs started after the change (normal | low | background, nice 0-19; spec
+  11.2 *Build priority*). Wins over machines.toml and the OS default;
+  OCW_REMOTE_PRIORITY still wins for a single call. Without `priority` but
+  with `nice`, the machines.toml / OS level is used with that nice value.
 - `note`: a short free-text note shown on the dashboard card (any state).
 - `battery_stop`, `battery_start` (dashboard 1.8.0): the battery guard of a
   laptop (battery_guard.py). Below `battery_stop` % (two readings in a row)
@@ -77,6 +82,7 @@ DEFAULT_AGENTS = 5                   # deb ran out of memory with ~10 agents (20
 MAX_FILE_AGENTS = 64                 # what a hand-edited file may hold
 COORDINATOR = "coordinator"          # the table's name, and the `machine` of its log lines
 MAX_REASON = 200
+PRIORITY_LEVELS = ("normal", "low", "background")
 DEPLOY_REASON = "deploy server: never builds or tests (role deploy)"
 MAX_BY = 40
 GUARD = "battery-guard"              # disabled_by / changed_by / source of the battery guard's changes
@@ -160,6 +166,9 @@ def parse(text: str) -> dict:
         if isinstance(slots, bool) or not isinstance(slots, int) or not 0 <= slots <= MAX_FILE_SLOTS:
             slots = None
         e = {"enabled": it.get("enabled") is not False, "slots": slots}
+        pr, nc = it.get("priority"), it.get("nice")
+        e["priority"] = pr if isinstance(pr, str) and pr in PRIORITY_LEVELS else None
+        e["nice"] = nc if isinstance(nc, int) and not isinstance(nc, bool) and 0 <= nc <= 19 else None
         for k, n in (("reason", MAX_REASON), ("note", MAX_REASON), ("changed_by", MAX_BY), ("changed_at", 40),
                      ("disabled_by", MAX_BY), ("guard_action", 20), ("guard_at", 40)):
             v = it.get(k)
@@ -238,6 +247,10 @@ def render(entries: dict, order=(), coordinator: dict | None = None) -> str:
         out.append("enabled = %s" % ("true" if e.get("enabled", True) else "false"))
         if e.get("slots") is not None:
             out.append("slots = %d" % e["slots"])
+        if e.get("priority"):
+            out.append("priority = %s" % toml_str(e["priority"]))
+        if e.get("nice") is not None:
+            out.append("nice = %d" % e["nice"])
         for k in ("reason", "note", "changed_by", "changed_at"):
             if e.get(k):
                 out.append("%s = %s" % (k, toml_str(e[k])))
@@ -255,6 +268,30 @@ def render(entries: dict, order=(), coordinator: dict | None = None) -> str:
                 out.append("guard_percent = %d" % e["guard_percent"])
         out.append("")
     return "\n".join(out)
+
+
+def effective_priority(m, e: dict) -> dict | None:
+    """Machine m's build priority as remote.sh applies it for new runs
+    (OCW_REMOTE_PRIORITY per call aside): the dashboard's choice in entry `e`
+    > machines.toml > the OS default. {level, source (dashboard |
+    machines.toml | default), nice, how, config: the level without the
+    dashboard's choice and its source, dashboard: whether it is set here}.
+    A dashboard `nice` alone keeps the machines.toml / OS level."""
+    base = getattr(m, "priority", None)
+    if base is None:
+        return None
+    from dashboard import priority_setting
+
+    dp, dn = e.get("priority"), e.get("nice")
+    if not dp and dn is None:
+        return dict(base, config={"level": base["level"], "source": base["source"]}, dashboard=False, nice_set=False)
+    cfg_level, cfg_nice = getattr(m, "priority_cfg", (None, None))
+    level = dp or (cfg_level or None)
+    nice = dn if dn is not None else (None if dp else cfg_nice)
+    r = priority_setting(level, nice, m.os, "dashboard")
+    if r["source"] == "default":  # the dashboard only gave a nice value
+        r["source"] = "dashboard"
+    return dict(r, config={"level": base["level"], "source": base["source"]}, dashboard=True, nice_set=dn is not None)
 
 
 class BuildMachines:
@@ -327,7 +364,7 @@ class BuildMachines:
         if getattr(m, "deploy", False):
             return {"enabled": False, "reason": DEPLOY_REASON, "note": "", "slots": 0, "slots_source": "deploy",
                     "slots_config": 0, "changed_by": "", "changed_at": "", "battery_guard": None,
-                    "disabled_by": "role", "guard_last": None}
+                    "disabled_by": "role", "guard_last": None, "priority": None}
         e = self.entries().get(m.name) or {}
         if e.get("slots") is not None:
             slots, src = e["slots"], "dashboard"
@@ -336,12 +373,13 @@ class BuildMachines:
         return {"enabled": e.get("enabled", True), "reason": e.get("reason") or "", "note": e.get("note") or "", "slots": slots,
                 "slots_source": src, "slots_config": m.slots, "changed_by": e.get("changed_by") or "",
                 "changed_at": e.get("changed_at") or "", "battery_guard": e.get("battery_guard"),
+                "priority": effective_priority(m, e),
                 "disabled_by": (e.get("disabled_by") or "") if not e.get("enabled", True) else "",
                 "guard_last": {"action": e["guard_action"], "at": e.get("guard_at") or "",
                                "percent": e.get("guard_percent")} if e.get("guard_action") else None}
 
     def update(self, m, enabled=None, slots=None, reason=None, note=None, by: str = "dashboard", source: str = "dashboard",
-               order=(), battery_guard=_UNSET, guard_event=None) -> dict:
+               order=(), battery_guard=_UNSET, guard_event=None, priority=None, nice=None) -> dict:
         """Changes Machine m's entry (validated), writes the file atomically
         and logs the change; returns the new effective settings. A new entry
         starts with the machine's current slot count.
@@ -350,7 +388,11 @@ class BuildMachines:
         "off" removes it (left out: unchanged). guard_event ("disabled" or
         "enabled", percent): only the battery guard passes it; its disable is
         marked disabled_by = "battery-guard". Every other change of enabled
-        or reason marks the machine as disabled by `by` (or clears it)."""
+        or reason marks the machine as disabled by `by` (or clears it).
+
+        priority: "normal" | "low" | "background" sets the build priority of
+        new runs, "" or "default" removes the dashboard's choice (machines.toml
+        and the OS default apply again). nice: 0-19, "" removes it."""
         if getattr(m, "deploy", False):
             raise ValueError("%s is a deploy server: it never builds (no enabling, no slots)" % m.name)
         if battery_guard is not _UNSET:
@@ -362,8 +404,13 @@ class BuildMachines:
         if slots is not None and (isinstance(slots, bool) or not isinstance(slots, int)
                                   or not MIN_SLOTS <= slots <= MAX_SLOTS):
             raise ValueError("slots must be a whole number from %d to %d" % (MIN_SLOTS, MAX_SLOTS))
-        if enabled is None and slots is None and note is None and reason is None and battery_guard is _UNSET:
-            raise ValueError("nothing to change (enabled, slots, reason, note or battery guard)")
+        if priority is not None and priority != "" and priority != "default" and priority not in PRIORITY_LEVELS:
+            raise ValueError("priority must be normal, low, background or default")
+        if nice is not None and nice != "" and (isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19):
+            raise ValueError("nice must be a whole number from 0 to 19")
+        if (enabled is None and slots is None and note is None and reason is None and battery_guard is _UNSET
+                and priority is None and nice is None):
+            raise ValueError("nothing to change (enabled, slots, priority, reason, note or battery guard)")
         reason = clean_text(reason, MAX_REASON) if reason is not None else None
         note = clean_text(note, MAX_REASON) if note is not None else None
         by = clean_text(by, MAX_BY) or source
@@ -371,7 +418,9 @@ class BuildMachines:
             entries = {k: dict(v) for k, v in self.entries().items()}
             before = self.effective(m)
             e = entries.get(m.name) or {"enabled": True, "slots": None}
-            if e.get("slots") is None:
+            prio_only = (priority is not None or nice is not None) and enabled is None and slots is None \
+                and note is None and reason is None and battery_guard is _UNSET
+            if e.get("slots") is None and not prio_only:
                 e["slots"] = before["slots"]
             if enabled is not None:
                 e["enabled"] = enabled
@@ -383,6 +432,10 @@ class BuildMachines:
                 e["slots"] = slots
             if note is not None:  # "" clears it
                 e["note"] = note
+            if priority is not None:
+                e["priority"] = priority if priority in PRIORITY_LEVELS else None
+            if nice is not None:
+                e["nice"] = nice if nice != "" else None
             if battery_guard is not _UNSET:
                 e["battery_guard"] = battery_guard
             now = self.clock()
@@ -405,6 +458,17 @@ class BuildMachines:
             after = self.effective(m)
             self._log(now, m.name, source, by, before, after, guard_event)
             return after
+
+    def log_apply(self, m, result: dict, by: str = "dashboard", source: str = "dashboard"):
+        """Logs an "apply to running jobs" (priority_apply.apply_to_running)
+        in the event log of the machine changes."""
+        now = self.clock()
+        self._log_line(now, {"time": iso(now), "machine": m.name, "source": source,
+                             "by": clean_text(by, MAX_BY) or source, "kind": "priority-apply", "changes": {},
+                             "priority": {"level": result.get("level"), "nice": result.get("nice")},
+                             "processes": result.get("total"), "changed": result.get("changed"),
+                             "failed": result.get("failed"), "error": result.get("error") or "",
+                             "summary": result.get("summary") or ""})
 
     def _write(self, text: str):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -429,9 +493,12 @@ class BuildMachines:
     def _log(self, now, name, source, by, before, after, guard_event=None):
         changes = {k: [before[k], after[k]] for k in ("enabled", "slots", "reason", "note", "battery_guard")
                    if before[k] != after[k]}
+        pb, pa = _prio_key(before.get("priority")), _prio_key(after.get("priority"))
+        if pb != pa:
+            changes["priority"] = [pb, pa]
         line = {"time": iso(now), "machine": name, "source": source, "by": by, "changes": changes,
                 "enabled": after["enabled"], "slots": after["slots"], "reason": after["reason"],
-                "note": after["note"], "battery_guard": after["battery_guard"], "disabled_by": after["disabled_by"]}
+                "note": after["note"], "priority": pa, "battery_guard": after["battery_guard"], "disabled_by": after["disabled_by"]}
         if guard_event is not None:  # an event for the art project's incident log
             line["kind"] = GUARD
             line["guard"] = {"action": guard_event[0], "percent": guard_event[1]}
@@ -447,6 +514,13 @@ class BuildMachines:
                 f.write(json.dumps(line, ensure_ascii=False, sort_keys=True) + "\n")
         except OSError as e:  # the log must never block a change
             print("build log: %s" % e, file=sys.stderr)
+
+
+def _prio_key(p) -> str:
+    """"low (nice 15, machines.toml)" for the change log."""
+    if not p:
+        return ""
+    return "%s (nice %s, %s)" % (p["level"], p["nice"], p["source"])
 
 
 def guard_text(e: dict) -> str:
@@ -477,6 +551,9 @@ def main(argv=None) -> int:
     g.add_argument("--enable", dest="enabled", action="store_true", default=None)
     g.add_argument("--disable", dest="enabled", action="store_false")
     s.add_argument("--slots", type=int)
+    s.add_argument("--priority", metavar="normal|low|background|default",
+                   help="build priority of new runs (default = machines.toml / OS default again)")
+    s.add_argument("--nice", metavar="0-19|\"\"", help="nice value of the priority (\"\" clears it)")
     s.add_argument("--reason")
     s.add_argument("--note", help="free-text note shown on the card (\"\" clears it)")
     s.add_argument("--battery-guard", metavar="STOP:START|off",
@@ -497,7 +574,8 @@ def main(argv=None) -> int:
             return 2
         try:
             bm.update(m, a.enabled, a.slots, a.reason, a.note, a.by, "cli", [x.name for x in machines],
-                      **({} if a.battery_guard is None else {"battery_guard": a.battery_guard}))
+                      **({} if a.battery_guard is None else {"battery_guard": a.battery_guard}),
+                      priority=a.priority, nice=(a.nice if a.nice in (None, "") else int(a.nice)))
         except ValueError as e:
             print(e, file=sys.stderr)
             return 2
@@ -514,8 +592,10 @@ def main(argv=None) -> int:
         return 0
     for m in machines:
         e = bm.effective(m)
+        pr = e.get("priority")
         print("%-14s %-8s slots %d (%s)%s" % (m.name, "enabled" if e["enabled"] else "DISABLED", e["slots"],
-                                             e["slots_source"], "".join(" – " + x for x in (e["reason"], e["note"],
+                                             e["slots_source"], "".join(" – " + x for x in (
+                                                 "priority " + pr["level"] + " (" + pr["source"] + ")" if pr else "",) if x) + "".join(" – " + x for x in (e["reason"], e["note"],
                                                                                             guard_text(e)) if x)))
     c = bm.coordinator()
     print("%-14s at most %d agents (%s)" % ("coordinator", c["max_agents"], c["source"]))
