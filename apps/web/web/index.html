@@ -141,12 +141,28 @@
       padding: calc(16px + var(--safe-top)) calc(16px + var(--safe-right))
         calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left));
       white-space: pre-line; line-height: 1.5; }
-    #ocw-status.loading { background: rgba(16, 20, 26, 0.92);
+    /* The one loading screen (spec 14 Phase 10, 10G *One loading screen*):
+       from the page's start to the ride, on the start cover (opaque, the
+       cover's colour), with a moving indicator – a transform animation,
+       which the browser's compositor keeps moving while a long step holds
+       the page's thread –, the time since the page started and, after
+       30 s, a note that it is still working. The app writes it
+       (ocw_ui::loading_screen), the page's own stages before follow the
+       same rule (loadingHtml). */
+    #ocw-status.loading { background: #10141a; flex-direction: column; gap: 14px;
       font: 15px ui-monospace, SFMono-Regular, Menlo, monospace; }
-    /* The loading screen's first line ("Loading Open Cycling World …", the
-       world's name) as its heading. */
-    #ocw-status.loading::first-line { font: 700 26px "Gobold Uplow", "OCW Heading", system-ui, sans-serif;
-      letter-spacing: 0.02em; }
+    #ocw-status.loading::before { content: ""; flex: none; width: 40px; height: 40px; box-sizing: border-box;
+      border: 4px solid rgba(136, 192, 208, 0.22); border-top-color: #88c0d0; border-radius: 50%;
+      will-change: transform; animation: ocw-spin 0.9s linear infinite; }
+    @keyframes ocw-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      #ocw-status.loading::before { animation-duration: 2.4s; }
+    }
+    #ocw-status .ocw-load-head { font: 700 26px "Gobold Uplow", "OCW Heading", system-ui, sans-serif;
+      letter-spacing: 0.02em; text-align: center; }
+    #ocw-status .ocw-load-lines { white-space: pre-wrap; max-width: 100%; }
+    #ocw-status .ocw-load-time { color: #8a93a3; font-size: 13px; font-variant-numeric: tabular-nums; }
+    #ocw-status .ocw-load-note { color: #ebcb8b; font: 14px/1.4 system-ui, sans-serif; max-width: 30em; text-align: center; }
     #ocw-status.error { color: #ffb4a8; background: rgba(16, 20, 26, 0.92); z-index: 20; }
     #ocw-status[hidden] { display: none; }
     /* No WebAssembly SIMD (Q10 (a)): the browser is too old. */
@@ -309,7 +325,7 @@
 </head>
 <body>
   <canvas id="ocw-canvas" tabindex="0"></canvas>
-  <div id="ocw-status">Loading Open Cycling World …</div>
+  <div id="ocw-status" class="loading"><div class="ocw-load-head">Loading Open Cycling World …</div></div>
   <section id="ocw-devices" hidden aria-label="Devices">
     <header><span>Devices</span><button id="ocw-devices-hide" title="Hide">×</button></header>
     <div class="add">
@@ -851,7 +867,40 @@
   </script>
   <script type="module">
     const status = document.getElementById("ocw-status");
-    const fail = (msg) => { status.textContent = msg; status.className = "error"; console.error(msg); };
+    // The one loading screen (spec 14 Phase 10, 10G *One loading screen*):
+    // the page's own stages before the app runs (finding the public
+    // server, downloading the app) under the same rule as the app's
+    // (ocw_ui::loading_screen): the heading, the lines, the time since the
+    // page started and, after STILL_WORKING_S, the note. Once the app
+    // writes the screen (data-owner="app") or the page wrote a message of
+    // its own (pageOwns: an error, a reload), the page's stages stop.
+    const STILL_WORKING_S = 30;
+    const STILL_WORKING_NOTE = "Still working – a large world or a slow connection takes longer. The page is not stuck.";
+    const loadingEsc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+    const loadingElapsed = (s) => s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
+    const loadingHtml = (heading, lines, pageS) =>
+      `<div class="ocw-load-head">${loadingEsc(heading)}</div>`
+      + (lines.length ? `<div class="ocw-load-lines">${loadingEsc(lines.join("\n"))}</div>` : "")
+      + `<div class="ocw-load-time">${loadingElapsed(Math.max(0, Math.floor(pageS)))}</div>`
+      + (pageS >= STILL_WORKING_S ? `<div class="ocw-load-note">${loadingEsc(STILL_WORKING_NOTE)}</div>` : "");
+    window.ocwLoadingHtml = loadingHtml;
+    let pageLoading = {heading: "Loading Open Cycling World …", lines: []};
+    const showLoading = (lines, heading) => {
+      if (status.dataset.owner) return;
+      pageLoading = {heading: heading || pageLoading.heading, lines};
+      status.hidden = false;
+      status.className = "loading";
+      status.innerHTML = loadingHtml(pageLoading.heading, pageLoading.lines, performance.now() / 1000);
+    };
+    const pageOwns = () => { status.dataset.owner = "page"; };
+    showLoading([]);
+    {
+      const tick = setInterval(() => {
+        if (status.dataset.owner) { clearInterval(tick); return; }
+        if (!status.hidden && status.className === "loading") showLoading(pageLoading.lines);
+      }, 500);
+    }
+    const fail = (msg) => { pageOwns(); status.textContent = msg; status.className = "error"; console.error(msg); };
     // Frames drawn (spec §14 Phase 10 B7: the browser test's fps). Bevy
     // draws in requestAnimationFrame on the page's thread, so a long frame
     // of the app delays this counter too.
@@ -922,13 +971,13 @@
         if (ocwGpuChoice.mayReload(tabStorage, Date.now(), gpuContext.why)) {
           gpuContext.action = "reload";
           status.hidden = false;
-          status.className = "loading";
+          pageOwns(); status.className = "loading";
           status.textContent = "The graphics were taken away (the app was in the background?) – loading the ride again …";
           setTimeout(() => location.reload(), 800);
         } else {
           gpuContext.action = "message";
           status.hidden = false;
-          status.className = "error";
+          pageOwns(); status.className = "error";
           status.innerHTML = "<div>The graphics were taken away again (" + gpuContext.why.replace(/[&<>"]/g, "")
             + ").<br><a href=\"\" onclick=\"location.reload(); return false\">Load the ride again</a> · <a href=\"./\">Rides</a></div>";
         }
@@ -1065,9 +1114,7 @@
     // (never baked into the page: the certificate changes every 11 days and
     // at restarts) and put into the address the app reads.
     async function joinTogether() {
-      status.hidden = false;
-      status.className = "loading";
-      status.textContent = "Finding the public server …";
+      showLoading(["Finding the public server …"]);
       try {
         // A hosted ride's room (spec 6.2 *Rooms*): that room's join info.
         const room = query.get("room");
@@ -1119,7 +1166,7 @@
         return true;
       } catch (e) {
         console.warn("ocw-web: join info: " + e);
-        status.className = "error";
+        pageOwns(); status.className = "error";
         status.innerHTML = "<div><b>The public server cannot be reached right now.</b><br><span></span><br>"
           + '<a href="">Try again</a> · <a href="./">Rides</a> (riding alone works without it)</div>';
         status.querySelector("span").textContent = String(e.message || e);
@@ -1131,7 +1178,7 @@
     function tooOld() {
       console.warn("ocw-web: no WebAssembly SIMD: " + navigator.userAgent);
       status.hidden = false;
-      status.className = "error too-old";
+      pageOwns(); status.className = "error too-old";
       status.innerHTML = "<div><b></b><br><span></span></div>";
       status.querySelector("b").textContent = ocwGpuChoice.TOO_OLD;
       status.querySelector("span").textContent = "It cannot run WebAssembly SIMD, which the app needs. "
@@ -1202,7 +1249,7 @@
         ocwGpuChoice.rideClosed(tabStorage);
         const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
         status.hidden = false;
-        status.className = "error";
+        pageOwns(); status.className = "error";
         status.innerHTML = `<div>This ride stopped ${last.died} times, the last time with the least detail: the browser closed the page, most likely because the ride `
           + "needed more memory than this device gives a page.<br>"
           + `<a href="${esc(location.href)}">Try again</a> · <a href="./">Rides</a> (the test routes need little memory)</div>`;
@@ -1275,8 +1322,8 @@
         if (!force && now - shownAt < 200) return;
         shownAt = now;
         dl.line = downloadLine(got, sizes, exact);
-        status.hidden = false;
-        if (status.className !== "error") status.textContent = dl.line;
+        // The app's module compiles while it arrives and starts after.
+        showLoading(dl.got ? [dl.line, "Starting the app …"] : [dl.line]);
       };
       show(true);
       const body = new ReadableStream({
@@ -1339,9 +1386,7 @@
           }
           const line = `The download broke off – trying again (${attempt + 1}/${MODULE_TRIES})`;
           console.warn(`ocw-web: ${line}: ${name}: ${dl.broke}`);
-          status.hidden = false;
-          status.className = "";
-          status.textContent = line + " …";
+          showLoading([line + " …"]);
           await new Promise((res) => setTimeout(res, 1000 * attempt * attempt));
         }
       }
@@ -1352,7 +1397,7 @@
       const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
       console.error("Start failed: " + e);
       status.hidden = false;
-      status.className = "error";
+      pageOwns(); status.className = "error";
       status.innerHTML = `<div>Start failed: ${esc(e)}<br><a href="${esc(location.href)}" id="ocw-try-again">Try again</a> · <a href="./">Rides</a></div>`;
     }
 
@@ -1453,13 +1498,13 @@
       if (ocwGpuChoice.mayFallBack(gpu, location.href, hasWebgl2())) {
         ocwGpuChoice.remember(pageStorage, gpuFacts.ua, why, new Date().toISOString().slice(0, 10),
           config.build || "");
-        status.className = "loading";
+        pageOwns(); status.className = "loading";
         status.textContent = `WebGPU failed on this browser (${why}) – switching to WebGL 2 …`;
         setTimeout(() => location.replace(ocwGpuChoice.fallbackUrl(location.href)), 1500);
         return;
       }
       const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-      status.className = "error";
+      pageOwns(); status.className = "error";
       const other = gpu.api === "webgpu" && hasWebgl2()
         ? `<br><a href="${esc(ocwGpuChoice.fallbackUrl(location.href))}">Ride with WebGL 2 instead</a>` : "";
       status.innerHTML = `<div>The ${gpu.api === "webgl2" ? "WebGL 2" : "WebGPU"} renderer failed: ${esc(why)}${other}</div>`;

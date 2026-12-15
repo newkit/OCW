@@ -83,6 +83,9 @@ pub mod regions;
 pub mod rider_commands;
 pub mod riders_page;
 pub mod settings;
+// The browser's one loading screen, from the page's start to the ride
+// (14 Phase 10, 10G *One loading screen*).
+pub mod loading_screen;
 // The start cover: nothing of a scene before it is ready (3.2 *Start*).
 pub mod start_cover;
 pub mod status;
