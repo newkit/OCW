@@ -158,6 +158,10 @@ pub struct StartCover {
     /// The frames' times while covered and the first seconds after (ms,
     /// at most [`TRACE_FRAMES`]; the browser test's chart).
     pub trace_ms: Vec<f32>,
+    /// Render pipelines compiled when the cover went
+    /// ([`ocw_render::switches::compiled_total`]): the ones after it are
+    /// the ride's stalls (14 Phase 10, 10G *Pipelines under the cover*).
+    pub compiled_at_open: Option<u64>,
 }
 
 /// Frame times kept in [`StartCover::trace_ms`].
@@ -173,6 +177,7 @@ impl StartCover {
             opened: None,
             first_shown: None,
             trace_ms: Vec::new(),
+            compiled_at_open: None,
         }
     }
 
@@ -222,6 +227,11 @@ impl StartCover {
             "why": self.opened.map(|(_, w)| w.id()),
             "first_shown": self.first_shown,
             "trace_ms": self.trace_ms,
+            "pipelines_compiled": ocw_render::switches::compiled_total(),
+            "compiled_at_open": self.compiled_at_open,
+            "compiled_after_open": self
+                .compiled_at_open
+                .map(ocw_render::switches::compiles_since),
         })
         .to_string()
     }
@@ -289,11 +299,13 @@ fn step_cover(
     let covered = cover.frame(time.delta_secs_f64(), ready);
     if was && !covered {
         cover.first_shown = Some(if workshop_open { "workshop" } else { "ride" });
+        cover.compiled_at_open = Some(ocw_render::switches::compiled_total());
         info!(
-            "start cover off after {:.2} s ({}; {} frames)",
+            "start cover off after {:.2} s ({}; {} frames, {} pipelines compiled)",
             cover.elapsed_s,
             cover.opened.map_or("", |(_, w)| w.id()),
-            cover.frames
+            cover.frames,
+            ocw_render::switches::compiled_total()
         );
     }
     match (covered, nodes.iter().next()) {

@@ -336,6 +336,7 @@ impl Plugin for SwitchesPlugin {
                             cache.compile_log = Some(on_compile as fn(&PipelineCompileReport));
                         }
                         PENDING.store(cache.waiting_pipelines().count(), Ordering::Relaxed);
+                        describe_compiles(&cache);
                     }
                 })
                 .in_set(RenderSystems::PrepareAssets),
@@ -519,16 +520,95 @@ pub fn pipelines_pending() -> usize {
     PENDING.load(Ordering::Relaxed)
 }
 
+/// Compiles whose variant is not described yet: (ordinal, pipeline id,
+/// name, ms); [`describe_compiles`] adds their shader defs.
+static UNDESCRIBED: Mutex<Vec<(u64, usize, String, f32)>> = Mutex::new(Vec::new());
+
+/// The last [`COMPILES_KEPT`] compiles with what made their variant
+/// (ordinal, line): [`compiles_since`].
+static DESCRIBED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+
+/// The compiles after the `ordinal`-th (a [`compiled_total`] taken
+/// earlier), each as "name (shader) [defs] ms" – the start cover's list
+/// of what compiled after it went (spec 14 Phase 10, 10G *Pipelines
+/// under the cover*). Only the last [`COMPILES_KEPT`] are kept.
+pub fn compiles_since(ordinal: u64) -> Vec<String> {
+    DESCRIBED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(n, _)| *n > ordinal)
+        .map(|(_, l)| l.clone())
+        .collect()
+}
+
+/// What decided a pipeline's variant: its shader defs (both stages, the
+/// `true` and valued ones, sorted), multisampling and the vertex layout.
+pub fn variant_defs(d: &bevy::render::render_resource::RenderPipelineDescriptor) -> String {
+    use bevy::shader::ShaderDefVal;
+    let mut defs: Vec<String> = d
+        .vertex
+        .shader_defs
+        .iter()
+        .chain(d.fragment.iter().flat_map(|f| f.shader_defs.iter()))
+        .filter_map(|v| match v {
+            ShaderDefVal::Bool(n, true) => Some(n.to_string()),
+            ShaderDefVal::Bool(_, false) => None,
+            ShaderDefVal::Int(n, i) => Some(format!("{n}={i}")),
+            ShaderDefVal::UInt(n, u) => Some(format!("{n}={u}")),
+        })
+        .collect();
+    defs.sort();
+    defs.dedup();
+    let attrs: usize = d.vertex.buffers.iter().map(|b| b.attributes.len()).sum();
+    defs.push(format!("msaa={}", d.multisample.count));
+    defs.push(format!("attrs={attrs}"));
+    defs.join(" ")
+}
+
+/// Adds the shader defs of the last frames' compiles ([`compiles_since`]).
+fn describe_compiles(cache: &PipelineCache) {
+    let todo = std::mem::take(&mut *UNDESCRIBED.lock().unwrap_or_else(|e| e.into_inner()));
+    if todo.is_empty() {
+        return;
+    }
+    let pipelines: Vec<_> = cache.pipelines().collect();
+    let mut out = DESCRIBED.lock().unwrap_or_else(|e| e.into_inner());
+    for (n, id, name, ms) in todo {
+        let defs = match pipelines.get(id).map(|p| &p.descriptor) {
+            Some(bevy::render::render_resource::PipelineDescriptor::RenderPipelineDescriptor(d)) => {
+                variant_defs(d)
+            }
+            _ => String::new(),
+        };
+        if out.len() >= COMPILES_KEPT {
+            out.remove(0);
+        }
+        out.push((n, format!("{name} [{defs}] {ms:.0} ms")));
+    }
+}
+
 /// The pipeline cache's compile log: every compile to the recorder, and
 /// to the log with [`RenderSwitches::log_pipelines`].
 fn on_compile(r: &PipelineCompileReport) {
     if r.outcome != "waiting" {
-        COMPILED.fetch_add(1, Ordering::Relaxed);
+        let n = COMPILED.fetch_add(1, Ordering::Relaxed) + 1;
         let name = if r.label.is_empty() {
             r.shader
         } else {
             r.label
         };
+        {
+            let mut q = UNDESCRIBED.lock().unwrap_or_else(|e| e.into_inner());
+            if q.len() < COMPILES_KEPT {
+                let shader = if r.label.is_empty() || r.shader.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", r.shader)
+                };
+                q.push((n, r.id, format!("{name}{shader}"), r.ms as f32));
+            }
+        }
         COMPILE_US.fetch_add((r.ms.max(0.0) * 1000.0) as u64, Ordering::Relaxed);
         {
             let mut slowest = SLOWEST.lock().unwrap_or_else(|e| e.into_inner());
