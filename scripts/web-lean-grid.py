@@ -146,6 +146,37 @@ def local_server(a, tw, out):
     return url, httpd, server, [f"--ignore-certificate-errors-spki-list={spki(cert)}"]
 
 
+# "far view 82.8 MB (… ; 8133)" in the renderer's mesh line every 2 s.
+FAR_VIEW = re.compile(r"far view ([0-9.]+) MB \([^;]*; (\d+)\)")
+
+
+def far_view_churn(lines, ride_start):
+    """The far view's mesh churn while riding (spec 4.7.4 S-3b): its mesh
+    counts from the 2 s mesh lines, how often the count fell (a rebuild
+    despawns them) and by how many meshes in all; the render distance's
+    steps ("view distance: …")."""
+    counts = []
+    steps = []
+    for t, text in lines:
+        if ride_start is None or t < ride_start:
+            continue
+        m = FAR_VIEW.search(text)
+        if m and "gpu meshes by kind" in text:
+            counts.append(int(m.group(2)))
+        if "view distance:" in text:
+            steps.append(text[text.index("view distance:"):][:120])
+    drops = [a - b for a, b in zip(counts, counts[1:]) if b < a]
+    return {
+        "samples": len(counts),
+        "meshes_min": min(counts) if counts else None,
+        "meshes_max": max(counts) if counts else None,
+        "falls": len(drops),
+        "meshes_dropped": sum(drops),
+        "view_steps": len(steps),
+        "view_step_lines": steps[:40],
+    }
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--url", default=None, help="the page (e.g. the live site) instead of --dir")
@@ -324,7 +355,9 @@ def main():
         "heap_live_end_mb": round(timeline[-1]["live"] / 1048576) if timeline and timeline[-1].get("live") else None,
         "rode_s": round(after[-1]["t"] - ride_start, 1) if after else 0,
         "last_streaming": stream_lines[-1] if stream_lines else None,
-        "fps": {k: summary_fps.get(k) for k in ("mean_fps", "low1_fps", "p50_ms", "p95_ms", "hitches_per_min")},
+        "fps": {k: summary_fps.get(k) for k in ("mean_fps", "low1_fps", "p50_ms", "p95_ms", "p99_ms",
+                                                "max_ms", "hitches_per_min")},
+        "far_view": far_view_churn(lines, ride_start),
         "shots": shots,
         "load_shots": load_shots,
     }

@@ -855,14 +855,19 @@ pub(crate) fn update_far_terrain(
         (Some(c), Some(v)) => (c.day(v), c.snow(v)),
         _ => (None, ocw_sky::season::Ramp::default()),
     };
-    // A streamed world with its coarse far level (spec 4.7.4 S-1) is not
-    // built again for every tile that streams in or out.
+    // A streamed world with its coarse far level (spec 4.7.4 S-1), or one
+    // the far view's pyramid draws (a grid zone), is not built again for
+    // every tile that streams in or out.
+    let replaced_now = far_view
+        .as_deref()
+        .map(|f| f.replaced(&set))
+        .unwrap_or_default();
     let want: FarKey = (
         set.generation(),
-        if set.far_complete() {
-            0
-        } else {
+        if crate::far_view::follows_streamed_tiles(&set, &replaced_now) {
             set.tiles_version()
+        } else {
+            0
         },
         library.is_some(),
         season.map(|b| b + if season_day.is_some() { 1000 } else { 0 }),

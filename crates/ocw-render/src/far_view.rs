@@ -494,6 +494,12 @@ pub struct FarViewMeshes {
     key: Option<MeshKey>,
     revision: u64,
     task: Option<(MeshKey, Vec<LodName>, Task<Vec<TileMeshes>>)>,
+    /// Tiles whose meshes were built for an older key: rebuilt batch by
+    /// batch, each kept until its new meshes come.
+    stale: HashSet<LodName>,
+    /// Tile meshes built since the start (`far.view`: the churn's
+    /// measure).
+    pub rebuilt: u64,
     active_l1: HashSet<LodName>,
     extent: Option<[f64; 4]>,
     sea: Option<(Entity, [f64; 4])>,
@@ -534,6 +540,7 @@ impl FarViewMeshes {
         }
         self.extent = None;
         self.active_l1.clear();
+        self.stale.clear();
     }
 
     /// Despawns everything (a ride switch).
@@ -604,20 +611,28 @@ pub(crate) fn update_far_view(
         (Some(c), Some(v)) => (c.day(v), c.snow(v)),
         _ => (None, ocw_sky::season::Ramp::default()),
     };
+    // The streamed level-0 tiles change the meshes only where a member
+    // the pyramid does not replace draws them (see
+    // [`follows_streamed_tiles`]): a grid zone's tiles streaming in and
+    // out never rebuild the far view.
+    let replaced = fvr.replaced(&set);
     let key: MeshKey = (
         set.generation(),
-        if set.far_complete() {
-            0
-        } else {
+        if follows_streamed_tiles(&set, &replaced) {
             set.tiles_version()
+        } else {
+            0
         },
         library.is_some(),
         season.map(|b| b + if season_day.is_some() { 1000 } else { 0 }),
     );
     if fv.key != Some(key) {
-        // Everything again (the old meshes stay until the new ones come).
+        // Everything again, tile by tile: each old tile's meshes stay
+        // until its new ones come (never all at once: ~8000 meshes
+        // despawned and rebuilt in batches of 48 were seen as a stall
+        // every few seconds).
         fv.key = Some(key);
-        fv.revision = 0;
+        fv.stale = fv.built.keys().copied().collect();
         fv.task = None;
     }
     // Tiles the app dropped.
@@ -632,13 +647,15 @@ pub(crate) fn update_far_view(
             commands.entity(b.parent).try_despawn();
         }
         fv.active_l1.remove(&n);
+        fv.stale.remove(&n);
     }
     // Start a batch: tiles without meshes of this key.
-    if fv.task.is_none() && (fv.revision != fvr.revision || fv.built.len() < fvr.len()) {
-        let stale_all = fv.built.is_empty() || fv.revision == 0;
+    if fv.task.is_none()
+        && (fv.revision != fvr.revision || fv.built.len() < fvr.len() || !fv.stale.is_empty())
+    {
         let mut todo: Vec<LodName> = fvr
             .names()
-            .filter(|n| stale_all || !fv.built.contains_key(n))
+            .filter(|n| fv.stale.contains(n) || !fv.built.contains_key(n))
             .copied()
             .collect();
         // Nearest the rider first, L2 before L1 at the same distance.
@@ -668,7 +685,7 @@ pub(crate) fn update_far_view(
             let look = looks.first().cloned().unwrap_or_default();
             let tiles: Vec<Arc<LodTile>> =
                 todo.iter().filter_map(|n| fvr.get(n).cloned()).collect();
-            let replaced = fvr.replaced(&set);
+            let replaced = replaced.clone();
             let s = set.clone();
             let names = todo.clone();
             fv.task = Some((
@@ -702,11 +719,6 @@ pub(crate) fn update_far_view(
     if Some(tkey) != fv.key {
         return;
     }
-    if fv.revision == 0 {
-        // The first batch of a new key: the old meshes go.
-        fv.despawn_all(&mut commands);
-        fv.revision = 1;
-    }
 
     let mat = material
         .get_or_insert_with(|| far_materials.add(far_material()))
@@ -718,6 +730,8 @@ pub(crate) fn update_far_view(
         if let Some(old) = fv.built.remove(&name) {
             commands.entity(old.parent).try_despawn();
         }
+        fv.stale.remove(&name);
+        fv.rebuilt += 1;
         let mut out = Vec::with_capacity(subs.len());
         let parent = commands
             .spawn((
@@ -759,7 +773,7 @@ pub(crate) fn update_far_view(
             },
         );
     }
-    if fv.built.len() >= fvr.len() {
+    if fv.built.len() >= fvr.len() && fv.stale.is_empty() {
         fv.revision = fvr.revision;
     }
     // The sea plane under the pyramid's sea, where no package has one.
@@ -804,6 +818,22 @@ pub(crate) fn update_far_view(
             false,
         );
     }
+}
+
+/// Whether the far view's meshes (and the packages' far terrain) depend
+/// on the streamed level-0 tiles: only where a member the pyramid does not
+/// replace (`replaced`, [`FarView::replaced`]: a package built with the
+/// local rule) has no coarse far level of its own, so its resident tiles
+/// are drawn far (and the pyramid leaves out the cells on them). A grid
+/// zone's member is drawn by the pyramid alone: its tiles streaming in and
+/// out change nothing far (the user's log of 2026-12-14: every streamed
+/// tile rebuilt all ~8000 far-view meshes of Black Forest north, and the
+/// frame rate fell to 3 – 5 fps every 2 – 4 s).
+pub fn follows_streamed_tiles(set: &WorldSet, replaced: &[bool]) -> bool {
+    set.members()
+        .iter()
+        .enumerate()
+        .any(|(i, m)| !replaced.get(i).copied().unwrap_or(false) && m.far().is_none())
 }
 
 /// The meshes of `tiles` (see [`lod_sub_arrays`]).
@@ -1039,6 +1069,7 @@ pub fn register_commands(app: &mut App) {
             let fv = world.get_resource::<FarViewMeshes>();
             let (b1, b23) = fv.map_or((0, 0), |v| v.built());
             let b3 = fv.map_or(0, |v| v.built_l3());
+            let rebuilt = fv.map_or(0, |v| v.rebuilt);
             let (s1, s2, s3, u) = fv.map_or((0, 0, 0, 0), |v| {
                 (v.shown_l1, v.shown_l2, v.shown_l3, v.under_level0)
             });
@@ -1047,7 +1078,7 @@ pub fn register_commands(app: &mut App) {
                 .map(|b| b.reach);
             let (r1, r2, r3) = reach.map_or((range, 0.0, 0.0), |r| (r.l1_m, r.l2_m, r.l3_m));
             Ok(format!(
-                "far view {}: {l1n} L1, {} L2 and {l3n} L3 tiles loaded ({b1} / {} / {b3} with meshes); drawn {s1} L1, {s2} L2 and {s3} L3 sub-squares, {u} L1 sub-squares under level-0 tiles; L1 to {:.1} km, L2 to {:.1} km, L3 to {:.0} km",
+                "far view {}: {l1n} L1, {} L2 and {l3n} L3 tiles loaded ({b1} / {} / {b3} with meshes); drawn {s1} L1, {s2} L2 and {s3} L3 sub-squares, {u} L1 sub-squares under level-0 tiles; L1 to {:.1} km, L2 to {:.1} km, L3 to {:.0} km; {rebuilt} tile meshes built",
                 if off { "off" } else { "on" },
                 n - l1n - l3n,
                 b23 - b3,

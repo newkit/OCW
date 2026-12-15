@@ -53,6 +53,10 @@ pub const NEAR_DROP_M: f32 = NEAR_BUILD_M + 100.0;
 /// The same for the detail chunks (bananas, vines; m).
 pub const DETAIL_BUILD_M: f32 = DETAIL_FADE_M.end + 70.0;
 pub const DETAIL_DROP_M: f32 = DETAIL_BUILD_M + 60.0;
+/// With a limited tree range (`QualityPreset::tree_view_m`) a chunk's far
+/// mesh is built only within the range and this margin (m), dropped beyond
+/// the range and twice it ([`LazyPlants::far`]).
+pub const FAR_MARGIN_M: f32 = 300.0;
 /// Near meshes built ahead (within the build distance, not yet in view)
 /// per frame; those a camera can already see are built at once.
 pub const PREBUILD_PER_FRAME: usize = 2;
@@ -120,6 +124,17 @@ impl NearPlants {
     /// The parts (plants, vine pieces, stand cells).
     pub fn len(&self) -> usize {
         self.plants.len() + self.vines.len() + self.stands.len()
+    }
+
+    /// The far mesh of the plants (simple models; no vines or stands):
+    /// the same as the tile's own far mesh of the chunk.
+    pub fn build_far(&self) -> MeshArrays {
+        let mut m = MeshArrays::default();
+        for p in &self.plants {
+            crate::flora::plant(&mut m, p.sp, &p.at, &p.look, Detail::Far);
+        }
+        m.shrink_to_fit();
+        m
     }
 
     /// The near mesh (its arrays no longer than needed).
@@ -212,6 +227,10 @@ pub struct LazyPlants {
     pub build_m: f32,
     pub drop_m: f32,
     pub material: Handle<crate::see_through::SeeThroughMaterial>,
+    /// The chunk's far mesh ([`LazyPlants::far`]): built ahead only (never
+    /// in the frame), its distances from the tree range of the quality
+    /// preset that runs.
+    pub far: bool,
 }
 
 /// What [`lazy_plants`] does with a chunk.
@@ -232,13 +251,71 @@ impl LazyPlants {
         plants: NearPlants,
         material: Handle<crate::see_through::SeeThroughMaterial>,
     ) -> Self {
+        Self::near_shared(std::sync::Arc::new(plants), material)
+    }
+
+    /// [`Self::near`] with recipes shared with the chunk's far mesh.
+    pub fn near_shared(
+        plants: std::sync::Arc<NearPlants>,
+        material: Handle<crate::see_through::SeeThroughMaterial>,
+    ) -> Self {
         Self {
             centre: plants.centre(),
-            plants: std::sync::Arc::new(plants),
+            plants,
             show_m: NEAR_FADE_M.end + 20.0,
             build_m: NEAR_BUILD_M,
             drop_m: NEAR_DROP_M,
             material,
+            far: false,
+        }
+    }
+
+    /// A chunk's far mesh built from its recipes only within the tree
+    /// range `tree_m` (and [`FAR_MARGIN_M`]), dropped beyond it (the
+    /// user's log of 2026-12-14, Firefox, WebGL 2, quality low: the far
+    /// models of every resident tile took 292 MB of GPU memory – 6.6 M
+    /// vertices in 750 meshes for 49 – 81 tiles – while the trees are drawn
+    /// to 1.2 km only, and the page was killed). [`lazy_plants`] follows
+    /// the tree range that runs ([`Self::far_reach`]).
+    pub fn far(
+        plants: std::sync::Arc<NearPlants>,
+        material: Handle<crate::see_through::SeeThroughMaterial>,
+        tree_m: f32,
+    ) -> Self {
+        let mut l = Self {
+            centre: plants.centre(),
+            plants,
+            show_m: 0.0,
+            build_m: 0.0,
+            drop_m: 0.0,
+            material,
+            far: true,
+        };
+        l.far_reach(tree_m);
+        l
+    }
+
+    /// A far mesh's distances for the tree range `tree_m` (m).
+    pub fn far_reach(&mut self, tree_m: f32) {
+        self.show_m = tree_m;
+        self.build_m = tree_m + FAR_MARGIN_M;
+        self.drop_m = tree_m + 2.0 * FAR_MARGIN_M;
+    }
+
+    /// Its mesh's arrays.
+    pub fn build(&self) -> MeshArrays {
+        if self.far {
+            self.plants.build_far()
+        } else {
+            self.plants.build()
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        if self.far {
+            "plants far"
+        } else {
+            "plants near"
         }
     }
 
@@ -254,6 +331,7 @@ impl LazyPlants {
             build_m: DETAIL_BUILD_M,
             drop_m: DETAIL_DROP_M,
             material,
+            far: false,
         }
     }
 
@@ -263,6 +341,9 @@ impl LazyPlants {
         match built {
             true if d > self.drop_m => LazyStep::Drop,
             true => LazyStep::Keep,
+            // A far mesh is never built in the frame: it shows beyond the
+            // near models, a few frames later is not seen.
+            false if self.far && d <= self.build_m => LazyStep::Prebuild,
             false if d <= self.show_m => LazyStep::Build,
             false if d <= self.build_m => LazyStep::Prebuild,
             false => LazyStep::Keep,
@@ -294,11 +375,18 @@ pub fn lazy_plants(
     mut chunks: Query<(
         Entity,
         Ref<GlobalTransform>,
-        &LazyPlants,
+        &mut LazyPlants,
         Has<Mesh3d>,
         Option<&mut LazyBuild>,
     )>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
 ) {
+    // The far meshes follow the tree range that runs (the render
+    // distance's dynamic mode changes it).
+    let tree_m = quality
+        .as_deref()
+        .and_then(|q| q.0.tree_view_m)
+        .unwrap_or(f32::INFINITY);
     let eyes: Vec<Vec3> = cameras
         .iter()
         .filter(|(c, _)| c.is_active)
@@ -307,7 +395,10 @@ pub fn lazy_plants(
     let mut ahead: Vec<(f32, Entity)> = Vec::new();
     let mut now = Vec::new();
     let mut busy = 0;
-    for (e, g, lazy, built, task) in &mut chunks {
+    for (e, g, mut lazy, built, task) in &mut chunks {
+        if lazy.far && lazy.show_m != tree_m {
+            lazy.far_reach(tree_m);
+        }
         // Spawned this frame: no global position yet.
         if g.is_added() {
             continue;
@@ -325,7 +416,7 @@ pub fn lazy_plants(
                 commands.entity(e).try_remove::<LazyBuild>().late_insert(
                     "plants",
                     (
-                        Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), "plants near")),
+                        Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), lazy.kind())),
                         MeshMaterial3d(lazy.material.clone()),
                     ),
                 );
@@ -381,7 +472,14 @@ pub fn lazy_plants(
 
 fn start_lazy(commands: &mut Commands, e: Entity, lazy: &LazyPlants) {
     let plants = lazy.plants.clone();
-    let task = AsyncComputeTaskPool::get().spawn(async move { plants.build() });
+    let far = lazy.far;
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        if far {
+            plants.build_far()
+        } else {
+            plants.build()
+        }
+    });
     commands.entity(e).late_insert("plants", LazyBuild(task));
 }
 
