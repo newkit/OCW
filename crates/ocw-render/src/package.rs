@@ -1945,7 +1945,7 @@ fn outline_centroid(outline: &[[f32; 2]]) -> [f64; 2] {
 pub(crate) struct PackageMaterials {
     /// Roads and buildings (camera-solid; the terrain has its own
     /// [`TerrainMaterial`] per tile).
-    vertex_coloured: Handle<StandardMaterial>,
+    pub(crate) vertex_coloured: Handle<StandardMaterial>,
     /// Trees: the same, but see-through for the camera (they fade out where
     /// they block the view instead of moving it).
     trees: Handle<SeeThroughMaterial>,
@@ -4081,6 +4081,30 @@ mod tests {
     /// of detail – near chunks with the overhanging roof, the merged mid
     /// mesh inside it, the far mesh without small buildings – and as
     /// camera-solid prisms up to their tops.
+    /// The pipeline warm-up's specimens (10G *Pipelines under the
+    /// cover*) have the vertex attributes of a tile's own houses (all
+    /// three levels) and water: the same pipeline variants.
+    #[test]
+    fn the_warm_up_specimens_have_the_tiles_layouts() {
+        use crate::warmup::{SPECIMENS, specimen_mesh, tests::attr_set};
+        let spec = |name: &str| {
+            attr_set(&specimen_mesh(
+                SPECIMENS.iter().find(|s| s.name == name).expect(name),
+            ))
+        };
+        let key = TileKey { x: 0, z: 0 };
+        let mut m = build_tile_meshes(&landuse_package(), key).unwrap();
+        assert!(!m.water.indices.is_empty() && !m.houses.is_empty());
+        assert_eq!(
+            attr_set(&std::mem::take(&mut m.water).mesh()),
+            spec("water")
+        );
+        let houses = std::mem::take(&mut m.houses);
+        for part in houses.near.into_iter().chain(houses.mid).chain(houses.far) {
+            assert_eq!(attr_set(&part.mesh.mesh()), spec("houses"));
+        }
+    }
+
     #[test]
     fn tile_houses_come_in_three_levels_of_detail() {
         let key = TileKey { x: 0, z: 0 };

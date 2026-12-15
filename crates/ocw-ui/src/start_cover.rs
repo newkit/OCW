@@ -162,6 +162,12 @@ pub struct StartCover {
     /// ([`ocw_render::switches::compiled_total`]): the ones after it are
     /// the ride's stalls (14 Phase 10, 10G *Pipelines under the cover*).
     pub compiled_at_open: Option<u64>,
+    /// The pipeline warm-up holds the cover (set each frame from
+    /// [`ocw_render::warmup::PipelineWarmup::holds`]): the frames may have
+    /// settled, the cover stays until the warm-up is done.
+    pub warming: bool,
+    /// The warm-up's state as the page reads it.
+    pub warmup: Option<serde_json::Value>,
 }
 
 /// Frame times kept in [`StartCover::trace_ms`].
@@ -178,6 +184,8 @@ impl StartCover {
             first_shown: None,
             trace_ms: Vec::new(),
             compiled_at_open: None,
+            warming: false,
+            warmup: None,
         }
     }
 
@@ -197,10 +205,17 @@ impl StartCover {
             return false;
         }
         self.frames += 1;
-        let why = self.gate.frame(dt_s, ready).or_else(|| {
-            (self.cover == CoverFor::Workshop && self.elapsed_s >= MAX_WORKSHOP_COVER_S)
-                .then_some(Opened::Timeout)
-        });
+        // The warm-up holds the cover whatever the frames do (it ends by
+        // itself, at the latest after `warmup::MAX_S`).
+        let warming = self.warming;
+        let why = self
+            .gate
+            .frame(dt_s, ready)
+            .filter(|_| !warming)
+            .or_else(|| {
+                (self.cover == CoverFor::Workshop && self.elapsed_s >= MAX_WORKSHOP_COVER_S)
+                    .then_some(Opened::Timeout)
+            });
         if let Some(w) = why {
             self.opened = Some((self.elapsed_s, w));
             return false;
@@ -233,6 +248,8 @@ impl StartCover {
                 .compiled_at_open
                 .map(ocw_render::switches::compiles_since),
             "compiles": ocw_render::switches::compiles_since(0),
+            "warming": self.warming,
+            "warmup": self.warmup,
         })
         .to_string()
     }
@@ -284,6 +301,7 @@ fn step_cover(
     ride: Res<RideReady>,
     view: Option<Res<ocw_render::workshop::WorkshopView>>,
     nodes: Query<Entity, With<CoverNode>>,
+    warmup: Option<ResMut<ocw_render::warmup::PipelineWarmup>>,
 ) {
     let Some(mut cover) = cover else {
         for e in &nodes {
@@ -297,6 +315,21 @@ fn step_cover(
         CoverFor::Ride => ride.0,
     };
     let was = cover.covered();
+    // The pipeline warm-up (10G *Pipelines under the cover*): from the
+    // first frame of a ride's cover; the cover waits for it.
+    if let Some(mut w) = warmup {
+        let wanted = cover.cover == CoverFor::Ride && was;
+        if w.wanted != wanted {
+            w.wanted = wanted;
+        }
+        if w.scene_ready != ready {
+            w.scene_ready = ready;
+        }
+        cover.warming = w.holds();
+        if wanted || cover.warmup.is_none() || w.is_changed() {
+            cover.warmup = Some(w.json());
+        }
+    }
     let covered = cover.frame(time.delta_secs_f64(), ready);
     if was && !covered {
         cover.first_shown = Some(if workshop_open { "workshop" } else { "ride" });
@@ -405,6 +438,99 @@ mod tests {
         };
         assert_eq!(o, Opened::MaxWait);
         assert!((MAX_WAIT_S..MAX_WAIT_S + 0.7).contains(&t), "{t}");
+    }
+
+    /// The user's Firefox log of 2026-12-14 (WebGL 2): about 30
+    /// pipelines compiled during the ride, 1 – 1.8 s each – the cover had
+    /// gone after its 8 s, and houses and water compiled minutes later.
+    /// Now the ride's cover starts the pipeline warm-up: its specimens
+    /// stand in front of the follow camera, the cover stays while
+    /// pipelines wait – the frames may settle meanwhile –, the loading
+    /// screen says so, and once nothing waits the specimens go with it.
+    #[test]
+    fn the_ride_cover_waits_for_the_pipeline_warm_up() {
+        use ocw_render::warmup::{
+            PendingProbe, PipelineWarmup, PipelineWarmupPlugin, WarmSpecimen,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        static PENDING: AtomicUsize = AtomicUsize::new(0);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<ocw_render::far_terrain::FarMaterial>()
+            .init_asset::<ocw_render::weather::precipitation::PrecipMaterial>()
+            .init_asset::<ocw_render::weather::spray::SprayMaterial>()
+            .insert_resource(ocw_render::building_material::HouseMaterial {
+                handle: Handle::default(),
+                textured: false,
+                night: 0.0,
+            })
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(16),
+            ))
+            .insert_resource(StartCover::new(CoverFor::Ride))
+            .add_plugins((StartCoverPlugin, PipelineWarmupPlugin))
+            .insert_resource(PendingProbe(|| PENDING.load(Ordering::Relaxed)));
+        let cam = app
+            .world_mut()
+            .spawn((Transform::default(), ocw_render::camera::FollowCamera))
+            .id();
+        let specimens = |app: &mut App| {
+            app.world_mut()
+                .query::<(&WarmSpecimen, &ChildOf, &Transform)>()
+                .iter(app.world())
+                .map(|(s, c, t)| (s.0, c.parent(), t.translation))
+                .collect::<Vec<_>>()
+        };
+        // The world loads: the specimens stand already (their pipelines
+        // compile while the world downloads).
+        PENDING.store(3, Ordering::Relaxed);
+        for _ in 0..10 {
+            app.update();
+        }
+        let s = specimens(&mut app);
+        // Houses, the far view and far plants, rain, spray (the package's
+        // materials come with a package).
+        assert_eq!(s.len(), 5, "{s:?}");
+        assert!(
+            s.iter().all(|(_, p, at)| *p == cam && at.z < 0.0),
+            "in front: {s:?}"
+        );
+        // Ready, the frames steady, pipelines still compiling: covered.
+        app.insert_resource(RideReady(true));
+        for _ in 0..(3 * SETTLE_FRAMES) {
+            app.update();
+        }
+        let c = app.world().resource::<StartCover>().clone();
+        assert!(c.covered() && c.warming, "{c:?}");
+        assert!(c.gate.steady(), "the frames alone would have opened it");
+        let screen = crate::loading_screen::LoadingScreen::at(
+            &crate::loading_screen::StartStage {
+                world: crate::loading_screen::WorldStage::Started,
+                dialog: false,
+                link: None,
+                cover: Some(&c),
+            },
+            &mut None,
+            9.0,
+        );
+        assert!(
+            screen.text().contains("Preparing the graphics …"),
+            "{screen:?}"
+        );
+        // Compiled: the warm-up ends, the cover goes, the specimens too.
+        PENDING.store(0, Ordering::Relaxed);
+        for _ in 0..(ocw_render::warmup::CLEAR_FRAMES + 3) {
+            app.update();
+        }
+        let c = app.world().resource::<StartCover>().clone();
+        assert!(!c.covered() && !c.warming, "{c:?}");
+        assert_eq!(c.opened.map(|o| o.1), Some(Opened::Settled));
+        let w = app.world().resource::<PipelineWarmup>();
+        assert!(w.done && !w.gave_up, "{w:?}");
+        assert!(specimens(&mut app).is_empty());
+        assert!(c.json().contains("\"warmup\""));
     }
 
     /// The cover: covered until ready and settled, the trace kept; a

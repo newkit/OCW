@@ -106,6 +106,11 @@ impl LoadingScreen {
             (CoverFor::Ride, Some(link)) => link,
             // Joined: the first frames (the pipelines, the first tiles)
             // settle under the cover.
+            // The pipeline warm-up: the graphics are compiled (on WebGL 2
+            // a minute on an older laptop; 10G *Pipelines under the cover*).
+            (CoverFor::Ride, None) if cover.gate.ready_s.is_some() && cover.warming => {
+                "Preparing the graphics …"
+            }
             (CoverFor::Ride, None) if cover.gate.ready_s.is_some() => "Getting ready …",
             (CoverFor::Ride, None) => "Starting the ride …",
         };

@@ -331,6 +331,7 @@ def main():
         "after_cover": (cover["pipelines_compiled"] - cover["compiled_at_open"])
         if cover.get("compiled_at_open") is not None and cover.get("pipelines_compiled") is not None else None,
         "after_cover_list": after_open,
+        "all": cover.get("compiles"),
     }
     summary = {
         "label": a.label,
