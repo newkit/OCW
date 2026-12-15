@@ -665,7 +665,7 @@ fn panels(
     if let Some(path) = path_dialog(
         &ctx,
         "Open world",
-        "World package (a .ocwpkg path, or an installed id):",
+        "World: a streamed grid (its folder or root.json, #ZONE; …/grid/latest; an https:// root) or a package (a .ocwpkg path, or an installed id):",
         "Open",
         &mut state.open_path,
     ) {
@@ -847,7 +847,7 @@ fn world_panel(
 ) {
     ui.heading("World");
     let Some(w) = world else {
-        ui.label("No world open. File > Open world... (or --world PATH.ocwpkg)");
+        ui.label("No world open. File > Open world... (or --world GRID-ROOT | PATH.ocwpkg)");
         return;
     };
     if let Some(r) = &studio.restorable {
@@ -863,7 +863,28 @@ fn world_panel(
             });
         });
     }
-    if let Some(doc) = studio.world() {
+    let read_only = studio.package.as_ref().and_then(|p| p.read_only.as_ref());
+    if let Some(why) = read_only {
+        // A streamed grid (16H Q25): what is selected, no patch tools.
+        ui.colored_label(
+            egui::Color32::from_rgb(240, 190, 90),
+            format!("Read-only: {why}."),
+        );
+        let edge = studio
+            .selected_edge()
+            .and_then(|e| studio.package.as_ref()?.edge(e));
+        if let Some(e) = edge {
+            ui.label(format!(
+                "Road: {} ({:?}, {:.0} m, way {})",
+                e.name.as_deref().unwrap_or("no name"),
+                e.class,
+                e.length_m(),
+                e.osm_way
+            ));
+        } else {
+            ui.label("Click a road in the 3D view or on the map to see it.");
+        }
+    } else if let Some(doc) = studio.world() {
         if studio.selected_edge().is_some() {
             road_panel(ui, studio, preview, doc, tool, pending);
         } else if let Some(id) = studio.selected_point() {
@@ -875,20 +896,23 @@ fn world_panel(
         patch_panel(ui, studio, preview, doc, pending);
     }
     ui.add_space(8.0);
-    egui::CollapsingHeader::new(egui::RichText::new("Package").strong())
-        .default_open(false)
-        .show(ui, |ui| {
-            egui::Grid::new("package-info")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    for (label, value) in &w.rows {
-                        ui.label(label);
-                        ui.add(egui::Label::new(value).wrap());
-                        ui.end_row();
-                    }
-                });
-        });
+    let grid = w.loaded.is_some();
+    egui::CollapsingHeader::new(
+        egui::RichText::new(if grid { "Grid" } else { "Package" }).strong(),
+    )
+    .default_open(grid)
+    .show(ui, |ui| {
+        egui::Grid::new("package-info")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for (label, value) in &w.rows {
+                    ui.label(label);
+                    ui.add(egui::Label::new(value).wrap());
+                    ui.end_row();
+                }
+            });
+    });
     ui.add_space(8.0);
     ui.label(egui::RichText::new("Views").strong());
     ui.label("Saved camera views: saved in the world patch file with the patch (16H Q13), not in the package.");
@@ -1768,6 +1792,7 @@ fn map_panel(
         } else {
             None
         },
+        loaded: w.loaded.as_ref(),
     };
     let tol = crate::pick::map_tolerance_m(view.m_per_px);
     let route_view = &studio.routes.view;

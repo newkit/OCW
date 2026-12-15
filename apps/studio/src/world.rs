@@ -28,8 +28,8 @@ use ocw_worldstore::{LoadError, LoadOptions, WorldCache};
 
 use crate::map::MapData;
 
-/// How packages are loaded and trusted (the game's options).
-#[derive(Resource, Debug, Clone, Default, PartialEq)]
+/// How packages and grids are loaded and trusted (the game's options).
+#[derive(Resource, Debug, Clone, PartialEq)]
 pub struct LoadSettings {
     pub allow_unsigned: bool,
     pub trust_dev_root: bool,
@@ -38,6 +38,26 @@ pub struct LoadSettings {
     /// The trusted user keys' file; `None`: the game's
     /// ([`ocw_worldstore::userkeys::default_path`]).
     pub keys_file: Option<PathBuf>,
+    /// More hosts a grid on a files site may come from (`--world-hosts`,
+    /// as the game's `worlds.extra_hosts`; comma separated).
+    pub world_hosts: String,
+    /// The stream cache's limit for grids from a files site (GB, the
+    /// game's `world.cache_gb`).
+    pub cache_gb: i64,
+}
+
+impl Default for LoadSettings {
+    fn default() -> Self {
+        Self {
+            allow_unsigned: false,
+            trust_dev_root: false,
+            trust_root: Vec::new(),
+            no_neighbours: false,
+            keys_file: None,
+            world_hosts: String::new(),
+            cache_gb: 10,
+        }
+    }
 }
 
 impl LoadSettings {
@@ -90,6 +110,10 @@ pub fn trusted_keys(settings: &LoadSettings) -> ocw_ui::trust::TrustedKeys {
 /// loader say why not), `Err` for a damaged package, a bad signature or a
 /// revoked key – refused, never asked about.
 pub fn consent(spec: &str, settings: &LoadSettings) -> Result<Option<TrustRequest>, String> {
+    // A grid's root is checked when it opens (no user keys for grids).
+    if crate::grid::is_grid(spec) {
+        return Ok(None);
+    }
     let opts = settings.options()?;
     match ocw_worldstore::consent_needed(spec, &opts) {
         Ok(r) => Ok(r),
@@ -240,6 +264,9 @@ pub struct OpenWorld {
     pub aerial: Option<crate::aerial::AerialLayer>,
     /// The next fit (no `map_view`) takes the neighbours in too.
     pub fit_all: bool,
+    /// A streamed grid: its graph blocks, loaded or not (the map shades
+    /// where the loaded area ends); `None` for a package.
+    pub loaded: Option<crate::grid::LoadedArea>,
 }
 
 /// Shows `loaded` in the studio: the renderer's world, the camera above
@@ -259,6 +286,8 @@ pub fn show(world: &mut World, loaded: Loaded, now_s: f64, rebuild: bool) {
     } = loaded;
     let aerial = crate::aerial::AerialLayer::of(render.home().clone());
     let package = crate::patch::StudioPackage::new(render.home().clone(), file, manifest);
+    // A grid streamed before is closed.
+    world.remove_resource::<crate::grid::GridStream>();
     world.insert_resource(render);
     if let Some(mut view) = world.get_resource_mut::<RideView>() {
         // No route, no riders: the package alone, as in a free ride.
@@ -283,13 +312,68 @@ pub fn show(world: &mut World, loaded: Loaded, now_s: f64, rebuild: bool) {
         surround,
         aerial,
         fit_all: false,
+        loaded: None,
     });
+}
+
+/// A world opened for the studio: a package or a streamed grid.
+pub enum AnyLoaded {
+    Package(Box<Loaded>),
+    Grid(Box<crate::grid::GridLoaded>),
+}
+
+impl AnyLoaded {
+    /// Loads `spec`: a grid version ([`crate::grid::is_grid`]) lean, else
+    /// a package with its neighbours.
+    pub fn load(spec: &str, settings: &LoadSettings) -> Result<Self, String> {
+        if crate::grid::is_grid(spec) {
+            return Ok(Self::Grid(Box::new(crate::grid::load(spec, settings)?)));
+        }
+        Ok(Self::Package(Box::new(load(spec, settings)?)))
+    }
+
+    /// The status line's message.
+    pub fn message(&self) -> String {
+        match self {
+            Self::Package(l) => format!(
+                "opened {} ({}); beside it: {}",
+                l.details.region,
+                l.details.id,
+                l.surround.summary()
+            ),
+            Self::Grid(g) => format!(
+                "opened the grid {} ({}, zone {}): {} of {} graph blocks around the middle, more as the camera flies near them; {}",
+                g.details.region,
+                g.lean
+                    .opened
+                    .world
+                    .grid
+                    .as_ref()
+                    .map_or("unversioned", |v| v.version.as_str()),
+                g.lean.blocks.zone.zone.zone,
+                g.lean.part.blocks().len(),
+                g.lean.blocks.zone.zone.blocks.len(),
+                "read-only (map fixes go to OpenStreetMap: 16H Q25)"
+            ),
+        }
+    }
+
+    /// Shows it ([`show`], [`crate::grid::show`]).
+    pub fn show(self, world: &mut World, now_s: f64, rebuild: bool) -> Result<(), String> {
+        match self {
+            Self::Package(l) => {
+                show(world, *l, now_s, rebuild);
+                Ok(())
+            }
+            Self::Grid(g) => crate::grid::show(world, *g, now_s, rebuild),
+        }
+    }
 }
 
 /// What [`prepare`] found.
 pub enum Prepared {
     /// Loaded: show it.
-    Loaded(Box<Loaded>),
+    Loaded(AnyLoaded),
     /// The trust dialog asks first (the console's line); the open runs
     /// again once the user trusted the key or chose *Load once*.
     Asked(String),
@@ -307,7 +391,7 @@ pub fn prepare(world: &mut World, spec: &str) -> Result<Prepared, String> {
         let msg = ocw_ui::trust::ask(world, request, Some(open_line(spec)), None, false);
         return Ok(Prepared::Asked(msg));
     }
-    Ok(Prepared::Loaded(Box::new(load(spec, &settings)?)))
+    Ok(Prepared::Loaded(AnyLoaded::load(spec, &settings)?))
 }
 
 /// Opens `spec` now (File → Open, `studio open`, `--world`); the message
@@ -315,18 +399,13 @@ pub fn prepare(world: &mut World, spec: &str) -> Result<Prepared, String> {
 pub fn open(world: &mut World, spec: &str) -> Result<String, String> {
     let loaded = match prepare(world, spec)? {
         Prepared::Asked(msg) => return Ok(msg),
-        Prepared::Loaded(l) => *l,
+        Prepared::Loaded(l) => l,
     };
-    let msg = format!(
-        "opened {} ({}); beside it: {}",
-        loaded.details.region,
-        loaded.details.id,
-        loaded.surround.summary()
-    );
+    let msg = loaded.message();
     let now = world
         .get_resource::<Time<Real>>()
         .map_or(0.0, |t| t.elapsed_secs_f64());
-    show(world, loaded, now, true);
+    loaded.show(world, now, true)?;
     Ok(msg)
 }
 
@@ -461,7 +540,8 @@ mod tests {
                     .unwrap_or_default();
                 match prepare(world, &spec)? {
                     Prepared::Asked(msg) => Ok(msg),
-                    Prepared::Loaded(l) => {
+                    Prepared::Loaded(AnyLoaded::Grid(_)) => Err("a grid".into()),
+                    Prepared::Loaded(AnyLoaded::Package(l)) => {
                         world.resource_mut::<Opened>().0.push(l.spec.clone());
                         let pkg = crate::patch::StudioPackage::new(
                             l.render.home().clone(),

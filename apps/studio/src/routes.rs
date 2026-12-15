@@ -371,9 +371,7 @@ impl RouteTools {
     /// The package's road graph for routes (a new package closes the old
     /// route: it is on other roads).
     pub fn set_package(&mut self, package: &StudioPackage, id: &str) {
-        self.net = package
-            .graph()
-            .map(|g| Arc::new(RoadNetwork::new(g.clone())));
+        self.net = network_of(package);
         self.package = RoutePackage {
             id: id.into(),
             name: package.pkg.name.clone(),
@@ -390,6 +388,18 @@ impl RouteTools {
         self.estimate_for = None;
         // The package's measured surfaces, for the costs (16D).
         self.surfaces = Arc::new(package.edge_surfaces());
+    }
+
+    /// A streamed grid's graph grew by more blocks (spec 14 Phase 16
+    /// *Built (streamed grids)*): the planners route on the larger part;
+    /// the route, its view and its via-points stay – the part only
+    /// appends, every edge index and the whole graph's fingerprint stay.
+    pub fn grow(&mut self, package: &StudioPackage) {
+        self.net = network_of(package);
+        self.costs = None;
+        self.surfaces = Arc::new(package.edge_surfaces());
+        // The route's view is made again on the larger graph.
+        self.view.key = None;
     }
 
     /// The package's surface of edge `e` (else its class's usual one).
@@ -436,6 +446,14 @@ impl RouteTools {
         }
         Ok(self.costs.as_ref().expect("set"))
     }
+}
+
+/// The road network routes are planned on: the package's graph, a
+/// streamed grid's part numbered as its whole graph.
+fn network_of(package: &StudioPackage) -> Option<Arc<RoadNetwork>> {
+    package.graph().map(|g| {
+        Arc::new(RoadNetwork::new(g.clone()).with_whole_numbering(package.numbering.clone()))
+    })
 }
 
 /// What the Routes workspace's UI and console ask for.

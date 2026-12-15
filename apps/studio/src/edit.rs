@@ -301,6 +301,39 @@ impl Studio {
         )
     }
 
+    /// A streamed grid's graph grew (more blocks, spec 14 Phase 16 *Built
+    /// (streamed grids)*): the world's package and the routes' network are
+    /// the larger part; the documents stay.
+    pub fn grow_package(&mut self, package: StudioPackage) {
+        self.routes.grow(&package);
+        self.package = Some(package);
+    }
+
+    /// Why `cmd` is refused on the open world: a patch edit on a streamed
+    /// grid (read-only on a grid (16H Q25 (c))); `None`: carried out.
+    pub fn refused(&self, cmd: &StudioCommand) -> Option<String> {
+        let why = self.package.as_ref()?.read_only.as_ref()?;
+        use StudioCommand as C;
+        let patching = matches!(
+            cmd,
+            C::SetRoad(_)
+                | C::RemoveRoad
+                | C::RestoreRoad
+                | C::AddPoint(_)
+                | C::ChangePoint(..)
+                | C::MovePoint(..)
+                | C::RemovePoint(_)
+                | C::DeleteOp(_)
+                | C::SetInfo(_)
+                | C::SavePatch
+                | C::SavePatchAs(_)
+                | C::OpenPatch(_)
+                | C::PatchAnswer(true)
+                | C::Build(_)
+        );
+        patching.then(|| format!("not on this world: {why}"))
+    }
+
     /// A height point's position in package metres (x, z).
     pub fn point_xz(&self, h: &HeightPoint) -> Option<[f64; 2]> {
         let [lat, lon] = h.at?;
@@ -335,7 +368,11 @@ impl Studio {
         self.patch_question = None;
         self.save_guard = None;
         self.patch_file = None;
-        let question = PatchQuestion::find(&package.file, package.manifest.as_deref(), &details.id);
+        // A streamed grid has no patch (read-only, 16H Q25).
+        let question = match package.read_only {
+            Some(_) => None,
+            None => PatchQuestion::find(&package.file, package.manifest.as_deref(), &details.id),
+        };
         let mut msg = None;
         let mut patch = None;
         match question {
@@ -597,6 +634,9 @@ pub fn apply(world: &mut World, cmd: StudioCommand) -> Result<String, String> {
         }
         c => c,
     };
+    if let Some(why) = world.resource::<Studio>().refused(&cmd) {
+        return Err(why);
+    }
     match cmd {
         StudioCommand::Model(c) => {
             world.resource_scope(|world, mut view: Mut<crate::models_view::ModelView>| {
@@ -697,7 +737,19 @@ pub fn apply(world: &mut World, cmd: StudioCommand) -> Result<String, String> {
                     | crate::routes::RouteCommand::PackageRoute(_)
                     | crate::routes::RouteCommand::Fit
             );
-            let msg = crate::routes::command(&mut world.resource_mut::<Studio>(), c, t)?;
+            let grid_route = matches!(c, crate::routes::RouteCommand::PackageRoute(_))
+                && world.contains_resource::<crate::grid::GridStream>();
+            let msg =
+                match crate::routes::command(&mut world.resource_mut::<Studio>(), c.clone(), t) {
+                    // A streamed grid's route through blocks not loaded yet:
+                    // the zone's other blocks first, then again.
+                    Err(e) if grid_route && e.contains("not in the road graph") => {
+                        let n = crate::grid::load_all_blocks(world)?;
+                        let m = crate::routes::command(&mut world.resource_mut::<Studio>(), c, t)?;
+                        format!("{m} (the zone's other {n} graph blocks loaded for it)")
+                    }
+                    r => r?,
+                };
             if fit {
                 // The map shows the whole route (its view is made now).
                 crate::routes::refresh_view(&mut world.resource_mut::<Studio>());
@@ -1621,6 +1673,23 @@ impl Plugin for EditPlugin {
                         .arg(Arg::new("state")),
                 )
                 .subcommand(
+                    Command::new("fly-geo")
+                        .about("Fly the camera above a place (latitude, longitude; the same place in a package and a grid)")
+                        .arg(
+                            Arg::new("lat")
+                                .required(true)
+                                .allow_hyphen_values(true)
+                                .value_parser(value_parser!(f64)),
+                        )
+                        .arg(
+                            Arg::new("lon")
+                                .required(true)
+                                .allow_hyphen_values(true)
+                                .value_parser(value_parser!(f64)),
+                        )
+                        .arg(Arg::new("height").value_parser(value_parser!(f64))),
+                )
+                .subcommand(
                     Command::new("fly")
                         .about("Fly the camera above a package point")
                         .arg(
@@ -2085,6 +2154,19 @@ fn studio_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, Str
                 Some(o) => return Err(format!("{o}: on, off or toggle")),
             };
             StudioCommand::MapLayer(l, on)
+        }
+        Some(("fly-geo", a)) => {
+            let (lat, lon) = (
+                *a.get_one::<f64>("lat").expect("required"),
+                *a.get_one::<f64>("lon").expect("required"),
+            );
+            let p = world
+                .resource::<Studio>()
+                .package
+                .as_ref()
+                .map(|p| p.projection().project(lat, lon))
+                .ok_or("no world is open")?;
+            StudioCommand::FlyTo(p, a.get_one::<f64>("height").copied())
         }
         Some(("fly", a)) => StudioCommand::FlyTo(
             [

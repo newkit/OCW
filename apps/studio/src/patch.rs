@@ -26,6 +26,12 @@ pub struct StudioPackage {
     /// Edge index by stable edge id, edge indices by OSM way.
     pub edges: HashMap<u64, usize>,
     pub ways: HashMap<i64, Vec<usize>>,
+    /// Why this world cannot be patched (a streamed grid, spec 16H Q25);
+    /// `None`: a package, patched as always.
+    pub read_only: Option<String>,
+    /// A streamed grid's part of the graph: the whole graph's numbering
+    /// and fingerprint (what a saved route names, spec 4.7.4).
+    pub numbering: Option<Arc<ocw_world::grid::part::WholeNumbering>>,
 }
 
 impl StudioPackage {
@@ -44,6 +50,8 @@ impl StudioPackage {
             manifest,
             edges,
             ways,
+            read_only: None,
+            numbering: None,
         }
     }
 

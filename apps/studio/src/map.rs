@@ -214,6 +214,10 @@ pub struct Overlay<'a> {
     pub route: Option<&'a crate::routes::RouteView>,
     /// The parts of a track file waiting for the choice of one (16D).
     pub import: Option<&'a crate::routes::PendingImport>,
+    /// A streamed grid's graph blocks: those not loaded yet are shaded,
+    /// the loaded area's edge is drawn (spec 14 Phase 16 *Built (streamed
+    /// grids)*).
+    pub loaded: Option<&'a crate::grid::LoadedArea>,
 }
 
 /// What the pointer did on the map this frame (package points).
@@ -692,6 +696,9 @@ pub fn paint(
     if let Some(s) = overlay.surround {
         paint_surround(&painter, view, mid, s, &overlay.layers);
     }
+    if let Some(a) = overlay.loaded {
+        paint_loaded(&painter, view, mid, a);
+    }
     if let Some(g) = overlay.graph {
         paint_marks(&painter, view, mid, g, &overlay.marks);
     }
@@ -767,6 +774,45 @@ pub fn paint(
     }
     input
 }
+
+/// A streamed grid's blocks not loaded yet: shaded, with the loaded
+/// area's edge and a line saying how many are loaded.
+fn paint_loaded(
+    painter: &egui::Painter,
+    view: &MapView,
+    mid: [f32; 2],
+    a: &crate::grid::LoadedArea,
+) {
+    let pos = |p: [f64; 2]| {
+        let s = view.to_screen(p, mid);
+        egui::pos2(s[0], s[1])
+    };
+    for (lo, hi, loaded) in &a.blocks {
+        if !loaded {
+            painter.rect_filled(
+                egui::Rect::from_two_pos(pos(*lo), pos(*hi)),
+                0.0,
+                NOT_LOADED,
+            );
+        }
+    }
+    for (p, q) in a.edge() {
+        painter.line_segment([pos(p), pos(q)], egui::Stroke::new(2.0, LOADED_EDGE));
+    }
+    let r = painter.clip_rect();
+    painter.text(
+        egui::pos2(r.right() - 8.0, r.top() + 8.0),
+        egui::Align2::RIGHT_TOP,
+        format!("map blocks {} of {} loaded", a.loaded, a.blocks.len()),
+        egui::FontId::proportional(12.0),
+        LOADED_EDGE,
+    );
+}
+
+/// A grid block not loaded yet (over the map: darker).
+const NOT_LOADED: egui::Color32 = egui::Color32::from_rgba_premultiplied(0, 0, 0, 120);
+/// The edge of a grid's loaded blocks.
+const LOADED_EDGE: egui::Color32 = egui::Color32::from_rgb(120, 210, 255);
 
 /// The neighbours' ground on the map.
 const NEIGHBOUR_GROUND: egui::Color32 = egui::Color32::from_rgb(58, 63, 60);
