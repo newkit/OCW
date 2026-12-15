@@ -110,8 +110,10 @@ NAV = ["0.6=character --seeded 11", "2=menu open", "2.4=menu down", "2.8=menu se
        "3.2=menu down", "3.4=menu down", "3.6=menu down", "3.8=menu select"]
 
 
-def desktop(root, zone, name, pub, out, label):
-    spec = f"{root}#{zone}"
+def desktop(root_url, zone, name, pub, out, label):
+    # --streamed-world takes a URL: the site is served on this computer
+    # (loopback is always a permitted files host).
+    spec = f"{root_url}#{zone}"
     args = ["--route", "hills", "--bots", "3", "--streamed-world", f"{name}|{spec}",
             "--trust-root", pub]
 
@@ -191,11 +193,19 @@ def web(root_url_path, zone, hexkey, site, out, label, chromium, size):
                 break
             ui.pump(0.5)
         ui.pump(4.0)
-        ui.close_menu()
-        ui.console("menu open")
-        ok = ui.open_item("Navi", "Navi") and ui.open_item("Routes", "Routes")
-        ui.pump(1.0)
-        m = ui.menu()
+        # The menu opens once the page is past "Getting ready": try again
+        # until Navi -> Routes is open (as test-web-routes.py does).
+        end = time.time() + 120
+        while True:
+            ui.close_menu()
+            ui.console("menu open")
+            ok = ui.open_item("Navi", "Navi") and ui.open_item("Routes", "Routes")
+            ui.pump(1.0)
+            m = ui.menu()
+            if ok or time.time() > end:
+                break
+            ui.close_menu()
+            ui.pump(3.0)
         lines.append(f"Navi -> Routes ({'opened' if ok else 'not opened'}): {m.get('items')}")
         print(lines[-1], flush=True)
         shots.append(cdp.screenshot(base + ".jpg"))
@@ -228,7 +238,14 @@ def main():
     wb = world_builder()
     root, zone, name, pub, hexkey = prepare(wb, os.path.abspath(a.grid_src), out, a.version)
     rows = []
-    d = desktop(root, zone, name, pub, out, a.label)
+    ws = load("web_serve", "web-serve.py")
+    httpd = ws.server(os.path.join(out, "site"), stats={})
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    root_url = f"http://127.0.0.1:{httpd.server_address[1]}/worlds/grid/{a.version}/root.json"
+    try:
+        d = desktop(root_url, zone, name, pub, out, a.label)
+    finally:
+        httpd.shutdown()
     for f in sorted(os.listdir(d)):
         if f.endswith((".png", ".jpg")):
             rows.append(f"| {a.label} | desktop | {os.path.relpath(os.path.join(d, f), out)} |")
