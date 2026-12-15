@@ -600,7 +600,7 @@ fn a_graph_route_of_the_whole_zone_loads_unchanged_in_a_lean_load() {
         &p,
         Some(&keep),
         None,
-        [300.0, 1500.0],
+        Some([300.0, 1500.0]),
         &mut |_| {},
     ))
     .unwrap();
