@@ -200,6 +200,11 @@ pub struct ResidentTiles {
     peak_bytes: u64,
     /// Tiles came or went since the last [`ResidentTiles::take_package`].
     dirty: bool,
+    /// The tiles and orthophotos of the last
+    /// [`ResidentTiles::take_package_within`] (`None`: none yet).
+    within_last: Option<(Vec<TileKey>, Vec<TileKey>)>,
+    /// The streamed package changed since then ([`ResidentTiles::streamed_mut`]).
+    package_changed: bool,
     pub loaded_total: u64,
     pub dropped_total: u64,
 }
@@ -217,6 +222,8 @@ impl ResidentTiles {
             policy,
             peak_bytes: 0,
             dirty: true,
+            within_last: None,
+            package_changed: false,
             loaded_total: 0,
             dropped_total: 0,
         }
@@ -231,6 +238,7 @@ impl ResidentTiles {
     /// [`ResidentTiles::take_package`] has the change.
     pub fn streamed_mut(&mut self) -> &mut StreamedPackage {
         self.dirty = true;
+        self.package_changed = true;
         &mut self.package
     }
 
@@ -339,15 +347,34 @@ impl ResidentTiles {
     }
 
     /// The package with the resident tiles within `ring` of the tile under
-    /// `p` (and their orthophotos), if tiles came or went: what the
-    /// renderer and the ride get (spec 4.7.4 S-1 – the tiles further
-    /// ahead stay decoded here until the rider comes near).
+    /// `p` (and their orthophotos), if those tiles came or went (or the
+    /// streamed package changed): what the renderer and the ride get
+    /// (spec 4.7.4 S-1 – the tiles further ahead stay decoded here until
+    /// the rider comes near). Tiles arriving for the road far ahead do not
+    /// make a new package: each one is a copy of every near tile and a
+    /// new world set for the renderer (on the Black Forest north grid the
+    /// desktop made one every second while the corridor ahead streamed
+    /// in, 2026-12-15).
     pub fn take_package_within(&mut self, p: [f64; 2], ring: i32) -> Option<WorldPackage> {
-        if !std::mem::take(&mut self.dirty) {
-            return None;
-        }
         let c = self.tile_at(p);
         let near = |k: &TileKey| k.ring(c) <= ring;
+        let now = (
+            self.tiles
+                .keys()
+                .filter(|k| near(k))
+                .copied()
+                .collect::<Vec<_>>(),
+            self.ortho
+                .keys()
+                .filter(|k| near(k))
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        if !std::mem::take(&mut self.package_changed) && self.within_last.as_ref() == Some(&now) {
+            return None;
+        }
+        self.within_last = Some(now);
+        self.dirty = false;
         Some(
             self.package.package_with_ortho(
                 self.tiles
@@ -719,5 +746,69 @@ mod tests {
         assert!(!gone.contains(&want[1].0));
         assert_eq!(r.pending(), 1);
         assert!(r.forget_left_behind([3100.0, 100.0], &[]).is_empty());
+    }
+
+    /// The desktop's hitch of 2026-12-15 (Black Forest north grid): every
+    /// tile that arrived for the road far ahead made a new package of the
+    /// near tiles – a copy of them and a new world set once a second. A
+    /// package within the ring comes only when the tiles within it change
+    /// (or the streamed package does).
+    #[test]
+    fn far_tiles_arriving_make_no_new_package_of_the_near_ones() {
+        let (bytes, m) = published();
+        let file = m.package_file().unwrap();
+        let base: Vec<u8> = base_chunks(file)[1..]
+            .iter()
+            .flat_map(|&i| {
+                let c = &file.chunks[i];
+                bytes[c.offset as usize..(c.offset + c.size) as usize].to_vec()
+            })
+            .collect();
+        let header = &bytes[..file.chunks[0].size as usize];
+        let s = StreamedPackage::from_parts(header, &base).unwrap();
+        let mut r = ResidentTiles::new(
+            s,
+            file,
+            Residency {
+                fetch_radius: 3,
+                keep_radius: 3,
+                budget_bytes: u64::MAX,
+            },
+        );
+        let chunk = |k: TileKey| {
+            let c = &file.chunks[r_chunk(file, k)];
+            &bytes[c.offset as usize..(c.offset + c.size) as usize]
+        };
+        // The package is 4 × 3 tiles (x 0..3, z 0..2); the rider at 0,0,
+        // its ring 0 (the tile itself) is what the renderer gets.
+        let at = [100.0, 100.0];
+        let want = r.update(at);
+        assert_eq!(want.len(), 12);
+        r.arrive(key(0, 0), chunk(key(0, 0))).unwrap();
+        let first = r.take_package_within(at, 0).unwrap();
+        assert_eq!(first.tiles.len(), 1);
+        assert!(r.take_package_within(at, 0).is_none(), "unchanged");
+        // The tiles farther away arrive one by one: no new package.
+        for k in [key(1, 0), key(2, 0), key(3, 0), key(3, 2)] {
+            r.arrive(k, chunk(k)).unwrap();
+            assert!(r.take_package_within(at, 0).is_none(), "{k:?} is not near");
+        }
+        // The rider moves on to tile 1,0 (resident): a new package.
+        let on = [1100.0, 100.0];
+        assert_eq!(r.take_package_within(on, 1).unwrap().tiles.len(), 3);
+        assert!(r.take_package_within(on, 1).is_none());
+        // A near tile comes: a new package with it.
+        r.arrive(key(1, 1), chunk(key(1, 1))).unwrap();
+        // (0,0), (1,0), (2,0) and (1,1) within ring 1 of 1,0.
+        assert_eq!(r.take_package_within(on, 1).unwrap().tiles.len(), 4);
+        // The streamed package changes (a lean ride's next graph blocks).
+        let _ = r.streamed_mut();
+        assert!(r.take_package_within(on, 1).is_some());
+        assert!(r.take_package_within(on, 1).is_none());
+    }
+
+    /// The chunk of tile `k` in `file`.
+    fn r_chunk(file: &FileEntry, k: TileKey) -> usize {
+        tile_chunks(file)[&k]
     }
 }

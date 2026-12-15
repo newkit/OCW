@@ -88,6 +88,9 @@ getrandom.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { workspace = true, features = ["sync-secret-service", "crypto-rust"] }
+# The app's allocator on Linux, as the game server's (spec 11.5 *Memory*):
+# freed world data goes back to the OS (glibc's malloc kept it).
+tikv-jemallocator.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { workspace = true, features = ["apple-native"] }

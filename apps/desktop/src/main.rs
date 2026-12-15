@@ -659,6 +659,18 @@ fn queue_fonts(args: Res<Args>, mut extra: ResMut<ocw_render::font::ExtraFonts>)
     }
 }
 
+/// jemalloc on Linux, as the game server's (spec 11.5 *Memory*): the app
+/// frees and makes world data all the time while it rides – tiles streamed
+/// in and dropped, their meshes built on the task pool's threads – and
+/// glibc's malloc kept much of what it freed in its per-thread arenas
+/// (the desktop's resident memory grew by about 1 GB in the first minutes
+/// on the Black Forest north grid, 2026-12-15). jemalloc gives freed pages
+/// back within seconds (its background thread; `thp:never` built in
+/// through `.cargo/config.toml`).
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 fn main() -> AppExit {
     // Windows: a start from Explorer gets no console window (one from a
     // terminal keeps the terminal's).
@@ -739,6 +751,10 @@ fn main() -> AppExit {
     // keys*): start on the built-in loop with the trust dialog open; the
     // ride switches to the world once the key is trusted.
     let consent = worlds::startup_consent(&args);
+    // The far view's index, before the world is opened: a grid zone it
+    // draws needs no coarse far level (`worlds::far_level_spacing`).
+    let far_index = worlds::far_view_index(&args);
+    worlds::far_view_loaded(far_index.clone());
     let setup = {
         let mut build = args.clone();
         if consent.is_some() {
@@ -819,7 +835,7 @@ fn main() -> AppExit {
     if let Some(render) = vr_start.render_plugin() {
         plugins = plugins.set(render);
     }
-    if let Some(index) = worlds::far_view_index(&args) {
+    if let Some(index) = far_index {
         info!("far view: {index}");
         // The tiles of regions kept for offline rides first (R-2).
         let kept = ocw_worldstore::regions::files::DirStore::new(

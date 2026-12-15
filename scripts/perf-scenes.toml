@@ -10,6 +10,8 @@
 #   description  what it rides
 #   package      the world package under OCW_WORLD_DATA (default
 #                ~/src/OCW/data); none: the built-in test route
+#   grid         instead of a package: a streamed grid version's folder
+#                (grid.json; ~ expanded), or the variable `grid_env` names
 #   args         ocw-desktop arguments
 #   cmds         console commands at the start (--cmd), again 2 s later
 #                (after the settings' start values)
@@ -55,6 +57,13 @@ cmds = ["teleport 24", "weather fog"]
 name = "hills"
 description = "The built-in Hills test route with four bots (no world package: every machine, lavapipe's relative rules)"
 args = ["--route", "hills", "--bots", "4"]
+
+[[scene]]
+name = "bf-grid"
+description = "The Black Forest north streamed grid (4.7.4): a free ride from Bad Herrenalb at 400 W through the woods, tiles streamed in and dropped along the climb (the user's report of 2026-12-15: slow, then killed for memory); ride it 10 min or more with --seconds"
+grid = "~/ocw-two-pass/blackforest-north-2pass/grid"
+grid_env = "OCW_BF_GRID"
+args = ["--free-ride", "--start", "4950,8560", "--bots", "0", "--power", "400"]
 
 # The soak (S9, `make test-soak`): many km of streaming through Tenerife's
 # long climb, the day running fast through dusk and night, rain, fog and

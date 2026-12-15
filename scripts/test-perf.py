@@ -146,6 +146,9 @@ def app_args(scene, data, a, run_dir, seconds, extra_at=(), graph=False):
     if scene.get("package"):
         # Only the scene's own package (no neighbours loaded beside it).
         args = ["--world", os.path.join(data, scene["package"]), "--no-neighbours"] + args
+    elif scene.get("grid"):
+        # A streamed grid version (its folder with grid.json, spec 4.7.4).
+        args = ["--world", grid_dir(scene)] + args
     args += ["--window", a.size, "--perf-log", run_dir]
     if a.gpu_kind == "real" and not a.uncapped:
         args += ["--no-vsync", "--max-fps", str(a.target_fps)]
@@ -163,6 +166,13 @@ def app_args(scene, data, a, run_dir, seconds, extra_at=(), graph=False):
         args += ["--at", f"{t}={sub(c)}"]
     args += ["--at", f"{seconds}=quit"]
     return args
+
+
+def grid_dir(scene):
+    """The scene's grid folder: its `grid` (~ expanded), or the environment
+    variable its `grid_env` names when set."""
+    path = os.environ.get(scene.get("grid_env", ""), "") or scene["grid"]
+    return os.path.expanduser(path)
 
 
 def run_app(a, args, log_path, timeout, riders=None):
@@ -259,6 +269,9 @@ def main(argv=None):
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):
             print(f"{name}: no package {scene['package']} under {a.data}: skipped")
+            continue
+        if scene.get("grid") and not os.path.exists(os.path.join(grid_dir(scene), "grid.json")):
+            print(f"{name}: no grid under {grid_dir(scene)}: skipped")
             continue
         extra = soak_events(scene, a.seconds) if a.soak else []
         if a.soak:

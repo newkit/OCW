@@ -284,3 +284,58 @@ fn the_check_finds_a_tree_on_a_tunnels_open_road() {
         );
     }
 }
+
+/// The desktop's memory on the Black Forest north grid (2026-12-15): the
+/// graph's index kept every segment and junction outline of the zone
+/// (350 MB) while a ride needs a few tiles. It keeps only numbers now; a
+/// tile's space takes its segments and surfaces from the graph – the same
+/// as before: every segment of the graph that reaches the tile, in the
+/// graph's order, and the junction surfaces near it.
+#[test]
+fn the_index_keeps_numbers_and_a_tile_gets_every_segment_that_reaches_it() {
+    let pkg = world();
+    let g = pkg.graph.as_deref().unwrap();
+    let ix = graph_index(&pkg).unwrap();
+    // Numbers only: the per-tile lists and a height per vertex.
+    let numbers: usize = ix.tiles.values().map(|(e, r)| e.len() + r.len()).sum();
+    let segments: usize = g
+        .edges
+        .iter()
+        .map(|e| e.points.len().saturating_sub(1))
+        .sum();
+    assert!(numbers > 0 && segments > 0);
+    assert!(
+        numbers <= ix.tiles.len() * g.edges.len(),
+        "{numbers} numbers for {} tiles",
+        ix.tiles.len()
+    );
+    for key in [TileKey { x: 0, z: 0 }, TileKey { x: 1, z: 0 }] {
+        let space = RoadSpace::for_tile(&pkg, key);
+        // Every segment of the graph whose box reaches the tile, in order
+        // (what the old index entered), after the tile's own strips.
+        let want: Vec<[[f64; 2]; 2]> = g
+            .edges
+            .iter()
+            .flat_map(|e| edge_segs(e, pkg.look.tunnels.as_ref()))
+            .filter(|s| {
+                let (lo, hi) = seg_box(s);
+                let (a, b) = reach_tiles(lo, hi, f64::from(pkg.tile_size_m));
+                (a.x..=b.x).contains(&key.x) && (a.z..=b.z).contains(&key.z)
+            })
+            .map(|s| [s.a, s.b])
+            .collect();
+        let strips: usize = pkg.tiles.get(&key).map_or(0, |t| {
+            t.roads
+                .iter()
+                .map(|r| r.points.len().saturating_sub(1))
+                .sum()
+        });
+        let got: Vec<[[f64; 2]; 2]> = space.segs[strips..].iter().map(|s| [s.a, s.b]).collect();
+        assert_eq!(got, want, "tile {key:?}");
+    }
+    // The junction's stored surface is there (the corner test above).
+    let space = RoadSpace::for_tile(&pkg, TileKey { x: 0, z: 0 });
+    assert!(!space.patches.is_empty());
+    // The same index for the next space (made once per graph).
+    assert!(Arc::ptr_eq(&ix, &graph_index(&pkg).unwrap()));
+}

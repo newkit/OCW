@@ -248,7 +248,9 @@ fn whole_parts(
         .and(hood.set.home().package())
         .filter(|p| p.landuse.is_some())
         .map(|p| Arc::new(ocw_world::woods::Woods::new(p.clone())));
-    let net = hood.set.graph().cloned().map(|graph| {
+    // The joined graph shared, not copied (172 MB on the Black Forest
+    // north grid, 2026-12-15).
+    let net = hood.set.graph_arc().cloned().map(|graph| {
         Arc::new(
             RoadNetwork::new(graph)
                 .with_package_name(hood.set.name())
@@ -309,7 +311,9 @@ fn streamed_parts(
         .then(|| Arc::new(ocw_world::woods::Woods::empty(base.tile_size_m)));
     let leaves = ocw_world::leaves::LeafMap::from_streamed(base, o.base.package.land_use())
         .with_streamed_tiles(details);
-    let net = hood.set.graph().cloned().map(|graph| {
+    // The joined graph shared, not copied (172 MB on the Black Forest
+    // north grid, 2026-12-15).
+    let net = hood.set.graph_arc().cloned().map(|graph| {
         Arc::new(
             RoadNetwork::new(graph)
                 .with_package_name(hood.set.name())
@@ -680,5 +684,23 @@ mod tests {
             off_road: Default::default(),
         };
         assert_eq!(graph_route_length_m(&r), 220.0);
+    }
+
+    /// The desktop's memory on the Black Forest north grid (2026-12-15):
+    /// the ride's road network copied the world set's joined graph (172 MB
+    /// there). It shares it.
+    #[test]
+    fn the_ride_network_shares_the_world_sets_graph() {
+        let pkg = Arc::new(crate::world_stream::tests::package());
+        let hood = ocw_worldstore::Neighbourhood {
+            set: ocw_world::WorldSet::new("local/streamtown", pkg.clone()),
+            specs: vec!["streamtown.ocwpkg".into()],
+            identities: Vec::new(),
+            log: Vec::new(),
+            worlds: Vec::new(),
+        };
+        let parts = whole_parts(&pkg, &hood);
+        let net = parts.net.expect("a road network");
+        assert!(std::ptr::eq(net.graph(), hood.set.graph().unwrap()));
     }
 }

@@ -105,6 +105,10 @@ pub struct DesktopStream {
     /// Tiles that failed (not asked for again).
     pub failed: BTreeSet<TileKey>,
     ahead: Vec<TileKey>,
+    /// A free ride's road ahead being walked on the task pool, and how
+    /// many walks were started.
+    ahead_task: Option<bevy::tasks::Task<Vec<TileKey>>>,
+    ahead_walks: u32,
     last_plan_s: f64,
     last_publish_s: f64,
     last_ahead_s: f64,
@@ -210,7 +214,7 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
         }),
     };
     let params = OpenParams {
-        far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
+        far_spacing_m: crate::worlds::far_level_spacing(args, url),
         ..OpenParams::default()
     };
     // A grid version on the files site (spec 4.7.4 S-3e): `…/grid/latest`
@@ -252,7 +256,7 @@ pub fn open(args: &crate::Args, spec: &str) -> Result<OpenedPackage, String> {
         spec,
         &opts,
         OpenParams {
-            far_spacing_m: Some(ocw_render::far_terrain::FAR_SPACING_M),
+            far_spacing_m: crate::worlds::far_level_spacing(args, spec),
             ..OpenParams::default()
         },
     )
@@ -414,6 +418,8 @@ pub fn start(
             lamp_pkg: Some(pkg.clone()),
             failed,
             ahead: ahead_tiles,
+            ahead_task: None,
+            ahead_walks: 0,
             last_plan_s: f64::NEG_INFINITY,
             last_publish_s: f64::NEG_INFINITY,
             last_ahead_s: f64::NEG_INFINITY,
@@ -826,12 +832,36 @@ impl DesktopStream {
 
     /// The tiles of the road ahead of the rider (home metres; the shared
     /// rules, [`ocw_ui::world_stream::road_ahead`]).
-    fn road_ahead(&self, world: &World, view: &RideView, centre: [f64; 2]) -> Vec<TileKey> {
+    /// The tiles of the road ahead now, or `None` when a free ride's walk
+    /// over the junctions ahead was started on the task pool (it took
+    /// 18 ms of the frame every second on the Black Forest north grid,
+    /// 2026-12-15); its tiles come with a later plan.
+    fn road_ahead(
+        &mut self,
+        world: &World,
+        view: &RideView,
+        centre: [f64; 2],
+    ) -> Option<Vec<TileKey>> {
+        use ocw_ui::world_stream::{AheadWork, road_ahead_work};
         let size = f64::from(self.resident.streamed().head.tile_size_m);
         let plan = world
             .get_resource::<crate::connection::FreeRideSetup>()
             .is_some_and(|f| f.plan.is_some());
-        ocw_ui::world_stream::road_ahead(view, self.net.as_deref(), plan, centre, size)
+        match road_ahead_work(view, self.net.as_deref(), plan, centre, size) {
+            AheadWork::Done(t) => Some(t),
+            AheadWork::Fan(f) => {
+                if self.ahead_task.is_none()
+                    && let Some(net) = self.net.clone()
+                {
+                    self.ahead_walks += 1;
+                    self.ahead_task = Some(
+                        bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new)
+                            .spawn(async move { f.run(&net) }),
+                    );
+                }
+                None
+            }
+        }
     }
 }
 
@@ -897,7 +927,7 @@ pub fn stream_world(world: &mut World) {
                 [p[0], p[2]]
             });
             let ahead = match centre {
-                Some(c) if ahead_due => Some(s.road_ahead(world, view, c)),
+                Some(c) if ahead_due => s.road_ahead(world, view, c),
                 _ => None,
             };
             (centre, focus.map(|f| f.radius), rider, ahead)
@@ -909,8 +939,17 @@ pub fn stream_world(world: &mut World) {
         && plan_due
     {
         s.last_plan_s = now;
-        if let Some(a) = ahead {
+        if ahead_due {
             s.last_ahead_s = now;
+        }
+        if let Some(a) = ahead {
+            s.ahead = a;
+        }
+        // A free ride's road ahead from the task pool.
+        if let Some(t) = s.ahead_task.as_mut()
+            && let Some(a) = bevy::tasks::futures::check_ready(t)
+        {
+            s.ahead_task = None;
             s.ahead = a;
         }
         // The renderer's ring (wider while flying high) plus one.
@@ -937,9 +976,7 @@ pub fn stream_world(world: &mut World) {
         let keep = s.resident.policy.keep_radius;
         if let Some(pkg) = s.resident.take_package_within(c, keep) {
             s.last_publish_s = now;
-            if let Some(g) = &s.ground {
-                g.add_package_tiles(&pkg);
-            }
+            ocw_ui::world_stream::ground_tiles(s.ground.as_deref(), &pkg);
             ocw_ui::world_stream::detail_tiles(s.net.as_deref(), &pkg);
             let pkg = Arc::new(pkg);
             s.lamp_pkg = Some(pkg.clone());
@@ -1342,6 +1379,22 @@ pub(crate) mod tests {
     /// is waited for), while the tiles behind are dropped.
     #[test]
     fn a_streamed_ride_never_reaches_a_tile_that_is_not_there() {
+        ride_streamtown(false);
+    }
+
+    /// The same ride in free ride: the junctions ahead are walked on the
+    /// task pool, never in the frame (it took 18 ms of a frame every
+    /// second on the Black Forest north grid, 2026-12-15), and the ride
+    /// still never reaches a tile that is not there.
+    #[test]
+    fn a_free_ride_walks_the_road_ahead_off_the_frame() {
+        let walks = ride_streamtown(true);
+        assert!(walks > 0, "the walks ran on the task pool");
+    }
+
+    /// Rides Streamtown's long road through the stream; the number of
+    /// walks of the road ahead on the task pool.
+    fn ride_streamtown(free_ride: bool) -> u32 {
         let dir = std::env::temp_dir().join(format!(
             "ocw-stream-test-{}-{}",
             std::process::id(),
@@ -1369,11 +1422,18 @@ pub(crate) mod tests {
             "the far level"
         );
         let net = Arc::new(RoadNetwork::new(full.graph.clone().unwrap()));
+        // The ride's road feel and ground maps follow the resident tiles.
+        let base_only = WorldPackage {
+            tiles: Default::default(),
+            ..full.clone()
+        };
+        let road_feel = Arc::new(ocw_world::road_feel::RoadFeelMap::from_package(&base_only));
+        let ground = Arc::new(ocw_world::ground::GroundMap::from_package(&base_only));
         let parts = RideParts {
             route_points: Vec::new(),
             net: Some(net.clone()),
-            road_feel: None,
-            ground: None,
+            road_feel: Some(road_feel.clone()),
+            ground: Some(ground.clone()),
             obstacles: None,
             woods: None,
         };
@@ -1406,6 +1466,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let mut view = RideView::new(route);
+        view.free_ride = free_ride;
         view.riders.push(ocw_render::RiderView {
             id: ocw_core::RiderId(1),
             name: "Ada Rider".into(),
@@ -1449,6 +1510,24 @@ pub(crate) mod tests {
         }
         let s = app.world().resource::<DesktopStream>();
         assert!(s.stats.frames > 1000, "{:?}", s.stats);
+        // A package for the renderer only when the tiles near the rider
+        // changed – not for every tile of the road far ahead (the desktop
+        // made a new one and a new world set every second on the Black
+        // Forest north grid, 2026-12-15): at most one per tile that came
+        // or went.
+        let came_went = s.resident.loaded_total + s.resident.dropped_total;
+        assert!(
+            s.stats.published <= came_went,
+            "{} packages for {came_went} tiles that came or went",
+            s.stats.published
+        );
+        assert!(s.stats.published < s.stats.frames / 10, "{:?}", s.stats);
+        // The road feel and the ground keep only the tiles near the rider
+        // (before, every tile the ride passed stayed).
+        let near = s.lamp_pkg.as_ref().map_or(0, |p| p.tiles.len());
+        assert!(near > 0);
+        assert_eq!(road_feel.tile_count(), near, "road feel");
+        assert_eq!(ground.tile_count(), near, "ground");
         assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
         assert!(s.failed.is_empty());
         // The road behind is gone, the end of the road is there.
@@ -1472,6 +1551,7 @@ pub(crate) mod tests {
         // frame that waited for a batch of tiles would take far longer).
         assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
         let _ = std::fs::remove_dir_all(&dir);
+        s.ahead_walks
     }
 
     /// Spec 4.7.4 S-3e: the session's version is followed only for a grid
