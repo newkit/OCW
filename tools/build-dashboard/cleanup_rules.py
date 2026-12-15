@@ -9,7 +9,9 @@ the class says whether its `target/` goes, and whether the whole checkout
 goes too:
 
 * never touched: the main checkout, `<repo>-HEAD` (the release / deploy
-  checkout of detached builds), a directory with a `.git` of its own (a
+  checkout of detached builds), `<repo>-merge` (the warm merge checkout
+  every merge check reuses, `OCW_REMOTE_MERGE=1`; spec 11.2 *Faster
+  merges*: its target/ stays warm on purpose), a directory with a `.git` of its own (a
   clone such as `<repo>-ART`: remote.sh's checkouts are plain copies), a
   checkout a live task marker names (running or waiting), and anything
   synced within the last 24 h (`recent_h`) – except an agent checkout whose
@@ -18,7 +20,7 @@ goes too:
   its local worktree removed; merged into main with commits of its own (so
   not a fresh agent, whose branch also looks merged) and not synced for
   2 days (`agent_days`), even while the local worktree exists;
-* merge (`merge-*`, branch `merge/…`): branch gone or merged into main, or
+* merge (`merge-*`, branch `merge/…`; not `<repo>-merge` itself): branch gone or merged into main, or
   not synced for 3 days (`merge_days`);
 * release (`release-X.Y.Z`): the newest release (the highest version among
   the tags, Cargo.toml and the checkouts there) stays; older ones go when
@@ -40,7 +42,8 @@ checkout whose branch is merged into main (or gone) is deleted too, even
 when it was synced within `recent_h`, oldest first, until the free space,
 with what the plan already frees, is back above the threshold; each
 deletion says "low disk (X free, below Y)". Open (unmerged) branches, the
-main checkout, `<repo>-HEAD`, release checkouts and busy checkouts stay.
+main checkout, `<repo>-HEAD`, `<repo>-merge`, release checkouts and busy
+checkouts stay.
 If the rename of a target/ to `target.ocw-gc.PID` fails (a full disk), it is
 deleted in place instead (`rm -rf`; on Windows the long-path delete).
 
@@ -80,12 +83,15 @@ from pathlib import Path
 
 AGENT_PREFIX = "worktree-agent-"
 HEAD_NAME = "HEAD"
+# Fixed checkouts reused by many branches (remote.sh OCW_REMOTE_CHECKOUT /
+# OCW_REMOTE_MERGE): kept warm, never cleaned (class "warm").
+WARM_NAMES = ("merge",)
 STRAY_MARKS = (".ocw-gc.", ".ocw-janitor.")
 TEMP_PREFIXES = ("ocw-chromium-",)
 RELOUT_RE = re.compile(r"^ocw-release-(\d+)\.(\d+)\.(\d+)$")
 RELEASE_RE = re.compile(r"^release-(\d+)\.(\d+)\.(\d+)$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
-CLASSES = ("main", "head", "foreign", "agent", "merge", "release", "other")
+CLASSES = ("main", "head", "warm", "foreign", "agent", "merge", "release", "other")
 KINDS = ("target", "checkout", "stray", "temp", "relout")
 
 # The thresholds, in one place: (default, unit in seconds, what it is).
@@ -165,6 +171,8 @@ def classify(name: str, base: str):
     s = name[len(base) + 1:]
     if s == HEAD_NAME:
         return "head", s
+    if s in WARM_NAMES:
+        return "warm", s
     if s.startswith(AGENT_PREFIX):
         return "agent", s
     if s == "merge" or s.startswith("merge-"):
@@ -285,6 +293,8 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
         return keep("main checkout")
     if cls == "head":
         return keep("release / deploy checkout (never cleaned)")
+    if cls == "warm":
+        return keep("warm merge checkout, reused by every merge check (never cleaned)")
     if cls == "foreign":
         return keep("has a .git of its own: not a remote.sh checkout (never cleaned)")
     if c.get("busy"):
@@ -417,7 +427,7 @@ def branch_item(base: str, branch: str) -> dict:
     the rules say (the coordinator names the branch it merged or abandoned)."""
     name = base + "-" + dir_suffix(branch)
     cls, _ = classify(name, base)
-    if cls in (None, "main", "head") or not _SAFE_NAME.match(name):
+    if cls in (None, "main", "head", "warm") or not _SAFE_NAME.match(name):
         raise ValueError("refusing branch %r" % branch)
     return {"kind": "target", "cls": cls, "name": name, "op": "target|" + name, "path": name + "/target",
             "bytes": 0, "delete": True, "reason": "cleanup on merge (--branch %s)" % branch, "note": None}
@@ -474,7 +484,8 @@ def totals(items: list) -> dict:
 
 def safe_op(op: str, base: str) -> bool:
     """A delete op the snippets may get: "kind|name" with plain names, a
-    checkout of `base` that is neither the main one nor <base>-HEAD (strays
+    checkout of `base` that is neither the main one nor <base>-HEAD nor
+    <base>-merge (strays
     may sit in any checkout), temp and release output names by pattern."""
     kind, _, name = op.partition("|")
     parts = name.split("/")
@@ -600,7 +611,7 @@ while read -r k n; do
     relout) x="$HOME/$n"; case "$n" in ocw-release-[0-9]*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     *) echo "@@refused $k $n"; continue ;;
   esac
-  case "$k" in target|checkout) case "$n" in "$b"|"$b"-HEAD|*/*) echo "@@refused $k $n"; continue ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
+  case "$k" in target|checkout) case "$n" in "$b"|"$b"-HEAD|"$b"-merge|*/*) echo "@@refused $k $n"; continue ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
   case "$c" in "") ;; "$b"|"$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac
   if [ -z "$x" ] || [ ! -e "$x" ]; then echo "@@gone $k $n"; continue; fi
   case "$k" in target|checkout) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
@@ -699,7 +710,7 @@ foreach ($op in @(@OPS@)) {
   elseif ($k -eq 'temp' -and $n -like 'ocw-chromium-*') { $x = Join-Path $env:TEMP $n }
   elseif ($k -eq 'relout' -and $n -match '^ocw-release-[0-9]') { $x = Join-Path $env:USERPROFILE $n }
   else { '@@refused ' + $tag; continue }
-  if (($k -eq 'target' -or $k -eq 'checkout') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
+  if (($k -eq 'target' -or $k -eq 'checkout') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
   if ($c -and $c -ne $leaf -and -not $c.StartsWith($leaf + '-')) { '@@refused ' + $tag; continue }
   if (-not (Test-Path -LiteralPath $x)) { '@@gone ' + $tag; continue }
   if (($k -eq 'target' -or $k -eq 'checkout') -and (Test-Path -LiteralPath (Join-Path (Join-Path $parent $n) '.git'))) { '@@refused ' + $tag; continue }
@@ -729,7 +740,7 @@ def _checkout(name, base, target, out, other, sync, used, mtime, busy, strays, g
     cls, suffix = classify(name, base)
     if cls is None or not _SAFE_NAME.match(name):
         return None
-    if git and cls not in ("main", "head"):
+    if git and cls not in ("main", "head", "warm"):
         cls = "foreign"
     return {"name": name, "cls": cls, "suffix": suffix, "target_bytes": None if target < 0 else target,
             "out_bytes": out, "other_bytes": max(0, other), "sync": sync, "used": used, "mtime": mtime,
@@ -905,7 +916,7 @@ def plan_text(p: dict, verbose: bool = False, delete: bool = False) -> list:
     for cls, t in sorted(totals(p["items"]).items()):
         out.append("    %-15s %s %3d (%s), keep %3d (%s)" % (cls, verb, t["delete"][0], gb(t["delete"][1]),
                                                              t["keep"][0], gb(t["keep"][1])))
-    left = [i for i in p["items"] if i["kind"] in ("target", "checkout") and i["cls"] not in ("main", "head", "foreign")]
+    left = [i for i in p["items"] if i["kind"] in ("target", "checkout") and i["cls"] not in ("main", "head", "warm", "foreign")]
     rest = sum(i.get("rest_bytes") or 0 for i in left)
     outb = sum(i.get("out_bytes") or 0 for i in left)
     out.append("  not target/: %s in %d checkouts (sources, synced files), of it test-output/ + data/: %s in %d" % (

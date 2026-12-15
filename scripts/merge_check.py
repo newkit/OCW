@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""The full check of a tree, split across the build machines and run in
+parallel (spec 11.2 *Faster merges*, decided 2026-12-15). Run from deb by
+scripts/merge-check.sh in the checkout (worktree) to check.
+
+Parts (each a sequence of steps; every step runs even if one before failed):
+  lint     cargo fmt --check, clippy (plain and with the voice feature), the
+           spec lint (spec_questions.py lint)
+  tests-a  the unit tests of half of the workspace's crates (TESTS_A) and
+           scripts/test-world-patches.sh
+  tests-b  the other half (TESTS_B) and the browser app's WebXR module
+  wasm     make test-wasm, make test-web-build
+Tests run with `cargo nextest run` where it is installed (`make deps-nextest`)
+plus `cargo test --doc` (nextest skips doctests), else `cargo test`.
+
+Machines: the Mac takes lint and wasm when it is online, enabled and its
+build slot is free (CLAUDE.md: platform-independent checks on the Mac);
+marge and leela (enabled ones, least busy first) take the test halves. With
+one Linux machine it takes both halves; without the Mac the Linux machines
+take lint and wasm too. Parts on one machine run one after the other in
+one remote.sh run.
+
+--merge (merge agents): the runs use the warm checkout REPO-merge and the
+merge slot (OCW_REMOTE_MERGE=1) at normal priority on Linux; the Mac keeps
+its own (low) priority: it is the user's computer. Without --merge the
+runs use the branch's own checkouts and slots, like any remote.sh run.
+
+Records (the skip rule): every result is written to the main checkout's
+test-output/checks/<tree>.json, keyed by the git tree hash of the checked
+tree (the working tree with uncommitted and untracked, not ignored files).
+Before running, the script looks there:
+  * the same tree passed before (the branch's own check, a fast-forward or
+    a merge whose tree is the checked branch's tree): nothing to run;
+  * a parent of HEAD (the merged branch, main) or --base REF passed and the
+    tree differs from it only in documentation (DOC_PATHS): only the spec
+    lint runs;
+  * else the full check. --force always runs the full check.
+Exit 0 only if every part passed (or the tree was already checked).
+"""
+
+import argparse
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# The split of the workspace's crates for the two test halves, balanced by
+# what they build: each half has some of the Bevy apps. A crate missing here
+# (a new workspace member) is tested in tests-b and named in the output;
+# test_merge_check.py fails until it is added to one of the lists.
+TESTS_A = [
+    "ocw-desktop", "ocw-render", "ocw-portrait", "ocw-spike", "world-builder", "ocw-worldgen",
+    "ocw-assets", "ocw-fit", "ocw-voice", "ocw-xr-openxr", "ocw-winres", "ocw-bridge",
+    "ocw-test-issuer", "ocw-auth", "ocw-account-api", "ocw-map",
+]
+TESTS_B = [
+    "ocw-web", "ocw-workshop", "ocw-studio", "ocw-ui", "ocw-client", "ocw-server", "ocw-bot",
+    "ocw-world", "ocw-sim", "ocw-core", "ocw-protocol", "ocw-devices", "ocw-worldstore",
+    "ocw-sky", "ocw-weather", "ocw-audio", "ocw-edit", "ocw-xr",
+]
+# Extra steps of `make test-unit` besides `cargo test --workspace`.
+EXTRA_A = [("world-patches", "scripts/test-world-patches.sh")]
+EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
+
+# A tree that differs from a checked one only here needs only the spec lint:
+# the top-level Markdown files and docs/ (no build or test reads them; the
+# CREDITS.md / README.md files elsewhere can be read by tests and are not
+# in it).
+DOC_PATHS = re.compile(r"^(?:[^/]+\.md|docs/.+)$")
+
+LINUX = ("marge", "leela")
+MAC = "macos"
+DASHBOARD = os.environ.get("OCW_DASHBOARD_URL", "http://127.0.0.1:8765")
+
+SPEC_LINT = "python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
+VOICE_CLIPPY = (
+    "if command -v clang++-21 >/dev/null 2>&1; then "
+    "CC=clang-21 CXX=clang++-21 cargo clippy --workspace --all-targets --features ocw-desktop/voice -- -D warnings; "
+    "elif [ \"$(uname -s)\" = Darwin ]; then "
+    "cargo clippy --workspace --all-targets --features ocw-desktop/voice -- -D warnings; "
+    "else echo 'voice clippy: no clang-21 here' >&2; exit 1; fi"
+)
+
+
+# ---------------------------------------------------------------------------
+# Workspace
+# ---------------------------------------------------------------------------
+
+
+def git(*args, cwd=ROOT, env=None, check=True) -> str:
+    r = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise RuntimeError("git %s: %s" % (" ".join(args), r.stderr.strip()))
+    return r.stdout.strip()
+
+
+def workspace_members(root: Path = ROOT) -> dict:
+    """package name -> {"dir", "lib"} of every member of the workspace."""
+    text = (root / "Cargo.toml").read_text()
+    m = re.search(r"^\[workspace\].*?^members\s*=\s*\[(.*?)\]", text, re.S | re.M)
+    if not m:
+        raise RuntimeError("no [workspace] members in Cargo.toml")
+    out = {}
+    for d in re.findall(r'"([^"]+)"', re.sub(r"#.*", "", m.group(1))):
+        toml = (root / d / "Cargo.toml").read_text()
+        pkg = re.search(r"^\[package\][^\[]*?^name\s*=\s*\"([^\"]+)\"", toml, re.S | re.M)
+        if not pkg:
+            raise RuntimeError("no package name in %s/Cargo.toml" % d)
+        lib = (root / d / "src" / "lib.rs").is_file() or re.search(r"^\[lib\]", toml, re.M) is not None
+        out[pkg.group(1)] = {"dir": d, "lib": lib}
+    return out
+
+
+def halves(members: dict):
+    """(tests-a crates, tests-b crates, crates in neither list)."""
+    a = [c for c in TESTS_A if c in members]
+    b = [c for c in TESTS_B if c in members]
+    new = sorted(set(members) - set(TESTS_A) - set(TESTS_B))
+    return a, b + new, new
+
+
+def tests_steps(crates: list, members: dict, extra: list) -> list:
+    """The steps of a test half: nextest + doctests where nextest is
+    installed, else cargo test (doctests included); then the extra steps."""
+    ps = " ".join("-p " + c for c in crates)
+    libs = " ".join("-p " + c for c in crates if members[c]["lib"])
+    doc = ("cargo test --doc --no-fail-fast %s" % libs) if libs else "true"
+    run = ("if cargo nextest --version >/dev/null 2>&1; then "
+           "cargo nextest run --no-fail-fast %s; ocw_t=$?; %s || ocw_t=1; exit $ocw_t; "
+           "else echo 'merge-check: cargo-nextest not installed here, cargo test instead (make deps-nextest)' >&2; "
+           "cargo test --no-fail-fast %s; fi" % (ps, doc, ps))
+    return [("tests", run)] + list(extra)
+
+
+def parts(members: dict) -> dict:
+    a, b, _ = halves(members)
+    return {
+        "lint": [("fmt", "cargo fmt --all -- --check"),
+                 ("clippy", "cargo clippy --workspace --all-targets -- -D warnings"),
+                 ("clippy-voice", VOICE_CLIPPY),
+                 ("spec-lint", SPEC_LINT)],
+        "tests-a": tests_steps(a, members, EXTRA_A),
+        "tests-b": tests_steps(b, members, EXTRA_B),
+        "wasm": [("test-wasm", "make test-wasm"), ("test-web-build", "make test-web-build")],
+    }
+
+
+def script(steps: list) -> str:
+    """One POSIX shell command (bash on Linux, zsh on the Mac) running the
+    steps in order, each in a subshell (so `exit` ends only the step),
+    printing "@@step PART/NAME RC SECONDS" after each; exit 1 if one failed."""
+    out = ["ocw_rc=0"]
+    for name, cmd in steps:
+        out.append("ocw_s=$(date +%%s); ( %s ); ocw_x=$?; echo \"@@step %s $ocw_x $(($(date +%%s) - ocw_s))\"; "
+                   "[ $ocw_x = 0 ] || ocw_rc=1" % (cmd, name))
+    out.append("exit $ocw_rc")
+    return "; ".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Tree hashes and records
+# ---------------------------------------------------------------------------
+
+
+def tree_hash(root: Path = ROOT) -> str:
+    """The git tree of the working tree as remote.sh syncs it: tracked and
+    untracked files, git-ignored ones left out (written with a scratch
+    index; the real index is not touched)."""
+    idx = Path(git("rev-parse", "--git-path", "index", cwd=root))
+    if not idx.is_absolute():
+        idx = root / idx
+    with tempfile.TemporaryDirectory(prefix="ocw-check-") as t:
+        tmp = Path(t) / "index"
+        if idx.is_file():
+            shutil.copyfile(idx, tmp)
+        env = dict(os.environ, GIT_INDEX_FILE=str(tmp))
+        git("add", "-A", cwd=root, env=env)
+        return git("write-tree", cwd=root, env=env)
+
+
+def main_checkout(root: Path = ROOT) -> Path:
+    common = Path(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=root))
+    return common.parent
+
+
+def records_dir(root: Path = ROOT) -> Path:
+    return Path(os.environ.get("OCW_CHECK_RECORDS") or (main_checkout(root) / "test-output" / "checks"))
+
+
+def read_record(tree: str, rdir: Path):
+    try:
+        return json.loads((rdir / (tree + ".json")).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def passed(tree: str, rdir: Path) -> bool:
+    r = read_record(tree, rdir)
+    return bool(r) and r.get("exit") == 0 and r.get("tree") == tree
+
+
+def changed_paths(a: str, b: str, root: Path = ROOT) -> list:
+    return [p for p in git("diff-tree", "-r", "--name-only", "--no-renames", a, b, cwd=root).splitlines() if p]
+
+
+def docs_only(paths: list) -> bool:
+    return bool(paths) and all(DOC_PATHS.match(p) for p in paths)
+
+
+def decide(tree: str, bases: list, rdir: Path, root: Path = ROOT, force: bool = False):
+    """("skip" | "spec-lint" | "full", the checked tree it relies on or None,
+    why). bases: (label, tree) of the trees to compare with."""
+    if force:
+        return "full", None, "--force"
+    if passed(tree, rdir):
+        return "skip", tree, "this tree passed its check before (%s)" % read_record(tree, rdir).get("time", "?")
+    for label, base in bases:
+        if base and base != tree and passed(base, rdir):
+            paths = changed_paths(base, tree, root)
+            if docs_only(paths):
+                return "spec-lint", base, "only documentation changed since the checked tree of %s (%d file(s): %s)" % (
+                    label, len(paths), ", ".join(paths[:5]))
+    return "full", None, "no passing check of this tree"
+
+
+def head_bases(root: Path = ROOT, extra=()) -> list:
+    """(label, tree) of HEAD's parents (a merge: main and the merged branch)
+    and of the --base refs."""
+    out = []
+    for ref in extra:
+        out.append((ref, git("rev-parse", ref + "^{tree}", cwd=root)))
+    parents = git("rev-list", "--parents", "-n", "1", "HEAD", cwd=root).split()[1:]
+    for i, p in enumerate(parents):
+        out.append(("HEAD^%d" % (i + 1), git("rev-parse", p + "^{tree}", cwd=root)))
+    out.append(("HEAD", git("rev-parse", "HEAD^{tree}", cwd=root)))
+    return out
+
+
+def write_record(rec: dict, rdir: Path) -> Path:
+    rdir.mkdir(parents=True, exist_ok=True)
+    p = rdir / (rec["tree"] + ".json")
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(rec, indent=1) + "\n")
+    tmp.replace(p)
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Machines
+# ---------------------------------------------------------------------------
+
+
+def dashboard_status():
+    try:
+        with urllib.request.urlopen(DASHBOARD + "/api/status", timeout=5) as r:
+            return {m["name"]: m for m in json.load(r).get("machines", [])}
+    except Exception:
+        return None
+
+
+def remote_enabled(machine: str) -> bool:
+    r = subprocess.run([str(ROOT / "scripts" / "remote.sh"), machine, "enabled"], capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def load(m: dict) -> int:
+    q = m.get("queue") or {}
+    return int(q.get("used", 0)) + int(q.get("waiting", 0)) + len(q.get("merge") or [])
+
+
+def available(status, enabled=remote_enabled):
+    """(Mac usable or not, Linux machines least busy first). Without the
+    dashboard: the enabled machines, the Mac only if it answers."""
+    lin = []
+    for n in LINUX:
+        m = (status or {}).get(n)
+        if status is not None and (not m or not m.get("online") or m.get("enabled") is False):
+            continue
+        if enabled(n):
+            lin.append((load(m) if m else 0, LINUX.index(n), n))
+    mac = False
+    m = (status or {}).get(MAC)
+    if status is not None and m and m.get("online") and m.get("enabled") is not False and enabled(MAC):
+        mac = load(m) == 0  # its slot is free (the Mac takes one build at a time)
+    return mac, [n for _, _, n in sorted(lin)]
+
+
+def plan(mac: bool, linux: list) -> dict:
+    """machine -> [part, ...]."""
+    if not linux and not mac:
+        raise RuntimeError("no build machine available (marge, leela, macos)")
+    if not linux:
+        return {MAC: ["lint", "wasm", "tests-a", "tests-b"]}
+    if mac:
+        if len(linux) >= 2:
+            return {MAC: ["lint", "wasm"], linux[0]: ["tests-a"], linux[1]: ["tests-b"]}
+        return {MAC: ["lint", "wasm"], linux[0]: ["tests-a", "tests-b"]}
+    if len(linux) >= 2:
+        return {linux[0]: ["lint", "tests-a"], linux[1]: ["wasm", "tests-b"]}
+    return {linux[0]: ["lint", "tests-a", "tests-b", "wasm"]}
+
+
+# ---------------------------------------------------------------------------
+# Running
+# ---------------------------------------------------------------------------
+
+
+def parse_steps(text: str) -> list:
+    out = []
+    for l in text.splitlines():
+        m = re.match(r"^@@step (\S+) (\d+) (\d+)\s*$", l.strip())
+        if m:
+            out.append({"step": m.group(1), "exit": int(m.group(2)), "seconds": int(m.group(3))})
+    return out
+
+
+def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir: Path, tag: str, results: dict):
+    steps = [("%s/%s" % (p, n), c) for p in names for n, c in all_parts[p]]
+    env = dict(os.environ)
+    env.pop("OCW_REMOTE_DIR", None)
+    if merge:
+        env["OCW_REMOTE_MERGE"] = "1"
+        if machine != MAC:
+            env["OCW_REMOTE_PRIORITY"] = "normal"  # the Mac keeps its own: the user's computer
+    log = logdir / ("%s-%s.log" % (tag, machine))
+    t0 = time.time()
+    with open(log, "w") as f:
+        rc = subprocess.run([str(ROOT / "scripts" / "remote.sh"), machine, "run", script(steps)],
+                            cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
+    secs = round(time.time() - t0)
+    text = log.read_text(errors="replace")
+    got = parse_steps(text)
+    results[machine] = {"machine": machine, "parts": names, "exit": rc, "seconds": secs, "steps": got,
+                        "log": str(log),
+                        "runner": "nextest" if "merge-check: cargo-nextest not installed" not in text
+                        and any(p.startswith("tests") for p in names) else None}
+    print("merge-check: %s finished (%s) in %s: exit %d" % (machine, ", ".join(names), fmt(secs), rc), flush=True)
+
+
+def fmt(s) -> str:
+    s = int(s or 0)
+    return "%d:%02d:%02d" % (s // 3600, s % 3600 // 60, s % 60) if s >= 3600 else "%d:%02d" % (s // 60, s % 60)
+
+
+def part_rows(results: dict) -> list:
+    """(part, machine, exit, seconds) per part from the step lines; a part
+    without step lines (sync failed, run killed) takes the run's exit."""
+    rows = []
+    for m, r in results.items():
+        for p in r["parts"]:
+            st = [s for s in r["steps"] if s["step"].split("/")[0] == p]
+            if st:
+                rows.append({"part": p, "machine": m, "exit": max(s["exit"] for s in st),
+                             "seconds": sum(s["seconds"] for s in st),
+                             "steps": [dict(s, step=s["step"].split("/", 1)[1]) for s in st]})
+            else:
+                rows.append({"part": p, "machine": m, "exit": r["exit"] or 1, "seconds": None, "steps": []})
+    return rows
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("--merge", action="store_true", help="a merge check: warm REPO-merge checkout, merge slot, normal priority")
+    ap.add_argument("--force", action="store_true", help="run the full check even if a record says it is not needed")
+    ap.add_argument("--base", action="append", default=[], help="a checked ref to compare with (besides HEAD's parents)")
+    ap.add_argument("--plan", action="store_true", help="print the decision and the machine plan, run nothing")
+    ap.add_argument("--only", help="run only these parts (comma-separated: lint,tests-a,tests-b,wasm); not recorded")
+    ap.add_argument("--machines", help="use these machines (comma-separated) instead of asking the dashboard")
+    a = ap.parse_args(argv)
+
+    members = workspace_members()
+    _, _, new = halves(members)
+    if new:
+        print("merge-check: crates in neither test half (tested in tests-b; add them to TESTS_A / TESTS_B): %s"
+              % ", ".join(new), file=sys.stderr)
+    rdir = records_dir()
+    tree = tree_hash()
+    head = git("rev-parse", "HEAD")
+    branch = git("rev-parse", "--abbrev-ref", "HEAD")
+    dirty = tree != git("rev-parse", "HEAD^{tree}")
+    kind, base, why = decide(tree, [] if a.only else head_bases(extra=a.base), rdir, force=a.force or bool(a.only))
+    print("merge-check: tree %s (%s %s%s): %s – %s" % (tree[:12], branch, head[:10], ", uncommitted changes" if dirty else "",
+                                                     {"skip": "nothing to run", "spec-lint": "spec lint only",
+                                                      "full": "full check"}[kind], why), flush=True)
+    if kind == "skip":
+        return 0
+
+    status = dashboard_status()
+    if a.machines:
+        names = a.machines.split(",")
+        mac = MAC in names
+        linux = [n for n in names if n != MAC]
+    else:
+        mac, linux = available(status)
+    all_parts = parts(members)
+    if kind == "spec-lint":
+        machine = MAC if mac else (linux[0] if linux else None)
+        if not machine:
+            print("merge-check: no build machine available", file=sys.stderr)
+            return 2
+        all_parts = {"spec-lint": [("spec-lint", SPEC_LINT)]}
+        pl = {machine: ["spec-lint"]}
+        merge = False  # a few seconds: no merge slot needed
+    else:
+        pl = plan(mac, linux)
+        if a.only:
+            want = a.only.split(",")
+            unknown = [w for w in want if w not in all_parts]
+            if unknown:
+                print("merge-check: unknown part(s) %s" % ", ".join(unknown), file=sys.stderr)
+                return 2
+            pl = {m: [p for p in ps if p in want] for m, ps in pl.items()}
+            pl = {m: ps for m, ps in pl.items() if ps}
+        merge = a.merge
+    for m, ps in pl.items():
+        print("merge-check:   %-12s %s" % (m, " + ".join(ps)))
+    if a.plan:
+        return 0
+
+    tag = "%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), tree[:12])
+    logdir = rdir / "logs"
+    logdir.mkdir(parents=True, exist_ok=True)
+    results: dict = {}
+    t0 = time.time()
+    threads = [threading.Thread(target=run_machine, args=(m, ps, all_parts, merge, logdir, tag, results))
+               for m, ps in pl.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    wall = round(time.time() - t0)
+    rows = part_rows(results)
+    rc = 0 if rows and all(r["exit"] == 0 for r in rows) and all(r["exit"] == 0 for r in results.values()) else 1
+
+    print("\nmerge-check summary (tree %s, %s):" % (tree[:12], kind))
+    for r in rows:
+        print("  %-9s %-12s %-5s %8s   %s" % (r["part"], r["machine"], "ok" if r["exit"] == 0 else "FAIL",
+                                             fmt(r["seconds"]) if r["seconds"] is not None else "?",
+                                             "  ".join("%s %s%s" % (s["step"], fmt(s["seconds"]), "" if s["exit"] == 0 else " FAIL")
+                                                       for s in r["steps"])))
+    for m, r in results.items():
+        if r["exit"] != 0:
+            print("  %s: exit %d, log %s" % (m, r["exit"], r["log"]))
+    print("  wall time %s: %s" % (fmt(wall), "PASS" if rc == 0 else "FAIL"))
+
+    if not a.only:
+        rec = {"tree": tree, "exit": rc, "kind": kind, "base": base, "why": why, "head": head, "branch": branch,
+               "dirty": dirty, "merge": merge, "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+               "seconds": wall, "parts": rows,
+               "runs": [{k: v for k, v in r.items() if k != "steps"} for r in results.values()]}
+        print("  record: %s" % write_record(rec, rdir))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
