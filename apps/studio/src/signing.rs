@@ -138,9 +138,13 @@ mod tests {
     use ocw_worldstore::{LoadError, LoadOptions, WorldCache};
 
     fn tmp() -> PathBuf {
+        // A counter too: macOS clocks tick in microseconds, so two tests
+        // starting together got the same folder and shared one key file.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let d = std::env::temp_dir().join(format!(
-            "ocw-studio-sign-{}-{}",
+            "ocw-studio-sign-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
