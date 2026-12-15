@@ -232,6 +232,7 @@ impl StartCover {
             "compiled_after_open": self
                 .compiled_at_open
                 .map(ocw_render::switches::compiles_since),
+            "compiles": ocw_render::switches::compiles_since(0),
         })
         .to_string()
     }

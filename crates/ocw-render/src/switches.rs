@@ -562,6 +562,22 @@ pub fn variant_defs(d: &bevy::render::render_resource::RenderPipelineDescriptor)
     defs.dedup();
     let attrs: usize = d.vertex.buffers.iter().map(|b| b.attributes.len()).sum();
     defs.push(format!("msaa={}", d.multisample.count));
+    defs.push(format!("cull={:?}", d.primitive.cull_mode));
+    if let Some(ds) = &d.depth_stencil {
+        defs.push(format!(
+            "depth={:?}/{:?}/{}",
+            ds.depth_compare, ds.depth_write_enabled, ds.bias.constant
+        ));
+    }
+    if let Some(b) = d
+        .fragment
+        .as_ref()
+        .and_then(|f| f.targets.first())
+        .and_then(|t| t.as_ref())
+        .and_then(|t| t.blend)
+    {
+        defs.push(format!("blend={:?}", b.color.dst_factor));
+    }
     defs.push(format!("attrs={attrs}"));
     defs.join(" ")
 }
@@ -576,9 +592,9 @@ fn describe_compiles(cache: &PipelineCache) {
     let mut out = DESCRIBED.lock().unwrap_or_else(|e| e.into_inner());
     for (n, id, name, ms) in todo {
         let defs = match pipelines.get(id).map(|p| &p.descriptor) {
-            Some(bevy::render::render_resource::PipelineDescriptor::RenderPipelineDescriptor(d)) => {
-                variant_defs(d)
-            }
+            Some(bevy::render::render_resource::PipelineDescriptor::RenderPipelineDescriptor(
+                d,
+            )) => variant_defs(d),
             _ => String::new(),
         };
         if out.len() >= COMPILES_KEPT {
