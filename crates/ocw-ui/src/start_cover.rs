@@ -302,6 +302,7 @@ impl Plugin for StartCoverPlugin {
 /// so the browser's loading screen and the cover are one.
 pub const COVER_RGB: [u8; 3] = [0x10, 0x14, 0x1a];
 
+#[allow(clippy::too_many_arguments)] // Bevy system parameters
 fn step_cover(
     mut commands: Commands,
     time: Res<Time>,
