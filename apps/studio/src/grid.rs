@@ -18,7 +18,7 @@
 //! workspace routes on the loaded part of the graph (its indices stay
 //! valid as it grows); the World panel's rows say version, zone, signer
 //! and the counts of blocks and tiles. **World patches are not offered on
-//! a grid** (spec 16H Q25 is open): views, selection, map and routes
+//! a grid** (spec 16H Q25 (c): no patches on grids): views, selection, map and routes
 //! work, every patch edit is refused with [`READ_ONLY`].
 //!
 //! [`LEAN_GROW_REACH_M`]: ocw_worldstore::stream::grid::LEAN_GROW_REACH_M
@@ -41,7 +41,7 @@ use ocw_worldstore::stream::schedule::corridor_tiles;
 use crate::world::LoadSettings;
 
 /// Why a grid's world cannot be patched in the studio (spec 16H Q25).
-pub const READ_ONLY: &str = "a streamed grid is read-only in the studio: how a world patch is keyed to a grid's blocks and tiles, signed and carried to the next grid version is open (spec 14 Phase 16, 16H Q25); views, the map, routes and the info work";
+pub const READ_ONLY: &str = "a streamed grid takes no world patches: fix the map in OpenStreetMap and the next grid version brings it to everyone (spec 14 Phase 16, 16H Q25); views, the map, routes and the info work";
 
 /// Seconds between the residency plans around the camera.
 pub const PLAN_INTERVAL_S: f64 = 0.25;
@@ -299,7 +299,7 @@ pub fn grid_rows(
     }
     row(
         "Editing",
-        "read-only: world patches on grids are open (16H Q25)".into(),
+        "read-only: map fixes go to OpenStreetMap (16H Q25)".into(),
     );
     let credits: Vec<String> = details
         .attributions

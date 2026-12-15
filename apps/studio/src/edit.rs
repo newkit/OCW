@@ -310,7 +310,7 @@ impl Studio {
     }
 
     /// Why `cmd` is refused on the open world: a patch edit on a streamed
-    /// grid (read-only until 16H Q25 is decided); `None`: carried out.
+    /// grid (read-only on a grid (16H Q25 (c))); `None`: carried out.
     pub fn refused(&self, cmd: &StudioCommand) -> Option<String> {
         let why = self.package.as_ref()?.read_only.as_ref()?;
         use StudioCommand as C;

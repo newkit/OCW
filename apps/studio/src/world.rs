@@ -353,7 +353,7 @@ impl AnyLoaded {
                 g.lean.blocks.zone.zone.zone,
                 g.lean.part.blocks().len(),
                 g.lean.blocks.zone.zone.blocks.len(),
-                "read-only (world patches on grids: 16H Q25)"
+                "read-only (map fixes go to OpenStreetMap: 16H Q25)"
             ),
         }
     }
