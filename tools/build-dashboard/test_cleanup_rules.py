@@ -48,7 +48,7 @@ def decide(c, lim=LIM, newest=(0, 2, 7), facts=FACTS):
 class ClassTest(unittest.TestCase):
     def test_classes_by_name(self):
         names = {"OCW": "main", "OCW-HEAD": "head", "OCW-worktree-agent-a1": "agent", "OCW-merge-hud": "merge",
-                 "OCW-merge-batch-2026-11-16": "merge", "OCW-merge": "merge", "OCW-release-0.2.1": "release",
+                 "OCW-merge-batch-2026-11-16": "merge", "OCW-merge": "warm", "OCW-release-0.2.1": "release",
                  "OCW-release-0.2.7-webtest": "other", "OCW-fix-thumb-framing": "other", "OCW-agent-vr-x1": "other",
                  "OCW-strava-pending": "other", "OCW-merger": "other"}
         self.assertEqual({n: r.classify(n, "OCW")[0] for n in names}, names)
@@ -70,6 +70,24 @@ class ClassTest(unittest.TestCase):
 
 
 class NeverTest(unittest.TestCase):
+    def test_the_warm_merge_checkout_is_never_cleaned(self):
+        # OCW-merge (remote.sh OCW_REMOTE_MERGE=1, spec 11.2 *Faster merges*):
+        # reused by every merge check, so its target/ stays – whatever the
+        # facts say (there is no branch "merge"), however long it was idle,
+        # also on a low disk.
+        for idle in (1 * D, 40 * D, 400 * D):
+            a, why = decide(co("merge", idle=idle))
+            self.assertEqual(a, "keep")
+            self.assertIn("warm merge checkout", why)
+        inv = {"now": NOW, "checkouts": [co("merge", idle=400 * D), co("merge-hud", idle=400 * D)],
+               "strays": [], "temps": [], "relouts": [], "disk": {"free": 1, "total": 10 ** 12}}
+        p = r.plan(inv, FACTS, LIM)
+        deleted = {i["name"] for i in p["items"] if i["delete"]}
+        self.assertNotIn("OCW-merge", deleted)
+        self.assertIn("OCW-merge-hud", deleted)
+        self.assertEqual([i for i in r.low_disk_candidates(p) if i["name"] == "OCW-merge"], [])
+        self.assertEqual([i for i in r.lru_candidates(p, 0) if i["name"] == "OCW-merge"], [])
+
     def test_main_and_head_are_never_cleaned(self):
         self.assertEqual(decide(co("", idle=400 * D))[0], "keep")
         a, why = decide(co("HEAD", idle=400 * D))
@@ -345,7 +363,8 @@ class SafetyTest(unittest.TestCase):
               "relout|ocw-release-0.2.1"]
         for op in ok:
             self.assertTrue(r.safe_op(op, "OCW"), op)
-        bad = ["target|OCW", "checkout|OCW", "target|OCW-HEAD", "checkout|OCW-HEAD", "target|other", "target|OCW-a/target",
+        bad = ["target|OCW", "checkout|OCW", "target|OCW-HEAD", "checkout|OCW-HEAD", "target|OCW-merge",
+               "checkout|OCW-merge", "target|other", "target|OCW-a/target",
                "checkout|OCW-a/..", "target|../OCW-a", "target|OCW-a b", "target|OCW-a;rm", "stray|OCW-a/target",
                "stray|OCW-a/data.ocw-gc.1", "stray|OCW.ocw-gc.1", "stray|OCW-a", "temp|ocw", "temp|ocw-tasks",
                "temp|x/ocw-chromium-1", "relout|ocw-release-0.2.7-worlds", "relout|ocw-world-release-0.2.1",
@@ -360,12 +379,23 @@ class SafetyTest(unittest.TestCase):
             r.windows_delete("B:\\src\\OCW", ["target|x'; Remove-Item C:\\"])
         with self.assertRaises(ValueError):
             r.windows_delete("B:\\src\\OCW", ["target|OCW-HEAD"])
+        with self.assertRaises(ValueError):
+            r.windows_delete("B:\\src\\OCW", ["target|OCW-merge"])
 
     def test_branch_cleanup_refuses_main_and_head(self):
         self.assertEqual(r.branch_item("OCW", "merge/hud")["op"], "target|OCW-merge-hud")
-        for b in ("HEAD", "x y", "a;b"):
+        for b in ("HEAD", "merge", "x y", "a;b"):
             with self.assertRaises(ValueError):
                 r.branch_item("OCW", b)
+        # remote-gc.sh --branch merge/X cleans OCW-merge-X, never the warm OCW-merge
+        self.assertEqual(r.branch_item("OCW", "merge/x")["name"], "OCW-merge-x")
+        import contextlib
+        import io
+        import remote_gc
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(remote_gc.main(["--branch", "merge"]), 2)
+        self.assertIn("refusing branch 'merge'", err.getvalue())
 
 
 class SnippetTextTest(unittest.TestCase):
@@ -410,6 +440,7 @@ class SnippetTextTest(unittest.TestCase):
         for s in (r.windows_inventory("B:\\src\\OCW"), r.windows_delete("B:\\src\\OCW", ["target|OCW-a"], True)):
             self.assertNotRegex(s, r"@[A-Z]+@")
         self.assertIn("$n -eq ($leaf + '-HEAD')", r.windows_delete("B:\\src\\OCW", []))
+        self.assertIn("$n -eq ($leaf + '-merge')", r.windows_delete("B:\\src\\OCW", []))
         self.assertIn("$dry = $true", r.windows_delete("B:\\src\\OCW", [], True))
 
 
@@ -434,6 +465,7 @@ class PosixRunTest(unittest.TestCase):
         put(self.repo / "target.ocw-gc.77" / "x", 3000)
         put(self.repo / "data" / "pilot" / "world.pkg", 100)
         put(src / "OCW-HEAD" / "target" / "x", 100)
+        put(src / "OCW-merge" / "target" / "x", 100)
         put(src / "OCW-merge-hud" / "target" / "debug" / "deps" / "b.rlib", 9000)
         put(src / "OCW-merge-hud" / ".ocw-sync" / "synced.txt", 10)
         put(src / "OCW-merge-hud" / "crates" / "lib.rs", 2000)
@@ -485,9 +517,10 @@ class PosixRunTest(unittest.TestCase):
         self.assertAlmostEqual(inv["now"], time.time(), delta=60)
         self.assertTrue(inv["disk"]["used"])
         cs = {c["name"]: c for c in inv["checkouts"]}
-        self.assertEqual(sorted(cs), ["OCW", "OCW-ART", "OCW-HEAD", "OCW-fix-saddle", "OCW-merge-hud",
+        self.assertEqual(sorted(cs), ["OCW", "OCW-ART", "OCW-HEAD", "OCW-fix-saddle", "OCW-merge", "OCW-merge-hud",
                                       "OCW-worktree-agent-a1"])
         self.assertEqual(cs["OCW-ART"]["cls"], "foreign")
+        self.assertEqual(cs["OCW-merge"]["cls"], "warm")
         self.assertEqual([s["name"] for s in cs["OCW"]["strays"]], ["target.ocw-gc.77"])
         self.assertEqual(cs["OCW"]["out_bytes"], 0)  # the main checkout's data/ is not even measured
         self.assertGreater(cs["OCW-merge-hud"]["target_bytes"], 0)
@@ -536,7 +569,7 @@ class PosixRunTest(unittest.TestCase):
             "relout|ocw-release-0.2.3": "kept",      # world packages
             "target|OCW-merge-none": "gone"})
         left = sorted(p.name for p in src.iterdir())
-        self.assertEqual(left, ["OCW", "OCW-ART", "OCW-HEAD", "OCW-fix-saddle", "OCW-merge-hud", "not-ours"])
+        self.assertEqual(left, ["OCW", "OCW-ART", "OCW-HEAD", "OCW-fix-saddle", "OCW-merge", "OCW-merge-hud", "not-ours"])
         self.assertEqual(sorted(p.name for p in (src / "OCW-merge-hud").iterdir()), [".ocw-sync", "crates"])
         self.assertEqual(sorted(p.name for p in self.repo.iterdir()), ["data", "target"])
         self.assertTrue((src / "OCW-fix-saddle" / "test-output" / "shot.jpg").is_file())
@@ -550,9 +583,10 @@ class PosixRunTest(unittest.TestCase):
                       "target OCW\ncheckout OCW\ntarget OCW-HEAD\ncheckout OCW-HEAD\ntarget not-ours\n"
                       "checkout ../src/OCW-merge-hud\nstray OCW-merge-hud/crates\ntemp ocw-tasks-other\n"
                       "relout ocw-release-0.2.7-worlds/..\nrm OCW-merge-hud\ntarget OCW-merge-hud/../OCW\n"
-                      "target OCW-ART\ncheckout OCW-ART\n")
+                      "target OCW-ART\ncheckout OCW-ART\ntarget OCW-merge\ncheckout OCW-merge\n")
         res = [l.split()[0] for l in out.splitlines() if l.startswith("@@") and l != "@@end"]
-        self.assertEqual(res, ["@@refused"] * 13)
+        self.assertEqual(res, ["@@refused"] * 15)
+        self.assertTrue((self.repo.parent / "OCW-merge" / "target" / "x").is_file())
         self.assertTrue((self.repo.parent / "OCW-ART" / "target" / "x").is_file())
         self.assertTrue((self.repo / "target" / "debug" / "deps" / "a.rlib").is_file())
         self.assertTrue((self.repo.parent / "OCW-HEAD" / "target" / "x").is_file())

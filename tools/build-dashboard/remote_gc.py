@@ -183,7 +183,7 @@ def main(argv=None) -> int:
     delete = gc_env == "1" or (bool(a.branch) and gc_env != "0")
     if a.dry_run:  # --dry-run wins over --branch's default of deleting
         delete = False
-    if a.branch is not None and (a.branch in ("main", "HEAD", "") or not re.fullmatch(r"[A-Za-z0-9._/+-]+", a.branch)):
+    if a.branch is not None and (a.branch in ("main", "HEAD", "merge", "") or not re.fullmatch(r"[A-Za-z0-9._/+-]+", a.branch)):
         print("remote-gc: refusing branch '%s'" % a.branch, file=sys.stderr)
         return 2
     import dashboard  # the machines of config/machines.toml and their ssh

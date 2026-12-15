@@ -58,7 +58,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.18.0"
+VERSION = "1.19.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -747,8 +747,12 @@ def parse_marker(text):
     slots = m.get("slots") if isinstance(m.get("slots"), int) and m["slots"] >= 0 else None
     s = lambda k: m.get(k) if isinstance(m.get(k), str) else None  # noqa: E731
     since = int(m["since"]) if isinstance(m.get("since"), (int, float)) and m["since"] >= m["start"] else int(m["start"])
+    # Run class (remote.sh, spec 11.2 *Faster merges*): merge, long or normal;
+    # hold "merge": a long run waiting until the machine's merge check is over.
+    kind = m.get("kind") if m.get("kind") in ("merge", "long", "normal") else None
+    hold = "merge" if m.get("hold") == "merge" else None
     return {"pid": m["pid"], "start": int(m["start"]), "since": since, "state": state, "slot": slot, "slots": slots,
-            "dir": s("checkout"), "branch": s("branch"), "command": s("command")}
+            "dir": s("checkout"), "branch": s("branch"), "command": s("command"), "kind": kind, "hold": hold}
 
 
 def parse_marker_lines(lines: list) -> list:
@@ -821,7 +825,7 @@ def merge_tasks(markers: list, groups: list) -> list:
     for m in markers:
         t = {"checkout": m["label"], "command": m["command"], "state": m["state"], "slot": m["slot"],
              "elapsed": m["elapsed"], "started": m["start"], "rss": None, "cpu": None, "kinds": [],
-             "source": "marker"}
+             "source": "marker", "kind": m.get("kind"), "hold": m.get("hold")}
         if m["state"] == "running":
             g = by_label.get(m["label"]) if m["label"] not in used else None
             if g is not None:
@@ -851,12 +855,16 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
         if not holders.get(sl):
             holders[sl] = lab
     total = max([total] + [m["slots"] for m in markers if m.get("slots") is not None] + list(holders))
-    queued = [{"checkout": m["label"], "command": m.get("command"), "since": m["start"],
-               "elapsed": m.get("elapsed")} for m in markers if m["state"] == "waiting"]
+    queued = [dict({"checkout": m["label"], "command": m.get("command"), "since": m["start"],
+                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold") if m.get(k)})
+              for m in markers if m["state"] == "waiting"]
     for w in extra_waiting:
         w = w if isinstance(w, dict) else {"label": w}
         queued.append({"checkout": w["label"], "command": None, "since": None, "elapsed": w.get("elapsed")})
-    return {"total": total, "used": len(holders), "waiting": len(queued),
+    # Merge checks (kind merge) run in the merge slot on Linux, outside the
+    # numbered slots: listed apart, and counted by scripts/pick-machine.sh.
+    merge = [m["label"] for m in markers if m.get("kind") == "merge" and m["state"] == "running"]
+    return {"total": total, "used": len(holders), "waiting": len(queued), "merge": merge,
             "waiting_checkouts": [q["checkout"] for q in queued], "queued": queued,
             "slots": [{"slot": i, "held": i in holders, "holder": holders.get(i)} for i in range(1, total + 1)]}
 

@@ -115,7 +115,7 @@ endif
 
 deps: deps-$(PLATFORM) ## Install everything for this platform (Linux, Windows or macOS)
 
-deps-linux: deps-linux-packages deps-rust deps-appimage ## Linux: system packages (detects Debian/Ubuntu, Fedora, Arch; sudo) + Rust + appimagetool
+deps-linux: deps-linux-packages deps-rust deps-nextest deps-appimage ## Linux: system packages (detects Debian/Ubuntu, Fedora, Arch; sudo) + Rust + cargo-nextest + appimagetool
 
 deps-linux-packages: deps-linux-$(LINUX_FAMILY) ## Linux: only the system packages for this distribution (sudo)
 	@echo "For GPU access without a desktop session (remote/benchmark machines): sudo usermod -aG render,video \$$USER"
@@ -226,6 +226,7 @@ deps-macos: ## macOS: Xcode Command Line Tools + ffmpeg (Homebrew; prints how to
 		echo '  /bin/bash -c "$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'; \
 		echo '  brew install ffmpeg'; fi
 	$(MAKE) deps-rust
+	$(MAKE) deps-nextest
 
 deps-rust: ## Linux/macOS: rustup (if missing) + the pinned toolchain incl. wasm target
 	@command -v rustup >/dev/null 2>&1 || \
@@ -265,6 +266,15 @@ deps-sccache: ## Linux x86_64 / macOS arm64: sccache $(SCCACHE_VERSION) (pinned,
 	tar -xzf "$$tmp/$$name.tar.gz" -C "$$tmp"; \
 	mkdir -p "$(dir $(SCCACHE_BIN))"; install -m 755 "$$tmp/$$name/sccache" "$(SCCACHE_BIN)"; \
 	"$(SCCACHE_BIN)" --version
+
+# cargo-nextest (spec 11.2 *Faster merges*): the test runner of
+# scripts/merge-check.sh's test halves (one process per test, all of them in
+# parallel; doctests still run with cargo test --doc). A dev tool installed
+# with rustup's cargo; `make check` and `cargo test` do not need it, and
+# merge-check.sh falls back to cargo test where it is missing.
+deps-nextest: ## cargo-nextest for scripts/merge-check.sh (cargo install --locked, no sudo; skipped when installed)
+	@if $(CARGO) nextest --version >/dev/null 2>&1; then $(CARGO) nextest --version; \
+	else $(CARGO) install cargo-nextest --locked && $(CARGO) nextest --version; fi
 
 build: ## Debug build of all crates and apps (with voice if clang-21 is installed)
 	$(VOICE_ENV) $(CARGO) build --workspace $(VOICE_FEATURES)
@@ -556,6 +566,12 @@ build-profile: ## Profile clean/no-op/incremental builds on MACHINE (default mar
 	scripts/remote.sh $(or $(MACHINE),marge) fetch test-output/build-profile test-output
 
 check: lint test-unit test-wasm test-web-build ## fmt, clippy, tests, wasm, web build (CI also runs the smoke tests)
+
+merge-check: ## The full check split across the build machines in parallel, from the coordinator (scripts/merge-check.sh; MERGE=1 for a merge agent's check; spec 11.2)
+	scripts/merge-check.sh $(if $(filter 1,$(MERGE)),--merge)
+
+test-merge-check: ## Unit tests of scripts/merge_check.py (the test halves cover the workspace, the plan, the skip rule)
+	python3 scripts/test_merge_check.py
 
 run: ## Start the desktop client (needs a display)
 	$(CARGO) run -p ocw-desktop

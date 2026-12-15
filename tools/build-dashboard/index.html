@@ -433,7 +433,8 @@ function card(m, now) {
     const pips = q.slots.map((s) => `<span class="pip${s.held ? " on" : ""}" title="slot ${s.slot}: ${s.held ? esc(s.holder || "held") : "free"}"></span>`).join("");
     const held = q.slots.filter((s) => s.held).map((s) => `${s.slot}: ${esc(s.holder || "held")}`).join(", ");
     html += `<div class="line"><span class="k">Build slots</span>${pips} ${q.used} of ${q.total} used${held ? ` <span class="muted">(${held})</span>` : ""}` +
-            ` · ${q.waiting ? `<b class="warnt">${q.waiting} waiting</b>` : "0 waiting"}</div>`;
+            ` · ${q.waiting ? `<b class="warnt">${q.waiting} waiting</b>` : "0 waiting"}` +
+            ((q.merge || []).length ? ` · <b>merge check running</b> <span class="muted">(${(q.merge || []).map(esc).join(", ")}; long jobs wait)</span>` : "") + `</div>`;
   }
   const k = m.kiosk;
   if (k) {
@@ -446,7 +447,7 @@ function card(m, now) {
   else {
     html += `<table><thead><tr><th>Running task / process</th><th class="n">#</th><th class="n">Running</th><th class="n">CPU</th><th class="n">Memory</th></tr></thead><tbody>`;
     for (const g of tasks) {
-      const st = `<span class="badge ok">running${g.slot ? " · slot " + esc(g.slot) : ""}</span>`;
+      const st = `<span class="badge ok">running${g.slot ? " · slot " + esc(g.slot) : ""}${g.kind === "merge" ? " · merge check" : g.kind === "long" ? " · long" : ""}</span>`;
       const src = g.source === "process" ? ` <span class="muted" title="processes only, no remote.sh task marker">(no marker)</span>` : "";
       html += `<tr class="grp"><td colspan="2">${esc(g.checkout)} ${st}${src}${descHtml(g)}${g.command ? `<div class="cmd">${esc(g.command)}</div>` : ""}</td>` +
               `<td class="n">${dur(g.elapsed)}</td><td class="n">${cpu(g.cpu)}</td><td class="n">${g.rss ? bytes(g.rss) : ""}</td></tr>`;
@@ -462,7 +463,8 @@ function card(m, now) {
     html += `<table class="queue"><thead><tr><th>#</th><th>Checkout / command</th><th class="n">Waiting</th><th class="n">Since</th></tr></thead><tbody>`;
     queued.forEach((w, i) => {
       const since = w.since ? new Date(w.since * 1000).toLocaleTimeString() : "?";
-      html += `<tr><td class="n">${i + 1}</td><td><b>${esc(w.checkout)}</b>${w.command ? "" : ` <span class="muted">(no marker)</span>`}${descHtml(w)}${w.command ? `<div class="cmd">${esc(w.command)}</div>` : ""}</td>` +
+      const why = w.hold === "merge" ? ` <span class="badge warn" title="a long job does not start while a merge check runs on this machine">waits for the merge check</span>` : w.kind === "merge" ? ` <span class="badge">merge check</span>` : "";
+      html += `<tr><td class="n">${i + 1}</td><td><b>${esc(w.checkout)}</b>${why}${w.command ? "" : ` <span class="muted">(no marker)</span>`}${descHtml(w)}${w.command ? `<div class="cmd">${esc(w.command)}</div>` : ""}</td>` +
               `<td class="n">${dur(w.elapsed)}</td><td class="n">${esc(since)}</td></tr>`;
     });
     html += `</tbody></table>`;
