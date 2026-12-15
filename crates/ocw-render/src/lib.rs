@@ -100,6 +100,7 @@ pub mod unicorn;
 pub mod vegetation;
 pub mod voice;
 pub mod voice_panel;
+pub mod warmup;
 pub mod water;
 // VR (spec §14 Phase 11 / 14I W2): the bike computer on the bars and the
 // controllers as a gamepad; added by an app only when it has a headset
@@ -665,6 +666,8 @@ impl Plugin for OcwRenderPlugins {
             ufo::UfoPlugin,
             // The mountains' shadows from the height field (spec 4.5).
             terrain_shadow::TerrainShadowPlugin,
+            // The pipelines compiled under the start cover (10G).
+            warmup::PipelineWarmupPlugin,
         ));
     }
 }

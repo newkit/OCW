@@ -761,11 +761,15 @@ fn publish_workshop(
     drawn: Option<Res<ocw_render::workshop::WorkshopMarkersDrawn>>,
     cover: Option<Res<ocw_ui::start_cover::StartCover>>,
     session: Option<Res<crate::plugin::Session>>,
+    mut compiled: Local<u64>,
 ) {
     if let Some(c) = &cover {
         // While covered and the first seconds after (the frame trace), with
-        // the rider's distance (the test: no metre before the cover goes).
-        if c.covered() || c.trace_ms.len() < ocw_ui::start_cover::TRACE_FRAMES {
+        // the rider's distance (the test: no metre before the cover goes);
+        // later at each pipeline compiled (10G *Pipelines under the cover*).
+        let now = ocw_render::switches::compiled_total();
+        if c.covered() || c.trace_ms.len() < ocw_ui::start_cover::TRACE_FRAMES || *compiled != now {
+            *compiled = now;
             let mut v: serde_json::Value = serde_json::from_str(&c.json()).unwrap_or_default();
             v["distance_m"] =
                 serde_json::json!(session.as_ref().map(|s| s.0.client.state().distance));

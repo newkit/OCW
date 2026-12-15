@@ -236,6 +236,7 @@ def main():
     seen = 0
     shots = []
     frame_summaries = []
+    cover_raw = "{}"
     try:
         targets = cdp.call("Target.getTargets", session=False)["targetInfos"]
         target = next(t for t in targets if t["type"] == "page")
@@ -313,6 +314,9 @@ def main():
             if now >= a.seconds:
                 break
         shots.append(cdp.screenshot(os.path.join(out, f"{a.label}-end.jpg")))
+        # The pipelines compiled after the start cover went (10G
+        # *Pipelines under the cover*).
+        cover_raw = cdp.eval("window.ocw && window.ocw.startCover ? window.ocw.startCover() : '{}'") or "{}"
         # The first call may return an older record (renewed once a second).
         frames = "{}"
         for _ in range(3):
@@ -345,8 +349,24 @@ def main():
     if not summary_fps.get("frames") and frame_summaries:
         summary_fps = frame_summaries[-1]
     stream_lines = [t[t.index("world streaming:"):] for _, t in lines if "world streaming:" in t]
+    try:
+        cover = json.loads(cover_raw)
+    except ValueError:
+        cover = {}
+    after_open = cover.get("compiled_after_open")
+    pipelines = {
+        "total": cover.get("pipelines_compiled"),
+        "at_cover_off": cover.get("compiled_at_open"),
+        "cover_off_s": cover.get("opened_s"),
+        "cover_why": cover.get("why"),
+        "after_cover": (cover["pipelines_compiled"] - cover["compiled_at_open"])
+        if cover.get("compiled_at_open") is not None and cover.get("pipelines_compiled") is not None else None,
+        "after_cover_list": after_open,
+        "all": cover.get("compiles"),
+    }
     summary = {
         "label": a.label,
+        "pipelines": pipelines,
         "url": re.sub(r"(server|cert-hash)=[^&]*", r"\1=…", url),
         "connected_s": round(times["connected"], 1) if "connected" in times else None,
         "riding_s": round(ride_start, 1) if ride_start is not None else None,

@@ -1,0 +1,480 @@
+//! The pipeline warm-up under the start cover (spec 14 Phase 10, 10G
+//! *Pipelines under the cover*).
+//!
+//! Bevy compiles a render pipeline the first time something with that
+//! material, vertex layout and view is drawn. WebGL 2 compiles on the
+//! page's thread: the user's Firefox log of 2026-12-14 (an older Linux
+//! laptop, the Black Forest north grid) shows about 30 pipelines compiled
+//! during the ride at 1 – 1.8 s each – frozen frames, and the tile
+//! streaming stalled meanwhile. Most were the start's own pipelines (the
+//! cover went after its 8 s while they still came); the rest came with
+//! the first house, the first lake and the far plants of a later tile,
+//! minutes into the ride.
+//!
+//! While [`PipelineWarmup::wanted`] (the app: a ride's start cover is
+//! on), a few small *specimens* stand just in front of the
+//! [`FollowCamera`] – one for each material and vertex layout the world
+//! draws later, [`SPECIMENS`] – so their pipelines compile under the
+//! cover, with the ride's own view (MSAA, fog, shadows, tonemapping). The
+//! warm-up is done ([`PipelineWarmup::done`]) once the scene is ready
+//! ([`PipelineWarmup::scene_ready`]), the specimens were drawn
+//! [`MIN_FRAMES`] frames and no pipeline waited for [`CLEAR_FRAMES`]
+//! frames in a row, at the latest [`MAX_S`] after it began; then the
+//! specimens go. On WebGL 2 a pipeline whose shader and shader defs were
+//! compiled before costs nearly nothing (the GL program is cached), so
+//! the specimens need only the right material and the right *set* of
+//! vertex attributes.
+
+use bevy::prelude::*;
+
+use crate::building_material::HouseMaterial;
+use crate::camera::FollowCamera;
+use crate::package::{MeshArrays, PackageMaterials};
+
+/// The specimens are drawn at least this many frames after the scene is
+/// ready (a new mesh's pipeline is queued a frame or two after it shows).
+pub const MIN_FRAMES: u32 = 8;
+/// … and then the warm-up waits for this many frames in a row with no
+/// pipeline waiting.
+pub const CLEAR_FRAMES: u32 = 3;
+/// The warm-up gives up this long after it began (s): a pipeline that
+/// never compiles must not keep the cover on.
+pub const MAX_S: f32 = 120.0;
+/// How far in front of the camera the specimens stand (m) and their size.
+const AHEAD_M: f32 = 3.0;
+const SIZE_M: f32 = 0.25;
+
+/// The material a specimen is drawn with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SpecimenMaterial {
+    /// The shared house material ([`HouseMaterial`], `building.wesl`).
+    House,
+    /// The water ([`PackageMaterials::water`], `water.wesl`, blended).
+    Water,
+    /// The far view's and far plants' material (`far.wesl`, double-sided).
+    Far,
+    /// The tiles' vertex-coloured standard material (bridges, the props
+    /// without a material of their own).
+    VertexColoured,
+    /// Rain, snow and hail (`precipitation.wesl`).
+    Precipitation,
+    /// The spray behind the wheels on a wet road (`spray.wesl`).
+    Spray,
+}
+
+/// A vertex attribute of a specimen's mesh ([`MeshArrays`]' arrays).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Attr {
+    Normal,
+    /// Vertex colours (as the houses have them: codes in the alpha).
+    Color,
+    Uv0,
+    Uv1,
+}
+
+/// One specimen: a material and the attributes of its mesh (positions
+/// always).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Specimen {
+    pub name: &'static str,
+    pub material: SpecimenMaterial,
+    pub attrs: &'static [Attr],
+}
+
+use Attr::{Color, Normal, Uv0, Uv1};
+
+/// What the world draws that the start may not have shown yet, measured
+/// in headless Chromium on WebGL 2 (Black Forest north grid, 4 minutes
+/// at Low and High, 2026-12-15): the houses, the water and the far plants
+/// with their second coordinates came minutes into the ride; the
+/// vertex-coloured layouts and the weather's particles are drawn by props
+/// and weathers a start may lack.
+pub const SPECIMENS: &[Specimen] = &[
+    Specimen {
+        name: "houses",
+        material: SpecimenMaterial::House,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "water",
+        material: SpecimenMaterial::Water,
+        attrs: &[Normal, Color, Uv0],
+    },
+    Specimen {
+        name: "far view",
+        material: SpecimenMaterial::Far,
+        attrs: &[Normal, Color, Uv0],
+    },
+    Specimen {
+        name: "far plants",
+        material: SpecimenMaterial::Far,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "coloured",
+        material: SpecimenMaterial::VertexColoured,
+        attrs: &[Normal, Color],
+    },
+    Specimen {
+        name: "coloured, mapped",
+        material: SpecimenMaterial::VertexColoured,
+        attrs: &[Normal, Color, Uv0],
+    },
+    Specimen {
+        name: "coloured, coded",
+        material: SpecimenMaterial::VertexColoured,
+        attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "plain",
+        material: SpecimenMaterial::VertexColoured,
+        attrs: &[Normal],
+    },
+    Specimen {
+        name: "plain, mapped",
+        material: SpecimenMaterial::VertexColoured,
+        attrs: &[Normal, Uv0],
+    },
+    Specimen {
+        name: "plain, coded",
+        material: SpecimenMaterial::VertexColoured,
+        attrs: &[Normal, Uv0, Uv1],
+    },
+    Specimen {
+        name: "precipitation",
+        material: SpecimenMaterial::Precipitation,
+        attrs: &[Uv0, Uv1],
+    },
+    Specimen {
+        name: "spray",
+        material: SpecimenMaterial::Spray,
+        attrs: &[Uv0],
+    },
+];
+
+/// The warm-up's state; the app sets [`Self::wanted`] and
+/// [`Self::scene_ready`] (`ocw_ui::start_cover`).
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct PipelineWarmup {
+    /// Warm up now (a ride's start cover is on).
+    pub wanted: bool,
+    /// The ride's scene is there (the rider joined, the world loaded).
+    pub scene_ready: bool,
+    /// The specimens stand (indices into [`SPECIMENS`]).
+    pub shown: Vec<usize>,
+    /// Since the warm-up began (s).
+    pub elapsed_s: f32,
+    /// Frames drawn since the scene was ready, and frames in a row with
+    /// nothing to compile.
+    pub frames: u32,
+    pub clear: u32,
+    /// Pipelines waiting in the last frame.
+    pub pending: usize,
+    /// Pipelines compiled when the warm-up began and when it ended.
+    pub compiled_at_start: Option<u64>,
+    pub compiled_at_end: Option<u64>,
+    /// Done: the specimens are gone, the cover may go.
+    pub done: bool,
+    /// It gave up after [`MAX_S`].
+    pub gave_up: bool,
+}
+
+impl PipelineWarmup {
+    /// The cover waits for the warm-up.
+    pub fn holds(&self) -> bool {
+        self.wanted && !self.done
+    }
+
+    /// One frame of `dt_s` with `pending` pipelines waiting (the pure
+    /// rule). Returns `true` the frame it is done.
+    pub fn step(&mut self, dt_s: f32, pending: usize) -> bool {
+        if self.done || !self.wanted {
+            return false;
+        }
+        self.elapsed_s += dt_s;
+        self.pending = pending;
+        // (No camera, no specimens: nothing to warm up but the scene's own.)
+        if self.scene_ready {
+            self.frames += 1;
+            self.clear = if pending == 0 { self.clear + 1 } else { 0 };
+        } else {
+            self.clear = 0;
+        }
+        if self.frames >= MIN_FRAMES && self.clear >= CLEAR_FRAMES {
+            self.done = true;
+        } else if self.elapsed_s >= MAX_S {
+            self.done = true;
+            self.gave_up = true;
+        }
+        self.done
+    }
+
+    /// The state as JSON (the start cover's, `window.ocw.startCover()`).
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "wanted": self.wanted,
+            "done": self.done,
+            "gave_up": self.gave_up,
+            "specimens": self.shown.iter().map(|i| SPECIMENS[*i].name).collect::<Vec<_>>(),
+            "elapsed_s": self.elapsed_s,
+            "frames": self.frames,
+            "pending": self.pending,
+            "compiled": self.compiled_at_end
+                .zip(self.compiled_at_start)
+                .map(|(e, s)| e.saturating_sub(s)),
+        })
+    }
+}
+
+/// Where the warm-up reads the pipelines waiting: the pipeline cache's
+/// count ([`crate::switches::pipelines_pending`]); tests put in their own.
+#[derive(Resource, Clone, Copy)]
+pub struct PendingProbe(pub fn() -> usize);
+
+impl Default for PendingProbe {
+    fn default() -> Self {
+        Self(crate::switches::pipelines_pending)
+    }
+}
+
+/// A specimen in front of the camera.
+#[derive(Component, Debug)]
+pub struct WarmSpecimen(pub usize);
+
+/// The specimen's mesh: one quad with the arrays [`Specimen::attrs`]
+/// names, through [`MeshArrays::mesh`] as the tiles' meshes (the same
+/// packed formats).
+pub fn specimen_mesh(s: &Specimen) -> Mesh {
+    let has = |a: Attr| s.attrs.contains(&a);
+    let q = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let arrays = MeshArrays {
+        positions: q.iter().map(|[x, y]| [x - 0.5, y - 0.5, 0.0]).collect(),
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        // Alpha 3: a code, as in the houses' colours (kept as floats; a
+        // colour within 0 – 1 would be packed – the same shader defs).
+        colors: if has(Color) {
+            vec![[0.6, 0.6, 0.6, 3.0]; 4]
+        } else {
+            Vec::new()
+        },
+        uvs: if has(Uv0) { q.to_vec() } else { Vec::new() },
+        uvs_b: if has(Uv1) {
+            vec![[1.0, 0.0]; 4]
+        } else {
+            Vec::new()
+        },
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    let mut m = arrays.mesh();
+    if !has(Normal) {
+        m.remove_attribute(Mesh::ATTRIBUTE_NORMAL);
+    }
+    m
+}
+
+pub struct PipelineWarmupPlugin;
+
+impl Plugin for PipelineWarmupPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<PipelineWarmup>()
+            .init_resource::<PendingProbe>()
+            .add_systems(PostUpdate, warm_up.before(TransformSystems::Propagate));
+    }
+}
+
+/// Spawns the specimens in front of the follow camera while wanted (each
+/// once its material is there), steps the rule, removes them when done.
+#[allow(clippy::too_many_arguments)] // a Bevy system
+fn warm_up(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut warm: ResMut<PipelineWarmup>,
+    probe: Res<PendingProbe>,
+    camera: Query<Entity, With<FollowCamera>>,
+    specimens: Query<Entity, With<WarmSpecimen>>,
+    mut meshes: Option<ResMut<Assets<Mesh>>>,
+    house: Option<Res<HouseMaterial>>,
+    package: Option<Res<PackageMaterials>>,
+    mut far: Option<ResMut<Assets<crate::far_terrain::FarMaterial>>>,
+    mut precip: Option<ResMut<Assets<crate::weather::precipitation::PrecipMaterial>>>,
+    mut spray: Option<ResMut<Assets<crate::weather::spray::SprayMaterial>>>,
+) {
+    if !warm.wanted || warm.done {
+        for e in &specimens {
+            commands.entity(e).despawn();
+        }
+        warm.shown.clear();
+        return;
+    }
+    if warm.compiled_at_start.is_none() {
+        warm.compiled_at_start = Some(crate::switches::compiled_total());
+    }
+    if let (Some(cam), Some(meshes)) = (camera.iter().next(), meshes.as_deref_mut()) {
+        let n = SPECIMENS.len() as f32;
+        for (i, s) in SPECIMENS.iter().enumerate() {
+            if warm.shown.contains(&i) {
+                continue;
+            }
+            let mesh = Mesh3d(meshes.add(specimen_mesh(s)));
+            // Side by side across the view, a little below its middle.
+            let x = (i as f32 - 0.5 * (n - 1.0)) * SIZE_M * 1.2;
+            let at = Transform::from_xyz(x, -0.3, -AHEAD_M).with_scale(Vec3::splat(SIZE_M));
+            let tag = (WarmSpecimen(i), at, ChildOf(cam));
+            let spawned = match s.material {
+                SpecimenMaterial::House => house
+                    .as_deref()
+                    .map(|h| commands.spawn((tag, mesh, MeshMaterial3d(h.handle.clone())))),
+                SpecimenMaterial::Water => package
+                    .as_deref()
+                    .map(|p| commands.spawn((tag, mesh, MeshMaterial3d(p.water.clone())))),
+                SpecimenMaterial::VertexColoured => package.as_deref().map(|p| {
+                    commands.spawn((tag, mesh, MeshMaterial3d(p.vertex_coloured.clone())))
+                }),
+                SpecimenMaterial::Far => far.as_deref_mut().map(|a| {
+                    let m = a.add(crate::far_terrain::far_material());
+                    commands.spawn((tag, mesh, MeshMaterial3d(m)))
+                }),
+                SpecimenMaterial::Precipitation => precip.as_deref_mut().map(|a| {
+                    let m =
+                        a.add(crate::weather::precipitation::PrecipMaterial { precip: default() });
+                    commands.spawn((tag, mesh, MeshMaterial3d(m)))
+                }),
+                SpecimenMaterial::Spray => spray.as_deref_mut().map(|a| {
+                    let m = a.add(crate::weather::spray::SprayMaterial { spray: default() });
+                    commands.spawn((tag, mesh, MeshMaterial3d(m)))
+                }),
+            };
+            if spawned.is_some() {
+                warm.shown.push(i);
+            }
+        }
+    }
+    if warm.step(time.delta_secs(), (probe.0)()) {
+        warm.compiled_at_end = Some(crate::switches::compiled_total());
+        let w = &*warm;
+        info!(
+            "pipeline warm-up {} after {:.1} s: {} specimens, {} pipelines compiled meanwhile",
+            if w.gave_up { "gave up" } else { "done" },
+            w.elapsed_s,
+            w.shown.len(),
+            w.compiled_at_end
+                .unwrap_or(0)
+                .saturating_sub(w.compiled_at_start.unwrap_or(0))
+        );
+        for e in &specimens {
+            commands.entity(e).despawn();
+        }
+        warm.shown.clear();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// The rule: nothing before the scene is ready; then [`MIN_FRAMES`] and [`CLEAR_FRAMES`] without anything
+    /// waiting; a waiting pipeline starts the count again; [`MAX_S`] ends
+    /// it anyway.
+    #[test]
+    fn the_warm_up_waits_for_the_scene_and_its_pipelines() {
+        let mut w = PipelineWarmup {
+            wanted: true,
+            ..default()
+        };
+        for _ in 0..100 {
+            assert!(!w.step(0.1, 0), "the scene is not ready yet");
+        }
+        w.scene_ready = true;
+        w.shown = vec![0, 1];
+        // Compiling: one pipeline after the other, 1.5 s each.
+        for _ in 0..20 {
+            assert!(!w.step(1.5, 4));
+        }
+        assert!(w.holds());
+        let n = (0..100).take_while(|_| !w.step(0.016, 0)).count() + 1;
+        assert_eq!(n as u32, CLEAR_FRAMES, "the frames were counted meanwhile");
+        // Without anything waiting: MIN_FRAMES after the scene is ready.
+        let mut quick = PipelineWarmup {
+            wanted: true,
+            scene_ready: true,
+            ..default()
+        };
+        let n = (0..100).take_while(|_| !quick.step(0.016, 0)).count() + 1;
+        assert_eq!(n as u32, MIN_FRAMES);
+        assert!(w.done && !w.gave_up && !w.holds());
+        // Never clear: it gives up.
+        let mut stuck = PipelineWarmup {
+            wanted: true,
+            scene_ready: true,
+            shown: vec![0],
+            ..default()
+        };
+        let mut t = 0.0;
+        while !stuck.step(0.5, 1) {
+            t += 0.5;
+            assert!(t < MAX_S + 1.0);
+        }
+        assert!(stuck.gave_up);
+        // Not wanted (no ride cover): nothing holds.
+        let idle = PipelineWarmup::default();
+        assert!(!idle.holds());
+    }
+
+    pub(crate) fn attr_set(m: &Mesh) -> BTreeSet<String> {
+        m.attributes().map(|(a, _)| format!("{:?}", a.id)).collect()
+    }
+
+    /// The specimens' meshes have the attributes they name, in the tiles'
+    /// formats (positions always; the specimen list's variants differ).
+    #[test]
+    fn the_specimens_have_the_layouts_they_name() {
+        let mut seen = BTreeSet::new();
+        for s in SPECIMENS {
+            let m = specimen_mesh(s);
+            let mut want: BTreeSet<String> = [format!("{:?}", Mesh::ATTRIBUTE_POSITION.id)].into();
+            for a in s.attrs {
+                want.insert(format!(
+                    "{:?}",
+                    match a {
+                        Attr::Normal => Mesh::ATTRIBUTE_NORMAL,
+                        Attr::Color => Mesh::ATTRIBUTE_COLOR,
+                        Attr::Uv0 => Mesh::ATTRIBUTE_UV_0,
+                        Attr::Uv1 => Mesh::ATTRIBUTE_UV_1,
+                    }
+                    .id
+                ));
+            }
+            assert_eq!(attr_set(&m), want, "{}", s.name);
+            assert!(
+                seen.insert((s.material, s.attrs)),
+                "{}: twice the same variant",
+                s.name
+            );
+        }
+    }
+
+    /// The variants the ride compiled late in the measurement of
+    /// 2026-12-15 (headless Chromium, WebGL 2, Black Forest north, 4 min
+    /// at Low and High; `scripts/web-lean-grid.py`): each has a specimen
+    /// of its material with the same vertex attributes – and those are the
+    /// attributes the tiles' own meshes of that kind have.
+    #[test]
+    fn every_variant_the_ride_compiled_late_has_a_specimen() {
+        let has = |m: SpecimenMaterial, attrs: &[Attr]| {
+            SPECIMENS.iter().any(|s| {
+                s.material == m && s.attrs.iter().collect::<BTreeSet<_>>() == attrs.iter().collect()
+            })
+        };
+        // building.wesl: VERTEX_COLORS, VERTEX_UVS_A, VERTEX_UVS_B.
+        assert!(has(SpecimenMaterial::House, &[Normal, Color, Uv0, Uv1]));
+        // water.wesl: VERTEX_COLORS, VERTEX_UVS_A.
+        assert!(has(SpecimenMaterial::Water, &[Normal, Color, Uv0]));
+        // far.wesl: VERTEX_COLORS, VERTEX_UVS_A, VERTEX_UVS_B.
+        assert!(has(SpecimenMaterial::Far, &[Normal, Color, Uv0, Uv1]));
+        // pbr.wesl: VERTEX_COLORS only.
+        assert!(has(SpecimenMaterial::VertexColoured, &[Normal, Color]));
+        // That the tiles' own house and water meshes have these sets:
+        // package::tests::the_warm_up_specimens_have_the_tiles_layouts.
+    }
+}
