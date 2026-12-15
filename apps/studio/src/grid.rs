@@ -727,6 +727,48 @@ fn grown(world: &mut World, s: &GridStream) {
     }
 }
 
+/// Loads every graph block of the zone the part lacks, now (a route of
+/// the grid that runs through blocks the camera has not been near: its
+/// edges are only known by id, not by place); how many were fetched.
+pub fn load_all_blocks(world: &mut World) -> Result<usize, String> {
+    let mut s = world
+        .remove_resource::<GridStream>()
+        .ok_or("no streamed grid is open")?;
+    let missing: Vec<usize> = s
+        .blocks
+        .zone
+        .zone
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            ocw_world::grid::GridBlock::parse(&b.name).is_some_and(|g| !s.part.has(&g))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    info!(
+        "grid {}: loading the zone's other {} graph blocks",
+        s.spec,
+        missing.len()
+    );
+    for &i in &missing {
+        s.asked.insert(i);
+        let got = s.blocks.get(i).map(|(b, _)| b);
+        let _ = s.block_tx.send((i, got));
+    }
+    if join_blocks(&mut s) {
+        grown(world, &s);
+    }
+    let left = s.area.blocks.len() - s.area.loaded;
+    world.insert_resource(s);
+    if left > 0 {
+        return Err(format!(
+            "{left} graph blocks could not be loaded (see the log)"
+        ));
+    }
+    Ok(missing.len())
+}
+
 /// `world.stream`: the grid's streaming state in the console.
 fn status(world: &mut World) -> Result<String, String> {
     world
@@ -814,6 +856,7 @@ pub(crate) mod tests {
             }
         }
         let (a, m, b) = ([100.0, 500.0], [10_000.0, 500.0], [19_900.0, 500.0]);
+        let c = [1500.0, 1500.0];
         let mut pkg = WorldPackage {
             name: "Gridtown".into(),
             origin: (47.2, 9.6),
@@ -821,23 +864,44 @@ pub(crate) mod tests {
             samples,
             tiles,
             graph: Some(Arc::new(RoadGraph {
-                vertices: vec![a, m, b],
+                vertices: vec![a, m, b, c],
                 edges: vec![
                     edge(1, 0, 1, a, m, "West Road"),
                     edge(2, 1, 2, m, b, "East Road"),
+                    edge(3, 0, 3, a, c, "Hill Lane"),
                 ],
                 ..RoadGraph::default()
             })),
-            routes: vec![GraphRoute {
-                name: "Long Road Out".into(),
-                steps: vec![RouteStep::Edge {
-                    id: EdgeId(2),
-                    from_m: 0.0,
-                    to_m: 1500.0,
-                }],
-                is_loop: false,
-                off_road: Default::default(),
-            }],
+            routes: vec![
+                GraphRoute {
+                    name: "Long Road Out".into(),
+                    steps: vec![RouteStep::Edge {
+                        id: EdgeId(2),
+                        from_m: 0.0,
+                        to_m: 1500.0,
+                    }],
+                    is_loop: false,
+                    off_road: Default::default(),
+                },
+                GraphRoute {
+                    // Starts in the middle block, ends in the west one.
+                    name: "Two Blocks West".into(),
+                    steps: vec![
+                        RouteStep::Edge {
+                            id: EdgeId(1),
+                            from_m: 9800.0,
+                            to_m: 0.0,
+                        },
+                        RouteStep::Edge {
+                            id: EdgeId(3),
+                            from_m: 0.0,
+                            to_m: 1000.0,
+                        },
+                    ],
+                    is_loop: false,
+                    off_road: Default::default(),
+                },
+            ],
             region: None,
             time_zone: None,
             landuse: None,
@@ -1082,6 +1146,49 @@ pub(crate) mod tests {
                 .any(|r| r.name == "Long Road Out"),
             "the grid's route"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A grid's route that runs into a block the camera has not been near
+    /// (its edges are known by id only): opening it loads the zone's other
+    /// blocks first, then it opens on the grid's graph.
+    #[test]
+    fn a_route_into_blocks_not_loaded_loads_them_and_opens() {
+        let d = temp("route");
+        let (spec, root_file) = write_grid(&d);
+        let mut app = app(&d, root_file);
+        open(&mut app, &spec);
+        app.update();
+        assert_eq!(app.world().resource::<GridStream>().area.loaded, 1);
+        let i = app
+            .world()
+            .resource::<crate::edit::Studio>()
+            .package
+            .as_ref()
+            .unwrap()
+            .pkg
+            .routes
+            .iter()
+            .position(|r| r.name == "Two Blocks West")
+            .expect("listed: it starts in the loaded block");
+        let msg = crate::edit::apply(
+            app.world_mut(),
+            crate::edit::StudioCommand::Route(crate::routes::RouteCommand::PackageRoute(i)),
+        )
+        .unwrap();
+        assert!(msg.contains("graph blocks loaded for it"), "{msg}");
+        assert_eq!(app.world().resource::<GridStream>().area.loaded, 3);
+        let studio = app.world().resource::<crate::edit::Studio>();
+        let net = studio.routes.net.clone().unwrap();
+        let len = studio
+            .route()
+            .unwrap()
+            .content()
+            .plan(&net)
+            .unwrap()
+            .length_m();
+        assert!(len > 9000.0, "{len}");
+        assert!(row(&app, "Graph blocks").starts_with("3 of 3 loaded"));
         let _ = std::fs::remove_dir_all(&d);
     }
 

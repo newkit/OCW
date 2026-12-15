@@ -737,7 +737,19 @@ pub fn apply(world: &mut World, cmd: StudioCommand) -> Result<String, String> {
                     | crate::routes::RouteCommand::PackageRoute(_)
                     | crate::routes::RouteCommand::Fit
             );
-            let msg = crate::routes::command(&mut world.resource_mut::<Studio>(), c, t)?;
+            let grid_route = matches!(c, crate::routes::RouteCommand::PackageRoute(_))
+                && world.contains_resource::<crate::grid::GridStream>();
+            let msg =
+                match crate::routes::command(&mut world.resource_mut::<Studio>(), c.clone(), t) {
+                    // A streamed grid's route through blocks not loaded yet:
+                    // the zone's other blocks first, then again.
+                    Err(e) if grid_route && e.contains("not in the road graph") => {
+                        let n = crate::grid::load_all_blocks(world)?;
+                        let m = crate::routes::command(&mut world.resource_mut::<Studio>(), c, t)?;
+                        format!("{m} (the zone's other {n} graph blocks loaded for it)")
+                    }
+                    r => r?,
+                };
             if fit {
                 // The map shows the whole route (its view is made now).
                 crate::routes::refresh_view(&mut world.resource_mut::<Studio>());
