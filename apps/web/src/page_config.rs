@@ -27,6 +27,12 @@
 //!   whose configuration has no `server` key takes the built-in public
 //!   server, [`ocw_client::public::PUBLIC_JOIN_INFO`] (the deploy server,
 //!   spec 11.6 Q1; 11.5 *The public server as the default*); `""` is none.
+//! - `routes`: the route library's `routes.json` (spec 2.7 Q1 (a), 10.04):
+//!   an `https://` URL or a path relative to the page (its own origin;
+//!   anything else is refused), `"off"` none. The page option `?routes=`
+//!   wins over it, and a page without the key takes the built-in default
+//!   (the files site; on localhost `routes/routes.json` beside the page):
+//!   [`PageConfig::library_url`].
 //! - `channel` (`dev`, `preview`) and `start` (the start page's rides) are
 //!   the page's own (index.html); the app ignores them and unknown keys.
 //!
@@ -52,6 +58,8 @@ pub struct PageConfig {
     pub server: Option<String>,
     pub voice: Option<String>,
     pub signin: Option<String>,
+    /// The route library's `routes.json` (`off`: none), `None`: the default.
+    pub routes: Option<String>,
 }
 
 impl PageConfig {
@@ -90,13 +98,25 @@ impl PageConfig {
                 other => Ok(other),
             }
         };
+        let routes = match text("routes")? {
+            Some(r) if r.is_empty() => None,
+            Some(r) => Some(routes_url(&r)?),
+            None => None,
+        };
         Ok(Self {
+            routes,
             channel: text("channel")?.unwrap_or_default(),
             worlds,
             server: url("server")?,
             voice: url("voice")?,
             signin: url("signin")?,
         })
+    }
+
+    /// The route library's URL for the page (spec 10.04): `?routes=` first
+    /// (`query`), then this configuration's `routes`, then the default.
+    pub fn library_url(&self, query: Option<&str>, dev_page: bool) -> Option<String> {
+        crate::routes::library_url(query, self.routes.as_deref(), dev_page)
     }
 
     /// Whether this is the public preview's page (`channel: preview`).
@@ -167,6 +187,22 @@ fn off(value: &Option<String>, dev_page: bool) -> bool {
     !dev_page && value.as_deref().is_some_and(str::is_empty)
 }
 
+/// A route library URL: `off`, an `https://` URL or a path relative to
+/// the page (its own origin) – no other scheme, no `//host`.
+fn routes_url(r: &str) -> Result<String, String> {
+    let ok = r == "off"
+        || r.strip_prefix("https://")
+            .is_some_and(|rest| !rest.is_empty())
+        || (!r.contains(':') && !r.starts_with("//"));
+    if ok {
+        Ok(r.to_string())
+    } else {
+        Err(format!(
+            "config.json: routes {r:?} must be an https:// URL or a path relative to the page"
+        ))
+    }
+}
+
 /// A worlds base: a relative path (no scheme, no `//`) or an `https://`
 /// URL, ending in `/`.
 fn worlds_base(w: &str) -> Result<String, String> {
@@ -229,6 +265,53 @@ mod tests {
         assert!(c.signin_off(false).unwrap().contains(HOSTED_NOTE));
         // On localhost nothing is off.
         assert!(c.multiplayer_off(true).is_none() && c.voice_off(true).is_none());
+    }
+
+    #[test]
+    fn routes_key_sets_the_library_and_the_query_wins() {
+        let c = PageConfig::parse(r#"{"routes": "https://test.example/routes.json"}"#).unwrap();
+        assert_eq!(
+            c.library_url(None, false).as_deref(),
+            Some("https://test.example/routes.json")
+        );
+        // The URL parameter wins; `off` there turns the library off.
+        assert_eq!(
+            c.library_url(Some("https://q.example/r.json"), false)
+                .as_deref(),
+            Some("https://q.example/r.json")
+        );
+        assert_eq!(c.library_url(Some("off"), false), None);
+        // Absent: the default (production; beside the page on localhost).
+        let d = PageConfig::parse("{}").unwrap();
+        assert_eq!(
+            d.library_url(None, false).as_deref(),
+            Some(ocw_worldstore::route_library::DEFAULT_ROUTES_URL)
+        );
+        assert_eq!(
+            d.library_url(None, true).as_deref(),
+            Some(crate::routes::DEV_ROUTES)
+        );
+        // The page's own origin: a relative path; an empty value is absent.
+        let r = PageConfig::parse(r#"{"routes": "lib/routes.json"}"#).unwrap();
+        assert_eq!(
+            r.library_url(None, false).as_deref(),
+            Some("lib/routes.json")
+        );
+        assert!(
+            PageConfig::parse(r#"{"routes": ""}"#)
+                .unwrap()
+                .routes
+                .is_none()
+        );
+        // Refused: plain http, other schemes, protocol-relative, not a string.
+        for bad in [
+            r#"{"routes": "http://x.example/routes.json"}"#,
+            r#"{"routes": "ftp://x.example/r"}"#,
+            r#"{"routes": "//x.example/r.json"}"#,
+            r#"{"routes": 3}"#,
+        ] {
+            assert!(PageConfig::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

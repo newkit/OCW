@@ -293,7 +293,7 @@ impl Problem {
                 format!("outside this package: {pts} (another world package is needed)")
             }
             ProblemKind::NotMatched => {
-                format!("the package's roads do not connect the track near {pts}")
+                format!("the roads of this world do not connect the track near {pts}")
             }
         }
     }
