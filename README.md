@@ -4750,6 +4750,12 @@ MACHINE=Win11Builder` (`scripts/install-sccache.ps1`, the MSVC build to
 `%USERPROFILE%\.local\bin`). Installed on marge, the Mac and Win11Builder;
 `remote.sh` uses it whenever it is there.
 
+**Test runner:** `make deps-nextest` (part of `make deps` on Linux and macOS)
+installs `cargo-nextest` with rustup's cargo (`cargo install cargo-nextest
+--locked`); `scripts/merge-check.sh` runs its test halves with it and falls
+back to `cargo test` where it is missing. Installed on marge, leela and the
+Mac (`scripts/remote.sh MACHINE run 'make deps-nextest'`).
+
 **Windows drives:** `make windows-move-toolchain MACHINE=Win11Builder` shows
 what moving `CARGO_HOME`, `RUSTUP_HOME` and the sccache cache from C: to
 `B:\toolchain` would do (sizes on C:); `APPLY=1` moves them

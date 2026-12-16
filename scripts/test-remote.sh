@@ -39,6 +39,37 @@ if [ "$live" -lt $$ ]; then want=yes; else want=no; fi
 marker "$live" waiting 1000
 check "$(older)" $want "same second: the lower PID goes first"
 
+# The merge slot's queue and the long runs held back by a merge check
+# (spec 11.2 *Faster merges*): separate queues, held runs in neither.
+kmarker() { # pid state start extra-json
+  printf '{"v":1,"pid":%s,"state":"%s","slot":null,"start":%s,"since":1,%s}\n' "$1" "$2" "$3" "$4" >"$ocw_d/$1-$3.json"
+}
+rm -f "$ocw_d"/*.json
+ocw_q=
+marker $$ waiting 1000
+kmarker "$live" waiting 900 '"hold":"merge","kind":"long","q":""'
+check "$(older)" no "fifo: an older long run held back by a merge check does not hold up the queue"
+kmarker "$live" waiting 900 '"hold":"","kind":"merge","q":"merge"'
+check "$(older)" no "fifo: an older run waiting for the merge slot is not in the normal queue"
+ocw_q=merge
+check "$(older)" yes "fifo: ... but in the merge slot's queue"
+kmarker "$live" waiting 900 '"hold":"","kind":"normal","q":""'
+check "$(older)" no "fifo: a merge run does not wait behind the normal queue"
+ocw_q=
+mbusy() { if ocw_mbusy; then echo yes; else echo no; fi; }
+rm -f "$ocw_d"/*.json
+marker $$ waiting 1000
+check "$(mbusy)" no "merge busy: no merge run"
+kmarker "$live" running 900 '"kind":"normal","q":""'
+check "$(mbusy)" no "merge busy: a normal run is no merge check"
+kmarker 999999 running 900 '"kind":"merge","q":"merge"'
+check "$(mbusy)" no "merge busy: the marker of a dead merge run is ignored"
+kmarker "$live" running 900 '"kind":"merge","q":"merge"'
+check "$(mbusy)" yes "merge busy: a running merge check"
+kmarker "$live" waiting 900 '"kind":"merge","q":"merge"'
+check "$(mbusy)" yes "merge busy: a waiting merge check too"
+rm -f "$ocw_d"/*.json
+
 # remote-gc.sh: which checkouts lose their target/ – the rule set shared with
 # the dashboard's janitor (tools/build-dashboard/cleanup_rules.py): the rules
 # over made-up listings, the git facts of a scratch repo, the POSIX snippets
@@ -49,7 +80,7 @@ else
   cat "$ocw_d/gc.log"; echo "FAIL gc: cleanup rules"; fail=1
 fi
 rm -f "$ocw_d/gc.log"
-check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 8 "gc: --help lists the thresholds"
+check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 9 "gc: --help lists the thresholds"
 
 # remote.sh's tree copy (v2.63): the snapshot taken at invocation, the
 # content-based rsync without source mtimes, the slot/sync handshake and the
@@ -453,7 +484,7 @@ done
     eval "$(awk -v f="$f" '$0 ~ "^" f "\\(\\) \\{" { p = 1 } p { print } p && /^}/ { exit }' scripts/remote.sh)"
   done
   eval "$(awk '/^read -r -d .. marker_ps/ { p = 1 } p { print } p && /^EOF/ { exit }' scripts/remote.sh)"
-  SSH=(printf '%s\n') target="" repo='B:\src\OCW-x' checkout_dir=OCW-x branch=b slots=1 jobs_env="" build_id=id os=windows priority=normal
+  SSH=(printf '%s\n') target="" repo='B:\src\OCW-x' checkout_dir=OCW-x branch=b slots=1 jobs_env="" build_id=id os=windows priority=normal audio_ps="" run_class=merge
   for mode in default handshake; do
     if [ $mode = handshake ]; then win_sync_ps="[Console]::Out.WriteLine('@@ocw-sync ' + \$PID); \$ocwGo = [Console]::In.ReadLine();"; else win_sync_ps="\$ocwGo = 'go';"; fi
     ps=$(run_windows cargo test)
@@ -461,6 +492,7 @@ done
     check "$(printf '%s' "$ps" | grep -c '@[A-Z][A-Z]*@')/$opens" "0/$closes" "windows wrapper ($mode): placeholders filled, braces balanced"
   done
   check "$(printf '%s' "$ps" | grep -c "ReadLine")" 1 "windows wrapper: the handshake only when asked for"
+  check "$(printf '%s' "$ps" | grep -c "kind = 'merge'")" 1 "windows wrapper: the marker names the run class"
   [ "$fail" = 0 ]
 ) || fail=1
 
@@ -562,6 +594,25 @@ EOF
   R() { OCW_BUILD_LOG=0 OCW_REMOTE_CONFIG=$c OCW_REMOTE_DIR= OCW_REMOTE_TREE=$t/$1 scripts/remote.sh "$2" checkout; }
   check "$(R ocw-server lin)" /home/b/src/ocw-server "tree: the Linux checkout is repo_path's sibling named like the tree"
   check "$(R ocw-server win)" 'D:\src\ocw-server' "tree: the Windows checkout too"
+  # The fixed warm checkouts (OCW_REMOTE_CHECKOUT, OCW_REMOTE_MERGE) and
+  # the run classes.
+  C() { env OCW_BUILD_LOG=0 OCW_REMOTE_CONFIG=$c OCW_REMOTE_DIR= OCW_REMOTE_TREE= OCW_REMOTE_CHECKOUT= OCW_REMOTE_MERGE= OCW_REMOTE_CLASS= "$@"; }
+  check "$(C OCW_REMOTE_CHECKOUT=merge scripts/remote.sh lin checkout)" /home/b/src/OCW-merge "checkout: OCW_REMOTE_CHECKOUT names a fixed checkout"
+  check "$(C OCW_REMOTE_MERGE=1 scripts/remote.sh lin checkout)" /home/b/src/OCW-merge "checkout: a merge run uses REPO-merge"
+  check "$(C OCW_REMOTE_MERGE=1 scripts/remote.sh win checkout)" 'D:\src\OCW-merge' "checkout: on Windows too"
+  check "$(C OCW_REMOTE_MERGE=1 OCW_REMOTE_CHECKOUT=x scripts/remote.sh lin checkout)" /home/b/src/OCW-x "checkout: OCW_REMOTE_CHECKOUT wins over the merge default"
+  check "$(C OCW_REMOTE_MERGE=1 OCW_REMOTE_DIR=/d/e scripts/remote.sh lin checkout)" /d/e "checkout: OCW_REMOTE_DIR wins"
+  for bad in HEAD a/b '..' 'x y'; do
+    out=$(C OCW_REMOTE_CHECKOUT="$bad" scripts/remote.sh lin checkout 2>&1) && rc=0 || rc=$?
+    check "$rc" 2 "checkout: '$bad' is refused"
+  done
+  check "$(C scripts/remote.sh lin class make test-perf)" long "class: a perf run is long"
+  check "$(C scripts/remote.sh lin class 'scripts/render-scenes.sh --only x')" long "class: a scene render is long"
+  check "$(C scripts/remote.sh lin class cargo test --workspace)" normal "class: a test run is normal"
+  check "$(C OCW_REMOTE_CLASS=long scripts/remote.sh lin class cargo test)" long "class: OCW_REMOTE_CLASS sets it"
+  check "$(C OCW_REMOTE_MERGE=1 scripts/remote.sh lin class make test-video)" merge "class: a merge run is merge"
+  out=$(C OCW_REMOTE_CLASS=huge scripts/remote.sh lin class x 2>&1) && rc=0 || rc=$?
+  check "$rc" 2 "class: an unknown class is refused"
   out=$(R missing lin 2>&1) && rc=0 || rc=$?
   check "$rc/$(printf '%s' "$out" | grep -c 'is not a directory')" 1/1 "tree: a missing tree is refused"
 ) || fail=1
@@ -818,7 +869,7 @@ EOS
   check "$(bash -c "$(prio_wrap "$script")")" '{"a":"it'"'"'s"} a$b 2' "wrap: quoting survives (the wrapped script prints the same)"
   machine=winbox os=windows priority=low prio_nice=15
   eval "$(awk '/^read -r -d .. marker_ps/ { p = 1 } p { print } p && /^EOF/ { exit }' scripts/remote.sh)"
-  SSH=(printf '%s\n') target="" repo='B:\src\OCW-x' checkout_dir=OCW-x branch=b slots=1 jobs_env="" build_id=id win_sync_ps="\$ocwGo = 'go';"
+  SSH=(printf '%s\n') target="" repo='B:\src\OCW-x' checkout_dir=OCW-x branch=b slots=1 jobs_env="" build_id=id win_sync_ps="\$ocwGo = 'go';" audio_ps="" run_class=normal
   ps=$(run_windows cargo test)
   check "$(printf '%s' "$ps" | grep -c "^try { (Get-Process -Id \$PID).PriorityClass = 'BelowNormal' } catch {}; \$ocwD = ")" 1 \
     "windows wrapper: BelowNormal set first, so the slot wait and cargo inherit it"

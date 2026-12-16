@@ -453,6 +453,24 @@ class MarkerTest(unittest.TestCase):
         self.assertEqual(d.marker_label({"dir": "scratch", "branch": "x"}, "~/src/OCW"), "scratch")
         self.assertEqual(d.marker_label({"dir": None, "branch": None}, "~/src/OCW"), "other")
 
+    def test_run_class_in_markers_and_queue(self):
+        # spec 11.2 *Faster merges*: kind / hold from remote.sh's markers
+        mm = json.loads(marker(1, 10)); mm.update(kind="merge", q="merge")
+        lw = json.loads(marker(2, 20, "waiting", command="make test-perf")); lw.update(kind="long", hold="merge")
+        nw = json.loads(marker(3, 30, "waiting")); nw.update(kind="bogus", hold="x")
+        ms = [d.parse_marker(json.dumps(x)) for x in (mm, lw, nw)]
+        self.assertEqual([(m["kind"], m["hold"]) for m in ms], [("merge", None), ("long", "merge"), (None, None)])
+        self.assertIsNone(d.parse_marker(marker(4, 40))["kind"])  # older markers: no class
+        live = [dict(m, label=lab, elapsed=5) for m, lab in zip(ms, ("merge", "fix-x", "main"))]
+        q = d.queue_from_markers(live, 2)
+        self.assertEqual(q["merge"], ["merge"])
+        self.assertEqual(q["used"], 0)  # the merge slot is not one of the numbered slots
+        self.assertEqual([(w["checkout"], w.get("hold")) for w in q["queued"]], [("fix-x", "merge"), ("main", None)])
+        tasks = d.merge_tasks(live, [])
+        self.assertEqual(tasks[0]["kind"], "merge")
+        page = (Path(d.__file__).resolve().parent / "index.html").read_text()
+        self.assertIn("waits for the merge check", page)
+
     def test_merge_tasks(self):
         live = [dict(d.parse_marker(marker(1, 10, slot=2)), label="main", elapsed=50),
                 dict(d.parse_marker(marker(2, 20, "waiting", command="cargo build")), label="fix-x", elapsed=40)]

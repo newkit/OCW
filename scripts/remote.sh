@@ -27,7 +27,10 @@
 #                                            and its prefix
 #   scripts/remote.sh MACHINE checkout       print the checkout a run there
 #                                            uses (branch, OCW_REMOTE_DIR,
+#                                            OCW_REMOTE_CHECKOUT, OCW_REMOTE_MERGE,
 #                                            OCW_REMOTE_TREE applied; no ssh)
+#   scripts/remote.sh MACHINE class CMD...   print the run class CMD gets
+#                                            (merge, long or normal; no ssh)
 #
 # Deploy servers (role "deploy" in machines.toml, spec 11.6; the deploy kit
 # is in the private repository, ../ocw-server) never build or test: `run` and `sync` are
@@ -47,6 +50,27 @@
 # machines still get new builds). Its `slots` wins over machines.toml.
 #
 # On a branch other than main the remote checkout is REPO_PATH-BRANCH.
+#
+# Fixed, warm checkouts (spec 11.2 *Faster merges*, decided 2026-12-15):
+# OCW_REMOTE_CHECKOUT=NAME runs in REPO_PATH-NAME whatever the branch is
+# (OCW_REMOTE_DIR still wins), so a checkout that many branches use one
+# after the other keeps its target/ warm. The stale-file list (.ocw-sync/,
+# below) makes the tree there exactly the synced one, whichever branch was
+# synced before. OCW_REMOTE_MERGE=1 marks a merge check (scripts/merge-check.sh):
+# it implies OCW_REMOTE_CHECKOUT=merge (REPO_PATH-merge, one per machine,
+# never cleaned by the janitor or remote-gc.sh), the cargo jobs of the main
+# checkout (all cores; 6 on the Mac; a machine's `jobs` still caps them) and
+# on Linux its own build slot, the merge slot (/tmp/ocw-build-slot-merge.lock,
+# one per machine: merge runs there wait only for each other, never behind
+# the normal slots' queue). On macOS and Windows a merge run takes a normal
+# slot (the Mac is the user's own computer: no extra build there).
+# Run classes (the task marker's "kind"): merge, long or normal.
+# OCW_REMOTE_CLASS=long|normal sets it; by default a command is long when
+# it names a perf, soak, video, bisect, render or multiplayer run
+# (long_re). A long run does not start while a merge check runs or waits on
+# the machine (a live task marker of kind merge): it waits (state waiting,
+# "hold":"merge") and starts when the merge runs are over; it holds no slot
+# meanwhile and does not hold up the normal queue.
 #
 # Files are copied with rsync; config/ (machine config, keys) is never sent.
 # The tree is taken as it is when remote.sh is called (a snapshot), and a
@@ -181,11 +205,25 @@ case "$key" in /*) ;; *) key="$config_dir/${ssh_dir:-ssh}/$key" ;; esac
 # Branches other than main get their own checkout on the machine, so parallel
 # work (e.g. a running benchmark) is not disturbed. OCW_REMOTE_DIR overrides.
 branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
+# The run class (see the top): merge from OCW_REMOTE_MERGE=1, else
+# OCW_REMOTE_CLASS, else decided from the command in `run` (run_class_of).
+run_class=${OCW_REMOTE_CLASS:-}
+case "$run_class" in '' | merge | long | normal) ;; *) echo "remote.sh: OCW_REMOTE_CLASS=$run_class is not merge, long or normal" >&2; exit 2 ;; esac
+[ "${OCW_REMOTE_MERGE:-0}" = 1 ] && run_class=merge
+checkout_name=${OCW_REMOTE_CHECKOUT:-}
+if [ "$run_class" = merge ] && [ -z "$checkout_name" ]; then checkout_name=merge; fi
+if [ -n "$checkout_name" ]; then
+  case "$checkout_name" in
+    HEAD | . | .. | *[!A-Za-z0-9._+-]*) echo "remote.sh: OCW_REMOTE_CHECKOUT=$checkout_name is not a plain checkout name" >&2; exit 2 ;;
+  esac
+fi
 if [ "$deploy_role" = 1 ]; then
   # fetch / put work below its data root; there is no checkout.
   repo=$(field data_root); repo=${repo:-/srv/ocw}; main_repo=$repo
 elif [ -n "${OCW_REMOTE_DIR:-}" ]; then
   repo=$OCW_REMOTE_DIR
+elif [ -n "$checkout_name" ]; then
+  repo="$repo-$checkout_name"
 elif [ "$branch" != "main" ]; then
   repo="$repo-${branch//\//-}"
 fi
@@ -200,7 +238,7 @@ machine_jobs=$(field jobs)
 # `jobs` its main checkout leaves 2 of its 8 cores free (-j 6).
 main_default_jobs=""
 [ "$os" = macos ] && main_default_jobs=6
-if [ "$branch" != "main" ]; then
+if [ "$branch" != "main" ] && [ "$run_class" != merge ]; then
   jobs=${OCW_REMOTE_JOBS-${machine_jobs:-4}}
 else
   jobs=${OCW_REMOTE_JOBS-${machine_jobs:-$main_default_jobs}}
@@ -889,6 +927,16 @@ slot_list=""
 for ((i = 1; i <= slots; i++)); do slot_list+="$i "; done
 checkout_dir=${repo##*[\\/]}
 
+# The run class of CMD (see the top) when neither OCW_REMOTE_MERGE nor
+# OCW_REMOTE_CLASS set it: long for the runs that keep a machine busy for a
+# long time – frame-rate and soak tests, videos and captures, bisects,
+# scene renders, the multiplayer and network-profile tests – else normal.
+long_re='test-perf|test-web-perf|test-soak|perf-baseline|perf_baseline|test-video|--capture|bisect|render-scenes|render_scenes|test-multiplayer|test-net-profiles'
+run_class_of() {
+  [ -n "$run_class" ] && return 0
+  if printf '%s' "$*" | grep -qE -- "$long_re"; then run_class=long; else run_class=normal; fi
+}
+
 # The command for task markers: one line, at most 200 characters.
 short_cmd() {
   local c
@@ -909,7 +957,7 @@ shq() { local q="'" r="'\\''"; printf "'%s'" "${1//"$q"/"$r"}"; }
 read -r -d '' marker_sh <<'EOF' || true
 ocw_d=/tmp/ocw-tasks; mkdir -p $ocw_d 2>/dev/null; ocw_t0=$(date +%s); ocw_f=$ocw_d/$$-$ocw_t0.json;
 for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do p=${g##*/}; ps -p ${p%%-*} >/dev/null 2>&1 || rm -f $g; done;
-ocw_mark() { printf '{"v":1,"pid":%s,"state":"%s","slot":%s,"start":%s,"since":%s,%s}\n' $$ $1 ${2:-null} $ocw_t0 $(date +%s) "$ocw_meta" >$ocw_f.tmp 2>/dev/null && mv -f $ocw_f.tmp $ocw_f; };
+ocw_hold=; ocw_mark() { printf '{"v":1,"pid":%s,"state":"%s","slot":%s,"start":%s,"since":%s,"hold":"%s",%s}\n' $$ $1 ${2:-null} $ocw_t0 $(date +%s) "$ocw_hold" "$ocw_meta" >$ocw_f.tmp 2>/dev/null && mv -f $ocw_f.tmp $ocw_f; };
 ocw_ld=; trap 'rm -f $ocw_f $ocw_f.tmp; [ -n "$ocw_ld" ] && [ "$(cat $ocw_ld/pid 2>/dev/null)" = "$$" ] && rm -rf $ocw_ld; :' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM;
 EOF
 
@@ -922,7 +970,7 @@ read -r -d '' marker_ps <<'EOF' || true
 $ocwD = Join-Path $env:TEMP 'ocw-tasks'; [void](New-Item -ItemType Directory -Force -Path $ocwD);
 $ocwT0 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $ocwF = Join-Path $ocwD ('' + $PID + '-' + $ocwT0 + '.json');
 Get-ChildItem -LiteralPath $ocwD -Filter '*.json' | ForEach-Object { if (-not (Get-Process -Id ($_.BaseName -split '-')[0] -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } };
-function ocwMark($st, $sl) { $m = [ordered]@{ v = 1; pid = $PID; state = $st; slot = $sl; start = $ocwT0; since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); slots = @SLOTS@; checkout = @CHECKOUT@; branch = @BRANCH@; command = @CMD@; os = 'windows' }; [IO.File]::WriteAllText($ocwF + '.tmp', ($m | ConvertTo-Json -Compress)); Move-Item -Force -LiteralPath ($ocwF + '.tmp') -Destination $ocwF };
+function ocwMark($st, $sl) { $m = [ordered]@{ v = 1; pid = $PID; state = $st; slot = $sl; start = $ocwT0; since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); slots = @SLOTS@; checkout = @CHECKOUT@; branch = @BRANCH@; command = @CMD@; kind = @KIND@; os = 'windows' }; [IO.File]::WriteAllText($ocwF + '.tmp', ($m | ConvertTo-Json -Compress)); Move-Item -Force -LiteralPath ($ocwF + '.tmp') -Destination $ocwF };
 $ocwRc = 0; $ocwLock = $null; $ocwSlot = $null; $ocwWarn = $false;
 try {
 if (@SLOTS@ -gt 0) { while (-not $ocwLock) { foreach ($s in 1..@SLOTS@) { try { $ocwLock = [IO.File]::Open((Join-Path $ocwD ('slot-' + $s + '.lock')), 'OpenOrCreate', 'ReadWrite', 'None'); $ocwSlot = $s; break } catch {} }; if (-not $ocwLock) { if (-not $ocwWarn) { ocwMark 'waiting' $null; [Console]::Error.WriteLine('remote.sh: waiting for a free build slot'); $ocwWarn = $true }; Start-Sleep -Milliseconds 1000 } }; if ($ocwWarn) { [Console]::Error.WriteLine('remote.sh: got build slot ' + $ocwSlot + ' after ' + ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $ocwT0) + ' s') } };
@@ -942,12 +990,21 @@ ocw_free() { exec 9>&-; };
 EOF
 
 # First come, first served: `ocw_older` is true while a live run that
-# started earlier (or in the same second with a lower PID) is waiting.
+# started earlier (or in the same second with a lower PID) is waiting – in
+# the same queue: the merge slot's queue ("q":"merge", ocw_q=merge) and the
+# normal slots' queue are separate, and a long run held back by a merge
+# check ("hold":"merge") is in neither. `ocw_mbusy` is true while a live
+# run of kind merge (running or waiting) has a marker on the machine.
 read -r -d '' slot_fifo <<'EOF' || true
 ocw_older() { for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
 grep -q '"state":"waiting"' $g 2>/dev/null || continue;
+grep -q '"hold":"merge"' $g 2>/dev/null && continue;
+if grep -q '"q":"merge"' $g 2>/dev/null; then [ "${ocw_q:-}" = merge ] || continue; else [ "${ocw_q:-}" = merge ] && continue; fi;
 ocw_gs=$(sed -n 's/.*"start":\([0-9]*\).*/\1/p' $g); ocw_gp=${g##*/}; ocw_gp=${ocw_gp%%-*}; [ -n "$ocw_gs" ] || continue;
 if [ $ocw_gs -lt $ocw_t0 ] || { [ $ocw_gs -eq $ocw_t0 ] && [ $ocw_gp -lt $$ ]; }; then ps -p $ocw_gp >/dev/null 2>&1 && return 0; fi;
+done; return 1; };
+ocw_mbusy() { for g in $(find $ocw_d/ -name '*.json' 2>/dev/null); do [ "$g" = "$ocw_f" ] && continue;
+grep -q '"kind":"merge"' $g 2>/dev/null || continue; ocw_gp=${g##*/}; ps -p ${ocw_gp%%-*} >/dev/null 2>&1 && return 0;
 done; return 1; };
 EOF
 
@@ -990,6 +1047,7 @@ run_windows() {
   ps=${ps//@CHECKOUT@/"$(psq "$checkout_dir")"}
   ps=${ps//@BRANCH@/"$(psq "$branch")"}
   ps=${ps//@CMD@/"$(psq "$(short_cmd "$@")")"}
+  ps=${ps//@KIND@/"$(psq "$run_class")"}
   ps=${ps//@SLOTS@/"$slots"}
   ps=${ps//@SYNC@/"${win_sync_ps:-\$ocwGo = 'go';}"}
   ps=${ps//@RUN@/"$run"}
@@ -1061,6 +1119,7 @@ case "$action" in
     echo "$machine is enabled for building" ;;
   slots) echo "$slots" ;;
   checkout) echo "$repo" ;;
+  class) run_class_of "$@"; echo "$run_class" ;;
   priority)
     # The build priority a `run` applies here, and how (see prio_wrap).
     prio_check
@@ -1068,6 +1127,7 @@ case "$action" in
     echo "$priority (source: $prio_source)${how:+: $how}" ;;
   run)
     refuse_disabled
+    run_class_of "$@"
     prio_check
     log_start
     # The tree as it is now (see snapshot_tree); synced once the run has its
@@ -1100,7 +1160,12 @@ case "$action" in
       exit "$status"
     fi
     slot_guard=""
-    if [ "$slots" -gt 0 ]; then
+    # A merge run on Linux takes the merge slot instead of a normal one (see
+    # the top); a long run waits while a merge check is on the machine.
+    slot_q=""; long_sh=""
+    if [ "$run_class" = merge ] && [ "$os" = linux ]; then slot_list="merge"; slot_q=merge; fi
+    if [ "$run_class" = long ]; then long_sh="ocw_long=1; "; fi
+    if [ "$slots" -gt 0 ] || [ -n "$slot_q" ] || [ -n "$long_sh" ]; then
       # Shell functions (joined into one line): `ocw_take N` tries to take
       # slot N; `ocw_slot` tries all slots once a second until one is free.
       if [ "$os" = macos ]; then
@@ -1112,9 +1177,15 @@ case "$action" in
       # shell's parent sshd ended) gives up instead of running later. A run
       # that waited prints "remote.sh: got build slot N after S s" (the
       # build log's wait_s).
-      slot_guard="$take ${slot_fifo//$'\n'/ } ocw_slot() { ocw_w=; ocw_pp=\$PPID; while :; do if [ -z \"\$ocw_w\" ] || ! ocw_older; then for s in $slot_list; do ocw_take \$s && { ocw_n=\$s; [ -n \"\$ocw_w\" ] && echo \"remote.sh: got build slot \$s after \$((\$(date +%s) - ocw_t0)) s\" >&2; return 0; }; done; fi; ocw_free; if [ -z \"\$ocw_w\" ]; then ocw_w=1; ocw_mark waiting; echo 'remote.sh: waiting for a free build slot' >&2; fi; sleep 1; ps -p \$ocw_pp >/dev/null 2>&1 || exit 129; done; }; ocw_slot; "
+      # A long run held back by a merge check: "hold":"merge" in its marker
+      # while it waits for that (ocw_h), then back in the normal queue. With
+      # slots = 0 (no limit) only that wait applies. The merge slot is
+      # recorded as slot null in the marker (kind merge says which).
+      slot_take_sh="for s in $slot_list; do ocw_take \$s && { ocw_n=\$s; [ -n \"\$ocw_w\" ] && echo \"remote.sh: got build slot \$s after \$((\$(date +%s) - ocw_t0)) s\" >&2; return 0; }; done; ocw_free; "
+      [ "$slots" -gt 0 ] || [ -n "$slot_q" ] || slot_take_sh="return 0; "
+      slot_guard="$take ${slot_fifo//$'\n'/ } ocw_q=$slot_q; ${long_sh}ocw_slot() { ocw_w=; ocw_h=; ocw_pp=\$PPID; while :; do if [ -n \"\${ocw_long:-}\" ] && ocw_mbusy; then if [ -z \"\$ocw_h\" ]; then ocw_h=1; ocw_w=1; ocw_hold=merge; ocw_mark waiting; echo 'remote.sh: a merge check runs on this machine: this long job waits until it is over' >&2; fi; else if [ -n \"\$ocw_h\" ]; then ocw_h=; ocw_hold=; ocw_mark waiting; echo \"remote.sh: the merge check is over after \$((\$(date +%s) - ocw_t0)) s\" >&2; fi; if [ -z \"\$ocw_w\" ] || ! ocw_older; then $slot_take_sh fi; if [ -z \"\$ocw_w\" ]; then ocw_w=1; ocw_mark waiting; echo 'remote.sh: waiting for a free build slot' >&2; fi; fi; sleep 1; ps -p \$ocw_pp >/dev/null 2>&1 || exit 129; done; }; ocw_slot; [ \"\$ocw_n\" = merge ] && ocw_n=null; "
     fi
-    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),\"os\":\"$os\""
+    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),\"kind\":\"$run_class\",\"q\":\"$slot_q\",\"os\":\"$os\""
     marker="ocw_meta=$(shq "$meta"); ${marker_sh//$'\n'/ } "
     # After the slot: the handshake (@@ocw-sync, see with_sync), then the
     # command; .ocw-last-run tells the janitor when the checkout was used.
