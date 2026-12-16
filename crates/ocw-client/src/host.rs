@@ -17,6 +17,10 @@
 
 use crate::menu::pages::{Activate, Page, Row};
 
+/// The route page's row that imports a GPX file (spec 2.7 *GPX routes for
+/// hosted rides*).
+pub const IMPORT_GPX_ROW: &str = "Import GPX ...";
+
 /// Bots on a hosted ride, at most.
 pub const MAX_BOTS: u32 = 20;
 /// The time machine's presets (`time preset NAME`, `ocw_sky::machine`).
@@ -107,6 +111,19 @@ pub enum HostWeather {
     Preset(String),
 }
 
+/// A route imported from a GPX file for the hosted ride (spec 2.7 *GPX
+/// routes for hosted rides*, stage 2): saved as the host's route file,
+/// shared with the riders who join as its full text (G1 (b)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedRoute {
+    /// The world it was matched on (index into the world list).
+    pub world: usize,
+    /// For people (the route's name).
+    pub name: String,
+    /// The saved route file (what `ride.switch --route` takes).
+    pub file: String,
+}
+
 /// What will be hosted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostPlan {
@@ -131,6 +148,9 @@ pub struct HostPlan {
     /// with it (setting `host.voice`, spec §7.1.7 Q15: on by default);
     /// off, the ride has no voice, like `ocw-server --voice off`.
     pub voice: bool,
+    /// A route imported from a GPX file (*Import GPX …*): listed on the
+    /// route page of its world; chosen, `route` is its file.
+    pub imported: Option<ImportedRoute>,
 }
 
 impl Default for HostPlan {
@@ -147,6 +167,7 @@ impl Default for HostPlan {
             sign_in: false,
             upnp: true,
             voice: true,
+            imported: None,
         }
     }
 }
@@ -164,7 +185,29 @@ impl HostPlan {
 
     /// The route (or free ride) for people.
     pub fn route_label(&self) -> String {
+        if let Some(i) = self.imported_chosen() {
+            return i.name.clone();
+        }
         self.route.clone().unwrap_or_else(|| "free ride".to_owned())
+    }
+
+    /// The imported route, when it is the one chosen.
+    pub fn imported_chosen(&self) -> Option<&ImportedRoute> {
+        self.imported
+            .as_ref()
+            .filter(|i| i.world == self.world && self.route.as_deref() == Some(i.file.as_str()))
+    }
+
+    /// Chooses a route imported from a GPX file on world `world` (spec
+    /// 2.7 *GPX routes for hosted rides*): `file` is the saved route file.
+    pub fn set_imported(&mut self, world: usize, name: &str, file: &str) {
+        self.world = world;
+        self.route = Some(file.to_owned());
+        self.imported = Some(ImportedRoute {
+            world,
+            name: name.to_owned(),
+            file: file.to_owned(),
+        });
     }
 
     pub fn time_label(&self) -> String {
@@ -236,6 +279,13 @@ impl HostPlan {
                         return Err(format!("{} has no road graph for a free ride", w.label));
                     }
                     self.route = None;
+                } else if let Some(i) = self
+                    .imported
+                    .as_ref()
+                    .filter(|i| i.world == self.world && i.name.eq_ignore_ascii_case(&value))
+                {
+                    // The route imported from a GPX (by its name).
+                    self.route = Some(i.file.clone());
                 } else {
                     let r = w
                         .routes
@@ -460,6 +510,37 @@ pub fn rows(page: Page, plan: &HostPlan, worlds: &[HostWorld], sign_in: bool) ->
                     right: None,
                     confirm: Some(Activate::RunOpen(
                         "host.plan route free".into(),
+                        Page::HostTime,
+                    )),
+                });
+            }
+            // A GPX of the host's own, matched onto the grid (spec 2.7
+            // *GPX routes for hosted rides*): the file dialog, then the
+            // preview page.
+            if w.spec.is_some() {
+                out.push(Row {
+                    label: IMPORT_GPX_ROW.into(),
+                    value: None,
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::RunOpen("host.gpx pick".into(), Page::HostGpx)),
+                });
+            }
+            if let Some(i) = plan.imported.as_ref().filter(|i| i.world == plan.world) {
+                out.push(Row {
+                    label: short(&i.name, 26),
+                    value: Some(
+                        if plan.imported_chosen().is_some() {
+                            "chosen, your GPX"
+                        } else {
+                            "your GPX"
+                        }
+                        .to_owned(),
+                    ),
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::RunOpen(
+                        format!("host.plan route \"{}\"", i.name.replace('"', "")),
                         Page::HostTime,
                     )),
                 });
@@ -801,10 +882,28 @@ mod tests {
         let r = rows(Page::HostRoute, &p, &w, false);
         assert_eq!(
             r.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
-            ["Free ride", "Up the Hill", "Lake Loop"]
+            ["Free ride", "Import GPX ...", "Up the Hill", "Lake Loop"]
+        );
+        // A route imported from a GPX (spec 2.7 stage 2): listed, chosen
+        // by its file, named by its name; the world's route chosen again.
+        p.set_imported(1, "Ada's bow", "/r/Ada_s_bow.ocw-graph-route");
+        assert_eq!(p.route_label(), "Ada's bow");
+        let r = rows(Page::HostRoute, &p, &w, false);
+        assert_eq!(r[2].label, "Ada's bow");
+        assert_eq!(r[2].value.as_deref(), Some("chosen, your GPX"));
+        assert_eq!(
+            r[1].confirm,
+            Some(Activate::RunOpen("host.gpx pick".into(), Page::HostGpx))
         );
         run(&mut p, "route lake loop").unwrap();
         assert_eq!(p.route.as_deref(), Some("Lake Loop"));
+        assert_eq!(
+            rows(Page::HostRoute, &p, &w, false)[2].value.as_deref(),
+            Some("your GPX")
+        );
+        run(&mut p, "route ada's bow").unwrap();
+        assert_eq!(p.route.as_deref(), Some("/r/Ada_s_bow.ocw-graph-route"));
+        run(&mut p, "route lake loop").unwrap();
         assert!(
             run(&mut p, "route Nowhere")
                 .unwrap_err()
@@ -1084,7 +1183,7 @@ mod tests {
                 .iter()
                 .map(|r| r.label.as_str())
                 .collect::<Vec<_>>(),
-            ["Free ride", "Up the Hill", "Lake Loop"]
+            ["Free ride", "Import GPX ...", "Up the Hill", "Lake Loop"]
         );
         p.apply(&["route", "lake", "loop"], &w).unwrap();
         assert_eq!(p.route.as_deref(), Some("Lake Loop"));

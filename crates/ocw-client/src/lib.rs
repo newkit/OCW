@@ -59,6 +59,7 @@ pub mod files;
 pub mod globe;
 pub mod god_state;
 pub mod gps;
+pub mod gpx_host;
 pub mod history;
 pub mod host;
 pub mod input;

@@ -311,6 +311,13 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             // Hosting a ride on a library route (spec 2.7 Q2 (a)): the
             // riders who join get its edge list with the Welcome.
             sent_route: crate::ride::library::hosted_route(&args, &course),
+            // A route file of the host's – one imported from a GPX (spec
+            // 2.7 *GPX routes for hosted rides*, G1 (b)): the riders who
+            // join get its full text, off-road steps included.
+            shared_route_text: args
+                .route
+                .as_deref()
+                .and_then(ocw_server::shared_route_file_text),
             // A streamed grid world (spec 4.7.4): every Welcome names its
             // version, so the riders who join stream the same one.
             world_grid: world

@@ -312,6 +312,99 @@ pub fn picker_commands(os: Os, title: &str) -> Vec<OpenCmd> {
     }
 }
 
+/// The system's file pickers for a GPX file (Host a ride → *Import GPX
+/// …*, spec 2.7), in order; each prints the chosen file, nothing when
+/// cancelled.
+pub fn gpx_picker_commands(os: Os, title: &str) -> Vec<OpenCmd> {
+    let home = dirs::home_dir()
+        .map(|h| h.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".into());
+    match os {
+        Os::Linux => vec![
+            OpenCmd {
+                program: "zenity",
+                args: vec![
+                    "--file-selection".into(),
+                    format!("--title={title}"),
+                    "--file-filter=GPX files | *.gpx *.GPX".into(),
+                    "--file-filter=All files | *".into(),
+                ],
+                raw: false,
+            },
+            OpenCmd {
+                program: "kdialog",
+                args: vec![
+                    "--getopenfilename".into(),
+                    home,
+                    "GPX files (*.gpx *.GPX)".into(),
+                    "--title".into(),
+                    title.into(),
+                ],
+                raw: false,
+            },
+        ],
+        Os::Windows => vec![OpenCmd {
+            program: "powershell",
+            args: vec![
+                "-NoProfile".into(),
+                "-Command".into(),
+                format!(
+                    "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Title = '{}'; $d.Filter = 'GPX files (*.gpx)|*.gpx|All files (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}",
+                    title.replace('\'', "''")
+                ),
+            ],
+            raw: false,
+        }],
+        Os::Mac => vec![OpenCmd {
+            program: "osascript",
+            args: vec![
+                "-e".into(),
+                format!(
+                    "POSIX path of (choose file with prompt \"{}\")",
+                    title.replace('"', "'")
+                ),
+            ],
+            raw: false,
+        }],
+    }
+}
+
+/// Runs the first picker of `cmds` that starts on a thread and hands its
+/// answer (the path printed, `None`: cancelled) to `done`; `Err` when none
+/// starts (the caller opens the console instead).
+pub fn run_picker(
+    cmds: Vec<OpenCmd>,
+    done: impl FnOnce(Result<Option<String>, String>) + Send + 'static,
+) -> Result<(), String> {
+    // Is any picker there? (a quick start of each, in order)
+    let first = cmds
+        .iter()
+        .position(|c| {
+            std::process::Command::new(c.program)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .stdin(std::process::Stdio::null())
+                .status()
+                .is_ok()
+        })
+        .ok_or("no file picker on this system")?;
+    let cmd = cmds[first].clone();
+    std::thread::Builder::new()
+        .name("ocw-file-picker".into())
+        .spawn(move || {
+            let r = std::process::Command::new(cmd.program)
+                .args(&cmd.args)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map(|o| picked(&String::from_utf8_lossy(&o.stdout)))
+                .map_err(|e| format!("{}: {e}", cmd.program));
+            done(r);
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// The folder a picker printed (`None`: cancelled).
 pub fn picked(output: &str) -> Option<String> {
     let s = output.lines().map(str::trim).find(|l| !l.is_empty())?;
@@ -332,33 +425,9 @@ fn pick_folder(world: &mut World, setting: &str, title: &str) -> Result<(), Stri
     let cmds = picker_commands(Os::current(), title);
     let out = world.get_resource_or_insert_with(Picked::default).0.clone();
     let setting = setting.to_string();
-    // Is any picker there? (a quick start of each, in order)
-    let first = cmds
-        .iter()
-        .position(|c| {
-            std::process::Command::new(c.program)
-                .arg("--version")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .stdin(std::process::Stdio::null())
-                .status()
-                .is_ok()
-        })
-        .ok_or("no folder picker on this system")?;
-    let cmd = cmds[first].clone();
-    std::thread::Builder::new()
-        .name("ocw-folder-picker".into())
-        .spawn(move || {
-            let r = std::process::Command::new(cmd.program)
-                .args(&cmd.args)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .map(|o| picked(&String::from_utf8_lossy(&o.stdout)))
-                .map_err(|e| format!("{}: {e}", cmd.program));
-            out.lock().expect("not poisoned").push((setting, r));
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    run_picker(cmds, move |r| {
+        out.lock().expect("not poisoned").push((setting, r));
+    })
 }
 
 /// `… choose`: the folder picker, or the console to type the path.
@@ -529,5 +598,24 @@ mod tests {
             picked("C:\\Users\\Ada\\Rides\r\n"),
             Some("C:\\Users\\Ada\\Rides".into())
         );
+    }
+
+    /// Host a ride → *Import GPX …* (spec 2.7): a file picker for GPX
+    /// files on each system.
+    #[test]
+    fn the_gpx_file_pickers_per_system() {
+        let l = gpx_picker_commands(Os::Linux, "Import GPX");
+        assert_eq!(l[0].program, "zenity");
+        assert!(l[0].args.contains(&"--file-selection".to_string()));
+        assert!(!l[0].args.contains(&"--directory".to_string()));
+        assert!(l[0].args.iter().any(|a| a.contains("*.gpx")));
+        assert_eq!(l[1].program, "kdialog");
+        assert_eq!(l[1].args[0], "--getopenfilename");
+        let w = gpx_picker_commands(Os::Windows, "Bea's GPX");
+        assert!(w[0].args[2].contains("OpenFileDialog"));
+        assert!(w[0].args[2].contains("*.gpx"));
+        assert!(w[0].args[2].contains("Bea''s GPX"), "quoted");
+        let m = gpx_picker_commands(Os::Mac, "x");
+        assert!(m[0].args[1].starts_with("POSIX path of (choose file"));
     }
 }

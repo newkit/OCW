@@ -476,9 +476,34 @@ pub struct GpxImport {
     /// The matched route as latitude / longitude, every ~25 m (the
     /// preview map).
     pub preview: Vec<(f64, f64)>,
+    /// For each point of [`Self::preview`]: on an off-road part (the
+    /// preview draws those in another colour).
+    pub preview_offroad: Vec<bool>,
 }
 
 impl GpxImport {
+    /// Gives the route another name (the preview's *Name*, `--name`): the
+    /// name and the route text's `name` line.
+    pub fn rename(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        self.name = name.to_string();
+        self.route_text = rename_route_text(&self.route_text, name);
+        self.matched.text = self.route_text.clone();
+    }
+
+    /// Length of the off-road parts of the route as matched (m).
+    pub fn off_road_m(&self) -> f64 {
+        self.matched.off_road_length_m
+    }
+
+    /// The route's off-road parts (its `track` steps, G1 (b)).
+    pub fn off_road_parts(&self) -> usize {
+        self.matched.report.plan.tracks.len()
+    }
+
     /// Length of the route (m).
     pub fn length_m(&self) -> f64 {
         self.matched.route_length_m
@@ -560,11 +585,11 @@ pub fn import_on_network(
     matched.report.plan = plan;
     let plan = &matched.report.plan;
     let climb_m = plan.elevation_gain_m(view.net);
-    let preview = plan
-        .points(view.net, 25.0)
+    let (preview, preview_offroad) = plan
+        .points_marked(view.net, 25.0)
         .into_iter()
-        .map(|p| view.projection.unproject(p))
-        .collect();
+        .map(|(p, off)| (view.projection.unproject(p), off))
+        .unzip();
     Ok(GpxImport {
         name: prep.name.clone(),
         kept_gpx: prep.kept_gpx.clone(),
@@ -575,6 +600,64 @@ pub fn import_on_network(
         trimmed,
         climb_m,
         preview,
+        preview_offroad,
+    })
+}
+
+/// `route_text` (an `ocw-graph-route 1` text) with its `name` line set to
+/// `name` (added after the first line when it has none).
+pub fn rename_route_text(route_text: &str, name: &str) -> String {
+    let line = format!("name {}", name.replace('\n', " ").trim());
+    let mut done = false;
+    let mut out = String::with_capacity(route_text.len() + line.len());
+    for (i, l) in route_text.lines().enumerate() {
+        if !done && l.starts_with("name ") {
+            out.push_str(&line);
+            done = true;
+        } else {
+            out.push_str(l);
+        }
+        out.push('\n');
+        if i == 0 && !done && !route_text.lines().any(|l| l.starts_with("name ")) {
+            out.push_str(&line);
+            out.push('\n');
+            done = true;
+        }
+    }
+    out
+}
+
+/// What a hosted ride shares of an imported route (G1 (b), G5 (b)): the
+/// route text with its `track` steps and its world line, without the line
+/// naming the kept GPX – the riders who join do not get the GPX (G3), so a
+/// joiner's saved copy is never matched again from a file it lacks.
+pub fn shared_route_text(route_text: &str) -> String {
+    route_text
+        .lines()
+        .filter(|l| !l.starts_with(ORIGIN_GPX))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// The world an imported route was matched on (its `# gpx-world` line:
+/// id, version, graph fingerprint), also in a shared copy without the
+/// kept GPX's line ([`shared_route_text`]).
+pub fn origin_world(route_text: &str) -> Option<(String, String, u64)> {
+    route_text.lines().find_map(|l| {
+        let w = l.strip_prefix(ORIGIN_WORLD)?;
+        let v: Vec<&str> = w.split_whitespace().collect();
+        let [id, version, fp] = v[..] else {
+            return None;
+        };
+        Some((
+            id.replace('_', " "),
+            if version == "-" {
+                String::new()
+            } else {
+                version.to_string()
+            },
+            u64::from_str_radix(fp, 16).ok()?,
+        ))
     })
 }
 

@@ -29,6 +29,7 @@
 
 pub mod catalog;
 pub mod choice;
+pub mod gpx_host;
 pub mod host;
 pub mod join;
 pub mod library;
@@ -197,6 +198,21 @@ pub fn system_data_dir() -> Option<PathBuf> {
 pub fn routes_dir() -> Option<PathBuf> {
     Some(ocw_worldstore::home::UserDirs::resolve()?.routes)
 }
+
+/// The user's routes folder for this app: [`RoutesDirFor`] when set (tests:
+/// a scratch folder), else [`routes_dir`].
+pub fn user_routes_dir(world: &World) -> Option<PathBuf> {
+    match world.get_resource::<RoutesDirFor>() {
+        Some(d) => Some(d.0.clone()),
+        None => routes_dir(),
+    }
+}
+
+/// Another routes folder than the OCW folder's (tests: a scratch folder;
+/// the GPX import of Host a ride, the joined routes and *Save this route*
+/// use it).
+#[derive(Resource, Debug, Clone)]
+pub struct RoutesDirFor(pub PathBuf);
 
 /// Directories searched for world package files: next to the app (the
 /// kiosk installs one there), `data/` and `data/pilot/` of the working
@@ -480,6 +496,8 @@ pub fn refresh_catalog(world: &mut World) {
             .get_resource::<crate::workout::Workouts>()
             .and_then(|w| w.0.now()),
         here,
+        // The shared ride's route, to save (spec 2.7 G5 (b)).
+        shared_route: gpx_host::shared_route_row(world),
         ..Catalog::default()
     };
     if let Some(dir) = &rides_dir {
@@ -491,7 +509,7 @@ pub fn refresh_catalog(world: &mut World) {
         if let Some(w) = &cur.world {
             // Its routes come with the world; the user's from the folder
             // next to the package and the data directory (spec 16H Q19).
-            let data = routes_dir();
+            let data = user_routes_dir(world);
             let dirs = catalog::route_dirs(w.file.as_deref(), data.as_deref());
             // A route imported from a GPX on an older version of this
             // world is matched again from its GPX (spec 2.7, G6).
@@ -559,6 +577,7 @@ impl Plugin for RidePlugin {
         join::build(app);
         public::build(app);
         host::build(app);
+        gpx_host::build(app);
         library::build(app);
     }
 }
@@ -1288,7 +1307,7 @@ pub fn import_gpx(
 /// rides*): `explicit` (`--grid`) alone; else, on a streamed grid ride or
 /// without any world loaded, the grid ridden now, then those kept on this
 /// device and those of `--streamed-world`; `None` on a world package.
-fn grid_import_specs(world: &World, explicit: Option<String>) -> Option<Vec<String>> {
+pub(super) fn grid_import_specs(world: &World, explicit: Option<String>) -> Option<Vec<String>> {
     if let Some(g) = explicit {
         return Some(vec![g]);
     }
@@ -1363,6 +1382,28 @@ pub fn import_gpx_with(
     Ok(out)
 }
 
+/// Saves a GPX imported on a grid into `dir` (spec 2.7 G6): the route as
+/// `NAME.ocw-graph-route` with its origin lines, the stripped GPX beside
+/// it as `NAME.source.gpx`. Returns the route file and the GPX's name.
+pub fn save_grid_import(
+    dir: &Path,
+    got: &ocw_worldstore::stream::grid::gpx::GridGpxImport,
+    trim_near_home: bool,
+) -> Result<(PathBuf, String), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = catalog::route_file_name(dir, &got.import.name);
+    let gpx_path = path.with_extension("source.gpx");
+    let gpx_name = gpx_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::fs::write(&gpx_path, &got.import.kept_gpx)
+        .map_err(|e| format!("{}: {e}", gpx_path.display()))?;
+    std::fs::write(&path, got.route_file_text(&gpx_name, trim_near_home))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((path, gpx_name))
+}
+
 /// The grid side of [`import_gpx_with`]: matched onto the first of
 /// `specs` that holds the track, saved as `NAME.ocw-graph-route` with
 /// `NAME.source.gpx` (the stripped GPX) beside it.
@@ -1389,17 +1430,7 @@ fn import_gpx_on_grid(
             }
         })
         .map_err(|e| format!("{}: {e}", file.display()))?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let path = catalog::route_file_name(dir, &got.import.name);
-    let gpx_path = path.with_extension("source.gpx");
-    let gpx_name = gpx_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    std::fs::write(&gpx_path, &got.import.kept_gpx)
-        .map_err(|e| format!("{}: {e}", gpx_path.display()))?;
-    std::fs::write(&path, got.route_file_text(&gpx_name, opts.trim_near_home))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (path, gpx_name) = save_grid_import(dir, &got, opts.trim_near_home)?;
     let mut out = format!(
         "{}\nsaved as {} (the GPX kept beside it as {gpx_name})",
         got.summary(),
@@ -2578,7 +2609,7 @@ mod tests {
                 .iter()
                 .map(|r| r.label.as_str())
                 .collect::<Vec<_>>(),
-            ["Free ride", "Long Road Out"]
+            ["Free ride", "Import GPX ...", "Long Road Out"]
         );
         // 3. Hosting it: the grid's version on the app's own server.
         run(&mut app, "host.plan route Long Road Out");
@@ -2697,6 +2728,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("Free ride", Some("chosen")),
+                ("Import GPX ...", None),
                 ("Long Road Out", Some("1.5 km"))
             ]
         );
@@ -4179,6 +4211,355 @@ mod tests {
         assert_eq!(n, 2, "the recovered and the kept ride");
         drop(app);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A made-up GPX along the made-up strip's road from 4 to 16 km with a
+    /// bow 150 m away from it between 8 and 10 km (an off-road part, spec
+    /// 2.7 G1 (b)).
+    fn bow_gpx(name: &str) -> String {
+        let frame = ocw_worldstore::stream::made_up::frame();
+        let road = ocw_worldstore::stream::made_up::ROAD_Z;
+        let mut s = format!(
+            "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"Made-up watch\"><trk><name>{name}</name><trkseg>\n"
+        );
+        let mut x = 4000.0;
+        while x <= 16_000.0 {
+            let away = if x < 8000.0 || x > 10_000.0 {
+                2.0
+            } else if x < 8100.0 {
+                2.0 + (x - 8000.0) * 1.48
+            } else if x > 9900.0 {
+                2.0 + (10_000.0 - x) * 1.48
+            } else {
+                150.0
+            };
+            let (lat, lon) = frame.unproject([x, road + away]);
+            s.push_str(&format!(
+                "<trkpt lat=\"{lat:.7}\" lon=\"{lon:.7}\"><ele>{:.1}</ele></trkpt>\n",
+                420.0 + x * 0.01
+            ));
+            x += 20.0;
+        }
+        s.push_str("</trkseg></trk></gpx>\n");
+        s
+    }
+
+    /// A ride on the made-up strip's grid (spec 2.7 *GPX routes for hosted
+    /// rides*): the app `app` rides it in free ride; returns the grid spec.
+    fn ride_strip_grid(app: &mut App, dir: &std::path::Path) -> String {
+        use ocw_worldstore::stream::made_up;
+        let (index, _) = made_up::write_grid(dir, "2026.12.15", 4000.0, 100);
+        let spec = format!("{}#32N", index.display());
+        run(app, &format!("ride.switch --world \"{spec}\" --free-ride"));
+        assert!(
+            update_until(app, |w| w
+                .get_resource::<crate::worlds::WorldInfo>()
+                .is_some_and(|i| i.grid.is_some())
+                && w.resource::<Loading>().0.is_none()
+                && client(w).rider_id().is_some()),
+            "{}",
+            app.world().resource::<ConsoleState>().log().join("\n")
+        );
+        spec
+    }
+
+    /// Imports `file` through Host a ride → route → *Import GPX …* and
+    /// waits for the preview (spec 2.7 stage 2).
+    fn import_for_hosting(app: &mut App, file: &std::path::Path) {
+        let log = run(app, &format!("host.gpx import \"{}\"", file.display()));
+        assert!(log.contains("in the background"), "{log}");
+        assert!(
+            update_until(app, |w| matches!(
+                w.resource::<ocw_ui::gpx_host::GpxHostMenu>().0,
+                ocw_client::gpx_host::GpxHostState::Ready(_)
+            )),
+            "{:?}\n{}",
+            app.world().resource::<ocw_ui::gpx_host::GpxHostMenu>().0,
+            app.world().resource::<ConsoleState>().log().join("\n")
+        );
+    }
+
+    /// Starts hosting the plan on a free port; returns the port and the
+    /// certificate's fingerprint.
+    fn start_hosting(app: &mut App) -> (u16, String) {
+        run(app, "host.plan bots 0");
+        let port = std::net::UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let log = run(app, &format!("host start --port {port}"));
+        assert!(log.contains("hosting: loading"), "{log}");
+        assert!(
+            update_until(app, |w| w.contains_resource::<host::Hosting>()
+                && w.resource::<Loading>().0.is_none()
+                && client(w).rider_id().is_some()),
+            "{}",
+            app.world().resource::<ConsoleState>().log().join("\n")
+        );
+        let fp = app.world().resource::<host::Hosting>().fingerprint.clone();
+        (port, fp)
+    }
+
+    /// Spec 2.7 *GPX routes for hosted rides*, stage 2, at the app layer
+    /// (11.4.3): on a streamed grid world, Host a ride's route page offers
+    /// *Import GPX …*; without a file dialog (test runs) the console opens
+    /// with the import line; the import runs in the background – the frames
+    /// keep coming while it is held – and ends in the preview: the route
+    /// with its off-road part marked on the map, the report, the rows; the
+    /// name is changed; *Host this route* saves it into the user's routes
+    /// (listed in the host's route list) and chooses it; hosting rides it
+    /// and a rider who joins gets its full text with the `track` step and
+    /// the world line, without the kept GPX's line, and the link names the
+    /// route, not the file.
+    #[test]
+    fn hosts_a_gpx_route_imported_in_the_background_with_its_off_road_part() {
+        use ocw_client::gpx_host::GpxHostState;
+        use ocw_client::menu::pages::{Activate, Page};
+        use ocw_server::net::{ClientOptions, NetClient, ServerTrust};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (mut app, rides) = app("host-gpx");
+        let routes = rides.join("routes");
+        app.insert_resource(RoutesDirFor(routes.clone()));
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let spec = ride_strip_grid(&mut app, &rides.join("grid"));
+        // 1. Host a ride → route: Import GPX … on the grid.
+        refresh_catalog(app.world_mut());
+        let worlds = host::host_worlds(app.world_mut());
+        let n = worlds
+            .iter()
+            .position(|w| w.spec.as_deref() == Some(spec.as_str()))
+            .unwrap_or_else(|| panic!("{spec} not in {worlds:?}"));
+        run(&mut app, &format!("host.plan world {n}"));
+        let rows = host::rows(app.world(), Page::HostRoute).unwrap();
+        let import = rows
+            .iter()
+            .find(|r| r.label == ocw_client::host::IMPORT_GPX_ROW)
+            .expect("the Import GPX row");
+        assert_eq!(
+            import.confirm,
+            Some(Activate::RunOpen("host.gpx pick".into(), Page::HostGpx))
+        );
+        let log = run(&mut app, "host.gpx pick");
+        assert!(log.contains("type the GPX file's path"), "{log}");
+        assert_eq!(
+            app.world().resource::<ConsoleState>().input(),
+            "host.gpx import "
+        );
+        // 2. The import runs in the background: held, the frames go on.
+        let hold = std::sync::Arc::new(AtomicBool::new(true));
+        app.insert_resource(gpx_host::GpxImportHold(hold.clone()));
+        let file = rides.join("ada-bow.gpx");
+        std::fs::write(&file, bow_gpx("Ada's bow")).unwrap();
+        let log = run(&mut app, &format!("host.gpx import \"{}\"", file.display()));
+        assert!(
+            log.contains("importing ada-bow.gpx in the background"),
+            "{log}"
+        );
+        let start = Instant::now();
+        let mut frames = 0;
+        while start.elapsed() < Duration::from_millis(400) {
+            let t = Instant::now();
+            app.update();
+            assert!(t.elapsed() < Duration::from_secs(1), "a frame waited");
+            frames += 1;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(frames >= 20, "{frames} frames");
+        assert!(matches!(
+            app.world().resource::<ocw_ui::gpx_host::GpxHostMenu>().0,
+            GpxHostState::Importing { .. }
+        ));
+        let rows = ocw_ui::gpx_host::rows(app.world());
+        assert!(
+            rows[0].label.starts_with("Importing ada-bow.gpx"),
+            "{rows:?}"
+        );
+        hold.store(false, Ordering::Relaxed);
+        assert!(
+            update_until(&mut app, |w| matches!(
+                w.resource::<ocw_ui::gpx_host::GpxHostMenu>().0,
+                GpxHostState::Ready(_)
+            )),
+            "{:?}",
+            app.world().resource::<ocw_ui::gpx_host::GpxHostMenu>().0
+        );
+        // 3. The preview: the map with the off-road part, the report, rows.
+        let map = ocw_ui::gpx_host::map(app.world()).expect("the preview map");
+        assert!(map.offroad.iter().any(|o| *o), "an off-road part marked");
+        assert!(map.offroad.iter().any(|o| !*o), "and the roads");
+        let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(text.contains("1 off-road part ("), "{text}");
+        assert!(text.contains(") in orange."), "{text}");
+        assert!(text.contains("of 4 map blocks fetched"), "{text}");
+        assert!(text.contains("% on roads;"), "{text}");
+        let labels: Vec<String> = ocw_ui::gpx_host::rows(app.world())
+            .iter()
+            .map(|r| r.label.clone())
+            .collect();
+        assert_eq!(labels, ["Name", "Trim near home", "Host this route"]);
+        run(&mut app, "host.gpx name Ada's bow ride");
+        let rows = ocw_ui::gpx_host::rows(app.world());
+        assert_eq!(rows[0].value.as_deref(), Some("Ada's bow ride"));
+        // 4. Host this route: saved, listed, chosen.
+        let log = run(&mut app, "host.gpx host");
+        assert!(log.contains("host route: Ada's bow ride"), "{log}");
+        let saved = routes.join("Ada_s_bow_ride.ocw-graph-route");
+        assert!(saved.is_file(), "{log}");
+        assert!(routes.join("Ada_s_bow_ride.source.gpx").is_file());
+        let plan = app.world().resource::<host::HostPlanState>().0.clone();
+        assert_eq!(plan.route_label(), "Ada's bow ride");
+        assert_eq!(
+            plan.route.as_deref(),
+            Some(saved.display().to_string().as_str())
+        );
+        let route_rows = host::rows(app.world(), Page::HostRoute).unwrap();
+        assert!(
+            route_rows
+                .iter()
+                .any(|r| r.label == "Ada's bow ride"
+                    && r.value.as_deref() == Some("chosen, your GPX")),
+            "{route_rows:?}"
+        );
+        assert!(
+            app.world()
+                .resource::<RideCatalog>()
+                .0
+                .user_routes
+                .iter()
+                .any(|r| r.name == "Ada's bow ride"),
+            "the host's own route list has it"
+        );
+        // 5. Hosting rides it; a rider who joins gets its full text.
+        let (port, fp) = start_hosting(&mut app);
+        assert!(matches!(
+            &app.world().resource::<CurrentRide>().choice,
+            RideChoice::World { mode: WorldMode::Route(r), .. } if *r == saved.display().to_string()
+        ));
+        let links = app.world().resource::<host::Hosting>().links.clone();
+        let link = ocw_protocol::join::JoinLink::parse(&links[0]).unwrap();
+        assert_eq!(link.route.as_deref(), Some("Ada's bow ride"), "{links:?}");
+        let trust = ServerTrust::Pinned(ocw_server::net::tls::parse_fingerprint(&fp).unwrap());
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let guest =
+            NetClient::connect(addr, "localhost", &trust, ClientOptions::default()).unwrap();
+        guest.send(ocw_client::join::probe_hello(
+            &crate::client::ClientCore::new(
+                Route::test_loop(),
+                "Guest Bea".to_string(),
+                ocw_core::RiderProfile::default(),
+            )
+            .hello(),
+        ));
+        let welcome = std::sync::Mutex::new(None);
+        assert!(update_until(&mut app, |_| {
+            for bytes in guest.receive() {
+                if let Ok(ocw_protocol::v1::server_message::Msg::Welcome(w)) =
+                    ocw_protocol::decode_server(&bytes)
+                {
+                    *welcome.lock().unwrap() = Some(w);
+                }
+            }
+            welcome.lock().unwrap().is_some()
+        }));
+        let w = welcome.into_inner().unwrap().unwrap();
+        assert_eq!(w.graph_route, "Ada's bow ride");
+        let text = &w.graph_route_text;
+        assert!(text.contains("\ntrack "), "{text}");
+        assert!(text.contains("# gpx-world grid/32n/"), "{text}");
+        assert!(!text.contains("# gpx-source"), "{text}");
+        let (r, _) = ocw_world::GraphRoute::parse(text).unwrap();
+        assert!(r.has_tracks());
+        run(&mut app, "host stop");
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// Spec 2.7 G1 (b) and G5 (b) from the joiner's side, at the app layer:
+    /// a second app riding the same grid joins the host's GPX route over the
+    /// real network path – it rides the host's route with its off-road part
+    /// (its client's plan has the `track` step); after the ride (the host
+    /// stopped) Navi → Routes still offers *Save this route*, which saves
+    /// it into the joiner's routes with the world line, without a GPX (the
+    /// joiner has none).
+    #[test]
+    fn a_joiner_rides_the_hosts_gpx_route_off_road_and_saves_it_after_the_ride() {
+        use ocw_client::menu::pages::Page;
+        let (mut host_app, rides) = app("gpx-host-side");
+        app_routes(&mut host_app, &rides.join("routes"));
+        assert!(update_until(&mut host_app, |w| client(w)
+            .rider_id()
+            .is_some()));
+        let spec = ride_strip_grid(&mut host_app, &rides.join("grid"));
+        let file = rides.join("bea-bow.gpx");
+        std::fs::write(&file, bow_gpx("Bea's bow")).unwrap();
+        import_for_hosting(&mut host_app, &file);
+        let log = run(&mut host_app, "host.gpx host");
+        assert!(log.contains("host route: Bea's bow"), "{log}");
+        let (port, fp) = start_hosting(&mut host_app);
+        // The joiner rides the same grid, then joins by the link.
+        let (mut joiner, jrides) = app("gpx-joiner-side");
+        let jroutes = jrides.join("routes");
+        app_routes(&mut joiner, &jroutes);
+        assert!(update_until(&mut joiner, |w| client(w)
+            .rider_id()
+            .is_some()));
+        let jspec = ride_strip_grid(&mut joiner, &rides.join("grid"));
+        assert_eq!(jspec, spec);
+        let log = run(
+            &mut joiner,
+            &format!("join \"ocw://127.0.0.1:{port}?cert={fp}\""),
+        );
+        let joined_dir = jroutes.join("joined");
+        assert!(
+            update_until(&mut joiner, |w| {
+                w.resource::<Args>().server.is_some()
+                    && w.resource::<Loading>().0.is_none()
+                    && client(w).rider_id().is_some()
+                    && matches!(
+                        &w.resource::<CurrentRide>().choice,
+                        RideChoice::World { mode: WorldMode::Route(r), .. }
+                            if std::path::Path::new(r).parent() == Some(joined_dir.as_path())
+                    )
+                    && client(w).route_plan().is_some_and(|p| !p.tracks.is_empty())
+            }),
+            "{log}\n{}",
+            joiner.world().resource::<ConsoleState>().log().join("\n")
+        );
+        // The ride ends: the host stops.
+        run(&mut host_app, "host stop");
+        for _ in 0..20 {
+            joiner.update();
+        }
+        refresh_catalog(joiner.world_mut());
+        let rows =
+            crate::ride::pages::rows(Page::Routes, &joiner.world().resource::<RideCatalog>().0);
+        assert_eq!(
+            rows[0].label,
+            crate::ride::pages::SAVE_ROUTE_ROW,
+            "{rows:?}"
+        );
+        assert_eq!(rows[0].value.as_deref(), Some("Bea's bow"));
+        let log = run(&mut joiner, "ride.save-route");
+        assert!(log.contains("saved the ride's route Bea's bow"), "{log}");
+        let saved = jroutes.join("Bea_s_bow.ocw-graph-route");
+        let text = std::fs::read_to_string(&saved).unwrap();
+        assert!(text.contains("\ntrack "), "{text}");
+        assert!(text.contains("# gpx-world grid/32n/"), "{text}");
+        assert!(!text.contains("# gpx-source"), "{text}");
+        assert!(
+            !jroutes.join("Bea_s_bow.source.gpx").exists(),
+            "no GPX: the joiner has none"
+        );
+        refresh_catalog(joiner.world_mut());
+        let rows =
+            crate::ride::pages::rows(Page::Routes, &joiner.world().resource::<RideCatalog>().0);
+        assert_eq!(rows[0].label, "Route saved");
+        let _ = std::fs::remove_dir_all(&rides);
+        let _ = std::fs::remove_dir_all(&jrides);
+    }
+
+    fn app_routes(app: &mut App, dir: &std::path::Path) {
+        app.insert_resource(RoutesDirFor(dir.to_path_buf()));
     }
 
     /// A made-up GPX along the made-up Liechtenstein strip's road (spec

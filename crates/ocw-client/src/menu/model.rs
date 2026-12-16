@@ -2087,9 +2087,17 @@ mod tests {
             m.apply_with(Action::Confirm, rows),
             Effect::Command("host.plan world 0".into())
         );
-        assert_eq!(m.labels(), ["Free ride:  chosen", "Up the Hill", "Back"]);
         assert_eq!(
-            m.apply_with(Action::Click(1), rows),
+            m.labels(),
+            [
+                "Free ride:  chosen",
+                "Import GPX ...",
+                "Up the Hill",
+                "Back"
+            ]
+        );
+        assert_eq!(
+            m.apply_with(Action::Click(2), rows),
             Effect::Command("host.plan route \"Up the Hill\"".into())
         );
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::HostTime)));

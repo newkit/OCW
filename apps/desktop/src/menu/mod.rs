@@ -239,6 +239,7 @@ mod tests {
             HostOptions,
             HostSummary,
             HostLink,
+            HostGpx,
             Start,
             Calendar(ocw_client::menu::calendar::Cal::at((2026, 11, 16))),
             CalendarDates(ocw_client::menu::calendar::Cal::at((2026, 11, 16))),
@@ -279,9 +280,9 @@ mod tests {
                 | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks
                 | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting | EventRules
                 | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute
-                | HostTime | HostWeather | HostOptions | HostSummary | HostLink | Start
-                | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant | AntDriver
-                | AntAccess | Calendar(_) | CalendarDates(_) | Season | Character
+                | HostTime | HostWeather | HostOptions | HostSummary | HostLink | HostGpx
+                | Start | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant
+                | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season | Character
                 | CharacterBody | CharacterFace | CharacterHair | CharacterHairAge
                 | CharacterFacialHair | CharacterMakeup | CharacterPick(_) | Traffic
                 | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
@@ -384,6 +385,14 @@ mod tests {
                 Page::Sub(settings_pages::Page::HistoryBests) => (0..5)
                     .map(|i| format!("Setting {i}:  < some value >"))
                     .collect(),
+                // The GPX preview (spec 2.7): its four rows and Back.
+                Page::Sub(settings_pages::Page::HostGpx) => {
+                    ocw_client::gpx_host::rows(&gpx_preview())
+                        .iter()
+                        .map(model::row_label)
+                        .chain(["Back".to_owned()])
+                        .collect()
+                }
                 // The character editor's pages (side panel): their own
                 // rows, as the menu labels them (spec §14 Phase 4, 4N).
                 Page::Sub(p) if ocw_client::menu::character::is_editor_page(p) => {
@@ -429,6 +438,10 @@ mod tests {
                 }
                 Page::ConfirmRegionDelete => regions_text(None, "region delete osm-r62783"),
                 Page::ConfirmRegionCancel => regions_text(None, "region cancel osm-r62783"),
+                // The GPX preview with everything it can say (spec 2.7).
+                Page::Sub(settings_pages::Page::HostGpx) => {
+                    ocw_client::gpx_host::text(&gpx_preview())
+                }
                 _ => Vec::new(),
             };
             let chart = match page {
@@ -490,17 +503,27 @@ mod tests {
                 grid,
                 marks: Vec::new(),
                 // The ride's map beside the chart (7A).
-                map: matches!(page, Page::Sub(settings_pages::Page::HistoryRide(_))).then(|| {
-                    ocw_render::menu::MenuMap {
-                        caption: ocw_client::menu::history::MAP_CAPTION.into(),
-                        track: vec![[47.1, 9.5], [47.12, 9.52]],
-                        imperial: false,
+                map: match page {
+                    Page::Sub(settings_pages::Page::HistoryRide(_)) => {
+                        Some(ocw_render::menu::MenuMap {
+                            caption: ocw_client::menu::history::MAP_CAPTION.into(),
+                            track: vec![[47.1, 9.5], [47.12, 9.52]],
+                            imperial: false,
+                            offroad: Vec::new(),
+                        })
                     }
-                }),
+                    Page::Sub(settings_pages::Page::HostGpx) => {
+                        ocw_client::gpx_host::map(&gpx_preview(), false)
+                    }
+                    _ => None,
+                },
                 chart,
                 emphasis: Vec::new(),
                 // The echo test page: wide, with its meters (spec 7.1.14).
-                wide: page == Page::Sub(settings_pages::Page::EchoTest),
+                wide: matches!(
+                    page,
+                    Page::Sub(settings_pages::Page::EchoTest | settings_pages::Page::HostGpx)
+                ),
                 calendar: calendar.map(|c| c.0),
                 side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
                 scope: page == Page::Sub(settings_pages::Page::EchoTest),
@@ -513,6 +536,32 @@ mod tests {
             too_tall.is_empty(),
             "pages taller than {PANEL_MAX_VH} vh: {too_tall:?}"
         );
+    }
+
+    /// The GPX preview of Host a ride with its longest report (spec 2.7):
+    /// cut, trimmed and thinned, several off-road parts.
+    fn gpx_preview() -> ocw_client::gpx_host::GpxHostState {
+        ocw_client::gpx_host::GpxHostState::Ready(Box::new(ocw_client::gpx_host::GpxPreview {
+            name: "Bea's very long morning ride over all the passes".into(),
+            file: "bea-morning-ride-over-the-passes.gpx".into(),
+            world: "Liechtenstein made-up strip".into(),
+            length_m: 299_900.0,
+            climb_m: 6_420.0,
+            on_road_pct: 87.0,
+            off_road_parts: 12,
+            off_road_m: 38_400.0,
+            cut: vec![
+                "enters this world after 12.4 km near Madeupberg; the first 12.4 km are cut".into(),
+                "leaves this world after 241.0 km near Fictown-am-See; the last 58.9 km are cut"
+                    .into(),
+            ],
+            trimmed: Some("trimmed near home: 0.5 km at the start, 0.5 km at the end".into()),
+            thinned: Some("Thinned to 49876 points (5 m).".into()),
+            blocks: (148, 1024),
+            trim_near_home: true,
+            track: vec![[47.1, 9.5], [47.11, 9.51], [47.12, 9.52]],
+            offroad: vec![false, true, false],
+        }))
     }
 
     /// The longest text of a Regions page (or of its question for `line`):

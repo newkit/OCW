@@ -219,6 +219,8 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
             only_desktop("the desktop hosts rides")
         }
         P::HostSummary => only_desktop("the desktop hosts rides"),
+        // Its row is on the route page of a streamed grid world.
+        P::HostGpx => Data("a streamed grid world to host on"),
         P::HostLink => Data("hosting a ride"),
         P::Start => App("the desktop's start choice"),
         // The OCW folder's questions (spec 3.2.4a): asked after a folder
@@ -340,6 +342,7 @@ pub fn all_pages() -> Vec<Page> {
         P::HostOptions,
         P::HostSummary,
         P::HostLink,
+        P::HostGpx,
         P::Start,
         P::Traffic,
         P::TrafficMore,

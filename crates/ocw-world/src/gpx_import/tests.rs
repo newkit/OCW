@@ -295,6 +295,66 @@ fn off_road_parts_stay_track_steps_of_the_route_text() {
     assert!(r.resolve(&n).is_ok());
     // The preview polyline covers the route.
     assert!(imp.preview.len() > 100, "{}", imp.preview.len());
+    // Its off-road points are marked (the preview map draws them in
+    // another colour): the bow's, and only those.
+    assert_eq!(imp.preview_offroad.len(), imp.preview.len());
+    let off: Vec<[f64; 2]> = imp
+        .preview
+        .iter()
+        .zip(&imp.preview_offroad)
+        .filter(|(_, o)| **o)
+        .map(|(&(lat, lon), _)| proj().project(lat, lon))
+        .collect();
+    assert!(off.len() > 10, "{}", off.len());
+    assert!(
+        off.iter().all(|p| p[0] > 950.0 && p[0] < 2050.0),
+        "off-road points outside the bow: {off:?}"
+    );
+    assert!(imp.preview_offroad.first() == Some(&false));
+    assert!(imp.preview_offroad.last() == Some(&false));
+    assert_eq!(imp.off_road_parts(), 1);
+    assert!(imp.off_road_m() > 500.0, "{}", imp.off_road_m());
+}
+
+#[test]
+fn a_renamed_import_renames_its_route_text_and_a_shared_copy_drops_the_kept_gpx() {
+    let n = net(false);
+    let line = [[0.0, 0.0], [3000.0, 0.0]];
+    let prep = prepare(&gpx(&line), &ImportOptions::default()).unwrap();
+    let mut imp =
+        import_on_network(&prep, &view(&n, &everywhere), &ImportOptions::default()).unwrap();
+    imp.rename("  Bea's dawn loop ");
+    assert_eq!(imp.name, "Bea's dawn loop");
+    let (r, _) = GraphRoute::parse(&imp.route_text).unwrap();
+    assert_eq!(r.name, "Bea's dawn loop");
+    assert_eq!(imp.route_text.matches("\nname ").count(), 1);
+    // A blank name changes nothing.
+    imp.rename(" ");
+    assert_eq!(imp.name, "Bea's dawn loop");
+    // A text without a name line gets one after its first line.
+    assert_eq!(
+        rename_route_text("ocw-graph-route 1\nedge 1 0.00 5.00\n", "Ada"),
+        "ocw-graph-route 1\nname Ada\nedge 1 0.00 5.00\n"
+    );
+    // The shared copy (G1, G5): the world line stays, the kept GPX's goes.
+    let origin = RouteOrigin {
+        gpx_file: "Bea's dawn loop.source.gpx".into(),
+        world: "grid/32n/made-up".into(),
+        version: "2026.12.15".into(),
+        fingerprint: 0xabc,
+        trim_near_home: true,
+    };
+    let file = origin.put_into(&imp.route_text);
+    let shared = shared_route_text(&file);
+    assert!(!shared.contains("# gpx-source"), "{shared}");
+    assert_eq!(
+        origin_world(&shared),
+        Some(("grid/32n/made-up".into(), "2026.12.15".into(), 0xabc))
+    );
+    // A copy without the GPX line has no origin to match it again from.
+    assert_eq!(RouteOrigin::read(&shared), None);
+    let (back, _) = GraphRoute::parse(&shared).unwrap();
+    assert_eq!(back.name, "Bea's dawn loop");
 }
 
 #[test]
