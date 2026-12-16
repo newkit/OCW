@@ -918,13 +918,18 @@ fn finish_room_loads(
                 }
                 server.set_connection_base(ocw_server::rooms::connection_base(*opened));
                 server.set_world_grid(change.grid.clone());
+                // A room's own route text (an uploaded GPX, spec 6.2
+                // *Rooms*): sent in every Welcome, never found by name.
+                server.set_send_route_text(spec.route_text.is_some());
                 server.set_weather_fetcher(Box::new(
                     ocw_server::realweather::http::HttpFetcher::default(),
                 ));
                 server.set_air_fetcher(ocw_server::live_air::http::default_fetcher());
                 server.set_road_fetcher(ocw_server::live_road::http::default_fetcher());
+                let mut join_world = JoinWorld::of(&change).starting_at(&server);
+                join_world.route_from_server |= spec.route_text.is_some();
                 done.push(Room {
-                    world: JoinWorld::of(&change).starting_at(&server),
+                    world: join_world,
                     spec,
                     server,
                     took: Duration::ZERO,
@@ -1685,6 +1690,10 @@ pub struct JoinWorld {
     /// Where its riders start (metres x, z; the join info's
     /// `world_start`, spec 4.7.4 *The browser's lean grid ride*).
     pub start: Option<[i64; 2]>,
+    /// The route is the server's own (a room's route text or a library
+    /// route's edge list): clients take it from the Welcome, `route` is
+    /// only its name (the join info's `route_from_server`).
+    pub route_from_server: bool,
 }
 
 impl JoinWorld {
@@ -1703,6 +1712,7 @@ impl JoinWorld {
             route: (!change.route.is_empty()).then(|| change.route.clone()),
             grid_version: change.grid.as_ref().map(|g| g.version.clone()),
             start: None,
+            route_from_server: change.route_edges.is_some(),
         }
     }
 
@@ -1761,6 +1771,7 @@ fn page_info(args: &Args, net: &NetServer, world: &JoinWorld) -> Page {
             l.cert = Some(net.fingerprint().to_string());
             l.world = link_world;
             l.route = world.route.clone();
+            l.route_from_server = world.route_from_server && world.route.is_some();
             l.to_link()
         }
         None => ocw_server::net::join_links(
@@ -1836,6 +1847,7 @@ fn join_info(
         world_manifest: manifest_url(args.world_manifest_url.as_deref(), world, room.is_some()),
         world_start: world.start,
         route: world.route.clone(),
+        route_from_server: world.route_from_server && world.route.is_some(),
         query: String::new(),
         join: public_join_link(
             args.voice_public_host.as_deref(),
@@ -1869,6 +1881,7 @@ fn public_join_link(
         _ => id.clone(),
     });
     link.route = world.route.clone();
+    link.route_from_server = world.route_from_server && world.route.is_some();
     link.room = room.map(str::to_owned);
     Some(link.to_link())
 }
@@ -2279,6 +2292,109 @@ mod tests {
             None,
         );
         assert!(!failed.iter().any(|(s, _)| s.id == "second"));
+    }
+
+    /// A hosted ride whose route is the host's uploaded GPX (a room's
+    /// `route_text`, the ride of 2026-12-16): its join info and join link
+    /// mark the route as the server's (`route_from_server`,
+    /// `route-from-server=1`; the name a label, never looked up), and
+    /// every Welcome carries the route's text – also without off-road
+    /// parts – so the clients ride it.
+    #[test]
+    fn a_rooms_uploaded_route_is_the_servers_in_join_info_and_welcome() {
+        use crate::rooms::RoomSpec;
+        use ocw_protocol::v1::{self, client_message::Msg as C, server_message::Msg as S};
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let name = "A & B #2 + 50% – Ü";
+        use std::sync::Arc;
+        let net = Arc::new(
+            ocw_world::RoadNetwork::new(RoadGraph {
+                vertices: vec![[0.0, 0.0], [800.0, 0.0]],
+                edges: vec![Edge {
+                    id: EdgeId(9),
+                    from: VertexId(0),
+                    to: VertexId(1),
+                    points: vec![[0.0, 0.0], [800.0, 0.0]],
+                    class: RoadClass::Tertiary,
+                    name: None,
+                    width_m: 6.0,
+                    bridge: false,
+                    tunnel: false,
+                    dead_end_m: None,
+                    boundary: false,
+                    oneway: Oneway::No,
+                    osm_way: 1,
+                    profile: Vec::new(),
+                }],
+                boundary_vertices: Default::default(),
+            })
+            .with_package_name("Testland"),
+        );
+        let text = format!(
+            "ocw-graph-route 1\nname {name}\npackage Testland {:016x}\nedge 9 100 700\n",
+            net.fingerprint()
+        );
+        let spec: RoomSpec = serde_json::from_value(serde_json::json!({
+            "id": "ride-7", "title": "Ride 7", "world": "testland", "route_text": text,
+        }))
+        .unwrap();
+        let spec = spec.checked().unwrap();
+        let plan = crate::rooms::route_from_text(&text, &net).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok((
+            Course::RouteRide {
+                net: net.clone(),
+                plan: Arc::new(plan),
+            },
+            v1::WorldChange {
+                package_id: "testland".into(),
+                route: name.into(),
+                ..Default::default()
+            },
+            ocw_world::geo::Projection::local(47.141, 9.521),
+        )))
+        .unwrap();
+        let mut loads: Vec<RoomLoad> = vec![(spec, rx)];
+        let mut rooms = finish_room_loads(
+            &mut loads,
+            &mut Vec::new(),
+            &ServerConfig::default(),
+            ocw_weather::real::Choice::default(),
+            &mut 0,
+        );
+        assert_eq!(rooms.len(), 1);
+        let world = rooms[0].world.clone();
+        assert!(world.route_from_server);
+        assert_eq!(world.route.as_deref(), Some(name));
+        let link = public_join_link(
+            Some("ride.example.org"),
+            47800,
+            &"ab".repeat(32),
+            &world,
+            Some("ride-7"),
+        )
+        .unwrap();
+        let parsed = ocw_protocol::join::JoinLink::parse(&link).unwrap();
+        assert_eq!(parsed.route.as_deref(), Some(name), "{link}");
+        assert!(parsed.route_from_server, "{link}");
+        // The Welcome carries the route as the server rides it.
+        let server = &mut rooms[0].server;
+        let conn = server.connect();
+        let hello = ocw_protocol::encode(&ocw_protocol::client_message(C::Hello(v1::Hello {
+            protocol_version: ocw_protocol::PROTOCOL_VERSION,
+            display_name: "Ada Rider".into(),
+            route_tracks: true,
+            takes_route_edges: true,
+            ..Default::default()
+        })));
+        let S::Welcome(w) = ocw_protocol::decode_server(&server.handle(conn, &hello)[0]).unwrap()
+        else {
+            panic!("expected welcome")
+        };
+        assert_eq!(w.graph_route, name);
+        let (back, _) = ocw_world::GraphRoute::parse(&w.graph_route_text).unwrap();
+        assert_eq!(back.name, name);
+        assert!(back.resolve(&net).is_ok());
     }
 
     /// Spec 6.2 *Rooms*: a room with an organiser's race a few seconds

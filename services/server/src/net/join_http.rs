@@ -83,6 +83,12 @@ pub struct JoinInfo {
     /// world.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// `route` is only the route's name: the server holds the route (a
+    /// hosted ride's uploaded GPX, a library route) and sends it in the
+    /// Welcome; clients never look it up in their package. Left out
+    /// (false) by every older server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub route_from_server: bool,
     /// The page options for joining (`server=…&cert-hash=…`).
     pub query: String,
     /// The desktop app's join link over native QUIC

@@ -287,6 +287,9 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
         match (key.as_str(), world.as_mut()) {
             ("world", _) => {}
             ("route", Some(w)) if !value.trim().is_empty() => w.route = Some(value.trim().into()),
+            // The route is the server's (the join info's
+            // `route_from_server`): `route=` is only its name.
+            ("route-from-server", Some(w)) => w.route_from_server = value != "0",
             ("free", Some(w)) => w.free_ride = value != "0",
             // Where the ride starts (package metres `X,Z`; the join info's
             // `world_start`): a grid zone's graph blocks around it are
@@ -492,6 +495,7 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
                 {
                     let mut opts = world::WorldOptions::new(w);
                     opts.route = link.route.clone();
+                    opts.route_from_server = link.route_from_server;
                     world = Some(opts);
                 } else if world.is_none() {
                     match link.route.as_deref() {
@@ -512,6 +516,11 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             .find(|(k, _)| k == "routes")
             .map(|(_, v)| v.as_str());
         w.library = routes::library_url(q, None, dev_page);
+    }
+    // A ride with a server: the course is the server's (its Welcome), a
+    // `route=` it names is never a reason for the load to fail.
+    if let Some(w) = world.as_mut() {
+        w.shared = remote.is_some();
     }
     config.world = world;
     config.room = room_option(&pairs);
@@ -608,9 +617,9 @@ pub fn join_query(query: &str, link: &str) -> Result<String, String> {
     let (_, l) = web_join(link)?;
     let mut drop = vec!["server", "cert-hash", "join"];
     if l.world.is_some() {
-        drop.extend(["world", "route", "free"]);
+        drop.extend(["world", "route", "route-from-server", "free"]);
     } else if l.route.is_some() {
-        drop.push("route");
+        drop.extend(["route", "route-from-server"]);
     }
     let mut out = kept_pairs(query, &drop);
     out.push(format!("server={}", escape(&l.web_url())));
@@ -620,6 +629,9 @@ pub fn join_query(query: &str, link: &str) -> Result<String, String> {
     }
     if let Some(r) = &l.route {
         out.push(format!("route={}", escape(r)));
+        if l.route_from_server {
+            out.push("route-from-server=1".into());
+        }
     }
     Ok(format!("?{}", out.join("&")))
 }
@@ -639,6 +651,7 @@ pub fn public_query(query: &str) -> String {
             "together",
             "world",
             "route",
+            "route-from-server",
             "free",
         ],
     );
@@ -648,7 +661,17 @@ pub fn public_query(query: &str) -> String {
 
 /// The page's query for leaving the shared ride: without the server.
 pub fn leave_query(query: &str) -> String {
-    let out = kept_pairs(query, &["server", "cert-hash", "join"]);
+    // The server's own route (`route-from-server`) is not a route of the
+    // world here: leaving rides the world without it.
+    let server_route = query
+        .trim_start_matches('?')
+        .split('&')
+        .any(|p| p.split_once('=').map_or(p, |(k, _)| k) == "route-from-server");
+    let mut drop = vec!["server", "cert-hash", "join"];
+    if server_route {
+        drop.extend(["route", "route-from-server"]);
+    }
+    let out = kept_pairs(query, &drop);
     if out.is_empty() {
         String::new()
     } else {
@@ -660,7 +683,7 @@ pub fn leave_query(query: &str) -> String {
 /// in the browser): `route=` replaces the page's route (and a free ride);
 /// its other options stay.
 pub fn route_query(query: &str, route: &str) -> String {
-    let mut out = kept_pairs(query, &["route", "free"]);
+    let mut out = kept_pairs(query, &["route", "route-from-server", "free"]);
     out.push(format!("route={}", escape(route)));
     format!("?{}", out.join("&"))
 }

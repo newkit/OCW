@@ -1113,6 +1113,17 @@
     // current WebTransport URL, certificate hashes and world, fetched now
     // (never baked into the page: the certificate changes every 11 days and
     // at restarts) and put into the address the app reads.
+    // The join info's route (URLSearchParams encodes it once, the app
+    // decodes it once). A route the server holds (`route_from_server`: a
+    // hosted ride's uploaded GPX) is only its name: the app takes the
+    // route from the server's Welcome and never looks it up.
+    function setRoute(p, info) {
+      p.delete("route-from-server");
+      if (!info.route) return;
+      p.set("route", info.route);
+      if (info.route_from_server === true) p.set("route-from-server", "1");
+    }
+
     async function joinTogether() {
       showLoading(["Finding the public server …"]);
       try {
@@ -1138,13 +1149,13 @@
           && ![".", ".."].includes(info.world_grid_version) ? info.world_grid_version : "";
         const gridZone = /^grid\/(\d{1,2}[ns])$/.exec(info.world || "");
         if (info.world && gridVersion) {
-          for (const k of ["world", "route", "free"]) p.delete(k);
+          for (const k of ["world", "route", "route-from-server", "free"]) p.delete(k);
           const named = typeof info.world_manifest === "string"
             && /^https:\/\/[^ "#?]+$/.test(info.world_manifest)
             && info.world_manifest.endsWith("/" + gridVersion + "/root.json") ? info.world_manifest : "";
           p.set("world", (named || new URL(url).origin + "/worlds/grid/" + gridVersion + "/root.json")
             + (gridZone ? "#" + gridZone[1].toUpperCase() : ""));
-          if (info.route) p.set("route", info.route);
+          setRoute(p, info);
           // Where the session starts (spec 4.7.4 *The browser's lean grid
           // ride*): the app loads the graph blocks around it, not the zone.
           p.delete("near");
@@ -1153,11 +1164,12 @@
             p.set("near", start.map((v) => Math.round(v)).join(","));
           }
         } else if (info.world) {
-          for (const k of ["world", "route", "free"]) p.delete(k);
+          for (const k of ["world", "route", "route-from-server", "free"]) p.delete(k);
           p.set("world", info.world);
-          if (info.route) p.set("route", info.route);
+          setRoute(p, info);
         } else if (info.route) {
           p.delete("world");
+          p.delete("route-from-server");
           p.set("route", info.route);
         }
         history.replaceState(null, "", "?" + p.toString());

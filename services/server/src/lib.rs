@@ -423,6 +423,11 @@ pub struct GameServer {
     /// library route), named in every Welcome; clients that do not take
     /// edge lists are refused while it is ridden.
     sent_route: Option<v1::RouteEdges>,
+    /// The session's route is the server's own text (a room's
+    /// `route_text`: a hosted ride's uploaded GPX, spec 6.2 *Rooms*): every
+    /// Welcome carries it (`graph_route_text`), also without off-road
+    /// parts – no client could find it by name in the package.
+    send_route_text: bool,
     /// The organiser's weather of the current event (spec §14 Phase 9,
     /// S5): its id and weather; locks the weather until the event is over.
     event_weather: Option<(u32, ocw_weather::machine::EventWeather)>,
@@ -749,6 +754,7 @@ impl GameServer {
             pending_world: None,
             world_grid,
             sent_route,
+            send_route_text: false,
             event_weather: None,
             real,
             fetcher: None,
@@ -1092,15 +1098,34 @@ impl GameServer {
         &self.weather
     }
 
-    /// The session's route as text when it has off-road parts
-    /// (`Welcome.graph_route_text`, spec 2.2.1); empty otherwise.
+    /// The session's route as text when it has off-road parts, or when
+    /// it is the server's own route ([`Self::set_send_route_text`]; a
+    /// room's uploaded GPX) – `Welcome.graph_route_text`, spec 2.2.1;
+    /// empty otherwise (a package route, found by its name).
     fn graph_route_text(&self) -> String {
         match (self.session.plan(), self.session.network()) {
-            (Some(plan), Some(net)) if !plan.tracks.is_empty() => {
-                ocw_world::GraphRoute::from_plan(plan, net).to_text(None)
+            (Some(plan), Some(net)) if !plan.tracks.is_empty() || self.send_route_text => {
+                let text = ocw_world::GraphRoute::from_plan(plan, net).to_text(None);
+                if plan.tracks.is_empty() && text.len() > ROUTE_TEXT_MAX_BYTES {
+                    tracing::warn!(
+                        bytes = text.len(),
+                        route = %plan.name,
+                        "route text too large for the Welcome: clients ride the server's course without it"
+                    );
+                    return String::new();
+                }
+                text
             }
             _ => String::new(),
         }
+    }
+
+    /// The session's route is the server's own (a room's `route_text`,
+    /// spec 6.2 *Rooms*: a hosted ride's uploaded GPX matched onto the
+    /// world): every Welcome sends it as `graph_route_text`, so clients
+    /// ride it instead of looking its name up in their package.
+    pub fn set_send_route_text(&mut self, on: bool) {
+        self.send_route_text = on;
     }
 
     /// A route ride without a world as `ocw-route 1` text
@@ -4150,6 +4175,49 @@ mod tests {
             C::Hello(h) => h,
             _ => panic!("not a hello"),
         }
+    }
+
+    /// A room's own route (its `route_text`: a hosted ride's uploaded GPX,
+    /// spec 6.2 *Rooms*) is sent in every Welcome, also without off-road
+    /// parts – no client finds it by name in its package (the hosted ride
+    /// of 2026-12-16 failed on "no route … (it has: none)"). A package
+    /// route without such parts still goes by its name only.
+    #[test]
+    fn a_rooms_own_route_is_sent_in_the_welcome() {
+        let net = line_network("Testland", 800.0);
+        let name = "Karlsruhe - Buhlbach - Lahr - 137.8 km, elev. gain 1,454 m";
+        let plan = ocw_world::RoutePlan::new(
+            &net,
+            name,
+            vec![ocw_world::Segment::Edge {
+                edge: 0,
+                from_m: 100.0,
+                to_m: 700.0,
+            }],
+            false,
+        )
+        .unwrap();
+        let welcome = |send: bool| {
+            let mut server = GameServer::new(
+                Course::RouteRide {
+                    net: net.clone(),
+                    plan: Arc::new(plan.clone()),
+                },
+                ServerConfig::default(),
+            );
+            server.set_send_route_text(send);
+            let conn = server.connect();
+            match decode_server(&server.handle(conn, &hello(PROTOCOL_VERSION))[0]).unwrap() {
+                S::Welcome(w) => w,
+                _ => panic!("expected welcome"),
+            }
+        };
+        let w = welcome(true);
+        assert_eq!(w.graph_route, name);
+        let (back, _) = ocw_world::GraphRoute::parse(&w.graph_route_text).unwrap();
+        assert_eq!(back.name, name);
+        assert_eq!(back.resolve(&net).unwrap(), plan);
+        assert!(welcome(false).graph_route_text.is_empty());
     }
 
     #[test]

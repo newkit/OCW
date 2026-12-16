@@ -114,6 +114,17 @@ pub struct WorldOptions {
     pub spec: String,
     /// `?route=`: a route of the package (default: its first; none: free ride).
     pub route: Option<String>,
+    /// `?route-from-server=1` (the join info's `route_from_server`): the
+    /// server holds the route (a hosted ride's uploaded GPX, a library
+    /// route) and sends it in its Welcome; `route` is only its name and
+    /// never looked up here (the whole zone's graph is still loaded, so
+    /// the server's route fits it).
+    pub route_from_server: bool,
+    /// A ride with a server (`?server=`, `together=1`): the server decides
+    /// the course, so a route this page cannot find is not an error – the
+    /// ride starts as a free ride at `near` and follows the server's
+    /// course from its Welcome.
+    pub shared: bool,
     /// `?free=1`: a free ride on the road graph.
     pub free_ride: bool,
     pub residency: Residency,
@@ -172,6 +183,8 @@ impl WorldOptions {
         Self {
             spec: spec.into(),
             route: None,
+            route_from_server: false,
+            shared: false,
             free_ride: false,
             residency: Residency::default(),
             cache_budget: DEFAULT_BUDGET,
@@ -188,6 +201,20 @@ impl WorldOptions {
             library: None,
             near: None,
             lean: true,
+        }
+    }
+
+    /// The route this page looks up in the package (or the route
+    /// library) by name: `?route=`, else the package's first; `None` for a
+    /// free ride and for a route the server holds
+    /// ([`Self::route_from_server`]: it comes with the Welcome).
+    pub fn own_route_name(&self, pkg: &WorldPackage) -> Option<String> {
+        if self.free_ride || self.route_from_server {
+            return None;
+        }
+        match &self.route {
+            Some(r) => Some(r.clone()),
+            None => pkg.routes.first().map(|r| r.name.clone()),
         }
     }
 
@@ -437,11 +464,7 @@ pub fn world_ride_on(
     );
     stage("ride: road network");
     let profile = RiderProfile::new_rider();
-    let route_name = match (&opts.route, opts.free_ride) {
-        (_, true) => None,
-        (Some(r), false) => Some(r.clone()),
-        (None, false) => pkg.routes.first().map(|r| r.name.clone()),
-    };
+    let route_name = opts.own_route_name(pkg);
     // A library route (spec 2.7 Q1 (a)): its kept GPX file matched onto
     // the package's roads.
     let library = library.filter(|l| {
@@ -472,25 +495,37 @@ pub fn world_ride_on(
             description,
         });
     }
-    if let Some(route_name) = route_name {
-        let route = pkg
-            .routes
+    let found = route_name.as_deref().and_then(|route_name| {
+        pkg.routes
             .iter()
-            .find(|r| {
-                r.name.eq_ignore_ascii_case(&route_name) || slug(&r.name) == slug(&route_name)
-            })
-            .ok_or_else(|| {
-                let names: Vec<&str> = pkg.routes.iter().map(|r| r.name.as_str()).collect();
-                format!(
-                    "no route {route_name:?} in {} (it has: {})",
-                    pkg.name,
-                    if names.is_empty() {
-                        "none".into()
-                    } else {
-                        names.join(", ")
-                    }
-                )
-            })?;
+            .find(|r| r.name.eq_ignore_ascii_case(route_name) || slug(&r.name) == slug(route_name))
+    });
+    // A ride with a server: the server's course comes with its Welcome
+    // (its route text or edges); a name this page does not know is the
+    // server's own route (a hosted ride's uploaded GPX), never a failure.
+    let route_name = match (route_name, found) {
+        (Some(n), None) if opts.shared => {
+            warn!(
+                "world: the server's route {n:?} is not a route of {}: riding the server's course from its Welcome",
+                pkg.name
+            );
+            None
+        }
+        (n, _) => n,
+    };
+    if let Some(route_name) = route_name {
+        let route = found.ok_or_else(|| {
+            let names: Vec<&str> = pkg.routes.iter().map(|r| r.name.as_str()).collect();
+            format!(
+                "no route {route_name:?} in {} (it has: {})",
+                pkg.name,
+                if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                }
+            )
+        })?;
         let plan = Arc::new(
             route
                 .resolve(&net)
@@ -552,11 +587,7 @@ fn wanted_route<'a>(
     pkg: &'a WorldPackage,
     opts: &WorldOptions,
 ) -> Option<&'a ocw_world::GraphRoute> {
-    let name = match (&opts.route, opts.free_ride) {
-        (_, true) => return None,
-        (Some(r), false) => r.clone(),
-        (None, false) => pkg.routes.first()?.name.clone(),
-    };
+    let name = opts.own_route_name(pkg)?;
     pkg.routes
         .iter()
         .find(|r| r.name.eq_ignore_ascii_case(&name) || slug(&r.name) == slug(&name))
@@ -575,7 +606,7 @@ fn library_wait(world: &World, opts: &WorldOptions) -> LibraryWait {
     let Some(id) = opts
         .route
         .as_deref()
-        .filter(|r| !opts.free_ride && crate::routes::is_library_id(r))
+        .filter(|r| !opts.free_ride && !opts.route_from_server && crate::routes::is_library_id(r))
     else {
         return LibraryWait::Go(None);
     };
@@ -1073,7 +1104,15 @@ pub fn stream_world(world: &mut World) {
     }
     // `?route=` names a library route (spec 2.7 Q1 (a)): the base waits
     // until its GPX file is here (fetched, or kept on this page).
-    let wait = library_wait(world, &stream.options);
+    let wait = match library_wait(world, &stream.options) {
+        // A ride with a server: its course comes with the Welcome, a
+        // library route this page cannot start is no reason to fail.
+        LibraryWait::Fail(e) if stream.options.shared => {
+            warn!("world: {e}: riding the server's course from its Welcome");
+            LibraryWait::Go(None)
+        }
+        w => w,
+    };
     let base = match wait {
         LibraryWait::Hold => None,
         _ => {
@@ -2234,6 +2273,79 @@ pub(crate) mod tests {
         let mut no_graph = pkg;
         no_graph.graph = None;
         assert!(world_ride(&no_graph, None, &options(), "Ada").is_err());
+    }
+
+    /// The hosted ride of 2026-12-16 (spec 11.4.3: at the layer the rider
+    /// saw it): a together-ride whose route is the host's uploaded GPX,
+    /// which the world does not have. The page's `route=` names it; the
+    /// load must not fail ("no route … in Black Forest (it has: none)"),
+    /// and the ride follows the route the server sends in its Welcome –
+    /// with the server's marker (`route-from-server=1`, never looked up),
+    /// and from an older server without it (looked up, not found, not an
+    /// error). A solo ride with an unknown name still says what is wrong.
+    #[test]
+    fn a_hosted_ride_rides_the_servers_uploaded_route() {
+        let pkg = package();
+        let gpx = "Karlsruhe - Buhlbach - Lahr - 137.8 km, elev. gain 1,454 m";
+        // The room: the uploaded route matched onto the world (a room's
+        // `route_text`), sent in every Welcome.
+        let server_net = Arc::new(
+            RoadNetwork::new(pkg.graph.clone().unwrap()).with_package_name(pkg.name.clone()),
+        );
+        let plan = ocw_world::RoutePlan::new(
+            &server_net,
+            gpx,
+            vec![ocw_world::Segment::Edge {
+                edge: 0,
+                from_m: 1000.0,
+                to_m: 3000.0,
+            }],
+            false,
+        )
+        .unwrap();
+        for marker in [true, false] {
+            let opts = WorldOptions {
+                route: Some(gpx.into()),
+                route_from_server: marker,
+                shared: true,
+                near: Some([1200.0, 500.0]),
+                ..options()
+            };
+            let mut ride = world_ride(&pkg, None, &opts, "Ada")
+                .unwrap_or_else(|e| panic!("marker {marker}: the load failed: {e}"));
+            assert!(matches!(ride.course, Course::FreeRide { .. }));
+            let mut server = ocw_server::GameServer::new(
+                Course::RouteRide {
+                    net: server_net.clone(),
+                    plan: Arc::new(plan.clone()),
+                },
+                ocw_server::ServerConfig::default(),
+            );
+            server.set_send_route_text(true);
+            let conn = server.connect();
+            let replies = server.handle(conn, &ride.client.hello());
+            for r in &replies {
+                ride.client.on_server_message(r, 0.0);
+            }
+            let got = ride.client.route_plan().expect("the server's route");
+            assert_eq!(got.name, gpx);
+            assert!((got.length_m() - 2000.0).abs() < 1.0, "{}", got.length_m());
+            assert_eq!(ride.client.course_name(), gpx);
+        }
+        // A solo ride: the unknown name is still an error.
+        let solo = WorldOptions {
+            route: Some(gpx.into()),
+            ..options()
+        };
+        let e = world_ride(&pkg, None, &solo, "Ada").err().unwrap();
+        assert!(e.contains("no route"), "{e}");
+        // A shared ride on a package route keeps riding it.
+        let shared = WorldOptions {
+            shared: true,
+            ..options()
+        };
+        let ride = world_ride(&pkg, None, &shared, "Ada").unwrap();
+        assert!(matches!(ride.course, Course::RouteRide { .. }));
     }
 
     #[test]
