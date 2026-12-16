@@ -441,15 +441,26 @@ pub fn date(l: Local, now: Local) -> String {
     }
 }
 
+/// The ride's kind as the server says it (`group`, `race`, `tt`) in words;
+/// another kind as given, its first letter capitalised.
+pub fn kind_label(kind: &str) -> String {
+    match kind {
+        "group" => "Group ride".into(),
+        "race" => "Race".into(),
+        "tt" => "Time trial".into(),
+        _ => {
+            let mut c = kind.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
+        }
+    }
+}
+
 /// "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb".
 pub fn about(a: &RoomAnswer) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if let Some(k) = &a.kind {
-        let mut c = k.chars();
-        if let Some(first) = c.next() {
-            parts.push(first.to_ascii_uppercase().to_string() + c.as_str());
-        }
-    }
+    parts.extend(a.kind.as_deref().map(kind_label));
     parts.extend(a.world.iter().cloned());
     parts.extend(a.route.iter().cloned());
     if let Some(km) = a.km {
@@ -700,7 +711,7 @@ mod tests {
     fn planned(now: i64, opens: i64) -> Reply {
         let body = json!({"room": "ride-7", "state": "planned", "now": now, "opens_at": opens,
             "starts_at": opens + 15 * MIN, "title": "Feldberg evening ride", "world": "Black Forest north",
-            "route": "Feldberg loop", "km": 42.04, "climb_m": 849.6, "kind": "group ride", "waiting": 3,
+            "route": "Feldberg loop", "km": 42.04, "climb_m": 849.6, "kind": "group", "waiting": 3,
             "calendar": "https://ocw.example/rides/ride-7.ics", "page": "/rides/ride-7"});
         Reply::from_http(404, &body.to_string(), "ride-7")
     }
@@ -905,6 +916,10 @@ mod tests {
         assert_eq!(countdown(0), "0:00");
         assert_eq!(countdown(-5), "0:00");
         assert_eq!(countdown(3_723_000), "1:02:03");
+        assert_eq!(kind_label("group"), "Group ride");
+        assert_eq!(kind_label("race"), "Race");
+        assert_eq!(kind_label("tt"), "Time trial");
+        assert_eq!(kind_label("gran fondo"), "Gran fondo");
         assert_eq!(waiting_text(None), "");
         assert_eq!(waiting_text(Some(0)), "");
         assert_eq!(waiting_text(Some(1)), "1 rider waiting");

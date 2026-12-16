@@ -3,7 +3,7 @@
   "cases": [
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797525900000, \"starts_at\": 1797526800000, \"waiting\": 3}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797525900000, \"starts_at\": 1797526800000, \"waiting\": 3}",
         "client_now": 1797440400000,
         "jitter": 0.25,
         "received": 1797440399900,
@@ -43,7 +43,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797872400000, \"starts_at\": 1797873300000, \"waiting\": 3}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"tt\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797872400000, \"starts_at\": 1797873300000, \"waiting\": 3}",
         "client_now": 1797440400000,
         "jitter": 0.9,
         "received": 1797440399900,
@@ -55,7 +55,7 @@
       "name": "far: in five days, other zone",
       "out": {
         "card": {
-          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "about": "Time trial · Black Forest north · Feldberg loop · 42 km · 850 m climb",
           "big": "Room opens on Monday 21 December at 12:00",
           "heading": "Feldberg evening ride",
           "links": [
@@ -83,7 +83,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1828976400000, \"starts_at\": 1828977300000, \"waiting\": 3}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1828976400000, \"starts_at\": 1828977300000, \"waiting\": 3}",
         "client_now": 1797440400000,
         "jitter": 0.0,
         "received": 1797440399900,
@@ -123,7 +123,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797441154000, \"starts_at\": 1797442054000, \"waiting\": 3}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797441154000, \"starts_at\": 1797442054000, \"waiting\": 3}",
         "client_now": 1797429601000,
         "jitter": 0.25,
         "received": 1797429600000,
@@ -159,7 +159,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797444000000, \"starts_at\": 1797444900000, \"waiting\": 1}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797444000000, \"starts_at\": 1797444900000, \"waiting\": 1}",
         "client_now": 1797440400000,
         "jitter": 0.5,
         "received": 1797440399900,
@@ -195,7 +195,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440470000, \"starts_at\": 1797441370000, \"waiting\": 3}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440470000, \"starts_at\": 1797441370000, \"waiting\": 3}",
         "client_now": 1797440400000,
         "jitter": 0.99,
         "received": 1797440399900,
@@ -231,7 +231,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440445000, \"starts_at\": 1797441345000, \"waiting\": 17}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"race\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440445000, \"starts_at\": 1797441345000, \"waiting\": 17}",
         "client_now": 1797440400000,
         "jitter": 0.9,
         "received": 1797440399900,
@@ -243,7 +243,7 @@
       "name": "live: last minute",
       "out": {
         "card": {
-          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "about": "Race · Black Forest north · Feldberg loop · 42 km · 850 m climb",
           "big": "Room opens in 0:45",
           "heading": "Feldberg evening ride",
           "links": [
@@ -267,7 +267,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440370000, \"starts_at\": 1797441270000, \"waiting\": 3}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440370000, \"starts_at\": 1797441270000, \"waiting\": 3}",
         "client_now": 1797440400000,
         "jitter": 0.1,
         "received": 1797440399900,
@@ -303,7 +303,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440100000, \"starts_at\": 1797441000000, \"waiting\": 3}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440100000, \"starts_at\": 1797441000000, \"waiting\": 3}",
         "client_now": 1797440400000,
         "jitter": 0.6,
         "received": 1797440399900,
@@ -778,7 +778,7 @@
     },
     {
       "in": {
-        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"  A\\u0007ride\\u0000 with a very long title with a very long title with a very long title with a very long title with a very long title with a very long title \", \"world\": \"äöü world 🚴\", \"route\": \"Feldberg loop\", \"km\": -3, \"climb_m\": \"high\", \"kind\": \"group ride\", \"calendar\": \"javascript:alert(1)\", \"page\": \"//evil.example/x\", \"now\": 1797440400000, \"opens_at\": 1797441000000, \"starts_at\": 1797441900000, \"waiting\": -1}",
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"  A\\u0007ride\\u0000 with a very long title with a very long title with a very long title with a very long title with a very long title with a very long title \", \"world\": \"äöü world 🚴\", \"route\": \"Feldberg loop\", \"km\": -3, \"climb_m\": \"high\", \"kind\": \"group\", \"calendar\": \"javascript:alert(1)\", \"page\": \"//evil.example/x\", \"now\": 1797440400000, \"opens_at\": 1797441000000, \"starts_at\": 1797441900000, \"waiting\": -1}",
         "client_now": 1797440400000,
         "jitter": 0.25,
         "received": 1797440399900,

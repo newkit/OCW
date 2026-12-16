@@ -70,7 +70,7 @@ def now_ms():
 
 
 RIDE = {"title": "Feldberg evening ride", "world": "Black Forest north", "route": "Feldberg loop",
-        "km": 42.0, "climb_m": 850, "kind": "group ride",
+        "km": 42.0, "climb_m": 850, "kind": "group",
         "calendar": FAKE + "/rides/ride-7.ics", "page": "/rides/ride-7"}
 
 

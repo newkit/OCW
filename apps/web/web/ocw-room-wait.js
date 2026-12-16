@@ -154,9 +154,16 @@
     if (d === -1) return `yesterday at ${hhmm(l)}`;
     return `on ${date(l, now)} at ${hhmm(l)}`;
   }
+  // The server's kinds (group, race, tt) in words; another as given.
+  const KINDS = {group: "Group ride", race: "Race", tt: "Time trial"};
+  function kindLabel(k) {
+    if (Object.prototype.hasOwnProperty.call(KINDS, k)) return KINDS[k];
+    const c = Array.from(k);
+    return c.length ? (/[a-z]/.test(c[0]) ? c[0].toUpperCase() : c[0]) + c.slice(1).join("") : "";
+  }
   function about(a) {
     const parts = [];
-    if (a.kind) { const c = Array.from(a.kind); parts.push((/[a-z]/.test(c[0]) ? c[0].toUpperCase() : c[0]) + c.slice(1).join("")); }
+    if (a.kind) parts.push(kindLabel(a.kind));
     if (a.world) parts.push(a.world);
     if (a.route) parts.push(a.route);
     if (a.km !== null && a.km !== undefined) {
@@ -244,7 +251,7 @@
   }
 
   // Lean form of a reply for the cases (the Rust test's JSON).
-  const api = {fromHttp, networkError, clockOffset, phase, waits, pollDelay, card, countdown, local, about, clean, link,
+  const api = {kindLabel, fromHttp, networkError, clockOffset, phase, waits, pollDelay, card, countdown, local, about, clean, link,
     pollUrl, token, validToken, LIVE_BEFORE_MS};
   root.ocwRoomWait = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
