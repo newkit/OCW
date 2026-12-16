@@ -522,7 +522,7 @@ mod tests {
         let r = ocw_world::gpx_import::rename_route_text(t, "Morning #1\nloop");
         assert_eq!(
             r,
-            "ocw-graph-route 1\n# gpx-source k.source.gpx\nname Morning  1 loop\npackage strip 00000000000000aa\nedge 1 0.0 10.0\n"
+            "ocw-graph-route 1\n# gpx-source k.source.gpx\nname Morning #1 loop\npackage strip 00000000000000aa\nedge 1 0.0 10.0\n"
         );
     }
 

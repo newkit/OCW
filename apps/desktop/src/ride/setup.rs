@@ -378,7 +378,23 @@ fn free_ride_setup(
     pkg: &ocw_world::WorldPackage,
     net: Arc<RoadNetwork>,
 ) -> Result<FreeRideSetup, String> {
-    if args.graph_route() {
+    // A ride with a server whose route is not one of this package (an
+    // older server riding a hosted ride's uploaded GPX without sending its
+    // text): the server's course comes with its Welcome – a free ride
+    // here until then, never a failed load.
+    let missing_server_route = args.server.is_some()
+        && args.graph_route()
+        && args.route_gpx.is_none()
+        && !std::path::Path::new(args.route_name()).is_file()
+        && pkg.route(args.route_name()).is_none();
+    if missing_server_route {
+        tracing::warn!(
+            "the server's route {:?} is not a route of {}: riding the server's course from its Welcome",
+            args.route_name(),
+            pkg.name
+        );
+    }
+    if args.graph_route() && !missing_server_route {
         let plan = graph_route_plan(args, pkg, &net)?;
         println!(
             "route {}: {:.1} km, {} steps{}",
@@ -657,6 +673,72 @@ mod tests {
             RideChoice::from_args(&args(&[])),
             RideChoice::TestRoute("hills".into())
         );
+    }
+
+    /// A joined ride whose route is not one of the package (an older
+    /// server riding a hosted ride's uploaded GPX, which sends only the
+    /// route's name; the ride of 2026-12-16): the load does not fail –
+    /// a free ride until the server's Welcome brings its course. Without
+    /// a server the unknown name stays an error.
+    #[test]
+    fn a_joined_ride_with_an_unknown_server_route_still_loads() {
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        let graph = RoadGraph {
+            vertices: vec![[0.0, 0.0], [800.0, 0.0]],
+            edges: vec![Edge {
+                id: EdgeId(9),
+                from: VertexId(0),
+                to: VertexId(1),
+                points: vec![[0.0, 0.0], [800.0, 0.0]],
+                class: RoadClass::Tertiary,
+                name: None,
+                width_m: 6.0,
+                bridge: false,
+                tunnel: false,
+                dead_end_m: None,
+                boundary: false,
+                oneway: Oneway::No,
+                osm_way: 1,
+                profile: Vec::new(),
+            }],
+            boundary_vertices: Default::default(),
+        };
+        let pkg = ocw_world::WorldPackage {
+            name: "Black Forest".into(),
+            origin: (48.5, 8.3),
+            tile_size_m: 1000.0,
+            samples: 2,
+            tiles: Default::default(),
+            graph: Some(graph.clone().into()),
+            routes: Vec::new(),
+            region: None,
+            time_zone: None,
+            landuse: None,
+            buildings: None,
+            bridges: None,
+            look: Default::default(),
+            obstacles: None,
+            places: None,
+            junctions: None,
+            traffic: None,
+            aero: None,
+            projection: None,
+        };
+        let net = Arc::new(RoadNetwork::new(graph));
+        let gpx = "Karlsruhe - Buhlbach - Lahr - 137.8 km, elev. gain 1,454 m";
+        let joined = args(&[
+            "--world",
+            "w.ocwpkg",
+            "--route",
+            gpx,
+            "--server",
+            "127.0.0.1:47800",
+        ]);
+        let setup = free_ride_setup(&joined, &pkg, net.clone()).expect("a joined ride loads");
+        assert!(setup.plan.is_none(), "a free ride until the Welcome");
+        let solo = args(&["--world", "w.ocwpkg", "--route", gpx]);
+        let e = free_ride_setup(&solo, &pkg, net).err().unwrap();
+        assert!(e.contains("no route"), "{e}");
     }
 
     #[test]
