@@ -147,8 +147,9 @@ def parts(members: dict) -> dict:
     return {
         "lint": [("fmt", "cargo fmt --all -- --check"),
                  ("clippy", "cargo clippy --workspace --all-targets -- -D warnings"),
-                 ("clippy-voice", VOICE_CLIPPY),
                  ("spec-lint", SPEC_LINT)],
+        # the voice build needs clang-21 (marge, the Mac): its own part, planned there
+        "voice": [("clippy-voice", VOICE_CLIPPY)],
         "tests-a": tests_steps(a, members, EXTRA_A),
         "tests-b": tests_steps(b, members, EXTRA_B),
         "wasm": [("test-wasm", "make test-wasm"), ("test-web-build", "make test-web-build")],
@@ -295,8 +296,20 @@ def available(status, enabled=remote_enabled):
     return mac, [n for _, _, n in sorted(lin)]
 
 
+VOICE_HOSTS = ["marge", MAC]  # the machines with the voice toolchain (clang-21 / Xcode)
+
+
 def plan(mac: bool, linux: list) -> dict:
-    """machine -> [part, ...]."""
+    """machine -> [part, ...]; the voice clippy part runs only where the
+    voice toolchain is (marge, else the Mac); with neither it goes to the
+    first machine, where it fails clearly (never silently passes)."""
+    pl = plan_base(mac, linux)
+    host = next((h for h in VOICE_HOSTS if h in pl), next(iter(pl)))
+    pl[host] = pl[host] + ["voice"]
+    return pl
+
+
+def plan_base(mac: bool, linux: list) -> dict:
     if not linux and not mac:
         raise RuntimeError("no build machine available (marge, leela, macos)")
     if not linux:
@@ -375,7 +388,7 @@ def main(argv=None) -> int:
     ap.add_argument("--force", action="store_true", help="run the full check even if a record says it is not needed")
     ap.add_argument("--base", action="append", default=[], help="a checked ref to compare with (besides HEAD's parents)")
     ap.add_argument("--plan", action="store_true", help="print the decision and the machine plan, run nothing")
-    ap.add_argument("--only", help="run only these parts (comma-separated: lint,tests-a,tests-b,wasm); not recorded")
+    ap.add_argument("--only", help="run only these parts (comma-separated: lint,voice,tests-a,tests-b,wasm); not recorded")
     ap.add_argument("--machines", help="use these machines (comma-separated) instead of asking the dashboard")
     a = ap.parse_args(argv)
 

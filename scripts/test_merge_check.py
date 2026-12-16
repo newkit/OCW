@@ -34,7 +34,7 @@ class PartitionTest(unittest.TestCase):
 
     def test_every_part_of_make_check(self):
         p = mc.parts(mc.workspace_members())
-        self.assertEqual(sorted(p), ["lint", "tests-a", "tests-b", "wasm"])
+        self.assertEqual(sorted(p), ["lint", "tests-a", "tests-b", "voice", "wasm"])
         steps = {s: c for ps in p.values() for s, c in ps}
         self.assertIn("cargo fmt --all -- --check", steps["fmt"])
         self.assertIn("-D warnings", steps["clippy"])
@@ -61,15 +61,21 @@ class PartitionTest(unittest.TestCase):
 
 class PlanTest(unittest.TestCase):
     def test_plans(self):
-        self.assertEqual(mc.plan(True, ["leela", "marge"]), {"macos": ["lint", "wasm"], "leela": ["tests-a"], "marge": ["tests-b"]})
-        self.assertEqual(mc.plan(True, ["marge"]), {"macos": ["lint", "wasm"], "marge": ["tests-a", "tests-b"]})
-        self.assertEqual(mc.plan(False, ["marge", "leela"]), {"marge": ["lint", "tests-a"], "leela": ["wasm", "tests-b"]})
-        self.assertEqual(mc.plan(False, ["marge"]), {"marge": ["lint", "tests-a", "tests-b", "wasm"]})
+        self.assertEqual(mc.plan(True, ["leela", "marge"]), {"macos": ["lint", "wasm"], "leela": ["tests-a"], "marge": ["tests-b", "voice"]})
+        self.assertEqual(mc.plan(True, ["marge"]), {"macos": ["lint", "wasm"], "marge": ["tests-a", "tests-b", "voice"]})
+        self.assertEqual(mc.plan(False, ["marge", "leela"]), {"marge": ["lint", "tests-a", "voice"], "leela": ["wasm", "tests-b"]})
+        # leela first (less busy): the voice clippy still goes to marge, which has clang-21
+        self.assertEqual(mc.plan(False, ["leela", "marge"]), {"leela": ["lint", "tests-a"], "marge": ["wasm", "tests-b", "voice"]})
+        self.assertEqual(mc.plan(False, ["marge"]), {"marge": ["lint", "tests-a", "tests-b", "wasm", "voice"]})
+        # no voice toolchain host: Mac, else the first machine, where it fails clearly
+        self.assertEqual(mc.plan(True, []), {"macos": ["lint", "wasm", "tests-a", "tests-b", "voice"]})
+        self.assertIn("voice", mc.plan(False, ["leela"])["leela"])
+        self.assertIn("exit 1", mc.VOICE_CLIPPY)
         with self.assertRaises(RuntimeError):
             mc.plan(False, [])
         for p in (mc.plan(True, ["a", "b"]), mc.plan(True, ["a"]), mc.plan(False, ["a", "b"]), mc.plan(False, ["a"]),
                   mc.plan(True, [])):
-            self.assertEqual(sorted(x for ps in p.values() for x in ps), ["lint", "tests-a", "tests-b", "wasm"])
+            self.assertEqual(sorted(x for ps in p.values() for x in ps), ["lint", "tests-a", "tests-b", "voice", "wasm"])
 
     def test_available_machines(self):
         st = {"marge": {"online": True, "enabled": True, "queue": {"used": 2, "waiting": 1}},
