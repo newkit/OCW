@@ -34,7 +34,9 @@
 # for the model files), which remote.sh syncs to the machine's OCW-HEAD
 # checkout (detached builds; never cleaned, so it stays warm) with one
 # cargo job and without sccache (the settings the Windows runs proved with:
-# the MSVC linker runs out of memory with more), at most 8 h.
+# the MSVC linker runs out of memory with more), at most 8 h. The worktree is
+# forced onto the commit (local changes dropped) and verified; a failure aborts
+# the run with nothing recorded.
 set -uo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 D=${OCW_WIN_CATCHUP:-/home/claude/tmp/win-catchup}
@@ -57,6 +59,26 @@ in_list() { local sha=$1; shift; awk -v s="$sha" '$1 !~ /^#/ && length($1) >= 7 
 noted() { in_list "$1" "$D/pending.txt" "$D/covered.txt"; }
 pending() { grep -vE '^[[:space:]]*(#|$)' "$D/pending.txt" || true; }
 
+# prepare_tree REF: the scratch worktree $WT on exactly REF (detached). The tree
+# is dedicated to this script and remote.sh copies Cargo.lock back into it from
+# Windows, so local changes are thrown away (checkout -f + reset --hard); a
+# failed checkout or a HEAD that is not REF is an error (2026-12-16: a dirty
+# Cargo.lock made the plain checkout fail, the old commit was tested and the
+# merges were recorded as covered at the new one).
+prepare_tree() {
+  local want got
+  want=$(git rev-parse --verify "$1^{commit}") || { echo "windows-catchup: no commit $1" >&2; return 1; }
+  if [ -e "$WT/.git" ]; then
+    git -C "$WT" checkout -q -f --detach "$want" && git -C "$WT" reset -q --hard "$want" \
+      || { echo "windows-catchup: checkout of ${want:0:10} in $WT failed" >&2; return 1; }
+  else
+    git worktree add -q -f --detach "$WT" "$want" \
+      || { echo "windows-catchup: worktree add of ${want:0:10} in $WT failed" >&2; return 1; }
+  fi
+  got=$(git -C "$WT" rev-parse HEAD) || return 1
+  [ "$got" = "$want" ] || { echo "windows-catchup: $WT is at ${got:0:10}, not ${want:0:10}" >&2; return 1; }
+}
+
 cmd=${1:-status}; shift || true
 case "$cmd" in
   add)
@@ -72,6 +94,8 @@ case "$cmd" in
     pending | sed 's/^\(..........\)[^ ]* /  \1 /'
     [ -s "$D/results.log" ] && { echo "last runs:"; tail -n 4 "$D/results.log" | sed 's/^/  /'; }
     exit 0 ;;
+  prepare) # REF: (used by run, and by the tests) put the scratch worktree on REF
+    prepare_tree "${1:?prepare REF}"; exit $? ;;
   run)
     machine=Win11Builder force=0
     while [ $# -gt 0 ]; do
@@ -97,7 +121,7 @@ case "$cmd" in
       echo "windows-catchup: $machine unreachable; ${#todo[@]} merge(s) wait"; exit 3
     fi
     main=$(git rev-parse --short origin/main)
-    if [ -e "$WT/.git" ]; then git -C "$WT" checkout -q --detach "$main"; else git worktree add -q --detach "$WT" "$main"; fi
+    prepare_tree "$main" || { log "ABORT main $main: the worktree is not at the commit to test"; exit 1; }
     git -C "$WT" lfs pull >/dev/null 2>&1
     if [ "$(head -c 4 "$WT/artwork/3dmodels/riders/rider-body.glb" 2>/dev/null)" != glTF ]; then
       echo "windows-catchup: git lfs pull failed in $WT (model files are pointers)" >&2; exit 1
@@ -109,6 +133,7 @@ case "$cmd" in
       timeout 8h scripts/remote.sh "$machine" run 'cargo test --workspace') >"$D/run-$main.log" 2>&1
     rc=$?
     secs=$(($(date +%s) - t0))
+    git -C "$WT" checkout -q -f -- . 2>/dev/null || true # Cargo.lock etc. copied back from the machine
     fails=$(grep -cE '^test .* FAILED$|test result: FAILED' "$D/run-$main.log")
     oks=$(grep -c 'test result: ok' "$D/run-$main.log")
     if [ $rc -eq 255 ] || { [ $rc -ne 0 ] && [ "$oks" -eq 0 ] && [ "$fails" -eq 0 ]; }; then
