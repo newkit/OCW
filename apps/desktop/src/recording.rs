@@ -69,6 +69,30 @@ pub fn save_ride(dir: &Path, ride: &FinishedRide) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Whether the rides also get a GPX file (setting `recording.gpx`, on).
+pub fn gpx_on(world: &World) -> bool {
+    world
+        .get_resource::<crate::settings::UserSettings>()
+        .is_none_or(|s| ocw_client::ride_gpx::enabled(&s.settings))
+}
+
+/// Writes the GPX file beside the FIT file `fit` (same name, `.gpx`),
+/// through a temporary name; the path, or `None` when there is nothing to
+/// write (no positions) or it failed (logged: the FIT file stays).
+pub fn write_gpx(fit: &Path, name: &str, activity: &ocw_fit::Activity) -> Option<PathBuf> {
+    let text = ocw_client::ride_gpx::gpx_text(name, activity)?;
+    let path = fit.with_extension("gpx");
+    let tmp = fit.with_extension("gpx.part");
+    match std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, &path)) {
+        Ok(()) => Some(path),
+        Err(e) => {
+            warn!("GPX file {}: {e}", path.display());
+            let _ = std::fs::remove_file(&tmp);
+            None
+        }
+    }
+}
+
 /// Reads a ride's sidecar, if there is one.
 pub fn load_meta(fit_path: &Path) -> Option<RideMeta> {
     let text = std::fs::read_to_string(fit_path.with_extension("toml")).ok()?;
@@ -438,6 +462,7 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
         return Ok(Ended::Nothing);
     };
     let keep = rule.keeps(rec.recorder.duration_s(), rec.recorder.distance_m());
+    let gpx = gpx_on(world);
     let ctx = ride_context(world, rec.hearts_start, rec.workout.clone());
     let mut rec = world.resource_mut::<Recording>();
     let ride = rec.recorder.finish();
@@ -470,6 +495,9 @@ pub fn save_now(world: &mut World, rule: KeepRule) -> Result<Ended, String> {
         Some(r) => r?,
         None => save_ride(&dir.ok_or("no data directory for rides")?, &ride)?,
     };
+    if gpx {
+        write_gpx(&path, &ride.meta.name, &ride.activity);
+    }
     queue_account_ride(world, &ride, &virtual_s, &path);
     let (_, activities) = ride_dirs(world);
     let entry = RideEntry::from_activity(
@@ -520,6 +548,14 @@ pub fn recover_unfinished(world: &mut World) {
             } => {
                 let duration = activity.records.last().map_or(0.0, |r| r.elapsed_s);
                 let offset = ocw_render::media::local_offset_s(activity.start_unix_s);
+                if gpx_on(world) {
+                    let name = if route.is_empty() {
+                        "Open Cycling World".to_string()
+                    } else {
+                        format!("Open Cycling World: {route}")
+                    };
+                    write_gpx(&fit, &name, &activity);
+                }
                 let note = recovered_note(activity.start_unix_s, offset, duration);
                 crate::ride_file::notify(world, &note);
                 let entry = RideEntry::from_activity(
@@ -1031,6 +1067,8 @@ pub fn delete_ride_files(
     let deleted = gone(std::fs::remove_file(&fit), &fit)?;
     let meta = fit.with_extension("toml");
     gone(std::fs::remove_file(&meta), &meta)?;
+    let gpx = fit.with_extension("gpx");
+    gone(std::fs::remove_file(&gpx), &gpx)?;
     // Its own folder, when empty now (photos and videos keep it).
     if name.contains('/')
         && let Some(folder) = fit.parent()
@@ -1397,6 +1435,11 @@ mod tests {
     /// following the file and the session's folder as the app's systems
     /// do.
     fn ride_in(w: &mut World, secs: u32, speed: f64) {
+        ride_in_geo(w, secs, speed, None);
+    }
+
+    /// [`ride_in`] on a world with a geo projection (positions in the FIT).
+    fn ride_in_geo(w: &mut World, secs: u32, speed: f64, geo: Option<ocw_world::geo::Projection>) {
         let route = Route::test_loop();
         for i in 0..=secs * 2 {
             let t = f64::from(i) * 0.5;
@@ -1409,7 +1452,7 @@ mod tests {
             };
             w.resource_mut::<Recording>()
                 .recorder
-                .observe(&route, None, s, 1_796_810_700);
+                .observe(&route, geo, s, 1_796_810_700);
             follow_file_at(w, t);
             crate::activities::session_folder(w);
         }
@@ -1595,6 +1638,48 @@ mod tests {
             assert!(!w.contains_resource::<crate::activities::SessionFolder>());
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Ending a ride writes the GPX file beside the FIT file, same stem;
+    /// it matches the FIT's points and times; deleting the ride takes
+    /// both.
+    #[test]
+    fn ending_a_ride_writes_the_gpx_beside_the_fit() {
+        let dir = temp_dir("glue-gpx");
+        let mut w = glue(&dir);
+        let session = w
+            .resource::<crate::activities::SessionFolder>()
+            .name
+            .clone();
+        let geo = ocw_world::geo::LocalProjection::new(28.4, -16.5).into();
+        ride_in_geo(&mut w, 310, 5.0, Some(geo));
+        crate::ride::save_ride(&mut w);
+        let folder = acts(&w).join(&session);
+        let fit = folder.join(format!("{session}.fit"));
+        let gpx = folder.join(format!("{session}.gpx"));
+        assert!(fit.is_file() && gpx.is_file(), "{:?}", files(&acts(&w)));
+        let a = ocw_fit::decode(&std::fs::read(&fit).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&gpx).unwrap();
+        let g = ocw_world::gpx::Gpx::parse(&text).unwrap();
+        let with_pos: Vec<_> = a.records.iter().filter(|r| r.position.is_some()).collect();
+        assert_eq!(g.points.len(), with_pos.len());
+        assert!(!g.points.is_empty());
+        for (p, r) in g.points.iter().zip(&with_pos) {
+            let (lat, lon) = r.position.unwrap();
+            assert!((p.lat - lat).abs() < 1e-4 && (p.lon - lon).abs() < 1e-4);
+        }
+        assert_eq!(text.matches("<time>").count(), with_pos.len() + 1);
+        assert!(text.contains("creator=\"Open Cycling World\""));
+        // Deleting the ride takes the GPX with it.
+        let entry = w
+            .resource::<ocw_ui::history::TrainingHistory>()
+            .history
+            .rides[0]
+            .clone();
+        let (rides, activities) = ride_dirs(&w);
+        delete_ride_files(rides.as_deref(), activities.as_deref(), &entry).unwrap();
+        assert!(!fit.exists() && !gpx.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `ride.save` keeps any ride (the rider asked for it), and 0 in the

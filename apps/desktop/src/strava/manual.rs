@@ -302,7 +302,7 @@ pub fn prepare(
         let p = e.path();
         if p.is_file()
             && p.extension()
-                .is_some_and(|x| x == "fit" || x == "jpg" || x == "jpeg")
+                .is_some_and(|x| x == "fit" || x == "gpx" || x == "jpg" || x == "jpeg")
         {
             let _ = std::fs::remove_file(&p);
         }
@@ -310,6 +310,12 @@ pub fn prepare(
     let mut files = Vec::new();
     for (from, name) in &sources {
         std::fs::copy(from, dir.join(name)).map_err(|e| format!("{}: {e}", from.display()))?;
+        // Its GPX file stays beside it (same name); only the FIT goes to
+        // Strava.
+        let gpx = from.with_extension("gpx");
+        if gpx.is_file() {
+            let _ = std::fs::copy(&gpx, dir.join(name).with_extension("gpx"));
+        }
         files.push(name.clone());
     }
     // The ride's photos (spec §2.11), to add on the activity page.
@@ -645,7 +651,7 @@ mod tests {
         for i in 0..30 {
             r.observe(
                 &route,
-                None,
+                Some(ocw_world::geo::LocalProjection::new(28.4, -16.5).into()),
                 Sample {
                     game_s: i as f64,
                     distance: i as f64 * 8.0,
@@ -661,12 +667,20 @@ mod tests {
         seg.meta.folder = Some(fit.to_string_lossy().into_owned());
         let internal =
             crate::recording::save_ride(&super::super::recording::strava_dir(&dir), &seg).unwrap();
+        // Their GPX files beside them (as `handle` writes them).
+        let own_gpx = crate::recording::write_gpx(&fit, "Loop", &seg.activity).unwrap();
+        crate::recording::write_gpx(&internal, "Loop", &seg.activity).unwrap();
         std::fs::write(rec.next_photo(), b"jpg").unwrap();
         std::fs::write(rec.next_photo(), b"jpg").unwrap();
         let p = prepare(&dir, &e, 3600, Some(&root)).unwrap();
         let name = "2026-11-18_10-06_Puerto-de-la-Cruz-Teide";
         assert_eq!(p.dir, root.dir.join(name));
-        assert_eq!(p.files, vec![format!("{name}.fit")]);
+        assert_eq!(
+            p.files,
+            vec![format!("{name}.fit")],
+            "only the FIT is listed"
+        );
+        assert_eq!(own_gpx, p.dir.join(format!("{name}.gpx")), "the pair");
         assert_eq!(p.first(), fit);
         assert_eq!(
             p.photos,
@@ -707,6 +721,12 @@ mod tests {
         let old = prepare(&dir, &e, 3600, Some(&root)).unwrap();
         assert_eq!(old.folder, None);
         assert_eq!(old.dir, dir.join(UPLOAD_DIR));
+        let upload_gpx = old.first().with_extension("gpx");
+        assert!(upload_gpx.is_file(), "the GPX is copied beside the FIT");
+        // A second prepare cleans the folder: no stale GPX stays.
+        std::fs::write(dir.join(UPLOAD_DIR).join("stale.gpx"), b"x").unwrap();
+        prepare(&dir, &e, 3600, Some(&root)).unwrap();
+        assert!(!dir.join(UPLOAD_DIR).join("stale.gpx").exists());
         assert!(
             old.files[0].ends_with("(Strava recording).fit"),
             "{:?}",
