@@ -52,14 +52,13 @@ impl Shown {
         }
         let n = norm(s);
         for (root, label) in [(&self.data, "<data>"), (&self.home, "~")] {
-            if let Some(root) = root {
-                if let Some(rest) = strip_root(&n, &norm(root)) {
-                    return if rest.is_empty() {
-                        label.into()
-                    } else {
-                        format!("{label}/{rest}")
-                    };
-                }
+            let rest = root.as_ref().and_then(|r| strip_root(&n, &norm(r)));
+            if let Some(rest) = rest {
+                return if rest.is_empty() {
+                    label.into()
+                } else {
+                    format!("{label}/{rest}")
+                };
             }
         }
         if let Some(rest) = foreign_home(&n) {
