@@ -385,13 +385,7 @@ fn poll_job(world: &mut World) {
 }
 
 fn preview_of(got: &GridGpxImport, request: &Request) -> GpxPreview {
-    GpxPreview::of(
-        &got.import,
-        &file_label(&request.file),
-        &got.world_name,
-        (got.blocks.len(), got.zone_blocks),
-        request.opts.trim_near_home,
-    )
+    GpxPreview::of_grid(got, &file_label(&request.file), request.opts.trim_near_home)
 }
 
 /// `host.gpx name NAME`.

@@ -607,7 +607,8 @@ pub fn import_on_network(
 /// `route_text` (an `ocw-graph-route 1` text) with its `name` line set to
 /// `name` (added after the first line when it has none).
 pub fn rename_route_text(route_text: &str, name: &str) -> String {
-    let line = format!("name {}", name.replace('\n', " ").trim());
+    // One line, no comment mark (the rider types the name).
+    let line = format!("name {}", name.replace(['\n', '\r', '#'], " ").trim());
     let mut done = false;
     let mut out = String::with_capacity(route_text.len() + line.len());
     for (i, l) in route_text.lines().enumerate() {

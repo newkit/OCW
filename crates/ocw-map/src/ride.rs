@@ -198,13 +198,11 @@ pub fn render(
     render_marked(track, &[], width, height, imperial, shade)
 }
 
-/// The colour of a route's off-road parts on the preview map (spec 2.7
-/// *GPX routes for hosted rides*): amber beside the route's blue.
-pub const OFF_ROAD: Rgba = [236, 140, 28, 255];
-
-/// [`render`] with the points `offroad[i]` marks drawn as off-road parts:
-/// a segment whose both ends are marked is drawn in [`OFF_ROAD`] over the
-/// route (an empty or shorter `offroad`: the rest on the roads).
+/// [`render`] with the off-road parts in their own colour (the GPX preview
+/// of *Host a ride* on the desktop and of the browser's GPX import, spec
+/// 2.7): `offroad[i]` marks point `i` as on an off-road part, and the line
+/// to a marked point is drawn in the palette's `route_off_road` over the
+/// route line (an empty or shorter `offroad`: the rest on the roads).
 pub fn render_marked(
     track: &[[f64; 2]],
     offroad: &[bool],
@@ -271,23 +269,26 @@ pub fn render_marked(
             None,
         );
     }
-    // The off-road parts over it, in their own colour.
+    // The off-road parts over it: each run of marked points with the
+    // point before it.
     let off = |i: usize| offroad.get(i).copied().unwrap_or(false);
     let mut pb = PathBuilder::new();
     let mut any = false;
     for i in 1..screen.len() {
-        if off(i - 1) && off(i) {
-            if i == 1 || !(off(i - 2)) {
-                pb.move_to(screen[i - 1][0], screen[i - 1][1]);
-            }
-            pb.line_to(screen[i][0], screen[i][1]);
-            any = true;
+        if !off(i) {
+            continue;
         }
+        let (a, b) = (screen[i - 1], screen[i]);
+        if i == 1 || !off(i - 1) {
+            pb.move_to(a[0], a[1]);
+        }
+        pb.line_to(b[0], b[1]);
+        any = true;
     }
     if any && let Some(path) = pb.finish() {
         pm.stroke_path(
             &path,
-            &paint(OFF_ROAD),
+            &paint(pal.route_off_road),
             &stroke(line),
             Transform::identity(),
             None,
@@ -332,6 +333,30 @@ mod tests {
                 [47.99 + 0.0036 * a.sin(), 7.85 + 0.0053 * a.cos()]
             })
             .collect()
+    }
+
+    /// The off-road parts of an imported GPX's preview are drawn in their
+    /// own colour; without marks the picture is the plain ride map's.
+    #[test]
+    fn off_road_parts_are_drawn_in_their_own_colour() {
+        let track = lap();
+        let plain = render(&track, 160, 160, false, Shade::Day).unwrap();
+        assert_eq!(
+            render_marked(&track, &[], 160, 160, false, Shade::Day).unwrap(),
+            plain
+        );
+        let marks: Vec<bool> = (0..track.len()).map(|i| (600..1200).contains(&i)).collect();
+        let parts = render_marked(&track, &marks, 160, 160, false, Shade::Day).unwrap();
+        let pal = Palette::of(Shade::Day);
+        let count = |img: &RideMapImage, c: Rgba| {
+            img.rgba
+                .chunks(4)
+                .filter(|p| (0..3).all(|k| (i32::from(p[k]) - i32::from(c[k])).abs() <= 6))
+                .count()
+        };
+        assert_eq!(count(&plain, pal.route_off_road), 0);
+        assert!(count(&parts, pal.route_off_road) > 30);
+        assert!(count(&parts, pal.route) > 30, "the road parts stay");
     }
 
     #[test]
@@ -429,8 +454,9 @@ mod tests {
         let track = simplify(&lap(), TRACK_MAX_POINTS);
         let count =
             |img: &RideMapImage, c: Rgba| img.rgba.chunks(4).filter(|p| p[..3] == c[..3]).count();
+        let pal = Palette::of(Shade::Day);
         let plain = render(&track, 200, 160, false, Shade::Day).unwrap();
-        assert_eq!(count(&plain, OFF_ROAD), 0);
+        assert_eq!(count(&plain, pal.route_off_road), 0);
         // Nothing marked: the same picture.
         let none = render_marked(&track, &[], 200, 160, false, Shade::Day).unwrap();
         assert_eq!(none, plain);
@@ -438,8 +464,7 @@ mod tests {
         let n = track.len();
         let marks: Vec<bool> = (0..n).map(|i| i > n / 4 && i < n / 2).collect();
         let marked = render_marked(&track, &marks, 200, 160, false, Shade::Day).unwrap();
-        let off = count(&marked, OFF_ROAD);
-        let pal = Palette::of(Shade::Day);
+        let off = count(&marked, pal.route_off_road);
         assert!(off > 60, "{off} off-road pixels");
         assert!(
             count(&marked, pal.route) < count(&plain, pal.route),

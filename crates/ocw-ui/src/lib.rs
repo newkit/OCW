@@ -48,6 +48,7 @@ pub mod browser;
 pub mod calendar;
 pub mod character;
 pub mod code_entry;
+// The preview page of an imported GPX (spec 2.7, stages 2 and 3).
 pub mod collisions;
 pub mod controls;
 pub mod echo_test;
@@ -57,6 +58,7 @@ pub mod globe;
 pub mod globe_near;
 pub mod god;
 pub mod gpx_host;
+pub mod gpx_preview;
 pub mod history;
 pub mod hr_test;
 // The input → effect table's shared part (spec 11.4.3 T2).

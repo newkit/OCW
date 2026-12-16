@@ -336,7 +336,7 @@ fn follow_chosen(world: &mut World) {
 
 /// Starts the page again on `route` (a package route's slug or a library
 /// id).
-fn open_route(world: &mut World, route: &str) -> Result<(), String> {
+pub(crate) fn open_route(world: &mut World, route: &str) -> Result<(), String> {
     let query = crate::route_query(&crate::ui::page_query(), route);
     info!(query = %query, "another route: the page starts again on it");
     world.resource_mut::<OpenedRoute>().0 = Some(route.to_owned());
@@ -344,7 +344,7 @@ fn open_route(world: &mut World, route: &str) -> Result<(), String> {
 }
 
 /// Refuses a route change in a shared ride (the host chooses it).
-fn alone(world: &World) -> Result<(), String> {
+pub(crate) fn alone(world: &World) -> Result<(), String> {
     if world
         .get_resource::<crate::plugin::Session>()
         .is_some_and(|s| s.0.is_remote())

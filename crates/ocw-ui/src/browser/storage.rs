@@ -26,6 +26,8 @@ pub const LEDGER_KEY: &str = "ocw-hearts-ledger";
 pub trait PageStore: Send + Sync {
     fn get(&self, key: &str) -> Option<String>;
     fn set(&self, key: &str, value: &str) -> Result<(), String>;
+    /// Forgets the text under `key` (none there: nothing happens).
+    fn remove(&self, key: &str) -> Result<(), String>;
     /// "this browser (localStorage)", "memory".
     fn describe(&self) -> String;
 }
@@ -161,6 +163,10 @@ impl PageStore for MemoryStore {
             .insert(key.to_owned(), value.to_owned());
         Ok(())
     }
+    fn remove(&self, key: &str) -> Result<(), String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        Ok(())
+    }
     fn describe(&self) -> String {
         "memory".into()
     }
@@ -185,6 +191,13 @@ impl PageStore for LocalStore {
             .ok_or("no localStorage on this page")?
             .set_item(key, value)
             .map_err(|_| "localStorage is full or blocked".to_string())
+    }
+    fn remove(&self, key: &str) -> Result<(), String> {
+        web_sys::window()
+            .and_then(|w| w.local_storage().ok().flatten())
+            .ok_or("no localStorage on this page")?
+            .remove_item(key)
+            .map_err(|_| "localStorage is blocked".to_string())
     }
     fn describe(&self) -> String {
         "saved in this browser (localStorage)".into()

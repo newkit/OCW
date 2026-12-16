@@ -171,6 +171,7 @@ mod tests {
             Routes,
             Rides,
             GpxImport,
+            GpxPreview,
             Workouts,
             Voice,
             VoiceDevices,
@@ -270,20 +271,20 @@ mod tests {
                 Controls | Trainer | Strava | Display | Audio | Riders | Rider(_) | Workshop
                 | Bike(_) | WorldHome | Worlds | World(_) | WorldRoutes(_) | WorldParts(_)
                 | WorldInfo | WorldSun | WorldSources | WorldSource(_) | Weather | Routes
-                | Rides | GpxImport | Workouts | Voice | VoiceDevices | VoiceParticipants
-                | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
-                | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
-                | RidingAids | Bots | Folders | FilesMove | FilesMigrate | Graphics
-                | ViewDistance | WorldDetail | Photographer | Performance | Vr | RiderList
-                | UnicornControls | UnicornFlight | TouchHand | Bindings | BindGroup(_)
-                | BindReset | Accessibility | Camera | Hud | History | HistoryRides
-                | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks
-                | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting | EventRules
-                | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute
-                | HostTime | HostWeather | HostOptions | HostSummary | HostLink | HostGpx
-                | Start | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant
-                | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season | Character
-                | CharacterBody | CharacterFace | CharacterHair | CharacterHairAge
+                | Rides | GpxImport | GpxPreview | Workouts | Voice | VoiceDevices
+                | VoiceParticipants | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice
+                | EchoTest | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir
+                | WeatherReal | RidingAids | Bots | Folders | FilesMove | FilesMigrate
+                | Graphics | ViewDistance | WorldDetail | Photographer | Performance | Vr
+                | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
+                | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
+                | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
+                | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
+                | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
+                | HostRoute | HostTime | HostWeather | HostOptions | HostSummary | HostLink
+                | HostGpx | Start | Devices | Steering | DeviceSearch | Device(_) | Bridge
+                | Ant | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season
+                | Character | CharacterBody | CharacterFace | CharacterHair | CharacterHairAge
                 | CharacterFacialHair | CharacterMakeup | CharacterPick(_) | Traffic
                 | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
                 | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_) => {}
@@ -385,9 +386,17 @@ mod tests {
                 Page::Sub(settings_pages::Page::HistoryBests) => (0..5)
                     .map(|i| format!("Setting {i}:  < some value >"))
                     .collect(),
-                // The GPX preview (spec 2.7): its four rows and Back.
+                // The GPX preview (spec 2.7): its rows and Back.
                 Page::Sub(settings_pages::Page::HostGpx) => {
                     ocw_client::gpx_host::rows(&gpx_preview())
+                        .iter()
+                        .map(model::row_label)
+                        .chain(["Back".to_owned()])
+                        .collect()
+                }
+                // The browser's import of the same preview, with Cancel.
+                Page::Sub(settings_pages::Page::GpxPreview) => {
+                    ocw_client::menu::gpx_preview::rows(&browser_gpx_preview())
                         .iter()
                         .map(model::row_label)
                         .chain(["Back".to_owned()])
@@ -441,6 +450,9 @@ mod tests {
                 // The GPX preview with everything it can say (spec 2.7).
                 Page::Sub(settings_pages::Page::HostGpx) => {
                     ocw_client::gpx_host::text(&gpx_preview())
+                }
+                Page::Sub(settings_pages::Page::GpxPreview) => {
+                    ocw_client::menu::gpx_preview::text(&browser_gpx_preview())
                 }
                 _ => Vec::new(),
             };
@@ -515,6 +527,9 @@ mod tests {
                     Page::Sub(settings_pages::Page::HostGpx) => {
                         ocw_client::gpx_host::map(&gpx_preview(), false)
                     }
+                    Page::Sub(settings_pages::Page::GpxPreview) => {
+                        ocw_client::menu::gpx_preview::map(&browser_gpx_preview(), false)
+                    }
                     _ => None,
                 },
                 chart,
@@ -522,7 +537,11 @@ mod tests {
                 // The echo test page: wide, with its meters (spec 7.1.14).
                 wide: matches!(
                     page,
-                    Page::Sub(settings_pages::Page::EchoTest | settings_pages::Page::HostGpx)
+                    Page::Sub(
+                        settings_pages::Page::EchoTest
+                            | settings_pages::Page::HostGpx
+                            | settings_pages::Page::GpxPreview
+                    )
                 ),
                 calendar: calendar.map(|c| c.0),
                 side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
@@ -562,6 +581,17 @@ mod tests {
             track: vec![[47.1, 9.5], [47.11, 9.51], [47.12, 9.52]],
             offroad: vec![false, true, false],
         }))
+    }
+
+    /// The same preview on the browser's import page (one model).
+    fn browser_gpx_preview() -> ocw_client::menu::gpx_preview::GpxPreviewState {
+        let ocw_client::gpx_host::GpxHostState::Ready(p) = gpx_preview() else {
+            unreachable!()
+        };
+        ocw_client::menu::gpx_preview::GpxPreviewState {
+            phase: ocw_client::menu::gpx_preview::GpxPhase::Ready(p),
+            ..Default::default()
+        }
     }
 
     /// The longest text of a Regions page (or of its question for `line`):
