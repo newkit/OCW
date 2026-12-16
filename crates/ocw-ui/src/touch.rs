@@ -554,7 +554,7 @@ fn touch_steer(world: &mut World) {
             Vec2::new(frame.camera_drag.0, frame.camera_drag.1),
             frame.camera_zoom as f32,
         );
-        // Camera input: the spring back waits (spec 3.2.6).
+        // Camera input: *Reset camera view after* waits (spec 3.2.6).
         if let Some(mut input) = world.get_resource_mut::<ocw_render::camera::CameraInput>() {
             input.0.moved = true;
         }
@@ -1605,6 +1605,63 @@ mod tests {
         touch(&mut app, 2, TouchPhase::Ended, 1040.0, 400.0);
         app.update();
         assert_eq!(line(&app), l0, "left + right: no steering");
+    }
+
+    /// *Reset camera view after* (spec 3.2.6, decided 2026-12-16): the
+    /// two fingers' drag and pinch are camera input like the mouse and the
+    /// stick – with `2s` the orbit stays 2 s after the last move and then
+    /// eases home, the direction and the zoom; with `never` it stays.
+    #[test]
+    fn two_finger_drag_and_pinch_follow_reset_camera_view_after() {
+        use ocw_client::camera_stick::ResetAfter;
+        use ocw_render::camera::{CameraFeel, OrbitControl};
+        let near = |a: CameraOrbit, b: CameraOrbit| {
+            ocw_client::camera_stick::short_way(a.yaw, b.yaw).abs() < 1e-3
+                && (a.pitch - b.pitch).abs() < 1e-3
+                && (a.distance - b.distance).abs() < 1e-2
+        };
+        for pinch in [false, true] {
+            for after in [ResetAfter::S2, ResetAfter::Never] {
+                let mut app = app();
+                app.init_resource::<OrbitControl>()
+                    .insert_resource(CameraFeel {
+                        settings: ocw_client::camera_stick::Settings {
+                            reset_after: after,
+                            ..Default::default()
+                        },
+                        stick: true,
+                    })
+                    .add_systems(PostUpdate, ocw_render::camera::orbit_step);
+                app.update();
+                let home = CameraOrbit::default();
+                assert_eq!(*app.world().resource::<CameraOrbit>(), home);
+                touch(&mut app, 1, TouchPhase::Started, 300.0, 400.0);
+                touch(&mut app, 2, TouchPhase::Started, 900.0, 400.0);
+                app.update();
+                let (dx, spread) = if pinch { (0.0, 150.0) } else { (60.0, 0.0) };
+                touch(&mut app, 1, TouchPhase::Moved, 300.0 + dx - spread, 400.0);
+                touch(&mut app, 2, TouchPhase::Moved, 900.0 + dx + spread, 400.0);
+                app.update();
+                let moved = *app.world().resource::<CameraOrbit>();
+                let what = format!("pinch {pinch}, {after:?}: {moved:?}");
+                assert!(!near(moved, home), "{what}");
+                touch(&mut app, 1, TouchPhase::Ended, 300.0 + dx - spread, 400.0);
+                touch(&mut app, 2, TouchPhase::Ended, 900.0 + dx + spread, 400.0);
+                // 1.98 s after the move (the lift's frame included): there.
+                for _ in 0..99 {
+                    app.update();
+                }
+                assert_eq!(*app.world().resource::<CameraOrbit>(), moved, "{what}");
+                for _ in 0..51 {
+                    app.update();
+                }
+                let o = *app.world().resource::<CameraOrbit>();
+                match after {
+                    ResetAfter::Never => assert_eq!(o, moved, "{what}"),
+                    _ => assert!(near(o, home), "{what}: {o:?}"),
+                }
+            }
+        }
     }
 
     #[test]

@@ -203,7 +203,7 @@ pub enum Page {
     /// reduced motion, camera shake.
     Accessibility,
     /// Display → Camera (spec 3.2.6 C4): the perspective, the right
-    /// stick, the spring back, the stick's speed, invert Y.
+    /// stick, *Reset camera view after*, the stick's speed, invert Y.
     Camera,
     /// Display → HUD (spec §3.2 *Navigation map*): the HUD, the
     /// navigation map and its zoom, the GPS line.
@@ -1256,18 +1256,19 @@ fn photographer_summary(settings: &Settings) -> String {
     }
 }
 
-/// The Camera row's value (spec 3.2.6 C4): "chase, spring".
+/// The Camera row's value (spec 3.2.6 C4): "chase, reset after 20s",
+/// "chase, no auto reset" (`never`).
 fn camera_summary(settings: &Settings) -> String {
     let get = |k: &str, d: &str| {
         settings
             .get(k)
             .map_or_else(|_| d.to_string(), |v| v.to_string())
     };
-    let mut s = format!(
-        "{}, {}",
-        get("display.camera", "chase"),
-        get("controls.camera_return", "spring")
-    );
+    let reset = match get("controls.camera_reset_after", "never").as_str() {
+        "never" => "no auto reset".to_string(),
+        after => format!("reset after {after}"),
+    };
+    let mut s = format!("{}, {reset}", get("display.camera", "chase"));
     if get("controls.camera_stick", "orbit") == "off" {
         s.push_str(", stick off");
     }
@@ -1698,7 +1699,11 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::Camera => vec![
             setting_row(settings, "display.camera", "Perspective"),
             setting_row(settings, "controls.camera_stick", "Right stick"),
-            setting_row(settings, "controls.camera_return", "Return"),
+            setting_row(
+                settings,
+                "controls.camera_reset_after",
+                "Reset camera view after",
+            ),
             setting_row(settings, "controls.camera_sensitivity", "Stick speed (%)"),
             setting_row(settings, "controls.invert_y", "Invert Y"),
         ],
@@ -2247,7 +2252,7 @@ mod tests {
         );
         // Display → Camera (spec 3.2.6 C4): a page of its own.
         let cam = row(&display, "Camera");
-        assert_eq!(cam.value.as_deref(), Some("side, spring"));
+        assert_eq!(cam.value.as_deref(), Some("side, no auto reset"));
         assert_eq!(cam.confirm, Some(Activate::Open(Page::Camera)));
         assert_eq!(Page::Camera.parent(), Some(Page::Display));
         let page = rows(Page::Camera, &s, &Riders::default());
@@ -2256,11 +2261,35 @@ mod tests {
         assert_eq!(persp.value.as_deref(), Some("side"));
         assert_eq!(persp.right.as_deref(), Some("set display.camera top"));
         assert_eq!(persp.left.as_deref(), Some("set display.camera chase"));
-        assert_eq!(row(&page, "Return").value.as_deref(), Some("spring"));
-        assert_eq!(
-            row(&page, "Return").right.as_deref(),
-            Some("set controls.camera_return stay")
+        // *Reset camera view after* (decided 2026-12-16, C4 (a)): in
+        // place of "Return", its five choices, `never` the default (C1).
+        assert!(
+            page.iter().all(|r| r.label != "Return"),
+            "the old row is gone"
         );
+        assert_eq!(page[2].label, "Reset camera view after");
+        let reset = row(&page, "Reset camera view after");
+        assert_eq!(reset.value.as_deref(), Some("never"));
+        assert_eq!(
+            reset.right.as_deref(),
+            Some("set controls.camera_reset_after 2s"),
+            "the choices wrap round"
+        );
+        assert_eq!(
+            reset.left.as_deref(),
+            Some("set controls.camera_reset_after 30s")
+        );
+        let mut seen = vec!["never".to_string()];
+        let mut at = s.clone();
+        for _ in 0..5 {
+            let page = rows(Page::Camera, &at, &Riders::default());
+            let r = row(&page, "Reset camera view after");
+            let next = r.right.clone().expect("a choice to the right");
+            let value = next.rsplit(' ').next().unwrap().to_string();
+            at.set("controls.camera_reset_after", &value).unwrap();
+            seen.push(value);
+        }
+        assert_eq!(seen, ["never", "2s", "10s", "20s", "30s", "never"]);
         assert_eq!(row(&page, "Right stick").value.as_deref(), Some("orbit"));
         assert_eq!(row(&page, "Stick speed (%)").value.as_deref(), Some("100"));
         assert_eq!(
@@ -2269,13 +2298,13 @@ mod tests {
         );
         assert_eq!(row(&page, "Invert Y").value.as_deref(), Some("off"));
         let (off, _) =
-            Settings::parse("[controls]\ncamera_return = \"stay\"\ncamera_stick = \"off\"\n")
+            Settings::parse("[controls]\ncamera_reset_after = \"20s\"\ncamera_stick = \"off\"\n")
                 .unwrap();
         assert_eq!(
             row(&rows(Page::Display, &off, &Riders::default()), "Camera")
                 .value
                 .as_deref(),
-            Some("chase, stay, stick off")
+            Some("chase, reset after 20s, stick off")
         );
         assert_eq!(
             row(&display, "Units").confirm,

@@ -352,8 +352,9 @@ impl Plugin for BindingsPlugin {
                 (
                     map_keys,
                     camera_reset,
-                    crate::controls::camera_feel,
-                    crate::controls::camera_input,
+                    // The settings first: a changed `controls.camera_stick`
+                    // applies to the stick in the same frame.
+                    (crate::controls::camera_feel, crate::controls::camera_input).chain(),
                 ),
             );
         register_commands(app);
