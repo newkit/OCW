@@ -761,15 +761,15 @@ impl Photographer {
         }
         // A round spread over frames: a few spots now, the plan at its end
         // (dropped when the photographer showed meanwhile).
-        if let Some(mut round) = self.round.take() {
-            if self.soft() {
-                let n = self.spots_per_frame.unwrap_or(usize::MAX).max(1);
-                self.plan_step(&mut round, track, scene, cond, n);
-                if round.next >= round.aheads.len() {
-                    self.plan_finish(t, round);
-                } else {
-                    self.round = Some(round);
-                }
+        if let Some(mut round) = self.round.take()
+            && self.soft()
+        {
+            let n = self.spots_per_frame.unwrap_or(usize::MAX).max(1);
+            self.plan_step(&mut round, track, scene, cond, n);
+            if round.next >= round.aheads.len() {
+                self.plan_finish(t, round);
+            } else {
+                self.round = Some(round);
             }
         }
         let Some(plan) = self.plan.clone() else {
