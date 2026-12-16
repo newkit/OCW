@@ -1380,16 +1380,28 @@ impl RoutePlan {
     /// Points (x, z) along the route every `step_m` metres (and at every
     /// step's ends), for re-matching it onto a rebuilt graph or drawing it.
     pub fn points(&self, net: &RoadNetwork, step_m: f64) -> Vec<[f64; 2]> {
-        let mut out: Vec<[f64; 2]> = Vec::new();
+        self.points_marked(net, step_m)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// [`Self::points`], each marked `true` when it lies on an off-road
+    /// part ([`Segment::Track`]): the line from a point to the next is
+    /// off the road when the next is marked (the preview map of a GPX
+    /// import colours the parts, spec 2.7).
+    pub fn points_marked(&self, net: &RoadNetwork, step_m: f64) -> Vec<([f64; 2], bool)> {
+        let mut out: Vec<([f64; 2], bool)> = Vec::new();
+        let far = |out: &[([f64; 2], bool)], q: [f64; 2]| {
+            out.last()
+                .is_none_or(|(l, _)| (l[0] - q[0]).hypot(l[1] - q[1]) > 0.01)
+        };
         for s in &self.steps {
             if let Segment::Track(t) = *s {
                 for p in &self.tracks[t as usize].points {
                     let q = [p[0], p[2]];
-                    if out
-                        .last()
-                        .is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 0.01)
-                    {
-                        out.push(q);
+                    if far(&out, q) {
+                        out.push((q, true));
                     }
                 }
                 continue;
@@ -1404,11 +1416,8 @@ impl RoutePlan {
                 let t = k as f64 / n as f64;
                 let p = g.point_at(from_m + (to_m - from_m) * t);
                 let q = [p[0], p[2]];
-                if out
-                    .last()
-                    .is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 0.01)
-                {
-                    out.push(q);
+                if far(&out, q) {
+                    out.push((q, false));
                 }
             }
         }

@@ -574,6 +574,7 @@ pub fn map(page: Page, info: &HistoryInfo) -> Option<MenuMap> {
         caption: MAP_CAPTION.into(),
         track: r.track.clone(),
         imperial: info.imperial,
+        off_road: Vec::new(),
     })
 }
 

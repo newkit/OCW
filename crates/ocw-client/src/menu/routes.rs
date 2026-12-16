@@ -3,7 +3,9 @@
 //! library's routes of that world – a kept one rides at once, the others
 //! are fetched and checked by SHA-256 when chosen (`ride.library-route
 //! ID`) –, then a note when the last library download failed. The desktop
-//! adds the user's route files after the library's; the browser has none.
+//! adds the user's route files after the library's; the browser its
+//! imported GPX routes kept in the page and *Import GPX …* (spec 2.7
+//! stage 3, `gpx_preview`).
 
 use super::pages::{Activate, Row, info_row, short_label};
 
@@ -90,21 +92,28 @@ pub fn library_error_row(error: &str) -> Row {
     info_row("Library route failed", Some(short_label(error, 27)))
 }
 
-/// The browser's Navi → Routes: the package's routes, the library's and
-/// the last download's error; a line when there is none.
+/// The browser's Navi → Routes: the package's routes, the library's, the
+/// rider's imported ones (spec 2.7 stage 3) and the last download's error
+/// – a line when there is no route –, then *Import GPX …* when `import`.
 pub fn route_rows(
     package: &[PackageRoute],
     line: impl Fn(&str) -> String,
     library: &[LibraryEntry],
+    imported: &[super::gpx_preview::ImportedEntry],
     error: Option<&str>,
+    import: bool,
 ) -> Vec<Row> {
     let mut out = package_rows(package, line);
     out.extend(library_rows(library));
+    out.extend(super::gpx_preview::imported_rows(imported));
     if out.is_empty() {
         out.push(info_row("No routes in this world", None));
     }
     if let Some(e) = error {
         out.push(library_error_row(e));
+    }
+    if import {
+        out.push(super::gpx_preview::import_row());
     }
     out
 }
@@ -136,11 +145,19 @@ mod tests {
                 kept: true,
             },
         ];
+        let imported = [super::super::gpx_preview::ImportedEntry {
+            key: "adas-ride".into(),
+            name: "Ada's ride".into(),
+            length_m: 5_000.0,
+            climb_m: 20.0,
+        }];
         let rows = route_rows(
             &package,
             |n| format!("ride.route \"{n}\""),
             &library,
+            &imported,
             Some("bent"),
+            true,
         );
         let shown: Vec<String> = rows
             .iter()
@@ -152,7 +169,9 @@ mod tests {
                 "Valley: 12.4 km",
                 "Ada's climb: 8.2 km, 540 m up, download",
                 "Bea's ridge: 21.0 km, library",
+                "Ada's ride: 5.0 km, 20 m up, imported",
                 "Library route failed: bent",
+                "Import GPX ...: ",
             ]
         );
         assert_eq!(
@@ -160,7 +179,7 @@ mod tests {
             Some(Activate::Ask("ride.library-route \"w1/ada-climb\"".into()))
         );
         assert_eq!(
-            route_rows(&[], |n| n.into(), &[], None)[0].label,
+            route_rows(&[], |n| n.into(), &[], &[], None, false)[0].label,
             "No routes in this world"
         );
     }

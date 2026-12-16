@@ -171,6 +171,7 @@ mod tests {
             Routes,
             Rides,
             GpxImport,
+            GpxPreview,
             Workouts,
             Voice,
             VoiceDevices,
@@ -269,19 +270,19 @@ mod tests {
                 Controls | Trainer | Strava | Display | Audio | Riders | Rider(_) | Workshop
                 | Bike(_) | WorldHome | Worlds | World(_) | WorldRoutes(_) | WorldParts(_)
                 | WorldInfo | WorldSun | WorldSources | WorldSource(_) | Weather | Routes
-                | Rides | GpxImport | Workouts | Voice | VoiceDevices | VoiceParticipants
-                | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
-                | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
-                | RidingAids | Bots | Folders | FilesMove | FilesMigrate | Graphics
-                | ViewDistance | WorldDetail | Photographer | Performance | Vr | RiderList
-                | UnicornControls | UnicornFlight | TouchHand | Bindings | BindGroup(_)
-                | BindReset | Accessibility | Camera | Hud | History | HistoryRides
-                | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks
-                | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting | EventRules
-                | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute
-                | HostTime | HostWeather | HostOptions | HostSummary | HostLink | Start
-                | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant | AntDriver
-                | AntAccess | Calendar(_) | CalendarDates(_) | Season | Character
+                | Rides | GpxImport | GpxPreview | Workouts | Voice | VoiceDevices
+                | VoiceParticipants | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice
+                | EchoTest | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir
+                | WeatherReal | RidingAids | Bots | Folders | FilesMove | FilesMigrate
+                | Graphics | ViewDistance | WorldDetail | Photographer | Performance | Vr
+                | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
+                | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
+                | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
+                | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
+                | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
+                | HostRoute | HostTime | HostWeather | HostOptions | HostSummary | HostLink
+                | Start | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant
+                | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season | Character
                 | CharacterBody | CharacterFace | CharacterHair | CharacterHairAge
                 | CharacterFacialHair | CharacterMakeup | CharacterPick(_) | Traffic
                 | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
@@ -495,6 +496,7 @@ mod tests {
                         caption: ocw_client::menu::history::MAP_CAPTION.into(),
                         track: vec![[47.1, 9.5], [47.12, 9.52]],
                         imperial: false,
+                        off_road: Vec::new(),
                     }
                 }),
                 chart,

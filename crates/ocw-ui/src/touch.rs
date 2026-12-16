@@ -705,6 +705,9 @@ pub fn typing(world: &World) -> bool {
         || world
             .get_resource::<crate::code_entry::CodeEntry>()
             .is_some_and(|k| k.typing)
+        || world
+            .get_resource::<crate::gpx_preview::GpxPreviewMenu>()
+            .is_some_and(crate::gpx_preview::GpxPreviewMenu::typing)
 }
 
 /// The tip is shown once per device: the first touch steer ends it.

@@ -476,6 +476,9 @@ pub struct GpxImport {
     /// The matched route as latitude / longitude, every ~25 m (the
     /// preview map).
     pub preview: Vec<(f64, f64)>,
+    /// For each point of `preview`: it lies on an off-road part (the line
+    /// to it is drawn as off the road; stage 3's preview map).
+    pub preview_off_road: Vec<bool>,
 }
 
 impl GpxImport {
@@ -560,11 +563,11 @@ pub fn import_on_network(
     matched.report.plan = plan;
     let plan = &matched.report.plan;
     let climb_m = plan.elevation_gain_m(view.net);
-    let preview = plan
-        .points(view.net, 25.0)
+    let (preview, preview_off_road) = plan
+        .points_marked(view.net, 25.0)
         .into_iter()
-        .map(|p| view.projection.unproject(p))
-        .collect();
+        .map(|(p, off)| (view.projection.unproject(p), off))
+        .unzip();
     Ok(GpxImport {
         name: prep.name.clone(),
         kept_gpx: prep.kept_gpx.clone(),
@@ -575,6 +578,7 @@ pub fn import_on_network(
         trimmed,
         climb_m,
         preview,
+        preview_off_road,
     })
 }
 

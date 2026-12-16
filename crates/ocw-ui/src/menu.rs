@@ -151,6 +151,10 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<crate::regions::RegionsPlugin>() {
             app.add_plugins(crate::regions::RegionsPlugin);
         }
+        // The preview of an imported GPX (spec 2.7, stages 2 and 3).
+        if !app.is_plugin_added::<crate::gpx_preview::GpxPreviewPlugin>() {
+            app.add_plugins(crate::gpx_preview::GpxPreviewPlugin);
+        }
         app.init_resource::<MenuState>()
             .init_resource::<VoiceMenu>()
             .init_resource::<AccountMenu>()
@@ -208,6 +212,7 @@ impl Plugin for MenuPlugin {
                                 "folders",
                                 "bots",
                                 "gpx-import",
+                                "gpx-preview",
                             ])
                             .default_value("toggle"),
                     )
@@ -293,6 +298,8 @@ impl Plugin for MenuPlugin {
                         Some("folders") => Action::OpenSub(sub::Page::Folders),
                         // Navi → GPX import (spec 2.7; scenes).
                         Some("gpx-import") => Action::OpenSub(sub::Page::GpxImport),
+                        // An imported GPX's preview (spec 2.7; scenes).
+                        Some("gpx-preview") => Action::OpenSub(sub::Page::GpxPreview),
                         _ if open => Action::Close,
                         _ => Action::Open,
                     };
@@ -423,6 +430,12 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
         world
             .get_resource::<crate::join::JoinUi>()
             .map(|u| ocw_client::menu::join::rows(page, &u.info))
+            .unwrap_or_default()
+    } else if page == sub::Page::GpxPreview {
+        // An imported GPX before it is ridden (spec 2.7 stages 2 and 3).
+        world
+            .get_resource::<crate::gpx_preview::GpxPreviewMenu>()
+            .map(|m| ocw_client::menu::gpx_preview::rows(&m.state))
             .unwrap_or_default()
     } else if page == sub::Page::ViewDistance {
         // The preset's distance and what runs (spec §14 Phase 10, 10G).
@@ -579,6 +592,13 @@ fn calendar_info(world: &World) -> &ocw_client::menu::calendar::CalendarInfo {
 
 /// Text of a page beyond its fixed description.
 fn page_text(world: &World, page: Page) -> Vec<String> {
+    // The import's progress, error or report (spec 2.7).
+    if page == Page::Sub(sub::Page::GpxPreview) {
+        return world
+            .get_resource::<crate::gpx_preview::GpxPreviewMenu>()
+            .map(|m| ocw_client::menu::gpx_preview::text(&m.state))
+            .unwrap_or_default();
+    }
     if page == Page::Sub(sub::Page::Join) {
         return world
             .get_resource::<crate::join::JoinUi>()
@@ -657,6 +677,7 @@ fn menu_input(world: &mut World) {
     if crate::join::capture(world)
         | crate::key_entry::capture(world)
         | crate::code_entry::capture(world)
+        | crate::gpx_preview::capture(world)
     {
         world.resource_mut::<MenuState>().repeat.reset();
         world.resource_mut::<MenuPointer>().0.clear();
@@ -994,6 +1015,15 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         },
         // The ride's track beside it (spec 14 Phase 7, 7A).
         map: match (page, &history) {
+            // An imported GPX's route, its off-road parts coloured (2.7).
+            (Page::Sub(sub::Page::GpxPreview), _) => world
+                .get_resource::<crate::gpx_preview::GpxPreviewMenu>()
+                .and_then(|m| {
+                    let imperial = settings(world)
+                        .get("display.units")
+                        .is_ok_and(|v| v.to_string() == "imperial");
+                    ocw_client::menu::gpx_preview::map(&m.state, imperial)
+                }),
             (Page::Sub(p), Some(h)) => ocw_client::menu::history::map(p, h),
             _ => None,
         },

@@ -7,6 +7,8 @@
 //! on wasm32 the page's `fetch()`, `localStorage` and `sessionStorage`.
 
 pub mod account;
+// The imported GPX routes (spec 2.7, stage 3).
+pub mod gpx_routes;
 pub mod refresh_lock;
 pub mod storage;
 pub mod workshop;

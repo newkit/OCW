@@ -295,6 +295,24 @@ fn off_road_parts_stay_track_steps_of_the_route_text() {
     assert!(r.resolve(&n).is_ok());
     // The preview polyline covers the route.
     assert!(imp.preview.len() > 100, "{}", imp.preview.len());
+    // Its off-road points are the bow's, the ends are on the road (the
+    // preview map colours them, stage 3).
+    assert_eq!(imp.preview_off_road.len(), imp.preview.len());
+    let off: Vec<usize> = (0..imp.preview.len())
+        .filter(|&i| imp.preview_off_road[i])
+        .collect();
+    assert!(!off.is_empty(), "the bow is marked off the road");
+    assert!(!imp.preview_off_road[0] && !imp.preview_off_road[imp.preview.len() - 1]);
+    let proj = proj();
+    for &i in &off {
+        let (lat, lon) = imp.preview[i];
+        let p = proj.project(lat, lon);
+        assert!(
+            p[0] > 900.0 && p[0] < 2100.0,
+            "an off-road point at x {:.0}",
+            p[0]
+        );
+    }
 }
 
 #[test]

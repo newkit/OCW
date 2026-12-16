@@ -371,7 +371,46 @@ pub fn world_ride_with(
     name: &str,
     library: Option<&crate::routes::LibraryRide>,
 ) -> Result<WorldRide, String> {
-    world_ride_on(pkg, landuse, opts, name, library, None)
+    world_ride_on(
+        pkg,
+        landuse,
+        opts,
+        name,
+        library.map_or(RideStart::None, RideStart::Library),
+        None,
+    )
+}
+
+/// A route of the ride's start that is not the package's: the route
+/// library's (spec 2.7 Q1 (a)) or one imported in this browser (2.7
+/// stage 3).
+#[derive(Debug, Clone, Copy, Default)]
+pub enum RideStart<'a> {
+    #[default]
+    None,
+    Library(&'a crate::routes::LibraryRide),
+    Imported(&'a crate::gpx::ImportedRide),
+}
+
+/// An imported route's plan on the world's roads: its stored route text
+/// (matched on this graph: the same fingerprint) resolved.
+pub fn imported_plan(
+    net: &RoadNetwork,
+    imp: &crate::gpx::ImportedRide,
+) -> Result<ocw_world::RoutePlan, String> {
+    let (route, package) = ocw_world::GraphRoute::parse(&imp.route_text)
+        .map_err(|e| format!("imported route {}: {e}", imp.name))?;
+    if let Some((_, fp)) = package
+        && fp != net.fingerprint()
+    {
+        return Err(format!(
+            "imported route {} was matched on another version of this world's roads (it is matched again when the page reaches the world's index)",
+            imp.name
+        ));
+    }
+    route
+        .resolve(net)
+        .map_err(|e| format!("imported route {} does not fit the roads: {e}", imp.name))
 }
 
 /// [`world_ride_with`] on a part of a grid zone's graph whose numbering
@@ -383,9 +422,13 @@ pub fn world_ride_on(
     landuse: Option<&ocw_world::landuse::LandUseIndex>,
     opts: &WorldOptions,
     name: &str,
-    library: Option<&crate::routes::LibraryRide>,
+    start: RideStart<'_>,
     numbering: Option<Arc<ocw_world::grid::part::WholeNumbering>>,
 ) -> Result<WorldRide, String> {
+    let library = match start {
+        RideStart::Library(l) => Some(l),
+        _ => None,
+    };
     let graph = pkg.graph.clone().ok_or_else(|| {
         format!(
             "{}: no road graph in this world package (format OCWPKG02 needed)",
@@ -442,6 +485,30 @@ pub fn world_ride_on(
         (Some(r), false) => Some(r.clone()),
         (None, false) => pkg.routes.first().map(|r| r.name.clone()),
     };
+    // A route imported in this browser (spec 2.7 stage 3): its kept route
+    // text on the roads it was matched on.
+    if let RideStart::Imported(imp) = start
+        && route_name.as_deref() == Some(crate::gpx::route_param(&imp.key).as_str())
+    {
+        let plan = Arc::new(imported_plan(&net, imp)?);
+        let p = plan.start_point(&net);
+        let description = format!(
+            "imported route {} of {}: {:.1} km",
+            imp.name,
+            pkg.name,
+            plan.length_m() / 1000.0
+        );
+        let client = ClientCore::free_ride(net.clone(), name, profile)
+            .with_look(RiderLook::anonymous())
+            .with_projection(pkg.projection())
+            .with_route_plan(plan.clone());
+        return Ok(WorldRide {
+            course: Course::RouteRide { net, plan },
+            client,
+            start: [p[0], p[2]],
+            description,
+        });
+    }
     // A library route (spec 2.7 Q1 (a)): its kept GPX file matched onto
     // the package's roads.
     let library = library.filter(|l| {
@@ -566,12 +633,33 @@ fn wanted_route<'a>(
 enum LibraryWait {
     /// No library route, or its file is here.
     Go(Option<crate::routes::LibraryRide>),
+    /// The imported route, checked against the world's version.
+    Imported(crate::gpx::ImportedRide),
     /// Being fetched.
     Hold,
     Fail(String),
 }
 
 fn library_wait(world: &World, opts: &WorldOptions) -> LibraryWait {
+    // A route imported in this browser (spec 2.7 stage 3): matched again
+    // first when the world has a new version (G6).
+    if let Some(r) = opts
+        .route
+        .as_deref()
+        .filter(|r| !opts.free_ride && crate::gpx::is_imported(r))
+    {
+        let Some(gpx) = world.get_resource::<crate::gpx::WebGpx>() else {
+            return LibraryWait::Fail(format!("?route={r}: no GPX import on this page"));
+        };
+        return match gpx.start() {
+            crate::gpx::StartImported::Ready(i) => LibraryWait::Imported(i),
+            crate::gpx::StartImported::Waiting(_) => LibraryWait::Hold,
+            crate::gpx::StartImported::Failed(e) => LibraryWait::Fail(e),
+            crate::gpx::StartImported::None => {
+                LibraryWait::Fail(format!("?route={r}: the imported route did not start"))
+            }
+        };
+    }
     let Some(id) = opts
         .route
         .as_deref()
@@ -888,11 +976,11 @@ impl WorldStream {
 }
 
 /// The base arrived: the ride is prepared and the first tiles requested.
-fn on_base(
-    stream: &mut WorldStream,
-    base: StreamBase,
-    library: Option<&crate::routes::LibraryRide>,
-) -> Result<(), String> {
+fn on_base(stream: &mut WorldStream, base: StreamBase, start: RideStart<'_>) -> Result<(), String> {
+    let library = match start {
+        RideStart::Library(l) => Some(l),
+        _ => None,
+    };
     // (A phone's base came cut to its course: `StreamConfig::keep`.)
     let m = &base.manifest;
     stream.identity = Some(format!("{}@{}", m.id, m.version));
@@ -916,6 +1004,14 @@ fn on_base(
             l.route.id, l.route.world, m.id
         ));
     }
+    if let RideStart::Imported(i) = start
+        && !ocw_world::grid::same_world(&i.world, &m.id)
+    {
+        return Err(format!(
+            "imported route {} is a route of {}, not of {}",
+            i.name, i.world, m.id
+        ));
+    }
     info!(
         "world {}@{}: {} ({}), {} tiles, trust: {}",
         m.id,
@@ -937,7 +1033,7 @@ fn on_base(
         base.package.land_use(),
         &stream.options,
         &stream.session.name,
-        library,
+        start,
         numbering,
     )?;
     stream.lean = lean.map(|(zone, part)| {
@@ -1097,7 +1193,12 @@ pub fn stream_world(world: &mut World) {
     };
     let ride = base.map(|base| match wait {
         LibraryWait::Fail(e) => Err(e),
-        LibraryWait::Go(lib) => on_base(&mut stream, base, lib.as_ref()),
+        LibraryWait::Go(lib) => on_base(
+            &mut stream,
+            base,
+            lib.as_ref().map_or(RideStart::None, RideStart::Library),
+        ),
+        LibraryWait::Imported(i) => on_base(&mut stream, base, RideStart::Imported(&i)),
         LibraryWait::Hold => unreachable!("no base taken while held"),
     });
     if ride.is_some() {
@@ -1484,6 +1585,12 @@ impl Plugin for WebWorldPlugin {
         }
         if !app.is_plugin_added::<crate::routes::WebRoutesPlugin>() {
             app.add_plugins(crate::routes::WebRoutesPlugin);
+        }
+        // The browser's GPX import and its kept routes (spec 2.7 stage 3).
+        if !app.is_plugin_added::<crate::gpx::WebGpxPlugin>() {
+            app.add_plugins(crate::gpx::WebGpxPlugin {
+                options: self.options.clone(),
+            });
         }
         // The far view from the grid's pyramid (spec 4.7.4 S-3b).
         if let Some(index) = self.options.far_view_index() {

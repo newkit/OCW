@@ -192,6 +192,9 @@ pub struct MenuMap {
     pub track: Vec<[f64; 2]>,
     /// The scale bar in miles / feet.
     pub imperial: bool,
+    /// Per point of `track`: on an off-road part, drawn in its own colour
+    /// (an imported GPX's preview, spec 2.7; empty: all on roads).
+    pub off_road: Vec<bool>,
 }
 
 /// The map picture's pixels (square) and its side (vh; the chart's
@@ -1909,8 +1912,9 @@ fn draw_menu(
 fn map_image(map: &MenuMap, images: &mut Assets<Image>) -> Option<(Handle<Image>, String, f32)> {
     use bevy::asset::RenderAssetUsages;
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    let img = ocw_map::ride::render(
+    let img = ocw_map::ride::render_parts(
         &map.track,
+        &map.off_road,
         MAP_PX,
         MAP_PX,
         map.imperial,
@@ -2671,6 +2675,7 @@ mod tests {
                 })
                 .collect(),
             imperial: false,
+            off_road: Vec::new(),
         };
         let mut v = page(&["Short."], 6);
         v.chart = Some(chart.clone());
