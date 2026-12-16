@@ -290,7 +290,7 @@ mod tests {
         );
         assert_eq!(
             s.spec("/home/ada/grid/1/root.json#32N"),
-            "~/grid/1/root.json#32N"
+            "…/1/root.json#32N"
         );
     }
 
