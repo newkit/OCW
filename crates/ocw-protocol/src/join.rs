@@ -70,6 +70,10 @@ pub struct JoinLink {
     /// manifest URL to fetch it from).
     pub world: Option<String>,
     pub route: Option<String>,
+    /// `route` is only the route's name (`route-from-server=1`): the server
+    /// holds the route (a hosted ride's uploaded GPX, a library route) and
+    /// sends it in its Welcome; a client never looks it up in its package.
+    pub route_from_server: bool,
     /// A name for the ride (shown in the recent list).
     pub name: Option<String>,
     /// The room of the server to join (spec 6.2 *Rooms*, `room=`): a
@@ -87,6 +91,7 @@ impl JoinLink {
             cert: None,
             world: None,
             route: None,
+            route_from_server: false,
             name: None,
             room: None,
         }
@@ -210,6 +215,9 @@ impl JoinLink {
         }
         if let Some(r) = &self.route {
             add("route", r);
+            if self.route_from_server {
+                add("route-from-server", "1");
+            }
         }
         if let Some(n) = &self.name {
             add("name", n);
@@ -300,6 +308,7 @@ fn parse_url(rest: &str, transport: LinkTransport) -> Result<JoinLink, String> {
             }
             "world" if !v.is_empty() => link.world = Some(v),
             "route" if !v.is_empty() => link.route = Some(v),
+            "route-from-server" => link.route_from_server = v != "0",
             "name" if !v.is_empty() => link.name = Some(v),
             "room" if check_room_id(&v).is_ok() => link.room = Some(v),
             // Page options of the browser (server=…) are not join links.
@@ -423,6 +432,13 @@ pub fn parse_fingerprint(s: &str) -> Result<String, String> {
 }
 
 /// Percent-encodes what a query value must not contain.
+/// A query value %-encoded as join links write it (`&`, `#`, `+`, `%`,
+/// spaces and every non-ASCII byte escaped; [`JoinLink::parse`] decodes
+/// it once).
+pub fn query_encode(v: &str) -> String {
+    encode(v)
+}
+
 fn encode(v: &str) -> String {
     let mut out = String::new();
     for b in v.bytes() {

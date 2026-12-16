@@ -91,6 +91,12 @@ pub struct JoinInfo {
     /// world.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// `route` is only the route's name: the server holds the route (a
+    /// hosted ride's uploaded GPX, a library route) and sends it in the
+    /// Welcome; clients never look it up in their package. Left out
+    /// (false) by every older server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub route_from_server: bool,
     /// The page options for joining (`server=…&cert-hash=…`).
     pub query: String,
     /// The desktop app's join link over native QUIC
@@ -764,6 +770,7 @@ mod tests {
             world_manifest: None,
             world_start: None,
             route: None,
+            route_from_server: false,
             query: String::new(),
             join: Some(format!(
                 "ocw://203.0.113.7?cert={}&world=liechtenstein@10",
@@ -885,6 +892,19 @@ mod tests {
         assert_eq!(v["cert_hashes"].as_array().unwrap().len(), 2);
         assert_eq!(v["world"], "liechtenstein");
         assert!(v.get("route").is_none(), "a free ride has no route key");
+        assert!(
+            v.get("route_from_server").is_none(),
+            "left out unless the server holds the route"
+        );
+        // A hosted ride's uploaded route: named, and marked as the server's.
+        let hosted = JoinInfo {
+            route: Some("Karlsruhe - Buhlbach - Lahr".into()),
+            route_from_server: true,
+            ..info()
+        };
+        let h: serde_json::Value = serde_json::to_value(&hosted).unwrap();
+        assert_eq!(h["route"], "Karlsruhe - Buhlbach - Lahr");
+        assert_eq!(h["route_from_server"], true);
         assert!(
             v["join"]
                 .as_str()

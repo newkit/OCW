@@ -937,9 +937,19 @@ impl GraphRoute {
     /// Parses the text form; returns the route and the package line (name,
     /// fingerprint) if present.
     pub fn parse(text: &str) -> Result<(Self, Option<(String, u64)>), String> {
+        // `#` starts a comment, except on the `name` line: a route's name
+        // is what a person gave it ("A & B #2", an uploaded GPX's title)
+        // and is written as it is (`to_text`).
         let mut lines = text
             .lines()
-            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .map(|l| {
+                let t = l.trim();
+                if t.starts_with("name ") {
+                    t
+                } else {
+                    l.split('#').next().unwrap_or("").trim()
+                }
+            })
             .filter(|l| !l.is_empty());
         if lines.next() != Some("ocw-graph-route 1") {
             return Err("not an ocw-graph-route 1 file".into());
@@ -1675,6 +1685,22 @@ mod tests {
         assert!(GraphRoute::parse("ocw-graph-route 1\nname x\n").is_err());
         assert!(GraphRoute::parse("ocw-graph-route 1\nedge 1 2\n").is_err());
         assert!(GraphRoute::parse("ocw-graph-route 1\nfoo\n").is_err());
+        // A name with `#` (an uploaded GPX's title) keeps it; comments on
+        // other lines are still comments.
+        let mut named = west_to_east();
+        named.name = "A & B #2 + 50% – Ü".into();
+        let (back, _) = GraphRoute::parse(&named.to_text(None)).unwrap();
+        assert_eq!(back.name, named.name);
+        let commented: String = named
+            .to_text(None)
+            .lines()
+            .map(|l| match l.starts_with("edge ") {
+                true => format!("{l} # a comment\n"),
+                false => format!("{l}\n"),
+            })
+            .collect();
+        assert!(commented.contains("# a comment"));
+        assert_eq!(GraphRoute::parse(&commented).unwrap().0, back);
     }
 
     fn tp(x: f64, z: f64, y: Option<f64>, surface: Option<Surface>) -> TrackPoint {
