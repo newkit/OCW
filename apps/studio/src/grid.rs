@@ -254,7 +254,7 @@ pub fn grid_rows(
         );
     }
     row("Signing", signer_text(&world.trust));
-    row("Source", spec.into());
+    row("Source", ocw_worldstore::shown::spec(spec));
     row(
         "Graph blocks",
         format!(
@@ -1054,6 +1054,25 @@ pub(crate) mod tests {
         assert_eq!(row(&app, "Grid version"), VERSION);
         assert_eq!(row(&app, "Zone"), "32N");
         assert_eq!(row(&app, "Signing"), "verified: Studio grid test root");
+        // No absolute home or temp path in any row (screenshots are
+        // published): the source shows `~/…` or the last two parts.
+        {
+            let home = dirs::home_dir().map(|h| h.display().to_string());
+            let w = app.world().resource::<crate::world::OpenWorld>();
+            assert!(!w.rows.is_empty());
+            for (label, value) in &w.rows {
+                let shown = ocw_worldstore::shown::text(value);
+                if let Some(h) = &home {
+                    assert!(!shown.contains(h.as_str()), "{label}: {shown}");
+                }
+                assert!(!shown.contains("/home/"), "{label}: {shown}");
+            }
+            let src = row(&app, "Source");
+            if let Some(h) = &home {
+                assert!(!src.contains(h.as_str()), "{src}");
+            }
+            assert!(src.ends_with("#32N") && !src.starts_with('/'), "{src}");
+        }
         assert!(row(&app, "Graph blocks").starts_with("1 of 3 loaded"));
         assert!(
             row(&app, "Tiles").contains(" of 40 resident"),

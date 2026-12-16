@@ -2249,23 +2249,11 @@ pub fn status_lines(s: &Studio) -> Vec<String> {
     out
 }
 
-/// A path as shown on screen: the home directory as `~`, so screenshots
-/// (published by the art project) never show the user name.
+/// A path as shown on screen (home as `~`, the data folder as `<data>`,
+/// other folders by their last two parts), so screenshots published by
+/// the art project never show the user name (`ocw_worldstore::shown`).
 pub fn shown_path(p: &std::path::Path) -> String {
-    shown_path_with(
-        p,
-        std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .as_deref(),
-    )
-}
-
-fn shown_path_with(p: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    match home.and_then(|h| p.strip_prefix(h).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => p.display().to_string(),
-    }
+    ocw_worldstore::shown::path(p)
 }
 
 #[cfg(test)]
@@ -2275,24 +2263,10 @@ mod tests {
 
     #[test]
     fn paths_on_screen_hide_the_home_directory() {
-        use std::path::Path;
-        let home = Path::new("/home/ada");
-        assert_eq!(
-            shown_path_with(
-                Path::new("/home/ada/.local/share/ocw/studio/autosave"),
-                Some(home)
-            ),
-            "~/.local/share/ocw/studio/autosave"
-        );
-        assert_eq!(shown_path_with(home, Some(home)), "~");
-        assert_eq!(
-            shown_path_with(Path::new("/var/tmp/x"), Some(home)),
-            "/var/tmp/x"
-        );
-        assert_eq!(
-            shown_path_with(Path::new("/home/ada/x"), None),
-            "/home/ada/x"
-        );
+        if let Some(h) = dirs::home_dir() {
+            let shown = shown_path(&h.join("x").join("y"));
+            assert_eq!(shown, "~/x/y");
+        }
     }
 
     fn studio() -> Studio {
