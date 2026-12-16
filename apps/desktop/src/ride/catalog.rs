@@ -76,6 +76,7 @@ pub fn route_dirs(
 /// world, e.g. a sibling package in the same folder); an unreadable or
 /// broken file, or one whose roads `net` does not have, is skipped with a
 /// note. A folder listed twice (the same path) is read once.
+#[cfg(test)]
 pub fn scan_user_routes(
     dirs: &[(PathBuf, RouteSource)],
     package: &str,
@@ -94,8 +95,9 @@ pub struct Rematch<'a> {
     pub projection: ocw_world::geo::Projection,
 }
 
-/// [`scan_user_routes`]; with `rematch` a route imported from a GPX whose
-/// world has a new version (its graph fingerprint or grid version differs,
+/// The route files in `dirs` made for the package `package`, as
+/// `scan_user_routes` (tests) describes; with `rematch` a route imported
+/// from a GPX whose world has a new version (its graph fingerprint or grid version differs,
 /// [`ocw_world::gpx_import::RouteOrigin::needs_rematch`]) is matched again
 /// from the GPX kept beside it onto `net` and its file rewritten; a route
 /// that cannot be matched again is skipped with a note.

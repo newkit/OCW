@@ -1269,6 +1269,7 @@ pub fn import_rule(world: &World) -> ocw_world::OffRoadRule {
 /// heights and the trees beside them (the line bends round them, 2.7 Q2
 /// (c)); the report lists an off-road start or end and the trees it
 /// cannot clear.
+#[cfg(test)]
 pub fn import_gpx(
     world: &mut World,
     file: &Path,
@@ -1312,13 +1313,13 @@ fn grid_import_specs(world: &World, explicit: Option<String>) -> Option<Vec<Stri
     (!specs.is_empty()).then_some(specs)
 }
 
-/// [`import_gpx`] with all the import's choices (spec 2.7 *GPX routes for
+/// `ride.import-gpx` with all the import's choices (spec 2.7 *GPX routes for
 /// hosted rides*): on a streamed grid world – the one ridden, `grid`, or a
 /// grid kept on this device when no world is loaded – only the graph
 /// blocks the track crosses are fetched; the route is cut where it leaves
 /// the world (G2), trimmed near home (G3, `opts.trim_near_home`) and
 /// saved with the stripped GPX beside it (G6: matched again when the
-/// world has a new version, [`catalog::scan_user_routes`]).
+/// world has a new version, [`catalog::scan_user_routes_with`]).
 pub fn import_gpx_with(
     world: &mut World,
     file: &Path,
