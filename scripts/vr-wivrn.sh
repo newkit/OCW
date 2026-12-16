@@ -25,6 +25,14 @@
 #   OCW_WIVRN_WAIT     seconds `run` waits for the headset (default 600; 0 = do not wait)
 #   OCW_DESKTOP        the ocw-desktop binary for `run` (default: build target/release with --features vr)
 #   OCW_WIVRN_KEEP=1   `run` leaves the server running when the app ends
+#   OCW_VR_FRESH=DIR   `run` gives ocw-desktop fresh config / data / cache / state dirs under DIR
+#                      (test and render runs); WiVRn itself always uses the account's own dirs
+#
+# WiVRn (the Flatpak install, its pairing keys) lives in the account's own
+# XDG dirs: every flatpak / wivrn-server call drops XDG_DATA_HOME,
+# XDG_CONFIG_HOME, XDG_CACHE_HOME and XDG_STATE_HOME, so a caller that points
+# them at a scratch dir for the app still finds and runs WiVRn. Only
+# ocw-desktop gets the caller's (or OCW_VR_FRESH's) dirs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,6 +50,9 @@ die() { echo "vr-wivrn: $*" >&2; exit 1; }
 
 # --- the install -----------------------------------------------------------
 
+# WiVRn's commands run with the account's own XDG dirs (see the top).
+own=(env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME)
+
 kind=""        # flatpak-user | flatpak-system | native
 server_cmd=()
 runtime_json=""
@@ -50,12 +61,12 @@ version=""
 find_wivrn() {
   local loc=""
   if command -v flatpak >/dev/null 2>&1; then
-    if loc=$(flatpak info --user --show-location "$FLATPAK_ID" 2>/dev/null); then
+    if loc=$("${own[@]}" flatpak info --user --show-location "$FLATPAK_ID" 2>/dev/null); then
       kind=flatpak-user
-      server_cmd=(flatpak run --user --command=wivrn-server "$FLATPAK_ID")
-    elif loc=$(flatpak info --system --show-location "$FLATPAK_ID" 2>/dev/null); then
+      server_cmd=("${own[@]}" flatpak run --user --command=wivrn-server "$FLATPAK_ID")
+    elif loc=$("${own[@]}" flatpak info --system --show-location "$FLATPAK_ID" 2>/dev/null); then
       kind=flatpak-system
-      server_cmd=(flatpak run --system --command=wivrn-server "$FLATPAK_ID")
+      server_cmd=("${own[@]}" flatpak run --system --command=wivrn-server "$FLATPAK_ID")
     fi
   fi
   if [ -n "$kind" ]; then
@@ -67,7 +78,7 @@ find_wivrn() {
     [ -f "$stable" ] && runtime_json=$stable
   elif command -v wivrn-server >/dev/null 2>&1; then
     kind=native
-    server_cmd=(wivrn-server)
+    server_cmd=("${own[@]}" wivrn-server)
     for f in /usr/share/openxr/1/openxr_wivrn.json /usr/local/share/openxr/1/openxr_wivrn.json \
       "$HOME/.local/share/openxr/1/openxr_wivrn.json"; do
       if [ -f "$f" ]; then runtime_json=$f; break; fi
@@ -151,7 +162,7 @@ stop() {
   done
   if running || kill -0 "$pid" 2>/dev/null; then
     case $kind in
-      flatpak-*) flatpak kill "$FLATPAK_ID" 2>/dev/null || true ;;
+      flatpak-*) "${own[@]}" flatpak kill "$FLATPAK_ID" 2>/dev/null || true ;;
     esac
     kill "$pid" 2>/dev/null || true
     sleep 1
@@ -181,7 +192,7 @@ status() {
   fi
   if command -v adb >/dev/null 2>&1; then
     local n
-    n=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device"' | wc -l)
+    n=$({ adb devices 2>/dev/null || true; } | awk 'NR>1 && $2=="device"' | wc -l)
     say "USB: $n Android device(s) in adb$([ "$n" -gt 0 ] && echo " – WiVRn app: $(quest_app || echo 'not installed')")"
   else
     say "USB: adb not installed (only needed for the cable mode)"
@@ -228,7 +239,8 @@ desktop_bin() {
 run() {
   find_wivrn
   need_wivrn
-  have_loader || die "no OpenXR loader (libopenxr_loader.so.1): make deps-vr-linux"
+  [ "${OCW_WIVRN_TEST_NO_LOADER_CHECK:-0}" = 1 ] || have_loader ||
+    die "no OpenXR loader (libopenxr_loader.so.1): make deps-vr-linux"
   local bin
   bin=$(desktop_bin)
   start
@@ -251,7 +263,15 @@ run() {
     say "no display: the mirror window runs on Xvfb"
   fi
   say "ocw-desktop --vr $* (XR_RUNTIME_JSON=$runtime_json)"
-  XR_RUNTIME_JSON=$runtime_json "${x[@]}" "$bin" --vr "$@" || code=$?
+  local fresh=()
+  if [ -n "${OCW_VR_FRESH:-}" ]; then
+    local d
+    for d in config data cache state; do mkdir -p "$OCW_VR_FRESH/$d"; done
+    fresh=(env "XDG_CONFIG_HOME=$OCW_VR_FRESH/config" "XDG_DATA_HOME=$OCW_VR_FRESH/data"
+      "XDG_CACHE_HOME=$OCW_VR_FRESH/cache" "XDG_STATE_HOME=$OCW_VR_FRESH/state")
+    say "fresh config / data dirs for ocw-desktop under $OCW_VR_FRESH"
+  fi
+  XR_RUNTIME_JSON=$runtime_json "${fresh[@]}" "${x[@]}" "$bin" --vr "$@" || code=$?
   [ "${OCW_WIVRN_KEEP:-0}" = 1 ] || stop
   return $code
 }
@@ -275,6 +295,12 @@ check() {
   mkdir -p "$out"
   # Stop only a server this check started (a running one is left alone).
   if ! running; then start; trap 'stop' EXIT; fi
+  # Never disturb a ride: with a headset connected an OpenXR probe would
+  # join the live session.
+  if headset; then
+    say "test skipped – a headset is connected to the running server (a live session)"
+    return 0
+  fi
   say "WiVRn $version ($kind), manifest $runtime_json"
   [ "$(prop HeadsetConnected)" = false ] || [ "$(prop HeadsetConnected)" = true ] || { say "FAIL: no answer on D-Bus"; fail=1; }
   [ -n "$(prop Pin)" ] || [ "$(prop PairingEnabled)" = false ] || { say "FAIL: no pairing PIN"; fail=1; }

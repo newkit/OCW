@@ -2150,7 +2150,8 @@ waits for the headset, then starts `ocw-desktop --vr` from a
 network). **The first time** the headset asks for the PIN the command
 prints. `scripts/vr-wivrn.sh status` shows the server, the headset, mDNS and
 USB; `start` / `stop` run the server alone; `make test-vr-wivrn` checks the
-install without a headset.
+install without a headset. `OCW_VR_FRESH=DIR scripts/vr-wivrn.sh run` gives the
+app fresh config and data dirs under DIR (WiVRn keeps the account's own).
 
 **In VR:** `C` – or both grips of the Touch controllers held for a moment –
 recentres (look straight ahead: that is now the rider's eye on the bike; it

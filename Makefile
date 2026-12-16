@@ -556,7 +556,8 @@ test-kiosk-windows: ## The Windows VR kiosk script (scripts/ocw-kiosk.ps1): Powe
 test-vr-monado: ## VR: `ocw-desktop --vr` (vr build) against Monado's simulated headset, headless (spec §14 Phase 11 X1; skipped while Monado and the OpenXR loader are not installed)
 	scripts/test-vr-monado.sh
 
-test-vr-wivrn: ## VR: WiVRn without a headset – the server starts, answers on D-Bus, listens on 9757, is on mDNS, and the OpenXR loader loads it by XR_RUNTIME_JSON (skipped while WiVRn or the loader is missing)
+test-vr-wivrn: ## VR: WiVRn without a headset – scripts/vr-wivrn.sh's logic with stubs, then the server starts, answers on D-Bus, listens on 9757, is on mDNS, and the OpenXR loader loads it by XR_RUNTIME_JSON (that part skipped while WiVRn or the loader is missing)
+	scripts/test-vr-wivrn-script.sh
 	scripts/vr-wivrn.sh check
 
 remote-gc: ## Build machines: dry run of the cleanup rules – stale checkouts' target/, old checkouts, leftovers, per class with reasons (GC=1 deletes; MACHINES="a b" limits; the janitor does it daily)
