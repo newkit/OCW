@@ -122,9 +122,7 @@ pub fn draw_sums(world: &mut World) -> Vec<DrawSum> {
             s
         })
         .collect();
-    out.sort_by(|a, b| {
-        (b.visible, b.entities, &a.kind).cmp(&(a.visible, a.entities, &b.kind))
-    });
+    out.sort_by(|a, b| (b.visible, b.entities, &a.kind).cmp(&(a.visible, a.entities, &b.kind)));
     out
 }
 
@@ -146,6 +144,39 @@ fn name_of(world: &World, mut e: Entity) -> String {
         }
     }
     "?".into()
+}
+
+/// "entities: 22509 (with Transform 20000, UI nodes 527): NAME 1234, …" –
+/// every entity grouped by its nearest `Name` ([`draw_sums`]' rule), the
+/// `n` biggest groups: what the per-entity systems (transforms,
+/// visibility) walk.
+pub fn entities_line(world: &mut World, n: usize) -> String {
+    let all: Vec<(Entity, bool, bool)> = world
+        .query::<(Entity, Has<Transform>, Has<bevy::ui::Node>)>()
+        .iter(world)
+        .collect();
+    let mut groups: HashMap<String, u32> = HashMap::new();
+    let (mut with_transform, mut ui) = (0, 0);
+    for (e, t, u) in &all {
+        with_transform += u32::from(*t);
+        ui += u32::from(*u);
+        if *u {
+            continue;
+        }
+        *groups.entry(name_of(world, *e)).or_default() += 1;
+    }
+    let mut groups: Vec<(String, u32)> = groups.into_iter().collect();
+    groups.sort_by(|a, b| (b.1, &a.0).cmp(&(a.1, &b.0)));
+    let parts: Vec<String> = groups
+        .iter()
+        .take(n)
+        .map(|(k, c)| format!("{k} {c}"))
+        .collect();
+    format!(
+        "entities: {} (with Transform {with_transform}, UI nodes {ui}): {}",
+        all.len(),
+        parts.join(", ")
+    )
 }
 
 /// "draws: 1234 of 5678 entities (shadow 345): roads 30/40 …" – the

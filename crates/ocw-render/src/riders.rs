@@ -216,74 +216,120 @@ pub fn lean_rotation(lean: f64) -> Quat {
 /// embankment). On a sidewalk (`pavement`, spec §14 Phase 8 T5) its
 /// surface: the wheel rolls up the kerb ([`hub_height`] finds the edge)
 /// instead of through it.
-fn contact_height(
-    track: &dyn Track,
-    state: &ocw_sim::RiderState,
-    ground: Option<&Ground>,
-    pavement: Option<&Pavement>,
-    along: f64,
-) -> f32 {
-    // Beside the centreline of a curve a metre of path is shorter (inside)
-    // or longer (outside): the wheel `along` ahead lies that much further
-    // along the path (tight junction corners on a climb, §4.8.8).
-    // And the straight bike leaves the curve: its wheels lie ½ κ s² to the
-    // curve's outside.
-    let k = track.curvature(state.distance);
-    let scale = (1.0 - k * state.lateral_offset).clamp(0.25, 4.0);
-    let d = state.distance + along * state.heading.cos() / scale;
-    let lateral = state.lateral_offset + along * state.heading.sin() - 0.5 * k * along * along;
-    let p = to_vec3(track.sample(d).offset_position(lateral));
-    let beyond = lateral.abs() - track.road_width_at(d) / 2.0;
-    // The drawn surface (junction surfaces are not flat across, §4.8.8).
-    let mut y = track.surface_height(d, lateral) as f32 + crate::ROAD_SURFACE_LIFT_M;
-    // Only at the road's edge or beyond (riders on the road keep 0.6 m
-    // from it; the strips may be a little narrower than the track).
-    if beyond > -0.25
-        && let Some(h) = pavement.and_then(|pv| pv.0.height([f64::from(p.x), f64::from(p.z)]))
-    {
-        return (h as f32).max(y);
+///
+/// (One rider's: [`Contact::height`].) Its path's curvature at
+/// the rider taken once (a hub's search asks for ~30 heights; spec 14
+/// Phase 10, 10G *Draws by kind*: the riders' wheel contacts were a tenth
+/// of the browser's frame).
+struct Contact<'a> {
+    track: &'a dyn Track,
+    state: &'a ocw_sim::RiderState,
+    ground: Option<&'a Ground>,
+    pavement: Option<&'a Pavement>,
+    k: f64,
+    scale: f64,
+}
+
+impl<'a> Contact<'a> {
+    fn new(
+        track: &'a dyn Track,
+        state: &'a ocw_sim::RiderState,
+        ground: Option<&'a Ground>,
+        pavement: Option<&'a Pavement>,
+    ) -> Self {
+        // Beside the centreline of a curve a metre of path is shorter (inside)
+        // or longer (outside): the wheel `along` ahead lies that much further
+        // along the path (tight junction corners on a climb, §4.8.8).
+        // And the straight bike leaves the curve: its wheels lie ½ κ s² to the
+        // curve's outside.
+        let k = track.curvature(state.distance);
+        let scale = (1.0 - k * state.lateral_offset).clamp(0.25, 4.0);
+        Self {
+            track,
+            state,
+            ground,
+            pavement,
+            k,
+            scale,
+        }
     }
-    if beyond > 0.0
-        && let Some(h) = ground.and_then(|g| (g.0)(f64::from(p.x), f64::from(p.z)))
-    {
-        let w = (beyond / OFF_ROAD_BLEND_M).min(1.0) as f32;
-        y += (h as f32 - y) * w;
+
+    fn height(&self, along: f64) -> f32 {
+        let (track, state, k) = (self.track, self.state, self.k);
+        let d = state.distance + along * state.heading.cos() / self.scale;
+        let lateral = state.lateral_offset + along * state.heading.sin() - 0.5 * k * along * along;
+        let beyond = lateral.abs() - track.road_width_at(d) / 2.0;
+        // The drawn surface (junction surfaces are not flat across, §4.8.8).
+        let mut y = track.surface_height(d, lateral) as f32 + crate::ROAD_SURFACE_LIFT_M;
+        if beyond <= -0.25 {
+            return y;
+        }
+        let p = to_vec3(track.sample(d).offset_position(lateral));
+        // Only at the road's edge or beyond (riders on the road keep 0.6 m
+        // from it; the strips may be a little narrower than the track).
+        if let Some(h) = self
+            .pavement
+            .and_then(|pv| pv.0.height([f64::from(p.x), f64::from(p.z)]))
+        {
+            return (h as f32).max(y);
+        }
+        if beyond > 0.0
+            && let Some(h) = self
+                .ground
+                .and_then(|g| (g.0)(f64::from(p.x), f64::from(p.z)))
+        {
+            let w = (beyond / OFF_ROAD_BLEND_M).min(1.0) as f32;
+            y += (h as f32 - y) * w;
+        }
+        y
     }
-    y
 }
 
 /// Height of a wheel's hub `along` metres ahead of the rider when the
 /// wheel (radius `r`) rests on the surface: the highest support of the
 /// circle by the surface within ±r (over a crest the tyre touches the
 /// crest, in a dip one side of it), not the surface straight under the hub.
-fn hub_height(
-    track: &dyn Track,
-    state: &ocw_sim::RiderState,
-    ground: Option<&Ground>,
-    pavement: Option<&Pavement>,
-    along: f64,
-    r: f64,
-) -> f32 {
+/// A coarse pass (17 heights, r/8 apart), then a golden-section search
+/// within a coarse step either side of its best (12 heights, to r/500);
+/// the highest support seen is the answer (66 heights before v10.16, the
+/// same within 0.1 mm on the wheel-contact cases).
+fn hub_height(contact: &Contact, along: f64, r: f64) -> f32 {
     let lift = |t: f64| {
         let dx = t - along;
-        f64::from(contact_height(track, state, ground, pavement, t))
-            + (r * r - dx * dx).max(0.0).sqrt()
+        f64::from(contact.height(t)) + (r * r - dx * dx).max(0.0).sqrt()
     };
-    // Coarse, then fine around the best coarse sample.
-    let best = |from: f64, step: f64, n: i32| {
-        (0..=n)
-            .map(|k| from + f64::from(k) * step)
-            .map(|t| (t, lift(t)))
-            .fold(
-                (along, f64::NEG_INFINITY),
-                |a, b| if b.1 > a.1 { b } else { a },
-            )
-    };
-    let coarse = r / 16.0;
-    let (t, _) = best(along - r, coarse, 32);
-    let fine = coarse / 16.0;
-    let (_, h) = best((t - coarse).max(along - r), fine, 32);
-    h as f32
+    let coarse = r / 8.0;
+    let (mut best_t, mut best) = (along, f64::NEG_INFINITY);
+    for k in 0..=16 {
+        let t = along - r + f64::from(k) * coarse;
+        let h = lift(t);
+        if h > best {
+            (best_t, best) = (t, h);
+        }
+    }
+    const INV_PHI: f64 = 0.618_033_988_749_894_9;
+    let (mut a, mut b) = (
+        (best_t - coarse).max(along - r),
+        (best_t + coarse).min(along + r),
+    );
+    let mut c = b - INV_PHI * (b - a);
+    let mut e = a + INV_PHI * (b - a);
+    let (mut hc, mut he) = (lift(c), lift(e));
+    for _ in 0..10 {
+        best = best.max(hc).max(he);
+        if hc >= he {
+            b = e;
+            (e, he) = (c, hc);
+            c = b - INV_PHI * (b - a);
+            hc = lift(c);
+        } else {
+            a = c;
+            (c, hc) = (e, he);
+            e = a + INV_PHI * (b - a);
+            he = lift(e);
+        }
+    }
+    best.max(hc).max(he) as f32
 }
 
 /// The avatar: turned by the rider's heading relative to the road, leaning
@@ -315,15 +361,22 @@ pub fn avatar_transform_on(
     let wheelbase = f64::from(bike.wheelbase);
     // The hubs are a wheelbase apart along the pitched bike: horizontally
     // a little less on a slope (a few rounds settle it).
+    let contact = Contact::new(track, state, ground, pavement);
     let mut pitch = 0.0f64;
     let (mut front, mut rear) = (0.0, 0.0);
     for _ in 0..3 {
         let half = 0.5 * wheelbase * pitch.cos();
-        front = hub_height(track, state, ground, pavement, half, r);
-        rear = hub_height(track, state, ground, pavement, -half, r);
-        pitch = (f64::from(front - rear) / wheelbase)
+        front = hub_height(&contact, half, r);
+        rear = hub_height(&contact, -half, r);
+        let next = (f64::from(front - rear) / wheelbase)
             .clamp(-1.0, 1.0)
             .asin();
+        // Settled (the hubs move less than a hundredth of a millimetre).
+        let settled = (next - pitch).abs() * wheelbase < 1e-5;
+        pitch = next;
+        if settled {
+            break;
+        }
     }
     let p = track.sample(state.distance);
     let road = Vec3::new(p.direction[0] as f32, 0.0, p.direction[1] as f32);
