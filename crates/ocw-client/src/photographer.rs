@@ -393,6 +393,28 @@ pub struct Photographer {
     share: Option<SharedShot>,
     /// The next shared shot's number (never reset: unique per client).
     next_share: u32,
+    /// Spots a frame a planning round scores (`None`: all in the frame
+    /// of the tick, as before v10.16). The apps set it: a round's dozen
+    /// spots took 0.2 – 0.6 s in one frame of the browser, a freeze every
+    /// [`PLAN_EVERY_S`] (spec 14 Phase 10, 10G *Draws by kind*).
+    pub spots_per_frame: Option<usize>,
+    /// The planning round being scored over frames.
+    round: Option<PlanRound>,
+}
+
+/// A planning round spread over frames ([`Photographer::spots_per_frame`]):
+/// the spots ahead fixed at the tick, scored a few a frame, the best kept.
+#[derive(Debug, Clone, PartialEq)]
+struct PlanRound {
+    d: f64,
+    lateral: f64,
+    speed: f64,
+    ride: f64,
+    earliest: f64,
+    aheads: Vec<f64>,
+    next: usize,
+    best: Option<Plan>,
+    best_v: f64,
 }
 
 impl Photographer {
@@ -411,15 +433,18 @@ impl Photographer {
             seed,
             share: None,
             next_share: 1,
+            spots_per_frame: None,
+            round: None,
         }
     }
 
     /// A new ride: no photos yet (an active visit is dropped; the next
     /// shared shot ends it for the others).
     pub fn reset(&mut self) {
-        let next = self.next_share;
+        let (next, spots) = (self.next_share, self.spots_per_frame);
         *self = Self::new(self.limits, self.seed.wrapping_add(1));
         self.next_share = next;
+        self.spots_per_frame = spots;
     }
 
     /// Stops the photographer (switched off, flying): the visit is
@@ -431,6 +456,7 @@ impl Photographer {
         self.plan = None;
         self.visit = None;
         self.last_tick = None;
+        self.round = None;
     }
 
     /// The current (or the last) visit as the other riders see it (spec
@@ -533,6 +559,24 @@ impl Photographer {
         scene: &dyn PhotoScene,
         cond: &Conditions,
     ) {
+        if let Some(mut round) = self.plan_start(t, track, d, lateral, speed, scene) {
+            self.plan_step(&mut round, track, scene, cond, usize::MAX);
+            self.plan_finish(t, round);
+        }
+    }
+
+    /// A planning round's spots: on a step ahead, and those by a
+    /// viewpoint along the road (spec 2.11 Q4: good photo spots, which the
+    /// steps may miss); `None` when none fits before the track's end.
+    fn plan_start(
+        &self,
+        t: f64,
+        track: &dyn Track,
+        d: f64,
+        lateral: f64,
+        speed: f64,
+        scene: &dyn PhotoScene,
+    ) -> Option<PlanRound> {
         let ride = self.ride_s(t);
         let speed = speed.max(2.0);
         let window_end = (self.limits.window(ride) + 1) as f64 * self.limits.gap_s;
@@ -555,11 +599,9 @@ impl Photographer {
         }
         let lead = MIN_LEAD_S * speed;
         if horizon < lead {
-            return;
+            return None;
         }
         let step = ((horizon - lead) / 12.0).max(40.0);
-        // The spots on a step, and those by a viewpoint along the road
-        // (spec 2.11 Q4: good photo spots, which the steps may miss).
         let mut aheads = Vec::new();
         let mut a = lead;
         while a <= horizon {
@@ -568,51 +610,84 @@ impl Photographer {
         }
         aheads.extend(viewpoint_spots(track, d, lead, horizon, scene.landmarks()));
         // Forced (tests): a fresh plan, whatever was planned.
-        let mut best = if self.forced { None } else { self.plan.clone() };
-        let mut best_v = best
+        let best = if self.forced { None } else { self.plan.clone() };
+        let best_v = best
             .as_ref()
             .map_or(0.0, |p| self.varied(&p.shot) * REPLAN_GAIN);
-        for ahead in aheads {
+        Some(PlanRound {
+            d,
+            lateral,
+            speed,
+            ride,
+            earliest,
+            aheads,
+            next: 0,
+            best,
+            best_v,
+        })
+    }
+
+    /// Scores up to `n` more spots of `round`.
+    fn plan_step(
+        &self,
+        round: &mut PlanRound,
+        track: &dyn Track,
+        scene: &dyn PhotoScene,
+        cond: &Conditions,
+        n: usize,
+    ) {
+        let (d, lateral, speed, ride) = (round.d, round.lateral, round.speed, round.ride);
+        let mut scored = 0;
+        while scored < n && round.next < round.aheads.len() {
+            let ahead = round.aheads[round.next];
+            round.next += 1;
             let at = d + ahead;
             let eta = ahead / speed;
             let when = ride + eta;
             let in_window = self.forced || self.limits.window(when) == self.limits.window(ride);
-            if (self.forced || when >= earliest) && in_window {
-                let seed = self.seed ^ (at as u64).wrapping_mul(0x9E37_79B9);
-                let spot = spot_at(track, at, lateral);
-                let found = shot_with(scene, &spot, cond, eta, seed, self.drone_only);
-                if let Some((shot, flight)) = found {
-                    let v = self.varied(&shot);
-                    let min = if self.forced {
-                        0.0
-                    } else {
-                        self.limits.min_score
-                    };
-                    if v >= min && v > best_v {
-                        best_v = v;
-                        best = Some(Plan {
-                            at_m: at,
-                            spot,
-                            shot: Shot {
-                                score: ViewScore {
-                                    total: v,
-                                    ..shot.score
-                                },
-                                ..shot
+            if !((self.forced || when >= round.earliest) && in_window) {
+                continue;
+            }
+            scored += 1;
+            let seed = self.seed ^ (at as u64).wrapping_mul(0x9E37_79B9);
+            let spot = spot_at(track, at, lateral);
+            let found = shot_with(scene, &spot, cond, eta, seed, self.drone_only);
+            if let Some((shot, flight)) = found {
+                let v = self.varied(&shot);
+                let min = if self.forced {
+                    0.0
+                } else {
+                    self.limits.min_score
+                };
+                if v >= min && v > round.best_v {
+                    round.best_v = v;
+                    round.best = Some(Plan {
+                        at_m: at,
+                        spot,
+                        shot: Shot {
+                            score: ViewScore {
+                                total: v,
+                                ..shot.score
                             },
-                            flight_s: flight,
-                            // The photographer's look (4S F5): the n-th
-                            // photo's photographer is female by pairs of
-                            // the ride's seed – exactly half of them.
-                            seed: ocw_core::looks::photographer_seed(
-                                seed,
-                                ocw_core::looks::female_in(self.seed, self.taken.len() as u32),
-                            ),
-                        });
-                    }
+                            ..shot
+                        },
+                        flight_s: flight,
+                        // The photographer's look (4S F5): the n-th
+                        // photo's photographer is female by pairs of
+                        // the ride's seed – exactly half of them.
+                        seed: ocw_core::looks::photographer_seed(
+                            seed,
+                            ocw_core::looks::female_in(self.seed, self.taken.len() as u32),
+                        ),
+                    });
                 }
             }
         }
+    }
+
+    /// Ends a round: its best spot becomes the plan.
+    fn plan_finish(&mut self, t: f64, round: PlanRound) {
+        let best = round.best;
         if best.is_some() {
             // `drone_only` stays until that visit ends: the replans
             // before the take-off only look for a better drone's shot
@@ -667,12 +742,35 @@ impl Photographer {
         // A U-turn or a jump back: the plan is off.
         let back = self.last_distance.is_some_and(|l| d < l - 20.0);
         self.last_distance = Some(d);
+        if back {
+            self.round = None;
+        }
         if self.soft()
             && self.taken.len() < self.limits.max_photos
+            && self.round.is_none()
             && self.last_tick.is_none_or(|l| t - l >= PLAN_EVERY_S)
         {
             self.last_tick = Some(t);
-            self.plan_ahead(t, track, d, lateral, speed, scene, cond);
+            match self.spots_per_frame {
+                // Forced (`photographer now`): at once, as the tests expect.
+                Some(_) if !self.forced => {
+                    self.round = self.plan_start(t, track, d, lateral, speed, scene);
+                }
+                _ => self.plan_ahead(t, track, d, lateral, speed, scene, cond),
+            }
+        }
+        // A round spread over frames: a few spots now, the plan at its end
+        // (dropped when the photographer showed meanwhile).
+        if let Some(mut round) = self.round.take() {
+            if self.soft() {
+                let n = self.spots_per_frame.unwrap_or(usize::MAX).max(1);
+                self.plan_step(&mut round, track, scene, cond, n);
+                if round.next >= round.aheads.len() {
+                    self.plan_finish(t, round);
+                } else {
+                    self.round = Some(round);
+                }
+            }
         }
         let Some(plan) = self.plan.clone() else {
             return (None, ev);
@@ -1387,6 +1485,42 @@ mod tests {
         for ph in &photos {
             assert!(ph.score.total >= MIN_SCORE);
         }
+    }
+
+    /// A planning round spread over frames (`spots_per_frame`, as the apps
+    /// run it: no 0.2 – 0.6 s frame every 5 s) takes several frames and
+    /// ends with the plan the one-frame round makes
+    /// for the same rider (standing still, so both see the same spots).
+    #[test]
+    fn a_round_spread_over_frames_finds_the_same_plan() {
+        let route = Route::test_loop();
+        let flat = FnScene {
+            ground: |_, _| Some(-5.0),
+            water: |x: f64, _| x > 400.0,
+            canopy: |_, _| 0.0,
+            solids: Vec::new(),
+            landmarks: Vec::new(),
+        };
+        let cond = Conditions::default();
+        let (d, speed) = (100.0, 8.0);
+        let mut whole = Photographer::new(Limits::scaled(10.0), 7);
+        whole.frame(1.0, &route, d, 0.0, speed, &flat, &cond, &|_| false);
+        let want = whole.plan().cloned();
+        assert!(want.is_some(), "a plan on the loop");
+        let mut sliced = Photographer::new(Limits::scaled(10.0), 7);
+        sliced.spots_per_frame = Some(1);
+        let mut frames = 0;
+        let mut t = 1.0;
+        while sliced.plan().is_none() && frames < 100 {
+            sliced.frame(t, &route, d, 0.0, speed, &flat, &cond, &|_| false);
+            frames += 1;
+            t += 0.05;
+        }
+        assert!(frames > 3, "spread over {frames} frames");
+        assert_eq!(sliced.plan(), want.as_ref());
+        // A reset keeps the setting.
+        sliced.reset();
+        assert_eq!(sliced.spots_per_frame, Some(1));
     }
 
     #[test]
