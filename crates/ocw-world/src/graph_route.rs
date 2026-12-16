@@ -1380,16 +1380,27 @@ impl RoutePlan {
     /// Points (x, z) along the route every `step_m` metres (and at every
     /// step's ends), for re-matching it onto a rebuilt graph or drawing it.
     pub fn points(&self, net: &RoadNetwork, step_m: f64) -> Vec<[f64; 2]> {
-        let mut out: Vec<[f64; 2]> = Vec::new();
+        self.points_marked(net, step_m)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// [`Self::points`], each with whether it belongs to an off-road part
+    /// (a `track` step; spec 2.7 *GPX routes for hosted rides*: the
+    /// preview map draws those in another colour). A point where a road
+    /// step meets an off-road part counts as the road's.
+    pub fn points_marked(&self, net: &RoadNetwork, step_m: f64) -> Vec<([f64; 2], bool)> {
+        let mut out: Vec<([f64; 2], bool)> = Vec::new();
         for s in &self.steps {
             if let Segment::Track(t) = *s {
                 for p in &self.tracks[t as usize].points {
                     let q = [p[0], p[2]];
                     if out
                         .last()
-                        .is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 0.01)
+                        .is_none_or(|(l, _)| (l[0] - q[0]).hypot(l[1] - q[1]) > 0.01)
                     {
-                        out.push(q);
+                        out.push((q, true));
                     }
                 }
                 continue;
@@ -1406,9 +1417,9 @@ impl RoutePlan {
                 let q = [p[0], p[2]];
                 if out
                     .last()
-                    .is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 0.01)
+                    .is_none_or(|(l, _)| (l[0] - q[0]).hypot(l[1] - q[1]) > 0.01)
                 {
-                    out.push(q);
+                    out.push((q, false));
                 }
             }
         }

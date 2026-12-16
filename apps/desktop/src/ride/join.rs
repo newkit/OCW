@@ -341,7 +341,7 @@ pub(super) fn course_choice_for(
             // The server sent the route (a GPX outside every world, spec
             // 2.2.1 *Off-road parts of a route*): ridden from its text.
             None if !course.route_file_text.is_empty() => {
-                save_joined_route(&course.route_id, &course.route_file_text)
+                save_joined_route(world, &course.route_id, &course.route_file_text)
                     .map(RideChoice::RouteFile)
                     .map_err(JoinFailure::Load)
             }
@@ -424,7 +424,7 @@ fn course_mode(world: &World, course: &ServerCourse) -> Result<WorldMode, JoinFa
     } else if !course.graph_route_text.is_empty() {
         // The server's route as it rides it (with its off-road parts, spec
         // 2.2.1): not looked up by name in the package.
-        let path = save_joined_route(&course.graph_route, &course.graph_route_text)
+        let path = save_joined_route(world, &course.graph_route, &course.graph_route_text)
             .map_err(JoinFailure::Load)?;
         WorldMode::Route(path.display().to_string())
     } else {
@@ -528,8 +528,8 @@ fn grid_choice(
 /// `route_file_text`) as `<Routes>/joined/NAME.ocw-graph-route` (or
 /// `.ocwroute` for a route file) – the ride loads it from there; the next
 /// join of the same route replaces it.
-fn save_joined_route(name: &str, text: &str) -> Result<std::path::PathBuf, String> {
-    let dir = super::routes_dir()
+fn save_joined_route(world: &World, name: &str, text: &str) -> Result<std::path::PathBuf, String> {
+    let dir = super::user_routes_dir(world)
         .ok_or("no data directory to keep the server's route in")?
         .join("joined");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

@@ -14,6 +14,9 @@ use super::world::{RouteInfo, WorldDetails, km, route_value, short};
 use crate::settings::pages::{Activate, Page, Row};
 use ocw_client::menu::routes::{LibraryEntry, library_error_row, library_rows};
 
+/// Navi → Routes' row that saves the shared ride's route (spec 2.7 G5 (b)).
+pub const SAVE_ROUTE_ROW: &str = "Save this route";
+
 /// What the lists show: read from disk when the menu opens and after a
 /// switch or an import (not every frame).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -47,6 +50,9 @@ pub struct Catalog {
     pub workouts: Vec<WorkoutEntry>,
     /// The running workout: (name, "step 2/6"); kept current every frame.
     pub workout_now: Option<(String, String)>,
+    /// The route of the last shared ride joined (spec 2.7 G5 (b)): *Save
+    /// this route* on Navi → Routes.
+    pub shared_route: Option<super::gpx_host::SharedRouteRow>,
 }
 
 /// The Workouts list's entries (shared with the browser app).
@@ -105,11 +111,28 @@ pub use ocw_client::menu::pages::MAX_ROW_CHARS;
 pub fn rows(page: Page, c: &Catalog) -> Vec<Row> {
     match page {
         Page::Routes => {
+            // The shared ride's route (spec 2.7 G5 (b)): saved as yours,
+            // during and after the ride.
+            let save = c.shared_route.as_ref().map(|s| {
+                if s.saved {
+                    info("Route saved", Some(short(&s.name, 24)))
+                } else {
+                    Row {
+                        label: SAVE_ROUTE_ROW.into(),
+                        value: Some(short(&s.name, 24)),
+                        left: None,
+                        right: None,
+                        confirm: Some(Activate::Command("ride.save-route".into())),
+                    }
+                }
+            });
             let Some(w) = &c.world else {
-                return vec![info(
+                let mut out: Vec<Row> = save.into_iter().collect();
+                out.push(info(
                     "No world loaded",
                     Some("World -> Change world".into()),
-                )];
+                ));
+                return out;
             };
             let route = |r: &str| {
                 RideChoice::World {
@@ -118,11 +141,12 @@ pub fn rows(page: Page, c: &Catalog) -> Vec<Row> {
                 }
                 .to_line()
             };
-            let mut out: Vec<Row> = w
-                .routes
-                .iter()
-                .map(|r| ask(short(&r.name, 24), route_value(r), route(&r.name)))
-                .collect();
+            let mut out: Vec<Row> = save.into_iter().collect();
+            out.extend(
+                w.routes
+                    .iter()
+                    .map(|r| ask(short(&r.name, 24), route_value(r), route(&r.name))),
+            );
             // The route library's (spec 2.7): kept ones ride at once, the
             // others are downloaded and checked when chosen.
             out.extend(library_rows(&c.library_routes));
@@ -250,6 +274,7 @@ mod tests {
                 },
             ],
             workout_now: None,
+            shared_route: None,
         }
     }
 

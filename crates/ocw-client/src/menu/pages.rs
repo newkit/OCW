@@ -295,6 +295,12 @@ pub enum Page {
     HostSummary,
     /// While hosting: the join link (Copy link, Stop hosting).
     HostLink,
+    /// Host a ride → route → *Import GPX …* (spec 2.7 *GPX routes for
+    /// hosted rides*, rows from `crate::gpx_host`): the import's progress,
+    /// then the preview – the route on a small map (off-road parts in
+    /// their own colour), the report, the name, trimming, *Host this
+    /// route*.
+    HostGpx,
     /// The desktop's start choice (spec 3.2.4; rows from `menu::start`):
     /// Connect to a server, or Ride locally.
     Start,
@@ -438,6 +444,7 @@ impl Page {
             Self::HostOptions => "Host a ride: options",
             Self::HostSummary => "Host a ride",
             Self::HostLink => "Hosting: join link",
+            Self::HostGpx => "Host a ride: GPX route",
             Self::Start => "Open Cycling World",
             Self::Traffic => "Traffic",
             Self::TrafficMore => "Traffic: sound, live data",
@@ -638,6 +645,7 @@ impl Page {
             Self::HostWeather => Some(Self::HostTime),
             Self::HostOptions => Some(Self::HostWeather),
             Self::HostSummary => Some(Self::HostOptions),
+            Self::HostGpx => Some(Self::HostRoute),
             Self::TrafficMore => Some(Self::Traffic),
             // World → Regions (spec 4.7.4 R-2).
             Self::Regions => Some(Self::WorldHome),
@@ -858,6 +866,7 @@ impl Page {
                 "The server (and its voice server, if Voice is on) runs in this app on all addresses; you ride on it as the host.",
             ],
             Self::HostLink => &[],
+            Self::HostGpx => &[],
             Self::Start => &[super::start::NOTE],
             Self::Traffic => &[super::traffic::NOTE],
             Self::TrafficMore => &[super::traffic::MORE_NOTE],
@@ -1733,6 +1742,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::HostOptions
         | Page::HostSummary
         | Page::HostLink
+        // The GPX import of Host a ride (`gpx_host`).
+        | Page::HostGpx
         // The start choice (`menu::start`).
         | Page::Start
         // The OCW folder's questions (`menu::files`, the app's folders).

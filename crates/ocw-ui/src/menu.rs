@@ -208,6 +208,10 @@ impl Plugin for MenuPlugin {
                                 "folders",
                                 "bots",
                                 "gpx-import",
+                                "host-route",
+                                "host-gpx",
+                                "host-link",
+                                "routes",
                             ])
                             .default_value("toggle"),
                     )
@@ -293,6 +297,13 @@ impl Plugin for MenuPlugin {
                         Some("folders") => Action::OpenSub(sub::Page::Folders),
                         // Navi → GPX import (spec 2.7; scenes).
                         Some("gpx-import") => Action::OpenSub(sub::Page::GpxImport),
+                        // Ride → Host a ride: the route page, the GPX
+                        // preview and the join link (spec 2.7; scenes).
+                        Some("host-route") => Action::OpenSub(sub::Page::HostRoute),
+                        Some("host-gpx") => Action::OpenSub(sub::Page::HostGpx),
+                        Some("host-link") => Action::OpenSub(sub::Page::HostLink),
+                        // Navi → Routes (Save this route, spec 2.7 G5).
+                        Some("routes") => Action::OpenSub(sub::Page::Routes),
                         _ if open => Action::Close,
                         _ => Action::Open,
                     };
@@ -419,6 +430,9 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             .get_resource::<crate::trust::TrustedKeys>()
             .unwrap_or(&empty);
         ocw_client::menu::trust::rows(page, &k.keys.keys, k.warning.as_deref())
+    } else if page == sub::Page::HostGpx {
+        // Host a ride → Import GPX (spec 2.7): the import's state.
+        crate::gpx_host::rows(world)
     } else if page == sub::Page::Join {
         world
             .get_resource::<crate::join::JoinUi>()
@@ -825,7 +839,12 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     let mut view = MenuView {
         open: true,
         // The trust dialog's warning, world and data sources all fit.
-        wide: matches!(page, Page::ConfirmTrust | Page::ConfirmPatch),
+        // The GPX preview of Host a ride (spec 2.7): its map, report and
+        // rows fit a wide panel.
+        wide: matches!(
+            page,
+            Page::ConfirmTrust | Page::ConfirmPatch | Page::Sub(sub::Page::HostGpx)
+        ),
         title: def.title.into(),
         emphasis,
         // The top page has no status line (user, 2026-11-29): the HUD
@@ -911,6 +930,8 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                     .pending()
                     .map(|l| crate::regions::confirm_text(world, l))
                     .unwrap_or_default(),
+                // Host a ride → Import GPX: the report (spec 2.7).
+                Page::Sub(sub::Page::HostGpx) => crate::gpx_host::text(world),
                 Page::Sub(sub::Page::Account) => {
                     let empty = AccountMenu::default();
                     let a = world.get_resource::<AccountMenu>().unwrap_or(&empty);
@@ -994,6 +1015,9 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
         },
         // The ride's track beside it (spec 14 Phase 7, 7A).
         map: match (page, &history) {
+            // The GPX preview of Host a ride (spec 2.7): the route, its
+            // off-road parts in their own colour.
+            (Page::Sub(sub::Page::HostGpx), _) => crate::gpx_host::map(world),
             (Page::Sub(p), Some(h)) => ocw_client::menu::history::map(p, h),
             _ => None,
         },

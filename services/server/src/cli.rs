@@ -477,6 +477,20 @@ fn free_ride(
     (course, origin, change)
 }
 
+/// What the join link names of `--route`: a route file of the host's by
+/// its route's name (spec 2.7 *GPX routes for hosted rides*: never a path
+/// on this computer), else the name as given.
+fn link_route_name(route: &str) -> String {
+    let path = std::path::Path::new(route);
+    if path.is_file()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Ok((r, _)) = ocw_world::GraphRoute::parse(&text)
+    {
+        return r.name;
+    }
+    route.to_owned()
+}
+
 /// `X,Z` in local metres (`--start`).
 fn parse_xz(s: &str) -> Result<(f64, f64), String> {
     let (x, z) = s.split_once(',').ok_or("expected X,Z")?;
@@ -977,7 +991,7 @@ pub fn run(args: &Args, extras: Extras) {
                 } else {
                     format!("{}@{}", change.package_id, change.version)
                 }),
-                (!change.route.is_empty()).then(|| change.route.clone()),
+                (!change.route.is_empty()).then(|| link_route_name(&change.route)),
             );
             course
         }
@@ -1066,6 +1080,12 @@ pub fn run(args: &Args, extras: Extras) {
         geo_projection,
         // A route the host sent comes with its world switch (spec 2.7 Q2).
         sent_route: None,
+        // A route file of the host's (spec 2.7 G1 (b)): sent as it is,
+        // its off-road parts included.
+        shared_route_text: args
+            .route
+            .as_deref()
+            .and_then(ocw_server::shared_route_file_text),
         world_grid: None,
         real_weather: (args.weather.as_deref() == Some("real")).then_some(args.weather_provider),
         weather_physics: args.weather_physics == "on",
