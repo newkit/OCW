@@ -23,6 +23,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ocw_world::matching::roundtrip;
 use ocw_worldstore::route_library::{LibraryRoute, ROUTES_FILE, RouteIndex};
 
 pub struct Args {
@@ -216,52 +217,6 @@ fn add_gpx_dir(lib: &mut Library, world: &str, gpx_dir: &Path) -> Result<(), Str
     Ok(())
 }
 
-/// A route on the zone's road network as a GPX track: a point every 10 m
-/// (and at every step's ends) with the road's height.
-pub fn route_gpx(
-    plan: &ocw_world::RoutePlan,
-    net: &ocw_world::RoadNetwork,
-    proj: &ocw_world::geo::Projection,
-    name: &str,
-) -> String {
-    use ocw_world::Segment;
-    let mut pts: Vec<ocw_world::gpx::GpxPoint> = Vec::new();
-    let mut last: Option<[f64; 3]> = None;
-    let mut push = |p: [f64; 3], pts: &mut Vec<ocw_world::gpx::GpxPoint>| {
-        if last.is_some_and(|l| (l[0] - p[0]).hypot(l[2] - p[2]) < 0.01) {
-            return;
-        }
-        last = Some(p);
-        let (lat, lon) = proj.unproject([p[0], p[2]]);
-        pts.push(ocw_world::gpx::GpxPoint {
-            lat,
-            lon,
-            ele: Some(p[1]),
-        });
-    };
-    for s in &plan.steps {
-        match *s {
-            Segment::Edge { edge, from_m, to_m } => {
-                let g = net.geometry(edge);
-                let n = ((to_m - from_m).abs() / 10.0).ceil().max(1.0) as usize;
-                for k in 0..=n {
-                    let d = from_m + (to_m - from_m) * k as f64 / n as f64;
-                    push(g.point_at(d), &mut pts);
-                }
-            }
-            Segment::Track(t) => {
-                if let Some(t) = plan.track(t) {
-                    for p in &t.points {
-                        push(*p, &mut pts);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    ocw_world::gpx::Gpx::to_text(name, &pts)
-}
-
 /// The routes of a grid root's zones (their route lists), each as a GPX
 /// file made from its edges in the version's graph blocks.
 fn add_grid(lib: &mut Library, spec: &str) -> Result<Vec<String>, String> {
@@ -305,7 +260,8 @@ fn add_grid(lib: &mut Library, spec: &str) -> Result<Vec<String>, String> {
             let plan = r
                 .resolve(&net)
                 .map_err(|e| format!("{spec}: route {:?}: {e:?}", listed.name))?;
-            let text = route_gpx(&plan, &net, &proj, &listed.name);
+            let text = roundtrip::route_gpx(&plan, &net, &proj, &listed.name);
+            check_round_trip(spec, r, &net, &proj)?;
             lib.add(
                 format!("{}/{}", short(&world), listed.slug),
                 &world,
@@ -318,6 +274,38 @@ fn add_grid(lib: &mut Library, spec: &str) -> Result<Vec<String>, String> {
         worlds.push(world);
     }
     Ok(worlds)
+}
+
+/// A library route's GPX must match back onto the edges it was made from
+/// (spec 2.7 *The route library*): the same edge sequence, else an error
+/// naming the first step that differs; the same edges with other metres
+/// (an off-road part's points, a mid-edge end rounded) only a note.
+fn check_round_trip(
+    spec: &str,
+    r: &ocw_world::GraphRoute,
+    net: &ocw_world::RoadNetwork,
+    proj: &ocw_world::geo::Projection,
+) -> Result<(), String> {
+    let rt = roundtrip::round_trip(r, net, proj).map_err(|e| {
+        format!(
+            "{spec}: route {:?}: its GPX does not match back onto the grid: {e}",
+            r.name
+        )
+    })?;
+    if !rt.same_edges {
+        let (k, want, got) = rt.first_difference(r).unwrap_or_default();
+        return Err(format!(
+            "{spec}: route {:?}: its GPX matches back onto other edges (step {k}: {want} in the route, {got} matched)\n{}",
+            r.name, rt.summary
+        ));
+    }
+    if !rt.same_sha {
+        println!(
+            "note: route {:?}: its GPX matches back onto the same edges, the metres along them differ (edges_sha256 differs)",
+            r.name
+        );
+    }
+    Ok(())
 }
 
 pub fn run(a: Args) -> Result<(), String> {
@@ -416,8 +404,13 @@ mod tests {
     /// in two graph blocks with the route "Lake Loop" on it, its root
     /// signed by a made-up key.
     fn grid(dir: &Path, name: &str, easting0: f64) {
+        grid_with(dir, name, easting0, ocw_world::graph::Oneway::No);
+    }
+
+    /// [`grid`] with the road's one-way rule `oneway`.
+    fn grid_with(dir: &Path, name: &str, easting0: f64, oneway: ocw_world::graph::Oneway) {
         use ocw_world::geo::{Projection, UtmFrame, UtmZone};
-        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        use ocw_world::graph::{Edge, EdgeId, RoadClass, RoadGraph, VertexId};
         use ocw_world::graph_route::{GraphRoute, RouteStep};
         use ocw_world::grid::{files, root};
         use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
@@ -435,7 +428,7 @@ mod tests {
                 tunnel: false,
                 dead_end_m: None,
                 boundary: false,
-                oneway: Oneway::No,
+                oneway,
                 osm_way: 1,
                 profile: Vec::new(),
             }],
@@ -651,5 +644,72 @@ mod tests {
         assert!(r.edges_sha256.is_some());
         assert_eq!(new.root.version, old.version);
         assert_eq!(new.root.manifests, old.manifests, "nothing else changed");
+    }
+
+    /// The hosting side's bug (2026-12-16): a library route that rides a
+    /// one-way road against its direction did not match back onto its
+    /// own grid ("the roads of this world do not connect the track").
+    /// Now `route-index` checks every route's round trip, and the GPX it
+    /// wrote, matched back onto the grid read lean as the server reads it,
+    /// gives the same edges (the same `edges_sha256` as the root lists).
+    #[test]
+    fn a_route_against_a_one_way_road_round_trips() {
+        use ocw_world::manifest::{RootKeyPair, TrustStore};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("v1");
+        // "Lake Loop" rides the road from its first vertex to its last;
+        // the road is one-way the other way round.
+        grid_with(
+            &dir,
+            "Fictional Valley",
+            766_000.0,
+            ocw_world::graph::Oneway::Backward,
+        );
+        let out = tmp.path().join("routes");
+        run(Args {
+            worlds: Vec::new(),
+            grids: vec![format!("{}/root.json", dir.display())],
+            out: out.clone(),
+            key: None,
+        })
+        .unwrap();
+        let index =
+            ocw_worldstore::route_library::read(&std::fs::read(out.join(ROUTES_FILE)).unwrap())
+                .unwrap()
+                .index;
+        let text = std::fs::read_to_string(out.join(&index.routes[0].path)).unwrap();
+        let gpx = ocw_world::gpx::Gpx::parse(&text).unwrap();
+        let rk = RootKeyPair::from_seed("Route index test root", [81; 32]);
+        let opts = ocw_worldstore::LoadOptions::new(
+            TrustStore::new([rk.public()]),
+            ocw_worldstore::WorldCache::new(tmp.path().join("cache")),
+        );
+        let g = ocw_worldstore::stream::file::grid_spec(&format!("{}/root.json", dir.display()))
+            .unwrap();
+        let (world, _lean) = ocw_worldstore::stream::lean::open_lean_grid(&g, &opts).unwrap();
+        let pkg = &world.package;
+        let net = ocw_world::RoadNetwork::new(pkg.graph.clone().unwrap());
+        let m = ocw_world::matching::match_gpx(
+            &net,
+            &gpx,
+            pkg.projection(),
+            "Lake Loop",
+            &ocw_world::matching::MatchParams::default(),
+        )
+        .unwrap();
+        let back = ocw_world::GraphRoute::from_plan(&m.plan, &net);
+        let (opened, _) =
+            crate::grid_cmd::read_root(&dir, &ocw_world::manifest::TrustStore::default()).unwrap();
+        assert_eq!(
+            Some(ocw_world::grid::routes::edges_fingerprint(&back)),
+            opened.root.zones[0].routes[0].edges_sha256,
+            "{}",
+            m.summary()
+        );
+        assert!(
+            m.summary().contains("against a one-way road"),
+            "{}",
+            m.summary()
+        );
     }
 }
