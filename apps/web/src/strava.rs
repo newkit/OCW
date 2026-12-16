@@ -259,6 +259,15 @@ pub fn record(world: &mut World, what: &str) -> Result<String, String> {
                 name: t.fit_name(),
                 fit: fit.clone(),
             });
+            if crate::ui::gpx_on(world)
+                && let Some(g) = ocw_client::ride_gpx::gpx_text(&ride.meta.name, &ride.activity)
+            {
+                let _ = (saver.save)(
+                    &ocw_client::ride_gpx::gpx_name(&path),
+                    "application/gpx+xml",
+                    g.into_bytes(),
+                );
+            }
             let answer = (saver.save)(&path, "application/vnd.ant.fit", fit);
             let w = went(&answer, &path);
             info!(file = %path, went = %w, "Strava recording");
