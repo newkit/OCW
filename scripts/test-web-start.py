@@ -82,8 +82,8 @@ def pinches(cdp, out):
             cdp.call("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": pts(h0 + (h1 - h0) * k / steps)})
             cdp.pump(0.04)
         cdp.pump(0.2)
-        # Read before the fingers lift: the camera springs back 1.5 s after
-        # the last camera input (3.2.6 Q1).
+        # Read before the fingers lift: with *Reset camera view after* set
+        # the camera eases back after the last camera input (3.2.6).
         during = steer()
         cdp.call("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
         cdp.pump(0.3)

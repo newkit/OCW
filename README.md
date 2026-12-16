@@ -1442,14 +1442,17 @@ flashing warnings) and *Camera shake*.
 
 **Camera** (*Settings → Display → Camera*, spec 3.2.6): *Perspective*
 (`display.camera`: chase, side, top), *Right stick* (`controls.camera_stick`:
-`orbit`, or `off` for a pad whose stick drifts), *Return*
-(`controls.camera_return`: `spring` – back behind you 1.5 s after the last
-camera input, eased over 0.6 – 1.0 s, the zoom kept; `stay` – where you
-left it until a reset), *Stick speed* (`controls.camera_sensitivity`, 50 –
+`orbit`, or `off` for a pad whose stick drifts; the mouse, keys and touch
+still orbit), *Reset camera view after* (`controls.camera_reset_after`:
+`2s`, `10s`, `20s`, `30s` or `never`, the default – that long after the
+last camera input of any device, the mouse, touch, the stick or the keys,
+the view eases back behind you, the direction and the zoom, over
+0.6 – 1.0 s; `never` – where you left it until a reset with C, R3 or the
+middle click), *Stick speed* (`controls.camera_sensitivity`, 50 –
 200 %, also the workshop's and the unicorn's stick) and *Invert Y*
 (`controls.invert_y`, the same for the unicorn's look). The right stick
 does nothing in the side and top views, in tunnels and in VR (there R3
-recentres the view); *Reduced motion* halves the return's speed.
+recentres the view); *Reduced motion* halves the automatic reset's speed.
 
 **Unicorn mode** (spec §14 Phase 13; *World → Unicorn mode*, console `god`): the rider
 turns into a unicorn and flies freely over the world – like a plane: it always

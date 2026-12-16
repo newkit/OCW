@@ -38,16 +38,20 @@
 //! behind the rider inside the tube, below the terrain; terrain and
 //! buildings above do not move it, and the mouse orbit is ignored.
 //!
-//! # The right stick, the spring back and the reset (spec 3.2.6)
+//! # The right stick, the automatic reset and the reset (spec 3.2.6)
 //!
 //! Every device moves the one [`CameraOrbit`]: the mouse and the fingers
 //! directly, the right stick, Shift + arrows and + / − through
 //! [`CameraInput`] and [`orbit_step`] (the pure maths in
-//! [`crate::camera_stick`]: dead zone, curve, rate ramp, zoom). After
-//! 1.5 s without camera input the orbit springs back behind the rider
-//! (`controls.camera_return spring`), the zoom kept; a reset (C, R3, the
-//! middle click, a two-finger double tap) eases everything home over
-//! 0.4 s. An orbit set by a command or the character editor stays until
+//! [`crate::camera_stick`]: dead zone, curve, rate ramp, zoom). Each of
+//! them is camera input and restarts the one idle timer: the mouse's drag
+//! and wheel, the fingers' drag and pinch, the stick's look and LB zoom,
+//! Shift + arrows and + / −. After the rider's *Reset camera view after*
+//! (`controls.camera_reset_after`: 2 s, 10 s, 20 s, 30 s or never, the
+//! default) without camera input the orbit eases back behind the rider,
+//! the direction and the zoom in one motion over 0.6 – 1.0 s (twice that
+//! with reduced motion); a reset (C, R3, the middle click, a two-finger
+//! double tap) eases everything home over 0.4 s. An orbit set by a command or the character editor stays until
 //! the next camera input. [`follow`] smooths the orbit in orbit space and
 //! carries the eye along the circle (a fast sweep keeps its distance),
 //! moves the eye in towards the rider before it lifts it when orbited to
@@ -760,7 +764,8 @@ impl CameraInput {
 }
 
 /// The rider's camera settings (spec 3.2.6; written by `ocw_ui` from
-/// `controls.camera_*`, `controls.invert_y`, `display.reduced_motion`).
+/// `controls.camera_*` – `camera_reset_after` among them –,
+/// `controls.invert_y`, `display.reduced_motion`).
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct CameraFeel {
     pub settings: crate::camera_stick::Settings,
@@ -862,9 +867,13 @@ fn orbit_input(
     }
 }
 
-/// One frame of the orbit's controller (spec 3.2.6 C1 / C3): the stick's
-/// look and zoom (only while the orbit is shown and no headset shows the
-/// ride), the reset, the spring back, no wind-up against a lifted eye.
+/// One frame of the orbit's controller (spec 3.2.6 C1 / C3): the look and
+/// the zoom of the stick and the keys (only while the orbit is shown and
+/// no headset shows the ride), the reset, the automatic reset
+/// (*Reset camera view after*), no wind-up against a lifted eye. The
+/// stick's own switch (`controls.camera_stick off`) is applied where the
+/// stick is read (`ocw_ui::controls::camera_input`), so it never turns
+/// off the keys.
 #[allow(clippy::too_many_arguments)] // a Bevy system
 pub fn orbit_step(
     time: Res<Time>,
@@ -879,7 +888,7 @@ pub fn orbit_step(
     let mut i = std::mem::take(&mut input.0);
     let feel = feel.as_deref().copied().unwrap_or_default();
     let in_vr = vr.is_some_and(|v| v.shown);
-    if !shown.is_none_or(|s| s.0) || in_vr || !feel.stick {
+    if !shown.is_none_or(|s| s.0) || in_vr {
         i.look = (0.0, 0.0);
         i.zoom = 0.0;
         i.zoom_held = false;
@@ -899,7 +908,7 @@ pub fn orbit_step(
     }
     let mut s = feel.settings;
     if ctl.held {
-        s.return_mode = crate::camera_stick::ReturnMode::Stay;
+        s.reset_after = crate::camera_stick::ResetAfter::Never;
     }
     let mut pose: crate::camera_stick::Pose = (*orbit).into();
     ctl.control.step(&mut pose, &i, &s, time.delta_secs());
@@ -2183,7 +2192,7 @@ mod tests {
             .press(MouseButton::Middle);
         app.update();
         assert_eq!(*app.world().resource::<CameraOrbit>(), ASIDE);
-        // An orbit set from outside stays (no spring back).
+        // An orbit set from outside stays (no automatic reset).
         frames(&mut app, 150);
         assert_eq!(*app.world().resource::<CameraOrbit>(), ASIDE);
         // Back in the ride: the middle click resets.
@@ -2200,40 +2209,71 @@ mod tests {
         ));
     }
 
-    /// The mouse's drag springs back too (spec 3.2.6 Q1: one setting for
-    /// every device); with `stay` it stays; `invert_y` turns the drag's
-    /// up and down round.
+    /// *Reset camera view after* through the app glue (spec 3.2.6,
+    /// decided 2026-12-16): the mouse's drag and its wheel are camera input
+    /// like the stick – with `2s` the orbit stays exactly 2 s after the
+    /// last one and then eases home, the direction and the zoom; with
+    /// `never` it stays. `invert_y` turns the drag's up and down round.
     #[test]
-    fn a_mouse_drag_springs_back_or_stays() {
-        for stay in [false, true] {
-            let mut app = orbit_app(CameraOrbit::default());
-            if stay {
+    fn the_mouse_drag_and_wheel_follow_reset_camera_view_after() {
+        use crate::camera_stick::ResetAfter;
+        for wheel in [false, true] {
+            for after in [ResetAfter::S2, ResetAfter::Never] {
+                let mut app = orbit_app(CameraOrbit::default());
                 app.insert_resource(CameraFeel {
                     settings: crate::camera_stick::Settings {
-                        return_mode: crate::camera_stick::ReturnMode::Stay,
+                        reset_after: after,
                         ..Default::default()
                     },
                     stick: true,
                 });
+                if wheel {
+                    app.insert_resource(AccumulatedMouseScroll {
+                        unit: MouseScrollUnit::Line,
+                        delta: Vec2::new(0.0, -3.0),
+                    });
+                } else {
+                    app.insert_resource(AccumulatedMouseMotion {
+                        delta: Vec2::new(-200.0, 0.0),
+                    });
+                    app.world_mut()
+                        .resource_mut::<ButtonInput<MouseButton>>()
+                        .press(MouseButton::Left);
+                }
+                app.update();
+                app.world_mut()
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .release(MouseButton::Left);
+                app.insert_resource(AccumulatedMouseMotion::default())
+                    .insert_resource(AccumulatedMouseScroll::default());
+                let moved = *app.world().resource::<CameraOrbit>();
+                let what = format!("wheel {wheel}, {after:?}: {moved:?}");
+                if wheel {
+                    assert!(
+                        moved.distance > CameraOrbit::default().distance + 1.0,
+                        "{what}"
+                    );
+                } else {
+                    assert!((moved.yaw - 1.0).abs() < 1e-4, "{what}");
+                }
+                // 99 idle frames of 20 ms: 1.98 s – still there.
+                frames(&mut app, 99);
+                assert_eq!(*app.world().resource::<CameraOrbit>(), moved, "{what}");
+                // The 100th (2.0 s) starts the reset; home within 1 s.
+                frames(&mut app, 1);
+                let started = *app.world().resource::<CameraOrbit>() != moved;
+                assert_eq!(started, after == ResetAfter::S2, "{what}");
+                frames(&mut app, 50);
+                let o = *app.world().resource::<CameraOrbit>();
+                assert_eq!(
+                    near(o, CameraOrbit::default()),
+                    after == ResetAfter::S2,
+                    "{what}: {o:?}"
+                );
+                if after == ResetAfter::Never {
+                    assert_eq!(o, moved, "never: {what}");
+                }
             }
-            app.insert_resource(AccumulatedMouseMotion {
-                delta: Vec2::new(-200.0, 0.0),
-            });
-            app.world_mut()
-                .resource_mut::<ButtonInput<MouseButton>>()
-                .press(MouseButton::Left);
-            app.update();
-            app.world_mut()
-                .resource_mut::<ButtonInput<MouseButton>>()
-                .release(MouseButton::Left);
-            app.insert_resource(AccumulatedMouseMotion::default());
-            let moved = *app.world().resource::<CameraOrbit>();
-            assert!((moved.yaw - 1.0).abs() < 1e-4, "{moved:?}");
-            frames(&mut app, 70);
-            assert_eq!(*app.world().resource::<CameraOrbit>(), moved, "waits 1.5 s");
-            frames(&mut app, 40);
-            let o = *app.world().resource::<CameraOrbit>();
-            assert_eq!(near(o, CameraOrbit::default()), !stay, "stay {stay}: {o:?}");
         }
         let mut app = orbit_app(CameraOrbit::default());
         app.insert_resource(CameraFeel {

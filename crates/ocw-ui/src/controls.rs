@@ -417,11 +417,11 @@ pub struct PadHint {
 pub const PAD_HINT_S: f64 = 5.0;
 
 /// The settings of the camera ([`ocw_render::camera::CameraFeel`]) from
-/// the registry: `controls.camera_stick`, `controls.camera_return`,
+/// the registry: `controls.camera_stick`, `controls.camera_reset_after`,
 /// `controls.camera_sensitivity`, `controls.invert_y`,
 /// `display.reduced_motion`.
 pub fn camera_feel_of(s: &ocw_client::settings::Settings) -> ocw_render::camera::CameraFeel {
-    use ocw_client::camera_stick::{Feel, ReturnMode, Settings};
+    use ocw_client::camera_stick::{Feel, ResetAfter, Settings};
     let get = |k: &str| s.get(k).map(|v| v.to_string()).unwrap_or_default();
     ocw_render::camera::CameraFeel {
         settings: Settings {
@@ -431,9 +431,9 @@ pub fn camera_feel_of(s: &ocw_client::settings::Settings) -> ocw_render::camera:
                     .map_or(1.0, |p| p / 100.0),
                 invert_y: get("controls.invert_y") == "on",
             },
-            return_mode: get("controls.camera_return")
+            reset_after: get("controls.camera_reset_after")
                 .parse()
-                .unwrap_or(ReturnMode::Spring),
+                .unwrap_or(ResetAfter::Never),
             reduced_motion: get("display.reduced_motion") == "on",
         },
         stick: get("controls.camera_stick") != "off",
@@ -456,12 +456,14 @@ pub fn camera_feel(
 }
 
 /// What [`camera_input`] writes besides the camera's input: the pad
-/// hint, the HUD's key line, the headset's recentre, the console's stick.
+/// hint, the HUD's key line, the headset's recentre, the console's stick;
+/// and the camera's settings it reads (the stick's switch).
 type CameraOut<'w> = (
     ResMut<'w, PadHint>,
     Option<ResMut<'w, ocw_render::hud::RideKeys>>,
     Option<ResMut<'w, ocw_render::vr::VrSession>>,
     Option<ResMut<'w, StickFeed>>,
+    Option<Res<'w, ocw_render::camera::CameraFeel>>,
 );
 
 /// The ride camera's input of this frame from the pads and the keys
@@ -469,7 +471,11 @@ type CameraOut<'w> = (
 /// [`ocw_render::camera::CameraInput`]; only in the ride's input context
 /// and not in unicorn flight (the stick looks there, + / − climb). In VR
 /// (a headset shows the ride) the stick does nothing and the camera
-/// button recentres the view (spec 3.2.6 Q5).
+/// button recentres the view (spec 3.2.6 Q5). `controls.camera_stick off`
+/// silences the pads' look and zoom here – only theirs: Shift + arrows
+/// and the keys + / − still orbit and zoom, and restart *Reset camera view
+/// after*'s timer like every camera input (before 2026-12-16 the switch was applied
+/// to the whole input in `orbit_step` and turned the keys off too).
 #[allow(clippy::too_many_arguments)] // a Bevy system
 pub fn camera_input(
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -479,7 +485,7 @@ pub fn camera_input(
     view: Option<Res<ocw_render::RideView>>,
     time: Option<Res<Time>>,
     mut input: ResMut<ocw_render::camera::CameraInput>,
-    (mut hint, mut ride_keys, vr, feed): CameraOut,
+    (mut hint, mut ride_keys, vr, feed, feel): CameraOut,
 ) {
     if !ocw_render::menu::ride_input(context) || view.as_ref().is_some_and(|v| v.flight.is_some()) {
         return;
@@ -502,6 +508,12 @@ pub fn camera_input(
             pad.reset = true;
             f.reset = false;
         }
+    }
+    if feel.is_some_and(|f| !f.stick) {
+        // The stick is off (a drifting pad): R3 still resets.
+        pad.look = (0.0, 0.0);
+        pad.zoom = 0.0;
+        pad.zoom_held = false;
     }
     let key = keys
         .as_deref()
@@ -953,19 +965,165 @@ mod tests {
         assert!(deg(&app) > 60.0, "riding: {}", deg(&app));
     }
 
+    /// The camera inputs of the shared glue (pads and keys), for the
+    /// *Reset camera view after* tests.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum CamIn {
+        /// The right stick's look.
+        Stick,
+        /// LB + the right stick: the zoom.
+        StickZoom,
+        /// Shift + →.
+        ShiftArrow,
+        /// The key − (the zoom out).
+        Minus,
+    }
+
+    fn cam_in(app: &mut App, pad: Entity, i: CamIn, on: bool) {
+        let v = if on { 1.0 } else { 0.0 };
+        match i {
+            CamIn::Stick => with_pad(app, pad, |g| {
+                g.analog_mut().set(GamepadAxis::RightStickX, v)
+            }),
+            CamIn::StickZoom => with_pad(app, pad, |g| {
+                g.analog_mut().set(GamepadAxis::RightStickY, v);
+                if on {
+                    g.digital_mut().press(GamepadButton::LeftTrigger);
+                } else {
+                    g.digital_mut().release(GamepadButton::LeftTrigger);
+                    g.digital_mut().clear();
+                }
+            }),
+            CamIn::ShiftArrow | CamIn::Minus if !on => settle_keys(app),
+            CamIn::ShiftArrow => {
+                let mut k = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                k.press(KeyCode::ShiftLeft);
+                k.press(KeyCode::ArrowRight);
+            }
+            CamIn::Minus => app
+                .world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::Minus),
+        }
+    }
+
+    fn near_orbit(a: CameraOrbit, b: CameraOrbit) -> bool {
+        ocw_client::camera_stick::short_way(a.yaw, b.yaw).abs() < 1e-3
+            && (a.pitch - b.pitch).abs() < 1e-3
+            && (a.distance - b.distance).abs() < 1e-2
+    }
+
+    /// One camera input for 0.2 s, then the rule of *Reset camera view
+    /// after* through the glue (input → `camera_input` → `orbit_step`):
+    /// with `2s` the orbit stays until exactly 2 s after the last input,
+    /// then eases home (direction and zoom); with `never` it stays.
+    fn reset_rule(i: CamIn, after: &str, stick: &str) {
+        let mut app = camera_app();
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue(format!("set controls.camera_reset_after {after}"));
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue(format!("set controls.camera_stick {stick}"));
+        app.update();
+        app.update();
+        let p = pad_entity(&mut app);
+        let home = CameraOrbit::default();
+        cam_in(&mut app, p, i, true);
+        for _ in 0..10 {
+            app.update();
+        }
+        cam_in(&mut app, p, i, false);
+        // The ramps run out within 0.6 s; at 1 s the orbit is still.
+        for _ in 0..50 {
+            app.update();
+        }
+        let moved = *app.world().resource::<CameraOrbit>();
+        let what = format!("{i:?}, {after}, stick {stick}: {moved:?}");
+        assert!(!near_orbit(moved, home), "moved: {what}");
+        // 99 idle frames of 20 ms (1.98 s): still there.
+        for _ in 0..49 {
+            app.update();
+        }
+        assert_eq!(*app.world().resource::<CameraOrbit>(), moved, "{what}");
+        // 2.0 s: the reset starts; home 1 s later.
+        for _ in 0..51 {
+            app.update();
+        }
+        let o = *app.world().resource::<CameraOrbit>();
+        if after == "never" {
+            assert_eq!(o, moved, "never: {what}");
+        } else {
+            assert!(near_orbit(o, home), "{what}: {o:?}");
+        }
+    }
+
+    /// Every camera input of the glue – the stick's look and LB zoom,
+    /// Shift + arrows, + / − – follows the same rule of *Reset camera view
+    /// after* (spec 3.2.6, decided 2026-12-16; the mouse's drag and wheel
+    /// in `ocw_render::camera`, the fingers in `crate::touch`).
+    #[test]
+    fn every_camera_input_follows_reset_camera_view_after() {
+        for i in [
+            CamIn::Stick,
+            CamIn::StickZoom,
+            CamIn::ShiftArrow,
+            CamIn::Minus,
+        ] {
+            for after in ["2s", "never"] {
+                reset_rule(i, after, "orbit");
+            }
+        }
+    }
+
+    /// The bug found on 2026-12-16: `controls.camera_stick off` (for a
+    /// drifting pad) turned Shift + arrows and + / − off too – the switch
+    /// was applied to the whole camera input in `orbit_step` – so the keys
+    /// neither orbited nor restarted the timer, while the mouse and the
+    /// fingers did. Now only the pad's stick is off.
+    #[test]
+    fn the_stick_off_leaves_the_keys_and_their_timer() {
+        for i in [CamIn::ShiftArrow, CamIn::Minus] {
+            reset_rule(i, "2s", "off");
+            reset_rule(i, "never", "off");
+        }
+        // The stick itself is off.
+        let mut app = camera_app();
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("set controls.camera_stick off");
+        app.update();
+        app.update();
+        let p = pad_entity(&mut app);
+        for i in [CamIn::Stick, CamIn::StickZoom] {
+            cam_in(&mut app, p, i, true);
+            for _ in 0..10 {
+                app.update();
+            }
+            cam_in(&mut app, p, i, false);
+            app.update();
+            assert_eq!(
+                *app.world().resource::<CameraOrbit>(),
+                CameraOrbit::default(),
+                "{i:?}"
+            );
+        }
+    }
+
     /// The headless ride test of spec 3.2.6 C6 with an injected pad: full
     /// right for 1 s → yaw ≈ 180° (less the ramp's lag), released → still
-    /// there at 2.4 s, home within 0.5° by 3.6 s (1.5 s wait, 1.0 s
-    /// ease); with `stay` still there at 5 s; R3 → home in 0.4 s. The
-    /// console's `camera.stick` takes the same path.
+    /// there at 2.4 s; with *Reset camera view after* `2s` home within
+    /// 0.5° by 4.1 s (2 s wait, 1.0 s ease); with `never` (the default)
+    /// still there at 5.5 s; R3 → home in 0.4 s. The console's
+    /// `camera.stick` takes the same path.
     #[test]
-    fn a_pad_turns_the_camera_and_it_springs_back() {
+    fn a_pad_turns_the_camera_and_it_resets_after_the_setting() {
         for stay in [false, true] {
             let mut app = camera_app();
-            if stay {
+            if !stay {
                 app.world_mut()
                     .resource_mut::<ConsoleState>()
-                    .queue("set controls.camera_return stay");
+                    .queue("set controls.camera_reset_after 2s");
                 app.update();
             }
             let p = pad_entity(&mut app);
@@ -994,7 +1152,15 @@ mod tests {
                 "still there at 2.4 s: {}",
                 deg(&app)
             );
-            for _ in 0..60 {
+            for _ in 0..29 {
+                app.update();
+            }
+            assert!(
+                (deg(&app) - settled).abs() < 0.5,
+                "still there at 2.98 s: {}",
+                deg(&app)
+            );
+            for _ in 0..56 {
                 app.update();
             }
             if stay {
@@ -1018,7 +1184,7 @@ mod tests {
                 let o = *app.world().resource::<CameraOrbit>();
                 assert!((o.distance - CameraOrbit::default().distance).abs() < 1e-3);
             } else {
-                assert!(deg(&app) < 0.5, "home by 3.6 s: {}", deg(&app));
+                assert!(deg(&app) < 0.5, "home by 4.1 s: {}", deg(&app));
             }
         }
         // The console's stick (scenes): the same path.
