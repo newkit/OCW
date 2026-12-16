@@ -1476,6 +1476,27 @@ mod tests {
         assert!(!app.world().resource::<MenuState>().menu.is_open());
     }
 
+    /// `--vr` (or `vr.enabled`) rides locally at once: no start question
+    /// in the headset (spec 14 Phase 11, 11K; the first WiVRn run on
+    /// leela, 2026-12-16). The same start without `--vr` asks.
+    #[test]
+    fn a_vr_start_rides_locally_without_the_start_choice() {
+        for (vr, asks) in [(true, false), (false, true)] {
+            let mut argv = vec!["ocw-desktop", "--bots", "0", "--virtual"];
+            if vr {
+                argv.push("--vr");
+            }
+            let args = Args::parse_from(argv);
+            let mut app = app_with(move |a| {
+                a.insert_resource(args)
+                    .add_plugins(crate::start::StartPlugin::default());
+            });
+            app.update();
+            let open = app.world().resource::<MenuState>().menu.is_open();
+            assert_eq!(open, asks, "--vr {vr}: the start choice open {open}");
+        }
+    }
+
     /// The OCW folder's app (spec 3.2.4a): the desktop's menu with the
     /// folder of `home` (never the real home folder).
     fn home_app(home: crate::home::Home) -> App {
