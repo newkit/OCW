@@ -1165,6 +1165,8 @@ pub async fn open_lean<F: RangeFetch, S: super::ChunkStore>(
     ))
 }
 
+pub mod gpx;
+
 #[cfg(test)]
 mod signed_tests;
 

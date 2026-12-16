@@ -1465,6 +1465,100 @@ pub fn grid_root_routes(spec: &str, opts: HttpOpen) -> Result<super::grid::RootR
     }
 }
 
+/// GPX import onto the grid worlds `specs` (spec 2.7 *GPX routes for
+/// hosted rides*; [`super::grid::gpx`]): files sites' grids through
+/// `http` (their blocks kept in its stream cache, unsigned roots refused),
+/// grids on this computer (a folder or index with `#ZONE`, [`grid_spec`])
+/// checked as `--world` loads them. The first spec is preferred; specs
+/// that cannot be opened are left out while another one opens. Returns
+/// the import and the spec (of `specs`) it was matched on. Blocking: run
+/// it off the frame.
+pub fn import_gpx_grid(
+    specs: &[String],
+    local: &LoadOptions,
+    http: Option<HttpOpen>,
+    gpx_text: &str,
+    opts: &ocw_world::gpx_import::ImportOptions,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<(super::grid::gpx::GridGpxImport, String), String> {
+    use super::grid::gpx;
+    let prep = ocw_world::gpx_import::prepare(gpx_text, opts)?;
+    let (http_fetch, http_params, keep) = match http {
+        Some(h) => {
+            let (inner, params, tail) = http_grid_source(h);
+            let keep = DiskStore::new(&tail.cache_dir);
+            (Some(inner), Some(params), Some(keep))
+        }
+        None => (None, None, None),
+    };
+    let files = LocalFiles::default();
+    let local_params = local_index_params(local);
+    let is_http = |s: &str| s.starts_with("http://") || s.starts_with("https://");
+    let mut versions = Vec::new();
+    let mut errors = Vec::new();
+    for s in specs {
+        let got = if is_http(s) {
+            match (&http_fetch, &http_params) {
+                (Some(f), Some(p)) => {
+                    now(super::grid::open_index(f, s, p, keep.as_ref())).map(|v| (v, s.clone()))
+                }
+                _ => Err(format!("{s}: no network access for grid worlds here")),
+            }
+        } else {
+            let resolved = grid_spec(s).map_or_else(|| s.clone(), |g| g.spec());
+            now(super::grid::open_index(
+                &files,
+                &resolved,
+                &local_params,
+                None::<&MemoryStore>,
+            ))
+            .map(|v| (v, s.clone()))
+        };
+        match got {
+            Ok(v) => versions.push(v),
+            Err(e) => errors.push(e),
+        }
+    }
+    if versions.is_empty() {
+        return Err(if errors.is_empty() {
+            "no grid world is known to import the GPX onto (ride one first)".into()
+        } else {
+            errors.join("; ")
+        });
+    }
+    let prefer = specs
+        .first()
+        .and_then(|s| super::grid::source_of(s))
+        .and_then(|s| s.zone);
+    let list: Vec<super::grid::GridVersion> = versions.iter().map(|(v, _)| v.clone()).collect();
+    let (vi, zi) = gpx::choose_zone(&list, prefer.as_deref(), &prep.gpx.points)?;
+    let (v, spec) = &versions[vi];
+    let zone = &v.index.zones[zi];
+    let got = if is_http(spec) {
+        let f = http_fetch.as_ref().expect("an HTTP grid opened over HTTP");
+        now(gpx::import_on_zone(
+            f,
+            v,
+            zone,
+            &prep,
+            opts,
+            keep.as_ref(),
+            on_block,
+        ))
+    } else {
+        now(gpx::import_on_zone(
+            &files,
+            v,
+            zone,
+            &prep,
+            opts,
+            None::<&MemoryStore>,
+            on_block,
+        ))
+    }?;
+    Ok((got, spec.clone()))
+}
+
 /// The route list kept with a grid version a ride opened (its root in
 /// the stream cache `cache_dir`, by `root_sha256`): read without the
 /// network; the root's signature was checked when it was kept, and its

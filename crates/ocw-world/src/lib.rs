@@ -19,6 +19,7 @@ pub mod forest;
 pub mod formats;
 pub mod geo;
 pub mod gpx;
+pub mod gpx_import;
 pub mod gradient;
 pub mod graph;
 pub mod graph_route;

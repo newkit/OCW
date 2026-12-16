@@ -39,6 +39,9 @@ pub mod grid;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lean;
 pub mod load;
+#[cfg(not(target_arch = "wasm32"))]
+#[doc(hidden)]
+pub mod made_up;
 pub mod plan;
 pub mod progress;
 pub mod resident;
