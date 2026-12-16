@@ -762,7 +762,7 @@ fn edit_menu(ui: &mut egui::Ui, studio: &Studio, pending: &mut Pending) {
 pub fn status_text(studio: &Studio) -> String {
     let mut parts = Vec::new();
     if !studio.status.is_empty() {
-        parts.push(studio.status.clone());
+        parts.push(ocw_worldstore::shown::text(&studio.status));
     }
     if let Some(d) = studio.session.active() {
         parts.push(format!(
@@ -908,7 +908,7 @@ fn world_panel(
             .show(ui, |ui| {
                 for (label, value) in &w.rows {
                     ui.label(label);
-                    ui.add(egui::Label::new(value).wrap());
+                    ui.add(egui::Label::new(ocw_worldstore::shown::text(value)).wrap());
                     ui.end_row();
                 }
             });
