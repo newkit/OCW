@@ -15,7 +15,20 @@
 //! the frame and the window's cursor. WebKit has no such cap (the page
 //! caps `devicePixelRatio` itself there), so the factor is 1 and nothing
 //! changes.
+//!
+//! The mouse's motion without the canvas' keyboard focus (the user's
+//! Firefox report of 2026-12-16: menu rows that did not light up under the
+//! mouse, a camera that did not turn): winit sends the browser's
+//! `pointermove` as the mouse's motion (`DeviceEvent::MouseMotion`, Bevy's
+//! [`AccumulatedMouseMotion`]) only while the canvas has the focus – after
+//! a click into the page log, a page field or another window the menu's
+//! hover (it waits for motion, so rows appearing under a resting pointer do
+//! not take the focus) and the camera's orbit got none.
+//! [`motion_from_cursor`] fills the frame's motion from the cursor's own
+//! moves over the canvas (`CursorMoved`, sent with or without the focus)
+//! when winit sent none.
 
+use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::input::touch::TouchInput;
 use bevy::math::DVec2;
 use bevy::prelude::*;
@@ -40,8 +53,35 @@ impl Plugin for PointerScalePlugin {
                 First,
                 fix_pointer_positions.before(bevy::ecs::message::MessageUpdateSystems),
             )
-            .add_systems(PostUpdate, restore_raw_cursor);
+            .add_systems(PostUpdate, restore_raw_cursor)
+            .add_systems(
+                PreUpdate,
+                motion_from_cursor.after(bevy::input::InputSystems),
+            );
     }
+}
+
+/// The frame's mouse motion from the cursor's moves when winit sent no
+/// motion (the canvas without the keyboard focus; see the module's doc).
+/// The cursor's deltas are CSS px here (after [`fix_pointer_positions`]);
+/// winit's motion is in device px, so they are scaled by the device's
+/// pixel ratio (the orbit and the unicorn keep their speed). A captured
+/// pointer (the unicorn's flight) has no cursor moves: nothing changes
+/// there.
+pub fn motion_from_cursor(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut cursors: MessageReader<CursorMoved>,
+    motion: Option<ResMut<AccumulatedMouseMotion>>,
+) {
+    let sum: Vec2 = cursors.read().filter_map(|c| c.delta).sum();
+    let Some(mut motion) = motion else { return };
+    if motion.delta != Vec2::ZERO || sum == Vec2::ZERO {
+        return;
+    }
+    let ratio = windows
+        .single()
+        .map_or(1.0, |w| w.resolution.base_scale_factor());
+    motion.delta = sum * ratio;
 }
 
 /// winit's own cursor position (device px) while the window shows the

@@ -1359,6 +1359,141 @@ mod tests {
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_render::menu::MenuView;
 
+    /// The user's Firefox of 2026-12-16 (devicePixelRatio 1.25; menu rows
+    /// that did not light up under the mouse, a camera that did not turn):
+    /// the browser's glue with the pointer fix, a window at 1.25 – drawn at
+    /// 1.25 and capped at 1× (Low) – and the mouse as winit gives it while
+    /// the canvas lacks the keyboard focus: the cursor's moves
+    /// (`CursorMoved`, the window's cursor) but no `MouseMotion`. A row the
+    /// pointer moves onto takes the focus, a left-button drag turns the
+    /// chase camera, the wheel zooms it, and the window's cursor is winit's
+    /// at every frame's end (no "could not set cursor position").
+    #[test]
+    fn the_mouse_without_the_canvas_focus_hovers_the_menu_and_turns_the_camera() {
+        use bevy::input::mouse::{
+            AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit, MouseWheel,
+        };
+        use bevy::math::DVec2;
+        use bevy::window::{CursorMoved, PrimaryWindow, WindowEvent};
+        use ocw_render::camera::CameraOrbit;
+        use ocw_render::menu::{MenuPointer, MenuPointerEvent};
+
+        for cap in [None, Some(1.0)] {
+            let mut app = app(DownloadLog::default());
+            app.init_resource::<ButtonInput<MouseButton>>()
+                .init_resource::<AccumulatedMouseMotion>()
+                .init_resource::<AccumulatedMouseScroll>()
+                .add_message::<bevy::input::mouse::MouseMotion>()
+                .add_message::<MouseWheel>()
+                .add_message::<CursorMoved>()
+                .add_message::<WindowEvent>()
+                .add_message::<bevy::input::touch::TouchInput>()
+                .add_systems(
+                    PreUpdate,
+                    (
+                        bevy::input::mouse::accumulate_mouse_motion_system,
+                        bevy::input::mouse::accumulate_mouse_scroll_system,
+                    )
+                        .in_set(bevy::input::InputSystems),
+                )
+                .add_plugins((
+                    crate::pointer_scale::PointerScalePlugin,
+                    ocw_render::camera::CameraPlugin,
+                ));
+            let mut window = Window::default();
+            window.resolution.set_physical_resolution(2509, 1398);
+            window.resolution.set_scale_factor(1.25);
+            window.resolution.set_scale_factor_override(cap);
+            let win = app.world_mut().spawn((window, PrimaryWindow)).id();
+            run_for(&mut app, 600);
+            console(&mut app, "set controls.camera_return stay");
+            console(&mut app, "camera.orbit 0 22 7");
+            // One frame of winit's events for a move of the pointer to
+            // `css` (CSS px) – no MouseMotion: the canvas has no focus.
+            let mut last = DVec2::new(1000.0, 600.0) * 1.25;
+            let mut step = |app: &mut App, css: Vec2, wheel: f32| {
+                let raw = css.as_dvec2() * 1.25;
+                let sf = f64::from(cap.unwrap_or(1.25));
+                let e = CursorMoved {
+                    window: win,
+                    position: (raw / sf).as_vec2(),
+                    delta: Some(((raw - last) / sf).as_vec2()),
+                };
+                last = raw;
+                app.world_mut()
+                    .get_mut::<Window>(win)
+                    .unwrap()
+                    .set_physical_cursor_position(Some(raw));
+                app.world_mut().write_message(e.clone());
+                app.world_mut().write_message(WindowEvent::CursorMoved(e));
+                if wheel != 0.0 {
+                    app.world_mut().write_message(MouseWheel {
+                        unit: MouseScrollUnit::Line,
+                        x: 0.0,
+                        y: wheel,
+                        window: win,
+                        phase: bevy::input::touch::TouchPhase::Moved,
+                    });
+                }
+                app.update();
+                // bevy_winit's copy of the window is winit's position: it
+                // never asks the browser to move the cursor.
+                let w = app.world().get::<Window>(win).unwrap();
+                assert_eq!(
+                    w.physical_cursor_position(),
+                    Some(raw.as_vec2()),
+                    "cap {cap:?}: the window keeps winit's cursor"
+                );
+            };
+            // The menu: the row under the moving pointer takes the focus
+            // (bevy_picking's PointerOver → MenuPointer::Hover, written in
+            // the frame of the move).
+            console(&mut app, "menu open");
+            assert!(view(&app).open);
+            for (i, y) in [(3usize, 500.0), (5, 650.0), (1, 350.0)] {
+                app.world_mut()
+                    .resource_mut::<MenuPointer>()
+                    .0
+                    .push(MenuPointerEvent::Hover(i));
+                step(&mut app, Vec2::new(1000.0, y), 0.0);
+                app.update();
+                assert_eq!(
+                    view(&app).focused,
+                    i,
+                    "cap {cap:?}: row {i} takes the focus under the mouse"
+                );
+            }
+            console(&mut app, "menu close");
+            assert!(!view(&app).open);
+            // The camera: a drag to the right turns it.
+            let yaw0 = app.world().resource::<CameraOrbit>().yaw;
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Left);
+            for k in 1..=20 {
+                step(&mut app, Vec2::new(1000.0 + 12.0 * k as f32, 600.0), 0.0);
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Left);
+            let yaw1 = app.world().resource::<CameraOrbit>().yaw;
+            assert!(
+                (yaw1 - yaw0).abs().to_degrees() > 10.0,
+                "cap {cap:?}: the drag turned the camera {yaw0} → {yaw1}"
+            );
+            // … and the wheel zooms it.
+            let d0 = app.world().resource::<CameraOrbit>().distance;
+            for _ in 0..3 {
+                step(&mut app, Vec2::new(1240.0, 600.0), 1.0);
+            }
+            let d1 = app.world().resource::<CameraOrbit>().distance;
+            assert!(
+                (d1 - d0).abs() > 0.3,
+                "cap {cap:?}: the wheel zoomed {d0} → {d1}"
+            );
+        }
+    }
+
     /// `window.ocw.hudMap()` (spec 3.2 Q1, Q7): the map's box, whether it
     /// flies with the unicorn and its centre, the workout panel's box.
     #[test]
