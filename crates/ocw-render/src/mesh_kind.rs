@@ -54,6 +54,123 @@ pub fn kinds_of(ids: &[AssetId<Mesh>]) -> Vec<&'static str> {
     out
 }
 
+/// The draws of one kind: entities with a mesh, those drawn this frame
+/// (seen by a view) and those of them that cast a shadow (drawn again in
+/// the shadow pass), the distinct meshes they use.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DrawSum {
+    pub kind: String,
+    pub entities: u32,
+    pub visible: u32,
+    pub shadow: u32,
+    pub meshes: u32,
+}
+
+/// The world's mesh entities by kind, most drawn first (spec 14 Phase 10,
+/// 10G *Draws by kind*: on WebGL 2 every drawn entity is a draw call of
+/// its own, once more per shadow cascade). Meshes of no kind are split by
+/// the nearest `Name` on the entity or its ancestors ("other: NAME").
+pub fn draw_sums(world: &mut World) -> Vec<DrawSum> {
+    let mut q = world.query::<(
+        Entity,
+        &Mesh3d,
+        Option<&ViewVisibility>,
+        bevy::ecs::query::Has<bevy::light::NotShadowCaster>,
+    )>();
+    let rows: Vec<(Entity, AssetId<Mesh>, bool, bool)> = q
+        .iter(world)
+        .map(|(e, m, v, no_shadow)| (e, m.id(), v.is_some_and(|v| v.get()), !no_shadow))
+        .collect();
+    let ids: Vec<AssetId<Mesh>> = rows.iter().map(|r| r.1).collect();
+    let kinds = {
+        let k = KINDS.lock();
+        ids.iter()
+            .map(|id| {
+                k.as_ref()
+                    .ok()
+                    .and_then(|k| k.as_ref().and_then(|k| k.get(id).copied()))
+                    .unwrap_or("other")
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut sums: HashMap<String, (DrawSum, std::collections::HashSet<AssetId<Mesh>>)> =
+        HashMap::new();
+    for ((e, id, visible, shadow), kind) in rows.into_iter().zip(kinds) {
+        let key = if kind == "other" {
+            format!("other: {}", name_of(world, e))
+        } else {
+            kind.to_string()
+        };
+        let s = sums.entry(key.clone()).or_insert_with(|| {
+            (
+                DrawSum {
+                    kind: key,
+                    ..default()
+                },
+                Default::default(),
+            )
+        });
+        s.0.entities += 1;
+        s.0.visible += u32::from(visible);
+        s.0.shadow += u32::from(visible && shadow);
+        s.1.insert(id);
+    }
+    let mut out: Vec<DrawSum> = sums
+        .into_values()
+        .map(|(mut s, m)| {
+            s.meshes = m.len() as u32;
+            s
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (b.visible, b.entities, &a.kind).cmp(&(a.visible, a.entities, &b.kind))
+    });
+    out
+}
+
+/// The nearest `Name` of `e` or its ancestors ("?" when none has one).
+fn name_of(world: &World, mut e: Entity) -> String {
+    for _ in 0..16 {
+        if let Some(n) = world.get::<Name>(e) {
+            // Numbered names ("tile 12 3") are one group.
+            let s: String = n
+                .as_str()
+                .chars()
+                .map(|c| if c.is_ascii_digit() { '#' } else { c })
+                .collect();
+            return s;
+        }
+        match world.get::<ChildOf>(e) {
+            Some(p) => e = p.parent(),
+            None => break,
+        }
+    }
+    "?".into()
+}
+
+/// "draws: 1234 of 5678 entities (shadow 345): roads 30/40 …" – the
+/// kinds with drawn entities, most first, the first `n`.
+pub fn draws_line(sums: &[DrawSum], n: usize) -> String {
+    let visible: u32 = sums.iter().map(|s| s.visible).sum();
+    let all: u32 = sums.iter().map(|s| s.entities).sum();
+    let shadow: u32 = sums.iter().map(|s| s.shadow).sum();
+    let parts: Vec<String> = sums
+        .iter()
+        .filter(|s| s.visible > 0)
+        .take(n)
+        .map(|s| {
+            format!(
+                "{} {}/{} (shadow {}, meshes {})",
+                s.kind, s.visible, s.entities, s.shadow, s.meshes
+            )
+        })
+        .collect();
+    format!(
+        "draws: {visible} of {all} mesh entities (shadow {shadow}): {}",
+        parts.join(", ")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

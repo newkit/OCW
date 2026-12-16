@@ -21,7 +21,15 @@ rides together on a game server of this checkout started here on the
 grid version GRID_DIR (its `root.json`; zone 32N): the page is served
 over https:// on 127.0.0.1 (a throwaway certificate) with the grid under
 worlds/grid/VERSION/ and the server's join info under /join.json, as the
-test server's site serves them. Rides until --ride seconds after the ride
+test server's site serves them.
+
+    scripts/web-lean-grid.py --dir target/web-preview --grid GRID_DIR \
+        --query 'gpu=webgl2' --label before-webgl2
+
+rides the grid version GRID_DIR alone on the page's own local server
+(`world=/worlds/grid/VERSION/root.json#ZONE&free=1`, as a free ride opened
+from the site's world list), the grid served under worlds/grid/VERSION/.
+Rides until --ride seconds after the ride
 started (or --seconds after the start, whatever comes first), with the
 rider's name made up. Writes OUT/LABEL.json (timeline: wasm memory, heap,
 the stage and streaming lines, the times), OUT/LABEL-*.jpg (the loading
@@ -146,6 +154,9 @@ def local_server(a, tw, out):
     return url, httpd, server, [f"--ignore-certificate-errors-spki-list={spki(cert)}"]
 
 
+# The 2 s ride line: "… distance_m=… speed_kmh=12.3 power_w=200 …".
+SPEED = re.compile(r"distance_m=([0-9.]+) speed_kmh=([0-9.]+)")
+
 # "far view 82.8 MB (… ; 8133)" in the renderer's mesh line every 2 s.
 FAR_VIEW = re.compile(r"far view ([0-9.]+) MB \([^;]*; (\d+)\)")
 
@@ -192,6 +203,8 @@ def main():
     p.add_argument("--name", default="Ada Rider")
     p.add_argument("--chromium", default=None)
     p.add_argument("--local-server", default=None, metavar="GRID_DIR")
+    p.add_argument("--grid", default=None, metavar="GRID_DIR",
+                   help="a solo free ride on this grid version (the page's local server)")
     p.add_argument("--server-bin", default="target/release/ocw-server")
     p.add_argument("--zone", default="32N")
     p.add_argument("--shots-at", default="", metavar="S,S,…",
@@ -220,9 +233,16 @@ def main():
         shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
         if a.config:
             shutil.copy(a.config, os.path.join(site_dir, "config.json"))
+        world_q = ""
+        if a.grid:
+            grid = os.path.abspath(a.grid)
+            version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
+            os.makedirs(os.path.join(site_dir, "worlds", "grid"))
+            os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
+            world_q = f"world=/worlds/grid/{version}/root.json%23{a.zone}&free=1&"
         httpd = tw.web_serve().server(site_dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
-        url = f"http://127.0.0.1:{httpd.server_address[1]}/?{a.query}"
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/?{world_q}{a.query}"
     sep = "&" if "?" in url else "?"
     url += f"{sep}name={a.name.replace(' ', '%20')}"
     w, h = (int(x) for x in a.size.split("x"))
@@ -378,6 +398,11 @@ def main():
         "fps": {k: summary_fps.get(k) for k in ("mean_fps", "low1_fps", "p50_ms", "p95_ms", "p99_ms",
                                                 "max_ms", "hitches_per_min")},
         "far_view": far_view_churn(lines, ride_start),
+        "last_draws": next((t[t.index("draws:"):] for _, t in reversed(lines) if "draws:" in t), None),
+        "last_meshes": next((t[t.index("gpu meshes by kind"):] for _, t in reversed(lines)
+                             if "gpu meshes by kind" in t), None),
+        "speeds": [(t, m.group(1), m.group(2)) for t, text in lines
+                   for m in [SPEED.search(text)] if m][-60:],
         "shots": shots,
         "load_shots": load_shots,
     }
