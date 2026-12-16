@@ -145,10 +145,14 @@ pub fn handle(world: &mut World, out: Outcome, now: f64) -> Result<String, Strin
             // Always into its folder in the activities folder (with the
             // photos taken while it ran) …
             let mut copy = None;
+            let gpx = crate::recording::gpx_on(world);
             if let Some(f) = &folder {
                 match f.write_fit(&ocw_fit::encode(&ride.activity)) {
                     Ok(p) => {
                         info!(path = %p.display(), "Strava recording written to its folder");
+                        if gpx {
+                            crate::recording::write_gpx(&p, &ride.meta.name, &ride.activity);
+                        }
                         ride.meta.folder = Some(p.to_string_lossy().into_owned());
                         copy = Some(p);
                     }
@@ -161,6 +165,9 @@ pub fn handle(world: &mut World, out: Outcome, now: f64) -> Result<String, Strin
                 .and_then(|r| r.dir.clone())
                 .ok_or("no data directory for rides")?;
             let path = crate::recording::save_ride(&strava_dir(&dir), &ride)?;
+            if gpx {
+                crate::recording::write_gpx(&path, &ride.meta.name, &ride.activity);
+            }
             info!(path = %path.display(), "Strava recording saved");
             let api = world
                 .get_resource::<super::Strava>()
