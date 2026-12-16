@@ -228,7 +228,7 @@ pub fn worlds_of(c: &super::pages::Catalog) -> Vec<HostWorld> {
     ocw_client::host::host_worlds(&c.grids)
 }
 
-fn find_world(worlds: &[HostWorld], w: &str) -> Option<usize> {
+pub(super) fn find_world(worlds: &[HostWorld], w: &str) -> Option<usize> {
     if let Ok(n) = w.parse::<usize>() {
         return (n < worlds.len()).then_some(n);
     }
@@ -372,7 +372,11 @@ pub(super) fn started(world: &mut World) {
     world.insert_resource(HostRun(services));
 
     let fingerprint = s.fingerprint.clone();
+    // A route imported from a GPX (spec 2.7): the link names it by name,
+    // never by its file on this computer.
+    let imported = s.plan.imported_chosen().map(|i| i.name.clone());
     let route = match world.resource::<super::CurrentRide>().choice.clone() {
+        _ if imported.is_some() => imported,
         RideChoice::TestRoute(r) => Some(r),
         RideChoice::World {
             mode: WorldMode::Route(r),

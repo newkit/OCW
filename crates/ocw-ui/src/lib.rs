@@ -56,6 +56,7 @@ pub mod far_view;
 pub mod globe;
 pub mod globe_near;
 pub mod god;
+pub mod gpx_host;
 pub mod history;
 pub mod hr_test;
 // The input → effect table's shared part (spec 11.4.3 T2).

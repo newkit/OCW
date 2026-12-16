@@ -107,6 +107,22 @@ impl From<Route> for Course {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ConnectionId(pub u64);
 
+/// What a hosted ride shares of the route file `route` (spec 2.7 *GPX
+/// routes for hosted rides*, G1 (b)): when it names an `ocw-graph-route`
+/// file of the host's, its text without the line naming the kept GPX
+/// ([`ocw_world::gpx_import::shared_route_text`]) – for
+/// [`ServerConfig::shared_route_text`]; `None` for a route of the world (a
+/// name) or anything else.
+pub fn shared_route_file_text(route: &str) -> Option<String> {
+    let path = std::path::Path::new(route);
+    if !path.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    text.starts_with("ocw-graph-route")
+        .then(|| ocw_world::gpx_import::shared_route_text(&text))
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ServerConfig {
     /// Accept [`v1::DevCommand`]s. Only true for the in-process local server (spec §2.9).
@@ -237,6 +253,14 @@ pub struct ServerConfig {
     /// (a): a library route; the desktop's *Host a ride* on one): its edge
     /// list, named in every Welcome ([`GameServer::set_sent_route`]).
     pub sent_route: Option<v1::RouteEdges>,
+    /// The course's route as the host's route file has it (spec 2.7 *GPX
+    /// routes for hosted rides*, G1 (b): a route imported from a GPX, its
+    /// off-road `track` steps included): sent verbatim as
+    /// `Welcome.graph_route_text`, so the riders who join ride – and may
+    /// save, G5 (b) – the host's route, also one without off-road parts
+    /// that is not among the world's routes. `None`: the route text only
+    /// when the route has off-road parts, rebuilt from the session's plan.
+    pub shared_route_text: Option<String>,
     /// The grid world's version the course comes from (spec 4.7.4 S-3c):
     /// named in every Welcome from the start ([`GameServer::set_world_grid`]),
     /// so riders who join stream the same version – the desktop's *Host a
@@ -423,6 +447,9 @@ pub struct GameServer {
     /// library route), named in every Welcome; clients that do not take
     /// edge lists are refused while it is ridden.
     sent_route: Option<v1::RouteEdges>,
+    /// The host's route text ([`ServerConfig::shared_route_text`]), until a
+    /// world switch.
+    shared_route_text: Option<String>,
     /// The organiser's weather of the current event (spec §14 Phase 9,
     /// S5): its id and weather; locks the weather until the event is over.
     event_weather: Option<(u32, ocw_weather::machine::EventWeather)>,
@@ -724,6 +751,7 @@ impl GameServer {
             .map(|c| realweather::RealSession::new(c, 0.0));
         let traffic = traffic::ServerTraffic::new(&config, epoch);
         let sent_route = config.sent_route.clone();
+        let shared_route_text = config.shared_route_text.clone();
         let world_grid = config.world_grid.clone();
         Self {
             traffic,
@@ -749,6 +777,7 @@ impl GameServer {
             pending_world: None,
             world_grid,
             sent_route,
+            shared_route_text,
             event_weather: None,
             real,
             fetcher: None,
@@ -999,6 +1028,8 @@ impl GameServer {
         self.session = new_session(course, &self.config);
         self.world_grid = change.grid.clone();
         self.sent_route = change.route_edges.clone();
+        // The host's route text was for the old course.
+        self.shared_route_text = None;
         // The vehicles of the old graph are gone (spec 18E T5).
         self.vehicles.world_changed();
         // The live aircraft were for the old place (18E T10).
@@ -1095,6 +1126,10 @@ impl GameServer {
     /// The session's route as text when it has off-road parts
     /// (`Welcome.graph_route_text`, spec 2.2.1); empty otherwise.
     fn graph_route_text(&self) -> String {
+        // The host's route file as it is (spec 2.7 G1 (b)).
+        if let (Some(text), Some(_)) = (&self.shared_route_text, self.session.plan()) {
+            return text.clone();
+        }
         match (self.session.plan(), self.session.network()) {
             (Some(plan), Some(net)) if !plan.tracks.is_empty() => {
                 ocw_world::GraphRoute::from_plan(plan, net).to_text(None)

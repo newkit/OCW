@@ -51,6 +51,7 @@ pub fn local_config(bots: u32, start_m: f64) -> ServerConfig {
         geo_projection: None,
         // No route from a host: the single player rides their own (2.7 Q2).
         sent_route: None,
+        shared_route_text: None,
         world_grid: None,
         real_weather: None,
         // Weather physics on in solo and free ride (spec §14 Phase 9, Q4);
