@@ -555,6 +555,15 @@ pub struct RoomStatus {
 /// a second with the rooms that run besides `main`.
 pub trait RoomControl: Send {
     fn poll(&mut self, rooms: &[RoomStatus]) -> Vec<RoomOrder>;
+
+    /// After each [`Self::poll`]: the notices of the rooms that are not
+    /// open (planned, ended, cancelled, failed hosted rides; spec 6.2
+    /// *Waiting for a ride's room*) for `/join.json?room=ID`, all of them
+    /// (they replace the earlier ones: [`crate::net::JoinBoard::set_notices`]);
+    /// `None`: unchanged since the last call.
+    fn notices(&mut self) -> Option<Vec<crate::net::RoomNotice>> {
+        None
+    }
 }
 
 /// The connection ids of the `n`th room opened in this process (`main`

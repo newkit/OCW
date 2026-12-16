@@ -1266,6 +1266,11 @@ pub fn run(args: &Args, extras: Extras) {
             }
             if let Some(c) = room_control.as_mut() {
                 room_orders.extend(c.poll(&statuses));
+                // Planned and ended rides' notices for the join port
+                // (spec 6.2 *Waiting for a ride's room*).
+                if let (Some(notices), Some(board)) = (c.notices(), &join) {
+                    board.set_notices(notices);
+                }
             }
             for order in room_orders.drain(..) {
                 apply_room_order(
