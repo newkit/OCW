@@ -130,6 +130,7 @@ type and density © European Union, Copernicus Land Monitoring Service 2018, EEA
 ```bash
 make deps     # this platform: deps-linux (detects Debian/Ubuntu, Fedora, Arch) | deps-windows | deps-macos
 make deps-vr  # only for VR work (Phase 11): the OpenXR loader + Monado on Linux (deps-vr-linux), hints on Windows
+make deps-vr-wivrn  # Linux to a Meta Quest (Wi-Fi / USB): the WiVRn server, a Flatpak for your user, no root (see Riding in VR)
 make check    # fmt, clippy, tests, wasm build – what CI runs
 make run      # desktop client with a virtual trainer and 4 test riders
 make help     # all targets (build, release, server, deploy, the test-* targets, ...)
@@ -2119,6 +2120,37 @@ headset is a Quest 1):
 and a runtime – SteamVR with ALVR for a Quest, or Monado – and set it active
 (`~/.config/openxr/1/active_runtime.json`, or `XR_RUNTIME_JSON=…`), then
 `ocw-desktop --vr` from a `--features vr` build.
+
+**Linux to a Meta Quest: WiVRn** (Meta Quest Link is Windows-only). WiVRn
+is an open-source OpenXR runtime that encodes the frames on the PC's GPU
+(Vulkan Video or VAAPI on AMD) and streams them to the WiVRn app on the
+headset, over Wi-Fi or a USB cable. Once:
+
+1. **On the Quest:** install **WiVRn** from the Meta Horizon store (free) –
+   the store's app and the PC's server must be the same release (both 26.11
+   in December 2026); for USB also turn on developer mode and USB debugging.
+2. **On the PC:** `make deps-vr-wivrn` (the server as the Flatpak
+   `io.github.wivrn.wivrn` for your user – no root – plus `make deps-vr-linux`
+   for the OpenXR loader if it is missing). The PC needs `avahi-daemon`
+   running and, behind a firewall, 5353/udp and 9757/tcp+udp open.
+
+To ride, in the PC's desktop session (or over ssh: the monitor's mirror
+then goes to Xvfb, the headset still gets every frame):
+
+```bash
+scripts/vr-wivrn.sh run            # extra arguments go to ocw-desktop, e.g. run --world data/pilot/...
+```
+
+It starts the WiVRn server (never as the system's active OpenXR runtime –
+the app gets it by `XR_RUNTIME_JSON`, so Monado and SteamVR stay as they
+are), links a Quest on USB (`adb reverse tcp:9757`, starts the headset app),
+waits for the headset, then starts `ocw-desktop --vr` from a
+`--features vr` release build, and stops the server when the ride ends.
+**Wi-Fi:** put on the Quest, open WiVRn, pick this PC in its list (same
+network). **The first time** the headset asks for the PIN the command
+prints. `scripts/vr-wivrn.sh status` shows the server, the headset, mDNS and
+USB; `start` / `stop` run the server alone; `make test-vr-wivrn` checks the
+install without a headset.
 
 **In VR:** `C` – or both grips of the Touch controllers held for a moment –
 recentres (look straight ahead: that is now the rider's eye on the bike; it

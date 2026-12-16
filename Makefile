@@ -93,8 +93,8 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 .DEFAULT_GOAL := help
 .PHONY: help workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-portrait test-web-start test-web-trust test-web-routes test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
-	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-wivrn deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
 	test-perf test-perf-scripts perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
@@ -197,6 +197,22 @@ deps-vr-linux-arch:
 deps-vr-linux-unknown:
 	@echo "Unknown Linux distribution: install the OpenXR loader and Monado by hand (Debian names: $(VR_APT_PACKAGES))" >&2
 	@exit 1
+
+# WiVRn (spec 14 Phase 11, the WiVRn row): PC VR from Linux to a Meta Quest
+# over Wi-Fi or USB. The Flathub Flatpak for this user (no root; the server
+# and the Quest app from the Meta Horizon store must be the same release –
+# both follow WiVRn's releases, 26.11 on 2026-12-16; Fedora's own `wivrn`
+# package lagged at 26.9). Never set as the active OpenXR runtime:
+# scripts/vr-wivrn.sh picks it per run with XR_RUNTIME_JSON.
+WIVRN_FLATPAK := io.github.wivrn.wivrn
+deps-vr-wivrn: ## VR on Linux to a Meta Quest (Wi-Fi / USB): the WiVRn server from Flathub for this user (no root), then its status; scripts/vr-wivrn.sh run rides
+	@command -v flatpak >/dev/null 2>&1 || { echo "flatpak is missing: sudo apt install flatpak (Debian) / sudo dnf install flatpak (Fedora)" >&2; exit 1; }
+	flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+	@if flatpak info --user $(WIVRN_FLATPAK) >/dev/null 2>&1; then flatpak update --user -y --noninteractive $(WIVRN_FLATPAK); \
+	else flatpak install --user -y --noninteractive flathub $(WIVRN_FLATPAK); fi
+	@systemctl is-active --quiet avahi-daemon || echo "avahi-daemon is not running: the Quest finds the PC by mDNS (sudo systemctl enable --now avahi-daemon), or use USB" >&2
+	@command -v adb >/dev/null 2>&1 || echo "adb is missing (only for the USB mode): sudo apt install adb (Debian) / sudo dnf install android-tools (Fedora)"
+	scripts/vr-wivrn.sh status
 
 deps-vr-windows: ## VR on Windows: prints what to install (the Meta Quest Link app is not on winget)
 	@echo "Install the Meta Quest Link app (https://www.meta.com/help/quest/pcvr/) and set it as the active OpenXR runtime;"
@@ -539,6 +555,9 @@ test-kiosk-windows: ## The Windows VR kiosk script (scripts/ocw-kiosk.ps1): Powe
 
 test-vr-monado: ## VR: `ocw-desktop --vr` (vr build) against Monado's simulated headset, headless (spec §14 Phase 11 X1; skipped while Monado and the OpenXR loader are not installed)
 	scripts/test-vr-monado.sh
+
+test-vr-wivrn: ## VR: WiVRn without a headset – the server starts, answers on D-Bus, listens on 9757, is on mDNS, and the OpenXR loader loads it by XR_RUNTIME_JSON (skipped while WiVRn or the loader is missing)
+	scripts/vr-wivrn.sh check
 
 remote-gc: ## Build machines: dry run of the cleanup rules – stale checkouts' target/, old checkouts, leftovers, per class with reasons (GC=1 deletes; MACHINES="a b" limits; the janitor does it daily)
 	GC=$(GC) scripts/remote-gc.sh $(MACHINES)
