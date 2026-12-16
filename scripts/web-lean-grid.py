@@ -241,6 +241,8 @@ def main():
                    help="record the page's CPU profile for S seconds from 40 s after the ride started "
                         "(LABEL.cpuprofile and the top functions by self time in LABEL-cpu.txt; a build "
                         "with names: WEB_KEEP_NAMES=1)")
+    p.add_argument("--time", default=None,
+                   help="the time machine once the ride runs (console `time …`, e.g. noon)")
     p.add_argument("--server-bin", default="target/release/ocw-server")
     p.add_argument("--zone", default="32N")
     p.add_argument("--shots-at", default="", metavar="S,S,…",
@@ -325,6 +327,10 @@ def main():
                     times["connected"] = now
                 if "riding" not in times and RIDING.search(text):
                     times["riding"] = now
+                    if a.time:
+                        cdp.eval(f"window.ocw && window.ocw.console('time {a.time}')")
+                if "cover_off" not in times and "start cover off" in text:
+                    times["cover_off"] = now
             while shots_at and now >= shots_at[0]:
                 at = shots_at.pop(0)
                 st = cdp.eval("(() => { const s = document.getElementById('ocw-status');"
@@ -375,7 +381,8 @@ def main():
                     json.dump(prof, f)
                 with open(os.path.join(out, f"{a.label}-cpu.txt"), "w") as f:
                     f.write(cpu_top(prof))
-            if "riding" in times and "shot10" not in times and now - times["riding"] >= 10:
+            # 10 s after the start cover went (the ride as drawn).
+            if "cover_off" in times and "shot10" not in times and now - times["cover_off"] >= 10:
                 times["shot10"] = now
                 shots.append(cdp.screenshot(os.path.join(out, f"{a.label}-riding-10s.jpg")))
             if "riding" in times and now - times["riding"] >= a.ride:
