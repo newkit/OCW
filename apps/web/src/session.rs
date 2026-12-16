@@ -1015,11 +1015,16 @@ pub(crate) mod tests {
         ride(&mut s, 3.0, &mut now);
         assert_eq!(s.power_w(), DEFAULT_POWER_W);
         assert_eq!(s.ridden_power_w(), 0.0);
-        assert!(s.client.state().speed < 0.1, "{:?}", s.client.state());
+        // At 0 W the rider only rolls (the test route may fall a little).
+        let held = s.client.state().speed;
         s.hold_trainer = false;
         ride(&mut s, 5.0, &mut now);
         assert_eq!(s.ridden_power_w(), DEFAULT_POWER_W);
-        assert!(s.client.state().speed > 1.5, "{:?}", s.client.state());
+        let ridden = s.client.state().speed;
+        assert!(
+            ridden > 1.5 && ridden > held + 1.0,
+            "held {held}, ridden {ridden}"
+        );
     }
 
     #[test]
