@@ -188,6 +188,38 @@ def far_view_churn(lines, ride_start):
     }
 
 
+def cpu_top(prof, n=80):
+    """The functions by self time and by total time (inclusive, each
+    function once per sample) of a CDP CPU profile."""
+    nodes = {x["id"]: x for x in prof["nodes"]}
+    parent = {}
+    for x in prof["nodes"]:
+        for c in x.get("children", []):
+            parent[c] = x["id"]
+    name = {i: (x["callFrame"]["functionName"] or "(anon)") for i, x in nodes.items()}
+    counts = {}
+    for sid in prof.get("samples", []):
+        counts[sid] = counts.get(sid, 0) + 1
+    total = sum(counts.values()) or 1
+    self_t, incl = {}, {}
+    for sid, c in counts.items():
+        self_t[name[sid]] = self_t.get(name[sid], 0) + c
+        seen, at = set(), sid
+        while at is not None:
+            nm = name[at]
+            if nm not in seen:
+                seen.add(nm)
+                incl[nm] = incl.get(nm, 0) + c
+            at = parent.get(at)
+    lines = [f"samples: {total}", "", "self %  function"]
+    for nm, c in sorted(self_t.items(), key=lambda kv: -kv[1])[:n]:
+        lines.append(f"{100 * c / total:6.2f}  {nm[:200]}")
+    lines += ["", "total %  function"]
+    for nm, c in sorted(incl.items(), key=lambda kv: -kv[1])[:n * 2]:
+        lines.append(f"{100 * c / total:6.2f}  {nm[:200]}")
+    return "\n".join(lines) + "\n"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--url", default=None, help="the page (e.g. the live site) instead of --dir")
@@ -205,6 +237,10 @@ def main():
     p.add_argument("--local-server", default=None, metavar="GRID_DIR")
     p.add_argument("--grid", default=None, metavar="GRID_DIR",
                    help="a solo free ride on this grid version (the page's local server)")
+    p.add_argument("--cpu-profile", type=float, default=0.0, metavar="S",
+                   help="record the page's CPU profile for S seconds from 40 s after the ride started "
+                        "(LABEL.cpuprofile and the top functions by self time in LABEL-cpu.txt; a build "
+                        "with names: WEB_KEEP_NAMES=1)")
     p.add_argument("--server-bin", default="target/release/ocw-server")
     p.add_argument("--zone", default="32N")
     p.add_argument("--shots-at", default="", metavar="S,S,…",
@@ -326,6 +362,19 @@ def main():
                         frame_summaries.append(fs)
                 except ValueError:
                     pass
+            if (a.cpu_profile > 0 and "riding" in times and "prof_on" not in times
+                    and now - times["riding"] >= 40):
+                times["prof_on"] = now
+                cdp.call("Profiler.enable")
+                cdp.call("Profiler.setSamplingInterval", {"interval": 500})
+                cdp.call("Profiler.start")
+            if "prof_on" in times and "prof_off" not in times and now - times["prof_on"] >= a.cpu_profile:
+                times["prof_off"] = now
+                prof = cdp.call("Profiler.stop")["profile"]
+                with open(os.path.join(out, f"{a.label}.cpuprofile"), "w") as f:
+                    json.dump(prof, f)
+                with open(os.path.join(out, f"{a.label}-cpu.txt"), "w") as f:
+                    f.write(cpu_top(prof))
             if "riding" in times and "shot10" not in times and now - times["riding"] >= 10:
                 times["shot10"] = now
                 shots.append(cdp.screenshot(os.path.join(out, f"{a.label}-riding-10s.jpg")))
