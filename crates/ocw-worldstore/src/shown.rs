@@ -82,12 +82,25 @@ impl Shown {
         s.to_string()
     }
 
-    /// A world or grid spec: a path or URL, maybe with `#ZONE`.
+    /// A world or grid spec: a path or URL, maybe with `#ZONE`. A local
+    /// path below the home folder shows only its last two parts (the
+    /// checkout's folders are as private as the user name).
     pub fn spec(&self, s: &str) -> String {
-        match s.split_once('#') {
-            Some((a, z)) => format!("{}#{z}", self.path_str(a)),
-            None => self.path_str(s),
-        }
+        let (a, zone) = match s.split_once('#') {
+            Some((a, z)) => (a, format!("#{z}")),
+            None => (s, String::new()),
+        };
+        let shown = self.path_str(a);
+        let shown = if shown.starts_with("~/") {
+            let parts: Vec<&str> = shown.split('/').collect();
+            match parts.len() {
+                n if n > 3 => format!("…/{}/{}", parts[n - 2], parts[n - 1]),
+                _ => shown,
+            }
+        } else {
+            shown
+        };
+        format!("{shown}{zone}")
     }
 
     /// Free text (a status message): every place the home or data folder
