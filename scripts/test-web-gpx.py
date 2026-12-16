@@ -342,10 +342,10 @@ def main():
         check("ride: the page starts again with ?route=gpx:KEY", moved, cdp.eval("location.search"))
         rides = wait(lambda: said(r"world ride: imported route " + re.escape(RENAMED), mark), a.timeout)
         check("ride: the imported route rides", rides)
-        # The ride's scene is drawn once the world load says so (the
-        # server's ready line comes earlier, under the loading screen).
-        wait(lambda: said(r"scene rebuilt: riding", mark), a.timeout)
-        ui.pump(10.0)
+        # The ride shows once the start cover is off (the server's ready
+        # line and the scene come earlier, under the cover).
+        wait(lambda: said(r"start cover off after", mark), a.timeout)
+        ui.pump(6.0)
         shot("riding")
         # 4. After a reload: listed.
         mark = len(cdp.events)
