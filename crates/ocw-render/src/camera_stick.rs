@@ -1,8 +1,10 @@
 //! The camera's right-stick feel (spec 3.2.6 C1), pure and Bevy-free:
 //! the stick's shaping (radial dead zone, outer zone, expo curve,
 //! sensitivity, invert), the rate ramp, the orbit step (yaw wrap,
-//! elevation limits, the zoom of LB + stick), the spring back behind the
-//! rider, the eased reset and the no-wind-up rule against a lifted eye.
+//! elevation limits, the zoom of LB + stick), the automatic reset after
+//! the rider's chosen idle time (*Reset camera view after*,
+//! [`ResetAfter`]), the eased manual reset and the no-wind-up rule
+//! against a lifted eye.
 //!
 //! It lives here, next to the camera that uses it (as
 //! [`crate::camera_smooth`]); `ocw_client::camera_stick` re-exports it, so
@@ -28,9 +30,8 @@ pub const RAMP_S: f32 = 0.08;
 pub const RELEASE_S: f32 = 0.05;
 /// LB + the stick's Y zooms by e^ZOOM_RATE per second at full deflection.
 pub const ZOOM_RATE: f32 = 1.2;
-/// The spring waits this long after the last camera input (s) …
-pub const RETURN_WAIT_S: f32 = 1.5;
-/// … then eases home over this long for up to 90° away …
+/// The automatic reset ([`ResetAfter`]) eases home over this long for up
+/// to 90° away …
 pub const RETURN_MIN_S: f32 = 0.6;
 /// … growing to this for 180°.
 pub const RETURN_MAX_S: f32 = 1.0;
@@ -148,13 +149,17 @@ pub fn short_way(from: f32, to: f32) -> f32 {
     if d > PI { d - TAU } else { d }
 }
 
+/// Float slack for the idle time summed from frame times (s): 100
+/// frames of 0.02 s add up to a hair under 2 s.
+const IDLE_EPS_S: f64 = 1e-4;
+
 /// The smoothstep of 0 … 1.
 pub fn smoothstep(u: f32) -> f32 {
     let u = u.clamp(0.0, 1.0);
     u * u * (3.0 - 2.0 * u)
 }
 
-/// How long the spring back takes for an angle (rad) away from home:
+/// How long the automatic reset takes for an angle (rad) away from home:
 /// 0.6 s up to 90°, growing to 1.0 s at 180°; doubled with reduced
 /// motion.
 pub fn return_duration(angle: f32, reduced_motion: bool) -> f32 {
@@ -163,22 +168,54 @@ pub fn return_duration(angle: f32, reduced_motion: bool) -> f32 {
     if reduced_motion { 2.0 * d } else { d }
 }
 
-/// Spring back after a pause, or stay where put (`controls.camera_return`).
+/// *Reset camera view after* (`controls.camera_reset_after`, spec 3.2.6,
+/// decided 2026-12-16): the orbit eases back behind the rider – the
+/// direction and the zoom – this long after the last camera input of any
+/// device, or never (the default, C1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ReturnMode {
+pub enum ResetAfter {
+    S2,
+    S10,
+    S20,
+    S30,
     #[default]
-    Spring,
-    Stay,
+    Never,
 }
 
-impl std::str::FromStr for ReturnMode {
+impl ResetAfter {
+    /// Every choice, in the menu's order.
+    pub const ALL: [ResetAfter; 5] = [Self::S2, Self::S10, Self::S20, Self::S30, Self::Never];
+
+    /// The setting's value: `2s`, `10s`, `20s`, `30s`, `never`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::S2 => "2s",
+            Self::S10 => "10s",
+            Self::S20 => "20s",
+            Self::S30 => "30s",
+            Self::Never => "never",
+        }
+    }
+
+    /// The idle time before the reset (s); `None`: never.
+    pub fn wait_s(self) -> Option<f32> {
+        match self {
+            Self::S2 => Some(2.0),
+            Self::S10 => Some(10.0),
+            Self::S20 => Some(20.0),
+            Self::S30 => Some(30.0),
+            Self::Never => None,
+        }
+    }
+}
+
+impl std::str::FromStr for ResetAfter {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "spring" => Ok(Self::Spring),
-            "stay" => Ok(Self::Stay),
-            o => Err(format!("unknown camera return '{o}' (spring, stay)")),
-        }
+        Self::ALL
+            .into_iter()
+            .find(|r| r.id() == s)
+            .ok_or_else(|| format!("unknown camera reset '{s}' (2s, 10s, 20s, 30s, never)"))
     }
 }
 
@@ -186,7 +223,7 @@ impl std::str::FromStr for ReturnMode {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Settings {
     pub feel: Feel,
-    pub return_mode: ReturnMode,
+    pub reset_after: ResetAfter,
     pub reduced_motion: bool,
 }
 
@@ -202,7 +239,7 @@ pub struct Input {
     /// LB is held (the stick zooms; the look is ignored).
     pub zoom_held: bool,
     /// Another device moved the orbit this frame (the mouse, the fingers):
-    /// counts as camera input (the spring waits, an ease stops).
+    /// counts as camera input (the automatic reset waits, an ease stops).
     pub moved: bool,
     /// Back to the default view (eased over [`RESET_S`]).
     pub reset: bool,
@@ -222,7 +259,8 @@ struct Ease {
     to: Pose,
     /// The yaw's way (the short way round).
     dyaw: f32,
-    /// Ease the distance too (the reset; the spring keeps the zoom).
+    /// Ease the distance too (both resets do; kept as a switch for an
+    /// ease of the direction only).
     distance: bool,
     t: f32,
     duration: f32,
@@ -259,26 +297,28 @@ impl Ease {
 }
 
 /// The orbit's controller: the rate ramp, the time since the last input,
-/// a running ease (the spring back or the reset). Step it once a frame.
+/// a running ease (the automatic or the manual reset). Step it once a
+/// frame.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Control {
     /// The ramped rates (yaw, pitch; rad/s) and zoom (−1 … 1).
     rate: (f32, f32),
     zoom: f32,
-    /// Seconds since the last camera input.
-    idle_s: f32,
+    /// Seconds since the last camera input (summed in f64: 30 s of 1/60 s
+    /// frames in f32 drift by milliseconds).
+    idle_s: f64,
     ease: Option<Ease>,
 }
 
 impl Control {
-    /// Whether an ease runs (the spring back or the reset).
+    /// Whether an ease runs (the automatic or the manual reset).
     pub fn easing(&self) -> bool {
         self.ease.is_some()
     }
 
     /// Seconds since the last camera input.
     pub fn idle_s(&self) -> f32 {
-        self.idle_s
+        self.idle_s as f32
     }
 
     /// The ramped (yaw, pitch) rates now (rad/s).
@@ -287,9 +327,9 @@ impl Control {
     }
 
     /// One frame: the input moves `pose` (rates ramped, limits kept), a
-    /// reset starts the eased way home, a pause starts the spring back
-    /// ([`ReturnMode::Spring`]), any input stops a running ease where it
-    /// is. `home` is the default view.
+    /// reset starts the eased way home, a pause of the chosen length
+    /// ([`ResetAfter`]) starts the automatic reset, any input stops a
+    /// running ease where it is. `home` is the default view.
     pub fn step(&mut self, pose: &mut Pose, input: &Input, s: &Settings, dt: f32) {
         let dt = dt.max(0.0);
         let home = Pose::default();
@@ -309,7 +349,7 @@ impl Control {
         if touched {
             self.idle_s = 0.0;
         } else {
-            self.idle_s += dt;
+            self.idle_s += f64::from(dt);
         }
         if input.reset {
             self.ease = Some(Ease::new(*pose, home, true, RESET_S));
@@ -325,25 +365,26 @@ impl Control {
             pose.distance = (pose.distance * (-ZOOM_RATE * self.zoom * dt).exp())
                 .clamp(MIN_DISTANCE, MAX_DISTANCE);
         }
-        // The spring back: after the pause, yaw and elevation home (the
-        // zoom kept), once.
+        // The automatic reset (C2 (b)): after the chosen pause the
+        // direction and the zoom home in one eased motion, once. The idle
+        // time is the same for every device (the stick's and the zoom's
+        // ramps have run out long before the shortest choice, 2 s).
         if self.ease.is_none()
-            && s.return_mode == ReturnMode::Spring
-            && self.idle_s >= RETURN_WAIT_S
+            && s.reset_after
+                .wait_s()
+                .is_some_and(|w| self.idle_s + IDLE_EPS_S >= f64::from(w))
             && self.rate == (0.0, 0.0)
+            && self.zoom == 0.0
         {
             let dyaw = short_way(pose.yaw, home.yaw);
             let dpitch = home.pitch - pose.pitch;
-            if dyaw.abs() > 1e-4 || dpitch.abs() > 1e-4 {
+            let ddist = home.distance - pose.distance;
+            if dyaw.abs() > 1e-4 || dpitch.abs() > 1e-4 || ddist.abs() > 1e-3 {
                 let angle = dyaw.abs().max(dpitch.abs());
-                let to = Pose {
-                    distance: pose.distance,
-                    ..home
-                };
                 self.ease = Some(Ease::new(
                     *pose,
-                    to,
-                    false,
+                    home,
+                    true,
                     return_duration(angle, s.reduced_motion),
                 ));
             }
@@ -509,7 +550,7 @@ mod tests {
         let mut c = Control::default();
         let mut p = Pose::default();
         let s = Settings {
-            return_mode: ReturnMode::Stay,
+            reset_after: ResetAfter::Never,
             ..Default::default()
         };
         run(
@@ -579,14 +620,24 @@ mod tests {
         assert!(((80.0f32 / 2.5).ln() / ZOOM_RATE - 2.89).abs() < 0.01);
     }
 
-    /// Put to `yaw_deg` with `stay`, then the spring's timing.
-    fn spring_from(yaw_deg: f32) -> (Control, Pose, Settings) {
+    /// The automatic reset after 2 s (the shortest choice).
+    const AFTER_2S: Settings = Settings {
+        feel: Feel {
+            sensitivity: 1.0,
+            invert_y: false,
+        },
+        reset_after: ResetAfter::S2,
+        reduced_motion: false,
+    };
+
+    /// Put to `yaw_deg` by a camera input, then the automatic reset's
+    /// timing with `s`.
+    fn moved_to(yaw_deg: f32, s: Settings) -> (Control, Pose, Settings) {
         let mut p = Pose {
             yaw: yaw_deg.to_radians(),
             ..Pose::default()
         };
         let mut c = Control::default();
-        let s = Settings::default();
         c.step(
             &mut p,
             &Input {
@@ -599,14 +650,71 @@ mod tests {
         (c, p, s)
     }
 
+    fn spring_from(yaw_deg: f32) -> (Control, Pose, Settings) {
+        moved_to(yaw_deg, AFTER_2S)
+    }
+
+    /// Each choice resets after exactly its idle time – not a frame
+    /// earlier, and in the frame it is reached (spec 3.2.6, decided
+    /// 2026-12-16) – and `never` never does; the default is `never` (C1).
     #[test]
-    fn the_spring_waits_then_eases_home() {
+    fn each_choice_resets_after_exactly_its_idle_time() {
+        assert_eq!(Settings::default().reset_after, ResetAfter::Never);
+        assert_eq!(
+            ResetAfter::ALL.map(ResetAfter::id),
+            ["2s", "10s", "20s", "30s", "never"]
+        );
+        for r in ResetAfter::ALL {
+            assert_eq!(r.id().parse::<ResetAfter>(), Ok(r));
+        }
+        assert!("spring".parse::<ResetAfter>().is_err());
+        for (r, wait) in [
+            (ResetAfter::S2, 2.0),
+            (ResetAfter::S10, 10.0),
+            (ResetAfter::S20, 20.0),
+            (ResetAfter::S30, 30.0),
+        ] {
+            assert_eq!(r.wait_s(), Some(wait));
+            for dt in [DT, 0.02, 1.0 / 60.0] {
+                let s = Settings {
+                    reset_after: r,
+                    ..AFTER_2S
+                };
+                let (mut c, mut p, s) = moved_to(90.0, s);
+                // The input's frame was idle 0 s; count the idle frames.
+                let n = (wait / dt).round() as usize;
+                for _ in 0..n - 1 {
+                    c.step(&mut p, &Input::default(), &s, dt);
+                }
+                assert!(!c.easing(), "{r:?} at {dt}: nothing a frame early");
+                assert!((off_home(&p) - 90.0).abs() < 1e-3);
+                c.step(&mut p, &Input::default(), &s, dt);
+                assert!(c.easing(), "{r:?} at {dt}: the ease starts at {wait} s");
+            }
+        }
+        assert_eq!(ResetAfter::Never.wait_s(), None);
+        let (mut c, mut p, s) = moved_to(
+            120.0,
+            Settings {
+                reset_after: ResetAfter::Never,
+                ..AFTER_2S
+            },
+        );
+        p.distance = 20.0;
+        run(&mut c, &mut p, Input::default(), &s, 120.0);
+        assert!((off_home(&p) - 120.0).abs() < 1e-3, "never");
+        assert_eq!(p.distance, 20.0);
+        assert!(!c.easing());
+    }
+
+    #[test]
+    fn the_reset_waits_then_eases_home() {
         let (mut c, mut p, s) = spring_from(90.0);
         let idle = Input::default();
-        run(&mut c, &mut p, idle, &s, 1.48);
-        assert!((off_home(&p) - 90.0).abs() < 1e-3, "nothing before 1.5 s");
+        run(&mut c, &mut p, idle, &s, 1.98);
+        assert!((off_home(&p) - 90.0).abs() < 1e-3, "nothing before 2 s");
         run(&mut c, &mut p, idle, &s, 0.03);
-        assert!(c.easing(), "the ease starts at 1.5 s");
+        assert!(c.easing(), "the ease starts at 2 s");
         // Half-way at 0.3 s, home at 0.6 s (smoothstep).
         run(&mut c, &mut p, idle, &s, 0.29);
         assert!((off_home(&p) - 45.0).abs() < 3.0, "{}", off_home(&p));
@@ -620,22 +728,50 @@ mod tests {
         assert_eq!(return_duration(FRAC_PI_2, true), 1.2, "reduced motion");
     }
 
+    /// C2 (b): the automatic reset brings back the direction and the
+    /// zoom, in the same eased motion (from 180°: 1.0 s; the zoom half-way
+    /// when the direction is).
     #[test]
-    fn the_spring_from_180_takes_a_second_and_keeps_the_zoom() {
+    fn the_reset_brings_back_direction_and_zoom_together() {
         let (mut c, mut p, s) = spring_from(180.0);
         p.distance = 20.0;
-        run(&mut c, &mut p, Input::default(), &s, 1.5 + 0.98);
+        p.pitch = 1.0;
+        run(&mut c, &mut p, Input::default(), &s, 2.0 + 0.5);
+        let home = Pose::default();
+        // Half-way in time: half-way in angle and in distance.
+        let half_d = (20.0 + home.distance) / 2.0;
+        assert!((p.distance - half_d).abs() < 0.6, "{}", p.distance);
+        assert!((off_home(&p) - 90.0).abs() < 5.0, "{}", off_home(&p));
+        run(&mut c, &mut p, Input::default(), &s, 0.45);
         assert!(off_home(&p) > 0.01, "not home before 1.0 s");
-        run(&mut c, &mut p, Input::default(), &s, 0.05);
+        run(&mut c, &mut p, Input::default(), &s, 0.08);
         assert!(off_home(&p) < 0.01);
-        assert_eq!(p.distance, 20.0, "the zoom stays");
+        assert!((p.distance - home.distance).abs() < 1e-4, "the zoom too");
+        assert!((p.pitch - home.pitch).abs() < 1e-5);
+        // Only zoomed (behind the rider): the zoom alone comes back.
+        let (mut c, mut p, s) = spring_from(0.0);
+        p.distance = 40.0;
+        run(&mut c, &mut p, Input::default(), &s, 2.0 + 0.7);
+        assert!((p.distance - home.distance).abs() < 1e-4, "{}", p.distance);
+        // With reduced motion the ease takes twice as long.
+        let (mut c, mut p, s) = moved_to(
+            180.0,
+            Settings {
+                reduced_motion: true,
+                ..AFTER_2S
+            },
+        );
+        run(&mut c, &mut p, Input::default(), &s, 2.0 + 1.9);
+        assert!(off_home(&p) > 0.01);
+        run(&mut c, &mut p, Input::default(), &s, 0.15);
+        assert!(off_home(&p) < 0.01);
     }
 
     #[test]
-    fn the_spring_goes_the_short_way() {
+    fn the_reset_goes_the_short_way() {
         let (mut c, mut p, s) = spring_from(350.0);
         let mut max_off = 0.0f32;
-        for _ in 0..250 {
+        for _ in 0..300 {
             c.step(&mut p, &Input::default(), &s, DT);
             max_off = max_off.max(off_home(&p));
         }
@@ -646,7 +782,7 @@ mod tests {
     #[test]
     fn input_stops_the_ease_where_it_is() {
         let (mut c, mut p, s) = spring_from(120.0);
-        run(&mut c, &mut p, Input::default(), &s, 1.8);
+        run(&mut c, &mut p, Input::default(), &s, 2.3);
         assert!(c.easing());
         let at = off_home(&p);
         c.step(
@@ -659,18 +795,58 @@ mod tests {
             DT,
         );
         assert!(!c.easing());
-        run(&mut c, &mut p, Input::default(), &s, 1.0);
+        run(&mut c, &mut p, Input::default(), &s, 1.5);
         assert!(
             (off_home(&p) - at).abs() < 0.5,
             "it stays until the next pause"
         );
     }
 
+    /// Every kind of camera input restarts the one idle timer: the look
+    /// (stick, Shift + arrows), the zoom (LB + stick, + / −) and a move
+    /// by another device (the mouse's drag and wheel, the fingers).
     #[test]
-    fn stay_never_returns() {
+    fn every_kind_of_input_restarts_the_timer() {
+        for input in [
+            Input {
+                look: (0.3, 0.0),
+                ..Default::default()
+            },
+            Input {
+                look: (0.0, -1.0),
+                ..Default::default()
+            },
+            Input {
+                zoom: 1.0,
+                zoom_held: true,
+                ..Default::default()
+            },
+            Input {
+                zoom: -1.0,
+                ..Default::default()
+            },
+            Input {
+                moved: true,
+                ..Default::default()
+            },
+        ] {
+            let (mut c, mut p, s) = spring_from(60.0);
+            run(&mut c, &mut p, Input::default(), &s, 1.5);
+            c.step(&mut p, &input, &s, DT);
+            assert_eq!(c.idle_s(), 0.0, "{input:?}");
+            // 1.9 s later (the ramps run out within 0.6 s): no reset yet.
+            run(&mut c, &mut p, Input::default(), &s, 1.9);
+            assert!(!c.easing(), "{input:?}");
+            run(&mut c, &mut p, Input::default(), &s, 0.2);
+            assert!(c.easing() || off_home(&p) < 0.01, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn never_never_returns() {
         let (mut c, mut p, _) = spring_from(120.0);
         let s = Settings {
-            return_mode: ReturnMode::Stay,
+            reset_after: ResetAfter::Never,
             ..Default::default()
         };
         run(&mut c, &mut p, Input::default(), &s, 10.0);
@@ -686,7 +862,7 @@ mod tests {
         };
         let mut c = Control::default();
         let s = Settings {
-            return_mode: ReturnMode::Stay,
+            reset_after: ResetAfter::Never,
             ..Default::default()
         };
         c.step(

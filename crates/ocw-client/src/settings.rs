@@ -223,10 +223,10 @@ pub const SETTINGS: &[SettingDef] = &[
         apply: Apply::App,
     },
     SettingDef {
-        key: "controls.camera_return",
-        kind: Kind::Choice(&["spring", "stay"]),
-        default: "spring",
-        description: "spring: the chase camera eases back behind the rider 1.5 s after the last camera input (0.6 - 1.0 s, the zoom kept); stay: it stays where it was put until a reset (spec 3.2.6 Q1)",
+        key: "controls.camera_reset_after",
+        kind: Kind::Choice(&["2s", "10s", "20s", "30s", "never"]),
+        default: "never",
+        description: "Reset camera view after: the chase camera eases back behind the rider - the direction and the zoom, over 0.6 - 1.0 s - this long after the last camera input of any device (mouse drag or wheel, touch, right stick, Shift + arrows, + / -); never: it stays where it was put until a reset (C, R3, middle click) (spec 3.2.6)",
         scope: Scope::Live,
         apply: Apply::App,
     },
@@ -1758,7 +1758,10 @@ pub fn off_road_rule(settings: &Settings) -> ocw_world::OffRoadRule {
 /// power ±10 W on Page Up / Page Down (removed in v5.18, spec 3.2.2: the
 /// keyboard's power is on ↑ / ↓ only, Page Down chooses the junction's
 /// exit to the right); the switch *record this ride* `ride.record`
-/// (removed in v9.07, spec 3.2.4a: every ride records).
+/// (removed in v9.07, spec 3.2.4a: every ride records); the camera's
+/// spring back `controls.camera_return` (spring / stay, replaced by
+/// `controls.camera_reset_after` on 2026-12-16, spec 3.2.6: no migration,
+/// everyone starts on the default `never`).
 pub const RETIRED: &[&str] = &[
     "keys.power_up",
     "keys.power_down",
@@ -1768,6 +1771,9 @@ pub const RETIRED: &[&str] = &[
     // `files.home` (spec 3.2.4a): its folder is moved at the first start.
     "activities.folder",
     "ride.record",
+    // Replaced by `controls.camera_reset_after` (spec 3.2.6, C3: the old
+    // value is not carried over).
+    "controls.camera_return",
 ];
 
 /// Saved values that were the default before it changed: read as not set,
@@ -2108,6 +2114,38 @@ fn unknown(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An old settings file with the camera's `camera_return` (spec 3.2.6,
+    /// replaced by *Reset camera view after* on 2026-12-16) loads without
+    /// a warning, drops the old key on save, and starts on the new
+    /// setting's default `never` – whatever the old value was (C3: no
+    /// migration).
+    #[test]
+    fn an_old_camera_return_loads_and_is_dropped() {
+        for old in ["spring", "stay"] {
+            let text = format!("[controls]\ncamera_return = \"{old}\"\ninvert_y = true\n");
+            let (s, warnings) = Settings::parse(&text).expect("loads");
+            assert!(warnings.is_empty(), "{old}: {warnings:?}");
+            assert!(s.unknown_keys().is_empty());
+            assert_eq!(
+                s.get("controls.camera_reset_after").unwrap().to_string(),
+                "never"
+            );
+            assert_eq!(s.get("controls.invert_y").unwrap().to_string(), "on");
+            assert!(!s.to_toml().contains("camera_return"), "{}", s.to_toml());
+            assert!(
+                s.get("controls.camera_return").is_err(),
+                "not a setting any more"
+            );
+        }
+        let (mut s, _) = Settings::parse("").unwrap();
+        for v in ["2s", "10s", "20s", "30s", "never"] {
+            s.set("controls.camera_reset_after", v).unwrap();
+            assert_eq!(s.get("controls.camera_reset_after").unwrap().to_string(), v);
+        }
+        assert!(s.set("controls.camera_reset_after", "5s").is_err());
+        assert!(s.to_toml().contains("camera_reset_after = \"never\""));
+    }
 
     #[test]
     fn the_ground_detail_setting_defaults_to_the_preset() {

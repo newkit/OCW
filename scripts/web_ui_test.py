@@ -901,8 +901,9 @@ class UiTest:
         self.pump(0.7)
         # Spec 3.2.6 C6: the right stick (standard mapping: axes 2 / 3)
         # turns the chase camera; a before / after screenshot pair. The
-        # orbit stays for the picture (Return: stay), then springs again.
-        self.console("set controls.camera_return stay")
+        # orbit stays for the picture (Reset camera view after: never, the
+        # default since 2026-12-16).
+        self.console("set controls.camera_reset_after never")
 
         def yaw():
             self.console("camera.where")
@@ -924,7 +925,6 @@ class UiTest:
         turned = None if y0 is None or y1 is None else abs((y1 - y0 + 180) % 360 - 180)
         self.check("gamepad: the right stick turns the camera (spec 3.2.6)",
                    turned is not None and turned > 30, (y0, y1, turned))
-        self.console("set controls.camera_return spring")
         self.console("camera.orbit 0 22 7")
         self.pump(0.6)
         st = self.devices_panel_state()
