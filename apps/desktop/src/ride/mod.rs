@@ -493,7 +493,18 @@ pub fn refresh_catalog(world: &mut World) {
             // next to the package and the data directory (spec 16H Q19).
             let data = routes_dir();
             let dirs = catalog::route_dirs(w.file.as_deref(), data.as_deref());
-            let scan = catalog::scan_user_routes(&dirs, &w.name, w.net.as_deref());
+            // A route imported from a GPX on an older version of this
+            // world is matched again from its GPX (spec 2.7, G6).
+            let version = world
+                .get_resource::<crate::worlds::WorldInfo>()
+                .and_then(|i| i.grid.as_ref())
+                .map(|g| g.version.clone());
+            let rematch = catalog::Rematch {
+                version: version.as_deref(),
+                projection: w.projection,
+            };
+            let scan =
+                catalog::scan_user_routes_with(&dirs, &w.name, w.net.as_deref(), Some(&rematch));
             c.user_routes = scan.routes;
             c.skipped_routes = scan.skipped;
             // The route library's routes of this world (spec 2.7), from
@@ -1258,6 +1269,7 @@ pub fn import_rule(world: &World) -> ocw_world::OffRoadRule {
 /// heights and the trees beside them (the line bends round them, 2.7 Q2
 /// (c)); the report lists an off-road start or end and the trees it
 /// cannot clear.
+#[cfg(test)]
 pub fn import_gpx(
     world: &mut World,
     file: &Path,
@@ -1265,6 +1277,61 @@ pub fn import_gpx(
     ride: bool,
     rule: ocw_world::OffRoadRule,
 ) -> Result<String, String> {
+    let opts = ocw_world::gpx_import::ImportOptions {
+        rule,
+        ..Default::default()
+    };
+    import_gpx_with(world, file, dir, ride, &opts, None)
+}
+
+/// The grid worlds a GPX is imported onto (spec 2.7 *GPX routes for hosted
+/// rides*): `explicit` (`--grid`) alone; else, on a streamed grid ride or
+/// without any world loaded, the grid ridden now, then those kept on this
+/// device and those of `--streamed-world`; `None` on a world package.
+fn grid_import_specs(world: &World, explicit: Option<String>) -> Option<Vec<String>> {
+    if let Some(g) = explicit {
+        return Some(vec![g]);
+    }
+    let cur = world.get_resource::<CurrentRide>();
+    let on_grid = world
+        .get_resource::<crate::worlds::WorldInfo>()
+        .is_some_and(|i| i.grid.is_some());
+    let none = cur.is_none_or(|c| c.world.is_none());
+    if !on_grid && !none {
+        return None;
+    }
+    let args = world.get_resource::<Args>()?;
+    let mut specs: Vec<String> = grid_worlds(world, args, cur)
+        .into_iter()
+        .map(|g| g.spec)
+        .collect();
+    // The ride's own spec first, as it was given.
+    if on_grid && let Some(w) = cur.and_then(|c| c.world.as_ref()) {
+        specs.retain(|s| *s != w.spec);
+        specs.insert(0, w.spec.clone());
+    }
+    (!specs.is_empty()).then_some(specs)
+}
+
+/// `ride.import-gpx` with all the import's choices (spec 2.7 *GPX routes for
+/// hosted rides*): on a streamed grid world – the one ridden, `grid`, or a
+/// grid kept on this device when no world is loaded – only the graph
+/// blocks the track crosses are fetched; the route is cut where it leaves
+/// the world (G2), trimmed near home (G3, `opts.trim_near_home`) and
+/// saved with the stripped GPX beside it (G6: matched again when the
+/// world has a new version, [`catalog::scan_user_routes_with`]).
+pub fn import_gpx_with(
+    world: &mut World,
+    file: &Path,
+    dir: &Path,
+    ride: bool,
+    opts: &ocw_world::gpx_import::ImportOptions,
+    grid: Option<String>,
+) -> Result<String, String> {
+    if let Some(specs) = grid_import_specs(world, grid) {
+        return import_gpx_on_grid(world, file, dir, ride, opts, &specs);
+    }
+    let rule = opts.rule;
     let cur = world.resource::<CurrentRide>();
     let w = cur.world.as_ref().ok_or(
         "no world package loaded: GPX routes are matched onto its roads (ride.switch --world PKG first)",
@@ -1284,6 +1351,62 @@ pub fn import_gpx(
     let spec = w.spec.clone();
     let mut out = format!("{}\nsaved as {}", report.summary(), path.display());
     if ride {
+        let choice = RideChoice::World {
+            world: spec,
+            mode: WorldMode::Route(path.display().to_string()),
+        };
+        out.push('\n');
+        out.push_str(&begin_switch(world, choice)?);
+    } else {
+        refresh_catalog(world);
+    }
+    Ok(out)
+}
+
+/// The grid side of [`import_gpx_with`]: matched onto the first of
+/// `specs` that holds the track, saved as `NAME.ocw-graph-route` with
+/// `NAME.source.gpx` (the stripped GPX) beside it.
+fn import_gpx_on_grid(
+    world: &mut World,
+    file: &Path,
+    dir: &Path,
+    ride: bool,
+    opts: &ocw_world::gpx_import::ImportOptions,
+    specs: &[String],
+) -> Result<String, String> {
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut opts = opts.clone();
+    if opts.name.is_none() && ocw_world::gpx::Gpx::parse(&text).is_ok_and(|g| g.name.is_none()) {
+        opts.name = file.file_stem().map(|s| s.to_string_lossy().into_owned());
+    }
+    let args = world.resource::<Args>().clone();
+    let mut shown = 0usize;
+    let (got, spec) =
+        crate::world_stream::import_gpx_on_grids(&args, specs, &text, &opts, &mut |b| {
+            if b.done == b.wanted.len() || b.done >= shown + 4 {
+                shown = b.done;
+                info!("{}", b.line());
+            }
+        })
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = catalog::route_file_name(dir, &got.import.name);
+    let gpx_path = path.with_extension("source.gpx");
+    let gpx_name = gpx_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::fs::write(&gpx_path, &got.import.kept_gpx)
+        .map_err(|e| format!("{}: {e}", gpx_path.display()))?;
+    std::fs::write(&path, got.route_file_text(&gpx_name, opts.trim_near_home))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut out = format!(
+        "{}\nsaved as {} (the GPX kept beside it as {gpx_name})",
+        got.summary(),
+        path.display()
+    );
+    if ride {
+        // The grid it was matched on (the one ridden now as it was given).
         let choice = RideChoice::World {
             world: spec,
             mode: WorldMode::Route(path.display().to_string()),
@@ -1346,7 +1469,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("ride.import-gpx")
-            .about("Match a GPX file onto the roads of the loaded world package and save it as your route (Navi -> Routes)")
+            .about("Match a GPX file onto the roads of the world ridden (a package, or a streamed grid: only the map blocks it crosses) and save it as your route (Navi -> Routes)")
             .arg(
                 Arg::new("file")
                     .required(true)
@@ -1369,16 +1492,47 @@ fn register_commands(app: &mut App) {
                     .long("offroad-away")
                     .value_parser(value_parser!(f64))
                     .help("How far from every road such a stretch must be, m (default: route.offroad_away_m)"),
+            )
+            .arg(
+                Arg::new("grid")
+                    .long("grid")
+                    .help("Match it onto this streamed grid world (root.json / grid.json / grid/latest with #ZONE; default: the grid ridden now, else the grids kept here)"),
+            )
+            .arg(
+                Arg::new("name")
+                    .long("name")
+                    .help("The route's name (default: the GPX track's)"),
+            )
+            .arg(
+                Arg::new("no-trim")
+                    .long("no-trim")
+                    .action(ArgAction::SetTrue)
+                    .help("Keep the ends near home (default: an end on a residential street loses up to 500 m)"),
+            )
+            .arg(
+                Arg::new("into")
+                    .long("into")
+                    .value_parser(value_parser!(PathBuf))
+                    .help("Save into this folder (default: your routes folder)"),
             ),
         |world, m| {
             let file = m.get_one::<PathBuf>("file").expect("required").clone();
-            let dir = routes_dir().ok_or("no data directory for routes")?;
+            let dir = match m.get_one::<PathBuf>("into") {
+                Some(d) => d.clone(),
+                None => routes_dir().ok_or("no data directory for routes")?,
+            };
             let set = import_rule(world);
             let rule = ocw_world::OffRoadRule::new(
                 m.get_one::<f64>("offroad-min").copied().unwrap_or(set.min_m),
                 m.get_one::<f64>("offroad-away").copied().unwrap_or(set.away_m),
             );
-            import_gpx(world, &file, &dir, m.get_flag("ride"), rule)
+            let opts = ocw_world::gpx_import::ImportOptions {
+                name: m.get_one::<String>("name").cloned(),
+                rule,
+                trim_near_home: !m.get_flag("no-trim"),
+            };
+            let grid = m.get_one::<String>("grid").cloned();
+            import_gpx_with(world, &file, &dir, m.get_flag("ride"), &opts, grid)
         },
     ));
 }
@@ -4025,5 +4179,197 @@ mod tests {
         assert_eq!(n, 2, "the recovered and the kept ride");
         drop(app);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A made-up GPX along the made-up Liechtenstein strip's road (spec
+    /// 2.7 *GPX routes for hosted rides*) from `a_km` to `b_km`, with the
+    /// times and heart rate a watch writes.
+    fn strip_gpx(name: &str, a_km: f64, b_km: f64) -> String {
+        let frame = ocw_worldstore::stream::made_up::frame();
+        let n = ((b_km - a_km) * 50.0).ceil() as usize;
+        let mut s = format!(
+            "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"Made-up watch\"><trk><name>{name}</name><trkseg>\n"
+        );
+        for i in 0..=n {
+            let x = (a_km + (b_km - a_km) * i as f64 / n as f64) * 1000.0;
+            let (lat, lon) = frame.unproject([x, ocw_worldstore::stream::made_up::ROAD_Z + 2.0]);
+            s.push_str(&format!(
+                "<trkpt lat=\"{lat:.7}\" lon=\"{lon:.7}\"><ele>{:.1}</ele><time>2026-12-15T09:{:02}:{:02}Z</time><extensions><hr>138</hr></extensions></trkpt>\n",
+                420.0 + x * 0.01,
+                (i / 60) % 60,
+                i % 60
+            ));
+        }
+        s.push_str("</trkseg></trk></gpx>\n");
+        s
+    }
+
+    /// Spec 2.7 *GPX routes for hosted rides*, stage 1, at the app layer:
+    /// riding a streamed grid world (the made-up Liechtenstein strip, four
+    /// graph blocks), `ride.import-gpx` matches a GPX across three of them
+    /// onto only those blocks, cuts what leaves the world, saves the route
+    /// with the stripped GPX beside it (no times, no heart rate) and the
+    /// world version it was matched on; `--ride` rides it on the grid.
+    #[test]
+    fn gpx_import_on_a_streamed_grid_world_in_the_app() {
+        use ocw_worldstore::stream::made_up;
+        let (mut app, rides) = app("gpx-grid");
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let (index, zone) = made_up::write_grid(&rides.join("grid"), "2026.12.15", 4000.0, 100);
+        assert_eq!(zone.blocks.len(), 4);
+        let spec = format!("{}#32N", index.display());
+        let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        run(
+            &mut app,
+            &format!("ride.switch --world \"{spec}\" --free-ride"),
+        );
+        assert!(
+            update_until(&mut app, |w| w
+                .get_resource::<crate::worlds::WorldInfo>()
+                .is_some_and(|i| i.grid.is_some())
+                && client(w).rider_id().is_some()),
+            "{}",
+            log_of(&app)
+        );
+        let file = rides.join("bea-strip.gpx");
+        std::fs::write(&file, strip_gpx("Bea's strip ride", 4.0, 40.0)).unwrap();
+        let dir = rides.join("routes");
+        let log = run(
+            &mut app,
+            &format!(
+                "ride.import-gpx \"{}\" --into \"{}\"",
+                file.display(),
+                dir.display()
+            ),
+        );
+        assert!(log.contains("3 of 4 map blocks fetched"), "{log}");
+        assert!(log.contains("Bea's strip ride: 36.0"), "{log}");
+        assert!(log.contains("m climbing, 100 % on the roads"), "{log}");
+        let route = dir.join("Bea_s_strip_ride.ocw-graph-route");
+        let kept = dir.join("Bea_s_strip_ride.source.gpx");
+        assert!(log.contains("Bea_s_strip_ride.source.gpx"), "{log}");
+        let text = std::fs::read_to_string(&route).unwrap();
+        let o = ocw_world::gpx_import::RouteOrigin::read(&text).unwrap();
+        assert_eq!(o.version, "2026.12.15");
+        assert_eq!(o.world, "grid/32n/liechtenstein-made-up-strip");
+        let gpx = std::fs::read_to_string(&kept).unwrap();
+        assert!(!gpx.contains("<time>") && !gpx.contains("hr>") && !gpx.contains("watch"));
+        // Read as a route of this world (the package line: the zone's name).
+        let scan = catalog::scan_user_routes(
+            &[(dir.clone(), catalog::RouteSource::DataDir)],
+            made_up::NAME,
+            None,
+        );
+        assert_eq!(scan.routes.len(), 1, "{scan:?}");
+        // Leaving the world: cut where it leaves, the report says where.
+        let far = rides.join("ada-far.gpx");
+        std::fs::write(&far, strip_gpx("Ada's long way east", 40.0, 70.0)).unwrap();
+        let log = run(
+            &mut app,
+            &format!(
+                "ride.import-gpx \"{}\" --into \"{}\"",
+                far.display(),
+                dir.display()
+            ),
+        );
+        assert!(
+            log.contains("leaves this world after 10.0 km near Madeupberg; the last 20 km are cut"),
+            "{log}"
+        );
+        // --ride: the route is ridden on the grid.
+        let log = run(
+            &mut app,
+            &format!(
+                "ride.import-gpx \"{}\" --into \"{}\" --name \"Bea's ridden strip\" --ride",
+                file.display(),
+                rides.join("routes-ride").display()
+            ),
+        );
+        assert!(log.contains("route Bea_s_ridden_strip"), "{log}");
+        assert!(
+            update_until(&mut app, |w| {
+                w.resource::<Loading>().0.is_none()
+                    && client(w).rider_id().is_some()
+                    && w.resource::<CurrentRide>()
+                        .choice
+                        .to_line()
+                        .contains("Bea_s_ridden_strip.ocw-graph-route")
+            }),
+            "{}",
+            log_of(&app)
+        );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// Spec 2.7 G6 (a) in the route catalog: a route imported on a grid's
+    /// version is matched again from its kept GPX when the world now loaded
+    /// is a new version whose road was rebuilt, its file rewritten with the
+    /// new version; the same version leaves it untouched.
+    #[test]
+    fn the_route_catalog_matches_an_imported_route_again_on_a_new_version() {
+        use ocw_worldstore::stream::made_up;
+        let tmp = std::env::temp_dir().join(format!("ocw-gpx-rematch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let (index, _) = made_up::write_grid(&tmp.join("grid"), "2026.12.15", 4000.0, 100);
+        let (got, _) = crate::world_stream::import_gpx_on_grids(
+            &Args::parse_from([
+                "ocw-desktop",
+                "--world-cache",
+                tmp.join("cache").to_str().unwrap(),
+            ]),
+            &[format!("{}#32N", index.display())],
+            &strip_gpx("Ada's rebuilt road", 5.0, 21.0),
+            &Default::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        let dir = tmp.join("routes");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ada.source.gpx"), &got.import.kept_gpx).unwrap();
+        let route = dir.join("ada.ocw-graph-route");
+        std::fs::write(&route, got.route_file_text("ada.source.gpx", true)).unwrap();
+        let dirs = [(dir.clone(), catalog::RouteSource::DataDir)];
+        let proj = ocw_world::geo::Projection::Utm(made_up::frame());
+        // The same version: untouched.
+        let old_net = ocw_world::RoadNetwork::new(made_up::package(4000.0, 100).graph.unwrap());
+        let before = std::fs::read_to_string(&route).unwrap();
+        let same = catalog::Rematch {
+            version: Some("2026.12.15"),
+            projection: proj,
+        };
+        let scan =
+            catalog::scan_user_routes_with(&dirs, made_up::NAME, Some(&old_net), Some(&same));
+        assert_eq!(scan.routes.len(), 1, "{scan:?}");
+        assert_eq!(std::fs::read_to_string(&route).unwrap(), before);
+        // The new version (the road rebuilt, other edge ids): matched again.
+        let new_net = ocw_world::RoadNetwork::new(made_up::package(3000.0, 9000).graph.unwrap());
+        let newer = catalog::Rematch {
+            version: Some("2026.12.20"),
+            projection: proj,
+        };
+        let scan =
+            catalog::scan_user_routes_with(&dirs, made_up::NAME, Some(&new_net), Some(&newer));
+        assert_eq!(scan.routes.len(), 1, "{scan:?}");
+        assert!(scan.skipped.is_empty(), "{scan:?}");
+        assert!(
+            (scan.routes[0].length_m - 16_000.0).abs() < 150.0,
+            "{scan:?}"
+        );
+        let text = std::fs::read_to_string(&route).unwrap();
+        let o = ocw_world::gpx_import::RouteOrigin::read(&text).unwrap();
+        assert_eq!(
+            (o.version.as_str(), o.fingerprint),
+            ("2026.12.20", new_net.fingerprint())
+        );
+        let plan = setup::read_graph_route(&route, &new_net, made_up::NAME).unwrap();
+        assert!((plan.length_m() - 16_000.0).abs() < 150.0);
+        // Without its GPX it cannot be matched again: skipped with a note.
+        std::fs::write(&route, before).unwrap();
+        std::fs::remove_file(dir.join("ada.source.gpx")).unwrap();
+        let scan =
+            catalog::scan_user_routes_with(&dirs, made_up::NAME, Some(&new_net), Some(&newer));
+        assert!(scan.routes.is_empty());
+        assert!(scan.skipped[0].why.contains("cannot be read"), "{scan:?}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

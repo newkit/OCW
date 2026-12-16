@@ -222,6 +222,47 @@ pub fn grid_root_routes(
     )
 }
 
+/// Imports the GPX text `gpx_text` onto the grid worlds `specs` (spec 2.7
+/// *GPX routes for hosted rides*: only the graph blocks the track crosses
+/// are fetched, kept in the stream cache like a ride's): the first spec
+/// that holds the track (the current grid first). Returns the import and
+/// the spec of the grid it was matched on. Blocking (a few blocks from a
+/// files site).
+pub fn import_gpx_on_grids(
+    args: &crate::Args,
+    specs: &[String],
+    gpx_text: &str,
+    opts: &ocw_world::gpx_import::ImportOptions,
+    on_block: &mut dyn FnMut(&ocw_worldstore::stream::grid::BlockProgress),
+) -> Result<(ocw_worldstore::stream::grid::gpx::GridGpxImport, String), String> {
+    use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
+    use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
+    let opts_l = crate::worlds::load_options(args)?;
+    let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
+    // A files site this app may not fetch worlds from is left out.
+    let specs: Vec<String> = specs
+        .iter()
+        .filter(|s| !is_url(s) || hosts.check(s).is_ok())
+        .cloned()
+        .collect();
+    let root = opts_l.cache.root().to_path_buf();
+    let http = specs
+        .iter()
+        .any(|s| is_url(s))
+        .then(|| ocw_worldstore::stream::file::HttpOpen {
+            trust: opts_l.trust.clone(),
+            now_unix_s: opts_l.now_unix_s,
+            cache_dir: root.join(STREAM_DIR),
+            cache_budget: budget_of_gb(args.world_cache_gb as i64),
+            pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
+            http: HttpRangeFetch::new(HttpConfig {
+                hosts,
+                ..HttpConfig::default()
+            }),
+        });
+    ocw_worldstore::stream::file::import_gpx_grid(&specs, &opts_l, http, gpx_text, opts, on_block)
+}
+
 /// Opens the package at `url` on a files site (spec 4.7.4 S-2).
 pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> {
     use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};

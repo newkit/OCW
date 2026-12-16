@@ -76,10 +76,36 @@ pub fn route_dirs(
 /// world, e.g. a sibling package in the same folder); an unreadable or
 /// broken file, or one whose roads `net` does not have, is skipped with a
 /// note. A folder listed twice (the same path) is read once.
+#[cfg(test)]
 pub fn scan_user_routes(
     dirs: &[(PathBuf, RouteSource)],
     package: &str,
     net: Option<&ocw_world::RoadNetwork>,
+) -> RouteScan {
+    scan_user_routes_with(dirs, package, net, None)
+}
+
+/// The world a route imported from a GPX is matched again on when it was
+/// made on another version of it (spec 2.7 *GPX routes for hosted rides*,
+/// G6 (a)): the version now loaded (a grid's; `None` for a package: only
+/// the graph fingerprint is compared) and the world's projection.
+#[derive(Debug, Clone, Copy)]
+pub struct Rematch<'a> {
+    pub version: Option<&'a str>,
+    pub projection: ocw_world::geo::Projection,
+}
+
+/// The route files in `dirs` made for the package `package`, as
+/// `scan_user_routes` (tests) describes; with `rematch` a route imported
+/// from a GPX whose world has a new version (its graph fingerprint or grid version differs,
+/// [`ocw_world::gpx_import::RouteOrigin::needs_rematch`]) is matched again
+/// from the GPX kept beside it onto `net` and its file rewritten; a route
+/// that cannot be matched again is skipped with a note.
+pub fn scan_user_routes_with(
+    dirs: &[(PathBuf, RouteSource)],
+    package: &str,
+    net: Option<&ocw_world::RoadNetwork>,
+    rematch: Option<&Rematch>,
 ) -> RouteScan {
     let same = |a: &str, b: &str| a.replace('_', " ").trim() == b.replace('_', " ").trim();
     let mut scan = RouteScan::default();
@@ -99,7 +125,7 @@ pub fn scan_user_routes(
             .collect();
         files.sort();
         for p in files {
-            let why = match read_user_route(&p, package, net, &same) {
+            let why = match read_user_route(&p, package, net, rematch, &same) {
                 Ok(Some(route)) => {
                     scan.routes.push(UserRoute {
                         length_m: super::setup::graph_route_length_m(&route),
@@ -127,16 +153,64 @@ fn read_user_route(
     p: &Path,
     package: &str,
     net: Option<&ocw_world::RoadNetwork>,
+    rematch: Option<&Rematch>,
     same: &dyn Fn(&str, &str) -> bool,
 ) -> Result<Option<ocw_world::GraphRoute>, String> {
+    use ocw_world::gpx_import::{RouteOrigin, WorldView};
     let bytes = std::fs::read(p).map_err(|e| format!("cannot be read: {e}"))?;
     let text = String::from_utf8_lossy(&bytes);
-    let (route, made_for) =
+    let (mut route, made_for) =
         ocw_world::GraphRoute::parse(&text).map_err(|e| format!("not a route: {e}"))?;
     if let Some((name, _)) = &made_for
         && !same(name, package)
     {
         return Ok(None);
+    }
+    // G6: made on another version of this world – matched again from the
+    // GPX kept beside it.
+    if let (Some(rm), Some(net)) = (rematch, net)
+        && let Some(origin) = RouteOrigin::read(&text)
+        && origin.needs_rematch(rm.version, net.fingerprint())
+    {
+        let gpx_path = p.with_file_name(&origin.gpx_file);
+        let gpx = std::fs::read_to_string(&gpx_path).map_err(|e| {
+            format!(
+                "made on another version of this world; its GPX {} cannot be read: {e}",
+                gpx_path.display()
+            )
+        })?;
+        let inside = |_: f64, _: f64| true;
+        let view = WorldView {
+            net,
+            projection: rm.projection,
+            package: Some((package, net.fingerprint())),
+            inside: &inside,
+            places: &[],
+            residential_area: None,
+        };
+        let (new_text, _) = ocw_world::gpx_import::rematch(
+            &gpx,
+            &origin,
+            route.off_road,
+            &view,
+            rm.version.unwrap_or_default(),
+        )
+        .map_err(|e| {
+            format!(
+                "made on another version of this world; matching it again from {} failed: {e}",
+                origin.gpx_file
+            )
+        })?;
+        std::fs::write(p, &new_text).map_err(|e| format!("cannot be written: {e}"))?;
+        eprintln!(
+            "route file {}: matched again from {} on this world's version {}",
+            p.display(),
+            origin.gpx_file,
+            rm.version.unwrap_or("now loaded")
+        );
+        route = ocw_world::GraphRoute::parse(&new_text)
+            .map_err(|e| format!("not a route: {e}"))?
+            .0;
     }
     if let Some(net) = net {
         route
