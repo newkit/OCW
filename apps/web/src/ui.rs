@@ -1473,10 +1473,13 @@ mod tests {
             let mut step = |app: &mut App, at: Vec2, wheel: f32| {
                 let raw = at.as_dvec2() * 1.25;
                 let sf = f64::from(cap.unwrap_or(1.25));
+                // bevy_winit's delta needs the window's last position,
+                // which it has only inside the physical size.
+                let inside = |p: DVec2| p.x < f64::from(physical.x) && p.y < f64::from(physical.y);
                 let e = CursorMoved {
                     window: win,
                     position: (raw / sf).as_vec2(),
-                    delta: Some(((raw - last) / sf).as_vec2()),
+                    delta: inside(last).then(|| ((raw - last) / sf).as_vec2()),
                 };
                 last = raw;
                 app.world_mut()

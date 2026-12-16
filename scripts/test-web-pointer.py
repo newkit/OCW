@@ -189,8 +189,11 @@ def main():
             end = time.time() + timeout
             m = menu()
             while time.time() < end:
-                rows = m.get("rows") or []
-                if pred(m) and (not m.get("open") or (rows and all(rows) and len(rows) == len(m.get("items") or []))):
+                rows, items = m.get("rows") or [], m.get("items") or []
+                # Every row and every value row's two arrows laid out.
+                values = sum(1 for t in items if ":  < " in t and t.rstrip().endswith(">"))
+                if pred(m) and (not m.get("open") or (rows and all(rows) and len(rows) == len(items)
+                                                      and len(m.get("arrows") or []) >= 2 * values)):
                     return m
                 pg.wait_for_timeout(100)
                 m = menu()
@@ -201,15 +204,28 @@ def main():
             pg.wait_for_timeout(300)
 
         def orbit():
+            """camera.where's answer: a new line of the page's log (an
+            older answer may still be the last one there)."""
+            pat = r"camera orbit yaw (-?\d+), pitch (-?\d+), distance ([\d.]+)"
+            before = len(log)
             console("camera.where")
-            for _ in range(20):
-                st = json.loads(pg.evaluate("window.ocw.consoleState()") or "{}")
-                for ln in reversed(st.get("log", [])):
-                    m = re.search(r"camera orbit yaw (-?\d+), pitch (-?\d+), distance ([\d.]+)", ln)
+            for _ in range(40):
+                for ln in reversed(log[before:]):
+                    m = re.search(pat, ln)
                     if m:
                         return float(m.group(1)), float(m.group(2)), float(m.group(3))
                 pg.wait_for_timeout(100)
             return None
+
+        def focused_becomes(i, tries=12):
+            """The menu's focus once it is `i` (or after ~2 s)."""
+            f = menu().get("focused")
+            for _ in range(tries):
+                if f == i:
+                    break
+                pg.wait_for_timeout(150)
+                f = menu().get("focused")
+            return f
 
         def centre(r):
             return r[0] + r[2] / 2, r[1] + r[3] / 2
@@ -242,10 +258,10 @@ def main():
         turned = None if not o0 or not o1 else abs((o1[0] - o0[0] + 180) % 360 - 180)
         check(f"{tag}: a mouse drag turns the camera", turned is not None and turned > 10, (o0, o1))
         pg.mouse.move(vw * 0.5, vh * 0.5)
-        for _ in range(4):
+        for _ in range(6):
             pg.mouse.wheel(0, 240)
-            pg.wait_for_timeout(80)
-        pg.wait_for_timeout(500)
+            pg.wait_for_timeout(150)
+        pg.wait_for_timeout(600)
         o2 = orbit()
         shot("camera-wheel")
         check(f"{tag}: the wheel changes the camera's distance",
@@ -262,10 +278,9 @@ def main():
         for i, r in enumerate(rows):
             if not r or not items[i].strip():
                 continue
-            pg.mouse.move(*centre(r))
+            pg.mouse.move(*centre(r), steps=4)
             pg.wait_for_timeout(250)
-            mm = menu()
-            hovered.append((i, mm.get("focused")))
+            hovered.append((i, focused_becomes(i)))
             # What the rider sees: the lit row's colour under the pointer
             # (a pixel of the page, not the app's own boxes).
             x, y = r[0] + 6, r[1] + r[3] / 2
@@ -287,7 +302,7 @@ def main():
         check(f"{tag}: the menu's row boxes are inside the page ({vw} x {vh} CSS px)", not outside, outside)
         si = next((i for i, t in enumerate(items) if t.strip().startswith("Settings")), None)
         if si is not None and si < len(rows) and rows[si]:
-            pg.mouse.move(*centre(rows[si]))
+            pg.mouse.move(*centre(rows[si]), steps=4)
             pg.wait_for_timeout(200)
             shot("menu-hover-settings")
             pg.mouse.click(*centre(rows[si]))
@@ -298,10 +313,10 @@ def main():
             items, rows = m.get("items") or [], m.get("rows") or []
             low = max((i for i, r in enumerate(rows) if r), key=lambda i: rows[i][1], default=None)
             if low is not None:
-                pg.mouse.move(*centre(rows[low]))
+                pg.mouse.move(*centre(rows[low]), steps=4)
                 pg.wait_for_timeout(250)
                 check(f"{tag}: the bottom row ({items[low].strip()[:30]}) takes the focus",
-                      menu().get("focused") == low, (low, menu().get("focused")))
+                      focused_becomes(low) == low, (low, menu().get("focused")))
             # Into the first sub-page with value rows: its › and ‹ arrows.
             arrows_ok = None
             for i, t in enumerate(items):
@@ -365,9 +380,9 @@ def main():
         for i, r in enumerate(rows):
             if not r or not items[i].strip():
                 continue
-            pg.mouse.move(*centre(r))
+            pg.mouse.move(*centre(r), steps=4)
             pg.wait_for_timeout(250)
-            hovered.append((i, menu().get("focused")))
+            hovered.append((i, focused_becomes(i)))
         bad = [(i, f) for i, f in hovered if f != i]
         check(f"{tag}: unfocused: each main-menu row takes the focus under the mouse",
               hovered and not bad, bad or hovered)
@@ -381,10 +396,10 @@ def main():
         pg.evaluate(blur)
         o0 = orbit()
         pg.mouse.move(vw * 0.5, vh * 0.5)
-        for _ in range(4):
+        for _ in range(6):
             pg.mouse.wheel(0, 240)
-            pg.wait_for_timeout(80)
-        pg.wait_for_timeout(500)
+            pg.wait_for_timeout(150)
+        pg.wait_for_timeout(600)
         o1 = orbit()
         check(f"{tag}: unfocused: the wheel changes the camera's distance",
               o0 is not None and o1 is not None and abs(o1[2] - o0[2]) > 0.3, (o0, o1))

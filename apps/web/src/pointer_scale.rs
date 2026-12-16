@@ -113,7 +113,9 @@ pub struct PointerScalePlugin;
 
 impl Plugin for PointerScalePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RawCursor>()
+        app.add_message::<CursorMoved>()
+            .add_message::<bevy::window::CursorLeft>()
+            .init_resource::<RawCursor>()
             .init_resource::<CanvasCss>()
             .init_resource::<PointerFactor>()
             .add_systems(
@@ -142,8 +144,21 @@ pub fn motion_from_cursor(
     mut cursors: MessageReader<CursorMoved>,
     motion: Option<ResMut<AccumulatedMouseMotion>>,
     k: Res<PointerFactor>,
+    mut left: MessageReader<bevy::window::CursorLeft>,
+    mut last: Local<Option<Vec2>>,
 ) {
-    let sum: Vec2 = cursors.read().filter_map(|c| c.delta).sum();
+    if left.read().count() > 0 {
+        *last = None;
+    }
+    // From the positions (bevy_winit's own delta is none where winit's
+    // position lies past a canvas smaller than the device's pixels).
+    let mut sum = Vec2::ZERO;
+    for c in cursors.read() {
+        if let Some(l) = *last {
+            sum += c.position - l;
+        }
+        *last = Some(c.position);
+    }
     let Some(mut motion) = motion else { return };
     if motion.delta != Vec2::ZERO || sum == Vec2::ZERO {
         return;
