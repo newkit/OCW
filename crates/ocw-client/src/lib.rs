@@ -32,6 +32,8 @@
 //!   where a photo is taken, the person or drone and the flash.
 //! - [`globe`]: the region picker's globe (spec 4.7.4 R-3), and
 //!   [`region_selection`]: what it shares with the region page's dropdowns.
+//! - [`room_wait`]: waiting for a hosted ride's room (spec 6.2): the card,
+//!   its countdown on the server's clock, the polls and the end states.
 //! - [`world_trust`]: following the host to a world signed by a user key
 //!   (spec §4.7 *User keys*): load, ask (the trust dialog) or leave.
 //!
@@ -76,6 +78,7 @@ pub mod profile;
 pub mod public;
 pub mod quality;
 pub mod reconnect;
+pub mod room_wait;
 // The region picker's selection, shared with the globe (spec 4.7.4 R-2).
 pub mod recording;
 pub mod ride_gpx;

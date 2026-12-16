@@ -1,0 +1,848 @@
+{
+  "about": "Cases shared by ocw_client::room_wait (Rust) and apps/web/web/ocw-room-wait.js (the page). 'in': an HTTP answer (status, body) or a fetch error, the client's clocks (ms), the zone offset (min east) and the jitter; 'out': the server time, the card and the poll delay. Bless with OCW_BLESS_ROOM_WAIT=1 cargo test -p ocw-client room_wait.",
+  "cases": [
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797525900000, \"starts_at\": 1797526800000, \"waiting\": 3}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "far: tomorrow evening",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens tomorrow at 17:45",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Add to calendar",
+              "url": "https://ocw.example/rides/ride-7.ics"
+            },
+            {
+              "label": "The ride's page (e-mail reminder)",
+              "url": "/rides/ride-7"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "The countdown starts an hour before the room opens (tomorrow at 16:45); this page then joins the ride by itself when the room opens. Keep it open, or come back then.",
+          "phase": "far",
+          "small": "Start 18:00",
+          "waiting": ""
+        },
+        "poll_ms": 81907300,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797872400000, \"starts_at\": 1797873300000, \"waiting\": 3}",
+        "client_now": 1797440400000,
+        "jitter": 0.9,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": -300
+      },
+      "name": "far: in five days, other zone",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens on Monday 21 December at 12:00",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Add to calendar",
+              "url": "https://ocw.example/rides/ride-7.ics"
+            },
+            {
+              "label": "The ride's page (e-mail reminder)",
+              "url": "/rides/ride-7"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "The countdown starts an hour before the room opens (on Monday 21 December at 11:00); this page then joins the ride by itself when the room opens. Keep it open, or come back then.",
+          "phase": "far",
+          "small": "Start 12:15",
+          "waiting": ""
+        },
+        "poll_ms": 428426800,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1828976400000, \"starts_at\": 1828977300000, \"waiting\": 3}",
+        "client_now": 1797440400000,
+        "jitter": 0.0,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "far: next year",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens on Thursday 16 December 2027 at 18:00",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Add to calendar",
+              "url": "https://ocw.example/rides/ride-7.ics"
+            },
+            {
+              "label": "The ride's page (e-mail reminder)",
+              "url": "/rides/ride-7"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "The countdown starts an hour before the room opens (on Thursday 16 December 2027 at 17:00); this page then joins the ride by itself when the room opens. Keep it open, or come back then.",
+          "phase": "far",
+          "small": "Start 18:15",
+          "waiting": ""
+        },
+        "poll_ms": 31532399800,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797441154000, \"starts_at\": 1797442054000, \"waiting\": 3}",
+        "client_now": 1797429601000,
+        "jitter": 0.25,
+        "received": 1797429600000,
+        "room": "ride-7",
+        "sent": 1797429599600,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: 12:34 with the client clock 3 h behind",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens in 12:33",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 18:27 · in 27:33",
+          "waiting": "3 riders waiting"
+        },
+        "poll_ms": 28500,
+        "server_now": 1797440401200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797444000000, \"starts_at\": 1797444900000, \"waiting\": 1}",
+        "client_now": 1797440400000,
+        "jitter": 0.5,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: an hour exactly, one rider",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens in 1:00:00",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 19:15 · in 1:15:00",
+          "waiting": "1 rider waiting"
+        },
+        "poll_ms": 30000,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440470000, \"starts_at\": 1797441370000, \"waiting\": 3}",
+        "client_now": 1797440400000,
+        "jitter": 0.99,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: 70 s, capped at the last minute",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens in 1:10",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 18:16 · in 16:10",
+          "waiting": "3 riders waiting"
+        },
+        "poll_ms": 9800,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440445000, \"starts_at\": 1797441345000, \"waiting\": 17}",
+        "client_now": 1797440400000,
+        "jitter": 0.9,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: last minute",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opens in 0:45",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 18:15 · in 15:45",
+          "waiting": "17 riders waiting"
+        },
+        "poll_ms": 2400,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440370000, \"starts_at\": 1797441270000, \"waiting\": 3}",
+        "client_now": 1797440400000,
+        "jitter": 0.1,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: opening late",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opening …",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 18:14 · in 14:30",
+          "waiting": "3 riders waiting"
+        },
+        "poll_ms": 1600,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"Feldberg evening ride\", \"world\": \"Black Forest north\", \"route\": \"Feldberg loop\", \"km\": 42.04, \"climb_m\": 849.6, \"kind\": \"group ride\", \"calendar\": \"https://ocw.example/rides/ride-7.ics\", \"page\": \"/rides/ride-7\", \"now\": 1797440400000, \"opens_at\": 1797440100000, \"starts_at\": 1797441000000, \"waiting\": 3}",
+        "client_now": 1797440400000,
+        "jitter": 0.6,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: still planned 5 min late",
+      "out": {
+        "card": {
+          "about": "Group ride · Black Forest north · Feldberg loop · 42 km · 850 m climb",
+          "big": "Room opening …",
+          "heading": "Feldberg evening ride",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 18:10 · in 10:00",
+          "waiting": "3 riders waiting"
+        },
+        "poll_ms": 10200,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"now\": 1797440400000}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "live: planned without times",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "The room is not open yet",
+          "heading": "ride-7",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": 28500,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"webtransport\":\"https://ocw.example:44433\"}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 200,
+        "tz_min": 60
+      },
+      "name": "open: 200",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "The room is open – joining …",
+          "links": [],
+          "note": "",
+          "phase": "joining",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400000
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"ended\", \"now\": 1797440400000, \"ended_at\": 1797440100000, \"title\": \"Feldberg evening ride\", \"results\": \"https://ocw.example/rides/ride-7/results\"}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "ended today with results",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "Feldberg evening ride ended at 17:55",
+          "links": [
+            {
+              "label": "Results",
+              "url": "https://ocw.example/rides/ride-7/results"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "",
+          "phase": "ended",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"ended\", \"now\": 1797440400000, \"ends_at\": 1797357300000}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "ended yesterday, no results",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "ride-7 ended yesterday at 18:55",
+          "links": [
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "",
+          "phase": "ended",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"ended\", \"now\": 1797440400000, \"ended_at\": 1796576400000}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "ended long ago",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "ride-7 ended on Sunday 6 December at 18:00",
+          "links": [
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "",
+          "phase": "ended",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"cancelled\", \"now\": 1797440400000, \"reason\": \"storm warning\", \"page\": \"/rides/ride-7\", \"world\": \"Tenerife\"}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "cancelled with reason",
+      "out": {
+        "card": {
+          "about": "Tenerife",
+          "big": "",
+          "heading": "ride-7 was cancelled",
+          "links": [
+            {
+              "label": "The ride's page",
+              "url": "/rides/ride-7"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "storm warning",
+          "phase": "cancelled",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"failed\", \"now\": 1797440400000, \"reason\": \"the world could not be loaded\"}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "failed with reason",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "ride-7 did not open: the world could not be loaded",
+          "links": [
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "",
+          "phase": "failed",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"unknown\", \"now\": 1797440400000}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "unknown",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "There is no ride “ride-7”",
+          "links": [
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "Check the link, or pick a ride from the list.",
+          "phase": "unknown",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "no such room",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "old server: no such room",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "The ride “ride-7” is not open on the server (any more).",
+          "links": [
+            {
+              "label": "Try again",
+              "url": ""
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "",
+          "phase": "unknown",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400000
+      }
+    },
+    {
+      "in": {
+        "body": "<html><body>Not Found</body></html>",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "old server: an html page",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "The ride “ride-7” is not open on the server (any more).",
+          "links": [
+            {
+              "label": "Try again",
+              "url": ""
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "",
+          "phase": "unknown",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400000
+      }
+    },
+    {
+      "in": {
+        "body": "bad room id",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 400,
+        "tz_min": 60
+      },
+      "name": "400 is the server's answer too",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "The ride “ride-7” is not open on the server (any more).",
+          "links": [
+            {
+              "label": "Try again",
+              "url": ""
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "",
+          "phase": "unknown",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400000
+      }
+    },
+    {
+      "in": {
+        "body": "busy",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride-7",
+        "sent": 1797440399700,
+        "status": 503,
+        "tz_min": 60
+      },
+      "name": "503 cannot be reached",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "The public server cannot be reached right now.",
+          "links": [
+            {
+              "label": "Try again",
+              "url": ""
+            },
+            {
+              "label": "Rides (riding alone works without it)",
+              "url": "./"
+            }
+          ],
+          "note": "HTTP 503",
+          "phase": "unreachable",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400000
+      }
+    },
+    {
+      "in": {
+        "client_now": 1797440400000,
+        "error": "TypeError: Failed to fetch",
+        "jitter": 0.25,
+        "tz_min": 60
+      },
+      "name": "network error",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "The public server cannot be reached right now.",
+          "links": [
+            {
+              "label": "Try again",
+              "url": ""
+            },
+            {
+              "label": "Rides (riding alone works without it)",
+              "url": "./"
+            }
+          ],
+          "note": "TypeError: Failed to fetch",
+          "phase": "unreachable",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400000
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"planned\", \"title\": \"  A\\u0007ride\\u0000 with a very long title with a very long title with a very long title with a very long title with a very long title with a very long title \", \"world\": \"äöü world 🚴\", \"route\": \"Feldberg loop\", \"km\": -3, \"climb_m\": \"high\", \"kind\": \"group ride\", \"calendar\": \"javascript:alert(1)\", \"page\": \"//evil.example/x\", \"now\": 1797440400000, \"opens_at\": 1797441000000, \"starts_at\": 1797441900000, \"waiting\": -1}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "räde 7",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "hostile texts and links",
+      "out": {
+        "card": {
+          "about": "Group ride · äöü world 🚴 · Feldberg loop",
+          "big": "Room opens in 10:00",
+          "heading": "Aride with a very long title with a very long title with a very long title with…",
+          "links": [
+            {
+              "label": "Cancel",
+              "url": "#cancel"
+            },
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "This page joins the ride by itself when the room opens – keep it open.",
+          "phase": "live",
+          "small": "Start 18:25 · in 25:00",
+          "waiting": ""
+        },
+        "poll_ms": 28500,
+        "server_now": 1797440400200
+      }
+    },
+    {
+      "in": {
+        "body": "{\"room\": \"ride-7\", \"state\": \"unknown\"}",
+        "client_now": 1797440400000,
+        "jitter": 0.25,
+        "received": 1797440399900,
+        "room": "ride 7/ä",
+        "sent": 1797440399700,
+        "status": 404,
+        "tz_min": 60
+      },
+      "name": "room id with spaces, unknown",
+      "out": {
+        "card": {
+          "about": "",
+          "big": "",
+          "heading": "There is no ride “ride 7/ä”",
+          "links": [
+            {
+              "label": "Rides",
+              "url": "./"
+            }
+          ],
+          "note": "Check the link, or pick a ride from the list.",
+          "phase": "unknown",
+          "small": "",
+          "waiting": ""
+        },
+        "poll_ms": null,
+        "server_now": 1797440400000
+      }
+    }
+  ]
+}
