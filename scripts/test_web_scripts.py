@@ -439,6 +439,33 @@ class WasmSimd(unittest.TestCase):
             self.assertTrue(site.built_with_simd(d))
 
 
+class PreviewBuildId(unittest.TestCase):
+    """The page log's "page build:" line needs config.json's build: the
+    Makefile passes a build id (fix-site-build-id)."""
+
+    def test_makefile_passes_the_build_id(self):
+        mk = (HERE.parent / "Makefile").read_text()
+        self.assertIn('--build-id "$(PREVIEW_BUILD_ID)"', mk)
+        self.assertRegex(mk, r"PREVIEW_BUILD_ID \?= .*OCW_BUILD_ID.*build-id\.sh.*unknown")
+
+    def test_make_computes_a_nonempty_id(self):
+        for env, want in ((None, "unknown"), ("abc1234", "abc1234")):
+            e = {k: v for k, v in os.environ.items() if k != "OCW_BUILD_ID"}
+            if env:
+                e["OCW_BUILD_ID"] = env
+            out = subprocess.run(["make", "-s", "-f", "-", "-f", str(HERE.parent / "Makefile"), "show"],
+                                 input='show:\n\t@echo "$(PREVIEW_BUILD_ID)"\n', capture_output=True,
+                                 text=True, env=e, cwd=HERE.parent).stdout.split()
+            self.assertTrue(out and out[0], out)
+            if env:
+                self.assertEqual(out[0], want)
+
+    def test_page_config_carries_it(self):
+        site = load("web_preview_site", "web-preview-site.py")
+        cfg = site.page_config({}, None, "abc1234 2026-12-16", [])
+        self.assertEqual(cfg["build"], "abc1234 2026-12-16")
+
+
 class PreviewXrSite(unittest.TestCase):
     """14I Q6 (a): the WebXR build is published under xr/ next to the normal
     preview, which stays byte for byte as it was."""
