@@ -295,8 +295,12 @@ pub struct JoinInfo {
     /// The server's rooms (`rooms[]`, spec 6.2 *Rooms*), each with its
     /// own world and manifest; empty for a server without rooms.
     pub rooms: Vec<RoomInfo>,
-    /// The test route of a server without a world.
+    /// The route the server rides (its name; a test route's of a server
+    /// without a world).
     pub route: Option<String>,
+    /// `route` is only a name (`route_from_server`): the server holds the
+    /// route and sends it in its Welcome – never looked up locally.
+    pub route_from_server: bool,
     pub voice: Option<String>,
     /// The browsers' way in: the WebTransport URL (`https://IPV4:PORT`)
     /// and the current certificate hashes (hex SHA-256), when it names
@@ -335,7 +339,18 @@ impl JoinInfo {
             .filter(|s| s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
         let hex64 =
             |s: &str| s.len() == 64 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-        let route = text("route").filter(|r| linkish(r)).map(str::to_owned);
+        // Any name a person gave the route (spaces, `&`, `#`, umlauts):
+        // %-encoded wherever it goes into a link.
+        let route = text("route")
+            .filter(|r| {
+                !r.is_empty() && r.chars().count() <= 200 && !r.chars().any(char::is_control)
+            })
+            .map(str::to_owned);
+        let route_from_server = route.is_some()
+            && obj
+                .get("route_from_server")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
         let web_url = text("webtransport").filter(|w| {
             w.strip_prefix("https://").is_some_and(|h| {
                 !h.is_empty()
@@ -365,15 +380,23 @@ impl JoinInfo {
                 .and_then(|h| h.as_str())
                 .filter(|h| hex64(h));
             if let (Some(web), Some(hash)) = (web_url, hash) {
-                let mut l = format!("{web}?cert-hash={hash}");
+                // Every value %-encoded once (`JoinLink::parse` decodes
+                // it once): a route "A & B #2" must not split the query or
+                // cut the link at a fragment.
+                let enc = ocw_protocol::join::query_encode;
+                let mut l = format!("{web}?cert-hash={}", enc(hash));
                 if let Some(w) = world {
-                    l.push_str(&format!("&world={w}"));
-                    if let Some(v) = world_version {
-                        l.push_str(&format!("@{v}"));
-                    }
+                    let w = match world_version {
+                        Some(v) => format!("{w}@{v}"),
+                        None => w.to_owned(),
+                    };
+                    l.push_str(&format!("&world={}", enc(&w)));
                 }
                 if let Some(r) = &route {
-                    l.push_str(&format!("&route={r}"));
+                    l.push_str(&format!("&route={}", enc(r)));
+                    if route_from_server {
+                        l.push_str("&route-from-server=1");
+                    }
                 }
                 link = Some(l);
             }
@@ -398,6 +421,7 @@ impl JoinInfo {
                 .map(|a| a.iter().filter_map(RoomInfo::parse).take(100).collect())
                 .unwrap_or_default(),
             route,
+            route_from_server,
             voice: text("voice")
                 .filter(|v| (v.starts_with("wss://") || v.starts_with("ws://")) && linkish(v))
                 .map(str::to_owned),
@@ -829,6 +853,42 @@ mod tests {
         ] {
             assert_eq!(host_of(url), host, "{url}");
         }
+    }
+
+    /// A route name with `&`, `#`, `+`, `%` and umlauts (a hosted ride's
+    /// uploaded GPX, 2026-12-16): %-encoded once in the web join link and
+    /// decoded once by the link parser – the query is not split, the
+    /// fragment not cut, `+` not turned into a space. The server's marker
+    /// that the route is its own rides along.
+    #[test]
+    fn a_route_name_with_query_characters_survives_the_join_link() {
+        let name = "A & B #2 + 50% – Ü";
+        let json = format!(
+            r#"{{"webtransport": "https://203.0.113.7:47801", "cert_hashes": ["{FP}"],
+                "world": "grid/32n", "world_version": 3, "route": "{name}",
+                "route_from_server": true}}"#
+        );
+        let i = JoinInfo::parse(&json).unwrap();
+        assert_eq!(i.route.as_deref(), Some(name));
+        assert!(i.route_from_server);
+        assert!(!i.link.contains(' ') && !i.link.contains('#'), "{}", i.link);
+        let link = ocw_protocol::join::JoinLink::parse(&i.link).unwrap();
+        assert_eq!(link.route.as_deref(), Some(name));
+        assert_eq!(link.world.as_deref(), Some("grid/32n@3"));
+        assert_eq!(link.cert.as_deref(), Some(FP));
+        assert!(link.route_from_server);
+        // The link written again reads the same (encoded once).
+        let again = ocw_protocol::join::JoinLink::parse(&link.to_link()).unwrap();
+        assert_eq!(again, link);
+        // An older server: no marker.
+        let old =
+            JoinInfo::parse(&json.replace(r#""route_from_server": true"#, r#""x": 1"#)).unwrap();
+        assert!(!old.route_from_server);
+        assert!(
+            !ocw_protocol::join::JoinLink::parse(&old.link)
+                .unwrap()
+                .route_from_server
+        );
     }
 
     /// The deploy server's join info as it serves it (2026-11-29: Tenerife,

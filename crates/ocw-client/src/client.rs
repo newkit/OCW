@@ -2810,9 +2810,25 @@ impl ClientCore {
             if let Some(own) = fr.own.take() {
                 fr.own = Some(Arc::new((*own).clone().with_plan(Some(plan.clone()))));
             }
-            fr.plan = Some(plan);
+            fr.plan = Some(plan.clone());
             fr.choice = None;
             fr.served = None;
+            // The HUD and the events name the server's route (a hosted
+            // ride's uploaded GPX: this client had a free ride, "Free
+            // ride" until now).
+            if self.route.name() != plan.name {
+                let v = self.route.points()[0];
+                let route = Route::from_points(
+                    plan.name.clone(),
+                    plan.name.clone(),
+                    vec![v, [v[0] + 1.0, v[1], v[2]]],
+                    false,
+                    5.0,
+                )
+                .expect("two distinct points");
+                self.route = route.with_geo_of(&self.route);
+                self.event = EventClient::new(plan.name.clone());
+            }
             return;
         }
         if ours == theirs {

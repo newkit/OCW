@@ -35,10 +35,38 @@ pub struct PointerScalePlugin;
 
 impl Plugin for PointerScalePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            First,
-            fix_pointer_positions.before(bevy::ecs::message::MessageUpdateSystems),
-        );
+        app.init_resource::<RawCursor>()
+            .add_systems(
+                First,
+                fix_pointer_positions.before(bevy::ecs::message::MessageUpdateSystems),
+            )
+            .add_systems(PostUpdate, restore_raw_cursor);
+    }
+}
+
+/// winit's own cursor position (device px) while the window shows the
+/// fixed one for the frame's readers ([`fix_pointer_positions`]); put back
+/// at the frame's end ([`restore_raw_cursor`]).
+#[derive(Resource, Default)]
+pub struct RawCursor(Option<DVec2>);
+
+/// Puts winit's cursor position back into the window at the end of the
+/// frame (after every reader, before bevy_winit's `changed_windows` in
+/// `Last`): bevy_winit compares the window with its copy from the last
+/// winit event and moves the OS cursor to any other position – which a
+/// browser refuses, so Firefox logged "could not set cursor position: the
+/// requested operation is not supported by Winit" for every mouse move
+/// (about 10 a second; the user's logs of 2026-12-14 and 2026-12-16). The
+/// mouse move itself marks the window changed that frame, so leaving
+/// change detection out of the rewrite was not enough.
+pub fn restore_raw_cursor(
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut raw: ResMut<RawCursor>,
+) {
+    let Some(p) = raw.0.take() else { return };
+    if let Ok(mut w) = windows.single_mut() {
+        w.bypass_change_detection()
+            .set_physical_cursor_position(Some(p));
     }
 }
 
@@ -70,7 +98,7 @@ pub fn fix_pointer_positions(
     touches: Option<ResMut<Messages<TouchInput>>>,
     cursors: Option<ResMut<Messages<CursorMoved>>>,
     events: Option<ResMut<Messages<WindowEvent>>>,
-    mut written: Local<Option<Vec2>>,
+    mut raw: ResMut<RawCursor>,
     mut seen: Local<(
         bevy::ecs::message::MessageCursor<TouchInput>,
         bevy::ecs::message::MessageCursor<CursorMoved>,
@@ -85,20 +113,16 @@ pub fn fix_pointer_positions(
         w.resolution.base_scale_factor(),
     );
     if (k - 1.0).abs() < 1e-4 {
-        *written = None;
         return;
     }
-    // The window's cursor: winit's device pixels, once per move.
-    if let Some(p) = w.physical_cursor_position()
-        && *written != Some(p)
-    {
+    // The window's cursor: winit's device pixels, for this frame's readers
+    // only – [`restore_raw_cursor`] puts winit's back at the frame's end,
+    // so bevy_winit never sees a position to move the OS cursor to.
+    if let Some(p) = w.physical_cursor_position() {
         let fixed = p * k;
-        // Without change detection: winit would move the OS cursor to it,
-        // which a browser refuses – Firefox logged "could not set cursor
-        // position" for every mouse move (the user's log of 2026-12-14).
         w.bypass_change_detection()
             .set_physical_cursor_position(Some(DVec2::new(f64::from(fixed.x), f64::from(fixed.y))));
-        *written = Some(fixed);
+        raw.0 = Some(DVec2::new(f64::from(p.x), f64::from(p.y)));
     }
     if let Some(mut m) = touches {
         rewrite_new(&mut m, &mut seen.0, |t| t.position *= k);
@@ -192,5 +216,60 @@ mod tests {
         app.update();
         let seen = app.world().resource::<Seen>();
         assert_eq!(seen.0.last(), Some(&Vec2::new(100.0, 200.0)));
+    }
+
+    #[derive(Resource, Default)]
+    struct Cursors(Vec<Option<Vec2>>);
+
+    fn read_cursor(w: Query<&Window, With<PrimaryWindow>>, mut seen: ResMut<Cursors>) {
+        seen.0
+            .push(w.single().ok().and_then(Window::physical_cursor_position));
+    }
+
+    /// Firefox, the canvas capped at 1× on a 3× screen, the mouse moving
+    /// (the user's log of 2026-12-16: "could not set cursor position" ten
+    /// times a second): the frame's readers see the cursor in logical px,
+    /// and at the frame's end the window holds winit's own position again –
+    /// what bevy_winit's copy has, so it never tries to move the browser's
+    /// cursor (which winit refuses on the web), in every frame of a move.
+    #[test]
+    fn the_cursor_fix_never_asks_winit_to_move_the_cursor() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<TouchInput>()
+            .add_message::<CursorMoved>()
+            .add_message::<WindowEvent>()
+            .init_resource::<Cursors>()
+            .add_systems(Update, read_cursor)
+            .add_plugins(PointerScalePlugin);
+        let mut window = Window::default();
+        window.resolution.set_scale_factor(3.0);
+        window.resolution.set_scale_factor_override(Some(1.0));
+        let win = app.world_mut().spawn((window, PrimaryWindow)).id();
+        for (i, x) in [300.0, 330.0, 360.0, 360.0].into_iter().enumerate() {
+            // What winit's CursorMoved writes (and bevy_winit copies): the
+            // device px, the window marked changed.
+            let raw = DVec2::new(x, 600.0);
+            app.world_mut()
+                .get_mut::<Window>(win)
+                .unwrap()
+                .set_physical_cursor_position(Some(raw));
+            app.update();
+            let seen = app.world().resource::<Cursors>().0[i].unwrap();
+            assert!(
+                seen.distance(Vec2::new(x as f32 / 3.0, 200.0)) < 0.01,
+                "frame {i}: the readers see logical px, {seen}"
+            );
+            let after = app
+                .world()
+                .get::<Window>(win)
+                .unwrap()
+                .physical_cursor_position();
+            assert_eq!(
+                after,
+                Some(raw.as_vec2()),
+                "frame {i}: bevy_winit's copy and the window agree, no cursor move"
+            );
+        }
     }
 }
