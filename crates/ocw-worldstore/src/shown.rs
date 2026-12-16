@@ -179,8 +179,12 @@ fn is_absolute(n: &str) -> bool {
 }
 
 fn is_url(s: &str) -> bool {
-    s.split_once("://")
-        .is_some_and(|(sch, _)| !sch.is_empty() && sch.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)))
+    s.split_once("://").is_some_and(|(sch, _)| {
+        !sch.is_empty()
+            && sch
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
 }
 
 /// A URL without user info, query and fragment.
@@ -227,19 +231,34 @@ mod tests {
     fn home_data_and_others() {
         let s = sh();
         assert_eq!(s.path(Path::new("/home/ada")), "~");
-        assert_eq!(s.path(Path::new("/home/ada/src/OCW/x.pkg")), "~/src/OCW/x.pkg");
-        assert_eq!(s.path(Path::new("/home/ada/.local/share/ocw/cache/a")), "<data>/cache/a");
-        assert_eq!(s.path(Path::new("/var/tmp/ocw/worlds/li.ocwpkg")), "…/worlds/li.ocwpkg");
+        assert_eq!(
+            s.path(Path::new("/home/ada/src/OCW/x.pkg")),
+            "~/src/OCW/x.pkg"
+        );
+        assert_eq!(
+            s.path(Path::new("/home/ada/.local/share/ocw/cache/a")),
+            "<data>/cache/a"
+        );
+        assert_eq!(
+            s.path(Path::new("/var/tmp/ocw/worlds/li.ocwpkg")),
+            "…/worlds/li.ocwpkg"
+        );
         assert_eq!(s.path(Path::new("/home/adam/x")), "~/x");
         assert_eq!(s.path_str("relative/dir"), "relative/dir");
     }
 
     #[test]
     fn windows_paths() {
-        let s = Shown::new(Some(r"C:\Users\Ada"), Some(r"C:\Users\Ada\AppData\Roaming\ocw"));
+        let s = Shown::new(
+            Some(r"C:\Users\Ada"),
+            Some(r"C:\Users\Ada\AppData\Roaming\ocw"),
+        );
         assert_eq!(s.path_str(r"C:\Users\Ada\OCW\Studio"), "~/OCW/Studio");
         assert_eq!(s.path_str(r"c:\users\ada\x"), "~/x");
-        assert_eq!(s.path_str(r"C:\Users\Ada\AppData\Roaming\ocw\cache"), "<data>/cache");
+        assert_eq!(
+            s.path_str(r"C:\Users\Ada\AppData\Roaming\ocw\cache"),
+            "<data>/cache"
+        );
         assert_eq!(s.path_str(r"C:\Users\Bea\Desktop\a.pkg"), "~/Desktop/a.pkg");
         assert_eq!(s.path_str(r"D:\src\OCW\grid\root.json"), "…/grid/root.json");
         // Another user on a Linux-style path with a Mac home.
@@ -257,7 +276,10 @@ mod tests {
             s.spec("https://u@h.example.invalid/worlds/root.json?k=1#32N"),
             "https://h.example.invalid/worlds/root.json#32N"
         );
-        assert_eq!(s.spec("/home/ada/grid/1/root.json#32N"), "~/grid/1/root.json#32N");
+        assert_eq!(
+            s.spec("/home/ada/grid/1/root.json#32N"),
+            "~/grid/1/root.json#32N"
+        );
     }
 
     #[test]
@@ -268,6 +290,9 @@ mod tests {
             "saved ~/OCW/Studio/a.json (3 ops) and /srv/x/y/z"
         );
         assert_eq!(s.text("no paths here"), "no paths here");
-        assert_eq!(s.text("open '/home/ada/p.pkg': missing"), "open '~/p.pkg': missing");
+        assert_eq!(
+            s.text("open '/home/ada/p.pkg': missing"),
+            "open '~/p.pkg': missing"
+        );
     }
 }
