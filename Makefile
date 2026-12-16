@@ -370,7 +370,7 @@ web-preview-xr: ## The WebXR preview build into target/web-preview-xr/ (spec §1
 	WEB_GPU=webxr WEB_OUT=target/web-preview-xr scripts/build-web.sh --preview
 
 web-preview-site: ## Assemble the preview's site into target/web-preview-site/ (config.json, credits.html, the signed worlds of target/web-preview-worlds/release/ or a downloaded web-preview-worlds release; PREVIEW_WORLDS); with target/web-preview-xr/ (make web-preview-xr) the WebXR build under xr/; with target/web-preview-workshop/ (make workshop-web-preview) the workshop app under workshop/
-	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr) $(if $(wildcard target/web-preview-workshop/ocw_workshop_bg.wasm),--workshop-build target/web-preview-workshop)
+	scripts/web-preview-site.py --worlds $(PREVIEW_WORLDS) --build-id "$(PREVIEW_BUILD_ID)" $(if $(wildcard target/web-preview-xr/ocw_web_webxr_bg.wasm),--xr-build target/web-preview-xr) $(if $(wildcard target/web-preview-workshop/ocw_workshop_bg.wasm),--workshop-build target/web-preview-workshop)
 
 web-preview-worlds: ## On marge only (the preview's keys): sign the preview's worlds, publish them and upload them to the pre-release web-preview-worlds
 	scripts/publish-preview-worlds.sh --upload
@@ -419,6 +419,8 @@ test-web-ios: web ## WebKit iPhone 15 (Playwright; make deps-webkit): a long Hil
 	scripts/test-web-ios.py --out test-output/web-ios --minutes $(IOS_MINUTES)
 
 PREVIEW_WORLDS ?= target/web-preview-worlds/release
+# The build id the page log shows ("page build:", config.json "build"): the commit (OCW_BUILD_ID, which remote.sh and the deploy kit set where there is no .git; else scripts/build-id.sh; else "unknown") and the date. Override: PREVIEW_BUILD_ID=text (no "·").
+PREVIEW_BUILD_ID ?= $(or $(OCW_BUILD_ID),$(shell scripts/build-id.sh),unknown) $(shell date +%F)
 PREVIEW_SITE ?= target/web-preview-site
 PREVIEW_URL ?=
 WEB_WORLD ?= liechtenstein
