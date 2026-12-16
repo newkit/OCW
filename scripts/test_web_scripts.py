@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -914,6 +915,57 @@ class OneGpuBrowser(unittest.TestCase):
             for m in __import__("re").finditer(r"subprocess\.Popen\(\[[^\]]*chrom", text):
                 call = text[m.start():text.index("\n\n", m.start())]
                 self.assertIn("env=web_browser.browser_env()", call, f.name)
+
+
+ROOM_WAIT_JS = HERE.parent / "apps/web/web/ocw-room-wait.js"
+ROOM_WAIT_CASES = HERE.parent / "crates/ocw-client/src/room_wait_cases.json"
+# Runs the page's copy of ocw_client::room_wait on the shared cases (as the
+# Rust test does) and prints [{server_now, card, poll_ms}].
+ROOM_WAIT_NODE = r"""
+const W = require(process.argv[1]);
+const file = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+const out = file.cases.map((c) => {
+  const i = c.in;
+  const reply = i.error !== undefined ? W.networkError(i.error) : W.fromHttp(i.status, i.body, i.room);
+  const offset = reply.kind === "room" ? W.clockOffset(reply.answer.now, i.sent, i.received) : 0;
+  const now = i.client_now + offset;
+  return {server_now: now, card: W.card(reply, now, () => i.tz_min), poll_ms: W.pollDelay(reply, now, i.jitter)};
+});
+console.log(JSON.stringify(out));
+"""
+
+
+class RoomWaitPage(unittest.TestCase):
+    """The page's waiting card (apps/web/web/ocw-room-wait.js) follows the
+    rules of ocw_client::room_wait: the same cases give the same cards and
+    poll delays (the Rust test checks its side; spec 6.2 *Waiting for a
+    ride's room*)."""
+
+    def test_the_page_matches_the_shared_cases(self):
+        node = shutil.which("node") or shutil.which("nodejs")
+        if not node:
+            self.skipTest("no Node.js here")
+        cases = json.loads(ROOM_WAIT_CASES.read_text())["cases"]
+        r = subprocess.run([node, "-e", ROOM_WAIT_NODE, str(ROOM_WAIT_JS), str(ROOM_WAIT_CASES)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(len(got), len(cases))
+        for case, out in zip(cases, got):
+            self.assertIsNotNone(case["out"], f"{case['name']}: not blessed (OCW_BLESS_ROOM_WAIT=1)")
+            self.assertEqual(out, case["out"], case["name"])
+
+    def test_the_cases_cover_every_phase(self):
+        cases = json.loads(ROOM_WAIT_CASES.read_text())["cases"]
+        phases = {c["out"]["card"]["phase"] for c in cases if c["out"]}
+        self.assertEqual(phases, {"far", "live", "joining", "ended", "cancelled", "failed", "unknown", "unreachable"})
+
+    def test_the_page_loads_it_and_never_says_unreachable_for_a_404(self):
+        page = (HERE.parent / "apps/web/web/index.html").read_text()
+        self.assertIn('<script src="ocw-room-wait.js"', page)
+        self.assertNotIn("is not open on the server (any more)`);", page)
+        for f in ("build-web.sh", "web-remote.sh", "web-preview-site.py"):
+            self.assertIn("ocw-room-wait.js", (HERE / f).read_text(), f)
 
 
 if __name__ == "__main__":
