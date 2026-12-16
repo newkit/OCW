@@ -85,6 +85,7 @@ impl Default for PointerFactor {
 }
 
 /// CSS px per logical px of the window (1 where unknown or within 1 %).
+/// Wherever it is not 1, [`fix_pointer_positions`] rescales the pointer.
 pub fn css_per_logical(window: Option<&Window>, css: Option<Vec2>) -> f32 {
     match (window, css) {
         (Some(w), Some(c)) if w.width() >= 1.0 && c.x >= 1.0 => {
@@ -228,14 +229,16 @@ pub fn fix_pointer_positions(
     let Ok(mut w) = windows.single_mut() else {
         return;
     };
-    let k = match (w.resolution.scale_factor_override(), css.0) {
-        (None, _) => 1.0,
-        (Some(_), Some(c)) => factor_for_canvas(
+    // From the canvas wherever its CSS size is known (also without an
+    // override: Chromium with an emulated pixel ratio sized the canvas at
+    // CSS px), else from the override.
+    let k = match css.0 {
+        Some(c) => factor_for_canvas(
             w.resolution.physical_width(),
             w.resolution.base_scale_factor(),
             c.x,
         ),
-        (Some(_), None) => factor(
+        None => factor(
             w.resolution.scale_factor(),
             w.resolution.base_scale_factor(),
         ),

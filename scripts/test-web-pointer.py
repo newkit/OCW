@@ -103,6 +103,8 @@ def main():
     p.add_argument("--qualities", default="medium,low",
                    help="presets: medium leaves 1.25 / 1.5 uncapped, low caps the canvas at 1x")
     p.add_argument("--timeout", type=float, default=240.0)
+    p.add_argument("--chromium-gl", default="swiftshader", choices=["swiftshader", "vulkan"],
+                   help="Chromium's WebGL 2: SwiftShader (the same everywhere, slow) or ANGLE on Vulkan (the GPU)")
     p.add_argument("--python", default=None, help="a Python with Playwright (default: make deps-webkit's venv)")
     a = p.parse_args()
     if not in_venv():
@@ -266,8 +268,15 @@ def main():
             hovered.append((i, mm.get("focused")))
             # What the rider sees: the lit row's colour under the pointer
             # (a pixel of the page, not the app's own boxes).
-            px = png_first_pixel(pg.screenshot(clip={"x": r[0] + 6, "y": r[1] + r[3] / 2, "width": 1, "height": 1},
-                                               scale="css"))
+            x, y = r[0] + 6, r[1] + r[3] / 2
+            px = (0, 0, 0)
+            for _ in range(8):  # the next frames may still draw the old focus
+                if not (0 <= x < vw - 1 and 0 <= y < vh - 1):
+                    break
+                px = png_first_pixel(pg.screenshot(clip={"x": x, "y": y, "width": 1, "height": 1}, scale="css"))
+                if lit(px):
+                    break
+                pg.wait_for_timeout(250)
             seen.append((i, px))
         bad = [(i, f) for i, f in hovered if f != i]
         check(f"{tag}: each main-menu row takes the focus under the mouse ({len(hovered)} rows)",
@@ -419,8 +428,10 @@ def main():
             "--ignore-gpu-blocklist", "--disable-features=WebGPU,WebGPUService",
             "--disable-blink-features=WebGPU", "--no-proxy-server", "--password-store=basic",
             # SwiftShader: the same pixels on every machine (ANGLE on
-            # Vulkan drew garbage on leela's GPU).
-            "--use-angle=swiftshader", "--enable-unsafe-swiftshader", *wb.MUTE_FLAGS]))
+            # Vulkan drew garbage on leela's GPU); Vulkan where it draws.
+            *(["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if a.chromium_gl == "swiftshader"
+              else ["--enable-features=Vulkan", "--use-angle=vulkan"]),
+            *wb.MUTE_FLAGS]))
 
     with sync_playwright() as pw:
         for engine in [e.strip() for e in a.engines.split(",") if e.strip()]:
