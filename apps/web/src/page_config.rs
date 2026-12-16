@@ -191,7 +191,8 @@ fn off(value: &Option<String>, dev_page: bool) -> bool {
 /// the page (its own origin) – no other scheme, no `//host`.
 fn routes_url(r: &str) -> Result<String, String> {
     let ok = r == "off"
-        || r.strip_prefix("https://").is_some_and(|rest| !rest.is_empty())
+        || r.strip_prefix("https://")
+            .is_some_and(|rest| !rest.is_empty())
         || (!r.contains(':') && !r.starts_with("//"));
     if ok {
         Ok(r.to_string())
@@ -275,7 +276,8 @@ mod tests {
         );
         // The URL parameter wins; `off` there turns the library off.
         assert_eq!(
-            c.library_url(Some("https://q.example/r.json"), false).as_deref(),
+            c.library_url(Some("https://q.example/r.json"), false)
+                .as_deref(),
             Some("https://q.example/r.json")
         );
         assert_eq!(c.library_url(Some("off"), false), None);
@@ -291,8 +293,16 @@ mod tests {
         );
         // The page's own origin: a relative path; an empty value is absent.
         let r = PageConfig::parse(r#"{"routes": "lib/routes.json"}"#).unwrap();
-        assert_eq!(r.library_url(None, false).as_deref(), Some("lib/routes.json"));
-        assert!(PageConfig::parse(r#"{"routes": ""}"#).unwrap().routes.is_none());
+        assert_eq!(
+            r.library_url(None, false).as_deref(),
+            Some("lib/routes.json")
+        );
+        assert!(
+            PageConfig::parse(r#"{"routes": ""}"#)
+                .unwrap()
+                .routes
+                .is_none()
+        );
         // Refused: plain http, other schemes, protocol-relative, not a string.
         for bad in [
             r#"{"routes": "http://x.example/routes.json"}"#,
