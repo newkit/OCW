@@ -236,6 +236,17 @@ fn unescape(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The unescaped value of the query's first `key=`.
+#[cfg(target_arch = "wasm32")]
+fn query_value(query: &str, key: &str) -> Option<String> {
+    query
+        .trim_start_matches('?')
+        .split('&')
+        .filter_map(|p| p.split_once('=').or(Some((p, ""))))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| unescape(v))
+}
+
 /// The ride options from the page's query string (`?a=1&b=2`, the `?`
 /// optional): `route` (hills, loop; with `world` a route of the package),
 /// `bots` (0–50), `power` (W), `start` (km), `name`, `ftp` (W, for
@@ -1585,6 +1596,10 @@ pub fn start() {
     netconn::set_default_mode(config.net_reader);
     warnings.extend(page_error);
     page.apply(&mut config, dev_page, &mut warnings);
+    // The route library: `?routes=`, else config.json's `routes` (10.04).
+    if let Some(w) = config.world.as_mut() {
+        w.library = page.library_url(query_value(&query, "routes").as_deref(), dev_page);
+    }
     // Riding together (`together=1`): a rejoin fetches the join info again
     // and checks the world it named (spec 6.2 *Rejoin*).
     config.join_info = together_info(&query, page.join_info(), &config);
