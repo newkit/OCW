@@ -237,6 +237,7 @@ fn unescape(value: &str) -> String {
 }
 
 /// The unescaped value of the query's first `key=`.
+#[cfg(target_arch = "wasm32")]
 fn query_value(query: &str, key: &str) -> Option<String> {
     query
         .trim_start_matches('?')
