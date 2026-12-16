@@ -298,6 +298,7 @@ fn warm_up(
     mut far: Option<ResMut<Assets<crate::far_terrain::FarMaterial>>>,
     mut precip: Option<ResMut<Assets<crate::weather::precipitation::PrecipMaterial>>>,
     mut spray: Option<ResMut<Assets<crate::weather::spray::SprayMaterial>>>,
+    library: Option<Res<crate::shader_ready::ShaderLibrary>>,
 ) {
     if !warm.wanted || warm.done {
         for e in &specimens {
@@ -309,7 +310,14 @@ fn warm_up(
     if warm.compiled_at_start.is_none() {
         warm.compiled_at_start = Some(crate::switches::compiled_total());
     }
-    if let (Some(cam), Some(meshes)) = (camera.iter().next(), meshes.as_deref_mut()) {
+    // Bevy's shader library first (`crate::shader_ready`): a specimen
+    // drawn before `bevy_pbr::render::mesh_bindings` is loaded queues a
+    // pipeline that cannot resolve it ("module not found" in the page log,
+    // a WESL compile retried every other frame).
+    let library_ready = library.is_none_or(|l| l.ready);
+    if let (Some(cam), Some(meshes), true) =
+        (camera.iter().next(), meshes.as_deref_mut(), library_ready)
+    {
         let n = SPECIMENS.len() as f32;
         for (i, s) in SPECIMENS.iter().enumerate() {
             if warm.shown.contains(&i) {
@@ -349,7 +357,9 @@ fn warm_up(
             }
         }
     }
-    if warm.step(time.delta_secs(), (probe.0)()) {
+    // While the library loads, the held views' pipelines wait too.
+    let pending = (probe.0)().max(usize::from(!library_ready));
+    if warm.step(time.delta_secs(), pending) {
         warm.compiled_at_end = Some(crate::switches::compiled_total());
         let w = &*warm;
         info!(
@@ -419,6 +429,47 @@ pub(crate) mod tests {
         // Not wanted (no ride cover): nothing holds.
         let idle = PipelineWarmup::default();
         assert!(!idle.holds());
+    }
+
+    /// Regression (the page log of 2026-12-16, Liechtenstein: Vaduz –
+    /// Malbun, "module not found: bevy_pbr::render::mesh_bindings" three
+    /// times): the specimens wait for Bevy's shader library, and the
+    /// warm-up counts the wait as a pipeline waiting.
+    #[test]
+    fn the_specimens_wait_for_the_shader_library() {
+        use crate::shader_ready::ShaderLibrary;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<crate::far_terrain::FarMaterial>()
+            .init_asset::<crate::weather::precipitation::PrecipMaterial>()
+            .init_asset::<crate::weather::spray::SprayMaterial>()
+            .add_plugins(PipelineWarmupPlugin)
+            .insert_resource(PendingProbe(|| 0))
+            .insert_resource(ShaderLibrary::default())
+            .insert_resource(PipelineWarmup {
+                wanted: true,
+                scene_ready: true,
+                ..default()
+            });
+        app.world_mut().spawn((Transform::default(), FollowCamera));
+        let count = |app: &mut App| {
+            app.world_mut()
+                .query::<&WarmSpecimen>()
+                .iter(app.world())
+                .count()
+        };
+        for _ in 0..(2 * (MIN_FRAMES + CLEAR_FRAMES)) {
+            app.update();
+        }
+        assert_eq!(count(&mut app), 0, "no specimen before the library");
+        let w = app.world().resource::<PipelineWarmup>();
+        assert!(!w.done && w.pending == 1, "{w:?}");
+        app.world_mut().resource_mut::<ShaderLibrary>().ready = true;
+        app.update();
+        app.update();
+        // The far view, far plants, rain and spray (no package, no houses).
+        assert_eq!(count(&mut app), 4);
     }
 
     pub(crate) fn attr_set(m: &Mesh) -> BTreeSet<String> {
