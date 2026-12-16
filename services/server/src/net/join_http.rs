@@ -12,6 +12,13 @@
 //! for every origin (`Access-Control-Allow-Origin: *`, no credentials) and
 //! never cached (the hashes change at renewal and restart).
 //!
+//! **Rooms that are not open (spec 6.2 *Waiting for a ride's room*):** a
+//! hosted ride's room is opened 15 min before its start; before that (and
+//! after it ended) `/join.json?room=ID` answers 404 with a JSON
+//! [`RoomNotice`] the hosting service publishes ([`JoinBoard::set_notices`]):
+//! the ride's state and times, the server's `now` and how many pages wait
+//! (`&wait=TOKEN`). An unknown room is `{"room","state":"unknown","now"}`.
+//!
 //! **More answers ([`ExtraRoutes`]):** a server may answer more requests
 //! on the same port before they are passed on – the hosted server's status
 //! page and statistics (spec 11.5 *Status page*) plug in this way. `/join.json`
@@ -22,11 +29,12 @@
 //! is not a WebSocket upgrade goes with `Connection: close`, so a proxy
 //! that keeps connections open never sends a later `/join.json` there.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -163,25 +171,153 @@ pub fn query_value<'a>(target: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
 }
 
+/// What a room that is not open is (spec 6.2 *Waiting for a ride's
+/// room*): a hosted ride planned on the accounts site, or one that is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeState {
+    /// Scheduled: the room opens at `opens_at`.
+    Planned,
+    /// Ridden and over.
+    Ended,
+    /// Called off by its organiser.
+    Cancelled,
+    /// Its room did not open (`reason` says why).
+    Failed,
+}
+
+/// A hosted ride's room that is not open (now): what `/join.json?room=ID`
+/// tells a page that waits for it (spec 6.2 *Waiting for a ride's room*,
+/// R1). Published by the hosting service with [`JoinBoard::set_notices`];
+/// times in Unix ms. An open room's join info always wins over its notice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomNotice {
+    /// The room id (`ride-<id>`).
+    pub room: String,
+    pub state: NoticeState,
+    /// When the room opens (riders may join from then).
+    pub opens_at: i64,
+    /// When the ride starts.
+    pub starts_at: i64,
+    /// When the ride is planned to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at: Option<i64>,
+    /// When it ended (ended, cancelled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The world's name or id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// The route's length (km) and climb (m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub km: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub climb_m: Option<f64>,
+    /// The event's kind (`group_ride`, `race`, `time_trial`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Why it failed (failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The results page (URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<String>,
+    /// The ride as a calendar entry (URL of the `.ics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar: Option<String>,
+    /// The ride's page on the accounts site (URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+}
+
+/// The 404 answer for a room with a notice: the notice, the server's time
+/// and the pages waiting.
+#[derive(Serialize)]
+struct NoticeAnswer<'a> {
+    #[serde(flatten)]
+    notice: &'a RoomNotice,
+    now: i64,
+    waiting: usize,
+}
+
+/// How long a waiting page's token counts after its last poll (ms).
+pub const WAIT_WINDOW_MS: i64 = 90_000;
+
+/// The most waiting tokens kept over all rooms (the oldest go first).
+pub const MAX_WAIT_TOKENS: usize = 10_000;
+
+/// The longest waiting token (`[A-Za-z0-9_-]`).
+pub const MAX_WAIT_TOKEN: usize = 32;
+
+/// Whether `t` is a valid waiting token (1 – 32 of `[A-Za-z0-9_-]`).
+pub fn valid_wait_token(t: &str) -> bool {
+    (1..=MAX_WAIT_TOKEN).contains(&t.len())
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 /// The current join info, shared with the endpoint's thread: the main
-/// room's and one per further room (spec 6.2 *Rooms*).
+/// room's and one per further room (spec 6.2 *Rooms*), the notices of
+/// rooms that are not open and the pages waiting for them.
 #[derive(Clone, Default)]
-pub struct JoinBoard(Arc<RwLock<JoinTexts>>);
+pub struct JoinBoard {
+    texts: Arc<RwLock<JoinTexts>>,
+    /// The tokens of the pages waiting for a room.
+    waiting: Arc<Mutex<Waiters>>,
+}
 
 #[derive(Default)]
 struct JoinTexts {
     main: String,
     rooms: std::collections::BTreeMap<String, String>,
+    notices: HashMap<String, RoomNotice>,
 }
 
 fn pretty(info: &JoinInfo) -> String {
     serde_json::to_string_pretty(info).unwrap_or_default() + "\n"
 }
 
+/// An open room's join info (`main` for none); `None`: not open.
+fn open_text(t: &JoinTexts, room: Option<&str>) -> Option<String> {
+    match room {
+        None | Some("") | Some(crate::MAIN_ROOM) => Some(t.main.clone()),
+        Some(r) => t.rooms.get(r).cloned(),
+    }
+}
+
+/// The time now (Unix ms).
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// What `/join.json?room=…` answers with (see [`JoinBoard::answer`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinAnswer {
+    /// The join info (200; empty: not ready, 503).
+    Info(String),
+    /// A room that is not open: the JSON body of the 404.
+    NotOpen(String),
+}
+
 impl JoinBoard {
+    fn texts(&self) -> std::sync::RwLockReadGuard<'_, JoinTexts> {
+        self.texts.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn texts_mut(&self) -> std::sync::RwLockWriteGuard<'_, JoinTexts> {
+        self.texts.write().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Publishes `info` (later requests get it).
     pub fn set(&self, info: &JoinInfo) {
-        self.0.write().unwrap_or_else(|e| e.into_inner()).main = pretty(info);
+        self.texts_mut().main = pretty(info);
     }
 
     /// Publishes the join info of every further room (`?room=ID`); rooms
@@ -191,25 +327,141 @@ impl JoinBoard {
             .iter()
             .filter_map(|i| Some((i.room.clone()?, pretty(i))))
             .collect();
-        self.0.write().unwrap_or_else(|e| e.into_inner()).rooms = map;
+        self.texts_mut().rooms = map;
+    }
+
+    /// Publishes the notices of the rooms that are not open (planned,
+    /// ended, cancelled, failed hosted rides; spec 6.2 *Waiting for a
+    /// ride's room*), replacing all earlier ones. The hosting service calls
+    /// it every minute. A room's open join info wins over its notice.
+    pub fn set_notices(&self, notices: Vec<RoomNotice>) {
+        let map: HashMap<_, _> = notices.into_iter().map(|n| (n.room.clone(), n)).collect();
+        self.texts_mut().notices = map;
+        // Tokens of rooms without a notice any more are gone.
+        let t = self.texts();
+        self.waiting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keep_rooms(|room| t.notices.contains_key(room));
     }
 
     /// The published text (empty before the first [`Self::set`]).
     pub fn text(&self) -> String {
-        self.0
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .main
-            .clone()
+        self.texts().main.clone()
     }
 
     /// A room's text: `main` (or none) is [`Self::text`]; `None`: no such
-    /// room.
+    /// room open.
     pub fn text_for(&self, room: Option<&str>) -> Option<String> {
-        let t = self.0.read().unwrap_or_else(|e| e.into_inner());
-        match room {
-            None | Some("") | Some(crate::MAIN_ROOM) => Some(t.main.clone()),
-            Some(r) => t.rooms.get(r).cloned(),
+        open_text(&self.texts(), room)
+    }
+
+    /// The answer for `room` at `now` (Unix ms), counting `wait` (a
+    /// waiting page's token, ignored unless valid and the room has a
+    /// notice) as one of the room's waiting pages.
+    pub fn answer(&self, room: Option<&str>, wait: Option<&str>, now: i64) -> JoinAnswer {
+        let t = self.texts();
+        if let Some(text) = open_text(&t, room) {
+            return JoinAnswer::Info(text);
+        }
+        let room = room.unwrap_or_default();
+        let Some(notice) = t.notices.get(room) else {
+            let body = serde_json::json!({ "room": room, "state": "unknown", "now": now });
+            return JoinAnswer::NotOpen(body.to_string() + "\n");
+        };
+        let waiting = self.count_waiting(room, wait.filter(|w| valid_wait_token(w)), now);
+        let body = NoticeAnswer {
+            notice,
+            now,
+            waiting,
+        };
+        JoinAnswer::NotOpen(serde_json::to_string_pretty(&body).unwrap_or_default() + "\n")
+    }
+
+    /// Notes `token` for `room` at `now` and counts the room's tokens seen
+    /// in the last [`WAIT_WINDOW_MS`].
+    fn count_waiting(&self, room: &str, token: Option<&str>, now: i64) -> usize {
+        let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
+        w.expire(now);
+        if let Some(token) = token {
+            w.note(room, token, now);
+        }
+        w.per_room.get(room).copied().unwrap_or(0)
+    }
+}
+
+/// The waiting pages' tokens: when each was last seen, in time order, and
+/// the count per room (every poll is O(log n); at most
+/// [`MAX_WAIT_TOKENS`]).
+#[derive(Default)]
+struct Waiters {
+    /// (room, token) → last seen (Unix ms).
+    seen: HashMap<(String, String), i64>,
+    /// (last seen, room, token), oldest first.
+    order: std::collections::BTreeSet<(i64, String, String)>,
+    per_room: HashMap<String, usize>,
+}
+
+impl Waiters {
+    fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    fn contains(&self, room: &str, token: &str) -> bool {
+        self.seen
+            .contains_key(&(room.to_string(), token.to_string()))
+    }
+
+    fn remove(&mut self, room: &str, token: &str) {
+        if let Some(at) = self.seen.remove(&(room.to_string(), token.to_string())) {
+            self.order
+                .remove(&(at, room.to_string(), token.to_string()));
+            if let Some(n) = self.per_room.get_mut(room) {
+                *n -= 1;
+                if *n == 0 {
+                    self.per_room.remove(room);
+                }
+            }
+        }
+    }
+
+    fn pop_oldest(&mut self) {
+        if let Some((_, room, token)) = self.order.first().cloned() {
+            self.remove(&room, &token);
+        }
+    }
+
+    /// Drops the tokens not seen in the last [`WAIT_WINDOW_MS`].
+    fn expire(&mut self, now: i64) {
+        while let Some((at, _, _)) = self.order.first()
+            && now - *at >= WAIT_WINDOW_MS
+        {
+            self.pop_oldest();
+        }
+    }
+
+    fn note(&mut self, room: &str, token: &str, now: i64) {
+        if self.contains(room, token) {
+            self.remove(room, token);
+        } else if self.len() >= MAX_WAIT_TOKENS {
+            self.pop_oldest();
+        }
+        self.seen.insert((room.to_string(), token.to_string()), now);
+        self.order
+            .insert((now, room.to_string(), token.to_string()));
+        *self.per_room.entry(room.to_string()).or_default() += 1;
+    }
+
+    /// Keeps only the tokens of the rooms `keep` says.
+    fn keep_rooms(&mut self, keep: impl Fn(&str) -> bool) {
+        let gone: Vec<(String, String)> = self
+            .seen
+            .keys()
+            .filter(|(room, _)| !keep(room))
+            .cloned()
+            .collect();
+        for (room, token) in gone {
+            self.remove(&room, &token);
         }
     }
 }
@@ -247,25 +499,27 @@ pub fn route(
     if path == PATH {
         return Route::Answer(match method {
             "GET" | "HEAD" => {
-                let Some(body) = board.text_for(query_value(target, "room")) else {
-                    return Route::Answer(response(
+                let room = query_value(target, "room");
+                match board.answer(room, query_value(target, "wait"), now_ms()) {
+                    // Not open: 404 as before (older pages say "no such
+                    // room"), with what the ride is as JSON.
+                    JoinAnswer::NotOpen(body) => response(
                         404,
                         "Not Found",
-                        "text/plain",
-                        b"no such room\n",
+                        "application/json",
+                        body.as_bytes(),
                         method,
-                    ));
-                };
-                if body.is_empty() {
-                    response(
+                    ),
+                    JoinAnswer::Info(body) if body.is_empty() => response(
                         503,
                         "Service Unavailable",
                         "text/plain",
                         b"not ready\n",
                         method,
-                    )
-                } else {
-                    response(200, "OK", "application/json", body.as_bytes(), method)
+                    ),
+                    JoinAnswer::Info(body) => {
+                        response(200, "OK", "application/json", body.as_bytes(), method)
+                    }
                 }
             }
             "OPTIONS" => response(204, "No Content", "text/plain", b"", method),
@@ -781,5 +1035,279 @@ mod tests {
             route(b"GET /rtc HTTP/1.1\r\n\r\n", &board, Some(extra), true),
             Route::Pass(_)
         ));
+    }
+
+    /// A planned ride (made-up title) for the notice tests.
+    fn planned(room: &str) -> RoomNotice {
+        RoomNotice {
+            room: room.into(),
+            state: NoticeState::Planned,
+            opens_at: 1_800_000_000_000,
+            starts_at: 1_800_000_900_000,
+            ends_at: Some(1_800_005_400_000),
+            ended_at: None,
+            title: Some("Ada Rider's Sunday loop".into()),
+            world: Some("liechtenstein".into()),
+            route: Some("Vaduz Loop".into()),
+            km: Some(42.5),
+            climb_m: Some(610.0),
+            kind: Some("group_ride".into()),
+            reason: None,
+            results: None,
+            calendar: Some("https://accounts.example.org/rides/7.ics".into()),
+            page: Some("https://accounts.example.org/rides/7".into()),
+        }
+    }
+
+    fn get(board: &JoinBoard, target: &str) -> (String, serde_json::Value) {
+        let head = format!("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+        let Route::Answer(b) = route(head.as_bytes(), board, None, false) else {
+            panic!("passed on")
+        };
+        let text = String::from_utf8(b).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        (head.to_string(), serde_json::from_str(body).unwrap())
+    }
+
+    /// Spec 6.2 *Waiting for a ride's room* (R1): a room that is not open
+    /// answers 404 as before, now with JSON saying what the ride is.
+    #[test]
+    fn rooms_not_open_answer_their_notice() {
+        let board = JoinBoard::default();
+        board.set(&info());
+        let mut ended = planned("ride-8");
+        ended.state = NoticeState::Ended;
+        ended.ended_at = Some(1_800_005_500_000);
+        ended.results = Some("https://accounts.example.org/rides/8/results".into());
+        let mut cancelled = planned("ride-9");
+        cancelled.state = NoticeState::Cancelled;
+        let mut failed = planned("ride-10");
+        failed.state = NoticeState::Failed;
+        failed.reason = Some("its world did not load".into());
+        board.set_notices(vec![planned("ride-7"), ended, cancelled, failed]);
+
+        let (head, v) = get(&board, "/join.json?room=ride-7");
+        assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
+        assert!(head.contains("Content-Type: application/json"), "{head}");
+        assert!(head.contains("Access-Control-Allow-Origin: *"), "{head}");
+        assert_eq!(v["room"], "ride-7");
+        assert_eq!(v["state"], "planned");
+        assert_eq!(v["opens_at"], 1_800_000_000_000_i64);
+        assert_eq!(v["starts_at"], 1_800_000_900_000_i64);
+        assert_eq!(v["ends_at"], 1_800_005_400_000_i64);
+        assert_eq!(v["title"], "Ada Rider's Sunday loop");
+        assert_eq!(v["km"], 42.5);
+        assert_eq!(v["calendar"], "https://accounts.example.org/rides/7.ics");
+        assert_eq!(v["waiting"], 0);
+        assert!(v["now"].as_i64().unwrap() > 1_700_000_000_000);
+        assert!(v.get("ended_at").is_none() && v.get("reason").is_none());
+
+        let (_, v) = get(&board, "/join.json?room=ride-8");
+        assert_eq!(v["state"], "ended");
+        assert_eq!(v["ended_at"], 1_800_005_500_000_i64);
+        assert_eq!(v["results"], "https://accounts.example.org/rides/8/results");
+        let (_, v) = get(&board, "/join.json?room=ride-9");
+        assert_eq!(v["state"], "cancelled");
+        let (_, v) = get(&board, "/join.json?room=ride-10");
+        assert_eq!(v["state"], "failed");
+        assert_eq!(v["reason"], "its world did not load");
+
+        // Unknown: only room, state and now.
+        let (head, v) = get(&board, "/join.json?room=ride-99");
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys.len(), 3, "{v}");
+        assert_eq!(v["room"], "ride-99");
+        assert_eq!(v["state"], "unknown");
+        assert!(v["now"].is_i64());
+
+        // set_notices replaces them all.
+        board.set_notices(vec![planned("ride-11")]);
+        assert_eq!(get(&board, "/join.json?room=ride-7").1["state"], "unknown");
+        assert_eq!(get(&board, "/join.json?room=ride-11").1["state"], "planned");
+
+        // The notice reads back (the hosting service may write it as JSON).
+        let text = serde_json::to_string(&planned("ride-7")).unwrap();
+        let back: RoomNotice = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, planned("ride-7"));
+        let lean: RoomNotice = serde_json::from_str(
+            r#"{"room":"ride-1","state":"planned","opens_at":1,"starts_at":2,"extra":true}"#,
+        )
+        .unwrap();
+        assert_eq!(lean.title, None);
+    }
+
+    /// An open room's join info wins over its notice; the main room is
+    /// never a notice.
+    #[test]
+    fn an_open_room_wins_over_its_notice() {
+        let board = JoinBoard::default();
+        board.set(&info());
+        let mut room = info();
+        room.room = Some("ride-7".into());
+        board.set_rooms(&[room.with_query()]);
+        board.set_notices(vec![planned("ride-7"), planned("main")]);
+        let Route::Answer(r) = route(
+            b"GET /join.json?room=ride-7&wait=abc HTTP/1.1\r\n\r\n",
+            &board,
+            None,
+            false,
+        ) else {
+            panic!()
+        };
+        let text = String::from_utf8(r).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+        assert!(text.contains("\"room\": \"ride-7\""), "{text}");
+        assert!(!text.contains("planned"), "{text}");
+        let Route::Answer(r) = route(
+            b"GET /join.json?room=main HTTP/1.1\r\n\r\n",
+            &board,
+            None,
+            false,
+        ) else {
+            panic!()
+        };
+        assert!(String::from_utf8(r).unwrap().ends_with(&board.text()));
+    }
+
+    /// R5: pages that wait send a token with each poll; distinct tokens of
+    /// the last 90 s are `waiting`.
+    #[test]
+    fn waiting_pages_are_counted_and_expire() {
+        let board = JoinBoard::default();
+        board.set_notices(vec![planned("ride-7"), planned("ride-8")]);
+        let wait = |room: &str, token: Option<&str>, now: i64| match board.answer(
+            Some(room),
+            token,
+            now,
+        ) {
+            JoinAnswer::NotOpen(b) => {
+                let v: serde_json::Value = serde_json::from_str(&b).unwrap();
+                assert_eq!(v["now"], now);
+                v["waiting"].as_u64().unwrap()
+            }
+            JoinAnswer::Info(_) => panic!("open"),
+        };
+        let t0 = 1_800_000_000_000;
+        assert_eq!(wait("ride-7", Some("bea-1"), t0), 1);
+        assert_eq!(wait("ride-7", Some("bea-1"), t0 + 1_000), 1, "same page");
+        assert_eq!(wait("ride-7", Some("cleo_2"), t0 + 2_000), 2);
+        assert_eq!(wait("ride-8", Some("dora"), t0 + 3_000), 1, "per room");
+        assert_eq!(
+            wait("ride-7", None, t0 + 4_000),
+            2,
+            "a look without waiting"
+        );
+        // bea-1 last seen at t0 + 1 s: gone 90 s later.
+        assert_eq!(wait("ride-7", None, t0 + 91_000), 1);
+        // cleo_2 polls on and stays.
+        assert_eq!(wait("ride-7", Some("cleo_2"), t0 + 91_500), 1);
+        assert_eq!(wait("ride-7", None, t0 + 181_000), 1);
+        assert_eq!(wait("ride-7", None, t0 + 181_500), 0);
+        // A room whose notice is gone loses its tokens; unknown rooms keep none.
+        assert_eq!(wait("ride-8", Some("dora"), t0 + 200_000), 1);
+        board.set_notices(vec![planned("ride-7")]);
+        let _ = board.answer(Some("ride-99"), Some("eve"), t0 + 200_000);
+        assert_eq!(board.waiting.lock().unwrap().len(), 0);
+    }
+
+    /// The tokens kept are bounded: the oldest go first.
+    #[test]
+    fn waiting_tokens_are_bounded() {
+        let board = JoinBoard::default();
+        board.set_notices(vec![planned("ride-7"), planned("ride-8")]);
+        let t0 = 1_800_000_000_000;
+        for i in 0..MAX_WAIT_TOKENS {
+            let _ = board.answer(Some("ride-8"), Some(&format!("t{i}")), t0 + (i as i64 % 50));
+        }
+        assert_eq!(board.waiting.lock().unwrap().len(), MAX_WAIT_TOKENS);
+        let _ = board.answer(Some("ride-7"), Some("late"), t0 + 60);
+        let w = board.waiting.lock().unwrap();
+        assert_eq!(w.len(), MAX_WAIT_TOKENS);
+        assert!(w.contains("ride-7", "late"));
+        assert!(!w.contains("ride-8", "t0"), "the oldest went");
+    }
+
+    /// Tokens that are not 1 – 32 of `[A-Za-z0-9_-]` are ignored.
+    #[test]
+    fn bad_waiting_tokens_are_ignored() {
+        assert!(valid_wait_token("aZ09_-"));
+        assert!(valid_wait_token(&"x".repeat(32)));
+        for bad in ["", &"x".repeat(33), "a%20b", "a.b", "ä", "a b", "a+b"] {
+            assert!(!valid_wait_token(bad), "{bad:?}");
+        }
+        let board = JoinBoard::default();
+        board.set_notices(vec![planned("ride-7")]);
+        for t in [
+            "/join.json?room=ride-7&wait=",
+            "/join.json?room=ride-7&wait=a%2Fb",
+            "/join.json?room=ride-7&wait=a.b",
+            &format!("/join.json?room=ride-7&wait={}", "y".repeat(33)),
+        ] {
+            assert_eq!(get(&board, t).1["waiting"], 0, "{t}");
+        }
+        assert_eq!(
+            get(&board, "/join.json?room=ride-7&wait=ok-1").1["waiting"],
+            1
+        );
+    }
+
+    /// HEAD, OPTIONS and other methods are as before for a room that is
+    /// not open: HEAD no body (404), OPTIONS 204, POST 405.
+    #[test]
+    fn head_and_options_are_unchanged_for_notices() {
+        let board = JoinBoard::default();
+        board.set(&info());
+        board.set_notices(vec![planned("ride-7")]);
+        let answer = |head: &[u8]| match route(head, &board, None, true) {
+            Route::Answer(b) => String::from_utf8(b).unwrap(),
+            Route::Pass(_) => panic!("passed on"),
+        };
+        let h = answer(b"HEAD /join.json?room=ride-7&wait=abc HTTP/1.1\r\n\r\n");
+        assert!(
+            h.starts_with("HTTP/1.1 404") && h.ends_with("\r\n\r\n"),
+            "{h}"
+        );
+        assert!(h.contains("Content-Type: application/json"));
+        let h = answer(b"HEAD /join.json?room=nope HTTP/1.1\r\n\r\n");
+        assert!(
+            h.starts_with("HTTP/1.1 404") && h.ends_with("\r\n\r\n"),
+            "{h}"
+        );
+        let o = answer(b"OPTIONS /join.json?room=ride-7 HTTP/1.1\r\n\r\n");
+        assert!(o.starts_with("HTTP/1.1 204"), "{o}");
+        assert!(o.contains("Access-Control-Allow-Origin: *"));
+        assert!(o.contains("Access-Control-Allow-Methods: GET, HEAD, OPTIONS"));
+        let p = answer(b"POST /join.json?room=ride-7 HTTP/1.1\r\n\r\n");
+        assert!(p.starts_with("HTTP/1.1 405"), "{p}");
+    }
+
+    /// Regression at the HTTP layer (spec 6.2 *Waiting for a ride's room*):
+    /// a page asking the real listener for a planned ride's room before it
+    /// opens gets a 404 whose body is the notice as JSON, readable from
+    /// any origin – not a "no such room" text.
+    #[test]
+    fn a_planned_rooms_404_json_over_tcp() {
+        use std::io::{Read, Write};
+        let board = JoinBoard::default();
+        board.set(&info());
+        board.set_notices(vec![planned("ride-7")]);
+        let front = JoinFront::spawn("127.0.0.1:0".parse().unwrap(), None, board).unwrap();
+        let mut c = std::net::TcpStream::connect(front.local_addr()).unwrap();
+        c.write_all(
+            b"GET /join.json?room=ride-7&wait=page-1 HTTP/1.1\r\nHost: x\r\nOrigin: https://ride.example.org\r\n\r\n",
+        )
+        .unwrap();
+        let mut text = String::new();
+        c.read_to_string(&mut text).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+        assert!(head.contains("Content-Type: application/json"), "{head}");
+        assert!(head.contains("Access-Control-Allow-Origin: *"), "{head}");
+        let v: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(v["state"], "planned");
+        assert_eq!(v["opens_at"], 1_800_000_000_000_i64);
+        assert_eq!(v["starts_at"], 1_800_000_900_000_i64);
+        assert_eq!(v["waiting"], 1);
     }
 }
