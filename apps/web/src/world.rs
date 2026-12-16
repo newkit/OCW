@@ -1256,6 +1256,9 @@ pub fn stream_world(world: &mut World) {
             "{}",
             crate::gpu_memory::kinds_line(&crate::gpu_memory::kinds())
         );
+        let draws = ocw_render::mesh_kind::draw_sums(world);
+        info!("{}", ocw_render::mesh_kind::draws_line(&draws, 24));
+        info!("{}", ocw_render::mesh_kind::entities_line(world, 16));
     }
     world.insert_resource(stream);
 }

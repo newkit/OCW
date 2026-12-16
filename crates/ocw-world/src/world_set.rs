@@ -701,17 +701,28 @@ impl WorldSet {
     /// Which member draws the ground at `p` (home metres): the first
     /// resident one with a tile there whose region contains it, else the
     /// first resident one with a tile there.
+    ///
+    /// The region test (a point in the region's polygon, thousands of
+    /// points for a grid zone) runs only when two or more members have a
+    /// tile there: with one, it owns the ground either way (the photo
+    /// planner asks this ~10⁵ times; spec 14 Phase 10, 10G *Draws by kind*).
     pub fn owner(&self, p: [f64; 2]) -> Option<usize> {
-        let resident = || {
-            self.members
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.is_resident())
+        let mut with_tile = self
+            .members
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.is_resident() && m.has_tile_at(p));
+        let first = with_tile.next()?;
+        let Some(second) = with_tile.next() else {
+            return Some(first.0);
         };
-        resident()
-            .find(|(_, m)| m.region_contains(p) && m.has_tile_at(p))
-            .or_else(|| resident().find(|(_, m)| m.has_tile_at(p)))
-            .map(|(i, _)| i)
+        [first, second]
+            .into_iter()
+            .chain(with_tile)
+            .find(|(_, m)| m.region_contains(p))
+            .unwrap_or(first)
+            .0
+            .into()
     }
 
     /// Height of the rendered terrain surface at `p` (home metres), from
