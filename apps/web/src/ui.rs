@@ -976,17 +976,40 @@ pub fn view_json_with_boxes(
     j.to_string()
 }
 
+/// `boxes` × `s` (logical px → CSS px).
+pub fn scaled_boxes(boxes: &ocw_render::menu::MenuBoxes, s: f32) -> ocw_render::menu::MenuBoxes {
+    let r = |b: [f32; 4]| b.map(|v| v * s);
+    ocw_render::menu::MenuBoxes {
+        rows: boxes.rows.iter().map(|b| b.map(r)).collect(),
+        arrows: boxes.arrows.iter().map(|&(i, d, b)| (i, d, r(b))).collect(),
+        scope: boxes.scope.map(r),
+    }
+}
+
 /// Publishes the menu and the settings for the page when they change.
 fn publish(
     view: Res<ocw_render::menu::MenuView>,
     boxes: Option<Res<ocw_render::menu::MenuBoxes>>,
     settings: Option<Res<crate::settings::WebSettings>>,
+    css: Option<Res<crate::pointer_scale::CanvasCss>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
-    let boxes_changed = boxes.as_ref().is_some_and(|b| b.is_changed());
+    let boxes_changed = boxes.as_ref().is_some_and(|b| b.is_changed())
+        || css.as_ref().is_some_and(|c| c.is_changed());
     if view.is_changed() || boxes_changed || MENU_JSON.lock().expect("not poisoned").is_empty() {
         let none = ocw_render::menu::MenuBoxes::default();
-        *MENU_JSON.lock().expect("not poisoned") =
-            view_json_with_boxes(&view, boxes.as_deref().unwrap_or(&none));
+        let boxes = boxes.as_deref().unwrap_or(&none);
+        // The boxes are the window's logical px; the page's CSS px differ
+        // where a capped canvas kept the device's pixels (Firefox).
+        let s = crate::pointer_scale::css_per_logical(
+            windows.single().ok(),
+            css.as_deref().and_then(|c| c.0),
+        );
+        *MENU_JSON.lock().expect("not poisoned") = if s == 1.0 {
+            view_json_with_boxes(&view, boxes)
+        } else {
+            view_json_with_boxes(&view, &scaled_boxes(boxes, s))
+        };
     }
     if let Some(s) = settings
         && s.is_changed()
@@ -1359,17 +1382,21 @@ mod tests {
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_render::menu::MenuView;
 
-    /// The user's Firefox of 2026-12-16 (devicePixelRatio 1.25; menu rows
-    /// that did not light up under the mouse, a camera that did not turn):
-    /// the browser's glue with the pointer fix, a window at 1.25 – drawn at
-    /// 1.25 and capped at 1× (Low) – and the mouse as winit gives it while
-    /// the canvas lacks the keyboard focus: the cursor's moves
-    /// (`CursorMoved`, the window's cursor) but no `MouseMotion`. A row the
-    /// pointer moves onto takes the focus, a left-button drag turns the
-    /// chase camera, the wheel zooms it, and the window's cursor is winit's
-    /// at every frame's end (no "could not set cursor position").
+    /// The user's Firefox of 2026-12-16 (devicePixelRatio 1.25, Low; menu
+    /// rows that did not light up under the mouse or could not be reached,
+    /// a camera that did not turn): the browser's glue with the pointer fix
+    /// at 1.25 – uncapped, capped at 1× with the canvas kept at the
+    /// device's pixels (Firefox) and capped with the canvas shrunk to 1×
+    /// (Chromium) – and the mouse as winit gives it while the canvas lacks
+    /// the keyboard focus: the cursor's moves (`CursorMoved`, the window's
+    /// cursor, device px) but no `MouseMotion`. The frame's readers see the
+    /// pointer where the UI draws that place of the page (logical px: the
+    /// CSS place × the logical width over the CSS width), a row the pointer
+    /// moves onto takes the focus, a left-button drag turns the chase
+    /// camera, the wheel zooms it, and the window's cursor is winit's at
+    /// every frame's end (no "could not set cursor position").
     #[test]
-    fn the_mouse_without_the_canvas_focus_hovers_the_menu_and_turns_the_camera() {
+    fn the_mouse_at_1_25_hovers_the_menu_and_turns_the_camera_without_focus() {
         use bevy::input::mouse::{
             AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit, MouseWheel,
         };
@@ -1378,11 +1405,38 @@ mod tests {
         use ocw_render::camera::CameraOrbit;
         use ocw_render::menu::{MenuPointer, MenuPointerEvent};
 
-        for cap in [None, Some(1.0)] {
+        #[derive(Resource, Default)]
+        struct Seen(Vec<(Option<Vec2>, Vec<Vec2>)>);
+        fn read(
+            w: Query<&Window, With<PrimaryWindow>>,
+            mut moved: MessageReader<CursorMoved>,
+            mut seen: ResMut<Seen>,
+        ) {
+            let at = w.single().ok().and_then(Window::cursor_position);
+            seen.0
+                .push((at, moved.read().map(|c| c.position).collect()));
+        }
+
+        // The page's canvas: 2007 × 1118 CSS px at devicePixelRatio 1.25.
+        let css = Vec2::new(2007.0, 1118.0);
+        for (case, physical, cap) in [
+            ("uncapped", UVec2::new(2509, 1398), None),
+            (
+                "Low, the canvas at the device's px",
+                UVec2::new(2509, 1398),
+                Some(1.0),
+            ),
+            (
+                "Low, the canvas shrunk to 1×",
+                UVec2::new(2007, 1118),
+                Some(1.0),
+            ),
+        ] {
             let mut app = app(DownloadLog::default());
             app.init_resource::<ButtonInput<MouseButton>>()
                 .init_resource::<AccumulatedMouseMotion>()
                 .init_resource::<AccumulatedMouseScroll>()
+                .init_resource::<Seen>()
                 .add_message::<bevy::input::mouse::MouseMotion>()
                 .add_message::<MouseWheel>()
                 .add_message::<CursorMoved>()
@@ -1396,23 +1450,28 @@ mod tests {
                     )
                         .in_set(bevy::input::InputSystems),
                 )
+                .add_systems(Update, read)
                 .add_plugins((
                     crate::pointer_scale::PointerScalePlugin,
                     ocw_render::camera::CameraPlugin,
-                ));
+                ))
+                .insert_resource(crate::pointer_scale::CanvasCss(Some(css)));
             let mut window = Window::default();
-            window.resolution.set_physical_resolution(2509, 1398);
+            window
+                .resolution
+                .set_physical_resolution(physical.x, physical.y);
             window.resolution.set_scale_factor(1.25);
             window.resolution.set_scale_factor_override(cap);
             let win = app.world_mut().spawn((window, PrimaryWindow)).id();
+            let logical_per_css = app.world().get::<Window>(win).unwrap().width() / css.x;
             run_for(&mut app, 600);
             console(&mut app, "set controls.camera_return stay");
             console(&mut app, "camera.orbit 0 22 7");
             // One frame of winit's events for a move of the pointer to
-            // `css` (CSS px) – no MouseMotion: the canvas has no focus.
+            // `at` (CSS px) – no MouseMotion: the canvas has no focus.
             let mut last = DVec2::new(1000.0, 600.0) * 1.25;
-            let mut step = |app: &mut App, css: Vec2, wheel: f32| {
-                let raw = css.as_dvec2() * 1.25;
+            let mut step = |app: &mut App, at: Vec2, wheel: f32| {
+                let raw = at.as_dvec2() * 1.25;
                 let sf = f64::from(cap.unwrap_or(1.25));
                 let e = CursorMoved {
                     window: win,
@@ -1435,16 +1494,35 @@ mod tests {
                         phase: bevy::input::touch::TouchPhase::Moved,
                     });
                 }
+                app.world_mut().resource_mut::<Seen>().0.clear();
                 app.update();
+                // The readers: the pointer where the UI draws `at`.
+                let want = at * logical_per_css;
+                let seen = &app.world().resource::<Seen>().0;
+                let (cursor, moves) = seen.last().expect("a frame");
+                assert!(
+                    cursor.is_some_and(|c| c.distance(want) < 0.5),
+                    "{case}: the window's cursor {cursor:?}, the UI's place {want}"
+                );
+                assert!(
+                    moves.len() == 1 && moves[0].distance(want) < 0.5,
+                    "{case}: CursorMoved {moves:?}, the UI's place {want}"
+                );
                 // bevy_winit's copy of the window is winit's position: it
                 // never asks the browser to move the cursor.
+                // (winit's position past a canvas shrunk below the device's
+                // pixels: the window reports none, as bevy_winit's copy.)
                 let w = app.world().get::<Window>(win).unwrap();
+                let inside =
+                    raw.x < f64::from(w.physical_width()) && raw.y < f64::from(w.physical_height());
                 assert_eq!(
                     w.physical_cursor_position(),
-                    Some(raw.as_vec2()),
-                    "cap {cap:?}: the window keeps winit's cursor"
+                    inside.then_some(raw.as_vec2()),
+                    "{case}: the window keeps winit's cursor"
                 );
             };
+            // The bottom right corner of the page is reachable too.
+            step(&mut app, Vec2::new(2000.0, 1110.0), 0.0);
             // The menu: the row under the moving pointer takes the focus
             // (bevy_picking's PointerOver → MenuPointer::Hover, written in
             // the frame of the move).
@@ -1460,7 +1538,7 @@ mod tests {
                 assert_eq!(
                     view(&app).focused,
                     i,
-                    "cap {cap:?}: row {i} takes the focus under the mouse"
+                    "{case}: row {i} takes the focus under the mouse"
                 );
             }
             console(&mut app, "menu close");
@@ -1479,7 +1557,7 @@ mod tests {
             let yaw1 = app.world().resource::<CameraOrbit>().yaw;
             assert!(
                 (yaw1 - yaw0).abs().to_degrees() > 10.0,
-                "cap {cap:?}: the drag turned the camera {yaw0} → {yaw1}"
+                "{case}: the drag turned the camera {yaw0} → {yaw1}"
             );
             // … and the wheel zooms it.
             let d0 = app.world().resource::<CameraOrbit>().distance;
@@ -1489,7 +1567,7 @@ mod tests {
             let d1 = app.world().resource::<CameraOrbit>().distance;
             assert!(
                 (d1 - d0).abs() > 0.3,
-                "cap {cap:?}: the wheel zoomed {d0} → {d1}"
+                "{case}: the wheel zoomed {d0} → {d1}"
             );
         }
     }

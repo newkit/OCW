@@ -16,6 +16,18 @@
 //! caps `devicePixelRatio` itself there), so the factor is 1 and nothing
 //! changes.
 //!
+//! Fixed 2026-12-16 (the user's Firefox at 1.25 on Low: rows below and to
+//! the right of a line could not be hovered or clicked, the rest lit a row
+//! above the pointer): in Bevy 0.20 the override need not shrink the
+//! canvas – Firefox keeps its drawing buffer at the device's pixels, so the
+//! window's logical px are device px and winit's positions divided by the
+//! override were already right; rescaling them by `cap / devicePixelRatio`
+//! put the pointer at 0.8 × its place. The factor now comes from the
+//! canvas as laid out ([`CanvasCss`]): the window's physical width over
+//! the device's pixels of the canvas' CSS width ([`factor_for_canvas`]) –
+//! 1 where the canvas kept the device's pixels (Firefox), `cap /
+//! devicePixelRatio` where it shrank to the cap.
+//!
 //! The mouse's motion without the canvas' keyboard focus (the user's
 //! Firefox report of 2026-12-16: menu rows that did not light up under the
 //! mouse, a camera that did not turn): winit sends the browser's
@@ -44,11 +56,65 @@ pub fn factor(scale_factor: f32, base_scale_factor: f32) -> f32 {
     }
 }
 
+/// The factor from Bevy's positions to logical px with the canvas' own
+/// size: its physical width over the device's pixels of its CSS width
+/// (`css_width` × `base_scale_factor`); within 1 % of 1 it is 1 (rounded
+/// pixel sizes).
+pub fn factor_for_canvas(physical_width: u32, base_scale_factor: f32, css_width: f32) -> f32 {
+    if physical_width == 0 || base_scale_factor <= 0.0 || css_width < 1.0 {
+        return 1.0;
+    }
+    let k = physical_width as f32 / (base_scale_factor * css_width);
+    if (k - 1.0).abs() < 0.01 { 1.0 } else { k }
+}
+
+/// The canvas' size in CSS px as the page lays it out (read from the page
+/// every frame on the web; `None`: unknown – the override's own factor,
+/// [`factor`], is used).
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub struct CanvasCss(pub Option<Vec2>);
+
+/// This frame's factor (1 without a correction), for the motion.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct PointerFactor(pub f32);
+
+impl Default for PointerFactor {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
+/// CSS px per logical px of the window (1 where unknown or within 1 %).
+pub fn css_per_logical(window: Option<&Window>, css: Option<Vec2>) -> f32 {
+    match (window, css) {
+        (Some(w), Some(c)) if w.width() >= 1.0 && c.x >= 1.0 => {
+            let s = c.x / w.width();
+            if (s - 1.0).abs() < 0.01 { 1.0 } else { s }
+        }
+        _ => 1.0,
+    }
+}
+
+/// Reads the canvas' CSS size from the page.
+#[cfg(target_arch = "wasm32")]
+fn read_canvas_css(mut css: ResMut<CanvasCss>) {
+    let size = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector(crate::CANVAS_ID).ok().flatten())
+        .map(|c| Vec2::new(c.client_width() as f32, c.client_height() as f32))
+        .filter(|s| s.x >= 1.0 && s.y >= 1.0);
+    if css.0 != size {
+        css.0 = size;
+    }
+}
+
 pub struct PointerScalePlugin;
 
 impl Plugin for PointerScalePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RawCursor>()
+            .init_resource::<CanvasCss>()
+            .init_resource::<PointerFactor>()
             .add_systems(
                 First,
                 fix_pointer_positions.before(bevy::ecs::message::MessageUpdateSystems),
@@ -58,20 +124,23 @@ impl Plugin for PointerScalePlugin {
                 PreUpdate,
                 motion_from_cursor.after(bevy::input::InputSystems),
             );
+        #[cfg(target_arch = "wasm32")]
+        app.add_systems(First, read_canvas_css.before(fix_pointer_positions));
     }
 }
 
 /// The frame's mouse motion from the cursor's moves when winit sent no
 /// motion (the canvas without the keyboard focus; see the module's doc).
-/// The cursor's deltas are CSS px here (after [`fix_pointer_positions`]);
-/// winit's motion is in device px, so they are scaled by the device's
-/// pixel ratio (the orbit and the unicorn keep their speed). A captured
+/// The cursor's deltas are logical px here (after [`fix_pointer_positions`]);
+/// winit's motion is in device px, so they are scaled back to those (the
+/// orbit and the unicorn keep their speed). A captured
 /// pointer (the unicorn's flight) has no cursor moves: nothing changes
 /// there.
 pub fn motion_from_cursor(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut cursors: MessageReader<CursorMoved>,
     motion: Option<ResMut<AccumulatedMouseMotion>>,
+    k: Res<PointerFactor>,
 ) {
     let sum: Vec2 = cursors.read().filter_map(|c| c.delta).sum();
     let Some(mut motion) = motion else { return };
@@ -80,7 +149,8 @@ pub fn motion_from_cursor(
     }
     let ratio = windows
         .single()
-        .map_or(1.0, |w| w.resolution.base_scale_factor());
+        .map_or(1.0, |w| w.resolution.scale_factor())
+        / k.0.max(1e-3);
     motion.delta = sum * ratio;
 }
 
@@ -111,19 +181,25 @@ pub fn restore_raw_cursor(
 }
 
 /// Rewrites the messages of `M` that arrived since `seen` last looked
-/// with `fix` (the frame before's, read already, are dropped a frame
-/// early), and moves `seen` past the rewritten ones.
+/// with `fix`, and moves `seen` past the rewritten ones. The messages
+/// written before (rewritten already and read in their frame) are dropped:
+/// Bevy swaps the buffers only after a fixed step, so a frame's buffer can
+/// still hold the previous frame's – rewriting those again scaled them
+/// twice and sent them once more (fixed 2026-12-16: with the canvas shrunk
+/// to the cap a stale pointer at 0.64 × its place reached the menu).
 fn rewrite_new<M: Message + Clone>(
     m: &mut Messages<M>,
     seen: &mut bevy::ecs::message::MessageCursor<M>,
     fix: impl Fn(&mut M),
 ) {
-    if seen.read(m).len() == 0 {
+    let n = seen.read(m).len();
+    if n == 0 {
         return;
     }
-    let _old: Vec<M> = m.update_drain().collect();
-    let new: Vec<M> = m.update_drain().collect();
-    for mut e in new {
+    let mut all: Vec<M> = m.update_drain().collect();
+    all.extend(m.update_drain());
+    let skip = all.len().saturating_sub(n);
+    for mut e in all.into_iter().skip(skip) {
         fix(&mut e);
         m.write(e);
     }
@@ -133,12 +209,16 @@ fn rewrite_new<M: Message + Clone>(
 
 /// Rescales the frame's touch and cursor positions and the window's cursor
 /// by [`factor`] (only while the pixel ratio is overridden).
+#[allow(clippy::too_many_arguments)] // a Bevy system
 pub fn fix_pointer_positions(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     touches: Option<ResMut<Messages<TouchInput>>>,
     cursors: Option<ResMut<Messages<CursorMoved>>>,
     events: Option<ResMut<Messages<WindowEvent>>>,
     mut raw: ResMut<RawCursor>,
+    css: Res<CanvasCss>,
+    mut applied: ResMut<PointerFactor>,
+    mut last_raw: Local<Option<DVec2>>,
     mut seen: Local<(
         bevy::ecs::message::MessageCursor<TouchInput>,
         bevy::ecs::message::MessageCursor<CursorMoved>,
@@ -148,25 +228,31 @@ pub fn fix_pointer_positions(
     let Ok(mut w) = windows.single_mut() else {
         return;
     };
-    let k = factor(
-        w.resolution.scale_factor(),
-        w.resolution.base_scale_factor(),
-    );
+    let k = match (w.resolution.scale_factor_override(), css.0) {
+        (None, _) => 1.0,
+        (Some(_), Some(c)) => factor_for_canvas(
+            w.resolution.physical_width(),
+            w.resolution.base_scale_factor(),
+            c.x,
+        ),
+        (Some(_), None) => factor(
+            w.resolution.scale_factor(),
+            w.resolution.base_scale_factor(),
+        ),
+    };
+    if applied.0 != k {
+        applied.0 = k;
+    }
     if (k - 1.0).abs() < 1e-4 {
         return;
-    }
-    // The window's cursor: winit's device pixels, for this frame's readers
-    // only – [`restore_raw_cursor`] puts winit's back at the frame's end,
-    // so bevy_winit never sees a position to move the OS cursor to.
-    if let Some(p) = w.physical_cursor_position() {
-        let fixed = p * k;
-        w.bypass_change_detection()
-            .set_physical_cursor_position(Some(DVec2::new(f64::from(fixed.x), f64::from(fixed.y))));
-        raw.0 = Some(DVec2::new(f64::from(p.x), f64::from(p.y)));
     }
     if let Some(mut m) = touches {
         rewrite_new(&mut m, &mut seen.0, |t| t.position *= k);
     }
+    // The frame's last cursor move as winit gave it (Bevy's position, ×
+    // the factor it divided by below: device px), or `Some(None)` when the
+    // pointer left the canvas last.
+    let last_move = std::cell::Cell::new(None::<Option<Vec2>>);
     if let Some(mut m) = cursors {
         rewrite_new(&mut m, &mut seen.1, |c| {
             c.position *= k;
@@ -177,11 +263,38 @@ pub fn fix_pointer_positions(
         rewrite_new(&mut m, &mut seen.2, |e| match e {
             WindowEvent::TouchInput(t) => t.position *= k,
             WindowEvent::CursorMoved(c) => {
+                last_move.set(Some(Some(c.position)));
                 c.position *= k;
                 c.delta = c.delta.map(|d| d * k);
             }
+            WindowEvent::CursorLeft(_) => last_move.set(Some(None)),
             _ => {}
         });
+    }
+    // The window's cursor: winit's device pixels, for this frame's readers
+    // only – [`restore_raw_cursor`] puts winit's back at the frame's end,
+    // so bevy_winit never sees a position to move the OS cursor to (it
+    // compares the window's position with its copy, so the window's own
+    // value is kept where it has one). With the canvas shrunk below the
+    // device's pixels winit's position can lie past the window's physical
+    // size, where the window reports none: then it comes from the frame's
+    // move or the last one seen.
+    let sf = f64::from(w.resolution.scale_factor());
+    let winit = match last_move.get() {
+        Some(None) => None,
+        moved => w
+            .physical_cursor_position()
+            .map(Vec2::as_dvec2)
+            .or(match moved {
+                Some(Some(p)) => Some(p.as_dvec2() * sf),
+                _ => *last_raw,
+            }),
+    };
+    *last_raw = winit;
+    if let Some(p) = winit {
+        w.bypass_change_detection()
+            .set_physical_cursor_position(Some(p * f64::from(k)));
+        raw.0 = Some(p);
     }
 }
 
@@ -189,6 +302,33 @@ pub fn fix_pointer_positions(
 mod tests {
     use super::*;
     use bevy::input::touch::TouchPhase;
+
+    /// The factor from the canvas as laid out: Firefox keeps the device's
+    /// pixels under a capped preset (1: Bevy's positions are right),
+    /// Chromium shrinks the canvas to the cap (cap / ratio); rounded pixel
+    /// sizes and unknown sizes give 1.
+    #[test]
+    fn the_factor_comes_from_the_canvas_size() {
+        assert_eq!(factor_for_canvas(2509, 1.25, 2007.0), 1.0);
+        assert_eq!(factor_for_canvas(2400, 1.5, 1600.0), 1.0);
+        assert!((factor_for_canvas(2007, 1.25, 2007.0) - 0.8).abs() < 1e-6);
+        assert!((factor_for_canvas(390, 3.0, 390.0) - 1.0 / 3.0).abs() < 1e-6);
+        assert_eq!(factor_for_canvas(0, 1.25, 2007.0), 1.0);
+        assert_eq!(factor_for_canvas(2509, 1.25, 0.0), 1.0);
+        // The page's boxes: logical px → CSS px (Firefox at Low: the
+        // window 1600 logical px wide in a 1280 CSS px canvas).
+        let mut w = Window::default();
+        w.resolution.set_physical_resolution(1600, 951);
+        w.resolution.set_scale_factor(1.25);
+        w.resolution.set_scale_factor_override(Some(1.0));
+        assert!((css_per_logical(Some(&w), Some(Vec2::new(1280.0, 761.0))) - 0.8).abs() < 1e-6);
+        w.resolution.set_scale_factor_override(None);
+        assert_eq!(
+            css_per_logical(Some(&w), Some(Vec2::new(1280.0, 761.0))),
+            1.0
+        );
+        assert_eq!(css_per_logical(Some(&w), None), 1.0);
+    }
 
     #[derive(Resource, Default)]
     struct Seen(Vec<Vec2>, Vec<Vec2>);

@@ -55,6 +55,30 @@ def load(name, file):
 
 
 CURSOR_ERR = "could not set cursor position"
+
+
+def png_first_pixel(data):
+    """The first pixel (r, g, b) of a PNG (Playwright's 1 x 1 clip): the
+    first row's filter adds nothing to the first pixel of the first row."""
+    import struct
+    import zlib
+    pos, idat, color = 8, b"", 6
+    while pos < len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            color = body[9]
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    return tuple(raw[1:4]) if color in (2, 6) else (raw[1],) * 3
+
+
+def lit(rgb):
+    """The menu's focused row (amber), not a plain one (grey)."""
+    r, g, b = rgb
+    return r > 100 and g > 60 and r - b > 60
 VENV = os.environ.get("PLAYWRIGHT_VENV", os.path.expanduser("~/.cache/ocw/playwright-venv"))
 
 
@@ -232,7 +256,7 @@ def main():
         m = wait_menu(lambda m: m.get("open"))
         check(f"{tag}: Esc opens the menu", m.get("open"), m.get("title"))
         items, rows = m.get("items") or [], m.get("rows") or []
-        hovered = []
+        hovered, seen = [], []
         for i, r in enumerate(rows):
             if not r or not items[i].strip():
                 continue
@@ -240,9 +264,18 @@ def main():
             pg.wait_for_timeout(250)
             mm = menu()
             hovered.append((i, mm.get("focused")))
+            # What the rider sees: the lit row's colour under the pointer
+            # (a pixel of the page, not the app's own boxes).
+            px = png_first_pixel(pg.screenshot(clip={"x": r[0] + 6, "y": r[1] + r[3] / 2, "width": 1, "height": 1},
+                                               scale="css"))
+            seen.append((i, px))
         bad = [(i, f) for i, f in hovered if f != i]
         check(f"{tag}: each main-menu row takes the focus under the mouse ({len(hovered)} rows)",
               hovered and not bad, bad or hovered)
+        unlit = [(i, px) for i, px in seen if not lit(px)]
+        check(f"{tag}: the row drawn under the mouse is the lit one (page pixels)", seen and not unlit, unlit or seen)
+        outside = [r for r in rows if r and (r[0] < 0 or r[1] < 0 or r[0] + r[2] > vw + 1 or r[1] + r[3] > vh + 1)]
+        check(f"{tag}: the menu's row boxes are inside the page ({vw} x {vh} CSS px)", not outside, outside)
         si = next((i for i, t in enumerate(items) if t.strip().startswith("Settings")), None)
         if si is not None and si < len(rows) and rows[si]:
             pg.mouse.move(*centre(rows[si]))
@@ -385,7 +418,9 @@ def main():
         return wb.mute_browser(pw.chromium.launch(executable_path=exe, args=[
             "--ignore-gpu-blocklist", "--disable-features=WebGPU,WebGPUService",
             "--disable-blink-features=WebGPU", "--no-proxy-server", "--password-store=basic",
-            "--enable-features=Vulkan", "--use-angle=vulkan", *wb.MUTE_FLAGS]))
+            # SwiftShader: the same pixels on every machine (ANGLE on
+            # Vulkan drew garbage on leela's GPU).
+            "--use-angle=swiftshader", "--enable-unsafe-swiftshader", *wb.MUTE_FLAGS]))
 
     with sync_playwright() as pw:
         for engine in [e.strip() for e in a.engines.split(",") if e.strip()]:
