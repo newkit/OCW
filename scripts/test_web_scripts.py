@@ -42,6 +42,31 @@ wf = load("wasm_features", "wasm_features.py")
 KEY = "ab" * 32
 
 
+class ShaderImports(unittest.TestCase):
+    """The page log of 2026-12-16: a shader import that does not resolve
+    fails the browser test."""
+
+    def test_the_lines_of_the_report_fail(self):
+        for line in (
+            "WARN /x/bevy_shader-0.20.1/src/shader_cache.rs:296 Shader "
+            "`embedded://ocw_render/far.wesl` has an unresolved import:",
+            "error: module not found: `bevy_pbr::render::mesh_bindings` "
+            "(no shader registered for this module path)",
+            "error: module not found: bevy_pbr::render::mesh_bindings "
+            "(no shader registered for this module path)",
+        ):
+            self.assertIsNotNone(tw.shader_import_error(line), line)
+
+    def test_other_lines_pass(self):
+        for line in (
+            "INFO crates/ocw-render/src/switches.rs:665 pipeline 18 waits for a "
+            "shader or import: alpha_blend_mesh_pipeline",
+            "INFO shader library in after 40 frames: the 3D views draw",
+            "world load: module loaded",
+        ):
+            self.assertIsNone(tw.shader_import_error(line), line)
+
+
 class WasmLimit(unittest.TestCase):
     """spec §14 Phase 8 T8: a world ride fails above the wasm memory limit."""
 
