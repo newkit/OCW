@@ -229,9 +229,34 @@
       border-radius: 4px; padding: 4px 10px; font: 13px system-ui, sans-serif; pointer-events: none; }
     #ocw-gpu-note[hidden] { display: none; }
     #ocw-status a { color: #88c0d0; pointer-events: auto; }
+    /* Waiting for a hosted ride's room (spec 6.2 *Waiting for a ride's
+       room*, R2 – R5): the card before the room opens (the date and the
+       calendar, or the live countdown) and the clear end states; the cover's
+       colour, the app is not loaded yet. */
+    #ocw-status.room-wait { background: #10141a; color: #d8dee9; z-index: 20; pointer-events: auto; }
+    #ocw-status .ocw-wait { max-width: 36em; text-align: center; font: 16px/1.45 system-ui, sans-serif;
+      display: flex; flex-direction: column; gap: 10px; align-items: center; }
+    #ocw-status .ocw-wait-head { font: 700 28px/1.2 "Gobold Uplow", "OCW Heading", system-ui, sans-serif;
+      letter-spacing: 0.02em; color: #eceff4; }
+    #ocw-status .ocw-wait.end .ocw-wait-head { color: #ebcb8b; }
+    #ocw-status .ocw-wait.unreachable .ocw-wait-head { color: #ffb4a8; }
+    #ocw-status .ocw-wait-about { color: #8a93a3; font-size: 15px; }
+    #ocw-status .ocw-wait-big { font: 700 44px/1.15 system-ui, sans-serif; color: #88c0d0;
+      font-variant-numeric: tabular-nums; margin-top: 8px; }
+    #ocw-status .ocw-wait.far .ocw-wait-big { font-size: 30px; }
+    #ocw-status .ocw-wait-small { font-size: 19px; font-variant-numeric: tabular-nums; }
+    #ocw-status .ocw-wait-count { color: #a3be8c; font-size: 17px; }
+    #ocw-status .ocw-wait-note { color: #8a93a3; font-size: 14px; max-width: 30em; }
+    #ocw-status .ocw-wait-lost { color: #ebcb8b; font-size: 14px; }
+    #ocw-status .ocw-wait-links { margin-top: 8px; font-size: 16px; }
+    #ocw-status .ocw-wait-links a { margin: 0 0.6em; }
+    #ocw-status [hidden] { display: none; }
   </style>
   <!-- The GPU choice and the WebGPU watchdog (B7, B8a). -->
   <script src="ocw-gpu.js" crossorigin="anonymous"></script>
+  <!-- Waiting for a hosted ride's room (spec 6.2): the page's copy of
+       ocw_client::room_wait. -->
+  <script src="ocw-room-wait.js" crossorigin="anonymous"></script>
   <!-- Voice (B5): the shim the app talks to; LiveKit's JS SDK is loaded
        before the module unless the page configuration has no voice (B8a). -->
   <script src="ocw-voice.js" crossorigin="anonymous"></script>
@@ -1115,16 +1140,27 @@
     // at restarts) and put into the address the app reads.
     async function joinTogether() {
       showLoading(["Finding the public server …"]);
+      // A hosted ride's room (spec 6.2 *Rooms*): that room's join info. A
+      // room that is not open yet answers 404 with what the server knows of
+      // the ride: the page waits on a card (waitForRoom) and joins by itself
+      // when the room opens; a room that ended, was cancelled, failed or
+      // does not exist gets its own card – only no answer at all (or a
+      // server error) says the server cannot be reached.
+      const room = query.get("room");
+      const rideRoom = !!room && room !== "main";
+      const url = rideRoom ? ocwRoomWait.pollUrl(joinInfo, room, ocwRoomWait.token()) : joinInfo;
+      let text;
+      if (rideRoom) {
+        text = await waitForRoom(room, url);
+        if (text === null) return false;
+      }
       try {
-        // A hosted ride's room (spec 6.2 *Rooms*): that room's join info.
-        const room = query.get("room");
-        const url = room && room !== "main"
-          ? joinInfo + (joinInfo.includes("?") ? "&" : "?") + "room=" + encodeURIComponent(room)
-          : joinInfo;
-        const r = await fetch(url, {cache: "no-store"});
-        if (r.status === 404 && room) throw new Error(`the ride “${room}” is not open on the server (any more)`);
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const info = await r.json();
+        if (!rideRoom) {
+          const r = await fetch(url, {cache: "no-store"});
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          text = await r.text();
+        }
+        const info = JSON.parse(text);
         const hashes = (info.cert_hashes || []).filter((h) => /^[0-9a-f]{64}$/.test(h));
         if (!/^https:\/\/[^/?#]+$/.test(info.webtransport || "") || !hashes.length) throw new Error("no WebTransport address in the join info");
         const p = new URLSearchParams(location.search);
@@ -1166,12 +1202,122 @@
         return true;
       } catch (e) {
         console.warn("ocw-web: join info: " + e);
-        pageOwns(); status.className = "error";
-        status.innerHTML = "<div><b>The public server cannot be reached right now.</b><br><span></span><br>"
-          + '<a href="">Try again</a> · <a href="./">Rides</a> (riding alone works without it)</div>';
-        status.querySelector("span").textContent = String(e.message || e);
+        roomCard(ocwRoomWait.card(ocwRoomWait.networkError(e.message || e), Date.now(), () => 0));
         return false;
       }
+    }
+
+    // The waiting card and the end states (ocw-room-wait.js: the rules of
+    // ocw_client::room_wait). Links from the server open in a new tab, so
+    // the waiting page stays; "" loads the page again, "#cancel" stops.
+    function roomCard(c, lost, onCancel) {
+      pageOwns();
+      status.hidden = false;
+      status.className = "room-wait";
+      const kind = c.phase === "unreachable" ? "unreachable" : ocwRoomWait.waits(c.phase) || c.phase === "joining" ? c.phase : "end";
+      status.innerHTML = `<div class="ocw-wait ${kind}"><div class="ocw-wait-head"></div><div class="ocw-wait-about"></div>`
+        + '<div class="ocw-wait-big"></div><div class="ocw-wait-small"></div><div class="ocw-wait-count"></div>'
+        + '<div class="ocw-wait-lost"></div><div class="ocw-wait-note"></div><div class="ocw-wait-links"></div></div>';
+      const put = (cls, t) => { const el = status.querySelector(".ocw-wait-" + cls); el.textContent = t || ""; el.hidden = !t; };
+      put("head", c.heading); put("about", c.about); put("big", c.big); put("small", c.small);
+      put("count", c.waiting); put("lost", lost); put("note", c.note);
+      const box = status.querySelector(".ocw-wait-links");
+      for (const k of c.links) {
+        const a = document.createElement("a");
+        a.textContent = k.label;
+        if (k.url === "#cancel") {
+          a.href = "./";
+          a.onclick = (ev) => { ev.preventDefault(); if (onCancel) onCancel(); };
+        } else if (k.url === "" || k.url === "./") {
+          a.href = k.url;
+        } else {
+          try { a.href = new URL(k.url, joinInfo).href; } catch (e) { continue; }
+          a.target = "_blank"; a.rel = "noopener";
+        }
+        box.appendChild(a);
+      }
+      box.hidden = !c.links.length;
+      document.title = c.heading ? `${c.heading} – Open Cycling World` : document.title;
+    }
+
+    // Waits for the room (R2 – R4): polls the join info by the schedule of
+    // ocwRoomWait.pollDelay (far: once at opens_at − 1 h; live: every 30 s,
+    // the last minute every 2 s with jitter), counts down on the server's
+    // clock and resolves with the join info's text on the first 200 – or
+    // null when the card ends (an end state, no answer, Cancel).
+    function waitForRoom(room, url) {
+      return new Promise((resolve) => {
+        const W = ocwRoomWait;
+        const tz = (ms) => -new Date(ms).getTimezoneOffset();
+        let reply = null, offset = 0, lost = "", pollAt = 0, timer = 0, done = false, polls = 0;
+        const serverNow = () => Date.now() + offset;
+        const finish = (v) => {
+          done = true; clearTimeout(timer); clearInterval(tick);
+          document.removeEventListener("visibilitychange", onVisible);
+          resolve(v);
+        };
+        const cancel = () => {
+          console.log(`ocw-web: stopped waiting for the room ${room}`);
+          finish(null);
+          roomCard({phase: "ended", heading: "Stopped waiting", about: "", big: "", small: "", waiting: "",
+            note: "This page no longer joins the ride by itself.", links: [{label: "Wait again", url: ""}, {label: "Rides", url: "./"}]});
+        };
+        const draw = () => { if (reply && !done) roomCard(W.card(reply, serverNow(), tz), lost, cancel); };
+        const arm = (ms) => {
+          pollAt = Date.now() + ms;
+          clearTimeout(timer);
+          timer = setTimeout(due, Math.min(ms, 2147483000));
+        };
+        // A long wait is cut into the timer's longest; a page that was
+        // asleep polls as soon as it shows again.
+        const due = () => { if (done) return; if (Date.now() >= pollAt - 50) poll(); else arm(pollAt - Date.now()); };
+        const onVisible = () => { if (!document.hidden && !done && pollAt && Date.now() >= pollAt) poll(); };
+        document.addEventListener("visibilitychange", onVisible);
+        // The countdown's second, on the client's clock (the offset keeps it
+        // on the server's).
+        const tick = setInterval(draw, 1000);
+        async function poll() {
+          if (done) return;
+          clearTimeout(timer);
+          polls++;
+          const sent = Date.now();
+          let r, body = "";
+          try {
+            const res = await fetch(url, {cache: "no-store"});
+            body = await res.text();
+            r = W.fromHttp(res.status, body, room);
+            if (r.kind === "room") offset = W.clockOffset(r.answer.now, sent, Date.now());
+          } catch (e) {
+            r = W.networkError(e.message || e);
+          }
+          if (done) return;
+          window.ocwRoomWaitState = {phase: W.phase(r, serverNow()), polls, offset};
+          if (r.kind === "open") {
+            console.log(`ocw-web: the room ${room} is open (poll ${polls}): joining`);
+            roomCard(W.card(r, serverNow(), tz));
+            finish(body);
+            return;
+          }
+          if (r.kind === "unreachable" && reply && W.waits(W.phase(reply, serverNow()))) {
+            // Waiting already: one lost answer does not end it.
+            console.warn(`ocw-web: room ${room}: no answer (${r.why}); waiting on`);
+            lost = `No answer from the server just now (${r.why}) – trying again.`;
+            window.ocwRoomWaitState.phase = W.phase(reply, serverNow());
+            arm(W.pollDelay(reply, serverNow(), Math.random()) ?? 30000);
+            draw();
+            return;
+          }
+          lost = "";
+          reply = r;
+          const d = W.pollDelay(r, serverNow(), Math.random());
+          const c = W.card(r, serverNow(), tz);
+          console.log(`ocw-web: room ${room}: ${c.phase}` + (d === null ? "" : `, next poll in ${(d / 1000).toFixed(1)} s`)
+            + (r.kind === "room" ? `, server clock ${offset >= 0 ? "+" : ""}${offset} ms` : ""));
+          roomCard(c, "", cancel);
+          if (d === null) finish(null); else arm(d);
+        }
+        poll();
+      });
     }
 
     // No WebAssembly SIMD (Q10 (a)): the message, nothing loaded.
