@@ -235,6 +235,21 @@ WORLD_WASM_LIMIT_MB = 1500.0
 LATER_VISIT_GRACE_S = 30.0
 
 
+# A shader that cannot resolve an import (the page log of 2026-12-16:
+# "Shader `embedded://ocw_render/far.wesl` has an unresolved import: error:
+# module not found: `bevy_pbr::render::mesh_bindings`"): a wrong module
+# path leaves its pipelines waiting forever (the ground vanished on
+# 2026-12-06), and at the start it means a pipeline was queued before
+# Bevy's shader library was in (ocw_render::shader_ready). Either fails the
+# run.
+SHADER_IMPORT = re.compile(r"has an unresolved import|module not found: `?[\w:]+`? \(no shader registered")
+
+
+def shader_import_error(text):
+    """The line if it says a shader import did not resolve, else None."""
+    return text[:400] if SHADER_IMPORT.search(text) else None
+
+
 def mb(value, unit):
     return float(value) * (1.0 if unit == "MB" else 0.001)
 
@@ -318,6 +333,9 @@ def visit(cdp, url, a, base, lines, label, world, stats):
                 # WebGL 2 cannot do must never get that far).
                 if re.search(r"Caught rendering error|Quitting the application", text):
                     errors.append(text[:400])
+                bad_import = shader_import_error(text)
+                if bad_import:
+                    errors.append(bad_import)
             elif e["method"] == "Runtime.exceptionThrown":
                 d = e["params"]["exceptionDetails"]
                 text = d.get("exception", {}).get("description") or d.get("text", "")

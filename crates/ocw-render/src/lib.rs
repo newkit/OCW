@@ -78,6 +78,7 @@ pub mod road_style;
 pub mod safe_area;
 pub mod season;
 pub mod see_through;
+pub mod shader_ready;
 pub mod sharing;
 pub mod sky;
 pub mod stamp;
@@ -668,6 +669,9 @@ impl Plugin for OcwRenderPlugins {
             terrain_shadow::TerrainShadowPlugin,
             // The pipelines compiled under the start cover (10G).
             warmup::PipelineWarmupPlugin,
+            // The 3D views wait for Bevy's mesh bindings (the page log of
+            // 2026-12-16: "module not found" at the start).
+            shader_ready::ShaderLibraryPlugin,
         ));
     }
 }
