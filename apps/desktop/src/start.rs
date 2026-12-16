@@ -29,8 +29,12 @@ use crate::config::{self, ConfigFiles};
 
 /// The option that decides the start, if one does (`None`: ask).
 pub fn decided_by(args: &Args) -> Option<&'static str> {
-    let flags: [(bool, &'static str); 18] = [
+    let flags: [(bool, &'static str); 19] = [
         (args.server.is_some(), "--server"),
+        // A ride in the headset (or `vr.enabled`): the question would wait
+        // on a panel the rider may not see yet – ride locally (the first
+        // WiVRn run on leela, 2026-12-16, spec 14 Phase 11, 11K).
+        (args.vr, "--vr"),
         (args.join.is_some(), "--join"),
         (args.world.is_some(), "--world"),
         (args.route.is_some(), "--route"),
@@ -251,6 +255,7 @@ mod tests {
             &["--cmd", "hud on"],
             &["--at", "2=hud on"],
             &["--join", "ocw://127.0.0.1:47800"],
+            &["--vr"],
         ] {
             let a = args(deciding);
             assert!(decided_by(&a).is_some(), "{deciding:?}");

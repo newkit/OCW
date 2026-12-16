@@ -93,6 +93,10 @@ const NOT_TEST_RUNS: &[(&str, &str)] = &[
         "installs a build for the real kiosk (the kiosk keeps its sound)",
     ),
     (
+        "scripts/vr-wivrn.sh",
+        "`run` is the rider's own VR ride through WiVRn (its sound goes to the headset); its test, `check`, starts no app",
+    ),
+    (
         "Makefile",
         "`make run` is the rider's own start of the app; every test target goes through the scripts",
     ),
