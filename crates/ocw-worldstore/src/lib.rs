@@ -66,6 +66,7 @@ pub mod regions;
 pub mod route_library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod serve;
+pub mod shown;
 pub mod stream;
 pub mod trust;
 pub mod userkeys;
