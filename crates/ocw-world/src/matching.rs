@@ -3,8 +3,13 @@
 //! approach of Newson & Krumm, used by OSRM and Valhalla).
 //!
 //! - **States** are points on edges near a GPS point, with a riding
-//!   direction (one-way roads only one way): up to [`MatchParams::candidates`]
-//!   edges within [`MatchParams::search_radius_m`].
+//!   direction: up to [`MatchParams::candidates`] edges within
+//!   [`MatchParams::search_radius_m`], each in both directions – a one-way
+//!   road against its direction too, but every metre ridden so counts
+//!   [`MatchParams::oneway_factor`] times, so the legal way wins wherever
+//!   the track allows it and a track that really rides against a one-way
+//!   road (a library route, contraflow riding the map lacks) is kept as
+//!   ridden instead of breaking.
 //! - **Emission:** Gaussian in the distance to the road (σ =
 //!   [`MatchParams::sigma_m`]).
 //! - **Transition:** exponential in the difference between the distance
@@ -36,7 +41,18 @@ use crate::network::RoadNetwork;
 use crate::path::{Segment, TurnReason};
 
 mod report;
+pub mod roundtrip;
 pub use report::{OffRoadPart, RouteMatch, match_gpx_report, match_gpx_report_with};
+
+/// How many metres of road distance a metre against a one-way road
+/// counts by default ([`MatchParams::oneway_factor`]).
+pub const ONEWAY_FACTOR: f64 = 4.0;
+
+/// A track whose points lie closer than this to the roads (median, m) is
+/// the roads' own geometry, not GPS ([`MatchParams::exact_sigma_m`]).
+pub const EXACT_TRACK_M: f64 = 0.05;
+/// GPS noise (m) such a track is matched with by default.
+pub const EXACT_SIGMA_M: f64 = 0.1;
 
 /// Tuning of the matcher.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +81,19 @@ pub struct MatchParams {
     pub max_gap_m: f64,
     /// Backwards jitter on one road that still counts as standing (m).
     pub backtrack_m: f64,
+    /// Each metre against a one-way road counts this many metres of road
+    /// distance (≥ 1; `f64::INFINITY`: never against a one-way road).
+    pub oneway_factor: f64,
+    /// GPS noise (m) for a track that lies on the roads – the median
+    /// distance of its points to the nearest road under [`EXACT_TRACK_M`]:
+    /// a route exported from the same graph (spec 2.7 *The route
+    /// library*), a planner's line. Such a track is matched as it lies:
+    /// with this noise, one-way roads as ridden (no
+    /// [`MatchParams::oneway_factor`]) and every point where it turns back
+    /// kept – it keeps the very edges it lies on, also a one-way
+    /// carriageway or a roundabout ridden against its direction beside
+    /// the legal way. 0: every track as GPS.
+    pub exact_sigma_m: f64,
 }
 
 impl Default for MatchParams {
@@ -80,6 +109,8 @@ impl Default for MatchParams {
             track_min_m: crate::graph_route::OFF_ROAD_MIN_M,
             max_gap_m: 1500.0,
             backtrack_m: 8.0,
+            oneway_factor: ONEWAY_FACTOR,
+            exact_sigma_m: EXACT_SIGMA_M,
         }
     }
 }
@@ -127,6 +158,8 @@ pub struct MatchReport {
     pub uturns: usize,
     /// Length of the GPS track (m).
     pub gps_length_m: f64,
+    /// Metres of the matched route against a one-way road's direction.
+    pub against_oneway_m: f64,
 }
 
 impl MatchReport {
@@ -212,6 +245,12 @@ impl MatchReport {
                 ));
             }
         }
+        if self.against_oneway_m >= 0.5 {
+            s.push_str(&format!(
+                "\n  against a one-way road: {:.0} m (ridden as the track rides it)",
+                self.against_oneway_m
+            ));
+        }
         if !self.plan.off_road.is_default() {
             s.push_str(&format!("\n  {}", self.plan.off_road));
         }
@@ -240,11 +279,11 @@ impl std::fmt::Display for MatchError {
             Self::TooFewPoints => write!(f, "the track needs at least two points"),
             Self::NoRoadNearby => write!(
                 f,
-                "no road of this world package is near the track (another region?)"
+                "no road of this world is near the track (another region?)"
             ),
             Self::Broken { point } => write!(
                 f,
-                "the roads of this package do not connect the track near point {point}"
+                "the roads of this world do not connect the track near point {point}"
             ),
             Self::Invalid(b) => write!(f, "matching produced an invalid route: {b}"),
             Self::Gpx(e) => write!(f, "not a GPX file: {e}"),
@@ -439,6 +478,7 @@ pub fn match_with_tracks(
     let plan = route.resolve(net).map_err(MatchError::Invalid)?;
     let gps_length_m = points.windows(2).map(|w| dist2(w[0], w[1]).sqrt()).sum();
     Ok(MatchReport {
+        against_oneway_m: against_oneway_m(net, &plan),
         plan,
         off_road,
         points: points.len(),
@@ -707,6 +747,21 @@ pub fn carry_over(
     })
 }
 
+/// Metres of `plan` against a one-way road's direction.
+pub fn against_oneway_m(net: &RoadNetwork, plan: &RoutePlan) -> f64 {
+    plan.steps
+        .iter()
+        .map(|s| match *s {
+            Segment::Edge { edge, from_m, to_m }
+                if !net.edge(edge).oneway.allows(to_m >= from_m) =>
+            {
+                (to_m - from_m).abs()
+            }
+            _ => 0.0,
+        })
+        .sum()
+}
+
 /// A state of the HMM: a point on an edge with a riding direction.
 #[derive(Debug, Clone, Copy)]
 struct State {
@@ -714,6 +769,14 @@ struct State {
     s: f64,
     forward: bool,
     dist: f64,
+    /// Against the edge's one-way direction.
+    wrong: bool,
+}
+
+/// Road distance of `m` metres ridden in a direction (`wrong`: against a
+/// one-way road).
+fn ridden(m: f64, wrong: bool, params: &MatchParams) -> f64 {
+    if wrong { m * params.oneway_factor } else { m }
 }
 
 /// How the route gets from one state to the next.
@@ -744,35 +807,74 @@ pub fn match_track(
 ) -> Result<MatchReport, MatchError> {
     let index = EdgeIndex::new(net, params.search_radius_m);
     // Thin out dense points.
-    let mut kept: Vec<usize> = Vec::new();
-    for (i, p) in points.iter().enumerate() {
-        match kept.last() {
-            Some(&k) if dist2(points[k], *p).sqrt() < params.resample_m => {}
-            _ => kept.push(i),
-        }
-    }
-    if let (Some(&last), true) = (kept.last(), points.len() > 1)
-        && last != points.len() - 1
-    {
-        kept.push(points.len() - 1);
-    }
+    let kept = thin(points, params.resample_m, false);
     if kept.len() < 2 {
         return Err(MatchError::TooFewPoints);
     }
+    // Candidates of every kept point.
+    let mut near: Vec<Vec<State>> = kept
+        .iter()
+        .map(|&i| candidates(net, &index, points[i], params))
+        .collect();
+    // The roads' own geometry (a route exported from this graph, a
+    // planner's line: the median point within EXACT_TRACK_M of a road) is
+    // matched as it lies: tight noise, one-way roads as ridden, and every
+    // point where it turns back kept (a U-turn's place).
+    let exact = params.exact_sigma_m > 0.0 && {
+        let mut d: Vec<f64> = near
+            .iter()
+            .filter_map(|c| c.iter().map(|s| s.dist).reduce(f64::min))
+            .collect();
+        d.sort_by(f64::total_cmp);
+        d.get(d.len() / 2).is_some_and(|&m| m < EXACT_TRACK_M)
+    };
+    let tight;
+    let (params, kept) = if exact {
+        tight = MatchParams {
+            sigma_m: params.exact_sigma_m.min(params.sigma_m),
+            // As ridden (never against one, if so asked).
+            oneway_factor: if params.oneway_factor.is_finite() {
+                1.0
+            } else {
+                f64::INFINITY
+            },
+            ..*params
+        };
+        let kept = thin(points, params.resample_m, true);
+        near = kept
+            .iter()
+            .map(|&i| candidates(net, &index, points[i], params))
+            .collect();
+        (&tight, kept)
+    } else {
+        (params, kept)
+    };
+    let sigma_m = params.sigma_m;
     let mut skipped: Vec<usize> = Vec::new();
     let mut layers: Vec<Layer> = Vec::new();
-    // Skipped GPS distance since the last matched point.
+    // GPS track skipped since the last matched point (m, along the
+    // points), and the first point of that gap.
     let mut gap_m = 0.0;
-    for &i in &kept {
-        let states = candidates(net, &index, points[i], params);
+    let mut gap_from: Option<usize> = None;
+    let mut before: Option<usize> = None;
+    for (n, &i) in kept.iter().enumerate() {
+        let step_m = before.map_or(0.0, |b| dist2(points[b], points[i]).sqrt());
+        before = Some(i);
+        let states = std::mem::take(&mut near[n]);
         if states.is_empty() {
             skipped.push(i);
-            if let Some(prev) = layers.last() {
-                gap_m += dist2(points[prev.point], points[i]).sqrt();
+            if !layers.is_empty() {
+                gap_m += step_m;
+                gap_from.get_or_insert(i);
+                if gap_m > params.max_gap_m {
+                    return Err(MatchError::Broken {
+                        point: gap_from.unwrap_or(i),
+                    });
+                }
             }
             continue;
         }
-        let emission = |s: &State| -0.5 * (s.dist / params.sigma_m).powi(2);
+        let emission = |s: &State| -0.5 * (s.dist / sigma_m).powi(2);
         let Some(prev) = layers.last() else {
             layers.push(Layer {
                 point: i,
@@ -790,7 +892,7 @@ pub fn match_track(
             if !prev.score[ai].is_finite() {
                 continue;
             }
-            let reach = Reach::from(net, a, bound);
+            let reach = Reach::from(net, a, bound, params);
             for (bi, b) in states.iter().enumerate() {
                 let Some((d, hop)) = hop(net, a, b, &reach, params) else {
                     continue;
@@ -805,13 +907,17 @@ pub fn match_track(
         if score.iter().all(|s| !s.is_finite()) {
             // No road connects this point: an outlier, or a gap.
             skipped.push(i);
-            gap_m += gc;
+            gap_m += step_m;
+            gap_from.get_or_insert(i);
             if gap_m > params.max_gap_m {
-                return Err(MatchError::Broken { point: i });
+                return Err(MatchError::Broken {
+                    point: gap_from.unwrap_or(i),
+                });
             }
             continue;
         }
         gap_m = 0.0;
+        gap_from = None;
         layers.push(Layer {
             point: i,
             states,
@@ -895,6 +1001,7 @@ pub fn match_track(
         .count();
     let gps_length_m = points.windows(2).map(|w| dist2(w[0], w[1]).sqrt()).sum();
     Ok(MatchReport {
+        against_oneway_m: against_oneway_m(net, &plan),
         plan,
         off_road,
         points: points.len(),
@@ -902,6 +1009,46 @@ pub fn match_track(
         uturns,
         gps_length_m,
     })
+}
+
+/// The points kept of a track: none closer than `resample_m` to the one
+/// before (`turns`: but every point where the track turns back), and the
+/// last.
+fn thin(points: &[[f64; 2]], resample_m: f64, turns: bool) -> Vec<usize> {
+    let mut kept: Vec<usize> = Vec::new();
+    for (i, p) in points.iter().enumerate() {
+        match kept.last() {
+            Some(&k)
+                if dist2(points[k], *p).sqrt() < resample_m
+                    && !(turns && turns_back(points, k, i)) => {}
+            _ => kept.push(i),
+        }
+    }
+    if let (Some(&last), true) = (kept.last(), points.len() > 1)
+        && last != points.len() - 1
+    {
+        kept.push(points.len() - 1);
+    }
+    kept
+}
+
+/// The track turns back at point `i` (coming from point `k`): the next
+/// point that is not on top of it lies behind (more than 90° off the way
+/// it came).
+fn turns_back(points: &[[f64; 2]], k: usize, i: usize) -> bool {
+    let p = points[i];
+    let came = [p[0] - points[k][0], p[1] - points[k][1]];
+    if came[0].hypot(came[1]) < 0.01 {
+        return false;
+    }
+    let Some(next) = points[i + 1..]
+        .iter()
+        .find(|q| dist2(**q, p).sqrt() >= 0.01)
+    else {
+        return false;
+    };
+    let goes = [next[0] - p[0], next[1] - p[1]];
+    came[0] * goes[0] + came[1] * goes[1] < 0.0
 }
 
 /// Groups far / skipped points that follow each other (in `kept` order)
@@ -1032,7 +1179,7 @@ fn hop(
                 // Jitter backwards is allowed but not free (or a rider
                 // could drift back along a road without turning).
                 let d = if progress >= 0.0 {
-                    progress
+                    ridden(progress, a.wrong, params)
                 } else {
                     -3.0 * progress
                 };
@@ -1045,7 +1192,9 @@ fn hop(
                 a.s.min(b.s)
             };
             offer(
-                (at - a.s).abs() + (at - b.s).abs() + params.uturn_penalty_m,
+                ridden((at - a.s).abs(), a.wrong, params)
+                    + ridden((at - b.s).abs(), b.wrong, params)
+                    + params.uturn_penalty_m,
                 Hop::UTurn { at },
             );
         }
@@ -1053,8 +1202,8 @@ fn hop(
     // Via the graph: off the end of a's edge, into b's edge at its start.
     let la = net.geometry(a.edge).length();
     let lb = net.geometry(b.edge).length();
-    let ra = if a.forward { la - a.s } else { a.s };
-    let rb = if b.forward { b.s } else { lb - b.s };
+    let ra = ridden(if a.forward { la - a.s } else { a.s }, a.wrong, params);
+    let rb = ridden(if b.forward { b.s } else { lb - b.s }, b.wrong, params);
     let vb = net.start_vertex(b.edge, b.forward);
     if let Some((d, path)) = reach.path_to(vb) {
         // Not straight back along the edge just arrived on.
@@ -1076,7 +1225,7 @@ struct Reach {
 }
 
 impl Reach {
-    fn from(net: &RoadNetwork, a: &State, bound: f64) -> Self {
+    fn from(net: &RoadNetwork, a: &State, bound: f64, params: &MatchParams) -> Self {
         let start = net.end_vertex(a.edge, a.forward);
         let forbid = (a.edge, !a.forward);
         let mut dist: HashMap<u32, (f64, Option<Came>)> = HashMap::new();
@@ -1092,14 +1241,18 @@ impl Reach {
             for &e in net.edges_at(vid) {
                 let edge = net.edge(e);
                 for forward in [true, false] {
-                    if net.start_vertex(e, forward) != vid || !edge.oneway.allows(forward) {
+                    if net.start_vertex(e, forward) != vid {
+                        continue;
+                    }
+                    let wrong = !edge.oneway.allows(forward);
+                    if wrong && !params.oneway_factor.is_finite() {
                         continue;
                     }
                     if v == start.0 && (e, forward) == forbid {
                         continue;
                     }
                     let o = net.end_vertex(e, forward).0;
-                    let nc = c + net.geometry(e).length();
+                    let nc = c + ridden(net.geometry(e).length(), wrong, params);
                     if nc <= bound && dist.get(&o).is_none_or(|d| nc < d.0) {
                         dist.insert(o, (nc, Some((e, forward, v))));
                         heap.push(Reverse(((nc * 1000.0) as u64, o)));
@@ -1162,12 +1315,14 @@ fn candidates(
     let mut out = Vec::new();
     for (edge, dist, s) in near {
         for forward in [true, false] {
-            if net.edge(edge).oneway.allows(forward) {
+            let wrong = !net.edge(edge).oneway.allows(forward);
+            if !wrong || params.oneway_factor.is_finite() {
                 out.push(State {
                     edge,
                     s,
                     forward,
                     dist,
+                    wrong,
                 });
             }
         }
@@ -1426,6 +1581,106 @@ mod tests {
         )
         .unwrap();
         assert_eq!(edges_of(&r.plan), vec![(0, true)], "{}", r.summary());
+    }
+
+    /// A track that rides a one-way road against its direction, with no
+    /// other road near, is kept as ridden (it broke before: "the roads do
+    /// not connect the track"), and the report says so; never against it
+    /// with `oneway_factor` infinite.
+    #[test]
+    fn a_track_against_a_one_way_road_is_kept_as_ridden() {
+        let mut g: RoadGraph = graph(&[[0.0, 0.0], [400.0, 0.0], [800.0, 0.0]], &[(0, 1), (1, 2)]);
+        g.edges[0].oneway = crate::graph::Oneway::Forward;
+        let net = RoadNetwork::new(g);
+        let pts = sample(&[[700.0, 0.0], [20.0, 0.0]], 10.0, 2.0);
+        let r = match_track(&net, &pts, "contraflow", &MatchParams::default()).unwrap();
+        assert_eq!(
+            edges_of(&r.plan),
+            vec![(1, false), (0, false)],
+            "{}",
+            r.summary()
+        );
+        assert!((r.against_oneway_m - 380.0).abs() < 15.0, "{}", r.summary());
+        assert!(
+            r.summary().contains("against a one-way road"),
+            "{}",
+            r.summary()
+        );
+        let never = MatchParams {
+            oneway_factor: f64::INFINITY,
+            ..MatchParams::default()
+        };
+        // Never against it: the stretch is skipped (or the track breaks).
+        if let Ok(r) = match_track(&net, &pts, "contraflow", &never) {
+            assert!(r.against_oneway_m < 0.5, "{}", r.summary());
+            assert!(!r.off_road.is_empty(), "{}", r.summary());
+        }
+    }
+
+    /// A stretch of skipped points counts its own length once: 300 m with
+    /// no road within 50 m is a gap of 300 m, not the sum of every
+    /// skipped point's distance back to the last matched one (which broke
+    /// the match after about 170 m).
+    #[test]
+    fn a_gap_counts_its_own_length() {
+        let net = RoadNetwork::new(graph(&[[0.0, 0.0], [1000.0, 0.0]], &[(0, 1)]));
+        let line = [
+            [0.0, 0.0],
+            [300.0, 0.0],
+            [300.0, -80.0],
+            [600.0, -80.0],
+            [600.0, 0.0],
+            [1000.0, 0.0],
+        ];
+        let r = match_track(
+            &net,
+            &sample(&line, 10.0, 0.0),
+            "gap",
+            &MatchParams::default(),
+        )
+        .unwrap();
+        assert!(
+            r.off_road.iter().any(|o| o.max_distance_m.is_infinite()),
+            "{}",
+            r.summary()
+        );
+        // A gap longer than `max_gap_m` still breaks, at its first point.
+        let short = MatchParams {
+            max_gap_m: 200.0,
+            ..MatchParams::default()
+        };
+        let pts = sample(&line, 10.0, 0.0);
+        let first_far = pts.iter().position(|p| p[1] < -50.0).unwrap();
+        assert_eq!(
+            match_track(&net, &pts, "gap", &short).unwrap_err(),
+            MatchError::Broken { point: first_far }
+        );
+    }
+
+    /// The point where a track turns back survives the thinning: the
+    /// U-turn stays where it was, also with points closer than
+    /// `resample_m`.
+    #[test]
+    fn a_u_turn_stays_where_the_track_turned() {
+        let net = RoadNetwork::new(graph(&[[0.0, 0.0], [1000.0, 0.0]], &[(0, 1)]));
+        let line = [[100.0, 0.0], [523.81, 0.0], [250.0, 0.0]];
+        let r = match_track(
+            &net,
+            &sample(&line, 7.0, 0.0),
+            "back",
+            &MatchParams::default(),
+        )
+        .unwrap();
+        let turn = r
+            .plan
+            .steps
+            .iter()
+            .position(|s| matches!(s, Segment::Turnaround(_)))
+            .expect("a U-turn");
+        let Segment::Edge { to_m, .. } = r.plan.steps[turn - 1] else {
+            panic!("an edge before the U-turn");
+        };
+        assert!((to_m - 523.81).abs() < 0.01, "{to_m}: {}", r.summary());
     }
 
     #[test]

@@ -265,8 +265,14 @@ impl Gpx {
     }
 
     /// A GPX 1.1 document with one track of `points` (for fixtures and the
-    /// web companion's export).
+    /// web companion's export): 7 decimals of a degree (about 1 cm).
     pub fn to_text(name: &str, points: &[GpxPoint]) -> String {
+        Self::to_text_with(name, points, 7)
+    }
+
+    /// [`Gpx::to_text`] with `decimals` decimals of a degree (9: about
+    /// 0.1 mm, for routes that must match back onto the same metres).
+    pub fn to_text_with(name: &str, points: &[GpxPoint], decimals: usize) -> String {
         let mut s = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"Open Cycling World\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n",
         );
@@ -277,12 +283,16 @@ impl Gpx {
         for p in points {
             match p.ele {
                 Some(e) => s.push_str(&format!(
-                    "      <trkpt lat=\"{:.7}\" lon=\"{:.7}\"><ele>{e:.1}</ele></trkpt>\n",
-                    p.lat, p.lon
+                    "      <trkpt lat=\"{:.d$}\" lon=\"{:.d$}\"><ele>{e:.1}</ele></trkpt>\n",
+                    p.lat,
+                    p.lon,
+                    d = decimals
                 )),
                 None => s.push_str(&format!(
-                    "      <trkpt lat=\"{:.7}\" lon=\"{:.7}\"/>\n",
-                    p.lat, p.lon
+                    "      <trkpt lat=\"{:.d$}\" lon=\"{:.d$}\"/>\n",
+                    p.lat,
+                    p.lon,
+                    d = decimals
                 )),
             }
         }

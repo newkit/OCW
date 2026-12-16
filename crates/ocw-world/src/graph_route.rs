@@ -2002,6 +2002,7 @@ mod tests {
             used: 10,
             uturns: 0,
             gps_length_m: plan.length_m(),
+            against_oneway_m: 0.0,
         };
         let s = report.summary();
         assert!(s.contains("stands on the line"), "{s}");
