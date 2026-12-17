@@ -2451,6 +2451,15 @@ impl StreamedPackage {
         self.base.junctions.take()
     }
 
+    /// Takes a keyed graph block's graph and junction records out of its
+    /// package (spec 4.7.5 E1: the game server's whole zone joined block by
+    /// block like a part), keeping its traffic rules (by edge id).
+    pub fn take_graph_parts(&mut self) -> Option<Arc<crate::junction::section::JunctionData>> {
+        self.base.graph = None;
+        self.edge_ids = None;
+        self.base.junctions.take()
+    }
+
     /// The base's graph replaced by a grid part's (`fingerprint`: its
     /// [`RoadGraph::fingerprint`]) with its remapped junction rules: the
     /// strip edges of the tiles already here are kept – a part grows by
@@ -2473,7 +2482,10 @@ impl StreamedPackage {
             });
         let mut j = junctions.unwrap_or_default();
         j.strip_edges = strips;
-        let empty = j.index.is_none() && j.strip_edges.is_none() && j.mini_roundabouts.is_none();
+        let empty = j.index.is_none()
+            && j.strip_edges.is_none()
+            && j.mini_roundabouts.is_none()
+            && j.wire.is_none();
         self.base.junctions = (!empty).then(|| Arc::new(j));
         self.edge_ids = Some(Arc::new((
             fingerprint,

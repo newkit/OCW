@@ -305,6 +305,11 @@ pub struct JunctionData {
     pub strip_edges: Option<StripEdges>,
     /// Section `JMRB` (J3): the vertices OSM tags `highway=mini_roundabout`.
     pub mini_roundabouts: Option<MiniRoundabouts>,
+    /// Not a section: the vertex keys of the graph these records were
+    /// joined onto from `OCWBLK03` blocks (spec 4.7.5 E1) – what the wire
+    /// names its junctions by; [`crate::RoadNetwork::with_package_junctions`]
+    /// gives them to the network. `None` for a package or an `OCWBLK02` zone.
+    pub wire: Option<Arc<crate::grid::part::WireNumbering>>,
 }
 
 pub const MINI_ROUNDABOUTS_TAG: &[u8; 4] = b"JMRB";

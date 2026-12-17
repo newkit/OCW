@@ -1012,12 +1012,14 @@ pub fn turn_intent(
 ) -> v1::TurnIntent {
     v1::TurnIntent {
         seq,
-        // The whole graph's vertex for a part of a grid zone's graph (spec
-        // 4.7.4 *The browser's lean grid ride*).
+        // The whole graph's vertex for a part of an OCWBLK02 grid zone's
+        // graph (spec 4.7.4 *The browser's lean grid ride*); on OCWBLK03
+        // blocks the junction's key (4.7.5 E1).
         junction_id: net.wire_vertex(junction),
         exit_edge_id: choice.map(|c| net.edge(c.edge).id.0),
         exit_forward: choice.is_some_and(|c| c.forward),
         chosen_at_cm: 0,
+        junction_key: net.vertex_key(junction),
     }
 }
 
@@ -1035,7 +1037,10 @@ pub fn turn_choice(t: &v1::TurnIntent, net: &RoadNetwork) -> Option<TurnChoice> 
 /// The junction a received intent names, in `net`'s numbering (`None`:
 /// not in this graph).
 pub fn turn_junction(t: &v1::TurnIntent, net: &RoadNetwork) -> Option<VertexId> {
-    net.local_vertex(t.junction_id)
+    match t.junction_key {
+        Some(k) => net.vertex_of_key(k),
+        None => net.local_vertex(t.junction_id),
+    }
 }
 
 /// The world package identity of a road network (Hello / Welcome, spec

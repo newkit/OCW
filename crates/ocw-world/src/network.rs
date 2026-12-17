@@ -247,10 +247,11 @@ pub struct RoadNetwork {
     /// server's lean world load*: a game server riding a grid zone keeps
     /// only the tiles around its riders); `None`: every tile is there.
     tile_feed: Option<std::sync::Arc<dyn TileFeed>>,
-    /// The whole graph's numbering of a part of a grid zone's graph (spec
-    /// 4.7.4 *The browser's lean grid ride*): the network then names the
-    /// whole graph's fingerprint and speaks its vertex numbers on the wire.
-    numbering: Option<std::sync::Arc<crate::grid::part::WholeNumbering>>,
+    /// How the wire names the vertices of a grid zone's graph (spec 4.7.4
+    /// *The browser's lean grid ride*, 4.7.5 E1): by vertex key for
+    /// `OCWBLK03` blocks, by the whole graph's numbers for a part of an
+    /// `OCWBLK02` zone; the network then names the zone's identity.
+    numbering: Option<std::sync::Arc<crate::grid::part::WireNumbering>>,
 }
 
 /// Loads the tiles of a world on demand for those who read them (spec
@@ -348,36 +349,59 @@ impl RoadNetwork {
         }
     }
 
-    /// The same network as a part of a grid zone's whole graph (spec
-    /// 4.7.4 *The browser's lean grid ride*): its fingerprint is the whole
-    /// graph's (what Hello and Welcome compare) and the junctions of turn
-    /// intents are the whole graph's vertex numbers.
-    pub fn with_whole_numbering(
+    /// The same network with the wire's naming of a grid zone's graph
+    /// (spec 4.7.4 *The browser's lean grid ride*, 4.7.5 E1): its
+    /// fingerprint is the zone's (what Hello and Welcome compare) and the
+    /// junctions of turn intents are named by key (`OCWBLK03`) or by the
+    /// whole graph's vertex numbers (a part of an `OCWBLK02` zone).
+    pub fn with_wire_numbering(
         mut self,
-        numbering: Option<std::sync::Arc<crate::grid::part::WholeNumbering>>,
+        numbering: Option<std::sync::Arc<crate::grid::part::WireNumbering>>,
     ) -> Self {
         self.numbering = numbering;
         self
     }
 
-    /// The whole graph's numbering, if this is a part of a grid zone's.
-    pub fn whole_numbering(&self) -> Option<&std::sync::Arc<crate::grid::part::WholeNumbering>> {
+    /// The wire's naming of a grid zone's graph, if set.
+    pub fn wire_numbering(&self) -> Option<&std::sync::Arc<crate::grid::part::WireNumbering>> {
         self.numbering.as_ref()
     }
 
-    /// Vertex `v` as the wire names it (the whole graph's number for a
-    /// part, else `v`).
+    /// Vertex `v` as the wire names it by number (the whole graph's
+    /// number for a part of an `OCWBLK02` zone, `u32::MAX` for a keyed
+    /// graph – its key is [`Self::vertex_key`] – else `v`).
     pub fn wire_vertex(&self, v: VertexId) -> u32 {
-        self.numbering.as_ref().map_or(v.0, |n| n.wire_vertex(v))
+        match &self.numbering {
+            Some(n) if n.keyed => u32::MAX,
+            Some(n) => n.wire_vertex(v),
+            None => v.0,
+        }
     }
 
     /// The vertex the wire's number `w` names here (`None`: not in this
-    /// graph).
+    /// graph, or a keyed graph).
     pub fn local_vertex(&self, w: u32) -> Option<VertexId> {
         match &self.numbering {
             Some(n) => n.local_vertex(w),
             None => ((w as usize) < self.graph.vertices.len()).then_some(VertexId(w)),
         }
+    }
+
+    /// The stable key of vertex `v` on a keyed grid graph (spec 4.7.5
+    /// E1; `None` elsewhere).
+    pub fn vertex_key(&self, v: VertexId) -> Option<u64> {
+        self.numbering
+            .as_ref()
+            .filter(|n| n.keyed)
+            .and_then(|n| n.vertex_key(v))
+    }
+
+    /// The vertex keyed `k` here (`None`: not in this graph).
+    pub fn vertex_of_key(&self, k: u64) -> Option<VertexId> {
+        self.numbering
+            .as_ref()
+            .filter(|n| n.keyed)
+            .and_then(|n| n.vertex_of_key(k))
     }
 
     /// The edge the wire's edge index `w` names here (live road events,
@@ -599,9 +623,20 @@ impl RoadNetwork {
     }
 
     /// [`Self::with_junction_index`] from a package's junction sections.
+    /// A graph joined from `OCWBLK03` blocks also gets its vertex keys
+    /// (spec 4.7.5 E1: the wire names junctions by key).
     pub fn with_package_junctions(self, pkg: &crate::package::WorldPackage) -> Self {
         let index = pkg.junctions.as_ref().and_then(|j| j.index.clone());
-        self.with_junction_index(index)
+        let wire = pkg
+            .junctions
+            .as_ref()
+            .and_then(|j| j.wire.clone())
+            .filter(|w| w.keys.len() == self.graph.vertices.len());
+        let n = self.with_junction_index(index);
+        match wire {
+            Some(w) => n.with_wire_numbering(Some(w)),
+            None => n,
+        }
     }
 
     /// Whether the junction surfaces come from the package (section
@@ -613,7 +648,7 @@ impl RoadNetwork {
     /// Fingerprint of the road graph (spec §6.5: client and server must use
     /// the same package).
     /// A part of a grid zone's graph names the whole graph's
-    /// ([`Self::with_whole_numbering`]).
+    /// ([`Self::with_wire_numbering`]).
     pub fn fingerprint(&self) -> u64 {
         match &self.numbering {
             Some(n) => n.fingerprint,

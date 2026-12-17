@@ -130,6 +130,8 @@ pub struct UpdateArgs {
     pub changes: Option<PathBuf>,
     pub all: bool,
     pub areas: Vec<(f64, f64, f64, f64)>,
+    /// No effect any more (every block is cut; unchanged ones are kept).
+    #[allow(dead_code)]
     pub all_blocks: bool,
     pub out: PathBuf,
     pub version: String,
@@ -263,30 +265,26 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
         .iter()
         .filter_map(|&k| GridTile::of_key(&frame, k))
         .collect();
-    let mut dirty_blocks: BTreeSet<GridBlock> = dirty_tiles_g.iter().map(GridTile::block).collect();
-    // A graph block holds the whole road graph's vertex numbering and its
-    // fingerprint (S-3a), so any change of the graph changes every block:
-    // all of them are cut then (deviation of S-3d until W5 gives the
-    // blocks stable ids). Since Q11 (a) a block holds no tile's details, so
-    // a change of a tile's details alone no longer changes its block.
+    // Every graph block is cut and kept when its bytes are the previous
+    // version's (`OCWBLK03`, spec 4.7.5 E1: a block holds its own roads
+    // by vertex key and edge id, no whole-zone numbering) – a road changed
+    // in one block changes that block alone; a version of 16 km
+    // `OCWBLK02` blocks gets every block new once (`--all-blocks` no
+    // longer changes anything).
     let graph_changed = match (&old_graph, &pkg.graph) {
         (Some(a), Some(b)) => a.fingerprint() != b.fingerprint(),
         (None, None) => false,
         _ => true,
     };
-    if a.all_blocks || graph_changed {
-        dirty_blocks.extend(prev.blocks.iter().filter_map(|b| GridBlock::parse(&b.name)));
-        for k in pkg.tiles.keys() {
-            if let Some(t) = GridTile::of_key(&frame, *k) {
-                dirty_blocks.insert(t.block());
-            }
-        }
-    }
     let t_rule = t1.elapsed().as_secs_f64();
     // Cut what is dirty, keep the rest.
     let t2 = Instant::now();
-    let (mut zone, mut files, kept) = grid_files_update(&pkg, prev, &dirty_tiles_g, &dirty_blocks)?;
+    let (mut zone, mut files, kept) = grid_files_update(&pkg, prev, &dirty_tiles_g)?;
     let t_cut = t2.elapsed().as_secs_f64();
+    let blocks_cut = files
+        .iter()
+        .filter(|(p, _)| p.starts_with("blocks/"))
+        .count();
     // The determinism check: a full cut of the same build.
     let t3 = Instant::now();
     let prev_tiles: BTreeMap<&str, &TileEntry> =
@@ -469,10 +467,10 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
         dirty.roads,
         dirty.road_km,
         count(DirtyReason::Junction),
-        dirty_blocks.len(),
+        blocks_cut,
         zone.blocks.len(),
         if graph_changed {
-            " (the road graph changed: all)"
+            " (the road graph changed)"
         } else {
             ""
         },
@@ -548,7 +546,7 @@ pub fn update(a: &UpdateArgs) -> Result<(), String> {
             "roads_touched": dirty.roads,
             "road_km": dirty.road_km,
             "blocks": zone.blocks.len(),
-            "blocks_cut": dirty_blocks.len(),
+            "blocks_cut": blocks_cut,
             "graph_changed": graph_changed,
             "changed": changed.len(),
             "changed_in_dirty": changed_in_dirty,
@@ -1034,7 +1032,7 @@ pub fn first_ride(
                 .map(|(t, _)| f64::from(t.n_km) + 0.5)
                 .sum::<f64>()
                 / k;
-            let b = ocw_world::grid::BLOCK_TILES as f64;
+            let b = f64::from(z.block_km());
             ((me / b).round() * b, (mn / b).round() * b)
         }
     };
@@ -1048,12 +1046,12 @@ pub fn first_ride(
         .collect();
     let tile_bytes: u64 = near.iter().map(|t| stream_size(t)).sum();
     let ortho_bytes: u64 = near.iter().filter_map(|t| t.ortho).map(|o| o.size).sum();
-    let b_m = ocw_world::grid::BLOCK_TILES as f64;
     let reach: Vec<&BlockEntry> = z
         .blocks
         .iter()
         .filter(|b| {
             GridBlock::parse(&b.name).is_some_and(|g| {
+                let b_m = f64::from(g.size);
                 let (e0, n0) = (f64::from(g.e_km), f64::from(g.n_km));
                 let de = (e0 - e).max(e - (e0 + b_m)).max(0.0);
                 let dn = (n0 - n).max(n - (n0 + b_m)).max(0.0);

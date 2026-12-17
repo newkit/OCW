@@ -404,6 +404,7 @@ fn graph_package(mut g: ocw_world::graph::RoadGraph, no_surface: bool) -> WorldP
             index: Some(Arc::new(index)),
             strip_edges: None,
             mini_roundabouts: None,
+            wire: None,
         }));
     }
     pkg.graph = Some(Arc::new(g));

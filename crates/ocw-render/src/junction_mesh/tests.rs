@@ -750,6 +750,7 @@ fn stored_junctions_and_strip_edges_shape_the_same_tiles() {
             index: Some(Arc::new(index)),
             strip_edges: Some(strip_edges_of(&pkg, &g)),
             mini_roundabouts: None,
+            wire: None,
         }));
         let stored = PackageJunctions::new(&pkg).unwrap();
         assert!(stored.settled && stored.set.is_stored());
@@ -840,6 +841,7 @@ fn a_streamed_packages_new_tiles_do_not_rebuild_its_junctions() {
             index: Some(index.clone()),
             strip_edges: Some(s),
             mini_roundabouts: None,
+            wire: None,
         })
     };
     // The first version: one tile's strip edges.
@@ -864,6 +866,7 @@ fn a_streamed_packages_new_tiles_do_not_rebuild_its_junctions() {
         index: Some(Arc::new((*index).clone())),
         strip_edges: Some(every.clone()),
         mini_roundabouts: None,
+        wire: None,
     }));
     let v3 = Arc::new(pkg);
     let c = package_junctions(&v3).expect("junctions");

@@ -450,7 +450,7 @@ pub fn world_ride_on(
     opts: &WorldOptions,
     name: &str,
     start: RideStart<'_>,
-    numbering: Option<Arc<ocw_world::grid::part::WholeNumbering>>,
+    numbering: Option<Arc<ocw_world::grid::part::WireNumbering>>,
 ) -> Result<WorldRide, String> {
     let library = match start {
         RideStart::Library(l) => Some(l),
@@ -503,7 +503,7 @@ pub fn world_ride_on(
             // The world's driving side (spec 5.2.1 *Riding line*): the
             // same line as the server's, without `TRFC`.
             .with_driving_side_of(pkg)
-            .with_whole_numbering(numbering),
+            .with_wire_numbering(numbering),
     );
     stage("ride: road network");
     let profile = RiderProfile::new_rider();
@@ -1452,7 +1452,7 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
             .with_ground(old.ground().cloned())
             .with_woods(old.woods().cloned())
             .with_driving_side_of(pkg)
-            .with_whole_numbering(Some(Arc::new(lean.part.numbering().clone()))),
+            .with_wire_numbering(Some(Arc::new(lean.part.numbering().clone()))),
     );
     let (v, e) = lean.part.size();
     let mut rode_on = false;

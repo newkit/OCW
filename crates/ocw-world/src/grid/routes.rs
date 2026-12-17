@@ -117,6 +117,7 @@ pub fn zone_routes(
     routes: &[GraphRoute],
     graph: &RoadGraph,
     frame: &UtmFrame,
+    block_km: i32,
 ) -> (Vec<ZoneRoute>, Vec<String>) {
     if routes.is_empty() {
         return (Vec::new(), Vec::new());
@@ -152,7 +153,7 @@ pub fn zone_routes(
             slug: s,
             length_km: round(plan.length_m() / 1000.0, 2),
             climb_m: plan.elevation_gain_m(&net).round(),
-            start_block: super::GridBlock::at(frame, first).name(),
+            start_block: super::GridBlock::at_size(frame, first, block_km).name(),
             start: lat_lon(&proj, first),
             end: lat_lon(&proj, last),
             edges_sha256: Some(edges_fingerprint(r)),
@@ -163,11 +164,23 @@ pub fn zone_routes(
 
 /// The list of a package's routes on its own graph (a UTM package on the
 /// grid; none for a package without a graph or off the grid).
-pub fn package_routes(pkg: &crate::WorldPackage) -> (Vec<ZoneRoute>, Vec<String>) {
+pub fn package_routes(pkg: &crate::WorldPackage, block_km: i32) -> (Vec<ZoneRoute>, Vec<String>) {
     let (Some(g), Ok(frame)) = (pkg.graph.as_deref(), super::cut::grid_frame(pkg)) else {
         return (Vec::new(), Vec::new());
     };
-    zone_routes(&pkg.routes, g, &frame)
+    if block_km == super::BLOCK_TILES && !pkg.routes.is_empty() {
+        // Keyed blocks (spec 4.7.5 E1) store the routes on the pieces of
+        // the edges cut at the 8 km lines: listed as they are stored.
+        let (_, cut) = super::keyed::cut_graph_keyed(g, &frame);
+        let (mut list, skipped) = zone_routes(&pkg.routes, g, &frame, block_km);
+        for z in &mut list {
+            if let Some(r) = pkg.routes.iter().find(|r| r.name == z.name) {
+                z.edges_sha256 = Some(edges_fingerprint(&cut.split_route(g, r)));
+            }
+        }
+        return (list, skipped);
+    }
+    zone_routes(&pkg.routes, g, &frame, block_km)
 }
 
 /// The list of a zone from its graph blocks (`blocks`: the `.ocwblock`
@@ -183,7 +196,7 @@ pub fn blocks_routes(
     let Some(g) = base.graph.as_deref() else {
         return Ok((Vec::new(), Vec::new()));
     };
-    Ok(zone_routes(&base.routes, g, &frame))
+    Ok(zone_routes(&base.routes, g, &frame, zone.block_km()))
 }
 
 #[cfg(test)]

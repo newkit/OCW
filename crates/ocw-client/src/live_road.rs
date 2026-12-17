@@ -54,6 +54,9 @@ struct Received {
     what: String,
     graph_hash: u64,
     events: Vec<(EdgeEvent, String)>,
+    /// Each event's edge by stable id, where the server named it (spec
+    /// 4.7.5 E1).
+    ids: Vec<Option<u64>>,
 }
 
 /// The live road events of the client.
@@ -94,6 +97,12 @@ impl LiveRoadClient {
                 .events
                 .iter()
                 .filter_map(|e| Some((event_from_wire(e)?, e.road.clone())))
+                .collect(),
+            ids: u
+                .events
+                .iter()
+                .filter(|e| event_from_wire(e).is_some())
+                .map(|e| e.edge_id)
                 .collect(),
         });
     }
@@ -153,17 +162,26 @@ impl LiveRoadClient {
     /// browser's lean grid ride*; events on edges it does not hold left
     /// out).
     pub fn events_on(&self, net: &ocw_world::RoadNetwork) -> Vec<(EdgeEvent, &str)> {
-        Self::local(self.events(net.fingerprint()), net)
+        self.local(net.fingerprint(), net)
     }
 
+    /// The events for `graph_hash` with their edges in `net`'s numbering:
+    /// by the edge's stable id where the server sent it (spec 4.7.5 E1),
+    /// else by the wire's index.
     fn local<'a>(
-        events: Vec<(EdgeEvent, &'a str)>,
+        &'a self,
+        graph_hash: u64,
         net: &ocw_world::RoadNetwork,
     ) -> Vec<(EdgeEvent, &'a str)> {
-        events
+        let ids: &[Option<u64>] = self.last.as_ref().map_or(&[], |r| &r.ids);
+        self.events(graph_hash)
             .into_iter()
-            .filter_map(|(mut e, n)| {
-                e.edge = net.local_edge(e.edge)? as u32;
+            .enumerate()
+            .filter_map(|(i, (mut e, n))| {
+                e.edge = match ids.get(i).copied().flatten() {
+                    Some(id) => net.edge_index(ocw_world::graph::EdgeId(id))?,
+                    None => net.local_edge(e.edge)?,
+                } as u32;
                 Some((e, n))
             })
             .collect()
@@ -173,7 +191,7 @@ impl LiveRoadClient {
     /// distance `d` on, within [`CLOSURE_AHEAD_M`] (riders may still ride
     /// it – only the cars are kept off).
     pub fn closure_ahead(&self, path: &RidePath, graph_hash: u64, d: f64) -> Option<String> {
-        let events = Self::local(self.events(graph_hash), path.network());
+        let events = self.local(graph_hash, path.network());
         if !events.iter().any(|(e, _)| e.kind == LiveKind::Closed) {
             return None;
         }
@@ -337,5 +355,23 @@ mod tests {
         assert!(c.closure_ahead(&path, 7, 0.0).is_none());
         c.on_update(&closed(Dir::Forward));
         assert!(c.closure_ahead(&path, 8, 0.0).is_none());
+        // Spec 4.7.5 E1: a server whose graph numbers the edges its own way
+        // (keyed road blocks joined in another order) names the edge by
+        // its stable id too: the client finds it by the id, whatever the
+        // index says.
+        let mut by_id = closed(Dir::Both);
+        by_id.graph_hash = net.fingerprint();
+        by_id.events[0].edge = 0;
+        by_id.events[0].edge_id = Some(3);
+        c.on_update(&by_id);
+        let note = c
+            .closure_ahead(&path, net.fingerprint(), 0.0)
+            .expect("told by id");
+        assert!(note.contains("1000 m"), "{note}");
+        assert_eq!(c.events_on(&net)[0].0.edge, 2);
+        // An id this graph does not hold: left out.
+        by_id.events[0].edge_id = Some(99);
+        c.on_update(&by_id);
+        assert!(c.events_on(&net).is_empty());
     }
 }

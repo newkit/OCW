@@ -4714,7 +4714,7 @@ mod tests {
         let dirs = [(dir.clone(), catalog::RouteSource::DataDir)];
         let proj = ocw_world::geo::Projection::Utm(made_up::frame());
         // The same version: untouched.
-        let old_net = ocw_world::RoadNetwork::new(made_up::package(4000.0, 100).graph.unwrap());
+        let old_net = made_up::network(4000.0, 100);
         let before = std::fs::read_to_string(&route).unwrap();
         let same = catalog::Rematch {
             version: Some("2026.12.15"),
@@ -4725,7 +4725,7 @@ mod tests {
         assert_eq!(scan.routes.len(), 1, "{scan:?}");
         assert_eq!(std::fs::read_to_string(&route).unwrap(), before);
         // The new version (the road rebuilt, other edge ids): matched again.
-        let new_net = ocw_world::RoadNetwork::new(made_up::package(3000.0, 9000).graph.unwrap());
+        let new_net = made_up::network(3000.0, 9000);
         let newer = catalog::Rematch {
             version: Some("2026.12.20"),
             projection: proj,

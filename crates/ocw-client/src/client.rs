@@ -7446,7 +7446,11 @@ mod tests {
     /// overlay shows each choice locked, the server takes both exits, the
     /// predicted path agrees and never snaps.
     fn junction_choices_take_effect(wire: &mut Wire, at: ChooseAt) {
-        let mut h = Harness::free(0);
+        junction_choices_take_effect_on(Harness::free(0), wire, at);
+    }
+
+    /// [`junction_choices_take_effect`] on the harness `h`.
+    fn junction_choices_take_effect_on(mut h: Harness, wire: &mut Wire, at: ChooseAt) {
         h.client
             .set_snapshot_age((wire.up + wire.down) as f64 / 2.0 * ocw_core::SIM_DT);
         let own = h.client.rider_id().unwrap();
@@ -7530,6 +7534,126 @@ mod tests {
             "{case}: the drawn rider jumped {jump} m in a tick"
         );
         assert_eq!(h.client.stats().malformed, 0, "{case}");
+    }
+
+    /// The grid of [`grid`] in 8 km road blocks by vertex key (spec 4.7.5
+    /// E1, `OCWBLK03`): its frame puts a block line at x = 450 m (between
+    /// the start and junction A at (600, 0)) and one at z = 500 m (between
+    /// junction B at (600, 300) and the next row), so the start, A and B
+    /// lie in different blocks and the roads to them are cut at the lines.
+    /// The server joins the blocks in their order (as a zone's assemble),
+    /// the client in the reverse order (as a lean ride that got them in
+    /// another order): the same roads, other vertex numbers.
+    fn keyed_nets() -> (Arc<RoadNetwork>, Arc<RoadNetwork>) {
+        use ocw_world::grid::keyed::cut_graph_keyed;
+        use ocw_world::grid::part::GraphPart;
+        let frame = ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
+            easting0: 456_000.0 - 450.0,
+            northing0: 5_344_000.0 + 500.0,
+        };
+        let (blocks, _) = cut_graph_keyed(&grid(), &frame);
+        assert_eq!(blocks.len(), 4, "four blocks");
+        let net = |order: Vec<&ocw_world::grid::cut::BlockGraph>| {
+            let mut part = GraphPart::new();
+            for b in order {
+                part.add(b.info.block, b, None).unwrap();
+            }
+            part.set_identity(0xE1);
+            assert!(part.is_whole());
+            let g = part.graph();
+            let fp = g.fingerprint();
+            let j = part.junctions(&g, fp).expect("a keyed part names its keys");
+            Arc::new(RoadNetwork::new(g).with_wire_numbering(j.wire))
+        };
+        (
+            net(blocks.values().collect()),
+            net(blocks.values().rev().collect()),
+        )
+    }
+
+    impl Harness {
+        /// [`Harness::free`] on [`keyed_nets`]: the server's and the
+        /// client's graphs number the vertices differently.
+        fn free_keyed() -> Self {
+            let (server_net, client_net) = keyed_nets();
+            let at = |net: &RoadNetwork, p: [f64; 2]| {
+                (0..net.graph().vertices.len())
+                    .find(|&v| net.graph().vertices[v] == p)
+                    .unwrap()
+            };
+            // Junction A by number differs, by key not.
+            let (a, b) = (at(&server_net, [600.0, 0.0]), at(&client_net, [600.0, 0.0]));
+            assert_ne!(a, b, "other numbers on both sides");
+            assert_eq!(
+                server_net.vertex_key(ocw_world::graph::VertexId(a as u32)),
+                client_net.vertex_key(ocw_world::graph::VertexId(b as u32))
+            );
+            assert_eq!(server_net.fingerprint(), client_net.fingerprint());
+            // The start: the piece of the road from (300, 0) east.
+            let start = |net: &RoadNetwork| {
+                (0..net.graph().edges.len())
+                    .find(|&e| {
+                        net.edge(e).points[0] == [300.0, 0.0] && net.edge(e).points[1][1] == 0.0
+                    })
+                    .unwrap()
+            };
+            let server = GameServer::new(
+                ocw_server::Course::FreeRide {
+                    net: server_net.clone(),
+                    start: ocw_sim::FreeRideStart {
+                        edge: start(&server_net),
+                        offset_m: 50.0,
+                        forward: true,
+                    },
+                },
+                ServerConfig {
+                    allow_dev_commands: true,
+                    bots: 0,
+                    start_m: 0.0,
+                    allow_local_events: true,
+                    voice: None,
+                    ..Default::default()
+                },
+            );
+            Self::with(
+                server,
+                ClientCore::free_ride(client_net, "Free", RiderProfile::default()),
+            )
+        }
+    }
+
+    /// Spec 4.7.5 E1 (rider layer, 11.4.3 T4): the free ride of
+    /// [`junction_choices_take_effect`] on `OCWBLK03` blocks – a block line
+    /// between the start and junction A, another beyond junction B, the
+    /// server's and the client's graphs joined from the blocks in other
+    /// orders: the turn intents name the junctions by key, both exits take
+    /// effect on the server, the paths agree and the drawn rider never
+    /// jumps (also not where the road crosses the block lines), locally and
+    /// over a network.
+    #[test]
+    fn junction_choices_by_vertex_key_across_block_lines() {
+        let mut h = Harness::free_keyed();
+        h.ride(250.0, 1.0);
+        h.client.turn(1).expect("junction A ahead");
+        let msg = h.client.turn_message().expect("turn intent");
+        match ocw_protocol::decode_client(&msg).unwrap() {
+            C::Turn(t) => assert!(
+                t.junction_key.is_some() && t.junction_id == u32::MAX,
+                "named by key: {t:?}"
+            ),
+            other => panic!("unexpected {other:?}"),
+        }
+        for (up, down) in [(0, 0), (3, 3), (1, 5)] {
+            for at in [ChooseAt::Fan, ChooseAt::AfterLock] {
+                let mut wire = Wire {
+                    up,
+                    down,
+                    ..Default::default()
+                };
+                junction_choices_take_effect_on(Harness::free_keyed(), &mut wire, at);
+            }
+        }
     }
 
     /// Spec 2.2.1, 5.2 (bug of 2026-11-30): with the local server (no

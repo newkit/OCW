@@ -58,6 +58,7 @@ fn an_index_of_another_graph_is_ignored() {
             tiles: BTreeMap::new(),
         }),
         mini_roundabouts: None,
+        wire: None,
     };
     assert!(data.strip_edges_for(&g).is_some());
     assert!(data.strip_edges_for(&other).is_none());

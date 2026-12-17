@@ -219,6 +219,7 @@ pub fn world() -> WorldPackage {
             index: Some(Arc::new(index)),
             strip_edges: None,
             mini_roundabouts: None,
+            wire: None,
         })),
         traffic: None,
         aero: None,

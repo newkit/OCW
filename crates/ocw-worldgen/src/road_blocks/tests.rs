@@ -518,3 +518,206 @@ fn an_edge_id_clash_is_resalted_the_same_way_in_every_build() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(back, ix);
 }
+
+/// One `world-builder roads --block-km 8 --contracts DIR` run in the
+/// default mode ([`Mode::Auto`]) on `g0`, as the command does it: the cut,
+/// the block states and contracts read from `dir`, the solve, the files of
+/// the blocks it solved written. The solved graph and the report.
+fn auto_run(g0: &RoadGraph, l: Lines, dir: &Path) -> (RoadGraph, LocalReport) {
+    let mut g = g0.clone();
+    let cut = cut_at_lines(&mut g, &l);
+    let mut li = LocalInput::new(l, &cut);
+    li.mode = Mode::Auto;
+    li.book = ContractBook::read_dir(dir, &l).unwrap_or_default();
+    li.states = StateBook::read_dir(dir, &l).unwrap_or_default();
+    li.sigs = g.edges.iter().map(|e| edge_signature(&l, e)).collect();
+    let r = solve_local(&mut g, &li, 3).local.expect("report");
+    let states = StateBook::of_graph(&g, &r.edge_blocks, &li.sigs, &r.written);
+    r.book.write_only(dir, &l, &r.written).expect("contracts");
+    states.write_blocks(dir, &l, &r.written).expect("states");
+    (g, r)
+}
+
+/// Every file under `dir` by its relative path.
+fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Spec 4.7.5 E1 *First build*: a region with nothing on disk is solved
+/// whole – its heights are those of the solve without blocks, bit for bit
+/// – and its border contracts and block states are written from that
+/// solution; a second run with nothing changed solves nothing and changes
+/// no file.
+#[test]
+fn a_first_build_is_the_whole_solve_and_writes_its_contracts() {
+    let (g0, _) = synthetic::network(14, 14, 150.0, 5);
+    let l = lines(500.0);
+    let dir = tempfile::tempdir().unwrap();
+    let (g, r) = auto_run(&g0, l, dir.path());
+    assert_eq!(r.mode, "fresh", "{}", r.summary());
+    // The whole solve of the same cut graph, without blocks.
+    let mut whole = g0.clone();
+    cut_at_lines(&mut whole, &l);
+    let plan = synthetic::plan_of(&whole);
+    ss::surface_solve(
+        &mut whole,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &opts(3),
+    );
+    let mut max = 0.0f64;
+    for (a, b) in g.edges.iter().zip(&whole.edges) {
+        assert_eq!(a.profile.len(), b.profile.len());
+        for (x, y) in a.profile.iter().zip(&b.profile) {
+            max = max.max((x - y).abs());
+        }
+    }
+    assert_eq!(max, 0.0, "the first build is the whole solve");
+    // Contracts at the border vertices, states of every block with roads.
+    assert!(r.book.by_key.len() > 20, "{}", r.book.by_key.len());
+    let files = files_of(dir.path());
+    let states = files.keys().filter(|f| f.ends_with(".roads")).count();
+    let contracts = files.keys().filter(|f| f.ends_with(".contracts")).count();
+    assert_eq!(states, r.written.len());
+    assert!(
+        contracts >= 9 && contracts <= states,
+        "{contracts} of {states}"
+    );
+    // A contract holds the solved height where it is.
+    let adj = g.adjacency();
+    let cut = cut_at_lines(&mut g0.clone(), &l);
+    for (&v, k) in &cut.keys {
+        let c = &r.book.by_key[k];
+        let e = adj[v as usize][0];
+        let edge = &g.edges[e];
+        let h = if edge.from.0 == v {
+            edge.profile[0]
+        } else {
+            *edge.profile.last().unwrap()
+        };
+        assert!((c.height - h).abs() < 0.0006, "{} vs {h}", c.height);
+    }
+    // Nothing changed: no block dirty, the same heights, no file changed.
+    let (g2, r2) = auto_run(&g0, l, dir.path());
+    assert_eq!(r2.mode, "rebuild");
+    assert!(r2.dirty.is_empty(), "{:?}", r2.dirty);
+    assert!(r2.solved_edges.is_empty());
+    assert_eq!(files_of(dir.path()), files);
+    for (a, b) in g2.edges.iter().zip(&g.edges) {
+        let mm = |p: &[f64]| {
+            p.iter()
+                .map(|&h| (h * 1000.0).round() as i64)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(mm(&a.profile), mm(&b.profile), "edge {}", a.id.0);
+    }
+}
+
+/// Spec 4.7.5 E1 *Dirty blocks*: one road changed (its terrain profile)
+/// inside one block: only that block is solved again, against the
+/// contracts of its neighbours; every other block's heights and files stay
+/// byte for byte, and the changed block still meets its neighbours at the
+/// border with no step.
+#[test]
+fn a_road_changed_rebuilds_only_its_block() {
+    let (g0, _) = synthetic::network(14, 14, 150.0, 5);
+    let l = lines(500.0);
+    let dir = tempfile::tempdir().unwrap();
+    let (g1, r1) = auto_run(&g0, l, dir.path());
+    assert_eq!(r1.mode, "fresh");
+    let before = files_of(dir.path());
+    // A road wholly inside one block, away from its borders (and from any
+    // junction surface reaching over a border).
+    let inside = |e: &Edge| {
+        let b = l.block_of(e.points[0]);
+        e.points.iter().all(|&p| {
+            l.block_of(p) == b
+                && [p[0], p[1]]
+                    .iter()
+                    .all(|&x| (x.rem_euclid(500.0)).min(500.0 - x.rem_euclid(500.0)) > 120.0)
+        })
+    };
+    let e = g0
+        .edges
+        .iter()
+        .position(inside)
+        .expect("a road inside a block");
+    let block = l.block_of(g0.edges[e].points[0]);
+    let mut changed = g0.clone();
+    for (i, h) in changed.edges[e].profile.iter_mut().enumerate() {
+        *h += 0.5 * (i as f64 / 3.0).sin();
+    }
+    let (g2, r2) = auto_run(&changed, l, dir.path());
+    assert_eq!(r2.mode, "rebuild", "{}", r2.summary());
+    let dirty: Vec<BlockKey> = r2.dirty.iter().map(|d| d.0).collect();
+    assert_eq!(dirty, [block], "{:?}", r2.dirty);
+    assert_eq!(r2.dirty[0].1, "changed");
+    assert_eq!(r2.written, [block].into());
+    assert!(r2.restored_edges > 0);
+    // Every other block's files byte for byte; that block's state changed.
+    let after = files_of(dir.path());
+    // The changed block's files: its state and its contracts.
+    let stem = StateBook::block_file(dir.path(), &l, block)
+        .with_extension("")
+        .strip_prefix(dir.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let own =
+        |f: &str| f.strip_suffix(".roads").or(f.strip_suffix(".contracts")) == Some(stem.as_str());
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>()
+    );
+    for (f, bytes) in &before {
+        if own(f) {
+            if f.ends_with(".roads") {
+                assert_ne!(&after[f], bytes, "{f}: the changed block's state");
+            }
+        } else {
+            assert_eq!(&after[f], bytes, "{f} kept");
+        }
+    }
+    // The other blocks' heights (to the mm, as stored) are those of the
+    // first build; the changed block meets them at every cut vertex.
+    let mut cut_graph = g0.clone();
+    let cut = cut_at_lines(&mut cut_graph, &l);
+    let mm = |p: &[f64]| {
+        p.iter()
+            .map(|&h| (h * 1000.0).round() as i64)
+            .collect::<Vec<_>>()
+    };
+    for (i, (a, b)) in g2.edges.iter().zip(&g1.edges).enumerate() {
+        if r2.edge_blocks[i] != block {
+            assert_eq!(mm(&a.profile), mm(&b.profile), "edge {} moved", a.id.0);
+        }
+    }
+    let adj = g2.adjacency();
+    for &v in cut.keys.keys() {
+        let es = &adj[v as usize];
+        let h = |e: usize| {
+            let edge = &g2.edges[e];
+            if edge.from.0 == v {
+                edge.profile[0]
+            } else {
+                *edge.profile.last().unwrap()
+            }
+        };
+        assert!((h(es[0]) - h(es[1])).abs() < 0.002, "a step at {v}");
+    }
+}

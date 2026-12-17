@@ -85,8 +85,8 @@ fn spec(index: &std::path::Path) -> String {
 fn a_gpx_across_three_blocks_is_matched_on_only_those_blocks() {
     let tmp = tempfile::tempdir().unwrap();
     let (index, zone) = made_up::write_grid(tmp.path(), "2026.12.15", 4000.0, 100);
-    assert_eq!(zone.blocks.len(), 4, "the strip spans four blocks");
-    // From E 530 km to E 566 km: the blocks from 528, 544 and 560 km.
+    assert_eq!(zone.blocks.len(), 7, "the strip spans seven 8 km blocks");
+    // From E 530 km to E 566 km: the blocks from 528, 536, … 560 km.
     let fetch = Counting::default();
     let keep = MemoryStore::default();
     let mut lines = Vec::new();
@@ -103,20 +103,25 @@ fn a_gpx_across_three_blocks_is_matched_on_only_those_blocks() {
     assert_eq!(
         got.blocks,
         vec![
-            "32N/528/5216/16".to_string(),
-            "32N/544/5216/16".into(),
-            "32N/560/5216/16".into()
+            "32N/528/5216/8".to_string(),
+            "32N/536/5216/8".into(),
+            "32N/544/5216/8".into(),
+            "32N/552/5216/8".into(),
+            "32N/560/5216/8".into()
         ],
         "{}",
         got.summary()
     );
-    assert_eq!(fetch.blocks_asked().len(), 3, "{:?}", fetch.blocks_asked());
+    assert_eq!(fetch.blocks_asked().len(), 5, "{:?}", fetch.blocks_asked());
     assert!(
-        !fetch.blocks_asked().iter().any(|u| u.contains("/512/")),
-        "the western block is never fetched"
+        !fetch
+            .blocks_asked()
+            .iter()
+            .any(|u| u.contains("/520_") || u.contains("/568_")),
+        "the western and the eastern block are never fetched"
     );
     assert!(
-        lines.last().unwrap().contains("map blocks 3 of 3"),
+        lines.last().unwrap().contains("map blocks 5 of 5"),
         "{lines:?}"
     );
     // The report: the length, the climb, all on the roads, nothing cut.
@@ -131,14 +136,13 @@ fn a_gpx_across_three_blocks_is_matched_on_only_those_blocks() {
     assert!(imp.cut.is_none() && !imp.trimmed.any());
     assert!(imp.preview.len() > 1000);
     let s = got.summary();
-    assert!(s.contains("3 of 4 map blocks fetched"), "{s}");
+    assert!(s.contains("5 of 7 map blocks fetched"), "{s}");
     assert_eq!(got.world_id, "grid/32n/liechtenstein-made-up-strip");
     // Stripped: what is kept has no times or heart rate.
     assert!(!imp.kept_gpx.contains("<time>") && !imp.kept_gpx.contains("hr>"));
     assert!(!imp.kept_gpx.contains("Made-up watch"));
     // The route text rides on the whole zone: its fingerprint and edges.
-    let whole = made_up::package(4000.0, 100);
-    let net = ocw_world::RoadNetwork::new(whole.graph.clone().unwrap());
+    let net = made_up::network(4000.0, 100);
     let (route, pkg) = ocw_world::GraphRoute::parse(&imp.route_text).unwrap();
     assert_eq!(pkg, Some((made_up::NAME.to_string(), net.fingerprint())));
     assert_eq!(got.fingerprint, net.fingerprint());
@@ -237,7 +241,7 @@ fn a_route_is_matched_again_from_its_gpx_on_a_new_version() {
     // A new version, its road rebuilt (other edges and ids): the old route
     // no longer fits; matched again from the kept GPX.
     let (b, _) = made_up::write_grid(tmp.path(), "2026.12.20", 3000.0, 7000);
-    let new_net = ocw_world::RoadNetwork::new(made_up::package(3000.0, 7000).graph.unwrap());
+    let new_net = made_up::network(3000.0, 7000);
     let (old, _) = ocw_world::GraphRoute::parse(&text).unwrap();
     assert!(old.resolve(&new_net).is_err());
     let (new_text, imp) = ready(rematch_on_grid(

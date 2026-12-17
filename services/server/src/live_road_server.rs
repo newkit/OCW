@@ -150,11 +150,19 @@ impl GameServer {
         }
         if status == v1::LiveRoadStatus::Live {
             u.fetched_ms = feed.fetched_ms().unwrap_or_default();
+            let net = self.session.network();
             u.events = self
                 .road_events
                 .events
                 .iter()
-                .map(|(e, road, until)| event_to_wire(e, road, *until))
+                .map(|(e, road, until)| {
+                    let mut w = event_to_wire(e, road, *until);
+                    // The edge by its stable id too (spec 4.7.5 E1).
+                    w.edge_id = net
+                        .and_then(|n| n.graph().edges.get(e.edge as usize))
+                        .map(|x| x.id.0);
+                    w
+                })
                 .collect();
         }
         u

@@ -1,6 +1,8 @@
 //! The global tile grid (spec 4.7.4 *Streaming*, milestone S-3a): 1 km
-//! tiles and 16 × 16 km graph blocks on the kilometre lines of a UTM zone,
-//! named by their zone and the kilometre of their south-west corner.
+//! tiles and graph blocks on the kilometre lines of a UTM zone, named by
+//! their zone and the kilometre of their south-west corner – 8 × 8 km
+//! (`OCWBLK03`, spec 4.7.5 E1) and, read until the old grids are gone,
+//! 16 × 16 km (`OCWBLK02`); a block's name carries its size.
 //!
 //! - **Tile** `32N/456/5427`: zone 32 north, easting 456 km, northing
 //!   5,427 km – the square E 456 – 457 km, N 5,427 – 5,428 km, the same
@@ -28,6 +30,7 @@
 pub mod assemble;
 pub mod cut;
 pub mod files;
+pub mod keyed;
 pub mod part;
 pub mod pieces;
 pub mod root;
@@ -99,10 +102,16 @@ pub fn same_world(entry: &str, id: &str) -> bool {
 
 /// A grid tile's side (m).
 pub const TILE_M: f64 = 1000.0;
-/// A graph block's side in tiles (16 × 16 km).
-pub const BLOCK_TILES: i32 = 16;
+/// A graph block's side in tiles (spec 4.7.5: uniform 8 × 8 km blocks,
+/// `OCWBLK03`).
+pub const BLOCK_TILES: i32 = 8;
 /// A graph block's side (m).
 pub const BLOCK_M: f64 = TILE_M * BLOCK_TILES as f64;
+/// The side of the blocks of grids cut before spec 4.7.5 E1 (`OCWBLK01`,
+/// `OCWBLK02`: 16 × 16 km), still read.
+pub const LEGACY_BLOCK_TILES: i32 = 16;
+/// The block sides a reader knows.
+pub const BLOCK_SIZES: [i32; 2] = [BLOCK_TILES, LEGACY_BLOCK_TILES];
 /// The band beyond a zone's border whose tiles are built in that zone too
 /// (m, along the parallel).
 pub const OVERLAP_M: f64 = 2000.0;
@@ -116,14 +125,17 @@ pub struct GridTile {
     pub n_km: i32,
 }
 
-/// One 16 × 16 km graph block of the grid.
+/// One graph block of the grid: 8 × 8 km ([`BLOCK_TILES`]), or 16 × 16 km
+/// in a grid cut before spec 4.7.5 E1 ([`LEGACY_BLOCK_TILES`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct GridBlock {
     pub zone: UtmZone,
     /// Easting and northing of the south-west corner (km, multiples of
-    /// [`BLOCK_TILES`]).
+    /// `size`).
     pub e_km: i32,
     pub n_km: i32,
+    /// The side (km): one of [`BLOCK_SIZES`].
+    pub size: i32,
 }
 
 fn parse_zone(s: &str) -> Option<UtmZone> {
@@ -179,11 +191,18 @@ impl GridTile {
         })
     }
 
+    /// The 8 km block of the tile ([`BLOCK_TILES`]).
     pub fn block(&self) -> GridBlock {
+        self.block_of(BLOCK_TILES)
+    }
+
+    /// The tile's block of side `size` km.
+    pub fn block_of(&self, size: i32) -> GridBlock {
         GridBlock {
             zone: self.zone,
-            e_km: self.e_km.div_euclid(BLOCK_TILES) * BLOCK_TILES,
-            n_km: self.n_km.div_euclid(BLOCK_TILES) * BLOCK_TILES,
+            e_km: self.e_km.div_euclid(size) * size,
+            n_km: self.n_km.div_euclid(size) * size,
+            size,
         }
     }
 
@@ -209,14 +228,14 @@ impl GridTile {
 }
 
 impl GridBlock {
-    /// "32N/448/5424/16".
+    /// "32N/448/5424/8" (a legacy block "32N/448/5424/16").
     pub fn name(&self) -> String {
         format!(
             "{}/{}/{}/{}",
             self.zone.label(),
             self.e_km,
             self.n_km,
-            BLOCK_TILES
+            self.size
         )
     }
 
@@ -228,44 +247,72 @@ impl GridBlock {
         let n_km: i32 = it.next()?.parse().ok()?;
         let size: i32 = it.next()?.parse().ok()?;
         (it.next().is_none()
-            && size == BLOCK_TILES
-            && e_km.rem_euclid(BLOCK_TILES) == 0
-            && n_km.rem_euclid(BLOCK_TILES) == 0)
-            .then_some(Self { zone, e_km, n_km })
+            && BLOCK_SIZES.contains(&size)
+            && e_km.rem_euclid(size) == 0
+            && n_km.rem_euclid(size) == 0)
+            .then_some(Self {
+                zone,
+                e_km,
+                n_km,
+                size,
+            })
     }
 
     /// The file of the block in a version's folder:
-    /// `blocks/32N/448_5424.ocwblock`.
+    /// `blocks/32N/448_5424_8.ocwblock` (a legacy 16 km block
+    /// `blocks/32N/448_5424.ocwblock`).
     pub fn path(&self) -> String {
+        if self.size == LEGACY_BLOCK_TILES {
+            return format!(
+                "blocks/{}/{}_{}.ocwblock",
+                self.zone.label(),
+                self.e_km,
+                self.n_km
+            );
+        }
         format!(
-            "blocks/{}/{}_{}.ocwblock",
+            "blocks/{}/{}_{}_{}.ocwblock",
             self.zone.label(),
             self.e_km,
-            self.n_km
+            self.n_km,
+            self.size
         )
     }
 
-    /// The block of a point in `frame`'s metres.
+    /// The 8 km block of a point in `frame`'s metres.
     pub fn at(frame: &UtmFrame, p: [f64; 2]) -> Self {
+        Self::at_size(frame, p, BLOCK_TILES)
+    }
+
+    /// The block of side `size` km of a point in `frame`'s metres.
+    pub fn at_size(frame: &UtmFrame, p: [f64; 2], size: i32) -> Self {
         let e = frame.easting0 + p[0];
         let n = frame.northing0 - p[1];
+        let m = TILE_M * f64::from(size);
         Self {
             zone: frame.zone,
-            e_km: ((e / BLOCK_M).floor() as i32) * BLOCK_TILES,
-            n_km: ((n / BLOCK_M).floor() as i32) * BLOCK_TILES,
+            e_km: ((e / m).floor() as i32) * size,
+            n_km: ((n / m).floor() as i32) * size,
+            size,
         }
+    }
+
+    /// The block's side (m).
+    pub fn side_m(&self) -> f64 {
+        TILE_M * f64::from(self.size)
     }
 
     /// The block's square in `frame`'s metres: (min, max) of x and z.
     pub fn rect_in(&self, frame: &UtmFrame) -> ([f64; 2], [f64; 2]) {
         let x0 = f64::from(self.e_km) * TILE_M - frame.easting0;
         let z1 = frame.northing0 - f64::from(self.n_km) * TILE_M;
-        ([x0, z1 - BLOCK_M], [x0 + BLOCK_M, z1])
+        let side = self.side_m();
+        ([x0, z1 - side], [x0 + side, z1])
     }
 
     /// Whether `tile` lies in this block.
     pub fn contains(&self, tile: &GridTile) -> bool {
-        tile.block() == *self
+        tile.block_of(self.size) == *self
     }
 }
 

@@ -640,7 +640,7 @@ mod tests {
             ("Lake Loop", "lake-loop")
         );
         assert!((r.length_km - 4.8).abs() < 1e-9, "{r:?}");
-        assert_eq!(r.start_block, "32N/752/5216/16");
+        assert_eq!(r.start_block, "32N/760/5224/8");
         assert!(r.edges_sha256.is_some());
         assert_eq!(new.root.version, old.version);
         assert_eq!(new.root.manifests, old.manifests, "nothing else changed");
