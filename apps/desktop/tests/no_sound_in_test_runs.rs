@@ -141,7 +141,9 @@ fn browsers_in_test_scripts_are_muted() {
     let mut bad = Vec::new();
     for (rel, text) in files() {
         for line in code_lines(&text) {
-            let pw = line.contains("chromium.launch(") || line.contains("webkit.launch(");
+            let pw = line.contains("chromium.launch(")
+                || line.contains("webkit.launch(")
+                || line.contains("firefox.launch(");
             if pw && !line.contains("mute_browser(") {
                 bad.push(format!(
                     "{rel}: Playwright without mute_browser: {}",
