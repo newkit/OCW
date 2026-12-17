@@ -72,13 +72,23 @@ impl RegionDownloads {
     }
 }
 
-/// The Regions pages that show the globe beside them (the panel docked
-/// right).
+/// The pages that show the globe beside them (the panel docked right):
+/// the Regions pages, and World → Change world, whose globe picks a
+/// ride's start point (spec 3.2.1 *Start point on the globe*).
 pub fn with_globe(page: Page) -> bool {
     matches!(
         page,
-        Page::Regions | Page::RegionLevel(_) | Page::RegionReady
+        Page::Regions | Page::RegionLevel(_) | Page::RegionReady | Page::Worlds
     )
+}
+
+/// What the globe beside `page` picks.
+pub fn globe_purpose(page: Page) -> crate::globe::GlobePurpose {
+    if page == Page::Worlds {
+        crate::globe::GlobePurpose::StartPoint
+    } else {
+        crate::globe::GlobePurpose::Regions
+    }
 }
 
 /// `world.cache_gb` (4.7.4 Q5).
@@ -211,16 +221,25 @@ fn place_globe(
     mut ours: Local<bool>,
 ) {
     let Some(mut view) = view else { return };
-    let on_page =
-        menu.menu.is_open() && matches!(menu.menu.page(), Some(MenuPage::Sub(p)) if with_globe(p));
-    if !on_page {
+    let page = match menu.menu.page() {
+        Some(MenuPage::Sub(p)) if menu.menu.is_open() && with_globe(p) => Some(p),
+        _ => None,
+    };
+    let Some(page) = page else {
         if *ours {
             *ours = false;
             view.shown = false;
             view.keys = false;
             view.rect = None;
+            view.purpose = crate::globe::GlobePurpose::Regions;
+            view.bar = None;
         }
         return;
+    };
+    let purpose = globe_purpose(page);
+    if view.purpose != purpose {
+        view.purpose = purpose;
+        view.bar = None;
     }
     let (w, h) = windows
         .iter()
@@ -292,10 +311,15 @@ pub fn capture(world: &mut World) -> bool {
 
 /// The hint while the globe has the keys.
 pub fn globe_hint(world: &World) -> Option<String> {
-    world
-        .get_resource::<GlobeView>()
-        .is_some_and(|v| v.shown && v.keys)
-        .then(|| "Globe: arrows turn  +/- zoom  Enter/A pick  Tab/Y list".to_string())
+    let v = world.get_resource::<GlobeView>()?;
+    (v.shown && v.keys).then(|| match v.purpose {
+        crate::globe::GlobePurpose::StartPoint => {
+            "Globe: arrows turn  +/- zoom  Enter/A pick a start  Tab/Y list".to_string()
+        }
+        crate::globe::GlobePurpose::Regions => {
+            "Globe: arrows turn  +/- zoom  Enter/A pick  Tab/Y list".to_string()
+        }
+    })
 }
 
 const VERBS: [&str; 11] = [

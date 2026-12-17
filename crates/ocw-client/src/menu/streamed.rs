@@ -7,11 +7,21 @@
 //! listed by the app beside it, the menu never waits.
 //!
 //! The rows' lines are console commands both apps have:
-//! [`OPEN_COMMAND`] (`world.open SPEC`: the desktop switches the ride –
-//! in a shared session the host's `WorldRequest`; the browser opens the
-//! page of that world) and [`REFRESH_COMMAND`] (fetch the list again).
+//! [`OPEN_COMMAND`] (`world.open SPEC [--start X,Z]`: the desktop switches
+//! the ride – in a shared session the host's `WorldRequest`; the browser
+//! opens the page of that world) and [`REFRESH_COMMAND`] (fetch the list
+//! again).
+//!
+//! **A start point on the globe** (spec 3.2.1 *Start point on the
+//! globe*): the globe beside the page marks the listed worlds' built
+//! areas; a point picked on it becomes a [`StartPick`] – inside a built
+//! area its place in that world's metres (and the road it snaps to when
+//! the app knows the roads there), else "Not built yet" – shown as the
+//! first rows of the list ([`pick_rows`]) with *Ride from here*:
+//! `world.open SPEC --start X,Z`, a free ride from the road nearest that
+//! point, heading the way the road allows.
 
-use ocw_worldstore::world_list::ListedWorld;
+use ocw_worldstore::world_list::{ListedWorld, locate};
 
 use super::pages::{Activate, Row, info_row, short_label};
 
@@ -36,6 +46,189 @@ pub enum ListState {
     Failed(String),
 }
 
+/// The row of a start point inside a built world.
+pub const START_POINT: &str = "Start point";
+/// The row that rides from the picked point.
+pub const RIDE_FROM_HERE: &str = "Ride from here";
+/// The row of a point outside every built world.
+pub const NOT_BUILT: &str = "Not built yet";
+/// The row of a package world's point (its metres are known once open).
+pub const RIDE_THIS_WORLD: &str = "Ride this world";
+
+/// The road a picked point snaps to, when the app has the roads there
+/// (the world ridden now).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoadNear {
+    /// Its name (`None`: an unnamed road).
+    pub name: Option<String>,
+    /// From the picked point to the road (m).
+    pub distance_m: f64,
+    /// Where on the road the ride starts.
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// Where a picked point is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PickPlace {
+    /// In a listed world: its spec and title, the point in its metres
+    /// (`None`: a package, whose metres are known once it is open) and
+    /// the road it snaps to, if known.
+    Built {
+        spec: String,
+        title: String,
+        xz: Option<[f64; 2]>,
+        road: Option<RoadNear>,
+    },
+    /// Outside every listed world's built area.
+    NotBuilt,
+    /// The server's list is not there (loading, offline): cannot tell.
+    Unknown,
+}
+
+/// A point picked on the globe of Change world.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartPick {
+    pub lat: f64,
+    pub lon: f64,
+    pub place: PickPlace,
+}
+
+impl StartPick {
+    /// The pick at (lat, lon) among `worlds` (`listed`: whether the
+    /// server's list is there; without it nothing can be told).
+    pub fn at(worlds: &[ListedWorld], listed: bool, lat: f64, lon: f64) -> Self {
+        let place = match locate(worlds, lat, lon) {
+            Some((i, xz)) => PickPlace::Built {
+                spec: worlds[i].spec.clone(),
+                title: worlds[i].title.clone(),
+                xz,
+                road: None,
+            },
+            None if listed => PickPlace::NotBuilt,
+            None => PickPlace::Unknown,
+        };
+        Self { lat, lon, place }
+    }
+
+    /// Whether a ride can start here.
+    pub fn rideable(&self) -> bool {
+        matches!(self.place, PickPlace::Built { .. })
+    }
+
+    /// The line *Ride from here* runs.
+    pub fn ride_line(&self) -> Option<String> {
+        match &self.place {
+            PickPlace::Built { spec, xz, .. } => Some(open_line_at(spec, *xz)),
+            _ => None,
+        }
+    }
+
+    /// What the globe's bar says about it.
+    pub fn bar_text(&self) -> String {
+        let at = lat_lon_label(self.lat, self.lon);
+        match &self.place {
+            PickPlace::Built {
+                title,
+                road: Some(r),
+                ..
+            } => format!(
+                "{title}: start on {} ({}) - Ride from here",
+                road_label(r),
+                at
+            ),
+            PickPlace::Built {
+                title, xz: None, ..
+            } => {
+                format!("{title} ({at}): a random road of this world")
+            }
+            PickPlace::Built { title, .. } => {
+                format!("{title}: start on the road nearest {at} - Ride from here")
+            }
+            PickPlace::NotBuilt => format!("Not built yet ({at})"),
+            PickPlace::Unknown => format!("{at}: the world list is not loaded"),
+        }
+    }
+}
+
+/// "48.8123 N, 8.2041 E".
+pub fn lat_lon_label(lat: f64, lon: f64) -> String {
+    format!(
+        "{:.4} {}, {:.4} {}",
+        lat.abs(),
+        if lat < 0.0 { 'S' } else { 'N' },
+        lon.abs(),
+        if lon < 0.0 { 'W' } else { 'E' }
+    )
+}
+
+/// "Hauptstrasse, 40 m off" ("a road" when it has no name).
+pub fn road_label(r: &RoadNear) -> String {
+    let name = r.name.as_deref().unwrap_or("an unnamed road");
+    if r.distance_m < 5.0 {
+        name.to_owned()
+    } else if r.distance_m < 1000.0 {
+        format!("{name}, {:.0} m off", r.distance_m)
+    } else {
+        format!("{name}, {:.1} km off", r.distance_m / 1000.0)
+    }
+}
+
+/// The line that rides `spec` from the road nearest `xz` (its metres; a
+/// random road without): `world.open "SPEC" --start X,Z`.
+pub fn open_line_at(spec: &str, xz: Option<[f64; 2]>) -> String {
+    match xz {
+        Some([x, z]) => format!("{OPEN_COMMAND} \"{spec}\" --start {x:.0},{z:.0}"),
+        None => format!("{OPEN_COMMAND} \"{spec}\""),
+    }
+}
+
+/// The rows of a picked point, above the list: where it is and *Ride
+/// from here* (inside a built world), or *Not built yet* (no ride).
+pub fn pick_rows(p: &StartPick) -> Vec<Row> {
+    let at = lat_lon_label(p.lat, p.lon);
+    match &p.place {
+        PickPlace::Built {
+            spec,
+            title,
+            xz,
+            road,
+        } => {
+            let line = open_line_at(spec, *xz);
+            match xz {
+                Some(_) => vec![
+                    info_row(
+                        START_POINT,
+                        Some(match road {
+                            Some(r) => short_label(&road_label(r), 30),
+                            None => at,
+                        }),
+                    ),
+                    Row {
+                        label: RIDE_FROM_HERE.into(),
+                        value: Some(short_label(title, 30)),
+                        left: None,
+                        right: None,
+                        confirm: Some(Activate::Ask(line)),
+                    },
+                ],
+                None => vec![
+                    info_row(START_POINT, Some(at)),
+                    Row {
+                        label: RIDE_THIS_WORLD.into(),
+                        value: Some(format!("{}, random start", short_label(title, 18))),
+                        left: None,
+                        right: None,
+                        confirm: Some(Activate::Ask(line)),
+                    },
+                ],
+            }
+        }
+        PickPlace::NotBuilt => vec![info_row(NOT_BUILT, Some(at))],
+        PickPlace::Unknown => vec![info_row(START_POINT, Some("world list not loaded".into()))],
+    }
+}
+
 /// What the rows show (with the app's cached worlds and the world ridden
 /// now filled in).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -47,6 +240,11 @@ pub struct StreamedWorlds {
     pub cached: Vec<String>,
     /// The spec of the world ridden now.
     pub riding: Option<String>,
+    /// The point picked on the globe, if any (its rows come first).
+    pub pick: Option<StartPick>,
+    /// The last list that was loaded (kept when a later fetch fails: the
+    /// globe still draws those worlds offline).
+    pub last: Vec<ListedWorld>,
 }
 
 impl StreamedWorlds {
@@ -55,6 +253,15 @@ impl StreamedWorlds {
         match &self.state {
             ListState::Loaded(w) => w,
             _ => &[],
+        }
+    }
+
+    /// The worlds the globe draws and picks in: the list, or the last
+    /// one loaded while the list is not there.
+    pub fn globe_worlds(&self) -> &[ListedWorld] {
+        match &self.state {
+            ListState::Loaded(w) => w,
+            _ => &self.last,
         }
     }
 
@@ -94,6 +301,12 @@ pub fn open_line(w: &ListedWorld) -> String {
 /// world is another page): the page's query without its world, route,
 /// start and session options, with `world=SPEC&free=1`.
 pub fn page_query(query: &str, spec: &str) -> String {
+    page_query_at(query, spec, None)
+}
+
+/// [`page_query`] starting near `near` (the world's metres X,Z: the
+/// browser's `near=`, the road nearest it).
+pub fn page_query_at(query: &str, spec: &str, near: Option<[f64; 2]>) -> String {
     const DROP: [&str; 10] = [
         "world",
         "route",
@@ -115,6 +328,9 @@ pub fn page_query(query: &str, spec: &str) -> String {
         .collect();
     parts.push(format!("world={}", encode(spec)));
     parts.push("free=1".into());
+    if let Some([x, z]) = near {
+        parts.push(format!("near={x:.0},{z:.0}"));
+    }
     format!("?{}", parts.join("&"))
 }
 
@@ -149,8 +365,16 @@ pub fn value(s: &StreamedWorlds, w: &ListedWorld) -> String {
     v
 }
 
-/// The rows: one per world, or the state of the list.
+/// The rows: a picked point's first ([`pick_rows`]), then one per world,
+/// or the state of the list.
 pub fn rows(s: &StreamedWorlds) -> Vec<Row> {
+    let mut out = s.pick.as_ref().map(pick_rows).unwrap_or_default();
+    out.extend(list_rows(s));
+    out
+}
+
+/// The list's rows (one per world, or its state).
+fn list_rows(s: &StreamedWorlds) -> Vec<Row> {
     let host = short_label(&s.host, 24);
     match &s.state {
         // Not asked for (an app without a list, the frame before the
@@ -191,7 +415,7 @@ pub fn note(s: &StreamedWorlds) -> String {
             short_label(why, 60)
         ),
         _ => format!(
-            "Streamed worlds of {}: Confirm rides one (streamed as you ride, cached for later).",
+            "Streamed worlds of {}: Confirm rides one (streamed as you ride, cached for later), or pick a point on the globe to ride from there.",
             s.host
         ),
     }
@@ -200,7 +424,7 @@ pub fn note(s: &StreamedWorlds) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_worldstore::world_list::{Answer, ListFetch, ListedKind};
+    use ocw_worldstore::world_list::{Answer, ListFetch, ListedArea, ListedKind};
 
     fn grid(title: &str, zone: &str) -> ListedWorld {
         ListedWorld {
@@ -213,6 +437,7 @@ mod tests {
             bytes: 2_000_000_000,
             area_km2: Some(10752.0),
             routes: Vec::new(),
+            area: None,
         }
     }
 
@@ -265,6 +490,104 @@ mod tests {
             s.state = st;
             assert!(rows(&s).iter().all(|r| !r.label.contains("No world")));
         }
+    }
+
+    /// A grid zone of the made-up test root with its block around the
+    /// frame's origin.
+    fn bf_zone() -> ListedWorld {
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
+            "manifests": []}}"#;
+        ocw_worldstore::world_list::worlds_of_root(
+            "https://h.invalid/worlds/grid/v1/root.json",
+            root.as_bytes(),
+        )
+        .unwrap()
+        .remove(0)
+    }
+
+    /// Spec 3.2.1 *Start point on the globe*: a pick inside a built zone
+    /// gives *Ride from here* with the point in the zone's metres (the
+    /// desktop's `--start X,Z`, the browser's `near=`), the road's name
+    /// once known; outside: *Not built yet* and no ride; without the
+    /// list: nothing told. The pick's rows come first.
+    #[test]
+    fn a_picked_point_rides_from_there_or_is_not_built() {
+        let bf = bf_zone();
+        let ListedArea::Blocks { frame, .. } = bf.area.clone().unwrap() else {
+            panic!()
+        };
+        let (lat, lon) = frame.unproject([2500.0, -1200.0]);
+        let mut s = StreamedWorlds {
+            host: "h.invalid".into(),
+            state: ListState::Loaded(vec![bf.clone()]),
+            ..Default::default()
+        };
+        let p = StartPick::at(s.worlds(), true, lat, lon);
+        assert!(p.rideable());
+        let line = p.ride_line().unwrap();
+        assert_eq!(
+            line,
+            "world.open \"https://h.invalid/worlds/grid/v1/root.json#32N\" --start 2500,-1200"
+        );
+        s.pick = Some(p.clone());
+        let r = rows(&s);
+        assert_eq!(r[0].label, START_POINT);
+        assert!(r[0].value.as_deref().unwrap().ends_with(" E"), "{:?}", r[0]);
+        assert_eq!(r[1].label, RIDE_FROM_HERE);
+        assert_eq!(r[1].confirm, Some(Activate::Ask(line)));
+        assert_eq!(r[2].label, "Black Forest (north, Karlsruhe)");
+        // The road, once the app knows it.
+        let mut known = p.clone();
+        if let PickPlace::Built { road, .. } = &mut known.place {
+            *road = Some(RoadNear {
+                name: Some("Hauptstrasse".into()),
+                distance_m: 42.0,
+                lat,
+                lon,
+            });
+        }
+        assert_eq!(
+            pick_rows(&known)[0].value.as_deref(),
+            Some("Hauptstrasse, 42 m off")
+        );
+        assert!(known.bar_text().contains("Hauptstrasse"));
+        // Paris: not built, no ride row.
+        let out = StartPick::at(s.worlds(), true, 48.86, 2.35);
+        assert_eq!(out.place, PickPlace::NotBuilt);
+        assert_eq!(out.ride_line(), None);
+        s.pick = Some(out.clone());
+        let r = rows(&s);
+        assert_eq!(r[0].label, NOT_BUILT);
+        assert_eq!(r[0].confirm, None);
+        assert!(r.iter().all(|r| r.label != RIDE_FROM_HERE));
+        assert!(out.bar_text().starts_with("Not built yet"));
+        // No list (offline, the last list not kept either): cannot tell.
+        let unknown = StartPick::at(&[], false, lat, lon);
+        assert_eq!(unknown.place, PickPlace::Unknown);
+        assert_eq!(pick_rows(&unknown).len(), 1);
+        // The browser's page of the pick starts near the point.
+        assert_eq!(
+            page_query_at("?name=Ada", &bf.spec, Some([2500.0, -1200.0])),
+            "?name=Ada&world=https%3A%2F%2Fh.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1&near=2500,-1200"
+        );
+        assert_eq!(lat_lon_label(-33.9, -70.5), "33.9000 S, 70.5000 W");
+    }
+
+    /// Offline after a list was loaded: the globe keeps its worlds.
+    #[test]
+    fn the_globe_keeps_the_last_list_offline() {
+        let mut s = StreamedWorlds {
+            last: vec![bf_zone()],
+            state: ListState::Failed("offline".into()),
+            ..Default::default()
+        };
+        assert_eq!(s.globe_worlds().len(), 1);
+        assert!(s.worlds().is_empty());
+        s.state = ListState::Loaded(Vec::new());
+        assert!(s.globe_worlds().is_empty());
     }
 
     /// Both apps' public list is the files site's catalogue.

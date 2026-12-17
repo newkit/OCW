@@ -25,6 +25,7 @@
 //! the desktop runs it on a thread over HTTPS, the browser with `fetch()`
 //! and the tests over a map of files. Pure and wasm-safe.
 
+use ocw_world::geo::{UtmFrame, UtmZone};
 use ocw_world::grid::root::{LATEST_FILE, ROOT_FILE, RootManifest};
 use serde::Deserialize;
 
@@ -62,6 +63,121 @@ pub struct ListedWorld {
     pub area_km2: Option<f64>,
     /// Its routes (names; empty when none are listed).
     pub routes: Vec<String>,
+    /// Where it is built (the globe of World → Change world draws it and
+    /// picks start points in it); `None` when the list does not say.
+    pub area: Option<ListedArea>,
+}
+
+/// Where a listed world is built on the Earth.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ListedArea {
+    /// A grid zone: its frame (the metres of `--start X,Z` and the
+    /// browser's `near=`) and its graph blocks as squares of the zone
+    /// (`[e_km, n_km, size_km]`, from names like `32N/400/5360/16`).
+    Blocks {
+        frame: UtmFrame,
+        blocks: Vec<[i32; 3]>,
+    },
+    /// A package: its region box (south, west, north, east); its metres
+    /// are not known before it is opened.
+    Bounds([f64; 4]),
+}
+
+impl ListedArea {
+    /// Whether (lat, lon) lies in it, and where in the world's metres
+    /// (local x, z; `None` for a package box).
+    pub fn locate(&self, lat: f64, lon: f64) -> Option<Option<[f64; 2]>> {
+        if !(lat.is_finite() && lon.is_finite()) {
+            return None;
+        }
+        match self {
+            ListedArea::Blocks { frame, blocks } => {
+                // Far from the zone's meridian the projection means
+                // nothing: never "inside" there.
+                if (lon - frame.zone.central_meridian()).abs() > 9.0 {
+                    return None;
+                }
+                let (e, n) = frame.zone.forward(lat, lon);
+                let (e_km, n_km) = (e / 1000.0, n / 1000.0);
+                blocks
+                    .iter()
+                    .any(|&[e0, n0, size]| {
+                        let (e0, n0, s) = (f64::from(e0), f64::from(n0), f64::from(size));
+                        e_km >= e0 && e_km < e0 + s && n_km >= n0 && n_km < n0 + s
+                    })
+                    .then(|| Some(frame.project(lat, lon)))
+            }
+            ListedArea::Bounds([s, w, n, e]) => {
+                (lat >= *s && lat <= *n && lon >= *w && lon <= *e).then_some(None)
+            }
+        }
+    }
+
+    /// The outlines of what is built, as (lat, lon) rings: each block's
+    /// square (corners and edge midpoints), or the box.
+    pub fn rings(&self) -> Vec<Vec<[f64; 2]>> {
+        match self {
+            ListedArea::Blocks { frame, blocks } => blocks
+                .iter()
+                .map(|&[e0, n0, size]| {
+                    let (e0, n0, s) = (
+                        f64::from(e0) * 1000.0,
+                        f64::from(n0) * 1000.0,
+                        f64::from(size) * 1000.0,
+                    );
+                    let corners = [(e0, n0), (e0 + s, n0), (e0 + s, n0 + s), (e0, n0 + s)];
+                    let mut ring = Vec::with_capacity(8);
+                    for i in 0..4 {
+                        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                        for t in [0.0, 0.5] {
+                            let (la, lo) = frame
+                                .zone
+                                .inverse(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                            ring.push([la, lo]);
+                        }
+                    }
+                    ring
+                })
+                .collect(),
+            ListedArea::Bounds([s, w, n, e]) => {
+                vec![vec![[*s, *w], [*s, *e], [*n, *e], [*n, *w]]]
+            }
+        }
+    }
+
+    /// (lat, lon) of the area's middle (the camera's target when its row
+    /// is chosen).
+    pub fn centre(&self) -> Option<(f64, f64)> {
+        let rings = self.rings();
+        let n = rings.iter().map(Vec::len).sum::<usize>();
+        if n == 0 {
+            return None;
+        }
+        let (mut la, mut lo) = (0.0, 0.0);
+        for p in rings.iter().flatten() {
+            la += p[0];
+            lo += p[1];
+        }
+        Some((la / n as f64, lo / n as f64))
+    }
+}
+
+/// A block's square from its name (`32N/400/5360/16` → `[400, 5360, 16]`).
+pub fn block_square(name: &str) -> Option<[i32; 3]> {
+    let mut it = name.rsplit('/');
+    let size: i32 = it.next()?.parse().ok()?;
+    let n: i32 = it.next()?.parse().ok()?;
+    let e: i32 = it.next()?.parse().ok()?;
+    (size > 0).then_some([e, n, size])
+}
+
+/// The listed world a point lies in (the first of `worlds` whose area
+/// holds it) and where in its metres.
+pub fn locate(worlds: &[ListedWorld], lat: f64, lon: f64) -> Option<(usize, Option<[f64; 2]>)> {
+    worlds
+        .iter()
+        .enumerate()
+        .find_map(|(i, w)| Some((i, w.area.as_ref()?.locate(lat, lon)?)))
 }
 
 impl ListedWorld {
@@ -390,6 +506,7 @@ pub fn worlds_of_catalogue(catalogue_url: &str, c: &Catalogue) -> Vec<ListedWorl
             bytes: w.download_bytes(),
             area_km2: w.region.bounds.map(bounds_km2),
             routes: w.routes.iter().map(|r| r.name.clone()).collect(),
+            area: w.region.bounds.map(ListedArea::Bounds),
         })
         .collect();
     out.sort_by(|a, b| a.title.cmp(&b.title));
@@ -453,6 +570,14 @@ pub fn worlds_of_root(root_url: &str, bytes: &[u8]) -> Result<Vec<ListedWorld>, 
                 bytes,
                 area_km2: (area > 0.0).then_some(area),
                 routes: z.routes.iter().map(|r| r.name.clone()).collect(),
+                area: UtmZone::parse(&z.zone).map(|zone| ListedArea::Blocks {
+                    frame: UtmFrame {
+                        zone,
+                        easting0: z.easting0,
+                        northing0: z.northing0,
+                    },
+                    blocks: z.blocks.iter().filter_map(|b| block_square(b)).collect(),
+                }),
             }
         })
         .collect())
@@ -624,6 +749,54 @@ mod tests {
             Answer::of_status("u", 503, vec![]),
             Answer::Failed(_)
         ));
+    }
+
+    /// A grid zone's blocks are where it is built (spec 3.2.1 *Start
+    /// point on the globe*): a point inside one is located in the zone's
+    /// metres (what `--start X,Z` and `near=` take), a point beside them
+    /// is not built; a package's box holds its points without metres.
+    #[test]
+    fn listed_areas_locate_start_points() {
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
+            "manifests": []}}"#;
+        let w = worlds_of_root(
+            "https://h.invalid/worlds/grid/v1/root.json",
+            root.as_bytes(),
+        )
+        .unwrap();
+        let area = w[0].area.as_ref().expect("a grid zone has its blocks");
+        let ListedArea::Blocks { frame, blocks } = area else {
+            panic!("{area:?}")
+        };
+        assert_eq!(blocks, &[[448, 5408, 16]]);
+        // The zone's origin is local (0, 0); a point 3 km east, 2 km north.
+        let (lat0, lon0) = frame.origin();
+        let xz = area.locate(lat0, lon0).expect("inside").expect("metres");
+        assert!(xz[0].abs() < 0.01 && xz[1].abs() < 0.01, "{xz:?}");
+        let (lat, lon) = frame.unproject([3000.0, -2000.0]);
+        let xz = area.locate(lat, lon).unwrap().unwrap();
+        assert!((xz[0] - 3000.0).abs() < 0.01 && (xz[1] + 2000.0).abs() < 0.01);
+        assert_eq!(locate(&w, lat, lon).map(|(i, _)| i), Some(0));
+        // 20 km west: outside the block, not built; Paris, the far side.
+        let (lat, lon) = frame.unproject([-20_000.0, 0.0]);
+        assert_eq!(area.locate(lat, lon), None);
+        assert_eq!(locate(&w, 48.86, 2.35), None);
+        assert_eq!(locate(&w, -33.9, 151.2), None);
+        // The outline: one ring of eight points around the block.
+        let rings = area.rings();
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].len(), 8);
+        let (clat, clon) = area.centre().unwrap();
+        assert!(area.locate(clat, clon).is_some());
+        // A package's box: inside without metres.
+        let b = ListedArea::Bounds([42.43, 1.41, 42.66, 1.79]);
+        assert_eq!(b.locate(42.5, 1.5), Some(None));
+        assert_eq!(b.locate(43.0, 1.5), None);
+        assert_eq!(block_square("32N/400/5360/16"), Some([400, 5360, 16]));
+        assert_eq!(block_square("nonsense"), None);
     }
 
     /// The public server's worlds are on the files site, another
