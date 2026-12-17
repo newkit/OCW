@@ -897,7 +897,9 @@ fn strip_mesh(
             })
         };
         let banded = (0..n).any(|i| band_at(i) > 0.0);
-        let sidewalk = s.dress.sidewalk_m[si] > 0.0 || banded;
+        // No sidewalk of the road's own while sidewalks are off (spec 4.8.10
+        // W2d, `road_dress::SIDEWALKS_ENABLED`); a path's band stays.
+        let sidewalk = s.dress.sidewalk(si) > 0.0 || banded;
         let edge: Vec<Vec3> = edges.iter().map(|e| e[si]).collect();
         // Out square to the edge line (J6, §4.8.8 Rule): a row past a
         // junction's mouth may lie askew to it where the road bends there,
@@ -924,7 +926,7 @@ fn strip_mesh(
         let kerbs: Vec<(f32, f32)> = (0..n)
             .map(|i| {
                 if sidewalk && !decks[i] {
-                    let (w, k) = if s.dress.sidewalk_m[si] > 0.0 {
+                    let (w, k) = if s.dress.sidewalk(si) > 0.0 {
                         crate::road_corners::kerb_trimmed(
                             &s.dress,
                             si,

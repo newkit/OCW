@@ -439,7 +439,9 @@ pub fn shape_tile<'a>(
             reversed: ocw_world::junction::strip_reversed(&g.edges[ei], &s.points),
             class: s.class,
             surface: s.surface,
-            dress: s.dress.clone(),
+            // As drawn: no sidewalk of its own while sidewalks are off
+            // (spec 4.8.10 W2d); the paths' bands widen it below.
+            dress: s.dress.drawn(),
             condition: s.condition,
         });
         if placed {

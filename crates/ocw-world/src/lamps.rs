@@ -251,9 +251,11 @@ fn strip_length(points: &[[f32; 3]]) -> f32 {
 }
 
 /// How far from the centre line a lamp of this strip stands normally:
-/// beyond the sidewalk (m).
+/// beyond the sidewalk (m; while sidewalks are off, spec 4.8.10 W2d, on
+/// the verge 0.6 m beyond the carriageway).
 fn side_offset(strip: &RoadStrip) -> f32 {
-    let side_m = strip.dress.sidewalk_m[0].max(strip.dress.sidewalk_m[1]);
+    let [l, r] = strip.dress.sidewalks();
+    let side_m = l.max(r);
     strip.width_m / 2.0 + side_m + 0.6
 }
 

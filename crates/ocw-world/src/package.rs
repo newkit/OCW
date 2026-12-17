@@ -3305,7 +3305,7 @@ impl PavementIndex {
         let mut ix = Self::default();
         {
             for r in strips {
-                let reach = r.dress.sidewalk_m.iter().copied().fold(0.0f32, f32::max);
+                let reach = r.dress.sidewalks().into_iter().fold(0.0f32, f32::max);
                 if reach <= 0.0 {
                     continue;
                 }

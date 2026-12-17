@@ -434,8 +434,10 @@ fn ring_starts(rec: &StoredPlace) -> (Vec<usize>, Vec<usize>) {
 fn piece_kerb(rec: &StoredPlace, tag: PieceTag) -> Option<(f32, f32)> {
     match tag {
         PieceTag::Side(n) => rec.sides.get(usize::from(n)).map(|s| {
-            if s.sidewalk_m > 0.0 {
-                (s.sidewalk_m, ocw_world::road_dress::kerb_used(s.kerb_m))
+            // None while sidewalks are off (spec 4.8.10 W2d).
+            let w = ocw_world::road_dress::sidewalk_used(s.sidewalk_m);
+            if w > 0.0 {
+                (w, ocw_world::road_dress::kerb_used(s.kerb_m))
             } else {
                 (0.0, 0.0)
             }
@@ -473,7 +475,7 @@ fn mouth_kerb(g: &RoadGraph, d: &PlaceDraw<'_>, mouth: usize, q: [f64; 2]) -> Op
     // `off` is + to the edge's right; the strip's sides [left, right] are
     // seen along its own points.
     let si = usize::from((off > 0.0) != look.reversed);
-    let w = look.dress.sidewalk_m[si];
+    let w = look.dress.sidewalk(si);
     Some(if w > 0.0 {
         (w, ocw_world::road_dress::kerb_used(look.dress.kerb_m))
     } else {

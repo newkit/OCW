@@ -32,13 +32,26 @@ const DRESS_VERSION: u8 = 1;
 pub const SIDEWALK_LAYER: u8 = 5;
 /// Road material layer of the kerb stones.
 pub const KERB_LAYER: u8 = 6;
-/// **Kerbs are off** (decision 2026-12-17; spec 4.8.10 W2d): the world
-/// builder prepares none (every kerb height it writes is 0, no kerb
-/// findings or gates) and the game draws none – no kerb faces, ends,
-/// raised sidewalks or kerbed islands' rims; sidewalks lie flush at the
-/// road edge's height. Kerb heights stored by older worlds are ignored
-/// ([`kerb_used`]). W2d brings kerbs back by turning this on.
-pub const KERBS_ENABLED: bool = false;
+/// **Kerbs and sidewalks are off, together** (decisions 2026-12-17; spec
+/// 4.8.10 W2d): one switch for both. W2d first builds a clear, smooth
+/// outline of the road and only then places sidewalk and kerb on it; it
+/// brings them back by turning this on.
+pub const KERBS_AND_SIDEWALKS: bool = false;
+/// **Kerbs are off** ([`KERBS_AND_SIDEWALKS`]): the world builder prepares
+/// none (every kerb height it writes is 0, no kerb findings or gates) and
+/// the game draws none – no kerb faces, ends or kerbed islands' rims.
+/// Kerb heights stored by older worlds are ignored ([`kerb_used`]).
+pub const KERBS_ENABLED: bool = KERBS_AND_SIDEWALKS;
+/// **Sidewalks are off** ([`KERBS_AND_SIDEWALKS`]): the world builder
+/// prepares none (every sidewalk width it writes – road dress `RDRS`, the
+/// places' sides – is 0; no `sidewalk.on_road` finding) and the game draws
+/// none – no sidewalk surface beside a street, round a junction place's
+/// corners, round a road end; the road ends at its carriageway edge and
+/// the verge follows, as on a country road. Widths stored by older worlds
+/// are ignored ([`sidewalk_used`]). A street tagged with sidewalks keeps
+/// its town markings ([`RoadDress::town`]). Paths mapped beside a road
+/// (J7 side bands) are rideable ways, not sidewalks: they stay.
+pub const SIDEWALKS_ENABLED: bool = KERBS_AND_SIDEWALKS;
 
 /// A kerb height (m) as the builder writes it and the game draws it: `k`
 /// while [`KERBS_ENABLED`], else 0 (flush; stored kerb data is ignored).
@@ -50,6 +63,13 @@ pub fn kerb_used(k: f32) -> f32 {
 /// [`kerb_used`] for constants.
 pub const fn kerb_used_const(k: f32) -> f32 {
     if KERBS_ENABLED { k } else { 0.0 }
+}
+/// A sidewalk width (m) as the builder writes it and the game draws it:
+/// `w` while [`SIDEWALKS_ENABLED`], else 0 (none; stored widths are
+/// ignored).
+#[inline]
+pub fn sidewalk_used(w: f32) -> f32 {
+    if SIDEWALKS_ENABLED { w } else { 0.0 }
 }
 /// Height of a raised kerb (m).
 pub const DEFAULT_KERB_M: f32 = 0.12;
@@ -231,8 +251,13 @@ pub struct RoadDress {
     pub lane_lines: bool,
     /// Cycle lanes [left, right].
     pub cycle: [CycleLane; 2],
-    /// Sidewalk widths [left, right] (m; 0: none).
+    /// Sidewalk widths [left, right] (m; 0: none). Always 0 as the
+    /// builder writes and the readers give them while sidewalks are off
+    /// ([`SIDEWALKS_ENABLED`]); the drawing reads [`Self::sidewalk`].
     pub sidewalk_m: [f32; 2],
+    /// A street in a town: sidewalks tagged on either side (also while
+    /// sidewalks are off and not stored: its markings stay town markings).
+    pub town: bool,
     /// Kerb height (m) where there is a sidewalk.
     pub kerb_m: f32,
     /// The sidewalks are asphalt (`sidewalk:*:surface=asphalt`), not pavers.
@@ -401,6 +426,7 @@ impl RoadDress {
             lane_lines: false,
             cycle: [CycleLane::None; 2],
             sidewalk_m: [0.0; 2],
+            town: false,
             kerb_m: kerb_used(DEFAULT_KERB_M),
             sidewalk_asphalt: false,
             junction_m: [0.0; 2],
@@ -489,20 +515,53 @@ impl RoadDress {
         // As the package stores them: decimetres and centimetres.
         d.sidewalk_m = d.sidewalk_m.map(|w| (w * 10.0).round() / 10.0);
         d.kerb_m = (d.kerb_m * 100.0).round() / 100.0;
+        d.settle_sidewalks();
         d
     }
 
-    /// A street in a town (a sidewalk on either side): short dashes, no
-    /// edge lines beside the kerbs.
+    /// The sidewalks as the builder writes them: a street with any is a
+    /// town street ([`Self::town`]); while sidewalks are off
+    /// ([`SIDEWALKS_ENABLED`]) their widths are 0 (none prepared).
+    pub fn settle_sidewalks(&mut self) {
+        self.town |= self.sidewalk_m.iter().any(|w| *w > 0.0);
+        self.sidewalk_m = self.sidewalk_m.map(sidewalk_used);
+    }
+
+    /// A street in a town (a sidewalk on either side, tagged – kept while
+    /// sidewalks are off): short dashes, no edge lines beside the kerbs.
     pub fn town(&self) -> bool {
-        self.sidewalk_m.iter().any(|w| *w > 0.0)
+        self.town || self.sidewalk_m.iter().any(|w| *w > 0.0)
+    }
+
+    /// The sidewalk's width on `side` (0 left, 1 right) as the game draws
+    /// it (m): 0 while sidewalks are off ([`sidewalk_used`]).
+    #[inline]
+    pub fn sidewalk(&self, side: usize) -> f32 {
+        sidewalk_used(self.sidewalk_m[side])
+    }
+
+    /// Both sidewalks' widths [left, right] as the game draws them (m).
+    #[inline]
+    pub fn sidewalks(&self) -> [f32; 2] {
+        self.sidewalk_m.map(sidewalk_used)
+    }
+
+    /// The dress as the game draws it: its sidewalks [`Self::sidewalks`]
+    /// (none while sidewalks are off; the town markings kept).
+    pub fn drawn(&self) -> Self {
+        Self {
+            town: self.town(),
+            sidewalk_m: self.sidewalks(),
+            ..self.clone()
+        }
     }
 
     /// Sidewalk width and kerb height on `side` (0 left, 1 right) at
     /// `along` (strip-local m): full between the junction zones, tapering
     /// to nothing over [`KERB_RAMP_M`] into them (a lowered corner).
+    /// Nothing while sidewalks are off ([`SIDEWALKS_ENABLED`]).
     pub fn kerb_at(&self, side: usize, along: f32) -> (f32, f32) {
-        let w = self.sidewalk_m[side];
+        let w = self.sidewalk(side);
         if w <= 0.0 {
             return (0.0, 0.0);
         }
@@ -1030,12 +1089,14 @@ pub fn write_road_dress<'a>(
                 d.centre as u8
                     | u8::from(d.edge_lines) << 3
                     | u8::from(d.lane_lines) << 4
-                    | u8::from(d.sidewalk_asphalt) << 5,
+                    | u8::from(d.sidewalk_asphalt) << 5
+                    | u8::from(d.town()) << 6,
             );
             payload.push(d.cycle[0] as u8 | (d.cycle[1] as u8) << 2);
             payload.push((d.kerb_m * 100.0).round().clamp(0.0, 255.0) as u8);
-            payload.push(dm(d.sidewalk_m[0]));
-            payload.push(dm(d.sidewalk_m[1]));
+            // None while sidewalks are off (the fields kept, written 0).
+            payload.push(dm(sidewalk_used(d.sidewalk_m[0])));
+            payload.push(dm(sidewalk_used(d.sidewalk_m[1])));
             payload.push(dm(d.junction_m[0]));
             payload.push(dm(d.junction_m[1]));
             payload.push(d.crossings.len().min(255) as u8);
@@ -1106,7 +1167,13 @@ pub fn read_road_dress(bytes: &[u8]) -> Result<Vec<(TileKey, Vec<RoadDress>)>, S
                     CycleLane::ALL[usize::from(cycle & 3)],
                     CycleLane::ALL[usize::from(cycle >> 2 & 3)],
                 ],
-                sidewalk_m: [f32::from(sl) / 10.0, f32::from(sr) / 10.0],
+                // Older worlds' sidewalks: a town street, none drawn while
+                // sidewalks are off.
+                sidewalk_m: [
+                    sidewalk_used(f32::from(sl) / 10.0),
+                    sidewalk_used(f32::from(sr) / 10.0),
+                ],
+                town: flags >> 6 & 1 == 1 || sl > 0 || sr > 0,
                 kerb_m: f32::from(kerb) / 100.0,
                 junction_m: [f32::from(jf) / 10.0, f32::from(jt) / 10.0],
                 crossings,
@@ -1242,7 +1309,11 @@ mod tests {
         );
         assert_eq!(sidewalk_tags(tags(&[])), [SidewalkTag::Unknown; 2]);
         let d = osm(RoadClass::Residential, 6.0, &[("sidewalk", "left")]);
-        assert_eq!(d.sidewalk_m, [DEFAULT_SIDEWALK_M, 0.0]);
+        assert_eq!(
+            d.sidewalk_m,
+            [sidewalk_used(DEFAULT_SIDEWALK_M), 0.0],
+            "none prepared while sidewalks are off"
+        );
         assert!(d.town() && !d.sidewalk_asphalt);
         let a = osm(
             RoadClass::Residential,
@@ -1511,15 +1582,67 @@ mod tests {
             &[("sidewalk", "both"), ("kerb", "raised")],
         );
         assert_eq!(d.kerb_m, 0.0, "no kerb height written");
-        assert_eq!(d.sidewalk_m, [DEFAULT_SIDEWALK_M; 2], "sidewalks kept");
         assert_eq!(RoadDress::of_class(RoadClass::Primary, 7.0).kerb_m, 0.0);
         let old = RoadDress {
             kerb_m: 0.12,
             sidewalk_m: [2.0, 2.0],
             ..RoadDress::of_class(RoadClass::Residential, 6.0)
         };
-        assert_eq!(old.kerb_at(0, 10.0), (2.0, 0.0), "stored kerb ignored");
-        assert_eq!(old.kerb_at(1, 3.0).1, 0.0);
+        assert_eq!(old.kerb_at(1, 3.0).1, 0.0, "stored kerb ignored");
+    }
+
+    /// Sidewalks are off together with the kerbs until W2d (spec 4.8.10,
+    /// decision 2026-12-17): the builder writes no sidewalk width – also for
+    /// a street tagged `sidewalk=both` with a width – while the street keeps
+    /// its town markings; a stored sidewalk (an older world) is read and
+    /// drawn as none, the road dress section writes none.
+    #[test]
+    fn sidewalks_off_no_widths_written_or_used() {
+        if SIDEWALKS_ENABLED {
+            return; // the sidewalks-off checks only
+        }
+        let d = osm(
+            RoadClass::Residential,
+            6.0,
+            &[("sidewalk", "both"), ("sidewalk:width", "2.5")],
+        );
+        assert_eq!(d.sidewalk_m, [0.0; 2], "no sidewalk width written");
+        assert!(d.town(), "town markings kept");
+        let code = MarkCode::of(
+            &d,
+            RoadClass::Residential,
+            RoadSurface::Asphalt,
+            &crate::RoadCondition::UNKNOWN,
+        );
+        assert!(code.town);
+        // An older world's stored sidewalks: none drawn.
+        let old = RoadDress {
+            sidewalk_m: [2.0, 1.5],
+            ..RoadDress::of_class(RoadClass::Residential, 6.0)
+        };
+        assert_eq!(old.sidewalks(), [0.0; 2]);
+        assert_eq!(old.kerb_at(0, 10.0), (0.0, 0.0));
+        assert_eq!(old.kerb_at(1, 10.0), (0.0, 0.0));
+        // Written and read back: none, still a town street.
+        use crate::RoadStrip;
+        let strip = RoadStrip {
+            class: RoadClass::Residential,
+            width_m: 6.0,
+            points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            surface: RoadSurface::Asphalt,
+            dress: old,
+            lit: crate::RoadLit::Unknown,
+            condition: Default::default(),
+        };
+        let mut b = Vec::new();
+        let key = TileKey { x: 0, z: 0 };
+        assert!(write_road_dress(
+            [(key, std::slice::from_ref(&strip))].into_iter(),
+            &mut b
+        ));
+        let back = read_road_dress(&b).unwrap();
+        assert_eq!(back[0].1[0].sidewalk_m, [0.0; 2]);
+        assert!(back[0].1[0].town());
     }
 
     #[test]
@@ -1614,6 +1737,7 @@ mod tests {
             lane_lines: true,
             cycle: [CycleLane::Advisory, CycleLane::Lane],
             sidewalk_m: [2.5, 1.2],
+            town: true,
             kerb_m: 0.04,
             sidewalk_asphalt: true,
             junction_m: [7.5, 12.3],
@@ -1646,7 +1770,14 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].0, key);
         assert_eq!(back[0].1[0], tile[0].dress);
-        assert_eq!(back[0].1[1], dressed);
+        // While sidewalks are off they are written and read as none (the
+        // street stays a town street).
+        let expected = RoadDress {
+            sidewalk_m: dressed.sidewalks(),
+            ..dressed.clone()
+        };
+        assert_eq!(back[0].1[1], expected);
+        assert!(back[0].1[1].town());
         // A newer layout is refused as "not supported" (the reader skips it).
         let mut newer = b.clone();
         newer[0] = 99;

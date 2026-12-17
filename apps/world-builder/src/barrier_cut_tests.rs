@@ -126,6 +126,7 @@ fn count(f: &[RuleFinding], key: &str) -> usize {
 /// carriageway, kerb or sidewalk, the fence's pieces end at the side road's
 /// sidewalks' outer edges (within 0.3 m), and the guard rail is untouched.
 #[test]
+#[ignore = "kerbs and sidewalks off until W2d (spec 4.8.10)"]
 fn barriers_are_cut_back_at_the_sidewalks_outer_edge_round_a_place() {
     let g = tee();
     let roads = drawn(&g);
