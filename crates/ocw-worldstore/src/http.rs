@@ -636,7 +636,7 @@ mod tests {
                 .is_ok()
         );
         // The files site on another port, or over http: refused.
-        assert!(h.check("https://ocw-files.newk.it/worlds/x").is_err());
+        assert!(h.check("https://ocw-files.newk.it:8443/worlds/x").is_err());
         assert!(h.check("http://ocw-files.newk.it/x").is_err());
         assert!(
             h.check("https://github.com/newkit/OCW/releases/download/v1/a")

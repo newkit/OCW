@@ -96,6 +96,8 @@ pub fn quiet(config: &mut SessionConfig, warnings: Option<&mut Vec<String>>) {
 /// `None` for anything else (another scheme, user info, white space,
 /// backslashes, no host).
 pub fn origin_of(url: &str) -> Option<String> {
+    // A link of an older app names the old port 44433 of our hosts.
+    let url = &ocw_worldstore::catalogue::drop_legacy_port(url);
     if url
         .chars()
         .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
@@ -514,8 +516,10 @@ mod tests {
         let acc = "https://ocw.newk.it/id/account";
         assert_eq!(resolve_return(acc, PAGE, Some(ISSUER)).as_deref(), Ok(acc));
         assert!(resolve_return("https://newkit.github.io/OCW/?x=1", PAGE, Some(ISSUER)).is_ok());
-        // The account server's host on another port is another origin.
-        assert!(resolve_return("https://ocw.newk.it/id/account", PAGE, Some(ISSUER)).is_err());
+        // The account server's host on another port is another origin;
+        // the old port 44433 of an older link is the same one.
+        assert!(resolve_return("https://ocw.newk.it:8443/id/account", PAGE, Some(ISSUER)).is_err());
+        assert!(resolve_return("https://ocw.newk.it:44433/id/account", PAGE, Some(ISSUER)).is_ok());
         for bad in [
             "https://evil.example/id/account",
             "https://ocw.newk.it.evil.example/",
