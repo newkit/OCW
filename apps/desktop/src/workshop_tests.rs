@@ -877,14 +877,14 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         .design
         .socks;
     assert_eq!(socks, Some(ocw_core::bike::PALETTE[3]));
-    // The mouse: a click on the torso while the socks are open – the
+    // The mouse: a click near the jersey's button while the socks are open – the
     // jerseys with their colour row.
     frames(&mut app, 40);
-    let torso = points(&app)[2].unwrap();
+    let torso = points(&app)[7].expect("the jersey in view");
     app.world_mut()
         .resource_mut::<WorkshopState>()
         .queued
-        .push(Act::Activate(torso + Vec2::new(10.0, 18.0)));
+        .push(Act::Activate(torso + Vec2::new(4.0, 6.0)));
     frames(&mut app, 2);
     assert_eq!(
         scene(&app).dress.slot(),
