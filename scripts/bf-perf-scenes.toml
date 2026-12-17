@@ -1,0 +1,56 @@
+# The desktop's streamed ride on the Black Forest north grid (spec 4.7.4
+# *The desktop's streamed ride: steady frames and bounded memory*, v9.98):
+# a free ride from Bad Herrenalb at 400 W, the performance graph on, a
+# picture after 60 s, and a short video of the ride. Rendered twice with the
+# same place, camera and rider – the build before and the build after –
+# on marge (Wayland, weston):
+#
+#   OCW_APP=~/bfperf/ocw-desktop-main-fe9d2a9d python3 scripts/render_scenes.py \
+#     --scenes scripts/bf-perf-scenes.toml --world ~/ocw-two-pass/blackforest-north-2pass/grid \
+#     --only bf-perf-shot --out test-output/bf-perf/before
+#   OCW_APP=~/bfperf/ocw-desktop-final python3 scripts/render_scenes.py \
+#     --scenes scripts/bf-perf-scenes.toml --world ~/ocw-two-pass/blackforest-north-2pass/grid \
+#     --out test-output/bf-perf/after
+
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1920x1080"]
+
+[[scene]]
+name = "bf-perf-shot"
+description = "The Black Forest north grid streamed: a free ride from Bad Herrenalb at 400 W after 60 s, chase camera, the performance graph (frame times) at the top"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "4950,8560", "--bots", "0", "--power", "400"]
+at = ["0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "1=perf graph on"]
+shot = 60
+riders = """
+active = "Tilda Brook"
+[[rider]]
+name = "Tilda Brook"
+weight_kg = 72.0
+height_cm = 181.0
+bike = "gravel"
+frame_color = "#0277BD"
+jersey_color = "#E64A19"
+helmet_color = "#263238"
+kit = "sash"
+"""
+
+[[scene]]
+name = "bf-perf-ride"
+description = "The Black Forest north grid streamed: 20 s of a free ride from Bad Herrenalb at 400 W, chase camera"
+world = true
+args = ["--world", "{world}", "--free-ride", "--start", "4950,8560", "--bots", "0", "--power", "400"]
+at = ["0.5=quality high", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear"]
+video = 20
+riders = """
+active = "Tilda Brook"
+[[rider]]
+name = "Tilda Brook"
+weight_kg = 72.0
+height_cm = 181.0
+bike = "gravel"
+frame_color = "#0277BD"
+jersey_color = "#E64A19"
+helmet_color = "#263238"
+kit = "sash"
+"""

@@ -1309,9 +1309,7 @@ pub fn stream_world(world: &mut World) {
                 .and_then(ResidentTiles::take_package)
         {
             stream.last_publish_s = now;
-            if let Some(g) = &stream.ground {
-                g.add_package_tiles(&pkg);
-            }
+            ocw_ui::world_stream::ground_tiles(stream.ground.as_deref(), &pkg);
             detail_tiles(stream.net.as_deref(), &pkg);
             let pkg = Arc::new(pkg);
             stream.lamp_pkg = Some(pkg.clone());

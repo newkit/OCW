@@ -293,16 +293,94 @@ struct Patch {
 }
 
 /// The graph's edges and junction surfaces by tile (made once per graph
-/// and junction section, shared by every space of the package).
+/// and junction section, shared by every space of the package): only
+/// their numbers – a tile's space takes the segments and surfaces from the
+/// graph and the junction section when it is made. Before, the index kept
+/// every segment and every junction outline of the graph, the whole
+/// zone's on a grid (350 MB of the desktop's memory on the Black Forest
+/// north grid, 2026-12-15), where a ride needs the few tiles around it.
 #[derive(Debug, Default)]
 struct GraphIndex {
     tile_size: f64,
     /// [`tunnels_print`] of the package's tunnel sections it was built with.
     tunnels: u64,
-    segs: Vec<Seg>,
-    patches: Vec<Patch>,
-    /// Per tile: the segments and patches within [`MAX_REACH_M`] of it.
+    /// The road's height at each vertex (an edge's profile end there;
+    /// `NAN`: none), for the junction surfaces.
+    at_vertex: Vec<f64>,
+    /// Per tile: the edges with a segment and the junction rules
+    /// (positions in the section's `rules`) with a surface within
+    /// [`MAX_REACH_M`] of it.
     tiles: std::collections::HashMap<TileKey, (Vec<u32>, Vec<u32>)>,
+}
+
+/// The tiles from `lo` to `hi` (package metres) widened by the index's
+/// reach: the tiles whose space takes a surface with that box.
+fn reach_tiles(lo: [f64; 2], hi: [f64; 2], tile_size: f64) -> (TileKey, TileKey) {
+    let reach = MAX_REACH_M + TILE_REACH_M;
+    (
+        TileKey::containing([lo[0] - reach, lo[1] - reach], tile_size),
+        TileKey::containing([hi[0] + reach, hi[1] + reach], tile_size),
+    )
+}
+
+fn seg_box(s: &Seg) -> ([f64; 2], [f64; 2]) {
+    (
+        [s.a[0].min(s.b[0]) - s.half, s.a[1].min(s.b[1]) - s.half],
+        [s.a[0].max(s.b[0]) + s.half, s.a[1].max(s.b[1]) + s.half],
+    )
+}
+
+/// The drawn segments of edge `e` (its open stretches for a tunnel).
+fn edge_segs(e: &crate::graph::Edge, tunnels: Option<&crate::tunnels::TunnelSections>) -> Vec<Seg> {
+    if e.points.len() < 2 {
+        return Vec::new();
+    }
+    if e.tunnel {
+        return tunnels.map(|t| tunnel_surface(e, t)).unwrap_or_default();
+    }
+    let half = e.width_m / 2.0 + EDGE_M;
+    let hs = crate::lamps::edge_heights(e);
+    e.points
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| Seg {
+            a: w[0],
+            b: w[1],
+            ya: hs.get(i).copied().unwrap_or(f64::NAN),
+            yb: hs.get(i + 1).copied().unwrap_or(f64::NAN),
+            half,
+            class: e.class,
+        })
+        .collect()
+}
+
+/// The junction section's rules when they are for this graph.
+fn junction_index<'a>(
+    g: &RoadGraph,
+    junctions: Option<&'a JunctionData>,
+) -> Option<&'a crate::junction::section::JunctionIndex> {
+    junctions
+        .and_then(|j| j.index.as_deref())
+        .filter(|i| i.vertex_count as usize == g.vertices.len())
+}
+
+/// The junction surface of rule `rule` at vertex `at` with the road's
+/// height `y` there.
+fn patch_of(p: &crate::junction::section::StoredPatch, at: [f64; 2], y: f64) -> Option<Patch> {
+    if p.outline.len() < 3 {
+        return None;
+    }
+    let ring: Vec<[f64; 2]> = p
+        .outline
+        .iter()
+        .map(|q| [at[0] + f64::from(q.d[0]), at[1] + f64::from(q.d[1])])
+        .collect();
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for q in &ring {
+        lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+        hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+    }
+    Some(Patch { ring, lo, hi, y })
 }
 
 type CacheEntry = (Weak<RoadGraph>, Option<Weak<JunctionData>>, Arc<GraphIndex>);
@@ -400,55 +478,26 @@ fn build_index(
         tile_size,
         ..Default::default()
     };
-    let reach = MAX_REACH_M + TILE_REACH_M;
     let enter = |ix: &mut GraphIndex, lo: [f64; 2], hi: [f64; 2], item: u32, patch: bool| {
-        let a = TileKey::containing([lo[0] - reach, lo[1] - reach], tile_size);
-        let b = TileKey::containing([hi[0] + reach, hi[1] + reach], tile_size);
+        let (a, b) = reach_tiles(lo, hi, tile_size);
         for x in a.x..=b.x {
             for z in a.z..=b.z {
                 let t = ix.tiles.entry(TileKey { x, z }).or_default();
-                if patch { &mut t.1 } else { &mut t.0 }.push(item);
+                let list = if patch { &mut t.1 } else { &mut t.0 };
+                if list.last() != Some(&item) {
+                    list.push(item);
+                }
             }
         }
     };
     let tunnels = pkg.look.tunnels.as_ref();
-    for e in &g.edges {
-        if e.points.len() < 2 {
-            continue;
-        }
-        if e.tunnel {
-            // Only its open and gallery stretches: drawn road strips.
-            for s in tunnels.map(|t| tunnel_surface(e, t)).unwrap_or_default() {
-                let lo = [s.a[0].min(s.b[0]) - s.half, s.a[1].min(s.b[1]) - s.half];
-                let hi = [s.a[0].max(s.b[0]) + s.half, s.a[1].max(s.b[1]) + s.half];
-                let id = ix.segs.len() as u32;
-                ix.segs.push(s);
-                enter(&mut ix, lo, hi, id, false);
-            }
-            continue;
-        }
-        let half = e.width_m / 2.0 + EDGE_M;
-        let hs = crate::lamps::edge_heights(e);
-        for (i, w) in e.points.windows(2).enumerate() {
-            let s = Seg {
-                a: w[0],
-                b: w[1],
-                ya: hs.get(i).copied().unwrap_or(f64::NAN),
-                yb: hs.get(i + 1).copied().unwrap_or(f64::NAN),
-                half,
-                class: e.class,
-            };
-            let lo = [w[0][0].min(w[1][0]) - half, w[0][1].min(w[1][1]) - half];
-            let hi = [w[0][0].max(w[1][0]) + half, w[0][1].max(w[1][1]) + half];
-            let id = ix.segs.len() as u32;
-            ix.segs.push(s);
-            enter(&mut ix, lo, hi, id, false);
+    for (i, e) in g.edges.iter().enumerate() {
+        for s in edge_segs(e, tunnels) {
+            let (lo, hi) = seg_box(&s);
+            enter(&mut ix, lo, hi, i as u32, false);
         }
     }
-    let index = junctions
-        .and_then(|j| j.index.as_ref())
-        .filter(|i| i.vertex_count as usize == g.vertices.len());
-    if let Some(index) = index {
+    if let Some(index) = junction_index(g, junctions) {
         // The road's height at each vertex: an edge's profile end there.
         let mut at_vertex = vec![f64::NAN; g.vertices.len()];
         for e in &g.edges {
@@ -462,36 +511,17 @@ fn build_index(
                 }
             }
         }
-        for (v, rule) in &index.rules {
+        for (k, (v, rule)) in index.rules.iter().enumerate() {
             let StoredRule::Patch(p) = rule else { continue };
             let Some(&at) = g.vertices.get(*v as usize) else {
                 continue;
             };
-            if p.outline.len() < 3 {
+            let Some(pa) = patch_of(p, at, f64::NAN) else {
                 continue;
-            }
-            let ring: Vec<[f64; 2]> = p
-                .outline
-                .iter()
-                .map(|q| [at[0] + f64::from(q.d[0]), at[1] + f64::from(q.d[1])])
-                .collect();
-            let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-            for q in &ring {
-                lo = [lo[0].min(q[0]), lo[1].min(q[1])];
-                hi = [hi[0].max(q[0]), hi[1].max(q[1])];
-            }
-            // The surface's height: the road at the vertex (the terrain is
-            // settled just under it).
-            let y = at_vertex
-                .get(*v as usize)
-                .copied()
-                .filter(|y| !y.is_nan())
-                .or_else(|| pkg.height(at[0], at[1]))
-                .unwrap_or(f64::NAN);
-            let id = ix.patches.len() as u32;
-            ix.patches.push(Patch { ring, lo, hi, y });
-            enter(&mut ix, lo, hi, id, true);
+            };
+            enter(&mut ix, pa.lo, pa.hi, k as u32, true);
         }
+        ix.at_vertex = at_vertex;
     }
     ix
 }
@@ -530,8 +560,8 @@ pub struct RoadSpace {
     n: usize,
     cells: Vec<Vec<u32>>,
     segs: Vec<Seg>,
-    graph: Option<Arc<GraphIndex>>,
-    patches: Vec<u32>,
+    /// The junction surfaces within reach of the tile.
+    patches: Vec<Patch>,
 }
 
 impl RoadSpace {
@@ -548,7 +578,6 @@ impl RoadSpace {
             n,
             cells: vec![Vec::new(); n * n],
             segs: Vec::new(),
-            graph: graph_index(pkg),
             patches: Vec::new(),
         };
         if let Some(tile) = pkg.tiles.get(&key) {
@@ -566,11 +595,47 @@ impl RoadSpace {
                 }
             }
         }
-        if let Some(ix) = s.graph.clone()
-            && let Some((segs, patches)) = ix.tiles.get(&key)
+        if let Some(ix) = graph_index(pkg)
+            && let Some(g) = pkg.graph.as_deref()
+            && let Some((edges, rules)) = ix.tiles.get(&key)
         {
-            s.segs.extend(segs.iter().map(|&i| ix.segs[i as usize]));
-            s.patches = patches.clone();
+            // The segments of the tile's edges that reach it (the same as
+            // the index entered).
+            let tunnels = pkg.look.tunnels.as_ref();
+            let reaches = |lo: [f64; 2], hi: [f64; 2]| {
+                let (a, b) = reach_tiles(lo, hi, ix.tile_size);
+                (a.x..=b.x).contains(&key.x) && (a.z..=b.z).contains(&key.z)
+            };
+            for &i in edges {
+                let Some(e) = g.edges.get(i as usize) else {
+                    continue;
+                };
+                s.segs
+                    .extend(edge_segs(e, tunnels).into_iter().filter(|sg| {
+                        let (lo, hi) = seg_box(sg);
+                        reaches(lo, hi)
+                    }));
+            }
+            if let Some(index) = junction_index(g, pkg.junctions.as_deref()) {
+                for &k in rules {
+                    let Some((v, StoredRule::Patch(p))) = index.rules.get(k as usize) else {
+                        continue;
+                    };
+                    let Some(&at) = g.vertices.get(*v as usize) else {
+                        continue;
+                    };
+                    // The surface's height: the road at the vertex (the
+                    // terrain is settled just under it).
+                    let y = ix
+                        .at_vertex
+                        .get(*v as usize)
+                        .copied()
+                        .filter(|y| !y.is_nan())
+                        .or_else(|| pkg.height(at[0], at[1]))
+                        .unwrap_or(f64::NAN);
+                    s.patches.extend(patch_of(p, at, y));
+                }
+            }
         }
         for i in 0..s.segs.len() {
             let sg = s.segs[i];
@@ -659,9 +724,8 @@ impl RoadSpace {
                 consider(c);
             }
         }
-        if let Some(ix) = &self.graph {
-            for &i in &self.patches {
-                let pa = &ix.patches[i as usize];
+        {
+            for pa in &self.patches {
                 if p[0] < pa.lo[0] - MAX_REACH_M
                     || p[0] > pa.hi[0] + MAX_REACH_M
                     || p[1] < pa.lo[1] - MAX_REACH_M
@@ -714,14 +778,8 @@ impl RoadSpace {
         self.items(p).iter().any(|&i| {
             let s = &self.segs[i as usize];
             seg_dist(p, s.a, s.b).0 - s.half < r
-        }) || self.graph.as_ref().is_some_and(|ix| {
-            self.patches.iter().any(|&i| {
-                let pa = &ix.patches[i as usize];
-                p[0] > pa.lo[0] - r
-                    && p[0] < pa.hi[0] + r
-                    && p[1] > pa.lo[1] - r
-                    && p[1] < pa.hi[1] + r
-            })
+        }) || self.patches.iter().any(|pa| {
+            p[0] > pa.lo[0] - r && p[0] < pa.hi[0] + r && p[1] > pa.lo[1] - r && p[1] < pa.hi[1] + r
         })
     }
 }

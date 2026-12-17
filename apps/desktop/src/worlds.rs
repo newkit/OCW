@@ -160,6 +160,41 @@ pub fn far_view_index(args: &Args) -> Option<String> {
     }
 }
 
+/// The far view's index the app's loader was made with at the start
+/// ([`far_view_index`] of the start's arguments; `None`: no loader).
+static FAR_VIEW_LOADED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// Notes the far view index the app's loader draws (main, once).
+pub fn far_view_loaded(index: Option<String>) {
+    let _ = FAR_VIEW_LOADED.set(index);
+}
+
+/// The coarse far level's spacing for opening `spec` (spec 4.7.4 S-1),
+/// or `None` when it is not built: a grid zone whose far view the app's
+/// pyramid draws (the far terrain gives way to it, `FarView::replaced`)
+/// needs none – for the Black Forest north grid it was the land use, look
+/// and coarse heights of all 8199 tiles, 600 – 700 MB of the desktop's
+/// memory at the start (2026-12-15), as the browser's lean ride never
+/// built it. A grid opened later than the start (World → Change world),
+/// whose index the loader does not have, keeps it.
+pub fn far_level_spacing(args: &Args, spec: &str) -> Option<f64> {
+    let grid = ocw_worldstore::stream::file::grid_spec(spec).is_some()
+        || ocw_worldstore::stream::grid::is_grid_url(spec);
+    far_level_for(grid, far_view_index(args), FAR_VIEW_LOADED.get())
+}
+
+/// [`far_level_spacing`]: `grid` – the world is a grid zone; `index` –
+/// its far view's index by the arguments; `loaded` – the index the app's
+/// loader has (`None`: not made yet).
+fn far_level_for(
+    grid: bool,
+    index: Option<String>,
+    loaded: Option<&Option<String>>,
+) -> Option<f64> {
+    let drawn = index.is_some() && loaded.is_some_and(|l| *l == index);
+    (!(grid && drawn)).then_some(ocw_render::far_terrain::FAR_SPACING_M)
+}
+
 /// How the far view checks its index: this run's trust store; an
 /// unsigned `lod.json` or untrusted root only from this computer's files
 /// (local builds) unless `--require-signed`, from the network only with
@@ -449,6 +484,32 @@ impl Plugin for WorldsPlugin {
                     w.attributions().join("\n")
                 ))
             },
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The desktop's memory on the Black Forest north grid (2026-12-15):
+    /// the coarse far level of all 8199 tiles (600 – 700 MB) was built
+    /// although the far view's pyramid draws the zone's far land. A grid
+    /// whose index the app's loader has gets none; a package, a grid
+    /// without a far view or one opened later (another index) keeps it.
+    #[test]
+    fn a_grid_drawn_by_the_far_view_builds_no_far_level() {
+        let ix = || Some("/w/grid/v1/root.json".to_string());
+        let far = Some(ocw_render::far_terrain::FAR_SPACING_M);
+        assert_eq!(far_level_for(true, ix(), Some(&ix())), None);
+        assert_eq!(far_level_for(false, ix(), Some(&ix())), far, "a package");
+        assert_eq!(far_level_for(true, None, Some(&None)), far, "no far view");
+        assert_eq!(far_level_for(true, ix(), None), far, "no loader yet");
+        let other = Some("/w/grid/v2/root.json".to_string());
+        assert_eq!(far_level_for(true, ix(), Some(&other)), far, "another grid");
+        // What it tells a grid folder and a grid on a files site.
+        assert!(ocw_worldstore::stream::grid::is_grid_url(
+            "https://files.example.org/worlds/grid/latest"
         ));
     }
 }

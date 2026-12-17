@@ -19,15 +19,27 @@ pub const LAMP_RING: i32 = 1;
 
 /// The resident tiles the ride's road feel does not have yet (spec Phase 8
 /// Q12): the server and the prediction share the map, so both feel them
-/// from the same tick on.
+/// from the same tick on. The tiles that left the package go (as on the
+/// lean server): before, every tile a long ride passed stayed in the map.
 pub fn feel_tiles(feel: Option<&ocw_world::road_feel::RoadFeelMap>, pkg: &WorldPackage) {
     let Some(feel) = feel else {
         return;
     };
+    feel.retain(|k| pkg.tiles.contains_key(&k));
     for (key, tile) in &pkg.tiles {
         if !feel.has_tile(*key) {
             feel.add_tile(tile);
         }
+    }
+}
+
+/// The ride's ground map has the tiles of `pkg` (the resident tiles near
+/// the rider): the new ones are added, those that left go – before, every
+/// tile a long ride passed stayed in the map.
+pub fn ground_tiles(ground: Option<&ocw_world::ground::GroundMap>, pkg: &WorldPackage) {
+    if let Some(g) = ground {
+        g.retain(|k| pkg.tiles.contains_key(&k));
+        g.add_package_tiles(pkg);
     }
 }
 
@@ -150,21 +162,71 @@ pub fn road_ahead(
     centre: [f64; 2],
     tile_size_m: f64,
 ) -> Vec<TileKey> {
+    match road_ahead_work(view, net, routed, centre, tile_size_m) {
+        AheadWork::Done(t) => t,
+        AheadWork::Fan(f) => net.map_or_else(Vec::new, |n| f.run(n)),
+    }
+}
+
+/// The road ahead ([`road_ahead`]) in two steps: what needs the ride's
+/// view now, and the walk over the junctions ahead of a free ride, which
+/// may take a while (a free ride's fan for 5 km and more through the Black
+/// Forest north grid took 18 ms of the desktop's frame every second,
+/// 2026-12-15) and runs on the task pool there ([`AheadFan::run`]).
+pub enum AheadWork {
+    Done(Vec<TileKey>),
+    Fan(AheadFan),
+}
+
+/// The free ride's walk over every exit of the junctions ahead.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AheadFan {
+    pub edge: usize,
+    pub offset_m: f64,
+    pub forward: bool,
+    pub reach_m: f64,
+    pub tile_size_m: f64,
+}
+
+impl AheadFan {
+    /// The tiles of the fan's corridor on `net`.
+    pub fn run(self, net: &ocw_world::RoadNetwork) -> Vec<TileKey> {
+        use ocw_worldstore::stream::schedule::{CORRIDOR_M, STEP_M, corridor_tiles, junction_fan};
+        let points = junction_fan(
+            net,
+            self.edge,
+            self.offset_m,
+            self.forward,
+            self.reach_m,
+            STEP_M,
+        );
+        corridor_tiles(&points, CORRIDOR_M, self.tile_size_m)
+    }
+}
+
+/// [`road_ahead`]'s first step: the tiles at once, or the fan to walk.
+pub fn road_ahead_work(
+    view: &ocw_render::RideView,
+    net: Option<&ocw_world::RoadNetwork>,
+    routed: bool,
+    centre: [f64; 2],
+    tile_size_m: f64,
+) -> AheadWork {
     use ocw_worldstore::stream::schedule::{
-        CORRIDOR_M, STEP_M, ahead_m, corridor_tiles, junction_fan, track_ahead,
+        CORRIDOR_M, STEP_M, ahead_m, corridor_tiles, track_ahead,
     };
     let focus = ocw_render::flight_world::stream_focus(view);
     if let Some(a) = focus.as_ref().and_then(|f| f.ahead) {
-        return corridor_tiles(&[a], tile_size_m, tile_size_m);
+        return AheadWork::Done(corridor_tiles(&[a], tile_size_m, tile_size_m));
     }
     let Some(local) = view.local() else {
-        return Vec::new();
+        return AheadWork::Done(Vec::new());
     };
     let track = view.track(local.id);
     let d = local.state.distance;
     let reach = ahead_m(local.state.speed);
-    let points = if routed || !view.free_ride {
-        track_ahead(
+    if routed || !view.free_ride {
+        let points = track_ahead(
             |s| {
                 let p = track.sample(s).position;
                 [p[0], p[2]]
@@ -173,23 +235,28 @@ pub fn road_ahead(
             reach,
             None,
             STEP_M,
-        )
-    } else {
-        let Some(net) = net else {
-            return Vec::new();
-        };
-        let Some((edge, offset)) = net.nearest(centre) else {
-            return Vec::new();
-        };
-        let dir = track.sample(d).direction;
-        let g = net.geometry(edge);
-        let (a, b) = (
-            g.point_at(offset),
-            g.point_at((offset + 5.0).min(g.length())),
         );
-        let along = [b[0] - a[0], b[2] - a[2]];
-        let forward = along[0] * dir[0] + along[1] * dir[1] >= 0.0;
-        junction_fan(net, edge, offset, forward, reach, STEP_M)
+        return AheadWork::Done(corridor_tiles(&points, CORRIDOR_M, tile_size_m));
+    }
+    let Some(net) = net else {
+        return AheadWork::Done(Vec::new());
     };
-    corridor_tiles(&points, CORRIDOR_M, tile_size_m)
+    let Some((edge, offset)) = net.nearest(centre) else {
+        return AheadWork::Done(Vec::new());
+    };
+    let dir = track.sample(d).direction;
+    let g = net.geometry(edge);
+    let (a, b) = (
+        g.point_at(offset),
+        g.point_at((offset + 5.0).min(g.length())),
+    );
+    let along = [b[0] - a[0], b[2] - a[2]];
+    let forward = along[0] * dir[0] + along[1] * dir[1] >= 0.0;
+    AheadWork::Fan(AheadFan {
+        edge,
+        offset_m: offset,
+        forward,
+        reach_m: reach,
+        tile_size_m,
+    })
 }

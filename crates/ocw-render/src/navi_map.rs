@@ -771,7 +771,12 @@ struct Cache {
 /// when one the map shows is missing.
 const BUDGET_S: f64 = 0.0025;
 
-fn source_of(world: Option<&crate::package::PackageWorld>) -> (Option<SourceKey>, Arc<MapSource>) {
+/// The map's source of the world set; the roads of `before` are kept when
+/// it was made from the same joined graph ([`MapSource::with_graph`]).
+fn source_of(
+    world: Option<&crate::package::PackageWorld>,
+    before: Option<&MapSource>,
+) -> (Option<SourceKey>, Arc<MapSource>) {
     match world {
         Some(w) => {
             let set = &w.set;
@@ -790,7 +795,11 @@ fn source_of(world: Option<&crate::package::PackageWorld>) -> (Option<SourceKey>
                     })
                 })
                 .collect();
-            (Some(key), Arc::new(MapSource::new(packages, set.graph())))
+            let graph = set.graph_arc().cloned();
+            (
+                Some(key),
+                Arc::new(MapSource::with_graph(packages, graph, before)),
+            )
         }
         None => (None, Arc::new(MapSource::default())),
     }
@@ -991,7 +1000,8 @@ fn update_map(
         (Arc::as_ptr(s) as usize, s.generation(), s.tiles_version())
     });
     if cache.source.is_none() || key != now_key {
-        cache.source = Some(source_of(world.as_deref()));
+        let before = cache.source.take().map(|s| s.1);
+        cache.source = Some(source_of(world.as_deref(), before.as_deref()));
         cache.generation += 1;
         // The place names of the loaded packages.
         let names = cache

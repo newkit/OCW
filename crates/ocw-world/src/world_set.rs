@@ -679,6 +679,12 @@ impl WorldSet {
         self.graph.as_deref()
     }
 
+    /// The joined road graph, shared (a cache made from it can tell
+    /// whether it is still the same graph).
+    pub fn graph_arc(&self) -> Option<&Arc<RoadGraph>> {
+        self.graph.as_ref()
+    }
+
     /// Name for the network and the session (`Home + Neighbour`).
     pub fn name(&self) -> String {
         self.members
