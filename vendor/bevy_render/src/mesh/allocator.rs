@@ -11,7 +11,7 @@ use bevy_ecs::{
     world::{FromWorld, World},
 };
 use bevy_log::warn;
-use bevy_mesh::Indices;
+use bevy_mesh::{Indices, VertexAttributeValues};
 use bevy_shape::{Aabb2d, BoundingVolume};
 use glam::Vec4;
 use wgpu::{BufferUsages, DownlevelFlags, COPY_BUFFER_ALIGNMENT};
@@ -436,9 +436,11 @@ impl MeshAllocator {
             }
 
             // Allocate metadata.
-            if mesh.final_aabb.is_some() || mesh.final_uv_ranges.iter().any(Option::is_some) {
+            let storage_unsupported =
+                crate::storage_buffers_are_unsupported(&render_device.limits());
+            if metadata_needed(mesh, storage_unsupported) {
                 // If storage buffers are unsupported, we allocate uniform buffers for each mesh.
-                if crate::storage_buffers_are_unsupported(&render_device.limits()) {
+                if storage_unsupported {
                     allocation_stage.allocate_large(
                         &MeshAllocationKey::new(*mesh_id, ElementClass::Metadata),
                         ElementLayout::metadata(false),
@@ -503,7 +505,12 @@ impl MeshAllocator {
             if vertex_buffer_size == 0 {
                 continue;
             }
-            self.copy_mesh_metadata(mesh_id, mesh, render_device, render_queue);
+            if metadata_needed(
+                mesh,
+                crate::storage_buffers_are_unsupported(&render_device.limits()),
+            ) {
+                self.copy_mesh_metadata(mesh_id, mesh, render_device, render_queue);
+            }
             self.copy_mesh_vertex_data(mesh_id, mesh, render_device, render_queue);
             self.copy_mesh_index_data(mesh_id, mesh, render_device, render_queue);
             #[cfg(feature = "morph")]
@@ -747,6 +754,32 @@ impl ElementClass {
     }
 }
 
+/// Whether `mesh` gets a metadata allocation (OCW, spec 14 Phase 10, 10G
+/// *Draws by kind*). The metadata only decompresses compressed positions and
+/// UVs. Without storage buffers (WebGL 2) every allocation is a uniform
+/// buffer of its own and `prepare_mesh_bind_groups` makes three bind groups
+/// for each of them every frame – with ~3,500 resident meshes ~10,000 bind
+/// groups a frame, a third of the browser's frame time. There a mesh with
+/// plain (uncompressed) positions and UVs uses the shared fallback metadata
+/// instead, which the shader never reads for it. With storage buffers the
+/// metadata of all meshes shares a few slabs: unchanged.
+pub(crate) fn metadata_needed(mesh: &Mesh, storage_buffers_unsupported: bool) -> bool {
+    if mesh.final_uv_ranges.iter().any(Option::is_some) {
+        return true;
+    }
+    if mesh.final_aabb.is_none() {
+        return false;
+    }
+    if !storage_buffers_unsupported {
+        return true;
+    }
+    // Compressed positions are Snorm16x4; plain ones Float32x3.
+    !matches!(
+        mesh.try_attribute_option(Mesh::ATTRIBUTE_POSITION),
+        Ok(Some(VertexAttributeValues::Float32x3(_)))
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,6 +796,24 @@ mod tests {
         );
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32, 0.0, 0.0]; 64]);
         mesh
+    }
+
+    /// OCW: without storage buffers (WebGL 2) a mesh with plain positions
+    /// and UVs gets no metadata uniform buffer of its own (the fallback's
+    /// serves it); compressed meshes and storage-buffer platforms keep it.
+    #[test]
+    fn plain_meshes_need_no_metadata_without_storage_buffers() {
+        let mut plain = test_mesh();
+        plain.final_aabb = Some(Aabb3d::new(Vec3::ZERO, Vec3::ONE));
+        assert!(!metadata_needed(&plain, true));
+        assert!(metadata_needed(&plain, false));
+        assert!(!metadata_needed(&test_mesh(), false));
+        let mut compressed = test_mesh();
+        compressed.compress_positions().unwrap();
+        assert!(metadata_needed(&compressed, true));
+        let mut uvs = plain.clone();
+        uvs.final_uv_ranges[0] = Some(Aabb2d::new(Vec2::ZERO, Vec2::ONE));
+        assert!(metadata_needed(&uvs, true));
     }
 
     /// A mesh that exercises every [`ElementClass`] at once.

@@ -33,6 +33,7 @@
 #                                          target/web-preview-workshop/):
 #                                          ocw_workshop[_webgl2]_bg.wasm, its
 #                                          index.html, ocw-gpu.js, the logo
+#   WEB_KEEP_NAMES=1                       keep the name section (CPU profiles)
 #   WEB_OUT=DIR, WEB_WASM_OPT="-O3"        another output directory, other
 #                                          wasm-opt passes (default: -Oz for
 #                                          the preview, -Os otherwise; off:
@@ -131,6 +132,9 @@ find "$out" -mindepth 1 -maxdepth 1 ! -name worlds -exec rm -rf {} +
 # 60 % of the module: only debug builds keep it.
 strip=(--remove-name-section --remove-producers-section)
 [ "$profile" = dev ] && strip=()
+# WEB_KEEP_NAMES=1: keep them in a release build too (a CPU profile of the
+# page with function names, 10G *Draws by kind*; wasm-opt keeps them, -g).
+[ -n "${WEB_KEEP_NAMES:-}" ] && strip=()
 names=()
 declare -A before=()
 for gpu in $gpus; do
@@ -159,7 +163,7 @@ for gpu in $gpus; do
     # module that uses one it was not told about).
     "$wasm_opt" $opt_passes --enable-bulk-memory --enable-nontrapping-float-to-int \
       --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue \
-      --enable-simd -o "$out/${name}_bg.wasm" "$out/${name}_bg.wasm"
+      --enable-simd ${WEB_KEEP_NAMES:+-g} -o "$out/${name}_bg.wasm" "$out/${name}_bg.wasm"
     echo "$gpu: wasm-opt $opt_passes $(( $(date +%s) - t2 )) s"
   fi
   echo "$gpu: $(( $(date +%s) - t1 )) s"

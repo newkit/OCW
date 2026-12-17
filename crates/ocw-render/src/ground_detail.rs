@@ -1903,7 +1903,7 @@ pub fn lazy_ground(
         Ref<GlobalTransform>,
         &mut LazyGround,
         Option<&mut GroundBuild>,
-        &mut VisibilityRange,
+        Option<&mut VisibilityRange>,
     )>,
 ) {
     let Some(materials) = materials else {
@@ -1932,11 +1932,13 @@ pub fn lazy_ground(
         .collect();
     let mut todo: Vec<(f32, Entity)> = Vec::new();
     let mut busy = 0;
-    for (e, g, mut lazy, task, mut vr) in &mut chunks {
+    for (e, g, mut lazy, task, vr) in &mut chunks {
         if g.is_added() {
             continue;
         }
-        if *vr != range {
+        if let Some(mut vr) = vr
+            && *vr != range
+        {
             *vr = range.clone();
         }
         let at = g.translation();
@@ -1986,8 +1988,13 @@ pub fn lazy_ground(
                         GroundPatches,
                     )
                 });
+                let drawn = (
+                    Visibility::default(),
+                    range.clone(),
+                    crate::flight_world::TileDetail,
+                );
                 commands.entity(e).late("ground detail", move |ew| {
-                    put_ground(ew, key, n, solid, patches)
+                    put_ground(ew, key, n, solid, patches, drawn)
                 });
                 if let Some(b) = budget.as_deref_mut() {
                     b.spent(
@@ -2005,10 +2012,13 @@ pub fn lazy_ground(
         match ground_step(d, draw_m, built, lazy.built == Some(want)) {
             GroundStep::Build => todo.push((d, e)),
             GroundStep::Drop => {
-                commands.entity(e).try_remove::<(
-                    Mesh3d,
-                    MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
-                )>();
+                commands
+                    .entity(e)
+                    .try_remove::<(
+                        Mesh3d,
+                        MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
+                    )>()
+                    .try_remove::<Drawn>();
                 if let Some(old) = lazy.patches.take() {
                     commands.entity(old).try_despawn();
                 }
@@ -2053,15 +2063,18 @@ pub fn spawn_chunks(
         member,
         tile,
     });
+    // A chunk waits as a bare placeholder: no visibility components (and
+    // no level-of-detail range) until its meshes come ([`put_ground`]) –
+    // the ~1,600 chunks a tile (17,600 entities with a grid's tiles) were
+    // walked by the visibility systems every frame although only those
+    // within the preset's few tens of metres are ever drawn (spec 14
+    // Phase 10, 10G *Draws by kind*).
     for chunk in chunks {
         let at = Transform::from_translation(Vec3::from(chunk.centre));
         c.spawn((
             LazyGround::new(src.clone(), chunk),
             at,
-            Visibility::default(),
             NotShadowCaster,
-            crate::flight_world::TileDetail,
-            detail_range(crate::quality::QualityPreset::default().ground_detail_m),
             Name::new("ground detail"),
         ));
     }
@@ -2082,6 +2095,15 @@ type SolidPart = (
     Mesh3d,
     MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
 );
+/// What a chunk carries while it has meshes (a placeholder has none of
+/// it): drawn, at the preset's range, hidden high up like the trees.
+type Drawn = (
+    Visibility,
+    InheritedVisibility,
+    ViewVisibility,
+    VisibilityRange,
+    crate::flight_world::TileDetail,
+);
 type PatchPart = (
     Mesh3d,
     MeshMaterial3d<StandardMaterial>,
@@ -2100,9 +2122,17 @@ fn put_ground(
     bits: usize,
     solid: Option<SolidPart>,
     patches: Option<PatchPart>,
+    drawn: (Visibility, VisibilityRange, crate::flight_world::TileDetail),
 ) {
     let e = ew.id();
     ew.remove::<GroundBuild>();
+    // Drawn from now on: the visibility the placeholder did not have
+    // (kept as it is when the chunk is rebuilt: the flight's hiding).
+    if !ew.contains::<Visibility>() {
+        ew.insert(drawn);
+    } else {
+        ew.insert(drawn.1);
+    }
     match solid {
         Some(s) => {
             ew.insert(s);

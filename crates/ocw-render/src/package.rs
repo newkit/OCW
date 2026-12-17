@@ -4419,6 +4419,26 @@ mod tests {
                 .iter(w)
                 .any(|l| l.built.is_some())
         });
+        // The chunks waiting for their meshes are bare placeholders: no
+        // visibility for the per-frame visibility systems to walk (10G
+        // *Draws by kind*: 17,600 of them were a tenth of the browser's
+        // frame); a built one is drawn at the preset's range.
+        {
+            let w = app.world_mut();
+            let rows: Vec<(bool, bool, bool)> = w
+                .query::<(
+                    &crate::ground_detail::LazyGround,
+                    Has<Visibility>,
+                    Has<bevy::camera::visibility::VisibilityRange>,
+                )>()
+                .iter(w)
+                .map(|(l, v, r)| (l.built.is_some(), v, r))
+                .collect();
+            assert!(rows.iter().any(|r| !r.0), "placeholders left");
+            for (built, vis, range) in rows {
+                assert_eq!((vis, range), (built, built), "built {built}");
+            }
+        }
         until(&mut app, "new plants", |app| {
             let w = app.world_mut();
             w.query_filtered::<(), (With<crate::vegetation::LazyPlants>, With<Mesh3d>)>()
