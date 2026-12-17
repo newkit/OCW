@@ -23,6 +23,8 @@ use super::*;
 
 /// The committed heights.
 pub(super) struct Solved {
+    /// Per vertex; per edge its whole profile, both ends included (empty:
+    /// not solved).
     pub vertex: Vec<Option<f64>>,
     pub interior: Vec<Vec<f64>>,
 }
@@ -36,7 +38,7 @@ enum Var {
 }
 
 /// The blocks and the inputs by edge, shared by every block.
-struct Layout {
+pub(super) struct Layout {
     minx: f64,
     minz: f64,
     bm: f64,
@@ -51,11 +53,11 @@ struct Layout {
     held: Vec<bool>,
     width: Vec<f64>,
     base_v: Vec<Option<f64>>,
-    planes_of: Vec<Vec<u32>>,
+    pub(super) planes_of: Vec<Vec<u32>>,
 }
 
 /// What the blocks committed so far.
-struct State {
+pub(super) struct State {
     vertex: Vec<Option<f64>>,
     plane: Vec<Option<[f64; 5]>>,
     interior: Vec<Vec<f64>>,
@@ -63,7 +65,7 @@ struct State {
 }
 
 impl State {
-    fn new(nv: usize, np: usize, ne: usize) -> Self {
+    pub(super) fn new(nv: usize, np: usize, ne: usize) -> Self {
         Self {
             vertex: vec![None; nv],
             plane: vec![None; np],
@@ -75,9 +77,9 @@ impl State {
 
 /// A block's free nodes: its edges, vertices and surfaces and their
 /// variables.
-struct Sel<'b> {
-    key: (i64, i64),
-    own: &'b [usize],
+pub(super) struct Sel<'b> {
+    pub(super) key: (i64, i64),
+    pub(super) own: std::borrow::Cow<'b, [usize]>,
     free: Vec<usize>,
     context: usize,
     n: u32,
@@ -87,9 +89,105 @@ struct Sel<'b> {
     pvar: Vec<u32>,
     ebase: Vec<u32>,
     in_block: Vec<bool>,
+    /// The border contracts this selection holds (spec 4.7.5 E1; only in
+    /// the block-local solve).
+    pub(super) pins: Vec<Pin>,
 }
 
-fn layout(m: &Model<'_>, opt: &Options) -> Layout {
+/// A border contract as rows of a block-local solve (spec 4.7.5 E1): the
+/// vertex's height within `tol` of `height`, and – where the block has one
+/// road at the vertex – that road's next sample within `tol` of
+/// `height + next.1` (the contract's grade continued into the block).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Pin {
+    pub vertex: usize,
+    pub height: f64,
+    pub tol: f64,
+    pub next: Option<(Node, f64)>,
+}
+
+/// Every vertex, sample and surface of `own` and `context` free (nothing
+/// committed; `context` solved but not committed): the selection of the
+/// block-local solve (spec 4.7.5 E1).
+/// `plane_ok` says which junction surfaces the unit solves (those wholly
+/// in it); the others are absent, their rows left out.
+pub(super) fn select_local<'b>(
+    m: &Model<'_>,
+    lay: &Layout,
+    key: (i64, i64),
+    own: Vec<usize>,
+    context: Vec<usize>,
+    plane_ok: &dyn Fn(usize) -> bool,
+    pins: Vec<Pin>,
+) -> Sel<'b> {
+    let g = m.g;
+    let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
+    let mut vvar = vec![u32::MAX; nv];
+    let mut pvar = vec![u32::MAX; np];
+    let mut ebase = vec![u32::MAX; ne];
+    let mut in_block = vec![false; ne];
+    let mut n = 0u32;
+    let mut vlist: Vec<usize> = Vec::new();
+    let mut plist: Vec<usize> = Vec::new();
+    let touch_v = |v: usize, vvar: &mut Vec<u32>, n: &mut u32, vlist: &mut Vec<usize>| {
+        if vvar[v] == u32::MAX {
+            vvar[v] = *n;
+            *n += 1;
+            vlist.push(v);
+        }
+    };
+    let add_plane = |j: usize, pvar: &mut Vec<u32>, n: &mut u32, plist: &mut Vec<usize>| {
+        if pvar[j] == u32::MAX && plane_ok(j) {
+            pvar[j] = *n;
+            *n += m.plan.junctions[j].kind.unknowns() as u32;
+            plist.push(j);
+        }
+    };
+    let mut free: Vec<usize> = own.iter().chain(&context).copied().collect();
+    free.sort_unstable();
+    free.dedup();
+    for &e in &free {
+        in_block[e] = true;
+        let edge = &g.edges[e];
+        touch_v(edge.from.0 as usize, &mut vvar, &mut n, &mut vlist);
+        touch_v(edge.to.0 as usize, &mut vvar, &mut n, &mut vlist);
+        let k = m.n(e).saturating_sub(2);
+        if k > 0 {
+            ebase[e] = n;
+            n += k as u32;
+        }
+        for &j in &lay.planes_of[e] {
+            add_plane(j as usize, &mut pvar, &mut n, &mut plist);
+        }
+    }
+    for &v in &vlist {
+        if let Some(j) = m.plan_of[v] {
+            add_plane(j as usize, &mut pvar, &mut n, &mut plist);
+        }
+    }
+    plist.sort_unstable();
+    for &j in &plist {
+        for &mv in &m.plan.junctions[j].members {
+            touch_v(mv as usize, &mut vvar, &mut n, &mut vlist);
+        }
+    }
+    Sel {
+        key,
+        free,
+        own: std::borrow::Cow::Owned(own),
+        context: context.len(),
+        n,
+        vlist,
+        plist,
+        vvar,
+        pvar,
+        ebase,
+        in_block,
+        pins,
+    }
+}
+
+pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
     let g = m.g;
     let ne = g.edges.len();
     let nv = g.vertices.len();
@@ -331,7 +429,7 @@ fn select<'b>(
     }
     Sel {
         key,
-        own,
+        own: std::borrow::Cow::Borrowed(own),
         free,
         context,
         n,
@@ -341,6 +439,7 @@ fn select<'b>(
         pvar,
         ebase,
         in_block,
+        pins: Vec::new(),
     }
 }
 
@@ -454,6 +553,32 @@ fn rows_of(
         m.vertex_rows(v, rows);
         sink.flush(rows, squares);
     }
+    // The border contracts (spec 4.7.5 E1): hard rows, the height and
+    // the grade into the block.
+    for p in &sel.pins {
+        let owner = Owner::Vertex(p.vertex as u32);
+        let mut lin = Lin::default();
+        lin.add(Node::V(p.vertex as u32), 1.0);
+        rows.push(RowDef {
+            lin,
+            lo: p.height - p.tol,
+            hi: p.height + p.tol,
+            kind: Kind::Pin,
+            owner,
+        });
+        if let Some((node, rise)) = p.next {
+            let mut lin = Lin::default();
+            lin.add(node, 1.0).add(Node::V(p.vertex as u32), -1.0);
+            rows.push(RowDef {
+                lin,
+                lo: rise - p.tol,
+                hi: rise + p.tol,
+                kind: Kind::Pin,
+                owner,
+            });
+        }
+    }
+    sink.flush(rows, squares);
     // Every surface the block touches, solved already or not: a fixed
     // plane still holds the free samples of its arms.
     let mut relevant: Vec<usize> = sel.plist.clone();
@@ -679,9 +804,9 @@ fn footprint(
 }
 
 /// A block's problem, ready for the solver.
-struct Prepared<'b> {
+pub(super) struct Prepared<'b> {
     sel: Sel<'b>,
-    prob: qp::Problem,
+    pub(super) prob: qp::Problem,
     kinds: Vec<(Kind, Owner)>,
     slack_of: Vec<u32>,
     placed: Vec<[f64; 2]>,
@@ -690,11 +815,11 @@ struct Prepared<'b> {
 }
 
 /// What a block commits, and its part of the report.
-struct BlockOut {
-    v_values: Vec<(usize, f64)>,
-    p_values: Vec<(usize, [f64; 5])>,
-    s_values: Vec<(usize, Vec<f64>)>,
-    stats: Stats,
+pub(super) struct BlockOut {
+    pub(super) v_values: Vec<(usize, f64)>,
+    pub(super) p_values: Vec<(usize, [f64; 5])>,
+    pub(super) s_values: Vec<(usize, Vec<f64>)>,
+    pub(super) stats: Stats,
 }
 
 fn prepare<'b>(
@@ -704,8 +829,17 @@ fn prepare<'b>(
     st: &State,
     key: (i64, i64),
 ) -> Prepared<'b> {
-    let g = m.g;
     let sel = select(m, lay, opt, st, key);
+    prepare_sel(m, lay, st, sel)
+}
+
+pub(super) fn prepare_sel<'b>(
+    m: &Model<'_>,
+    lay: &Layout,
+    st: &State,
+    sel: Sel<'b>,
+) -> Prepared<'b> {
+    let g = m.g;
     let (mut rows, mut squares) = (Vec::new(), Vec::new());
     rows_of(m, lay, &sel, &mut rows, &mut squares, &mut Keep);
     // The caps (an extra unknown per capped free height).
@@ -873,7 +1007,7 @@ fn prepare<'b>(
 }
 
 /// The block's values from the solution, and its report.
-fn finish(
+pub(super) fn finish(
     m: &Model<'_>,
     st: &State,
     prep: Prepared<'_>,
@@ -890,7 +1024,7 @@ fn finish(
         n_rows,
     } = prep;
     let g = m.g;
-    let own = sel.own;
+    let own = &sel.own[..];
     let mut stats = Stats::default();
     // Values of the free heights.
     let value = |node: Node| -> f64 {
@@ -1055,7 +1189,7 @@ fn run_block(
 }
 
 /// Adds a block's report to the solve's (in the blocks' fixed order).
-fn merge(stats: &mut Stats, part: Stats) {
+pub(super) fn merge(stats: &mut Stats, part: Stats) {
     for (k, (c, w)) in part.violated {
         let s = stats.violated.entry(k).or_insert((0, 0.0));
         s.0 += c;

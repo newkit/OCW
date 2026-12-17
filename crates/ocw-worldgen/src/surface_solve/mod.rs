@@ -55,6 +55,7 @@
 
 mod blocks;
 pub mod ldl;
+mod local;
 pub mod qp;
 pub mod synthetic;
 
@@ -276,6 +277,11 @@ pub struct Inputs<'a> {
     /// steeper than its class grade + 1 % where it was not
     /// ([`HOLD_WEIGHT`]; W2c junction heights, the bound).
     pub base: Option<&'a [Vec<f64>]>,
+    /// The block-local solve (spec 4.7.5 E1): each 8 km block solved on
+    /// its own, its roads meeting its neighbours' at their border
+    /// contracts ([`crate::road_blocks`]); `None`: the blocks with their
+    /// context rings (the whole region at once).
+    pub local: Option<&'a crate::road_blocks::LocalInput>,
 }
 
 /// The weight of the junction heights' bound and held grades, relative to
@@ -391,6 +397,8 @@ pub struct Stats {
     pub moved_max_m: f64,
     pub source_steep: Vec<Steep>,
     pub seconds: f64,
+    /// The block-local solve's report (spec 4.7.5 E1).
+    pub local: Option<crate::road_blocks::LocalReport>,
 }
 
 impl Stats {
@@ -580,6 +588,8 @@ enum Kind {
     Bound,
     ZeroLength,
     OnRoad,
+    /// A border contract (spec 4.7.5 E1).
+    Pin,
 }
 
 impl Kind {
@@ -597,6 +607,7 @@ impl Kind {
             Kind::Bound => "bound",
             Kind::ZeroLength => "zero_length",
             Kind::OnRoad => "on_road",
+            Kind::Pin => "border_contract",
         }
     }
 }
@@ -1584,7 +1595,10 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
             }
         }
     }
-    let solved = solve_blocks(&model, opt, &mut stats);
+    let solved = match inputs.local {
+        Some(li) => local::solve_local(&model, opt, li, &mut stats),
+        None => solve_blocks(&model, opt, &mut stats),
+    };
     drop(model);
     // Write the profiles.
     let Solved { vertex, interior } = solved;

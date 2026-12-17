@@ -47,6 +47,7 @@ mod places_cmd;
 mod plants_cmd;
 mod quality_cmd;
 mod recipe_cmd;
+mod road_blocks_cmd;
 mod road_rules_cmd;
 #[cfg(test)]
 mod road_rules_gate_tests;
@@ -298,6 +299,54 @@ enum Cmd {
         /// As `package --dem-spill-dir` (default: the folder of --out).
         #[arg(long, value_name = "DIR")]
         dem_spill_dir: Option<PathBuf>,
+        /// The block-local roads (spec 4.7.5 E1): the road graph cut at the
+        /// grid's 8 km block lines and every block's heights solved on its
+        /// own, meeting its neighbours at their border contracts (needs
+        /// `--projection utm`; only 8 is accepted).
+        #[arg(long, value_name = "KM", value_parser = clap::builder::RangedI64ValueParser::<i32>::new().range(8..=8))]
+        block_km: Option<i32>,
+        /// With --block-km: the border contracts' folder – the contracts of
+        /// blocks built before are held, this run's are written there.
+        #[arg(long, value_name = "DIR", requires = "block_km")]
+        contracts: Option<PathBuf>,
+        /// With --block-km: the global edge id index's folder (W2 (a)):
+        /// ids another road holds are re-salted, the index updated.
+        #[arg(long, value_name = "DIR", requires = "block_km")]
+        ids: Option<PathBuf>,
+        /// With --block-km: solve only these blocks (comma-separated,
+        /// `32N/456/5400/8`); the others count as built elsewhere and their
+        /// contracts come from --contracts.
+        #[arg(
+            long,
+            value_name = "BLOCKS",
+            value_delimiter = ',',
+            requires = "block_km"
+        )]
+        only_blocks: Vec<String>,
+        /// With --block-km: the block-local pass's report as JSON.
+        #[arg(long, value_name = "FILE", requires = "block_km")]
+        block_report: Option<PathBuf>,
+    },
+    /// Compares a block-local roads file (`roads --block-km 8`) with the
+    /// whole-region reference (`roads`): heights every 5 m, near the block
+    /// lines, and the steps and grade kinks where roads cross a line; with
+    /// --rebuilt, a run of --only-blocks put into the first build (spec
+    /// 4.7.5 E1).
+    RoadsCompare {
+        #[arg(long, value_name = "FILE")]
+        reference: PathBuf,
+        #[arg(long, value_name = "FILE")]
+        local: PathBuf,
+        #[arg(long, value_name = "FILE", requires = "rebuilt_report")]
+        rebuilt: Option<PathBuf>,
+        /// The --rebuilt run's --block-report (the edges it solved).
+        #[arg(long, value_name = "FILE", requires = "rebuilt")]
+        rebuilt_report: Option<PathBuf>,
+        /// The blocks the --rebuilt run solved.
+        #[arg(long, value_delimiter = ',', requires = "rebuilt")]
+        blocks: Vec<String>,
+        #[arg(long, value_name = "FILE")]
+        json: Option<PathBuf>,
     },
     /// World patches (spec §14 Phase 16 16C).
     Patch {
@@ -2407,6 +2456,13 @@ fn prepared_graph(
         }
     }
     stage("profiles", || add_profiles(&mut graph, dem, proj));
+    // The block-local roads (spec 4.7.5 E1): cut at the 8 km block lines
+    // before anything is placed on the roads.
+    let local = if log && clean.is_some() && heights() == Heights::Solve {
+        road_blocks_cmd::cut(&mut graph, proj, &mut snaps)
+    } else {
+        None
+    };
     // The invariants after each road-height stage (spec 4.8.10 W1): I5
     // with the stage that wrote a profile last; the build's own graph only.
     let check = |stage: &'static str, g: &ocw_world::graph::RoadGraph| {
@@ -2509,6 +2565,7 @@ fn prepared_graph(
             clearances: &clearances,
             levels: &[],
             base: None,
+            local: local.as_ref().map(|l| &l.input),
         };
         let st = if ocw_worldgen::junction_heights::enabled() {
             use ocw_worldgen::junction_heights as jh;
@@ -2568,6 +2625,9 @@ fn prepared_graph(
             })
         };
         check(ss::STAGE, &graph);
+        if let Some(l) = &local {
+            road_blocks_cmd::finish(l, &mut graph, &st);
+        }
         if log {
             print_solve(&st, &graph, proj);
             quality_cmd::heights_solved();
@@ -7002,7 +7062,20 @@ fn main() {
             profile,
             dem_cache_mb,
             dem_spill_dir,
+            block_km,
+            contracts,
+            ids,
+            only_blocks,
+            block_report,
         } => {
+            if block_km.is_some() {
+                road_blocks_cmd::enable(road_blocks_cmd::BlockLocal {
+                    contracts,
+                    ids,
+                    only: only_blocks,
+                    report: block_report,
+                });
+            }
             let cover = tile_cover(tiles_near_roads, land_tiles);
             solved_roads(
                 src,
@@ -7020,6 +7093,20 @@ fn main() {
             );
             print_stage_profile(profile.as_deref());
         }
+        Cmd::RoadsCompare {
+            reference,
+            local,
+            rebuilt,
+            rebuilt_report,
+            blocks,
+            json,
+        } => road_blocks_cmd::compare(
+            &reference,
+            &local,
+            rebuilt.as_deref().zip(rebuilt_report.as_deref()),
+            &blocks,
+            json.as_deref(),
+        ),
         Cmd::Patch { command } => patch_cmd::run(command),
         Cmd::Recipe { command } => recipe_cmd::run(command),
         Cmd::Keys { command } => match command {
