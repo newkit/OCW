@@ -22,6 +22,49 @@ use ocw_render::vr::{PcVrPlugin, VrConfig, VrMirror, VrSession, VrState};
 use ocw_ui::vr_log::{VrLogPlugin, VrLogSource};
 
 use crate::Args;
+#[cfg(any(test, feature = "vr"))]
+use ocw_xr::runtime::{Os, Probe, Resolved, RuntimeChoice};
+
+/// The runtime manifest the OpenXR start sets for this process
+/// (`vr.runtime` / `--vr-runtime`, 11E Q18 (b)), and what to log.
+#[cfg(any(test, feature = "vr"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeStart {
+    /// `XR_RUNTIME_JSON` for the OpenXR start (`None`: the loader's own).
+    pub json: Option<std::path::PathBuf>,
+    pub note: Option<String>,
+}
+
+/// Which runtime a `--vr` start uses (the test seam before OpenXR):
+/// an error is the message of the VR-unavailable path.
+#[cfg(any(test, feature = "vr"))]
+pub fn runtime_for_start(args: &Args, probe: &Probe) -> Result<RuntimeStart, String> {
+    let choice = RuntimeChoice::parse(&args.vr_runtime);
+    match ocw_xr::runtime::resolve(&choice, probe).map_err(|e| e.to_string())? {
+        Resolved::System => Ok(RuntimeStart {
+            json: None,
+            note: None,
+        }),
+        Resolved::FromEnv(p) => Ok(RuntimeStart {
+            json: None,
+            note: (choice != RuntimeChoice::System).then(|| {
+                format!(
+                    "VR: XR_RUNTIME_JSON={} from the environment wins over vr.runtime = {}",
+                    p.display(),
+                    choice.name()
+                )
+            }),
+        }),
+        Resolved::Use(p) => Ok(RuntimeStart {
+            note: Some(format!(
+                "VR: runtime {} ({}) for this app only",
+                choice.name(),
+                p.display()
+            )),
+            json: Some(p),
+        }),
+    }
+}
 
 /// What [`prepare`] found.
 pub enum Start {
@@ -45,8 +88,26 @@ pub fn prepare(args: &Args) -> Start {
     }
     #[cfg(feature = "vr")]
     {
+        let env = |k: &str| std::env::var(k).ok();
+        let exists = |p: &std::path::Path| p.is_file();
+        let probe = Probe {
+            env: &env,
+            exists: &exists,
+            os: Os::current(),
+        };
+        let runtime_json = match runtime_for_start(args, &probe) {
+            Ok(r) => {
+                if let Some(note) = &r.note {
+                    eprintln!("{note}");
+                    info!("{note}");
+                }
+                r.json
+            }
+            Err(why) => return Start::Unavailable(format!("VR is off: {why}")),
+        };
         let opts = ocw_render::vr::openxr::BootOptions {
             render_scale: args.vr_render_scale.clamp(0.5, 1.5),
+            runtime_json,
             ..Default::default()
         };
         match ocw_render::vr::openxr::boot(&opts) {
@@ -328,6 +389,101 @@ mod tests {
         let log = app.world().resource::<ConsoleState>().log().to_vec();
         let at = log.iter().rposition(|l| l == &format!("> {line}")).unwrap();
         log[at + 1..].join("\n")
+    }
+
+    /// 11E Q18 (b): a plain `--vr` start with `vr.runtime = wivrn` in the
+    /// settings file finds WiVRn's Flatpak manifest in the home folder and
+    /// hands it to the OpenXR start; `--vr-runtime` and `XR_RUNTIME_JSON`
+    /// win; a missing runtime is a message, not a crash.
+    #[test]
+    fn a_vr_start_with_vr_runtime_wivrn_uses_the_manifest_in_home() {
+        use clap::{CommandFactory, FromArgMatches};
+        use std::path::Path;
+        let dir = std::env::temp_dir().join(format!("ocw-vr-runtime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = dir.join("home");
+        let manifest = home.join(
+            ".local/share/flatpak/app/io.github.wivrn.wivrn/current/active/files/share/openxr/1/openxr_wivrn.json",
+        );
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        std::fs::write(&manifest, "{}").unwrap();
+        let file = dir.join("ocw.toml");
+        std::fs::write(&file, "[settings.vr]\nruntime = \"wivrn\"\n").unwrap();
+        let f = file.to_str().unwrap();
+        let start = |extra: &[&str]| {
+            let mut argv = vec!["ocw-desktop", "--vr", "--settings-file", f];
+            argv.extend_from_slice(extra);
+            let matches = Args::command().try_get_matches_from(argv).unwrap();
+            let mut args = Args::from_arg_matches(&matches).unwrap();
+            let loaded = crate::settings::load(&mut args, &matches);
+            assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+            args
+        };
+        let home_s = home.to_string_lossy().into_owned();
+        // Only the fake tree (a real install on the machine is not seen).
+        let exists = |p: &Path| p.starts_with(&dir) && p.is_file();
+        let plain = |k: &str| (k == "HOME").then(|| home_s.clone());
+        let probe = |env: &dyn Fn(&str) -> Option<String>| {
+            let args = start(&[]);
+            assert!(args.vr);
+            assert_eq!(args.vr_runtime, "wivrn");
+            runtime_for_start(
+                &args,
+                &Probe {
+                    env,
+                    exists: &exists,
+                    os: Os::Linux,
+                },
+            )
+        };
+        let r = probe(&plain).unwrap();
+        assert_eq!(r.json.as_deref(), Some(manifest.as_path()));
+        assert!(r.note.unwrap().contains("wivrn"));
+        // XR_RUNTIME_JSON in the environment wins: nothing set.
+        let with_env = |k: &str| match k {
+            "HOME" => Some(home_s.clone()),
+            "XR_RUNTIME_JSON" => Some("/opt/xr/openxr_other.json".into()),
+            _ => None,
+        };
+        let r = probe(&with_env).unwrap();
+        assert_eq!(r.json, None);
+        assert!(r.note.unwrap().contains("wins over vr.runtime = wivrn"));
+        // `--vr-runtime` on the command line wins over the file.
+        let args = start(&["--vr-runtime", "system"]);
+        assert_eq!(args.vr_runtime, "system");
+        let p = Probe {
+            env: &plain,
+            exists: &exists,
+            os: Os::Linux,
+        };
+        assert_eq!(
+            runtime_for_start(&args, &p),
+            Ok(RuntimeStart {
+                json: None,
+                note: None
+            })
+        );
+        // Not installed: the message says where it looked and how to install.
+        let args = start(&["--vr-runtime", "monado"]);
+        let why = runtime_for_start(&args, &p).unwrap_err();
+        assert!(why.contains("Monado is not installed"), "{why}");
+        std::fs::remove_file(&manifest).unwrap();
+        let why = probe(&plain).unwrap_err();
+        assert!(why.contains("make deps-vr-wivrn"), "{why}");
+        assert!(why.contains(&manifest.display().to_string()), "{why}");
+        // Windows / macOS: Linux only.
+        let args = start(&[]);
+        let p = Probe {
+            env: &plain,
+            exists: &exists,
+            os: Os::Windows,
+        };
+        assert!(
+            runtime_for_start(&args, &p)
+                .unwrap_err()
+                .contains("Linux only")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -600,6 +600,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::NextStart,
         apply: Apply::Arg("vr"),
     },
+    // Which OpenXR runtime the start uses (11E Q18 (b),
+    // `ocw_xr::runtime`): set for the app's process only.
+    SettingDef {
+        key: "vr.runtime",
+        kind: Kind::Text,
+        default: "system",
+        description: "The OpenXR runtime VR starts with: system = the one set active on this computer, wivrn = WiVRn for a Meta Quest from Linux (make deps-vr-wivrn), monado = Monado (both Linux only), or the path of a runtime manifest (openxr_*.json); only for this app, never changes the active runtime; XR_RUNTIME_JSON in the environment wins; read at the start",
+        scope: Scope::NextStart,
+        apply: Apply::Arg("vr_runtime"),
+    },
     SettingDef {
         key: "vr.mirror",
         kind: Kind::Choice(&["eye", "both", "chase"]),
@@ -1565,6 +1575,7 @@ const NOT_IN_BROWSER: &[&str] = &[
     // 11); the browser's headset is WebXR (Enter VR on the page). The bike
     // computer's size and tilt apply in both.
     "vr.enabled",
+    "vr.runtime",
     "vr.mirror",
     // Road traffic only in the desktop app (spec 14 Phase 18 Q9 (b));
     // aircraft and UFOs everywhere.
