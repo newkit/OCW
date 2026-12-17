@@ -1354,3 +1354,67 @@ fn a_lean_base_grows_from_blocks_with_its_junction_rules_remapped() {
     }
     assert_eq!(net.local_vertex(9999), None);
 }
+
+/// Decision 2026-12-17 (spec 2.2.1): the bike signs at the ends of roads
+/// closed for bikes (and of `bicycle=dismount` roads) reach the streamed
+/// grid – they are in their tile's file (`OBST`), not in the graph block,
+/// and come with the tile, kind and facing kept.
+#[test]
+fn bike_signs_stream_with_their_tiles() {
+    use crate::obstacles::{ObstacleKind, Obstacles};
+    let mut pkg = package();
+    let g = pkg.graph.clone().unwrap();
+    // The dead-end side road (index 2) closed for bikes, the road east
+    // (index 1) "dismount": a sign each where they leave the junction
+    // at (-500, -500); none at the dead end or the region's border.
+    let mut signs = crate::bike_signs::place(&g, &[2]);
+    signs.extend(crate::bike_signs::place_kind(
+        &g,
+        &[1],
+        ObstacleKind::DismountSign,
+    ));
+    assert_eq!(signs.len(), 2, "{signs:?}");
+    let mut o = Obstacles::new(1000.0);
+    for p in &signs {
+        o.add_point(*p, 1000.0);
+    }
+    pkg.obstacles = Some(o);
+    let pkg = WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+    let (zone, files) = grid_files(&pkg).unwrap();
+    let by_path: BTreeMap<&str, &[u8]> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let blocks: Vec<Vec<u8>> = zone
+        .blocks
+        .iter()
+        .map(|b| by_path[b.path.as_str()].to_vec())
+        .collect();
+    let a = assemble::assemble(&zone, &blocks).unwrap();
+    let mut sp = a.package;
+    assert!(sp.base().obstacles.is_none(), "not in the blocks");
+    let frame = zone.frame().unwrap();
+    let mut got = Vec::new();
+    for t in &zone.tiles {
+        let p = t.stream.unwrap();
+        let chunk = &by_path[t.path.as_str()][p.offset as usize..(p.offset + p.size) as usize];
+        let tile = sp.arrive_tile(chunk).unwrap();
+        assert_eq!(
+            Some(tile.key),
+            GridTile::parse(&t.name).unwrap().key_in(&frame)
+        );
+    }
+    let all = sp.package(pkg.tiles.values().cloned());
+    for t in all.obstacles.as_ref().unwrap().tiles.values() {
+        got.extend(t.points.iter().filter(|p| p.kind.is_bike_sign()).copied());
+    }
+    assert_eq!(got.len(), 2, "{got:?}");
+    for s in &signs {
+        let q = got
+            .iter()
+            .find(|q| q.kind == s.kind && (q.pos[0] - s.pos[0]).hypot(q.pos[1] - s.pos[1]) < 0.01)
+            .unwrap_or_else(|| panic!("{s:?} in {got:?}"));
+        let d = (q.angle - s.angle).rem_euclid(std::f32::consts::TAU);
+        assert!(d.min(std::f32::consts::TAU - d) < 0.02, "{s:?} {q:?}");
+    }
+}

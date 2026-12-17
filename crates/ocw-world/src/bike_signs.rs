@@ -10,8 +10,21 @@
 //! [`SIDE_M`]), facing that rider – never in a road: a spot inside any
 //! road's carriageway (at a junction) moves further along or to the other
 //! side. Pure; the same in the world builder and the tests.
+//!
+//! The same signs stand at the ends of the roads OSM closes for bikes
+//! (spec 2.2.1, decision 2026-12-17: "Include all the roads into the map.
+//! the ones with bicycle=no get a sign post indicating that but are still
+//! rideable", widened the same day to every road: `bicycle=no`, motorways
+//! and `motorroad=yes` roads, `access=no|private` and `vehicle=no` without
+//! bicycle access), and a "dismount" sign ([`ObstacleKind::DismountSign`])
+//! at the ends of `bicycle=dismount` roads: a stretch of such edges gets a
+//! sign where a road that is not in it meets it (its ends and any side
+//! road joining it) – not where two of its edges meet, not at a dead end
+//! (nobody comes onto it there) and not where it leaves the region (a
+//! boundary vertex: it goes on in the next one). At a tunnel's mouth the
+//! sign stands before the portal, outside.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::graph::{RoadGraph, VertexId};
 use crate::obstacles::{ObstacleKind, PointObstacle};
@@ -22,6 +35,8 @@ pub const HEIGHT_M: f32 = 2.3;
 pub const IN_M: f64 = 4.0;
 /// How far beyond the carriageway's edge (m).
 pub const SIDE_M: f64 = 0.9;
+/// The least room between two signs (m).
+pub const APART_M: f64 = 1.0;
 /// The least room between a sign and any road's carriageway (m).
 pub const CLEAR_M: f64 = 0.4;
 
@@ -74,17 +89,36 @@ fn along(pts: &[[f64; 2]], d: f64) -> ([f64; 2], [f64; 2]) {
     (b, [(b[0] - a[0]) / l, (b[1] - a[1]) / l])
 }
 
-/// The signs for the closed edges `closed` (indices into `graph.edges`).
+/// The "no bicycles" signs for the closed edges `closed` (indices into
+/// `graph.edges`).
 pub fn place(graph: &RoadGraph, closed: &[usize]) -> Vec<PointObstacle> {
-    let set: BTreeSet<usize> = closed.iter().copied().collect();
-    let degree = |v: VertexId, only_closed: bool| {
-        graph
-            .edges
-            .iter()
-            .enumerate()
-            .filter(|(i, e)| (e.from == v || e.to == v) && (!only_closed || set.contains(i)))
-            .count()
-    };
+    place_kind(graph, closed, ObstacleKind::NoBikeSign)
+}
+
+/// Signs of `kind` ([`ObstacleKind::NoBikeSign`] or
+/// [`ObstacleKind::DismountSign`]) at each end of the stretches of the
+/// edges `closed` (indices into `graph.edges`).
+pub fn place_kind(graph: &RoadGraph, closed: &[usize], kind: ObstacleKind) -> Vec<PointObstacle> {
+    let set: BTreeSet<usize> = closed
+        .iter()
+        .copied()
+        .filter(|&i| i < graph.edges.len())
+        .collect();
+    if set.is_empty() {
+        return Vec::new();
+    }
+    // Edges at each vertex: (all, closed).
+    let mut degree: HashMap<VertexId, (usize, usize)> = HashMap::new();
+    for (i, e) in graph.edges.iter().enumerate() {
+        for v in [e.from, e.to] {
+            let d = degree.entry(v).or_default();
+            d.0 += 1;
+            if set.contains(&i) {
+                d.1 += 1;
+            }
+        }
+    }
+    let index = Clear::new(graph);
     let mut out = Vec::new();
     for &i in &set {
         let e = &graph.edges[i];
@@ -92,9 +126,10 @@ pub fn place(graph: &RoadGraph, closed: &[usize]) -> Vec<PointObstacle> {
             continue;
         }
         for (v, forward) in [(e.from, true), (e.to, false)] {
-            let closed_here = degree(v, true);
-            // An end: another road meets the closed one here, or it ends.
-            if degree(v, false) == closed_here && closed_here != 1 {
+            let (all, closed_here) = degree.get(&v).copied().unwrap_or((1, 1));
+            // An end: another road meets the closed one here (not a dead
+            // end, not the region's border).
+            if all == closed_here {
                 continue;
             }
             let pts: Vec<[f64; 2]> = if forward {
@@ -102,31 +137,104 @@ pub fn place(graph: &RoadGraph, closed: &[usize]) -> Vec<PointObstacle> {
             } else {
                 e.points.iter().rev().copied().collect()
             };
-            if let Some(p) = spot(graph, &pts, e.width_m) {
-                out.push(p);
+            if let Some(p) = spot(&index, &out, &pts, e.width_m, e.tunnel) {
+                out.push(PointObstacle { kind, ..p });
             }
         }
     }
     out
 }
 
+/// The road segments by grid cell, for [`clearance`]'s test near a spot
+/// without going through the whole graph (a region's graph has hundreds of
+/// thousands of edges, OSM's `bicycle=no` roads thousands of ends).
+struct Clear<'a> {
+    graph: &'a RoadGraph,
+    cells: HashMap<(i64, i64), Vec<(u32, u32)>>,
+}
+
+/// The grid's cell size (m): wider than the widest half carriageway plus
+/// [`CLEAR_M`], so the 3 x 3 cells around a spot hold every segment that
+/// can come that near.
+const CELL_M: f64 = 32.0;
+
+impl<'a> Clear<'a> {
+    fn new(graph: &'a RoadGraph) -> Self {
+        let mut cells: HashMap<(i64, i64), Vec<(u32, u32)>> = HashMap::new();
+        let cell = |p: [f64; 2]| {
+            (
+                (p[0] / CELL_M).floor() as i64,
+                (p[1] / CELL_M).floor() as i64,
+            )
+        };
+        for (i, e) in graph.edges.iter().enumerate() {
+            for (k, w) in e.points.windows(2).enumerate() {
+                let (a, b) = (cell(w[0]), cell(w[1]));
+                for x in a.0.min(b.0)..=a.0.max(b.0) {
+                    for z in a.1.min(b.1)..=a.1.max(b.1) {
+                        cells.entry((x, z)).or_default().push((i as u32, k as u32));
+                    }
+                }
+            }
+        }
+        Self { graph, cells }
+    }
+
+    /// Whether `p` is at least [`CLEAR_M`] outside every carriageway.
+    fn clear(&self, p: [f64; 2]) -> bool {
+        let (cx, cz) = (
+            (p[0] / CELL_M).floor() as i64,
+            (p[1] / CELL_M).floor() as i64,
+        );
+        for x in cx - 1..=cx + 1 {
+            for z in cz - 1..=cz + 1 {
+                for &(i, k) in self.cells.get(&(x, z)).into_iter().flatten() {
+                    let e = &self.graph.edges[i as usize];
+                    let (a, b) = (e.points[k as usize], e.points[k as usize + 1]);
+                    if seg_dist(p, a, b) - e.width_m / 2.0 < CLEAR_M {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
 /// A sign beside `pts` (the closed road from its end), facing back to the
 /// end: the first spot of a few along it and on either side that is clear
-/// of every carriageway.
-fn spot(graph: &RoadGraph, pts: &[[f64; 2]], width_m: f64) -> Option<PointObstacle> {
+/// of every carriageway. A tunnel's sign stands before its mouth, on the
+/// line of the road outside, so it is not in the tube.
+fn spot(
+    index: &Clear,
+    taken: &[PointObstacle],
+    pts: &[[f64; 2]],
+    width_m: f64,
+    tunnel: bool,
+) -> Option<PointObstacle> {
     let len: f64 = pts
         .windows(2)
         .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
         .sum();
     let side = width_m / 2.0 + SIDE_M;
     for k in [1.0, 2.0, 3.0, 0.5] {
-        let d = (IN_M * k).min(len * 0.5);
-        let (c, t) = along(pts, d);
+        let (c, t) = if tunnel {
+            let (_, t) = along(pts, 0.0);
+            let d = IN_M * k;
+            ([pts[0][0] - t[0] * d, pts[0][1] - t[1] * d], t)
+        } else {
+            along(pts, (IN_M * k).min(len * 0.5))
+        };
         // The rider's right going onto the road (x, z with y up), then
         // the left.
         for s in [1.0, -1.0] {
             let p = [c[0] - t[1] * side * s, c[1] + t[0] * side * s];
-            if clearance(graph, p) >= CLEAR_M {
+            // Not on another sign's spot (a short closed edge between two
+            // junctions: its two signs would share one pole).
+            let free = taken
+                .iter()
+                .all(|q| (f64::from(q.pos[0]) - p[0]).hypot(f64::from(q.pos[1]) - p[1]) >= APART_M);
+            if free && index.clear(p) {
                 return Some(PointObstacle {
                     kind: ObstacleKind::NoBikeSign,
                     flags: 0,
@@ -221,9 +329,21 @@ mod tests {
             "{}",
             far.angle
         );
-        // A dead-end closed road: a sign at its open end too.
-        let one = place(&g, &[4]);
-        assert_eq!(one.len(), 2);
+        // A closed road between two others: a sign at each end.
+        assert_eq!(place(&g, &[3]).len(), 2);
+        // A closed dead end (v4 – v5): a sign where it is entered only.
+        assert_eq!(place(&g, &[4]).len(), 1);
+        // The whole closed side road to the dead end: one sign, at v1.
+        let dead = place(&g, &[2, 3, 4]);
+        assert_eq!(dead.len(), 1, "{dead:?}");
+        // A second sign never takes a spot already taken (two closed
+        // edges' ends at one place would share one pole).
+        let index = Clear::new(&g);
+        let pts = g.edges[2].points.clone();
+        let first = spot(&index, &[], &pts, 5.0, false).unwrap();
+        let second = spot(&index, &[first], &pts, 5.0, false).unwrap();
+        let d = (first.pos[0] - second.pos[0]).hypot(first.pos[1] - second.pos[1]);
+        assert!(f64::from(d) >= APART_M, "{first:?} {second:?}");
         // Nothing closed: no signs.
         assert!(place(&g, &[]).is_empty());
     }

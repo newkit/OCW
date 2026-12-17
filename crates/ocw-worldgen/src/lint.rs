@@ -927,7 +927,7 @@ fn off_road_kind(k: ocw_world::obstacles::ObstacleKind) -> Option<&'static str> 
     match k {
         Post => Some("post"),
         Pylon => Some("pylon"),
-        NoBikeSign => Some("sign"),
+        NoBikeSign | DismountSign => Some("sign"),
         _ => None,
     }
 }

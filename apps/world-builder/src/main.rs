@@ -3754,11 +3754,24 @@ fn package(args: PackageArgs) {
         });
         area_report.push(format!("obstacles (OBST): {}", st.summary()));
     }
-    if !patches.is_empty() {
-        // Roads a patch closed for bikes stay rideable, with a warning
-        // sign at each end (16H Q6).
-        let signs = patching.add_bike_signs(&mut pkg);
-        if !signs.is_empty() {
+    {
+        // Every road is rideable (spec 2.2.1, decision 2026-12-17): the
+        // ones closed for bikes – by OSM or by a patch's `bike = "closed"`
+        // (16H Q6) – get a "no bicycles" sign at each end of their
+        // stretches, `bicycle=dismount` ones a "dismount" sign. On the
+        // package's final graph (the signs' edge indices).
+        let final_graph = pkg.graph.clone().unwrap_or_default();
+        let sign_ways = ocw_worldgen::filter::BikeSignWays::of(&osm);
+        let mut closed = ocw_worldgen::obstacles::edges_of_ways(&final_graph, &sign_ways.no);
+        let dismount = ocw_worldgen::obstacles::edges_of_ways(&final_graph, &sign_ways.dismount);
+        let osm_closed = closed.len();
+        if !patches.is_empty() {
+            closed.extend(patching.closed_edges(&final_graph));
+            closed.sort_unstable();
+            closed.dedup();
+        }
+        let signs = ocw_worldgen::obstacles::set_bike_signs(&mut pkg, &closed, &dismount);
+        if !closed.is_empty() || !dismount.is_empty() {
             let at: Vec<String> = signs
                 .iter()
                 .take(8)
@@ -3772,8 +3785,18 @@ fn package(args: PackageArgs) {
                 })
                 .collect();
             area_report.push(format!(
-                "patch: {} warning sign(s) at the ends of roads closed for bikes (OBST), at x,z {}{}",
-                signs.len(),
+                "bike signs (OBST): {} no-bicycles at the ends of {} edge(s) closed for bikes ({osm_closed} by OSM, {} by a patch), {} dismount at the ends of {} bicycle=dismount edge(s), at x,z {}{}",
+                signs
+                    .iter()
+                    .filter(|p| p.kind == ocw_world::obstacles::ObstacleKind::NoBikeSign)
+                    .count(),
+                closed.len(),
+                closed.len() - osm_closed,
+                signs
+                    .iter()
+                    .filter(|p| p.kind == ocw_world::obstacles::ObstacleKind::DismountSign)
+                    .count(),
+                dismount.len(),
                 at.join("; "),
                 if signs.len() > at.len() { " …" } else { "" }
             ));

@@ -808,10 +808,14 @@ fn add_obstacles_with(
     proj: &Projection,
     build: fn(&WorldPackage, &BarrierData, &Projection) -> (Obstacles, ObstacleStats),
 ) -> ObstacleStats {
-    let signs = pkg
+    let signs: Vec<PointObstacle> = pkg
         .obstacles
         .as_mut()
-        .map(|o| o.take_points(ObstacleKind::NoBikeSign))
+        .map(|o| {
+            let mut v = o.take_points(ObstacleKind::NoBikeSign);
+            v.extend(o.take_points(ObstacleKind::DismountSign));
+            v
+        })
         .unwrap_or_default();
     let (mut o, st) = build(pkg, data, proj);
     for p in signs {
@@ -819,6 +823,56 @@ fn add_obstacles_with(
     }
     pkg.obstacles = Some(o);
     st
+}
+
+/// The edges of `graph` from the OSM ways `ways` (e.g. the ways closed
+/// for bikes, [`crate::filter::BikeSignWays`]), as indices.
+pub fn edges_of_ways(
+    graph: &ocw_world::graph::RoadGraph,
+    ways: &std::collections::BTreeSet<i64>,
+) -> Vec<usize> {
+    (0..graph.edges.len())
+        .filter(|&i| ways.contains(&graph.edges[i].osm_way))
+        .collect()
+}
+
+/// Puts the bike signs into the package's obstacles (section `OBST`, made
+/// if it has none), replacing any there: a "no bicycles" sign at each end
+/// of the stretches of `closed` (indices into the package's graph: the
+/// roads closed for bikes by OSM and a patch's `bike = "closed"` roads,
+/// 16H Q6) and a "dismount" sign at each end of the stretches of
+/// `dismount` (`bicycle=dismount`; spec 2.2.1, decision 2026-12-17;
+/// [`ocw_world::bike_signs`]). Only signs in the package's tiles are kept
+/// (a piece on the region's whole graph: its own tiles and margin). The
+/// signs kept.
+pub fn set_bike_signs(
+    pkg: &mut WorldPackage,
+    closed: &[usize],
+    dismount: &[usize],
+) -> Vec<PointObstacle> {
+    let Some(graph) = pkg.graph.clone() else {
+        return Vec::new();
+    };
+    let size = pkg.tile_size_m;
+    let mut signs = ocw_world::bike_signs::place(&graph, closed);
+    signs.extend(ocw_world::bike_signs::place_kind(
+        &graph,
+        dismount,
+        ObstacleKind::DismountSign,
+    ));
+    signs.retain(|p| {
+        let k = TileKey::containing([f64::from(p.pos[0]), f64::from(p.pos[1])], f64::from(size));
+        pkg.tiles.contains_key(&k)
+    });
+    let had = pkg.obstacles.is_some();
+    let mut o = pkg.obstacles.take().unwrap_or_else(|| Obstacles::new(size));
+    o.take_points(ObstacleKind::NoBikeSign);
+    o.take_points(ObstacleKind::DismountSign);
+    for p in &signs {
+        o.add_point(*p, size);
+    }
+    pkg.obstacles = (had || !signs.is_empty()).then_some(o);
+    signs
 }
 
 impl ObstacleStats {

@@ -438,31 +438,15 @@ pub fn no_bike_sign(m: &mut MeshArrays, p: &PointObstacle, foot: f32) {
         disc(m, at(0.056, x, -0.04), right, normal, 0.045, 12, white);
     }
     let bar = |m: &mut MeshArrays, a: (f32, f32), b: (f32, f32)| {
-        let (pa, pb) = (at(0.057, a.0, a.1), at(0.057, b.0, b.1));
-        // A thin quad in the plate's plane.
-        let (dx, dy, dz) = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]);
-        let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-4);
-        // Perpendicular in the plane: (along right, up) rotated by 90°.
-        let along_r = (dx * right[0] + dz * right[2]) / len;
-        let along_y = dy / len;
-        let w = 0.012;
-        let off = |q: [f32; 3], s: f32| {
-            [
-                q[0] - right[0] * along_y * w * s,
-                q[1] + along_r * w * s,
-                q[2] - right[2] * along_y * w * s,
-            ]
-        };
-        let base = m.positions.len() as u32;
-        for q in [off(pa, 1.0), off(pb, 1.0), off(pb, -1.0), off(pa, -1.0)] {
-            m.positions.push(q);
-            m.normals.push(normal);
-            m.colors.push(black);
-        }
-        m.indices
-            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
-        m.indices
-            .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        flat_bar(
+            m,
+            at(0.057, a.0, a.1),
+            at(0.057, b.0, b.1),
+            right,
+            normal,
+            0.012,
+            black,
+        );
     };
     bar(m, (-0.1, -0.04), (-0.02, 0.05));
     bar(m, (-0.02, 0.05), (0.07, 0.05));
@@ -471,6 +455,124 @@ pub fn no_bike_sign(m: &mut MeshArrays, p: &PointObstacle, foot: f32) {
     bar(m, (0.0, -0.04), (0.07, 0.05));
     bar(m, (-0.02, 0.05), (-0.04, 0.09));
     bar(m, (0.07, 0.05), (0.06, 0.1));
+}
+
+/// A thin quad from `pa` to `pb` (half width `w`) in a sign plate's plane
+/// (`right` and up), seen from both sides.
+fn flat_bar(
+    m: &mut MeshArrays,
+    pa: [f32; 3],
+    pb: [f32; 3],
+    right: [f32; 3],
+    normal: [f32; 3],
+    w: f32,
+    colour: [f32; 4],
+) {
+    let (dx, dy, dz) = (pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]);
+    let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-4);
+    // Perpendicular in the plane: (along right, up) rotated by 90°.
+    let along_r = (dx * right[0] + dz * right[2]) / len;
+    let along_y = dy / len;
+    let off = |q: [f32; 3], s: f32| {
+        [
+            q[0] - right[0] * along_y * w * s,
+            q[1] + along_r * w * s,
+            q[2] - right[2] * along_y * w * s,
+        ]
+    };
+    let base = m.positions.len() as u32;
+    for q in [off(pa, 1.0), off(pb, 1.0), off(pb, -1.0), off(pa, -1.0)] {
+        m.positions.push(q);
+        m.normals.push(normal);
+        m.colors.push(colour);
+    }
+    m.indices
+        .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    m.indices
+        .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+}
+
+/// The plate of the "dismount" sign (m): half its side.
+pub const DISMOUNT_PLATE_HALF: f32 = 0.3;
+
+/// The sign at an end of a road tagged `bicycle=dismount` (spec 2.2.1,
+/// decision 2026-12-17; `ocw_world::bike_signs`): a grey pole and a square
+/// blue plate with a white border and a white figure walking beside a
+/// bicycle, pushing it – an own simple design – facing the rider who comes
+/// onto the road (`p.angle`), its back plain grey.
+pub fn dismount_sign(m: &mut MeshArrays, p: &PointObstacle, foot: f32) {
+    let grey = lin(0.62, 0.64, 0.66);
+    let blue = lin(0.05, 0.25, 0.62);
+    let white = lin(0.96, 0.96, 0.94);
+    let top = p.height_m.max(1.5);
+    let c = [p.pos[0], foot, p.pos[1]];
+    prism(m, c, 0.035, 0.035, 0.0, top - 0.05, 8, grey);
+    let (fx, fz) = (p.angle.cos(), p.angle.sin());
+    let normal = [fx, 0.0, fz];
+    let back = [-fx, 0.0, -fz];
+    let right = [fz, 0.0, -fx];
+    let h = DISMOUNT_PLATE_HALF;
+    let mid = top - h;
+    let at = |d: f32, x: f32, y: f32| {
+        [
+            c[0] + fx * d + right[0] * x,
+            foot + mid + y,
+            c[2] + fz * d + right[2] * x,
+        ]
+    };
+    // The plate: white border, blue face, grey back (a bar as wide as the
+    // plate from its bottom to its top).
+    flat_bar(m, at(0.04, 0.0, -h), at(0.04, 0.0, h), right, back, h, grey);
+    flat_bar(
+        m,
+        at(0.045, 0.0, -h),
+        at(0.045, 0.0, h),
+        right,
+        normal,
+        h,
+        white,
+    );
+    let b = h - 0.025;
+    flat_bar(
+        m,
+        at(0.05, 0.0, -b),
+        at(0.05, 0.0, b),
+        right,
+        normal,
+        b,
+        blue,
+    );
+    let bar = |m: &mut MeshArrays, a: (f32, f32), b: (f32, f32), w: f32| {
+        flat_bar(
+            m,
+            at(0.056, a.0, a.1),
+            at(0.056, b.0, b.1),
+            right,
+            normal,
+            w,
+            white,
+        );
+    };
+    // The bicycle on the right half: two wheels (white rings) and its frame.
+    for x in [0.0_f32, 0.2] {
+        disc(m, at(0.054, x, -0.15), right, normal, 0.075, 14, white);
+        disc(m, at(0.055, x, -0.15), right, normal, 0.055, 14, blue);
+    }
+    bar(m, (0.0, -0.15), (0.07, -0.06), 0.01);
+    bar(m, (0.07, -0.06), (0.15, -0.06), 0.01);
+    bar(m, (0.15, -0.06), (0.2, -0.15), 0.01);
+    bar(m, (0.0, -0.15), (0.1, -0.15), 0.01);
+    bar(m, (0.1, -0.15), (0.07, -0.06), 0.01);
+    bar(m, (0.15, -0.06), (0.14, 0.0), 0.01);
+    // The handlebar the walker holds.
+    bar(m, (0.12, 0.0), (0.16, 0.0), 0.012);
+    // The walker on the left half: head, body, a striding pair of legs
+    // and the arm reaching to the handlebar.
+    disc(m, at(0.056, -0.12, 0.17), right, normal, 0.035, 12, white);
+    bar(m, (-0.12, 0.13), (-0.11, -0.02), 0.025);
+    bar(m, (-0.11, -0.02), (-0.16, -0.22), 0.018);
+    bar(m, (-0.11, -0.02), (-0.05, -0.22), 0.018);
+    bar(m, (-0.115, 0.09), (0.12, 0.0), 0.014);
 }
 
 /// The model file of a point obstacle kind (spec §14 Phase 15, 15H names;
@@ -628,10 +730,15 @@ pub fn tile_obstacle_meshes_from(
         };
         let on_road = p.road_barrier();
         let at = |x: f32, z: f32| foot(pkg, ground, x, z, on_road);
-        if p.kind == ObstacleKind::NoBikeSign {
-            // Made from the world data (16H Q6), no model file.
+        if p.kind.is_bike_sign() {
+            // Made from the world data (16H Q6, decision 2026-12-17), no
+            // model file.
             let foot = at(p.pos[0], p.pos[1]);
-            no_bike_sign(&mut rest[chunk_of(p.pos)], p, foot);
+            if p.kind == ObstacleKind::DismountSign {
+                dismount_sign(&mut rest[chunk_of(p.pos)], p, foot);
+            } else {
+                no_bike_sign(&mut rest[chunk_of(p.pos)], p, foot);
+            }
             continue;
         }
         let model = match models.iter().find(|(k, _)| *k == p.kind) {
@@ -835,6 +942,45 @@ mod tests {
         let n = (v(tri[1]) - v(tri[0])).cross(v(tri[2]) - v(tri[0]));
         assert!(n.z > 0.0, "front faces the rider: {n}");
     }
+
+    /// Decision 2026-12-17: the dismount sign stands on its foot, a blue
+    /// plate at the top facing the rider, all within the plate's reach.
+    #[test]
+    fn the_dismount_sign_faces_the_rider() {
+        let mut m = MeshArrays::default();
+        let p = PointObstacle {
+            kind: ObstacleKind::DismountSign,
+            flags: 0,
+            pos: [10.0, 20.0],
+            angle: std::f32::consts::FRAC_PI_2,
+            width_m: 0.0,
+            height_m: ocw_world::bike_signs::HEIGHT_M,
+        };
+        dismount_sign(&mut m, &p, 400.0);
+        assert!(!m.indices.is_empty());
+        assert_eq!(m.positions.len(), m.normals.len());
+        assert_eq!(m.positions.len(), m.colors.len());
+        let (lo, hi) = m
+            .positions
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(a, b), q| (a.min(q[1]), b.max(q[1])));
+        assert!(
+            (lo - 400.0).abs() < 1e-3 && (hi - 402.3).abs() < 0.01,
+            "{lo} {hi}"
+        );
+        assert!(
+            m.positions
+                .iter()
+                .all(|q| (q[0] - 10.0).hypot(q[2] - 20.0) < 0.45)
+        );
+        let blue = m
+            .colors
+            .iter()
+            .position(|c| c[2] > 0.3 && c[0] < 0.05)
+            .expect("blue");
+        assert!((m.normals[blue][2] - 1.0).abs() < 1e-5, "faces +z");
+    }
+
     use ocw_world::obstacles::{Obstacles, ROAD_BARRIER, TileObstacles};
     use std::collections::BTreeMap;
 

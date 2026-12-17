@@ -526,6 +526,146 @@ mod tests {
         assert!(g.edges.iter().all(|e| e.osm_way != 7 && e.osm_way != 6));
     }
 
+    /// Decision 2026-12-17 (spec 2.2.1), at the layer the rider saw it:
+    /// the L 613 near Ettlingen (`bicycle=no` in the middle of a through
+    /// road) left a gap in the road. Now the through road is one
+    /// continuous road in the built graph, and the package gets a
+    /// "no bicycles" sign at each end of the closed stretch – and where
+    /// a side road joins it – but none where two closed edges meet; a
+    /// `bicycle=dismount` road gets "dismount" signs, a motorway "no
+    /// bicycles" ones.
+    #[test]
+    fn a_road_closed_for_bikes_stays_in_the_graph_with_signs_at_its_ends() {
+        use ocw_world::obstacles::ObstacleKind;
+        let sec = |id, nodes: &[i64], extra: &[(&str, &str)]| {
+            let mut t = vec![("highway", "secondary")];
+            t.extend_from_slice(extra);
+            way(id, nodes, &t)
+        };
+        let osm = |side_road: bool| OsmData {
+            nodes: grid(),
+            ways: {
+                let mut w = vec![
+                    sec(1, &[5000, 5001, 5002], &[]),
+                    // Closed for bikes, two OSM ways in a row.
+                    sec(2, &[5002, 5003, 5004], &[("bicycle", "no")]),
+                    sec(3, &[5004, 5005, 5006], &[("bicycle", "no")]),
+                    sec(4, &[5006, 5007, 5008, 5009], &[]),
+                    // A dismount stretch going north from the start.
+                    sec(5, &[5000, 6000, 7000], &[("bicycle", "dismount")]),
+                    way(6, &[7000, 8000, 9000], &[]),
+                ];
+                if side_road {
+                    // A side road joining the closed stretch.
+                    w.push(way(7, &[2005, 3005, 4005, 5005], &[]));
+                }
+                w
+            },
+            node_tags: Default::default(),
+        };
+        for side_road in [false, true] {
+            let (g, stats) = build_road_graph(&osm(side_road), &region());
+            assert_eq!(stats.components, 1, "no gap");
+            // One road from 5000 to 5009: every node of it is a vertex of
+            // edges that join up end to end.
+            let along: Vec<&ocw_world::graph::Edge> = g
+                .edges
+                .iter()
+                .filter(|e| (1..=4).contains(&e.osm_way))
+                .collect();
+            let len: f64 = along.iter().map(|e| e.length_m()).sum();
+            assert!((850.0..1000.0).contains(&len), "{len}");
+            assert!(g.edges.iter().any(|e| e.osm_way == 2));
+            assert!(g.edges.iter().any(|e| e.osm_way == 3));
+            let mut deg: HashMap<VertexId, usize> = HashMap::new();
+            for e in &along {
+                *deg.entry(e.from).or_default() += 1;
+                *deg.entry(e.to).or_default() += 1;
+            }
+            assert_eq!(deg.values().filter(|&&d| d == 1).count(), 2, "one chain");
+            // The signs, through the package as the world builder makes
+            // them.
+            let mut pkg = crate::package::build_package(
+                "Fictional Bikes",
+                region().origin(),
+                &g,
+                |_, _| 300.0,
+                1000.0,
+                5,
+                0,
+            );
+            let ways = crate::filter::BikeSignWays::of(&osm(side_road));
+            let closed = crate::obstacles::edges_of_ways(&g, &ways.no);
+            let dismount = crate::obstacles::edges_of_ways(&g, &ways.dismount);
+            let signs = crate::obstacles::set_bike_signs(&mut pkg, &closed, &dismount);
+            let no: Vec<_> = signs
+                .iter()
+                .filter(|p| p.kind == ObstacleKind::NoBikeSign)
+                .collect();
+            let want = if side_road { 4 } else { 2 };
+            assert_eq!(no.len(), want, "side road {side_road}: {no:?}");
+            let stored: usize = pkg
+                .obstacles
+                .as_ref()
+                .unwrap()
+                .tiles
+                .values()
+                .map(|t| t.points.iter().filter(|p| p.kind.is_bike_sign()).count())
+                .sum();
+            assert_eq!(stored, signs.len());
+            // Near the stretch's ends (x of node columns 2 and 6, ~100 m
+            // apart), not at the closed ways' meeting point (column 4).
+            let x = |n: i64| {
+                let (lat, lon) = grid()[&n];
+                region().projection().project(lat, lon)[0] as f32
+            };
+            for p in &no {
+                assert!(
+                    (p.pos[0] - x(5004)).abs() > 20.0,
+                    "no sign where the two closed ways meet: {p:?}"
+                );
+                assert!(
+                    (p.pos[0] - x(5002)).abs() < 20.0
+                        || (p.pos[0] - x(5006)).abs() < 20.0
+                        || (side_road && (p.pos[0] - x(5005)).abs() < 20.0),
+                    "{p:?}"
+                );
+            }
+            // The dismount stretch: one sign where it leaves the through
+            // road, one where it meets way 6.
+            assert_eq!(
+                signs
+                    .iter()
+                    .filter(|p| p.kind == ObstacleKind::DismountSign)
+                    .count(),
+                2
+            );
+        }
+        // A motorway is in the graph now, closed for bikes.
+        let mw = OsmData {
+            nodes: grid(),
+            ways: vec![
+                sec(1, &[5000, 5001, 5002], &[]),
+                way(
+                    2,
+                    &[5002, 5003, 5004],
+                    &[("highway", "motorway"), ("oneway", "yes")],
+                ),
+                sec(3, &[5004, 5005], &[]),
+            ],
+            node_tags: Default::default(),
+        };
+        let (g, stats) = build_road_graph(&mw, &region());
+        assert_eq!(stats.components, 1);
+        assert!(g.edges.iter().any(|e| e.osm_way == 2));
+        let ways = crate::filter::BikeSignWays::of(&mw);
+        assert_eq!(ways.no.iter().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(
+            ocw_world::bike_signs::place(&g, &crate::obstacles::edges_of_ways(&g, &ways.no)).len(),
+            2
+        );
+    }
+
     #[test]
     fn roads_leaving_the_region_are_cut_and_marked() {
         let osm = OsmData {
