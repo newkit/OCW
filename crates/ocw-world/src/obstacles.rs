@@ -120,6 +120,12 @@ pub enum ObstacleKind {
     /// the direction its face looks). Looks only (not solid); older
     /// readers skip the code.
     NoBikeSign = 11,
+    /// A sign "cyclists dismount" at an end of a road tagged
+    /// `bicycle=dismount` (spec 2.2.1, decision 2026-12-17,
+    /// [`crate::bike_signs`]): like [`ObstacleKind::NoBikeSign`] – beside
+    /// the carriageway, facing the rider, looks only; older readers skip
+    /// the code.
+    DismountSign = 12,
     // Lines.
     Fence = 32,
     Wall = 33,
@@ -142,7 +148,7 @@ pub enum ObstacleKind {
 }
 
 impl ObstacleKind {
-    pub const ALL: [ObstacleKind; 22] = [
+    pub const ALL: [ObstacleKind; 23] = [
         Self::Bollard,
         Self::Post,
         Self::Gate,
@@ -154,6 +160,7 @@ impl ObstacleKind {
         Self::PlantedTree,
         Self::StreetLamp,
         Self::NoBikeSign,
+        Self::DismountSign,
         Self::Fence,
         Self::Wall,
         Self::Hedge,
@@ -229,7 +236,13 @@ impl ObstacleKind {
 
     /// Whether riders in wild mode hit it (kerbs are ridden over).
     pub fn solid(self) -> bool {
-        !matches!(self, Self::Kerb | Self::NoBikeSign)
+        !matches!(self, Self::Kerb | Self::NoBikeSign | Self::DismountSign)
+    }
+
+    /// A road sign about bikes ([`crate::bike_signs`]): its stored angle
+    /// keeps the side its face looks to ([`TURNED`]).
+    pub fn is_bike_sign(self) -> bool {
+        matches!(self, Self::NoBikeSign | Self::DismountSign)
     }
 
     /// Radius of a point obstacle (m).
@@ -266,7 +279,11 @@ impl ObstacleKind {
             Self::CycleBarrier => "props/barrier-cycle-staggered",
             Self::StreetLamp => "props/lamp-street-arm-road",
             // Drawn from the world data (`ocw-render::obstacles`), not a file.
-            Self::PlantedTree | Self::Tree | Self::NoBikeSign | Self::ParkedCar => return None,
+            Self::PlantedTree
+            | Self::Tree
+            | Self::NoBikeSign
+            | Self::DismountSign
+            | Self::ParkedCar => return None,
             _ => "props/barrier-post-hexagonal",
         })
     }
@@ -304,7 +321,7 @@ impl ObstacleKind {
             Self::Kerb => 0.12,
             Self::StreetLamp => 6.0,
             Self::ParkedCar => 1.5,
-            Self::NoBikeSign => crate::bike_signs::HEIGHT_M as f64,
+            Self::NoBikeSign | Self::DismountSign => crate::bike_signs::HEIGHT_M as f64,
             _ => 1.0,
         }
     }
@@ -332,6 +349,7 @@ impl ObstacleKind {
             Self::Tree | Self::PlantedTree => "tree",
             Self::StreetLamp => "street lamp",
             Self::NoBikeSign => "no-bicycles sign",
+            Self::DismountSign => "dismount sign",
         }
     }
 }
@@ -481,7 +499,7 @@ pub fn write_obstacles(o: &Obstacles, b: &mut Vec<u8>) {
             b.push(p.kind.code());
             // A sign's face keeps its side (the angle byte is modulo π).
             let full = p.angle.rem_euclid(std::f32::consts::TAU);
-            let turned = p.kind == ObstacleKind::NoBikeSign && full >= std::f32::consts::PI;
+            let turned = p.kind.is_bike_sign() && full >= std::f32::consts::PI;
             b.push((p.flags & !TURNED) | if turned { TURNED } else { 0 });
             b.extend(p.pos[0].to_le_bytes());
             b.extend(p.pos[1].to_le_bytes());
@@ -1505,10 +1523,16 @@ mod tests {
     #[test]
     fn a_signs_facing_survives_the_section() {
         let mut o = Obstacles::new(1000.0);
-        for (i, a) in [-1.6_f32, 1.5, 3.5, 0.2].into_iter().enumerate() {
+        for (i, a) in [-1.6_f32, 1.5, 3.5, 0.2, -2.0, 2.0].into_iter().enumerate() {
             o.add_point(
                 PointObstacle {
-                    kind: ObstacleKind::NoBikeSign,
+                    // The dismount sign (decision 2026-12-17) keeps its
+                    // face the same way.
+                    kind: if i < 4 {
+                        ObstacleKind::NoBikeSign
+                    } else {
+                        ObstacleKind::DismountSign
+                    },
                     flags: 0,
                     pos: [10.0 * i as f32, 5.0],
                     angle: a,
@@ -1531,6 +1555,7 @@ mod tests {
                 q.angle
             );
             assert_eq!(q.flags, 0, "the stored flag is not kept in memory");
+            assert_eq!(p.kind, q.kind);
         }
     }
 

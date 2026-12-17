@@ -206,7 +206,9 @@ impl PatchOneway {
 pub enum BikeAccess {
     /// Closed for bikes (16H Q6): the road stays drawn and rideable, with
     /// a warning sign at each of its ends (before v6.22 it was left out of
-    /// the graph like OSM's `bicycle=no`; such patches now keep the road).
+    /// the graph like OSM's `bicycle=no` then; such patches now keep the
+    /// road, and since 2026-12-17 OSM's `bicycle=no` roads are kept too,
+    /// with the same signs).
     Closed,
 }
 
