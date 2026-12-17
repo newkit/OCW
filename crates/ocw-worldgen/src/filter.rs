@@ -4,23 +4,28 @@ use ocw_world::graph::{Oneway, RoadClass};
 
 use crate::osm::{OsmData, Way};
 
-/// Road class of a rideable way, or `None` if bikes cannot or should not
-/// use it (motorways, private roads, driveways, footpaths without bicycle
-/// access, areas, construction).
+/// Road class of a rideable way, or `None` if it is not a road a bike can
+/// be on (footpaths without bicycle access, driveways and parking aisles,
+/// areas, construction, anything not a road).
+///
+/// Every road is in the world and rideable (spec 2.2.1, decision
+/// 2026-12-17: "Include all the roads into the map. the ones with
+/// bicycle=no get a sign post indicating that but are still rideable";
+/// widened the same day: "yes, all roads should end up as ridable in
+/// ocw"): `bicycle=no|dismount|use_sidepath`, motorways and their links,
+/// `access=no|private` – like any road of their class. The roads closed
+/// for bikes get "no bicycles" sign posts at their ends, the
+/// `bicycle=dismount` ones "dismount" sign posts ([`bike_sign`]).
 pub fn rideable(way: &Way) -> Option<RoadClass> {
     let bike = way.tag("bicycle");
     let bike_allowed = matches!(bike, Some("yes" | "designated" | "permissive"));
-    if matches!(bike, Some("no" | "dismount" | "use_sidepath")) {
-        return None;
-    }
     if way.tag("area") == Some("yes") {
         return None;
     }
-    if matches!(way.tag("access"), Some("no" | "private")) && !bike_allowed {
-        return None;
-    }
     let class = match way.tag("highway")? {
-        "trunk" | "trunk_link" => RoadClass::Trunk,
+        // Motorways ride as the widest class there is (no class of their
+        // own: the graph's classes are stored in packages).
+        "motorway" | "motorway_link" | "trunk" | "trunk_link" => RoadClass::Trunk,
         "primary" | "primary_link" => RoadClass::Primary,
         "secondary" | "secondary_link" => RoadClass::Secondary,
         "tertiary" | "tertiary_link" => RoadClass::Tertiary,
@@ -45,6 +50,63 @@ pub fn rideable(way: &Way) -> Option<RoadClass> {
         _ => return None,
     };
     Some(class)
+}
+
+/// The sign posts a rideable road gets at the ends of its stretch (spec
+/// 2.2.1, decision 2026-12-17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BikeSign {
+    /// "No bicycles": bikes are not allowed – `bicycle=no`; a motorway
+    /// (or its link) or a `motorroad=yes` road; `access=no|private` or
+    /// `vehicle=no` – each unless the way opens it for bikes
+    /// (`bicycle=yes|designated|permissive`).
+    NoBicycles,
+    /// "Dismount": `bicycle=dismount`.
+    Dismount,
+}
+
+/// The sign posts of a way: `None` for a way bikes may use (or one that is
+/// not rideable at all). `use_sidepath` gets none.
+pub fn bike_sign(way: &Way) -> Option<BikeSign> {
+    rideable(way)?;
+    let bike = way.tag("bicycle");
+    if matches!(bike, Some("yes" | "designated" | "permissive")) {
+        return None;
+    }
+    match bike {
+        Some("no") => return Some(BikeSign::NoBicycles),
+        Some("dismount") => return Some(BikeSign::Dismount),
+        _ => {}
+    }
+    let closed = matches!(way.tag("highway"), Some("motorway" | "motorway_link"))
+        || way.tag("motorroad") == Some("yes")
+        || matches!(way.tag("access"), Some("no" | "private"))
+        || way.tag("vehicle") == Some("no");
+    closed.then_some(BikeSign::NoBicycles)
+}
+
+/// The OSM ids of the rideable ways of `osm` with sign posts
+/// ([`bike_sign`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BikeSignWays {
+    /// Closed for bikes: "no bicycles".
+    pub no: std::collections::BTreeSet<i64>,
+    /// `bicycle=dismount`: "dismount".
+    pub dismount: std::collections::BTreeSet<i64>,
+}
+
+impl BikeSignWays {
+    pub fn of(osm: &OsmData) -> Self {
+        let mut out = Self::default();
+        for w in &osm.ways {
+            match bike_sign(w) {
+                Some(BikeSign::NoBicycles) => out.no.insert(w.id),
+                Some(BikeSign::Dismount) => out.dismount.insert(w.id),
+                None => false,
+            };
+        }
+        out
+    }
 }
 
 /// One-way restriction for bicycles: `oneway=yes|true|1|-1`, roundabouts
@@ -210,7 +272,6 @@ mod tests {
 
     #[test]
     fn excluded_ways() {
-        assert_eq!(rideable(&way(&[("highway", "motorway")])), None);
         assert_eq!(
             rideable(&way(&[("highway", "service"), ("service", "driveway")])),
             None
@@ -220,14 +281,6 @@ mod tests {
                 ("highway", "service"),
                 ("service", "parking_aisle")
             ])),
-            None
-        );
-        assert_eq!(
-            rideable(&way(&[("highway", "residential"), ("access", "private")])),
-            None
-        );
-        assert_eq!(
-            rideable(&way(&[("highway", "primary"), ("bicycle", "no")])),
             None
         );
         assert_eq!(rideable(&way(&[("highway", "footway")])), None);
@@ -252,6 +305,81 @@ mod tests {
             ocw_world::Surface::Asphalt
         );
         assert_eq!(rideable(&way(&[("highway", "pedestrian")])), None);
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): every road is rideable like any
+    /// road of its class; the ones closed for bikes get "no bicycles"
+    /// signs, `bicycle=dismount` ones "dismount" signs, `use_sidepath`
+    /// none.
+    #[test]
+    fn all_roads_are_rideable_with_their_signs() {
+        let sec = |extra: &[(&str, &str)]| {
+            let mut t = vec![("highway", "secondary")];
+            t.extend_from_slice(extra);
+            way(&t)
+        };
+        for v in ["no", "dismount", "use_sidepath"] {
+            assert_eq!(
+                rideable(&sec(&[("bicycle", v)])),
+                Some(RoadClass::Secondary),
+                "bicycle={v}"
+            );
+        }
+        for v in ["no", "private"] {
+            assert_eq!(
+                rideable(&way(&[("highway", "residential"), ("access", v)])),
+                Some(RoadClass::Residential),
+                "access={v}"
+            );
+        }
+        for h in ["motorway", "motorway_link"] {
+            assert_eq!(rideable(&way(&[("highway", h)])), Some(RoadClass::Trunk));
+        }
+        let no = Some(BikeSign::NoBicycles);
+        assert_eq!(bike_sign(&sec(&[("bicycle", "no")])), no);
+        assert_eq!(
+            bike_sign(&sec(&[("bicycle", "dismount")])),
+            Some(BikeSign::Dismount)
+        );
+        assert_eq!(bike_sign(&sec(&[("bicycle", "use_sidepath")])), None);
+        assert_eq!(bike_sign(&sec(&[])), None);
+        assert_eq!(bike_sign(&way(&[("highway", "motorway")])), no);
+        assert_eq!(bike_sign(&way(&[("highway", "motorway_link")])), no);
+        assert_eq!(
+            bike_sign(&way(&[("highway", "trunk"), ("motorroad", "yes")])),
+            no
+        );
+        assert_eq!(bike_sign(&way(&[("highway", "trunk")])), None);
+        assert_eq!(bike_sign(&sec(&[("access", "private")])), no);
+        assert_eq!(bike_sign(&sec(&[("access", "no")])), no);
+        assert_eq!(bike_sign(&sec(&[("vehicle", "no")])), no);
+        // Opened for bikes: no sign.
+        assert_eq!(
+            bike_sign(&sec(&[("access", "no"), ("bicycle", "yes")])),
+            None
+        );
+        assert_eq!(
+            bike_sign(&way(&[("highway", "motorway"), ("bicycle", "yes")])),
+            None
+        );
+        // Not rideable for other reasons: no sign either.
+        assert_eq!(
+            bike_sign(&way(&[("highway", "footway"), ("bicycle", "no")])),
+            None
+        );
+        let mut a = sec(&[("bicycle", "no")]);
+        a.id = 1;
+        let mut b = sec(&[]);
+        b.id = 2;
+        let mut c = sec(&[("bicycle", "dismount")]);
+        c.id = 3;
+        let osm = OsmData {
+            ways: vec![a, b, c],
+            ..Default::default()
+        };
+        let w = BikeSignWays::of(&osm);
+        assert_eq!(w.no.into_iter().collect::<Vec<_>>(), [1]);
+        assert_eq!(w.dismount.into_iter().collect::<Vec<_>>(), [3]);
     }
 
     #[test]
@@ -334,7 +462,7 @@ mod tests {
         );
         add(2, &[("highway", "residential"), ("surface", "asphalt")]);
         add(3, &[("highway", "track"), ("surface", "dirt")]);
-        add(4, &[("highway", "motorway"), ("surface", "dirt")]);
+        add(4, &[("highway", "footway"), ("surface", "dirt")]);
         add(5, &[("highway", "track")]);
         let m = way_surfaces(&osm);
         // Only rideable ways that differ from their category's default.

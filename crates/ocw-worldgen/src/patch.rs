@@ -179,36 +179,17 @@ impl Patching {
         apply_height_points(&self.plan, graph, proj, &mut self.report)
     }
 
+    /// The edges of `graph` the plan closed for bikes (16H Q6): they get
+    /// warning signs at their ends, like OSM's `bicycle=no` roads
+    /// ([`crate::obstacles::set_bike_signs`]).
+    pub fn closed_edges(&self, graph: &RoadGraph) -> Vec<usize> {
+        ocw_world::patch::closed_edges(&self.plan, graph)
+    }
+
     /// The warning signs at the ends of the roads the plan closed for
     /// bikes (16H Q6), on the package's final graph.
     pub fn bike_signs(&self, graph: &RoadGraph) -> Vec<ocw_world::obstacles::PointObstacle> {
-        let closed = ocw_world::patch::closed_edges(&self.plan, graph);
-        ocw_world::bike_signs::place(graph, &closed)
-    }
-
-    /// Puts the signs of [`Patching::bike_signs`] into the package's
-    /// obstacles (section `OBST`, made if it has none), replacing any
-    /// there; the signs placed.
-    pub fn add_bike_signs(
-        &self,
-        pkg: &mut ocw_world::WorldPackage,
-    ) -> Vec<ocw_world::obstacles::PointObstacle> {
-        let Some(graph) = pkg.graph.clone() else {
-            return Vec::new();
-        };
-        let signs = self.bike_signs(&graph);
-        let size = pkg.tile_size_m;
-        let had = pkg.obstacles.is_some();
-        let mut o = pkg
-            .obstacles
-            .take()
-            .unwrap_or_else(|| ocw_world::obstacles::Obstacles::new(size));
-        o.take_points(ocw_world::obstacles::ObstacleKind::NoBikeSign);
-        for p in &signs {
-            o.add_point(*p, size);
-        }
-        pkg.obstacles = (had || !signs.is_empty()).then_some(o);
-        signs
+        ocw_world::bike_signs::place(graph, &self.closed_edges(graph))
     }
 
     /// The surface an edge target asked for (way targets changed the OSM
