@@ -2206,6 +2206,7 @@ mod tests {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: i64::from(from) + 1,
             profile,
         }

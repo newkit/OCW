@@ -171,6 +171,7 @@ mod tests {
             tunnel: false,
             dead_end_m: None,
             oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
             boundary: false,
             osm_way: id as i64,
             profile: vec![],

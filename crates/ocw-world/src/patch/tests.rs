@@ -238,6 +238,7 @@ fn edge(id: u64, way: i64, from: u32, to: u32, pts: Vec<[f64; 2]>, height: f64) 
         dead_end_m: None,
         boundary: false,
         oneway: Oneway::No,
+        bike: Default::default(),
         osm_way: way,
         profile: Vec::new(),
     };

@@ -80,6 +80,7 @@ pub fn package(edge_m: f64, first_id: u64) -> WorldPackage {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: 900 + i as i64,
                 profile: (0..=(len / 5.0).ceil() as usize)
                     .map(|k| 400.0 + 0.01 * (w[0] + k as f64 * 5.0))

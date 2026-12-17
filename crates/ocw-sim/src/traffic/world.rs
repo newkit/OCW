@@ -370,6 +370,7 @@ pub fn route_network(route: &ocw_world::Route) -> RoadNetwork {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 0,
             profile,
         }

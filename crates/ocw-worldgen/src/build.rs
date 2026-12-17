@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use ocw_world::graph::{Edge, EdgeId, RoadGraph, VertexId};
+use ocw_world::graph::{BikeAccess, Edge, EdgeId, RoadGraph, VertexId};
 use ocw_world::region::{PackageRegion, in_ring};
 
 use crate::filter::{rideable, width_m};
@@ -376,6 +376,11 @@ pub fn raw_graph(osm: &OsmData, region: &Region) -> (RoadGraph, BuildStats) {
                         dead_end_m: None,
                         boundary,
                         oneway: crate::filter::oneway(w),
+                        bike: match crate::filter::bike_sign(w) {
+                            Some(crate::filter::BikeSign::NoBicycles) => BikeAccess::NoBicycles,
+                            Some(crate::filter::BikeSign::Dismount) => BikeAccess::Dismount,
+                            None => BikeAccess::Open,
+                        },
                         osm_way: w.id,
                         profile: Vec::new(),
                     });

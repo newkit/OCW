@@ -641,6 +641,7 @@ pub mod fixture {
             dead_end_m: None,
             boundary: true,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 1,
             profile: Vec::new(),
         };

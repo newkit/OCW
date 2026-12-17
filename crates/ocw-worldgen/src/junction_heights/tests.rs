@@ -40,6 +40,7 @@ fn road(
         dead_end_m: None,
         boundary: false,
         oneway: Oneway::No,
+        bike: Default::default(),
         osm_way: k as i64 + 1,
         profile: (0..=n)
             .map(|i| h((i as f64 * PROFILE_STEP_M).min(len)))

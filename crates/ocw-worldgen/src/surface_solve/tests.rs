@@ -180,6 +180,7 @@ fn line(len: f64, class: RoadClass, h: impl Fn(f64) -> f64) -> RoadGraph {
         dead_end_m: None,
         boundary: false,
         oneway: Oneway::No,
+        bike: Default::default(),
         osm_way: 1,
         profile: (0..=n)
             .map(|k| h((k as f64 * PROFILE_STEP_M).min(len)))
@@ -242,6 +243,7 @@ fn snapped_end_takes_the_roads_height() {
         dead_end_m: None,
         boundary: false,
         oneway: Oneway::No,
+        bike: Default::default(),
         osm_way: 2,
         profile: (0..=n).map(|k| 55.0 - 0.1 * k as f64).collect(),
     });

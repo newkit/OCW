@@ -82,6 +82,7 @@ fn icod_graph() -> RoadGraph {
                     dead_end_m: None,
                     boundary: false,
                     oneway,
+                    bike: Default::default(),
                     osm_way: i as i64,
                     profile: Vec::new(),
                 });

@@ -62,6 +62,7 @@ impl Draw {
             dead_end_m: None,
             boundary: false,
             oneway: if oneway { Oneway::Forward } else { Oneway::No },
+            bike: Default::default(),
             osm_way: way,
             profile: Vec::new(),
         });

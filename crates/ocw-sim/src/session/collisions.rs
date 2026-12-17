@@ -1606,6 +1606,7 @@ mod world_tests {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 1,
             profile: Vec::new(),
         };
@@ -1968,6 +1969,7 @@ mod world_tests {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: 7,
                 profile: vec![y; 41],
             }],

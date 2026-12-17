@@ -49,6 +49,7 @@ fn edge(
         dead_end_m: None,
         boundary: false,
         oneway: Oneway::No,
+        bike: Default::default(),
         osm_way: id as i64,
         profile: vec![y; n],
     }

@@ -2932,6 +2932,7 @@ pub(crate) mod tests {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: 70,
                 profile: (0..=(len / 5.0).ceil() as usize)
                     .map(|i| f64::from(400.0f32 + i as f32 * 0.1))

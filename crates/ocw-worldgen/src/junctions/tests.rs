@@ -1344,6 +1344,7 @@ fn graph_of(text: &str) -> RoadGraph {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: i as i64 + 1,
             profile: f[5].split(',').map(|x| x.parse().unwrap()).collect(),
         });

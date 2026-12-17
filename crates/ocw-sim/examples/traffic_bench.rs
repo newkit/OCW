@@ -168,6 +168,7 @@ fn edge(i: usize, a: u32, b: u32, pts: Vec<[f64; 2]>, class: RoadClass) -> Edge 
         dead_end_m: None,
         boundary: false,
         oneway: Oneway::No,
+        bike: Default::default(),
         osm_way: i as i64,
         profile: Vec::new(),
     }

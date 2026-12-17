@@ -74,7 +74,7 @@ use crate::buildings::{
 };
 use crate::forest::{FOREST_TAG, read_forest, write_forest};
 use crate::geo::{PROJECTION_TAG, Projection, read_projection, write_projection};
-use crate::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+use crate::graph::{BikeAccess, Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
 use crate::graph_route::{GraphRoute, RouteStep};
 use crate::junction::section::{
     JUNCTIONS_TAG, JunctionData, MINI_ROUNDABOUTS_TAG, STRIP_EDGES_TAG, read_junctions,
@@ -2998,6 +2998,11 @@ const FLAG_TUNNEL: u8 = 2;
 const FLAG_BOUNDARY: u8 = 4;
 const FLAG_DEAD_END: u8 = 8;
 const FLAG_NAME: u8 = 16;
+/// Closed for bikes, "no bicycles" (spec 2.2.1; added 2026-12-17 – older
+/// readers ignore the bit and ride it as open).
+const FLAG_NO_BIKES: u8 = 32;
+/// Closed for bikes, "dismount".
+const FLAG_DISMOUNT: u8 = 64;
 
 /// Writes the graph section payload:
 ///
@@ -3008,7 +3013,8 @@ const FLAG_NAME: u8 = 16;
 /// edge count: u32, then per edge:
 ///   stable id: u64   from, to: u32 u32   class: u8
 ///   oneway: u8 (0 no, 1 forward, 2 backward)
-///   flags: u8 (1 bridge, 2 tunnel, 4 boundary, 8 dead end, 16 name)
+///   flags: u8 (1 bridge, 2 tunnel, 4 boundary, 8 dead end, 16 name,
+///              32 no bicycles, 64 dismount)
 ///   width: f32   [dead-end distance: f64]   OSM way: i64
 ///   [name: u16 length + UTF-8]
 ///   point count: u32, points: [f64; 2]   profile count: u32, heights: f32
@@ -3070,6 +3076,8 @@ pub fn write_graph_with(
             (e.boundary, FLAG_BOUNDARY),
             (e.dead_end_m.is_some(), FLAG_DEAD_END),
             (name.is_some(), FLAG_NAME),
+            (e.bike == BikeAccess::NoBicycles, FLAG_NO_BIKES),
+            (e.bike == BikeAccess::Dismount, FLAG_DISMOUNT),
         ] {
             if on {
                 flags |= flag;
@@ -3173,6 +3181,13 @@ pub fn read_graph(bytes: &[u8]) -> Result<RoadGraph, String> {
             dead_end_m,
             boundary: flags & FLAG_BOUNDARY != 0,
             oneway,
+            bike: if flags & FLAG_NO_BIKES != 0 {
+                BikeAccess::NoBicycles
+            } else if flags & FLAG_DISMOUNT != 0 {
+                BikeAccess::Dismount
+            } else {
+                BikeAccess::Open
+            },
             osm_way,
             profile,
         });
@@ -3692,6 +3707,7 @@ mod tests {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 42,
             profile: vec![450.5, 451.25, 452.0],
         };
@@ -3704,6 +3720,7 @@ mod tests {
                     class: RoadClass::Primary,
                     bridge: true,
                     oneway: Oneway::Backward,
+                    bike: crate::graph::BikeAccess::NoBicycles,
                     ..edge(7, 1, 2)
                 },
                 Edge {
@@ -3713,6 +3730,7 @@ mod tests {
                     oneway: Oneway::Forward,
                     name: Some("Größe".into()),
                     profile: Vec::new(),
+                    bike: crate::graph::BikeAccess::Dismount,
                     ..edge(8, 2, 0)
                 },
             ],

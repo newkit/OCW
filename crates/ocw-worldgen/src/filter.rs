@@ -5,8 +5,8 @@ use ocw_world::graph::{Oneway, RoadClass};
 use crate::osm::{OsmData, Way};
 
 /// Road class of a rideable way, or `None` if it is not a road a bike can
-/// be on (footpaths without bicycle access, driveways and parking aisles,
-/// areas, construction, anything not a road).
+/// be on (sidewalks, crossings, steps, driveways and parking aisles,
+/// areas, indoor ways, construction, anything not a road).
 ///
 /// Every road is in the world and rideable (spec 2.2.1, decision
 /// 2026-12-17: "Include all the roads into the map. the ones with
@@ -16,6 +16,19 @@ use crate::osm::{OsmData, Way};
 /// `access=no|private` – like any road of their class. The roads closed
 /// for bikes get "no bicycles" sign posts at their ends, the
 /// `bicycle=dismount` ones "dismount" sign posts ([`bike_sign`]).
+///
+/// Paths, bridleways, footways and hiking paths are rideable too (spec
+/// 2.2.1, decision 2026-12-17: "take highway=path and bridleway,
+/// footpath, as well as hiking paths. do not signpost them as no bikes
+/// allowed, even if they carry such a flag. do not include the sidewalks
+/// or driveways"): `highway=path|footway|bridleway` whatever their
+/// `bicycle`, `foot` or `access` tags (hiking paths with `sac_scale` or
+/// `trail_visibility` included) ride as [`RoadClass::Path`], pedestrian
+/// streets as town streets ([`RoadClass::Residential`]). The sidewalk
+/// network stays out ([`sidewalk_network`]: sidewalks, crossings, traffic
+/// islands, access aisles) unless the way is opened for bikes – a
+/// shared foot and cycle way along a road and its crossings, rideable as
+/// before; so do steps, indoor ways and areas.
 pub fn rideable(way: &Way) -> Option<RoadClass> {
     let bike = way.tag("bicycle");
     let bike_allowed = matches!(bike, Some("yes" | "designated" | "permissive"));
@@ -43,13 +56,51 @@ pub fn rideable(way: &Way) -> Option<RoadClass> {
         }
         "track" => RoadClass::Track,
         "cycleway" => RoadClass::Cycleway,
-        // Pedestrian streets open to bikes are paved town streets as wide
-        // as residential ones (Freiburg's old town), not gravel paths.
-        "pedestrian" if bike_allowed => RoadClass::Residential,
-        "path" | "footway" | "bridleway" if bike_allowed => RoadClass::Path,
+        "pedestrian" | "path" | "footway" | "bridleway" => {
+            if (sidewalk_network(way) && !bike_allowed) || indoor(way) {
+                return None;
+            }
+            if way.tag("highway") == Some("pedestrian") {
+                // Pedestrian streets are paved town streets as wide as
+                // residential ones (Freiburg's old town), not gravel paths.
+                RoadClass::Residential
+            } else {
+                RoadClass::Path
+            }
+        }
         _ => return None,
     };
     Some(class)
+}
+
+/// Whether a way of foot traffic is part of the sidewalk network along
+/// and across the roads: `footway=` (or `path=`) `sidewalk`, `crossing`,
+/// `traffic_island` or `access_aisle` (spec 2.2.1: "do not include the
+/// sidewalks"; a crossing joins two sidewalks).
+pub fn sidewalk_network(way: &Way) -> bool {
+    ["footway", "path"].iter().any(|k| {
+        matches!(
+            way.tag(k),
+            Some("sidewalk" | "crossing" | "traffic_island" | "access_aisle")
+        )
+    })
+}
+
+/// Whether a way lies inside a building (`indoor=yes|corridor|room|area`).
+fn indoor(way: &Way) -> bool {
+    matches!(
+        way.tag("indoor"),
+        Some("yes" | "corridor" | "room" | "area")
+    )
+}
+
+/// Whether a way is a path, bridleway, footway or pedestrian street: never
+/// signposted for bikes (spec 2.2.1, decision 2026-12-17).
+pub fn is_foot_way(way: &Way) -> bool {
+    matches!(
+        way.tag("highway"),
+        Some("path" | "footway" | "bridleway" | "pedestrian")
+    )
 }
 
 /// The sign posts a rideable road gets at the ends of its stretch (spec
@@ -67,8 +118,13 @@ pub enum BikeSign {
 
 /// The sign posts of a way: `None` for a way bikes may use (or one that is
 /// not rideable at all). `use_sidepath` gets none.
+/// Paths, bridleways, footways and pedestrian streets get none, whatever
+/// their `bicycle` or `access` tags ([`is_foot_way`]).
 pub fn bike_sign(way: &Way) -> Option<BikeSign> {
     rideable(way)?;
+    if is_foot_way(way) {
+        return None;
+    }
     let bike = way.tag("bicycle");
     if matches!(bike, Some("yes" | "designated" | "permissive")) {
         return None;
@@ -209,7 +265,11 @@ mod tests {
         track.id = 4;
         let mut plain = way(&[("highway", "residential")]);
         plain.id = 5;
-        let mut footway = way(&[("highway", "footway"), ("smoothness", "good")]);
+        let mut footway = way(&[
+            ("highway", "footway"),
+            ("footway", "sidewalk"),
+            ("smoothness", "good"),
+        ]);
         footway.id = 6;
         let osm = OsmData {
             ways: vec![bad, track, plain, footway],
@@ -230,7 +290,11 @@ mod tests {
         dark.id = 8;
         let mut untagged = way(&[("highway", "residential")]);
         untagged.id = 9;
-        let mut footway = way(&[("highway", "footway"), ("lit", "yes")]);
+        let mut footway = way(&[
+            ("highway", "footway"),
+            ("footway", "sidewalk"),
+            ("lit", "yes"),
+        ]);
         footway.id = 10;
         let osm = OsmData {
             ways: vec![lit, dark, untagged, footway],
@@ -283,7 +347,6 @@ mod tests {
             ])),
             None
         );
-        assert_eq!(rideable(&way(&[("highway", "footway")])), None);
         assert_eq!(
             rideable(&way(&[("highway", "pedestrian"), ("area", "yes")])),
             None
@@ -304,7 +367,126 @@ mod tests {
             ocw_world::Surface::of_class(RoadClass::Residential),
             ocw_world::Surface::Asphalt
         );
-        assert_eq!(rideable(&way(&[("highway", "pedestrian")])), None);
+        // Since 2026-12-17 without bicycle tags too.
+        assert_eq!(
+            rideable(&way(&[("highway", "pedestrian")])),
+            Some(RoadClass::Residential)
+        );
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): paths, bridleways, footways and
+    /// hiking paths are rideable whatever their bicycle, foot or access
+    /// tags, and get no sign posts.
+    #[test]
+    fn paths_footways_bridleways_and_hiking_paths_are_rideable_unsigned() {
+        let cases: &[&[(&str, &str)]] = &[
+            &[("highway", "path")],
+            &[("highway", "footway")],
+            &[("highway", "bridleway")],
+            &[("highway", "path"), ("bicycle", "no")],
+            &[("highway", "footway"), ("bicycle", "no")],
+            &[("highway", "bridleway"), ("bicycle", "no")],
+            &[("highway", "path"), ("bicycle", "dismount")],
+            &[("highway", "footway"), ("access", "no")],
+            &[("highway", "path"), ("access", "private")],
+            &[
+                ("highway", "path"),
+                ("foot", "designated"),
+                ("vehicle", "no"),
+            ],
+            &[("highway", "path"), ("motorroad", "yes")],
+            // Hiking paths.
+            &[("highway", "path"), ("sac_scale", "mountain_hiking")],
+            &[
+                ("highway", "path"),
+                ("sac_scale", "demanding_alpine_hiking"),
+                ("trail_visibility", "bad"),
+                ("bicycle", "no"),
+            ],
+            &[("highway", "footway"), ("sac_scale", "hiking")],
+        ];
+        for tags in cases {
+            let w = way(tags);
+            assert_eq!(rideable(&w), Some(RoadClass::Path), "{tags:?}");
+            assert_eq!(bike_sign(&w), None, "{tags:?}");
+        }
+        for tags in [
+            &[("highway", "pedestrian")][..],
+            &[("highway", "pedestrian"), ("bicycle", "no")],
+            &[("highway", "pedestrian"), ("bicycle", "dismount")],
+        ] {
+            let w = way(tags);
+            assert_eq!(rideable(&w), Some(RoadClass::Residential), "{tags:?}");
+            assert_eq!(bike_sign(&w), None, "{tags:?}");
+        }
+        // No sign posts collected for them either.
+        let mut a = way(&[("highway", "footway"), ("bicycle", "no")]);
+        a.id = 1;
+        let mut b = way(&[("highway", "pedestrian"), ("bicycle", "dismount")]);
+        b.id = 2;
+        let osm = OsmData {
+            ways: vec![a, b],
+            ..Default::default()
+        };
+        assert_eq!(BikeSignWays::of(&osm), BikeSignWays::default());
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): "do not include the sidewalks or
+    /// driveways" – the sidewalk network (sidewalks, crossings, traffic
+    /// islands, access aisles; also on `highway=path`), steps, indoor ways
+    /// and areas stay out; ways of the sidewalk network opened for bikes
+    /// (shared foot and cycle ways) stay rideable as before.
+    #[test]
+    fn sidewalks_crossings_steps_and_indoor_ways_stay_out() {
+        for tags in [
+            &[("highway", "footway"), ("footway", "sidewalk")][..],
+            &[("highway", "footway"), ("footway", "crossing")],
+            &[("highway", "footway"), ("footway", "traffic_island")],
+            &[("highway", "footway"), ("footway", "access_aisle")],
+            &[("highway", "path"), ("footway", "sidewalk")],
+            &[("highway", "path"), ("path", "sidewalk")],
+            &[("highway", "path"), ("footway", "crossing")],
+            &[("highway", "pedestrian"), ("footway", "sidewalk")],
+            &[
+                ("highway", "footway"),
+                ("footway", "sidewalk"),
+                ("bicycle", "no"),
+            ],
+            &[("highway", "steps")],
+            &[("highway", "steps"), ("bicycle", "yes")],
+            &[("highway", "corridor")],
+            &[("highway", "footway"), ("indoor", "yes")],
+            &[("highway", "footway"), ("area", "yes")],
+            &[("highway", "path"), ("area", "yes")],
+            &[("highway", "proposed"), ("proposed", "path")],
+            &[("highway", "construction"), ("construction", "footway")],
+            &[("abandoned:highway", "path")],
+            &[("highway", "service"), ("service", "driveway")],
+            &[("highway", "service"), ("service", "drive-through")],
+            &[("highway", "service"), ("service", "parking_aisle")],
+        ] {
+            assert_eq!(rideable(&way(tags)), None, "{tags:?}");
+            assert_eq!(bike_sign(&way(tags)), None, "{tags:?}");
+        }
+        for tags in [
+            &[
+                ("highway", "footway"),
+                ("footway", "sidewalk"),
+                ("bicycle", "yes"),
+            ][..],
+            &[
+                ("highway", "path"),
+                ("footway", "sidewalk"),
+                ("bicycle", "designated"),
+            ],
+            &[
+                ("highway", "footway"),
+                ("footway", "crossing"),
+                ("bicycle", "yes"),
+            ],
+        ] {
+            assert_eq!(rideable(&way(tags)), Some(RoadClass::Path), "{tags:?}");
+        }
     }
 
     /// Decision 2026-12-17 (spec 2.2.1): every road is rideable like any
@@ -462,7 +644,14 @@ mod tests {
         );
         add(2, &[("highway", "residential"), ("surface", "asphalt")]);
         add(3, &[("highway", "track"), ("surface", "dirt")]);
-        add(4, &[("highway", "footway"), ("surface", "dirt")]);
+        add(
+            4,
+            &[
+                ("highway", "footway"),
+                ("footway", "sidewalk"),
+                ("surface", "dirt"),
+            ],
+        );
         add(5, &[("highway", "track")]);
         let m = way_surfaces(&osm);
         // Only rideable ways that differ from their category's default.

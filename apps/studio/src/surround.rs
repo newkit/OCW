@@ -358,6 +358,7 @@ mod tests {
             dead_end_m: None,
             boundary,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 7,
             profile: vec![],
         }

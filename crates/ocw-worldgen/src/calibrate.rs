@@ -1055,6 +1055,7 @@ mod tests {
             dead_end_m: None,
             boundary: false,
             oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
             osm_way: 1,
             profile: vec![],
         });

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ocw_world::RoadSurface;
-use ocw_world::graph::{PROFILE_STEP_M, RoadGraph};
+use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph};
 use ocw_world::package::{RoadStrip, Tile, TileKey, WorldPackage};
 
 use crate::profile::sample_along;
@@ -18,6 +18,23 @@ pub const BLEND_M: f64 = 60.0;
 /// grid (10 m) interpolates across roads, so it is larger than for the
 /// 5 m test-route grid; the client's road edge faces cover the step.
 pub const ROAD_CLEARANCE_M: f64 = 0.3;
+/// A path's flat strip beside its tread (m): paths, footways, bridleways
+/// and hiking paths (spec 4.3, decision 2026-12-17) conform only their
+/// narrow tread, so the slope they cross stays as it is.
+pub const PATH_SHOULDER_M: f64 = 0.5;
+/// A path's blend into the natural terrain (m).
+pub const PATH_BLEND_M: f64 = 8.0;
+
+/// The flat strip and the blend of a road of `class` (m): roads
+/// [`SHOULDER_M`] and [`BLEND_M`], paths [`PATH_SHOULDER_M`] and
+/// [`PATH_BLEND_M`].
+pub fn conform_m(class: RoadClass) -> (f64, f64) {
+    if class == RoadClass::Path {
+        (PATH_SHOULDER_M, PATH_BLEND_M)
+    } else {
+        (SHOULDER_M, BLEND_M)
+    }
+}
 
 fn smoothstep(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
@@ -155,9 +172,10 @@ impl<'a, F: Fn(f64, f64) -> f64> GraphTerrain<'a, F> {
                     };
                     let c = [a[0] + ab[0] * t, a[1] + ab[1] * t];
                     let d = ((x - c[0]).powi(2) + (z - c[1]).powi(2)).sqrt();
-                    let corridor = e.width_m / 2.0 + SHOULDER_M;
+                    let (shoulder, blend) = conform_m(e.class);
+                    let corridor = e.width_m / 2.0 + shoulder;
                     let cut = e.width_m / 2.0 + self.cut_m;
-                    if d > (corridor + BLEND_M).max(cut) {
+                    if d > (corridor + blend).max(cut) {
                         continue;
                     }
                     let s = self.along[ei as usize][si as usize] + len2.sqrt() * t;
@@ -174,10 +192,10 @@ impl<'a, F: Fn(f64, f64) -> f64> GraphTerrain<'a, F> {
                         ceiling = ceiling.min(road);
                     }
                     // Bridges cut the terrain under them but do not pull it up.
-                    if e.bridge || d > corridor + BLEND_M || self.on_span(ei, s) {
+                    if e.bridge || d > corridor + blend || self.on_span(ei, s) {
                         continue;
                     }
-                    let w = 1.0 - smoothstep(((d - corridor) / BLEND_M).clamp(0.0, 1.0));
+                    let w = 1.0 - smoothstep(((d - corridor) / blend).clamp(0.0, 1.0));
                     if best.is_none_or(|(bw, _)| w > bw) {
                         best = Some((w, road));
                     }
@@ -188,15 +206,16 @@ impl<'a, F: Fn(f64, f64) -> f64> GraphTerrain<'a, F> {
         let mut best_d = f64::INFINITY;
         for &(ei, d, s) in &nearest {
             let e = &self.graph.edges[ei as usize];
-            let corridor = e.width_m / 2.0 + SHOULDER_M;
+            let (shoulder, blend) = conform_m(e.class);
+            let corridor = e.width_m / 2.0 + shoulder;
             let road = e.height_at(s).unwrap_or(base) - ROAD_CLEARANCE_M;
             if d <= e.width_m / 2.0 + self.cut_m {
                 ceiling = ceiling.min(road);
             }
-            if e.bridge || d > corridor + BLEND_M || self.on_span(ei, s) {
+            if e.bridge || d > corridor + blend || self.on_span(ei, s) {
                 continue;
             }
-            let w = 1.0 - smoothstep(((d - corridor) / BLEND_M).clamp(0.0, 1.0));
+            let w = 1.0 - smoothstep(((d - corridor) / blend).clamp(0.0, 1.0));
             if best.is_none_or(|(bw, _)| w > bw + 1e-12 || (w > bw - 1e-12 && d < best_d)) {
                 best = Some((w, road));
                 best_d = d;
@@ -785,7 +804,7 @@ pub fn build_package_on_tiles<F: Fn(f64, f64) -> f64 + Sync>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_world::graph::{Edge, EdgeId, RoadClass, VertexId};
+    use ocw_world::graph::{Edge, EdgeId, VertexId};
 
     /// One straight 600 m road along x at z = 500, climbing 0 → 30 m, over a
     /// flat base at 100 m; plus a bridge across it.
@@ -802,6 +821,7 @@ mod tests {
             tunnel: false,
             dead_end_m: None,
             oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
             boundary: false,
             osm_way: id as i64,
             profile: prof,
@@ -934,6 +954,34 @@ mod tests {
         assert!(mid > 15.0 && mid < 100.0, "{mid}");
     }
 
+    /// Paths, footways, bridleways and hiking paths (decision 2026-12-17,
+    /// spec 4.3) conform only their narrow tread: [`PATH_SHOULDER_M`] flat
+    /// and an [`PATH_BLEND_M`] blend, where a road pulls the terrain over
+    /// [`SHOULDER_M`] + [`BLEND_M`] – so a hiking path across a mountain
+    /// leaves the slope beside it as it is.
+    #[test]
+    fn a_path_conforms_only_its_narrow_tread() {
+        let mut g = graph();
+        g.edges.truncate(1);
+        let mut p = g.clone();
+        p.edges[0].class = RoadClass::Path;
+        p.edges[0].width_m = 1.8;
+        let road = GraphTerrain::new(&g, |_, _| 100.0, 0.5);
+        let path = GraphTerrain::new(&p, |_, _| 100.0, 0.5);
+        for h in [road.height(500.0, 500.0), path.height(500.0, 500.0)] {
+            assert!((h - (15.0 - ROAD_CLEARANCE_M)).abs() < 1e-6, "{h}");
+        }
+        // Just beside the tread: still at the path's level.
+        assert!((path.height(500.0, 500.0 + 0.9 + PATH_SHOULDER_M) - 14.7).abs() < 1e-6);
+        // Past the short blend the natural terrain, where the road's
+        // blend still pulls it far down.
+        let past = 0.9 + PATH_SHOULDER_M + PATH_BLEND_M + 0.5;
+        assert_eq!(path.height(500.0, 500.0 + past), 100.0);
+        assert!(road.height(500.0, 500.0 + past) < 50.0);
+        assert_eq!(conform_m(RoadClass::Track), (SHOULDER_M, BLEND_M));
+        assert_eq!(conform_m(RoadClass::Path), (PATH_SHOULDER_M, PATH_BLEND_M));
+    }
+
     /// Regression (spec §4.8.3, lint 2026-11-13: a third of Liechtenstein's
     /// roads floated > 0.8 m): a 10 % road with a node every 10 m. The
     /// segment behind the one under a point reaches it at their shared node,
@@ -1000,6 +1048,7 @@ mod tests {
             tunnel: false,
             dead_end_m: None,
             oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
             boundary: false,
             osm_way: 1,
             // Flat road at 300 m.
@@ -1055,6 +1104,7 @@ mod tests {
             tunnel: false,
             dead_end_m: None,
             oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
             boundary: false,
             osm_way: 1,
             profile: vec![],
@@ -1210,6 +1260,7 @@ mod tests {
             tunnel: false,
             dead_end_m: None,
             oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
             boundary: false,
             osm_way: i64::from(id),
             profile: vec![2.0; 21],

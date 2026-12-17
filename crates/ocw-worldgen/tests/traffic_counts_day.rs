@@ -38,6 +38,7 @@ fn fixture_road() -> (RoadGraph, TrafficData, WayNames) {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 100 + i as i64,
             profile: Vec::new(),
         });

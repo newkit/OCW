@@ -192,6 +192,7 @@ mod tests {
             tunnel: false,
             dead_end_m: dead.then_some(100.0),
             oneway: ocw_world::graph::Oneway::No,
+            bike: Default::default(),
             boundary,
             osm_way: 1,
             profile: Vec::new(),
