@@ -4,6 +4,10 @@
 #
 #   scripts/remote.sh leela run scripts/build-andorra.sh
 #
+# (The single package, kept while packages are supported. The streamed grid
+# world of the region is built by the region driver: scripts/two-pass-build.sh
+# scripts/two-pass/andorra.conf, spec 4.7 *One build driver*.)
+#
 # Writes into data/andorra/ (git-ignored):
 #   andorra.ocwpkg (+ .manifest.json, andorra.recipe.toml: the build recipe,
 #                  spec 16H Q17, scripts/world-recipe.sh)  the whole country,

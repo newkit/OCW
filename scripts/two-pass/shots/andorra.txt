@@ -1,0 +1,7 @@
+# Andorra's grid (scripts/two-pass/andorra.conf):
+#   scripts/grid-world-shots.sh ocw-two-pass/andorra-2pass/site 47893 --list scripts/two-pass/shots/andorra.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:ad-envalira:14:bea:--route Andorra+la+Vella+-+Port+d'Envalira --power 300
+shot:ad-arcalis:14:dee:--route Ordino+-+Arcalís --power 280
+shot:ad-gallina:14:ada:--route Sant+Julià+de+Lòria+-+Coll+de+la+Gallina --power 260
+video:ad-coll-ordino-ride:12:cy:--route Ordino+-+Coll+d'Ordino --power 400

@@ -1,0 +1,6 @@
+# Liechtenstein's grid (scripts/two-pass/liechtenstein.conf):
+#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-2pass/site 47892 --list scripts/two-pass/shots/liechtenstein.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:li-vaduz-malbun:14:ada:--route Vaduz+-+Malbun --power 300
+shot:li-free-ride:14:dee:--free-ride --power 250
+video:li-vaduz-malbun-ride:12:cy:--route Vaduz+-+Malbun --power 400
