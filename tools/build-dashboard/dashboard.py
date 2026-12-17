@@ -58,7 +58,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.19.0"
+VERSION = "1.19.1"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1130,7 +1130,7 @@ def held_flock_slots(slot_lines: list, locks: dict, procs: list, repo_path, home
     for s in slot_lines:
         if not locks.get(s["inode"], {}).get("held"):
             continue
-        holder = None
+        holder = stale = None
         for pid in s["pids"]:
             if pid in waiter_pids or pid not in by_pid:
                 continue
@@ -1139,7 +1139,11 @@ def held_flock_slots(slot_lines: list, locks: dict, procs: list, repo_path, home
                       or _label_from_args(p["args"], repo_path, home))
             if holder:
                 break
-        held[s["slot"]] = holder
+            if stale is None:
+                stale = "stale holder: " + (p["args"].split() or ["?"])[0].rsplit("/", 1)[-1]
+        # A process that holds the lock but is no remote.sh job (a daemon that
+        # inherited the fd; remote.sh closes it for jobs since v11.2 slot fix).
+        held[s["slot"]] = holder or stale
     return held
 
 
