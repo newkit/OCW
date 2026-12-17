@@ -907,6 +907,22 @@ EOS
   [ "$fail" = 0 ]
 ) || fail=1
 
+# A daemon a job starts must not keep the slot: the lock fd is closed for the
+# job (`{ CMD } 9>&-` in remote.sh), so the slot is free when the job's shell ends.
+if command -v flock >/dev/null; then
+  grep -q '} 9>&-"' scripts/remote.sh && echo "ok   slot: remote.sh runs the job with the lock fd closed" ||
+    { echo "FAIL slot: remote.sh does not close fd 9 for the job"; fail=1; }
+  take=$(awk '/^read -r -d .. slot_take_flock/ { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh | tr '\n' ' ')
+  sl=$(mktemp -d)
+  take=${take//\/tmp\/ocw-build-slot-/$sl/s-}
+  bash -c "$take ocw_take 1 && { sleep 300 &
+disown; } 9>&-" >/dev/null 2>&1
+  if flock -n "$sl/s-1.lock" true; then echo "ok   slot: free after the job ended, though its daemon lives on"
+  else echo "FAIL slot: a daemon kept the slot lock"; fail=1; fi
+  pkill -f 'sleep 300' -P 1 2>/dev/null || true
+  rm -rf "$sl"
+fi
+
 python3 scripts/test_build_profile.py >/dev/null 2>&1 && echo "ok   build_profile.py unit tests" ||
   { echo "FAIL build_profile.py unit tests (python3 scripts/test_build_profile.py)"; fail=1; }
 python3 scripts/test_web_scripts.py >/dev/null 2>&1 && echo "ok   web-serve.py, web_browser.py, test-web-readme.py unit tests" ||
