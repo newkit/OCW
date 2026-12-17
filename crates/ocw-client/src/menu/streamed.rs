@@ -251,9 +251,9 @@ mod tests {
         assert_eq!(r[0].value.as_deref(), Some("11000 km2, 2.0 GB, cached"));
         assert_eq!(
             r[0].confirm,
-            Some(Activate::Ask(format!(
-                "world.open \"https://h.invalid/worlds/grid/v1/root.json#32N\""
-            )))
+            Some(Activate::Ask(
+                "world.open \"https://h.invalid/worlds/grid/v1/root.json#32N\"".into()
+            ))
         );
         assert!(r[1].value.as_deref().unwrap().ends_with(" - riding"));
         assert!(s.lists(&island.spec) && !s.lists("liechtenstein@14"));
