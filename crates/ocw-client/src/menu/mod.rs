@@ -101,6 +101,11 @@ pub fn hint(page: Page, list_pages: usize, depth: usize) -> String {
         Page::Sub(p) if regions::is_regions_page(p) => {
             return format!("↑/↓ move   ←/→ change   Enter/A select   Esc/B {back}");
         }
+        // World → Change world: Tab / Y give the globe beside it the keys
+        // to pick a start point (spec 3.2.1 *Start point on the globe*).
+        Page::Sub(pages::Page::Worlds) => {
+            return format!("↑↓ move  Enter/A select  Tab/Y globe: pick a start  Esc/B {back}");
+        }
         Page::Sub(p) if p.is_weather_page() => {
             // One line at 16:9 (the generic hint is longer).
             return format!("↑/↓ move   ←/→ change   Enter/A select   Esc/B {back}");

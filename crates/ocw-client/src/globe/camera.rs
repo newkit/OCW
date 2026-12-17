@@ -13,8 +13,10 @@ use super::geo::{EARTH_RADIUS_KM, add, dot, lat_lon, normalize, scale, slerp, su
 
 /// The vertical field of view.
 pub const FOV_Y_DEG: f64 = 40.0;
-/// The closest the camera comes (a district fills the view).
-pub const MIN_ALTITUDE_KM: f64 = 12.0;
+/// The closest the camera comes: about 2 km of ground in the view's
+/// height, close enough to pick a street as a ride's start (spec 3.2.1
+/// *Start point on the globe*; 12 km before v10.32).
+pub const MIN_ALTITUDE_KM: f64 = 3.0;
 /// The farthest (the whole Earth small in the view).
 pub const MAX_ALTITUDE_KM: f64 = 40_000.0;
 /// The view of the whole Earth (it fills about 80 % of the height).
@@ -419,7 +421,23 @@ mod tests {
         assert!((c.altitude_km - 250.0).abs() < 1e-9);
         c.zoom(1e-9);
         assert_eq!(c.altitude_km, MIN_ALTITUDE_KM);
+        // Close enough to pick a street (spec 3.2.1 *Start point on the
+        // globe*): about 2 km of ground in the view, a few metres a pixel.
+        assert!(c.ground_span_km(VP) < 2.5, "{}", c.ground_span_km(VP));
+        assert!(c.km_per_px(VP) < 0.004);
+        // From the whole Earth to there by wheel notches, smoothly: each
+        // notch the same factor, about 60 of them.
+        let mut w = GlobeCamera::new(48.0, 8.0, MAX_ALTITUDE_KM);
+        let mut notches = 0;
+        while w.altitude_km > MIN_ALTITUDE_KM {
+            let before = w.altitude_km;
+            w.zoom(super::super::WHEEL_ZOOM);
+            assert!(w.altitude_km / before >= super::super::WHEEL_ZOOM - 1e-12);
+            notches += 1;
+        }
+        assert!((40..=70).contains(&notches), "{notches}");
         c.lat = 84.0;
+        c.altitude_km = 12.0; // the drag is in pixels: far enough at 12 km
         c.drag(VP, 0.0, 10_000.0);
         assert_eq!(c.lat, MAX_LAT);
         let mut w = GlobeCamera::new(0.0, 179.9, 100.0);

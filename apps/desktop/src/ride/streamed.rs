@@ -83,16 +83,18 @@ fn insert_source(world: &mut World) {
     });
 }
 
-/// `world.open SPEC`: a free ride in the streamed world (its installed
-/// copy when this computer has the same package version).
-fn open(world: &mut World, spec: &str) -> Result<String, String> {
-    let line = switch_line(world, spec)?;
+/// `world.open SPEC [--start X,Z]`: a free ride in the streamed world
+/// (its installed copy when this computer has the same package version),
+/// from the road nearest X,Z when given (a start point picked on the
+/// globe, spec 3.2.1 *Start point on the globe*).
+fn open(world: &mut World, spec: &str, start: Option<[f64; 2]>) -> Result<String, String> {
+    let line = switch_line(world, spec, start)?;
     world.resource_mut::<ConsoleState>().queue(line);
     Ok(format!("opening {spec}"))
 }
 
-/// The ride switch `world.open SPEC` runs.
-fn switch_line(world: &World, spec: &str) -> Result<String, String> {
+/// The ride switch `world.open SPEC [--start X,Z]` runs.
+fn switch_line(world: &World, spec: &str, start: Option<[f64; 2]>) -> Result<String, String> {
     if spec.is_empty() {
         return Err("world.open needs a world URL".into());
     }
@@ -117,7 +119,9 @@ fn switch_line(world: &World, spec: &str) -> Result<String, String> {
     let target = local.unwrap_or_else(|| spec.to_owned());
     Ok(RideChoice::World {
         world: target,
-        mode: WorldMode::FreeRide { start: None },
+        mode: WorldMode::FreeRide {
+            start: start.map(|[x, z]| (x, z)),
+        },
     }
     .to_line())
 }
@@ -187,8 +191,12 @@ pub struct Opened(pub Vec<String>);
 
 /// `world.open` for tests: records the switch line instead of loading.
 #[cfg(test)]
-pub fn open_for_tests(world: &mut World, spec: &str) -> Result<String, String> {
-    let line = switch_line(world, spec)?;
+pub fn open_for_tests(
+    world: &mut World,
+    spec: &str,
+    start: Option<[f64; 2]>,
+) -> Result<String, String> {
+    let line = switch_line(world, spec, start)?;
     world
         .get_resource_or_insert_with(Opened::default)
         .0

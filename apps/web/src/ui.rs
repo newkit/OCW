@@ -1149,13 +1149,19 @@ fn streamed_shown(world: &World) -> ocw_client::menu::streamed::StreamedWorlds {
 #[derive(Resource, Default, Debug)]
 pub struct OpenedPages(pub Vec<String>);
 
-/// `world.open SPEC` in the browser: the page of that world (another
-/// world is another page; a free ride, the page's other options kept).
-pub fn open_world(world: &mut World, spec: &str) -> Result<String, String> {
+/// `world.open SPEC [--start X,Z]` in the browser: the page of that world
+/// (another world is another page; a free ride, the page's other options
+/// kept), starting on the road nearest X,Z when given (`near=`, a start
+/// point picked on the globe, spec 3.2.1 *Start point on the globe*).
+pub fn open_world(
+    world: &mut World,
+    spec: &str,
+    start: Option<[f64; 2]>,
+) -> Result<String, String> {
     if spec.is_empty() {
         return Err("world.open needs a world URL".into());
     }
-    let q = ocw_client::menu::streamed::page_query(&page_query(), spec);
+    let q = ocw_client::menu::streamed::page_query_at(&page_query(), spec, start);
     world
         .get_resource_or_insert_with(OpenedPages::default)
         .0
@@ -2064,6 +2070,78 @@ mod tests {
         assert_eq!(
             app.world().resource::<OpenedPages>().0,
             ["?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1"]
+        );
+    }
+
+    /// Spec 3.2.1 *Start point on the globe* in the browser (11.4.3 T4),
+    /// as on the desktop: a point picked inside the server's zone gives
+    /// *Ride from here*, which asks and then opens the page of that world
+    /// starting near the point (`near=X,Z`, the road nearest it); a point
+    /// outside is *Not built yet*.
+    #[test]
+    fn change_world_rides_from_a_point_picked_on_the_globe_in_the_browser() {
+        use ocw_client::menu::streamed::{NOT_BUILT, RIDE_FROM_HERE};
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
+            "manifests": []}}"#;
+        let mut app = app(DownloadLog::default());
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            vec![
+                (
+                    "https://files.invalid/worlds/grid/latest".into(),
+                    b"v1".to_vec(),
+                ),
+                (
+                    "https://files.invalid/worlds/grid/v1/root.json".into(),
+                    root.as_bytes().to_vec(),
+                ),
+            ],
+            open_world,
+        ));
+        console(&mut app, "menu worlds");
+        run_for(&mut app, 50);
+        assert!(
+            view(&app)
+                .items
+                .iter()
+                .any(|i| i.starts_with("Black Forest"))
+        );
+        assert_eq!(
+            app.world().resource::<ocw_ui::globe::GlobeView>().purpose,
+            ocw_ui::globe::GlobePurpose::StartPoint
+        );
+        console(&mut app, "world.pick 48.86 2.35");
+        let v = view(&app);
+        assert!(v.items[1].starts_with(NOT_BUILT), "{:?}", v.items);
+        let frame = ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
+            easting0: 454_000.0,
+            northing0: 5_414_000.0,
+        };
+        let (lat, lon) = frame.unproject([-1250.0, 3400.0]);
+        console(&mut app, &format!("world.pick {lat} {lon}"));
+        let v = view(&app);
+        let at = v
+            .items
+            .iter()
+            .position(|i| i.starts_with(RIDE_FROM_HERE))
+            .unwrap_or_else(|| panic!("{:?}", v.items));
+        for _ in 0..at {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(view(&app).title, "Change the ride?");
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::Enter);
+        run_for(&mut app, 50);
+        assert_eq!(
+            app.world().resource::<OpenedPages>().0,
+            [
+                "?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1&near=-1250,3400"
+            ]
         );
     }
 

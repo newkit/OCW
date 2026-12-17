@@ -309,8 +309,8 @@ pub struct Chest {
     /// The fullest point's height (about the 4th rib: halfway between
     /// the shoulder and the elbow with the arms hanging).
     pub apex_h: f32,
-    /// Where the top edge starts, gently (6 – 8 cm below the
-    /// collarbone, the 2nd rib).
+    /// Where the top edge starts, gently (the 2nd rib: about 5 cm below
+    /// the sternal notch on the feminine bodies, 6 – 8 cm on C).
     pub top_h: f32,
     /// The body's lower edge (the 5th – 6th rib, a hand's width above
     /// the waist); the jersey does not follow it.
@@ -320,12 +320,32 @@ pub struct Chest {
     pub outer: f32,
     /// The shallow dip in the middle (a share of the depth).
     pub dip: f32,
+    /// Where the close-fitting jersey under the chest meets the ribs
+    /// again (the 10th rib, 11.5 cm below the bust point on real women,
+    /// ANSUR II 2012), the fabric spanning only [`Chest::tail`] of the
+    /// depth further down to [`JERSEY_HANG_H`]; at [`JERSEY_HANG_H`]
+    /// with no tail (C): one span from the fullest point down.
+    pub tight_h: f32,
+    /// The share of the depth the jersey still stands out at
+    /// [`Chest::tight_h`] (0: one span, C).
+    pub tail: f32,
 }
 
 /// The chest of `base` (none on A): B-athletic 2.25 cm (smaller, a
 /// little higher, flatter), B 4 cm, B-curvy 6 cm (fuller, a wider base,
 /// the fullest point a little lower), C 1.5 cm; the user judges the
 /// depths from the pictures (4S F2).
+///
+/// On the feminine bodies (4S F2 *The chest's height*, decided
+/// 2026-12-17): the bust point – the centre of the chest – at the height
+/// of the middle of the upper arm (halfway between the shoulder and the
+/// elbow joints, the arms hanging; B-athletic 3 mm above, B-curvy
+/// 1.1 cm below – its 6 cm chest higher bends the jersey's mesh near the
+/// armpit too sharply), the top edge at the 2nd rib (about 5 cm below
+/// the sternal notch), the underside 5.5 cm below the bust point, and
+/// the close-fitting jersey back on the ribs 11.5 cm below the bust point
+/// (the 10th rib on real women, ANSUR II 2012) instead of hanging down to
+/// the waist.
 pub fn chest(base: BaseBody) -> Option<Chest> {
     let k = PER_170;
     let c = |depth_cm: f32, apex_x_cm: f32, apex_h, top_h, under_h, outer, dip| Chest {
@@ -336,12 +356,22 @@ pub fn chest(base: BaseBody) -> Option<Chest> {
         under_h,
         outer,
         dip,
+        tight_h: JERSEY_HANG_H,
+        tail: 0.0,
+    };
+    // The jersey back on the ribs 11.5 cm (1.70 m rider) below the bust
+    // point, about a fifth of the depth still out there (so at the waist
+    // it hangs 2 – 8 mm away).
+    let fitted = |c: Chest, tail| Chest {
+        tight_h: c.apex_h - 0.115 * k,
+        tail,
+        ..c
     };
     match base {
         BaseBody::A => None,
-        BaseBody::B => Some(c(4.0, 9.5, 0.29, 0.38, 0.232, 0.11, 0.2)),
-        BaseBody::BAthletic => Some(c(2.25, 9.25, 0.30, 0.382, 0.242, 0.10, 0.25)),
-        BaseBody::BCurvy => Some(c(6.0, 10.0, 0.283, 0.378, 0.226, 0.12, 0.15)),
+        BaseBody::B => Some(fitted(c(4.0, 9.5, 0.3055, 0.395, 0.2475, 0.11, 0.2), 0.2)),
+        BaseBody::BAthletic => Some(fitted(c(2.25, 9.25, 0.309, 0.397, 0.251, 0.10, 0.25), 0.25)),
+        BaseBody::BCurvy => Some(fitted(c(6.0, 10.0, 0.294, 0.392, 0.237, 0.11, 0.15), 0.2)),
         BaseBody::C => Some(c(1.5, 9.5, 0.29, 0.38, 0.235, 0.10, 0.3)),
     }
 }
@@ -379,14 +409,28 @@ impl Chest {
 
     /// The jersey's profile up the body (0 … 1): above the fullest point
     /// the chest's arc; below it the fabric spans from the fullest point
-    /// down past the waist ([`JERSEY_HANG_H`]), never following the
-    /// underside.
+    /// down to the ribs ([`Chest::tight_h`]) and on past the waist
+    /// ([`JERSEY_HANG_H`]) with the small [`Chest::tail`], never following
+    /// the underside.
     pub fn jersey_up(&self, h: f32) -> f32 {
         if h >= self.apex_h {
             return self.above(h);
         }
-        let t = ((h - JERSEY_HANG_H) / (self.apex_h - JERSEY_HANG_H)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        let smooth = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        if self.tail <= 0.0 {
+            return smooth((h - JERSEY_HANG_H) / (self.apex_h - JERSEY_HANG_H));
+        }
+        // Close-fitting: down to the ribs at `tight_h`, then the small
+        // tail to the waist (both pieces flat where they meet: C1).
+        if h >= self.tight_h {
+            self.tail
+                + (1.0 - self.tail) * smooth((h - self.tight_h) / (self.apex_h - self.tight_h))
+        } else {
+            self.tail * smooth((h - JERSEY_HANG_H) / (self.tight_h - JERSEY_HANG_H))
+        }
     }
 
     /// The body's profile up the torso (0 … 1): the jersey's above the
@@ -803,8 +847,10 @@ mod tests {
     /// The chest's place and depth per body (4S F2), measured on the
     /// shaped model for a 1.70 m rider: the depth at the fullest point
     /// within 3 mm of the plan; the fullest points 18 – 20 cm apart; the
-    /// top edge starting 6 – 8 cm below the collarbone; the body's lower
-    /// edge a hand's width (8 – 10 cm) above the waist; the fullest point
+    /// top edge starting at the 2nd rib, 4 – 6 cm below the collarbone on
+    /// the feminine bodies (6 – 8 cm on C); the body's lower
+    /// edge a hand's width (8 – 10 cm; 8 – 11 cm on the feminine bodies)
+    /// above the waist; the fullest point
     /// about halfway between the shoulder and the elbow with the arms
     /// hanging (the idle stance), within 2.5 cm; B-athletic smaller and
     /// higher, B-curvy fuller, wider and lower than B. Printed for the
@@ -843,8 +889,13 @@ mod tests {
                 .filter(|h| jersey_push(f.base, at.0, *h) > 0.001 * PER_170)
                 .fold(0.0, f32::max);
             let below_collar = cm170(COLLARBONE_H - top);
+            let want_top = if f.base.is_feminine() {
+                4.0..=6.0
+            } else {
+                6.0..=8.0
+            };
             assert!(
-                (6.0..=8.0).contains(&below_collar),
+                want_top.contains(&below_collar),
                 "{f:?}: top {below_collar} cm below the collarbone"
             );
             // The body's lower edge, a hand's width above the waist.
@@ -853,8 +904,15 @@ mod tests {
                 .find(|h| body_push(f.base, at.0, *h) > 0.001 * PER_170)
                 .unwrap();
             let above_waist = cm170(under - KEY_HEIGHTS[3]);
+            // A hand's width (C), a little more since the feminine
+            // chests sit at the middle of the upper arm (2026-12-17).
+            let want_waist = if f.base.is_feminine() {
+                8.0..=11.0
+            } else {
+                8.0..=10.0
+            };
             assert!(
-                (8.0..=10.0).contains(&above_waist),
+                want_waist.contains(&above_waist),
                 "{f:?}: lower edge {above_waist} cm above the waist"
             );
             // The mesh: every torso vertex moved exactly by the field
@@ -1313,5 +1371,86 @@ mod tests {
             near.len(),
             far.len()
         );
+    }
+
+    /// The bust point – the centre of the chest – sits at the height of
+    /// the middle of the upper arm (4S F2 *The chest's height*, decided
+    /// 2026-12-17): on each feminine body, standing at ease with the arms
+    /// hanging (its own rig, a 1.70 m rider), within 1.5 cm of halfway
+    /// between the shoulder and the elbow joints. The underside (the
+    /// body's lower edge) 4 – 7 cm below the bust point and the jersey
+    /// back on the ribs about 11.5 cm below it (ANSUR II 2012: bust point
+    /// − 10th rib height 11.5 ± 2.3 cm); the mesh's fullest row near the
+    /// field's. Printed for the record with the distance below the sternal
+    /// notch.
+    #[test]
+    fn the_chest_centre_is_at_the_middle_of_the_upper_arm() {
+        use ocw_core::Character;
+        let pivot = Vec3::from(crate::rider::body::TORSO_PIVOT);
+        for f in chest_figures().into_iter().filter(|f| f.base.is_feminine()) {
+            let c = chest(f.base).unwrap();
+            // The field's fullest height (finely).
+            let apex = (0..3000)
+                .map(|j| 0.1 + j as f32 * 0.0001)
+                .max_by(|a, b| {
+                    jersey_push(f.base, c.apex_x, *a).total_cmp(&jersey_push(f.base, c.apex_x, *b))
+                })
+                .unwrap();
+            // Standing at ease, arms hanging, the body's own rig.
+            let ch = Character {
+                base: f.base,
+                height_cm: 170,
+                ..Character::default()
+            };
+            let rig = crate::shipped::rider_rig().for_body(&ch);
+            let pose = crate::pose::idle(&rig, 0.0);
+            let m = posed(crate::shipped::rider_model_for(f), &ch, &pose);
+            let torso = m.world(m.node(TORSO).unwrap());
+            let at = |h: f32| torso.transform_point3(Vec3::new(c.apex_x, h, -0.11)).y;
+            let mut offs = Vec::new();
+            for s in 0..2 {
+                let y = |n: &str| m.world(m.node(n).unwrap()).translation.y;
+                let mid = 0.5 * (y(UPPER_ARM[s]) + y(FOREARM[s]));
+                offs.push((at(apex) - mid) / ch.scale() / PER_170 * 100.0);
+            }
+            let below = cm170(COLLARBONE_H - apex);
+            // The mesh's fullest vertex on the front (most pushed).
+            let pushes = torso_pushes(f);
+            let (p, _, _) = pushes.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            let rows = cm170(COLLARBONE_H - (p.y - pivot.y));
+            println!(
+                "{f:?}: bust point {below:.1} cm below the sternal notch, {:+.1} / {:+.1} cm from the middle of the upper arms (mesh's fullest row {rows:.1} cm below the notch)",
+                offs[0], offs[1],
+            );
+            for off in offs {
+                assert!(
+                    off.abs() <= 1.5,
+                    "{f:?}: {off} cm from the middle of the upper arm"
+                );
+            }
+            assert!((rows - below).abs() < 2.5, "{f:?}: mesh row {rows}");
+            let under = (0..3000)
+                .map(|k| 0.05 + k as f32 * 0.0001)
+                .find(|h| body_push(f.base, c.apex_x, *h) > 0.001 * PER_170)
+                .unwrap();
+            let underside = cm170(apex - under);
+            assert!(
+                (4.0..=7.0).contains(&underside),
+                "{f:?}: underside {underside} cm"
+            );
+            let ribs = cm170(apex - c.tight_h);
+            assert!((9.2..=13.8).contains(&ribs), "{f:?}: ribs {ribs} cm");
+        }
+    }
+
+    /// A and C keep their chests (4S F2): A none, C the one span down to
+    /// the waist with the old place.
+    #[test]
+    fn a_and_c_keep_their_chests() {
+        assert!(chest(BaseBody::A).is_none());
+        let c = chest(BaseBody::C).unwrap();
+        assert_eq!(c.tail, 0.0);
+        assert_eq!(c.tight_h, JERSEY_HANG_H);
+        assert_eq!((c.apex_h, c.top_h, c.under_h), (0.29, 0.38, 0.235));
     }
 }

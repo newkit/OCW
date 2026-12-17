@@ -259,6 +259,11 @@ message WorldRequest {
   // that it fits the package's road graph (it fetches nothing) and rides
   // it; `route` is then ignored. Absent: the package's route `route`.
   RouteEdges route_edges = 3;
+  // A free ride's start (spec 3.2.1 *Start point on the globe*): the
+  // point picked on the host's globe in the world's local metres; the
+  // server starts the ride on the road nearest it. Absent: the server's
+  // own start place (6.1 *One start place*).
+  TeleportPoint start = 4;
 }
 
 // A route as an edge list on a world package's road graph (spec 2.7 Q2

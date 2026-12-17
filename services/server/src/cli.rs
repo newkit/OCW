@@ -575,6 +575,9 @@ fn pump_world_switch(
             let (tx, rx) = std::sync::mpsc::channel();
             let route = req.route.clone();
             let edges = req.route_edges.clone();
+            // A free ride from the host's picked point (spec 3.2.1 *Start
+            // point on the globe*): the road nearest it.
+            let start = req.start;
             let (neighbours, seed) = (!args.no_neighbours, args.seed);
             // The package the session rides already (a free ride on the
             // same file, byte for byte): its road network is used again
@@ -593,7 +596,11 @@ fn pump_world_switch(
                         && ocw_server::worlds::same_file(&path, &r.change.content_sha256)
                     {
                         tracing::info!(world = %r.change.package_id, "the switch keeps the world's road network (same package)");
-                        let course = ocw_server::worlds::free_ride_on(net, seed);
+                        let course = ocw_server::worlds::free_ride_on(net, seed)
+                            .and_then(|c| match start {
+                                Some(at) => ocw_server::worlds::with_start(c, at),
+                                None => Ok(c),
+                            });
                         let _ = tx.send(course.map(|c| (c, r.change, r.origin)));
                         return;
                     }
@@ -611,7 +618,13 @@ fn pump_world_switch(
                         &opts,
                         neighbours,
                         seed,
-                    );
+                    )
+                    .and_then(|(c, change, origin)| match start {
+                        Some(at) if matches!(c, ocw_server::Course::FreeRide { .. }) => {
+                            Ok((ocw_server::worlds::with_start(c, at)?, change, origin))
+                        }
+                        _ => Ok((c, change, origin)),
+                    });
                     let _ = tx.send(r);
                 })
                 .map_err(|e| e.to_string())?;

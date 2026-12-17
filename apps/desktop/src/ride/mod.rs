@@ -677,13 +677,25 @@ fn ask_server(world: &mut World, choice: &RideChoice) -> Result<String, String> 
     }
     let worlds = world.resource::<RideCatalog>().0.worlds.clone();
     let (name, route) = server_request(&worlds, choice)?;
+    // A free ride from a point picked on the globe (spec 3.2.1 *Start
+    // point on the globe*): the server starts it on the road nearest it.
+    let start = match choice {
+        RideChoice::World {
+            mode: WorldMode::FreeRide {
+                start: Some((x, z)),
+            },
+            ..
+        } => Some([*x, *z]),
+        _ => None,
+    };
     world
         .resource::<connection::Link>()
-        .send_bytes(ocw_protocol::encode(&ocw_protocol::world_request(
+        .send_bytes(ocw_protocol::encode(&ocw_protocol::world_request_at(
             &name,
             route.as_deref(),
+            start,
         )));
-    info!(world = %name, ?route, "asked the server to switch the world");
+    info!(world = %name, ?route, ?start, "asked the server to switch the world");
     Ok(format!(
         "asked the server to ride {name}; everyone joins again when it has loaded it"
     ))
@@ -4774,6 +4786,188 @@ mod tests {
                 root.as_bytes().to_vec(),
             ),
         ]
+    }
+
+    /// [`streamed_site`] with the Black Forest north's frame and a block
+    /// around its origin (start points are located in its metres).
+    fn streamed_site_bf() -> Vec<(String, Vec<u8>)> {
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/448/5408/16"]}],
+            "manifests": []}}"#;
+        vec![
+            (
+                "https://files.invalid/worlds/grid/latest".into(),
+                b"v1\n".to_vec(),
+            ),
+            (
+                "https://files.invalid/worlds/grid/v1/root.json".into(),
+                root.as_bytes().to_vec(),
+            ),
+        ]
+    }
+
+    /// Spec 3.2.1 *Start point on the globe* at the menu layer (11.4.3
+    /// T4): Change world shows the globe beside it (start points, not
+    /// regions); a point picked in the server's zone gives *Start point*
+    /// and *Ride from here*, which asks and then switches to a free ride
+    /// from that point (`ride.switch … --free-ride --start X,Z`); a point
+    /// outside is *Not built yet* with nothing to ride; Tab gives the
+    /// globe the keys and its hint says so; focusing a world's row flies
+    /// the globe to it.
+    #[test]
+    fn change_world_picks_a_start_point_on_the_globe_and_rides_from_it() {
+        use ocw_client::menu::streamed::{NOT_BUILT, RIDE_FROM_HERE, START_POINT};
+        use ocw_ui::globe::{GlobePurpose, GlobeView};
+        let (mut app, rides) = app("streamed-pick");
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            streamed_site_bf(),
+            streamed::open_for_tests,
+        ));
+        run(&mut app, "menu worlds");
+        assert!(update_until(&mut app, |w| {
+            w.resource::<ocw_render::menu::MenuView>()
+                .items
+                .iter()
+                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
+        }));
+        let v = app.world().resource::<GlobeView>().clone();
+        assert!(v.shown, "the globe beside Change world");
+        assert_eq!(v.purpose, GlobePurpose::StartPoint);
+        // Outside: Paris.
+        let said = run(&mut app, "world.pick 48.86 2.35");
+        assert!(said.contains("Not built yet"), "{said}");
+        app.update();
+        let items = menu_items(&app);
+        assert!(items.iter().any(|i| i.starts_with(NOT_BUILT)), "{items:?}");
+        assert!(
+            !items.iter().any(|i| i.starts_with(RIDE_FROM_HERE)),
+            "{items:?}"
+        );
+        // Inside: 3 km east and 2 km north of the zone's origin.
+        let frame = ocw_world::geo::UtmFrame {
+            zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
+            easting0: 454_000.0,
+            northing0: 5_414_000.0,
+        };
+        let (lat, lon) = frame.unproject([3000.0, -2000.0]);
+        let said = run(&mut app, &format!("world.pick {lat} {lon}"));
+        assert!(said.contains("--start 3000,-2000"), "{said}");
+        app.update();
+        let items = menu_items(&app);
+        assert!(
+            items.iter().any(|i| i.starts_with(START_POINT)),
+            "{items:?}"
+        );
+        let at = items
+            .iter()
+            .position(|i| i.starts_with(RIDE_FROM_HERE))
+            .unwrap_or_else(|| panic!("{items:?}"));
+        for _ in 0..at {
+            menu(&mut app, "down");
+        }
+        menu(&mut app, "select");
+        assert_eq!(
+            app.world().resource::<crate::menu::MenuState>().menu.page(),
+            Some(ocw_client::menu::model::Page::ConfirmSwitch)
+        );
+        menu(&mut app, "up");
+        menu(&mut app, "select");
+        app.update();
+        assert_eq!(
+            app.world().resource::<streamed::Opened>().0,
+            [
+                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride --start 3000,-2000"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// Spec 3.2.1 *Start point on the globe*: keys reach the globe and
+    /// back (Tab), the hint says what they do, and focusing a world's row
+    /// flies the globe to its built area.
+    #[test]
+    fn change_world_keys_reach_the_globe_and_rows_fly_it() {
+        use ocw_ui::globe::GlobeView;
+        let (mut app, rides) = app("streamed-keys");
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            streamed_site_bf(),
+            streamed::open_for_tests,
+        ));
+        run(&mut app, "menu worlds");
+        assert!(update_until(&mut app, |w| {
+            w.resource::<ocw_render::menu::MenuView>()
+                .items
+                .iter()
+                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
+        }));
+        let hint = app
+            .world()
+            .resource::<ocw_render::menu::MenuView>()
+            .hint
+            .clone();
+        assert!(hint.contains("Tab/Y globe"), "{hint}");
+        // Tab: the globe has the keys (the menu does not move).
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Tab);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Tab);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.update();
+        assert!(app.world().resource::<GlobeView>().keys);
+        let hint = app
+            .world()
+            .resource::<ocw_render::menu::MenuView>()
+            .hint
+            .clone();
+        assert!(hint.contains("pick a start"), "{hint}");
+        // Back to the list.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Tab);
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.update();
+        assert!(!app.world().resource::<GlobeView>().keys);
+        // Away from the Black Forest, then focus its row: the globe flies.
+        for _ in 0..200 {
+            app.update();
+            if app.world().resource::<GlobeView>().globe.flight.is_none() {
+                break;
+            }
+        }
+        app.world_mut()
+            .resource_mut::<GlobeView>()
+            .globe
+            .jump_to(ocw_client::globe::GlobeCamera::new(0.0, -60.0, 16_000.0));
+        app.update();
+        let items = menu_items(&app);
+        let at = items
+            .iter()
+            .position(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
+            .unwrap();
+        for _ in 0..at {
+            menu(&mut app, "down");
+        }
+        app.update();
+        let v = app.world().resource::<GlobeView>().clone();
+        let to = v.globe.flight.expect("flying to the focused world").to;
+        assert!(
+            (to.lat - 48.85).abs() < 0.3 && (to.lon - 8.4).abs() < 0.3,
+            "{to:?}"
+        );
+        assert!(to.altitude_km < 100.0, "{to:?}");
+        let _ = std::fs::remove_dir_all(&rides);
     }
 
     /// A menu action (applied in the frame after the console line).

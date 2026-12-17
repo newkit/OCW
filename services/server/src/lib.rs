@@ -566,6 +566,10 @@ pub struct WorldSwitch {
     /// edge list (spec 2.7 Q2 (a): a library route); checked against the
     /// package when it is loaded. `route` is then its name.
     pub route_edges: Option<v1::RouteEdges>,
+    /// A free ride's start: the point (local x, z metres of the world)
+    /// picked on the host's globe (spec 3.2.1 *Start point on the
+    /// globe*); the ride starts on the road nearest it.
+    pub start: Option<(f64, f64)>,
 }
 
 /// An encoded `DevCommandResult` (the answer to a request).
@@ -1085,7 +1089,13 @@ impl GameServer {
                 Err(why) => return result(false, format!("the route you sent: {why}")),
             }
         }
-        tracing::info!(%rider, %world, ?route, edges = req.route_edges.as_ref().map(|e| e.steps.len()), "world switch asked");
+        // A start point only for a free ride, and only a finite one.
+        let start = req
+            .start
+            .filter(|_| route.is_none())
+            .map(|p| (p.x_m, p.z_m))
+            .filter(|(x, z)| x.is_finite() && z.is_finite() && x.abs() < 1e7 && z.abs() < 1e7);
+        tracing::info!(%rider, %world, ?route, ?start, edges = req.route_edges.as_ref().map(|e| e.steps.len()), "world switch asked");
         self.pending_world = Some(WorldSwitch {
             conn,
             rider,
@@ -1093,6 +1103,7 @@ impl GameServer {
             world: world.clone(),
             route,
             route_edges: req.route_edges,
+            start,
         });
         result(true, format!("the server loads {world} ..."))
     }
@@ -5739,6 +5750,19 @@ mod tests {
             server.take_world_switch().unwrap().route.as_deref(),
             Some("Vaduz - Malbun")
         );
+        // A free ride from a point picked on the host's globe (spec 3.2.1
+        // *Start point on the globe*): the point comes with the request;
+        // a route ignores it, a point that is no number is dropped.
+        let at = |route: Option<&str>, p: [f64; 2]| {
+            ocw_protocol::world_request_at("grid#32N", route, Some(p))
+        };
+        server.handle(host, &encode(&at(None, [2500.0, -1200.0])));
+        let req = server.take_world_switch().unwrap();
+        assert_eq!(req.start, Some((2500.0, -1200.0)));
+        server.handle(host, &encode(&at(Some("Vaduz - Malbun"), [1.0, 2.0])));
+        assert_eq!(server.take_world_switch().unwrap().start, None);
+        server.handle(host, &encode(&at(None, [f64::NAN, 2.0])));
+        assert_eq!(server.take_world_switch().unwrap().start, None);
         // Nobody / anyone.
         let mut fixed = world_server(ClockAccess::Nobody);
         let (only, _) = join(&mut fixed);
