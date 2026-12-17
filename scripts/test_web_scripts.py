@@ -647,10 +647,10 @@ class PublicServerDefault(unittest.TestCase):
         self.assertFalse([f for f in site.BUILD_FILES + site.XR_FILES if "gobold" in f.lower()])
         # Sign-in at the accounts service (9.2 H3), with or without the
         # server's world.
-        self.assertEqual(site.PUBLIC_SERVER["signin"], "https://ocw.newk.it:44433/id")
-        self.assertEqual(config["signin"], "https://ocw.newk.it:44433/id")
+        self.assertEqual(site.PUBLIC_SERVER["signin"], "https://ocw.newk.it/id")
+        self.assertEqual(config["signin"], "https://ocw.newk.it/id")
         self.assertEqual(site.page_config(found, None, "abc", rides)["signin"],
-                         "https://ocw.newk.it:44433/id")
+                         "https://ocw.newk.it/id")
         # Without the server's world among the preview's: no riding together.
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(site.public_server([liechtenstein]))

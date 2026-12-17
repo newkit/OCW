@@ -78,7 +78,7 @@ PUBLIC_SERVER = {
     # The accounts service (spec 9.2 H3): the page signs in there (Settings
     # -> Account; ocw_client::public::PUBLIC_ACCOUNT_SERVER, a test keeps the
     # two equal), its client ocw-web allowing this page as the redirect.
-    "signin": "https://ocw.newk.it:44433/id",
+    "signin": "https://ocw.newk.it/id",
     "world": "europe/spain/tenerife",
     # The brand font for the headings (spec 3.2.7 *Brand font*): served by
     # the public server with CORS for the preview's origin, never copied

@@ -156,7 +156,7 @@ pub struct Args {
     pub insecure_dev: bool,
     /// The accounts server for sign-in (spec 9.1, 9.2 H3; Settings ->
     /// Account): its base URL, e.g. https://accounts.example.org, `default`
-    /// (the public one, https://ocw.newk.it:44433/id) or `off` (no sign-in,
+    /// (the public one, https://ocw.newk.it/id) or `off` (no sign-in,
     /// riding stays anonymous). Default: $OCW_ACCOUNT_SERVER, else the
     /// setting account.server (default: the public one).
     #[arg(long, value_name = "URL")]

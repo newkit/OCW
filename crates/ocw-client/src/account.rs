@@ -338,8 +338,8 @@ mod tests {
             Some("https://accounts.example.org/account")
         );
         assert_eq!(
-            manage_url("https://ocw.example.org:44433/id/"),
-            "https://ocw.example.org:44433/id/account"
+            manage_url("https://ocw.example.org/id/"),
+            "https://ocw.example.org/id/account"
         );
         assert_eq!(AccountInfo::default().manage_url(), None);
     }

@@ -40,10 +40,12 @@ pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it";
 /// the base of its endpoints, the deploy server's `/id`): the sign-in both
 /// apps use unless told otherwise (the browser's preview site carries the
 /// same text; a test keeps them equal).
-// The issuer keeps :44433 – it is an identity compared exactly in tokens, not a
-// link; changing it needs the server and Google sign-in to change in step
-// (spec 11.6).
-pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it:44433/id";
+/// The issuer is an identity compared exactly in tokens and discovery. Until
+/// 2026-12-17 it carried the old port (`https://ocw.newk.it:44433/id`); the
+/// server answers both now, each request in the name of the issuer its
+/// Host names, and the apps use this one ([`migrate_issuer`] rewrites a
+/// saved old one; spec 11.6).
+pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it/id";
 /// The public server's world list (World → Change world, spec 3.2.1): the
 /// files site's signed world catalogue, its grid beside it
 /// (`ocw_worldstore::world_list`); another server's list is beside its
@@ -56,7 +58,7 @@ pub const ACCOUNT_SETTING: &str = "account.server";
 /// the link, its home page says "Test server").
 pub const TESTING_JOIN_INFO: &str = "https://ocw-test.newk.it/join.json";
 pub const TESTING_VOICE: &str = "wss://ocw-test.newk.it";
-pub const TESTING_ACCOUNT_SERVER: &str = "https://ocw-test.newk.it:44433/id";
+pub const TESTING_ACCOUNT_SERVER: &str = "https://ocw-test.newk.it/id";
 /// The desktop's setting that picks the server `default` means.
 pub const SERVER_SETTING: &str = "net.server";
 
@@ -173,6 +175,9 @@ pub fn resolve_account(setting: &str) -> Result<Option<String>, String> {
 /// [`resolve_account`] with `default` meaning `server`'s accounts service.
 pub fn resolve_account_for(server: Server, setting: &str) -> Result<Option<String>, String> {
     let s = setting.trim().trim_end_matches('/');
+    // A saved setting with the old issuer is migrated (spec 11.6).
+    let s = migrate_issuer(s);
+    let s = s.as_str();
     match s.to_ascii_lowercase().as_str() {
         "" | "default" => Ok(Some(server.account_server().to_owned())),
         "off" | "none" => Ok(None),
@@ -249,6 +254,32 @@ pub fn world_hosts_for(server: Server, extra: &str) -> ocw_worldstore::http::Hos
 #[cfg(not(target_arch = "wasm32"))]
 pub fn world_hosts(extra: &str) -> ocw_worldstore::http::HostList {
     world_hosts_for(selected(), extra)
+}
+
+/// The old issuers (with the port 44433, until 2026-12-17) → the current
+/// ones: `https://ocw.newk.it:44433/id` → [`PUBLIC_ACCOUNT_SERVER`], the
+/// test server's likewise (a trailing `/` is kept). Any other issuer is
+/// returned unchanged, so the exact comparison against a truly different
+/// issuer still fails. Apps call it for a saved setting, session or login.
+pub fn migrate_issuer(issuer: &str) -> String {
+    let (base, slash) = match issuer.strip_suffix('/') {
+        Some(b) => (b, "/"),
+        None => (issuer, ""),
+    };
+    for current in [PUBLIC_ACCOUNT_SERVER, TESTING_ACCOUNT_SERVER] {
+        if base == ocw_worldstore::catalogue::with_legacy_port(current) {
+            return format!("{current}{slash}");
+        }
+    }
+    issuer.to_owned()
+}
+
+/// The old form of a current issuer ([`migrate_issuer`]'s inverse), for the
+/// keyring entry an older app kept the session under.
+pub fn legacy_issuer(issuer: &str) -> Option<String> {
+    [PUBLIC_ACCOUNT_SERVER, TESTING_ACCOUNT_SERVER]
+        .contains(&issuer)
+        .then(|| ocw_worldstore::catalogue::with_legacy_port(issuer))
 }
 
 /// The server's host for people: `ocw.newk.it` (the port left out:
@@ -841,6 +872,32 @@ mod tests {
     /// see the host alone.
     #[test]
     fn the_default_is_the_deploy_server_on_the_standard_port() {
+        // The old issuer, saved by an older app, is migrated; any other
+        // issuer stays as it is (the exact compare then still refuses it).
+        assert_eq!(
+            migrate_issuer("https://ocw.newk.it:44433/id"),
+            PUBLIC_ACCOUNT_SERVER
+        );
+        assert_eq!(
+            migrate_issuer("https://ocw-test.newk.it:44433/id/"),
+            "https://ocw-test.newk.it/id/"
+        );
+        assert_eq!(
+            migrate_issuer("https://evil.example:44433/id"),
+            "https://evil.example:44433/id"
+        );
+        assert_eq!(
+            migrate_issuer("https://ocw.newk.it:44433/other"),
+            "https://ocw.newk.it:44433/other"
+        );
+        assert_eq!(
+            legacy_issuer(PUBLIC_ACCOUNT_SERVER).as_deref(),
+            Some("https://ocw.newk.it:44433/id")
+        );
+        assert_eq!(
+            resolve_account("https://ocw.newk.it:44433/id/"),
+            Ok(Some(PUBLIC_ACCOUNT_SERVER.to_owned()))
+        );
         // A saved setting or an old join info with the old port 44433 works.
         assert_eq!(
             resolve("https://ocw.newk.it:44433/join.json"),
@@ -1351,10 +1408,10 @@ mod tests {
 
     #[test]
     fn the_account_setting_resolves_to_the_public_accounts_server_or_none() {
-        assert_eq!(PUBLIC_ACCOUNT_SERVER, "https://ocw.newk.it:44433/id");
+        assert_eq!(PUBLIC_ACCOUNT_SERVER, "https://ocw.newk.it/id");
         assert_eq!(host_of(PUBLIC_ACCOUNT_SERVER), host_of(PUBLIC_JOIN_INFO));
         assert!(valid_account_url(PUBLIC_ACCOUNT_SERVER));
-        for v in ["default", "", " Default ", "https://ocw.newk.it:44433/id/"] {
+        for v in ["default", "", " Default ", "https://ocw.newk.it/id/"] {
             assert_eq!(
                 resolve_account(v).unwrap().as_deref(),
                 Some(PUBLIC_ACCOUNT_SERVER),

@@ -319,6 +319,20 @@ pub fn drop_legacy_port(url: &str) -> String {
     }
 }
 
+/// The inverse of [`drop_legacy_port`] for an `https://HOST/…` URL: the
+/// port 44433 put back after the host.
+pub fn with_legacy_port(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    format!(
+        "{scheme}://{}{LEGACY_HTTPS_PORT}{}",
+        &rest[..end],
+        &rest[end..]
+    )
+}
+
 impl Catalogue {
     pub fn new(generated_unix_s: i64, worlds: Vec<CatalogueWorld>) -> Self {
         Self {

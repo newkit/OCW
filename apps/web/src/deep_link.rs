@@ -459,7 +459,7 @@ fn go_to(_: &str) {}
 mod tests {
     use super::*;
 
-    const ISSUER: &str = "https://ocw.newk.it:44433/id";
+    const ISSUER: &str = "https://ocw.newk.it/id";
     const PAGE: &str = "https://newkit.github.io";
 
     #[test]
@@ -479,8 +479,8 @@ mod tests {
     #[test]
     fn origins() {
         assert_eq!(
-            origin_of("https://ocw.newk.it:44433/id/account").as_deref(),
-            Some("https://ocw.newk.it:44433")
+            origin_of("https://ocw.newk.it/id/account").as_deref(),
+            Some("https://ocw.newk.it")
         );
         assert_eq!(
             origin_of("HTTPS://Ocw.Newk.It:443/x").as_deref(),
@@ -496,7 +496,7 @@ mod tests {
             "javascript:alert(1)",
             "//ocw.newk.it/id/account",
             "/id/account",
-            "https://ocw.newk.it:44433@evil.example/",
+            "https://ocw.newk.it@evil.example/",
             "https://user@ocw.newk.it/",
             "https:///path",
             "https://ocw.newk.it:x/",
@@ -511,18 +511,18 @@ mod tests {
     /// `return=` only to this page's site or the account server's.
     #[test]
     fn return_only_to_our_sites() {
-        let acc = "https://ocw.newk.it:44433/id/account";
+        let acc = "https://ocw.newk.it/id/account";
         assert_eq!(resolve_return(acc, PAGE, Some(ISSUER)).as_deref(), Ok(acc));
         assert!(resolve_return("https://newkit.github.io/OCW/?x=1", PAGE, Some(ISSUER)).is_ok());
         // The account server's host on another port is another origin.
         assert!(resolve_return("https://ocw.newk.it/id/account", PAGE, Some(ISSUER)).is_err());
         for bad in [
             "https://evil.example/id/account",
-            "https://ocw.newk.it.evil.example:44433/",
-            "https://ocw.newk.it:44433@evil.example/",
+            "https://ocw.newk.it.evil.example/",
+            "https://ocw.newk.it@evil.example/",
             "javascript:alert(1)",
             "//evil.example/",
-            "http://ocw.newk.it:44433/id/account",
+            "http://ocw.newk.it/id/account",
         ] {
             let e = resolve_return(bad, PAGE, Some(ISSUER)).unwrap_err();
             assert!(e.contains("refused"), "{bad}: {e}");
@@ -553,7 +553,7 @@ mod tests {
     /// there (a frame later); Back waits for the last change.
     #[test]
     fn the_steps() {
-        let back = Ok(Some("https://ocw.newk.it:44433/id/account".to_string()));
+        let back = Ok(Some("https://ocw.newk.it/id/account".to_string()));
         let mut d = DeepLink::new(Open::Mirror, back.clone(), false);
         assert_eq!(d.step(&f(false, false)), Do::SignIn);
         assert_eq!(d.step(&f(false, false)), Do::Nothing, "only once");

@@ -18,6 +18,9 @@ pub enum TokenStore {
     /// The OS keyring, with the file as the fallback.
     Keyring {
         user: String,
+        /// The entry an older app kept the session under (the issuer with
+        /// the old port 44433, until 2026-12-17): moved to `user` on load.
+        legacy_user: Option<String>,
         file: PathBuf,
     },
     File(PathBuf),
@@ -30,23 +33,47 @@ impl TokenStore {
     pub fn keyring(issuer: &str, file: PathBuf) -> Self {
         Self::Keyring {
             user: format!("account:{issuer}"),
+            legacy_user: ocw_client::public::legacy_issuer(issuer).map(|i| format!("account:{i}")),
             file,
         }
     }
 
+    /// The kept session. One of an older app names the issuer with the old
+    /// port 44433: it is rewritten to the current issuer and saved again
+    /// (the tokens unchanged; spec 11.6), so the exact issuer compares stay
+    /// exact.
     pub fn load(&self) -> Option<Session> {
-        match self {
-            Self::Keyring { user, file } => keyring_get(user).or_else(|| load_file(file)),
-            Self::File(f) => load_file(f),
-            Self::None => None,
+        let mut s = match self {
+            Self::Keyring {
+                user,
+                legacy_user,
+                file,
+            } => keyring_get(user)
+                .or_else(|| load_file(file))
+                .or_else(|| legacy_user.as_deref().and_then(keyring_get))?,
+            Self::File(f) => load_file(f)?,
+            Self::None => return None,
+        };
+        let current = ocw_client::public::migrate_issuer(&s.issuer);
+        if current != s.issuer {
+            s.issuer = current;
+            if self.save(&s).is_ok()
+                && let Self::Keyring {
+                    legacy_user: Some(l),
+                    ..
+                } = self
+            {
+                keyring_delete(l);
+            }
         }
+        Some(s)
     }
 
     /// Keeps the session; returns where.
     pub fn save(&self, s: &Session) -> Result<&'static str, String> {
         let json = serde_json::to_string(s).map_err(|e| e.to_string())?;
         match self {
-            Self::Keyring { user, file } => {
+            Self::Keyring { user, file, .. } => {
                 if keyring_set(user, &json) {
                     // Not also in a file.
                     remove_file(file);
@@ -62,7 +89,7 @@ impl TokenStore {
 
     pub fn delete(&self) {
         match self {
-            Self::Keyring { user, file } => {
+            Self::Keyring { user, file, .. } => {
                 keyring_delete(user);
                 remove_file(file);
             }
@@ -175,6 +202,38 @@ fn keyring_delete(_: &str) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in an older app kept under the issuer with the old port
+    /// 44433 is the current issuer's after the load, and saved so.
+    #[test]
+    fn a_session_of_the_old_issuer_is_migrated_and_saved() {
+        let dir = std::env::temp_dir().join(format!("ocw-account-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TokenStore::File(dir.join("account.json"));
+        let mut s = Session {
+            issuer: "https://ocw.newk.it:44433/id".into(),
+            client_id: "ocw-desktop".into(),
+            access_token: "at".into(),
+            access_expires_at: 10,
+            refresh_token: Some("rt".into()),
+            account_id: "acc_1".into(),
+            name: "Ada Rider".into(),
+            providers: vec![],
+        };
+        store.save(&s).unwrap();
+        s.issuer = ocw_client::public::PUBLIC_ACCOUNT_SERVER.into();
+        assert_eq!(store.load(), Some(s.clone()));
+        let text = std::fs::read_to_string(dir.join("account.json")).unwrap();
+        assert!(!text.contains("44433"), "saved again: {text}");
+        // A truly different issuer stays what it is.
+        let other = Session {
+            issuer: "https://other.example:44433/id".into(),
+            ..s
+        };
+        store.save(&other).unwrap();
+        assert_eq!(store.load(), Some(other));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_file_store_is_private_and_round_trips() {

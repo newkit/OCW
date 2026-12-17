@@ -96,8 +96,10 @@ impl PageConfig {
                     ))
                 }
                 // A page saved before 2026-12-17 names the old port 44433
-                // (not the sign-in's issuer: an identity, kept exactly).
-                other if key == "signin" => Ok(other),
+                // (the sign-in's issuer too: `migrate_issuer`).
+                other if key == "signin" => {
+                    Ok(other.map(|u| ocw_client::public::migrate_issuer(&u)))
+                }
                 other => Ok(other.map(|u| ocw_worldstore::catalogue::drop_legacy_port(&u))),
             }
         };
@@ -244,7 +246,7 @@ pub fn from_page() -> (PageConfig, Option<String>) {
 #[cfg(test)]
 mod tests {
     /// A page config saved before 2026-12-17 names the old port 44433; the
-    /// links lose it, the sign-in issuer (an identity) stays exact.
+    /// links and the sign-in issuer lose it.
     #[test]
     fn an_old_config_with_the_port_44433_still_works() {
         let c = PageConfig::parse(
@@ -255,7 +257,7 @@ mod tests {
         .unwrap();
         assert_eq!(c.join_info(), Some("https://ocw.newk.it/join.json"));
         assert_eq!(c.voice.as_deref(), Some("wss://ocw.newk.it"));
-        assert_eq!(c.signin.as_deref(), Some("https://ocw.newk.it:44433/id"));
+        assert_eq!(c.signin.as_deref(), Some("https://ocw.newk.it/id"));
     }
 
     use super::*;
@@ -367,7 +369,7 @@ mod tests {
     fn the_live_page_signs_in_at_the_public_accounts_server() {
         let c = PageConfig::parse(
             r#"{"channel": "preview", "server": "https://ocw.newk.it/join.json",
-                "voice": "wss://ocw.newk.it", "signin": "https://ocw.newk.it:44433/id/"}"#,
+                "voice": "wss://ocw.newk.it", "signin": "https://ocw.newk.it/id/"}"#,
         )
         .unwrap();
         assert_eq!(c.account_server(), Some(PUBLIC_ACCOUNT_SERVER));

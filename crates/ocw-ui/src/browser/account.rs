@@ -21,7 +21,7 @@
 //! - The accounts server ([`page_issuer`], spec 9.2 H3): the page option
 //!   `auth=URL` (`auth=off`: none), else the page's `config.json`
 //!   `signin` – the public page names the public accounts server,
-//!   `https://ocw.newk.it:44433/id` – else that server; without one
+//!   `https://ocw.newk.it/id` – else that server; without one
 //!   sign-in is off and everyone rides anonymously (Phase 10 Q5).
 //! - The Account page has one generic *Sign in* (9.1.1, 2026-12-01): the
 //!   server's own sign-in page (`/authorize` without `provider`) offers
@@ -136,6 +136,15 @@ pub fn issuer_from_query(query: &str) -> Option<String> {
         })
 }
 
+/// A kept session or login of an older app names the issuer with the old
+/// port 44433: it becomes the current issuer (same host, port dropped;
+/// `ocw_client::public::migrate_issuer`), the tokens unchanged – the server
+/// checks the refresh token (spec 11.6).
+pub fn migrate_session(mut s: Session) -> Session {
+    s.issuer = ocw_client::public::migrate_issuer(&s.issuer);
+    s
+}
+
 /// The accounts server of the page (spec 9.2 H3): `auth=` (a URL, or
 /// `off` / `none` for none), else the page's own (`config.json`'s
 /// `signin`, `ocw-web`'s `PageConfig::account_server`).
@@ -147,7 +156,9 @@ pub fn page_issuer(query: &str, page_default: Option<&str>) -> Option<String> {
     if matches!(auth.as_deref(), Some("off" | "none")) {
         return None;
     }
-    issuer_from_query(query).or_else(|| page_default.map(|s| s.trim_end_matches('/').to_owned()))
+    issuer_from_query(query)
+        .or_else(|| page_default.map(|s| s.trim_end_matches('/').to_owned()))
+        .map(|i| ocw_client::public::migrate_issuer(&i))
 }
 
 /// What `localStorage` keeps: the session without the access token.
@@ -846,7 +857,12 @@ mod net {
 
     /// The session kept in `localStorage`.
     pub fn stored_session() -> Option<Session> {
-        serde_json::from_str(&local()?.get_item(SESSION_KEY).ok()??).ok()
+        let old: Session = serde_json::from_str(&local()?.get_item(SESSION_KEY).ok()??).ok()?;
+        let s = super::migrate_session(old.clone());
+        if s.issuer != old.issuer {
+            keep(&s);
+        }
+        Some(s)
     }
 
     /// A still valid access token of this tab (for a remote ride's hello).
@@ -1297,8 +1313,12 @@ use net::{
 /// into the address bar, the kept session.
 #[cfg(target_arch = "wasm32")]
 pub fn start_page(query: &str, page_default: Option<&str>) -> (String, AccountStart) {
-    let saved =
-        net::session_get(PENDING_KEY).and_then(|s| serde_json::from_str::<SavedLogin>(&s).ok());
+    let saved = net::session_get(PENDING_KEY)
+        .and_then(|s| serde_json::from_str::<SavedLogin>(&s).ok())
+        .map(|mut l| {
+            l.issuer = ocw_client::public::migrate_issuer(&l.issuer);
+            l
+        });
     let (url, path) = net::page_url();
     let (query, callback) = page_start(query, saved, &path);
     if callback.is_some() {
@@ -1345,6 +1365,28 @@ pub fn tab_access_token() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A session or `auth=` saved with the old issuer (port 44433) is the
+    /// current issuer now; a different issuer stays different.
+    #[test]
+    fn an_old_issuer_is_migrated() {
+        let mut old = kept("rt1");
+        old.issuer = "https://ocw.newk.it:44433/id".into();
+        let s = migrate_session(old.clone());
+        assert_eq!(s.issuer, ocw_client::public::PUBLIC_ACCOUNT_SERVER);
+        assert_eq!(s.refresh_token, old.refresh_token);
+        let mut other = kept("rt1");
+        other.issuer = "https://other.example:44433/id".into();
+        assert_eq!(migrate_session(other.clone()).issuer, other.issuer);
+        assert_eq!(
+            page_issuer("?auth=https://ocw.newk.it:44433/id", None).as_deref(),
+            Some(ocw_client::public::PUBLIC_ACCOUNT_SERVER)
+        );
+        assert_eq!(
+            page_issuer("", Some("https://ocw-test.newk.it:44433/id/")).as_deref(),
+            Some("https://ocw-test.newk.it/id")
+        );
+    }
+
     use super::*;
 
     fn saved() -> SavedLogin {

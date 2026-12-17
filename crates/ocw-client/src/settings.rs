@@ -722,7 +722,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "account.server",
         kind: Kind::Text,
         default: "default",
-        description: "The accounts server for Settings -> Account (spec 9.2 H3): default = the public one on the deploy server (https://ocw.newk.it:44433/id), off = no sign-in (riding anonymously), or another accounts server URL (https://...); read at the start",
+        description: "The accounts server for Settings -> Account (spec 9.2 H3): default = the public one on the deploy server (https://ocw.newk.it/id), off = no sign-in (riding anonymously), or another accounts server URL (https://...); read at the start",
         scope: Scope::NextStart,
         apply: Apply::App,
     },

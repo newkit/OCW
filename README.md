@@ -3980,7 +3980,7 @@ and renews it in the background. On a shared ride (`--server`) the server
 gets your account's name.
 
 **Both apps sign in at OCW's public accounts server by default**,
-`https://ocw.newk.it:44433/id` (spec 9.2 H3; Google for now – Strava is
+`https://ocw.newk.it/id` (spec 9.2 H3; Google for now – Strava is
 postponed, e-mail sign-up comes later; the Account page offers what the
 server's discovery names). The public game server on the same host checks
 the token: signed in, you ride under your account's name; anonymous riders
@@ -3995,7 +3995,7 @@ The browser app takes the page option `auth=https://accounts.example.org`
 
 ### The accounts server
 
-The accounts service the apps sign in with (`https://ocw.newk.it:44433/id`,
+The accounts service the apps sign in with (`https://ocw.newk.it/id`,
 spec 9.1.1 and 9.2) is developed in a separate private repository, like the
 hosted server's extras and the deploy kit (spec 10 *The hosting is
 private*). It speaks OpenID Connect towards the apps
