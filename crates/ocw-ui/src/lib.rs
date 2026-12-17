@@ -102,6 +102,9 @@ pub mod ufo;
 pub mod view_distance;
 pub mod vr_log;
 pub mod weather;
+// World → Change world's streamed worlds from the server (both apps,
+// spec 3.2.1).
+pub mod world_list;
 // The tiles of a streamed world as they come and go (both apps; spec
 // 4.7.4 S-1).
 pub mod world_stream;

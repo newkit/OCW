@@ -159,10 +159,10 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::CharacterMakeup
         | P::CharacterPick(_) => Absent("the character is edited in the dressing room"),
         P::WorldHome => Walk,
-        // The browser's World page has no Change world and no About row.
-        P::Worlds | P::WorldInfo | P::WorldSun => {
-            only_desktop("the browser rides the page's world")
-        }
+        // Change world lists the server's streamed worlds in both apps
+        // (spec 3.2.1); the browser's has no About row.
+        P::Worlds => Walk,
+        P::WorldInfo | P::WorldSun => only_desktop("the browser rides the page's world"),
         P::WorldSources => Data("a world package (a test route has no data sources)"),
         P::World(_) => Data("a world package in the cache"),
         P::WorldRoutes(_) => Data("a world package not ridden now"),

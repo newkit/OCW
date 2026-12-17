@@ -42,9 +42,14 @@ impl Plugin for MenuPlugin {
                         return files;
                     }
                 }
+                let streamed = world
+                    .get_resource::<RideCatalog>()
+                    .map(|c| crate::ride::streamed::shown(world, &c.0))
+                    .unwrap_or_default();
                 page_text(
                     page,
                     world.get_resource::<RideCatalog>(),
+                    &streamed,
                     world
                         .get_resource::<crate::weather::WeatherMenu>()
                         .map(|w| &w.0),
@@ -85,7 +90,8 @@ fn desktop_rows(world: &World, page: settings_pages::Page) -> Option<Vec<setting
             .get_resource::<crate::weather::WeatherMenu>()
             .map(|w| w.0.clone())
             .unwrap_or_default();
-        let mut rows = crate::ride::world::rows(page, catalog, &tm, &weather);
+        let streamed = crate::ride::streamed::shown(world, catalog);
+        let mut rows = crate::ride::world::rows_with(page, catalog, &streamed, &tm, &weather);
         // A listed world's direct download link (spec 4.7.4 R-2): in the
         // place of the package line (the World pages' ten-foot rule),
         // never instead of who signed it.
@@ -119,12 +125,13 @@ fn desktop_rows(world: &World, page: settings_pages::Page) -> Option<Vec<setting
 fn page_text(
     page: Page,
     catalog: Option<&RideCatalog>,
+    streamed: &ocw_client::menu::streamed::StreamedWorlds,
     weather: Option<&crate::weather::WeatherState>,
 ) -> Vec<String> {
     let clear = crate::weather::WeatherState::default();
     match (page, catalog) {
         (Page::Sub(p), Some(c)) if p.is_world_page() => {
-            crate::ride::world::text(p, &c.0, weather.unwrap_or(&clear))
+            crate::ride::world::text_with(p, &c.0, streamed, weather.unwrap_or(&clear))
         }
         _ => Vec::new(),
     }
@@ -505,7 +512,7 @@ mod tests {
                     .text
                     .iter()
                     .map(|&s| s.to_owned())
-                    .chain(page_text(page, Some(&catalog), Some(&weather)))
+                    .chain(page_text(page, Some(&catalog), &Default::default(), Some(&weather)))
                     .chain(history_text)
                     .collect(),
                 items,

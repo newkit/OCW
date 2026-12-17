@@ -70,6 +70,8 @@ pub mod shown;
 pub mod stream;
 pub mod trust;
 pub mod userkeys;
+// The streamed worlds a server offers (World → Change world, spec 3.2.1).
+pub mod world_list;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use cache::{CacheEntry, WorldCache};
