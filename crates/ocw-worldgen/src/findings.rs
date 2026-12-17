@@ -133,6 +133,9 @@ const STRIPS: &str = "road strips and junction surfaces (separate pieces, W2c (2
 /// kept here but never measured while kerbs are off
 /// (`ocw_world::road_dress::KERBS_ENABLED`, spec 4.8.10 W2d,
 /// `ocw_render::road_rules::KERB_KEYS`): no build fails or reports on them.
+/// So is `sidewalk.on_road` while sidewalks are off
+/// (`ocw_world::road_dress::SIDEWALKS_ENABLED`,
+/// `ocw_render::road_rules::SIDEWALK_KEYS`).
 const DRESS: &str = "kerbs and sidewalks (per road piece, W2c (3))";
 const MARKINGS: &str = "markings and crossings (per road piece, W2c (4))";
 

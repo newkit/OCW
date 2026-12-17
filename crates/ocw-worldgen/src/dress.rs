@@ -333,6 +333,9 @@ pub fn edge_dresses(
                     }
                 }
             }
+            // None written while sidewalks are off (spec 4.8.10 W2d): a
+            // town street, no width.
+            d.settle_sidewalks();
             Some(d)
         })
         .collect();
@@ -485,7 +488,14 @@ mod tests {
         );
         let d = way_dress(&w, RoadClass::Secondary);
         assert_eq!(d.dress.centre, CentreLine::Solid);
-        assert_eq!(d.dress.sidewalk_m, [0.0, DEFAULT_SIDEWALK_M]);
+        assert_eq!(
+            d.dress.sidewalk_m,
+            [
+                0.0,
+                ocw_world::road_dress::sidewalk_used(DEFAULT_SIDEWALK_M)
+            ]
+        );
+        assert!(d.dress.town());
         assert_eq!(d.sidewalks[0], SidewalkTag::No);
         assert_eq!(d.dress.cycle[0], ocw_world::road_dress::CycleLane::Lane);
         // Tracks never get sidewalks.
@@ -544,7 +554,14 @@ mod tests {
         );
         let (d, n) = edge_dresses(&g, &ways, &sw);
         assert_eq!(n, 1);
-        assert!(d[0].as_ref().unwrap().sidewalk_m[1] > 2.0);
+        let d = d[0].as_ref().unwrap();
+        if ocw_world::road_dress::SIDEWALKS_ENABLED {
+            assert!(d.sidewalk_m[1] > 2.0);
+        } else {
+            // Sidewalks off (spec 4.8.10 W2d): none written, a town street.
+            assert_eq!(d.sidewalk_m, [0.0; 2]);
+            assert!(d.town());
+        }
     }
 
     /// Two crossing roads; a zebra mid-block on the main road, a stop sign

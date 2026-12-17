@@ -130,7 +130,8 @@ pub struct PlaceMouth {
     pub out: [f32; 2],
 }
 
-/// An edge's side along the outline, with its sidewalk and kerb.
+/// An edge's side along the outline, with its sidewalk and kerb (both 0
+/// while they are off, `road_dress::KERBS_AND_SIDEWALKS`, spec 4.8.10 W2d).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaceSide {
     pub edge: u32,
@@ -967,8 +968,9 @@ pub fn write_places(places: &[StoredPlace], b: &mut Vec<u8>) {
         for s in &p.sides {
             r.extend(s.edge.to_le_bytes());
             r.push(u8::from(s.left));
-            r.extend(s.sidewalk_m.to_le_bytes());
-            r.extend(s.kerb_m.to_le_bytes());
+            // None while kerbs and sidewalks are off (spec 4.8.10 W2d).
+            r.extend(crate::road_dress::sidewalk_used(s.sidewalk_m).to_le_bytes());
+            r.extend(crate::road_dress::kerb_used(s.kerb_m).to_le_bytes());
         }
         r.extend((p.outer.len() as u16).to_le_bytes());
         r.extend((p.holes.len() as u16).to_le_bytes());
@@ -1085,8 +1087,10 @@ pub(super) fn read_places(r: &mut Bytes) -> Result<Vec<StoredPlace>, String> {
             p.sides.push(PlaceSide {
                 edge: q.u32()?,
                 left: q.u8()? != 0,
-                sidewalk_m: q.f32()?,
-                kerb_m: q.f32()?,
+                // Older worlds' sidewalks and kerbs: none while they are
+                // off (spec 4.8.10 W2d).
+                sidewalk_m: crate::road_dress::sidewalk_used(q.f32()?),
+                kerb_m: crate::road_dress::kerb_used(q.f32()?),
             });
         }
         let (no, nh, np) = (u16_of(&mut q)?, u16_of(&mut q)?, u16_of(&mut q)?);

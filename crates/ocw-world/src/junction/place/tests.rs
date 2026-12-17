@@ -53,18 +53,20 @@ fn rect_place(edge: u32, x0: f64, x1: f64, h: f64, f: impl Fn(f64, f64) -> f64) 
                 out: [1.0, 0.0],
             },
         ],
+        // As written and read (none while kerbs and sidewalks are off,
+        // spec 4.8.10 W2d).
         sides: vec![
             PlaceSide {
                 edge,
                 left: false,
-                sidewalk_m: 2.0,
-                kerb_m: 0.12,
+                sidewalk_m: crate::road_dress::sidewalk_used(2.0),
+                kerb_m: crate::road_dress::kerb_used(0.12),
             },
             PlaceSide {
                 edge,
                 left: true,
                 sidewalk_m: 0.0,
-                kerb_m: 0.12,
+                kerb_m: crate::road_dress::kerb_used(0.12),
             },
         ],
         outer: vec![ring],

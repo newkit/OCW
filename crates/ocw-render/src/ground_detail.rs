@@ -851,7 +851,8 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
             continue;
         }
         let half = s.width_m / 2.0;
-        let walk_max = s.dress.sidewalk_m[0].max(s.dress.sidewalk_m[1]);
+        let [wl, wr] = s.dress.sidewalks();
+        let walk_max = wl.max(wr);
         let grade = ocw_world::road_wear::wear_grade(s.class, s.surface, &s.condition);
         let reach = f64::from(half + walk_max + BAND_M + STEP_M + 1.0);
         let mut local = 0.0f32;
@@ -885,7 +886,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                 let (qx, qz) = ((q.x * 4.0).round() as i64, (q.z * 4.0).round() as i64);
                 for (si, sign) in [-1.0f32, 1.0].into_iter().enumerate() {
                     let out_dir = right * sign;
-                    let walk = s.dress.sidewalk_m[si];
+                    let walk = s.dress.sidewalk(si);
                     let edge = q + out_dir * half;
                     let top = edge + Vec3::Y * lift;
                     if crate::bridges::on_deck(&decks, [edge.x, q.y, edge.z]) {
@@ -1517,7 +1518,8 @@ pub fn tile_detail(
     let n = CHUNKS as usize;
     let mut near = vec![false; n * n];
     for s in &tile.roads {
-        let walk = s.dress.sidewalk_m[0].max(s.dress.sidewalk_m[1]);
+        let [wl, wr] = s.dress.sidewalks();
+        let walk = wl.max(wr);
         let reach = f64::from(s.width_m / 2.0 + walk + BAND_M + STEP_M + 1.0);
         for w in s.points.windows(2) {
             let (a, b) = (w[0], w[1]);

@@ -230,7 +230,7 @@ fn along_arm(
             continue;
         }
         let st = &strips[s];
-        let w = st.dress.sidewalk_m[side];
+        let w = st.dress.sidewalk(side);
         if w <= 0.0 {
             return None;
         }
@@ -297,8 +297,8 @@ fn corner(strips: &[RoadStrip], links: &Links, a1: &Arm, a2: &Arm) -> Option<Cor
     // The facing sidewalks at the junction (the first pieces').
     let (s1, s2) = (a1.strip_side(true), a2.strip_side(false));
     let (w1, w2) = (
-        strips[a1.strip].dress.sidewalk_m[s1],
-        strips[a2.strip].dress.sidewalk_m[s2],
+        strips[a1.strip].dress.sidewalk(s1),
+        strips[a2.strip].dress.sidewalk(s2),
     );
     if w1 <= 0.0 || w2 <= 0.0 {
         return None;
@@ -803,6 +803,7 @@ mod tests {
     /// junction (180°) and roads without sidewalks keep the taper; a strip
     /// end that is no junction is no arm.
     #[test]
+    #[ignore = "kerbs and sidewalks off until W2d (spec 4.8.10)"]
     fn corners_only_where_two_sidewalks_meet() {
         let j = Vec2::new(0.0, 0.0);
         // A T: east, west, and south (+z).

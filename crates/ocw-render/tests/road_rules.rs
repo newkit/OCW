@@ -165,7 +165,9 @@ fn kerbs_and_sidewalks_of_one_road_on_another() {
     if ocw_world::road_dress::KERBS_ENABLED {
         assert!(count(&r, "kerb.on_road") >= 1, "{:?}", r.counts());
     }
-    assert!(count(&r, "sidewalk.on_road") >= 1, "{:?}", r.counts());
+    if ocw_world::road_dress::SIDEWALKS_ENABLED {
+        assert!(count(&r, "sidewalk.on_road") >= 1, "{:?}", r.counts());
+    }
     assert!(count(&r, "road.overlap") >= 1, "{:?}", r.counts());
 }
 
@@ -195,6 +197,32 @@ fn kerbs_off_no_kerb_classes_reported() {
     }
 }
 
+/// Sidewalks are off together with the kerbs until W2d (spec 4.8.10,
+/// decision 2026-12-17): two streets tagged with sidewalks (as an older
+/// world stored them) crossing without a junction surface – the road rules
+/// report no sidewalk class, neither as a finding nor in the counts.
+#[test]
+fn sidewalks_off_no_sidewalk_classes_reported() {
+    if ocw_world::road_dress::SIDEWALKS_ENABLED {
+        return; // the sidewalks-off checks only
+    }
+    let mut a = main_road();
+    a.dress.sidewalk_m = [2.0, 2.0];
+    let mut b = strip(
+        vec![[300.0, 0.0, 400.0], [300.0, 0.0, 600.0]],
+        6.0,
+        RoadClass::Residential,
+    );
+    b.dress.sidewalk_m = [2.0, 2.0];
+    let r = measure_package(&package((47.0, 9.0), vec![a, b]), None, &[]);
+    for k in ocw_render::road_rules::SIDEWALK_KEYS {
+        assert_eq!(count(&r, k), 0, "{k}: {:?}", r.findings);
+        assert!(r.counts().iter().all(|c| c.0 != k), "{k} reported");
+    }
+    // The roads lying on each other are still found.
+    assert!(count(&r, "road.overlap") >= 1, "{:?}", r.counts());
+}
+
 /// Picture (4): half a zebra crossing – the crossing reaches past its
 /// strip's end (R9).
 #[test]
@@ -216,6 +244,7 @@ fn a_crossing_past_its_strips_end_is_cut() {
 
 /// Picture (4): a hedge through the road and a fence on its sidewalk (R10).
 #[test]
+#[ignore = "kerbs and sidewalks off until W2d (spec 4.8.10)"]
 fn barriers_on_the_road_and_the_sidewalk() {
     let pkg = barrier_package();
     let r = measure_package(&pkg, None, &[]);
@@ -244,6 +273,7 @@ fn barriers_on_the_road_and_the_sidewalk() {
 /// sidewalk is left out, the gate stays whole; the road rules find nothing
 /// any more, and a second cut changes nothing.
 #[test]
+#[ignore = "kerbs and sidewalks off until W2d (spec 4.8.10)"]
 fn barriers_cut_at_the_kerb_line_break_no_rule() {
     let mut pkg = barrier_package();
     let st = ocw_render::barrier_cut::cut_package(&mut pkg);

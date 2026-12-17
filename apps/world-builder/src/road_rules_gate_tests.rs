@@ -137,6 +137,7 @@ fn a_plain_road_passes_the_gates() {
 }
 
 #[test]
+#[ignore = "kerbs and sidewalks off until W2d (spec 4.8.10)"]
 fn a_barrier_on_the_road_or_the_sidewalk_fails_the_build() {
     // A hedge across the road (and its sidewalks).
     let pkg = package(
@@ -173,6 +174,22 @@ fn a_barrier_on_the_road_or_the_sidewalk_fails_the_build() {
     ocw_render::barrier_cut::cut_package(&mut pkg);
     let c = gate(&pkg, Mode::Fail);
     assert!(c.failure.is_none(), "{:?}", c.failure);
+}
+
+/// Sidewalks off (spec 4.8.10 W2d, decision 2026-12-17): a hedge across
+/// a street tagged with sidewalks still fails the build on the road (I23),
+/// and cut at the road's edge it passes.
+#[test]
+fn sidewalks_off_a_barrier_on_the_road_still_fails_the_build() {
+    let hedge = || vec![line(ObstacleKind::Hedge, [200.0, 480.0], [200.0, 520.0])];
+    let pkg = package(vec![main_road()], hedge());
+    let c = gate(&pkg, Mode::Fail);
+    let (class, text) = c.failure.expect("I23 fails the build");
+    assert_eq!(class, "barrier_on_road");
+    assert!(text.starts_with("I23"), "{text}");
+    let mut pkg = package(vec![main_road()], hedge());
+    ocw_render::barrier_cut::cut_package(&mut pkg);
+    assert!(gate(&pkg, Mode::Fail).failure.is_none());
 }
 
 #[test]
@@ -218,7 +235,10 @@ fn the_open_road_rules_are_reported_and_fail_a_strict_build() {
         "marking_on_foreign_road",
     ] {
         // Kerbs are off until W2d (spec 4.8.10): no kerb class measured.
-        if !ocw_world::road_dress::KERBS_ENABLED && name == "kerb_on_road" {
+        // Sidewalks with them (decision 2026-12-17): no sidewalk class.
+        if (!ocw_world::road_dress::KERBS_ENABLED && name == "kerb_on_road")
+            || (!ocw_world::road_dress::SIDEWALKS_ENABLED && name == "sidewalk_on_road")
+        {
             assert!(c.counts.get(name).is_none_or(|n| *n == 0), "{:?}", c.counts);
             continue;
         }

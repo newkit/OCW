@@ -188,11 +188,40 @@ fn a_lamp_next_to_a_junction_moves_off_the_side_road() {
     }
 }
 
+/// Sidewalks are off until W2d (spec 4.8.10, decision 2026-12-17): the T's
+/// roads with 2 m sidewalks stored (an older world) – the regular lamps
+/// stand on the verge 0.6 m beyond the carriageway, not 2 m further out
+/// where the sidewalk was, and under the rule every foot is still off the
+/// roads.
+#[test]
+fn sidewalks_off_lamps_stand_on_the_verge_off_the_road() {
+    if crate::road_dress::SIDEWALKS_ENABLED {
+        return; // the sidewalks-off checks only
+    }
+    let mut pkg = world(t_junction());
+    for s in &mut pkg.tiles.get_mut(&KEY).unwrap().roads {
+        s.dress.sidewalk_m = [2.0, 2.0];
+    }
+    let o = outcome(&pkg);
+    assert!(!o.nominal.is_empty());
+    let g = pkg.graph.as_deref().unwrap();
+    for l in &o.nominal {
+        let (d, half) = nearest_road(g, l.foot);
+        assert!(d < half + 0.6 + 0.05, "{l:?}: {d} {half}");
+    }
+    assert_eq!(o.placed_in_road, 0, "{:?}", o.placed);
+    for l in &o.placed {
+        let (d, half) = nearest_road(g, l.foot);
+        assert!(d >= half + FOOT_CLEAR_M - 1e-3, "{l:?}: {d} {half}");
+    }
+}
+
 /// Two residential roads (5 m) side by side, the second to the right of
 /// the first (where its lamps stand, beyond a 1 m sidewalk): 6 m apart the
 /// lamps step to the kerb between them; 5 m apart there is no room and
 /// they are left out.
 #[test]
+#[ignore = "kerbs and sidewalks off until W2d (spec 4.8.10)"]
 fn a_second_road_alongside_moves_lamps_to_the_kerb_or_out() {
     let side_by_side = |gap: f64| {
         let v = [[0.0, 100.0], [0.0, -100.0], [gap, 100.0], [gap, -100.0]];
@@ -245,6 +274,7 @@ fn house(x: [f32; 2], z: [f32; 2]) -> Building {
 /// leave none – the lamps move along into the one gap between the houses
 /// or are left out.
 #[test]
+#[ignore = "kerbs and sidewalks off until W2d (spec 4.8.10)"]
 fn a_narrow_street_between_buildings() {
     let street = || {
         let v = [[0.0, 100.0], [0.0, -100.0]];
