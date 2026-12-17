@@ -19,7 +19,7 @@
 //! world-builder keys fingerprint FILE               (a key file's, a package's or a manifest's)
 //! world-builder sign --key KEY PKG | verify PKG | publish PKG --out DIR | diff OLD NEW
 //! world-builder package … --patch FILE.ocwpatch      (world patches, spec §14 Phase 16 16C)
-//! world-builder roads [--pbf … --poly … --projection utm] --out REGION.ocwroads   (spec 4.7.3 Q7 (C) pass 1)
+//! world-builder roads [--pbf … --poly … --projection utm] [--bbox S,W,N,E] --out REGION.ocwroads   (spec 4.7.3 Q7 (C) pass 1)
 //! world-builder package --roads REGION.ocwroads --bbox S,W,N,E --out PIECE.ocwpkg  (pass 2: one piece)
 //! world-builder patch check --world PKG FILE [--pbf PBF]
 //! world-builder recipe write --world PKG --log FILE   (the build recipe, spec 16H Q17; OCW_RECIPE_LOG)
@@ -252,6 +252,11 @@ enum Cmd {
         src: SourceArgs,
         #[arg(long, default_value = "Liechtenstein")]
         name: String,
+        /// Only the part of the --poly region inside this box
+        /// (south,west,north,east), as `package --bbox` but without a
+        /// context: the box is the whole region its pieces partition.
+        #[arg(long, value_parser = parse_bbox)]
+        bbox: Option<Region>,
         /// Projection origin of the local metres (lat,lon; default: the
         /// region's centre); as `package --origin`.
         #[arg(long, value_parser = parse_latlon)]
@@ -3115,6 +3120,7 @@ fn park_dem(dem: &mut Dem, cache_mb: u64, dir: Option<PathBuf>, out: &std::path:
 fn solved_roads(
     src: SourceArgs,
     name: &str,
+    bbox: Option<Region>,
     origin: Option<(f64, f64)>,
     projection: ocw_worldgen::build::ProjectionChoice,
     time_zone: Option<String>,
@@ -3127,7 +3133,9 @@ fn solved_roads(
 ) {
     let t = Instant::now();
     quality_cmd::begin_build();
-    let (region, _) = cut_region(&src.poly, None, origin, projection);
+    // With --bbox the region is the poly cut to the box; its context is
+    // not built: the box is the whole region.
+    let (region, _) = cut_region(&src.poly, bbox, origin, projection);
     let proj = region.projection();
     let osm = stage("read OSM roads", || read_osm(&src.pbf, &region));
     let mut dem = stage("elevation (DEM)", || load_dem(&src, &region));
@@ -6958,6 +6966,7 @@ fn main() {
         Cmd::Roads {
             src,
             name,
+            bbox,
             origin,
             projection,
             time_zone,
@@ -6975,6 +6984,7 @@ fn main() {
             solved_roads(
                 src,
                 &name,
+                bbox,
                 origin,
                 projection,
                 time_zone,
@@ -7334,6 +7344,47 @@ mod tests {
         assert_eq!(src.hgt, vec![PathBuf::from("data/pilot/N47E009.hgt")]);
         assert_eq!(src.dem_cell, Some(4.0));
         assert_eq!(manifest.dem_attribution, vec!["lgl-dgm1", "srtm"]);
+    }
+
+    /// The region driver's pass 1 (scripts/two-pass/step.sh, spec 4.7 *One
+    /// build driver*) cuts the region to the config's box: `roads --bbox`
+    /// with the cover arguments the pieces share.
+    #[test]
+    fn roads_takes_the_region_box() {
+        let cli = Cli::try_parse_from([
+            "world-builder",
+            "roads",
+            "--bbox",
+            "48.75,8.38,48.85,8.54",
+            "--projection",
+            "utm",
+            "--land-tiles",
+            "--origin",
+            "28.29,-16.52",
+            "--out",
+            "r.ocwroads",
+        ])
+        .unwrap();
+        let Cmd::Roads {
+            bbox,
+            land_tiles,
+            origin,
+            ..
+        } = cli.command
+        else {
+            panic!("roads");
+        };
+        assert!(bbox.is_some(), "roads --bbox");
+        assert!(land_tiles);
+        assert_eq!(origin, Some((28.29, -16.52)));
+        let Cmd::Roads { bbox, .. } =
+            Cli::try_parse_from(["world-builder", "roads", "--out", "r.ocwroads"])
+                .unwrap()
+                .command
+        else {
+            panic!("roads");
+        };
+        assert!(bbox.is_none(), "without --bbox: the whole --poly region");
     }
 
     /// World patches (spec §14 Phase 16 16C): a stack on `package`, and

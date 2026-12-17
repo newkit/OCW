@@ -1,0 +1,11 @@
+# The Black Forest north grid (bf-grid-batch3 of 2026-12-13): the border
+# lon 8.50903 at Karlsbad, a garage, a ride over the border. Local X,Z of
+# the grid's UTM frame. The live 2026-12-13 grid lies in the old layout:
+#   scripts/grid-world-shots.sh ocw-two-pass/site 47891 \
+#     --trust-root /var/tmp/ocw-grid-pilot/pilot-root.pub.json --list scripts/two-pass/shots/blackforest-north.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:border-karlsbad-w:12:bea:--free-ride --start 9922,-5069 --power 400
+shot:border-karlsbad-0:12:cy:--free-ride --start 10034,-5068 --power 400
+shot:border-karlsbad-e:12:ada:--free-ride --start 10142,-5067 --power 400
+shot:garage-r0c1-offset:60:cy:--free-ride --start 2001,45648 --at 4=god+on --at 8=far.goto+48.46650+8.40525+20+0+-20
+video:border-ride-karlsbad:15:bea:--free-ride --start 9950,-5069 --power 400
