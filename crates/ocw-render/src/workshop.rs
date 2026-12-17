@@ -487,6 +487,73 @@ pub fn view_to_window(view: &WorkshopView, size: Vec2, p: Vec3) -> Option<Vec2> 
     (at.x >= 0.0 && at.y >= 0.0 && at.x <= size.x && at.y <= size.y).then_some(at)
 }
 
+/// The least distance between two markers' centres (window logical px):
+/// a dot's 18 px and a margin (spec 14 Phase 4, 4B *Markers apart*; the
+/// user, 2026-12-17: "when the buttons are overlaying each other, move
+/// them a little further apart, still so that they are marking what they
+/// change"). The focused dot (26 px) touches its neighbour at most.
+pub const MARKER_SPACING: f32 = 26.0;
+
+/// How far [`spread_markers`] may move a marker from its anchor's
+/// projection (window logical px); a thin line joins them past
+/// [`MARKER_LEADER_FROM`].
+pub const MARKER_MAX_OFFSET: f32 = 90.0;
+
+/// A moved marker's line to its part is drawn from this offset on (the
+/// dot's radius: closer, the dot still covers its anchor).
+pub const MARKER_LEADER_FROM: f32 = 9.0;
+
+/// The markers moved apart where they overlap (spec 14 Phase 4, 4B
+/// *Markers apart*): a small deterministic relaxation in window space –
+/// each pair closer than [`MARKER_SPACING`] pushed apart along the line
+/// between them (two at the same point: by a fixed angle from their
+/// indices), each marker pulled back towards its anchor between the
+/// pushes, the last rounds pushes only. The same anchors always give the
+/// same places, so the model's hit tests and the drawn dots agree.
+/// `None`: not shown (behind the camera, off the window), left as it is.
+pub fn spread_markers(anchors: &[Option<Vec2>]) -> Vec<Option<Vec2>> {
+    const ROUNDS: usize = 80;
+    const PUSH_ONLY: usize = 24;
+    const PULL: f32 = 0.08;
+    let mut p: Vec<Option<Vec2>> = anchors.to_vec();
+    let shown: Vec<usize> = (0..p.len()).filter(|i| p[*i].is_some()).collect();
+    if shown.len() < 2 {
+        return p;
+    }
+    for round in 0..ROUNDS {
+        for (a, &i) in shown.iter().enumerate() {
+            for &j in &shown[a + 1..] {
+                let (Some(pi), Some(pj)) = (p[i], p[j]) else {
+                    continue;
+                };
+                let d = pj - pi;
+                let len = d.length();
+                if len >= MARKER_SPACING {
+                    continue;
+                }
+                let dir = if len > 1e-3 {
+                    d / len
+                } else {
+                    // The golden angle per pair: never two the same way.
+                    let a = (i * 7 + j * 3) as f32 * 2.399_963;
+                    Vec2::new(a.cos(), a.sin())
+                };
+                let push = (MARKER_SPACING - len) * 0.5 + 0.01;
+                p[i] = Some(pi - dir * push);
+                p[j] = Some(pj + dir * push);
+            }
+        }
+        if round < ROUNDS - PUSH_ONLY {
+            for &i in &shown {
+                if let (Some(at), Some(a)) = (p[i], anchors[i]) {
+                    p[i] = Some(at + (a - at) * PULL);
+                }
+            }
+        }
+    }
+    p
+}
+
 /// A window position (logical px) as a UI position (UI px: the UI's area
 /// starts at `offset` – the safe area – and `Val::Px` is scaled by
 /// `UiScale`). On a phone `UiScale` is 0.75 (`crate::hud_fit`): without
@@ -1893,6 +1960,9 @@ fn draw_ui(
         }
     }
     drawn.projected = view.hotspots.iter().map(|h| on_window(h.pos)).collect();
+    // The markers apart where they would overlap (4B *Markers apart*),
+    // each joined to its part by a thin line.
+    let spread = spread_markers(&drawn.projected);
     drawn.focus = view
         .station_focus
         .as_ref()
@@ -1902,9 +1972,44 @@ fn draw_ui(
     if let Ok(markers) = markers.single() {
         commands.entity(markers).despawn_children();
         for (i, h) in view.hotspots.iter().enumerate() {
-            let Some(at) = project(h.pos) else { continue };
+            let (Some(anchor), Some(dot)) = (drawn.projected[i], spread[i]) else {
+                continue;
+            };
+            let at = window_to_ui(dot, offset, k);
+            let part = window_to_ui(anchor, offset, k);
             let r = if h.focused { 13.0 } else { 9.0 };
             commands.entity(markers).with_children(|m| {
+                if dot.distance(anchor) > MARKER_LEADER_FROM {
+                    // The line from the part to the dot's edge and a small
+                    // point on the part: what the button changes.
+                    let d = at - part;
+                    let len = (d.length() - r).max(0.0);
+                    let mid = part + d.normalize_or_zero() * len * 0.5;
+                    m.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(mid.x - len * 0.5),
+                            top: px(mid.y - 1.0),
+                            width: px(len),
+                            height: px(2.0),
+                            ..default()
+                        },
+                        UiTransform::from_rotation(Rot2::radians(d.y.atan2(d.x))),
+                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
+                    ));
+                    m.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(part.x - 3.0),
+                            top: px(part.y - 3.0),
+                            width: px(6.0),
+                            height: px(6.0),
+                            border_radius: BorderRadius::all(px(3.0)),
+                            ..default()
+                        },
+                        BackgroundColor(Color::WHITE),
+                    ));
+                }
                 m.spawn((
                     MarkerDot(i),
                     Node {
@@ -2292,17 +2397,28 @@ pub struct BodyAnchor {
     pub local: Vec3,
 }
 
-/// The bones of the body markers in `Region` order (head, face & eyes,
-/// torso, hands, legs, feet): a list of candidates – the nearest to the
-/// marker at rest is taken (the left or the right hand, shin, foot).
-const ANCHOR_BONES: [&[&str]; 6] = {
+/// The number of the rider's buttons (`ocw_assets::workshop::RIDER_SPOTS`).
+pub const BODY_MARKERS: usize = ocw_assets::workshop::RIDER_SPOTS.len();
+
+/// The bones of the body markers in `RIDER_SPOTS` order (helmet, cap,
+/// hair, glasses, face, moustache, beard on the head; jersey, body,
+/// gloves, shorts, socks, shoes): a list of candidates – the nearest to
+/// the marker at rest is taken (the left or the right hand, shin, foot).
+const ANCHOR_BONES: [&[&str]; BODY_MARKERS] = {
     use ocw_assets::pose::nodes::*;
     [
         &[HEAD],
         &[HEAD],
+        &[HEAD],
+        &[HEAD],
+        &[HEAD],
+        &[HEAD],
+        &[HEAD],
         &[TORSO],
+        &[PELVIS, TORSO],
         &[HAND[0], HAND[1], FOREARM[0], FOREARM[1]],
         &[SHIN[0], SHIN[1], THIGH[0], THIGH[1]],
+        &[SHIN[0], SHIN[1]],
         &[FOOT[0], FOOT[1]],
     ]
 };
@@ -2310,7 +2426,7 @@ const ANCHOR_BONES: [&[&str]; 6] = {
 /// The body markers' anchors for character `c`: each marker of the
 /// layout's rest positions (`Layout::rider_hotspots`, the rider unturned
 /// at the start of the idle animation) tied to its bone.
-pub fn body_anchors(layout: &Layout, c: &ocw_core::Character) -> [BodyAnchor; 6] {
+pub fn body_anchors(layout: &Layout, c: &ocw_core::Character) -> [BodyAnchor; BODY_MARKERS] {
     let model = ocw_assets::shipped::rider_model();
     let rest = standing_rider_nodes(layout, c, 0.0, 0.0);
     let spots = layout.rider_hotspots(c.validated().scale());
@@ -2353,7 +2469,7 @@ pub fn standing_rider_spots(
     c: &ocw_core::Character,
     yaw: f32,
     t: f32,
-) -> [Vec3; 6] {
+) -> [Vec3; BODY_MARKERS] {
     let anchors = body_anchors(layout, c);
     let nodes = standing_rider_nodes(layout, c, yaw, t);
     anchors.map(|a| anchor_point(&a, &nodes))
@@ -2367,7 +2483,7 @@ struct ShownRider {
     nodes: Vec<Entity>,
     body: ocw_assets::pose::BodyFit,
     /// The body markers' bones (for [`WorkshopMarkersDrawn::bones`]).
-    anchors: [BodyAnchor; 6],
+    anchors: [BodyAnchor; BODY_MARKERS],
     crank: f32,
     /// The entity it hangs under (the room, or the stand bike).
     parent: Option<Entity>,
@@ -3737,11 +3853,23 @@ mod tests {
             );
             assert!((body_scale(&c) - fit.scale).abs() < 1e-6);
             let anchors = body_anchors(&layout, &c);
-            assert_eq!(bone(&anchors[0]).as_deref(), Some("head"));
-            assert_eq!(bone(&anchors[1]).as_deref(), Some("head"));
-            assert_eq!(bone(&anchors[2]).as_deref(), Some("torso"));
-            assert!(bone(&anchors[3]).unwrap().starts_with("hand"));
-            assert!(bone(&anchors[5]).unwrap().starts_with("foot"));
+            // The head's seven buttons, the jersey, the body, the gloves,
+            // the shorts, the socks, the shoes.
+            for a in &anchors[..7] {
+                assert_eq!(bone(a).as_deref(), Some("head"));
+            }
+            assert_eq!(bone(&anchors[7]).as_deref(), Some("torso"));
+            assert!(matches!(
+                bone(&anchors[8]).as_deref(),
+                Some("pelvis" | "torso")
+            ));
+            assert!(bone(&anchors[9]).unwrap().starts_with("hand"));
+            assert!(
+                bone(&anchors[10]).unwrap().starts_with("shin")
+                    || bone(&anchors[10]).unwrap().starts_with("thigh")
+            );
+            assert!(bone(&anchors[11]).unwrap().starts_with("shin"));
+            assert!(bone(&anchors[12]).unwrap().starts_with("foot"));
             // At rest: the layout's points.
             let rest = standing_rider_spots(&layout, &c, 0.0, 0.0);
             for (a, b) in rest.iter().zip(layout.rider_hotspots(c.scale())) {
@@ -3775,7 +3903,7 @@ mod tests {
                     let d0 = rest[i].distance(rest_nodes[a.node].transform_point3(Vec3::ZERO));
                     assert!((d - d0).abs() < 1e-3, "{i} at {t}: {d} vs {d0}");
                 }
-                moved = moved.max(spots[3].distance(start[3]));
+                moved = moved.max(spots[9].distance(start[9]));
             }
             assert!(
                 moved > 0.005,

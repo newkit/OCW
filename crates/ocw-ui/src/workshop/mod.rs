@@ -34,6 +34,8 @@
 
 pub mod bench;
 pub mod camera;
+#[cfg(test)]
+mod coverage_tests;
 pub mod decor;
 pub mod designer;
 pub mod host;
@@ -2362,8 +2364,10 @@ fn write_view(
         pos: spots[i],
         label: if i == scene.dress.hotspot && state.active != ActiveInput::Touch {
             let slot = scene.dress.slot();
-            // *Try on the bike* belongs to no region: its name alone.
-            if slot.region() == Some(r) {
+            // The button's own category, or another slot of it
+            // ("Hair – Hair colour"); *Try on the bike* belongs to no
+            // button: its name alone.
+            if slot != r.slot() && slot.region() == Some(r) {
                 format!("{} – {}", r.name(), slot.name())
             } else {
                 slot.name().to_string()

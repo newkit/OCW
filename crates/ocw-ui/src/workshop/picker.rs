@@ -472,7 +472,7 @@ impl MirrorSlot {
     /// Whether its picker frames the head in a close-up (spec §14 Phase 4,
     /// 4N): the head's and the face's slots.
     pub fn frames_face(self) -> bool {
-        matches!(self.region(), Some(Region::Head | Region::Face))
+        self.region().is_some_and(Region::on_the_head)
     }
 
     /// What its tiles' pictures frame (spec §14 Phase 4, 4N).
@@ -487,20 +487,35 @@ impl MirrorSlot {
             Self::Kit(Slot::Shorts) => RiderShot::Legs,
             Self::Kit(Slot::Socks) => RiderShot::Feet,
             s => match s.region() {
-                Some(Region::Head | Region::Face) => RiderShot::Face,
+                Some(r) if r.on_the_head() => RiderShot::Face,
                 Some(Region::Hands) => RiderShot::Hands,
-                Some(Region::Feet) => RiderShot::Feet,
+                Some(Region::Socks | Region::Feet) => RiderShot::Feet,
                 _ => RiderShot::Body,
             },
         }
     }
 
-    /// The rider's region it belongs to (the hotspot that opens it; *Try
-    /// on the bike*: none).
+    /// The rider's button it belongs to (the hotspot that opens it, or
+    /// the one of its category: the hair colour the hair's, the eye colour
+    /// the face's; *Try on the bike*: none).
     pub fn region(self) -> Option<Region> {
-        Region::ALL
-            .into_iter()
-            .find(|r| Section::of_region(*r).slots().contains(&self))
+        use CharSlot as C;
+        if let Some(r) = Region::ALL.into_iter().find(|r| r.slot() == self) {
+            return Some(r);
+        }
+        Some(match self {
+            Self::Char(C::Fringe | C::HairColour | C::HairTie | C::Greying | C::Hairline) => {
+                Region::Hair
+            }
+            Self::Char(C::FaceSlider | C::Eyes | C::Lips | C::Eyeliner | C::Age | C::Skin) => {
+                Region::Face
+            }
+            Self::Char(C::FacialHairColour) => Region::Beard,
+            Self::Char(C::Shape) => Region::Body,
+            Self::Pattern | Self::Design(DesignPage::Jersey) => Region::Torso,
+            Self::Design(DesignPage::Kit) => Region::Legs,
+            _ => return None,
+        })
     }
 
     /// The slot by its console name (`workshop.dress jersey-designs`): the
@@ -520,46 +535,128 @@ pub fn slug(s: &str) -> String {
         .join("-")
 }
 
-/// The rider's hotspots in the dressing room: a click or a tap on the body
-/// opens the region's choices (4C *Dressing room*, v7.96: the face and
-/// eyes have their own – the glasses).
+/// The rider's buttons in the dressing room – one per category with
+/// options (spec 14 Phase 4, 4C *A button for every category*; the user,
+/// 2026-12-17: "make sure that every category where the parts go (on the
+/// bike/torso) has a blue selectable button"; before, v7.96: six regions):
+/// a click or a tap on one opens its category in its region's tab. In
+/// `ocw_assets::workshop::RIDER_SPOTS` order (head to feet: the helmet
+/// first, the shoes last).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Region {
-    Head,
+    Helmet,
+    Cap,
+    Hair,
+    Glasses,
     Face,
+    Moustache,
+    Beard,
+    /// The jersey (the torso's tab).
     Torso,
+    /// The base body and its shape.
+    Body,
+    /// The gloves.
     Hands,
+    /// The shorts.
     Legs,
+    Socks,
+    /// The shoes.
     Feet,
 }
 
 impl Region {
-    pub const ALL: [Region; 6] = [
-        Region::Head,
+    pub const ALL: [Region; 13] = [
+        Region::Helmet,
+        Region::Cap,
+        Region::Hair,
+        Region::Glasses,
         Region::Face,
+        Region::Moustache,
+        Region::Beard,
         Region::Torso,
+        Region::Body,
         Region::Hands,
         Region::Legs,
+        Region::Socks,
         Region::Feet,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Head => "Head",
+            Self::Helmet => "Helmet",
+            Self::Cap => "Cap",
+            Self::Hair => "Hair",
+            Self::Glasses => "Glasses",
             Self::Face => "Face & eyes",
-            Self::Torso => "Torso",
-            Self::Hands => "Hands",
-            Self::Legs => "Legs",
-            Self::Feet => "Feet",
+            Self::Moustache => "Moustache",
+            Self::Beard => "Beard",
+            Self::Torso => "Jersey",
+            Self::Body => "Body",
+            Self::Hands => "Gloves",
+            Self::Legs => "Shorts",
+            Self::Socks => "Socks",
+            Self::Feet => "Shoes",
         }
     }
 
-    /// The region's first slot (in [`MirrorSlot::ALL`]).
+    /// Its `ocw_assets::workshop::RIDER_SPOTS` name (the category).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Helmet => "helmet",
+            Self::Cap => "cap",
+            Self::Hair => "hair",
+            Self::Glasses => "glasses",
+            Self::Face => "face",
+            Self::Moustache => "moustache",
+            Self::Beard => "beard",
+            Self::Torso => "jersey",
+            Self::Body => "body",
+            Self::Hands => "gloves",
+            Self::Legs => "shorts",
+            Self::Socks => "socks",
+            Self::Feet => "shoes",
+        }
+    }
+
+    /// The slot its button opens.
+    pub fn slot(self) -> MirrorSlot {
+        use CharSlot as C;
+        match self {
+            Self::Helmet => MirrorSlot::Kit(Slot::Helmet),
+            Self::Cap => MirrorSlot::Kit(Slot::Cap),
+            Self::Hair => MirrorSlot::Char(C::Hair),
+            Self::Glasses => MirrorSlot::Char(C::Glasses),
+            Self::Face => MirrorSlot::Char(C::Face),
+            Self::Moustache => MirrorSlot::Char(C::Moustache),
+            Self::Beard => MirrorSlot::Char(C::Beard),
+            Self::Torso => MirrorSlot::Kit(Slot::Jersey),
+            Self::Body => MirrorSlot::Char(C::Body),
+            Self::Hands => MirrorSlot::Kit(Slot::Gloves),
+            Self::Legs => MirrorSlot::Kit(Slot::Shorts),
+            Self::Socks => MirrorSlot::Kit(Slot::Socks),
+            Self::Feet => MirrorSlot::Kit(Slot::Shoes),
+        }
+    }
+
+    /// A button on the head (its picker frames the face).
+    pub fn on_the_head(self) -> bool {
+        matches!(
+            self,
+            Self::Helmet
+                | Self::Cap
+                | Self::Hair
+                | Self::Glasses
+                | Self::Face
+                | Self::Moustache
+                | Self::Beard
+        )
+    }
+
+    /// Its slot's index in [`MirrorSlot::ALL`].
     pub fn first_slot(self) -> usize {
-        let first = Section::of_region(self).slots()[0];
         MirrorSlot::ALL
             .iter()
-            .position(|s| *s == first)
+            .position(|s| *s == self.slot())
             .unwrap_or(0)
     }
 }
@@ -671,19 +768,19 @@ impl Section {
         }
     }
 
-    /// The tab of a region of the body.
+    /// The tab of a button of the body.
     pub fn of_region(r: Region) -> Self {
         match r {
-            Region::Head => Self::Head,
-            Region::Face => Self::Face,
-            Region::Torso => Self::Torso,
+            Region::Helmet | Region::Cap | Region::Hair => Self::Head,
+            Region::Glasses | Region::Face | Region::Moustache | Region::Beard => Self::Face,
+            Region::Torso | Region::Body => Self::Torso,
             Region::Hands => Self::Hands,
             Region::Legs => Self::Legs,
-            Region::Feet => Self::Feet,
+            Region::Socks | Region::Feet => Self::Feet,
         }
     }
 
-    /// The region it is the tab of (the character editor and *Try on*:
+    /// The first button of this tab (the character editor and *Try on*:
     /// none).
     pub fn region(self) -> Option<Region> {
         Region::ALL
@@ -2390,22 +2487,32 @@ mod tests {
         }
         // Each slot in one region's tab (and the free ones in Character).
         for s in MirrorSlot::ALL {
-            let n = Region::ALL
+            let n = Section::ALL
                 .iter()
-                .filter(|r| Section::of_region(**r).slots().contains(&s))
+                .filter(|t| t.region().is_some() && t.slots().contains(&s))
                 .count();
             assert_eq!(n, usize::from(s != MirrorSlot::TryOn), "{s:?}");
             if let MirrorSlot::Char(_) = s {
                 assert!(tab.contains(&s), "{s:?} in the Character tab");
             }
+            // Its button's tab holds it.
+            if let Some(r) = s.region() {
+                assert!(Section::of_region(r).slots().contains(&s), "{s:?} {r:?}");
+            }
+        }
+        // Each button opens its own category, in its region's tab.
+        for r in Region::ALL {
+            assert!(Section::of_region(r).slots().contains(&r.slot()), "{r:?}");
+            assert_eq!(r.slot().region(), Some(r));
         }
         let first = |r: Region| Section::of_region(r).slots()[0];
         assert_eq!(first(Region::Torso), MirrorSlot::Kit(Slot::Jersey));
         assert!(Section::Torso.slots().contains(&MirrorSlot::Pattern));
-        assert_eq!(first(Region::Legs), MirrorSlot::Kit(Slot::Shorts));
-        assert_eq!(first(Region::Feet), MirrorSlot::Kit(Slot::Socks));
-        assert_eq!(first(Region::Face), MirrorSlot::Char(CharSlot::Glasses));
-        assert_eq!(first(Region::Head), MirrorSlot::Kit(Slot::Helmet));
+        assert_eq!(Region::Legs.slot(), MirrorSlot::Kit(Slot::Shorts));
+        assert_eq!(Region::Socks.slot(), MirrorSlot::Kit(Slot::Socks));
+        assert_eq!(Region::Feet.slot(), MirrorSlot::Kit(Slot::Shoes));
+        assert_eq!(Region::Glasses.slot(), MirrorSlot::Char(CharSlot::Glasses));
+        assert_eq!(first(Region::Helmet), MirrorSlot::Kit(Slot::Helmet));
         // The console names.
         assert_eq!(Section::parse("torso"), Some(Section::Torso));
         assert_eq!(Section::parse("Face & eyes"), Some(Section::Face));
