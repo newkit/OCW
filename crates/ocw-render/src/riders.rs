@@ -3141,6 +3141,7 @@ mod tests {
     /// went through the kerbs and the sidewalks; now the wheels roll up
     /// the kerb and ride on the sidewalk.
     #[test]
+    #[ignore = "kerbs off until W2d (spec 4.8.10)"]
     fn riders_beside_the_road_ride_up_the_kerb_onto_the_sidewalk() {
         use ocw_world::package::{PavementIndex, RoadStrip};
         let v = view(vec![[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]);

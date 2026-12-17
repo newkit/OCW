@@ -63,7 +63,13 @@ pub const CAR_HALF: [f64; 2] = [2.25, 0.9];
 /// A van's (m).
 pub const VAN_HALF: [f64; 2] = [2.7, 1.0];
 /// The kerb's height a car on it stands on (m).
-const KERB_Y_M: f64 = 0.12;
+/// 0 while kerbs are off (`road_dress::KERBS_ENABLED`, spec 4.8.10 W2d):
+/// the sidewalk lies flush.
+const KERB_Y_M: f64 = if ocw_world::road_dress::KERBS_ENABLED {
+    0.12
+} else {
+    0.0
+};
 
 /// A parked car.
 #[derive(Debug, Clone, Copy, PartialEq)]

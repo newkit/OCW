@@ -286,7 +286,12 @@ impl RoadLook {
                 style.cycle_colour,
                 f32::from(u8::from(style.cycle_default == CycleLane::Exclusive)),
             ),
-            crossing_colour: c(style.crossing_colour, 0.15),
+            // No kerb stones painted on the sidewalks' edge while kerbs
+            // are off (`road_dress::KERBS_ENABLED`, spec 4.8.10 W2d).
+            crossing_colour: c(
+                style.crossing_colour,
+                ocw_world::road_dress::kerb_used_const(0.15),
+            ),
             damage: damage_tables(1.0).damage,
             repair: damage_tables(1.0).repair,
             loose: damage_tables(1.0).loose,

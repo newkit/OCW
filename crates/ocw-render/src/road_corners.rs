@@ -237,7 +237,12 @@ fn along_arm(
         let local = (t - from).max(0.0);
         trims.push((s, e, side, local));
         let arc = arc_lengths(st);
-        return Some((trims, point_from(st, &arc, e, local), w, st.dress.kerb_m));
+        return Some((
+            trims,
+            point_from(st, &arc, e, local),
+            w,
+            ocw_world::road_dress::kerb_used(st.dress.kerb_m),
+        ));
     }
     None
 }
@@ -531,9 +536,12 @@ pub fn corner_mesh(m: &mut MeshArrays, c: &Corner, strips: &[RoadStrip], ctx: &R
     for j in 0..n - 1 {
         tri(m, apex, fan[j], fan[j + 1], Vec3::Y);
     }
-    // The kerb face, towards the road.
+    // The kerb face, towards the road (none where there is no kerb: all
+    // while kerbs are off, `road_dress::KERBS_ENABLED`, spec 4.8.10 W2d).
     let kb = code_b(KERB_LAYER, Kind::Kerb, 0);
+    let kerbed = c.kerb.iter().any(|k| *k > 0.0);
     let rows: Vec<(u32, u32)> = (0..n)
+        .filter(|_| kerbed)
         .map(|j| {
             let b = vertex(
                 m,
@@ -556,7 +564,7 @@ pub fn corner_mesh(m: &mut MeshArrays, c: &Corner, strips: &[RoadStrip], ctx: &R
             (b, t)
         })
         .collect();
-    for j in 0..n - 1 {
+    for j in 0..rows.len().saturating_sub(1) {
         let ((b0, t0), (b1, t1)) = (rows[j], rows[j + 1]);
         let face = out(j) + out(j + 1);
         tri(m, b0, t0, b1, face);
@@ -737,6 +745,7 @@ mod tests {
     /// tangent to both kerb lines, the strips' sidewalks starting at the
     /// tangent points.
     #[test]
+    #[ignore = "kerbs off until W2d (spec 4.8.10)"]
     fn a_crossroads_has_four_round_corners() {
         let j = Vec2::new(100.0, 100.0);
         let strips: Vec<RoadStrip> = [0.0, 90.0, 180.0, 270.0].map(|a| arm(j, a)).into();
@@ -820,6 +829,7 @@ mod tests {
     /// arc's tangent point lies on the next strip, which continues it – the
     /// short strip loses that sidewalk, the next one starts it at the arc.
     #[test]
+    #[ignore = "kerbs off until W2d (spec 4.8.10)"]
     fn a_short_arm_runs_on_into_the_strip_that_continues_it() {
         let j = Vec2::new(0.0, 0.0);
         let east = arm(j, 0.0);
@@ -868,6 +878,7 @@ mod tests {
     /// road, the kerb face looks at the road, the road surface lies inside
     /// the arc at road height.
     #[test]
+    #[ignore = "kerbs off until W2d (spec 4.8.10)"]
     fn the_corner_mesh_has_kerb_sidewalk_and_road() {
         let j = Vec2::new(100.0, 100.0);
         let strips: Vec<RoadStrip> = [0.0, 90.0].map(|a| arm(j, a)).into();

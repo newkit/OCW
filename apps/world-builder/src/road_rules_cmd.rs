@@ -305,7 +305,7 @@ pub fn run(
         }
     }
     let proj = pkg.projection();
-    for key in ocw_render::road_rules::KEYS {
+    for key in ocw_render::road_rules::reported_keys() {
         let mut f: Vec<&RuleFinding> = rep.findings.iter().filter(|f| f.key == key).collect();
         f.sort_by(|a, b| b.value.total_cmp(&a.value));
         for f in f.iter().take(top) {

@@ -41,8 +41,9 @@ pub const ENTRANCE_LAMP_STEP_M: f64 = 4.0;
 pub const ENTRANCE_ZONE_M: f64 = 40.0;
 /// Painted band at the foot of the walls (m).
 pub const LIGHT_BAND_M: f64 = 1.6;
-/// Walkway (kerb) height beside the road (m).
-pub const WALKWAY_M: f32 = 0.2;
+/// Walkway (kerb) height beside the road (m; 0 while kerbs are off,
+/// `road_dress::KERBS_ENABLED`, spec 4.8.10 W2d: the walkways lie flush).
+pub const WALKWAY_M: f32 = ocw_world::road_dress::kerb_used_const(0.2);
 /// The tube reaches this far out of a bored section's end (the portal's
 /// collar, m).
 pub const COLLAR_M: f64 = 1.5;
@@ -738,8 +739,11 @@ fn road_surface(
     if walkway {
         let wk = WALKWAY_M;
         strip(&mut bl, -half, wk, -rh, wk, kerb);
-        strip(&mut bl, -rh, wk, -rh, 0.0, kerb);
-        strip(&mut bl, rh, 0.0, rh, wk, kerb);
+        if wk > 0.0 {
+            // The kerb faces (none while kerbs are off, spec 4.8.10 W2d).
+            strip(&mut bl, -rh, wk, -rh, 0.0, kerb);
+            strip(&mut bl, rh, 0.0, rh, wk, kerb);
+        }
         strip(&mut bl, rh, wk, half, wk, kerb);
     } else {
         // Skirts down to the terrain laid 0.3 m below the road.

@@ -921,6 +921,7 @@ fn kerb_height(m: &MeshArrays, q: [f64; 2]) -> f32 {
 /// main road's near side – a fillet up to its mouth – drew no kerb, so
 /// the strip's kerb ended square at the mouth beside the place's surface.
 #[test]
+#[ignore = "kerbs off until W2d (spec 4.8.10)"]
 fn the_kerbs_run_round_the_corner_and_end_lowered() {
     use crate::road_rules::{Near, Tagged, Who, kerb_ends_in};
     let g = t_graph();
@@ -977,6 +978,7 @@ fn the_kerbs_run_round_the_corner_and_end_lowered() {
 /// on the strip's own side (W2c (3): a mirrored side ended both kerbs in
 /// the open).
 #[test]
+#[ignore = "kerbs off until W2d (spec 4.8.10)"]
 fn a_one_sided_sidewalk_meets_the_place_on_its_own_side() {
     use crate::road_rules::{Near, Tagged, Who, kerb_ends_in};
     let g = t_graph();
@@ -1004,6 +1006,72 @@ fn a_one_sided_sidewalk_meets_the_place_on_its_own_side() {
     let west = kerb_height(&m.roads, [C[0] - 3.0, C[1] + 15.0]);
     assert!((east - 0.12).abs() < 0.005, "east {east}");
     assert!(west < 0.005, "west {west}");
+}
+
+/// Kerbs are off until W2d (spec 4.8.10, decision 2026-12-17), drawn as
+/// the rider sees it: the T's roads with sidewalks on both sides and a
+/// kerb of 12 cm stored (as older worlds have it), its place with kerbed
+/// sides (and a kerbed island's edge as the place draws it) – the tile's
+/// road meshes have no kerb face anywhere (strips, place, corners,
+/// ends), and the sidewalks lie
+/// flush with the carriageway's edge beside them.
+#[test]
+fn kerbs_off_sidewalks_and_a_place_draw_no_kerb() {
+    if ocw_world::road_dress::KERBS_ENABLED {
+        return; // the kerbs-off checks only
+    }
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    // A kerbed island's edge: its paved band, no kerb.
+    let rec = t_place(&g);
+    assert_eq!(
+        piece_kerb(&rec, PieceTag::Island),
+        Some((ISLAND_TOP_M, 0.0))
+    );
+    // The kerbed sides (12 cm stored): their sidewalk, no kerb.
+    assert_eq!(piece_kerb(&rec, PieceTag::Side(0)), Some((2.0, 0.0)));
+    let strips = kerbed_strips(&g, [2.0; 2]);
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    assert_eq!(t.places.len(), 1);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let m = shaped_meshes(&t, &ctx(&style, &ground)).roads;
+    let kind = |i: u32| decode_b(m.uvs_b[i as usize][0]).1;
+    let mut surface: Vec<[f32; 3]> = Vec::new();
+    let mut walk: Vec<[f32; 3]> = Vec::new();
+    for tri in m.indices.chunks(3) {
+        let k = kind(tri[0]);
+        assert_ne!(
+            k,
+            Kind::Kerb as u8,
+            "a kerb face drawn at {:?}",
+            m.positions[tri[0] as usize]
+        );
+        let into = if k == Kind::Surface as u8 {
+            &mut surface
+        } else if k == Kind::Sidewalk as u8 {
+            &mut walk
+        } else {
+            continue;
+        };
+        into.extend(tri.iter().map(|&i| m.positions[i as usize]));
+    }
+    assert!(!walk.is_empty(), "the sidewalks are drawn");
+    // Each sidewalk's inner edge lies on the carriageway's edge: no step.
+    let mut flush = 0;
+    for w in &walk {
+        for s in &surface {
+            if (w[0] - s[0]).hypot(w[2] - s[2]) < 0.02 {
+                assert!(
+                    (w[1] - s[1]).abs() < 0.02,
+                    "a step at {w:?}: {} m",
+                    w[1] - s[1]
+                );
+                flush += 1;
+            }
+        }
+    }
+    assert!(flush > 10, "{flush}");
 }
 
 /// The golden twin zebras of W2c (4) (spec 4.8.10, v8.84): beside the knot

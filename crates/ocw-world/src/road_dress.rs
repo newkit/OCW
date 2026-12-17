@@ -32,6 +32,25 @@ const DRESS_VERSION: u8 = 1;
 pub const SIDEWALK_LAYER: u8 = 5;
 /// Road material layer of the kerb stones.
 pub const KERB_LAYER: u8 = 6;
+/// **Kerbs are off** (decision 2026-12-17; spec 4.8.10 W2d): the world
+/// builder prepares none (every kerb height it writes is 0, no kerb
+/// findings or gates) and the game draws none – no kerb faces, ends,
+/// raised sidewalks or kerbed islands' rims; sidewalks lie flush at the
+/// road edge's height. Kerb heights stored by older worlds are ignored
+/// ([`kerb_used`]). W2d brings kerbs back by turning this on.
+pub const KERBS_ENABLED: bool = false;
+
+/// A kerb height (m) as the builder writes it and the game draws it: `k`
+/// while [`KERBS_ENABLED`], else 0 (flush; stored kerb data is ignored).
+#[inline]
+pub fn kerb_used(k: f32) -> f32 {
+    kerb_used_const(k)
+}
+
+/// [`kerb_used`] for constants.
+pub const fn kerb_used_const(k: f32) -> f32 {
+    if KERBS_ENABLED { k } else { 0.0 }
+}
 /// Height of a raised kerb (m).
 pub const DEFAULT_KERB_M: f32 = 0.12;
 /// Height of a lowered kerb (m).
@@ -382,7 +401,7 @@ impl RoadDress {
             lane_lines: false,
             cycle: [CycleLane::None; 2],
             sidewalk_m: [0.0; 2],
-            kerb_m: DEFAULT_KERB_M,
+            kerb_m: kerb_used(DEFAULT_KERB_M),
             sidewalk_asphalt: false,
             junction_m: [0.0; 2],
             crossings: Vec::new(),
@@ -458,7 +477,7 @@ impl RoadDress {
                     SidewalkTag::No | SidewalkTag::Unknown => 0.0,
                 };
             }
-            d.kerb_m = kerb_height(tag);
+            d.kerb_m = kerb_used(kerb_height(tag));
             d.sidewalk_asphalt = matches!(
                 tag("sidewalk:both:surface")
                     .or_else(|| tag("sidewalk:surface"))
@@ -496,7 +515,7 @@ impl RoadDress {
             t = t.min((self.edge_m - self.junction_m[1] - s) / KERB_RAMP_M);
         }
         let t = t.clamp(0.0, 1.0);
-        (w * t, self.kerb_m * t)
+        (w * t, kerb_used(self.kerb_m) * t)
     }
 
     /// Whether `along` (strip-local m) lies in a junction zone.
@@ -1477,7 +1496,34 @@ mod tests {
         assert_eq!(sig(1.0, len - 0.2), None);
     }
 
+    /// Kerbs are off until W2d (spec 4.8.10, decision 2026-12-17): the
+    /// builder writes no kerb height – also for a street tagged with
+    /// sidewalks and a raised kerb – and a stored kerb (an older world) is
+    /// read as none, while the sidewalks keep their widths (flush).
     #[test]
+    fn kerbs_off_no_kerb_heights_written_or_used() {
+        if KERBS_ENABLED {
+            return; // the kerbs-off checks only
+        }
+        let d = osm(
+            RoadClass::Residential,
+            6.0,
+            &[("sidewalk", "both"), ("kerb", "raised")],
+        );
+        assert_eq!(d.kerb_m, 0.0, "no kerb height written");
+        assert_eq!(d.sidewalk_m, [DEFAULT_SIDEWALK_M; 2], "sidewalks kept");
+        assert_eq!(RoadDress::of_class(RoadClass::Primary, 7.0).kerb_m, 0.0);
+        let old = RoadDress {
+            kerb_m: 0.12,
+            sidewalk_m: [2.0, 2.0],
+            ..RoadDress::of_class(RoadClass::Residential, 6.0)
+        };
+        assert_eq!(old.kerb_at(0, 10.0), (2.0, 0.0), "stored kerb ignored");
+        assert_eq!(old.kerb_at(1, 3.0).1, 0.0);
+    }
+
+    #[test]
+    #[ignore = "kerbs off until W2d (spec 4.8.10)"]
     fn kerbs_taper_into_junction_zones() {
         let d = RoadDress {
             start_m: 10.0,

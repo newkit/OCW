@@ -662,8 +662,9 @@ pub fn road_meshes_rows(
 }
 
 /// The kerb of a band drawn for a path along a road without a sidewalk
-/// of its own (m; J7).
-pub const BAND_KERB_M: f32 = 0.08;
+/// of its own (m; J7). 0 while kerbs are off
+/// (`road_dress::KERBS_ENABLED`, spec 4.8.10 W2d).
+pub const BAND_KERB_M: f32 = ocw_world::road_dress::kerb_used_const(0.08);
 
 /// [`road_meshes_rows`] with the bands of the paths along some strips
 /// (J7, §4.8.8 Rule): per point how far beyond the strip's edges [left,
@@ -937,7 +938,7 @@ fn strip_mesh(
                     let b = band_at(i);
                     if b > w {
                         let k = if s.dress.kerb_m > 0.0 {
-                            s.dress.kerb_m
+                            ocw_world::road_dress::kerb_used(s.dress.kerb_m)
                         } else {
                             BAND_KERB_M
                         };
@@ -1095,8 +1096,12 @@ pub(crate) fn side_dress(
     if d.sidewalk {
         // Kerb face (towards the road), then the sidewalk surface; the
         // shader paints the kerb stones' top on its first centimetres.
+        // No face where there is no kerb (all while kerbs are off,
+        // `road_dress::KERBS_ENABLED`, spec 4.8.10 W2d: the sidewalk lies
+        // flush at the road edge).
+        let kerbed = d.kerbs.iter().any(|k| k.1 > 0.0);
         let kb = m.positions.len() as u32;
-        for i in 0..n {
+        for i in (0..n).filter(|_| kerbed) {
             let k = d.kerbs[i].1;
             for (y, u) in [(0.0, side * half), (k, side * (half - k))] {
                 vertex(
@@ -1111,7 +1116,7 @@ pub(crate) fn side_dress(
             }
         }
         // Bottom row then top row, interleaved: rows by stride 2.
-        for i in 0..n as u32 - 1 {
+        for i in (0..n as u32 - 1).filter(|_| kerbed) {
             let (b0, t0, b1, t1) = (kb + 2 * i, kb + 2 * i + 1, kb + 2 * i + 2, kb + 2 * i + 3);
             if side > 0.0 {
                 m.indices.extend([b0, t0, b1, t0, t1, b1]);
@@ -1787,6 +1792,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "kerbs off until W2d (spec 4.8.10)"]
     fn kerbs_and_sidewalks_stand_beside_the_road() {
         let dress = RoadDress {
             sidewalk_m: [2.0, 0.0],

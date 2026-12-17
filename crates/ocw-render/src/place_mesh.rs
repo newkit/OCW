@@ -38,8 +38,10 @@ use crate::road_mesh::{
 /// The extra bit of an overlay that carries a member's lane lines
 /// (`road.wesl`: kind 5 with extra bit 10, the strip's markings).
 pub const LANE_LINES_EXTRA: u32 = 1024;
-/// A kerbed island's kerb (m) …
-pub const ISLAND_KERB_M: f32 = 0.12;
+/// A kerbed island's kerb (m; 0 while kerbs are off,
+/// `road_dress::KERBS_ENABLED`, spec 4.8.10 W2d: the island's paved band
+/// lies flush with the place) …
+pub const ISLAND_KERB_M: f32 = ocw_world::road_dress::kerb_used_const(0.12);
 /// … and the paved band on its top (m).
 pub const ISLAND_TOP_M: f32 = 0.5;
 /// Two zebras of touching carriageways of one place within this (m) are
@@ -433,7 +435,7 @@ fn piece_kerb(rec: &StoredPlace, tag: PieceTag) -> Option<(f32, f32)> {
     match tag {
         PieceTag::Side(n) => rec.sides.get(usize::from(n)).map(|s| {
             if s.sidewalk_m > 0.0 {
-                (s.sidewalk_m, s.kerb_m)
+                (s.sidewalk_m, ocw_world::road_dress::kerb_used(s.kerb_m))
             } else {
                 (0.0, 0.0)
             }
@@ -473,7 +475,7 @@ fn mouth_kerb(g: &RoadGraph, d: &PlaceDraw<'_>, mouth: usize, q: [f64; 2]) -> Op
     let si = usize::from((off > 0.0) != look.reversed);
     let w = look.dress.sidewalk_m[si];
     Some(if w > 0.0 {
-        (w, look.dress.kerb_m)
+        (w, ocw_world::road_dress::kerb_used(look.dress.kerb_m))
     } else {
         (0.0, 0.0)
     })

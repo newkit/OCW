@@ -257,8 +257,13 @@ pub fn band_height(g: &RoadGraph, roads: &RoadIndex, p: P2) -> Option<f64> {
 
 /// The kerb (m) and the fall per metre of a band drawn for a side path
 /// where its road has no sidewalk of its own (the renderer's
-/// `BAND_KERB_M`, the sidewalk's `SIDEWALK_FALL`).
-pub const BAND_KERB_M: f64 = 0.08;
+/// `BAND_KERB_M`, the sidewalk's `SIDEWALK_FALL`). 0 while kerbs are off
+/// (`road_dress::KERBS_ENABLED`, spec 4.8.10 W2d): the band lies flush.
+pub const BAND_KERB_M: f64 = if crate::road_dress::KERBS_ENABLED {
+    0.08
+} else {
+    0.0
+};
 pub const BAND_FALL: f64 = 0.02;
 
 /// The roads (not paths) of a graph by place.
