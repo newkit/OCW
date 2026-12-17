@@ -2124,6 +2124,18 @@ and a runtime – SteamVR with ALVR for a Quest, or Monado – and set it active
 (`~/.config/openxr/1/active_runtime.json`, or `XR_RUNTIME_JSON=…`), then
 `ocw-desktop --vr` from a `--features vr` build.
 
+**Which runtime: `vr.runtime`** (*Settings → Display → HUD → VR headset → VR
+runtime (next start)*, or `--vr-runtime` for one run): `system` (the
+default: the runtime set active on the computer), `wivrn` (WiVRn: its
+Flatpak for your user, the system's Flatpak, or a distro install in
+`/usr/share/openxr/1/`), `monado` (Monado's `openxr_monado.json` in
+`/usr/share`, `/usr/local/share` or `~/.local/share`) – both Linux only –
+or the path of a runtime manifest (`openxr_*.json`, any system). The app
+sets it for its own process only (`XR_RUNTIME_JSON`), never as the
+system's active runtime; an `XR_RUNTIME_JSON` in the environment wins. If
+the runtime is not installed, the app says where it looked and how to
+install it (`make deps-vr-wivrn`) and runs without VR.
+
 **Linux to a Meta Quest: WiVRn** (Meta Quest Link is Windows-only). WiVRn
 is an open-source OpenXR runtime that encodes the frames on the PC's GPU
 (Vulkan Video or VAAPI on AMD) and streams them to the WiVRn app on the
@@ -2143,6 +2155,11 @@ then goes to Xvfb, the headset still gets every frame):
 ```bash
 scripts/vr-wivrn.sh run            # extra arguments go to ocw-desktop, e.g. run --world data/pilot/...
 ```
+
+or, with the WiVRn server already running (`scripts/vr-wivrn.sh start`),
+start the app yourself: `ocw-desktop --vr --vr-runtime wivrn` – or set
+`vr.runtime = wivrn` once and turn on *VR headset (next start)*: a plain
+`ocw-desktop --vr` then finds WiVRn without the script.
 
 It starts the WiVRn server (never as the system's active OpenXR runtime –
 the app gets it by `XR_RUNTIME_JSON`, so Monado and SteamVR stay as they

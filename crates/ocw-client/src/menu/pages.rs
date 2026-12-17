@@ -1234,6 +1234,43 @@ fn aids_summary(settings: &Settings) -> String {
 /// The Ride photographer row's value (spec 2.11 Q5): "on", "on, others
 /// hidden", "off", "off, others hidden".
 /// The VR page's row value: the bike computer's size (both apps).
+/// The words of `vr.runtime` the menu steps through (`ocw_xr::runtime`;
+/// a manifest path is set with `set vr.runtime PATH` or in the file).
+pub const VR_RUNTIMES: [&str; 3] = ["system", "wivrn", "monado"];
+
+/// VR → VR runtime: ← / → and Confirm step system → wivrn → monado; a
+/// manifest path shows as "file NAME" and steps to the words.
+fn vr_runtime_row(settings: &Settings) -> Row {
+    let v = settings
+        .get("vr.runtime")
+        .map_or_else(|_| "system".into(), |v| v.to_string());
+    let word = v.trim().to_ascii_lowercase();
+    let at = VR_RUNTIMES.iter().position(|w| *w == word);
+    let step = |dir: i32| {
+        let n = VR_RUNTIMES.len() as i32;
+        let next = match at {
+            Some(i) => (i as i32 + dir).rem_euclid(n),
+            None if dir > 0 => 0,
+            None => n - 1,
+        };
+        format!("set vr.runtime {}", VR_RUNTIMES[next as usize])
+    };
+    let value = match at {
+        Some(i) => VR_RUNTIMES[i].to_string(),
+        None => {
+            let name = v.rsplit(['/', '\\']).next().unwrap_or(&v);
+            format!("file {name}")
+        }
+    };
+    Row {
+        label: "VR runtime (next start)".into(),
+        value: Some(value),
+        left: Some(step(-1)),
+        right: Some(step(1)),
+        confirm: Some(Activate::Command(step(1))),
+    }
+}
+
 fn vr_summary(settings: &Settings) -> String {
     let size = settings
         .get("vr.computer_size")
@@ -1692,6 +1729,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         ],
         Page::Vr => vec![
             setting_row(settings, "vr.enabled", "VR headset (next start)"),
+            vr_runtime_row(settings),
             setting_row(settings, "vr.mirror", "VR mirror"),
             setting_row(settings, "vr.computer_size", "Bike computer size"),
             setting_row(settings, "vr.computer_tilt", "Bike computer tilt"),
@@ -2142,7 +2180,7 @@ mod tests {
         assert_eq!(r.value.as_deref(), Some("computer 275 %"));
         assert_eq!(Page::Vr.parent(), Some(Page::Hud));
         let page = rows(Page::Vr, &s, &none);
-        assert_eq!(page.len(), 4);
+        assert_eq!(page.len(), 5);
         for r in &page {
             assert!(r.label.chars().count() <= MAX_ROW_CHARS);
         }
@@ -2152,6 +2190,36 @@ mod tests {
         ));
         assert!(crate::settings::applies(
             "vr.computer_size",
+            crate::menu::model::Platform::Browser
+        ));
+    }
+
+    /// VR → VR runtime (11E Q18 (b)): the row steps system → wivrn →
+    /// monado and back; a manifest path shows its file name and steps to
+    /// the words.
+    #[test]
+    fn the_vr_runtime_row_steps_through_the_runtimes() {
+        let none = Riders::default();
+        let mut s = Settings::default();
+        let page = rows(Page::Vr, &s, &none);
+        let r = row(&page, "VR runtime (next start)");
+        assert_eq!(r.value.as_deref(), Some("system"));
+        assert_eq!(r.right.as_deref(), Some("set vr.runtime wivrn"));
+        assert_eq!(r.confirm, cmd("set vr.runtime wivrn"));
+        assert_eq!(r.left.as_deref(), Some("set vr.runtime monado"));
+        s.set("vr.runtime", "monado").unwrap();
+        let page = rows(Page::Vr, &s, &none);
+        let r = row(&page, "VR runtime (next start)");
+        assert_eq!(r.value.as_deref(), Some("monado"));
+        assert_eq!(r.right.as_deref(), Some("set vr.runtime system"));
+        s.set("vr.runtime", "/opt/xr/openxr_custom.json").unwrap();
+        let page = rows(Page::Vr, &s, &none);
+        let r = row(&page, "VR runtime (next start)");
+        assert_eq!(r.value.as_deref(), Some("file openxr_custom.json"));
+        assert_eq!(r.right.as_deref(), Some("set vr.runtime system"));
+        assert_eq!(r.left.as_deref(), Some("set vr.runtime monado"));
+        assert!(!crate::settings::applies(
+            "vr.runtime",
             crate::menu::model::Platform::Browser
         ));
     }

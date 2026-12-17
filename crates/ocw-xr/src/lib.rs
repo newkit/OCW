@@ -28,6 +28,8 @@
 //! - [`headset`]: headset profiles (Oculus Quest 1: 1440 × 1600 per eye,
 //!   72 Hz) and the 72–90 Hz budget.
 //! - [`mock`]: an in-memory runtime for tests (no headset, no OpenXR).
+//! - [`runtime`]: which OpenXR runtime the desktop app starts (`vr.runtime`:
+//!   system, WiVRn, Monado or a manifest path; 11E Q18 (b)).
 
 pub mod anchor;
 pub mod computer;
@@ -37,6 +39,7 @@ pub mod headset;
 pub mod mock;
 pub mod projection;
 pub mod recentre;
+pub mod runtime;
 pub mod session;
 pub mod swapchain;
 pub mod view;

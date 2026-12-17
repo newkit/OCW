@@ -133,6 +133,7 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
                     "fullscreen" => Value::Bool(args.fullscreen),
                     "random_start" => Value::Bool(args.random_start.unwrap_or(true)),
                     "vr" => Value::Bool(args.vr),
+                    "vr_runtime" => Value::Text(args.vr_runtime.clone()),
                     other => panic!("{}: the option {other} has no row here", d.key),
                 };
                 assert_eq!(&got, v, "{}: --{id}", d.key);

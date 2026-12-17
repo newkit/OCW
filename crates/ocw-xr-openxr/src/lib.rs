@@ -85,6 +85,11 @@ pub struct BootOptions {
     pub app_name: String,
     /// Scale of the runtime's recommended eye size (the quality preset).
     pub render_scale: f32,
+    /// The runtime manifest for this process (`vr.runtime`,
+    /// `ocw_xr::runtime`): set as `XR_RUNTIME_JSON` before the loader is
+    /// opened; `None` leaves the loader's active runtime. Never changes
+    /// the system's active runtime.
+    pub runtime_json: Option<std::path::PathBuf>,
 }
 
 impl Default for BootOptions {
@@ -92,6 +97,7 @@ impl Default for BootOptions {
         Self {
             app_name: "Open Cycling World".into(),
             render_scale: 1.0,
+            runtime_json: None,
         }
     }
 }
@@ -226,6 +232,15 @@ fn load_entry() -> Result<xr::Entry, XrError> {
 
 /// Boots OpenXR (see the crate docs).
 pub fn boot(opts: &BootOptions) -> Result<Booted, XrError> {
+    if let Some(json) = &opts.runtime_json {
+        #[allow(unsafe_code)]
+        // SAFETY: called once at the app's start, before Bevy, the
+        // renderer and the device threads exist; only this process's
+        // environment changes (the loader reads it when it is opened).
+        unsafe {
+            std::env::set_var(ocw_xr::runtime::ENV, json)
+        };
+    }
     let entry = load_entry()?;
     let available = entry
         .enumerate_extensions()

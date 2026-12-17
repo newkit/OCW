@@ -526,6 +526,14 @@ pub struct Args {
     /// and says why. Also the setting `vr.enabled`.
     #[arg(long, conflicts_with = "vr_sim")]
     pub vr: bool,
+    /// VR: the OpenXR runtime (spec 14 Phase 11, 11E Q18 (b)): `system`
+    /// (the loader's active runtime), `wivrn` (its Flatpak or a distro
+    /// install), `monado` (both Linux only) or the path of a runtime
+    /// manifest (openxr_*.json). Set for this run only (XR_RUNTIME_JSON),
+    /// never as the system's active runtime; an XR_RUNTIME_JSON in the
+    /// environment wins. Also the setting `vr.runtime`.
+    #[arg(long, value_name = "RUNTIME", default_value = "system")]
+    pub vr_runtime: String,
     /// VR without a headset: both eye views from a simulated head, side by
     /// side on the monitor, with the bike computer (tests, screenshots).
     #[arg(long)]

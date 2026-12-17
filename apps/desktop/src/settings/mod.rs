@@ -195,6 +195,7 @@ pub fn apply_to_args(args: &mut Args, matches: &ArgMatches, settings: &mut Setti
                 "fullscreen" => Value::Bool(args.fullscreen),
                 "random_start" => Value::Bool(args.random_start.unwrap_or(true)),
                 "vr" => Value::Bool(args.vr),
+                "vr_runtime" => Value::Text(args.vr_runtime.clone()),
                 _ => unreachable!("unmapped option {id}"),
             };
             settings.set_command_line(d.key, v);
@@ -211,6 +212,7 @@ pub fn apply_to_args(args: &mut Args, matches: &ArgMatches, settings: &mut Setti
             ("fullscreen", Value::Bool(b)) => args.fullscreen = b,
             ("random_start", Value::Bool(b)) => args.random_start = Some(b),
             ("vr", Value::Bool(b)) => args.vr = b,
+            ("vr_runtime", Value::Text(t)) => args.vr_runtime = t,
             (id, v) => unreachable!("option {id} with value {v:?}"),
         }
     }
