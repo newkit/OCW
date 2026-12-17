@@ -177,7 +177,7 @@ fn rank(c: RoadClass) -> u8 {
 }
 
 /// A plane surface at every vertex with three or more roads.
-fn plan_of(g: &RoadGraph) -> SurfacePlan {
+pub fn plan_of(g: &RoadGraph) -> SurfacePlan {
     let adj = g.adjacency();
     let mut junctions = Vec::new();
     for (v, edges) in adj.iter().enumerate() {
