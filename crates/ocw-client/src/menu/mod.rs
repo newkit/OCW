@@ -38,6 +38,7 @@ pub mod routes;
 pub mod sharing;
 pub mod start;
 pub mod steering;
+pub mod streamed;
 pub mod time;
 pub mod traffic;
 pub mod trust;

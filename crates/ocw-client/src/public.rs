@@ -41,6 +41,11 @@ pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
 /// apps use unless told otherwise (the browser's preview site carries the
 /// same text; a test keeps them equal).
 pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it:44433/id";
+/// The public server's world list (World → Change world, spec 3.2.1): the
+/// files site's signed world catalogue, its grid beside it
+/// (`ocw_worldstore::world_list`); another server's list is beside its
+/// join info.
+pub const PUBLIC_WORLD_LIST: &str = "https://ocw-files.newk.it:44433/worlds/catalogue.json";
 /// The desktop's setting that changes or clears [`PUBLIC_ACCOUNT_SERVER`].
 pub const ACCOUNT_SETTING: &str = "account.server";
 /// The test server's join info, voice and accounts service (spec 11.6.1: a

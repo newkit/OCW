@@ -17,6 +17,7 @@
 
 use bevy::prelude::*;
 use clap::{Arg, Command};
+use ocw_client::menu::streamed::StreamedWorlds;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_world::manifest::Attribution;
 use ocw_worldstore::discover::{Source, Status, WorldEntry};
@@ -184,7 +185,21 @@ pub(crate) fn current_name(c: &Catalog) -> String {
 
 /// The rows of a World page (`page.is_world_page()`); empty for a world
 /// whose index is no longer listed (the menu goes back).
+#[cfg(test)]
 pub fn rows(page: Page, c: &Catalog, tm: &TimeMachineInfo, weather: &WeatherState) -> Vec<Row> {
+    rows_with(page, c, &StreamedWorlds::default(), tm, weather)
+}
+
+/// [`rows`] with the server's streamed worlds (World → Change world, spec
+/// 3.2.1): its regions first, then the worlds on this computer the server
+/// does not list, then the test routes.
+pub fn rows_with(
+    page: Page,
+    c: &Catalog,
+    streamed: &StreamedWorlds,
+    tm: &TimeMachineInfo,
+    weather: &WeatherState,
+) -> Vec<Row> {
     match page {
         Page::WorldHome => {
             let routes = c.world.as_ref().map_or(0, |w| w.routes.len()) + c.user_routes.len();
@@ -217,12 +232,15 @@ pub fn rows(page: Page, c: &Catalog, tm: &TimeMachineInfo, weather: &WeatherStat
                     Page::Regions,
                 ),
             ];
-            let found = out.len();
+            // The server's streamed worlds, a row per region (selectable),
+            // or the list's state (loading, the retry row).
+            out.extend(ocw_client::menu::streamed::rows(streamed));
             out.extend(
                 c.worlds
                     .iter()
                     .zip(&names)
                     .enumerate()
+                    .filter(|(_, (w, _))| !super::streamed::listed_by_server(streamed, w))
                     .map(|(i, (w, name))| {
                         let mut value = list_value(w);
                         if is_current(c, w) {
@@ -234,9 +252,6 @@ pub fn rows(page: Page, c: &Catalog, tm: &TimeMachineInfo, weather: &WeatherStat
                         open(&short(name, width), Some(value), Page::World(i))
                     }),
             );
-            if out.len() == found {
-                out.push(info("No world packages found", "see README"));
-            }
             for (name, label) in [("hills", "Hills"), ("loop", "Loop")] {
                 out.push(ask(
                     format!("Test route: {label}"),
@@ -536,8 +551,23 @@ fn sun_rows(tm: &TimeMachineInfo) -> Vec<Row> {
 
 /// Text paragraphs of a World page beyond its notes: a data source's full
 /// notice.
+#[cfg(test)]
 pub fn text(page: Page, c: &Catalog, w: &WeatherState) -> Vec<String> {
+    text_with(page, c, &StreamedWorlds::default(), w)
+}
+
+/// [`text`] with the server's streamed worlds (Change world says where
+/// its list comes from, or why it did not come).
+pub fn text_with(
+    page: Page,
+    c: &Catalog,
+    streamed: &StreamedWorlds,
+    w: &WeatherState,
+) -> Vec<String> {
     match page {
+        Page::Worlds if !streamed.host.is_empty() => {
+            vec![ocw_client::menu::streamed::note(streamed)]
+        }
         Page::WorldSource(i) => all_credits(c, w)
             .get(i)
             .map(|a| vec![a.notice.clone()])
@@ -549,7 +579,7 @@ pub fn text(page: Page, c: &Catalog, w: &WeatherState) -> Vec<String> {
 /// `world list`: every world found, numbered for `world switch N`.
 pub fn list_text(c: &Catalog) -> String {
     if c.worlds.is_empty() {
-        return "no world packages found (the world cache, the files next to --world, data/, data/pilot/ and next to the app); test routes: hills, loop".into();
+        return "no worlds on this computer (the world cache, the files next to --world, data/, data/pilot/ and next to the app; the server's streamed worlds: world.list); test routes: hills, loop".into();
     }
     let mut out = String::new();
     for (i, w) in c.worlds.iter().enumerate() {

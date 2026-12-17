@@ -203,6 +203,7 @@ impl Plugin for MenuPlugin {
                                 "traffic",
                                 "regions",
                                 "region-downloads",
+                                "worlds",
                                 "hr",
                                 "hr-scan",
                                 "hr-sensor",
@@ -287,6 +288,9 @@ impl Plugin for MenuPlugin {
                         // R-2; scenes).
                         Some("regions") => Action::OpenSub(sub::Page::Regions),
                         Some("region-downloads") => Action::OpenSub(sub::Page::RegionDownloads),
+                        // World → Change world: the server's streamed worlds
+                        // (spec 3.2.1; scenes, tests).
+                        Some("worlds") => Action::OpenSub(sub::Page::Worlds),
                         // Settings → Display → Camera (spec 3.2.6 C4; scenes).
                         Some("camera") => Action::OpenSub(sub::Page::Camera),
                         // Settings → Devices → Heart rate, its Discover list

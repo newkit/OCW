@@ -36,6 +36,7 @@ pub mod library;
 pub mod pages;
 pub mod public;
 pub mod setup;
+pub mod streamed;
 pub mod world;
 
 use std::path::{Path, PathBuf};
@@ -576,6 +577,7 @@ impl Plugin for RidePlugin {
         world::register_commands(app);
         join::build(app);
         public::build(app);
+        streamed::build(app);
         host::build(app);
         gpx_host::build(app);
         library::build(app);
@@ -4752,5 +4754,141 @@ mod tests {
         assert!(scan.routes.is_empty());
         assert!(scan.skipped[0].why.contains("cannot be read"), "{scan:?}");
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// The test site's root of the streamed-world tests: a grid version
+    /// with one zone.
+    fn streamed_site() -> Vec<(String, Vec<u8>)> {
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 0, "northing0": 0,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.8, 8.3],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/400/5360/16"]}],
+            "manifests": []}}"#;
+        vec![
+            (
+                "https://files.invalid/worlds/grid/latest".into(),
+                b"v1\n".to_vec(),
+            ),
+            (
+                "https://files.invalid/worlds/grid/v1/root.json".into(),
+                root.as_bytes().to_vec(),
+            ),
+        ]
+    }
+
+    /// A menu action (applied in the frame after the console line).
+    fn menu(app: &mut App, action: &str) -> String {
+        let log = run(app, &format!("menu {action}"));
+        app.update();
+        log
+    }
+
+    /// The menu's items now.
+    fn menu_items(app: &App) -> Vec<String> {
+        app.world()
+            .resource::<ocw_render::menu::MenuView>()
+            .items
+            .clone()
+    }
+
+    /// World → Change world at the menu layer (spec 3.2.1, 11.4.3 T4):
+    /// opening the page fetches the server's list (here from memory), its
+    /// regions are rows; choosing one asks "Change the ride?" and, on OK,
+    /// switches the ride to it (`world.open` → `ride.switch --world URL
+    /// --free-ride`). Never a "No world package found" row.
+    #[test]
+    fn change_world_lists_the_servers_streamed_worlds_and_opens_one() {
+        let (mut app, rides) = app("streamed-worlds");
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            streamed_site(),
+            streamed::open_for_tests,
+        ));
+        run(&mut app, "menu worlds");
+        assert!(update_until(&mut app, |w| {
+            w.resource::<ocw_render::menu::MenuView>()
+                .items
+                .iter()
+                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
+        }));
+        let items = menu_items(&app);
+        assert!(items.iter().all(|i| !i.contains("No world")), "{items:?}");
+        let at = items
+            .iter()
+            .position(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
+            .unwrap();
+        assert_eq!(items[at], "Black Forest (north, Karlsruhe):  256 km2");
+        for _ in 0..at {
+            menu(&mut app, "down");
+        }
+        menu(&mut app, "select");
+        assert_eq!(
+            app.world().resource::<crate::menu::MenuState>().menu.page(),
+            Some(ocw_client::menu::model::Page::ConfirmSwitch)
+        );
+        menu(&mut app, "up");
+        let log = menu(&mut app, "select");
+        app.update();
+        let log = format!(
+            "{log}\n{}",
+            app.world().resource::<ConsoleState>().log().join("\n")
+        );
+        assert!(
+            log.contains("opening https://files.invalid/worlds/grid/v1/root.json#32N"),
+            "{log}"
+        );
+        assert_eq!(
+            app.world().resource::<streamed::Opened>().0,
+            [
+                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// Offline (spec 3.2.1): the page says it could not reach the list and
+    /// offers a retry; the worlds of this computer (here the test routes)
+    /// stay; the retry fetches again and lists the server's worlds.
+    #[test]
+    fn change_world_offline_offers_a_retry_and_keeps_the_local_worlds() {
+        let (mut app, rides) = app("streamed-offline");
+        app.insert_resource(ocw_ui::world_list::offline_source(
+            "https://files.invalid/worlds/catalogue.json",
+            streamed::open_for_tests,
+        ));
+        run(&mut app, "menu worlds");
+        assert!(update_until(&mut app, |w| {
+            w.resource::<ocw_render::menu::MenuView>()
+                .items
+                .iter()
+                .any(|i| i.starts_with(ocw_client::menu::streamed::UNREACHABLE))
+        }));
+        let items = menu_items(&app);
+        assert!(
+            items.iter().any(|i| i.starts_with("Test route: Loop")),
+            "{items:?}"
+        );
+        assert!(items.iter().all(|i| !i.contains("No world")), "{items:?}");
+        // The retry: the site answers now.
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            streamed_site(),
+            streamed::open_for_tests,
+        ));
+        let at = items
+            .iter()
+            .position(|i| i.starts_with(ocw_client::menu::streamed::UNREACHABLE))
+            .unwrap();
+        for _ in 0..at {
+            menu(&mut app, "down");
+        }
+        menu(&mut app, "select");
+        assert!(update_until(&mut app, |w| {
+            w.resource::<ocw_render::menu::MenuView>()
+                .items
+                .iter()
+                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
+        }));
+        let _ = std::fs::remove_dir_all(&rides);
     }
 }
