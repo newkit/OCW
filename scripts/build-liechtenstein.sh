@@ -4,6 +4,10 @@
 #
 #   scripts/remote.sh marge run scripts/build-liechtenstein.sh
 #
+# (The single package, kept while packages are supported. The streamed grid
+# world of the region is built by the region driver: scripts/two-pass-build.sh
+# scripts/two-pass/liechtenstein.conf, spec 4.7 *One build driver*.)
+#
 # Writes into data/pilot/ (git-ignored): liechtenstein.ocwpkg (+ manifest)
 # with the routes of routes/liechtenstein/*.gpx (spec 2.7: "Vaduz - Malbun"),
 # and vaduz-malbun.route (the same route as an ocw-route file). Terrain: swissALTI3D 2 m (data/pilot/

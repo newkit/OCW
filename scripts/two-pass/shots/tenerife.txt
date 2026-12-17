@@ -1,0 +1,8 @@
+# Tenerife's grid (scripts/two-pass/tenerife.conf):
+#   scripts/grid-world-shots.sh ocw-two-pass/tenerife-2pass/site 47894 --list scripts/two-pass/shots/tenerife.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:tf-puerto-teide:14:ada:--route Puerto+de+la+Cruz+-+Teide --power 300
+shot:tf-canadas:14:bea:--route Las+Cañadas+(TF-21) --power 280
+shot:tf-masca:14:dee:--route Masca+-+Santiago+del+Teide --power 260
+shot:tf-anaga:14:cy:--route La+Laguna+-+Anaga --power 300
+video:tf-canadas-portillo-ride:12:bea:--route Las+Cañadas+-+El+Portillo --power 400

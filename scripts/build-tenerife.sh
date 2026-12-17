@@ -4,6 +4,10 @@
 #
 #   scripts/remote.sh marge run scripts/build-tenerife.sh
 #
+# (The single package, kept while packages are supported. The streamed grid
+# world of the region is built by the region driver: scripts/two-pass-build.sh
+# scripts/two-pass/tenerife.conf, spec 4.7 *One build driver*.)
+#
 # Writes into data/tenerife/ (git-ignored):
 #   tenerife.ocwpkg (+ .manifest.json, tenerife.recipe.toml: the build recipe,
 #                   spec 16H Q17, scripts/world-recipe.sh)  the whole island, 27.98–28.61 N,
