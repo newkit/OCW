@@ -173,6 +173,8 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         // (spec 2.7 Q1 (a)); saved rides and GPX import need files.
         P::Routes => Walk,
         P::Rides | P::GpxImport => only_desktop("files: desktop only"),
+        // Opened by a GPX import (spec 2.7 stages 2 and 3).
+        P::GpxPreview => App("a GPX import opens it"),
         P::Workouts => Walk,
         P::Voice | P::VoiceDevices | P::VoiceParticipants | P::VoiceSelect | P::AudioVoice => Walk,
         P::EchoTest => Walk,
@@ -277,6 +279,7 @@ pub fn all_pages() -> Vec<Page> {
         P::Routes,
         P::Rides,
         P::GpxImport,
+        P::GpxPreview,
         P::Workouts,
         P::Voice,
         P::VoiceDevices,

@@ -89,6 +89,10 @@ pub enum Page {
     Rides,
     /// Navi → GPX import: GPX files to match onto the loaded package.
     GpxImport,
+    /// An imported GPX before it is ridden (spec 2.7 stages 2 and 3; rows,
+    /// text and map from `gpx_preview`): the progress, then the map, the
+    /// report, the name, *Trim near home*, *Ride this route*, *Cancel*.
+    GpxPreview,
     /// Ride → Workouts: start, skip and stop structured workouts.
     Workouts,
     /// Settings → Voice (M8; rows from `voice::page`): mute switches,
@@ -375,6 +379,7 @@ impl Page {
             Self::Routes => "Routes",
             Self::Rides => "Rides",
             Self::GpxImport => "GPX import",
+            Self::GpxPreview => "Imported GPX",
             Self::Workouts => "Workouts",
             Self::Voice => "Voice",
             Self::VoiceDevices => "Voice devices",
@@ -729,6 +734,7 @@ impl Page {
             Self::GpxImport => &[
                 "GPX files from the gpx folder of the OCW data folder and from Downloads, matched onto the roads of the loaded world package.",
             ],
+            Self::GpxPreview => &[],
             Self::Voice => &[
                 "My voice: who hears you - off at every ride start, M turns it on. I hear: whom you hear. Heard to 10 m, selected riders always. Shift+M: voices.",
             ],
@@ -1996,6 +2002,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::Routes
         | Page::Rides
         | Page::GpxImport
+        | Page::GpxPreview
         | Page::Workouts => Vec::new(),
         // From the voice state (`voice::page::rows`).
         Page::Voice

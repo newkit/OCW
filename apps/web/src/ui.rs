@@ -1116,11 +1116,20 @@ pub(crate) fn route_rows(world: &World) -> Vec<Row> {
         _ => Vec::new(),
     };
     let error = lib.and_then(crate::routes::WebRouteLibrary::error);
+    // The GPX routes imported in this browser, and *Import GPX …* on a
+    // grid world (spec 2.7 stage 3).
+    let gpx = world.get_resource::<crate::gpx::WebGpx>();
+    let imported = match (gpx, &stream.world_id) {
+        (Some(g), Some(id)) => g.entries(id),
+        _ => Vec::new(),
+    };
     routes::route_rows(
         &list,
         |n| format!("{} \"{n}\"", crate::routes::ROUTE_COMMAND),
         &library,
+        &imported,
         error.as_deref(),
+        gpx.is_some_and(|g| g.spec.is_some()),
     )
 }
 

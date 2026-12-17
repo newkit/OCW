@@ -1808,8 +1808,8 @@ mod tests {
             rows.iter()
                 .map(|r| (r.label.as_str(), r.value.as_deref()))
                 .collect::<Vec<_>>(),
-            [("Vaduz–Malbun", Some("4.8 km"))],
-            "the root's route list, before any block"
+            [("Vaduz–Malbun", Some("4.8 km")), ("Import GPX ...", None)],
+            "the root's route list, before any block; the GPX import on a grid (2.7)"
         );
         assert_eq!(
             rows[0].confirm,

@@ -138,6 +138,12 @@ web-sys = { version = "0.3", features = [
     # the code out of the address bar.
     "Crypto",
     "History",
+    # The GPX import (spec 2.7 stage 3): the file chooser and a file
+    # dropped onto the page.
+    "HtmlInputElement",
+    "FileList",
+    "DragEvent",
+    "DataTransfer",
 ] }
 
 [build-dependencies]

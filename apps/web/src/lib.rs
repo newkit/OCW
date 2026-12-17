@@ -77,6 +77,7 @@ pub mod devices;
 pub mod fitstore;
 pub mod god;
 pub mod gpu_memory;
+pub mod gpx;
 pub mod heap;
 #[cfg(test)]
 mod input_effect;

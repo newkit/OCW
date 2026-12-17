@@ -7,7 +7,7 @@
 //! - *Importing*: "fetching N of M map blocks" while the import runs
 //!   (never on the frame), *Cancel*;
 //! - *Ready*: the route on a small north-up map – the parts on the roads
-//!   in the route colour, the off-road parts in amber ([`map`]) – the
+//!   in the route colour, the off-road parts in orange ([`map`]) – the
 //!   report as text (distance, climb, share on the roads, the off-road
 //!   parts, the cut at the world's edge, the trim near home, the thinning,
 //!   the map blocks fetched) and the rows *Name*, *Trim near home*, *Host
@@ -20,15 +20,11 @@
 
 use crate::menu::pages::{Activate, Page, Row, info_row, short_label};
 use ocw_render::menu::MenuMap;
-use ocw_world::gpx_import::GpxImport;
 
-/// Points of the preview line the map gets at most (a 300 km route has
-/// 12 000 at 25 m; the 320 px picture needs far fewer).
-pub const MAP_MAX_POINTS: usize = 2_000;
-
-/// The map's caption: none – the report says which parts are orange (the
-/// page fits the panel with the longest report).
-pub const MAP_CAPTION: &str = "";
+// The preview itself is the browser import's too (one model, one map).
+pub use crate::menu::gpx_preview::{
+    GpxPreview, MAP_CAPTION, MAP_MAX_POINTS, PreviewActions, progress, sentence, thin_marked,
+};
 
 /// The page's state.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -51,133 +47,15 @@ pub enum GpxHostState {
     Failed { file: String, why: String },
 }
 
-/// What the preview shows of an import.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct GpxPreview {
-    /// The route's name (editable).
-    pub name: String,
-    /// The GPX file's name.
-    pub file: String,
-    /// The world it was matched on, for people.
-    pub world: String,
-    pub length_m: f64,
-    pub climb_m: f64,
-    /// Share of the track on the roads (%).
-    pub on_road_pct: f64,
-    /// The off-road parts (`track` steps) and their length (m).
-    pub off_road_parts: usize,
-    pub off_road_m: f64,
-    /// The cut at the world's edge ("leaves this world after 41 km near
-    /// Vaduz; the last 23 km are cut"), if any.
-    pub cut: Vec<String>,
-    /// What the trim near home took, if anything.
-    pub trimmed: Option<String>,
-    /// The thinning, if any.
-    pub thinned: Option<String>,
-    /// Map blocks fetched for it, of the zone's.
-    pub blocks: (usize, usize),
-    /// The trim near home was on (the row's value; switching it imports
-    /// again).
-    pub trim_near_home: bool,
-    /// The route as latitude / longitude, and which points are off-road.
-    pub track: Vec<[f64; 2]>,
-    pub offroad: Vec<bool>,
-}
-
-impl GpxPreview {
-    /// The preview of `imp` (matched on `world`, `blocks` of the zone's
-    /// fetched) from the file `file`.
-    pub fn of(
-        imp: &GpxImport,
-        file: &str,
-        world: &str,
-        blocks: (usize, usize),
-        trim_near_home: bool,
-    ) -> Self {
-        let (track, offroad) = thin_marked(&imp.preview, &imp.preview_offroad, MAP_MAX_POINTS);
-        Self {
-            name: imp.name.clone(),
-            file: file.to_owned(),
-            world: world.to_owned(),
-            length_m: imp.length_m(),
-            climb_m: imp.climb_m,
-            on_road_pct: imp.matched.matched_pct,
-            off_road_parts: imp.off_road_parts(),
-            off_road_m: imp.off_road_m(),
-            cut: imp.cut.as_ref().map(|c| c.lines()).unwrap_or_default(),
-            trimmed: imp.trimmed.line(),
-            thinned: imp
-                .thinned
-                .map(|t| format!("Thinned to {} points ({:.0} m).", t.to, t.tolerance_m)),
-            blocks,
-            trim_near_home,
-            track,
-            offroad,
-        }
+/// The page's actions: *Host this route* (on to the time page); Back
+/// keeps the preview, `host.gpx cancel` forgets it.
+pub fn host_actions() -> PreviewActions {
+    PreviewActions {
+        rename: "host.gpx rename".into(),
+        trim: "host.gpx trim".into(),
+        go_label: "Host this route".into(),
+        go: Activate::RunOpen("host.gpx host".into(), Page::HostTime),
     }
-
-    /// The report as the page's text.
-    pub fn lines(&self) -> Vec<String> {
-        let head = format!(
-            "{}, {:.0} m up, {:.0} % on roads; {}",
-            km(self.length_m),
-            self.climb_m,
-            self.on_road_pct,
-            match self.off_road_parts {
-                0 => "no off-road part.".to_owned(),
-                n => format!(
-                    "{n} off-road part{} ({}) in orange.",
-                    if n == 1 { "" } else { "s" },
-                    km(self.off_road_m),
-                ),
-            }
-        );
-        let mut notes: Vec<String> = self.cut.iter().map(|l| sentence(l)).collect();
-        notes.extend(self.trimmed.iter().map(|l| sentence(l)));
-        notes.extend(self.thinned.clone());
-        notes.push(format!(
-            "{} of {} map blocks fetched.",
-            self.blocks.0, self.blocks.1
-        ));
-        vec![head, notes.join(" ")]
-    }
-}
-
-/// A line of the report as a sentence (capital first letter, a full stop).
-fn sentence(l: &str) -> String {
-    let l = l.trim();
-    let mut c = l.chars();
-    let mut s = match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect::<String>(),
-        None => return String::new(),
-    };
-    if !s.ends_with('.') {
-        s.push('.');
-    }
-    s
-}
-
-fn km(m: f64) -> String {
-    format!("{:.1} km", m / 1000.0)
-}
-
-/// `track` with its marks thinned to at most about `max` points by a
-/// stride, keeping the ends and every point where the mark changes (the
-/// off-road parts keep their ends).
-pub fn thin_marked(track: &[(f64, f64)], marks: &[bool], max: usize) -> (Vec<[f64; 2]>, Vec<bool>) {
-    let mark = |i: usize| marks.get(i).copied().unwrap_or(false);
-    let step = track.len().div_ceil(max.max(2)).max(1);
-    let mut pts = Vec::new();
-    let mut out_marks = Vec::new();
-    for (i, &(lat, lon)) in track.iter().enumerate() {
-        let edge =
-            i == 0 || i + 1 == track.len() || mark(i) != mark(i - 1) || mark(i) != mark(i + 1);
-        if edge || i % step == 0 {
-            pts.push([lat, lon]);
-            out_marks.push(mark(i));
-        }
-    }
-    (pts, out_marks)
 }
 
 /// The page's rows.
@@ -218,46 +96,7 @@ pub fn rows(state: &GpxHostState) -> Vec<Row> {
             },
             cancel,
         ],
-        GpxHostState::Ready(p) => {
-            let trim = if p.trim_near_home { "on" } else { "off" };
-            let toggle = format!(
-                "host.gpx trim {}",
-                if p.trim_near_home { "off" } else { "on" }
-            );
-            vec![
-                Row {
-                    label: "Name".into(),
-                    value: Some(short_label(&p.name, 30)),
-                    left: None,
-                    right: None,
-                    confirm: Some(Activate::Command("host.gpx rename".into())),
-                },
-                Row {
-                    label: "Trim near home".into(),
-                    value: Some(trim.into()),
-                    left: Some(toggle.clone()),
-                    right: Some(toggle.clone()),
-                    confirm: Some(Activate::Command(toggle)),
-                },
-                Row {
-                    label: "Host this route".into(),
-                    value: None,
-                    left: None,
-                    right: None,
-                    confirm: Some(Activate::RunOpen("host.gpx host".into(), Page::HostTime)),
-                },
-                // Back keeps the preview; `host.gpx cancel` forgets it.
-            ]
-        }
-    }
-}
-
-/// "fetching 3 of 12 map blocks" (or the world being chosen).
-pub fn progress(done: usize, wanted: usize) -> String {
-    if wanted == 0 {
-        "finding the world".into()
-    } else {
-        format!("fetching {done} of {wanted} map blocks")
+        GpxHostState::Ready(p) => crate::menu::gpx_preview::preview_rows(p, None, &host_actions()),
     }
 }
 
@@ -281,12 +120,7 @@ pub fn map(state: &GpxHostState, imperial: bool) -> Option<MenuMap> {
     let GpxHostState::Ready(p) = state else {
         return None;
     };
-    Some(MenuMap {
-        caption: MAP_CAPTION.into(),
-        track: p.track.clone(),
-        imperial,
-        offroad: p.offroad.clone(),
-    })
+    p.map(imperial)
 }
 
 #[cfg(test)]
@@ -374,25 +208,5 @@ mod tests {
             text(&failed),
             ["The GPX lies entirely outside every known world."]
         );
-    }
-
-    #[test]
-    fn a_long_preview_is_thinned_keeping_the_off_road_ends() {
-        let track: Vec<(f64, f64)> = (0..12_000).map(|i| (47.0 + i as f64 * 1e-5, 9.0)).collect();
-        let marks: Vec<bool> = (0..12_000).map(|i| (5_001..5_100).contains(&i)).collect();
-        let (pts, m) = thin_marked(&track, &marks, MAP_MAX_POINTS);
-        assert!(pts.len() <= MAP_MAX_POINTS + 8, "{}", pts.len());
-        assert_eq!(pts.len(), m.len());
-        assert_eq!(pts.first(), Some(&[47.0, 9.0]));
-        assert_eq!(pts.last().map(|p| p[0]), Some(47.0 + 11_999.0 * 1e-5));
-        // The off-road part's first and last points are kept, marked.
-        let off: Vec<f64> = pts
-            .iter()
-            .zip(&m)
-            .filter(|(_, o)| **o)
-            .map(|(p, _)| p[0])
-            .collect();
-        assert!(off.contains(&(47.0 + 5_001.0 * 1e-5)));
-        assert!(off.contains(&(47.0 + 5_099.0 * 1e-5)));
     }
 }

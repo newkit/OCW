@@ -25,6 +25,8 @@ pub mod character;
 pub mod controls;
 pub mod devices;
 pub mod files;
+// The preview of an imported GPX (spec 2.7, stages 2 and 3).
+pub mod gpx_preview;
 pub mod heart_rate;
 pub mod history;
 pub mod join;
