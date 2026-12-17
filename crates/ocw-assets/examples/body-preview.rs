@@ -11,7 +11,15 @@
 //! - `bike-<body>-<side|three-quarter-front>.png` (the feminine bodies):
 //!   on the road bike, hands on the hoods;
 //! - `silhouette-<body>.png` (the feminine bodies): the side silhouette
-//!   with body A's outline in orange over it and a 5 cm bar.
+//!   with body A's outline in orange over it and a 5 cm bar;
+//! - `measure-<body>.png` (the feminine bodies): the side view standing
+//!   with the measured lines – the sternal notch (blue), the middle of
+//!   the upper arm (orange, halfway between the shoulder and the elbow
+//!   joints), the bust point (red), the chest's lower edge (green) – over
+//!   the band where the bust
+//!   point lies on real women (ANSUR II 2012: 8.4 – 11.0 % of the
+//!   stature below the sternal notch, mean ± 1 SD; light red), and a 5 cm
+//!   bar; the numbers are printed (cm for the drawn rider).
 //!
 //! One picture per file. The renderer reads only the model API that the
 //! commit before the chest's rework had too, so the same program draws the
@@ -340,6 +348,61 @@ fn standing(look: &Look) -> (Vec<Tri>, Vec3) {
     (tris, centre)
 }
 
+/// The heights (world m, standing at ease) of the sternal notch, the bust
+/// point and the chest's lower edge of `look`, its stature (the skin's
+/// top to the soles), the soles' height and the middle of the upper arm.
+fn landmarks(look: &Look) -> (f32, f32, f32, f32, f32, f32) {
+    use ocw_assets::figure;
+    let rig = ocw_assets::shipped::rider_rig().for_body(&look.c);
+    let p = pose::idle(&rig, 0.0);
+    let m = posed(look, &p);
+    let (mut top, mut floor) = (f32::MIN, f32::MAX);
+    for (i, node) in m.nodes.iter().enumerate() {
+        let (g, t) = rider::girth_transform(&m, i, &look.c);
+        let w = m.world(i);
+        for q in &node.primitives {
+            let skin = m.materials[q.material].name == "skin";
+            for v in &q.positions {
+                let y = w.transform_point3(g * Vec3::from(*v) + t).y;
+                floor = floor.min(y);
+                if skin {
+                    top = top.max(y);
+                }
+            }
+        }
+    }
+    let base = look.c.base;
+    let (mut best, mut at) = (0.0f32, (0.0f32, 0.3f32));
+    for i in 0..=200 {
+        for j in 0..=300 {
+            let (x, h) = (i as f32 * 0.001, 0.1 + j as f32 * 0.001);
+            let d = figure::jersey_push(base, x, h);
+            if d > best {
+                (best, at) = (d, (x, h));
+            }
+        }
+    }
+    let under = (0..3000)
+        .map(|k| 0.05 + k as f32 * 0.0001)
+        .find(|h| figure::body_push(base, at.0, *h) > 0.001)
+        .unwrap_or(at.1);
+    // Heights above the torso's pivot → world (the torso node sits at
+    // the pivot).
+    let torso = m.world(m.node(nodes::TORSO).unwrap());
+    let y = |h: f32| torso.transform_point3(Vec3::new(0.0, h, -0.1)).y;
+    (
+        y(figure::COLLARBONE_H),
+        y(at.1),
+        y(under),
+        top - floor,
+        floor,
+        {
+            let j = |n: &str| m.world(m.node(n).unwrap()).translation.y;
+            0.5 * (j(nodes::UPPER_ARM[1]) + j(nodes::FOREARM[1]))
+        },
+    )
+}
+
 fn main() {
     let dir = std::env::args().nth(1).expect("OUT_DIR");
     std::fs::create_dir_all(&dir).expect("OUT_DIR");
@@ -402,6 +465,73 @@ fn main() {
             }
         }
         save(&format!("{dir}/silhouette-{}.png", look.id), &img, sw, sh);
+    }
+    // The measured lines over the real bodies' band (side, standing).
+    for look in all.iter().filter(|l| l.c.base.is_feminine()) {
+        let (tris, centre) = standing(look);
+        let (notch, bust, under, measured, floor, mid_arm) = landmarks(look);
+        // The rider's stature as set (the skin's top under the hair and
+        // helmet reads a little low).
+        let stature = f32::from(look.c.height_cm) / 100.0;
+        let view = View {
+            yaw: 90.0,
+            pitch: 0.0,
+            centre,
+            half: 0.62,
+            w: sw,
+            h: sh,
+        };
+        let (mut img, mut mask) = canvas(sw, sh);
+        render(&tris, &view, &mut img, &mut mask);
+        let row = |y: f32| view.project(Vec3::new(0.0, y, 0.0)).1.round() as i64;
+        // ANSUR II 2012 women: the bust point 9.7 % ± 1.3 % of the stature
+        // below the sternal notch.
+        let (b0, b1) = (row(notch - 0.084 * stature), row(notch - 0.110 * stature));
+        for y in b0.max(0)..=b1.min(sh as i64 - 1) {
+            for x in 0..sw {
+                let o = (y as usize * sw + x) * 3;
+                img[o] = ((u16::from(img[o]) + 255) / 2) as u8;
+                img[o + 1] = (u16::from(img[o + 1]) * 3 / 4) as u8;
+                img[o + 2] = (u16::from(img[o + 2]) * 3 / 4) as u8;
+            }
+        }
+        for (y, c) in [
+            (notch, [30u8, 90, 230]),
+            (mid_arm, [245, 140, 0]),
+            (bust, [220, 20, 20]),
+            (under, [20, 160, 40]),
+        ] {
+            let r = row(y);
+            for dy in 0..2 {
+                let yy = (r + dy).clamp(0, sh as i64 - 1) as usize;
+                for x in 0..sw {
+                    img[(yy * sw + x) * 3..(yy * sw + x) * 3 + 3].copy_from_slice(&c);
+                }
+            }
+        }
+        let px = (0.05 * sh as f32 / (2.0 * view.half)).round() as usize;
+        for y in sh - 40..sh - 34 {
+            for x in 30..30 + px {
+                img[(y * sw + x) * 3..(y * sw + x) * 3 + 3].copy_from_slice(&[20, 20, 20]);
+            }
+        }
+        println!(
+            "{}: stature {:.1} cm (skin top to soles {:.1} cm), sternal notch {:.1} cm ({:.3} of stature), bust point {:.1} cm ({:.3}), {:.1} cm below the notch ({:.3} of stature; ANSUR II women 0.097 ± 0.013), lower edge {:.1} cm ({:.1} cm below the bust point), middle of the upper arm {:.1} cm (the bust point {:+.1} cm from it)",
+            look.id,
+            stature * 100.0,
+            measured * 100.0,
+            (notch - floor) * 100.0,
+            (notch - floor) / stature,
+            (bust - floor) * 100.0,
+            (bust - floor) / stature,
+            (notch - bust) * 100.0,
+            (notch - bust) / stature,
+            (under - floor) * 100.0,
+            (bust - under) * 100.0,
+            (mid_arm - floor) * 100.0,
+            (bust - mid_arm) * 100.0,
+        );
+        save(&format!("{dir}/measure-{}.png", look.id), &img, sw, sh);
     }
     // On the road bike, hands on the hoods.
     let profile = ProfileId::Road;
