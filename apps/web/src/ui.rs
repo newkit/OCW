@@ -335,8 +335,25 @@ impl Plugin for WebUiPlugin {
         if !app.is_plugin_added::<crate::routes::WebRoutesPlugin>() {
             app.add_plugins(crate::routes::WebRoutesPlugin);
         }
+        // World → Change world's streamed worlds (spec 3.2.1), as on the
+        // desktop; the page's source comes from `start` (tests insert
+        // their own).
+        if !app.is_plugin_added::<ocw_ui::world_list::WorldListPlugin>() {
+            app.add_plugins(ocw_ui::world_list::WorldListPlugin);
+        }
         app.insert_resource(MenuHooks {
             rows: web_rows,
+            text: |world, page| match page {
+                ocw_client::menu::model::Page::Sub(sub::Page::Worlds) => {
+                    let s = streamed_shown(world);
+                    if s.host.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![ocw_client::menu::streamed::note(&s)]
+                    }
+                }
+                _ => Vec::new(),
+            },
             ..MenuHooks::default()
         })
         // The training history in the page's localStorage (spec §14
@@ -1075,11 +1092,30 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
                 .unwrap_or_default();
             let home = WorldHome {
                 name,
+                // Change world (spec 3.2.1): the server's streamed worlds,
+                // as on the desktop.
+                switch: true,
+                routes: route_rows(world)
+                    .iter()
+                    .filter(|r| r.confirm.is_some())
+                    .count(),
                 // Unicorn mode (spec §14 Phase 13 G5): as on the desktop.
                 god: Some(ocw_ui::god::MENU_NAME),
                 ..WorldHome::default()
             };
             Some(sub::world_home_rows(&home, &tm, &weather))
+        }
+        // World → Change world (spec 3.2.1): Download worlds (the Regions
+        // page, as on the desktop), then the server's streamed worlds –
+        // choosing one opens the page of that world.
+        sub::Page::Worlds => {
+            let mut out = vec![sub::open_row(
+                sub::DOWNLOAD_WORLDS,
+                Some("Regions".into()),
+                sub::Page::Regions,
+            )];
+            out.extend(ocw_client::menu::streamed::rows(&streamed_shown(world)));
+            Some(out)
         }
         sub::Page::Workouts => {
             let now = world
@@ -1095,6 +1131,59 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
         p if p.is_ride_page() => Some(Vec::new()),
         _ => None,
     }
+}
+
+/// The server's streamed worlds with the page's world as the one ridden.
+fn streamed_shown(world: &World) -> ocw_client::menu::streamed::StreamedWorlds {
+    let mut s = world
+        .get_resource::<ocw_ui::world_list::StreamedWorldsMenu>()
+        .map(|m| m.0.clone())
+        .unwrap_or_default();
+    s.riding = world
+        .get_resource::<crate::world::WorldStream>()
+        .map(|w| w.options.spec.clone());
+    s
+}
+
+/// The pages `world.open` opened (natively: the tests read them).
+#[derive(Resource, Default, Debug)]
+pub struct OpenedPages(pub Vec<String>);
+
+/// `world.open SPEC` in the browser: the page of that world (another
+/// world is another page; a free ride, the page's other options kept).
+pub fn open_world(world: &mut World, spec: &str) -> Result<String, String> {
+    if spec.is_empty() {
+        return Err("world.open needs a world URL".into());
+    }
+    let q = ocw_client::menu::streamed::page_query(&page_query(), spec);
+    world
+        .get_resource_or_insert_with(OpenedPages::default)
+        .0
+        .push(q.clone());
+    open_page(&q)?;
+    Ok(format!("opening {spec}"))
+}
+
+/// The browser's world list (spec 3.2.1): the catalogue of the page's
+/// server (`config.json`'s join info, else the public server's files
+/// site) fetched with `fetch()`; natively (tests) a site that does not
+/// answer – no test touches the network.
+pub fn world_list_source(join_info: Option<&str>) -> ocw_ui::world_list::WorldListSource {
+    let url = ocw_worldstore::world_list::list_url_for(
+        join_info,
+        ocw_client::public::PUBLIC_JOIN_INFO,
+        ocw_client::public::PUBLIC_WORLD_LIST,
+    );
+    #[cfg(target_arch = "wasm32")]
+    {
+        ocw_ui::world_list::WorldListSource {
+            url,
+            fetch: std::sync::Arc::new(|url, inbox| crate::browser::fetch_world_list(url, inbox)),
+            open: open_world,
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    ocw_ui::world_list::offline_source(&url, open_world)
 }
 
 /// Navi → Routes in the browser (spec 2.7 Q1 (a)): the package's routes
@@ -1850,13 +1939,16 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         let v = view(&app);
         assert_eq!(v.title, "World");
-        assert_eq!(v.items[0], "World:  Test Hills");
-        assert!(v.items[1].starts_with("Time:"), "{:?}", v.items);
-        assert!(v.items[2].starts_with("Weather:"), "{:?}", v.items);
+        // Change world (spec 3.2.1) as on the desktop.
+        assert_eq!(v.items[0], "Change world:  Test Hills");
+        assert!(v.items[1].starts_with("Routes:"), "{:?}", v.items);
+        assert!(v.items[2].starts_with("Time:"), "{:?}", v.items);
+        assert!(v.items[3].starts_with("Weather:"), "{:?}", v.items);
         // Traffic next to Time and Weather (spec 3.4.2 Q1).
-        assert!(v.items[3].starts_with("Traffic:  "), "{:?}", v.items);
-        tap(&mut app, KeyCode::ArrowDown);
-        tap(&mut app, KeyCode::ArrowDown);
+        assert!(v.items[4].starts_with("Traffic:  "), "{:?}", v.items);
+        for _ in 0..3 {
+            tap(&mut app, KeyCode::ArrowDown);
+        }
         tap(&mut app, KeyCode::Enter);
         let v = view(&app);
         assert_eq!(v.title, "Weather machine");
@@ -1914,6 +2006,65 @@ mod tests {
         assert_eq!(v.title, "Workouts");
         assert!(v.items[0].ends_with("example"), "{:?}", v.items);
         assert_eq!(log.lock().unwrap().len(), 0);
+    }
+
+    /// World → Change world in the browser (spec 3.2.1, 11.4.3 T4), as on
+    /// the desktop: the page fetches the server's list (here from memory),
+    /// each region a row; choosing one asks first, then opens the page of
+    /// that world (a free ride). Offline: the retry row. Never a "No world
+    /// package found" row.
+    #[test]
+    fn change_world_lists_the_servers_streamed_worlds_in_the_browser() {
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 0, "northing0": 0,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.8, 8.3],
+              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/400/5360/16"]}],
+            "manifests": []}}"#;
+        let mut app = app(DownloadLog::default());
+        app.insert_resource(ocw_ui::world_list::offline_source(
+            "https://files.invalid/worlds/catalogue.json",
+            open_world,
+        ));
+        console(&mut app, "menu worlds");
+        run_for(&mut app, 50);
+        let v = view(&app);
+        assert_eq!(v.title, "Change world");
+        assert_eq!(v.items[0], "Download worlds:  Regions");
+        assert!(
+            v.items[1].starts_with(ocw_client::menu::streamed::UNREACHABLE),
+            "{:?}",
+            v.items
+        );
+        assert!(v.items.iter().all(|i| !i.contains("No world")));
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            vec![
+                (
+                    "https://files.invalid/worlds/grid/latest".into(),
+                    b"v1".to_vec(),
+                ),
+                (
+                    "https://files.invalid/worlds/grid/v1/root.json".into(),
+                    root.as_bytes().to_vec(),
+                ),
+            ],
+            open_world,
+        ));
+        // The retry row.
+        tap(&mut app, KeyCode::ArrowDown);
+        tap(&mut app, KeyCode::Enter);
+        run_for(&mut app, 50);
+        let v = view(&app);
+        assert_eq!(v.items[1], "Black Forest (north, Karlsruhe):  256 km2");
+        tap(&mut app, KeyCode::Enter);
+        assert_eq!(view(&app).title, "Change the ride?");
+        tap(&mut app, KeyCode::ArrowUp);
+        tap(&mut app, KeyCode::Enter);
+        run_for(&mut app, 50);
+        assert_eq!(
+            app.world().resource::<OpenedPages>().0,
+            ["?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1"]
+        );
     }
 
     /// Unicorn mode in the browser (spec §14 Phase 13 G5): World →

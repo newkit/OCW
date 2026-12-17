@@ -235,6 +235,30 @@ pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
         .ok_or_else(|| format!("join info {url}: no text"))
 }
 
+/// The server's world list (World → Change world, spec 3.2.1) with
+/// `fetch()`, one file after the other; the answer goes to `inbox`.
+pub(crate) fn fetch_world_list(url: String, inbox: ocw_ui::world_list::Inbox) {
+    use ocw_worldstore::world_list::{Answer, ListFetch};
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut f = ListFetch::new(&url);
+        for _ in 0..4 {
+            let Some(u) = f.next_url() else { break };
+            let a = match BrowserFetch.get(&u, None).await {
+                Ok(r) => Answer::of_status(&u, r.status, r.body),
+                Err(e) => Answer::Failed(e),
+            };
+            f.feed(a);
+        }
+        let got = f
+            .result()
+            .cloned()
+            .unwrap_or_else(|| Err(format!("{url}: unfinished")));
+        if let Ok(mut g) = inbox.lock() {
+            *g = Some(got);
+        }
+    });
+}
+
 /// The far view's files (spec 4.7.4 S-3b) with `fetch()`.
 pub struct FarViewFetch;
 

@@ -706,12 +706,12 @@ impl Page {
                 "The world you ride in: change it without restarting, its data and credits, the time of day and the weather.",
             ],
             Self::Worlds => &[
-                "Installed world packages and the files next to the one ridden now; then the test routes. The ride so far is saved.",
+                "The server's streamed worlds (each region a row), then the worlds on this computer and the test routes. The ride so far is saved.",
             ],
             Self::World(_) => &[
                 "Ride: its first route, else a free ride. In a shared ride only the host changes the world.",
             ],
-            Self::WorldRoutes(_) => &["Routes of this world package. Choose one to ride it."],
+            Self::WorldRoutes(_) => &["Routes of this world. Choose one to ride it."],
             Self::WorldParts(_) => &[
                 "Neighbouring packages: the roads continue into them. Start a free ride in one of them.",
             ],

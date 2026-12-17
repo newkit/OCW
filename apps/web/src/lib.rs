@@ -1684,6 +1684,8 @@ pub fn start() {
             page.signin_off(dev_page).unwrap_or("sign-in on".into()),
         );
     }
+    // World → Change world: the page's server's streamed worlds (3.2.1).
+    app.insert_resource(ui::world_list_source(page.join_info()));
     browser::start_world(&mut app, world);
     app.run();
 }
