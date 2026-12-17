@@ -960,7 +960,7 @@ mod tests {
     fn every_exception_has_a_reason_and_a_unique_key() {
         for (i, e) in EXCEPTIONS.iter().enumerate() {
             assert!(!e.reason.trim().is_empty(), "{}", e.key);
-            assert_eq!(e.key.split('/').count() >= 3, true, "{}", e.key);
+            assert!(e.key.split('/').count() >= 3, "{}", e.key);
             assert!(
                 EXCEPTIONS[i + 1..].iter().all(|f| f.key != e.key),
                 "{}",

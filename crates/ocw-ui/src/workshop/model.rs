@@ -4600,7 +4600,7 @@ pub(crate) mod tests {
                 }
                 w.orbit.yaw = start;
                 // A click on each marker opens its slot's picker.
-                for i in 0..anchors.len() {
+                for (i, anchor) in anchors.iter().enumerate() {
                     let at = w.hotspot_points(&ctx)[i].unwrap();
                     if at.x < 0.0 || at.y < 0.0 || at.x > size.x || at.y > size.y {
                         continue;
@@ -4608,7 +4608,7 @@ pub(crate) mod tests {
                     w.update(&[Act::Activate(at)], &ctx);
                     assert_eq!(
                         w.picker.as_ref().map(|x| x.slot),
-                        Some(anchors[i].0),
+                        Some(anchor.0),
                         "{p:?} {size}: the click at {at} (dressing room button there: {}, Go Ride: {}, view {:?}, hit {:?})",
                         to_dressing_hit(size, at),
                         go_ride_hit(&w.pose(&world.layout), &world.layout, size, at),
