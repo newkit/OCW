@@ -312,9 +312,9 @@ impl Poses<'_> {
         self.spots()[0]
     }
 
-    /// The standing rider's body points (`Region` order) turned with the
+    /// The standing rider's body points (`Region` order: the buttons) turned with the
     /// rider by [`Self::yaw`] about the vertical through its feet.
-    pub fn spots(&self) -> [Vec3; 6] {
+    pub fn spots(&self) -> [Vec3; ocw_render::workshop::BODY_MARKERS] {
         let (feet, _) = self.layout.mirror_rider();
         let q = Quat::from_rotation_y(self.yaw);
         self.layout

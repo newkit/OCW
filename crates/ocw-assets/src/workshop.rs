@@ -397,18 +397,28 @@ impl Layout {
         }
     }
 
-    /// The rider's hotspots standing in the changing corner (head, face
-    /// and eyes – at the temple, where the glasses' arm is, seen over the
-    /// shoulder –, torso, hands, legs, feet), for a rider `scale` times
-    /// the default height.
-    pub fn rider_hotspots(&self, scale: f32) -> [Vec3; 6] {
+    /// The rider's hotspots standing in the changing corner, one per
+    /// category with options ([`RIDER_SPOTS`] order: the helmet on top of
+    /// the head, the cap's brim, the hair at the back, the glasses at the
+    /// temple – where their arm is, seen over the shoulder –, the face at
+    /// the cheek, the moustache, the beard at the chin, the jersey on the
+    /// chest, the body at the waist, the gloves, the shorts, the socks,
+    /// the shoes), for a rider `scale` times the default height.
+    pub fn rider_hotspots(&self, scale: f32) -> [Vec3; RIDER_SPOTS.len()] {
         let (feet, rot) = self.mirror_rider();
         [
             Vec3::new(0.0, 1.68, -0.02),
+            Vec3::new(0.0, 1.635, -0.105),
+            Vec3::new(-0.06, 1.61, 0.075),
             Vec3::new(0.085, 1.585, -0.05),
+            Vec3::new(-0.06, 1.55, -0.08),
+            Vec3::new(0.0, 1.515, -0.1),
+            Vec3::new(0.0, 1.465, -0.075),
             Vec3::new(0.0, 1.3, 0.0),
+            Vec3::new(-0.16, 1.04, 0.0),
             Vec3::new(0.23, 0.86, -0.02),
             Vec3::new(-0.09, 0.6, 0.0),
+            Vec3::new(-0.09, 0.22, -0.02),
             Vec3::new(0.09, 0.06, -0.06),
         ]
         .map(|p| feet + rot * (p * scale))
@@ -422,6 +432,29 @@ impl Layout {
         }
     }
 }
+
+/// The rider's part buttons in the dressing room (spec 14 Phase 4, 4C
+/// *A button for every category*; the user, 2026-12-17: "make sure that
+/// every category where the parts go (on the bike/torso) has a blue
+/// selectable button"): one per category with options, head to feet –
+/// [`Layout::rider_hotspots`] and the workshop's `Region` take this order
+/// (the helmet first, the shoes last). `crate::coverage` checks every
+/// category of the rider has one.
+pub const RIDER_SPOTS: [&str; 13] = [
+    "helmet",
+    "cap",
+    "hair",
+    "glasses",
+    "face",
+    "moustache",
+    "beard",
+    "jersey",
+    "body",
+    "gloves",
+    "shorts",
+    "socks",
+    "shoes",
+];
 
 /// Shapes by material, for one node.
 #[derive(Default)]

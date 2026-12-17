@@ -55,6 +55,14 @@ enum Cmd {
     },
     /// Print a model's nodes, materials and triangle counts.
     Info { file: PathBuf },
+    /// The completeness check of the bike and rider options (spec 14
+    /// Phase 4, 4C): every option built, its list entry, its nodes and
+    /// status (tab-separated); exits 1 on a gap.
+    Coverage {
+        /// Only the gaps and the entries to decide.
+        #[arg(long)]
+        gaps: bool,
+    },
     /// The material library (spec §4.6, Phase 8 T1).
     #[command(subcommand)]
     Materials(MaterialsCmd),
@@ -802,6 +810,27 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
     }
 }
 
+/// `ocw-assets coverage`: the table of [`ocw_assets::coverage`].
+fn coverage(only_gaps: bool) -> ExitCode {
+    use ocw_assets::coverage::{self, Status};
+    let all = coverage::entries();
+    let shown: Vec<coverage::Entry> = all
+        .iter()
+        .filter(|e| !only_gaps || matches!(e.status, Status::Gap(_) | Status::ToDecide(_)))
+        .cloned()
+        .collect();
+    print!("{}", coverage::table(&shown));
+    let stale = coverage::unused_exceptions(&all);
+    for k in &stale {
+        println!("stale exception: {k}");
+    }
+    if coverage::gaps(&all).is_empty() && stale.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 fn main() -> ExitCode {
     match Cli::parse().cmd {
         Cmd::Materials(m) => materials(m),
@@ -861,6 +890,7 @@ fn main() -> ExitCode {
             json,
             ignore_manifest,
         }) => model_diff(&a, &b, &models, json, ignore_manifest),
+        Cmd::Coverage { gaps } => coverage(gaps),
         Cmd::Info { file } => match ocw_assets::glb::read_file(&file) {
             Ok(m) => {
                 println!("copyright: {}", m.copyright);
