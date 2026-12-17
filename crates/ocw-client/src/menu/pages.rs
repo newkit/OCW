@@ -2204,20 +2204,20 @@ mod tests {
         let page = rows(Page::Vr, &s, &none);
         let r = row(&page, "VR runtime (next start)");
         assert_eq!(r.value.as_deref(), Some("system"));
-        assert_eq!(r.right, cmd("set vr.runtime wivrn"));
+        assert_eq!(r.right.as_deref(), Some("set vr.runtime wivrn"));
         assert_eq!(r.confirm, cmd("set vr.runtime wivrn"));
-        assert_eq!(r.left, cmd("set vr.runtime monado"));
+        assert_eq!(r.left.as_deref(), Some("set vr.runtime monado"));
         s.set("vr.runtime", "monado").unwrap();
         let page = rows(Page::Vr, &s, &none);
         let r = row(&page, "VR runtime (next start)");
         assert_eq!(r.value.as_deref(), Some("monado"));
-        assert_eq!(r.right, cmd("set vr.runtime system"));
+        assert_eq!(r.right.as_deref(), Some("set vr.runtime system"));
         s.set("vr.runtime", "/opt/xr/openxr_custom.json").unwrap();
         let page = rows(Page::Vr, &s, &none);
         let r = row(&page, "VR runtime (next start)");
         assert_eq!(r.value.as_deref(), Some("file openxr_custom.json"));
-        assert_eq!(r.right, cmd("set vr.runtime system"));
-        assert_eq!(r.left, cmd("set vr.runtime monado"));
+        assert_eq!(r.right.as_deref(), Some("set vr.runtime system"));
+        assert_eq!(r.left.as_deref(), Some("set vr.runtime monado"));
         assert!(!crate::settings::applies(
             "vr.runtime",
             crate::menu::model::Platform::Browser
