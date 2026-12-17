@@ -983,7 +983,9 @@ exit $ocwRc
 EOF
 
 # Linux: flock(1) on a lock file per slot, held on fd 9 by the run's shell
-# (the kernel drops it when the shell dies).
+# (the kernel drops it when the shell dies). The job runs in `{ CMD } 9>&-`,
+# so it and the daemons it starts never inherit the lock: the slot is free
+# when the job's shell ends, even if a daemon (adb server, Xvfb, ...) lives on.
 read -r -d '' slot_take_flock <<'EOF' || true
 ocw_take() { exec 9>/tmp/ocw-build-slot-$1.lock && flock -n 9; };
 ocw_free() { exec 9>&-; };
@@ -1191,7 +1193,8 @@ case "$action" in
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "
     # The whole remote script runs under the build priority (prio_wrap).
-    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && $*"
+    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && { $*
+} 9>&-"
     logged with_sync "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
     sync_s=$(cat "$snap_dir/sync_s" 2>/dev/null || true)
     # Builds only happen remotely: bring back a Cargo.lock that cargo
