@@ -787,6 +787,16 @@ impl WebSession {
         }
     }
 
+    /// The power the rider rides on now (W): the last power sent to the
+    /// server – 0 while the start cover holds the ride (`hold_trainer`),
+    /// a trainer's or power meter's reading when one gives it, else the
+    /// virtual trainer's set power. The 2 s ride lines log this one: before
+    /// v10.16 they logged the set power, so a held ride read "speed 0.0 at
+    /// 200 W" (spec 14 Phase 10, 10G *Draws by kind*).
+    pub fn ridden_power_w(&self) -> f64 {
+        self.client.power_w()
+    }
+
     /// The virtual trainer's set power (W).
     pub fn power_w(&self) -> f64 {
         self.trainer.set_power_w()
@@ -991,6 +1001,30 @@ pub(crate) mod tests {
             notices.extend(s.frame(dt, *now));
         }
         notices
+    }
+
+    /// The 2 s log line's power is the one ridden: 0 W while the start
+    /// cover holds the ride (the user's log read "speed_kmh=0.0
+    /// power_w=200" for many seconds under the cover, 2026-12-16), the
+    /// set power once it rides.
+    #[test]
+    fn the_logged_power_is_0_while_the_cover_holds_the_ride() {
+        let mut s = WebSession::new(SessionConfig::default(), None);
+        let mut now = 0.0;
+        s.hold_trainer = true;
+        ride(&mut s, 3.0, &mut now);
+        assert_eq!(s.power_w(), DEFAULT_POWER_W);
+        assert_eq!(s.ridden_power_w(), 0.0);
+        // At 0 W the rider only rolls (the test route may fall a little).
+        let held = s.client.state().speed;
+        s.hold_trainer = false;
+        ride(&mut s, 5.0, &mut now);
+        assert_eq!(s.ridden_power_w(), DEFAULT_POWER_W);
+        let ridden = s.client.state().speed;
+        assert!(
+            ridden > 1.5 && ridden > held + 1.0,
+            "held {held}, ridden {ridden}"
+        );
     }
 
     #[test]

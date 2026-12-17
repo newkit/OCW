@@ -143,7 +143,14 @@ pub struct RidePhotographer {
 impl RidePhotographer {
     pub fn new(scale: f64, seed: u64) -> Self {
         Self {
-            photographer: Photographer::new(Limits::scaled(scale), seed),
+            // One spot ahead scored a frame (a round's dozen in one frame
+            // froze the browser for 0.2 – 0.6 s every 5 s; 10G *Draws by
+            // kind*).
+            photographer: {
+                let mut p = Photographer::new(Limits::scaled(scale), seed);
+                p.spots_per_frame = Some(1);
+                p
+            },
             enabled: true,
             others: true,
             allowed: true,

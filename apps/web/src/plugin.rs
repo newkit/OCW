@@ -390,7 +390,7 @@ fn frame(
                 acked_seq = r.acked_seq,
                 distance_m = format!("{:.1}", state.distance),
                 speed_kmh = format!("{:.1}", ocw_core::mps_to_kmh(state.speed)),
-                power_w = s.power_w(),
+                power_w = s.ridden_power_w(),
                 jitter_ms = format!("{:.1}", t.jitter_ms),
                 %status,
                 "remote server running"
@@ -401,7 +401,8 @@ fn frame(
             ticks = s.ticks,
             distance_m = format!("{:.1}", state.distance),
             speed_kmh = format!("{:.1}", ocw_core::mps_to_kmh(state.speed)),
-            power_w = s.power_w(),
+            power_w = s.ridden_power_w(),
+            held = s.hold_trainer,
             "local server running"
         );
     }
