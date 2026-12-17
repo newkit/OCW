@@ -1,0 +1,104 @@
+# The workshop's blue buttons (spec 14 Phase 4, 4B *Markers apart*, 4C *A
+# button for every category*; the user, 2026-12-17): the part markers on the
+# bike at the stand and the body markers on the rider in the dressing room,
+# for before / after pictures – the same scene, camera and rider before and
+# after. Made-up riders, a different look and bike per scene.
+#
+#   scripts/render-scenes.sh --remote marge --scenes scripts/buttons-scenes.toml
+
+[[scene]]
+name = "buttons-stand-side"
+description = "The bike stand from the side (road bike, purple frame): every part slot's blue marker on the bike"
+args = ["--route", "hills", "--bots", "0"]
+riders = """
+active = "Mira Valley"
+
+[[rider]]
+name = "Mira Valley"
+weight_kg = 64.0
+height_cm = 168.0
+bike = "road"
+frame_color = "#8E24AA"
+jersey_color = "#F2F2EE"
+helmet_color = "#212121"
+kit = "band"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop select"]
+shot = 14
+
+[[scene]]
+name = "buttons-stand-front34"
+description = "The bike stand from the front three-quarter (gravel bike, orange frame): the markers at the cockpit and the drivetrain"
+args = ["--route", "hills", "--bots", "0"]
+riders = """
+active = "Tomas Ridge"
+
+[[rider]]
+name = "Tomas Ridge"
+weight_kg = 81.0
+height_cm = 186.0
+bike = "gravel"
+frame_color = "#FF8F00"
+jersey_color = "#3949AB"
+helmet_color = "#F2F2EE"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop select", "4=workshop orbit 40"]
+shot = 14
+
+[[scene]]
+name = "buttons-stand-cockpit"
+description = "Close on the cockpit (TT bike, green frame): bar, bar tape, lights, computer and the front wheel's markers"
+args = ["--route", "hills", "--bots", "0"]
+riders = """
+active = "Lena Hill"
+
+[[rider]]
+name = "Lena Hill"
+weight_kg = 58.0
+height_cm = 163.0
+bike = "tt"
+frame_color = "#2E7D32"
+jersey_color = "#C62828"
+helmet_color = "#FDD835"
+kit = "chevrons"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop open", "2.6=workshop select", "4=workshop orbit 55", "4.4=workshop zoom 4"]
+shot = 14
+
+[[scene]]
+name = "buttons-dress-whole"
+description = "The dressing room, the whole rider (body B, long auburn hair, round glasses, moustache): a blue button for every category on the body"
+args = ["--route", "hills", "--bots", "0"]
+riders = """
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 66.0
+height_cm = 172.0
+bike = "road"
+jersey_color = "#00897B"
+kit = "sash"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.5=character --body b --hair long --hair-colour auburn --glasses 2", "2=workshop open", "2.6=workshop mirror"]
+shot = 16
+
+[[scene]]
+name = "buttons-dress-head"
+description = "The dressing room, the head close-up with the helmet picker open (body C, beard, sport glasses): the head's buttons – helmet, cap, hair, glasses, face, moustache, beard"
+args = ["--route", "hills", "--bots", "0"]
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 74.0
+height_cm = 180.0
+bike = "mtb"
+jersey_color = "#F9A825"
+helmet_color = "#1565C0"
+kit = "plain"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.5=character --body c --hair short --beard full --moustache classic --glasses 1", "2=workshop open", "2.6=workshop.dress head helmet"]
+shot = 16

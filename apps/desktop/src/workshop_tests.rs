@@ -437,7 +437,7 @@ fn the_dressing_room_goes_back_to_the_workshop() {
         view(&app).hint
     );
     // The arrows reach it (it is the leftmost item).
-    for _ in 0..8 {
+    for _ in 0..16 {
         if scene(&app).to_workshop_focus {
             break;
         }
@@ -468,7 +468,8 @@ fn the_dressing_room_goes_back_to_the_workshop() {
     // The markers follow the turned rider (the user's iPhone, 2026-12-02:
     // "when the torso is rotated, the blue dots stay in their place").
     to_mirror(&mut app);
-    let rest = view(&app).hotspots[3].pos;
+    // (The gloves' button: on the hand.)
+    let rest = view(&app).hotspots[9].pos;
     app.world_mut()
         .resource_mut::<WorkshopState>()
         .scene
@@ -486,7 +487,7 @@ fn the_dressing_room_goes_back_to_the_workshop() {
         assert!(h.pos.distance(w) < 1e-3, "{} {} {}", h.label, h.pos, w);
     }
     assert!(
-        v.hotspots[3].pos.distance(rest) > 0.05,
+        v.hotspots[9].pos.distance(rest) > 0.05,
         "the hands' marker turned with the rider"
     );
 }
@@ -622,7 +623,7 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
 }
 
 /// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.96):
-/// the rider's six hotspots, the tabs on the left (the Character tab and
+/// the rider's thirteen buttons (one per category), the tabs on the left (the Character tab and
 /// the body's regions) with the torso's open first, E / Q through its
 /// slots, Tab / Shift+Tab through the tabs (each opens its first slot),
 /// the helmet picker (owned / shop / locked), buying and wearing the TT
@@ -638,8 +639,8 @@ fn the_character_corner_with_the_keyboard() {
     assert!(v.mirror, "the reflection");
     assert_eq!(
         v.hotspots.len(),
-        6,
-        "head, face and eyes, torso, hands, legs, feet"
+        13,
+        "a button for every category: helmet, cap, hair, glasses, face, moustache, beard, jersey, body, gloves, shorts, socks, shoes"
     );
     let tabs = v.tabs.clone().expect("the dressing room's tabs");
     assert_eq!(tabs.sections[0], "Character");
@@ -848,8 +849,9 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
             .rider_hotspots(1.0)
             .map(|p| pose.to_screen(Vec2::new(1280.0, 720.0), p))
     };
-    // Touch: a tap on the feet opens the socks with their colour row.
-    let feet = points(&app)[5].expect("the feet in view");
+    // Touch: a tap on the socks' button opens the socks with their colour
+    // row.
+    let feet = points(&app)[11].expect("the socks in view");
     touch(&mut app, TouchPhase::Started, 7, feet);
     touch(&mut app, TouchPhase::Ended, 7, feet);
     frames(&mut app, 2);
@@ -875,14 +877,14 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         .design
         .socks;
     assert_eq!(socks, Some(ocw_core::bike::PALETTE[3]));
-    // The mouse: a click on the torso while the socks are open – the
+    // The mouse: a click near the jersey's button while the socks are open – the
     // jerseys with their colour row.
     frames(&mut app, 40);
-    let torso = points(&app)[2].unwrap();
+    let torso = points(&app)[7].expect("the jersey in view");
     app.world_mut()
         .resource_mut::<WorkshopState>()
         .queued
-        .push(Act::Activate(torso + Vec2::new(10.0, 18.0)));
+        .push(Act::Activate(torso + Vec2::new(4.0, 6.0)));
     frames(&mut app, 2);
     assert_eq!(
         scene(&app).dress.slot(),

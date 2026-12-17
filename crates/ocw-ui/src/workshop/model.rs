@@ -143,9 +143,9 @@ impl Dress {
         s[self.slot % s.len()]
     }
 
-    /// The hotspot follows the slot's region.
+    /// The hotspot follows the slot's button (else the tab's first).
     fn follow(&mut self) {
-        if let Some(r) = self.section().region().or_else(|| self.slot().region()) {
+        if let Some(r) = self.slot().region().or_else(|| self.section().region()) {
             self.hotspot = Region::ALL.iter().position(|x| *x == r).unwrap_or(0);
         }
     }
@@ -208,13 +208,30 @@ impl Dress {
     }
 
     /// A hotspot focused (a click on that part of the body): its region's
-    /// tab, its first slot.
+    /// tab, on the button's own category.
     pub fn focus(&mut self, i: usize) {
         self.hotspot = i.min(Region::ALL.len() - 1);
-        let tab = Section::of_region(Region::ALL[self.hotspot]);
+        let r = Region::ALL[self.hotspot];
+        let tab = Section::of_region(r);
         self.section = Section::ALL.iter().position(|s| *s == tab).unwrap_or(0);
-        self.slot = 0;
+        self.slot = tab.slots().iter().position(|s| *s == r.slot()).unwrap_or(0);
     }
+}
+
+/// Markers moved apart as the renderer draws them
+/// ([`ocw_render::workshop::spread_markers`] of the points on the window;
+/// the ones off it are not drawn and stay where they are).
+pub fn spread_on_window(points: Vec<Option<Vec2>>, size: Vec2) -> Vec<Option<Vec2>> {
+    let on: Vec<Option<Vec2>> = points
+        .iter()
+        .map(|p| p.filter(|a| a.x >= 0.0 && a.y >= 0.0 && a.x <= size.x && a.y <= size.y))
+        .collect();
+    let spread = ocw_render::workshop::spread_markers(&on);
+    points
+        .into_iter()
+        .zip(spread)
+        .map(|(p, s)| s.or(p))
+        .collect()
 }
 
 /// The workshop scene.
@@ -574,8 +591,14 @@ impl Workshop {
         }
     }
 
-    /// The rider hotspots' screen positions.
+    /// The rider hotspots' screen positions as drawn: moved apart where
+    /// they overlap (4B *Markers apart*).
     pub fn rider_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
+        spread_on_window(self.rider_anchor_points(ctx), ctx.size)
+    }
+
+    /// The rider hotspots' anchors on the screen (the body's own points).
+    pub fn rider_anchor_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
         let pose = self.pose(ctx.layout);
         ctx.rider_spots
             .iter()
@@ -1256,8 +1279,14 @@ impl Workshop {
         self.go(View::Part(anchor), ctx.layout);
     }
 
-    /// The hotspots' screen positions (`None`: behind the camera).
+    /// The hotspots' screen positions as drawn: moved apart where they
+    /// overlap (4B *Markers apart*; `None`: behind the camera).
     pub fn hotspot_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
+        spread_on_window(self.hotspot_anchor_points(ctx), ctx.size)
+    }
+
+    /// The hotspots' anchors on the screen (the parts' own points).
+    pub fn hotspot_anchor_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
         let pose = self.pose(ctx.layout);
         ctx.anchors
             .iter()
@@ -1487,18 +1516,27 @@ impl Workshop {
         // A tap or a click on "Dressing room ›" (at the right edge): the
         // dressing room – also when the button's own click does not come
         // (on a phone's touch the scene's tap came first and missed it).
+        // A part's marker drawn there wins (an upright phone at the
+        // stand: the paint's marker under the button; 4B *Markers apart*).
+        let on_marker = |s: &Self, at: Vec2| {
+            s.view() == View::Stand && nav::hit(&s.hotspot_points(ctx), at, 0.0).is_some()
+        };
         if let Act::Activate(at) = a
             && self.shows_to_dressing()
             && to_dressing_hit(ctx.size, at)
+            && !on_marker(self, at)
         {
             self.to_dressing(l);
             return None;
         }
         // The garage door's "Go Ride! 🚴🏻" sign (on the door), its click or a tap
-        // there: out of the workshop and riding.
+        // there: out of the workshop and riding – not where a part's marker
+        // is drawn over it (an upright phone at the stand: the frame's
+        // marker on the sign; the marker wins, 4B *Markers apart*).
         if let Act::Activate(at) = a
             && self.shows_go_ride()
             && go_ride_hit(&self.pose(l), l, ctx.size, at)
+            && !on_marker(self, at)
         {
             return self.go_ride();
         }
@@ -2519,8 +2557,8 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Activate(legs)]);
         assert_eq!(slot_of(&w), Some((Slot::Shorts, None)));
         world.settle(&mut w);
-        // The feet: the socks and their colour.
-        let feet = at(&w, Region::Feet);
+        // The socks' button: the socks and their colour.
+        let feet = at(&w, Region::Socks);
         world.step(&mut w, &[Act::Activate(feet)]);
         let p = w.picker.as_ref().unwrap();
         assert_eq!(p.slot, Slot::Socks);
@@ -2530,7 +2568,7 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Activate(Vec2::new(1700.0, 600.0))]);
         assert_eq!(slot_of(&w), Some((Slot::Socks, None)));
         // The face: the glasses with their lenses (the camera on the head).
-        let face = at(&w, Region::Face);
+        let face = at(&w, Region::Glasses);
         world.step(&mut w, &[Act::Activate(face)]);
         let p = w.picker.as_ref().unwrap();
         assert_eq!(p.character, Some(picker::CharSlot::Glasses));
@@ -2660,7 +2698,11 @@ pub(crate) mod tests {
                 fov_y: pose.fov,
                 ..Default::default()
             };
-            let (hit, _) = world.ctx_points(&w);
+            // The anchors' own points (the drawn dots are these, moved
+            // apart where they overlap: 4B *Markers apart*).
+            let hit = world.with_ctx(&w, |w, ctx| w.hotspot_anchor_points(ctx));
+            let (drawn_dots, _) = world.ctx_points(&w);
+            assert_eq!(drawn_dots, spread_on_window(hit.clone(), size));
             let mut shown = 0;
             for (i, (_, anchor)) in world.anchors.iter().enumerate() {
                 let drawn = view_to_window(&view, size, *anchor);
@@ -4395,5 +4437,259 @@ pub(crate) mod tests {
         assert!(!w.shows_go_ride(), "not from the account page");
         assert!(world.step(&mut w, &[Act::GoRide]).is_empty());
         assert_eq!(GO_RIDE, "Go Ride! 🚴🏻");
+    }
+
+    /// The window sizes of the placement checks: a desktop window, the
+    /// default 1280 x 720 and an upright phone.
+    const SIZES: [Vec2; 3] = [
+        Vec2::new(1920.0, 1080.0),
+        Vec2::new(1280.0, 720.0),
+        Vec2::new(390.0, 844.0),
+    ];
+
+    /// A frame's context with the stand bike's real anchors.
+    fn real_ctx<'a>(
+        world: &'a World,
+        boxes: &'a [[Vec3; 8]],
+        anchors: &'a [(Slot, Vec3)],
+        size: Vec2,
+    ) -> Ctx<'a> {
+        Ctx {
+            cat: ocw_assets::shipped::catalogue(),
+            garage: world.wallet.get("Ann").unwrap(),
+            balance: world.wallet.balance("Ann"),
+            layout: &world.layout,
+            size,
+            anchors,
+            boxes,
+            character: ocw_core::Character::default(),
+            look: ocw_core::RiderLook::default(),
+            rider_spots: &world.spots,
+        }
+    }
+
+    /// The stand bike's anchors of profile `p` (world), as the app puts
+    /// them (`super::super::geometry`).
+    fn stand_anchors(world: &World, p: ProfileId) -> Vec<(Slot, Vec3)> {
+        let models = ocw_render::workshop::BikeModels::default();
+        let built = models.get(p, &[]);
+        let pose = ocw_render::workshop::bike_pose(&world.layout, 0, 0, None, &built);
+        built
+            .anchors
+            .iter()
+            .filter_map(|(s, a)| Some((Slot::parse(s)?, pose.0 + pose.1 * *a)))
+            .collect()
+    }
+
+    /// The markers as drawn: no two closer than the spacing (they do not
+    /// overlap), each within the set distance of its part's point.
+    fn assert_apart(drawn: &[Option<Vec2>], parts: &[Option<Vec2>], size: Vec2, what: &str) {
+        use ocw_render::workshop::{MARKER_MAX_OFFSET, MARKER_SPACING};
+        let on = |p: &Option<Vec2>| {
+            p.filter(|a| a.x >= 0.0 && a.y >= 0.0 && a.x <= size.x && a.y <= size.y)
+        };
+        for (i, (d, a)) in drawn.iter().zip(parts).enumerate() {
+            let (Some(d), Some(a)) = (on(d), on(a)) else {
+                continue;
+            };
+            assert!(
+                d.distance(a) <= MARKER_MAX_OFFSET + 1e-3,
+                "{what}: marker {i} {} px from its part",
+                d.distance(a)
+            );
+            for (j, e) in drawn.iter().enumerate().skip(i + 1) {
+                if on(&parts[j]).is_none() {
+                    continue;
+                }
+                if let Some(e) = on(e) {
+                    assert!(
+                        d.distance(e) >= MARKER_SPACING - 0.5,
+                        "{what}: markers {i} and {j} overlap ({} px)",
+                        d.distance(e)
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every point reached from `from` by the directions (keys, D-pad).
+    fn reached_by_directions(points: &[Option<Vec2>], from: usize) -> Vec<usize> {
+        let mut seen = vec![from];
+        let mut k = 0;
+        while k < seen.len() {
+            for d in [Dir::Left, Dir::Right, Dir::Up, Dir::Down] {
+                if let Some(n) = nav::next_in_direction(points, seen[k], d)
+                    && !seen.contains(&n)
+                {
+                    seen.push(n);
+                }
+            }
+            k += 1;
+        }
+        seen
+    }
+
+    /// The user (2026-12-17): "make sure that every category where the
+    /// parts go (on the bike/torso) has a blue selectable button. when the
+    /// buttons are overlaying each other, move them a little further
+    /// apart, still so that they are marking what they change." At the
+    /// stand, every bike's slot with options has its marker on the window,
+    /// a click on each opens that slot, the directions and LB / RB reach
+    /// every one, and in the standard views (the orbit's start, turned
+    /// both ways, from behind) no two overlap and each stays near its
+    /// part.
+    #[test]
+    fn every_bike_slot_has_its_button_apart_from_the_others() {
+        let world = World::new();
+        let cat = ocw_assets::shipped::catalogue();
+        for p in ProfileId::ALL {
+            let anchors = stand_anchors(&world, p);
+            let slots: Vec<Slot> = anchors.iter().map(|(s, _)| *s).collect();
+            for s in ocw_assets::coverage::bike_categories(cat, p.bike()) {
+                assert!(slots.contains(&s), "{p:?}: no button for {s:?}");
+            }
+            for size in SIZES {
+                let mut w = world.open();
+                let boxes = world.boxes(&w);
+                let ctx = real_ctx(&world, &boxes, &anchors, size);
+                w.update(&[Act::Confirm], &ctx);
+                for _ in 0..120 {
+                    w.update(&[], &ctx);
+                    w.tick(1.0 / 60.0);
+                }
+                assert_eq!(w.view(), View::Stand);
+                let start = w.orbit.yaw;
+                for (k, yaw) in [0.0, 0.8, -0.8, std::f32::consts::PI]
+                    .into_iter()
+                    .enumerate()
+                {
+                    w.orbit.yaw = start + yaw;
+                    let drawn = w.hotspot_points(&ctx);
+                    let parts = w.hotspot_anchor_points(&ctx);
+                    assert_apart(&drawn, &parts, size, &format!("{p:?} {size} yaw {yaw}"));
+                    if k > 0 {
+                        continue;
+                    }
+                    // From the front: every marker on the window, each
+                    // hit where it is drawn, every one reached.
+                    for (i, d) in drawn.iter().enumerate() {
+                        let d = d.unwrap_or_else(|| panic!("{p:?} {size}: {:?} hidden", slots[i]));
+                        // (An upright phone sees the bike wider than the
+                        // window: there the markers off it are not drawn.)
+                        let inside = d.x >= 0.0 && d.y >= 0.0 && d.x <= size.x && d.y <= size.y;
+                        if size.x < size.y {
+                            if !inside {
+                                continue;
+                            }
+                        } else {
+                            assert!(inside, "{p:?} {size}: {:?} at {d} off the window", slots[i]);
+                        }
+                        assert_eq!(
+                            nav::hit(&drawn, d, 0.0),
+                            Some(i),
+                            "{p:?} {size}: {:?}",
+                            slots[i]
+                        );
+                    }
+                    let reached = reached_by_directions(&drawn, 0);
+                    assert_eq!(
+                        reached.len(),
+                        drawn.len(),
+                        "{p:?} {size}: the directions reach {reached:?}"
+                    );
+                }
+                w.orbit.yaw = start;
+                // A click on each marker opens its slot's picker.
+                for (i, anchor) in anchors.iter().enumerate() {
+                    let at = w.hotspot_points(&ctx)[i].unwrap();
+                    if at.x < 0.0 || at.y < 0.0 || at.x > size.x || at.y > size.y {
+                        continue;
+                    }
+                    w.update(&[Act::Activate(at)], &ctx);
+                    assert_eq!(
+                        w.picker.as_ref().map(|x| x.slot),
+                        Some(anchor.0),
+                        "{p:?} {size}: the click at {at} (dressing room button there: {}, Go Ride: {}, view {:?}, hit {:?})",
+                        to_dressing_hit(size, at),
+                        go_ride_hit(&w.pose(&world.layout), &world.layout, size, at),
+                        w.view(),
+                        nav::hit(&w.hotspot_points(&ctx), at, 0.0)
+                    );
+                    w.update(&[Act::Back], &ctx);
+                    for _ in 0..90 {
+                        w.update(&[], &ctx);
+                        w.tick(1.0 / 60.0);
+                    }
+                    assert_eq!(w.view(), View::Stand);
+                }
+            }
+        }
+    }
+
+    /// The rider's side of the same rule: a button for every category
+    /// (`Region`), each on the window in the whole-rider view, a click on
+    /// each opens its category, the directions reach every one; in the
+    /// whole view and in every close-up the buttons do not overlap and
+    /// stay near their parts.
+    #[test]
+    fn every_rider_category_has_its_button_apart_from_the_others() {
+        let world = World::new();
+        for size in SIZES {
+            let mut w = world.open();
+            let boxes = world.boxes(&w);
+            let ctx = real_ctx(&world, &boxes, &world.anchors, size);
+            let settle = |w: &mut Workshop| {
+                for _ in 0..120 {
+                    w.update(&[], &ctx);
+                    w.tick(1.0 / 60.0);
+                }
+            };
+            w.update(&[Act::Station(4)], &ctx);
+            settle(&mut w);
+            w.update(&[Act::Confirm], &ctx);
+            settle(&mut w);
+            assert!(matches!(w.view(), View::Dress { .. }), "{size}");
+            // Close the first picker: the whole rider.
+            if w.picker.is_some() {
+                w.update(&[Act::Back], &ctx);
+                settle(&mut w);
+            }
+            let whole = w.view();
+            let drawn = w.rider_points(&ctx);
+            let parts = w.rider_anchor_points(&ctx);
+            assert_eq!(drawn.len(), Region::ALL.len());
+            assert_apart(&drawn, &parts, size, &format!("whole rider {size}"));
+            for (i, d) in drawn.iter().enumerate() {
+                let d = d.unwrap_or_else(|| panic!("{size}: {:?} hidden", Region::ALL[i]));
+                assert!(d.x >= 0.0 && d.y >= 0.0 && d.x <= size.x && d.y <= size.y);
+            }
+            let reached = reached_by_directions(&drawn, w.dress.hotspot);
+            assert_eq!(
+                reached.len(),
+                drawn.len(),
+                "{size}: the directions reach {reached:?}"
+            );
+            // Each button opens its category; its close-up keeps the
+            // buttons apart too.
+            for (i, r) in Region::ALL.into_iter().enumerate() {
+                let at = w.rider_points(&ctx)[i].unwrap();
+                w.update(&[Act::Activate(at)], &ctx);
+                assert_eq!(w.dress.slot(), r.slot(), "{size}: {r:?}");
+                assert_eq!(Region::ALL[w.dress.hotspot], r);
+                let p = w.picker.as_ref().expect("its picker");
+                match r.slot() {
+                    MirrorSlot::Kit(s) => assert_eq!(p.slot, s, "{r:?}"),
+                    MirrorSlot::Char(c) => assert_eq!(p.character, Some(c), "{r:?}"),
+                    s => panic!("{s:?}"),
+                }
+                settle(&mut w);
+                let drawn = w.rider_points(&ctx);
+                let parts = w.rider_anchor_points(&ctx);
+                assert_apart(&drawn, &parts, size, &format!("{r:?} close-up {size}"));
+                w.update(&[Act::Back], &ctx);
+                settle(&mut w);
+                assert_eq!(w.view(), whole, "{size}: back to the whole rider");
+            }
+        }
     }
 }
