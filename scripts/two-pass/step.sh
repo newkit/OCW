@@ -1,0 +1,279 @@
+#!/usr/bin/env bash
+# One step of a two-pass world build (spec 4.7.3 Q7 (C)) on a build
+# machine, started by the driver on deb (scripts/two-pass-build.sh) through
+# `scripts/remote.sh MACHINE run`:
+#
+#   scripts/two-pass/step.sh CONF roads          pass 1: the solved roads file
+#   scripts/two-pass/step.sh CONF piece NAME     pass 2: one piece and its post steps
+#   scripts/two-pass/step.sh CONF grid           pass 3: the grid of all pieces
+#   scripts/two-pass/step.sh CONF seams          the seam tool along every border
+#   scripts/two-pass/step.sh CONF lod            the far view into the grid's version (LOD=1)
+#   scripts/two-pass/step.sh CONF sign           the signed root, grid/latest (SIGN_KEY)
+#
+# Outputs in OUT (default ~/ocw-two-pass/NAME): NAME.ocwroads, roads/,
+# pieces/P.ocwpkg with pieces/P/ (one log per step, measure.log, state:
+# "STEP EXIT" lines, done when all steps ran), site/grid/VERSION (grid/
+# links to it; lod and sign write there too), grid-run/, seams/.
+#
+# What a config may set beyond the box, sources and caps (all optional):
+#   ROADS_ARGS / PIECE_ARGS   arrays (set in sources()): more arguments of
+#                             `roads` (e.g. --origin) and of every piece's
+#                             `package` (e.g. --id); COVER_ARGS: of both
+#                             (the tile cover must match: --land-tiles)
+#   ROUTES=STEM               the GPX routes of routes/STEM/ onto every
+#                             piece (`gpx-routes`, strict; ROUTES_FALLBACK=1
+#                             adds a route that does not match by its ends;
+#                             the route tools do not read the roads file)
+#   routes_hook                a shell function run on every piece after the
+#                             routes, the piece's package as $1, $WB set
+#                             (more routes on the region's graph)
+#   PATCHES="REGION STEM"     the world patches of scripts/world-patches.sh:
+#                             the two-pass builder cannot apply patches yet
+#                             (`package --roads` refuses --patch), so a
+#                             region with patches stops here instead of
+#                             building without them
+#   PEAK=LAT,LON,M            `check --peak` on the piece holding it
+#   LOD=1, FAR_DATA           the far view (default ~/src/OCW/data/far-sources)
+#   SIGN_KEY                  the signing key of the root (path on the grid machine)
+# Resumable: a step whose state line says it ran is skipped (a failed
+# package step is run again). Every builder step runs memory-capped
+# (scripts/capped.sh) and measured (scripts/measure.py), after waiting for
+# its cap's worth of free memory. A TEST BUILD: nothing is published,
+# deployed or installed.
+#
+# Environment: OCW_TP_DATA  the sources' folder (default ~/DATA_REL of the config)
+#              OCW_TP_OUT   the output folder (default ~/ocw-two-pass/NAME)
+#              OCW_TP_NAME  the run's name instead of the config's NAME
+#              OCW_WAIT_S   give up waiting for memory after this long (default 3 h, exit 4)
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+CONF=${1:?usage: step.sh CONF roads|piece NAME|grid|seams}
+ACTION=${2:?usage: step.sh CONF roads|piece NAME|grid|seams}
+# shellcheck source=/dev/null
+. "$CONF"
+NAME=${OCW_TP_NAME:-$NAME}
+DATA=${OCW_TP_DATA:-$HOME/$DATA_REL}
+OUT=${OCW_TP_OUT:-$HOME/ocw-two-pass/$NAME}
+WAIT=${OCW_WAIT_S:-10800}
+ROADS=$OUT/$NAME.ocwroads
+ROADS_ARGS=() PIECE_ARGS=() COVER_ARGS=()
+sources
+mkdir -p "$OUT"
+# The grid's version: OCW_TP_VERSION, else the one of the first grid stage.
+if [ -n "${OCW_TP_VERSION:-}" ]; then V=$OCW_TP_VERSION
+elif [ -f "$OUT/version.txt" ]; then V=$(cat "$OUT/version.txt")
+else V=$NAME-$(date +%Y%m%d)
+fi
+VD=$OUT/site/grid/$V
+
+cargo build -q --release -p world-builder --bin world-builder --example seam
+T=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+WB=$T/release/world-builder
+
+wait_mem() { # GB
+  local start=$SECONDS avail
+  while :; do
+    avail=$(awk '/^MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)
+    [ "$avail" -ge "$1" ] && break
+    if [ $((SECONDS - start)) -ge "$WAIT" ]; then
+      echo "gave up: $avail GB free after $WAIT s, need $1 GB" >&2
+      exit 4
+    fi
+    sleep 60
+  done
+  echo "$(date +%T) $avail GB free (waited $((SECONDS - start)) s)"
+}
+# step DIR NAME CAP CMD... : skipped when DIR/state has NAME; else waits for
+# memory, runs capped and measured, records "NAME EXIT" in DIR/state.
+step() {
+  local dir=$1 name=$2 cap=$3 rc=0; shift 3
+  if grep -q "^$name " "$dir/state" 2>/dev/null; then
+    echo "== $name: done before ($(grep "^$name " "$dir/state" | tail -1))"
+    return "$(grep "^$name " "$dir/state" | tail -1 | cut -d' ' -f2)"
+  fi
+  wait_mem "$cap"
+  echo "== $name (cap $cap GB)"
+  nice -n 10 scripts/capped.sh --max "${cap}G" --name "tp-$NAME-$(basename "$dir")-$name" -- \
+    scripts/measure.py --label "$name" --out "$dir/measure.log" -- "$@" >"$dir/$name.log" 2>&1 || rc=$?
+  echo "$name $rc" >>"$dir/state"
+  echo "$(date +%T) $name: exit $rc; $(grep "^measure: $name:" "$dir/$name.log" | tail -1)"
+  [ $rc -eq 0 ] || tail -n 15 "$dir/$name.log"
+  return $rc
+}
+
+pieces() { python3 scripts/two-pass/plan.py "$CONF" pieces; }
+# in_box "S,W,N,E" "LAT,LON[,…]": is the point inside the box?
+in_box() {
+  python3 -c 'import sys; s,w,n,e=map(float,sys.argv[1].split(",")); la,lo=map(float,sys.argv[2].split(",")[:2]); sys.exit(0 if s<=la<n and w<=lo<e else 1)' "$1" "$2"
+}
+
+case $ACTION in
+  roads)
+    D=$OUT/roads; mkdir -p "$D"
+    if [ -n "${PATCHES:-}" ]; then
+      . scripts/world-patches.sh
+      # shellcheck disable=SC2086
+      world_patches ${PATCHES% *} "$DATA" ${PATCHES#* }
+      if [ ${#PATCH_ARGS[@]} -gt 0 ]; then
+        echo "world patches for $PATCHES: ${PATCH_ARGS[*]} – the two-pass build cannot apply them yet (package --roads refuses --patch); stopped" >&2
+        exit 2
+      fi
+    fi
+    [ -s "$ROADS" ] || sed -i '/^roads /d' "$D/state" 2>/dev/null || true
+    step "$D" roads "$CAP_ROADS" "$WB" roads "${SRC[@]}" --bbox "$BOX" --projection utm \
+      "${COVER_ARGS[@]}" "${ROADS_ARGS[@]}" \
+      --name "$TITLE" --profile "$D/roads.profile.json" --out "$ROADS"
+    grep -h "solved roads of the region\|road edges\|graph " "$D/roads.log" | tail -5 || true
+    sha256sum "$ROADS" | cut -d' ' -f1 >"$ROADS.sha256"
+    echo done >"$D/done"
+    ;;
+  piece)
+    P=${3:?piece name}
+    B=$(pieces | awk -v p="$P" '$1 == p {print $2}')
+    [ -n "$B" ] || { echo "no piece $P in $CONF" >&2; exit 2; }
+    [ -s "$ROADS" ] || { echo "$ROADS missing (pass 1 first)" >&2; exit 2; }
+    D=$OUT/pieces/$P; mkdir -p "$D"
+    pkg=$OUT/pieces/$P.ocwpkg
+    echo "piece $P box $B on $(hostname -s)" >"$D/box"
+    # A package step that failed, or whose package is gone, runs again (and
+    # so do the post steps on its new package).
+    if ! grep -q '^package 0$' "$D/state" 2>/dev/null || [ ! -s "$pkg" ]; then rm -f "$D/state" "$D/done"; fi
+    step "$D" package "$CAP_PIECE" "$WB" --invariants report package "${SRC[@]}" "${ATTR[@]}" \
+      --roads "$ROADS" --bbox "$B" --name "$TITLE" ${ID:+--id "$ID"} "${COVER_ARGS[@]}" "${PIECE_ARGS[@]}" \
+      --profile "$D/package.profile.json" --out "$pkg" || exit 1
+    grep -h " tiles (\|^piece:\|solved roads:" "$D/package.log" || true
+    # The region's routes (spec 2.7: GPX files in the repository) and the
+    # config's routes_hook, on the piece: the route tools read packages, not
+    # the roads file, and every piece carries the region's whole graph, so
+    # each piece gets every route (the grid takes them from its first piece).
+    if [ -n "${ROUTES:-}" ] && ! grep -q '^routes 0$' "$D/state" 2>/dev/null; then
+      sed -i '/^routes /d' "$D/state"
+      rc=0
+      "$WB" gpx-routes --world "$pkg" --dir "routes/$ROUTES" >"$D/routes.log" 2>&1 || rc=$?
+      if [ $rc -ne 0 ] && [ "${ROUTES_FALLBACK:-0}" = 1 ]; then
+        echo "warning: ROUTES_FALLBACK: the strict match failed; the routes one by one" | tee -a "$D/routes.log" >&2
+        rc=0
+        for g in "routes/$ROUTES"/*.gpx; do
+          if ! "$WB" gpx --world "$pkg" --gpx "$g" >>"$D/routes.log" 2>&1; then
+            echo "warning: ROUTES_FALLBACK: $g does not match the roads; added by its start, end and name only" | tee -a "$D/routes.log" >&2
+            "$WB" route --world "$pkg" --gpx "$g" >>"$D/routes.log" 2>&1 || rc=$?
+          fi
+        done
+      fi
+      echo "routes $rc" >>"$D/state"
+      echo "$(date +%T) routes of routes/$ROUTES: exit $rc"
+      [ $rc -eq 0 ] || { tail -n 15 "$D/routes.log"; exit 1; }
+    fi
+    if declare -F routes_hook >/dev/null && ! grep -q '^hook 0$' "$D/state" 2>/dev/null; then
+      sed -i '/^hook /d' "$D/state"
+      rc=0
+      routes_hook "$pkg" >"$D/hook.log" 2>&1 || rc=$?
+      echo "hook $rc" >>"$D/state"
+      echo "$(date +%T) routes_hook: exit $rc"
+      [ $rc -eq 0 ] || { tail -n 15 "$D/hook.log"; exit 1; }
+    fi
+    if [ -n "${ROUTES:-}" ] || declare -F routes_hook >/dev/null; then
+      "$WB" routes --world "$pkg" >"$D/routes.txt" 2>&1 || true
+      tail -8 "$D/routes.txt"
+    fi
+    forest=() crops=() peak=()
+    [ -f "${FOREST:-}/index.json" ] && forest=(--forest "$FOREST")
+    [ -f "${CROPS:-}/index.json" ] && crops=(--crops "$CROPS")
+    [ -n "${PEAK:-}" ] && in_box "$B" "$PEAK" && peak=(--peak "$PEAK")
+    for s in $POST_STEPS; do
+      case $s in
+        # The region's calibration where there is imagery, else the forest
+        # alone (as the package build scripts do).
+        calibrate)
+          if [ -d "${IMAGERY:-}" ]; then
+            step "$D" calibrate "$CAP_PIECE" "$WB" calibrate --world "$pkg" --imagery "$IMAGERY" \
+              "${PBF[@]}" --season-cells 50 "${forest[@]}" || true
+          elif [ ${#forest[@]} -gt 0 ]; then
+            step "$D" forest "$CAP_PIECE" "$WB" forest --world "$pkg" "${forest[@]}" || true
+          fi ;;
+        # Exit 2: a bored stretch still stands out of the terrain.
+        tunnels) step "$D" tunnels "$CAP_PIECE" "$WB" tunnels --world "$pkg" --in-place "${PBF[@]}" || true ;;
+        vegetation) step "$D" vegetation "$CAP_PIECE" "$WB" vegetation --world "$pkg" "${PBF[@]}" \
+          "${crops[@]}" || true ;;
+        plants-check) step "$D" plants-check "$CAP_PIECE" "$WB" plants-check --world "$pkg" --list 10 || true ;;
+        buildings-check) step "$D" buildings-check "$CAP_PIECE" "$WB" buildings-check --world "$pkg" || true ;;
+        check) step "$D" check "$CAP_PIECE" "$WB" check --world "$pkg" "${peak[@]}" || true ;;
+        verify) step "$D" verify "$CAP_PIECE" "$WB" verify "$pkg" --allow-unsigned || true ;;
+        *) echo "unknown post step $s" >&2; exit 2 ;;
+      esac
+    done
+    sha256sum "$pkg" | cut -d' ' -f1 >"$pkg.sha256"
+    hostname -s >"$D/done"
+    cat "$D/state"
+    ;;
+  grid)
+    args=()
+    while read -r p b; do
+      [ -s "$OUT/pieces/$p.ocwpkg" ] || { echo "piece $p missing in $OUT/pieces" >&2; exit 2; }
+      args+=(--piece "$OUT/pieces/$p.ocwpkg=$b")
+    done < <(pieces)
+    D=$OUT/grid-run; mkdir -p "$D"
+    # Cut again unless the grid of these very pieces was cut before.
+    sums=$(cat "$ROADS.sha256" "$OUT"/pieces/*.ocwpkg.sha256 2>/dev/null | sha256sum | cut -d' ' -f1)
+    if [ -f "$D/done" ] && [ "$(cat "$D/done")" = "$sums" ]; then
+      echo "== grid: done before for these pieces"
+    else
+      [ ! -e "$VD/root.json" ] || { echo "$VD is signed already: a new grid needs a new version (OCW_TP_VERSION)" >&2; exit 2; }
+      rm -f "$D/state" "$D/done"
+      rm -rf "$OUT/grid" "$VD"
+      echo "$V" >"$OUT/version.txt"
+      mkdir -p "$(dirname "$VD")"
+      step "$D" grid "$CAP_PIECE" "$WB" grid --roads "$ROADS" --name "$TITLE" "${args[@]}" \
+        --out "$VD" --version "$V"
+      ln -sfn "site/grid/$V" "$OUT/grid"
+      find "$VD" -type f | wc -l >"$D/files"
+      du -sh "$VD" | cut -f1 >"$D/size"
+      echo "$sums" >"$D/done"
+      # Seams measured on other pieces are stale.
+      rm -rf "$OUT/seams"
+    fi
+    grep -h "^piece \|owned by no piece\|pieces: zone\|: zone " "$D/grid.log" || true
+    echo "grid: version $(cat "$OUT/version.txt" 2>/dev/null || echo "$V"), $(cat "$D/files") files, $(cat "$D/size")"
+    # The largest graph block against the client's MAX_BLOCK_BYTES (64 MiB).
+    find -L "$OUT/grid/blocks" -type f -printf '%s %p\n' 2>/dev/null | sort -n | tail -1 \
+      | awk '{printf "grid: largest block %.2f MB of 67.11 MB (MAX_BLOCK_BYTES): %s\n", $1 / 1e6, ($1 <= 67108864 ? "ok" : "TOO LARGE")}'
+    ;;
+  lod)
+    D=$OUT/grid-run
+    [ -f "$D/done" ] && [ -f "$VD/grid.json" ] || { echo "no grid of version $V (stage grid first)" >&2; exit 2; }
+    FAR=${FAR_DATA:-$HOME/src/OCW/data/far-sources}
+    [ -d "$FAR/srtm" ] && [ -d "$FAR/worldcover" ] || { echo "$FAR/srtm and $FAR/worldcover needed" >&2; exit 2; }
+    step "$D" lod "$CAP_PIECE" "$WB" --invariants report lod --world "$VD" --dem "$FAR/srtm" \
+      --cover "$FAR/worldcover" --out "$VD" --version "$V" --threads 6
+    echo "lod: $(find "$VD/lod" -type f 2>/dev/null | wc -l) far-view tiles in $VD"
+    ;;
+  sign)
+    D=$OUT/grid-run
+    [ -f "$VD/grid.json" ] || { echo "no grid of version $V (stage grid first)" >&2; exit 2; }
+    KEY=${SIGN_KEY/#\~/$HOME}
+    [ -f "$KEY" ] || { echo "the signing key is not on this machine" >&2; exit 2; }
+    if grep -q '^sign 0$' "$D/state" 2>/dev/null && [ -e "$VD/root.json" ]; then
+      echo "== sign: done before"
+    else
+      sed -i '/^sign /d' "$D/state" 2>/dev/null || true
+      step "$D" sign 4 "$WB" grid-root "$VD" --key "$KEY" --version "$V" --latest
+    fi
+    echo "sign: $VD, latest = $(cat "$OUT/site/grid/latest" 2>/dev/null || echo none)"
+    "$WB" grid-first-ride "$VD" 2>&1 | tail -5 || true
+    ;;
+  seams)
+    S=$OUT/seams; mkdir -p "$S"
+    : >"$S/summary.txt"
+    while read -r a b spec; do
+      f=$S/$a-$b.txt
+      if [ ! -s "$f" ]; then
+        scripts/capped.sh --max "${CAP_PIECE}G" --name "tp-$NAME-seam" -- \
+          "$T/release/examples/seam" "$OUT/pieces/$a.ocwpkg" "$OUT/pieces/$b.ocwpkg" "$spec" >"$f.tmp" 2>&1 \
+          && mv "$f.tmp" "$f" || { echo "seam $a $b failed" >&2; tail -5 "$f.tmp"; }
+      fi
+      { echo "## $a | $b ($spec)"; cat "$f" 2>/dev/null; echo; } >>"$S/summary.txt"
+    done < <(python3 scripts/two-pass/plan.py "$CONF" borders)
+    cat "$S/summary.txt"
+    ;;
+  *) echo "unknown action $ACTION" >&2; exit 2 ;;
+esac
