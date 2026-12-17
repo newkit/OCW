@@ -1,6 +1,6 @@
 //! The public server (spec 11.5 *The public server as the default*, 11.6
 //! Q1): the game server every app offers first – since 11.6 Q1 (b) the
-//! deploy server (`ocw.newk.it`, HTTPS on port 44433). Bevy-free and wasm-safe; no network here – the apps fetch
+//! deploy server (`ocw.newk.it`, HTTPS on the standard port 443). Bevy-free and wasm-safe; no network here – the apps fetch
 //! the join info themselves.
 //!
 //! - [`PUBLIC_JOIN_INFO`] / [`PUBLIC_VOICE`]: the one place the address is
@@ -30,29 +30,32 @@
 use std::path::{Path, PathBuf};
 
 /// The public server's join info (spec 11.5 *Join info*; the deploy
-/// server of 11.6, its HTTPS on the external port 44433).
-pub const PUBLIC_JOIN_INFO: &str = "https://ocw.newk.it:44433/join.json";
+/// server of 11.6, its HTTPS on the standard port 443).
+pub const PUBLIC_JOIN_INFO: &str = "https://ocw.newk.it/join.json";
 /// The public server's voice (LiveKit's WebSocket behind the same HTTPS
 /// port, spec 11.6); the server's grants name it, so the apps need it
 /// only where a page names its voice server (the browser's `config.json`).
-pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it:44433";
+pub const PUBLIC_VOICE: &str = "wss://ocw.newk.it";
 /// The public accounts service (spec 9.2 H3; the issuer of its tokens and
 /// the base of its endpoints, the deploy server's `/id`): the sign-in both
 /// apps use unless told otherwise (the browser's preview site carries the
 /// same text; a test keeps them equal).
+// The issuer keeps :44433 – it is an identity compared exactly in tokens, not a
+// link; changing it needs the server and Google sign-in to change in step
+// (spec 11.6).
 pub const PUBLIC_ACCOUNT_SERVER: &str = "https://ocw.newk.it:44433/id";
 /// The public server's world list (World → Change world, spec 3.2.1): the
 /// files site's signed world catalogue, its grid beside it
 /// (`ocw_worldstore::world_list`); another server's list is beside its
 /// join info.
-pub const PUBLIC_WORLD_LIST: &str = "https://ocw-files.newk.it:44433/worlds/catalogue.json";
+pub const PUBLIC_WORLD_LIST: &str = "https://ocw-files.newk.it/worlds/catalogue.json";
 /// The desktop's setting that changes or clears [`PUBLIC_ACCOUNT_SERVER`].
 pub const ACCOUNT_SETTING: &str = "account.server";
 /// The test server's join info, voice and accounts service (spec 11.6.1: a
 /// second environment on the deploy server's machine; open to anyone with
 /// the link, its home page says "Test server").
-pub const TESTING_JOIN_INFO: &str = "https://ocw-test.newk.it:44433/join.json";
-pub const TESTING_VOICE: &str = "wss://ocw-test.newk.it:44433";
+pub const TESTING_JOIN_INFO: &str = "https://ocw-test.newk.it/join.json";
+pub const TESTING_VOICE: &str = "wss://ocw-test.newk.it";
 pub const TESTING_ACCOUNT_SERVER: &str = "https://ocw-test.newk.it:44433/id";
 /// The desktop's setting that picks the server `default` means.
 pub const SERVER_SETTING: &str = "net.server";
@@ -146,7 +149,8 @@ pub fn resolve(setting: &str) -> Result<Option<String>, String> {
 
 /// [`resolve`] with `default` meaning `server`'s join info.
 pub fn resolve_for(server: Server, setting: &str) -> Result<Option<String>, String> {
-    let s = setting.trim();
+    // A setting saved before 2026-12-17 still names the old port 44433.
+    let s = &ocw_worldstore::catalogue::drop_legacy_port(setting.trim());
     match s.to_ascii_lowercase().as_str() {
         "" | "default" => Ok(Some(server.join_info().to_owned())),
         "off" | "none" => Ok(None),
@@ -248,7 +252,7 @@ pub fn world_hosts(extra: &str) -> ocw_worldstore::http::HostList {
 }
 
 /// The server's host for people: `ocw.newk.it` (the port left out:
-/// `https://ocw.newk.it:44433/join.json` → `ocw.newk.it`; an IPv6
+/// `https://ocw.newk.it/join.json` → `ocw.newk.it`; an IPv6
 /// address keeps its brackets).
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -416,7 +420,7 @@ impl JoinInfo {
             world_sha256: world_sha256.map(str::to_owned),
             world_manifest: text("world_manifest")
                 .filter(|u| valid_manifest_url(u))
-                .map(str::to_owned),
+                .map(ocw_worldstore::catalogue::drop_legacy_port),
             world_grid_version: text("world_grid_version")
                 .filter(|v| ocw_world::grid::root::check_version(v).is_ok())
                 .map(str::to_owned),
@@ -429,7 +433,7 @@ impl JoinInfo {
             route_from_server,
             voice: text("voice")
                 .filter(|v| (v.starts_with("wss://") || v.starts_with("ws://")) && linkish(v))
-                .map(str::to_owned),
+                .map(ocw_worldstore::catalogue::drop_legacy_port),
             webtransport: web_url.map(str::to_owned),
             cert_hashes,
         })
@@ -567,7 +571,7 @@ impl RoomInfo {
             world_version: o.get("world_version").and_then(|v| v.as_u64()),
             world_manifest: text("world_manifest")
                 .filter(|u| valid_manifest_url(u))
-                .map(str::to_owned),
+                .map(ocw_worldstore::catalogue::drop_legacy_port),
         })
     }
 }
@@ -771,7 +775,7 @@ mod tests {
     fn voice_probe_is_livekits_validate_path() {
         assert_eq!(
             voice_probe_url(PUBLIC_VOICE),
-            "https://ocw.newk.it:44433/rtc/validate"
+            "https://ocw.newk.it/rtc/validate"
         );
         assert_eq!(
             voice_probe_url("ws://192.0.2.10:7880/"),
@@ -832,27 +836,42 @@ mod tests {
         assert_eq!(host_of(PUBLIC_VOICE), "ocw.newk.it");
     }
 
-    /// The default is the deploy server (11.6 Q1 (b)): its HTTPS port
-    /// 44433 stays in the URL the apps fetch and in the voice URL; people
+    /// The default is the deploy server (11.6 Q1 (b)): the apps
+    /// fetch it on the standard HTTPS port 443 (no port in the URL); people
     /// see the host alone.
     #[test]
-    fn the_default_is_the_deploy_server_on_port_44433() {
-        assert_eq!(PUBLIC_JOIN_INFO, "https://ocw.newk.it:44433/join.json");
-        assert_eq!(PUBLIC_VOICE, "wss://ocw.newk.it:44433");
+    fn the_default_is_the_deploy_server_on_the_standard_port() {
+        // A saved setting or an old join info with the old port 44433 works.
+        assert_eq!(
+            resolve("https://ocw.newk.it:44433/join.json"),
+            Ok(Some(PUBLIC_JOIN_INFO.to_owned()))
+        );
+        let old = JoinInfo::parse(
+            r#"{"webtransport": "https://203.0.113.9:47801", "cert_hashes": ["aa"],
+                "voice": "wss://ocw.newk.it:44433",
+                "world_manifest": "https://ocw-files.newk.it:44433/worlds/x/1/manifest.json"}"#,
+        );
+        if let Ok(i) = old {
+            assert_eq!(i.voice.as_deref(), Some(PUBLIC_VOICE));
+            assert_eq!(
+                i.world_manifest.as_deref(),
+                Some("https://ocw-files.newk.it/worlds/x/1/manifest.json")
+            );
+        }
+        assert_eq!(PUBLIC_JOIN_INFO, "https://ocw.newk.it/join.json");
+        assert_eq!(PUBLIC_VOICE, "wss://ocw.newk.it");
         assert!(valid_url(PUBLIC_JOIN_INFO));
         assert_eq!(
-            resolve("https://ocw.newk.it:44433/join.json")
-                .unwrap()
-                .as_deref(),
+            resolve("https://ocw.newk.it/join.json").unwrap().as_deref(),
             Some(PUBLIC_JOIN_INFO)
         );
         assert_eq!(resolve_or_default("").as_deref(), Some(PUBLIC_JOIN_INFO));
         for (url, host) in [
-            ("https://ocw.newk.it:44433/join.json", "ocw.newk.it"),
+            ("https://ocw.newk.it/join.json", "ocw.newk.it"),
             ("https://ride.example.org/join.json", "ride.example.org"),
             ("https://ride.example.org:8443", "ride.example.org"),
-            ("wss://ocw.newk.it:44433", "ocw.newk.it"),
-            ("https://[2001:db8::7]:44433/join.json", "[2001:db8::7]"),
+            ("wss://ocw.newk.it", "ocw.newk.it"),
+            ("https://[2001:db8::7]/join.json", "[2001:db8::7]"),
             ("https://[2001:db8::7]/join.json", "[2001:db8::7]"),
             ("ocw.newk.it:x", "ocw.newk.it:x"),
         ] {
@@ -897,12 +916,12 @@ mod tests {
     }
 
     /// The deploy server's join info as it serves it (2026-11-29: Tenerife,
-    /// a named route with spaces, the full manifest id, voice on 44433).
+    /// a named route with spaces, the full manifest id, voice on 443).
     #[test]
     fn the_deploy_servers_join_info_gives_its_link_world_and_voice() {
         let json = format!(
             r#"{{"webtransport": "https://203.0.113.9:47801", "cert_hashes": ["{FP}"],
-                "not_after_unix_s": 1765000000, "voice": "wss://ocw.newk.it:44433",
+                "not_after_unix_s": 1765000000, "voice": "wss://ocw.newk.it",
                 "world": "europe/spain/tenerife", "world_version": 18,
                 "world_sha256": "{SHA}", "route": "Puerto de la Cruz - Teide",
                 "query": "server=https%3A%2F%2F203.0.113.9%3A47801&cert-hash={FP}",
@@ -1077,11 +1096,9 @@ mod tests {
         );
         assert_eq!(i.world_manifest, None);
         assert_eq!(
-            i.grid_root_url("https://ocw-test.example.org:44433/join.json")
+            i.grid_root_url("https://ocw-test.example.org/join.json")
                 .as_deref(),
-            Some(
-                "https://ocw-test.example.org:44433/worlds/grid/blackforest-north-2pass/root.json#32N"
-            )
+            Some("https://ocw-test.example.org/worlds/grid/blackforest-north-2pass/root.json#32N")
         );
         assert_eq!(
             i.world_spec().as_deref(),
@@ -1091,15 +1108,13 @@ mod tests {
         // of 2026-12-13): that URL, with the zone.
         let with = JoinInfo::parse(&json.replace(
             "\"world_grid_version\"",
-            "\"world_manifest\": \"https://files.example.org:44433/worlds/grid/blackforest-north-2pass/root.json\", \"world_grid_version\"",
+            "\"world_manifest\": \"https://files.example.org/worlds/grid/blackforest-north-2pass/root.json\", \"world_grid_version\"",
         ))
         .unwrap();
         assert_eq!(
             with.grid_root_url("https://other.example.org/join.json")
                 .as_deref(),
-            Some(
-                "https://files.example.org:44433/worlds/grid/blackforest-north-2pass/root.json#32N"
-            )
+            Some("https://files.example.org/worlds/grid/blackforest-north-2pass/root.json#32N")
         );
         // A package's join info has no grid; a bad version is dropped.
         assert_eq!(
@@ -1131,8 +1146,8 @@ mod tests {
     /// main room the top one; bad values are dropped.
     #[test]
     fn the_join_info_names_the_world_manifest_and_each_rooms() {
-        let top = "https://files.example.org:44433/ride/worlds/liechtenstein/10/manifest.json";
-        let andorra = "https://files.example.org:44433/ride/worlds/andorra/27/manifest.json";
+        let top = "https://files.example.org/ride/worlds/liechtenstein/10/manifest.json";
+        let andorra = "https://files.example.org/ride/worlds/andorra/27/manifest.json";
         let json = short_id_info().replace(
             "\"voice\"",
             &format!(
@@ -1427,7 +1442,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_selected_servers_files_host_is_trusted_for_worlds() {
-        let testing = "https://ocw-test.newk.it:44433/worlds/x/manifest.json";
+        let testing = "https://ocw-test.newk.it/worlds/x/manifest.json";
         let prod = world_hosts_for(Server::Production, "");
         assert_eq!(trusted_files_host(Server::Production), None);
         assert_eq!(prod, ocw_worldstore::http::HostList::builtin());
@@ -1435,13 +1450,13 @@ mod tests {
         let test = world_hosts_for(Server::Testing, "");
         assert_eq!(
             trusted_files_host(Server::Testing).as_deref(),
-            Some("ocw-test.newk.it:44433")
+            Some("ocw-test.newk.it")
         );
         assert!(test.check(testing).is_ok());
         // Other ports and hosts stay refused; the built-ins stay.
-        assert!(test.check("https://ocw-test.newk.it/x").is_err());
-        assert!(test.check("https://example.org:44433/x").is_err());
-        assert!(test.check("https://ocw-files.newk.it:44433/x").is_ok());
+        assert!(test.check("https://ocw-test.newk.it:8443/x").is_err());
+        assert!(test.check("https://example.org/x").is_err());
+        assert!(test.check("https://ocw-files.newk.it/x").is_ok());
         assert!(
             world_hosts_for(Server::Testing, "w.example.org")
                 .check("https://w.example.org/x")

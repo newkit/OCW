@@ -280,8 +280,8 @@ mod tests {
     #[test]
     fn urls_lose_user_info_and_query() {
         assert_eq!(
-            url("https://ada:secret@files.example.invalid:44433/grid/latest?token=abc#32N"),
-            "https://files.example.invalid:44433/grid/latest"
+            url("https://ada:secret@files.example.invalid/grid/latest?token=abc#32N"),
+            "https://files.example.invalid/grid/latest"
         );
         let s = sh();
         assert_eq!(

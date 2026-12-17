@@ -2,7 +2,7 @@
 //! *Security*, *Failure and retry*, *Mirrors*; 4.7.4 S-2):
 //!
 //! - **Pinned hosts** ([`HostList`]): only `https://` to the compiled list
-//!   (the files site on its port 44433, GitHub's release hosts, the
+//!   (the files site on the standard port 443, GitHub's release hosts, the
 //!   preview's pages) and the hosts the user adds (`worlds.extra_hosts`);
 //!   `http://` only to this computer (test servers). Redirects are
 //!   followed by hand, each target checked against the list.
@@ -31,7 +31,7 @@ use crate::stream::{HttpResponse, RangeFetch};
 
 /// The download hosts trusted without asking (spec 4.7.1 *Pinned hosts*).
 pub const DEFAULT_HOSTS: &[&str] = &[
-    "ocw-files.newk.it:44433",
+    "ocw-files.newk.it",
     "github.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
@@ -40,7 +40,7 @@ pub const DEFAULT_HOSTS: &[&str] = &[
 
 /// The files site's world catalogue (spec 4.7.1; `worlds.catalogue =
 /// "default"`).
-pub const DEFAULT_CATALOGUE_URL: &str = "https://ocw-files.newk.it:44433/worlds/catalogue.json";
+pub const DEFAULT_CATALOGUE_URL: &str = "https://ocw-files.newk.it/worlds/catalogue.json";
 
 /// The User-Agent of every request (spec 4.7.1 *Privacy*).
 pub const USER_AGENT: &str = concat!("OpenCyclingWorld/", env!("CARGO_PKG_VERSION"));
@@ -154,7 +154,8 @@ impl HostList {
     /// listed host without a port means 443), or `http(s)://` to this
     /// computer (test servers).
     pub fn check(&self, url: &str) -> Result<(), String> {
-        let u = UrlParts::parse(url)?;
+        // An old catalogue entry may still name the port 44433 of our hosts.
+        let u = UrlParts::parse(&crate::catalogue::drop_legacy_port(url))?;
         if u.is_local() && (u.scheme == "http" || u.scheme == "https") {
             return Ok(());
         }
@@ -631,12 +632,12 @@ mod tests {
     fn only_pinned_hosts_and_local_test_servers() {
         let h = HostList::builtin();
         assert!(
-            h.check("https://ocw-files.newk.it:44433/worlds/catalogue.json")
+            h.check("https://ocw-files.newk.it/worlds/catalogue.json")
                 .is_ok()
         );
         // The files site on another port, or over http: refused.
         assert!(h.check("https://ocw-files.newk.it/worlds/x").is_err());
-        assert!(h.check("http://ocw-files.newk.it:44433/x").is_err());
+        assert!(h.check("http://ocw-files.newk.it/x").is_err());
         assert!(
             h.check("https://github.com/newkit/OCW/releases/download/v1/a")
                 .is_ok()
@@ -659,10 +660,12 @@ mod tests {
         assert!(extra.check("https://worlds.example.org/w").is_ok());
         assert!(extra.check("https://files.example.net:8443/w").is_ok());
         assert!(extra.check("https://files.example.net/w").is_err());
-        let u = UrlParts::parse("https://ocw-files.newk.it:44433/worlds/").unwrap();
-        assert_eq!(
-            (u.host.as_str(), u.port),
-            ("ocw-files.newk.it", Some(44433))
+        let u = UrlParts::parse("https://ocw-files.newk.it/worlds/").unwrap();
+        assert_eq!((u.host.as_str(), u.port), ("ocw-files.newk.it", None));
+        assert!(
+            h.check("https://ocw-files.newk.it:44433/worlds/catalogue.json")
+                .is_ok(),
+            "an old catalogue entry with the old port"
         );
     }
 

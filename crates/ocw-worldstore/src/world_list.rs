@@ -149,6 +149,8 @@ impl Answer {
 /// server's beside its join info (`https://host:port/worlds/
 /// catalogue.json`).
 pub fn list_url_for(join_info: Option<&str>, public_join_info: &str, files_site: &str) -> String {
+    let join_info = join_info.map(crate::catalogue::drop_legacy_port);
+    let join_info = join_info.as_deref();
     match join_info {
         None => files_site.to_owned(),
         Some(j) if j == public_join_info => files_site.to_owned(),
@@ -463,7 +465,7 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    const SITE: &str = "https://files.invalid:44433/worlds/catalogue.json";
+    const SITE: &str = "https://files.invalid/worlds/catalogue.json";
 
     /// A root with two zones (Black Forest north, a fictional island).
     fn root_json(version: &str) -> String {
@@ -519,7 +521,7 @@ mod tests {
             .iter()
             .map(|(k, v)| {
                 (
-                    format!("https://files.invalid:44433/worlds/{k}"),
+                    format!("https://files.invalid/worlds/{k}"),
                     v.clone().into_bytes(),
                 )
             })
@@ -552,14 +554,14 @@ mod tests {
         let andorra = &list.worlds[0];
         assert_eq!(
             andorra.spec,
-            "https://files.invalid:44433/worlds/pkg/europe/andorra/27/manifest.json"
+            "https://files.invalid/worlds/pkg/europe/andorra/27/manifest.json"
         );
         assert_eq!(andorra.key(), "europe/andorra@27");
         assert!(andorra.summary().contains("55 MB"), "{}", andorra.summary());
         let bf = &list.worlds[1];
         assert_eq!(
             bf.spec,
-            "https://files.invalid:44433/worlds/grid/v2/root.json#32N"
+            "https://files.invalid/worlds/grid/v2/root.json#32N"
         );
         assert_eq!(bf.area_km2, Some(512.0));
         assert_eq!(bf.summary(), "512 km2, 2.0 GB");
@@ -581,7 +583,7 @@ mod tests {
         assert_eq!(list.worlds.len(), 2);
         assert_eq!(
             list.worlds[0].spec,
-            "https://files.invalid:44433/worlds/grid/v1/root.json#32N"
+            "https://files.invalid/worlds/grid/v1/root.json#32N"
         );
         // A catalogue without a grid still looks for one.
         let list = ListFetch::new(SITE)
@@ -630,17 +632,13 @@ mod tests {
     /// server's beside its join info.
     #[test]
     fn the_list_url_follows_the_server() {
-        let public = "https://ocw.newk.it:44433/join.json";
-        let files = "https://ocw-files.newk.it:44433/worlds/catalogue.json";
+        let public = "https://ocw.newk.it/join.json";
+        let files = "https://ocw-files.newk.it/worlds/catalogue.json";
         assert_eq!(list_url_for(Some(public), public, files), files);
         assert_eq!(list_url_for(None, public, files), files);
         assert_eq!(
-            list_url_for(
-                Some("https://ocw-test.newk.it:44433/join.json"),
-                public,
-                files
-            ),
-            "https://ocw-test.newk.it:44433/worlds/catalogue.json"
+            list_url_for(Some("https://ocw-test.newk.it/join.json"), public, files),
+            "https://ocw-test.newk.it/worlds/catalogue.json"
         );
         assert_eq!(round_area(10752.0), "11000");
         assert_eq!(round_area(512.4), "512");

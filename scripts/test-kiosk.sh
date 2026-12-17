@@ -148,16 +148,16 @@ echo "$dry" | grep -q "kioskworld.ocwpkg (SHA-256 matches)" || { echo "FAIL: dry
 dry=$(OCW_KIOSK_SERVER=0 scripts/ocw-kiosk.sh dry-run 2>&1)
 echo "$dry" | grep -q "server mode: off" || { echo "FAIL: the environment wins over kiosk.env: $dry"; fail=1; }
 # The public server is the deploy server (spec 11.6 Q1 (b)): the shipped
-# kiosk.env and the script's default name its join info on port 44433, and
-# its join info (the full manifest id, a route with spaces, voice on 44433)
+# kiosk.env and the script's default name its join info on the standard port, and
+# its join info (the full manifest id, a route with spaces, voice on 443)
 # gives the link and the package.
-public=https://ocw.newk.it:44433/join.json
+public=https://ocw.newk.it/join.json
 grep -qx "OCW_KIOSK_REMOTE=$public" scripts/kiosk.env || { echo "FAIL: kiosk.env's remote server"; fail=1; }
 grep -qF "remote_url=\${OCW_KIOSK_REMOTE:-$public}" scripts/ocw-kiosk.sh || { echo "FAIL: ocw-kiosk.sh's default remote server"; fail=1; }
 printf 'tenerife world bytes\n' > "$OCW_KIOSK_DIR/tenerife.ocwpkg"
 tsha=$(sha256sum "$OCW_KIOSK_DIR/tenerife.ocwpkg" | cut -d' ' -f1)
 tlink="ocw://203.0.113.9?cert=$fp1&world=europe/spain/tenerife@18&route=Puerto%20de%20la%20Cruz%20-%20Teide"
-printf '{"webtransport": "https://203.0.113.9:47801", "cert_hashes": ["%s"], "not_after_unix_s": 1800000000, "voice": "wss://ocw.newk.it:44433", "world": "europe/spain/tenerife", "world_version": 18, "world_sha256": "%s", "route": "Puerto de la Cruz - Teide", "query": "x", "join": "%s"}\n' \
+printf '{"webtransport": "https://203.0.113.9:47801", "cert_hashes": ["%s"], "not_after_unix_s": 1800000000, "voice": "wss://ocw.newk.it", "world": "europe/spain/tenerife", "world_version": 18, "world_sha256": "%s", "route": "Puerto de la Cruz - Teide", "query": "x", "join": "%s"}\n' \
   "$wt" "$tsha" "$tlink" > "$t/www/deploy.json"
 dry=$(OCW_KIOSK_REMOTE="http://127.0.0.1:$port/deploy.json" scripts/ocw-kiosk.sh dry-run 2>&1)
 echo "$dry" | grep -qF -- "--join '$tlink'" || { echo "FAIL: deploy server dry-run link: $dry"; fail=1; }

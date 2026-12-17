@@ -1,25 +1,25 @@
 # <img src="artwork/logos/ocw.svg" alt="OCW logo" height="40" align="top"> Open Cycling World
 
-**Try it in your browser: <https://ocw.newk.it:44433/ride/>** (mirror:
+**Try it in your browser: <https://ocw.newk.it/ride/>** (mirror:
 <https://newkit.github.io/OCW/>) – ride solo on the
 test routes or in the worlds, or **ride together with everyone on the public
 server** (Tenerife, Puerto de la Cruz – Teide, with voice chat; who is riding:
-<https://ocw.newk.it:44433/status>), with virtual power or a smart
+<https://ocw.newk.it/status>), with virtual power or a smart
 trainer over Bluetooth in Chrome or Edge. It is a development build (spec 14
 Phase 10 B8a, 11.5 *Join info*); sign-in comes with the hosted version. The
 public server runs on the project's own deploy server (spec 11.6), which also serves
-the project's home page: <https://ocw.newk.it:44433/>.
+the project's home page: <https://ocw.newk.it/>.
 
 A cross-platform indoor cycling simulation in Rust: real bicycle hardware, real
 routes from OpenStreetMap, rendered locally with Bevy, with server-authoritative
 multiplayer.
 
-**📽 How it is built: the [OCW Build Diary](https://ocw-art.newk.it:44433/)** – OCW is
+**📽 How it is built: the [OCW Build Diary](https://ocw-art.newk.it/)** – OCW is
 built by a human and a crowd of AI agents, and its art project keeps every screenshot,
 video, log and commit of the way. Each build day becomes a short video:
-[the diary's site](https://ocw-art.newk.it:44433/) ·
-[▶ watch the whole diary](https://ocw-files.newk.it:44433/art/videos/ocw-build-diary.mp4) ·
-[all files](https://ocw-files.newk.it:44433/art/) ·
+[the diary's site](https://ocw-art.newk.it/) ·
+[▶ watch the whole diary](https://ocw-files.newk.it/art/videos/ocw-build-diary.mp4) ·
+[all files](https://ocw-files.newk.it/art/) ·
 [repository](https://github.com/newkit/OCW-ART).
 
 <p align="center">
@@ -213,7 +213,7 @@ join voice calls (B5), has the desktop's menus, settings, captures and
 gamepad support (B6), and flies in **Unicorn mode** like the desktop
 (Phase 13 G5). It draws with **WebGPU**, or with **WebGL 2** where
 WebGPU is missing (B7). The **public browser app** runs on the deploy
-server (<https://ocw.newk.it:44433/ride/>, B8, spec 11.6 *Browser app*;
+server (<https://ocw.newk.it/ride/>, B8, spec 11.6 *Browser app*;
 since 2026-12-06 the default) with a mirror on GitHub Pages
 (<https://newkit.github.io/OCW/>, B8a): the test routes and the worlds
 solo, and riding together on the public server; see [The public preview](#the-public-preview-github-pages)
@@ -551,10 +551,10 @@ console has the same `net check` for the join info, WebTransport and voice.
 In about 10 s you know where it fails, e.g.:
 
 ```text
-17:41:02Z net check: join info (https://ocw.newk.it:44433/join.json): ok: liechtenstein@14 [180 ms]
+17:41:02Z net check: join info (https://ocw.newk.it/join.json): ok: liechtenstein@14 [180 ms]
 17:41:07Z net check: game server (UDP/QUIC 203.0.113.7:47800, IPv4): no answer in 5 s – UDP 47800 seems blocked on your network (firewall / VPN?), or the server is down [5003 ms]
 17:41:02Z net check: game server (UDP/WebTransport https://203.0.113.7:47801): ok: the handshake was answered (closed again without joining) [61 ms]
-17:41:02Z net check: voice signalling (wss://ocw.newk.it:44433, LiveKit): ok: the voice server answers (HTTP 401; a call needs a token from the game server) [95 ms]
+17:41:02Z net check: voice signalling (wss://ocw.newk.it, LiveKit): ok: the voice server answers (HTTP 401; a call needs a token from the game server) [95 ms]
 ```
 
 The log says which connection a line is about: `game server: …` for the
@@ -658,7 +658,7 @@ Phase 10, 10D.2). No account, no server:
    `7K2M-Q9XP-4DA`), the address and a **QR code** of the preview link with
    the code (`bridge.share on|off|new-code`, `bridge.status`,
    `--share-bridge`).
-2. **Browser** (<https://ocw.newk.it:44433/ride/>): Settings → Devices →
+2. **Browser** (<https://ocw.newk.it/ride/>): Settings → Devices →
    Trainer → **Use a trainer from another device** → *Enter the pairing
    code* (the system keyboard opens), or scan the QR code with the tablet's
    camera (`?bridge=CODE`; console `bridge.pair CODE`, `bridge.stop`,
@@ -678,7 +678,7 @@ end (desktop + headless Chromium).
 #### VR in the headset's browser (WebXR): the first headset run
 
 The WebXR build (spec 14 Phase 14, 14I) is published next to the preview
-at **https://ocw.newk.it:44433/ride/xr/** (mirror:
+at **https://ocw.newk.it/ride/xr/** (mirror:
 `https://newkit.github.io/OCW/xr/`; `make web-preview-xr`; locally
 `make web-xr` and `?xr=1`). It is a test build for the Meta Quest
 browser. For the first run (14I W4, about 10 minutes):
@@ -688,7 +688,7 @@ browser. For the first run (14I W4, about 10 minutes):
    Trainer → *Share with a browser* shows a pairing code like
    `7K2M-Q9XP-4DA` (allow UDP 47810–47813 in its firewall).
 2. **In the headset**, open the Quest browser at
-   `ocw.newk.it:44433/ride/xr/` and pick *Liechtenstein* on the start
+   `ocw.newk.it/ride/xr/` and pick *Liechtenstein* on the start
    page (the world streams while you ride; the first visit downloads the
    app, later visits use the cache).
 3. **Pair before entering VR:** type the code into the panel *Trainer
@@ -724,7 +724,7 @@ the session after a few seconds and says why on the page ("VR stopped:
 …"), with a *Show log* button. That page log has every line of the
 session – *Copy*, *Share* or *Download* it and send it to us. You can
 also open the page with the log panel from the start:
-`ocw.newk.it:44433/ride/xr/?log=1` (the panel stays open in that tab until you hide it) (or tap the version stamp in
+`ocw.newk.it/ride/xr/?log=1` (the panel stays open in that tab until you hide it) (or tap the version stamp in
 the bottom right corner five times). With the desktop paired, the
 reason also arrives in its `xr.jsonl`.
 
@@ -1221,7 +1221,7 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 
 #### The public preview (GitHub Pages)
 
-<https://ocw.newk.it:44433/ride/> is the public browser app (spec 11.6
+<https://ocw.newk.it/ride/> is the public browser app (spec 11.6
 *Browser app*, 14 Phase 10 B8: served by the deploy server since
 2026-12-06, deployed with the private deploy kit), and
 <https://newkit.github.io/OCW/> its mirror on GitHub Pages (B8a) – the
@@ -1235,12 +1235,12 @@ the privacy note.
 page's first ride, *Ride together: Tenerife (public server)*, joins the
 public game server – the deploy server (spec 11.6) –
 with everyone who is on it, with voice chat. The page opens `?together=1`
-and, before the app starts, fetches `https://ocw.newk.it:44433/join.json`
+and, before the app starts, fetches `https://ocw.newk.it/join.json`
 (named by `config.json`'s `server`): the server's WebTransport address, its
 current certificate hash (and the next one a day before a renewal) and its
 world. The app then rides as from a join link (`server=`, `cert-hash=`,
 `world=` in the address; a reload fetches them again). Voice goes over
-`wss://ocw.newk.it:44433` (`config.json`'s `voice`); every ride starts with
+`wss://ocw.newk.it` (`config.json`'s `voice`); every ride starts with
 your voice off, M turns it on. Without sign-in every rider has the default
 look; others see the name of the Riders page. The ride is offered only when
 the server's world is among the preview's worlds (the same package file).
@@ -2061,7 +2061,7 @@ Then start the app: the left stick steers, the triggers ride and stop (see
 
 ## Riding in VR (preview)
 
-**Try it in the headset: <https://ocw.newk.it:44433/ride/xr/>** (mirror: <https://newkit.github.io/OCW/xr/>) – open it in the Meta Quest browser and press *Enter VR* (the WebXR test build; details below).
+**Try it in the headset: <https://ocw.newk.it/ride/xr/>** (mirror: <https://newkit.github.io/OCW/xr/>) – open it in the Meta Quest browser and press *Enter VR* (the WebXR test build; details below).
 
 OCW rides in a VR headset two ways – **PC VR** in the desktop app (OpenXR,
 spec 14 Phase 11) and **WebXR** in the headset's own browser (spec 14
@@ -2073,7 +2073,7 @@ through the same mapping (`ocw_xr`, `ocw_render::vr`):
 |---|---|---|
 | Headset | any OpenXR headset on the PC: the Quest over Meta Quest Link (Windows), SteamVR / ALVR or Monado (Linux) | the Meta Quest browser (Quest 1 first) |
 | Who renders | the PC's GPU, both eyes at the headset's rate (72 Hz on the Quest 1) | the headset itself (WebGL 2) |
-| Start | `ocw-desktop --vr` (a `--features vr` build) or *Settings → Display → HUD → VR headset* | *Enter VR* on `ocw.newk.it:44433/ride/xr/` |
+| Start | `ocw-desktop --vr` (a `--features vr` build) or *Settings → Display → HUD → VR headset* | *Enter VR* on `ocw.newk.it/ride/xr/` |
 | Without a headset | `ocw-desktop --vr-sim` (both eyes on the monitor) | `make test-web-xr` (an emulated Quest 1) |
 | Ride information | the bike computer on the out-front mount (no flat HUD in the eyes), size and tilt: `vr computer size 275`, `vr computer tilt -10` – the same in both | the same |
 | Right stick | rides: forward faster, back stop, left / right steer and pick the junction exit | the same |
@@ -4064,8 +4064,8 @@ ocw-desktop --server 127.0.0.1 --insecure-dev     # server on the same machine o
 Every app offers the public server first (spec 11.5 *The public server as the
 default*). Since 2026-11-29 it is the project's own deploy server (spec 11.6
 Q1 (b)), riding Tenerife (Puerto de la Cruz – Teide). Its address is one constant, `ocw_client::public::PUBLIC_JOIN_INFO` =
-`https://ocw.newk.it:44433/join.json` (voice: `PUBLIC_VOICE` =
-`wss://ocw.newk.it:44433`; HTTPS and voice share the external port 44433, the
+`https://ocw.newk.it/join.json` (voice: `PUBLIC_VOICE` =
+`wss://ocw.newk.it`; HTTPS and voice share the standard port 443, the
 game is on UDP 47800 – QUIC – and 47801 – WebTransport); it changes when the
 server moves or a list of public servers comes.
 
@@ -4669,7 +4669,7 @@ many slots, is set in the [build dashboard](#build-dashboard).
 | Screenshots, videos, scenes, multiplayer and browser tests | [`make test-*`, `drive.sh`, `scripts/render-scenes.sh`](#test-and-media-harness) | `test-output/` with its `index.md` |
 | Release builds | [`scripts/build-appimage.sh`, `build-macos-app.sh`, `prepare-world-release.sh`, `make release-*`](#releases) | `target/…`, GitHub Releases |
 | World packages | [`scripts/fetch-pilot.sh`, `scripts/build-<region>.sh`](#world-builds) | `data/` on the build machine |
-| The art project (OCW Build Diary) | its own repository, [newkit/OCW-ART](https://github.com/newkit/OCW-ART) (a checkout next to this one) | OCW-ART's `build-history/`; published on the deploy server: [the site](https://ocw-art.newk.it:44433/), [the files](https://ocw-files.newk.it:44433/art/) |
+| The art project (OCW Build Diary) | its own repository, [newkit/OCW-ART](https://github.com/newkit/OCW-ART) (a checkout next to this one) | OCW-ART's `build-history/`; published on the deploy server: [the site](https://ocw-art.newk.it/), [the files](https://ocw-files.newk.it/art/) |
 
 **Where the configuration and the results live** (all git-ignored; in a git
 worktree the tools read the main checkout's `config/` and write the main
@@ -5228,7 +5228,7 @@ The server's log is `~/.local/state/ocw/server.log`. Open UDP 47800 in the machi
 
 #### Kiosk: joining a remote server
 
-**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it:44433/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
+**The Linux kiosks join the public game server, the deploy server** ([The public server](#the-public-server-the-default), spec 11.2 *Kiosks joining a remote server*, 11.6 Q1): the deploy installs `scripts/kiosk.env` as `/var/tmp/ocw/kiosk.env` with `OCW_KIOSK_SERVER=remote` and `OCW_KIOSK_REMOTE=https://ocw.newk.it/join.json`. It rides Tenerife: the kiosk needs that package (`tenerife.ocwpkg`, the same build as the server's – v18) in `/var/tmp/ocw`, which `scripts/deploy-test.sh` installs from `data/tenerife/`. The file only configures the kiosk: it starts nothing, and a stopped kiosk stays stopped until you start it.
 
 At every start of the app the kiosk:
 
@@ -5237,7 +5237,7 @@ At every start of the app the kiosk:
 3. looks for the server's world among the packages in `/var/tmp/ocw` by its SHA-256 (`world_sha256`). Without a hash it uses the manifest's id and version;
 4. starts the app with `--join LINK` on that package, with `--bots 0` and no local `ocw-server`. The riders are the ones on the server (the public server runs no bots, only echo bots for riders who turn the voice echo test on: `--bots 0 --echo-bot`). The app gets its other options from `~/.local/state/ocw/remote.args`: `ocw-desktop.args` without the kiosk's own world and route, so leela's Tenerife ride becomes the server's Liechtenstein for as long as it is joined.
 
-Voice comes from the server: its grants name `wss://ocw.newk.it:44433`, and the kiosk app is built with `voice` (where clang 21 is installed).
+Voice comes from the server: its grants name `wss://ocw.newk.it`, and the kiosk app is built with `voice` (where clang 21 is installed).
 
 **When it cannot join**, the kiosk says why in `kiosk.log`:
 
@@ -5252,7 +5252,7 @@ I chose to fall back rather than wait without riding: the screen keeps showing a
 | Variable | Effect |
 |---|---|
 | `OCW_KIOSK_SERVER` | `remote`: join the remote server; `1`: the local server (default without `kiosk.env`); `0`, `join` as above |
-| `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw.newk.it:44433/join.json`, the deploy server) |
+| `OCW_KIOSK_REMOTE` | The join info URL (default `https://ocw.newk.it/join.json`, the deploy server) |
 | `OCW_KIOSK_REMOTE_TIMEOUT_S` | Fetch timeout (10) |
 | `OCW_KIOSK_REMOTE_TRIES` | Attempts in a row before the fallback (3) |
 | `OCW_KIOSK_REMOTE_DELAY_S` | First pause between attempts, doubled each time (5) |
@@ -5403,8 +5403,8 @@ Release builds are published as GitHub Releases (each release's notes are its
 build notes); screenshots and videos from development
 are not in the repository: the art project publishes them on the deploy
 server (spec 11.6) – one zip per day, every picture and video and the day
-videos on [ocw-files.newk.it/art/](https://ocw-files.newk.it:44433/art/), its site on
-[ocw-art.newk.it](https://ocw-art.newk.it:44433/) (until 2026-11-30 on the release
+videos on [ocw-files.newk.it/art/](https://ocw-files.newk.it/art/), its site on
+[ocw-art.newk.it](https://ocw-art.newk.it/) (until 2026-11-30 on the release
 [`build-history` of OCW-ART](https://github.com/newkit/OCW-ART/releases/tag/build-history),
 which keeps its copies; days 1–4 also still on this repository's release
 `build-history`, which keeps the images of this README); new test runs land in the git-ignored
