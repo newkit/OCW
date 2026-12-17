@@ -1571,10 +1571,22 @@ pub fn access_from_wire(v: i32) -> ClockAccess {
 
 /// A world switch request (spec §3.2.1): package and route (empty: free ride).
 pub fn world_request(world: &str, route: Option<&str>) -> v1::ClientMessage {
+    world_request_at(world, route, None)
+}
+
+/// [`world_request`] with a free ride's start: the point (local x, z
+/// metres of the world) whose nearest road the ride starts on (spec 3.2.1
+/// *Start point on the globe*).
+pub fn world_request_at(
+    world: &str,
+    route: Option<&str>,
+    start: Option<[f64; 2]>,
+) -> v1::ClientMessage {
     client_message(v1::client_message::Msg::World(v1::WorldRequest {
         world: world.to_owned(),
         route: route.unwrap_or_default().to_owned(),
         route_edges: None,
+        start: start.map(|[x, z]| v1::TeleportPoint { x_m: x, z_m: z }),
     }))
 }
 
@@ -1586,6 +1598,7 @@ pub fn world_request_edges(world: &str, route: v1::RouteEdges) -> v1::ClientMess
         world: world.to_owned(),
         route: route.name.clone(),
         route_edges: Some(route),
+        start: None,
     }))
 }
 

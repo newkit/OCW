@@ -2,8 +2,9 @@
 //! menu*): the server's world list ([`ocw_worldstore::world_list`]) fetched
 //! in the background when the page opens (and on `world.list-refresh`),
 //! kept in [`StreamedWorldsMenu`] for the page's rows
-//! ([`ocw_client::menu::streamed`]), and `world.open SPEC` – what a row
-//! runs – handed to the app.
+//! ([`ocw_client::menu::streamed`]), and `world.open SPEC [--start X,Z]`
+//! – what a row and *Ride from here* run – handed to the app. The globe
+//! beside the page picks start points ([`crate::start_pick`]).
 //!
 //! The app supplies [`WorldListSource`]: the list's URL, how to fetch it
 //! (the desktop on a thread over its pinned-host HTTPS, the browser with
@@ -30,6 +31,10 @@ pub type Inbox = Arc<Mutex<Option<Result<WorldList, String>>>>;
 /// Starts a fetch of the list at the URL; the answer goes to the inbox.
 pub type FetchFn = dyn Fn(String, Inbox) + Send + Sync;
 
+/// `world.open SPEC [--start X,Z]` in an app: ride that world (a free
+/// ride from the road nearest X,Z of its metres, else the app's start).
+pub type OpenFn = fn(&mut World, &str, Option<[f64; 2]>) -> Result<String, String>;
+
 /// The app's side of the list.
 #[derive(Resource, Clone)]
 pub struct WorldListSource {
@@ -37,8 +42,8 @@ pub struct WorldListSource {
     /// (`ocw_worldstore::world_list::list_url_for`).
     pub url: String,
     pub fetch: Arc<FetchFn>,
-    /// `world.open SPEC`: ride that world.
-    pub open: fn(&mut World, &str) -> Result<String, String>,
+    /// `world.open SPEC [--start X,Z]`: ride that world.
+    pub open: OpenFn,
 }
 
 /// What World → Change world shows of the server's list.
@@ -53,6 +58,7 @@ pub struct WorldListPlugin;
 
 impl Plugin for WorldListPlugin {
     fn build(&self, app: &mut App) {
+        crate::start_pick::build(app);
         app.init_resource::<StreamedWorldsMenu>()
             .init_resource::<Pending>()
             .add_systems(Update, (start_on_page, pump).chain())
@@ -71,17 +77,47 @@ impl Plugin for WorldListPlugin {
             .console_command(ConsoleCommand::new(
                 Permission::User,
                 Command::new(OPEN_COMMAND)
-                    .about("Ride a streamed world of the server's list: its URL (a grid zone's root.json#ZONE or a package's manifest.json)")
-                    .arg(Arg::new("spec").required(true)),
+                    .about("Ride a streamed world of the server's list: its URL (a grid zone's root.json#ZONE or a package's manifest.json); --start X,Z: a free ride from the road nearest that point of its metres")
+                    .arg(Arg::new("spec").required(true))
+                    .arg(
+                        Arg::new("start")
+                            .long("start")
+                            .allow_hyphen_values(true)
+                            .help("X,Z in the world's local metres"),
+                    ),
                 |world, m| {
                     let spec = m.get_one::<String>("spec").cloned().unwrap_or_default();
+                    let start = match m.get_one::<String>("start") {
+                        Some(v) => Some(parse_start(v)?),
+                        None => None,
+                    };
                     let open = world
                         .get_resource::<WorldListSource>()
                         .map(|s| s.open)
                         .ok_or("this app has no streamed worlds")?;
-                    open(world, spec.trim().trim_matches('"'))
+                    open(world, spec.trim().trim_matches('"'), start)
                 },
             ));
+    }
+}
+
+/// `X,Z` (finite metres within 10 000 km).
+pub fn parse_start(v: &str) -> Result<[f64; 2], String> {
+    let (x, z) = v
+        .split_once(',')
+        .ok_or_else(|| format!("--start {v}: X,Z"))?;
+    let p = [
+        x.trim()
+            .parse::<f64>()
+            .map_err(|_| format!("--start {v}: X,Z"))?,
+        z.trim()
+            .parse::<f64>()
+            .map_err(|_| format!("--start {v}: X,Z"))?,
+    ];
+    if p.iter().all(|c| c.is_finite() && c.abs() < 1e7) {
+        Ok(p)
+    } else {
+        Err(format!("--start {v}: out of range"))
     }
 }
 
@@ -160,6 +196,8 @@ fn pump(mut pending: ResMut<Pending>, mut menu: ResMut<StreamedWorldsMenu>) {
     menu.0.state = match got {
         Ok(list) => {
             info!(worlds = list.worlds.len(), "world list fetched");
+            // Kept for the globe while a later fetch fails (offline).
+            menu.0.last.clone_from(&list.worlds);
             ListState::Loaded(list.worlds)
         }
         Err(e) => {
@@ -170,11 +208,7 @@ fn pump(mut pending: ResMut<Pending>, mut menu: ResMut<StreamedWorldsMenu>) {
 }
 
 /// A source for tests: the list from memory, answered at once.
-pub fn memory_source(
-    url: &str,
-    files: Vec<(String, Vec<u8>)>,
-    open: fn(&mut World, &str) -> Result<String, String>,
-) -> WorldListSource {
+pub fn memory_source(url: &str, files: Vec<(String, Vec<u8>)>, open: OpenFn) -> WorldListSource {
     use ocw_worldstore::world_list::{Answer, ListFetch};
     let files = Arc::new(files);
     WorldListSource {
@@ -194,10 +228,7 @@ pub fn memory_source(
 }
 
 /// A source whose site does not answer (tests of the offline row).
-pub fn offline_source(
-    url: &str,
-    open: fn(&mut World, &str) -> Result<String, String>,
-) -> WorldListSource {
+pub fn offline_source(url: &str, open: OpenFn) -> WorldListSource {
     WorldListSource {
         url: url.into(),
         fetch: Arc::new(|url, inbox| {

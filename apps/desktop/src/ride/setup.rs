@@ -745,6 +745,178 @@ mod tests {
         assert!(e.contains("no route"), "{e}");
     }
 
+    /// Spec 3.2.1 *Start point on the globe*, at the ride's layer (11.4.3
+    /// T4): a point picked on the globe inside the server's grid zone
+    /// becomes *Ride from here*'s `world.open SPEC --start X,Z`, the ride
+    /// switch's `--start`, and the local server starts the rider on the
+    /// road nearest that point (not on the other road, not at a random
+    /// one), heading the way the road allows.
+    #[test]
+    fn a_start_point_picked_on_the_globe_lands_the_rider_on_that_road() {
+        use ocw_client::menu::streamed::StartPick;
+        use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+        use ocw_world::graph::{Edge, EdgeId, Oneway, RoadClass, RoadGraph, VertexId};
+        use ocw_worldstore::world_list::{ListedArea, ListedKind, ListedWorld};
+        let frame = UtmFrame {
+            zone: UtmZone::parse("32N").unwrap(),
+            easting0: 454_000.0,
+            northing0: 5_414_000.0,
+        };
+        let road = |id: u64, from: u32, to: u32, pts: Vec<[f64; 2]>, name: &str, oneway| Edge {
+            id: EdgeId(id),
+            from: VertexId(from),
+            to: VertexId(to),
+            points: pts,
+            class: RoadClass::Tertiary,
+            name: Some(name.into()),
+            width_m: 6.0,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway,
+            osm_way: id as i64,
+            profile: Vec::new(),
+        };
+        // A road east-west through the origin, and one north-south 1.5 km
+        // east of it (a one-way against its own direction: south to north
+        // is z falling, the edge runs north to south).
+        let graph = RoadGraph {
+            vertices: vec![
+                [-2000.0, 0.0],
+                [2000.0, 0.0],
+                [1500.0, -2000.0],
+                [1500.0, 2000.0],
+            ],
+            edges: vec![
+                road(
+                    1,
+                    0,
+                    1,
+                    vec![[-2000.0, 0.0], [2000.0, 0.0]],
+                    "Talstrasse",
+                    Oneway::No,
+                ),
+                road(
+                    2,
+                    2,
+                    3,
+                    vec![[1500.0, -2000.0], [1500.0, 2000.0]],
+                    "Hauptstrasse",
+                    Oneway::Backward,
+                ),
+            ],
+            boundary_vertices: Default::default(),
+        };
+        let mut pkg = ocw_world::WorldPackage {
+            name: "Black Forest (north, Karlsruhe)".into(),
+            origin: frame.origin(),
+            tile_size_m: 1000.0,
+            samples: 2,
+            tiles: Default::default(),
+            graph: Some(graph.clone().into()),
+            routes: Vec::new(),
+            region: None,
+            time_zone: None,
+            landuse: None,
+            buildings: None,
+            bridges: None,
+            look: Default::default(),
+            obstacles: None,
+            places: None,
+            junctions: None,
+            traffic: None,
+            aero: None,
+            projection: None,
+        };
+        pkg.projection = Some(Projection::Utm(frame));
+        let spec = "https://files.invalid/worlds/grid/v1/root.json#32N";
+        let listed = ListedWorld {
+            title: pkg.name.clone(),
+            kind: ListedKind::Grid {
+                version: "v1".into(),
+                zone: "32N".into(),
+            },
+            spec: spec.into(),
+            bytes: 0,
+            area_km2: Some(256.0),
+            routes: Vec::new(),
+            area: Some(ListedArea::Blocks {
+                frame,
+                blocks: vec![[448, 5408, 16]],
+            }),
+        };
+        // The rider clicks 120 m west of the Hauptstrasse, 300 m south of
+        // the Talstrasse: the Hauptstrasse is the nearer road.
+        let (lat, lon) = frame.unproject([1380.0, 300.0]);
+        let pick = StartPick::at(&[listed], true, lat, lon);
+        let line = pick.ride_line().expect("inside the built zone");
+        assert_eq!(line, format!("world.open \"{spec}\" --start 1380,300"));
+        // What the desktop's `world.open` runs.
+        let switch = RideChoice::World {
+            world: spec.into(),
+            mode: WorldMode::FreeRide {
+                start: Some((1380.0, 300.0)),
+            },
+        }
+        .to_line();
+        assert_eq!(
+            switch,
+            format!("ride.switch --world \"{spec}\" --free-ride --start 1380,300")
+        );
+        let net = Arc::new(RoadNetwork::new(graph));
+        let setup = free_ride_setup(
+            &args(&["--world", "w.ocwpkg", "--free-ride", "--start", "1380,300"]),
+            &pkg,
+            net.clone(),
+        )
+        .unwrap();
+        let e = net.edge(setup.start.edge);
+        assert_eq!(e.name.as_deref(), Some("Hauptstrasse"));
+        assert!(!setup.start.forward, "the one-way is ridden its way");
+        assert!(
+            (setup.start.offset_m - 2300.0).abs() < 1.0,
+            "{:?}",
+            setup.start
+        );
+        // The local server puts the rider there.
+        let mut server = ocw_server::GameServer::new(
+            ocw_server::Course::FreeRide {
+                net: net.clone(),
+                start: setup.start,
+            },
+            ocw_server::ServerConfig {
+                bots: 0,
+                ..Default::default()
+            },
+        );
+        let conn = server.connect();
+        server.handle(
+            conn,
+            &ocw_protocol::encode(&ocw_protocol::client_message(
+                ocw_protocol::v1::client_message::Msg::Hello(ocw_protocol::v1::Hello {
+                    protocol_version: ocw_protocol::PROTOCOL_VERSION,
+                    display_name: "Ada Rider".into(),
+                    profile: Some(ocw_core::RiderProfile::default().into()),
+                    ..Default::default()
+                }),
+            )),
+        );
+        for _ in 0..5 {
+            server.tick();
+        }
+        let places = server.session().places();
+        assert_eq!(places.len(), 1, "{places:?}");
+        let [x, z] = places[0];
+        assert!(
+            (x - 1500.0).abs() < 4.0 && (z - 300.0).abs() < 4.0,
+            "{x} {z}"
+        );
+        // On the map: the rider is where the globe's road point is.
+        let (rlat, rlon) = Projection::Utm(frame).unproject([x, z]);
+        assert!(ocw_world::geo::ellipsoid_distance_m((rlat, rlon), (lat, lon)) < 125.0);
+    }
+
     #[test]
     fn stored_route_length_sums_the_edges() {
         let r = ocw_world::GraphRoute {

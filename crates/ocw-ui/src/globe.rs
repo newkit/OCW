@@ -99,6 +99,52 @@ const SELECTED_BUILT: Color = Color::srgb(1.0, 0.66, 0.12);
 const SELECTED_REST: Color = Color::srgba(0.62, 0.62, 0.62, 0.55);
 const CACHED_FILL: Color = Color::srgb(0.30, 0.78, 0.45);
 const UPDATE_DOT: Color = Color::srgb(0.30, 0.62, 1.0);
+/// The server's worlds on the start-point globe: filled lightly, outlined.
+const WORLD_FILL: Color = Color::srgba(0.25, 0.85, 0.95, 0.22);
+const WORLD_EDGE: Color = Color::srgb(0.35, 0.90, 1.0);
+/// Roads near the camera.
+const ROAD: Color = Color::srgb(0.98, 0.98, 0.92);
+/// The start pin: built (a ride can start), not built.
+const PIN_BUILT: Color = Color::srgb(0.20, 0.85, 0.35);
+const PIN_NOT_BUILT: Color = Color::srgb(0.90, 0.25, 0.20);
+const PIN_EDGE: Color = Color::WHITE;
+/// Where on the road the ride starts.
+const ROAD_DOT: Color = Color::srgb(1.0, 0.85, 0.2);
+/// The lift of the server's worlds' areas and of flat roads (km).
+const LIFT_WORLDS: f64 = 0.5;
+const LIFT_ROADS: f64 = 0.02;
+
+/// What a pick on the globe does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlobePurpose {
+    /// World → Regions: picks an area (the dropdowns follow).
+    #[default]
+    Regions,
+    /// World → Change world: picks a ride's start point (spec 3.2.1
+    /// *Start point on the globe*): the point goes to [`GlobeView::picks`]
+    /// and the server's worlds are drawn from [`GlobeMarks`].
+    StartPoint,
+}
+
+/// What the start-point globe draws besides the Earth (written by
+/// `crate::start_pick`): the server's worlds' built areas, the roads near
+/// the camera when the app has them, the picked point and the road point
+/// the ride starts on.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct GlobeMarks {
+    /// Built areas as (lat, lon) rings.
+    pub areas: Vec<Vec<[f64; 2]>>,
+    /// Roads near the camera: (lat, lon, height m) polylines.
+    pub roads: Vec<Vec<[f64; 3]>>,
+    /// The picked point (lat, lon).
+    pub pick: Option<(f64, f64)>,
+    /// Where on the road the ride starts (lat, lon), when known.
+    pub snapped: Option<(f64, f64)>,
+    /// Whether the picked point is in a built world (the pin's colour).
+    pub built: bool,
+    /// Bumped whenever `areas` or `roads` change (the meshes are remade).
+    pub revision: u64,
+}
 
 /// What the globe shows and where (the region page writes it).
 #[derive(Resource, Debug, Clone, Default)]
@@ -118,6 +164,14 @@ pub struct GlobeView {
     pub pad_pointer: bool,
     /// The area under the last pick and what it said.
     pub last_pick: Option<String>,
+    /// What a pick does (the page sets it).
+    pub purpose: GlobePurpose,
+    /// Start points picked (lat, lon) and not yet taken
+    /// ([`GlobePurpose::StartPoint`]).
+    pub picks: Vec<(f64, f64)>,
+    /// The bar's first line instead of the selection's (the start
+    /// point's).
+    pub bar: Option<String>,
 }
 
 /// The frame times while the globe is shown and what it holds on the GPU
@@ -184,6 +238,13 @@ struct Scene {
     labels: Vec<Entity>,
     bar: Option<Entity>,
     cross: Option<Entity>,
+    /// The picked point's pin and the road point's dot (UI nodes over the
+    /// picture, so the terrain of the near view never hides them).
+    pins: [Option<Entity>; 2],
+    /// The start-point marks' meshes and what they were made for.
+    marks: Vec<Entity>,
+    marks_for: Option<(u64, bool)>,
+    marks_bytes: usize,
     /// (selection revision, cached states, outlined parent) the dynamic
     /// layers were made for, and the zoom bucket.
     made_for: Option<(u64, String)>,
@@ -211,6 +272,7 @@ impl Plugin for GlobePlugin {
         // The near 3D view from the far view's pyramid (S-3b).
         crate::globe_near::plugin(app);
         app.init_resource::<GlobeView>()
+            .init_resource::<GlobeMarks>()
             .init_resource::<GlobeStats>()
             .init_resource::<Tour>()
             .init_resource::<Scene>()
@@ -225,7 +287,9 @@ impl Plugin for GlobePlugin {
                     fly,
                     place_camera,
                     layers,
+                    marks,
                     labels,
+                    pins,
                     measure,
                 )
                     .chain()
@@ -530,6 +594,7 @@ fn open_close(
     }
     scene.statics = statics;
     scene.static_bytes = bytes;
+    scene.marks_bytes = 0;
     scene.hatch = Some(images.add(hatch_image()));
     // The UI: the picture, the names, the crosshair, the bar.
     let root = commands
@@ -609,8 +674,51 @@ fn open_close(
             ))
             .id(),
     );
+    scene.pins = [
+        Some(
+            commands
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(22),
+                        height: px(22),
+                        margin: UiRect::new(px(-11), px(0), px(-11), px(0)),
+                        border: UiRect::all(px(3)),
+                        border_radius: BorderRadius::MAX,
+                        display: Display::None,
+                        ..default()
+                    },
+                    BorderColor::all(PIN_EDGE),
+                    BackgroundColor(PIN_BUILT),
+                    ChildOf(root),
+                    Name::new("globe start pin"),
+                ))
+                .id(),
+        ),
+        Some(
+            commands
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(12),
+                        height: px(12),
+                        margin: UiRect::new(px(-6), px(0), px(-6), px(0)),
+                        border: UiRect::all(px(2)),
+                        border_radius: BorderRadius::MAX,
+                        display: Display::None,
+                        ..default()
+                    },
+                    BorderColor::all(Color::BLACK),
+                    BackgroundColor(ROAD_DOT),
+                    ChildOf(root),
+                    Name::new("globe road point"),
+                ))
+                .id(),
+        ),
+    ];
     scene.root = Some(root);
     scene.made_for = None;
+    scene.marks_for = None;
     stats.frames_ms.clear();
     stats.texture_bytes = (LAND_W * LAND_H * 4 + 16 * 16 * 4) as usize;
     stats.target_bytes = target_bytes(size, on_gl);
@@ -644,12 +752,15 @@ fn close(commands: &mut Commands, scene: &mut Scene, images: &mut Assets<Image>)
         .chain(scene.light.take())
         .chain(scene.statics.drain(..))
         .chain(scene.dynamic.drain(..))
+        .chain(scene.marks.drain(..))
     {
         commands.entity(e).despawn();
     }
     scene.labels.clear();
     scene.bar = None;
     scene.cross = None;
+    scene.pins = [None, None];
+    scene.marks_for = None;
     scene.fills.clear();
     scene.made_for = None;
     if let Some(h) = scene.image.take() {
@@ -859,6 +970,16 @@ fn input(
     if clicks.is_empty() {
         return;
     }
+    // Change world: the point is a ride's start (`crate::start_pick`).
+    if view.purpose == GlobePurpose::StartPoint {
+        let cam = view.globe.camera;
+        for at in clicks {
+            if let Some(p) = cam.pick(vp, at[0], at[1]) {
+                view.picks.push(p);
+            }
+        }
+        return;
+    }
     let Some(idx) = index.get() else {
         return;
     };
@@ -1007,7 +1128,11 @@ fn layers(
         return;
     }
     let cam = view.globe.camera;
-    let key = made_for(&sel);
+    let mut key = made_for(&sel);
+    let start = view.purpose == GlobePurpose::StartPoint;
+    if start {
+        key.1.push_str("|start");
+    }
     let bucket = zoom_bucket(&cam);
     if scene.made_for.as_ref() == Some(&key) && scene.zoom_bucket == bucket {
         return;
@@ -1136,7 +1261,10 @@ fn layers(
     let edge_mat = materials.add(flat(SELECTED_EDGE, AlphaMode::Opaque));
     let rest_mat = materials.add(flat(SELECTED_REST, AlphaMode::Blend));
     let built_mat = materials.add(flat(SELECTED_BUILT, AlphaMode::Opaque));
-    for id in sel.selected() {
+    // The region selection is World → Regions' (Change world picks a
+    // start point instead).
+    let selected: &[String] = if start { &[] } else { sel.selected() };
+    for id in selected {
         let Some(s) = Selectable::find(&idx, id) else {
             continue;
         };
@@ -1201,8 +1329,12 @@ fn layers(
                 .id(),
         );
     }
-    stats.mesh_bytes = scene.static_bytes + bytes;
+    stats.mesh_bytes = scene.static_bytes + bytes + scene.marks_bytes;
 }
+
+/// What the labels were last drawn for: the camera, the names' revision,
+/// the focused name and the bar.
+type LabelsShown = (GlobeCamera, u64, Option<String>, Option<String>);
 
 /// The names that fit, the crosshair and the bar.
 #[allow(clippy::too_many_arguments)]
@@ -1214,14 +1346,19 @@ fn labels(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut nodes: Query<&mut Node>,
     mut texts: Query<&mut Text>,
-    mut last: Local<Option<(GlobeCamera, u64, Option<String>)>>,
+    mut last: Local<Option<LabelsShown>>,
 ) {
     let Some(_root) = scene.root else {
         *last = None;
         return;
     };
     let cam = view.globe.camera;
-    let now = (cam, sel.revision(), view.last_pick.clone());
+    let now = (
+        cam,
+        sel.revision(),
+        view.last_pick.clone(),
+        view.bar.clone(),
+    );
     if last.as_ref() == Some(&now) {
         return;
     }
@@ -1231,9 +1368,11 @@ fn labels(
     };
     let (r, _) = rect_of(&view, windows.iter().next());
     let vp = viewport(r);
-    let mut areas = view::outlined(&idx, sel.current());
+    let start = view.purpose == GlobePurpose::StartPoint;
+    let current = if start { None } else { sel.current() };
+    let mut areas = view::outlined(&idx, current);
     areas.retain(|a| view::is_shown(a, &cam, vp));
-    if let Some(a) = sel.current().and_then(|id| idx.area(id)) {
+    if let Some(a) = current.and_then(|id| idx.area(id)) {
         // The selection's name first (it wins over its neighbours').
         areas.insert(0, a);
     }
@@ -1277,6 +1416,10 @@ fn labels(
         && let Ok(mut t) = texts.get_mut(b)
     {
         let first = match (sel.notice(), sel.current()) {
+            _ if view.bar.is_some() => view.bar.clone().unwrap_or_default(),
+            _ if start => {
+                "Drag to turn, scroll to zoom, click a point to start a ride there".into()
+            }
             (Some(n), _) => n.to_string(),
             (None, Some(id)) => Selectable::find(&idx, id)
                 .map(|s| match s {
@@ -1290,6 +1433,166 @@ fn labels(
             format!("{first}\nBoundaries © OpenStreetMap contributors · Made with Natural Earth");
         if t.0 != text {
             t.0 = text;
+        }
+    }
+}
+
+/// The start-point globe's meshes (spec 3.2.1 *Start point on the
+/// globe*): the server's worlds' built areas filled lightly and outlined,
+/// the roads near the camera (on the near view's relief when it is drawn).
+/// Remade when the marks or the zoom change.
+#[allow(clippy::too_many_arguments)] // a Bevy system
+fn marks(
+    mut commands: Commands,
+    view: Res<GlobeView>,
+    marks: Res<GlobeMarks>,
+    near: Option<Res<crate::globe_near::GlobeNear>>,
+    mut scene: ResMut<Scene>,
+    mut stats: ResMut<GlobeStats>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if scene.root.is_none() {
+        return;
+    }
+    let start = view.purpose == GlobePurpose::StartPoint;
+    let on_relief = near.is_some_and(|n| n.shown != (0, 0));
+    let want = start.then_some((marks.revision, on_relief));
+    if scene.marks_for == want {
+        return;
+    }
+    for e in scene.marks.drain(..) {
+        commands.entity(e).despawn();
+    }
+    scene.marks_for = want;
+    if !start {
+        stats.mesh_bytes = stats.mesh_bytes.saturating_sub(scene.marks_bytes);
+        scene.marks_bytes = 0;
+        return;
+    }
+    let layer = RenderLayers::layer(GLOBE_LAYER);
+    let mut bytes = 0usize;
+    let mut spawn = |m: Mesh, mat: Handle<StandardMaterial>, scene: &mut Scene| {
+        scene.marks.push(
+            commands
+                .spawn((
+                    Mesh3d(meshes.add(m)),
+                    MeshMaterial3d(mat),
+                    Transform::default(),
+                    layer.clone(),
+                ))
+                .id(),
+        );
+    };
+    if !marks.areas.is_empty() {
+        let polys: Vec<Polygon> = marks
+            .areas
+            .iter()
+            .map(|r| Polygon {
+                outer: r.clone(),
+                holes: Vec::new(),
+            })
+            .collect();
+        let fill = mesh::fill(&polys, LIFT_WORLDS, FILL_EDGE_KM, 1.0);
+        bytes += fill.bytes();
+        spawn(
+            to_mesh(&fill, PrimitiveTopology::TriangleList),
+            materials.add(flat(WORLD_FILL, AlphaMode::Blend)),
+            &mut scene,
+        );
+        let edges = mesh::lines(
+            marks.areas.iter().map(Vec::as_slice),
+            true,
+            LIFT_WORLDS + 0.02,
+            5.0,
+            |_, _| false,
+        );
+        let (m, b) = line_mesh(edges);
+        bytes += b;
+        spawn(
+            m,
+            materials.add(flat(WORLD_EDGE, AlphaMode::Opaque)),
+            &mut scene,
+        );
+    }
+    if !marks.roads.is_empty() {
+        use ocw_client::globe::geo::{EARTH_RADIUS_KM, scale, unit};
+        let mut pos: Vec<[f32; 3]> = Vec::new();
+        for line in &marks.roads {
+            for w in line.windows(2) {
+                for p in [w[0], w[1]] {
+                    let r = if on_relief {
+                        EARTH_RADIUS_KM
+                            + crate::globe_near::LIFT_KM
+                            + p[2] * crate::globe_near::EXAGGERATION / 1000.0
+                            + 0.004
+                    } else {
+                        EARTH_RADIUS_KM + LIFT_ROADS
+                    };
+                    pos.push(scale(unit(p[0], p[1]), r).map(|v| v as f32));
+                }
+            }
+        }
+        let (m, b) = line_mesh(pos);
+        bytes += b;
+        spawn(m, materials.add(flat(ROAD, AlphaMode::Opaque)), &mut scene);
+    }
+    stats.mesh_bytes = stats.mesh_bytes.saturating_sub(scene.marks_bytes) + bytes;
+    scene.marks_bytes = bytes;
+}
+
+/// The start pin and the road point over the picture, where the camera
+/// sees them (hidden beyond the horizon or off the view).
+fn pins(
+    view: Res<GlobeView>,
+    marks: Res<GlobeMarks>,
+    scene: Res<Scene>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut nodes: Query<(&mut Node, Option<&mut BackgroundColor>)>,
+) {
+    if scene.root.is_none() {
+        return;
+    }
+    let (r, _) = rect_of(&view, windows.iter().next());
+    let vp = viewport(r);
+    let cam = view.globe.camera;
+    let start = view.purpose == GlobePurpose::StartPoint;
+    let at = [marks.pick, marks.snapped];
+    for (k, e) in scene.pins.iter().enumerate() {
+        let Some(e) = e else { continue };
+        let Ok((mut n, bg)) = nodes.get_mut(*e) else {
+            continue;
+        };
+        let p = at[k]
+            .filter(|_| start)
+            .and_then(|(lat, lon)| cam.project(vp, lat, lon))
+            .filter(|p| p[0] >= 0.0 && p[1] >= 0.0 && p[0] < vp.width && p[1] < vp.height);
+        match p {
+            Some(p) => {
+                let (left, top) = (px(p[0] as f32), px(p[1] as f32));
+                if n.display != Display::Flex || n.left != left || n.top != top {
+                    n.display = Display::Flex;
+                    n.left = left;
+                    n.top = top;
+                }
+                if k == 0
+                    && let Some(mut bg) = bg
+                {
+                    let want = if marks.built {
+                        PIN_BUILT
+                    } else {
+                        PIN_NOT_BUILT
+                    };
+                    if bg.0 != want {
+                        bg.0 = want;
+                    }
+                }
+            }
+            None => {
+                if n.display != Display::None {
+                    n.display = Display::None;
+                }
+            }
         }
     }
 }
@@ -1497,6 +1800,15 @@ fn add_command(app: &mut App) {
                         None => [parse_f(a, "x")?, parse_f(a, "y")?],
                     };
                     let mut view = world.resource::<GlobeView>().clone();
+                    if view.purpose == GlobePurpose::StartPoint {
+                        let (lat, lon) = view
+                            .globe
+                            .camera
+                            .pick(vp, at[0], at[1])
+                            .ok_or("that pixel is space")?;
+                        world.resource_mut::<GlobeView>().picks.push((lat, lon));
+                        return Ok(format!("picked a start point at {lat:.5}, {lon:.5}"));
+                    }
                     let mut sel = world.resource::<RegionSelect>().clone();
                     apply_pick(&idx, &mut view, &mut sel, at, vp);
                     let said = view.last_pick.clone().unwrap_or_else(|| "space".into());

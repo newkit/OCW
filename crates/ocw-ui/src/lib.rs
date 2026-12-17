@@ -91,6 +91,9 @@ pub mod settings;
 pub mod loading_screen;
 // The start cover: nothing of a scene before it is ready (3.2 *Start*).
 pub mod start_cover;
+// World → Change world's globe: a ride's start point (both apps, spec
+// 3.2.1 *Start point on the globe*).
+pub mod start_pick;
 pub mod status;
 pub mod steering;
 pub mod steering_log;
