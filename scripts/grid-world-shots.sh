@@ -11,7 +11,8 @@
 #   scripts/grid-world-shots.sh SITE PORT [--list FILE] [--trust-root FILE] [-- SHOT...]
 #
 # SITE   the site folder (relative to $HOME unless absolute), e.g.
-#        ocw-two-pass/liechtenstein-2pass/site
+#        ocw-two-pass/liechtenstein-2pass/site – or one piece's package
+#        (`…/pieces/P.ocwpkg`, ridden from the file; PORT unused)
 # --list FILE  shots from a file, one per line (# comments), e.g.
 #        scripts/two-pass/shots/liechtenstein.txt
 # --trust-root FILE  the root key the grid is signed with, when the app
@@ -30,7 +31,10 @@ SITE=${1:?usage: grid-world-shots.sh SITE PORT [--list FILE] [--trust-root FILE]
 PORT=${2:?port}
 shift 2
 case $SITE in /*) ;; *) SITE=$HOME/$SITE ;; esac
-[ -d "$SITE/grid" ] || { echo "$SITE/grid missing (the driver's sign stage writes it)" >&2; exit 2; }
+PIECE=""
+case $SITE in *.ocwpkg) PIECE=$SITE ;; esac
+[ -n "$PIECE" ] && { [ -f "$PIECE" ] || { echo "$PIECE missing" >&2; exit 2; }; }
+[ -n "$PIECE" ] || [ -d "$SITE/grid" ] || { echo "$SITE/grid missing (the driver's sign stage writes it)" >&2; exit 2; }
 SHOTS=() TRUST=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -43,9 +47,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ ${#SHOTS[@]} -gt 0 ] || { echo "no shots (--list FILE or -- SHOT...)" >&2; exit 2; }
-run=$(basename "$(dirname "$SITE")")
+if [ -n "$PIECE" ]; then
+  run=$(basename "$(dirname "$(dirname "$PIECE")")")-$(basename "$PIECE" .ocwpkg)
+else
+  run=$(basename "$(dirname "$SITE")")
+fi
 OUT=${OCW_SHOTS_OUT:-test-output/grid-worlds/$run}
 T=$(dirname "$SITE")/shots-run
+[ -n "$PIECE" ] && T=$(dirname "$PIECE")/shots-run-$(basename "$PIECE" .ocwpkg)
 mkdir -p "$OUT" "$T"
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 tdir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
@@ -54,14 +63,20 @@ if [ -z "${OCW_APP:-}" ]; then
   cargo build -q --release -p ocw-desktop
   export OCW_APP=$tdir/release/ocw-desktop
 fi
-"$tdir/release/world-builder" serve "$SITE" --bind "127.0.0.1:$PORT" > "$T/serve.log" 2>&1 &
-SERVE=$!
-trap 'kill $SERVE 2>/dev/null || true' EXIT
-for _ in $(seq 50); do
-  curl -sf -o /dev/null "http://127.0.0.1:$PORT/grid/latest" && break
-  sleep 0.2
-done
-echo "serving $SITE: latest = $(curl -sf "http://127.0.0.1:$PORT/grid/latest")"
+if [ -n "$PIECE" ]; then
+  WORLD=$PIECE
+  echo "riding the piece $PIECE"
+else
+  "$tdir/release/world-builder" serve "$SITE" --bind "127.0.0.1:$PORT" > "$T/serve.log" 2>&1 &
+  SERVE=$!
+  trap 'kill $SERVE 2>/dev/null || true' EXIT
+  for _ in $(seq 50); do
+    curl -sf -o /dev/null "http://127.0.0.1:$PORT/grid/latest" && break
+    sleep 0.2
+  done
+  echo "serving $SITE: latest = $(curl -sf "http://127.0.0.1:$PORT/grid/latest")"
+  WORLD=http://127.0.0.1:$PORT/grid/latest
+fi
 rider() { # NAME DIR
   case $1 in
     ada) cat > "$2/riders.toml" <<'E'
@@ -166,7 +181,7 @@ for s in "${SHOTS[@]}"; do
   rider "$who" "$c"
   extra=()
   for a in $args; do extra+=("${a//+/ }"); done
-  common=(--no-args-file "${TRUST[@]}" --world "http://127.0.0.1:$PORT/grid/latest" --virtual --bots 0 --no-audio)
+  common=(--no-args-file "${TRUST[@]}" --world "$WORLD" --virtual --bots 0 --no-audio)
   echo "== $mode $name ($secs s, rider $who): ${extra[*]}"
   case $mode in
     shot) m=shot-wayland f=$OUT/$name.jpg ;;

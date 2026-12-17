@@ -6,11 +6,13 @@
 //! never a default exit or a route).
 //!
 //! ```text
-//! cargo run -p ocw-worldgen --release --example paths_km -- [--box S,W,N,E] PBF…
+//! cargo run -p ocw-worldgen --release --example paths_km -- [--box S,W,N,E] [--spots N] PBF…
 //! ```
 //!
 //! With `--box`, only ways whose first node lies in the box count (the
-//! extracts overlap: a way in two of them counts once).
+//! extracts overlap: a way in two of them counts once). With `--spots N`,
+//! up to N places per kind where a newly taken way leaves a road rideable
+//! before (lat, lon, way id, tags) – for pictures.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -93,6 +95,11 @@ fn main() {
         bbox = Some([b[0], b[1], b[2], b[3]]);
         args.drain(..2);
     }
+    let mut spots = 0usize;
+    if args.first().map(String::as_str) == Some("--spots") {
+        spots = args[1].parse().expect("a number");
+        args.drain(..2);
+    }
     if args.is_empty() {
         eprintln!("usage: paths_km [--box S,W,N,E] PBF…");
         std::process::exit(2);
@@ -106,6 +113,13 @@ fn main() {
             .and_then(|n| osm.nodes.get(n))
             .is_some_and(|&(lat, lon)| lat >= b[0] && lat <= b[2] && lon >= b[1] && lon <= b[3])
     };
+    let road_nodes: HashSet<i64> = osm
+        .ways
+        .iter()
+        .filter(|w| rideable_before(w))
+        .flat_map(|w| w.nodes.iter().copied())
+        .collect();
+    let mut places: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut added: BTreeMap<String, (f64, usize)> = BTreeMap::new();
     let mut out: BTreeMap<String, (f64, usize)> = BTreeMap::new();
@@ -129,6 +143,16 @@ fn main() {
             let e = added.entry(kind(w)).or_default();
             e.0 += l;
             e.1 += 1;
+            let p = places.entry(kind(w)).or_default();
+            if p.len() < spots
+                && let Some(n) = [w.nodes.first(), w.nodes.last()]
+                    .into_iter()
+                    .flatten()
+                    .find(|n| road_nodes.contains(n))
+                && let Some(&(lat, lon)) = osm.nodes.get(n)
+            {
+                p.push(format!("{lat:.5},{lon:.5} way {} {:?}", w.id, w.tags));
+            }
         }
         if is && sidewalk_network(w) {
             kept_sidewalks.0 += l;
@@ -168,6 +192,14 @@ fn main() {
     v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
     for (k, (l, n)) in v {
         println!("  {k:40} {l:9.1} km {n:8} ways");
+    }
+    for (k, p) in &places {
+        if !p.is_empty() {
+            println!("\nwhere {k} leaves a road:");
+            for x in p {
+                println!("  {x}");
+            }
+        }
     }
     println!("\nclosed for bikes (sign posts; never a default or a route):");
     for (k, (l, n)) in &closed {
