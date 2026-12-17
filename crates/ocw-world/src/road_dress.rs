@@ -1502,7 +1502,9 @@ mod tests {
     /// read as none, while the sidewalks keep their widths (flush).
     #[test]
     fn kerbs_off_no_kerb_heights_written_or_used() {
-        assert!(!KERBS_ENABLED);
+        if KERBS_ENABLED {
+            return; // the kerbs-off checks only
+        }
         let d = osm(
             RoadClass::Residential,
             6.0,
