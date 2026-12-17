@@ -58,7 +58,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.19.0"
+VERSION = "1.20.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -383,6 +383,7 @@ echo @@uptime; cat /proc/uptime
 echo @@meminfo; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
 echo @@df; df -Pk "$HOME" | tail -n 1
 echo @@dfsrc; df -Pk @SRC@ 2>/dev/null | tail -n 1
+echo @@dftmp; df -Pk -t tmpfs /tmp 2>/dev/null | tail -n 1
 echo @@now; date +%s
 echo @@clk; getconf CLK_TCK
 ticks() { cat /proc/uptime; cat /proc/[0-9]*/stat 2>/dev/null | awk '{ n = split(substr($0, index($0, ") ") + 2), a, " "); print $1, a[12] + a[13] }'; }
@@ -603,6 +604,16 @@ def parse_disks_posix(df: list, dfsrc: list) -> dict:
         disks[0]["role"] = "home, checkouts"
     build = next((d for d in disks if "checkouts" in d["role"]), disks[0] if disks else None)
     return {"disks": disks, "disk_pct": build["pct"] if build else None}
+
+
+def parse_tmpfs(lines: list) -> dict:
+    """`df -Pk -t tmpfs /tmp`: tmp_pct when /tmp is RAM-backed (the janitor's
+    scratch rule runs at once above 50 %); nothing when it is a disk."""
+    for l in lines:
+        f = l.split()
+        if len(f) >= 6 and f[1].isdigit() and f[2].isdigit() and int(f[1]) > 0:
+            return {"tmp_pct": round(100.0 * int(f[2]) / int(f[1]), 1)}
+    return {}
 
 
 def posix_script(script: str, repo_path: str) -> str:
@@ -1185,6 +1196,7 @@ def parse_linux(text: str, machine_repo: str = "~/src/OCW", slots: int = OS_DEFA
     out.update(parse_meminfo(s.get("meminfo", [])))
     out.update(parse_df(s.get("df", [])))
     out.update(parse_disks_posix(s.get("df", []), s.get("dfsrc", [])))
+    out.update(parse_tmpfs(s.get("dftmp", [])))
     out["cpu_busy"] = parse_cpu_busy(s.get("stat", []) + s.get("stat2", []))
     procs = parse_ps(s.get("ps", []))
     cwd = parse_cwd_linux(s.get("cwd", []))

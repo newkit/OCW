@@ -69,6 +69,41 @@ class ClassTest(unittest.TestCase):
         self.assertIsNone(r.version_of("release-next"))
 
 
+class ScratchTest(unittest.TestCase):
+    def inv(self, **kw):
+        sc = [
+            {"name": "tmp.old1", "bytes": 2 * GB, "mtime": NOW - 2 * D, "in_use": False, "entries": ["config", "data", "worlds"]},
+            {"name": "tmp.new1", "bytes": GB, "mtime": NOW - 2 * H, "in_use": False, "entries": ["config"]},
+            {"name": "tmp.used", "bytes": GB, "mtime": NOW - 2 * D, "in_use": True, "entries": ["data"]},
+            {"name": "tmp.mine", "bytes": GB, "mtime": NOW - 2 * D, "in_use": False, "entries": ["config", "notes.txt"]},
+            {"name": "tmp.empty", "bytes": 0, "mtime": NOW - 2 * D, "in_use": False, "entries": []},
+            {"name": "appimage_extracted_ab12", "bytes": 3 * GB, "mtime": NOW - 13 * H, "in_use": False, "entries": None},
+            {"name": "ocw-lean-site-x", "bytes": GB, "mtime": NOW - 13 * H, "in_use": True, "entries": None}]
+        return {"now": NOW, "checkouts": [], "scratch": sc, **kw}
+
+    def test_age_in_use_and_allowed_names(self):
+        items = {i["name"]: i for i in r.plan(self.inv(), FACTS, LIM)["items"]}
+        got = {n: i["delete"] for n, i in items.items()}
+        self.assertEqual(got, {"tmp.old1": True, "tmp.new1": False, "tmp.used": False, "tmp.mine": False,
+                               "tmp.empty": False, "appimage_extracted_ab12": True, "ocw-lean-site-x": False})
+        self.assertIn("notes.txt", items["tmp.mine"]["reason"])
+        self.assertIn("open by a running process", items["tmp.used"]["reason"])
+        self.assertIn("2h 00m old", items["tmp.new1"]["reason"])
+        self.assertEqual(items["tmp.old1"]["op"], "scratch|tmp.old1")
+
+    def test_limit_env_and_help(self):
+        self.assertEqual(r.limits({})["tmp_hours"], 12 * 3600)
+        self.assertEqual(r.limits({"OCW_GC_TMP_HOURS": "1"})["tmp_hours"], 3600)
+        self.assertIn("OCW_GC_TMP_HOURS", r.limits_help())
+
+    def test_safe_ops(self):
+        for ok in ("scratch|tmp.AbC123", "scratch|appimage_extracted_ff", "scratch|ocw-lean-site-1"):
+            self.assertTrue(r.safe_op(ok, "OCW"), ok)
+        for bad in ("scratch|ocw-tasks", "scratch|tmp", "scratch|tmp.", "scratch|.X11-unix", "scratch|systemd-private-1",
+                    "scratch|tmp.a/b", "scratch|../etc", "scratch|ocw-chromium-1"):
+            self.assertFalse(r.safe_op(bad, "OCW"), bad)
+
+
 class NeverTest(unittest.TestCase):
     def test_the_warm_merge_checkout_is_never_cleaned(self):
         # OCW-merge (remote.sh OCW_REMOTE_MERGE=1, spec 11.2 *Faster merges*):
@@ -479,6 +514,20 @@ class PosixRunTest(unittest.TestCase):
         put(src / "OCW-ART" / ".git" / "HEAD", 10)
         put(self.tmp / "tmp" / "ocw-chromium-abc" / "Default" / "Cache", 6000)
         put(self.tmp / "tmp" / "ocw-tasks-other" / "x", 10)
+        tp = self.tmp / "tmp"
+        put(tp / "tmp.Old111" / "config" / "ocw.toml", 100, age=2 * 86400)
+        put(tp / "tmp.Old111" / "data" / "x", 100, age=2 * 86400)
+        put(tp / "tmp.Fresh2" / "config" / "ocw.toml", 100)
+        put(tp / "tmp.Odd333" / "config" / "a", 100, age=2 * 86400)
+        put(tp / "tmp.Odd333" / "notes.txt", 100, age=2 * 86400)
+        put(tp / "appimage_extracted_ab" / "AppRun", 100, age=2 * 86400)
+        put(tp / "ocw-lean-site-q" / "index.html", 100, age=2 * 86400)
+        put(tp / "ocw-tasks" / "1.json", 5, age=9 * 86400)
+        put(tp / "systemd-private-x" / "y", 5, age=9 * 86400)
+        for d in ("tmp.Old111", "tmp.Odd333", "appimage_extracted_ab", "ocw-lean-site-q"):
+            t = time.time() - 2 * 86400
+            for dp, dn, fn in os.walk(tp / d):
+                os.utime(dp, (t, t))
         put(self.tmp / "home" / "ocw-release-0.2.1" / "OpenCyclingWorld-0.2.1-web.zip", 100)
         put(self.tmp / "home" / "ocw-release-0.2.3" / "worlds" / "w.pkg", 100)
         put(self.tmp / "home" / "ocw-release-0.2.7-worlds" / "w.pkg", 100)
@@ -537,6 +586,45 @@ class PosixRunTest(unittest.TestCase):
     def delete(self, ops, dry=False):
         return r.parse_results(self.sh(r.posix_delete(str(self.repo), dry), r.ops_stdin(ops, "OCW")))
 
+    def test_scratch_inventory_and_delete(self):
+        inv = self.inventory()
+        sc = {x["name"]: x for x in inv["scratch"]}
+        self.assertEqual(sorted(sc), ["appimage_extracted_ab", "ocw-lean-site-q", "tmp.Fresh2", "tmp.Odd333", "tmp.Old111"])
+        self.assertEqual(sorted(sc["tmp.Old111"]["entries"]), ["config", "data"])
+        self.assertIn("notes.txt", sc["tmp.Odd333"]["entries"])
+        self.assertIsNone(sc["ocw-lean-site-q"]["entries"])
+        self.assertFalse(any(x["in_use"] for x in sc.values()))
+        plan = {i["name"]: i["delete"] for i in r.plan(inv, FACTS, LIM)["items"] if i["kind"] == "scratch"}
+        self.assertEqual(plan, {"appimage_extracted_ab": True, "ocw-lean-site-q": True, "tmp.Fresh2": False,
+                                "tmp.Odd333": False, "tmp.Old111": True})
+        # the delete snippet re-checks: an odd tmp.* folder is kept even if asked for
+        ops = ["scratch|tmp.Old111", "scratch|tmp.Odd333", "scratch|appimage_extracted_ab", "scratch|ocw-lean-site-q"]
+        res = self.delete(ops)
+        self.assertEqual({k: v["result"] for k, v in res.items()},
+                         {"scratch|tmp.Old111": "deleted", "scratch|tmp.Odd333": "kept",
+                          "scratch|appimage_extracted_ab": "deleted", "scratch|ocw-lean-site-q": "deleted"})
+        tp = self.tmp / "tmp"
+        for gone in ("tmp.Old111", "appimage_extracted_ab", "ocw-lean-site-q"):
+            self.assertFalse((tp / gone).exists(), gone)
+        for stays in ("tmp.Odd333", "tmp.Fresh2", "ocw-tasks", "systemd-private-x", "ocw-tasks-other"):
+            self.assertTrue((tp / stays).exists(), stays)
+
+    def test_scratch_in_use_is_busy(self):
+        d = self.tmp / "tmp" / "tmp.Old111" / "config"
+        proc = subprocess.Popen(["sleep", "30"], cwd=d)
+        self.addCleanup(proc.kill)
+        inv = self.inventory()
+        self.assertTrue({x["name"]: x for x in inv["scratch"]}["tmp.Old111"]["in_use"])
+        res = self.delete(["scratch|tmp.Old111"])
+        self.assertEqual(res["scratch|tmp.Old111"]["result"], "busy")
+        self.assertTrue((self.tmp / "tmp" / "tmp.Old111").exists())
+
+    def test_tmpfs_section_parses(self):
+        inv = r.parse_posix_inventory("@@now 5\n@@tmpfs\nm 16000000 9000000 tmpfs\n@@end\n", "OCW")
+        self.assertEqual((inv["tmpfs"]["pct"], inv["tmpfs"]["ram"]), (56.2, True))
+        inv = r.parse_posix_inventory("@@now 5\n@@tmpfs\nm 100 10 ext2/ext3\n@@end\n", "OCW")
+        self.assertFalse(inv["tmpfs"]["ram"])
+
     def test_dry_run_deletes_nothing(self):
         res = self.delete(["target|OCW-merge-hud", "temp|ocw-chromium-abc"], dry=True)
         self.assertEqual({k: v["result"] for k, v in res.items()},
@@ -573,7 +661,9 @@ class PosixRunTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (src / "OCW-merge-hud").iterdir()), [".ocw-sync", "crates"])
         self.assertEqual(sorted(p.name for p in self.repo.iterdir()), ["data", "target"])
         self.assertTrue((src / "OCW-fix-saddle" / "test-output" / "shot.jpg").is_file())
-        self.assertEqual(sorted(p.name for p in (self.tmp / "tmp").iterdir()), ["ocw-tasks-other"])
+        self.assertEqual(sorted(p.name for p in (self.tmp / "tmp").iterdir()),
+                         ["appimage_extracted_ab", "ocw-lean-site-q", "ocw-tasks", "ocw-tasks-other", "systemd-private-x",
+                          "tmp.Fresh2", "tmp.Odd333", "tmp.Old111"])  # scratch folders are not in these ops
         self.assertEqual(sorted(p.name for p in (self.tmp / "home").iterdir()),
                          ["ocw-release-0.2.3", "ocw-release-0.2.7-worlds"])
 
@@ -597,8 +687,9 @@ class PosixRunTest(unittest.TestCase):
         inv = self.inventory()
         inv["now"] += 2 * D  # two days later
         todo = sorted(i["op"] for i in r.plan(inv, facts, LIM)["items"] if i["delete"])
-        self.assertEqual(todo, ["stray|OCW-merge-x.ocw-gc.5", "stray|OCW/target.ocw-gc.77", "target|OCW-merge-hud",
-                                "temp|ocw-chromium-abc"])
+        self.assertEqual(todo, ["scratch|appimage_extracted_ab", "scratch|ocw-lean-site-q", "scratch|tmp.Fresh2",
+                                "scratch|tmp.Old111", "stray|OCW-merge-x.ocw-gc.5", "stray|OCW/target.ocw-gc.77",
+                                "target|OCW-merge-hud", "temp|ocw-chromium-abc"])  # tmp.Odd333 has notes.txt: kept
 
 
 class ParserTest(unittest.TestCase):

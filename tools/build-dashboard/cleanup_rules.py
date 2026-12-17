@@ -60,7 +60,15 @@ left by a failed deletion, older than 1 h (`stray_h`); the browser profiles
 our web tests leave in the temp directory (`ocw-chromium-*`), older than
 24 h (`temp_h`) and not named by a running process; release output folders
 `~/ocw-release-X.Y.Z` older than the newest release and not changed for 7
-days, unless they hold world packages. Never: sources of a kept checkout,
+days, unless they hold world packages; and, on Linux / macOS, old scratch folders in /tmp (`tmp_hours`, 12 h):
+`tmp.*` folders of `mktemp -d` whose top level holds only app-scratch names
+(`config`, `data`, `worlds`, `cache`, `home`, `runtime`, `state`, `xdg`,
+`logs`; any other entry keeps the folder and the plan says so),
+`appimage_extracted_*` and `ocw-lean-site-*`, owned by the build user and
+not open by any process (/proc cwd and fds, `lsof +D` on the Mac) – /tmp there is
+RAM (tmpfs), so above 50 % used the janitor runs a pass at once; never
+`ocw-tasks`, the slot locks, `.X11-unix`, `systemd-private-*` or other
+users' files. Never: sources of a kept checkout,
 world data, the sccache cache (capped by `sccache_size`), task markers
 (`remote.sh` sweeps those of dead processes on every run).
 
@@ -88,11 +96,18 @@ HEAD_NAME = "HEAD"
 WARM_NAMES = ("merge",)
 STRAY_MARKS = (".ocw-gc.", ".ocw-janitor.")
 TEMP_PREFIXES = ("ocw-chromium-",)
+# Scratch folders of runs in the (RAM-backed) /tmp of Linux / macOS machines:
+# `mktemp -d` folders `tmp.XXXXXXXXXX` – only when every top-level entry is an
+# app-scratch name from SCRATCH_ALLOWED (anything else: kept and reported) –,
+# extracted AppImages and the lean-site folders.
+SCRATCH_PREFIXES = ("appimage_extracted_", "ocw-lean-site-")
+SCRATCH_ALLOWED = ("config", "data", "worlds", "cache", "home", "runtime", "state", "xdg", "logs")
+TMPFS_PRESSURE_PCT = 50.0   # RAM-backed /tmp above this share used: a pass at once (janitor)
 RELOUT_RE = re.compile(r"^ocw-release-(\d+)\.(\d+)\.(\d+)$")
 RELEASE_RE = re.compile(r"^release-(\d+)\.(\d+)\.(\d+)$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
 CLASSES = ("main", "head", "warm", "foreign", "agent", "merge", "release", "other")
-KINDS = ("target", "checkout", "stray", "temp", "relout")
+KINDS = ("target", "checkout", "stray", "temp", "relout", "scratch")
 
 # The thresholds, in one place: (default, unit in seconds, what it is).
 LIMITS = {
@@ -104,6 +119,8 @@ LIMITS = {
     "checkout_days": (30.0, 86400, "the whole checkout directory goes after this many days (no test-output/, data/)"),
     "stray_h": (1.0, 3600, "leftover of a failed deletion (target.ocw-gc.*): older than this many hours"),
     "temp_h": (24.0, 3600, "browser profile of a web test in the temp directory: older than this many hours"),
+    "tmp_hours": (12.0, 3600, "scratch folder in /tmp (tmp.* with only app-scratch entries, appimage_extracted_*, "
+                          "ocw-lean-site-*), ours, not open by any process: older than this many hours"),
     "low_free_gb": (15.0, 1e9, "low-disk mode: when the checkouts' disk has less free space than this many GB, also "
                                "delete the target/ of merged branches synced within recent_h, oldest first, "
                                "until this much is free (open branches stay)"),
@@ -399,6 +416,16 @@ def plan(inv: dict, facts: dict, lim: dict | None = None, now: float | None = No
     for t in inv.get("temp", []):
         items.append(_aged("temp", "temp", t["name"], "tmp/" + t["name"], t, now, lim["temp_h"],
                            "browser profile of a web test", t.get("in_use"), "a running process uses it"))
+    for t in inv.get("scratch", []):
+        what = "scratch folder in /tmp"
+        it = _aged("scratch", "scratch", t["name"], "tmp/" + t["name"], t, now, lim["tmp_hours"], what,
+                   t.get("in_use"), "open by a running process")
+        if t["name"].startswith("tmp.") and t.get("entries") is not None:
+            odd = [e for e in t["entries"] if e not in SCRATCH_ALLOWED]
+            if odd or not t["entries"]:
+                it.update(delete=False, reason="tmp.* folder with %s (not app scratch: kept)" % (
+                    ", ".join(odd[:4]) if odd else "nothing in it"))
+        items.append(it)
     for r in inv.get("relout", []):
         v = version_of(r["name"])
         it = _aged("relout", "release-output", r["name"], "~/" + r["name"], r, now, lim["release_days"],
@@ -500,6 +527,8 @@ def safe_op(op: str, base: str) -> bool:
         return len(parts) == 2 and cls is not None and parts[1].startswith("target.") and is_stray(parts[1])
     if kind == "temp":
         return len(parts) == 1 and name.startswith(TEMP_PREFIXES)
+    if kind == "scratch":
+        return len(parts) == 1 and (name.startswith(SCRATCH_PREFIXES) or (name.startswith("tmp.") and len(name) > 4))
     return len(parts) == 1 and bool(RELOUT_RE.match(name))
 
 
@@ -574,6 +603,22 @@ for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do
     k=$(kb "$g"); gm=$(newest "$g" "$g"/*); echo "t ${k:-0} ${gm:-0} $u ${g##*/}"
   done
 done
+echo @@scratch
+inuse() { if [ -d /proc/self ]; then
+    [ -n "$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null)" ] && return 0
+  elif command -v lsof >/dev/null 2>&1; then [ -n "$(lsof +D "$1" 2>/dev/null)" ] && return 0; fi
+  pgrep -f "${1##*/}" >/dev/null 2>&1; }
+for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do
+  for g in "$t"/tmp.* "$t"/appimage_extracted_* "$t"/ocw-lean-site-*; do
+    [ -d "$g" ] && [ ! -L "$g" ] && [ -O "$g" ] || continue
+    u=0; inuse "$g" && u=1
+    e=-; case "${g##*/}" in tmp.*) e=$(ls -A "$g" 2>/dev/null | tr '\n' ','); [ -n "$e" ] || e=,; esac
+    k=$(kb "$g"); gm=$(newest "$g" "$g"/* "$g"/*/*); echo "x ${k:-0} ${gm:-0} $u ${g##*/} $e"
+  done
+done
+echo @@tmpfs
+td=${OCW_GC_TMP:-/tmp}; td=${td%% *}
+echo "m $(df -Pk "$td" 2>/dev/null | tail -n 1 | awk '{print $2, $3}') $(stat -f -c %T "$td" 2>/dev/null)"
 echo @@relout
 for g in "$HOME"/ocw-release-*; do
   [ -d "$g" ] || continue
@@ -599,6 +644,10 @@ def posix_delete(repo_path: str, dry: bool = False) -> str:
 export LC_ALL=C
 r=@REPO@; p=${r%/*}; b=${r##*/}; dry=@DRY@
 @BUSY@
+inuse() { if [ -d /proc/self ]; then
+    [ -n "$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null)" ] && return 0
+  elif command -v lsof >/dev/null 2>&1; then [ -n "$(lsof +D "$1" 2>/dev/null)" ] && return 0; fi
+  pgrep -f "${1##*/}" >/dev/null 2>&1; }
 while read -r k n; do
   [ -n "$n" ] || continue
   case "$n" in /*|*..*|*/*/*) echo "@@refused $k $n"; continue ;; esac
@@ -608,6 +657,7 @@ while read -r k n; do
     checkout) c=$n; x="$p/$n"; g="$p/$n.ocw-gc.$$" ;;
     stray) c=${n%%/*}; x="$p/$n"; case "$n" in *.ocw-gc.*|*.ocw-janitor.*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     temp) for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do [ -z "$x" ] && [ -d "$t/$n" ] && x="$t/$n"; done; case "$n" in ocw-chromium-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
+    scratch) for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do [ -z "$x" ] && [ -d "$t/$n" ] && x="$t/$n"; done; case "$n" in appimage_extracted_*|ocw-lean-site-*|tmp.?*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     relout) x="$HOME/$n"; case "$n" in ocw-release-[0-9]*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     *) echo "@@refused $k $n"; continue ;;
   esac
@@ -617,6 +667,12 @@ while read -r k n; do
   case "$k" in target|checkout) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
   if [ -n "$c" ] && busy "$c"; then echo "@@busy $k $n"; continue; fi
   if [ "$k" = temp ] && pgrep -f "$n" >/dev/null 2>&1; then echo "@@busy $k $n"; continue; fi
+  if [ "$k" = scratch ]; then
+    [ -L "$x" ] || [ ! -O "$x" ] && { echo "@@refused $k $n"; continue; }
+    if inuse "$x"; then echo "@@busy $k $n"; continue; fi
+    case "$n" in tmp.*) for z in "$x"/* "$x"/.[!.]*; do [ -e "$z" ] || continue; case "${z##*/}" in @ALLOWED@) ;; *) odd=1 ;; esac; done ;; esac
+    if [ "${odd:-0}" = 1 ]; then odd=0; echo "@@kept $k $n"; continue; fi
+  fi
   if [ "$k" = checkout ] && [ -n "$(find "$x/test-output" "$x/data" -type f 2>/dev/null | head -n 1)" ]; then echo "@@kept $k $n"; continue; fi
   if [ "$k" = relout ] && ls "$x" 2>/dev/null | grep -qi "^world"; then echo "@@kept $k $n"; continue; fi
   s=$(du -sk "$x" 2>/dev/null | cut -f1)
@@ -626,7 +682,8 @@ while read -r k n; do
   if [ -e "$x" ]; then echo "@@failed $k $n"; else echo "@@deleted $k $n ${s:-0}"; fi
 done
 echo @@end
-""".replace("@REPO@", _sh_path(repo_path)).replace("@DRY@", "1" if dry else "0").replace("@BUSY@", POSIX_BUSY)
+""".replace("@REPO@", _sh_path(repo_path)).replace("@DRY@", "1" if dry else "0").replace("@BUSY@", POSIX_BUSY) \
+        .replace("@ALLOWED@", "|".join(SCRATCH_ALLOWED))
 
 
 def ops_stdin(ops: list, base: str) -> str:
@@ -807,6 +864,24 @@ def parse_posix_inventory(text: str, base: str) -> dict:
         if len(f) == 5 and f[0] == "t" and f[4] not in names and f[4].startswith(TEMP_PREFIXES) and _SAFE_NAME.match(f[4]):
             names.add(f[4])
             temp.append({"name": f[4], "bytes": int(f[1]) * 1024, "mtime": int(f[2]), "in_use": f[3] == "1"})
+    scratch, snames = [], set()
+    for l in sec.get("scratch", []):
+        f = l.split(None, 5)
+        if len(f) >= 5 and f[0] == "x" and f[4] not in snames and _SAFE_NAME.match(f[4]) and (
+                f[4].startswith(SCRATCH_PREFIXES) or (f[4].startswith("tmp.") and len(f[4]) > 4)):
+            snames.add(f[4])
+            ent = None
+            if f[4].startswith("tmp.") and len(f) == 6:
+                ent = [e for e in f[5].strip().split(",") if e]
+            scratch.append({"name": f[4], "bytes": int(f[1]) * 1024, "mtime": int(f[2]), "in_use": f[3] == "1",
+                            "entries": ent})
+    tmpfs = {}
+    for l in sec.get("tmpfs", []):
+        f = l.split()
+        if len(f) >= 3 and f[0] == "m" and f[1].isdigit() and f[2].isdigit() and int(f[1]) > 0:
+            used_pct = round(100.0 * int(f[2]) / int(f[1]), 1)
+            tmpfs = {"total": int(f[1]) * 1024, "used": int(f[2]) * 1024, "pct": used_pct,
+                     "ram": len(f) > 3 and f[3] in ("tmpfs", "ramfs")}
     for l in sec.get("relout", []):
         f = l.split(None, 4)
         if len(f) == 5 and f[0] == "r" and RELOUT_RE.match(f[4]):
@@ -814,7 +889,8 @@ def parse_posix_inventory(text: str, base: str) -> dict:
     now = sec.get("now") or [None]
     # The checkouts live on the disk of the repo's directory (the last df line).
     return {"now": int(now[0]) if now[0] else None, "disks": disks, "disk": disks[-1] if disks else {},
-            "checkouts": checkouts, "strays": whole, "temp": temp, "relout": relout}
+            "checkouts": checkouts, "strays": whole, "temp": temp, "relout": relout, "scratch": scratch,
+            "tmpfs": tmpfs}
 
 
 def parse_windows_inventory(text: str, base: str) -> dict:

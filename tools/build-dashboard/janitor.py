@@ -443,7 +443,10 @@ class Janitor:
     def pressure(self, st: dict) -> bool:
         """The checkouts' disk is above 75 %, or short of free space."""
         free = next((d.get("free") for d in st.get("disks") or [] if "checkouts" in str(d.get("role"))), None)
-        return level_for(st.get("disk_pct"), free, self.free_min) > 0
+        if level_for(st.get("disk_pct"), free, self.free_min) > 0:
+            return True
+        # a RAM-backed /tmp (tmpfs) above half full: the scratch rule at once
+        return (st.get("tmp_pct") or 0) > rules.TMPFS_PRESSURE_PCT
 
     def routine_due(self, name: str, now: float) -> bool:
         return self.routine_s > 0 and now - (self.visited.get(name) or 0) >= self.routine_s
