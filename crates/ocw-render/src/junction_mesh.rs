@@ -1006,8 +1006,9 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
             .map(|a| {
                 let f = a / total;
                 let w = wi + (wj - wi) * f;
-                let ki = if wi > 0.0 { li.dress.kerb_m } else { 0.0 };
-                let kj = if wj > 0.0 { lj.dress.kerb_m } else { 0.0 };
+                let used = ocw_world::road_dress::kerb_used;
+                let ki = if wi > 0.0 { used(li.dress.kerb_m) } else { 0.0 };
+                let kj = if wj > 0.0 { used(lj.dress.kerb_m) } else { 0.0 };
                 (w, ki + (kj - ki) * f)
             })
             .collect();

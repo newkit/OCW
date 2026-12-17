@@ -682,6 +682,18 @@ pub const KEYS: [&str; 16] = [
     "road.sliver",
 ];
 
+/// The kerb classes of I20 (R7, W2c (3)): not measured nor reported while
+/// kerbs are off (`road_dress::KERBS_ENABLED`, decision 2026-12-17; they
+/// come back with spec 4.8.10 W2d).
+pub const KERB_KEYS: [&str; 3] = ["kerb.on_road", "island.open", "kerb.end"];
+
+/// The keys the detectors report: [`KEYS`] without [`KERB_KEYS`] while
+/// kerbs are off.
+pub fn reported_keys() -> impl Iterator<Item = &'static str> {
+    KEYS.into_iter()
+        .filter(|k| ocw_world::road_dress::KERBS_ENABLED || !KERB_KEYS.contains(k))
+}
+
 /// One sample of a detector: where, who, the other piece.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Hit {
@@ -1030,11 +1042,18 @@ fn tri_samples(t: &[Vec3; 3], mut f: impl FnMut(Vec2, f32)) {
 
 /// I20: kerbs and sidewalks over another piece's carriageway, and islands
 /// without a closed kerb.
+///
+/// While kerbs are off (`road_dress::KERBS_ENABLED`, spec 4.8.10 W2d) only
+/// `sidewalk.on_road`: no kerb is drawn, no island needs one.
 pub fn kerbs(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    let kerbs_on = ocw_world::road_dress::KERBS_ENABLED;
     for (kind, key) in [
         (Kind::Kerb, "kerb.on_road"),
         (Kind::Sidewalk, "sidewalk.on_road"),
     ] {
+        if !kerbs_on && kind == Kind::Kerb {
+            continue;
+        }
         let mut hits = Vec::new();
         let mut seen: std::collections::HashSet<(i32, i32)> = Default::default();
         for t in c.own.index.of_kind(kind) {
@@ -1080,6 +1099,9 @@ pub fn kerbs(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
         }
     }
     // Islands: a kerb along every edge.
+    if !kerbs_on {
+        return;
+    }
     for o in &c.own.outlines {
         for hole in &o.holes {
             let (open, first, total) = open_edge(&c.near, hole, o.y as f32);
@@ -1320,7 +1342,12 @@ pub fn kerb_ends_in(
 
 /// I20 `kerb.end` (W2c (3)): the tile's kerbs ending in the open
 /// ([`kerb_ends_in`]).
+/// Nothing while kerbs are off (`road_dress::KERBS_ENABLED`, spec 4.8.10
+/// W2d).
 pub fn kerb_ends(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    if !ocw_world::road_dress::KERBS_ENABLED {
+        return;
+    }
     let joint = |a: Who, b: Who, p: Vec2| a != b && c.joints.going_on(a, b, p, 1.0);
     for e in kerb_ends_in(&c.near, c.keep, &joint) {
         out.push(c.finding(
@@ -1958,13 +1985,14 @@ pub struct RuleReport {
 }
 
 impl RuleReport {
-    /// Findings and their summed size per key, in [`KEYS`] order.
+    /// Findings and their summed size per reported key
+    /// ([`reported_keys`]), in [`KEYS`] order.
     pub fn counts(&self) -> Vec<(&'static str, usize, f64)> {
-        KEYS.iter()
+        reported_keys()
             .map(|k| {
-                let f = self.findings.iter().filter(|f| f.key == *k);
+                let f = self.findings.iter().filter(|f| f.key == k);
                 let (n, s) = f.fold((0, 0.0), |(n, s), f| (n + 1, s + f64::from(f.value)));
-                (*k, n, s)
+                (k, n, s)
             })
             .collect()
     }

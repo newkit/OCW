@@ -217,6 +217,11 @@ fn the_open_road_rules_are_reported_and_fail_a_strict_build() {
         "sidewalk_on_road",
         "marking_on_foreign_road",
     ] {
+        // Kerbs are off until W2d (spec 4.8.10): no kerb class measured.
+        if !ocw_world::road_dress::KERBS_ENABLED && name == "kerb_on_road" {
+            assert!(c.counts.get(name).is_none_or(|n| *n == 0), "{:?}", c.counts);
+            continue;
+        }
         assert!(
             c.counts.get(name).is_some_and(|n| *n > 0),
             "{name}: {:?}",

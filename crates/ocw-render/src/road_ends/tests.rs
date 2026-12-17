@@ -361,6 +361,7 @@ fn unpaved_dead_ends_fade_into_the_ground() {
 /// The cap's kerb and sidewalk go round it where the road has them on
 /// both sides, and the verge closes round the rim.
 #[test]
+#[ignore = "kerbs off until W2d (spec 4.8.10)"]
 fn kerb_and_sidewalk_go_round_the_cap() {
     let mut s = strip(RoadClass::Residential, RoadSurface::Asphalt, 6.0, 60.0, 5.0);
     s.dress.sidewalk_m = [1.8, 1.8];

@@ -129,6 +129,10 @@ const HEIGHTS: &str = "road heights (surface_solve, B3)";
 const OUTLINES: &str = "junction outlines (ocw_world::junction)";
 const TERRAIN: &str = "terrain (GraphTerrain, settle, smooth-terrain)";
 const STRIPS: &str = "road strips and junction surfaces (separate pieces, W2c (2))";
+/// The kerb classes of I20 (`kerb.on_road`, `kerb.end`, `island.open`) are
+/// kept here but never measured while kerbs are off
+/// (`ocw_world::road_dress::KERBS_ENABLED`, spec 4.8.10 W2d,
+/// `ocw_render::road_rules::KERB_KEYS`): no build fails or reports on them.
 const DRESS: &str = "kerbs and sidewalks (per road piece, W2c (3))";
 const MARKINGS: &str = "markings and crossings (per road piece, W2c (4))";
 

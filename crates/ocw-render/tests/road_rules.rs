@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use ocw_render::road_rules::{KEYS, RuleReport, measure_package};
+use ocw_render::road_rules::{RuleReport, measure_package};
 use ocw_world::graph::RoadClass;
 use ocw_world::obstacles::{LineObstacle, ObstacleKind, Obstacles, TileObstacles};
 use ocw_world::package::{RoadStrip, Tile, TileKey};
@@ -162,9 +162,35 @@ fn kerbs_and_sidewalks_of_one_road_on_another() {
     );
     b.dress.sidewalk_m = [2.0, 2.0];
     let r = measure_package(&package((47.0, 9.0), vec![a, b]), None, &[]);
-    assert!(count(&r, "kerb.on_road") >= 1, "{:?}", r.counts());
+    if ocw_world::road_dress::KERBS_ENABLED {
+        assert!(count(&r, "kerb.on_road") >= 1, "{:?}", r.counts());
+    }
     assert!(count(&r, "sidewalk.on_road") >= 1, "{:?}", r.counts());
     assert!(count(&r, "road.overlap") >= 1, "{:?}", r.counts());
+}
+
+/// Kerbs are off until W2d (spec 4.8.10, decision 2026-12-17): the road
+/// rules report no kerb class – no `kerb.on_road`, `kerb.end` or
+/// `island.open` finding and none of them in the counts – also for roads
+/// with sidewalks (whose kerbs older worlds stored) crossing each other.
+#[test]
+fn kerbs_off_no_kerb_classes_reported() {
+    assert!(!ocw_world::road_dress::KERBS_ENABLED);
+    let mut a = main_road();
+    a.dress.sidewalk_m = [2.0, 2.0];
+    a.dress.kerb_m = 0.12;
+    let mut b = strip(
+        vec![[300.0, 0.0, 400.0], [300.0, 0.0, 600.0]],
+        6.0,
+        RoadClass::Residential,
+    );
+    b.dress.sidewalk_m = [2.0, 2.0];
+    b.dress.kerb_m = 0.12;
+    let r = measure_package(&package((47.0, 9.0), vec![a, b]), None, &[]);
+    for k in ocw_render::road_rules::KERB_KEYS {
+        assert_eq!(count(&r, k), 0, "{k}: {:?}", r.findings);
+        assert!(r.counts().iter().all(|c| c.0 != k), "{k} reported");
+    }
 }
 
 /// Picture (4): half a zebra crossing – the crossing reaches past its
@@ -336,7 +362,7 @@ fn a_road_stopping_short_of_the_zone_border() {
 
 #[test]
 fn every_key_is_a_findings_class() {
-    for k in KEYS {
+    for k in ocw_render::road_rules::reported_keys() {
         let r = measure_package(&package((47.0, 9.0), vec![]), None, &[]);
         assert!(r.counts().iter().any(|c| c.0 == k));
     }

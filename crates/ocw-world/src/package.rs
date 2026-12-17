@@ -3466,6 +3466,7 @@ mod tests {
     /// went through the kerbs; the sidewalk's drawn height is known – on
     /// the sidewalk only, raised by the kerb, tapering into junctions.
     #[test]
+    #[ignore = "kerbs off until W2d (spec 4.8.10)"]
     fn the_sidewalk_height_is_the_kerb_above_the_road() {
         let mut p = package();
         let tile = p.tiles.get_mut(&TileKey { x: 0, z: 0 }).unwrap();
