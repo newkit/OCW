@@ -131,7 +131,7 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// "11 000 km2, 2.0 GB, cached - riding".
+/// "11000 km2, 2.0 GB, cached - riding".
 pub fn value(s: &StreamedWorlds, w: &ListedWorld) -> String {
     let mut v = w.summary();
     if s.is_cached(w) {
@@ -248,7 +248,7 @@ mod tests {
         let r = rows(&s);
         assert_eq!(r.len(), 2);
         assert_eq!(r[0].label, "Black Forest (north, Karlsruhe)");
-        assert_eq!(r[0].value.as_deref(), Some("11 000 km2, 2.0 GB, cached"));
+        assert_eq!(r[0].value.as_deref(), Some("11000 km2, 2.0 GB, cached"));
         assert_eq!(
             r[0].confirm,
             Some(Activate::Ask(format!(

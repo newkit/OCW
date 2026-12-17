@@ -65,7 +65,7 @@ pub struct ListedWorld {
 }
 
 impl ListedWorld {
-    /// "about 10 800 km2, 2.0 GB" (what the menu row shows beside the
+    /// "11000 km2, 2.0 GB" (what the menu row shows beside the
     /// title; the cached / riding state is added by the menu).
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
@@ -88,7 +88,8 @@ impl ListedWorld {
     }
 }
 
-/// "10 800" (two significant figures above 1000, else whole km²).
+/// "11000" (two significant figures above 1000, else whole km²; no
+/// thousands separator, so the menu never breaks the number).
 fn round_area(a: f64) -> String {
     let v = if a >= 1000.0 {
         let mag = 10f64.powi(a.log10().floor() as i32 - 1);
@@ -96,16 +97,7 @@ fn round_area(a: f64) -> String {
     } else {
         a.round()
     };
-    let digits = format!("{v:.0}");
-    // Thin groups of three ("10 800").
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(' ');
-        }
-        out.push(c);
-    }
-    out
+    format!("{v:.0}")
 }
 
 /// "540 MB", "2.0 GB".
@@ -650,7 +642,7 @@ mod tests {
             ),
             "https://ocw-test.newk.it:44433/worlds/catalogue.json"
         );
-        assert_eq!(round_area(10752.0), "11 000");
+        assert_eq!(round_area(10752.0), "11000");
         assert_eq!(round_area(512.4), "512");
     }
 }
