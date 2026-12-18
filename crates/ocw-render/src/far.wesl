@@ -105,17 +105,19 @@ fn fragment(
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let wp = in.world_position.xyz;
     let footprint = length(fwidth(wp.xz));
+    // The patterns in the session's metres (spec 4.7.5 E3 part 2).
+    let pw = terrain_shadow::pattern_xz(wp.xz);
     let trees = clamp(in.uv.x, 0.0, 1.0);
     let alpine = clamp(in.uv.y, 0.0, 1.0);
     var c = pbr_input.material.base_color.rgb;
 
     // Crowns (8 m) with the shade between them, in stands of 60 – 150 m.
-    let crowns = detail(wp.xz + vec2<f32>(17.0, 3.0), 8.0, footprint);
-    let stands = detail(wp.xz, 90.0, footprint) * 0.6 + detail(wp.xz + vec2<f32>(400.0, 0.0), 230.0, footprint) * 0.4;
+    let crowns = detail(pw + vec2<f32>(17.0, 3.0), 8.0, footprint);
+    let stands = detail(pw, 90.0, footprint) * 0.6 + detail(pw + vec2<f32>(400.0, 0.0), 230.0, footprint) * 0.4;
     let canopy = 1.0 + trees * (far.params.x * (crowns - 0.5) * 2.0 + far.params.y * (stands - 0.5) * 2.0);
     // The alpine ground: pale stones and dark outcrops at 15 and 70 m.
-    let stones = detail(wp.xz + vec2<f32>(-91.0, 37.0), 15.0, footprint) * 0.5
-        + detail(wp.xz + vec2<f32>(5.0, -230.0), 70.0, footprint) * 0.5;
+    let stones = detail(pw + vec2<f32>(-91.0, 37.0), 15.0, footprint) * 0.5
+        + detail(pw + vec2<f32>(5.0, -230.0), 70.0, footprint) * 0.5;
     let rock = 1.0 + alpine * (1.0 - trees) * far.params.z * (stones - 0.5) * 2.0;
     c = c * canopy * rock;
     // Looking into a low sun a forest shows the shaded sides of its crowns

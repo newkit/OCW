@@ -115,11 +115,21 @@ fn frame_inputs(world: &mut World) -> Option<(UfoFrame<'static>, u64, BuildGroun
     let in_event = in_event(world);
     let (eye, forward) = eye(world)?;
     let (key, origin, ground) = world_ground(world)?;
+    // The sightings are made in the session's metres (the home
+    // package's), the camera and the view are in the drawn ones (spec
+    // 4.7.5 E3 part 2).
+    let back = world
+        .get_resource::<ocw_render::drawn::DrawnFrame>()
+        .map_or(ocw_world::world_set::Frame::IDENTITY, |d| d.to_session());
+    let (eye, forward) = (back.apply3(eye), back.turn(forward));
     let view = world.get_resource::<RideView>()?;
     let clock_ms = view.sky.as_ref().map(|s| s.sky.instant);
-    let unicorn = view.flight.as_ref().map(|f| Unicorn {
-        pos: f.pos,
-        vel: [f.velocity[0], f.speed_mps * f.pitch.sin(), f.velocity[1]],
+    let unicorn = view.flight.as_ref().map(|f| {
+        let v = back.turn(f.velocity);
+        Unicorn {
+            pos: back.apply3(f.pos),
+            vel: [v[0], f.speed_mps * f.pitch.sin(), v[1]],
+        }
     });
     Some((
         UfoFrame {
@@ -158,7 +168,10 @@ fn update_ufos(world: &mut World) {
         weather: weather.as_ref(),
         ..f
     };
-    let ufo = world.resource_mut::<UfoState>().0.frame(&frame);
+    let mut ufo = world.resource_mut::<UfoState>().0.frame(&frame);
+    if let Some(d) = world.get_resource::<ocw_render::drawn::DrawnFrame>() {
+        d.map(&mut ufo);
+    }
     if let Some(mut v) = world.get_resource_mut::<RideView>() {
         v.ufo = ufo;
     }

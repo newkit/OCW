@@ -113,7 +113,28 @@ class NeverTest(unittest.TestCase):
                 a, why = decide(co(name, idle=idle))
                 self.assertEqual(a, "keep")
                 self.assertIn(what, why)
-            self.assertFalse(r.safe_op("target|OCW-" + name, "OCW"))
+            self.assertFalse(r.safe_op("checkout|OCW-" + name, "OCW"))
+
+    def test_a_warm_checkout_above_the_size_cap_loses_its_target(self):
+        # spec 11.2 *Warm checkouts stay small*: OCW_GC_WARM_MAX_GB (80):
+        # above it (and not busy) the target/ goes, never the checkout.
+        self.assertEqual(LIM["warm_max_gb"], 80 * GB)
+        for name in ("merge", "nightly", "trace"):
+            a, why = decide(co(name, gb=79))
+            self.assertEqual(a, "keep")
+            a, why = decide(co(name, gb=177))
+            self.assertEqual(a, "target")
+            self.assertIn("above the 80.0 GB cap", why)
+            self.assertEqual(decide(co(name, gb=177, busy=True))[0], "keep")
+            self.assertTrue(r.safe_op("target|OCW-" + name, "OCW"))
+            self.assertFalse(r.safe_op("checkout|OCW-" + name, "OCW"))
+        lim = r.limits({"OCW_GC_WARM_MAX_GB": "200"})
+        self.assertEqual(decide(co("merge", gb=177), lim=lim)[0], "keep")
+        self.assertEqual(decide(co("HEAD", gb=177))[0], "keep")
+        p = r.plan({"now": NOW, "checkouts": [co("merge", gb=177)], "strays": [], "temps": [], "relouts": [],
+                    "disk": {"free": 10 ** 12, "total": 10 ** 12}}, FACTS, LIM)
+        it = p["items"][0]
+        self.assertEqual((it["op"], it["delete"], it["bytes"]), ("target|OCW-merge", True, 177 * GB))
 
     def test_the_warm_merge_checkout_is_never_cleaned(self):
         # OCW-merge (remote.sh OCW_REMOTE_MERGE=1, spec 11.2 *Faster merges*):
@@ -404,11 +425,11 @@ class LowDiskTest(unittest.TestCase):
 class SafetyTest(unittest.TestCase):
     def test_ops(self):
         ok = ["target|OCW-merge-hud", "checkout|OCW-worktree-agent-a1", "stray|OCW-HEAD/target.ocw-gc.5",
-              "stray|OCW/target.ocw-janitor.5", "stray|OCW-merge-x.ocw-gc.44", "temp|ocw-chromium-ab_1",
+              "stray|OCW/target.ocw-janitor.5", "stray|OCW-merge-x.ocw-gc.44", "target|OCW-merge", "target|OCW-nightly", "temp|ocw-chromium-ab_1",
               "relout|ocw-release-0.2.1"]
         for op in ok:
             self.assertTrue(r.safe_op(op, "OCW"), op)
-        bad = ["target|OCW", "checkout|OCW", "target|OCW-HEAD", "checkout|OCW-HEAD", "target|OCW-merge",
+        bad = ["target|OCW", "checkout|OCW", "target|OCW-HEAD", "checkout|OCW-HEAD", "checkout|OCW-nightly",
                "checkout|OCW-merge", "target|other", "target|OCW-a/target",
                "checkout|OCW-a/..", "target|../OCW-a", "target|OCW-a b", "target|OCW-a;rm", "stray|OCW-a/target",
                "stray|OCW-a/data.ocw-gc.1", "stray|OCW.ocw-gc.1", "stray|OCW-a", "temp|ocw", "temp|ocw-tasks",
@@ -425,7 +446,7 @@ class SafetyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.windows_delete("B:\\src\\OCW", ["target|OCW-HEAD"])
         with self.assertRaises(ValueError):
-            r.windows_delete("B:\\src\\OCW", ["target|OCW-merge"])
+            r.windows_delete("B:\\src\\OCW", ["checkout|OCW-merge"])
 
     def test_branch_cleanup_refuses_main_and_head(self):
         self.assertEqual(r.branch_item("OCW", "merge/hud")["op"], "target|OCW-merge-hud")
@@ -683,7 +704,7 @@ class PosixRunTest(unittest.TestCase):
                       "target OCW\ncheckout OCW\ntarget OCW-HEAD\ncheckout OCW-HEAD\ntarget not-ours\n"
                       "checkout ../src/OCW-merge-hud\nstray OCW-merge-hud/crates\ntemp ocw-tasks-other\n"
                       "relout ocw-release-0.2.7-worlds/..\nrm OCW-merge-hud\ntarget OCW-merge-hud/../OCW\n"
-                      "target OCW-ART\ncheckout OCW-ART\ntarget OCW-merge\ncheckout OCW-merge\n")
+                      "target OCW-ART\ncheckout OCW-ART\ncheckout OCW-merge\ncheckout OCW-trace\n")
         res = [l.split()[0] for l in out.splitlines() if l.startswith("@@") and l != "@@end"]
         self.assertEqual(res, ["@@refused"] * 15)
         self.assertTrue((self.repo.parent / "OCW-merge" / "target" / "x").is_file())

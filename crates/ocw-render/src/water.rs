@@ -137,7 +137,11 @@ fn follow_wind(
     let Some(w) = view.weather.as_ref() else {
         return;
     };
-    let want = wind_params(w.wind_mps, w.state.wind_from_deg);
+    // The true bearing in the drawn grid (spec 4.7.5 E3 part 2).
+    let want = wind_params(
+        w.wind_mps,
+        w.state.wind_from_deg + view.grid_north_deg as f32,
+    );
     let Some(m) = water.get(&materials.water) else {
         return;
     };

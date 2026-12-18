@@ -69,6 +69,21 @@ impl Default for TunnelCut {
 }
 
 impl TunnelCut {
+    /// The cut moved by a rigid frame (spec 4.7.5 E3 part 2).
+    pub fn moved(&self, f: &ocw_world::world_set::Frame) -> Self {
+        let mut out = self.clone();
+        let n = (self.shape.x as usize).min(MAX_CUT_PIECES);
+        for i in 0..n {
+            let c = self.pieces[2 * i];
+            let q = f.apply([f64::from(c.x), f64::from(c.z)]);
+            out.pieces[2 * i] = Vec4::new(q[0] as f32, c.y, q[1] as f32, c.w);
+            let d = self.pieces[2 * i + 1];
+            let t = f.turn([f64::from(d.x), f64::from(d.y)]);
+            out.pieces[2 * i + 1] = Vec4::new(t[0] as f32, t[1] as f32, d.z, d.w);
+        }
+        out
+    }
+
     /// The uniform for `pieces` (at most [`MAX_CUT_PIECES`]).
     pub fn new(pieces: &[CutPiece]) -> Self {
         let mut packed = [Vec4::ZERO; 2 * MAX_CUT_PIECES];
