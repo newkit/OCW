@@ -124,6 +124,53 @@ pub struct RiderReport {
     pub ridden_before_restart_m: f64,
     #[serde(default)]
     pub others_restarted: Vec<String>,
+    /// A ride on a streamed world's road network (spec 2.2.1): the own
+    /// path's updates from the server, its resets, those naming a road
+    /// outside the blocks the bot holds (or not buildable) and the last
+    /// such error; the junctions met and the exits chosen off the default
+    /// (sent as turn intents).
+    #[serde(default)]
+    pub free_ride: bool,
+    #[serde(default)]
+    pub path_updates: u64,
+    #[serde(default)]
+    pub path_resets: u64,
+    #[serde(default)]
+    pub path_errors: u64,
+    #[serde(default)]
+    pub last_path_error: Option<String>,
+    #[serde(default)]
+    pub junctions: u64,
+    #[serde(default)]
+    pub turns_chosen: u64,
+    /// Reconciliations that moved the own rider by more than
+    /// [`crate::rider::JUMP_M`] after the warm-up (a visible jump).
+    #[serde(default)]
+    pub position_jumps: u64,
+    /// What the link carried (application messages and their bytes).
+    #[serde(default)]
+    pub rx_bytes: u64,
+    #[serde(default)]
+    pub tx_bytes: u64,
+    #[serde(default)]
+    pub rx_messages: u64,
+    #[serde(default)]
+    pub tx_messages: u64,
+}
+
+/// What a bot process cost on its machine (the load test plans the
+/// riders per machine with it): resident memory now and at most, CPU time
+/// (user + system) and its share of one core over the run, and per rider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProcessCost {
+    pub rss_mb: f64,
+    pub peak_rss_mb: f64,
+    pub cpu_s: f64,
+    /// CPU seconds per second of the run (1.0 = one core busy).
+    pub cpu_cores: f64,
+    pub riders: u32,
+    pub rss_mb_per_rider: f64,
+    pub cpu_cores_per_rider: f64,
 }
 
 impl RiderReport {
@@ -142,6 +189,22 @@ impl RiderReport {
 /// the session's start place, in a free formation place.
 pub const RESTART_AT_START_M: f64 = 30.0;
 
+impl ProcessCost {
+    /// `12.3 MB RSS (peak 14.0), 0.21 cores for 20 riders: 0.62 MB / 0.011 cores per rider`.
+    pub fn line(&self) -> String {
+        format!(
+            "{:.1} MB RSS (peak {:.1}), {:.3} cores ({:.1} s CPU) for {} riders: {:.2} MB / {:.4} cores per rider",
+            self.rss_mb,
+            self.peak_rss_mb,
+            self.cpu_cores,
+            self.cpu_s,
+            self.riders,
+            self.rss_mb_per_rider,
+            self.cpu_cores_per_rider
+        )
+    }
+}
+
 /// One bot process (`ocw-bot`): its riders on one machine.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BotReport {
@@ -155,6 +218,13 @@ pub struct BotReport {
     #[serde(default)]
     pub suspended_s: f64,
     pub riders: Vec<RiderReport>,
+    /// The process's memory and CPU (absent where it cannot be measured
+    /// and from older bots).
+    #[serde(default)]
+    pub cost: Option<ProcessCost>,
+    /// The streamed world the riders rode (absent for a route).
+    #[serde(default)]
+    pub world: Option<crate::world::WorldStats>,
 }
 
 impl BotReport {
@@ -199,6 +269,11 @@ pub struct Expect {
     pub max_mean_tick_share: f64,
     /// The session has road traffic: every rider must get vehicles.
     pub traffic: bool,
+    /// The session rides a streamed world's road network (free ride): the
+    /// riders spread over the roads, so each must see another rider (not
+    /// every one); every rider's path must be readable, and the field
+    /// must have chosen exits at junctions.
+    pub road_network: bool,
 }
 
 impl Default for Expect {
@@ -216,6 +291,7 @@ impl Default for Expect {
             max_over_budget_share: 0.001,
             max_mean_tick_share: 0.25,
             traffic: false,
+            road_network: false,
         }
     }
 }
@@ -410,7 +486,21 @@ pub fn verdict(server: &ServerReport, bots: &[BotReport], expect: &Expect) -> Ve
             .iter()
             .filter(|n| !r.others_seen.contains(n))
             .collect();
-        if !unseen.is_empty() {
+        if expect.road_network {
+            if !others.is_empty() && r.others_seen.is_empty() {
+                problems.push("saw no other rider".to_owned());
+            }
+            if !r.free_ride {
+                problems.push("did not ride the road network".to_owned());
+            }
+            if r.path_errors > 0 {
+                problems.push(format!(
+                    "{} path updates not readable ({})",
+                    r.path_errors,
+                    r.last_path_error.as_deref().unwrap_or_default()
+                ));
+            }
+        } else if !unseen.is_empty() {
             problems.push(format!("did not see {unseen:?}"));
         }
         let still: Vec<&&String> = others
@@ -420,7 +510,7 @@ pub fn verdict(server: &ServerReport, bots: &[BotReport], expect: &Expect) -> Ve
         if !still.is_empty() {
             problems.push(format!("saw {still:?} standing still"));
         }
-        if (r.max_riders_seen as usize) < total {
+        if !expect.road_network && (r.max_riders_seen as usize) < total {
             problems.push(format!(
                 "at most {} of {total} riders in a snapshot",
                 r.max_riders_seen
@@ -484,6 +574,26 @@ pub fn verdict(server: &ServerReport, bots: &[BotReport], expect: &Expect) -> Ve
                 format!("{}; {detail}", problems.join("; "))
             },
         );
+    }
+    // The road network (free ride): the field met junctions and chose
+    // exits off the default (spec 2.2.1); the jumps the riders saw.
+    if expect.road_network {
+        let met: u64 = riders.iter().map(|(_, r)| r.junctions).sum();
+        let chosen: u64 = riders.iter().map(|(_, r)| r.turns_chosen).sum();
+        let jumps: u64 = riders.iter().map(|(_, r)| r.position_jumps).sum();
+        v.check(
+            "junctions ridden with exit choices",
+            met > 0 && chosen > 0,
+            format!(
+                "{met} junctions met, {chosen} exits chosen off the default, {jumps} position jumps"
+            ),
+        );
+    }
+    // What the bot processes cost (the load test's riders per machine).
+    for b in bots {
+        if let Some(c) = &b.cost {
+            v.check(format!("bot process [{}] cost", b.label), true, c.line());
+        }
     }
     // Restarts (spec 6.1 *Restart on a server*, `ocw-bot --restart-after`):
     // each asked-for restart put the rider back at the start, and the

@@ -3,13 +3,19 @@
 //! ```text
 //! ocw-bot --server HOST[:PORT] --server-cert SHA256 --riders 2 --seconds 120 \
 //!         [--route loop | --route-file F.route] [--follow NAME] [--label mac]
+//! ocw-bot --join-info https://HOST/join.json[?room=ID] --riders 25 --index 0 \
+//!         --name load-marge --seconds 600 --label marge
+//! ocw-bot --server HOST[:PORT] --server-cert SHA256 --world GRID_DIR[#ZONE] \
+//!         --near X,Z --riders 10 --allow-unsigned
 //! ocw-bot verdict --server-stats stats.json --processes 3 --riders-per-process 2 \
 //!         [--kiosk NAME] bot-a.log bot-b.log ...
 //! ocw-bot relay --listen 127.0.0.1:47900 --upstream 127.0.0.1:47800 --profile bad
 //! ocw-bot net-verdict --profile bad desktop=desktop-net.json browser=browser-net.json
 //! ```
 //!
-//! The first form connects `--riders` riders (one QUIC connection each),
+//! The first forms connect `--riders` riders (one QUIC connection each),
+//! on a route or – with a streamed world (`--world`, or the join info's
+//! grid version) – on the road network, riding through the junctions,
 //! rides until `--seconds` or the server's shutdown, prints progress, and
 //! ends with one `OCW-BOT-REPORT {json}` line. Exit code 0 if every rider
 //! joined and none lost its connection. The second form checks a whole
@@ -103,8 +109,39 @@ struct RideArgs {
     /// Development only: accept any certificate of a server on this machine.
     #[arg(long, conflicts_with = "server_cert")]
     insecure_dev: bool,
+    /// The server's join info (`https://HOST/join.json`, with `?room=ID`
+    /// for a room): its link, certificate, room and streamed world (the
+    /// grid version's root on the same site, the riders' start). Instead
+    /// of --server / --server-cert. Anonymous; no room is created.
+    #[arg(long, value_name = "URL", conflicts_with_all = ["server", "server_cert"])]
+    join_info: Option<String>,
+    /// A streamed world's grid version on this computer (`DIR[#ZONE]`, its
+    /// `root.json` / `grid.json`) or on a files site (`https://…/root.json#ZONE`):
+    /// the riders ride its road network (free ride / a route on the graph).
+    /// Default with --join-info: the join info's grid version.
+    #[arg(long, value_name = "GRID")]
+    world: Option<String>,
+    /// Where the world's graph blocks are loaded first (package metres
+    /// X,Z: the server's start; default the join info's `world_start`,
+    /// else the middle of the zone).
+    #[arg(long, value_name = "X,Z", value_parser = parse_xz)]
+    near: Option<[f64; 2]>,
+    /// Accept an unsigned grid on this computer (local test worlds).
+    #[arg(long)]
+    allow_unsigned: bool,
+    /// Trust the development root key (test grids signed with it).
+    #[arg(long)]
+    trust_dev_root: bool,
+    /// Where a world from a files site is cached (default: a folder of
+    /// this process under the temp directory, removed at the end).
+    #[arg(long, value_name = "DIR")]
+    world_cache: Option<PathBuf>,
+    /// The seed of the riders' exit choices at junctions (with the
+    /// rider's index): the same seed rides the same way.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
     /// Riders in this process (one connection each).
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=50))]
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=200))]
     riders: u32,
     /// Ride this long (s); 0 = until the server shuts down.
     #[arg(long, default_value_t = 60.0)]
@@ -113,8 +150,16 @@ struct RideArgs {
     #[arg(long, default_value = std::env::consts::OS)]
     label: String,
     /// Rider names are PREFIX-1, PREFIX-2, … (default: the label).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "name")]
     name_prefix: Option<String>,
+    /// Rider names for the load test: PREFIX-NNN with the rider's number
+    /// across all processes (--index + 1 …, zero-padded: load-marge-017).
+    #[arg(long, value_name = "PREFIX")]
+    name: Option<String>,
+    /// A progress line per rider every this many seconds (bytes, snapshot
+    /// intervals, position jumps); 0: none.
+    #[arg(long, default_value_t = 5.0)]
+    log_every: f64,
     /// Index of the first rider across all bot processes (gaps, looks).
     #[arg(long, default_value_t = 0)]
     index: u32,
@@ -179,6 +224,11 @@ struct VerdictArgs {
     /// get road vehicles near it.
     #[arg(long)]
     traffic: bool,
+    /// The session rides a streamed world's road network (free ride):
+    /// each rider must see another (not every one), read every path, and
+    /// the field must choose exits at junctions.
+    #[arg(long)]
+    road_network: bool,
     /// Output of each bot process (with its OCW-BOT-REPORT line).
     outputs: Vec<PathBuf>,
 }
@@ -303,6 +353,20 @@ fn run_net_verdict(a: &NetVerdictArgs) -> i32 {
     i32::from(!ok)
 }
 
+/// `X,Z` in package metres.
+fn parse_xz(v: &str) -> Result<[f64; 2], String> {
+    let (x, z) = v.split_once(',').ok_or("X,Z")?;
+    let p = [
+        x.trim().parse::<f64>().map_err(|e| e.to_string())?,
+        z.trim().parse::<f64>().map_err(|e| e.to_string())?,
+    ];
+    if p.iter().all(|c| c.is_finite()) {
+        Ok(p)
+    } else {
+        Err("not a place".into())
+    }
+}
+
 fn fail(msg: impl std::fmt::Display) -> ! {
     eprintln!("ocw-bot: {msg}");
     std::process::exit(2);
@@ -334,7 +398,26 @@ struct Link {
 }
 
 fn ride(args: &RideArgs) -> i32 {
-    let spec = ocw_bot::server_or_why(args.server.as_deref()).unwrap_or_else(|why| fail(why));
+    let joined = args.join_info.as_deref().map(|url| {
+        let j = ocw_bot::join::fetch(url).unwrap_or_else(|e| fail(e));
+        tracing::info!(
+            world = j.grid_root.as_deref().unwrap_or("(none)"),
+            room = j.room.as_deref().unwrap_or("main"),
+            "join info read"
+        );
+        j
+    });
+    let server_spec = joined.as_ref().map(|j| j.server.clone());
+    let cert = joined
+        .as_ref()
+        .and_then(|j| j.cert.clone())
+        .or_else(|| args.server_cert.clone());
+    let room = args
+        .room
+        .clone()
+        .or_else(|| joined.as_ref().and_then(|j| j.room.clone()));
+    let spec = ocw_bot::server_or_why(server_spec.as_deref().or(args.server.as_deref()))
+        .unwrap_or_else(|why| fail(why));
     // https://…: the WebTransport endpoint (spec §14 Phase 10 B3).
     let web = spec.starts_with("https://");
     let (addr, server_name) = if web {
@@ -344,13 +427,56 @@ fn ride(args: &RideArgs) -> i32 {
     } else {
         ocw_server::net::resolve(spec).unwrap_or_else(|e| fail(e))
     };
-    let trust = ServerTrust::for_server(addr, args.server_cert.as_deref(), args.insecure_dev)
+    let trust = ServerTrust::for_server(addr, cert.as_deref(), args.insecure_dev)
         .unwrap_or_else(|e| fail(e));
     let (route, route_sha256) = load_route(args);
     let prefix = args
         .name_prefix
         .clone()
         .unwrap_or_else(|| args.label.clone());
+    // A streamed world (spec 4.7.4): its road network, one per process.
+    let world_spec = args
+        .world
+        .clone()
+        .or_else(|| joined.as_ref().and_then(|j| j.grid_root.clone()));
+    let mut cache_dir_made = None;
+    let mut world = world_spec.map(|w| {
+        let source = if w.starts_with("https://") || w.starts_with("http://") {
+            let dir = args.world_cache.clone().unwrap_or_else(|| {
+                let d = std::env::temp_dir().join(format!("ocw-bot-{}", std::process::id()));
+                cache_dir_made = Some(d.clone());
+                d
+            });
+            ocw_bot::world::WorldSource::Http {
+                root_url: w.clone(),
+                extra_hosts: joined
+                    .as_ref()
+                    .and_then(|j| j.host.clone())
+                    .into_iter()
+                    .collect(),
+                cache_dir: dir,
+                trust_dev_root: args.trust_dev_root,
+            }
+        } else {
+            ocw_bot::world::WorldSource::Local {
+                spec: w.clone(),
+                allow_unsigned: args.allow_unsigned,
+            }
+        };
+        let near = args.near.or_else(|| joined.as_ref().and_then(|j| j.start));
+        let world = ocw_bot::world::BotWorld::open(&source, near)
+            .unwrap_or_else(|e| fail(format!("world {w}: {e}")));
+        let st = world.stats();
+        tracing::info!(
+            world = %st.name,
+            blocks = format!("{} of {}", st.blocks, st.zone_blocks),
+            edges = st.edges,
+            open_ms = format!("{:.0}", st.open_ms),
+            "streamed world opened lean"
+        );
+        world
+    });
+    let mut meter = ocw_bot::cost::CostMeter::new();
     tracing::info!(
         route = route.id(),
         length_km = format!("{:.2}", route.length() / 1000.0),
@@ -366,8 +492,12 @@ fn ride(args: &RideArgs) -> i32 {
         .map(|i| {
             let k = args.index + i;
             let (bike, look) = ocw_server::bot_bike(k);
+            let name = match &args.name {
+                Some(p) => ocw_bot::padded_name(p, k),
+                None => ocw_bot::rider_name(&prefix, i),
+            };
             let config = RiderConfig {
-                name: ocw_bot::rider_name(&prefix, i),
+                name,
                 weight_kg: args.weight,
                 bike,
                 look,
@@ -378,14 +508,25 @@ fn ride(args: &RideArgs) -> i32 {
                 },
                 restart_after_s: args.restart_after,
             };
-            let rider = BotRider::new(config, route.clone()).with_room(args.room.clone());
+            let rider = match &world {
+                Some(w) => BotRider::free_ride(
+                    config,
+                    w.network().clone(),
+                    args.seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(k),
+                ),
+                None => BotRider::new(config, route.clone()),
+            }
+            .with_room(room.clone());
             let net = if web {
                 NetClient::connect_web(spec, &trust, ClientOptions::default())
             } else {
                 NetClient::connect(addr, &server_name, &trust, ClientOptions::default())
             }
             .unwrap_or_else(|e| fail(e));
-            net.send(rider.hello());
+            let mut rider = rider;
+            let hello = rider.hello();
+            rider.count_tx(hello.len());
+            net.send(hello);
             if args.voice_nearby {
                 net.send(ocw_protocol::encode(&ocw_protocol::client_message(
                     ocw_protocol::v1::client_message::Msg::VoiceAudience(
@@ -404,15 +545,39 @@ fn ride(args: &RideArgs) -> i32 {
         .collect();
     let tick = Duration::from_secs_f64(SIM_DT);
     let mut next = Instant::now();
-    let mut next_log = 10.0;
+    let mut next_log = if args.log_every > 0.0 {
+        args.log_every
+    } else {
+        f64::INFINITY
+    };
+    let mut next_world = 0.0;
     loop {
         let now = start.elapsed().as_secs_f64();
+        // The world's graph blocks around the riders (spec 4.7.5 E2).
+        if let Some(w) = &mut world
+            && now >= next_world
+        {
+            next_world = now + 0.5;
+            let places: Vec<[f64; 2]> = links.iter().filter_map(|l| l.rider.place()).collect();
+            let in_use = links.iter().flat_map(|l| l.rider.edges_in_use()).collect();
+            if let Some(net) = w.update(now, &places, in_use) {
+                for l in &mut links {
+                    if !l.rider.grow_network(net.clone()) {
+                        tracing::warn!(
+                            rider = l.rider.name(),
+                            "a road of the path left the network"
+                        );
+                    }
+                }
+            }
+        }
         for l in &mut links {
             let Some(net) = &l.net else { continue };
             let received = net.receive();
             if !received.is_empty() {
                 let unix_ms = wall_ms();
                 for m in received {
+                    l.rider.count_rx(m.len());
                     l.rider.observe_timing(&m, now, unix_ms);
                     l.rider.on_message(&m, now);
                 }
@@ -430,6 +595,7 @@ fn ride(args: &RideArgs) -> i32 {
                 );
             }
             for m in l.rider.tick(now) {
+                l.rider.count_tx(m.len());
                 net.send(m);
             }
             if l.rider.closed()
@@ -439,19 +605,45 @@ fn ride(args: &RideArgs) -> i32 {
             }
         }
         if now >= next_log {
-            next_log += 10.0;
+            next_log += args.log_every;
             for l in &links {
-                let r = l.rider.report();
+                let (r, t) = l.rider.live();
                 let s = l.rider.state();
+                let t = t.unwrap_or_default();
                 tracing::info!(
                     rider = l.rider.name(),
                     t = format!("{now:.0}s"),
                     distance_m = format!("{:.0}", s.distance),
                     speed_kmh = format!("{:.1}", s.speed * 3.6),
+                    rx_kb = format!("{:.1}", r.rx_bytes as f64 / 1024.0),
+                    tx_kb = format!("{:.1}", r.tx_bytes as f64 / 1024.0),
                     snapshots = r.snapshots,
+                    interval_ms = format!(
+                        "p50 {:.0} p95 {:.0} max {:.0}",
+                        t.interval_p50_ms, t.interval_p95_ms, t.interval_max_ms
+                    ),
+                    position_jumps = r.position_jumps,
+                    prediction_max_m = format!("{:.2}", r.prediction_error_max_m),
+                    junctions = r.junctions,
+                    turns = r.turns_chosen,
+                    // A lost link ends the rider (no reconnect).
+                    reconnects = 0,
                     riders_seen = r.max_riders_seen,
                     following = r.following,
                     "progress"
+                );
+            }
+            if let Some(c) = meter.cost(args.riders) {
+                tracing::info!(
+                    cost = c.line(),
+                    world = world.as_ref().map(|w| {
+                        let st = w.stats();
+                        format!(
+                            "{} of {} blocks, {} edges",
+                            st.blocks, st.zone_blocks, st.edges
+                        )
+                    }),
+                    "process"
                 );
             }
         }
@@ -475,15 +667,32 @@ fn ride(args: &RideArgs) -> i32 {
             net.close();
         }
     }
+    let riders: Vec<_> = links.iter().map(|l| l.rider.report()).collect();
+    let route_id = match &world {
+        // The server's course as its Welcome named it.
+        Some(_) => riders
+            .iter()
+            .find(|r| r.joined_at_s.is_some())
+            .map(|r| r.route_id.clone())
+            .unwrap_or_default(),
+        None => route.id().to_owned(),
+    };
+    let cost = meter.cost(args.riders);
     let report = BotReport {
         label: args.label.clone(),
         os: std::env::consts::OS.to_owned(),
-        route_id: route.id().to_owned(),
+        route_id,
         route_sha256,
         seconds: end,
         suspended_s,
-        riders: links.iter().map(|l| l.rider.report()).collect(),
+        riders,
+        cost,
+        world: world.as_ref().map(|w| w.stats()),
     };
+    drop(world);
+    if let Some(d) = cache_dir_made {
+        let _ = std::fs::remove_dir_all(d);
+    }
     let mut ok = true;
     let port = addr.port();
     if let Some(n) = ocw_bot::report::suspend_note(suspended_s) {
@@ -514,6 +723,22 @@ fn ride(args: &RideArgs) -> i32 {
         if let Some(t) = &r.timing {
             println!("     timing: {}", t.line());
         }
+        if r.free_ride {
+            println!(
+                "     road network: {} path updates ({} resets, {} unreadable), {} junctions, {} exits chosen, {} position jumps, rx {:.0} kB / tx {:.0} kB",
+                r.path_updates,
+                r.path_resets,
+                r.path_errors,
+                r.junctions,
+                r.turns_chosen,
+                r.position_jumps,
+                r.rx_bytes as f64 / 1024.0,
+                r.tx_bytes as f64 / 1024.0
+            );
+        }
+    }
+    if let Some(c) = &report.cost {
+        println!("cost: {}", c.line());
     }
     println!("{}", report.to_line());
     if let Some(path) = &args.report
@@ -554,6 +779,7 @@ fn run_verdict(args: &VerdictArgs) -> i32 {
         clients: args.clients.clone(),
         min_ridden_m: args.min_ridden_m,
         traffic: args.traffic,
+        road_network: args.road_network,
         ..Default::default()
     };
     let v = verdict(&server, &bots, &expect);
