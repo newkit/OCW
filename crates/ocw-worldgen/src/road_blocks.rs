@@ -1,7 +1,7 @@
 //! The block-local road graph (spec 4.7.5, stage E1): the road graph cut
-//! at the uniform 8 km block lines before its heights are solved, the
-//! border contracts the blocks' height solves meet at those lines, and
-//! the global check of the edges' ids.
+//! at the uniform 8 km block lines once its heights are solved, the
+//! border contracts the blocks meet at those lines, the block states a
+//! rebuild starts from, and the global check of the edges' ids.
 //!
 //! - **The cut** ([`cut_at_lines`]): every edge that crosses a block line
 //!   is cut there into pieces, each wholly in one block, with a **cut
@@ -13,17 +13,22 @@
 //!   road, whatever the build's box; a vertex of the graph that lies on a
 //!   line itself gets [`vertex_key`]. Pieces get ids of their own
 //!   ([`piece_id`]); the first piece keeps the edge's place in the list,
-//!   the others are appended, so [`Cut::remap`] moves anything placed on
-//!   the edge (snapped ends, height points) to its piece.
-//! - **The border contract** ([`Contract`]): what one block's solve fixes
-//!   for its neighbour at a shared vertex – the height and the grade of
-//!   the road leaving the block there. The neighbour's solve holds both as
-//!   equality rows (`surface_solve`, the block-local solve), relaxed to
-//!   [`RELAX_M`] where they cannot hold, else both blocks are solved
-//!   together. Contracts are kept per block in a text file
-//!   ([`ContractBook::write_block`], [`ContractBook::read_dir`]), keyed
-//!   by the vertex key and placed in absolute UTM millimetres, so a block
-//!   built months later from another box finds them.
+//!   the others are appended, so [`Cut::remap`] / [`Cut::split`] move
+//!   anything placed on the edge (bridge spans) to its piece.
+//! - **Solved uncut, cut after** (4.7.5 E1 Q3 (b)): the height solve runs
+//!   on the uncut graph, the cut planned on a copy before it
+//!   ([`plan_cut`]: the pieces, their blocks and signatures) and made on
+//!   the solved graph after it ([`cut_solved`]) – so the solve sees no
+//!   difference at a cut point and a build equals the region solved
+//!   without the lines.
+//! - **The border contract** ([`Contract`]): at every vertex shared by two
+//!   blocks, the road's own height there and the grade of the road
+//!   leaving the block first in the waves ([`contracts_of`]). Contracts
+//!   are kept per block in a text file ([`ContractBook::write_blocks`],
+//!   [`ContractBook::read_dir`]), keyed by the vertex key and placed in
+//!   absolute UTM millimetres, so a block built months later from another
+//!   box finds them; a rebuild holds its clean neighbours' stored heights
+//!   ([`StateBook`]) where their roads reach into its solve.
 //! - **Edge ids** ([`check_ids`], W2 (a)): the 64-bit ids are checked
 //!   against a global index (one sorted table per 64 km square,
 //!   [`IdIndex`]); an id that another road holds is re-salted
@@ -40,9 +45,6 @@ use ocw_world::graph::{Edge, EdgeId, PROFILE_STEP_M, RoadGraph, VertexId, fnv1a}
 pub const BLOCK_KM: i32 = 8;
 /// The road block side (m).
 pub const BLOCK_M: f64 = BLOCK_KM as f64 * 1000.0;
-/// How far a border contract may give way before both blocks are solved
-/// together (m, 4.7.5 *The border contract*).
-pub const RELAX_M: f64 = 0.05;
 /// The flag bit of a border vertex key (W2: a cut vertex's key never
 /// equals an OSM node id).
 pub const KEY_FLAG: u64 = ocw_world::grid::keyed::KEY_FLAG;
@@ -541,47 +543,385 @@ pub enum Mode {
     /// block state or contract on disk) is solved **whole** as without
     /// blocks, and its border contracts and block states are written from
     /// that solution; a region built before is a **rebuild**: only its
-    /// dirty blocks ([`LocalReport::dirty`]) are solved, block-locally
-    /// against the contracts on disk, and every other block keeps its
-    /// stored heights.
+    /// dirty blocks ([`LocalReport::dirty`]) are solved, block by block
+    /// with their margins, the clean blocks' stored heights held where
+    /// they reach in, and every clean block keeps its stored heights.
     #[default]
     Auto,
-    /// Every block (or `only`) solved on its own (E1 part 1's mode: the
-    /// measurements, a block rebuilt by hand).
+    /// Every block (or `only`) solved block by block, each with a margin
+    /// of its neighbours' roads (the mode for regions too large for one
+    /// solve; the measurements; a block rebuilt by hand).
     Local,
+}
+
+/// The default margin of a block's solve in the block-by-block modes:
+/// the roads of the neighbouring blocks this far around the block are
+/// solved with it (free where not solved yet, held where solved), so the
+/// result near a line is the whole road's (m; 4.7.5 E1 Q3 (b)).
+pub const MARGIN_M: f64 = 1_000.0;
+
+/// One piece of the cut graph as the cut will make it (spec 4.7.5 E1
+/// Q3 (b): the solve runs on the uncut graph, the cut comes after it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlannedPiece {
+    /// The uncut edge (index) it is a piece of, where it starts along it
+    /// and how long it is (m).
+    pub edge: usize,
+    pub start_m: f64,
+    pub len_m: f64,
+    /// Its id ([`piece_id`]; an edge not cut keeps its own).
+    pub id: u64,
+    /// Its [`edge_signature`] (the cut graph's, with the reference
+    /// profile resampled for it).
+    pub sig: u64,
+    /// Its block (by its middle, as the stream blocks cut it).
+    pub block: BlockKey,
+    /// The number of its profile samples.
+    pub samples: usize,
+}
+
+/// What cutting a graph at the lines will give, found on a copy before
+/// the solve ([`plan_cut`]): the pieces in the cut graph's edge order,
+/// each uncut edge's pieces, and the vertices shared by two or more
+/// blocks with their keys.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CutPlan {
+    pub pieces: Vec<PlannedPiece>,
+    /// Per uncut edge: its pieces (indices into `pieces`) in order along it.
+    pub by_edge: Vec<Vec<usize>>,
+    /// The cut vertices (indices of the cut graph) and their keys.
+    pub keys: BTreeMap<u32, u64>,
+    /// The vertices of the cut graph in two or more blocks: key, blocks.
+    pub border: Vec<(u64, Vec<BlockKey>)>,
+    /// The edges the cut cuts.
+    pub edges_cut: usize,
+}
+
+/// The number of profile samples of a road `len` metres long (every
+/// [`PROFILE_STEP_M`], the last at the end).
+pub fn samples_of_len(len: f64) -> usize {
+    let mut n = 1;
+    let mut s = 0.0;
+    while s < len - 1e-9 {
+        n += 1;
+        s += PROFILE_STEP_M;
+    }
+    n
+}
+
+/// The cut of `g` at `lines`, found on a copy (spec 4.7.5 E1 Q3 (b)).
+pub fn plan_cut(g: &RoadGraph, lines: &Lines) -> CutPlan {
+    let mut c = g.clone();
+    let cut = cut_at_lines(&mut c, lines);
+    let n0 = g.edges.len();
+    let mut pieces: Vec<PlannedPiece> = Vec::with_capacity(c.edges.len());
+    let mut by_edge: Vec<Vec<usize>> = vec![Vec::new(); n0];
+    // The uncut edge and start of each piece of the cut graph.
+    let mut origin: Vec<(usize, f64)> = (0..c.edges.len()).map(|e| (e, 0.0)).collect();
+    for (&e, list) in &cut.pieces {
+        for &(i, start) in list {
+            origin[i] = (e, start);
+        }
+    }
+    for (i, edge) in c.edges.iter().enumerate() {
+        let len = edge.length_m();
+        let (e, start) = origin[i];
+        pieces.push(PlannedPiece {
+            edge: e,
+            start_m: start,
+            len_m: len,
+            id: edge.id.0,
+            sig: edge_signature(lines, edge),
+            block: lines.block_of(crate::surface_solve::point_along(&edge.points, len / 2.0)),
+            samples: edge.profile.len(),
+        });
+        by_edge[e].push(i);
+    }
+    for list in &mut by_edge {
+        list.sort_by(|&a, &b| pieces[a].start_m.total_cmp(&pieces[b].start_m));
+    }
+    let adj = c.adjacency();
+    let mut border = Vec::new();
+    for (v, es) in adj.iter().enumerate() {
+        let mut bs: Vec<BlockKey> = es.iter().map(|&e| pieces[e].block).collect();
+        bs.sort_unstable();
+        bs.dedup();
+        if bs.len() >= 2 {
+            let key = cut
+                .keys
+                .get(&(v as u32))
+                .copied()
+                .unwrap_or_else(|| vertex_key(lines, c.vertices[v]));
+            border.push((key, bs));
+        }
+    }
+    border.sort_unstable_by_key(|b| b.0);
+    CutPlan {
+        pieces,
+        by_edge,
+        keys: cut.keys.clone(),
+        border,
+        edges_cut: cut.edges_cut(),
+    }
+}
+
+impl CutPlan {
+    /// The blocks with roads.
+    pub fn blocks(&self) -> BTreeSet<BlockKey> {
+        self.pieces.iter().map(|p| p.block).collect()
+    }
+
+    /// Each piece's block (by the cut graph's edge index).
+    pub fn edge_blocks(&self) -> Vec<BlockKey> {
+        self.pieces.iter().map(|p| p.block).collect()
+    }
+
+    /// Each piece's signature (by the cut graph's edge index).
+    pub fn sigs(&self) -> Vec<u64> {
+        self.pieces.iter().map(|p| p.sig).collect()
+    }
 }
 
 /// What the block-local solve takes besides the graph (spec 4.7.5 E1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalInput {
     pub lines: Lines,
-    /// The cut vertices' keys ([`Cut::keys`]); other shared vertices are
-    /// keyed by [`vertex_key`].
-    pub keys: BTreeMap<u32, u64>,
+    /// The cut the solved graph gets ([`plan_cut`]).
+    pub cut: CutPlan,
     /// Contracts of blocks built before (published), read from disk.
     pub book: ContractBook,
-    /// Solve only these blocks (the others are left as they are and
-    /// count as built elsewhere); `None`: every block ([`Mode::Local`]).
+    /// Solve only these blocks (the others keep their stored heights
+    /// where there are some, and count as built elsewhere); `None`: every
+    /// block ([`Mode::Local`]).
     pub only: Option<BTreeSet<BlockKey>>,
     pub mode: Mode,
-    /// Each edge's [`edge_signature`] (by index of the cut graph; empty:
-    /// no dirty rule – every block is solved).
-    pub sigs: Vec<u64>,
     /// The block states of the build before ([`StateBook::read_dir`]).
     pub states: StateBook,
+    /// The margin of a block's solve in the block-by-block modes (m).
+    pub margin_m: f64,
 }
 
 impl LocalInput {
-    pub fn new(lines: Lines, cut: &Cut) -> Self {
+    /// The input for the uncut graph `g` (its cut planned).
+    pub fn new(lines: Lines, g: &RoadGraph) -> Self {
         Self {
             lines,
-            keys: cut.keys.clone(),
+            cut: plan_cut(g, &lines),
             book: ContractBook::default(),
             only: None,
             mode: Mode::Local,
-            sigs: Vec::new(),
             states: StateBook::default(),
+            margin_m: MARGIN_M,
         }
+    }
+}
+
+/// A piece's stored heights (m) in a clean block: its state there, with
+/// the same signature and as many samples.
+pub fn stored_heights(li: &LocalInput, p: &PlannedPiece) -> Option<Vec<f64>> {
+    let st = li.states.blocks.get(&p.block)?;
+    let (sig, hs) = st.edges.get(&p.id)?;
+    (*sig == p.sig && hs.len() == p.samples)
+        .then(|| hs.iter().map(|&h| h as f64 / 1000.0).collect())
+}
+
+/// The height of a profile sampled every [`PROFILE_STEP_M`] (the last
+/// sample at `len`) at `arc`, linearly between samples (as
+/// `Edge::height_at` reads it).
+pub fn profile_at(hs: &[f64], len: f64, arc: f64) -> f64 {
+    let n = hs.len();
+    if n == 1 {
+        return hs[0];
+    }
+    let d = arc.clamp(0.0, len);
+    let i = ((d / PROFILE_STEP_M).floor() as usize).min(n - 2);
+    let a0 = i as f64 * PROFILE_STEP_M;
+    let a1 = if i + 2 == n { len } else { a0 + PROFILE_STEP_M };
+    let t = if a1 > a0 {
+        ((d - a0) / (a1 - a0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    hs[i] + (hs[i + 1] - hs[i]) * t
+}
+
+/// After the solve (spec 4.7.5 E1 Q3 (b)): `g`, solved whole, cut at the
+/// lines as planned – every piece takes the solved road's heights (to the
+/// millimetre); the pieces of the blocks this run did not solve
+/// (`report.written` leaves them out: a rebuild's clean blocks, the other
+/// blocks of `--only-blocks`) get their stored heights back byte for
+/// byte, and a cut vertex beside one keeps its height; the contracts of
+/// every border vertex are set from the cut graph, by the block first in
+/// the waves (2 · row + column) – the road's own heights there. Fills the
+/// report's book, edge blocks, solved and restored edges.
+pub fn cut_solved(g: &mut RoadGraph, li: &LocalInput, report: &mut LocalReport) -> Cut {
+    let lines = &li.lines;
+    let cut = cut_at_lines(g, lines);
+    assert_eq!(
+        g.edges.len(),
+        li.cut.pieces.len(),
+        "the cut after the solve differs from the planned cut"
+    );
+    for (edge, p) in g.edges.iter_mut().zip(&li.cut.pieces) {
+        assert_eq!(
+            edge.id.0, p.id,
+            "the cut after the solve differs from the planned cut"
+        );
+        for h in edge.profile.iter_mut() {
+            *h = (*h * 1000.0).round() / 1000.0;
+        }
+    }
+    report.edge_blocks = li.cut.edge_blocks();
+    report.solved_edges = (0..g.edges.len())
+        .filter(|&e| report.written.contains(&li.cut.pieces[e].block))
+        .collect();
+    // The pieces of the blocks not solved in this run: their stored heights.
+    let mut restored = vec![false; g.edges.len()];
+    for (e, p) in li.cut.pieces.iter().enumerate() {
+        if report.written.contains(&p.block) {
+            continue;
+        }
+        if let Some(hs) = stored_heights(li, p) {
+            g.edges[e].profile = hs;
+            restored[e] = true;
+            report.restored_edges += 1;
+        }
+    }
+    // A vertex beside a restored piece keeps the restored height (its
+    // solved value differs by the interpolation at most: millimetres).
+    let adj = g.adjacency();
+    for (v, es) in adj.iter().enumerate() {
+        let Some(&r) = es.iter().find(|&&e| restored[e]) else {
+            continue;
+        };
+        let end = |g: &RoadGraph, e: usize| g.edges[e].from.0 as usize == v;
+        let h = if end(g, r) {
+            g.edges[r].profile[0]
+        } else {
+            *g.edges[r].profile.last().expect("profile")
+        };
+        for &e in es {
+            if restored[e] {
+                continue;
+            }
+            let from = end(g, e);
+            let p = &mut g.edges[e].profile;
+            if from {
+                p[0] = h;
+            } else if let Some(x) = p.last_mut() {
+                *x = h;
+            }
+        }
+    }
+    report.book = contracts_of(g, li);
+    cut
+}
+
+/// The contracts of every vertex of the cut graph `g` shared by two or
+/// more blocks: its height and the grade of the setter's one road there.
+pub fn contracts_of(g: &RoadGraph, li: &LocalInput) -> ContractBook {
+    let lines = &li.lines;
+    let blocks = li.cut.edge_blocks();
+    let wave = |k: &BlockKey| (2 * k.0 + k.1, *k);
+    let adj = g.adjacency();
+    let mut book = ContractBook::default();
+    for (v, es) in adj.iter().enumerate() {
+        let mut bs: Vec<BlockKey> = es.iter().map(|&e| blocks[e]).collect();
+        bs.sort_unstable();
+        bs.dedup();
+        if bs.len() < 2 {
+            continue;
+        }
+        let Some(&setter) = bs.iter().min_by_key(|k| wave(k)) else {
+            continue;
+        };
+        let at_end = |e: usize| {
+            let edge = &g.edges[e];
+            if edge.from.0 as usize == v {
+                edge.profile.first().copied()
+            } else {
+                edge.profile.last().copied()
+            }
+        };
+        let Some(height) = es.iter().find_map(|&e| at_end(e)) else {
+            continue;
+        };
+        // The setter's one road at the vertex: its first sample at least
+        // 2.5 m away (a piece's last interval may be millimetres long).
+        let mine: Vec<usize> = es
+            .iter()
+            .copied()
+            .filter(|&e| {
+                let edge = &g.edges[e];
+                blocks[e] == setter && edge.from != edge.to && edge.profile.len() >= 2
+            })
+            .collect();
+        let grade = match mine[..] {
+            [f] => {
+                let edge = &g.edges[f];
+                let (n, len) = (edge.profile.len(), edge.length_m());
+                let from = edge.from.0 as usize == v;
+                let arc = |i: usize| {
+                    if i + 1 == n {
+                        len
+                    } else {
+                        (i as f64 * PROFILE_STEP_M).min(len)
+                    }
+                };
+                let d = |k: usize| if from { arc(k) } else { len - arc(n - 1 - k) };
+                let mut k = 1;
+                while k + 1 < n && d(k) < 2.5 {
+                    k += 1;
+                }
+                let i1 = if from { k } else { n - 1 - k };
+                let ds = d(k);
+                (ds > 1e-6).then(|| ((height - edge.profile[i1]) / ds * 1e6).round() / 1e6)
+            }
+            _ => None,
+        };
+        let key = li
+            .cut
+            .keys
+            .get(&(v as u32))
+            .copied()
+            .unwrap_or_else(|| vertex_key(lines, g.vertices[v]));
+        let at = lines.abs(g.vertices[v]);
+        book.by_key.insert(
+            key,
+            Contract {
+                key,
+                at: [mm(at[0]) as f64 / 1000.0, mm(at[1]) as f64 / 1000.0],
+                height,
+                grade,
+                set_by: setter,
+            },
+        );
+    }
+    book
+}
+
+impl Cut {
+    /// A stretch `from_m` – `to_m` of edge `e` (before the cut) on its
+    /// pieces: (piece, from, to) each.
+    pub fn split(
+        &self,
+        e: usize,
+        from_m: f64,
+        to_m: f64,
+        len_of: impl Fn(usize) -> f64,
+    ) -> Vec<(usize, f64, f64)> {
+        let Some(ps) = self.pieces.get(&e) else {
+            return vec![(e, from_m, to_m)];
+        };
+        let mut out = Vec::new();
+        for (k, &(i, s)) in ps.iter().enumerate() {
+            let end = ps.get(k + 1).map_or(s + len_of(i), |n| n.1);
+            let (a, b) = (from_m.max(s), to_m.min(end));
+            if b > a {
+                out.push((i, a - s, b - s));
+            }
+        }
+        out
     }
 }
 
@@ -758,35 +1098,30 @@ impl StateBook {
 /// report).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocalReport {
+    /// The blocks with roads.
     pub blocks: usize,
-    /// Vertices shared by two or more blocks.
+    /// Vertices of the cut graph shared by two or more blocks.
     pub border_vertices: usize,
-    /// Contracts held as equality rows: from blocks of this run, from disk.
-    pub pinned_run: usize,
-    pub pinned_disk: usize,
-    /// Contracts that could not hold exactly and were relaxed (≤
-    /// [`RELAX_M`]): key and the block that followed.
-    pub relaxed: Vec<(u64, BlockKey)>,
-    /// Pairs of blocks solved together because a contract failed even
-    /// relaxed.
-    pub joint: Vec<(BlockKey, BlockKey)>,
-    /// Contracts from disk that failed even relaxed: their neighbour has
-    /// to be rebuilt with this block (not in this run).
-    pub failed_disk: Vec<(u64, BlockKey)>,
-    /// The largest difference of a follower's own solution from its
-    /// contracts before the shared height is written (m), and of its
-    /// first grade (m over the first step).
-    pub height_residual_max_m: f64,
-    pub grade_residual_max_m: f64,
-    /// Junction surfaces spread over two blocks (left out of both solves:
-    /// their roads meet at the contracts).
+    /// Junction surfaces whose roads lie in two or more blocks (a rebuild
+    /// solves all of them, Q2 (a)).
     pub straddling_surfaces: usize,
+    /// The block solves of the block-by-block modes (none: solved whole).
+    pub block_solves: usize,
+    /// Nodes held at stored heights (a rebuild's clean blocks, the blocks
+    /// left out of `--only-blocks`): road samples and vertices.
+    pub held_nodes: usize,
+    /// Limits relaxed (by more than 2 cm) within 10 m of a seam where a
+    /// solved road meets a held one (stored heights): where a block solved
+    /// again could not meet its neighbours' kept roads within its limits –
+    /// the neighbour should be rebuilt with it.
+    pub border_relaxed: usize,
     /// Disk contracts whose road is gone (the neighbour needs a rebuild),
     /// and roads crossing to a block built elsewhere without a contract
     /// (new roads: the neighbour needs a rebuild).
     pub orphan_contracts: Vec<u64>,
     pub new_crossings: Vec<u64>,
-    /// The contracts this run set (to be written with its blocks).
+    /// The contracts of the cut graph (every border vertex; written with
+    /// the blocks that set them).
     pub book: ContractBook,
     /// The edges this run solved (indices of the cut graph).
     pub solved_edges: Vec<usize>,
@@ -803,8 +1138,8 @@ pub struct LocalReport {
     pub gone: Vec<BlockKey>,
     /// Edges that got their stored heights back (clean blocks).
     pub restored_edges: usize,
-    /// Each edge's block (the solve's assignment) and the blocks whose
-    /// contracts and states this run writes.
+    /// Each edge's block (of the cut graph) and the blocks whose contracts
+    /// and states this run writes.
     pub edge_blocks: Vec<BlockKey>,
     pub written: BTreeSet<BlockKey>,
 }
@@ -812,21 +1147,27 @@ pub struct LocalReport {
 impl LocalReport {
     pub fn summary(&self) -> String {
         format!(
-            "block-local solve: {} blocks of 8 km, {} border vertices; contracts held {} from this run, {} from disk; {} relaxed (≤ {RELAX_M} m), {} pairs solved jointly, {} disk contracts failed; residuals before the shared height: height {:.3} m, first step {:.3} m; {} junction surfaces across a block line; {} contracts without their road, {} new crossings; {} contracts set",
+            "block-local solve ({}): {} blocks of 8 km, {} border vertices, {} junction surfaces across a block line; {} block solves, {} nodes held at stored heights, {} limits relaxed at their seams; {} contracts without their road, {} new crossings; {} contracts",
+            self.mode,
             self.blocks,
             self.border_vertices,
-            self.pinned_run,
-            self.pinned_disk,
-            self.relaxed.len(),
-            self.joint.len(),
-            self.failed_disk.len(),
-            self.height_residual_max_m,
-            self.grade_residual_max_m,
             self.straddling_surfaces,
+            self.block_solves,
+            self.held_nodes,
+            self.border_relaxed,
             self.orphan_contracts.len(),
             self.new_crossings.len(),
             self.book.by_key.len(),
         )
+    }
+
+    /// The contracts set by the blocks this run writes.
+    pub fn contracts_written(&self) -> usize {
+        self.book
+            .by_key
+            .values()
+            .filter(|c| self.written.contains(&c.set_by))
+            .count()
     }
 }
 

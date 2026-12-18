@@ -64,62 +64,142 @@ fn opts(threads: usize) -> Options {
     }
 }
 
-fn solve_local(g: &mut RoadGraph, li: &LocalInput, threads: usize) -> ss::Stats {
-    solve_local_with(g, li, opts(threads))
+/// The reference: `g` solved whole, uncut, without blocks (as `roads`
+/// without `--block-km`).
+fn whole(g0: &RoadGraph) -> RoadGraph {
+    let mut g = g0.clone();
+    let plan = synthetic::plan_of(&g);
+    ss::surface_solve(
+        &mut g,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &opts(1),
+    );
+    g
 }
 
-fn solve_local_with(g: &mut RoadGraph, li: &LocalInput, opt: Options) -> ss::Stats {
-    let plan = synthetic::plan_of(g);
-    let inputs = Inputs {
-        plan: Some(&plan),
-        local: Some(li),
-        ..Default::default()
-    };
-    ss::surface_solve(g, &inputs, &opt)
+/// How a test run solves its blocks.
+#[derive(Clone)]
+struct Run {
+    mode: Mode,
+    only: Option<BTreeSet<BlockKey>>,
+    threads: usize,
+    margin_m: f64,
 }
 
-/// Grade of `e` leaving `v`, to its first sample at least 2.5 m away (the
-/// base of a contract's grade), and that distance.
-fn grade_step(g: &RoadGraph, e: usize, v: u32) -> (f64, f64) {
-    let edge = &g.edges[e];
-    let p = &edge.profile;
-    let (n, len) = (p.len(), edge.length_m());
-    let arc = |i: usize| {
-        if i + 1 == n {
-            len
-        } else {
-            (i as f64 * PROFILE_STEP_M).min(len)
+impl Run {
+    fn auto() -> Self {
+        Self {
+            mode: Mode::Auto,
+            only: None,
+            threads: 3,
+            margin_m: MARGIN_M,
         }
-    };
-    let from = edge.from.0 == v;
-    let at = |k: usize| if from { k } else { n - 1 - k };
-    let d = |k: usize| if from { arc(k) } else { len - arc(n - 1 - k) };
-    let mut k = 1;
-    while k + 1 < n && d(k) < 2.5 {
-        k += 1;
     }
-    let ds = d(k).max(1e-9);
-    ((p[at(k)] - p[at(0)]) / ds, ds)
+
+    fn local() -> Self {
+        Self {
+            mode: Mode::Local,
+            ..Self::auto()
+        }
+    }
+
+    fn only(blocks: &[BlockKey]) -> Self {
+        Self {
+            only: Some(blocks.iter().copied().collect()),
+            ..Self::local()
+        }
+    }
 }
 
-fn grade_out(g: &RoadGraph, e: usize, v: u32) -> f64 {
-    grade_step(g, e, v).0
+/// One `world-builder roads --block-km 8` run as the command makes it:
+/// the cut planned, the block states and contracts read from `dir`, the
+/// uncut graph solved, the solved graph cut, the files of the blocks it
+/// solved written. The cut graph, the report and the cut.
+fn run(g0: &RoadGraph, l: Lines, how: &Run, dir: Option<&Path>) -> (RoadGraph, LocalReport, Cut) {
+    let mut g = g0.clone();
+    let mut li = LocalInput::new(l, &g);
+    li.mode = how.mode;
+    li.only = how.only.clone();
+    li.margin_m = how.margin_m;
+    if let Some(d) = dir {
+        li.book = ContractBook::read_dir(d, &l).unwrap_or_default();
+        li.states = StateBook::read_dir(d, &l).unwrap_or_default();
+    }
+    let plan = synthetic::plan_of(&g);
+    let st = ss::surface_solve(
+        &mut g,
+        &Inputs {
+            plan: Some(&plan),
+            local: Some(&li),
+            ..Default::default()
+        },
+        &opts(how.threads),
+    );
+    let mut r = st.local.expect("local report");
+    let cut = cut_solved(&mut g, &li, &mut r);
+    if let Some(d) = dir {
+        let states = StateBook::of_graph(&g, &r.edge_blocks, &li.cut.sigs(), &r.written);
+        r.book.write_only(d, &l, &r.written).expect("contracts");
+        states.write_blocks(d, &l, &r.written).expect("states");
+    }
+    (g, r, cut)
 }
 
-/// At every cut vertex: one height, and the grade continues across – the
-/// kink over the shorter first step at most `tol_m` (the solve's 1 cm),
-/// or `tol_m` + [`RELAX_M`] where the contract was relaxed; inside a pair
-/// solved together (`joint`) only the height.
-fn assert_meets(
-    g: &RoadGraph,
-    cut: &Cut,
-    relaxed: &BTreeSet<u64>,
-    joint: &BTreeSet<u64>,
-    tol_m: f64,
-) {
+/// The pieces of edge `id` in a cut graph, in order (the edge itself if
+/// whole).
+fn pieces_of(g: &RoadGraph, id: EdgeId) -> Vec<usize> {
+    let by_id: BTreeMap<u64, usize> = g
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.id.0, i))
+        .collect();
+    if let Some(&i) = by_id.get(&id.0) {
+        return vec![i];
+    }
+    (0u16..)
+        .map_while(|k| by_id.get(&piece_id(id, k).0).copied())
+        .collect()
+}
+
+/// The largest height difference of the cut graph `g` from the uncut
+/// `reference` at every profile sample of every piece (the reference
+/// read where the sample lies along the uncut road), and where: the
+/// pieces' heights are the uncut road's, sampled again every 5 m from
+/// each cut point.
+fn max_diff(reference: &RoadGraph, g: &RoadGraph) -> (f64, [f64; 2]) {
+    let mut worst = (0.0f64, [0.0; 2]);
+    for e in &reference.edges {
+        let mut start = 0.0;
+        for i in pieces_of(g, e.id) {
+            let piece = &g.edges[i];
+            let (n, len) = (piece.profile.len(), piece.length_m());
+            for (k, &h) in piece.profile.iter().enumerate() {
+                let arc = if k + 1 == n {
+                    len
+                } else {
+                    (k as f64 * PROFILE_STEP_M).min(len)
+                };
+                let d = (e.height_at(start + arc).expect("profile") - h).abs();
+                if d > worst.0 {
+                    worst = (d, ss::point_along(&e.points, start + arc));
+                }
+            }
+            start += len;
+        }
+    }
+    worst
+}
+
+/// At every cut vertex: one height (both pieces end there at the same
+/// millimetre).
+fn assert_no_step(g: &RoadGraph, cut: &Cut) {
     let adj = g.adjacency();
     assert!(!cut.keys.is_empty());
-    for (&v, key) in &cut.keys {
+    for &v in cut.keys.keys() {
         let es = &adj[v as usize];
         assert_eq!(es.len(), 2, "a cut vertex joins two pieces");
         let h = |e: usize| {
@@ -131,20 +211,266 @@ fn assert_meets(
             }
         };
         assert_eq!(h(es[0]), h(es[1]), "step at cut vertex {v}");
-        // Leaving one way is arriving the other: the grades add to 0.
-        if joint.contains(key) {
-            continue;
-        }
-        let (a, b) = (grade_step(g, es[0], v), grade_step(g, es[1], v));
-        let kink = (a.0 + b.0).abs() * a.1.min(b.1);
-        let allowed = tol_m + if relaxed.contains(key) { RELAX_M } else { 0.0 };
-        assert!(
-            kink <= allowed,
-            "grade kink {:.4} ({kink:.3} m over {:.1} m) at cut vertex {v}",
-            a.0 + b.0,
-            a.1.min(b.1)
-        );
     }
+}
+
+/// A made-up region for Q3 (b): a tertiary road crossing four block lines
+/// (x = −1000, −500, 0, 500 and 1000 m), a hill of 18 m right beside the
+/// line at x = 500 (its top 30 m from it), and a junction 5 m from the
+/// line at x = −500 with a residential road that crosses the line at
+/// z = 500.
+fn hill_region() -> RoadGraph {
+    let h = |p: [f64; 2]| {
+        let (dx, dz) = (p[0] - 470.0, p[1] - 95.0);
+        200.0
+            + 0.03 * p[0]
+            + 18.0 * (-(dx * dx + dz * dz) / (2.0 * 70.0 * 70.0)).exp()
+            + 6.0 * (p[1] / 80.0).sin()
+    };
+    // The main road is split into ways (as OSM splits it), so the blocks
+    // solve it in several parts.
+    let v = vec![
+        [-1200.0, 100.0],
+        [-505.0, 120.0],
+        [1200.0, 90.0],
+        [-480.0, 700.0],
+        [-250.0, 150.0],
+        [300.0, 130.0],
+        [800.0, 60.0],
+    ];
+    let t = RoadClass::Tertiary;
+    let edges = vec![
+        road(
+            11,
+            0,
+            1,
+            vec![v[0], [-900.0, 140.0], [-700.0, 90.0], v[1]],
+            t,
+            h,
+        ),
+        road(12, 1, 4, vec![v[1], v[4]], t, h),
+        road(14, 4, 5, vec![v[4], [10.0, 70.0], v[5]], t, h),
+        road(
+            15,
+            5,
+            6,
+            vec![v[5], [480.0, 96.0], [520.0, 94.0], v[6]],
+            t,
+            h,
+        ),
+        road(16, 6, 2, vec![v[6], [1010.0, 120.0], v[2]], t, h),
+        road(
+            13,
+            1,
+            3,
+            vec![v[1], [-470.0, 400.0], [-500.0, 520.0], v[3]],
+            RoadClass::Residential,
+            h,
+        ),
+    ];
+    RoadGraph {
+        vertices: v,
+        edges,
+        boundary_vertices: Default::default(),
+    }
+}
+
+/// Spec 4.7.5 E1 Q3 (b): the solve sees no difference at a cut point. A
+/// first build (whole) and the block-by-block solve both equal the region
+/// solved without the cuts within a few centimetres everywhere – also by
+/// the hill beside a line and the junction 5 m from one – with no step at
+/// any cut vertex, and the contracts at the cut points are the road's own
+/// heights.
+#[test]
+fn a_build_equals_the_road_solved_without_the_cuts() {
+    let g0 = hill_region();
+    let l = lines(500.0);
+    let reference = whole(&g0);
+    // A first build (nothing on disk): solved whole, then cut.
+    let dir = tempfile::tempdir().unwrap();
+    let (g1, r1, cut) = run(&g0, l, &Run::auto(), Some(dir.path()));
+    assert_eq!(r1.mode, "fresh", "{}", r1.summary());
+    assert!(cut.edges_cut() >= 3 && cut.keys.len() >= 6, "{cut:?}");
+    let (d1, at1) = max_diff(&reference, &g1);
+    assert!(
+        d1 < 0.002,
+        "first build {d1:.4} m off the uncut solve at {at1:?}"
+    );
+    assert_no_step(&g1, &cut);
+    // The contracts at the cut points: the uncut road's heights there.
+    for (&e, list) in &cut.pieces {
+        let id = g0.edges[e].id;
+        for (k, &(piece, start)) in list.iter().enumerate().skip(1) {
+            let v = g1.edges[piece].from.0;
+            let key = cut.keys[&v];
+            let c = &r1.book.by_key[&key];
+            let h = reference.edges[e].height_at(start).unwrap();
+            assert!(
+                (c.height - h).abs() < 0.002,
+                "contract {k} of road {}: {} against the road's {h}",
+                id.0,
+                c.height
+            );
+        }
+    }
+    // Block by block (each 500 m block with its margin): the same road.
+    let (g2, r2, cut2) = run(&g0, l, &Run::local(), None);
+    assert_eq!(r2.mode, "local");
+    assert!(r2.block_solves >= 4, "{}", r2.summary());
+    let (d2, at2) = max_diff(&reference, &g2);
+    assert!(
+        d2 < 0.03,
+        "block by block {d2:.4} m off the uncut solve at {at2:?}"
+    );
+    assert_no_step(&g2, &cut2);
+    // Without a margin the blocks still meet, but the road near a line is
+    // no longer the whole road's (what the margin is for).
+    let blind = Run {
+        margin_m: 0.0,
+        ..Run::local()
+    };
+    let (g3, _, cut3) = run(&g0, l, &blind, None);
+    assert_no_step(&g3, &cut3);
+    let (d3, _) = max_diff(&reference, &g3);
+    assert!(d3 >= d2, "no margin {d3:.4} m, margin {d2:.4} m");
+}
+
+/// The block-by-block solve of a whole network (24 blocks of 500 m, every
+/// junction with a surface) equals its whole solve within centimetres,
+/// and gives the same bytes for any number of threads.
+#[test]
+fn the_block_by_block_solve_of_a_network_is_the_whole_solve() {
+    let (g0, _) = synthetic::network(14, 14, 150.0, 5);
+    let l = lines(500.0);
+    let reference = whole(&g0);
+    let (g1, r1, cut) = run(&g0, l, &Run::local(), None);
+    assert!(r1.block_solves >= 16, "{}", r1.summary());
+    assert!(cut.keys.len() > 20, "{}", cut.keys.len());
+    let (d, at) = max_diff(&reference, &g1);
+    assert!(d < 0.03, "{d:.4} m off the whole solve at {at:?}");
+    assert_no_step(&g1, &cut);
+    let bytes = |g: &RoadGraph, r: &LocalReport| {
+        let mut b = Vec::new();
+        ocw_world::package::write_graph(g, &mut b);
+        let text: String = r
+            .book
+            .blocks()
+            .iter()
+            .map(|&k| r.book.block_text(&l, k))
+            .collect();
+        (b, text)
+    };
+    let a = bytes(&g1, &r1);
+    for threads in [1, 2, 5] {
+        let (g, r, _) = run(
+            &g0,
+            l,
+            &Run {
+                threads,
+                ..Run::local()
+            },
+            None,
+        );
+        assert_eq!(bytes(&g, &r), a, "{threads} threads");
+    }
+}
+
+#[test]
+fn a_block_built_later_holds_its_published_neighbour() {
+    let g0 = crossing_road(RoadClass::Tertiary);
+    let l = lines(500.0);
+    let (west, east) = ((0, -1), (0, 0));
+    let dir = tempfile::tempdir().unwrap();
+    // Build 1: the west block alone, its states and contracts written.
+    let (g1, r1, cut) = run(&g0, l, &Run::only(&[west]), Some(dir.path()));
+    assert_eq!(r1.written, [west].into());
+    assert_eq!(r1.held_nodes, 0, "nothing on disk to hold");
+    assert_eq!(r1.new_crossings.len(), 1, "the east is not built yet");
+    // Build 2, later: the east block alone, the west's stored roads held
+    // where they reach into its margin.
+    let (g2, r2, _) = run(&g0, l, &Run::only(&[east]), Some(dir.path()));
+    assert!(r2.held_nodes > 10, "{}", r2.summary());
+    assert_eq!(r2.border_relaxed, 0, "{}", r2.summary());
+    assert!(r2.restored_edges >= 1);
+    // The two builds put together, as a rider rides them: the west's
+    // heights byte for byte, no step at the line, the whole road's heights.
+    assert_eq!(g2.edges[0].profile, g1.edges[0].profile);
+    let mut joined = g1.clone();
+    joined.edges[1] = g2.edges[1].clone();
+    assert_no_step(&joined, &cut);
+    let (d, at) = max_diff(&whole(&g0), &joined);
+    assert!(d < 0.03, "{d:.4} m off the whole road at {at:?}");
+    // The rider's layer: the riding line across the border (every 5 m)
+    // has no height jump and its grade changes smoothly.
+    let pts = crate::route::path_points(&joined, &[(0, true), (1, true)]);
+    let grades: Vec<f64> = pts
+        .windows(2)
+        .map(|w| {
+            let d = (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]).max(1e-9);
+            (w[1][1] - w[0][1]) / d
+        })
+        .collect();
+    for g in &grades {
+        assert!(g.abs() < 0.25, "a jump in the riding line: grade {g}");
+    }
+    for (k, w) in grades.windows(2).enumerate() {
+        if pts[k + 1][0].abs() < 30.0 {
+            assert!(
+                (w[1] - w[0]).abs() < 0.02,
+                "grade kink {} → {} at x {}",
+                w[0],
+                w[1],
+                pts[k + 1][0]
+            );
+        }
+    }
+    // Build 3: the west rebuilt alone holds the east's stored road.
+    let (g3, r3, _) = run(&g0, l, &Run::only(&[west]), Some(dir.path()));
+    assert!(r3.held_nodes > 10, "{}", r3.summary());
+    assert_eq!(g3.edges[1].profile, g2.edges[1].profile);
+    let mut again = g2.clone();
+    again.edges[0] = g3.edges[0].clone();
+    assert_no_step(&again, &cut);
+}
+
+/// A rebuild whose changed road cannot meet its kept neighbours within
+/// its limits (a road between two vertices on a line, shortened from
+/// 300 m to 45 m between held heights) gives way and says so: the
+/// neighbour should be rebuilt with it. The kept heights stay.
+#[test]
+fn a_rebuild_that_cannot_meet_its_kept_neighbours_says_so() {
+    let mk = |bend: f64| {
+        let v = vec![[0.0, 0.0], [0.0, 40.0], [200.0, 0.0], [200.0, 40.0]];
+        let h = |p: [f64; 2]| 100.0 + 0.5 * p[1] - 0.05 * p[0];
+        RoadGraph {
+            vertices: v.clone(),
+            edges: vec![
+                road(
+                    1,
+                    0,
+                    1,
+                    vec![v[0], [-bend, 20.0], v[1]],
+                    RoadClass::Residential,
+                    h,
+                ),
+                road(2, 0, 2, vec![v[0], v[2]], RoadClass::Primary, h),
+                road(3, 1, 3, vec![v[1], v[3]], RoadClass::Primary, h),
+            ],
+            boundary_vertices: Default::default(),
+        }
+    };
+    let l = lines(500.0);
+    let dir = tempfile::tempdir().unwrap();
+    let (g1, r1, _) = run(&mk(150.0), l, &Run::auto(), Some(dir.path()));
+    assert_eq!(r1.mode, "fresh");
+    let (g2, r2, _) = run(&mk(10.0), l, &Run::auto(), Some(dir.path()));
+    assert_eq!(r2.mode, "rebuild");
+    assert_eq!(r2.dirty, vec![((0, -1), "changed")], "{:?}", r2.dirty);
+    assert!(r2.border_relaxed > 0, "{}", r2.summary());
+    // The kept roads (east) and the shared vertices keep their heights.
+    assert_eq!(g2.edges[1].profile, g1.edges[1].profile);
+    assert_eq!(g2.edges[2].profile, g1.edges[2].profile);
+    assert_eq!(g2.edges[0].profile[0], g1.edges[1].profile[0]);
 }
 
 #[test]
@@ -194,233 +520,6 @@ fn cut_vertices_are_identical_from_both_sides_and_from_any_box() {
     assert_eq!(ca.pieces[&0][1], (1, start));
     let d = (a.edges[1].profile[3] - whole.height_at(start + 15.0).unwrap()).abs();
     assert!(d < 1e-9, "{d}");
-}
-
-#[test]
-fn roads_across_block_lines_meet_with_no_step_and_continuous_grade() {
-    let (mut g, _) = synthetic::network(14, 14, 150.0, 5);
-    let l = lines(500.0);
-    let cut = cut_at_lines(&mut g, &l);
-    assert!(cut.keys.len() > 20, "{}", cut.keys.len());
-    let li = LocalInput::new(l, &cut);
-    let st = solve_local(&mut g, &li, 1);
-    let r = st.local.clone().expect("local report");
-    assert!(r.blocks >= 16, "{}", r.blocks);
-    assert!(r.pinned_run > 20, "{}", r.summary());
-    assert!(r.failed_disk.is_empty());
-    // Every road a block's solve held: no step, the grade carried on.
-    // A pair solved together meets as one solve does (its curvature rows
-    // across the line, which may give way); every other border holds its
-    // contract.
-    assert!(r.joint.len() <= 2, "{}", r.summary());
-    let adj = g.adjacency();
-    let mid = |e: usize| {
-        let edge = &g.edges[e];
-        l.block_of(ss::point_along(&edge.points, edge.length_m() / 2.0))
-    };
-    let relaxed: BTreeSet<u64> = r.relaxed.iter().map(|x| x.0).collect();
-    let mut joint = BTreeSet::new();
-    for (v, k) in &cut.keys {
-        let es = &adj[*v as usize];
-        let pair = (mid(es[0]).min(mid(es[1])), mid(es[0]).max(mid(es[1])));
-        if r.joint.contains(&pair) {
-            joint.insert(*k);
-        }
-    }
-    assert!(joint.len() <= 8, "{joint:?}");
-    assert_meets(&g, &cut, &relaxed, &joint, 0.012);
-    assert!(
-        r.height_residual_max_m <= RELAX_M + 0.011,
-        "{}",
-        r.summary()
-    );
-}
-
-#[test]
-fn a_block_built_later_meets_its_published_neighbour() {
-    let mut g = crossing_road(RoadClass::Tertiary);
-    let l = lines(500.0);
-    let cut = cut_at_lines(&mut g, &l);
-    let (west, east) = ((0, -1), (0, 0));
-    // Build 1: the west block alone, its contracts written.
-    let mut li = LocalInput::new(l, &cut);
-    li.only = Some([west].into());
-    let mut g1 = g.clone();
-    let r1 = solve_local(&mut g1, &li, 1).local.expect("report");
-    assert_eq!(r1.book.by_key.len(), 1);
-    assert_eq!(r1.new_crossings.len(), 1, "the east is not built yet");
-    let text = r1.book.block_text(&l, west);
-    // Build 2, later: the east block alone with the published contracts.
-    let mut book = ContractBook::default();
-    book.parse_block(&l, &text).expect("contracts");
-    assert_eq!(book, r1.book);
-    let mut li2 = LocalInput::new(l, &cut);
-    li2.only = Some([east].into());
-    li2.book = book;
-    let mut g2 = g.clone();
-    let r2 = solve_local(&mut g2, &li2, 1).local.expect("report");
-    assert_eq!(r2.pinned_disk, 1, "{}", r2.summary());
-    assert!(
-        r2.relaxed.is_empty() && r2.failed_disk.is_empty(),
-        "{}",
-        r2.summary()
-    );
-    // The two builds put together, as a rider rides them.
-    let mut joined = g1.clone();
-    joined.edges[1] = g2.edges[1].clone();
-    assert_meets(&joined, &cut, &BTreeSet::new(), &BTreeSet::new(), 0.012);
-    // The rider's layer: the riding line across the border (every 5 m)
-    // has no height jump and its grade changes smoothly.
-    let pts = crate::route::path_points(&joined, &[(0, true), (1, true)]);
-    let grades: Vec<f64> = pts
-        .windows(2)
-        .map(|w| {
-            let d = (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]).max(1e-9);
-            (w[1][1] - w[0][1]) / d
-        })
-        .collect();
-    for g in &grades {
-        assert!(g.abs() < 0.25, "a jump in the riding line: grade {g}");
-    }
-    let near = |x: f64| x.abs() < 30.0;
-    for (k, w) in grades.windows(2).enumerate() {
-        if near(pts[k + 1][0]) {
-            assert!(
-                (w[1] - w[0]).abs() < 0.02,
-                "grade kink {} → {} at x {}",
-                w[0],
-                w[1],
-                pts[k + 1][0]
-            );
-        }
-    }
-    // Build 3: the west block rebuilt alone against its own published
-    // contract (the east follows it): it holds its side of it.
-    let mut li3 = LocalInput::new(l, &cut);
-    li3.only = Some([west].into());
-    li3.book = r1.book.clone();
-    let mut g3 = g.clone();
-    let r3 = solve_local(&mut g3, &li3, 1).local.expect("report");
-    assert_eq!(r3.pinned_disk, 1, "{}", r3.summary());
-    let mut again = g2.clone();
-    again.edges[0] = g3.edges[0].clone();
-    assert_meets(&again, &cut, &BTreeSet::new(), &BTreeSet::new(), 0.012);
-}
-
-#[test]
-fn a_contract_that_cannot_hold_is_relaxed_then_solved_jointly() {
-    // A track climbing 24 % meets a primary road (16 % at most) at a
-    // vertex on the line: the primary cannot take the track's grade.
-    let v = vec![[-200.0, 0.0], [0.0, 0.0], [200.0, 0.0]];
-    let mut g = RoadGraph {
-        vertices: v.clone(),
-        edges: vec![
-            road(1, 0, 1, vec![v[0], v[1]], RoadClass::Track, |p| {
-                100.0 + 0.24 * (p[0] + 200.0)
-            }),
-            road(2, 1, 2, vec![v[1], v[2]], RoadClass::Primary, |_| 148.0),
-        ],
-        boundary_vertices: Default::default(),
-    };
-    let l = lines(500.0);
-    let cut = cut_at_lines(&mut g, &l);
-    assert_eq!(cut.edges_cut(), 0);
-    let li = LocalInput::new(l, &cut);
-    // With its context ring the west block sees the primary ahead and sets
-    // a contract it can take.
-    let mut gr = g.clone();
-    let r = solve_local(&mut gr, &li, 1).local.expect("report");
-    assert!(
-        r.relaxed.is_empty() && r.joint.is_empty(),
-        "{}",
-        r.summary()
-    );
-    assert!(grade_out(&gr, 1, 1).abs() < 0.17);
-    // Without it (ring 0) the track's own grade is the contract.
-    let mut gl = g.clone();
-    let blind = Options {
-        ring_m: 0.0,
-        ..opts(1)
-    };
-    let r = solve_local_with(&mut gl, &li, blind).local.expect("report");
-    assert_eq!(r.border_vertices, 1);
-    assert_eq!(r.relaxed.len(), 1, "{}", r.summary());
-    assert_eq!(r.joint, vec![((0, -1), (0, 0))], "{}", r.summary());
-    // Solved together, the two roads meet with one height and a grade the
-    // primary can take.
-    assert_eq!(gl.edges[0].profile.last(), gl.edges[1].profile.first());
-    let gp = grade_out(&gl, 1, 1);
-    assert!(gp.abs() < 0.17, "{gp}");
-    // From disk, the same failure is reported for the neighbour's rebuild.
-    let mut west = LocalInput::new(l, &cut);
-    west.only = Some([(0, -1)].into());
-    let mut g1 = g.clone();
-    let book = solve_local(&mut g1, &west, 1).local.expect("west").book;
-    let mut east = LocalInput::new(l, &cut);
-    east.only = Some([(0, 0)].into());
-    east.book = book;
-    let mut g2 = g.clone();
-    let r2 = solve_local(&mut g2, &east, 1).local.expect("east");
-    assert_eq!(r2.failed_disk.len(), 1, "{}", r2.summary());
-    assert!(r2.joint.is_empty());
-    // Relaxed, the shared height still holds (the step is absorbed in the
-    // first 5 m of the follower).
-    assert_eq!(
-        g2.edges[1].profile[0],
-        g1.edges[0].profile.last().copied().unwrap()
-    );
-}
-
-#[test]
-fn a_small_mismatch_is_relaxed_within_5_cm() {
-    let mut g = crossing_road(RoadClass::Primary);
-    let l = lines(500.0);
-    let cut = cut_at_lines(&mut g, &l);
-    let mut west = LocalInput::new(l, &cut);
-    west.only = Some([(0, -1)].into());
-    let mut g1 = g.clone();
-    let mut book = solve_local(&mut g1, &west, 1).local.expect("west").book;
-    // A contract from an older build whose grade (16.5 %) is a little
-    // steeper than a primary may be (15 % + 1 %): 2.5 cm too much over
-    // the first 5 m – it holds once relaxed.
-    for c in book.by_key.values_mut() {
-        c.grade = Some(0.165);
-    }
-    let mut east = LocalInput::new(l, &cut);
-    east.only = Some([(0, 0)].into());
-    east.book = book;
-    let mut g2 = g.clone();
-    let r = solve_local(&mut g2, &east, 1).local.expect("east");
-    assert_eq!(r.pinned_disk, 1);
-    assert_eq!(r.relaxed.len(), 1, "{}", r.summary());
-    assert!(r.failed_disk.is_empty(), "{}", r.summary());
-    assert!(r.grade_residual_max_m <= RELAX_M + 0.011, "{}", r.summary());
-}
-
-#[test]
-fn the_local_solve_gives_the_same_bits_for_any_thread_count() {
-    let (g0, _) = synthetic::network(14, 14, 150.0, 9);
-    let l = lines(500.0);
-    let run = |threads: usize| {
-        let mut g = g0.clone();
-        let cut = cut_at_lines(&mut g, &l);
-        let li = LocalInput::new(l, &cut);
-        let r = solve_local(&mut g, &li, threads).local.expect("report");
-        let text: String = r
-            .book
-            .blocks()
-            .iter()
-            .map(|&b| r.book.block_text(&l, b))
-            .collect();
-        let mut bytes = Vec::new();
-        ocw_world::package::write_graph(&g, &mut bytes);
-        (bytes, text)
-    };
-    let a = run(1);
-    assert_eq!(a, run(1), "same input, same bytes");
-    for t in [2, 5] {
-        assert_eq!(a, run(t), "{t} threads");
-    }
 }
 
 #[test]
@@ -520,25 +619,6 @@ fn an_edge_id_clash_is_resalted_the_same_way_in_every_build() {
     assert_eq!(back, ix);
 }
 
-/// One `world-builder roads --block-km 8 --contracts DIR` run in the
-/// default mode ([`Mode::Auto`]) on `g0`, as the command does it: the cut,
-/// the block states and contracts read from `dir`, the solve, the files of
-/// the blocks it solved written. The solved graph and the report.
-fn auto_run(g0: &RoadGraph, l: Lines, dir: &Path) -> (RoadGraph, LocalReport) {
-    let mut g = g0.clone();
-    let cut = cut_at_lines(&mut g, &l);
-    let mut li = LocalInput::new(l, &cut);
-    li.mode = Mode::Auto;
-    li.book = ContractBook::read_dir(dir, &l).unwrap_or_default();
-    li.states = StateBook::read_dir(dir, &l).unwrap_or_default();
-    li.sigs = g.edges.iter().map(|e| edge_signature(&l, e)).collect();
-    let r = solve_local(&mut g, &li, 3).local.expect("report");
-    let states = StateBook::of_graph(&g, &r.edge_blocks, &li.sigs, &r.written);
-    r.book.write_only(dir, &l, &r.written).expect("contracts");
-    states.write_blocks(dir, &l, &r.written).expect("states");
-    (g, r)
-}
-
 /// Every file under `dir` by its relative path.
 fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
@@ -558,37 +638,22 @@ fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// Spec 4.7.5 E1 *First build*: a region with nothing on disk is solved
-/// whole – its heights are those of the solve without blocks, bit for bit
-/// – and its border contracts and block states are written from that
-/// solution; a second run with nothing changed solves nothing and changes
-/// no file.
+/// whole – its heights are those of the solve without blocks – and its
+/// border contracts and block states are written from that solution; a
+/// second run with nothing changed solves nothing and changes no file.
 #[test]
 fn a_first_build_is_the_whole_solve_and_writes_its_contracts() {
     let (g0, _) = synthetic::network(14, 14, 150.0, 5);
     let l = lines(500.0);
     let dir = tempfile::tempdir().unwrap();
-    let (g, r) = auto_run(&g0, l, dir.path());
+    let (g, r, cut) = run(&g0, l, &Run::auto(), Some(dir.path()));
     assert_eq!(r.mode, "fresh", "{}", r.summary());
-    // The whole solve of the same cut graph, without blocks.
-    let mut whole = g0.clone();
-    cut_at_lines(&mut whole, &l);
-    let plan = synthetic::plan_of(&whole);
-    ss::surface_solve(
-        &mut whole,
-        &Inputs {
-            plan: Some(&plan),
-            ..Default::default()
-        },
-        &opts(3),
+    let (d, at) = max_diff(&whole(&g0), &g);
+    assert!(
+        d < 0.002,
+        "the first build is the whole solve: {d:.4} m at {at:?}"
     );
-    let mut max = 0.0f64;
-    for (a, b) in g.edges.iter().zip(&whole.edges) {
-        assert_eq!(a.profile.len(), b.profile.len());
-        for (x, y) in a.profile.iter().zip(&b.profile) {
-            max = max.max((x - y).abs());
-        }
-    }
-    assert_eq!(max, 0.0, "the first build is the whole solve");
+    assert_no_step(&g, &cut);
     // Contracts at the border vertices, states of every block with roads.
     assert!(r.book.by_key.len() > 20, "{}", r.book.by_key.len());
     let files = files_of(dir.path());
@@ -599,9 +664,8 @@ fn a_first_build_is_the_whole_solve_and_writes_its_contracts() {
         contracts >= 9 && contracts <= states,
         "{contracts} of {states}"
     );
-    // A contract holds the solved height where it is.
+    // A contract holds the road's height where it is.
     let adj = g.adjacency();
-    let cut = cut_at_lines(&mut g0.clone(), &l);
     for (&v, k) in &cut.keys {
         let c = &r.book.by_key[k];
         let e = adj[v as usize][0];
@@ -614,32 +678,29 @@ fn a_first_build_is_the_whole_solve_and_writes_its_contracts() {
         assert!((c.height - h).abs() < 0.0006, "{} vs {h}", c.height);
     }
     // Nothing changed: no block dirty, the same heights, no file changed.
-    let (g2, r2) = auto_run(&g0, l, dir.path());
+    let (g2, r2, _) = run(&g0, l, &Run::auto(), Some(dir.path()));
     assert_eq!(r2.mode, "rebuild");
     assert!(r2.dirty.is_empty(), "{:?}", r2.dirty);
     assert!(r2.solved_edges.is_empty());
+    assert_eq!(r2.block_solves, 0);
     assert_eq!(files_of(dir.path()), files);
     for (a, b) in g2.edges.iter().zip(&g.edges) {
-        let mm = |p: &[f64]| {
-            p.iter()
-                .map(|&h| (h * 1000.0).round() as i64)
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(mm(&a.profile), mm(&b.profile), "edge {}", a.id.0);
+        assert_eq!(a.profile, b.profile, "edge {}", a.id.0);
     }
 }
 
 /// Spec 4.7.5 E1 *Dirty blocks*: one road changed (its terrain profile)
-/// inside one block: only that block is solved again, against the
-/// contracts of its neighbours; every other block's heights and files stay
-/// byte for byte, and the changed block still meets its neighbours at the
-/// border with no step.
+/// inside one block: only that block is solved again, holding its
+/// neighbours' stored roads; every other block's heights and files stay
+/// byte for byte, the changed block meets its neighbours with no step,
+/// and the rebuild matches a first build of the changed region within
+/// centimetres.
 #[test]
 fn a_road_changed_rebuilds_only_its_block() {
     let (g0, _) = synthetic::network(14, 14, 150.0, 5);
     let l = lines(500.0);
     let dir = tempfile::tempdir().unwrap();
-    let (g1, r1) = auto_run(&g0, l, dir.path());
+    let (g1, r1, _) = run(&g0, l, &Run::auto(), Some(dir.path()));
     assert_eq!(r1.mode, "fresh");
     let before = files_of(dir.path());
     // A road wholly inside one block, away from its borders (and from any
@@ -663,62 +724,76 @@ fn a_road_changed_rebuilds_only_its_block() {
     for (i, h) in changed.edges[e].profile.iter_mut().enumerate() {
         *h += 0.5 * (i as f64 / 3.0).sin();
     }
-    let (g2, r2) = auto_run(&changed, l, dir.path());
+    let (g2, r2, cut) = run(&changed, l, &Run::auto(), Some(dir.path()));
     assert_eq!(r2.mode, "rebuild", "{}", r2.summary());
-    let dirty: Vec<BlockKey> = r2.dirty.iter().map(|d| d.0).collect();
-    assert_eq!(dirty, [block], "{:?}", r2.dirty);
-    assert_eq!(r2.dirty[0].1, "changed");
-    assert_eq!(r2.written, [block].into());
-    assert!(r2.restored_edges > 0);
+    // Its block, and the blocks of junction surfaces reaching into it
+    // (Q2 (a)).
+    let dirty: BTreeSet<BlockKey> = r2.dirty.iter().map(|d| d.0).collect();
+    for &(b, why) in &r2.dirty {
+        assert_eq!(
+            why,
+            if b == block { "changed" } else { "surface" },
+            "{:?}",
+            r2.dirty
+        );
+    }
+    assert!(
+        dirty.contains(&block) && dirty.len() < r2.blocks / 2,
+        "{:?}",
+        r2.dirty
+    );
+    assert_eq!(r2.written, dirty);
+    assert!(
+        r2.restored_edges > 0 && r2.held_nodes > 0,
+        "{}",
+        r2.summary()
+    );
+    assert_eq!(r2.border_relaxed, 0, "{}", r2.summary());
     // Every other block's files byte for byte; that block's state changed.
     let after = files_of(dir.path());
-    // The changed block's files: its state and its contracts.
-    let stem = StateBook::block_file(dir.path(), &l, block)
-        .with_extension("")
-        .strip_prefix(dir.path())
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let own =
-        |f: &str| f.strip_suffix(".roads").or(f.strip_suffix(".contracts")) == Some(stem.as_str());
+    let stem = |b: BlockKey| {
+        StateBook::block_file(dir.path(), &l, b)
+            .with_extension("")
+            .strip_prefix(dir.path())
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let stems: BTreeSet<String> = dirty.iter().map(|&b| stem(b)).collect();
+    let own = |f: &str| {
+        f.strip_suffix(".roads")
+            .or(f.strip_suffix(".contracts"))
+            .is_some_and(|s| stems.contains(s))
+    };
     assert_eq!(
         before.keys().collect::<Vec<_>>(),
         after.keys().collect::<Vec<_>>()
     );
     for (f, bytes) in &before {
         if own(f) {
-            if f.ends_with(".roads") {
+            if f.ends_with(".roads") && f.starts_with(&stem(block)) {
                 assert_ne!(&after[f], bytes, "{f}: the changed block's state");
             }
         } else {
             assert_eq!(&after[f], bytes, "{f} kept");
         }
     }
-    // The other blocks' heights (to the mm, as stored) are those of the
-    // first build; the changed block meets them at every cut vertex.
-    let mut cut_graph = g0.clone();
-    let cut = cut_at_lines(&mut cut_graph, &l);
-    let mm = |p: &[f64]| {
-        p.iter()
-            .map(|&h| (h * 1000.0).round() as i64)
-            .collect::<Vec<_>>()
-    };
+    // The other blocks' heights are those of the first build; the changed
+    // block meets them at every cut vertex.
     for (i, (a, b)) in g2.edges.iter().zip(&g1.edges).enumerate() {
-        if r2.edge_blocks[i] != block {
-            assert_eq!(mm(&a.profile), mm(&b.profile), "edge {} moved", a.id.0);
+        if !dirty.contains(&r2.edge_blocks[i]) {
+            assert_eq!(a.profile, b.profile, "edge {} moved", a.id.0);
         }
     }
-    let adj = g2.adjacency();
-    for &v in cut.keys.keys() {
-        let es = &adj[v as usize];
-        let h = |e: usize| {
-            let edge = &g2.edges[e];
-            if edge.from.0 == v {
-                edge.profile[0]
-            } else {
-                *edge.profile.last().unwrap()
-            }
-        };
-        assert!((h(es[0]) - h(es[1])).abs() < 0.002, "a step at {v}");
+    assert_no_step(&g2, &cut);
+    // The rebuild against a first build of the changed region.
+    let fresh = tempfile::tempdir().unwrap();
+    let (g3, _, _) = run(&changed, l, &Run::auto(), Some(fresh.path()));
+    let mut worst = 0.0f64;
+    for (a, b) in g2.edges.iter().zip(&g3.edges) {
+        for (x, y) in a.profile.iter().zip(&b.profile) {
+            worst = worst.max((x - y).abs());
+        }
     }
+    assert!(worst < 0.03, "the rebuild {worst:.4} m off a first build");
 }
