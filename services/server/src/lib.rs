@@ -1716,10 +1716,27 @@ impl GameServer {
 
     /// Makes the world's tiles near every rider resident and drops the
     /// others, when the course's world loads its tiles on demand (spec
-    /// 4.7.4 *The server's lean world load*: a grid zone); nothing else.
-    pub fn feed_tiles(&self) {
-        if let Some(feed) = self.session.network().and_then(|n| n.tile_feed()) {
-            feed.around(&self.session.places());
+    /// 4.7.4 *The server's lean world load*: a grid zone), and the graph
+    /// blocks near the riders (4.7.5 E2: those no rider needs are dropped,
+    /// the network rebuilt with every index the paths hold); nothing else.
+    pub fn feed_tiles(&mut self) {
+        let Some(net) = self.session.network().cloned() else {
+            return;
+        };
+        let Some(feed) = net.tile_feed().cloned() else {
+            return;
+        };
+        let places = self.session.places();
+        feed.around(&places);
+        let in_use = self.session.edges_in_use();
+        if let Some(next) = feed.regrow(self.session_time_s(), &places, &in_use, &net) {
+            if self.session.grow_network(std::sync::Arc::new(next)) {
+                if let Some(line) = feed.status_line() {
+                    tracing::info!("{line}");
+                }
+            } else {
+                tracing::warn!("the road blocks changed but the ride did not take the new network");
+            }
         }
     }
 

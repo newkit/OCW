@@ -246,8 +246,27 @@ pub fn load_course_as(
     let origin = pkg.projection();
     let sent = sent.as_ref().map(|(r, _)| r);
     let course = course_on(pkg, net, route, sent, &change.name, seed)?;
+    bind_room(&course);
     prime_tiles(&course);
     Ok((course, change, origin))
+}
+
+/// How far the course's riders may spread on a lean grid zone (spec 4.7.5
+/// W5 (c)): a free ride 150 km around its start, a route ride its route's
+/// corridor; the zone's block feed reads no block beyond it.
+pub fn bind_room(course: &Course) {
+    use ocw_world::grid::feed::RoomBound;
+    let (net, bound) = match course {
+        Course::Route(_) => return,
+        Course::FreeRide { net, start } => {
+            let p = net.geometry(start.edge).point_at(start.offset_m);
+            (net, RoomBound::free_ride([p[0], p[2]]))
+        }
+        Course::RouteRide { net, plan } => (net, RoomBound::route(plan.points(net, 200.0))),
+    };
+    if let Some(feed) = net.tile_feed() {
+        feed.set_room_bound(bound);
+    }
 }
 
 /// What `route` rides on `net` (`sent`: the edge list sent for it, `name`
@@ -316,6 +335,9 @@ fn lean_network(
     lean: &Arc<ocw_worldstore::stream::lean::LeanGrid>,
 ) -> RoadNetwork {
     let p = lean.parts().clone();
+    // The block feed drops blocks only from the zone's own graph (spec
+    // 4.7.5 E2).
+    lean.keep_blocks_if_ridden_on(&graph);
     let feed: Arc<dyn ocw_world::network::TileFeed> = lean.clone();
     lean.with_base(|base| {
         RoadNetwork::new(graph)
@@ -545,14 +567,12 @@ pub fn load_course_text(
     };
     let plan = crate::rooms::route_from_text(route_text, &net)?;
     change.route = plan.name.clone();
-    Ok((
-        Course::RouteRide {
-            net,
-            plan: Arc::new(plan),
-        },
-        change,
-        origin,
-    ))
+    let course = Course::RouteRide {
+        net,
+        plan: Arc::new(plan),
+    };
+    bind_room(&course);
+    Ok((course, change, origin))
 }
 
 /// A free ride on `net` from its seeded start: one start place for everyone
@@ -602,14 +622,16 @@ pub fn with_start(course: Course, at: (f64, f64)) -> Result<Course, String> {
             let (edge, offset_m, forward) = net
                 .start_near([at.0, at.1])
                 .ok_or("--start: the road graph is empty")?;
-            Ok(Course::FreeRide {
+            let course = Course::FreeRide {
                 net,
                 start: ocw_sim::FreeRideStart {
                     edge,
                     offset_m,
                     forward,
                 },
-            })
+            };
+            bind_room(&course);
+            Ok(course)
         }
         _ => Err("--start needs a free ride (a route starts at its own start)".into()),
     }

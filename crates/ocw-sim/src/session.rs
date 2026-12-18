@@ -578,9 +578,12 @@ impl Session {
     }
 
     /// The free ride's network replaced by `net`, a part of the same grid
-    /// zone's graph grown from it by appending (spec 4.7.4 *The browser's
-    /// lean grid ride*: the browser's local server rides the blocks around
-    /// its rider): every index stays, the riders' paths ride on.
+    /// zone's graph that grew by appending or dropped blocks behind its
+    /// riders (spec 4.7.4 *The browser's lean grid ride*, 4.7.5 E2: the
+    /// slots of dropped roads stay as tombstones): every index stays, the
+    /// riders' paths ride on. `false` (nothing changed) without a free
+    /// ride, for a network of another graph or a smaller one, or when a
+    /// road a rider's path or the start is on is not there any more.
     pub fn grow_network(&mut self, net: Arc<RoadNetwork>) -> bool {
         let Some((old, _)) = &self.free else {
             return false;
@@ -588,6 +591,7 @@ impl Session {
         if net.fingerprint() != old.fingerprint()
             || net.graph().edges.len() < old.graph().edges.len()
             || net.graph().vertices.len() < old.graph().vertices.len()
+            || !net.keeps_edges(old, self.edges_in_use())
         {
             return false;
         }
@@ -600,6 +604,29 @@ impl Session {
             f.0 = net;
         }
         true
+    }
+
+    /// The roads in use: every rider's path, the free ride's start and the
+    /// route's roads (spec 4.7.5 E2: the blocks holding them are never
+    /// dropped).
+    pub fn edges_in_use(&self) -> std::collections::BTreeSet<usize> {
+        let mut out: std::collections::BTreeSet<usize> = self
+            .riders
+            .values()
+            .filter_map(|r| r.path.as_ref())
+            .flat_map(|p| p.edges())
+            .collect();
+        if let Some((_, start)) = &self.free {
+            out.insert(start.edge);
+        }
+        // A route room keeps its route's roads (W5 (c): its corridor).
+        if let Some(plan) = &self.plan {
+            out.extend(plan.steps.iter().filter_map(|s| match s {
+                ocw_world::path::Segment::Edge { edge, .. } => Some(*edge),
+                _ => None,
+            }));
+        }
+        out
     }
 
     /// A rider's free-ride path.
