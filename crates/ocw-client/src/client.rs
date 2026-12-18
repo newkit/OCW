@@ -60,6 +60,8 @@ pub const PRESENT_NEAR_M: f64 = 15.0;
 pub const PRESENT_FAR_M: f64 = 25.0;
 /// Dead-end warnings start this far before the end (spec §2.2.2).
 pub const DEAD_END_WARNING_M: f64 = 1000.0;
+/// The rider's notice at the edge of the built world (spec 4.7.5 W3 (a)).
+pub const BUILT_EDGE_NOTICE: &str = "End of the built world – not built yet";
 /// The arrow for a vehicle closing in from behind shows at most this long
 /// after its cue (s; the cue comes 4 s before it reaches the rider).
 pub const VEHICLE_BEHIND_S: f64 = 4.0;
@@ -426,6 +428,10 @@ pub struct ClientCore {
     server_scope: String,
     accounts: BTreeMap<RiderId, String>,
     voice_apart: std::collections::BTreeSet<RiderId>,
+    /// The server's word that the own rider is beyond the room's bound
+    /// (spec 4.7.5 E2 part 2): the line both apps show, until it says the
+    /// rider is back in.
+    room_bound: Option<String>,
     /// The riders who cannot hear this one (`NotHearingYou`, spec §7.1.7
     /// Q17: worked out by the server per viewer): the headphones it sees.
     not_hearing_you: std::collections::BTreeSet<RiderId>,
@@ -573,6 +579,7 @@ impl ClientCore {
             server_scope: ocw_voice::riders::LOCAL_SCOPE.into(),
             accounts: BTreeMap::new(),
             voice_apart: Default::default(),
+            room_bound: None,
             not_hearing_you: Default::default(),
             voice_hearing: None,
             leaf_map: None,
@@ -1152,6 +1159,8 @@ impl ClientCore {
         };
         match msg {
             S::Welcome(w) => {
+                // A new session: within its room's bound until told.
+                self.room_bound = None;
                 // Junctions are vertex indices: riding on another graph
                 // than the server's would go wrong at every junction.
                 if let (Some(fr), Some(theirs)) = (&self.free, &w.world)
@@ -1292,6 +1301,16 @@ impl ClientCore {
             S::Voice(g) => Some(Notice::Voice(g)),
             S::VoiceApart(a) => {
                 self.voice_apart = a.riders.into_iter().map(RiderId).collect();
+                None
+            }
+            S::RoomBound(b) => {
+                self.room_bound = b.outside.then(|| {
+                    if b.text.is_empty() {
+                        ocw_world::grid::feed::TOO_FAR_TEXT.to_owned()
+                    } else {
+                        b.text
+                    }
+                });
                 None
             }
             S::Traffic(u) => {
@@ -2966,6 +2985,12 @@ impl ClientCore {
 
     /// A message for the rider: "Dead end in 800 m", "End of region",
     /// "U-turn" (spec §2.2.2); on a route ride also that the rider left it.
+    /// The server's "too far from this room's riders" line while the own
+    /// rider is beyond the room's bound (spec 4.7.5 E2 part 2).
+    pub fn room_bound_notice(&self) -> Option<&str> {
+        self.room_bound.as_deref()
+    }
+
     pub fn notice(&self) -> Option<String> {
         if self.predictor.off_road().is_some() {
             // Off the road on a route ride (wild mode, spec 5.2.1): off
@@ -2981,9 +3006,19 @@ impl ClientCore {
         if let Some(n) = self.missed_turn_notice(self.clock_s) {
             return Some(n);
         }
+        // Beyond the room's bound (spec 4.7.5 E2 part 2): the roads end
+        // ahead (a U-turn) – the server says why.
+        if let Some(n) = &self.room_bound {
+            return Some(n.clone());
+        }
         let own = self.free.as_ref()?.own.as_ref()?;
         let d = self.predictor.state().distance;
         if own.in_turnaround(d) {
+            // At the edge of the built world the reason stays on screen
+            // through the loop (spec 4.7.5 W3 (a)).
+            if own.turnaround_at(d) == Some(TurnReason::BuiltEdge) {
+                return Some(BUILT_EDGE_NOTICE.into());
+            }
             return Some("U-turn".into());
         }
         if own.plan().is_some() && !own.on_route_at(d) {
@@ -3004,6 +3039,11 @@ impl ClientCore {
                 round(at - d)
             )),
             Some((at, TurnReason::Manual)) => Some(format!("U-turn in {:.0} m", round(at - d))),
+            // The edge of what is built (spec 4.7.5 W3 (a), E5).
+            Some((at, TurnReason::BuiltEdge)) if at - d < DEAD_END_WARNING_M => Some(format!(
+                "{BUILT_EDGE_NOTICE} – U-turn in {:.0} m",
+                round(at - d)
+            )),
             // Offline, at the edge of the tiles on the device (spec 4.7.4).
             Some((at, TurnReason::Uncached)) if at - d < DEAD_END_WARNING_M => Some(format!(
                 "End of the cached area in {:.0} m – you are offline",
@@ -4988,6 +5028,7 @@ fn junction_view(
                 dead_end: e.dead_end,
                 unpaved: e.unpaved,
                 steep: e.steep,
+                not_built: e.not_built,
             })
             .collect(),
         selected,
@@ -5022,6 +5063,8 @@ mod tests {
     mod off_road_tests;
     mod parity_tests;
     mod protocol_tests;
+    #[cfg(not(target_arch = "wasm32"))]
+    mod room_bound_tests;
     mod smooth_tests;
     mod traffic_tests;
     mod whole_rides;
@@ -5366,7 +5409,7 @@ mod tests {
                 for (c, msg) in self.server.take_directed() {
                     let own = matches!(
                         ocw_protocol::decode_server(&msg),
-                        Ok(S::Snapshot(_) | S::Path(_) | S::RiderInfo(_))
+                        Ok(S::Snapshot(_) | S::Path(_) | S::RiderInfo(_) | S::RoomBound(_))
                     );
                     if c == self.conn && own {
                         self.receive(&msg);
@@ -7807,6 +7850,65 @@ mod tests {
         assert!(c.direction[0] < -0.99, "{c:?}");
         assert!(close(c.position, s.position, 0.5), "{c:?} vs {s:?}");
         assert!(h.client.prediction_error().abs() < 0.5);
+    }
+
+    /// Spec 4.7.5 W3 (a), E5, at the client: riding a grid world to the
+    /// edge of what is built, the rider is told "End of the built world –
+    /// not built yet" before and through the U-turn, and client and
+    /// server agree on the turn.
+    #[test]
+    fn at_the_edge_of_the_built_world_the_rider_is_told_and_turned() {
+        let mut g = grid();
+        // One road along z = 0 that ends at the edge (x = 900 m).
+        g.edges.retain(|e| e.from.0 < 4 && e.to.0 < 4);
+        g.boundary_vertices.insert(ocw_world::graph::VertexId(3));
+        let mut numbering = ocw_world::grid::part::WireNumbering::default();
+        numbering.keyed = true;
+        let net = Arc::new(RoadNetwork::new(g).with_wire_numbering(Some(Arc::new(numbering))));
+        let edge = (0..net.graph().edges.len())
+            .find(|&e| net.edge(e).from.0 == 1 && net.edge(e).to.0 == 2)
+            .unwrap();
+        let server = GameServer::new(
+            ocw_server::Course::FreeRide {
+                net: net.clone(),
+                start: ocw_sim::FreeRideStart {
+                    edge,
+                    offset_m: 50.0,
+                    forward: true,
+                },
+            },
+            ServerConfig {
+                allow_dev_commands: true,
+                start_m: 0.0,
+                voice: None,
+                ..Default::default()
+            },
+        );
+        let mut h = Harness::with(
+            server,
+            ClientCore::free_ride(net, "Edge", RiderProfile::default()),
+        );
+        h.ride(250.0, 4.0);
+        let n = h.client.notice().unwrap_or_default();
+        assert!(
+            n.starts_with("End of the built world – not built yet – U-turn in"),
+            "{n}"
+        );
+        let mut in_loop = false;
+        for _ in 0..800 {
+            h.ride(250.0, 0.25);
+            in_loop |= h.client.notice().as_deref() == Some(BUILT_EDGE_NOTICE);
+            // Out of the loop and riding back along the road.
+            let c = h.positions().0;
+            if in_loop && c.position[0] < 800.0 && c.direction[0] < -0.99 {
+                break;
+            }
+        }
+        assert!(in_loop, "the notice through the loop");
+        let (c, s) = h.positions();
+        assert!(c.direction[0] < -0.99, "turned round: {c:?}");
+        assert!(c.position[0] < 800.0, "{c:?}");
+        assert!(close(c.position, s.position, 0.5), "{c:?} vs {s:?}");
     }
 
     /// Regression (pilot package, Fürst-Franz-Josef-Strasse in Vaduz): a

@@ -1,8 +1,8 @@
 # Rooms besides `main` (spec 6.2 *Rooms*): what a hosting service asks
 # a game server to run, e.g. for its scheduled rides. The hosting kit
 # writes the same keys as JSON (`{"rooms": [{…}, …]}`,
-# `ocw_server::rooms::RoomsDocument`); every key but `id` and `world` may
-# be left out, and keys a server does not know are ignored. A room that
+# `ocw_server::rooms::RoomsDocument`); every key but `id` and `world` (or
+# `start`, below) may be left out, and keys a server does not know are ignored. A room that
 # is not valid does not open (the reason is in the server's log).
 
 # A free ride: only the two keys every room needs.
@@ -23,6 +23,12 @@ world = "liechtenstein@10"
 # The local time of day at the room's opening (hours, 0 to 24, e.g. 18.5 =
 # 18:30; default: the real time); the clock runs on from there.
 # time_of_day = 18.5
+# Where the riders start (spec 4.7.5 E6): a place – degrees north and east,
+# and its name for people (default: none, the world's own start). A free
+# ride starts on the road nearest it; with a start, `world` may be left
+# out (the server rides its own --world there), and a room without a title
+# is called after the place ("Vaduz – free ride").
+# start = { lat = 47.141, lon = 9.521, name = "Vaduz" }
 
 # An organiser's race on a route made in a route planner.
 [[rooms]]

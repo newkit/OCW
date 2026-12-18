@@ -501,6 +501,25 @@ pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
     })
 }
 
+/// The road graph of a block alone (the Change world globe's roads, spec
+/// 3.2.1 *Start point on the globe*): the block's name and its `GRPH`
+/// section read; nothing else of the block is decoded. An empty graph
+/// when the block holds no roads.
+pub fn block_graph(bytes: &[u8]) -> Result<(GridBlock, crate::graph::RoadGraph), String> {
+    let f = read_block(bytes)?;
+    let at = 8 + 2 + f.block.name().len();
+    let pkg = bytes.get(at..).ok_or("a block cut short")?;
+    let spans = crate::package::section_list(pkg)?;
+    let graph = match spans.iter().find(|(t, _)| t == crate::package::GRAPH_TAG) {
+        Some((_, r)) => crate::package::read_graph(
+            pkg.get(r.clone())
+                .ok_or_else(|| format!("block {}: its road graph is cut short", f.block.name()))?,
+        )?,
+        None => crate::graph::RoadGraph::default(),
+    };
+    Ok((f.block, graph))
+}
+
 /// One block in the version index.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlockEntry {

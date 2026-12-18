@@ -1358,6 +1358,30 @@ mod tests {
         app.update();
         app.update();
         assert_eq!(app.world().resource::<Session>().0.power_w(), 260.0);
+        // Spec 4.7.5 W6: the HUD's clock is in the zone where the rider
+        // is – a made-up position across the border (Elvas, Portugal;
+        // the test route starts in Vaduz's zone) names its zone on the
+        // HUD; back at the rider's own place it does not.
+        for (line, zone) in [
+            ("sky.at 38.88 -7.16", "Europe/Lisbon"),
+            ("sky.at", ocw_sky::zone::DEFAULT_ZONE),
+        ] {
+            app.world_mut().resource_mut::<ConsoleState>().queue(line);
+            app.update();
+            app.update();
+            let p = app.world().resource::<ocw_ui::timemachine::WorldPlace>();
+            assert_eq!(p.zone.id(), zone, "{line}");
+            let sky = app.world().resource::<RideView>().sky.clone().unwrap();
+            let abbr = ocw_sky::Zone::get("Europe/Lisbon")
+                .unwrap()
+                .abbreviation(sky.sky.instant);
+            assert_eq!(
+                sky.hud.ends_with(&format!(" {abbr}")),
+                zone == "Europe/Lisbon",
+                "{line}: {}",
+                sky.hud
+            );
+        }
         // The anonymous rider's mirror is locked (spec 4C, Phase 10 Q5).
         for line in ["character --skin 3", "workshop open"] {
             app.world_mut().resource_mut::<ConsoleState>().queue(line);

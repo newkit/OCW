@@ -384,22 +384,58 @@ pub fn place_mesh(m: &mut MeshArrays, g: &RoadGraph, d: &PlaceDraw<'_>, ctx: &Ro
         (code.lines_code() & !((1 << 12) - 1)) as f32,
     ];
     let lift = crate::ROAD_SURFACE_LIFT_M;
-    let base = m.positions.len() as u32;
-    for v in &d.surface.vertices {
-        let q = [v[0] - c[0], v[2] - c[1]];
-        let u = q[0] * r[0] + q[1] * r[1];
-        let along = v0 + rho * (q[0] * f[0] + q[1] * f[1]);
+    // The wear (grass between a track's ruts, ruts, tyre tracks) follows
+    // the centre line of the member nearest each triangle and fades where
+    // two roads come together (spec 4.6 *Wear on junction surfaces*,
+    // `ocw_world::junction::wear`); the frame at the main member's middle
+    // ran straight on across the whole place. Without members (no frame):
+    // that plane frame.
+    let reversed: Vec<bool> = d.looks.iter().map(|l| l.reversed).collect();
+    let frame = d.rec.wear_frame(g, &reversed);
+    let xz = |i: u32| {
+        let v = d.surface.vertices[i as usize];
+        [v[0], v[2]]
+    };
+    let mut made: std::collections::HashMap<(u32, usize), u32> = std::collections::HashMap::new();
+    let mut push = |m: &mut MeshArrays, i: u32, arm: Option<usize>| -> u32 {
+        let key = (i, arm.unwrap_or(usize::MAX));
+        if let Some(&k) = made.get(&key) {
+            return k;
+        }
+        let v = d.surface.vertices[i as usize];
+        let (uv, w) = match arm {
+            Some(a) => {
+                let uv = frame.uv(a, xz(i));
+                (uv, frame.weight_in(a, xz(i)) as f32)
+            }
+            None => {
+                let q = [v[0] - c[0], v[2] - c[1]];
+                let u = q[0] * r[0] + q[1] * r[1];
+                ([u, v0 + rho * (q[0] * f[0] + q[1] * f[1])], 1.0)
+            }
+        };
+        let k = m.positions.len() as u32;
         vertex(
             m,
             Vec3::new(v[0] as f32, v[1] as f32 + lift, v[2] as f32),
             far,
             half,
-            [u as f32, along as f32],
-            b,
+            [uv[0] as f32, uv[1] as f32],
+            [b[0] - crate::road_mesh::WEAR_FADE_CODE * (1.0 - w), b[1]],
         );
-    }
+        made.insert(key, k);
+        k
+    };
     for t in &d.surface.triangles {
-        push_up(m, t.map(|i| base + i));
+        let arm = (!frame.is_empty()).then(|| {
+            let c = t
+                .iter()
+                .map(|&i| xz(i))
+                .fold([0.0; 2], |a, q| [a[0] + q[0] / 3.0, a[1] + q[1] / 3.0]);
+            frame.nearest(c)
+        });
+        let tri = t.map(|i| push(m, i, arm));
+        push_up(m, tri);
     }
 }
 

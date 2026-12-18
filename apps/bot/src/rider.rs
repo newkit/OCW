@@ -5,14 +5,25 @@
 //! checks (spec §11.4): the Welcome, snapshots and their gaps, the other
 //! riders it sees and whether they move, its own progress, whether the
 //! server applies its samples, and the prediction error.
+//!
+//! A bot rides a route (a route file, a test route) or the road network
+//! of a streamed world (free ride, a route on the road graph): then the
+//! server sends its path (`PathUpdate`), the bot extends it at the lock
+//! points like the desktop's client and chooses its exits at the
+//! junctions like the server's own bots (`ocw_sim::freeride::bot_exit`:
+//! seeded, mostly the default, never a closed road), sending each choice
+//! as a `TurnIntent` (spec 2.2.1, 6.5).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ocw_core::{RiderId, RiderLook, RiderProfile, SIM_DT};
 use ocw_protocol::v1::{self, client_message::Msg as C, server_message::Msg as S};
 use ocw_protocol::{PROTOCOL_VERSION, client_message, decode_server, dequantize, encode};
+use ocw_sim::freeride::{self, TurnChoice};
 use ocw_sim::{Predictor, RiderState};
-use ocw_world::Route;
+use ocw_world::graph::VertexId;
+use ocw_world::{RidePath, RoadNetwork, Route, Track};
 
 use crate::pacing::{Effort, Leader, Pacing};
 use crate::report::RiderReport;
@@ -24,6 +35,31 @@ pub const SAMPLE_INTERVAL_S: f64 = 0.25;
 pub const PREDICTION_WARMUP_S: f64 = 3.0;
 /// Another rider "moves" once it has covered this distance (m).
 pub const MOVING_M: f64 = 5.0;
+/// A reconciliation that moves the own rider by more than this is a
+/// position jump the rider would see (m; the prediction's snap, spec
+/// 6.2.1).
+pub const JUMP_M: f64 = ocw_sim::prediction::SNAP_THRESHOLD_M;
+
+/// A free ride on the road network (spec 2.2.1): the own path the server
+/// sends, the exit choices.
+struct FreeRide {
+    net: Arc<RoadNetwork>,
+    own: Option<Arc<RidePath>>,
+    /// The exit chosen for the next junction (`None`: its default).
+    choice: Option<TurnChoice>,
+    /// The junction the last choice was made for (once per junction).
+    decided: Option<VertexId>,
+    /// Junctions met so far (the seed of each choice).
+    met: u64,
+    seed: u64,
+    turn_seq: u32,
+    /// The last intent and the junction's path distance: repeated in the
+    /// samples until the junction is passed (spec 6.2.1 P1).
+    turn_copy: Option<(v1::TurnIntent, f64)>,
+    /// The session rides a route on the graph: the route's exits are the
+    /// server's (no choices).
+    graph_route: bool,
+}
 
 /// Static settings of one bot rider.
 #[derive(Debug, Clone)]
@@ -49,6 +85,7 @@ struct Other {
 pub struct BotRider {
     config: RiderConfig,
     route: Route,
+    free: Option<FreeRide>,
     hello: v1::Hello,
     profile: RiderProfile,
     predictor: Predictor,
@@ -93,6 +130,35 @@ impl BotRider {
         self
     }
 
+    /// A rider on the road network `net` of a streamed world (free ride,
+    /// a route on the graph): its exits seeded by `seed`.
+    pub fn free_ride(config: RiderConfig, net: Arc<RoadNetwork>, seed: u64) -> Self {
+        let v = net.graph().vertices.first().copied().unwrap_or([0.0, 0.0]);
+        // Only a name until the server's path comes (never ridden).
+        let placeholder = Route::from_points(
+            "free-ride",
+            "Free ride",
+            vec![[v[0], 0.0, v[1]], [v[0] + 1.0, 0.0, v[1]]],
+            false,
+            5.0,
+        )
+        .expect("two distinct points");
+        let mut b = Self::new(config, placeholder);
+        b.hello.world = Some(ocw_protocol::world_id(&net));
+        b.free = Some(FreeRide {
+            net,
+            own: None,
+            choice: None,
+            decided: None,
+            met: 0,
+            seed,
+            turn_seq: 0,
+            turn_copy: None,
+            graph_route: false,
+        });
+        b
+    }
+
     pub fn new(config: RiderConfig, route: Route) -> Self {
         let hello = v1::Hello {
             protocol_version: PROTOCOL_VERSION,
@@ -125,6 +191,7 @@ impl BotRider {
             predictor: Predictor::new(profile, RiderState::default()),
             config,
             route,
+            free: None,
             hello,
             profile,
             rider_id: None,
@@ -180,6 +247,27 @@ impl BotRider {
         self.report.closed.is_some()
     }
 
+    /// Counts what the link carried: `rx` bytes received in one message,
+    /// or `tx` bytes sent in one.
+    pub fn count_rx(&mut self, bytes: usize) {
+        self.report.rx_bytes += bytes as u64;
+        self.report.rx_messages += 1;
+    }
+
+    pub fn count_tx(&mut self, bytes: usize) {
+        self.report.tx_bytes += bytes as u64;
+        self.report.tx_messages += 1;
+    }
+
+    /// The live numbers for the progress line (bytes, jumps, the snapshot
+    /// timing so far).
+    pub fn live(&self) -> (&RiderReport, Option<ocw_server::timing::TimingSummary>) {
+        (
+            &self.report,
+            (self.timing.snapshots() > 0).then(|| self.timing.summary()),
+        )
+    }
+
     /// The predicted own state.
     pub fn state(&self) -> RiderState {
         self.predictor.state()
@@ -212,6 +300,7 @@ impl BotRider {
                 self.close(&format!("rejected: {}", r.reason), now_s);
             }
             S::Snapshot(s) => self.on_snapshot(&s, now_s),
+            S::Path(p) => self.on_path(&p),
             // Names of the riders of compact snapshots (spec 6.2.1 T1).
             S::RiderInfo(i) => {
                 self.report.rider_infos += 1;
@@ -246,8 +335,15 @@ impl BotRider {
         self.report.route_id = w.route_id.clone();
         // Riders are distances along the course: the bot must ride the
         // server's (the desktop refuses a mismatch the same way).
-        let problem = if w.free_ride {
-            Some("the server rides a road graph (free ride / graph route); bots ride route files and test routes only".to_owned())
+        let problem = if w.free_ride && self.free.is_none() {
+            Some("the server rides a road graph (free ride / graph route): start the bots with its world (--join-info URL or --world GRID)".to_owned())
+        } else if !w.free_ride && self.free.is_some() {
+            Some(format!(
+                "course mismatch: the server rides route {:?}, this bot a world's road network",
+                w.route_id
+            ))
+        } else if self.free.is_some() {
+            None
         } else if w.route_id != self.route.id() {
             Some(format!(
                 "course mismatch: the server rides {:?}, this bot {:?}",
@@ -264,6 +360,10 @@ impl BotRider {
         }
         self.rider_id = Some(RiderId(w.rider_id));
         self.report.joined_at_s = Some(now_s);
+        if let Some(fr) = &mut self.free {
+            fr.graph_route = !w.graph_route.is_empty();
+            self.report.free_ride = true;
+        }
         self.ride_restart = w.ride_restart;
         if let Some(weather) = &w.weather {
             self.on_weather(weather);
@@ -380,6 +480,19 @@ impl BotRider {
     }
 
     fn on_own(&mut self, state: RiderState, acked_seq: u32, now_s: f64) {
+        // On the road network the distances are along the own path: none
+        // is predicted before the server's path came.
+        let own_path = match &self.free {
+            Some(fr) => match &fr.own {
+                Some(p) => Some(p.clone()),
+                None => return,
+            },
+            None => None,
+        };
+        let track: &dyn Track = match &own_path {
+            Some(p) => &**p,
+            None => &self.route,
+        };
         let r = &mut self.report;
         if r.first_start_m.is_none() {
             r.first_start_m = Some(state.distance);
@@ -393,12 +506,13 @@ impl BotRider {
             r.own_first_s = Some(now_s);
         } else {
             self.predictor
-                .reconcile(&self.route, state, self.snapshot_age_s, self.effort.power_w);
+                .reconcile(track, state, self.snapshot_age_s, self.effort.power_w);
             let warm = r
                 .own_first_s
                 .is_some_and(|t| now_s - t >= PREDICTION_WARMUP_S);
             if warm {
                 let e = self.predictor.last_error().abs();
+                r.position_jumps += u64::from(e > JUMP_M);
                 r.prediction_samples += 1;
                 r.prediction_error_sum_m += e;
                 r.prediction_error_max_m = r.prediction_error_max_m.max(e);
@@ -432,6 +546,18 @@ impl BotRider {
                     Some("the server does not restart rides (older server)".into());
             }
         }
+        if self.free.as_ref().is_some_and(|f| f.own.is_none()) {
+            // No path yet: nothing to ride or predict.
+            return out;
+        }
+        if let Some(m) = self.free_step() {
+            out.push(m);
+        }
+        let own_path = self.free.as_ref().and_then(|f| f.own.clone());
+        let track: &dyn Track = match &own_path {
+            Some(p) => &**p,
+            None => &self.route,
+        };
         let me = self.predictor.state();
         // Like a trainer: the power changes with the samples (4 Hz), so
         // the prediction uses exactly the power the server has.
@@ -463,7 +589,7 @@ impl BotRider {
         let drag = match weather {
             None => ocw_sim::drafting::drag_factor((me.distance, me.lateral_offset), others),
             Some(w) => {
-                let here = ocw_sim::weather::at_rider(&w, &self.route, &me);
+                let here = ocw_sim::weather::at_rider(&w, track, &me);
                 let drift = ocw_sim::weather::wake_drift(here.wind, me.speed);
                 ocw_sim::drafting::drag_factor_in_wind(
                     (me.distance, me.lateral_offset),
@@ -473,7 +599,7 @@ impl BotRider {
             }
         };
         self.predictor.set_drag_factor(drag);
-        self.predictor.step(&self.route, effort.power_w);
+        self.predictor.step(track, effort.power_w);
         self.ticks += 1;
         for (_, o) in &mut self.others_now {
             o.distance += o.speed * SIM_DT;
@@ -505,7 +631,13 @@ impl BotRider {
             client_tick: self.ticks,
             recent: self.recent.iter().cloned().collect(),
             steer: None,
-            turn: None,
+            // The junction choice again until the junction is passed.
+            turn: self
+                .free
+                .as_ref()
+                .and_then(|f| f.turn_copy.as_ref())
+                .filter(|(_, at)| me.distance <= *at + 1.0)
+                .map(|(t, _)| *t),
         }))));
         self.recent.push_back(v1::PastInput {
             seq: self.seq,
@@ -518,6 +650,136 @@ impl BotRider {
             self.recent.pop_front();
         }
         out
+    }
+
+    /// The own path from the server (a new one, an extension, or a
+    /// correction of the prediction, spec 6.5); the others' paths are not
+    /// kept (a bot draws nobody).
+    fn on_path(&mut self, u: &v1::PathUpdate) {
+        let Some(fr) = &mut self.free else { return };
+        if Some(RiderId(u.rider_id)) != self.rider_id {
+            return;
+        }
+        self.report.path_updates += 1;
+        self.report.path_resets += u64::from(u.reset);
+        let segments = match ocw_protocol::path_segments(u, &fr.net) {
+            Ok(s) => s,
+            Err(e) => {
+                // A road outside the blocks this process holds.
+                self.report.path_errors += 1;
+                self.report.last_path_error = Some(e);
+                return;
+            }
+        };
+        let fresh = || {
+            RidePath::from_segments_with(fr.net.clone(), None, &segments, u.start_m, u.first_index)
+                .ok()
+                .map(Arc::new)
+        };
+        let updated = match fr.own.take() {
+            Some(mut p) if !u.reset && u.first_index > p.first_index() => {
+                match Arc::make_mut(&mut p).replace_from(u.first_index, &segments) {
+                    Ok(()) => Some(p),
+                    Err(_) => fresh(),
+                }
+            }
+            _ => fresh(),
+        };
+        if updated.is_none() {
+            self.report.path_errors += 1;
+            self.report.last_path_error = Some("the path could not be built".into());
+        }
+        if u.reset {
+            // A new path: the server dropped the choices with the old one.
+            fr.choice = None;
+            fr.decided = None;
+            fr.turn_copy = None;
+        }
+        fr.own = updated;
+    }
+
+    /// The free ride's step before the physics: the own path extended at
+    /// the lock point like the server's (with the choice), trimmed behind,
+    /// and the next junction's exit chosen once – the intent to send when
+    /// it is not the default.
+    fn free_step(&mut self) -> Option<Vec<u8>> {
+        let me = self.predictor.state();
+        let fr = self.free.as_mut()?;
+        let own = fr.own.as_mut()?;
+        let d = me.distance;
+        if own.needs_extend(d, me.speed) {
+            let (_, used) = freeride::advance(Arc::make_mut(own), d, me.speed, fr.choice.as_ref());
+            if used {
+                fr.choice = None;
+            }
+        }
+        if own.needs_trim(d) {
+            Arc::make_mut(own).trim_behind(d);
+        }
+        let (j, at) = own.next_junction()?;
+        if fr.decided == Some(j.vertex) || fr.graph_route {
+            return None;
+        }
+        fr.decided = Some(j.vertex);
+        fr.met += 1;
+        self.report.junctions += 1;
+        let seed = fr.seed ^ u64::from(j.vertex.0).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ fr.met;
+        let i = freeride::bot_exit(&j, seed);
+        if i == j.default {
+            fr.choice = None;
+            return None;
+        }
+        let e = &j.exits[i];
+        let choice = TurnChoice {
+            junction: j.vertex,
+            edge: e.edge,
+            forward: e.forward,
+        };
+        fr.choice = Some(choice);
+        fr.turn_seq += 1;
+        let intent = v1::TurnIntent {
+            // Where it was chosen (spec 6.2.1 P2).
+            chosen_at_cm: (d * 100.0).round().clamp(1.0, f64::from(u32::MAX)) as u32,
+            ..ocw_protocol::turn_intent(fr.turn_seq, j.vertex, Some(&choice), &fr.net)
+        };
+        fr.turn_copy = Some((intent, at));
+        self.report.turns_chosen += 1;
+        Some(encode(&client_message(C::Turn(intent))))
+    }
+
+    /// Where the rider is (package metres x, z), on the road network.
+    pub fn place(&self) -> Option<[f64; 2]> {
+        let p = self.free.as_ref()?.own.as_ref()?;
+        let at = p.sample(self.predictor.state().distance).position;
+        Some([at[0], at[2]])
+    }
+
+    /// The roads the own path and the chosen exit are on (their blocks
+    /// stay loaded, spec 4.7.5 E2).
+    pub fn edges_in_use(&self) -> std::collections::BTreeSet<usize> {
+        let Some(fr) = &self.free else {
+            return Default::default();
+        };
+        let mut out: std::collections::BTreeSet<usize> =
+            fr.own.iter().flat_map(|p| p.edges()).collect();
+        out.extend(fr.choice.map(|c| c.edge));
+        out
+    }
+
+    /// The road network grown or shrunk by blocks (every index the path
+    /// holds kept, [`RoadNetwork::regrown`]): the path rides on in it.
+    /// `false` when a road the path is on is gone.
+    pub fn grow_network(&mut self, net: Arc<RoadNetwork>) -> bool {
+        let in_use = self.edges_in_use();
+        let Some(fr) = &mut self.free else {
+            return false;
+        };
+        if net.fingerprint() != fr.net.fingerprint() || !net.keeps_edges(&fr.net, in_use) {
+            return false;
+        }
+        fr.own = fr.own.as_ref().map(|p| Arc::new(p.rebased(net.clone())));
+        fr.net = net;
+        true
     }
 
     /// The rider's report (with the other riders it saw).

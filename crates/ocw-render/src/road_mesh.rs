@@ -81,6 +81,18 @@ pub fn code_b(layer: u8, kind: Kind, extra: u32) -> f32 {
     (u32::from(layer) + 8 * kind as u32 + 64 * extra) as f32
 }
 
+/// The wear's fade on a junction surface (spec 4.6 *Wear on junction
+/// surfaces*) travels as a negative fraction of `uv_b.x`: `code_b(…) −
+/// WEAR_FADE_CODE · (1 − weight)`; `road.wesl` keeps `weight` of the grass,
+/// the ruts and the tyre tracks. The rounded code is unchanged (the dead
+/// ends' fade, `crate::road_ends`, uses the positive fraction).
+pub const WEAR_FADE_CODE: f32 = 0.4;
+
+/// The wear a `uv_b.x` keeps (1 all – 0 none), as `road.wesl` reads it.
+pub fn decode_wear(x: f32) -> f32 {
+    1.0 - ((x.round() - x) / WEAR_FADE_CODE).clamp(0.0, 1.0)
+}
+
 /// Decodes [`code_b`]: (layer, kind, extra).
 pub fn decode_b(x: f32) -> (u8, u8, u32) {
     let c = x.round() as u32;

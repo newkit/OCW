@@ -6560,8 +6560,11 @@ dependencies = [
  "ocw-server",
  "ocw-sim",
  "ocw-world",
+ "ocw-worldstore",
  "serde",
  "serde_json",
+ "sysinfo",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
 ]

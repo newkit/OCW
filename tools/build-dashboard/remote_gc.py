@@ -3,10 +3,22 @@
 
   scripts/remote-gc.sh [-v] [MACHINE...]       dry run: what the rules would delete
   GC=1 scripts/remote-gc.sh [MACHINE...]       delete            (make remote-gc [GC=1])
-  scripts/remote-gc.sh --branch BRANCH [--dry-run] [MACHINE...]
-        cleanup on merge: delete the target/ of BRANCH's checkout on every
-        reachable machine at once, whatever the rules say (make remote-gc-branch
-        BRANCH=…); the coordinator runs it after merging or abandoning a branch
+  scripts/remote-gc.sh --branch BRANCH [MACHINE...]           dry run
+  GC=1 scripts/remote-gc.sh --branch BRANCH [MACHINE...]      delete (make remote-gc-branch BRANCH=… [GC=1])
+        cleanup on merge, whatever the age rules say; the coordinator runs it
+        after merging or abandoning a branch. On every reachable machine
+        (BRANCH's checkout – run it for merge/BRANCH too – and the same of the other
+        trees): 1. the checkout's test-output/ is copied to this checkout's
+        test-output/ (scripts/collect-test-output.sh: dated folders, the
+        machine's index.md rows, loose media in DAY/<machine>-<checkout>/),
+        then the art collector runs (../OCW-ART, diary.py collect); a machine
+        whose copy fails keeps its checkout (reported). 2. then the WHOLE
+        checkout directory is deleted – not the main checkout, <repo>-HEAD,
+        the warm checkouts (merge, nightly, trace), a busy checkout (live task
+        marker) or one synced within the last hour (OCW_GC_BRANCH_RECENT_H).
+        3. its data/ goes with it only under 1 GB; a bigger data/ stays in
+        place (the rest of the checkout goes) and is listed with path and
+        size. Windows and macOS like Linux; deploy servers never.
   GC=1 scripts/remote-gc.sh --only NAME [MACHINE...]
         only the items whose path contains NAME (a checkout, "tmp/", "~/ocw-release")
   scripts/remote-gc.sh --selftest MACHINE...
@@ -39,7 +51,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -85,8 +100,8 @@ def selftest(m, ssh) -> tuple:
             return lines + ["  FAIL could not make the scratch checkout"], False
         steps = [(["target|" + name, "stray|%s/target.ocw-gc.1" % name], False, "would"),
                  (["target|" + name, "stray|%s/target.ocw-gc.1" % name], True, "deleted"),
-                 (["target|" + name], True, "gone"), (["checkout|" + name], True, "deleted"),
-                 (["checkout|" + name], True, "gone")]
+                 (["target|" + name], True, "gone"), (["branchco|" + name], False, "would"),
+                 (["branchco|" + name], True, "deleted"), (["branchco|" + name], True, "gone")]
         for ops, delete, want in steps:
             res = janitor.run_ops(ssh, m, ops, dry=not delete)
             for op in ops:
@@ -165,6 +180,144 @@ def gc_tree(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool,
     return lines, freed
 
 
+def checkout_repo(m, name: str) -> str:
+    """The machine's path of checkout `name` (a sibling of repo_path)."""
+    return rules.tree_path(m.repo_path, name)
+
+
+def default_fetch(m, name: str, dest: Path, main_repo: Path) -> tuple:
+    """Copies the checkout's test-output/ to dest/test-output with
+    scripts/remote.sh fetch (rsync; tar on Windows). (ok, message)"""
+    env = dict(os.environ, OCW_REMOTE_DIR=checkout_repo(m, name))
+    dest.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run([str(main_repo / "scripts" / "remote.sh"), m.name, "fetch", "test-output", str(dest)],
+                           cwd=main_repo, env=env, capture_output=True, text=True, timeout=3600)
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+    if r.returncode != 0:
+        return False, "exit %d" % r.returncode
+    return True, ""
+
+
+def default_collect(staged: list, main_repo: Path) -> list:
+    """The collectors, once for all copies: scripts/collect-test-output.sh
+    (into the main checkout's test-output/), then the art project's collector
+    when ../OCW-ART exists. Returns (ok, message) per step as lines; a failure
+    of the first one is `ok False`."""
+    lines = []
+    r = subprocess.run([str(main_repo / "scripts" / "collect-test-output.sh")] + [str(x) for x in staged], cwd=main_repo,
+                       capture_output=True, text=True, timeout=3600)
+    if r.returncode != 0:
+        return [(False, "collect-test-output.sh failed (exit %d)" % r.returncode)]
+    lines.append((True, "collected into test-output/ of the main checkout"))
+    art = main_repo.parent / "OCW-ART"
+    if (art / "diary.py").is_file():
+        a = subprocess.run(["./diary.py", "collect"], cwd=art, capture_output=True, text=True, timeout=3600)
+        lines.append((a.returncode == 0, "art collector %s" % ("ran" if a.returncode == 0 else "failed (exit %d; "
+                      "the hourly collector finds the media in test-output/)" % a.returncode)))
+    else:
+        lines.append((True, "art collector not found next to this checkout (the hourly one finds the media)"))
+    return lines
+
+
+def branch_cleanup(machines, ssh, delete: bool, branch: str, lim: dict, log, main_repo: Path, tree_names=(),
+                   fetch=default_fetch, collect=default_collect, stage_root: Path | None = None) -> tuple:
+    """Cleanup on merge (spec 11.2): copy first, then delete the whole
+    checkout. (lines, bytes freed or to free, kept data/ [(path, bytes)])."""
+    recent_s = int(lim.get("branch_recent_h", 3600.0))
+    targets = []  # (label, machine, checkout name, op)
+    lines, freed, data_kept = [], 0, []
+    for m in machines:
+        try:
+            ssh(m, "'@@ok'" if m.os == "windows" else "echo @@ok", 45)
+        except Exception as e:
+            lines.append("== %s: unreachable, skipped (%s)" % (m.name, e))
+            continue
+        for label, tm in [(m.name, m)] + [("%s (%s)" % (m.name, n), rules.tree_machine(m, n)) for n in tree_names]:
+            it = rules.branch_item(rules.base_name(tm.repo_path), branch)
+            targets.append((label, tm, it))
+    # 1. what is there (dry run: sizes, busy, recent)
+    state = {}
+    for label, tm, it in targets:
+        try:
+            res = janitor.run_ops(ssh, tm, [it["op"]], dry=True, recent_s=recent_s).get(it["op"], {"result": "failed"})
+        except Exception as e:
+            res = {"result": "failed", "why": "%s: %s" % (type(e).__name__, e)}
+        state[it["op"], label] = res
+    # 2. copy test-output/ to deb, collect, then 3. delete
+    ok_copy, staged, stage = {}, [], None
+    if delete:
+        stage = Path(tempfile.mkdtemp(prefix="gc-fetch-", dir=stage_root))
+        for label, tm, it in targets:
+            res = state[it["op"], label]
+            if res["result"] != "would" or not res.get("test_output"):
+                continue
+            co = stage / ("%s-%s" % (tm.name, it["name"]))
+            ok, why = fetch(tm, it["name"], co, main_repo)
+            ok_copy[it["op"], label] = (ok, why)
+            if ok:
+                staged.append(co)
+                log({"machine": tm.name, "path": it["path"], "bytes": res["test_output"], "reason": it["reason"],
+                     "kind": "test-output", "class": it["cls"], "action": "copy", "mode": "on", "source": SOURCE})
+        if staged:
+            steps = collect(staged, main_repo)
+            for ok, msg in steps:
+                lines.append("  %s %s" % ("ok  " if ok else "FAIL", msg))
+            if not steps or not steps[0][0]:  # nothing was archived: nothing may be deleted that holds media
+                for k in list(ok_copy):
+                    if ok_copy[k][0]:
+                        ok_copy[k] = (False, "the collector failed")
+        if stage and stage.exists():
+            if all(ok_copy[k][0] for k in ok_copy):
+                shutil.rmtree(stage, ignore_errors=True)
+    # 4. report / delete
+    for label, tm, it in targets:
+        res = state[it["op"], label]
+        r = res["result"]
+        head = "== %s" % label
+        if r == "gone":
+            lines += [head, "  (no checkout %s)" % it["name"]]
+            continue
+        if r in ("busy", "recent", "refused", "kept", "failed"):
+            word = {"busy": "in use now, kept", "recent": "synced within the last hour, kept (run again later)",
+                    "refused": "refused", "kept": "kept", "failed": "FAILED to inspect"}[r]
+            lines += [head, "  %-16s %-40s %s" % (word, it["path"], res.get("why", ""))]
+            continue
+        size, to_b, data_b = res.get("bytes") or 0, res.get("test_output") or 0, res.get("data") or 0
+        keep_data = data_b >= rules.DATA_KEEP_KB * 1024
+        cp = ok_copy.get((it["op"], label))
+        lines.append(head)
+        if to_b:
+            lines.append("  %-16s %9s  %s/test-output -> test-output/ of the main checkout" % (
+                ("copied" if cp and cp[0] else "COPY FAILED" if cp else "would copy"), rules.gb(to_b), it["path"]))
+        if cp and not cp[0]:
+            lines.append("  %-16s %9s  %-50s copy failed (%s): checkout kept" % ("NOT deleted", rules.gb(size), it["path"], cp[1]))
+            continue
+        if keep_data:
+            data_kept.append(("%s on %s" % (checkout_repo(tm, it["name"]) + ("\\data" if tm.os == "windows" else "/data"), tm.name),
+                              data_b))
+        got = size
+        if not delete:
+            freed += size
+            lines.append("  %-16s %9s  %-50s %s" % ("would delete", rules.gb(size), it["path"] + " (whole checkout)", it["reason"]))
+        else:
+            out = janitor.run_ops(ssh, tm, [it["op"]], dry=False, recent_s=recent_s).get(it["op"], {"result": "failed"})
+            rr, b = out["result"], out.get("bytes") or 0
+            got = b if rr == "deleted" else 0
+            freed += got
+            word = {"deleted": "deleted", "busy": "in use now, kept", "recent": "synced just now, kept", "kept": "kept",
+                    "refused": "refused", "failed": "DELETE FAILED", "gone": "gone"}.get(rr, rr)
+            lines.append("  %-16s %9s  %-50s %s" % (word, rules.gb(b), it["path"] + " (whole checkout)", it["reason"]))
+            if rr in ("deleted", "failed"):
+                log({"machine": tm.name, "path": it["path"], "bytes": b, "reason": it["reason"], "kind": it["kind"],
+                     "class": it["cls"], "action": "delete" if rr == "deleted" else "failed", "mode": "on", "source": SOURCE})
+        if keep_data:
+            lines.append("  %-16s %9s  %s/data (1 GB or more: kept, decide by hand)" % ("DATA KEPT", rules.gb(data_b), it["path"]))
+        lines.append("  %s %s on %s" % ("freed" if delete else "would free", rules.gb(got), label))
+    return lines, freed, data_kept
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="remote-gc.sh", add_help=False)
     ap.add_argument("-h", "--help", action="store_true")
@@ -180,8 +333,8 @@ def main(argv=None) -> int:
         print(help_text())
         return 0
     gc_env = os.environ.get("GC", "")
-    delete = gc_env == "1" or (bool(a.branch) and gc_env != "0")
-    if a.dry_run:  # --dry-run wins over --branch's default of deleting
+    delete = gc_env == "1"  # a dry run unless GC=1 (also with --branch: it deletes whole checkouts)
+    if a.dry_run:
         delete = False
     if a.branch is not None and (a.branch in ("main", "HEAD", "merge", "") or not re.fullmatch(r"[A-Za-z0-9._/+-]+", a.branch)):
         print("remote-gc: refusing branch '%s'" % a.branch, file=sys.stderr)
@@ -220,11 +373,24 @@ def main(argv=None) -> int:
             print("\n".join(lines))
             bad += not ok
         return 1 if bad else 0
-    facts = None if a.branch else rules.git_facts(main_repo)
-    trees = [(n, None if a.branch else rules.git_facts(p)) for n, p in rules.other_trees(main_repo)]
+    if a.branch:
+        lim = rules.limits()
+        lines, freed, data_kept = branch_cleanup(machines, ssh, delete, a.branch, lim, logger.log, main_repo,
+                                                 [n for n, _ in rules.other_trees(main_repo)])
+        print("\n".join(lines))
+        print("total: %s %s" % ("freed" if delete else "would free", rules.gb(freed)))
+        if data_kept:
+            print("data/ kept (1 GB or more; delete by hand if not needed):")
+            for path, b in data_kept:
+                print("  %9s  %s" % (rules.gb(b), path))
+        if not delete:
+            print("dry run: GC=1 scripts/remote-gc.sh --branch %s copies test-output/ to deb and deletes" % a.branch)
+        return 0
+    facts = rules.git_facts(main_repo)
+    trees = [(n, rules.git_facts(p)) for n, p in rules.other_trees(main_repo)]
     lim = rules.limits()
     with ThreadPoolExecutor(max_workers=max(1, len(machines))) as ex:
-        results = list(ex.map(lambda m: gc_machine(m, ssh, facts, lim, delete, a.branch, a.verbose, logger.log, a.only,
+        results = list(ex.map(lambda m: gc_machine(m, ssh, facts, lim, delete, None, a.verbose, logger.log, a.only,
                                                    trees), machines))
     total = 0
     for lines, freed in results:

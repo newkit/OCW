@@ -188,6 +188,7 @@ pub mod opt {
 /// and winter gloves). The far rider keeps the mitten (the low model's
 /// glove ellipsoid).
 pub mod hand {
+    use crate::stable::Stable;
     use glam::Vec3;
 
     /// A hand's shape.
@@ -404,7 +405,7 @@ pub mod hand {
     /// side holds it).
     fn bar_in_plane(shape: HandShape, z: f32, r: f32) -> (f32, f32, f32) {
         let o = oblique(shape);
-        (PALM_HALF[0] + r, BAR_Y + z * o.tan(), r / o.cos())
+        (PALM_HALF[0] + r, BAR_Y + z * o.tan_st(), r / o.cos())
     }
 
     /// The palm's ends (y): the heel's rounded end at the wrist and the
@@ -560,7 +561,7 @@ pub mod hand {
                         let (ku, kv) = (knuckle.0 - bu, knuckle.1 - bv);
                         let kd = (ku * ku + kv * kv).sqrt();
                         let reach = (kd * kd - rf * rf).max(0.0).sqrt();
-                        let phi0 = kv.atan2(ku) + (rf / kd.max(rf)).min(1.0).acos();
+                        let phi0 = kv.atan2_st(ku) + (rf / kd.max(rf)).min(1.0).acos_st();
                         let k0 = (bu + rf * phi0.cos(), bv + rf * phi0.sin());
                         // Over a hood's (or a bar end's) front and the
                         // phone's edge only partly: then straight on.
@@ -2991,6 +2992,7 @@ fn hand_parts(p: &mut Parts, wrist: Vec3, shape: hand::HandShape, side: usize) {
 mod tests {
     use super::*;
     use crate::pose::RiderRig;
+    use crate::stable::Stable;
 
     /// The newk.it kit's chest wordmark (spec 14 Phase 8, 8E) faces the
     /// front for every build: the pattern sits in the rest coordinates
@@ -3004,7 +3006,7 @@ mod tests {
         let facing = |u: f32, g: Vec3| {
             let a = u / ROUND;
             (a.sin() / (SEMI[0] * g.x))
-                .atan2(a.cos() / (SEMI[1] * g.z))
+                .atan2_st(a.cos() / (SEMI[1] * g.z))
                 .to_degrees()
         };
         for shape in BodyShape::ALL {

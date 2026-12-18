@@ -2467,6 +2467,7 @@ pub fn rig(profile: ProfileId) -> BikeRig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stable::Stable;
 
     #[test]
     fn frames_are_built_from_their_geometry() {
@@ -2591,7 +2592,7 @@ mod tests {
                             assert_eq!(v, "tyre-road-25-tt", "{p:?}: white panel on a wheel");
                             for q in &pr.positions {
                                 // Radius about the hub (the axle is X).
-                                let r = q[1].hypot(q[2]);
+                                let r = q[1].hypot_st(q[2]);
                                 assert!(r > rim_out, "{p:?} {v}: stripe on the rim ({r})");
                             }
                         }

@@ -20,6 +20,7 @@
 //! shell alone, a few dozen triangles. Looks only: the helmets' physics
 //! is the catalogue's (`assets/parts.toml`, `ocw_sim::build`).
 
+use crate::stable::Stable;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -415,7 +416,7 @@ impl Dome {
             let b = -1.0 + (PI + 2.2) * i as f32 / 720.0;
             let q = dir(b) * self.base(b);
             let d = q - t;
-            let a = cross2(axis, d).atan2(axis.dot(d));
+            let a = cross2(axis, d).atan2_st(axis.dot(d));
             if a > hi.0 {
                 hi = (a, q);
             }

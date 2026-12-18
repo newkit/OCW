@@ -1002,3 +1002,16 @@ class DiskWatchAndQuestionsTest(unittest.TestCase):
         self.assertIn("Q1 Defaults", text)
         self.assertIn("proposal: collisions on by default", text)
         self.assertNotIn("Q2 Bots", text)  # decided ones only counted
+
+    def test_merge_slot_shape(self):
+        def mk(pid, start, state, branch, **kw):
+            x = json.loads(marker(pid, start, state)); x.update(kind="merge", branch=branch, **kw)
+            return dict(d.parse_marker(json.dumps(x)), label="merge", elapsed=600)
+        free = d.queue_from_markers([], 2)["merge_slot"]
+        self.assertEqual(free, {"busy": False, "branch": None, "since": None, "elapsed": None, "waiting": []})
+        busy = d.queue_from_markers([mk(1, 10, "running", "fix-a")], 2)["merge_slot"]
+        self.assertEqual((busy["busy"], busy["branch"], busy["since"], busy["waiting"]), (True, "fix-a", 10, []))
+        q = d.queue_from_markers([mk(1, 10, "running", "fix-a"), mk(3, 40, "waiting", "fix-c"),
+                                  mk(2, 20, "waiting", "fix-b")], 2)["merge_slot"]
+        self.assertEqual([(w["branch"], w["since"]) for w in q["waiting"]], [("fix-b", 20), ("fix-c", 40)])
+        self.assertEqual(q["branch"], "fix-a")

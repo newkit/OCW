@@ -459,18 +459,26 @@ fn free_ride(
         std::process::exit(1);
     };
     let opts = load_options(args).unwrap_or_else(|e| fail(e));
-    let (course, change, origin) = ocw_server::worlds::load_course_at(
+    // The start place before the load (spec 4.7.5 E2 part 2): a grid zone
+    // opens only the graph blocks around it.
+    let route = match args.route.as_deref() {
+        Some(name) => ocw_server::worlds::CourseRoute::Package(name),
+        None => ocw_server::worlds::CourseRoute::Free,
+    };
+    if args.start.is_some() && args.route.is_some() {
+        fail("--start needs a free ride (a route starts at its own start)".into());
+    }
+    let (course, change, origin) = ocw_server::worlds::load_course_from(
         spec,
-        args.route.as_deref(),
+        route,
         &opts,
         !args.no_neighbours,
         args.seed,
+        !ocw_server::worlds::grid_full_load(),
+        args.start
+            .map(|(x, z)| ocw_server::worlds::StartPlace::Local(x, z)),
     )
     .unwrap_or_else(|e| fail(e));
-    let course = match args.start {
-        Some(at) => ocw_server::worlds::with_start(course, at).unwrap_or_else(|e| fail(e)),
-        None => course,
-    };
     if let Some(line) = ocw_server::worlds::start_line(&course) {
         tracing::info!(start = %line, "everyone starts here");
     }
@@ -612,19 +620,17 @@ fn pump_world_switch(
                         (None, Some(name)) => ocw_server::worlds::CourseRoute::Package(name),
                         (None, None) => ocw_server::worlds::CourseRoute::Free,
                     };
-                    let r = ocw_server::worlds::load_course_route(
+                    // A free ride's picked point before the load (spec
+                    // 4.7.5 E2 part 2): only the blocks around it are read.
+                    let r = ocw_server::worlds::load_course_from(
                         &spec,
                         which,
                         &opts,
                         neighbours,
                         seed,
-                    )
-                    .and_then(|(c, change, origin)| match start {
-                        Some(at) if matches!(c, ocw_server::Course::FreeRide { .. }) => {
-                            Ok((ocw_server::worlds::with_start(c, at)?, change, origin))
-                        }
-                        _ => Ok((c, change, origin)),
-                    });
+                        !ocw_server::worlds::grid_full_load(),
+                        start.map(|(x, z)| ocw_server::worlds::StartPlace::Local(x, z)),
+                    );
                     let _ = tx.send(r);
                 })
                 .map_err(|e| e.to_string())?;
@@ -790,6 +796,14 @@ fn join_room(args: &Args, s: &ocw_server::rooms::RoomStatus) -> ocw_server::net:
             .clone()
             .or_else(|| s.world.as_ref().and_then(|w| w.route.clone())),
         starts_at_unix_s: s.spec.starts_at(),
+        // The place its riders start (spec 4.7.5 E6): the loaded room's,
+        // else the place it names.
+        start: s.world.as_ref().and_then(|w| w.place.clone()).or_else(|| {
+            s.spec
+                .start
+                .as_ref()
+                .map(|p| ocw_server::net::JoinStart::new(p.lat, p.lon, p.name.clone()))
+        }),
         state: s.state.word().to_owned(),
         riders: s.riders,
     }
@@ -840,8 +854,22 @@ fn apply_room_order(
             }
             let started = load_options(args).and_then(|opts| {
                 let (tx, rx) = std::sync::mpsc::channel();
-                let (world, route) = (spec.world.clone(), spec.route.clone());
+                // A room by its start place alone (spec 4.7.5 E6) rides
+                // the server's own world there.
+                let world = match (spec.world.as_str(), &args.world) {
+                    ("", Some(own)) => own.clone(),
+                    ("", None) => {
+                        return Err(
+                            "the room names only a start place and this server has no --world"
+                                .to_string(),
+                        );
+                    }
+                    (w, _) => w.to_owned(),
+                };
+                let route = spec.route.clone();
+                let start_at = spec.start.clone();
                 let route_text = spec.route_text.clone();
+                let start = spec.start.as_ref().map(|s| s.place());
                 let (neighbours, seed) = (!args.no_neighbours, args.seed);
                 thread::Builder::new()
                     .name("ocw-room-load".into())
@@ -852,14 +880,34 @@ fn apply_room_order(
                             Some(text) => ocw_server::worlds::load_course_text(
                                 &world, text, &opts, neighbours, seed,
                             ),
-                            None => ocw_server::worlds::load_course_at(
+                            // A free-ride room from its start place
+                            // (spec 4.7.5 E2 part 2, W4).
+                            None => ocw_server::worlds::load_course_from(
                                 &world,
-                                route.as_deref(),
+                                match route.as_deref() {
+                                    Some(name) => ocw_server::worlds::CourseRoute::Package(name),
+                                    None => ocw_server::worlds::CourseRoute::Free,
+                                },
                                 &opts,
                                 neighbours,
                                 seed,
+                                !ocw_server::worlds::grid_full_load(),
+                                start,
                             ),
                         };
+                        // A free ride from the room's start place: the
+                        // road nearest it (spec 4.7.5 E6).
+                        let r = r.and_then(|(c, change, origin)| match &start_at {
+                            Some(at) if matches!(c, ocw_server::Course::FreeRide { .. }) => {
+                                let p = origin.project(at.lat, at.lon);
+                                Ok((
+                                    ocw_server::worlds::with_start(c, (p[0], p[1]))?,
+                                    change,
+                                    origin,
+                                ))
+                            }
+                            _ => Ok((c, change, origin)),
+                        });
                         let _ = tx.send(r);
                     })
                     .map_err(|e| e.to_string())?;
@@ -955,6 +1003,13 @@ fn finish_room_loads(
                 server.set_road_fetcher(ocw_server::live_road::http::default_fetcher());
                 let mut join_world = JoinWorld::of(&change).starting_at(&server);
                 join_world.route_from_server |= spec.route_text.is_some();
+                // The room's place names its start (spec 4.7.5 E6).
+                if let (Some(p), Some(name)) = (
+                    join_world.place.as_mut(),
+                    spec.start.as_ref().and_then(|s| s.name.clone()),
+                ) {
+                    p.name = Some(name);
+                }
                 done.push(Room {
                     world: join_world,
                     spec,
@@ -1732,6 +1787,10 @@ pub struct JoinWorld {
     /// route's edge list): clients take it from the Welcome, `route` is
     /// only its name (the join info's `route_from_server`).
     pub route_from_server: bool,
+    /// Where its riders start as a place (the join info's `start`, spec
+    /// 4.7.5 E6): on the globe, named by the room's place or the start
+    /// road.
+    pub place: Option<ocw_server::net::JoinStart>,
 }
 
 impl JoinWorld {
@@ -1751,6 +1810,7 @@ impl JoinWorld {
             grid_version: change.grid.as_ref().map(|g| g.version.clone()),
             start: None,
             route_from_server: change.route_edges.is_some(),
+            place: None,
         }
     }
 
@@ -1760,8 +1820,21 @@ impl JoinWorld {
             .session()
             .start_place()
             .map(|p| [p[0].round() as i64, p[1].round() as i64]);
+        self.place = start_place_of(server);
         self
     }
+}
+
+/// Where `server`'s riders start, as a place on the globe (spec 4.7.5
+/// E6): its start point unprojected, named by the road there.
+pub fn start_place_of(server: &GameServer) -> Option<ocw_server::net::JoinStart> {
+    let p = server.session().start_place()?;
+    let (lat, lon) = server.geo_projection()?.unproject(p);
+    let name = server.session().network().and_then(|net| {
+        let (edge, _, _, _) = net.nearest_within([p[0], p[1]], 50.0)?;
+        net.edge(edge).name.clone()
+    });
+    Some(ocw_server::net::JoinStart::new(lat, lon, name))
 }
 
 /// Starts --join-http (spec 11.5 *Join info*), with a hosted server's
@@ -1884,6 +1957,7 @@ fn join_info(
         world_grid_version: world.grid_version.clone(),
         world_manifest: manifest_url(args.world_manifest_url.as_deref(), world, room.is_some()),
         world_start: world.start,
+        start: world.place.clone(),
         route: world.route.clone(),
         route_from_server: world.route_from_server && world.route.is_some(),
         query: String::new(),
@@ -2228,6 +2302,19 @@ mod tests {
             &mut failed,
         );
         assert!(!error(&failed, "main").is_empty());
+        // A room by its start place alone (spec 4.7.5 E6) on a server
+        // without a world of its own.
+        open(
+            room(serde_json::json!({"id": "vaduz-morning",
+                "start": {"lat": 47.141, "lon": 9.521, "name": "Vaduz"}})),
+            &mut rooms,
+            &mut loads,
+            &mut failed,
+        );
+        assert!(
+            error(&failed, "vaduz-morning").contains("no --world"),
+            "{failed:?}"
+        );
         // --max-rooms: one loads already.
         let (tx, rx) = std::sync::mpsc::channel();
         loads.push((
@@ -2287,7 +2374,7 @@ mod tests {
                 .iter()
                 .filter(|s| s.state == RoomState::Failed)
                 .count(),
-            6
+            7
         );
         let joinable = join_rooms_of(&args, &statuses);
         assert_eq!(

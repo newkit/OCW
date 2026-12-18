@@ -59,7 +59,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.22.0"
+VERSION = "1.24.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -876,7 +876,17 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
     # Merge checks (kind merge) run in the merge slot on Linux, outside the
     # numbered slots: listed apart, and counted by scripts/pick-machine.sh.
     merge = [m["label"] for m in markers if m.get("kind") == "merge" and m["state"] == "running"]
-    return {"total": total, "used": len(holders), "waiting": len(queued), "merge": merge,
+    # The merge slot as a place of its own: busy with a running merge check
+    # (branch = what remote.sh recorded, else the checkout label; since = when
+    # it got the slot), merge checks waiting for it in queue order.
+    mrun = [m for m in markers if m.get("kind") == "merge" and m["state"] == "running"]
+    mwait = sorted((m for m in markers if m.get("kind") == "merge" and m["state"] == "waiting"), key=lambda m: m["start"])
+    first = min(mrun, key=lambda m: m["since"]) if mrun else None
+    merge_slot = {"busy": first is not None, "branch": (first.get("branch") or first["label"]) if first else None,
+                  "since": first["since"] if first else None, "elapsed": first.get("elapsed") if first else None,
+                  "waiting": [{"branch": m.get("branch") or m["label"], "since": m["start"], "elapsed": m.get("elapsed")}
+                              for m in mwait]}
+    return {"total": total, "used": len(holders), "waiting": len(queued), "merge": merge, "merge_slot": merge_slot,
             "waiting_checkouts": [q["checkout"] for q in queued], "queued": queued,
             "slots": [{"slot": i, "held": i in holders, "holder": holders.get(i)} for i in range(1, total + 1)]}
 

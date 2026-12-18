@@ -1238,3 +1238,78 @@ fn zebra_diag() {
         }
     }
 }
+
+/// The wear on a place follows each member's centre line (spec 4.6 *Wear
+/// on junction surfaces*; the Klammrainweg fork of 2026-12-18 is a place):
+/// on the drawn surface the across coordinate is the distance from the
+/// main road's centre line on the main road and from the side road's on
+/// the side road (the plane frame at the main member's middle put the side
+/// road up to 15 m off its centre), wherever the wear is kept; at the T's
+/// vertex, where the roads come together, it is gone.
+#[test]
+fn the_wear_on_a_place_follows_each_members_centre_line() {
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let t = shape_tile(&g, &pj, TileKey { x: 0, z: 0 }, SIZE, &strips, &style);
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let c = ctx(&style, &ground);
+    let mut m = MeshArrays::default();
+    place_mesh(&mut m, &g, &t.places[0], &c);
+    // (across, wear) at q from the triangle under it.
+    let at = |q: [f64; 2]| -> Option<(f32, f32)> {
+        let (qx, qz) = (q[0] as f32, q[1] as f32);
+        m.indices.chunks(3).find_map(|t| {
+            let p = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
+            let (a, b, c) = (p[0], p[1], p[2]);
+            let d = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
+            if d.abs() < 1e-9 {
+                return None;
+            }
+            let w1 = ((qx - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (qz - a[2])) / d;
+            let w2 = ((b[0] - a[0]) * (qz - a[2]) - (qx - a[0]) * (b[2] - a[2])) / d;
+            let w0 = 1.0 - w1 - w2;
+            (w0 >= -1e-5 && w1 >= -1e-5 && w2 >= -1e-5).then(|| {
+                let f = |k: usize| {
+                    let i = t[k] as usize;
+                    (m.uvs[i][0], crate::road_mesh::decode_wear(m.uvs_b[i][0]))
+                };
+                let (x0, x1, x2) = (f(0), f(1), f(2));
+                (
+                    w0 * x0.0 + w1 * x1.0 + w2 * x2.0,
+                    w0 * x0.1 + w1 * x1.1 + w2 * x2.1,
+                )
+            })
+        })
+    };
+    let (mut main, mut side, mut worst) = (0, 0, 0.0f32);
+    for k in 0..80 {
+        let d = 2.0 + k as f64 * 0.2;
+        for (q, on_side) in [
+            ([C[0], C[1] + d.min(14.5)], true),
+            ([C[0] + d.min(19.5), C[1]], false),
+            ([C[0] - d.min(19.5), C[1]], false),
+        ] {
+            let Some((u, wear)) = at(q) else {
+                continue;
+            };
+            if wear >= 0.5 {
+                worst = worst.max(u.abs());
+                if on_side {
+                    side += 1;
+                } else {
+                    main += 1;
+                }
+            }
+        }
+    }
+    println!("wear kept at {main} main and {side} side road points: across up to {worst:.3} m");
+    assert!(main >= 40 && side >= 20, "{main} / {side} points with wear");
+    assert!(worst < 0.05, "the wear leaves the centre line by {worst} m");
+    let (_, wear) = at([C[0] + 0.01, C[1] + 0.01]).expect("the T's vertex");
+    assert!(wear < 0.05, "wear at the vertex {wear}");
+}

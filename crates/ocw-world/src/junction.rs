@@ -357,6 +357,12 @@ pub struct Arm {
     /// included) along the edges inside the patch before it; empty for an
     /// arm leaving from its vertex.
     pub lead: Vec<P2>,
+    /// The arm's centre line inside the patch: from the patch's vertex
+    /// (through [`Arm::lead`]) along the edge to the mouth's centre, the
+    /// last segment along the mouth's direction – the line the wear of the
+    /// junction surface follows ([`wear`], spec 4.6 *Wear on junction
+    /// surfaces*).
+    pub path: Vec<P2>,
 }
 
 impl Arm {
@@ -1310,7 +1316,34 @@ fn make_arm(g: &RoadGraph, r: &Raw, m: f64, along: Option<f64>) -> Arm {
         cross: 0.0,
         warp_m: 0.0,
         lead: r.lead.clone(),
+        path: centre_path(&e.points, &r.cum, r.at_from, s, cp, &r.lead),
     }
+}
+
+/// [`Arm::path`]: the lead, then the edge's points from the arm's own
+/// vertex to `s` (m from the edge's `from` end) and `cp`, the point there.
+fn centre_path(points: &[P2], cum: &[f64], at_from: bool, s: f64, cp: P2, lead: &[P2]) -> Vec<P2> {
+    let mut out: Vec<P2> = lead.to_vec();
+    let push = |q: P2, out: &mut Vec<P2>| {
+        if out.last().is_none_or(|l| norm(sub(*l, q)) > 1e-6) {
+            out.push(q);
+        }
+    };
+    if at_from {
+        for (q, c) in points.iter().zip(cum) {
+            if *c < s {
+                push(*q, &mut out);
+            }
+        }
+    } else {
+        for (q, c) in points.iter().zip(cum).rev() {
+            if *c > s {
+                push(*q, &mut out);
+            }
+        }
+    }
+    push(cp, &mut out);
+    out
 }
 
 /// The patch of `arms` (by polar angle) at vertex `v`: the through road
@@ -5708,6 +5741,7 @@ mod plane_mesh;
 pub mod section;
 mod sides;
 mod union;
+pub mod wear;
 
 #[cfg(test)]
 mod tests;

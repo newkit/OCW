@@ -329,7 +329,7 @@ impl RangeFetch for FileFetch {
 }
 
 /// Runs a future of a fetch that never waits (files) to its end.
-fn now<F: std::future::Future>(f: F) -> F::Output {
+pub(crate) fn now<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     loop {
@@ -1005,7 +1005,7 @@ pub(crate) fn grid_base_with_part(
 
 /// How a grid version on this computer is checked: `opts`' trust store,
 /// local builds' unsigned roots with a warning unless `--require-signed`.
-fn local_index_params(opts: &LoadOptions) -> super::grid::IndexParams {
+pub(crate) fn local_index_params(opts: &LoadOptions) -> super::grid::IndexParams {
     super::grid::IndexParams {
         trust: opts.trust.clone(),
         now_unix_s: opts.now_unix_s,
@@ -1015,7 +1015,10 @@ fn local_index_params(opts: &LoadOptions) -> super::grid::IndexParams {
 
 /// What [`crate::load_world`] would say about an opened grid zone: its
 /// identity (the root's hash), trust, and the skeleton of its base.
-fn grid_world(index: &Path, opened: &super::grid::GridOpened) -> Result<LoadedWorld, LoadError> {
+pub(crate) fn grid_world(
+    index: &Path,
+    opened: &super::grid::GridOpened,
+) -> Result<LoadedWorld, LoadError> {
     let zone = &opened.zone;
     let identity = match opened.version.root_sha256 {
         Some(sha) => PackageIdentity {
@@ -1244,14 +1247,30 @@ pub fn open_grid_lean(
     near: Option<[f64; 2]>,
     on_block: &mut dyn FnMut(&super::grid::BlockProgress),
 ) -> Result<LeanOpened, LoadError> {
+    let at = near.map_or(super::grid::LeanAt::Middle, super::grid::LeanAt::Local);
+    let reach = super::grid::LEAN_START_REACH_M;
+    open_grid_lean_at(g, opts, params, at, reach, on_block)
+}
+
+/// [`open_grid_lean`] with the first blocks within `reach_m` of `at` (the
+/// desktop's lean ride, spec 4.7.5 E2 part 2).
+pub fn open_grid_lean_at(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    params: OpenParams,
+    at: super::grid::LeanAt,
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<LeanOpened, LoadError> {
     let started = std::time::Instant::now();
-    let (opened, zone, part) = now(super::grid::open_lean(
+    let (opened, zone, part) = now(super::grid::open_lean_at(
         &LocalFiles::default(),
         &g.spec(),
         &local_index_params(opts),
         None::<&MemoryStore>,
         None,
-        near,
+        at,
+        reach_m,
         on_block,
     ))
     .map_err(|e| LoadError::Package(g.index.clone(), e))?;
@@ -1485,6 +1504,50 @@ pub fn grid_root_routes(spec: &str, opts: HttpOpen) -> Result<super::grid::RootR
     }
 }
 
+/// The Change world globe's graph blocks from files sites (spec 3.2.1
+/// *Start point on the globe*, [`crate::globe_blocks`]): each world's
+/// signed root checked as a ride's (unsigned or untrusted roots refused),
+/// its blocks from the stream cache by their SHA-256, else fetched,
+/// checked and kept there – the cache a ride from there uses. Blocking
+/// ([`Self::lines`]): call it on a thread of its own.
+pub struct GlobeBlocksHttp {
+    inner: MetaHttp,
+    params: super::grid::IndexParams,
+    keep: DiskStore,
+    source: crate::globe_blocks::BlockSource,
+}
+
+impl GlobeBlocksHttp {
+    /// `allow_unsigned`: an unsigned root is read with a warning (a local
+    /// test site under `--allow-unsigned`); else refused, as a ride's.
+    pub fn new(opts: HttpOpen, allow_unsigned: bool) -> Self {
+        let (inner, mut params, tail) = http_grid_source(opts);
+        if allow_unsigned {
+            params.policy = UnsignedPolicy::Warn;
+        }
+        Self {
+            inner,
+            params,
+            keep: DiskStore::new(&tail.cache_dir),
+            source: Default::default(),
+        }
+    }
+
+    /// The roads of `ask`'s block.
+    pub fn lines(
+        &self,
+        ask: &crate::globe_blocks::BlockAsk,
+    ) -> Result<crate::globe_blocks::BlockLines, String> {
+        let spec = &ask.key.spec;
+        if !(spec.starts_with("http://") || spec.starts_with("https://")) {
+            return Err(format!("{spec}: not a hosted grid world"));
+        }
+        now(self
+            .source
+            .lines(&self.inner, ask, &self.params, Some(&self.keep)))
+    }
+}
+
 /// GPX import onto the grid worlds `specs` (spec 2.7 *GPX routes for
 /// hosted rides*; [`super::grid::gpx`]): files sites' grids through
 /// `http` (their blocks kept in its stream cache, unsigned roots refused),
@@ -1653,17 +1716,33 @@ pub fn open_grid_http_lean(
     near: Option<[f64; 2]>,
     on_block: &mut dyn FnMut(&super::grid::BlockProgress),
 ) -> Result<LeanOpened, String> {
+    let at = near.map_or(super::grid::LeanAt::Middle, super::grid::LeanAt::Local);
+    let reach = super::grid::LEAN_START_REACH_M;
+    open_grid_http_lean_at(spec, opts, params, at, reach, on_block)
+}
+
+/// [`open_grid_http_lean`] with the first blocks within `reach_m` of `at`
+/// (the desktop's lean ride, spec 4.7.5 E2 part 2).
+pub fn open_grid_http_lean_at(
+    spec: &str,
+    opts: HttpOpen,
+    params: OpenParams,
+    at: super::grid::LeanAt,
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<LeanOpened, String> {
     let started = std::time::Instant::now();
     let (inner, index, tail) = http_grid_source(opts);
     let keep_dir = tail.cache_dir.clone();
     let keep = DiskStore::new(&keep_dir);
-    let (opened, zone, part) = now(super::grid::open_lean(
+    let (opened, zone, part) = now(super::grid::open_lean_at(
         &inner,
         spec,
         &index,
         Some(&keep),
         None,
-        near,
+        at,
+        reach_m,
         on_block,
     ))?;
     let o = serve_http_grid(spec, inner, tail, opened, params, started, true)?;

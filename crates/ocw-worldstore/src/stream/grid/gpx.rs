@@ -8,8 +8,10 @@
 //! 1. The world: the zone of the version(s) that holds the track's points
 //!    ([`choose_zone`], the zones' tiles); a GPX entirely outside every
 //!    known world is refused, naming the nearest.
-//! 2. The cut at the world's edge (G2, [`ocw_world::gpx_import::world_edge_cut`]
-//!    with the zone's tiles, [`zone_inside`]).
+//! 2. The cut at the edge of the built world (spec 4.7.5 E5,
+//!    [`ocw_world::gpx_import::coverage_cut`] with the zone's coverage,
+//!    [`zone_inside`]); the blocks around a gap's sides come too, so the
+//!    route rides on after it where built roads join them.
 //! 3. The blocks within [`ocw_world::gpx_import::CORRIDOR_M`] of the kept
 //!    track ([`corridor_blocks`]), fetched and joined into a part of the
 //!    zone's graph numbered as the whole graph
@@ -25,11 +27,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use ocw_world::coverage::{Coverage, RootCoverage};
 use ocw_world::geo::{Projection, UtmFrame};
 use ocw_world::gpx::GpxPoint;
 use ocw_world::gpx_import::{
-    CORRIDOR_M, GpxImport, ImportOptions, Prepared, RouteOrigin, WorldView, import_on_network,
-    prepare, world_edge_cut,
+    CORRIDOR_M, GpxImport, ImportOptions, Prepared, RouteOrigin, WorldView, coverage_cut,
+    import_on_network, prepare,
 };
 use ocw_world::grid::GridBlock;
 use ocw_world::grid::files::ZoneEntry;
@@ -37,6 +40,9 @@ use ocw_world::package::TileKey;
 
 use super::super::{ChunkStore, RangeFetch};
 use super::{BlockProgress, GridVersion, IndexParams, fetch_block, open_index, source_of};
+
+/// How far around a gap's two sides its joining blocks are fetched (m).
+const GAP_REACH_MAX_M: f64 = 8000.0;
 
 /// A GPX imported onto a grid zone.
 #[derive(Debug, Clone)]
@@ -94,14 +100,14 @@ fn zone_tiles(zone: &ZoneEntry) -> Result<(UtmFrame, BTreeSet<TileKey>), String>
     Ok((zone.frame()?, zone.tile_keys()?.into_keys().collect()))
 }
 
-/// Whether (latitude, longitude) lies on a tile of `zone` (G2: the
-/// world's edge is where its tiles end).
+/// Whether (latitude, longitude) lies in the built world of `zone`: on a
+/// tile its square manifests list (spec 4.7.5 E5, through the
+/// [`Coverage`] interface – today [`RootCoverage`], later E4's coverage
+/// bitmaps).
 pub fn zone_inside(zone: &ZoneEntry) -> Result<impl Fn(f64, f64) -> bool + use<>, String> {
-    let (frame, tiles) = zone_tiles(zone)?;
-    let size = f64::from(zone.tile_size_m);
-    Ok(move |lat: f64, lon: f64| {
-        tiles.contains(&TileKey::containing(frame.project(lat, lon), size))
-    })
+    zone.frame()?;
+    let coverage = RootCoverage::of_zones([zone]);
+    Ok(move |lat: f64, lon: f64| coverage.built_at(lat, lon))
 }
 
 /// How far `points` come to `zone`'s tiles (m, by their bounding box in
@@ -241,9 +247,25 @@ pub async fn import_on_zone<F: RangeFetch, S: ChunkStore>(
     on_block: &mut dyn FnMut(&BlockProgress),
 ) -> Result<GridGpxImport, String> {
     let inside = zone_inside(zone)?;
-    let (range, _) = world_edge_cut(&prep.gpx.points, &inside)
+    let (runs, cut) = coverage_cut(&prep.gpx.points, &inside)
         .ok_or_else(|| format!("the GPX lies entirely outside {}", zone.name))?;
-    let want = corridor_blocks(zone, &prep.gpx.points[range], CORRIDOR_M)?;
+    let mut want = BTreeSet::new();
+    for r in runs {
+        want.extend(corridor_blocks(zone, &prep.gpx.points[r], CORRIDOR_M)?);
+    }
+    // Around each gap the blocks its two sides may join through on built
+    // roads (spec 4.7.5 E5).
+    for g in &cut.gaps {
+        let ends = [g.leaves, g.enters].map(|(lat, lon)| GpxPoint {
+            lat,
+            lon,
+            ele: None,
+        });
+        let straight = ocw_world::gpx::haversine_m(g.leaves.0, g.leaves.1, g.enters.0, g.enters.1);
+        let reach = (0.5 * straight + 1000.0).min(GAP_REACH_MAX_M);
+        want.extend(corridor_blocks(zone, &ends, reach)?);
+    }
+    let want: Vec<usize> = want.into_iter().collect();
     if want.is_empty() {
         return Err(format!(
             "{}: no map block along the GPX (the zone has no roads there)",

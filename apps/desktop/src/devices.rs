@@ -1671,6 +1671,7 @@ fn publish_status(
     devices: Res<Devices>,
     trainer: Res<Trainer>,
     client: Res<ClientState>,
+    stream: Option<Res<crate::world_stream::DesktopStream>>,
     mut view: ResMut<RideView>,
 ) {
     // The power source and the brake (spec 3.2 *Power source and the
@@ -1682,6 +1683,12 @@ fn publish_status(
         client.0.steering_status(),
         client.0.power_status(false)
     );
+    // A lean grid ride's resident road blocks (spec 4.7.5 E2: the
+    // browser's line).
+    if let Some(line) = stream.as_ref().and_then(|s| s.blocks_line()) {
+        view.status.push_str(" | ");
+        view.status.push_str(&line);
+    }
 }
 
 /// Settings → Devices (the shared menu's model).

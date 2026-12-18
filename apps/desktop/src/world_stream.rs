@@ -47,6 +47,7 @@ use ocw_world::package::TileKey;
 use ocw_world::{RoadNetwork, WorldPackage};
 use ocw_worldstore::stream::driver::is_offline_error;
 use ocw_worldstore::stream::file::{OpenParams, OpenedPackage, TileService};
+use ocw_worldstore::stream::lean_ride::LeanRide;
 use ocw_worldstore::stream::resident::{Residency, ResidentTiles};
 use ocw_worldstore::stream::schedule::{CORRIDOR_M, STEP_M, corridor_tiles, junction_fan};
 
@@ -127,6 +128,9 @@ pub struct DesktopStream {
     /// Streamed from a files site (spec 4.7.4 S-2): what is prefetched
     /// into the disk cache, and the offline state.
     pub remote: Option<RemoteState>,
+    /// A lean grid ride (spec 4.7.5 E2 part 2): the graph blocks around
+    /// the riders, loaded and dropped off the frame.
+    pub lean: Option<LeanRide>,
 }
 
 /// A world streamed from a files site (spec 4.7.4 S-2).
@@ -226,6 +230,65 @@ pub fn grid_root_routes(
     )
 }
 
+/// The Change world globe's graph blocks (spec 3.2.1 *Start point on the
+/// globe*): fetched on a thread each, from the hosts this app may fetch
+/// worlds from, checked and kept in the stream cache like a ride's (a
+/// ride from there finds them); a block no longer under the view when its
+/// thread starts is skipped.
+pub struct GlobeBlocksNative(Arc<ocw_worldstore::stream::file::GlobeBlocksHttp>);
+
+impl GlobeBlocksNative {
+    pub fn new(args: &crate::Args) -> Result<Self, String> {
+        use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
+        use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
+        let opts = crate::worlds::load_options(args)?;
+        let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
+        let root = opts.cache.root().to_path_buf();
+        Ok(Self(Arc::new(
+            ocw_worldstore::stream::file::GlobeBlocksHttp::new(
+                ocw_worldstore::stream::file::HttpOpen {
+                    trust: opts.trust.clone(),
+                    now_unix_s: opts.now_unix_s,
+                    cache_dir: root.join(STREAM_DIR),
+                    cache_budget: budget_of_gb(args.world_cache_gb as i64),
+                    pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
+                    http: HttpRangeFetch::new(HttpConfig {
+                        hosts,
+                        ..HttpConfig::default()
+                    }),
+                },
+                args.allow_unsigned,
+            ),
+        )))
+    }
+}
+
+impl ocw_ui::globe_roads::BlockFetch for GlobeBlocksNative {
+    fn request(
+        &self,
+        ask: ocw_worldstore::globe_blocks::BlockAsk,
+        jobs: ocw_worldstore::globe_blocks::BlockJobs,
+    ) {
+        let src = self.0.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ocw-globe-block".into())
+            .spawn({
+                let jobs = jobs.clone();
+                let ask = ask.clone();
+                move || {
+                    if !jobs.wanted(&ask.key) {
+                        return;
+                    }
+                    let got = src.lines(&ask);
+                    jobs.put(ask.key, got);
+                }
+            });
+        if let Err(e) = spawned {
+            jobs.put(ask.key, Err(format!("cannot start: {e}")));
+        }
+    }
+}
+
 /// Imports the GPX text `gpx_text` onto the grid worlds `specs` (spec 2.7
 /// *GPX routes for hosted rides*: only the graph blocks the track crosses
 /// are fetched, kept in the stream cache like a ride's): the first spec
@@ -317,6 +380,112 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
     info!("world package {line}");
     println!("world package {line}");
     Ok(o)
+}
+
+/// Where a desktop ride on a grid zone opens lean (spec 4.7.5 E2 part 2:
+/// only the graph blocks around its start, the next ones as the rider
+/// nears them, at most 16): a free ride from a start place known before
+/// the load (`--start X,Z`, a globe pick), on the app's own server.
+/// `None`: the zone's whole graph, as before (a route, the seeded start, a
+/// remote server, `--whole-world`, `OCW_DESKTOP_LEAN=0`).
+pub fn lean_start(args: &crate::Args, spec: &str) -> Option<[f64; 2]> {
+    let off = std::env::var("OCW_DESKTOP_LEAN").is_ok_and(|v| v == "0");
+    let grid = if is_url(spec) {
+        ocw_worldstore::stream::grid::is_grid_url(spec)
+    } else {
+        ocw_worldstore::stream::file::grid_spec(spec).is_some()
+    };
+    let (x, z) = args.start?;
+    (!off
+        && grid
+        && args.free_ride
+        && !args.graph_route()
+        && args.route_file.is_none()
+        && args.server.is_none()
+        && !args.whole_world)
+        .then_some([x, z])
+}
+
+/// Opens grid zone `spec` lean around `at` (spec 4.7.5 E2 part 2): the
+/// blocks within the feed's 4 km of the start now, the ride's
+/// [`LeanRide`] for the rest.
+pub fn open_lean(
+    args: &crate::Args,
+    spec: &str,
+    at: [f64; 2],
+) -> Result<(OpenedPackage, LeanRide), String> {
+    use ocw_worldstore::stream::grid::LeanAt;
+    use ocw_worldstore::stream::lean_ride::{DESKTOP_MAX_BLOCKS, source_of};
+    let params = OpenParams {
+        far_spacing_m: crate::worlds::far_level_spacing(args, spec),
+        ..OpenParams::default()
+    };
+    let reach = ocw_world::grid::feed::KEEP_REACH_M;
+    let mut shown = 0usize;
+    let mut on_block = |b: &ocw_worldstore::stream::grid::BlockProgress| {
+        if b.done == b.wanted.len() || b.done >= shown + 4 || b.done == 0 {
+            shown = b.done;
+            let line = b.line();
+            info!("{line}");
+            println!("{line}");
+        }
+    };
+    let lean = if is_url(spec) {
+        use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
+        use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
+        let opts = crate::worlds::load_options(args)?;
+        let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
+        hosts.check(spec)?;
+        let root = opts.cache.root().to_path_buf();
+        let http = ocw_worldstore::stream::file::HttpOpen {
+            trust: opts.trust.clone(),
+            now_unix_s: opts.now_unix_s,
+            cache_dir: root.join(STREAM_DIR),
+            cache_budget: budget_of_gb(args.world_cache_gb as i64),
+            pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
+            http: HttpRangeFetch::new(HttpConfig {
+                hosts,
+                ..HttpConfig::default()
+            }),
+        };
+        ocw_worldstore::stream::file::open_grid_http_lean_at(
+            spec,
+            http,
+            params,
+            LeanAt::Local(at),
+            reach,
+            &mut on_block,
+        )?
+    } else {
+        let opts = crate::worlds::load_options(args)?;
+        let g = ocw_worldstore::stream::file::grid_spec(spec)
+            .ok_or_else(|| format!("{spec}: not a grid zone"))?;
+        ocw_worldstore::stream::file::open_grid_lean_at(
+            &g,
+            &opts,
+            params,
+            LeanAt::Local(at),
+            reach,
+            &mut on_block,
+        )
+        .map_err(|e| e.to_string())?
+    };
+    let ride = LeanRide::new(
+        &lean.blocks.zone.clone(),
+        lean.part,
+        source_of(lean.blocks),
+        DESKTOP_MAX_BLOCKS,
+    )?;
+    let line = format!(
+        "world: a lean ride from {:.0}, {:.0}: {} (blocks within {:.0} km of the riders, at most {DESKTOP_MAX_BLOCKS})",
+        at[0],
+        at[1],
+        ride.blocks_line(),
+        reach / 1000.0
+    );
+    info!("{line}");
+    println!("{line}");
+    Ok((lean.opened, ride))
 }
 
 /// Opens `spec` for streaming, verified like `--world` always was.
@@ -504,6 +673,7 @@ pub fn start(
             last_nb_publish_s: f64::NEG_INFINITY,
             chunk_tiles: chunks.iter().map(|(k, i)| (*i, *k)).collect(),
             remote,
+            lean: None,
         },
         pkg,
     ))
@@ -881,6 +1051,61 @@ impl DesktopStream {
             self.stats.frames_missing,
             memory_line()
         ) + &self.remote_line()
+            + &self
+                .lean
+                .as_ref()
+                .map(|l| format!("; lean ride: {}", l.blocks_line()))
+                .unwrap_or_default()
+    }
+
+    /// The HUD's resident-block counter of a lean grid ride (spec 4.7.5
+    /// E2, the browser's line): "road blocks 3 of 168 (5 dropped), 12 MB".
+    pub fn blocks_line(&self) -> Option<String> {
+        self.lean.as_ref().map(LeanRide::blocks_line)
+    }
+
+    /// A lean grid ride's blocks (spec 4.7.5 E2 part 2): the worker asked
+    /// to look at the riders when it is time (`riders`: the app's places),
+    /// and what it made applied – the new blocks' parts into the resident
+    /// base, the client's (and through the network's feed the app's own
+    /// server's) network rebuilt with every index the paths hold. Never
+    /// waits.
+    fn lean_step(&mut self, world: &mut World, now: f64, riders: &[[f64; 2]]) {
+        let Some(lean) = self.lean.as_mut() else {
+            return;
+        };
+        let in_use = world
+            .get_resource::<crate::connection::ClientState>()
+            .map(|c| c.0.edges_in_use())
+            .unwrap_or_default();
+        lean.step(now, riders, &in_use);
+        let Some(old) = self.net.clone() else {
+            return;
+        };
+        let t0 = std::time::Instant::now();
+        let Some(next) = lean.apply(self.resident.streamed_mut(), &old) else {
+            return;
+        };
+        let rode_on = world
+            .get_resource_mut::<crate::connection::ClientState>()
+            .is_some_and(|mut c| c.0.grow_network(next.clone()));
+        if let Some(mut f) = world.get_resource_mut::<crate::connection::FreeRideSetup>() {
+            f.net = next.clone();
+        }
+        self.net = Some(next);
+        let st = lean.stats();
+        info!(
+            "world: the road network changed: {} ({} vertices, {} edges live) in {:.0} ms{}",
+            lean.blocks_line(),
+            st.part.live_vertices,
+            st.part.live_edges,
+            t0.elapsed().as_secs_f64() * 1000.0,
+            if rode_on {
+                ""
+            } else {
+                " – the ride did not take it"
+            }
+        );
     }
 
     /// The files site's part of the status line (spec 4.7.4 S-2).
@@ -1020,6 +1245,11 @@ pub fn stream_world(world: &mut World) {
     let drawn_centre = centre;
     let centre = centre.map(|c| to_home.apply(c));
     let rider = rider.map(|r| to_home.apply(r));
+    // 1b. A lean grid ride's graph blocks (spec 4.7.5 E2 part 2).
+    if s.lean.is_some() {
+        let riders: Vec<[f64; 2]> = rider.or(centre).into_iter().collect();
+        s.lean_step(world, now, &riders);
+    }
     // 2. The plan around the rider, with the road ahead.
     if let Some(c) = centre
         && plan_due
@@ -1165,6 +1395,66 @@ impl Plugin for WorldStreamPlugin {
                     "The streamed world: resident tiles, memory, the road ahead (spec 4.7.4 S-1)",
                 ),
                 |world, _| status(world),
+            ))
+            .console_command(ConsoleCommand::new(
+                Permission::Dev,
+                clap::Command::new("world.blocks")
+                    .about("A lean grid ride's road blocks (spec 4.7.5 E2); with options the rules (tests, pictures)")
+                    .arg(
+                        clap::Arg::new("drop-after")
+                            .long("drop-after")
+                            .value_parser(clap::value_parser!(f64))
+                            .help("Seconds with nobody within 10 km before a block goes (default 120)"),
+                    )
+                    .arg(
+                        clap::Arg::new("max")
+                            .long("max")
+                            .value_parser(clap::value_parser!(usize))
+                            .help("The most blocks held (default 16)"),
+                    )
+                    .arg(
+                        clap::Arg::new("every")
+                            .long("every")
+                            .value_parser(clap::value_parser!(f64))
+                            .help("Seconds between two looks at the riders (default 3)"),
+                    )
+                    .arg(
+                        clap::Arg::new("bound")
+                            .long("bound")
+                            .value_parser(clap::value_parser!(f64))
+                            .help("Bounds the ride to this many metres around the rider's place now, like a room (pictures of \"too far\")"),
+                    ),
+                |world, m| {
+                    let Some(mut s) = world.get_resource_mut::<DesktopStream>() else {
+                        return Err("the world is not streamed".into());
+                    };
+                    let Some(lean) = s.lean.as_mut() else {
+                        return Err("not a lean grid ride (a free ride from --start on a grid zone)".into());
+                    };
+                    let drop = m.get_one::<f64>("drop-after").copied();
+                    let max = m.get_one::<usize>("max").copied();
+                    if drop.is_some() || max.is_some() {
+                        lean.set_rules(
+                            drop.unwrap_or(ocw_world::grid::feed::DROP_AFTER_S),
+                            max.unwrap_or(ocw_worldstore::stream::lean_ride::DESKTOP_MAX_BLOCKS),
+                        );
+                    }
+                    if let Some(e) = m.get_one::<f64>("every") {
+                        lean.check_s = e.max(0.0);
+                    }
+                    if let Some(r) = m.get_one::<f64>("bound") {
+                        let Some(c) = lean.bound_here(r.max(0.0)) else {
+                            return Err("the server has not placed the rider yet".into());
+                        };
+                        return Ok(format!(
+                            "bound: {r:.0} m around {:.0}, {:.0}; {}",
+                            c[0],
+                            c[1],
+                            lean.blocks_line()
+                        ));
+                    }
+                    Ok(lean.blocks_line())
+                },
             ));
     }
 }
@@ -1639,6 +1929,229 @@ pub(crate) mod tests {
         assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
         let _ = std::fs::remove_dir_all(&dir);
         s.ahead_walks
+    }
+
+    /// Spec 4.7.5 E2 part 2 at the app layer: the desktop rides the made-up
+    /// strip's grid (seven 8 km blocks) lean from `--start`, built by the
+    /// app's own ride setup – only the start's blocks read –, with at most
+    /// three blocks; the rider rides 48 km east through the `stream_world`
+    /// system with the app's own game server and client on it. The blocks
+    /// ahead come before the rider reaches their line (the road 3 km ahead
+    /// is always there), those behind go, the frames never wait, the
+    /// server and the client take every network, the rider never jumps at
+    /// a change, and the HUD's status line shows the resident blocks.
+    #[test]
+    fn a_long_lean_ride_loads_and_drops_blocks_off_the_frame() {
+        use crate::Args;
+        use clap::Parser;
+        use ocw_protocol::v1::server_message::Msg as S;
+        use ocw_worldstore::stream::made_up;
+        let dir = std::env::temp_dir().join(format!(
+            "ocw-lean-desktop-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let (index, _) = made_up::write_grid(&dir, "2026.12.18", 2000.0, 700);
+        let spec = format!("{}#32N", index.display());
+        let z = made_up::ROAD_Z;
+        let args = Args::parse_from([
+            "ocw-desktop",
+            "--world",
+            &spec,
+            "--free-ride",
+            "--start",
+            &format!("500,{z}"),
+            "--world-cache",
+            dir.join("cache").to_str().unwrap(),
+        ]);
+        assert!(lean_start(&args, &spec).is_some(), "a lean ride");
+        let setup = crate::ride::setup::build(&args).unwrap();
+        let world = setup.world.expect("a world");
+        let mut stream = world.stream.expect("streamed");
+        let free = setup.free.expect("a free ride");
+        {
+            let lean = stream.lean.as_mut().expect("the lean ride");
+            assert!(
+                lean.stats().part.blocks <= 2,
+                "only the start's blocks: {}",
+                lean.blocks_line()
+            );
+            lean.check_s = 0.0;
+            lean.set_rules(0.0, 3);
+        }
+        stream.intervals_s = [0.0, 0.0, 0.0];
+        // The app's own server and client on the ride's network.
+        let mut server = ocw_server::GameServer::new(
+            ocw_server::Course::FreeRide {
+                net: free.net.clone(),
+                start: free.start,
+            },
+            ocw_server::ServerConfig {
+                bots: 0,
+                voice: None,
+                ..Default::default()
+            },
+        );
+        let conn = server.connect();
+        let mut client = crate::client::ClientCore::free_ride(
+            free.net.clone(),
+            "Ada Rider",
+            ocw_core::RiderProfile::default(),
+        );
+        for r in server.handle(conn, &client.hello()) {
+            client.on_server_message(&r, 0.0);
+        }
+        let own = client.rider_id().expect("welcomed");
+        let route = ocw_world::Route::from_points(
+            "strip",
+            "Made-up Road",
+            vec![[100.0, 400.0, z], [49_900.0, 400.0, z]],
+            false,
+            6.0,
+        )
+        .unwrap();
+        let mut view = RideView::new(route);
+        view.free_ride = true;
+        view.riders.push(ocw_render::RiderView {
+            id: own,
+            name: "Ada Rider".into(),
+            state: ocw_sim::RiderState {
+                speed: 15.0,
+                ..Default::default()
+            },
+            power_w: 250.0,
+            cadence_rpm: None,
+            heart_rate_bpm: None,
+            is_local: true,
+            bike: Default::default(),
+            look: None,
+            parts: Vec::new(),
+            crash: None,
+            wobble: 0.0,
+            damage: None,
+            cue: Default::default(),
+            signs: Default::default(),
+        });
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(view)
+            .insert_resource(world.render)
+            .insert_resource(stream)
+            .insert_resource(crate::connection::ClientState(client))
+            .insert_resource(free)
+            .add_systems(Update, stream_world);
+        let mut x = 500.0;
+        let mut slowest = 0.0f64;
+        let (mut server_changes, mut client_changes) = (0, 0);
+        let mut last_server = server.session().network().unwrap().clone();
+        let mut last_client = app
+            .world()
+            .resource::<crate::connection::ClientState>()
+            .0
+            .free_network()
+            .unwrap()
+            .clone();
+        while x < 48_500.0 {
+            x += 100.0;
+            // The rider rides on: the server's rider and the drawn one.
+            assert!(server.session_mut_for_tests().teleport_to(own, x, z));
+            app.world_mut().resource_mut::<RideView>().riders[0]
+                .state
+                .distance = x - 100.0;
+            for _ in 0..3 {
+                let mut out = server.tick();
+                out.extend(
+                    server
+                        .take_directed()
+                        .into_iter()
+                        .filter(|(c, _)| *c == conn)
+                        .map(|(_, b)| b),
+                );
+                let mut c = app
+                    .world_mut()
+                    .resource_mut::<crate::connection::ClientState>();
+                for b in &out {
+                    if !matches!(ocw_protocol::decode_server(b), Ok(S::Snapshot(_))) {
+                        c.0.on_server_message(b, 0.0);
+                    }
+                }
+            }
+            let t = std::time::Instant::now();
+            app.update();
+            slowest = slowest.max(t.elapsed().as_secs_f64());
+            let snet = server.session().network().unwrap().clone();
+            if !Arc::ptr_eq(&snet, &last_server) {
+                server_changes += 1;
+                // No jump: the rider stays where it was.
+                let p = server.session().place_of(own).unwrap();
+                assert!(
+                    (p[0] - x).abs() < 1.0 && (p[1] - z).abs() < 5.0,
+                    "the rider at {p:?}, not {x}"
+                );
+                last_server = snet;
+            }
+            let cnet = app
+                .world()
+                .resource::<crate::connection::ClientState>()
+                .0
+                .free_network()
+                .unwrap()
+                .clone();
+            if !Arc::ptr_eq(&cnet, &last_client) {
+                client_changes += 1;
+                last_client = cnet.clone();
+            }
+            let s = app.world().resource::<DesktopStream>();
+            let lean = s.lean.as_ref().unwrap();
+            assert!(lean.stats().part.blocks <= 3, "{}", lean.blocks_line());
+            // Let the worker answer (a frame never waits; the test does).
+            let mut tries = 0;
+            while app
+                .world()
+                .resource::<DesktopStream>()
+                .lean
+                .as_ref()
+                .unwrap()
+                .busy()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                let t = std::time::Instant::now();
+                app.update();
+                slowest = slowest.max(t.elapsed().as_secs_f64());
+                tries += 1;
+                assert!(tries < 20_000, "the worker never answered");
+            }
+            // The road 3 km ahead is there.
+            let s = app.world().resource::<DesktopStream>();
+            let net = s.net.as_ref().unwrap();
+            let ahead = [(x + 3000.0).min(49_800.0), z];
+            let (e, a) = net.nearest_open(ahead).unwrap();
+            assert!(
+                (net.geometry(e).point_at(a)[0] - ahead[0]).abs() < 30.0,
+                "no road 3 km ahead of {x}: {}",
+                s.status_line()
+            );
+        }
+        let s = app.world().resource::<DesktopStream>();
+        let st = s.lean.as_ref().unwrap().stats();
+        assert!(st.part.dropped >= 4, "{st:?}");
+        assert!(st.peak_blocks <= 3, "{st:?}");
+        // The five blocks after the first two came, each in a change of its
+        // own or with a drop; the server and the client took every one.
+        assert!(st.part.added >= 7, "{st:?}");
+        assert!(st.changes >= 5, "{st:?}");
+        assert!(server_changes >= 5, "{server_changes} for {st:?}");
+        assert!(client_changes >= 5, "{client_changes} for {st:?}");
+        assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
+        assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
+        let line = s.blocks_line().unwrap();
+        assert!(
+            line.starts_with("road blocks ") && line.contains(" of 7 ("),
+            "{line}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Spec 4.7.4 S-3e: the session's version is followed only for a grid

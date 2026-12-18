@@ -398,6 +398,9 @@ pub const EVENT_STATE_TICKS: u64 = 25;
 /// Ticks between two snapshots that carry every rider's damage (2 Hz,
 /// spec §14 Phase 12E; a change goes out in the next snapshot).
 pub const DAMAGE_TICKS: u64 = 25;
+/// How often the server looks whether its riders are within the room's
+/// bound (s of session time; spec 4.7.5 E2 part 2).
+pub const ROOM_BOUND_CHECK_S: f64 = 1.0;
 
 /// Authoritative server for one session.
 pub struct GameServer {
@@ -535,6 +538,10 @@ pub struct GameServer {
     voice_hearing: BTreeMap<ConnectionId, voice_hearing::Hearing>,
     /// Messages for one connection only ([`GameServer::take_directed`]).
     directed: Vec<(ConnectionId, Vec<u8>)>,
+    /// The riders told they are beyond the room's bound (spec 4.7.5 E2
+    /// part 2), and when the bound was last looked at (session s).
+    out_of_bound: std::collections::BTreeSet<ConnectionId>,
+    bound_checked_s: f64,
     /// Compact and split snapshots, `RiderInfo` and the inputs' ack
     /// (spec 6.2.1 T1, T2, O1, O2).
     compact: compact::Compact,
@@ -820,6 +827,8 @@ impl GameServer {
             voice_hearing: BTreeMap::new(),
             not_hearing_you: BTreeMap::new(),
             directed: Vec::new(),
+            out_of_bound: Default::default(),
+            bound_checked_s: f64::NEG_INFINITY,
             compact: compact::Compact::default(),
             scheduled: None,
             organiser: None,
@@ -1680,6 +1689,7 @@ impl GameServer {
         self.live_wish.remove(&conn);
         self.road_wish.remove(&conn);
         self.directed.retain(|(c, _)| *c != conn);
+        self.out_of_bound.remove(&conn);
         self.vehicles.disconnect(conn);
         self.rejoin_tokens.remove(&conn);
         self.compact.forget_connection(conn);
@@ -1737,6 +1747,52 @@ impl GameServer {
             } else {
                 tracing::warn!("the road blocks changed but the ride did not take the new network");
             }
+        }
+        self.tell_room_bound(feed.as_ref());
+    }
+
+    /// Tells each rider who rode out of the room's bound – or back in –
+    /// once per change (spec 4.7.5 E2 part 2, W5 (c): a
+    /// [`v1::RoomBoundNotice`] to that rider alone); looked at once a
+    /// second.
+    fn tell_room_bound(&mut self, feed: &dyn ocw_world::network::TileFeed) {
+        let now = self.session_time_s();
+        if now - self.bound_checked_s < ROOM_BOUND_CHECK_S {
+            return;
+        }
+        self.bound_checked_s = now;
+        let riders: Vec<(ConnectionId, RiderId)> =
+            self.riders.iter().map(|(c, r)| (*c, *r)).collect();
+        for (conn, rider) in riders {
+            let Some(p) = self.session.place_of(rider) else {
+                continue;
+            };
+            let beyond = feed.beyond_bound_m(p);
+            let outside = beyond > 0.0;
+            if outside == self.out_of_bound.contains(&conn) {
+                continue;
+            }
+            if outside {
+                self.out_of_bound.insert(conn);
+                tracing::info!(
+                    rider = rider.0,
+                    beyond_m = beyond,
+                    "a rider rode out of the room's bound"
+                );
+            } else {
+                self.out_of_bound.remove(&conn);
+            }
+            let msg = v1::RoomBoundNotice {
+                outside,
+                beyond_m: beyond,
+                text: if outside {
+                    ocw_world::grid::feed::TOO_FAR_TEXT.into()
+                } else {
+                    String::new()
+                },
+            };
+            self.directed
+                .push((conn, encode(&server_message(S::RoomBound(msg)))));
         }
     }
 

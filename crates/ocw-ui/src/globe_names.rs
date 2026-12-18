@@ -38,9 +38,16 @@ pub struct GlobeNames {
     pub errors: Vec<String>,
 }
 
+/// The name index's systems (the globe's roads come after them).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NamesSet;
+
 pub(crate) fn build(app: &mut App) {
     app.init_resource::<GlobeNames>()
-        .add_systems(Update, (pump, plan, name_the_pick).chain())
+        .add_systems(
+            Update,
+            (pump, plan, name_the_pick).chain().in_set(NamesSet),
+        )
         .console_command(ConsoleCommand::new(
             Permission::User,
             Command::new("globe.names")
@@ -70,7 +77,7 @@ fn viewport(world: &mut World) -> Viewport {
 }
 
 /// What the camera sees.
-fn name_view(world: &mut World) -> NameView {
+pub(crate) fn name_view(world: &mut World) -> NameView {
     let vp = viewport(world);
     let cam = world.resource::<GlobeView>().globe.camera;
     // Half the view's diagonal on the ground.
@@ -83,7 +90,7 @@ fn name_view(world: &mut World) -> NameView {
     }
 }
 
-fn request(world: &World, urls: Vec<String>) {
+pub(crate) fn request(world: &World, urls: Vec<String>) {
     if urls.is_empty() {
         return;
     }

@@ -108,6 +108,9 @@ pub struct LeanStats {
 
 /// A grid zone loaded lean (see the module).
 pub struct LeanGrid {
+    /// The part's wire numbering when the zone was opened around its start
+    /// (the network is built with it; a whole zone's has none).
+    wire: Option<Arc<ocw_world::grid::part::WireNumbering>>,
     name: String,
     tile_size_m: f64,
     files: Arc<Files>,
@@ -234,8 +237,50 @@ pub fn open_lean_grid(
     g: &GridSpec,
     opts: &LoadOptions,
 ) -> Result<(LoadedWorld, Arc<LeanGrid>), LoadError> {
-    let (world, opened, part) = super::file::grid_base_with_part(g, opts, true)?;
+    open_lean_grid_at(g, opts, None)
+}
+
+/// [`open_lean_grid`] from a start place known before the load (spec
+/// 4.7.5 E2 part 2: `--start`, a room's `start`, a globe pick): only the
+/// graph blocks within [`ocw_world::grid::feed::KEEP_REACH_M`] of `at` are
+/// read (an `OCWBLK03` zone; any other is read whole), the rest as the
+/// riders near them. `None`: the whole zone first, then dropped.
+pub fn open_lean_grid_at(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    at: Option<super::grid::LeanAt>,
+) -> Result<(LoadedWorld, Arc<LeanGrid>), LoadError> {
     let err = |e: String| LoadError::Package(g.index.clone(), e);
+    let near = match at {
+        Some(at) => {
+            let (opened, zone, part) = super::file::now(super::grid::open_lean_at(
+                &super::file::LocalFiles::default(),
+                &g.spec(),
+                &super::file::local_index_params(opts),
+                None::<&super::MemoryStore>,
+                None,
+                at,
+                ocw_world::grid::feed::KEEP_REACH_M,
+                &mut |_| {},
+            ))
+            .map_err(err)?;
+            // Only a zone of keyed blocks drops and reads blocks again.
+            (part.is_keyed() && zone.zone.block_km() == 8).then_some((opened, part))
+        }
+        None => None,
+    };
+    let lean_open = near.is_some();
+    let (world, opened, part) = match near {
+        Some((opened, part)) => {
+            let world = super::file::grid_world(&g.index, &opened)?;
+            (world, opened, Some(part))
+        }
+        None => super::file::grid_base_with_part(g, opts, true)?,
+    };
+    let wire = part
+        .as_ref()
+        .filter(|_| lean_open)
+        .map(|p| Arc::new(p.numbering().clone()));
     let index: BTreeMap<TileKey, TileEntry> = opened
         .zone
         .tile_keys()
@@ -291,6 +336,7 @@ pub fn open_lean_grid(
         zone: opened.zone.clone(),
     });
     let lean = LeanGrid {
+        wire,
         name: g.spec(),
         tile_size_m: size,
         reader: Reader::start(files.clone()),
@@ -371,6 +417,12 @@ impl Files {
 }
 
 impl LeanGrid {
+    /// The wire's naming of the zone's graph when it was opened around
+    /// its start (spec 4.7.5 E2 part 2; `None`: opened whole).
+    pub fn wire_numbering(&self) -> Option<Arc<ocw_world::grid::part::WireNumbering>> {
+        self.wire.clone()
+    }
+
     /// The maps to build the network with.
     pub fn parts(&self) -> &LeanParts {
         &self.parts
@@ -702,6 +754,13 @@ impl TileFeed for LeanGrid {
 
     fn set_room_bound(&self, bound: RoomBound) {
         self.set_bound(bound);
+    }
+
+    fn beyond_bound_m(&self, p: [f64; 2]) -> f64 {
+        self.lock()
+            .blocks
+            .as_ref()
+            .map_or(0.0, |b| b.feed.bound.beyond_m(p))
     }
 
     fn status_line(&self) -> Option<String> {

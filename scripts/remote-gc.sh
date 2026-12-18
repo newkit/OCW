@@ -5,12 +5,19 @@
 #
 #   scripts/remote-gc.sh [-v] [MACHINE...]     dry run: what would be freed
 #   GC=1 scripts/remote-gc.sh [MACHINE...]     delete     (make remote-gc [GC=1])
-#   scripts/remote-gc.sh --branch BRANCH [--dry-run] [MACHINE...]
-#                                         cleanup on merge: delete the target/
-#                                         of BRANCH's checkout on every
-#                                         reachable machine (make remote-gc-branch
-#                                         BRANCH=…); the coordinator runs it
-#                                         after merging or abandoning a branch
+#   scripts/remote-gc.sh --branch BRANCH [MACHINE...]       dry run
+#   GC=1 scripts/remote-gc.sh --branch BRANCH [MACHINE...]  cleanup on merge
+#                                         (make remote-gc-branch BRANCH=… [GC=1]):
+#                                         copy BRANCH's test-output/ from every
+#                                         reachable machine to this checkout's
+#                                         test-output/ (+ the art collector), then
+#                                         delete the WHOLE checkout there (not main,
+#                                         HEAD, the warm checkouts, a busy one or
+#                                         one synced within 1 h; data/ only under
+#                                         1 GB, else it stays and is listed); a
+#                                         failed copy keeps that checkout; the
+#                                         coordinator runs it after merging or
+#                                         abandoning a branch
 #   scripts/remote-gc.sh --help           the rules and their thresholds
 #                                         (OCW_GC_* environment variables)
 #

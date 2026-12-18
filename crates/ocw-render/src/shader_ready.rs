@@ -287,7 +287,64 @@ mod tests {
                 }
             }
         }
+        // The Bevy crates the workspace patches (`[patch.crates-io]`,
+        // `vendor/`) are built from there: the registry need not hold
+        // them at all (GitHub's runner has no bevy_render-0.20.1 there,
+        // only machines that extracted it before the patch do).
+        let toml = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
+        for (name, _) in vendored(&toml) {
+            found.retain(|(n, _)| *n != name);
+            found.push((name.clone(), root.join("vendor").join(&name).join("src")));
+        }
         found.iter().any(|(n, _)| n == "bevy_pbr").then_some(found)
+    }
+
+    /// The Bevy crates of `[patch.crates-io]` in the workspace's
+    /// Cargo.toml taken from `vendor/` (name, path).
+    fn vendored(toml: &str) -> Vec<(String, String)> {
+        toml.split("[patch.crates-io]")
+            .nth(1)
+            .unwrap_or("")
+            .lines()
+            .take_while(|l| !l.trim_start().starts_with('['))
+            .filter_map(|l| {
+                let (name, rest) = l.split_once('=')?;
+                let name = name.trim();
+                let path = rest.split("path = \"").nth(1)?.split('"').next()?;
+                (name.starts_with("bevy_") && path == format!("vendor/{name}"))
+                    .then(|| (name.to_string(), path.to_string()))
+            })
+            .collect()
+    }
+
+    /// Regression (CI, 2026-12-18): the patched bevy_render is read from
+    /// `vendor/`, not from a stale registry copy that only some machines
+    /// have – on GitHub's runner `bevy_render::bindless` was "no
+    /// registered module".
+    #[test]
+    fn the_patched_bevy_crates_come_from_vendor() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let v = vendored(&toml);
+        assert!(
+            v.iter()
+                .any(|(n, p)| n == "bevy_render" && p == "vendor/bevy_render"),
+            "{v:?}"
+        );
+        assert!(root.join("vendor/bevy_render/src/bindless.wesl").exists());
+        let mut modules = std::collections::BTreeSet::new();
+        modules_of(
+            "bevy_render",
+            &root.join("vendor/bevy_render/src"),
+            &mut modules,
+        );
+        assert!(modules.contains("bevy_render::bindless"), "{modules:?}");
+        assert_eq!(
+            vendored(
+                "[patch.crates-io]\nbevy_x = { path = \"vendor/bevy_x\" }\nfoo = { path = \"vendor/foo\" }\n[other]\nbevy_y = { path = \"vendor/bevy_y\" }\n"
+            ),
+            [("bevy_x".to_string(), "vendor/bevy_x".to_string())]
+        );
     }
 
     #[test]
