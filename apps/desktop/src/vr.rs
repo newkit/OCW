@@ -470,7 +470,13 @@ mod tests {
         std::fs::remove_file(&manifest).unwrap();
         let why = probe(&plain).unwrap_err();
         assert!(why.contains("make deps-vr-wivrn"), "{why}");
-        assert!(why.contains(&manifest.display().to_string()), "{why}");
+        // Compare with `/` only: on Windows the probe joins its path parts
+        // with `\\` while the test's path keeps the `/` of its one literal.
+        let slashes = |s: &str| s.replace('\\', "/");
+        assert!(
+            slashes(&why).contains(&slashes(&manifest.display().to_string())),
+            "{why}"
+        );
         // Windows / macOS: Linux only.
         let args = start(&[]);
         let p = Probe {
