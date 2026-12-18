@@ -108,15 +108,24 @@ fn frame_inputs(world: &mut World) -> Option<AirFrame<'static>> {
         .traffic()
         .air_seed();
     let (eye, forward) = eye(world)?;
+    let ground_m = world
+        .get_resource::<ocw_render::Ground>()
+        .and_then(|g| (g.0)(eye[0], eye[2]))
+        .unwrap_or(0.0);
+    // The sky is simulated in the session's metres (the home package's),
+    // the camera is in the drawn ones (spec 4.7.5 E3 part 2).
+    let (eye, forward) = match world.get_resource::<ocw_render::drawn::DrawnFrame>() {
+        Some(d) if !d.is_session() => {
+            let back = d.to_session();
+            (back.apply3(eye), back.turn(forward))
+        }
+        _ => (eye, forward),
+    };
     let view = world.get_resource::<RideView>()?;
     let clock = view
         .sky
         .as_ref()
         .map(|s| (s.sky.instant, s.sky.local.offset_s));
-    let ground_m = world
-        .get_resource::<ocw_render::Ground>()
-        .and_then(|g| (g.0)(eye[0], eye[2]))
-        .unwrap_or(0.0);
     let level = world
         .get_resource::<ocw_render::quality::RenderQuality>()
         .map_or(Default::default(), |q| q.0.level);
@@ -171,7 +180,10 @@ fn update_air(world: &mut World) {
         live: live.as_ref(),
         ..f
     };
-    let air = world.resource_mut::<AirState>().0.frame(&frame);
+    let mut air = world.resource_mut::<AirState>().0.frame(&frame);
+    if let Some(d) = world.get_resource::<ocw_render::drawn::DrawnFrame>() {
+        d.map(&mut air);
+    }
     if let Some(mut v) = world.get_resource_mut::<RideView>() {
         v.air = air;
     }
@@ -388,12 +400,16 @@ fn follow_air(world: &mut World) {
     if let Some((eye, look)) = cam {
         let v = state(clock).vel;
         world.resource_mut::<AirFollow>().guiding = true;
+        let mut guided = Some(ocw_render::GuidedCamera {
+            eye,
+            look,
+            velocity: [v[0], v[2]],
+        });
+        if let Some(d) = world.get_resource::<ocw_render::drawn::DrawnFrame>() {
+            d.map(&mut guided);
+        }
         if let Some(mut view) = world.get_resource_mut::<RideView>() {
-            view.guided_camera = Some(ocw_render::GuidedCamera {
-                eye,
-                look,
-                velocity: [v[0], v[2]],
-            });
+            view.guided_camera = guided;
         }
     }
     if let Some((pos, heading)) = unicorn

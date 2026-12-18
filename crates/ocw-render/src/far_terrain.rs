@@ -126,11 +126,13 @@ fn sync_far_light(
         return;
     };
     let s = &sky.sky;
-    let d = if s.sun.elevation_deg > -4.0 || s.moon.elevation_deg <= 0.0 {
-        crate::sky::sun_direction(s.sun.azimuth_deg, s.sun.elevation_deg)
-    } else {
-        crate::sky::sun_direction(s.moon.azimuth_deg, s.moon.elevation_deg)
-    };
+    let grid = crate::sky::grid_rotation(view.as_deref().map_or(0.0, |v| v.grid_north_deg));
+    let d = grid
+        * if s.sun.elevation_deg > -4.0 || s.moon.elevation_deg <= 0.0 {
+            crate::sky::sun_direction(s.sun.azimuth_deg, s.sun.elevation_deg)
+        } else {
+            crate::sky::sun_direction(s.moon.azimuth_deg, s.moon.elevation_deg)
+        };
     let want = d.extend(b.open);
     let stale: Vec<_> = mats
         .iter()

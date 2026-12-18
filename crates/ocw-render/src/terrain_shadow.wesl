@@ -31,6 +31,14 @@ struct TerrainShadow {
     // x: on (1) / off (0); y: the height the texture's lines count from
     // (m); z: strength (0 … 1); w: unused.
     params: vec4<f32>,
+    // The drawn metres → the metres the shadow grid was built in (cos,
+    // sin, shift x, shift z; spec 4.7.5 E3 part 2): the identity, but
+    // after a rebase at a zone seam until the grid is built again.
+    grid: vec4<f32>,
+    // The drawn metres → the session's (as `grid`): the world-space
+    // patterns (ground layers, noise, ripples) are made there, so they
+    // stay where they were when the ride frame rebases.
+    pattern: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(120)
@@ -44,12 +52,49 @@ var terrain_shadow_sampler: sampler;
 const MIN_SOFT_M: f32 = 3.0;
 const BIAS_M: f32 = 3.0;
 
+// A rigid frame (cos, sin, shift x, shift z) on a point (x, z), as
+// `ocw_world::world_set::Frame::apply`.
+fn frame_xz(f: vec4<f32>, p: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(f.x * p.x + f.y * p.y + f.z, -f.y * p.x + f.x * p.y + f.w);
+}
+
+// A direction (x, z) turned by a frame (`Frame::turn`).
+fn turn_xz(f: vec4<f32>, d: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(f.x * d.x + f.y * d.y, -f.y * d.x + f.x * d.y);
+}
+
+// A point of the drawn metres where the world-space patterns take it.
+fn pattern_xz(p: vec2<f32>) -> vec2<f32> {
+    return frame_xz(terrain_shadow.pattern, p);
+}
+
+// A direction (x, z) into the patterns' metres, and back.
+fn pattern_dir(d: vec2<f32>) -> vec2<f32> {
+    return turn_xz(terrain_shadow.pattern, d);
+}
+
+fn pattern_back(d: vec2<f32>) -> vec2<f32> {
+    let f = terrain_shadow.pattern;
+    return vec2<f32>(f.x * d.x - f.y * d.y, f.y * d.x + f.x * d.y);
+}
+
+// The same for (x, y, z) directions: y kept.
+fn pattern_dir3(d: vec3<f32>) -> vec3<f32> {
+    let h = pattern_dir(d.xz);
+    return vec3<f32>(h.x, d.y, h.y);
+}
+
+fn pattern_back3(d: vec3<f32>) -> vec3<f32> {
+    let h = pattern_back(d.xz);
+    return vec3<f32>(h.x, d.y, h.y);
+}
+
 // How much of the sun a point sees past the mountains (0 … 1).
 fn terrain_sun(p: vec3<f32>) -> f32 {
     if terrain_shadow.params.x < 0.5 {
         return 1.0;
     }
-    let uv = p.xz * terrain_shadow.scale.xy + terrain_shadow.scale.zw;
+    let uv = frame_xz(terrain_shadow.grid, p.xz) * terrain_shadow.scale.xy + terrain_shadow.scale.zw;
     if uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 {
         return 1.0;
     }

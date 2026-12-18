@@ -264,7 +264,7 @@ pub(crate) fn update(
     let (Some(p), Some(w), Some(h)) = (p, w, state.material.clone()) else {
         return;
     };
-    let wind = wind_vector(w);
+    let wind = wind_vector(w, view.as_ref().map_or(0.0, |v| v.grid_north_deg));
     let step = Vec3::new(wind.x * p.drift, -p.fall_mps, wind.y * p.drift) * dt;
     let box_xz = 2.0 * p.half_box[0];
     let box_y = 2.0 * p.half_box[1];

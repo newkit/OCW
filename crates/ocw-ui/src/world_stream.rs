@@ -162,7 +162,8 @@ pub fn road_ahead(
     centre: [f64; 2],
     tile_size_m: f64,
 ) -> Vec<TileKey> {
-    match road_ahead_work(view, net, routed, centre, tile_size_m) {
+    let identity = ocw_world::world_set::Frame::IDENTITY;
+    match road_ahead_work(view, net, routed, centre, tile_size_m, &identity) {
         AheadWork::Done(t) => t,
         AheadWork::Fan(f) => net.map_or_else(Vec::new, |n| f.run(n)),
     }
@@ -205,19 +206,28 @@ impl AheadFan {
 }
 
 /// [`road_ahead`]'s first step: the tiles at once, or the fan to walk.
+///
+/// `to_home` maps the view's metres (drawn) into the home metres of
+/// `centre`, `net` and the tiles (the session's; spec 4.7.5 E3 part 2:
+/// they differ after the ride frame's rebase at a zone seam).
 pub fn road_ahead_work(
     view: &ocw_render::RideView,
     net: Option<&ocw_world::RoadNetwork>,
     routed: bool,
     centre: [f64; 2],
     tile_size_m: f64,
+    to_home: &ocw_world::world_set::Frame,
 ) -> AheadWork {
     use ocw_worldstore::stream::schedule::{
         CORRIDOR_M, STEP_M, ahead_m, corridor_tiles, track_ahead,
     };
     let focus = ocw_render::flight_world::stream_focus(view);
     if let Some(a) = focus.as_ref().and_then(|f| f.ahead) {
-        return AheadWork::Done(corridor_tiles(&[a], tile_size_m, tile_size_m));
+        return AheadWork::Done(corridor_tiles(
+            &[to_home.apply(a)],
+            tile_size_m,
+            tile_size_m,
+        ));
     }
     let Some(local) = view.local() else {
         return AheadWork::Done(Vec::new());
@@ -229,7 +239,7 @@ pub fn road_ahead_work(
         let points = track_ahead(
             |s| {
                 let p = track.sample(s).position;
-                [p[0], p[2]]
+                to_home.apply([p[0], p[2]])
             },
             d,
             reach,
@@ -244,7 +254,7 @@ pub fn road_ahead_work(
     let Some((edge, offset)) = net.nearest(centre) else {
         return AheadWork::Done(Vec::new());
     };
-    let dir = track.sample(d).direction;
+    let dir = to_home.turn(track.sample(d).direction);
     let g = net.geometry(edge);
     let (a, b) = (
         g.point_at(offset),

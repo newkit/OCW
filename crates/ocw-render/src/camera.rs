@@ -174,6 +174,20 @@ impl CameraObstacles {
         self.layers.is_empty()
     }
 
+    /// The drawn world rebased by `f` (old drawn metres → new ones, spec
+    /// 4.7.5 E3 part 2): every layer answers in the new metres (asked
+    /// back through the frame); layers added later are in them already.
+    pub fn rebased(&mut self, f: &ocw_world::world_set::Frame) {
+        let back = f.inverse();
+        for top in self.layers.values_mut() {
+            let old = top.clone();
+            *top = Arc::new(move |x, z| {
+                let q = back.apply([x, z]);
+                old(q[0], q[1])
+            });
+        }
+    }
+
     /// Highest solid top at (x, z) over all layers.
     pub fn top_at(&self, x: f64, z: f64) -> Option<f64> {
         self.layers
@@ -1122,6 +1136,15 @@ pub fn flight_up(f: &crate::FlightView) -> Vec3 {
     Quat::from_axis_angle(dir, f.roll as f32) * Vec3::Y
 }
 
+/// The sky look, the orbit's link, the lens and the ride frame's rebases
+/// (spec 4.7.5 E3 part 2) for [`follow`].
+type FollowExtras<'w, 's> = (
+    Option<Res<'w, SkyLook>>,
+    OrbitLink<'w>,
+    Option<Res<'w, CameraLens>>,
+    (Option<Res<'w, crate::drawn::DrawnFrame>>, Local<'s, u64>),
+);
+
 /// The close-up's resource and the local rider's head and avatar.
 type CloseUpParams<'w, 's> = (
     Option<Res<'w, CloseUp>>,
@@ -1178,9 +1201,23 @@ pub(crate) fn follow(
     mut focus: ResMut<CameraFocus>,
     mut smoothed_target: Local<Option<Vec3>>,
     mut tilt: Local<TiltState>,
-    (sky_look, mut link, lens): (Option<Res<SkyLook>>, OrbitLink, Option<Res<CameraLens>>),
-    close: CloseUpParams,
+    (sky_look, mut link, lens, (drawn, mut seen)): FollowExtras,
+    mut close: CloseUpParams,
 ) {
+    // The ride frame rebased at a zone seam (spec 4.7.5 E3 part 2): the
+    // smoothed places move with the world, so nothing snaps.
+    if let Some(f) = drawn.as_deref().and_then(|d| d.rebased_since(&mut seen)) {
+        let mv = |v: &mut Option<Vec3>| {
+            if let Some(p) = v.as_mut() {
+                *p = crate::drawn::move_vec3(&f, *p);
+            }
+        };
+        mv(&mut smoothed_target);
+        mv(&mut tilt.rider);
+        mv(&mut tilt.outside_eye);
+        mv(&mut tilt.tunnel_eye);
+        mv(&mut close.3);
+    }
     let lens = lens.as_deref().copied().unwrap_or_default();
     // Not the orbit until the chase view below says so.
     link.set(false, None);
