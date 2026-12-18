@@ -319,9 +319,14 @@ pub fn grow_part_into(
         if !part.add(b.block, &b.graph, b.junctions)? {
             continue;
         }
-        // A block back after a drop (spec 4.7.5 E2): its places, tunnels
-        // … stayed in the base.
-        if !again {
+        // A block back after a drop (spec 4.7.5 E2): its region, look …
+        // stayed in the base; its places and tunnels (taken out with the
+        // drop, E2 part 2) come back.
+        if again {
+            if let Some(frame) = utm_frame_of(base) {
+                base.restore_block_extras(&b.package, b.block.rect_in(&frame));
+            }
+        } else {
             base.absorb(b.package)?;
         }
         added = true;
@@ -339,24 +344,54 @@ pub fn grow_part_into(
 /// Blocks `drop` dropped from `part` on a base that is riding (spec 4.7.5
 /// E2: the blocks behind a rider, [`super::part::GraphPart::drop_block`]):
 /// the part's graph – the dropped roads now tombstones, every other index
-/// the same – and its junction rules replace the base's. The places,
-/// tunnels and other small parts the blocks brought stay in the base.
-/// Returns the part graph's fingerprint and whether anything was dropped.
+/// the same – and its junction rules replace the base's. The places and
+/// landmarks in the dropped blocks and the tunnel sections and road layers
+/// of their roads leave the base too (spec 4.7.5 E2 part 2,
+/// [`StreamedPackage::drop_block_extras`]); the region, the look and the
+/// other small parts stay. Returns the part graph's fingerprint and
+/// whether anything was dropped.
 pub fn drop_part_blocks(
     part: &mut super::part::GraphPart,
     base: &mut StreamedPackage,
     drop: &[super::GridBlock],
 ) -> Result<(u64, bool), String> {
-    let mut dropped = false;
+    let mut dropped = Vec::new();
     for b in drop {
-        dropped |= part.drop_block(b)?;
+        if part.drop_block(b)? {
+            dropped.push(*b);
+        }
     }
-    if !dropped {
+    if dropped.is_empty() {
         return Ok((0, false));
     }
     let g = part.graph();
     let fp = g.fingerprint();
+    drop_extras_of(base, part, &dropped, &g);
     let junctions = part.junctions(&g, fp);
     base.set_part_graph(Arc::new(g), fp, junctions);
     Ok((fp, true))
+}
+
+/// The UTM frame of a grid base's metres (`None`: not a grid's).
+pub fn utm_frame_of(base: &StreamedPackage) -> Option<crate::geo::UtmFrame> {
+    match base.base().projection {
+        Some(crate::geo::Projection::Utm(f)) => Some(f),
+        _ => None,
+    }
+}
+
+/// Takes the small parts of the blocks `dropped` (dropped from `part`, its
+/// graph now `graph`) out of `base` (spec 4.7.5 E2 part 2).
+pub fn drop_extras_of(
+    base: &mut StreamedPackage,
+    part: &super::part::GraphPart,
+    dropped: &[super::GridBlock],
+    graph: &crate::graph::RoadGraph,
+) -> crate::package::ExtrasDropped {
+    let Some(frame) = utm_frame_of(base) else {
+        return Default::default();
+    };
+    let gone: Vec<_> = dropped.iter().map(|b| b.rect_in(&frame)).collect();
+    let held: Vec<_> = part.blocks().iter().map(|b| b.rect_in(&frame)).collect();
+    base.drop_block_extras(&gone, &held, graph)
 }

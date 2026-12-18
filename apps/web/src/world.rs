@@ -1379,15 +1379,8 @@ pub fn stream_world(world: &mut World) {
 }
 
 /// The resident-block counter (spec 4.7.5 E2), as the HUD and the log
-/// show it.
-pub fn blocks_line(st: &ocw_world::grid::part::PartStats, zone_blocks: usize) -> String {
-    format!(
-        "road blocks {} of {zone_blocks} ({} dropped), {}",
-        st.blocks,
-        st.dropped,
-        mb(st.live_bytes + st.tombstone_bytes)
-    )
-}
+/// show it – the same line as the desktop's.
+pub use ocw_worldstore::stream::progress::blocks_line;
 
 /// A lean grid ride's graph blocks (spec 4.7.4 *The browser's lean grid
 /// ride*, 4.7.5 E2): every [`LEAN_CHECK_S`] the blocks within

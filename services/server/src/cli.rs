@@ -459,18 +459,26 @@ fn free_ride(
         std::process::exit(1);
     };
     let opts = load_options(args).unwrap_or_else(|e| fail(e));
-    let (course, change, origin) = ocw_server::worlds::load_course_at(
+    // The start place before the load (spec 4.7.5 E2 part 2): a grid zone
+    // opens only the graph blocks around it.
+    let route = match args.route.as_deref() {
+        Some(name) => ocw_server::worlds::CourseRoute::Package(name),
+        None => ocw_server::worlds::CourseRoute::Free,
+    };
+    if args.start.is_some() && args.route.is_some() {
+        fail("--start needs a free ride (a route starts at its own start)".into());
+    }
+    let (course, change, origin) = ocw_server::worlds::load_course_from(
         spec,
-        args.route.as_deref(),
+        route,
         &opts,
         !args.no_neighbours,
         args.seed,
+        !ocw_server::worlds::grid_full_load(),
+        args.start
+            .map(|(x, z)| ocw_server::worlds::StartPlace::Local(x, z)),
     )
     .unwrap_or_else(|e| fail(e));
-    let course = match args.start {
-        Some(at) => ocw_server::worlds::with_start(course, at).unwrap_or_else(|e| fail(e)),
-        None => course,
-    };
     if let Some(line) = ocw_server::worlds::start_line(&course) {
         tracing::info!(start = %line, "everyone starts here");
     }
@@ -612,19 +620,17 @@ fn pump_world_switch(
                         (None, Some(name)) => ocw_server::worlds::CourseRoute::Package(name),
                         (None, None) => ocw_server::worlds::CourseRoute::Free,
                     };
-                    let r = ocw_server::worlds::load_course_route(
+                    // A free ride's picked point before the load (spec
+                    // 4.7.5 E2 part 2): only the blocks around it are read.
+                    let r = ocw_server::worlds::load_course_from(
                         &spec,
                         which,
                         &opts,
                         neighbours,
                         seed,
-                    )
-                    .and_then(|(c, change, origin)| match start {
-                        Some(at) if matches!(c, ocw_server::Course::FreeRide { .. }) => {
-                            Ok((ocw_server::worlds::with_start(c, at)?, change, origin))
-                        }
-                        _ => Ok((c, change, origin)),
-                    });
+                        !ocw_server::worlds::grid_full_load(),
+                        start.map(|(x, z)| ocw_server::worlds::StartPlace::Local(x, z)),
+                    );
                     let _ = tx.send(r);
                 })
                 .map_err(|e| e.to_string())?;
@@ -842,6 +848,7 @@ fn apply_room_order(
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (world, route) = (spec.world.clone(), spec.route.clone());
                 let route_text = spec.route_text.clone();
+                let start = spec.start.as_ref().map(|s| s.place());
                 let (neighbours, seed) = (!args.no_neighbours, args.seed);
                 thread::Builder::new()
                     .name("ocw-room-load".into())
@@ -852,12 +859,19 @@ fn apply_room_order(
                             Some(text) => ocw_server::worlds::load_course_text(
                                 &world, text, &opts, neighbours, seed,
                             ),
-                            None => ocw_server::worlds::load_course_at(
+                            // A free-ride room from its start place
+                            // (spec 4.7.5 E2 part 2, W4).
+                            None => ocw_server::worlds::load_course_from(
                                 &world,
-                                route.as_deref(),
+                                match route.as_deref() {
+                                    Some(name) => ocw_server::worlds::CourseRoute::Package(name),
+                                    None => ocw_server::worlds::CourseRoute::Free,
+                                },
                                 &opts,
                                 neighbours,
                                 seed,
+                                !ocw_server::worlds::grid_full_load(),
+                                start,
                             ),
                         };
                         let _ = tx.send(r);

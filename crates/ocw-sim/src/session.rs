@@ -2448,6 +2448,17 @@ impl Session {
     /// Where every rider is (x, z, local metres): flying, off the road or
     /// on their track – the places whose world tiles a lean server keeps
     /// (spec 4.7.4 *The server's lean world load*).
+    /// Where rider `id` is (x, z; a flying unicorn's pose), as in
+    /// [`Self::places`].
+    pub fn place_of(&self, id: RiderId) -> Option<[f64; 2]> {
+        let r = self.riders.get(&id)?;
+        if let Some(g) = &r.god {
+            return Some([g.pose.pos[0], g.pose.pos[2]]);
+        }
+        let p = self.track(id).sample(r.state.distance).position;
+        Some([p[0], p[2]])
+    }
+
     pub fn places(&self) -> Vec<[f64; 2]> {
         self.riders
             .iter()

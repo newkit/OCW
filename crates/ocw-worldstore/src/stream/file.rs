@@ -329,7 +329,7 @@ impl RangeFetch for FileFetch {
 }
 
 /// Runs a future of a fetch that never waits (files) to its end.
-fn now<F: std::future::Future>(f: F) -> F::Output {
+pub(crate) fn now<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     loop {
@@ -1005,7 +1005,7 @@ pub(crate) fn grid_base_with_part(
 
 /// How a grid version on this computer is checked: `opts`' trust store,
 /// local builds' unsigned roots with a warning unless `--require-signed`.
-fn local_index_params(opts: &LoadOptions) -> super::grid::IndexParams {
+pub(crate) fn local_index_params(opts: &LoadOptions) -> super::grid::IndexParams {
     super::grid::IndexParams {
         trust: opts.trust.clone(),
         now_unix_s: opts.now_unix_s,
@@ -1015,7 +1015,10 @@ fn local_index_params(opts: &LoadOptions) -> super::grid::IndexParams {
 
 /// What [`crate::load_world`] would say about an opened grid zone: its
 /// identity (the root's hash), trust, and the skeleton of its base.
-fn grid_world(index: &Path, opened: &super::grid::GridOpened) -> Result<LoadedWorld, LoadError> {
+pub(crate) fn grid_world(
+    index: &Path,
+    opened: &super::grid::GridOpened,
+) -> Result<LoadedWorld, LoadError> {
     let zone = &opened.zone;
     let identity = match opened.version.root_sha256 {
         Some(sha) => PackageIdentity {
@@ -1244,14 +1247,30 @@ pub fn open_grid_lean(
     near: Option<[f64; 2]>,
     on_block: &mut dyn FnMut(&super::grid::BlockProgress),
 ) -> Result<LeanOpened, LoadError> {
+    let at = near.map_or(super::grid::LeanAt::Middle, super::grid::LeanAt::Local);
+    let reach = super::grid::LEAN_START_REACH_M;
+    open_grid_lean_at(g, opts, params, at, reach, on_block)
+}
+
+/// [`open_grid_lean`] with the first blocks within `reach_m` of `at` (the
+/// desktop's lean ride, spec 4.7.5 E2 part 2).
+pub fn open_grid_lean_at(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    params: OpenParams,
+    at: super::grid::LeanAt,
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<LeanOpened, LoadError> {
     let started = std::time::Instant::now();
-    let (opened, zone, part) = now(super::grid::open_lean(
+    let (opened, zone, part) = now(super::grid::open_lean_at(
         &LocalFiles::default(),
         &g.spec(),
         &local_index_params(opts),
         None::<&MemoryStore>,
         None,
-        near,
+        at,
+        reach_m,
         on_block,
     ))
     .map_err(|e| LoadError::Package(g.index.clone(), e))?;
@@ -1653,17 +1672,33 @@ pub fn open_grid_http_lean(
     near: Option<[f64; 2]>,
     on_block: &mut dyn FnMut(&super::grid::BlockProgress),
 ) -> Result<LeanOpened, String> {
+    let at = near.map_or(super::grid::LeanAt::Middle, super::grid::LeanAt::Local);
+    let reach = super::grid::LEAN_START_REACH_M;
+    open_grid_http_lean_at(spec, opts, params, at, reach, on_block)
+}
+
+/// [`open_grid_http_lean`] with the first blocks within `reach_m` of `at`
+/// (the desktop's lean ride, spec 4.7.5 E2 part 2).
+pub fn open_grid_http_lean_at(
+    spec: &str,
+    opts: HttpOpen,
+    params: OpenParams,
+    at: super::grid::LeanAt,
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&super::grid::BlockProgress),
+) -> Result<LeanOpened, String> {
     let started = std::time::Instant::now();
     let (inner, index, tail) = http_grid_source(opts);
     let keep_dir = tail.cache_dir.clone();
     let keep = DiskStore::new(&keep_dir);
-    let (opened, zone, part) = now(super::grid::open_lean(
+    let (opened, zone, part) = now(super::grid::open_lean_at(
         &inner,
         spec,
         &index,
         Some(&keep),
         None,
-        near,
+        at,
+        reach_m,
         on_block,
     ))?;
     let o = serve_http_grid(spec, inner, tail, opened, params, started, true)?;

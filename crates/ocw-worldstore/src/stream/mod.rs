@@ -38,6 +38,8 @@ pub mod file;
 pub mod grid;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lean;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod lean_ride;
 pub mod load;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
