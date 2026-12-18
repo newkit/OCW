@@ -195,6 +195,7 @@ fn ctx<'a>(
         deck: &|_| false,
         style,
         dead_ends: &[],
+        clip: None,
     }
 }
 

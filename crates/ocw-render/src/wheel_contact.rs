@@ -595,6 +595,7 @@ fn tyres_touch_the_junction_surfaces() {
         deck: &|_| false,
         style: &style,
         dead_ends: &[],
+        clip: None,
     };
     let junctions = [
         (

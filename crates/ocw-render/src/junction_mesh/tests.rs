@@ -52,6 +52,7 @@ fn ctx_with<'a>(
         deck: &|_| false,
         style,
         dead_ends: &[],
+        clip: None,
     }
 }
 

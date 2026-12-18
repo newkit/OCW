@@ -901,7 +901,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                     let rise = (b.y - a.y) / len;
                     let surface = |x: f64, z: f64, dist: f32, v: f32| -> Option<f64> {
                         let g = ctx.ground.height(x, z)?;
-                        if walk <= 0.0 && !sh.wall && (0.0..sh.width).contains(&dist) {
+                        if walk <= 0.0 && (0.0..sh.width).contains(&dist) {
                             let y = lip + (sh.outer_y - lip) * dist / sh.width + rise * v;
                             Some(g.max(f64::from(y)))
                         } else {

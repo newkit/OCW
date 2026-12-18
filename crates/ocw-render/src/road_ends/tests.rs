@@ -34,6 +34,7 @@ fn meshes_with(
             deck: &|_| false,
             style: &st,
             dead_ends: dead,
+            clip: None,
         },
     )
 }

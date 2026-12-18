@@ -403,6 +403,7 @@ pub fn tile_roads(pkg: &WorldPackage, pj: Option<&PackageJunctions>, key: TileKe
         deck: &deck,
         style,
         dead_ends: &[],
+        clip: None,
     };
     let loose = |i: usize| Who::Loose(key.x, key.z, i as u32);
     match (pj, pkg.graph.as_ref()) {
@@ -456,7 +457,13 @@ pub fn shaped_roads(
     let loose = |i: usize| Who::Loose(key.x, key.z, i as u32);
     let rows: Vec<Option<&Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
     let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
-    let (m, own) = crate::road_mesh::road_meshes_owned(&t.strips, &rows, &bands, ctx);
+    // Cut back at each other as drawn (spec 4.8.3).
+    let (ways, first_patch, first_place) = crate::junction_mesh::tile_carriageways(&t, &rows);
+    let with = |own: u32| RoadContext {
+        clip: Some(crate::road_mesh::Clip { ways: &ways, own }),
+        ..*ctx
+    };
+    let (m, own) = crate::road_mesh::road_meshes_owned(&t.strips, &rows, &bands, &with(u32::MAX));
     let who: Vec<Who> = t
         .owners
         .iter()
@@ -474,9 +481,9 @@ pub fn shaped_roads(
             Some(s) => who.get(s as usize).copied().unwrap_or(Who::Joint),
         });
     }
-    for (p, looks) in &t.patches {
+    for (k, (p, looks)) in t.patches.iter().enumerate() {
         let mut pm = MeshArrays::default();
-        crate::junction_mesh::patch_mesh(&mut pm, p, looks, ctx);
+        crate::junction_mesh::patch_mesh(&mut pm, p, looks, &with(first_patch + k as u32));
         out.index.add(&pm, |_| Who::Patch(p.vertex));
         out.index
             .arms
@@ -496,11 +503,11 @@ pub fn shaped_roads(
     // The places drawn here (W2c (2b-4)): their surface and the
     // dress along their outline; their rings as outlines (I21)
     // and their kerbed islands (I20).
-    for d in &t.places {
+    for (k, d) in t.places.iter().enumerate() {
         let who = Who::Place(d.index as u32);
         let mut pm = MeshArrays::default();
         crate::place_mesh::place_mesh(&mut pm, g, d, ctx);
-        crate::place_mesh::place_outline(&mut pm, g, d, ctx);
+        crate::place_mesh::place_outline(&mut pm, g, d, &with(first_place + k as u32));
         out.index.add(&pm, |_| who);
         out.index.places.insert(
             d.index as u32,
