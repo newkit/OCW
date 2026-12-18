@@ -339,6 +339,17 @@ fn unpaved_dead_ends_fade_into_the_ground() {
         }
     }
     assert!(surf.iter().any(|(p, w)| p.x > 99.0 && *w > 0.85));
+    // No triangle mixes codes (bug 2026-12-18: a verge's skirt did), so
+    // the fade cuts nothing before the last 10 m.
+    let mixed = crate::road_holes::mixed_code_triangles(&m);
+    assert!(mixed.is_empty(), "{mixed:?}");
+    for t in m.indices.as_chunks::<3>().0 {
+        if t.iter().all(|&i| m.positions[i as usize][0] < 89.0) {
+            for &i in t {
+                assert!(!fade_can_discard(m.uvs_b[i as usize][0], 1.5));
+            }
+        }
+    }
     // The verge and the cap fade too, and every code decodes as before.
     for (p, b) in m.positions.iter().zip(&m.uvs_b) {
         let (layer, kind, _) = decode_b(b[0]);

@@ -20,7 +20,12 @@
 //! [`measure_package`] is the world build's own measure (spec 4.8.10 W2b
 //! (6), I14): a whole package's tiles meshed as both apps draw them and
 //! probed; `world-builder` turns its [`HolePlace`]s into `road.holes`
-//! findings that fail a build.
+//! findings that fail a build. It also counts the triangles whose corners
+//! carry different vertex codes ([`mixed_code_triangles`]): the shader's
+//! dead-end fade reads the fraction of the interpolated code, so such a
+//! triangle is cut open by the fade (see-through holes in the walls and
+//! verges, bug 2026-12-18) – each tile with one is a `road.holes` finding
+//! too ([`PackageHoles::mixed`]).
 
 use std::collections::HashMap;
 
@@ -590,6 +595,34 @@ pub struct PackageHoles {
     pub folds: Vec<(TileKey, f32, [f32; 2], f32)>,
     /// The places of holes (spots), the largest first.
     pub places: Vec<HolePlace>,
+    /// The probed tiles with triangles of mixed vertex codes
+    /// ([`mixed_code_triangles`], road and overlay meshes; the shader cuts
+    /// them open): (tile, their number, their area (m²), the first one's
+    /// centre (x, height, z)).
+    pub mixed: Vec<(TileKey, usize, f32, [f32; 3])>,
+}
+
+/// The triangles of `m` whose three corners do not carry the same vertex
+/// code (`round(uv_b.x)`: layer, kind, extra), each one's centre and area
+/// (m²). `road.wesl` reads the dead-end fade from the fraction of the
+/// interpolated `uv_b.x` and its kind from the rounded value, so inside
+/// such a triangle the fade's noise discards pixels (a see-through hole)
+/// and the material changes along a diagonal; no road mesh may have one
+/// (bug 2026-12-18, the side dress's wall / verge rows).
+pub fn mixed_code_triangles(m: &MeshArrays) -> Vec<([f32; 3], f32)> {
+    let mut out = Vec::new();
+    for t in m.indices.as_chunks::<3>().0 {
+        let c = t.map(|i| m.uvs_b[i as usize][0].round());
+        if c[0] == c[1] && c[1] == c[2] {
+            continue;
+        }
+        let v = t.map(|i| Vec3::from(m.positions[i as usize]));
+        out.push((
+            ((v[0] + v[1] + v[2]) / 3.0).to_array(),
+            (v[1] - v[0]).cross(v[2] - v[0]).length() / 2.0,
+        ));
+    }
+    out
 }
 
 /// The largest down-facing carriageway triangle of `m`: its centre (x, z)
@@ -676,18 +709,25 @@ pub fn measure_package(
         keys.sort_by_key(|k| k.x);
     }
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-    type Meshed = (SurfaceIndex, f32, Option<([f32; 2], f32)>);
+    type Meshed = (
+        SurfaceIndex,
+        f32,
+        Option<([f32; 2], f32)>,
+        Vec<([f32; 3], f32)>,
+    );
     let mesh = |k: &TileKey| -> (TileKey, Meshed) {
         let mut index = SurfaceIndex::new();
-        let (mut inv, mut fold) = (0.0, None);
+        let (mut inv, mut fold, mut mixed) = (0.0, None, Vec::new());
         if let Some(tile) = pkg.tiles.get(k) {
             let near = crate::bridges::bridges_near(pkg, *k);
             let m = crate::package::tile_road_meshes(pkg, tile, &near, None, junctions.as_ref());
             inv = inverted_area_m2(&m.roads, &[0]);
             fold = largest_fold(&m.roads);
+            mixed = mixed_code_triangles(&m.roads);
+            mixed.extend(mixed_code_triangles(&m.overlays));
             index.add(&m.roads);
         }
-        (*k, (index, inv, fold))
+        (*k, (index, inv, fold, mixed))
     };
     let around = |k: TileKey| {
         (-1..=1).flat_map(move |dz| {
@@ -779,10 +819,14 @@ pub fn measure_package(
             out.found.extend(found);
         }
         for k in keys {
-            if let Some((_, inv, fold)) = meshed.get(k) {
+            if let Some((_, inv, fold, mixed)) = meshed.get(k) {
                 out.inverted_m2 += inv;
                 if let Some((at, a)) = fold {
                     out.folds.push((*k, *inv, *at, *a));
+                }
+                if let Some((at, _)) = mixed.first() {
+                    let area = mixed.iter().map(|m| m.1).sum();
+                    out.mixed.push((*k, mixed.len(), area, *at));
                 }
             }
         }
