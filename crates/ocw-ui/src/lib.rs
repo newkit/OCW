@@ -55,6 +55,7 @@ pub mod echo_test;
 pub mod events;
 pub mod far_view;
 pub mod globe;
+pub mod globe_names;
 pub mod globe_near;
 pub mod god;
 pub mod gpx_host;
