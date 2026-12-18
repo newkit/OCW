@@ -186,10 +186,15 @@ mod tests {
             r[2].confirm,
             Some(Activate::Command("host.gpx gap end".into()))
         );
-        let t = text(&state).join("\n");
+        let t = text(&state);
+        assert_eq!(t.len(), 2, "{t:?}");
         assert!(
-            t.contains("It leaves the built world and comes back: ride on over the built roads, end at the gap, or ride one part only (0 – 12 km, 30 – 48 km, 51 – 60 km)?"),
-            "{t}"
+            t[1].starts_with("Leaves the built world after 12 km"),
+            "{t:?}"
+        );
+        assert!(
+            !t[1].contains("map blocks fetched"),
+            "while it asks, the notes are short: {t:?}"
         );
         // Part 2 chosen: the row says so and steps on to part 3.
         let part = GpxHostState::Ready(Box::new(GpxPreview {
@@ -197,7 +202,7 @@ mod tests {
             ..p
         }));
         let r = rows(&part);
-        assert_eq!(r[2].value.as_deref(), Some("part 2 of 3"));
+        assert_eq!(r[2].value.as_deref(), Some("part 2 of 3: 30 – 48 km"));
         assert_eq!(r[2].right, Some("host.gpx gap part 3".into()));
         assert_eq!(r[2].left, Some("host.gpx gap part 1".into()));
         // Without a gap there is no question.

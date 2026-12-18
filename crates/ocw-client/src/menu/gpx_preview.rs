@@ -131,7 +131,14 @@ impl GpxPreview {
             on_road_pct: imp.matched.matched_pct,
             off_road_parts: imp.off_road_parts(),
             off_road_m: imp.off_road_m(),
-            cut: imp.cut.as_ref().map(|c| c.lines()).unwrap_or_default(),
+            // Asked about a gap: the parts are in the question, the cut in
+            // one short line (the page keeps its height; the console's
+            // report has the whole cut).
+            cut: match &imp.cut {
+                Some(c) if c.parts.len() >= 2 => vec![gap_note(c)],
+                Some(c) => c.lines(),
+                None => Vec::new(),
+            },
             trimmed: imp.trimmed.line(),
             thinned: imp
                 .thinned
@@ -181,17 +188,18 @@ impl GpxPreview {
                 ),
             }
         );
-        let mut notes: Vec<String> = Vec::new();
-        notes.extend(self.cut.iter().map(|l| sentence(l)));
+        let mut notes: Vec<String> = self.cut.iter().map(|l| sentence(l)).collect();
+        if self.asks_gap() {
+            // Asked about a gap (spec 4.7.5 Q5 (c)): the row is the
+            // question and the cut one line of what the answer does; with
+            // the trimming that is all, so the page keeps its height with
+            // the extra row (the import's full report, in the console and
+            // the log, has the rest).
+            notes.extend(self.trimmed.iter().map(|l| sentence(l)));
+            return vec![head, notes.join(" ")];
+        }
         if !self.outside.is_empty() {
-            notes.push(
-                if matches!(self.gap, GapChoice::Part(_)) {
-                    "What is not ridden is dashed grey."
-                } else {
-                    "What is not built yet is dashed grey."
-                }
-                .into(),
-            );
+            notes.push("What is not built yet is dashed grey.".into());
         }
         notes.extend(self.trimmed.iter().map(|l| sentence(l)));
         notes.extend(self.thinned.clone());
@@ -199,30 +207,13 @@ impl GpxPreview {
             "{} of {} map blocks fetched.",
             self.blocks.0, self.blocks.1
         ));
-        // The question in a paragraph of its own, before the report's
-        // notes: a page too tall drops paragraphs from the end, never it.
-        let mut out = vec![head];
-        out.extend(self.gap_question());
-        out.push(notes.join(" "));
-        out
+        vec![head, notes.join(" ")]
     }
 
     /// The track leaves the built world and comes back: the host is asked
     /// (spec 4.7.5 Q5 (c)).
     pub fn asks_gap(&self) -> bool {
         self.parts.len() >= 2
-    }
-
-    /// The host's question, naming the parts ("It leaves the built world
-    /// and comes back: … or ride one part only (0 – 12 km, 30 – 48
-    /// km)?").
-    pub fn gap_question(&self) -> Option<String> {
-        self.asks_gap().then(|| {
-            format!(
-                "It leaves the built world and comes back: ride on over the built roads, end at the gap, or ride one part only ({})?",
-                self.parts.join(", ")
-            )
-        })
     }
 
     /// The preview map: the route north up, its off-road parts in their
@@ -235,6 +226,28 @@ impl GpxPreview {
             offroad: self.offroad.clone(),
             outside: self.outside.clone(),
         })
+    }
+}
+
+/// What the answer to *After a gap* does, in one line for the preview
+/// (spec 4.7.5 Q5 (c)).
+pub fn gap_note(c: &ocw_world::gpx_import::CoverageCut) -> String {
+    match c.choice {
+        GapChoice::Part(k) => format!("only part {} of {} is ridden", k + 1, c.parts.len()),
+        GapChoice::EndAtGap => format!(
+            "the route ends where the track first leaves the built world, after {}",
+            km(c.leaves_at_m)
+        ),
+        GapChoice::RideOn => match c.gaps.iter().find(|g| !g.bridged) {
+            Some(g) => format!(
+                "no built road joins the gap after {}: the route ends there",
+                km(g.leaves_at_m)
+            ),
+            None => format!(
+                "the {} not built yet between its parts are ridden on the built roads",
+                km(c.gaps.iter().map(|g| g.length_m()).sum())
+            ),
+        },
     }
 }
 
@@ -341,7 +354,14 @@ pub fn gap_row(p: &GpxPreview, command: &str) -> Row {
     let line = |c: GapChoice| format!("{command} {}", c.word());
     Row {
         label: "After a gap".into(),
-        value: Some(p.gap.label(n)),
+        value: Some(match p.gap {
+            GapChoice::Part(k) => format!(
+                "{}: {}",
+                p.gap.label(n),
+                p.parts.get(k).map_or("", String::as_str)
+            ),
+            c => c.label(n),
+        }),
         left: Some(line(p.gap.step(n, false))),
         right: Some(line(p.gap.step(n, true))),
         confirm: Some(Activate::Command(line(p.gap.step(n, true)))),

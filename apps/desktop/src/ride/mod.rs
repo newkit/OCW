@@ -4567,13 +4567,13 @@ mod tests {
                 app.world().resource::<ocw_ui::gpx_host::GpxHostMenu>().0
             );
         };
-        // 1. The question: the row and the parts; ride on by default.
+        // 1. The question: the row, ride on by default; the note says what
+        // it does.
         let text = ocw_ui::gpx_host::text(app.world()).join("\n");
         assert!(
-            text.contains("It leaves the built world and comes back: ride on over the built roads, end at the gap, or ride one part only ("),
+            text.contains(" not built yet between its parts are ridden on the built roads."),
             "{text}"
         );
-        assert!(text.contains("ridden on the built roads"), "{text}");
         let rows = ocw_ui::gpx_host::rows(app.world());
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
@@ -4601,7 +4601,10 @@ mod tests {
             "end: {a} – {b}"
         );
         let text = ocw_ui::gpx_host::text(app.world()).join("\n");
-        assert!(text.contains("as chosen, the route ends there"), "{text}");
+        assert!(
+            text.contains("The route ends where the track first leaves the built world, after "),
+            "{text}"
+        );
         assert_eq!(
             ocw_ui::gpx_host::rows(app.world())[2].value.as_deref(),
             Some("end at the gap")
@@ -4616,13 +4619,12 @@ mod tests {
             "part 2: {a} – {b}"
         );
         let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(text.contains("Only part 2 of 2 is ridden."), "{text}");
         assert!(
-            text.contains("Part 2 of 2 in the built world chosen"),
-            "{text}"
-        );
-        assert!(
-            text.contains("What is not ridden is dashed grey."),
-            "{text}"
+            ocw_ui::gpx_host::rows(app.world())[2]
+                .value
+                .as_deref()
+                .is_some_and(|v| v.starts_with("part 2 of 2: ")),
         );
         assert!(run(&mut app, "host.gpx gap part 3").contains("2 parts"));
         // 4. Hosted: saved with its answer; the server rides that part.
