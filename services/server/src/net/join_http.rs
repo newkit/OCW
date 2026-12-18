@@ -87,6 +87,12 @@ pub struct JoinInfo {
     /// older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_start: Option<[i64; 2]>,
+    /// Where the session's riders start as a place on the globe (spec
+    /// 4.7.5 W4, E6: join info and rooms name a start, not a world's id):
+    /// degrees and its name. Left out for a test route, as by every older
+    /// server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<JoinStart>,
     /// The route ridden (none: a free ride); a test route's name without a
     /// world.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -118,6 +124,40 @@ pub struct JoinInfo {
     pub rooms: Vec<JoinRoom>,
 }
 
+/// A start place (spec 4.7.5 E6): degrees north and east, rounded to
+/// 5 decimals (about a metre), and its name for people.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct JoinStart {
+    pub lat: f64,
+    pub lon: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+// Always finite (made by `new`): equality is total.
+impl Eq for JoinStart {}
+
+impl JoinStart {
+    /// The place at (lat, lon), rounded; the name trimmed (none when
+    /// empty).
+    pub fn new(lat: f64, lon: f64, name: Option<String>) -> Self {
+        let r = |v: f64| {
+            if v.is_finite() {
+                (v * 1e5).round() / 1e5
+            } else {
+                0.0
+            }
+        };
+        Self {
+            lat: r(lat),
+            lon: r(lon),
+            name: name
+                .map(|n| n.trim().chars().take(80).collect::<String>())
+                .filter(|n| !n.is_empty()),
+        }
+    }
+}
+
 /// A room of the server besides `main` (spec 6.2 *Rooms*): a hosted ride.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct JoinRoom {
@@ -137,6 +177,9 @@ pub struct JoinRoom {
     /// When its ride starts (Unix s), if it has a start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub starts_at_unix_s: Option<i64>,
+    /// Where its riders start (spec 4.7.5 E6), once its world is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<JoinStart>,
     /// `loading` (its world is being loaded: not open yet) or `open`.
     pub state: String,
     /// The riders in it now.
@@ -769,6 +812,7 @@ mod tests {
             world_grid_version: None,
             world_manifest: None,
             world_start: None,
+            start: None,
             route: None,
             route_from_server: false,
             query: String::new(),
@@ -840,6 +884,35 @@ mod tests {
         i.world_start = Some([-12_345, 6_789]);
         let v: serde_json::Value = serde_json::to_value(&i).unwrap();
         assert_eq!(v["world_start"], serde_json::json!([-12_345, 6_789]));
+    }
+
+    /// Spec 4.7.5 E6: the join info and its rooms name their start as a
+    /// place (degrees, rounded, and a name); left out when unknown.
+    #[test]
+    fn the_start_place_is_named_when_known() {
+        let none = serde_json::to_string(&info()).unwrap();
+        assert!(!none.contains("\"start\""), "{none}");
+        let mut i = info();
+        i.start = Some(JoinStart::new(
+            47.141_234_9,
+            9.521_0,
+            Some(" Vaduz ".into()),
+        ));
+        i.rooms = vec![JoinRoom {
+            id: "vaduz-morning".into(),
+            start: Some(JoinStart::new(47.2, 9.5, None)),
+            ..Default::default()
+        }];
+        let v: serde_json::Value = serde_json::to_value(&i).unwrap();
+        assert_eq!(
+            v["start"],
+            serde_json::json!({"lat": 47.14123, "lon": 9.521, "name": "Vaduz"})
+        );
+        assert_eq!(
+            v["rooms"][0]["start"],
+            serde_json::json!({"lat": 47.2, "lon": 9.5})
+        );
+        assert_eq!(JoinStart::new(f64::NAN, 1.0, Some("  ".into())).name, None);
     }
 
     #[test]

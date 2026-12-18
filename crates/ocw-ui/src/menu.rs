@@ -204,6 +204,10 @@ impl Plugin for MenuPlugin {
                                 "regions",
                                 "region-downloads",
                                 "worlds",
+                                "places-featured",
+                                "places-recent",
+                                "places-near",
+                                "place-info",
                                 "hr",
                                 "hr-scan",
                                 "hr-sensor",
@@ -291,6 +295,12 @@ impl Plugin for MenuPlugin {
                         // World → Change world: the server's streamed worlds
                         // (spec 3.2.1; scenes, tests).
                         Some("worlds") => Action::OpenSub(sub::Page::Worlds),
+                        // Where to ride's places and About this place
+                        // (spec 4.7.5 E6; scenes, tests).
+                        Some("places-featured") => Action::OpenSub(sub::Page::PlacesFeatured),
+                        Some("places-recent") => Action::OpenSub(sub::Page::PlacesRecent),
+                        Some("places-near") => Action::OpenSub(sub::Page::PlacesNear),
+                        Some("place-info") => Action::OpenSub(sub::Page::PlaceInfo),
                         // Settings → Display → Camera (spec 3.2.6 C4; scenes).
                         Some("camera") => Action::OpenSub(sub::Page::Camera),
                         // Settings → Devices → Heart rate, its Discover list
@@ -441,6 +451,9 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             .get_resource::<crate::trust::TrustedKeys>()
             .unwrap_or(&empty);
         ocw_client::menu::trust::rows(page, &k.keys.keys, k.warning.as_deref())
+    } else if page.is_place_page() {
+        // Where to ride's places (spec 4.7.5 E6), the same in both apps.
+        crate::places::rows(world, page)
     } else if page == sub::Page::HostGpx {
         // Host a ride → Import GPX (spec 2.7): the import's state.
         crate::gpx_host::rows(world)
@@ -696,6 +709,7 @@ fn menu_input(world: &mut World) {
         | crate::key_entry::capture(world)
         | crate::code_entry::capture(world)
         | crate::gpx_preview::capture(world)
+        | crate::places::capture(world)
     {
         world.resource_mut::<MenuState>().repeat.reset();
         world.resource_mut::<MenuPointer>().0.clear();
@@ -1671,10 +1685,12 @@ mod tests {
             }
         }
         // The pages' parents (tabs): Traffic under World, the sensor under
-        // Devices, About this world under Change world.
+        // Devices, the world's details under About this place, the places
+        // under Where to ride (spec 4.7.5 E6).
         assert_eq!(sub::Page::Traffic.parent(), Some(sub::Page::WorldHome));
         assert_eq!(sub::Page::HeartRate.parent(), Some(sub::Page::Devices));
-        assert_eq!(sub::Page::WorldInfo.parent(), Some(sub::Page::Worlds));
+        assert_eq!(sub::Page::WorldInfo.parent(), Some(sub::Page::PlaceInfo));
+        assert_eq!(sub::Page::PlaceInfo.parent(), Some(sub::Page::Worlds));
         // Devices, Trainer and Display within the ten-foot rule; Display
         // has no Traffic row any more.
         let app = app(Platform::Browser);

@@ -797,7 +797,7 @@ impl AreaIndex {
 }
 
 /// Lower case without the common Latin accents, for sorting and search.
-fn sort_key(s: &str) -> String {
+pub fn sort_key(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {

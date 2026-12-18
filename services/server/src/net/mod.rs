@@ -39,7 +39,7 @@ pub mod tls;
 pub mod webtransport;
 
 pub use client::{ClientOptions, LinkStatus, NetClient};
-pub use join_http::{JoinBoard, JoinFront, JoinInfo, JoinRoom, NoticeState, RoomNotice};
+pub use join_http::{JoinBoard, JoinFront, JoinInfo, JoinRoom, JoinStart, NoticeState, RoomNotice};
 pub use server::{EndpointCounters, Games, NetServer, Transport, WebCertChange};
 pub use tls::{ServerIdentity, ServerTrust, WebIdentity};
 

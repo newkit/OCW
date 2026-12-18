@@ -373,8 +373,9 @@ pub fn rows(s: &StreamedWorlds) -> Vec<Row> {
     out
 }
 
-/// The list's rows (one per world, or its state).
-fn list_rows(s: &StreamedWorlds) -> Vec<Row> {
+/// The list's rows (one per world, or its state), without a pick's:
+/// *Where to ride* puts those first, above the places (spec 4.7.5 E6).
+pub fn list_rows(s: &StreamedWorlds) -> Vec<Row> {
     let host = short_label(&s.host, 24);
     match &s.state {
         // Not asked for (an app without a list, the frame before the

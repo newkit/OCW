@@ -30,6 +30,8 @@ pub const PLACES_BELOW_KM: f64 = 500.0;
 pub const STREETS_BELOW_KM: f64 = 15.0;
 /// Files kept in memory.
 pub const MAX_FILES: usize = 48;
+/// Places files read for the search at most (spec 4.7.5 E6).
+pub const MAX_PLACE_FILES: usize = 32;
 /// Files asked for at once.
 pub const IN_FLIGHT: usize = 4;
 /// Files of the squares in view asked for at most (the nearest first).
@@ -291,6 +293,40 @@ impl NameStore {
             .collect()
     }
 
+    /// The places files (level 0) of every listed square – what *Where to
+    /// ride*'s search and *Near me* read (spec 4.7.5 E6; 10 files and
+    /// 88 kB for the Black Forest north) – asked for now, at most
+    /// [`MAX_PLACE_FILES`], those nearest `near` first; the ones here are
+    /// marked used.
+    pub fn ask_places(&mut self, worlds: &[ListedWorld], near: Option<(f64, f64)>) -> Vec<String> {
+        self.tick += 1;
+        let mut wanted: Vec<&ListedNames> = all(worlds)
+            .filter(|n| n.level == NameLevel::Places)
+            .collect();
+        if let Some(at) = near {
+            wanted.sort_by(|a, b| {
+                distance_km(at, square_centre(a)).total_cmp(&distance_km(at, square_centre(b)))
+            });
+        }
+        wanted.truncate(MAX_PLACE_FILES);
+        self.ask(wanted)
+    }
+
+    /// The places files of the listed squares that are here.
+    pub fn place_files(&self, worlds: &[ListedWorld]) -> Vec<Arc<NameIndex>> {
+        all(worlds)
+            .filter(|n| n.level == NameLevel::Places)
+            .filter_map(|n| self.index(&n.url).cloned())
+            .collect()
+    }
+
+    /// Whether places files of the listed squares are still on their way.
+    pub fn places_coming(&self, worlds: &[ListedWorld]) -> bool {
+        all(worlds)
+            .filter(|n| n.level == NameLevel::Places)
+            .any(|n| matches!(self.files.get(&n.url), Some(Slot::Asked { .. })))
+    }
+
     /// The named road nearest (lat, lon) within `reach_m`, from the files
     /// of its square and the squares around (both levels).
     pub fn nearest_road(
@@ -451,6 +487,33 @@ mod tests {
             .map(|(p, b)| (format!("{base}{p}"), b))
             .collect();
         (worlds, bytes)
+    }
+
+    /// Spec 4.7.5 E6: *Where to ride* asks for every square's places
+    /// file (not the streets), at most four at once, and reads the places
+    /// of those here.
+    #[test]
+    fn where_to_ride_reads_the_places_files() {
+        let (worlds, files) = site();
+        let mut s = NameStore::default();
+        let (lat, lon) = frame().unproject([0.0, 0.0]);
+        let urls = s.ask_places(&worlds, Some((lat, lon)));
+        assert!(!urls.is_empty());
+        assert!(urls.iter().all(|u| u.ends_with(".0.ocwnames")), "{urls:?}");
+        assert!(s.places_coming(&worlds));
+        assert!(s.place_files(&worlds).is_empty());
+        serve(&mut s, urls, &files);
+        assert!(!s.places_coming(&worlds));
+        assert!(
+            s.ask_places(&worlds, None).is_empty(),
+            "nothing asked twice"
+        );
+        let names: Vec<String> = s
+            .place_files(&worlds)
+            .iter()
+            .flat_map(|f| f.places.iter().map(|p| p.name.clone()))
+            .collect();
+        assert!(names.contains(&"Ada Town".to_string()), "{names:?}");
     }
 
     fn serve(store: &mut NameStore, urls: Vec<String>, files: &HashMap<String, Vec<u8>>) {

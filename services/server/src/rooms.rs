@@ -38,7 +38,9 @@ pub struct RoomSpec {
     /// What riders see (the id when none was given).
     #[serde(default)]
     pub title: String,
-    /// The world as `--world` takes it (a package path or a cached id).
+    /// The world as `--world` takes it (a package path or a cached id);
+    /// empty with a `start`: the server's own world (spec 4.7.5 E6).
+    #[serde(default)]
     pub world: String,
     /// A route of the package (none: a free ride).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +68,47 @@ pub struct RoomSpec {
     /// the real time); the clock runs on from there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_of_day: Option<f32>,
+    /// Where its riders start (spec 4.7.5 W4, W5, E6): a place, not a
+    /// world's id – a free ride starts on the road nearest it. With a
+    /// start, `world` may be left empty: the server rides its own world
+    /// (`--world`) there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<RoomStart>,
+}
+
+/// A room's start place (spec 4.7.5 E6).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RoomStart {
+    /// Degrees north (−90 – 90) and east (−180 – 180).
+    pub lat: f64,
+    pub lon: f64,
+    /// Its name for people ("Vaduz"); the room's title comes from it when
+    /// it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl RoomStart {
+    /// Checked: a finite point on the globe, the name trimmed (at most 80
+    /// characters, none when empty).
+    pub fn checked(mut self) -> Result<Self, String> {
+        if !(self.lat.is_finite()
+            && self.lon.is_finite()
+            && (-90.0..=90.0).contains(&self.lat)
+            && (-180.0..=180.0).contains(&self.lon))
+        {
+            return Err(format!(
+                "start {}, {}: not a place on the globe",
+                self.lat, self.lon
+            ));
+        }
+        self.name = self
+            .name
+            .take()
+            .map(|n| n.trim().chars().take(80).collect::<String>())
+            .filter(|n| !n.is_empty());
+        Ok(self)
+    }
 }
 
 /// The kind of a room's event.
@@ -404,7 +447,8 @@ impl RoomSpec {
     }
 
     /// The room with its text trimmed and its defaults filled in (the
-    /// title), or why it cannot open: its id, no world, `route` and
+    /// title: its place's – "Vaduz – free ride" – else its id), or why it
+    /// cannot open: its id, neither world nor start, `route` and
     /// `route_text` both, a route text that is not one or names no
     /// package, an event without a route or with wrong rules, a time of
     /// day outside 0 – 24 h.
@@ -412,15 +456,25 @@ impl RoomSpec {
         self.id = self.id.trim().to_owned();
         check_id(&self.id)?;
         self.world = self.world.trim().to_owned();
-        if self.world.is_empty() {
+        self.start = self.start.take().map(RoomStart::checked).transpose()?;
+        if self.world.is_empty() && self.start.is_none() {
             return Err("no world".into());
-        }
-        self.title = self.title.trim().chars().take(80).collect();
-        if self.title.is_empty() {
-            self.title = self.id.clone();
         }
         let trimmed = |s: Option<String>| s.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
         self.route = trimmed(self.route.take());
+        self.title = self.title.trim().chars().take(80).collect();
+        if self.title.is_empty() {
+            // A room's title comes from its route or place (spec 4.7.5
+            // W5): "Feldberg – free ride".
+            self.title = match (
+                self.start.as_ref().and_then(|s| s.name.as_deref()),
+                &self.route,
+            ) {
+                (Some(place), Some(route)) => format!("{place} – {route}"),
+                (Some(place), None) => format!("{place} – free ride"),
+                (None, _) => self.id.clone(),
+            };
+        }
         self.organiser = trimmed(self.organiser.take());
         self.route_text = self.route_text.take().filter(|t| !t.trim().is_empty());
         if let Some(text) = &self.route_text {
@@ -639,7 +693,49 @@ mod tests {
             }),
             organiser: Some("acc-ada-rider".into()),
             time_of_day: Some(18.5),
+            start: Some(RoomStart {
+                lat: 47.141,
+                lon: 9.521,
+                name: Some("Vaduz".into()),
+            }),
         }
+    }
+
+    /// Spec 4.7.5 E6: a room named by its start place – no world needed
+    /// (the server's own), the title from the place, a start off the
+    /// globe refused.
+    #[test]
+    fn a_room_by_its_start_place() {
+        let r: RoomSpec = serde_json::from_str(
+            r#"{"id": "vaduz-morning", "start": {"lat": 47.141, "lon": 9.521, "name": " Vaduz "}}"#,
+        )
+        .unwrap();
+        let r = r.checked().unwrap();
+        assert_eq!(r.world, "");
+        assert_eq!(r.title, "Vaduz – free ride");
+        assert_eq!(r.start.as_ref().unwrap().name.as_deref(), Some("Vaduz"));
+        let with_route = RoomSpec {
+            route: Some("Rhine Loop".into()),
+            ..r.clone()
+        };
+        let with_route = RoomSpec {
+            title: String::new(),
+            ..with_route
+        }
+        .checked()
+        .unwrap();
+        assert_eq!(with_route.title, "Vaduz – Rhine Loop");
+        let off = RoomSpec {
+            start: Some(RoomStart {
+                lat: 95.0,
+                lon: 0.0,
+                name: None,
+            }),
+            ..r.clone()
+        };
+        assert!(off.checked().unwrap_err().contains("not a place"));
+        let none = RoomSpec { start: None, ..r };
+        assert_eq!(none.checked().unwrap_err(), "no world");
     }
 
     /// Spec 6.2 *Rooms*: the new keys are optional – a rooms file of the
@@ -739,7 +835,14 @@ mod tests {
             ),
             (&|r| r.route_text = None, "needs a route"),
             (&|r| r.time_of_day = Some(24.0), "time_of_day"),
-            (&|r| r.world = " ".into(), "no world"),
+            (
+                &|r| {
+                    r.world = " ".into();
+                    r.start = None;
+                },
+                "no world",
+            ),
+            (&|r| r.start.as_mut().unwrap().lon = f64::NAN, "not a place"),
             (
                 &|r| r.event.as_mut().unwrap().length_m = Some(500),
                 "not both",

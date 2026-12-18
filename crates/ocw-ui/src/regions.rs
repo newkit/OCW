@@ -104,7 +104,7 @@ fn cache_gb(world: &World) -> i64 {
 }
 
 /// The area index: the resource's (a fetched one) or the shipped one.
-fn index(world: &World) -> Option<Arc<AreaIndex>> {
+pub(crate) fn index(world: &World) -> Option<Arc<AreaIndex>> {
     world
         .get_resource::<RegionIndex>()
         .and_then(|i| i.0.clone())

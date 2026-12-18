@@ -205,6 +205,17 @@ const REGIONS: &[(&str, [f64; 4], &str)] = &[
     // Andorra (CET / CEST like its neighbours, but its own zone), before
     // France's box, which covers it.
     ("Andorra", [42.42, 42.66, 1.40, 1.79], "Europe/Andorra"),
+    // Portugal's mainland (WET / WEST, an hour behind Spain; the box
+    // ends west of Badajoz, spec 4.7.5 W6: the clock changes on the
+    // border), then mainland Spain before France's box (south of the
+    // Pyrenees, and the north coast west of the Basque border).
+    ("Portugal", [36.9, 42.2, -9.6, -7.05], "Europe/Lisbon"),
+    ("Spain", [35.9, 42.4, -9.4, 3.4], "Europe/Madrid"),
+    (
+        "Spain (north coast)",
+        [42.4, 43.8, -9.4, -1.8],
+        "Europe/Madrid",
+    ),
     ("Germany", [47.27, 55.06, 5.87, 15.04], "Europe/Berlin"),
     ("France", [41.3, 51.1, -5.2, 9.6], "Europe/Paris"),
     ("Italy", [36.6, 47.1, 6.6, 18.5], "Europe/Rome"),
@@ -331,6 +342,15 @@ mod tests {
         );
         assert_eq!(zone_for(28.13, -15.43), "Atlantic/Canary", "Gran Canaria");
         assert_eq!(zone_for(42.54, 1.58), "Europe/Andorra", "Andorra origin");
+        // Spec 4.7.5 W6: across the Portuguese border the clock goes back
+        // an hour (Elvas, Badajoz 13 km apart); Spain's boxes keep south
+        // of France.
+        assert_eq!(zone_for(38.88, -7.16), "Europe/Lisbon", "Elvas");
+        assert_eq!(zone_for(38.88, -6.97), "Europe/Madrid", "Badajoz");
+        assert_eq!(zone_for(41.39, 2.17), "Europe/Madrid", "Barcelona");
+        assert_eq!(zone_for(43.26, -2.93), "Europe/Madrid", "Bilbao");
+        assert_eq!(zone_for(42.70, 2.90), "Europe/Paris", "Perpignan");
+        assert_eq!(zone_for(43.49, -1.47), "Europe/Paris", "Bayonne");
         assert!(Zone::get("Europe/Andorra").is_ok());
         assert_eq!(zone_for(40.0, -105.0), "Etc/GMT+7");
         assert_eq!(longitude_zone(3.0), "Etc/UTC");
