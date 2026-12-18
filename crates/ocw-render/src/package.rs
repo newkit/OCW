@@ -988,6 +988,7 @@ pub fn road_arrays(strips: &[RoadStrip]) -> MeshArrays {
             deck: &|_| false,
             style: &style,
             dead_ends: &[],
+            clip: None,
         },
     )
     .roads
@@ -1020,6 +1021,7 @@ pub fn tile_road_meshes(
         deck: &deck,
         style,
         dead_ends: &dead_ends,
+        clip: None,
     };
     let mut meshes = match (junctions, pkg.graph.as_ref()) {
         (Some(pj), Some(g)) => {

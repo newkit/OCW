@@ -1,0 +1,212 @@
+//! The carriageways of a tile, for cutting back the side dress (spec 4.8.3
+//! *Road edge into the terrain*, decision 2026-12-18): a road's verge or
+//! wall that would reach over another road's carriageway ends at that
+//! road's edge (a path 1.3 m above a main road beside it drew its verge
+//! over the main road's lanes).
+//!
+//! The surfaces are kept as triangles with their heights (strips as
+//! quads between their edges, junction and place surfaces as their
+//! meshes) in a grid of cells; [`Carriageways::reach`] walks out along a
+//! verge's direction and finds where it first lies over another surface.
+
+use bevy::prelude::*;
+use std::collections::HashMap;
+
+/// Grid cell of the index (m).
+const CELL_M: f32 = 4.0;
+/// The walk out along a verge samples every this many metres …
+const STEP_M: f32 = 0.1;
+/// … and then refines the edge this many times by halving.
+const REFINE: u32 = 6;
+/// A verge lying less than this below another surface counts as over it
+/// (it would show through or flicker there; m).
+pub const CLEAR_M: f32 = 0.1;
+/// The first centimetres of a verge are its own edge (a surface it starts
+/// on is not one it reaches over: arms at a junction's mouth).
+const START_M: f32 = 0.02;
+
+/// Which surface a triangle belongs to (a strip's index, then the
+/// junction and place surfaces).
+pub type Owner = u32;
+
+/// The carriageways of a tile (see the module).
+#[derive(Debug, Default, Clone)]
+pub struct Carriageways {
+    tris: Vec<([Vec3; 3], Owner)>,
+    cells: HashMap<(i32, i32), Vec<u32>>,
+}
+
+fn cell(v: f32) -> i32 {
+    (v / CELL_M).floor() as i32
+}
+
+impl Carriageways {
+    pub fn is_empty(&self) -> bool {
+        self.tris.is_empty()
+    }
+
+    /// Adds one triangle (x, surface height, z) of `owner`'s surface.
+    pub fn add_triangle(&mut self, t: [Vec3; 3], owner: Owner) {
+        let id = self.tris.len() as u32;
+        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        for p in t {
+            if !p.is_finite() {
+                return;
+            }
+            lo = lo.min(p.xz());
+            hi = hi.max(p.xz());
+        }
+        self.tris.push((t, owner));
+        for x in cell(lo.x)..=cell(hi.x) {
+            for z in cell(lo.y)..=cell(hi.y) {
+                self.cells.entry((x, z)).or_default().push(id);
+            }
+        }
+    }
+
+    /// Adds a strip's carriageway: per point its [left, right] edge.
+    pub fn add_edges(&mut self, edges: &[[Vec3; 2]], owner: Owner) {
+        for w in edges.windows(2) {
+            let ([l0, r0], [l1, r1]) = (w[0], w[1]);
+            self.add_triangle([l0, r0, l1], owner);
+            self.add_triangle([r0, r1, l1], owner);
+        }
+    }
+
+    /// Adds a surface mesh (x, height, z), lifted by `lift`.
+    pub fn add_mesh(
+        &mut self,
+        vertices: &[[f64; 3]],
+        triangles: &[[u32; 3]],
+        lift: f32,
+        owner: Owner,
+    ) {
+        let v = |i: u32| {
+            let q = vertices.get(i as usize).copied().unwrap_or([f64::NAN; 3]);
+            Vec3::new(q[0] as f32, q[1] as f32 + lift, q[2] as f32)
+        };
+        for t in triangles {
+            self.add_triangle(t.map(v), owner);
+        }
+    }
+
+    /// The surfaces at (x, z): their owners and heights there.
+    pub fn at(&self, p: Vec2) -> impl Iterator<Item = (Owner, f32)> + '_ {
+        self.cells
+            .get(&(cell(p.x), cell(p.y)))
+            .into_iter()
+            .flatten()
+            .filter_map(move |&id| {
+                let (t, owner) = self.tris[id as usize];
+                height_in(t, p).map(|y| (owner, y))
+            })
+    }
+
+    /// How far out from `from` along `out` (horizontal, unit) a verge of
+    /// `width` may reach before it lies over another surface than
+    /// `owner`'s: `dress_y(t)` is the verge's height `t` metres out.
+    /// Surfaces it starts on are left out (a junction's arms at its
+    /// mouth), and surfaces it passes under by more than [`CLEAR_M`] (a
+    /// bridge over the road, a road above a cutting). `width` where it
+    /// reaches over none.
+    pub fn reach(
+        &self,
+        owner: Owner,
+        from: Vec3,
+        out: Vec3,
+        width: f32,
+        dress_y: &dyn Fn(f32) -> f32,
+    ) -> f32 {
+        if self.is_empty() || width <= START_M {
+            return width;
+        }
+        let o = from.xz();
+        let d = out.xz().normalize_or_zero();
+        if d == Vec2::ZERO {
+            return width;
+        }
+        let start: Vec<Owner> = self.at(o + d * START_M).map(|(w, _)| w).collect();
+        let over = |t: f32| {
+            let y = dress_y(t);
+            self.at(o + d * t)
+                .any(|(w, h)| w != owner && !start.contains(&w) && y > h - CLEAR_M)
+        };
+        let n = (width / STEP_M).ceil() as u32;
+        let mut prev = START_M;
+        for k in 1..=n {
+            let t = (k as f32 * STEP_M).min(width);
+            if t <= prev {
+                continue;
+            }
+            if over(t) {
+                let (mut lo, mut hi) = (prev, t);
+                for _ in 0..REFINE {
+                    let mid = 0.5 * (lo + hi);
+                    if over(mid) {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                return lo;
+            }
+            prev = t;
+        }
+        width
+    }
+}
+
+/// The height of triangle `t` at (x, z) `p`, if `p` lies in it.
+fn height_in(t: [Vec3; 3], p: Vec2) -> Option<f32> {
+    let (a, b, c) = (t[0].xz(), t[1].xz(), t[2].xz());
+    let den = (b - a).perp_dot(c - a);
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let u = (p - a).perp_dot(c - a) / den;
+    let v = (b - a).perp_dot(p - a) / den;
+    const E: f32 = -1e-5;
+    (u >= E && v >= E && u + v <= 1.0 - E)
+        .then(|| t[0].y + u * (t[1].y - t[0].y) + v * (t[2].y - t[0].y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn road(z0: f32, z1: f32, y: f32) -> Vec<[Vec3; 2]> {
+        (0..=10)
+            .map(|i| {
+                let x = i as f32 * 10.0;
+                [Vec3::new(x, y, z0), Vec3::new(x, y, z1)]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_verge_ends_at_the_edge_of_a_lower_road() {
+        let mut c = Carriageways::default();
+        c.add_edges(&road(0.0, 7.0, 100.0), 0);
+        // A verge from z = 9 towards the road (−z), 3 m wide, sloping from
+        // 101.3 m down to 100.5 m: over the road from z = 7.
+        let dress = |t: f32| 101.3 - 0.8 * t / 3.0;
+        let w = c.reach(1, Vec3::new(50.0, 101.3, 9.0), -Vec3::Z, 3.0, &dress);
+        assert!((w - 2.0).abs() < 0.01, "{w}");
+        // Its own road is left out; a verge far below the road (under a
+        // bridge) passes.
+        assert_eq!(
+            c.reach(0, Vec3::new(50.0, 101.3, 9.0), -Vec3::Z, 3.0, &dress),
+            3.0
+        );
+        let low = |_: f32| 90.0;
+        assert_eq!(
+            c.reach(1, Vec3::new(50.0, 90.0, 9.0), -Vec3::Z, 3.0, &low),
+            3.0
+        );
+        // A verge starting on the road (a junction's mouth) passes too.
+        assert_eq!(
+            c.reach(1, Vec3::new(50.0, 101.3, 6.0), -Vec3::Z, 3.0, &dress),
+            3.0
+        );
+    }
+}
