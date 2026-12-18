@@ -16,7 +16,8 @@
 #             absolute), e.g. ocw-two-pass/site/grid
 # RIDE_WORLD  the package the app rides first (not in GRID's zone)
 # Writes $OUT/NAME.jpg and .log (OUT: OCW_SHOTS_OUT, default
-# test-output/where-to-ride). Run it through remote.sh.
+# test-output/where-to-ride; OCW_SHOT_ONLY=REGEX picks shots). Run it
+# through remote.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 GRID=${1:?usage: where-to-ride-shots.sh GRID PORT RIDE_WORLD}
@@ -59,6 +60,8 @@ RECENT='Vaduz|47.141|9.5209;Andorra la Vella|42.5063|1.5218;Puerto de la Cruz|28
 shot() {
   local name=$1 secs=$2 who=$3
   shift 3
+  # OCW_SHOT_ONLY=REGEX: only the shots whose names match.
+  [[ -z ${OCW_SHOT_ONLY:-} || $name =~ $OCW_SHOT_ONLY ]] || return 0
   local c=$T/cfg-$name d=$T/data-$name k=$T/cache-$name
   rm -rf "$c" "$d" "$k"
   mkdir -p "$c" "$d" "$k"
@@ -76,7 +79,9 @@ shot() {
   grep -E "place|world list|name files|zone|opened|start" "$OUT/$name.log" | head -12 || true
 }
 rc=0
-base=(--world "$RIDE" --free-ride)
+# The scratch site's root is unsigned (a local test site): the ride from
+# a place opens it with the unsigned switch.
+base=(--world "$RIDE" --free-ride --allow-unsigned)
 shot where-search 16 ada "${base[@]}" --cmd "menu worlds" --at "10=place.search Baden" --at "14=place.list"
 shot where-featured 14 bea "${base[@]}" --cmd "menu places-featured" --at "12=place.list"
 shot where-recent 12 cy "${base[@]}" --cmd "set world.recent_places $RECENT" --at "3=menu places-recent"
