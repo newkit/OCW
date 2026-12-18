@@ -280,6 +280,32 @@ pub trait TileFeed: Send + Sync + std::fmt::Debug {
     fn cover(&self, lo: [f64; 2], hi: [f64; 2]);
     /// The tiles in memory now (the log, the tests).
     fn resident(&self) -> Vec<crate::TileKey>;
+    /// The road graph's blocks near the riders (spec 4.7.5 E2: the game
+    /// server's block feed): called every tick with the session time (s),
+    /// where the riders are, the roads in use (their blocks stay) and the
+    /// network ridden now; `Some` – the network on the new graph, every
+    /// live index the same – when blocks came or went. Never waits for a
+    /// file.
+    fn regrow(
+        &self,
+        _now_s: f64,
+        _places: &[[f64; 2]],
+        _in_use: &std::collections::BTreeSet<usize>,
+        _net: &RoadNetwork,
+    ) -> Option<RoadNetwork> {
+        None
+    }
+    /// How far the room's riders may spread (spec 4.7.5 W5 (c)): no
+    /// graph block beyond it is read.
+    fn set_room_bound(&self, _bound: crate::grid::feed::RoomBound) {}
+    /// One line on what is held (the server's log; `None`: nothing to say).
+    fn status_line(&self) -> Option<String> {
+        None
+    }
+    /// The graph blocks held now (spec 4.7.5 E2; empty: all of them).
+    fn resident_blocks(&self) -> Vec<crate::grid::GridBlock> {
+        Vec::new()
+    }
 }
 
 /// Cell size of the edge index (m).
@@ -328,10 +354,12 @@ impl RoadNetwork {
         let geometry = (0..graph.edges.len())
             .map(|_| std::sync::OnceLock::new())
             .collect();
+        // A dropped road's slot (spec 4.7.5 E2) is never found by its id.
         let by_id = graph
             .edges
             .iter()
             .enumerate()
+            .filter(|(_, e)| !e.is_tombstone())
             .map(|(i, e)| (e.id, i))
             .collect();
         let junctions = std::sync::Arc::new(crate::junction::JunctionSet::new(&graph));
@@ -357,6 +385,44 @@ impl RoadNetwork {
             tile_feed: None,
             numbering: None,
         }
+    }
+
+    /// This network on `graph`, a part of the same grid zone's graph that
+    /// grew or dropped blocks (spec 4.7.5 E2, [`crate::grid::part::GraphPart`]:
+    /// every live index the same as here): the junction rules and keys of
+    /// `pkg` (the part's base), every other part of this one kept – the
+    /// world's maps, traffic rules, driving side, barriers, cached area and
+    /// tile feed (shared handles stay shared).
+    pub fn regrown(
+        &self,
+        graph: impl Into<std::sync::Arc<RoadGraph>>,
+        pkg: &crate::WorldPackage,
+    ) -> Self {
+        let mut n = Self::new(graph);
+        n.keep_left = self.keep_left;
+        n.package = self.package.clone();
+        n.obstacles = self.obstacles.clone();
+        n.road_feel = self.road_feel.clone();
+        n.leaves = self.leaves.clone();
+        n.ground = self.ground.clone();
+        n.woods = self.woods.clone();
+        n.traffic = self.traffic.clone();
+        n.traffic_country = self.traffic_country;
+        n.closure_gates = self.closure_gates.clone();
+        n.cached_area = self.cached_area.clone();
+        n.tile_feed = self.tile_feed.clone();
+        n.with_package_junctions(pkg)
+    }
+
+    /// Whether every edge of `edges` is a live road here with the same id
+    /// as in `old` (a network [`Self::regrown`] keeps the indices a ride's
+    /// paths hold, spec 4.7.5 E2).
+    pub fn keeps_edges(&self, old: &RoadNetwork, edges: impl IntoIterator<Item = usize>) -> bool {
+        edges.into_iter().all(|e| {
+            self.graph.edges.get(e).is_some_and(|n| {
+                !n.is_tombstone() && old.graph.edges.get(e).is_some_and(|o| o.id == n.id)
+            })
+        })
     }
 
     /// The same network with the wire's naming of a grid zone's graph

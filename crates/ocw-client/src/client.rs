@@ -3597,13 +3597,40 @@ impl ClientCore {
         self.free.as_ref().map(|f| &f.net)
     }
 
+    /// The roads the free ride's paths are on (own, others', jumps', the
+    /// locked exit): a lean ride never drops their blocks (spec 4.7.5 E2).
+    pub fn edges_in_use(&self) -> std::collections::BTreeSet<usize> {
+        let Some(fr) = &self.free else {
+            return Default::default();
+        };
+        let mut out: std::collections::BTreeSet<usize> = fr
+            .own
+            .iter()
+            .chain(fr.others.values())
+            .chain(fr.jumps.values())
+            .flat_map(|p| p.edges())
+            .collect();
+        if let Some((j, _, exit)) = &fr.locked
+            && let Some(x) = j.exits.get(*exit)
+        {
+            out.insert(x.edge);
+        }
+        if let Some(c) = &fr.choice {
+            out.insert(c.edge);
+        }
+        out
+    }
+
     /// The free ride's road network replaced by `net`, a part of the same
-    /// grid zone's graph grown from it by appending (the next graph
-    /// blocks of a lean grid ride, spec 4.7.4 *The browser's lean grid
-    /// ride*): every edge and vertex index stays, so the paths ride on
-    /// unchanged. `false` (nothing changed) without a free ride, or for a
-    /// network of another graph or a smaller one.
+    /// grid zone's graph that grew by appending or dropped blocks behind
+    /// the rider (the next graph blocks of a lean grid ride, spec 4.7.4
+    /// *The browser's lean grid ride*; 4.7.5 E2: a dropped road's slot
+    /// stays as a tombstone): every edge and vertex index stays, so the
+    /// paths ride on unchanged. `false` (nothing changed) without a free
+    /// ride, for a network of another graph or a smaller one, or when a
+    /// road a path is on is not there any more.
     pub fn grow_network(&mut self, net: Arc<RoadNetwork>) -> bool {
+        let in_use = self.edges_in_use();
         let Some(fr) = &mut self.free else {
             return false;
         };
@@ -3611,6 +3638,7 @@ impl ClientCore {
         if net.fingerprint() != fr.net.fingerprint()
             || new.edges.len() < old.edges.len()
             || new.vertices.len() < old.vertices.len()
+            || !net.keeps_edges(&fr.net, in_use)
         {
             return false;
         }

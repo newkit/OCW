@@ -154,6 +154,36 @@ pub fn fnv1a_from(mut h: u64, bytes: &[u8]) -> u64 {
 pub const PROFILE_STEP_M: f64 = 5.0;
 
 impl Edge {
+    /// A dropped road's slot in a part of a grid zone's graph (spec 4.7.5
+    /// E2, [`crate::grid::part::GraphPart::drop_block`]): its id kept, no
+    /// points and no profile, both ends at `sink` (a vertex no live road
+    /// touches), so no path, junction or edge index reaches it.
+    pub fn tombstone(id: EdgeId, sink: VertexId) -> Self {
+        Self {
+            id,
+            from: sink,
+            to: sink,
+            points: Vec::new(),
+            class: RoadClass::Path,
+            name: None,
+            width_m: 0.0,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            bike: BikeAccess::NoBicycles,
+            osm_way: 0,
+            profile: Vec::new(),
+        }
+    }
+
+    /// Whether this is a dropped road's slot ([`Edge::tombstone`]): no
+    /// points (every road has at least two).
+    pub fn is_tombstone(&self) -> bool {
+        self.points.is_empty()
+    }
+
     pub fn length_m(&self) -> f64 {
         self.points
             .windows(2)
