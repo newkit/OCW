@@ -10,6 +10,7 @@
 # and data dirs, the virtual trainer, a made-up rider with a different look
 # per scene (the same in both runs).
 set -u
+. "$(dirname "$0")/lib-scratch.sh"
 O=${1:?outdir}
 APP=${2:?ocw-desktop binary}
 W=${3:?world package}
@@ -20,7 +21,7 @@ DR=.claude/skills/run-ocw/drive.sh
 shot() {
     local name=$1 start=$2 orbit=$3 look=$4 kit=$5
     local tmp
-    tmp=$(mktemp -d)
+    tmp=$(ocw_scratch_dir shots) && ocw_scratch_cleanup "$tmp"
     mkdir -p "$tmp/config" "$tmp/data"
     OCW_CONFIG_DIR=$tmp/config OCW_DATA_DIR=$tmp/data \
         $DR shot-wayland "$O/$TAG-$name.jpg" 12 -- --world "$W" --no-neighbours --free-ride \
