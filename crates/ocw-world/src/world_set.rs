@@ -71,6 +71,12 @@ pub struct Frame {
     pub offset: [f64; 2],
 }
 
+impl Default for Frame {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
 impl Frame {
     pub const IDENTITY: Frame = Frame {
         scale_x: 1.0,
