@@ -208,6 +208,7 @@ impl Plugin for MenuPlugin {
                                 "places-recent",
                                 "places-near",
                                 "place-info",
+                                "offline-area",
                                 "hr",
                                 "hr-scan",
                                 "hr-sensor",
@@ -301,6 +302,9 @@ impl Plugin for MenuPlugin {
                         Some("places-recent") => Action::OpenSub(sub::Page::PlacesRecent),
                         Some("places-near") => Action::OpenSub(sub::Page::PlacesNear),
                         Some("place-info") => Action::OpenSub(sub::Page::PlaceInfo),
+                        // Where to ride → Download for offline (spec 4.7.5
+                        // O1; scenes, tests).
+                        Some("offline-area") => Action::OpenSub(sub::Page::OfflineArea),
                         // Settings → Display → Camera (spec 3.2.6 C4; scenes).
                         Some("camera") => Action::OpenSub(sub::Page::Camera),
                         // Settings → Devices → Heart rate, its Discover list

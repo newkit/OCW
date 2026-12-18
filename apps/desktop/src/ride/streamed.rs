@@ -171,32 +171,6 @@ pub fn cached_keys(c: &Catalog) -> Vec<String> {
     out
 }
 
-/// Whether a world of this computer's list is one the server lists (it
-/// is shown once, as the server's).
-pub fn listed_by_server(s: &StreamedWorlds, e: &ocw_worldstore::discover::WorldEntry) -> bool {
-    s.lists(&e.spec)
-        || s.worlds().iter().any(|w| match &w.kind {
-            ListedKind::Package { id, version } => {
-                e.source != ocw_worldstore::discover::Source::Streamed
-                    && &e.id == id
-                    && e.version == *version
-            }
-            ListedKind::Grid { version, zone } => c_grid_key(e) == format!("grid/{version}#{zone}"),
-        })
-}
-
-/// A listed grid's key from its spec (`…/grid/VERSION/root.json#ZONE`).
-fn c_grid_key(e: &ocw_worldstore::discover::WorldEntry) -> String {
-    let Some((path, zone)) = e.spec.rsplit_once('#') else {
-        return String::new();
-    };
-    let Some(dir) = path.strip_suffix("/root.json") else {
-        return String::new();
-    };
-    let version = dir.rsplit('/').next().unwrap_or_default();
-    format!("grid/{version}#{zone}")
-}
-
 /// The ride switches `world.open` asked for (tests).
 #[cfg(test)]
 #[derive(Resource, Default)]

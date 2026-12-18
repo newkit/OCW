@@ -407,6 +407,16 @@ pub fn list_rows(s: &StreamedWorlds) -> Vec<Row> {
     }
 }
 
+/// Where to ride's one row of the list since 4.7.5 E6 part 2 (one
+/// world: the listed worlds are not rows any more, only what places and
+/// picks are located in): the retry row when the list did not come.
+pub fn status_rows(s: &StreamedWorlds) -> Vec<Row> {
+    match &s.state {
+        ListState::Failed(_) => list_rows(s),
+        _ => Vec::new(),
+    }
+}
+
 /// The page's note about the list ("From ocw-files.newk.it: …").
 pub fn note(s: &StreamedWorlds) -> String {
     match &s.state {

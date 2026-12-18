@@ -137,6 +137,12 @@ pub enum GlobePurpose {
     /// *Start point on the globe*): the point goes to [`GlobeView::picks`]
     /// and the server's worlds are drawn from [`GlobeMarks`].
     StartPoint,
+    /// Where to ride → Download for offline (spec 4.7.5 O1 (b)): a drag
+    /// draws a rectangle ([`GlobeView::area_rects`], while
+    /// [`GlobeView::area_draws`]), a click or tap toggles the block there
+    /// ([`GlobeView::picks`]); the selected blocks are drawn from
+    /// [`GlobeMarks::blocks`] (`crate::offline_area`).
+    Area,
 }
 
 /// What the start-point globe draws besides the Earth (written by
@@ -170,6 +176,11 @@ pub struct GlobeMarks {
     pub names: Vec<std::sync::Arc<ocw_world::grid::names::NameIndex>>,
     /// Bumped whenever `names` change (the labels are laid out again).
     pub names_revision: u64,
+    /// The download area's blocks as (lat, lon) rings
+    /// ([`GlobePurpose::Area`]); bump `revision` when they change.
+    pub blocks: Vec<Vec<[f64; 2]>>,
+    /// The rectangle being dragged (lat, lon ring), drawn as an outline.
+    pub drag: Option<Vec<[f64; 2]>>,
 }
 
 /// What the globe shows and where (the region page writes it).
@@ -198,6 +209,14 @@ pub struct GlobeView {
     /// The bar's first line instead of the selection's (the start
     /// point's).
     pub bar: Option<String>,
+    /// [`GlobePurpose::Area`]: a drag draws the rectangle (else it turns
+    /// the globe, as everywhere).
+    pub area_draws: bool,
+    /// The rectangle being dragged: its first and its current corner
+    /// (lat, lon).
+    pub area_drag: Option<((f64, f64), (f64, f64))>,
+    /// Rectangles dragged and not yet taken (first corner, last corner).
+    pub area_rects: Vec<((f64, f64), (f64, f64))>,
 }
 
 /// The frame times while the globe is shown and what it holds on the GPU
@@ -289,6 +308,37 @@ struct Pointer {
     gesture: Gesture,
     pinch: Option<f64>,
     trigger_rest: [Option<f32>; 2],
+    /// Where a drawing drag started (lat, lon; [`GlobePurpose::Area`]).
+    area_from: Option<(f64, f64)>,
+}
+
+/// A press at `at` on the area page: a drag from there draws.
+fn area_press(view: &GlobeView, pointer: &mut Pointer, vp: Viewport, at: [f64; 2]) {
+    pointer.area_from = (view.purpose == GlobePurpose::Area && view.area_draws)
+        .then(|| view.globe.camera.pick(vp, at[0], at[1]))
+        .flatten();
+}
+
+/// A drag to `at` on the area page: the rectangle follows instead of the
+/// globe turning. `false`: not drawing (the drag turns).
+fn area_move(view: &mut GlobeView, pointer: &Pointer, vp: Viewport, at: [f64; 2]) -> bool {
+    let Some(from) = pointer.area_from else {
+        return false;
+    };
+    if let Some(now) = view.globe.camera.pick(vp, at[0], at[1]) {
+        view.area_drag = Some((from, now));
+    }
+    view.pad_pointer = false;
+    true
+}
+
+/// The drag ended: the rectangle is handed over.
+fn area_release(view: &mut GlobeView, pointer: &mut Pointer) {
+    if pointer.area_from.take().is_some()
+        && let Some(r) = view.area_drag.take()
+    {
+        view.area_rects.push(r);
+    }
 }
 
 /// The globe, its input and its console command.
@@ -883,6 +933,10 @@ fn input(
     if !view.shown {
         pointer.gesture.cancel();
         pointer.pinch = None;
+        pointer.area_from = None;
+        if view.area_drag.is_some() {
+            view.area_drag = None;
+        }
         return;
     }
     let window = windows.iter().next();
@@ -897,20 +951,26 @@ fn input(
             && let Some(at) = cursor.and_then(|c| local(c, r))
         {
             pointer.gesture.press(at);
+            area_press(&view, &mut pointer, vp, at);
         }
         if pointer.gesture.is_down()
             && let Some(c) = cursor
         {
             let at = [f64::from(c.x - r[0]), f64::from(c.y - r[1])];
-            if let Some(d) = pointer.gesture.move_to(at) {
+            if let Some(d) = pointer.gesture.move_to(at)
+                && !area_move(&mut view, &pointer, vp, at)
+            {
                 view.globe.take_over().drag(vp, d[0], d[1]);
                 view.pad_pointer = false;
             }
-            if b.just_released(MouseButton::Left)
-                && let Some(p) = pointer.gesture.release(at)
-            {
-                clicks.push(p);
-                view.pad_pointer = false;
+            if b.just_released(MouseButton::Left) {
+                if let Some(p) = pointer.gesture.release(at) {
+                    clicks.push(p);
+                    view.pad_pointer = false;
+                    pointer.area_from = None;
+                    view.area_drag = None;
+                }
+                area_release(&mut view, &mut pointer);
             }
         }
     }
@@ -934,10 +994,11 @@ fn input(
                     && let Some(p) = local(at, r)
                 {
                     pointer.gesture.press(p);
+                    area_press(&view, &mut pointer, vp, p);
                 }
-                if let Some(d) = pointer
-                    .gesture
-                    .move_to([f64::from(at.x - r[0]), f64::from(at.y - r[1])])
+                let here = [f64::from(at.x - r[0]), f64::from(at.y - r[1])];
+                if let Some(d) = pointer.gesture.move_to(here)
+                    && !area_move(&mut view, &pointer, vp, here)
                 {
                     view.globe.take_over().drag(vp, d[0], d[1]);
                 }
@@ -945,6 +1006,8 @@ fn input(
             }
             [a, b, ..] => {
                 pointer.gesture.cancel();
+                pointer.area_from = None;
+                view.area_drag = None;
                 let d = f64::from(a.position().distance(b.position()));
                 if let Some(before) = pointer.pinch {
                     view.globe.take_over().zoom(pinch_zoom(before, d));
@@ -960,7 +1023,10 @@ fn input(
             ];
             if let Some(p) = pointer.gesture.release(at) {
                 clicks.push(p);
+                pointer.area_from = None;
+                view.area_drag = None;
             }
+            area_release(&mut view, &mut pointer);
         }
     }
     // Keys and the pad, while the globe has the focus.
@@ -1021,8 +1087,10 @@ fn input(
     if clicks.is_empty() {
         return;
     }
-    // Change world: the point is a ride's start (`crate::start_pick`).
-    if view.purpose == GlobePurpose::StartPoint {
+    // Change world: the point is a ride's start (`crate::start_pick`);
+    // Download for offline: the block there is toggled
+    // (`crate::offline_area`).
+    if matches!(view.purpose, GlobePurpose::StartPoint | GlobePurpose::Area) {
         let cam = view.globe.camera;
         for at in clicks {
             if let Some(p) = cam.pick(vp, at[0], at[1]) {
@@ -1180,7 +1248,7 @@ fn layers(
     }
     let cam = view.globe.camera;
     let mut key = made_for(&sel);
-    let start = view.purpose == GlobePurpose::StartPoint;
+    let start = view.purpose != GlobePurpose::Regions;
     if start {
         key.1.push_str("|start");
     }
@@ -1432,7 +1500,7 @@ fn labels(
     };
     let (r, _) = rect_of(&view, windows.iter().next());
     let vp = viewport(r);
-    let start = view.purpose == GlobePurpose::StartPoint;
+    let start = view.purpose != GlobePurpose::Regions;
     let current = if start { None } else { sel.current() };
     let mut areas = view::outlined(&idx, current);
     areas.retain(|a| view::is_shown(a, &cam, vp));
@@ -1659,6 +1727,7 @@ fn marks(
         return;
     }
     let start = view.purpose == GlobePurpose::StartPoint;
+    let area = view.purpose == GlobePurpose::Area;
     let near = near.filter(|n| n.shown != (0, 0));
     let on_relief = near.is_some();
     // Lines without heights follow the relief's tiles as they come.
@@ -1666,7 +1735,14 @@ fn marks(
         .as_ref()
         .filter(|_| !marks.far_roads.is_empty())
         .map_or(0, |n| n.revision);
-    let want = start.then_some((marks.revision, on_relief, relief_rev));
+    // The area page's marks are told apart by an odd relief key.
+    let want = if start {
+        Some((marks.revision, on_relief, relief_rev))
+    } else if area {
+        Some((marks.revision, on_relief, u64::MAX))
+    } else {
+        None
+    };
     if scene.marks_for == want {
         return;
     }
@@ -1674,7 +1750,7 @@ fn marks(
         commands.entity(e).despawn();
     }
     scene.marks_for = want;
-    if !start {
+    if !start && !area {
         stats.mesh_bytes = stats.mesh_bytes.saturating_sub(scene.marks_bytes);
         scene.marks_bytes = 0;
         return;
@@ -1693,6 +1769,60 @@ fn marks(
                 .id(),
         );
     };
+    if area {
+        // Download for offline (4.7.5 O1): the selected blocks filled
+        // and outlined, the rectangle being dragged outlined.
+        if !marks.blocks.is_empty() {
+            let polys: Vec<Polygon> = marks
+                .blocks
+                .iter()
+                .map(|r| Polygon {
+                    outer: r.clone(),
+                    holes: Vec::new(),
+                })
+                .collect();
+            let fill = mesh::fill(&polys, LIFT_SELECTED, FILL_EDGE_KM, 1.0);
+            bytes += fill.bytes();
+            spawn(
+                to_mesh(&fill, PrimitiveTopology::TriangleList),
+                materials.add(flat(SELECTED_FILL, AlphaMode::Blend)),
+                &mut scene,
+            );
+            let edges = mesh::lines(
+                marks.blocks.iter().map(Vec::as_slice),
+                true,
+                LIFT_SELECTED + 0.02,
+                2.0,
+                |_, _| false,
+            );
+            let (m, b) = line_mesh(edges);
+            bytes += b;
+            spawn(
+                m,
+                materials.add(flat(SELECTED_EDGE, AlphaMode::Opaque)),
+                &mut scene,
+            );
+        }
+        if let Some(ring) = &marks.drag {
+            let edges = mesh::lines(
+                std::iter::once(ring.as_slice()),
+                true,
+                LIFT_OUTLINES,
+                2.0,
+                |_, _| false,
+            );
+            let (m, b) = line_mesh(edges);
+            bytes += b;
+            spawn(
+                m,
+                materials.add(flat(OUTLINE, AlphaMode::Opaque)),
+                &mut scene,
+            );
+        }
+        stats.mesh_bytes = stats.mesh_bytes.saturating_sub(scene.marks_bytes) + bytes;
+        scene.marks_bytes = bytes;
+        return;
+    }
     if !marks.areas.is_empty() {
         let polys: Vec<Polygon> = marks
             .areas

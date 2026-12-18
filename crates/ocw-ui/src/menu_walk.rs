@@ -112,7 +112,10 @@ pub fn expect(page: Page, platform: Platform) -> Reach {
         Page::Top | Page::Ride | Page::Events | Page::Navi | Page::Settings => Walk,
         // Another ride: World → Change world (the browser rides the
         // page's world).
-        Page::ConfirmSwitch => only_desktop("the browser rides the page's world"),
+        // Since 4.7.5 E6 part 2 by a place of the built map (the server's
+        // list; no test routes in the menu).
+        Page::ConfirmSwitch if desktop => Data("a place in the server's list of what is built"),
+        Page::ConfirmSwitch => Absent("the browser rides the page's world"),
         Page::ConfirmEvent => Walk,
         Page::HostBrowser => only_browser("the desktop hosts rides"),
         Page::ConfirmRestart => only_desktop("a reload restarts the browser app"),
@@ -159,19 +162,22 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::CharacterMakeup
         | P::CharacterPick(_) => Absent("the character is edited in the dressing room"),
         P::WorldHome => Walk,
-        // Where to ride lists the places and the server's streamed worlds
-        // in both apps (spec 3.2.1, 4.7.5 E6); World details (under About
-        // this place) only on the desktop.
+        // Where to ride lists the places and Download for offline in both
+        // apps (spec 3.2.1, 4.7.5 E6; no worlds since E6 part 2).
         P::Worlds => Walk,
         // Where to ride's places and About this place (spec 4.7.5 E6),
         // in both apps.
         P::PlacesFeatured | P::PlacesRecent | P::PlacesNear | P::PlaceInfo => Walk,
-        P::WorldInfo | P::WorldSun => only_desktop("the browser rides the page's world"),
-        P::WorldSources => Data("a world package (a test route has no data sources)"),
-        P::World(_) => Data("a world package in the cache"),
-        P::WorldRoutes(_) => Data("a world package not ridden now"),
-        P::WorldParts(_) => Data("a world package with neighbours"),
-        P::WorldSource(_) => Data("a world package (a test route has no data sources)"),
+        // One world (spec 4.7.5 E6 part 2, O2 (a)): the world packages'
+        // pages and World details are no longer in the menu (`world …`
+        // commands for developers).
+        P::WorldInfo
+        | P::WorldSun
+        | P::WorldSources
+        | P::World(_)
+        | P::WorldRoutes(_)
+        | P::WorldParts(_)
+        | P::WorldSource(_) => Absent("not in the menu since one world (4.7.5 E6 part 2)"),
         P::Weather | P::WeatherPresets | P::WeatherCustom | P::WeatherAir | P::WeatherReal => Walk,
         // The browser lists the page world's routes and the library's
         // (spec 2.7 Q1 (a)); saved rides and GPX import need files.
@@ -239,6 +245,8 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         // download list; a region's page needs one in the list.
         P::Regions | P::RegionLevel(_) | P::RegionReady | P::RegionDownloads => Walk,
         P::RegionDownload(_) => Data("a region in the download list"),
+        // Where to ride → Download for offline (spec 4.7.5 O1).
+        P::OfflineArea => Walk,
     }
 }
 
@@ -358,6 +366,7 @@ pub fn all_pages() -> Vec<Page> {
         P::RegionReady,
         P::RegionDownloads,
         P::RegionDownload(0),
+        P::OfflineArea,
         P::PlacesFeatured,
         P::PlacesRecent,
         P::PlacesNear,
