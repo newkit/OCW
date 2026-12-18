@@ -3472,6 +3472,83 @@ mod tests {
         }
     }
 
+    /// A package of two 1 km tiles side by side (x = 0, 1) on a grid of
+    /// `samples` per side, its heights the plane 0.1 x + 0.3 z + 7 m
+    /// (exact in f32 at these magnitudes).
+    fn plane_package(samples: u32) -> WorldPackage {
+        let mut p = package();
+        p.samples = samples;
+        p.tiles.clear();
+        let n = samples as usize;
+        let s = 1000.0 / (samples - 1) as f32;
+        for x in [0, 1] {
+            let key = TileKey { x, z: 0 };
+            let heights = (0..n * n)
+                .map(|j| {
+                    let (i, k) = ((j % n) as f32, (j / n) as f32);
+                    0.1 * (x as f32 * 1000.0 + i * s) + 0.3 * k * s + 7.0
+                })
+                .collect();
+            p.tiles.insert(
+                key,
+                Tile {
+                    key,
+                    heights,
+                    roads: Vec::new(),
+                },
+            );
+        }
+        p
+    }
+
+    /// The 5 m ground grid (spec 4.3 *Resolution decision*, 2026-12-18) and
+    /// the former 10 m one read alike: the spacing comes from the
+    /// package's samples, heights are bilinear (exact on a plane), the
+    /// two tiles meet without a step, the far terrain keeps every 100 m
+    /// (every 20th sample of the 5 m grid, every 10th of the 10 m grid)
+    /// and both survive the binary round trip.
+    #[test]
+    fn the_5_m_grid_and_the_10_m_grid_read_alike() {
+        let plane = |x: f64, z: f64| 0.1 * x + 0.3 * z + 7.0;
+        for (samples, spacing, stride) in [(201, 5.0, 20), (101, 10.0, 10)] {
+            let p = plane_package(samples);
+            assert_eq!(p.spacing_m(), spacing);
+            for (x, z) in [
+                (2.5, 2.5),
+                (333.3, 777.7),
+                (999.9, 10.0),
+                (1000.0, 512.5),
+                (1997.5, 3.0),
+            ] {
+                for h in [p.height(x, z).unwrap(), p.surface_height(x, z).unwrap()] {
+                    assert!((h - plane(x, z)).abs() < 2e-3, "{samples}: {x},{z} {h}");
+                }
+            }
+            // The seam at x = 1000: the border column is the same on both.
+            let n = samples as usize;
+            let (a, b) = (
+                &p.tiles[&TileKey { x: 0, z: 0 }],
+                &p.tiles[&TileKey { x: 1, z: 0 }],
+            );
+            for k in 0..n {
+                assert!((a.heights[k * n + n - 1] - b.heights[k * n]).abs() < 1e-3);
+            }
+            let (st, m) = coarse_stride(samples, spacing, 100.0);
+            assert_eq!((st, m), (stride, 11));
+            let c = coarse_tile(a, samples, st);
+            assert_eq!(c.heights.len(), 11 * 11);
+            assert!((c.heights[3 * 11 + 4] - plane(400.0, 300.0) as f32).abs() < 1e-3);
+            assert_eq!(WorldPackage::from_bytes(&p.to_bytes()).unwrap(), p);
+        }
+        // Four times the heights per tile: 201² instead of 101².
+        assert_eq!(
+            plane_package(201).tiles[&TileKey { x: 0, z: 0 }]
+                .heights
+                .len(),
+            40_401
+        );
+    }
+
     /// Road heights under a point: on the strip (interpolated), not beside
     /// it; along a direction only strips running that way.
     #[test]

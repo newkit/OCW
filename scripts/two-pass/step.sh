@@ -35,6 +35,9 @@
 #   PEAK=LAT,LON,M            `check --peak` on the piece holding it
 #   LOD=1, FAR_DATA           the far view (default ~/src/OCW/data/far-sources)
 #   SIGN_KEY                  the signing key of the root (path on the grid machine)
+#   SAMPLES=N                 terrain samples per tile side of the roads pass
+#                             and every piece (default: the builder's, 201 =
+#                             the 5 m grid of spec 4.3; 101 = the former 10 m)
 # Resumable: a step whose state line says it ran is skipped (a failed
 # package step is run again). Every builder step runs memory-capped
 # (scripts/capped.sh) and measured (scripts/measure.py), after waiting for
@@ -44,6 +47,9 @@
 # Environment: OCW_TP_DATA  the sources' folder (default ~/DATA_REL of the config)
 #              OCW_TP_OUT   the output folder (default ~/ocw-two-pass/NAME)
 #              OCW_TP_NAME  the run's name instead of the config's NAME
+#              OCW_TP_SAMPLES  SAMPLES instead of the config's (a comparison build)
+#              OCW_ROAD_CLEARANCE_M  the terrain's depth under the roads (m, a
+#                          trial; read by `world-builder package`)
 #              OCW_WAIT_S   give up waiting for memory after this long (default 3 h, exit 4)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -58,6 +64,8 @@ WAIT=${OCW_WAIT_S:-10800}
 ROADS=$OUT/$NAME.ocwroads
 ROADS_ARGS=() PIECE_ARGS=() COVER_ARGS=()
 sources
+SAMPLES=${OCW_TP_SAMPLES:-${SAMPLES:-}}
+if [ -n "$SAMPLES" ]; then COVER_ARGS+=(--samples "$SAMPLES"); fi
 mkdir -p "$OUT"
 # The grid's version: OCW_TP_VERSION, else the one of the first grid stage.
 if [ -n "${OCW_TP_VERSION:-}" ]; then V=$OCW_TP_VERSION

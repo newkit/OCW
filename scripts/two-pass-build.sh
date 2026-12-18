@@ -62,6 +62,10 @@
 #              OCW_TP_TRIES         tries per piece (default 2)
 #              OCW_TP_NAME          the run's name instead of the config's NAME
 #                                   (a fresh run of the same config)
+#              OCW_TP_SAMPLES       terrain samples per tile side (step.sh's
+#                                   SAMPLES: 101 = a 10 m comparison build)
+#              OCW_ROAD_CLEARANCE_M the terrain's depth under the roads of a
+#                                   trial (m; default the builder's 0.3)
 #              OCW_TP_VERSION       the grid's version (default NAME-DATE of
 #                                   the first grid stage, kept in NAME/version.txt)
 # Long runs: start it in the background, e.g.
@@ -111,7 +115,7 @@ data_of() {
 # run_step MACHINE LOG ARGS... : step.sh on MACHINE through remote.sh run.
 run_step() {
   local m=$1 log=$2; shift 2
-  scripts/remote.sh "$m" run "OCW_TP_NAME=$NAME ${OCW_TP_VERSION:+OCW_TP_VERSION=$OCW_TP_VERSION }OCW_TP_DATA=\$HOME/$(data_of "$m") scripts/two-pass/step.sh $CONF_REL $*" \
+  scripts/remote.sh "$m" run "OCW_TP_NAME=$NAME ${OCW_TP_VERSION:+OCW_TP_VERSION=$OCW_TP_VERSION }${OCW_TP_SAMPLES:+OCW_TP_SAMPLES=$OCW_TP_SAMPLES }${OCW_ROAD_CLEARANCE_M:+OCW_ROAD_CLEARANCE_M=$OCW_ROAD_CLEARANCE_M }OCW_TP_DATA=\$HOME/$(data_of "$m") scripts/two-pass/step.sh $CONF_REL $*" \
     </dev/null >"$log" 2>&1
 }
 # xfer FROM TO DIR FILE... : FILEs (relative to ~/DIR) from FROM to the same

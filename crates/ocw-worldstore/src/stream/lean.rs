@@ -639,6 +639,7 @@ impl LeanGrid {
             return streamed.arrive_tile(bytes);
         }
         let (_, one) = ocw_world::grid::files::read_tile(bytes)?;
+        ocw_world::grid::files::same_grid(&one, streamed.head.samples)?;
         one.tiles
             .into_values()
             .next()
