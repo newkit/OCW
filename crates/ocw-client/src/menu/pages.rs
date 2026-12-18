@@ -765,7 +765,7 @@ impl Page {
             Self::PlacesFeatured => &["Today's regions, a place in each to start from."],
             Self::PlacesRecent => &["The places you rode from last, newest first."],
             Self::PlacesNear => &["Places of the map around you, nearest first."],
-            Self::PlaceInfo => &["Where you are on the map, its local time and the world's data."],
+            Self::PlaceInfo => &["Where you are on the map, its local time and the map's data."],
             Self::Weather => &[super::weather::MACHINE_NOTE],
             Self::WeatherPresets => &[],
             Self::WeatherCustom | Self::WeatherAir => &[super::weather::CUSTOM_NOTE],

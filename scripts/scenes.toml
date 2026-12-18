@@ -11393,14 +11393,6 @@ riders = "active = \"Mira Kettle\"\n[[rider]]\nname = \"Mira Kettle\"\nweight_kg
 at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body a --hair bun --hair-colour #4E342E --skin 3", "12=menu worlds"]
 shot = 45
 
-[[scene]]
-name = "one-world-where-to-ride-2"
-description = "World -> Where to ride (spec 4.7.5 E6 part 2): its second page - About this place and Download for offline, no worlds, no test routes"
-world = "blackforest"
-args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
-riders = "active = \"Tom Draft\"\n[[rider]]\nname = \"Tom Draft\"\nweight_kg = 84.0\nheight_cm = 191.0\nbike = \"road\"\nframe_color = \"#263238\"\njersey_color = \"#C62828\"\nhelmet_color = \"#FFFFFF\"\nkit = \"plain\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body b --hair short --hair-colour #212121 --skin 5", "12=menu worlds", "18=menu down", "19=menu down", "20=menu down", "21=menu down", "22=menu down", "23=menu select"]
-shot = 45
 
 [[scene]]
 name = "one-world-featured"
@@ -11436,4 +11428,13 @@ world = "blackforest"
 args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
 riders = "active = \"Kai Ridge\"\n[[rider]]\nname = \"Kai Ridge\"\nweight_kg = 90.0\nheight_cm = 186.0\nbike = \"road\"\nframe_color = \"#FF6F00\"\njersey_color = \"#37474F\"\nhelmet_color = \"#FF6F00\"\nkit = \"plain\"\n"
 at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body b --hair long --hair-colour #BDBDBD --skin 3", "12=menu worlds", "18=menu offline-area", "22=area rect 48.45 7.85 48.95 8.55", "24=area toggle 48.60 8.62"]
+shot = 45
+
+[[scene]]
+name = "one-world-about-2"
+description = "World -> Where to ride -> About this place, its second page (spec 4.7.5 E6 part 2): no Region, no World details"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Noa Climb\"\n[[rider]]\nname = \"Noa Climb\"\nweight_kg = 67.0\nheight_cm = 174.0\nbike = \"gravel\"\nframe_color = \"#795548\"\njersey_color = \"#26C6DA\"\nhelmet_color = \"#795548\"\nkit = \"sash\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body a --hair bun --hair-colour #6D4C41 --skin 5", "12=menu worlds", "20=menu place-info", "26=menu down", "27=menu down", "28=menu down", "29=menu down", "30=menu select"]
 shot = 45

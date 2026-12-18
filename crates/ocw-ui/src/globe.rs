@@ -1617,6 +1617,7 @@ fn labels(
     {
         let first = match (sel.notice(), sel.current()) {
             _ if view.bar.is_some() => view.bar.clone().unwrap_or_default(),
+            _ if view.purpose == GlobePurpose::Area => area_bar(view.area_draws).into(),
             _ if start => {
                 "Drag to turn, scroll to zoom, click a point to start a ride there".into()
             }
@@ -1634,6 +1635,16 @@ fn labels(
         if t.0 != text {
             t.0 = text;
         }
+    }
+}
+
+/// The globe's hint line on the Download for offline page: it never
+/// speaks of starting a ride, and says what a drag does in the chosen mode.
+fn area_bar(draws: bool) -> &'static str {
+    if draws {
+        "Drag to draw the area, scroll to zoom, click a block at its edge to add or remove it"
+    } else {
+        "Drag to turn, scroll to zoom, click a block at its edge to add or remove it"
     }
 }
 
@@ -2226,6 +2237,17 @@ fn add_command(app: &mut App) {
 mod tests {
     use super::*;
     use ocw_render::console::ConsoleCorePlugin;
+
+    #[test]
+    fn the_offline_area_hint_never_offers_to_start_a_ride() {
+        for draws in [true, false] {
+            let t = area_bar(draws);
+            assert!(!t.contains("start a ride"), "{t}");
+            assert!(t.contains("block"), "{t}");
+        }
+        assert!(area_bar(true).starts_with("Drag to draw"));
+        assert!(area_bar(false).starts_with("Drag to turn"));
+    }
 
     fn app() -> App {
         let mut app = App::new();
