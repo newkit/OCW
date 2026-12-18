@@ -228,7 +228,7 @@ def tree_hash(root: Path = ROOT) -> str:
     with tempfile.TemporaryDirectory(prefix="ocw-check-") as t:
         tmp = Path(t) / "index"
         if idx.is_file():
-            shutil.copyfile(idx, tmp)
+            shutil.copy2(idx, tmp)  # keeps its mtime: git's racy-clean check needs it
         env = dict(os.environ, GIT_INDEX_FILE=str(tmp))
         git("add", "-A", cwd=root, env=env)
         return git("write-tree", cwd=root, env=env)
