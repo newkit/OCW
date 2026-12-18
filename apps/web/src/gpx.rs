@@ -561,7 +561,10 @@ fn frame(world: &mut World) {
                 s.result = None;
                 s.phase = None;
             }
-            GpxRequest::Reimport { trim_near_home } => {
+            GpxRequest::Reimport {
+                trim_near_home,
+                gap,
+            } => {
                 let mut s = gpx.state.lock().expect("not poisoned");
                 let Some((file, text)) = s.source.clone() else {
                     continue;
@@ -574,6 +577,7 @@ fn frame(world: &mut World) {
                     text,
                     opts: ImportOptions {
                         trim_near_home,
+                        gap,
                         ..ImportOptions::default()
                     },
                 });

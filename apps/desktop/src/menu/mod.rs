@@ -587,10 +587,16 @@ mod tests {
             on_road_pct: 87.0,
             off_road_parts: 12,
             off_road_m: 38_400.0,
+            // A gap the host is asked about (spec 4.7.5 Q5 (c)): the
+            // question with three parts and the gap's line.
             cut: vec![
-                "built from 12 km near Madeupberg to 241 km near Fictown-am-See; the first 12 km and the last 59 km are not built yet"
+                "enters the built world after 12 km near Madeupberg; the first 12 km are not built yet"
+                    .into(),
+                "leaves the built world after 112 km near Fictown-am-See and comes back after 130 km near Madeupberg-Nord: the 18 km between are not built yet and ridden on the built roads"
                     .into(),
             ],
+            parts: vec!["12 – 112 km".into(), "130 – 241 km".into(), "248 – 299 km".into()],
+            gap: ocw_world::gpx_import::GapChoice::RideOn,
             trimmed: Some("trimmed near home: 0.5 km at the start, 0.5 km at the end".into()),
             thinned: Some("Thinned to 49876 points (5 m).".into()),
             blocks: (148, 1024),

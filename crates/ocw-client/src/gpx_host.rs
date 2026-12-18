@@ -10,13 +10,15 @@
 //!   in the route colour, the off-road parts in orange ([`map`]) – the
 //!   report as text (distance, climb, share on the roads, the off-road
 //!   parts, the cut at the world's edge, the trim near home, the thinning,
-//!   the map blocks fetched) and the rows *Name*, *Trim near home*, *Host
-//!   this route* and *Cancel*;
+//!   the map blocks fetched) and the rows *Name*, *Trim near home*, for a
+//!   track that leaves the built world and comes back *After a gap* (the
+//!   host is asked, spec 4.7.5 Q5 (c)), *Host this route* and *Cancel*;
 //! - *Failed*: why, *Choose another GPX …*, *Cancel*.
 //!
 //! Each row is a console line (`host.gpx …`), as the wizard's
 //! `host.plan …` lines: the app registers `host.gpx pick | import FILE |
-//! name NAME | rename | trim on|off | host | cancel`.
+//! name NAME | rename | trim on|off | gap ride-on|end|part N | host |
+//! cancel`.
 
 use crate::menu::pages::{Activate, Page, Row, info_row, short_label};
 use ocw_render::menu::MenuMap;
@@ -53,6 +55,7 @@ pub fn host_actions() -> PreviewActions {
     PreviewActions {
         rename: "host.gpx rename".into(),
         trim: "host.gpx trim".into(),
+        gap: "host.gpx gap".into(),
         go_label: "Host this route".into(),
         go: Activate::RunOpen("host.gpx host".into(), Page::HostTime),
     }
@@ -147,7 +150,62 @@ mod tests {
             track: vec![[47.1, 9.5], [47.11, 9.51], [47.12, 9.52]],
             offroad: vec![false, true, true],
             outside: Vec::new(),
+            parts: Vec::new(),
+            gap: ocw_world::gpx_import::GapChoice::RideOn,
         }
+    }
+
+    /// Spec 4.7.5 Q5 (c): a GPX that leaves the built world and comes
+    /// back – the host is asked on the page, *After a gap* steps through
+    /// ride on, end at the gap and the parts; each is a `host.gpx gap`
+    /// line.
+    #[test]
+    fn the_host_is_asked_what_a_gpx_with_a_gap_rides() {
+        use ocw_world::gpx_import::GapChoice;
+        let p = GpxPreview {
+            parts: vec!["0 – 12 km".into(), "30 – 48 km".into(), "51 – 60 km".into()],
+            cut: vec![
+                "leaves the built world after 12 km near Fictown and comes back after 30 km near Madeupberg: the 18 km between are not built yet and ridden on the built roads".into(),
+            ],
+            ..preview()
+        };
+        let state = GpxHostState::Ready(Box::new(p.clone()));
+        let r = rows(&state);
+        assert_eq!(
+            r.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(),
+            ["Name", "Trim near home", "After a gap", "Host this route"]
+        );
+        assert_eq!(r[2].value.as_deref(), Some("ride on"));
+        assert_eq!(
+            r[2].right,
+            Some("host.gpx gap end".into()),
+            "right: end at the gap"
+        );
+        assert_eq!(r[2].left, Some("host.gpx gap part 3".into()));
+        assert_eq!(
+            r[2].confirm,
+            Some(Activate::Command("host.gpx gap end".into()))
+        );
+        let t = text(&state).join("\n");
+        assert!(
+            t.contains("It leaves the built world and comes back: ride on over the built roads, end at the gap, or ride one part only (0 – 12 km, 30 – 48 km, 51 – 60 km)?"),
+            "{t}"
+        );
+        // Part 2 chosen: the row says so and steps on to part 3.
+        let part = GpxHostState::Ready(Box::new(GpxPreview {
+            gap: GapChoice::Part(1),
+            ..p
+        }));
+        let r = rows(&part);
+        assert_eq!(r[2].value.as_deref(), Some("part 2 of 3"));
+        assert_eq!(r[2].right, Some("host.gpx gap part 3".into()));
+        assert_eq!(r[2].left, Some("host.gpx gap part 1".into()));
+        // Without a gap there is no question.
+        assert!(
+            !rows(&GpxHostState::Ready(Box::new(preview())))
+                .iter()
+                .any(|r| r.label == "After a gap")
+        );
     }
 
     #[test]
