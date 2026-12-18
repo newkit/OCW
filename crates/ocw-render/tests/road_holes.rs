@@ -82,6 +82,9 @@ struct Report {
     by: BTreeMap<String, (usize, usize)>,
     found: Vec<Found>,
     inverted_m2: f32,
+    /// Tiles with triangles of mixed vertex codes (see-through holes the
+    /// shader's dead-end fade cuts, bug 2026-12-18).
+    mixed: Vec<(TileKey, usize, f32, [f32; 3])>,
 }
 
 /// The tiles probed (all, or the CI sample) through the build's own
@@ -139,6 +142,7 @@ fn analyse(path: &PathBuf, full: bool) -> Report {
         by,
         found: m.found,
         inverted_m2: m.inverted_m2,
+        mixed: m.mixed,
     }
 }
 
@@ -261,6 +265,20 @@ fn shipped_worlds_have_no_holes_in_their_roads() {
         } else {
             (3.0 * MAX_LARGE_PER_100KM, 3.0 * MAX_M2_PER_KM)
         };
+        // No triangle of the drawn road meshes mixes vertex codes (bug
+        // 2026-12-18: the side dress's wall / verge triangles were cut open
+        // by the dead-end fade).
+        if let Some((k, n, a, at)) = r.mixed.first() {
+            failures.push(format!(
+                "{}: triangles of mixed vertex codes in {} tiles, the first tile {},{}: {n} ({a:.2} m²) at ({:.1}, {:.1})",
+                r.name,
+                r.mixed.len(),
+                k.x,
+                k.z,
+                at[0],
+                at[2]
+            ));
+        }
         if per_100km > max_large || per_km > max_m2 {
             failures.push(format!(
                 "{}: {:.2} hole spots above {LARGE_M2} m² per 100 km (at most {max_large:.1}), {per_km:.2} m² of holes per km (at most {max_m2:.2}); the largest {}",
