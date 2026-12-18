@@ -31,7 +31,7 @@ pub struct StudioPackage {
     pub read_only: Option<String>,
     /// A streamed grid's part of the graph: the whole graph's numbering
     /// and fingerprint (what a saved route names, spec 4.7.4).
-    pub numbering: Option<Arc<ocw_world::grid::part::WholeNumbering>>,
+    pub numbering: Option<Arc<ocw_world::grid::part::WireNumbering>>,
 }
 
 impl StudioPackage {

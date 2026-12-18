@@ -1,25 +1,32 @@
 //! A part of a grid zone's road graph: the graph blocks near a rider,
-//! joined with the numbering of the whole graph kept at the edges of the
-//! protocol (spec 4.7.4 *The browser's lean grid ride*).
+//! joined, and how the protocol names its vertices (spec 4.7.4 *The
+//! browser's lean grid ride*, 4.7.5 E1).
 //!
-//! A game server rides the whole zone graph ([`super::cut::heal`]): its
-//! junctions are vertex indices of that graph and its paths stable edge
-//! ids. A browser holds only the blocks around its rider – the Black
-//! Forest north's 42 blocks are 413 MB, two of them 30 MB – so its graph is
-//! a part: [`GraphPart`] numbers its vertices and edges in the order the
-//! blocks came (a block added later appends its own, so every index made
-//! before stays valid and the ride's paths keep riding), and keeps for
-//! each one its index in the whole graph ([`WholeNumbering`]): a turn
-//! intent names the whole graph's vertex, the network names the whole
-//! graph's fingerprint (the cut record of every block carries it), and the
-//! stored junction rules and places of the blocks (whole numbering) are
-//! remapped onto the part ([`GraphPart::junctions`]).
+//! **`OCWBLK03` blocks (spec 4.7.5 E1): by vertex key.** Every block
+//! names its vertices by a stable key and its edges by id
+//! ([`super::keyed`]); the part numbers them in the order the blocks came
+//! (a block added later appends its own, so every index made before stays
+//! valid and the ride's paths keep riding) and joins a vertex two blocks
+//! hold by its key. A vertex is complete when the part holds as many roads
+//! there as the zone's graph has (the block records each vertex's
+//! degree); until then it is a *frontier* vertex and counts as a boundary
+//! vertex (the road goes on in a block not loaded). A turn intent names the
+//! junction's key, the network names the zone's road blocks by
+//! [`super::keyed::blocks_identity`] (set by the loader:
+//! [`GraphPart::set_identity`]), and the blocks' stored junction rules and
+//! places (in each block's key table) are mapped onto the part
+//! ([`GraphPart::junctions`]). The game server joins all of a zone's
+//! blocks the same way ([`super::assemble`]), so both name every junction
+//! alike whichever blocks each holds.
 //!
-//! Each block brings its own vertices and edges and the edges cut at its
-//! border whole (their far ends included), so every edge at a vertex of a
-//! loaded block is there. The far ends of the cut edges lie in blocks not
-//! loaded yet: they are the part's *frontier* and count as boundary
-//! vertices (the road goes on in another region) until their block comes.
+//! **`OCWBLK02` blocks (16 km, read until the old grids are gone – spec
+//! 4.7.5 Q1 (b)): the whole graph's numbering.** A game server rides the
+//! whole zone graph ([`super::cut::heal`]): its junctions are vertex
+//! indices of that graph and its paths stable edge ids. The part keeps for
+//! each vertex and edge its index in the whole graph: a turn intent names
+//! the whole graph's vertex, the network the whole graph's fingerprint;
+//! each block brings the edges cut at its border whole (their far ends
+//! included), whose far ends are the frontier until their block comes.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -29,37 +36,57 @@ use super::cut::{BlockGraph, CUT_POINT};
 use crate::graph::{RoadGraph, VertexId};
 use crate::junction::section::{JunctionData, JunctionIndex, MiniRoundabouts, StoredRule};
 
-/// Each local vertex's and edge's index in the whole graph a part was cut
-/// from, and that graph's fingerprint (spec 4.7.4 *The browser's lean grid
-/// ride*): what the protocol speaks.
+/// How the protocol names a part's vertices and edges (spec 4.7.4 *The
+/// browser's lean grid ride*, 4.7.5 E1): by vertex key for `OCWBLK03`
+/// blocks ([`Self::keyed`]), else by the whole zone graph's indices
+/// (`OCWBLK02`); and the identity Hello and Welcome compare.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct WholeNumbering {
-    /// The whole graph's [`RoadGraph::fingerprint`] and size.
+pub struct WireNumbering {
+    /// `OCWBLK03`: the zone's road blocks' identity
+    /// ([`super::keyed::blocks_identity`]); `OCWBLK02`: the whole graph's
+    /// [`RoadGraph::fingerprint`].
     pub fingerprint: u64,
+    /// The part's vertices are named by key (`OCWBLK03`).
+    pub keyed: bool,
+    /// `OCWBLK02`: the whole graph's size (0 for a keyed part).
     pub vertex_count: u32,
     pub edge_count: u32,
-    /// Local vertex → whole vertex.
+    /// `OCWBLK02`: local vertex → whole vertex.
     pub vertices: Vec<u32>,
-    /// Local edge → whole edge.
+    /// `OCWBLK02`: local edge → whole edge.
     pub edges: Vec<u32>,
     vertex_of: HashMap<u32, u32>,
     edge_of: HashMap<u32, u32>,
+    /// `OCWBLK03`: local vertex → key.
+    pub keys: Vec<u64>,
+    key_of: HashMap<u64, u32>,
 }
 
-impl WholeNumbering {
-    /// The whole graph's index of local vertex `v`.
+impl WireNumbering {
+    /// The whole graph's index of local vertex `v` (`OCWBLK02`; `u32::MAX`
+    /// for a keyed part: the wire names its key, [`Self::vertex_key`]).
     pub fn wire_vertex(&self, v: VertexId) -> u32 {
         self.vertices.get(v.0 as usize).copied().unwrap_or(u32::MAX)
     }
 
     /// The local vertex of the whole graph's vertex `w` (`None`: not in
-    /// this part).
+    /// this part, or a keyed part).
     pub fn local_vertex(&self, w: u32) -> Option<VertexId> {
         self.vertex_of.get(&w).map(|&v| VertexId(v))
     }
 
+    /// The key of local vertex `v` (a keyed part).
+    pub fn vertex_key(&self, v: VertexId) -> Option<u64> {
+        self.keys.get(v.0 as usize).copied()
+    }
+
+    /// The local vertex keyed `k` (`None`: not in this part).
+    pub fn vertex_of_key(&self, k: u64) -> Option<VertexId> {
+        self.key_of.get(&k).map(|&v| VertexId(v))
+    }
+
     /// The local edge of the whole graph's edge `w` (`None`: not in this
-    /// part).
+    /// part, or a keyed part – its edges are named by id).
     pub fn local_edge(&self, w: u32) -> Option<usize> {
         self.edge_of.get(&w).map(|&e| e as usize)
     }
@@ -70,18 +97,34 @@ impl WholeNumbering {
     }
 }
 
+/// One block's stored junction records and, for a keyed block, its key
+/// and id tables (what its indices name).
+#[derive(Debug, Clone)]
+struct BlockRecords {
+    data: Arc<JunctionData>,
+    tables: Option<(Vec<u64>, Vec<u64>)>,
+}
+
 /// A part of a zone's graph, grown block by block (see the module).
 #[derive(Debug, Clone, Default)]
 pub struct GraphPart {
     graph: RoadGraph,
-    numbering: WholeNumbering,
-    /// Whole vertices owned by a loaded block (their every edge is here).
+    numbering: WireNumbering,
+    /// `OCWBLK02`: whole vertices owned by a loaded block (their every
+    /// edge is here).
     owned: BTreeSet<u32>,
-    /// The blocks' own boundary vertices (local).
+    /// The blocks' own boundary vertices (local; keyed: the region's).
     boundary: BTreeSet<VertexId>,
     blocks: BTreeSet<GridBlock>,
-    /// The stored junction rules of each block (whole numbering).
-    junctions: Vec<Arc<JunctionData>>,
+    /// The stored junction rules of each block.
+    junctions: Vec<BlockRecords>,
+    /// Keyed: each vertex's degree in the zone's graph, and the part's.
+    degree: Vec<u16>,
+    have: Vec<u16>,
+    /// Keyed: the edges by id.
+    edge_by_id: HashMap<u64, u32>,
+    /// Keyed: vertex keys owned by a loaded block.
+    owned_keys: BTreeSet<u64>,
 }
 
 impl GraphPart {
@@ -103,20 +146,42 @@ impl GraphPart {
         (self.graph.vertices.len(), self.graph.edges.len())
     }
 
-    /// Whether whole vertex `w` is owned by a loaded block (its junction
-    /// records came with it; a frontier vertex's are in a block not
-    /// loaded).
+    /// Whether whole vertex `w` is owned by a loaded block (`OCWBLK02`;
+    /// its junction records came with it; a frontier vertex's are in a
+    /// block not loaded).
     pub fn owns(&self, w: u32) -> bool {
         self.owned.contains(&w)
     }
 
-    /// The whole graph's numbering of this part.
-    pub fn numbering(&self) -> &WholeNumbering {
+    /// Whether the vertex keyed `k` is owned by a loaded block (keyed).
+    pub fn owns_key(&self, k: u64) -> bool {
+        self.owned_keys.contains(&k)
+    }
+
+    /// How the wire names this part's vertices.
+    pub fn numbering(&self) -> &WireNumbering {
         &self.numbering
     }
 
-    /// Whether the part holds the whole graph (every vertex and edge).
+    /// Whether the part's blocks are keyed (`OCWBLK03`).
+    pub fn is_keyed(&self) -> bool {
+        self.numbering.keyed
+    }
+
+    /// Sets the identity of a keyed part's zone (the loader's
+    /// [`super::keyed::blocks_identity`] of the zone's blocks).
+    pub fn set_identity(&mut self, fingerprint: u64) {
+        if self.numbering.keyed {
+            self.numbering.fingerprint = fingerprint;
+        }
+    }
+
+    /// Whether the part holds the whole graph (every vertex and edge;
+    /// keyed: every vertex complete).
     pub fn is_whole(&self) -> bool {
+        if self.numbering.keyed {
+            return !self.blocks.is_empty() && self.frontier().is_empty();
+        }
         !self.blocks.is_empty()
             && self.graph.vertices.len() == self.numbering.vertex_count as usize
             && self.graph.edges.len() == self.numbering.edge_count as usize
@@ -135,6 +200,15 @@ impl GraphPart {
         let i = &b.info;
         if self.blocks.contains(&block) {
             return Ok(false);
+        }
+        if !self.blocks.is_empty() && self.numbering.keyed != i.keyed.is_some() {
+            return Err(format!(
+                "block {}: of another block format than the blocks before",
+                block.name()
+            ));
+        }
+        if let Some(k) = &i.keyed {
+            return self.add_keyed(block, &b.graph, k, junctions);
         }
         if self.blocks.is_empty() {
             self.numbering.fingerprint = i.fingerprint;
@@ -210,8 +284,87 @@ impl GraphPart {
             self.push_edge(we, whole);
         }
         self.blocks.insert(block);
-        if let Some(j) = junctions {
-            self.junctions.push(j);
+        if let Some(data) = junctions {
+            self.junctions.push(BlockRecords { data, tables: None });
+        }
+        Ok(true)
+    }
+
+    /// [`Self::add`] for an `OCWBLK03` block: its vertices joined by key,
+    /// its edges appended.
+    fn add_keyed(
+        &mut self,
+        block: GridBlock,
+        g: &RoadGraph,
+        k: &super::keyed::KeyedInfo,
+        junctions: Option<Arc<JunctionData>>,
+    ) -> Result<bool, String> {
+        let n = g.vertices.len();
+        if k.keys.len() != n || k.degree.len() != n || k.flags.len() != n {
+            return Err(format!(
+                "block {}: its cut record does not fit its graph",
+                block.name()
+            ));
+        }
+        if k.pieces.len() != g.edges.len() {
+            return Err(format!(
+                "block {}: its cut record does not fit its edges",
+                block.name()
+            ));
+        }
+        if self.blocks.is_empty() {
+            self.numbering.keyed = true;
+        }
+        let mut local = Vec::with_capacity(n);
+        for lv in 0..n {
+            let key = k.keys[lv];
+            let v = match self.numbering.key_of.get(&key) {
+                Some(&v) => v,
+                None => {
+                    let v = self.graph.vertices.len() as u32;
+                    self.graph.vertices.push(g.vertices[lv]);
+                    self.numbering.keys.push(key);
+                    self.numbering.key_of.insert(key, v);
+                    self.degree.push(0);
+                    self.have.push(0);
+                    v
+                }
+            };
+            let d = &mut self.degree[v as usize];
+            *d = (*d).max(k.degree[lv]);
+            if k.flags[lv] & super::keyed::REGION_BOUNDARY != 0 {
+                self.boundary.insert(VertexId(v));
+            }
+            if k.flags[lv] & super::keyed::OWNED != 0 {
+                self.owned_keys.insert(key);
+            }
+            local.push(v);
+        }
+        for e in &g.edges {
+            if self.edge_by_id.contains_key(&e.id.0) {
+                continue;
+            }
+            let mut edge = e.clone();
+            edge.from = VertexId(local[e.from.0 as usize]);
+            edge.to = VertexId(local[e.to.0 as usize]);
+            self.have[edge.from.0 as usize] += 1;
+            if edge.to != edge.from {
+                self.have[edge.to.0 as usize] += 1;
+            }
+            self.edge_by_id
+                .insert(e.id.0, self.graph.edges.len() as u32);
+            self.graph.edges.push(edge);
+        }
+        self.blocks.insert(block);
+        if let Some(data) = junctions {
+            let mut keys = k.keys.clone();
+            keys.extend(&k.extra_keys);
+            let mut ids: Vec<u64> = g.edges.iter().map(|e| e.id.0).collect();
+            ids.extend(&k.extra_ids);
+            self.junctions.push(BlockRecords {
+                data,
+                tables: Some((keys, ids)),
+            });
         }
         Ok(true)
     }
@@ -235,8 +388,15 @@ impl GraphPart {
         self.numbering.edge_of.insert(w, n);
     }
 
-    /// The far ends of the cut edges, in blocks not loaded yet (local).
+    /// The far ends of the cut edges, in blocks not loaded yet (local;
+    /// keyed: the vertices with fewer roads here than in the zone).
     pub fn frontier(&self) -> BTreeSet<VertexId> {
+        if self.numbering.keyed {
+            return (0..self.have.len())
+                .filter(|&v| self.have[v] < self.degree[v])
+                .map(|v| VertexId(v as u32))
+                .collect();
+        }
         self.numbering
             .vertices
             .iter()
@@ -262,66 +422,50 @@ impl GraphPart {
     /// made from the roads, as for a graph without rules). The strip edges
     /// come with the tiles.
     pub fn junctions(&self, g: &RoadGraph, fingerprint: u64) -> Option<JunctionData> {
+        let wire = self
+            .numbering
+            .keyed
+            .then(|| Arc::new(self.numbering.clone()));
         if self.junctions.is_empty() {
-            return None;
+            // A keyed part names its junctions by key even without rules.
+            return wire.map(|w| JunctionData {
+                wire: Some(w),
+                ..Default::default()
+            });
         }
         let n = &self.numbering;
-        let v = |w: u32| n.vertex_of.get(&w).copied();
-        let e = |w: u32| n.edge_of.get(&w).copied();
-        let vs = |ws: &[u32]| ws.iter().map(|&w| v(w)).collect::<Option<Vec<u32>>>();
-        let es = |ws: &[u32]| ws.iter().map(|&w| e(w)).collect::<Option<Vec<u32>>>();
         let mut rules: Vec<(u32, StoredRule)> = Vec::new();
         let mut places = Vec::new();
         let mut minis: Vec<u32> = Vec::new();
         let mut flags = None;
         let mut any_index = false;
         let mut any_minis = false;
-        for j in &self.junctions {
+        for rec in &self.junctions {
+            let j = &rec.data;
+            // Index → the part's vertex and edge: through the block's key
+            // and id tables (keyed), else the whole numbering.
+            let fv = |w: u32| -> Option<u32> {
+                match &rec.tables {
+                    Some((keys, _)) => n.key_of.get(keys.get(w as usize)?).copied(),
+                    None => n.vertex_of.get(&w).copied(),
+                }
+            };
+            let fe = |w: u32, _near: Option<u32>| -> Option<u32> {
+                match &rec.tables {
+                    Some((_, ids)) => self.edge_by_id.get(ids.get(w as usize)?).copied(),
+                    None => n.edge_of.get(&w).copied(),
+                }
+            };
             if let Some(ix) = &j.index {
                 any_index = true;
                 flags.get_or_insert(ix.flags);
-                for (w, rule) in &ix.rules {
-                    let Some(lv) = v(*w) else { continue };
-                    let mapped = match rule {
-                        StoredRule::Mitre => Some(StoredRule::Mitre),
-                        StoredRule::Member(m) => v(*m).map(StoredRule::Member),
-                        StoredRule::Patch(p) => (|| {
-                            let mut p = p.clone();
-                            for a in &mut p.arms {
-                                a.edge = e(a.edge)?;
-                            }
-                            p.members = vs(&p.members)?;
-                            p.inner = es(&p.inner)?;
-                            p.run_on = vs(&p.run_on)?;
-                            p.run_on.sort_unstable();
-                            Some(StoredRule::Patch(p))
-                        })(),
-                    };
-                    if let Some(r) = mapped {
-                        rules.push((lv, r));
-                    }
-                }
-                for place in &ix.places {
-                    let mapped = (|| {
-                        let mut p = place.clone();
-                        for m in &mut p.members {
-                            m.edge = e(m.edge)?;
-                        }
-                        for m in &mut p.mouths {
-                            m.edges = es(&m.edges)?;
-                        }
-                        for s in &mut p.sides {
-                            s.edge = e(s.edge)?;
-                        }
-                        p.surfaces = vs(&p.surfaces)?;
-                        Some(p)
-                    })();
-                    places.extend(mapped);
-                }
+                let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
+                rules.extend(r);
+                places.extend(p);
             }
             if let Some(m) = &j.mini_roundabouts {
                 any_minis = true;
-                minis.extend(m.vertices.iter().filter_map(|&w| v(w)));
+                minis.extend(m.vertices.iter().filter_map(|&w| fv(w)));
             }
         }
         rules.sort_by_key(|r| r.0);
@@ -344,6 +488,7 @@ impl GraphPart {
                 vertex_count: count,
                 vertices: minis,
             }),
+            wire,
         })
     }
 }

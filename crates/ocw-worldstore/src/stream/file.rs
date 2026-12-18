@@ -2593,6 +2593,7 @@ pub(crate) mod tests {
                 vertex_count: g.vertices.len() as u32,
                 vertices: vec![0],
             }),
+            wire: None,
         }));
         pkg
     }
@@ -2904,6 +2905,17 @@ pub(crate) mod tests {
         (root, pkg, zone)
     }
 
+    /// The road graph a grid of `pkg` serves: its keyed blocks joined
+    /// (spec 4.7.5 E1: the edges cut at the 8 km lines).
+    pub(crate) fn grid_graph(pkg: &WorldPackage) -> ocw_world::graph::RoadGraph {
+        let (zone, files) = ocw_world::grid::files::grid_files(pkg).unwrap();
+        let files: BTreeMap<String, Vec<u8>> = files.into_iter().collect();
+        let blocks: Vec<Vec<u8>> = zone.blocks.iter().map(|b| files[&b.path].clone()).collect();
+        let a = ocw_world::grid::assemble::assemble(&zone, &blocks).unwrap();
+        assert!(a.whole_graph);
+        a.package.base().graph.as_deref().unwrap().clone()
+    }
+
     /// The made-up package of the grid tests: UTM 32N on the kilometre
     /// lines, one road across a block line.
     pub(crate) fn grid_package() -> WorldPackage {
@@ -3004,7 +3016,7 @@ pub(crate) mod tests {
             !o.world.trust.is_trusted(),
             "unsigned: loads with a warning"
         );
-        assert_eq!(o.world.package.graph, pkg.graph);
+        assert_eq!(o.world.package.graph.as_deref(), Some(&grid_graph(&pkg)));
         assert_eq!(o.base.package.base().projection, pkg.projection);
         assert_eq!(o.far.as_ref().unwrap().tiles.len(), pkg.tiles.len());
         // Spec 4.7.4 Q11 (a): the blocks hold no tile details; the far
@@ -3092,7 +3104,10 @@ pub(crate) mod tests {
         ))
         .unwrap();
         assert!(g.whole_graph);
-        assert_eq!(g.base.package.base().graph, pkg.graph);
+        assert_eq!(
+            g.base.package.base().graph.as_deref(),
+            Some(&grid_graph(&pkg))
+        );
         assert_eq!(g.base.file, o.base.file);
         let gf = g.fetch(LocalFiles::default());
         let c = &g.base.file.chunks[3];
@@ -3112,11 +3127,14 @@ pub(crate) mod tests {
             "unsigned grids need the unsigned switch"
         );
         // Loaded whole (a route file, a neighbour's reload): the package.
+        // Its tiles, and its roads as the keyed blocks join them (spec
+        // 4.7.5 E1: cut at the 8 km line).
         let w = crate::load_world(spec, &opts(tmp.path())).unwrap();
-        assert_eq!(w.package.to_bytes(), pkg.to_bytes());
+        assert_eq!(w.package.tiles, pkg.tiles);
+        assert_eq!(w.package.graph.as_deref(), Some(&grid_graph(&pkg)));
         assert_eq!(w.identity, o.world.identity);
         let sk = open_skeleton(&format!("{spec}#32N"), &opts(tmp.path())).unwrap();
-        assert_eq!(sk.package.graph, pkg.graph);
+        assert_eq!(sk.package.graph.as_deref(), Some(&grid_graph(&pkg)));
         assert_eq!(sk.package.tiles.len(), pkg.tiles.len());
         assert!(open_skeleton(&format!("{spec}#33N"), &opts(tmp.path())).is_err());
         // A damaged tile file: its tile is refused.

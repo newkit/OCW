@@ -121,7 +121,14 @@ fn a_signed_grid_version_rides_and_tampering_is_refused() {
             .map(|b| (b.name.clone(), b.sha256))
             .collect::<Vec<_>>()
     );
-    assert_eq!(w.package.to_bytes(), grid_package().to_bytes());
+    // The zone loaded whole: the package's tiles, its roads as the keyed
+    // blocks join them (cut at the 8 km line, spec 4.7.5 E1).
+    let pkg = grid_package();
+    assert_eq!(w.package.tiles, pkg.tiles);
+    assert_eq!(
+        w.package.graph.as_deref(),
+        Some(&crate::stream::file::tests::grid_graph(&pkg))
+    );
     // The grid's folder with `latest`: the version it names.
     let grid_dir = tmp.path().join("grid");
     let l = crate::load_world(grid_dir.to_str().unwrap(), &trusted).unwrap();
@@ -452,8 +459,9 @@ fn a_hosted_grid_streams_over_http_and_follows_the_sessions_version() {
 /// manifests checked as for the whole zone), the progress counting
 /// them; the next block comes as the rider nears it – fetched, checked
 /// against the block manifest, kept – and the part grows to the whole
-/// graph, numbered and fingerprinted as the whole graph is (what the
-/// server speaks); a block that does not match its manifest is refused.
+/// graph, its road ending at the block line until then (a frontier) and
+/// named by the zone's road identity throughout (what the server speaks,
+/// spec 4.7.5 E1); a block that does not match its manifest is refused.
 #[test]
 fn a_lean_ride_opens_the_blocks_around_its_start_and_grows() {
     let tmp = tempfile::tempdir().unwrap();
@@ -494,13 +502,15 @@ fn a_lean_ride_opens_the_blocks_around_its_start_and_grows() {
         "{}",
         last.4
     );
-    // The base: the part's graph (the road across the block line whole),
-    // its tiles stream as the whole zone's.
-    let whole = grid_package().graph.unwrap();
+    // The base: the part's graph (the road up to the block line, where
+    // it waits for the next block), its tiles stream as the whole zone's.
+    let whole = crate::stream::file::tests::grid_graph(&grid_package());
     let base_graph = g.base.package.base().graph.clone().unwrap();
-    assert_eq!(base_graph.edges.len(), whole.edges.len());
+    assert_eq!(base_graph.edges.len(), 1);
+    assert_eq!(whole.edges.len(), 2, "the road in two pieces");
+    assert_eq!(part.frontier().len(), 1, "the cut point at the line");
     assert_eq!(g.base.package.head.tile_count as usize, zone.tiles.len());
-    assert_eq!(part.numbering().fingerprint, whole.fingerprint());
+    assert_eq!(part.numbering().fingerprint, zone.road_identity());
     // The rider nears the next block.
     let want = lean.wanted(&part, [1900.0, 1500.0]);
     assert_eq!(want.len(), 1);
@@ -535,8 +545,11 @@ fn a_lean_ride_opens_the_blocks_around_its_start_and_grows() {
     assert!(grew && part.is_whole());
     assert!(lean.wanted(&part, [1900.0, 1500.0]).is_empty());
     let net = ocw_world::RoadNetwork::new(base.base().graph.clone().unwrap())
-        .with_whole_numbering(Some(std::sync::Arc::new(part.numbering().clone())));
-    assert_eq!(net.fingerprint(), whole.fingerprint());
+        .with_wire_numbering(Some(std::sync::Arc::new(part.numbering().clone())));
+    assert_eq!(net.fingerprint(), zone.road_identity());
+    let grown = base.base().graph.clone().unwrap();
+    assert_eq!(grown.edges.len(), whole.edges.len());
+    assert!((grown.total_length_m() - whole.total_length_m()).abs() < 1e-6);
     // A block file changed on the site: refused.
     let bp = vd.join(&b.path);
     let mut bad = std::fs::read(&bp).unwrap();
@@ -561,7 +574,6 @@ fn a_lean_ride_opens_the_blocks_around_its_start_and_grows() {
 /// is read from the root alone, before any block manifest or block.
 #[test]
 fn a_graph_route_of_the_whole_zone_loads_unchanged_in_a_lean_load() {
-    use ocw_world::graph::EdgeId;
     use ocw_world::graph_route::{GraphRoute, RouteStep};
     let tmp = tempfile::tempdir().unwrap();
     let (rk, key) = keys(63);
@@ -578,13 +590,23 @@ fn a_graph_route_of_the_whole_zone_loads_unchanged_in_a_lean_load() {
     ))
     .unwrap();
     assert!(whole.whole_graph);
-    let whole_net = ocw_world::RoadNetwork::new(whole.base.package.base().graph.clone().unwrap());
+    let whole_net = ocw_world::RoadNetwork::new(whole.base.package.base().graph.clone().unwrap())
+        .with_package_junctions(whole.base.package.base());
+    // The road's piece in the start's block (it is cut at the 8 km line,
+    // spec 4.7.5 E1; a route reaching past it needs the next block).
+    let first = whole_net
+        .graph()
+        .edges
+        .iter()
+        .find(|e| e.points[0] == [100.0, 1500.0])
+        .unwrap()
+        .id;
     let route = GraphRoute {
-        name: "Ada's crossing".into(),
+        name: "Ada's ride to the line".into(),
         steps: vec![RouteStep::Edge {
-            id: EdgeId(7),
+            id: first,
             from_m: 200.0,
-            to_m: 3600.0,
+            to_m: 1800.0,
         }],
         is_loop: false,
         off_road: Default::default(),
@@ -606,7 +628,7 @@ fn a_graph_route_of_the_whole_zone_loads_unchanged_in_a_lean_load() {
     .unwrap();
     assert_eq!(part.blocks().len(), 1, "only the start's block");
     let lean_net = ocw_world::RoadNetwork::new(g.base.package.base().graph.clone().unwrap())
-        .with_whole_numbering(Some(std::sync::Arc::new(part.numbering().clone())));
+        .with_wire_numbering(Some(std::sync::Arc::new(part.numbering().clone())));
     let (loaded, package) = GraphRoute::parse(&text).unwrap();
     let (name, fp) = package.expect("the text names its graph");
     assert_eq!(name, zone.name);

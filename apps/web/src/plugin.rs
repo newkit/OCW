@@ -1909,11 +1909,13 @@ mod tests {
             osm_way: 2,
             profile: Vec::new(),
         });
-        let whole_fp = g.fingerprint();
         pkg.graph = Some(std::sync::Arc::new(g));
         let pkg = ocw_world::WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
         let (zone, files) = grid_files(&pkg).unwrap();
         assert_eq!(zone.blocks.len(), 2);
+        // On 8 km blocks by vertex key the network's fingerprint is the
+        // zone's road identity (spec 4.7.5 E1), the same for every part.
+        let whole_fp = zone.road_identity();
         let site_url = "https://grid.invalid/worlds/grid/2026.12.14/";
         let mut site_files: Vec<(String, Vec<u8>)> = files
             .iter()
@@ -2011,12 +2013,13 @@ mod tests {
         }
         let s = app.world().resource::<WorldStream>();
         let net = s.road_network().unwrap().clone();
-        assert_eq!(net.graph().edges.len(), 2);
+        // The road cut at the block line (two pieces) and the spur.
+        assert_eq!(net.graph().edges.len(), 3);
         assert_eq!(net.fingerprint(), whole_fp);
         let session = &app.world().resource::<Session>().0;
         assert_eq!(
             session.client.free_network().map(|n| n.graph().edges.len()),
-            Some(2)
+            Some(3)
         );
         let crate::session::ServerLink::Local(server) = &session.server else {
             panic!("the page's own server");
@@ -2027,7 +2030,7 @@ mod tests {
                 .session()
                 .network()
                 .map(|n| n.graph().edges.len()),
-            Some(2)
+            Some(3)
         );
     }
 

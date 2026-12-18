@@ -450,7 +450,7 @@ pub fn world_ride_on(
     opts: &WorldOptions,
     name: &str,
     start: RideStart<'_>,
-    numbering: Option<Arc<ocw_world::grid::part::WholeNumbering>>,
+    numbering: Option<Arc<ocw_world::grid::part::WireNumbering>>,
 ) -> Result<WorldRide, String> {
     let library = match start {
         RideStart::Library(l) => Some(l),
@@ -490,21 +490,24 @@ pub fn world_ride_on(
     // (a)): the trunks come from the renderer's package of resident tiles
     // (the same `Arc`, set as the tiles arrive; no copy).
     let woods = Arc::new(ocw_world::woods::Woods::empty(pkg.tile_size_m));
-    let net = Arc::new(
-        RoadNetwork::new(graph)
-            .with_package_name(pkg.name.clone())
-            // The stored junction surfaces (spec 4.8.10 W2), as drawn.
-            .with_package_junctions(pkg)
-            .with_obstacles(obstacles)
-            .with_road_feel(road_feel)
-            .with_leaves(Some(Arc::new(leaves)))
-            .with_ground(Some(ground))
-            .with_woods(Some(woods))
-            // The world's driving side (spec 5.2.1 *Riding line*): the
-            // same line as the server's, without `TRFC`.
-            .with_driving_side_of(pkg)
-            .with_whole_numbering(numbering),
-    );
+    let net = RoadNetwork::new(graph)
+        .with_package_name(pkg.name.clone())
+        // The stored junction surfaces (spec 4.8.10 W2), as drawn.
+        .with_package_junctions(pkg)
+        .with_obstacles(obstacles)
+        .with_road_feel(road_feel)
+        .with_leaves(Some(Arc::new(leaves)))
+        .with_ground(Some(ground))
+        .with_woods(Some(woods))
+        // The world's driving side (spec 5.2.1 *Riding line*): the
+        // same line as the server's, without `TRFC`.
+        .with_driving_side_of(pkg);
+    // A lean part's numbering; else the one the package's junctions
+    // carry (a keyed grid's road identity, spec 4.7.5 E1) stays.
+    let net = Arc::new(match numbering {
+        Some(n) => net.with_wire_numbering(Some(n)),
+        None => net,
+    });
     stage("ride: road network");
     let profile = RiderProfile::new_rider();
     let route_name = opts.own_route_name(pkg);
@@ -1452,7 +1455,7 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
             .with_ground(old.ground().cloned())
             .with_woods(old.woods().cloned())
             .with_driving_side_of(pkg)
-            .with_whole_numbering(Some(Arc::new(lean.part.numbering().clone()))),
+            .with_wire_numbering(Some(Arc::new(lean.part.numbering().clone()))),
     );
     let (v, e) = lean.part.size();
     let mut rode_on = false;

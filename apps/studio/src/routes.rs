@@ -452,7 +452,7 @@ impl RouteTools {
 /// streamed grid's part numbered as its whole graph.
 fn network_of(package: &StudioPackage) -> Option<Arc<RoadNetwork>> {
     package.graph().map(|g| {
-        Arc::new(RoadNetwork::new(g.clone()).with_whole_numbering(package.numbering.clone()))
+        Arc::new(RoadNetwork::new(g.clone()).with_wire_numbering(package.numbering.clone()))
     })
 }
 

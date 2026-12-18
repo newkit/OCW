@@ -34,16 +34,27 @@
 //! **`.ocwblock`** – the graph block and its area's package-wide parts:
 //!
 //! ```text
-//! magic "OCWBLK02"
-//! block name: u16 length + UTF-8 ("32N/448/5424/16")
+//! magic "OCWBLK03" (spec 4.7.5 E1; "OCWBLK02" before, still read)
+//! block name: u16 length + UTF-8 ("32N/448/5424/8"; "…/16" for OCWBLK02)
 //! a package without tiles: header (tile count 0) and its sections – the
 //!   graph block (`GRPH`, with the through-roads' profiles), its cut record
-//!   (`GBLK`, [`super::cut::write_cut`]), routes, places, landmarks,
+//!   (`GBLK`, [`super::cut::write_cut`]: for `OCWBLK03` the block's
+//!   vertex keys and degrees and its key tables,
+//!   [`super::keyed::write_keyed`]; for `OCWBLK02` the whole zone graph's
+//!   numbering), routes, places, landmarks,
 //!   junction rules (`JNCT`, `JMRB`), traffic, tunnel sections and the
 //!   package constants (projection, time zone, palette, region) – nothing
 //!   of a single tile: a tile's own details live only in its tile file
 //!   (spec 4.7.4 Q11 (a)), and the stream decodes them when the tile comes
 //! ```
+//!
+//! **`OCWBLK03`** (spec 4.7.5 E1): 8 × 8 km blocks; the block's graph,
+//! junction rules (`JNCT`, `JMRB`) and cut record are in the block's own
+//! numbering by vertex key and edge id ([`super::keyed`]), nothing names
+//! the zone's whole graph – a block's bytes change only with its own
+//! roads. **`OCWBLK02`** (16 × 16 km, whole numbering) is still read so
+//! the grids served before E1 ride until they are replaced (4.7.5 Q1 (b));
+//! a zone mixing the two is refused.
 //!
 //! `OCWBLK01` (S-3a's transition, before Q11) also carried the per-tile
 //! sections of the block's tiles; such blocks are still read – their
@@ -67,8 +78,11 @@ use crate::manifest::{Sha256Hash, sha256};
 use crate::package::{Bytes, MAGIC, MAGIC_V2, TileKey, WorldPackage, package_layout};
 
 pub const TILE_MAGIC: &[u8; 8] = b"OCWTILE1";
-/// A graph block without the tiles' details (spec 4.7.4 Q11 (a)).
-pub const BLOCK_MAGIC: &[u8; 8] = b"OCWBLK02";
+/// An 8 km graph block by vertex key (spec 4.7.5 E1).
+pub const BLOCK_MAGIC: &[u8; 8] = b"OCWBLK03";
+/// A 16 km graph block without the tiles' details in the whole zone
+/// graph's numbering (spec 4.7.4 Q11 (a); read until the old grids go).
+pub const BLOCK_MAGIC_V2: &[u8; 8] = b"OCWBLK02";
 /// A graph block of S-3a's transition, with its tiles' details (read only).
 pub const BLOCK_MAGIC_V1: &[u8; 8] = b"OCWBLK01";
 pub const TILE_PART: &[u8; 4] = b"TILE";
@@ -85,16 +99,36 @@ const STRIP_EDGE_IDS_VERSION: u8 = 1;
 /// The stable edge ids of tile `key`'s strips (from the package's `RDGE`
 /// when it fits the package's graph).
 pub fn strip_edge_ids(pkg: &WorldPackage, key: TileKey) -> Option<Vec<u64>> {
+    strip_edge_ids_on(pkg, key, None)
+}
+
+/// [`strip_edge_ids`], an edge cut at an 8 km line named by its piece in
+/// the tile's block (`table`: keyed blocks, spec 4.7.5 E1).
+pub fn strip_edge_ids_on(
+    pkg: &WorldPackage,
+    key: TileKey,
+    table: Option<(&super::keyed::PieceTable, &UtmFrame)>,
+) -> Option<Vec<u64>> {
     let g = pkg.graph.as_ref()?;
     let s = pkg.junctions.as_ref()?.strip_edges_for(g)?;
     let idx = s.tiles.get(&key)?;
+    let block = table
+        .and_then(|(_, f)| GridTile::of_key(f, key))
+        .map(|t| t.block());
     Some(
         idx.iter()
             .map(|&i| {
-                g.edges
+                let e = g
+                    .edges
                     .get(i as usize)
-                    .filter(|_| i != crate::junction::section::NO_EDGE)
-                    .map_or(NO_EDGE_ID, |e| e.id.0)
+                    .filter(|_| i != crate::junction::section::NO_EDGE);
+                match (e, table, block) {
+                    (Some(_), Some((t, _)), Some(b)) => {
+                        t.id_in(i as usize, b).map_or(NO_EDGE_ID, |id| id.0)
+                    }
+                    (Some(e), _, _) => e.id.0,
+                    (None, _, _) => NO_EDGE_ID,
+                }
             })
             .collect(),
     )
@@ -223,11 +257,25 @@ fn sections_of(bytes: &[u8]) -> Result<SectionsOf, String> {
 /// Tile `key` of `pkg` as an `.ocwtile` (the package on the grid: its
 /// frame's origin on whole kilometres).
 pub fn write_tile(pkg: &WorldPackage, frame: &UtmFrame, key: TileKey) -> Result<Vec<u8>, String> {
+    write_tile_on(pkg, frame, key, None)
+}
+
+/// [`write_tile`] for keyed blocks (`table`: the zone's [`PieceTable`],
+/// spec 4.7.5 E1): a strip on an edge cut at an 8 km line names the piece
+/// in the tile's block.
+///
+/// [`PieceTable`]: super::keyed::PieceTable
+pub fn write_tile_on(
+    pkg: &WorldPackage,
+    frame: &UtmFrame,
+    key: TileKey,
+    table: Option<&super::keyed::PieceTable>,
+) -> Result<Vec<u8>, String> {
     let tile = GridTile::of_key(frame, key).ok_or("the package is not on the grid")?;
     let mut one = tile_package(pkg, key);
     // The strip edges by stable id, not by the whole graph's indices.
     one.junctions = None;
-    let ids = strip_edge_ids(pkg, key);
+    let ids = strip_edge_ids_on(pkg, key, table.map(|t| (t, frame)));
     let bytes = one.to_bytes();
     let (_, tiles, mut sect) = sections_of(&bytes)?;
     if let Some(ids) = ids {
@@ -372,10 +420,10 @@ pub fn write_block(part: &BlockPart) -> Result<Vec<u8>, String> {
     write_cut(&part.info, &mut cut);
     let name = part.block.name();
     let mut out = Vec::with_capacity(bytes.len() + cut.len() + 64);
-    out.extend_from_slice(if part.details {
-        BLOCK_MAGIC_V1
-    } else {
-        BLOCK_MAGIC
+    out.extend_from_slice(match part.format {
+        super::cut::BlockFormat::V1Details => BLOCK_MAGIC_V1,
+        super::cut::BlockFormat::V2Whole => BLOCK_MAGIC_V2,
+        super::cut::BlockFormat::V3Keyed => BLOCK_MAGIC,
     });
     out.extend((name.len() as u16).to_le_bytes());
     out.extend(name.as_bytes());
@@ -405,15 +453,17 @@ pub struct BlockFile<'a> {
 pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
     let mut r = Bytes::new(bytes);
     let magic = r.take(8)?;
-    let details = if magic == BLOCK_MAGIC {
-        false
+    let (details, keyed) = if magic == BLOCK_MAGIC {
+        (false, true)
+    } else if magic == BLOCK_MAGIC_V2 {
+        (false, false)
     } else if magic == BLOCK_MAGIC_V1 {
-        true
+        (true, false)
     } else {
         return Err(if bytes.starts_with(b"OCWBLK") {
             "graph block version is not supported; please update".into()
         } else {
-            "not an OCW graph block (OCWBLK02)".into()
+            "not an OCW graph block (OCWBLK03)".into()
         });
     };
     let len = usize::from(u16::from_le_bytes(r.arr()?));
@@ -431,6 +481,11 @@ pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
         .find(|(t, _)| t == CUT_TAG)
         .ok_or_else(|| format!("block {name}: no cut record (GBLK)"))?;
     let cut = read_cut(&pkg[cut.1.clone()])?;
+    if cut.keyed.is_some() != keyed {
+        return Err(format!(
+            "block {name}: its cut record does not fit its format"
+        ));
+    }
     if cut.block != block {
         return Err(format!(
             "block {name}: its cut record is of {}",
@@ -513,6 +568,22 @@ impl ZoneEntry {
             easting0: self.easting0,
             northing0: self.northing0,
         })
+    }
+
+    /// The side (km) of the zone's graph blocks (8 for `OCWBLK03`, 16 for
+    /// a grid cut before spec 4.7.5 E1), from their names.
+    pub fn block_km(&self) -> i32 {
+        self.blocks
+            .first()
+            .and_then(|b| GridBlock::parse(&b.name))
+            .map_or(super::BLOCK_TILES, |b| b.size)
+    }
+
+    /// The identity of the zone's road blocks
+    /// ([`super::keyed::blocks_identity`]): what a ride on `OCWBLK03`
+    /// blocks names in Hello and Welcome.
+    pub fn road_identity(&self) -> u64 {
+        super::keyed::blocks_identity(self.blocks.iter().map(|b| (b.name.as_str(), &b.sha256.0)))
     }
 
     /// The tiles by their key in the zone's frame.
@@ -620,6 +691,7 @@ pub(crate) fn zone_entry(
     frame: &UtmFrame,
     blocks: Vec<BlockEntry>,
     tiles: Vec<TileEntry>,
+    block_km: i32,
 ) -> ZoneEntry {
     ZoneEntry {
         zone: frame.zone.label(),
@@ -631,15 +703,26 @@ pub(crate) fn zone_entry(
         samples: pkg.samples,
         blocks,
         tiles,
-        routes: super::routes::package_routes(pkg).0,
+        routes: super::routes::package_routes(pkg, block_km).0,
     }
 }
 
 /// A package cut on the grid into its files: the zone's index entry and
-/// the files (path, bytes) – what `world-builder grid` writes.
+/// the files (path, bytes) – what `world-builder grid` writes (`OCWBLK03`
+/// blocks, spec 4.7.5 E1).
 pub fn grid_files(pkg: &WorldPackage) -> Result<(ZoneEntry, GridFileList), String> {
+    grid_files_as(pkg, super::cut::BlockFormat::V3Keyed)
+}
+
+/// [`grid_files`] with blocks of `format` (`OCWBLK02` for the tests of the
+/// grids served before spec 4.7.5 E1).
+pub fn grid_files_as(
+    pkg: &WorldPackage,
+    format: super::cut::BlockFormat,
+) -> Result<(ZoneEntry, GridFileList), String> {
     let frame = super::cut::grid_frame(pkg)?;
-    let parts = super::cut::cut_package(pkg)?;
+    let parts = super::cut::cut_package_as(pkg, format)?;
+    let table = piece_table(pkg, &frame, format);
     let mut files = Vec::new();
     let mut blocks = Vec::new();
     let mut tiles = Vec::new();
@@ -650,11 +733,30 @@ pub fn grid_files(pkg: &WorldPackage) -> Result<(ZoneEntry, GridFileList), Strin
     }
     for &key in pkg.tiles.keys() {
         let t = GridTile::of_key(&frame, key).expect("on the grid");
-        let bytes = write_tile(pkg, &frame, key)?;
+        let bytes = write_tile_on(pkg, &frame, key, table.as_ref())?;
         tiles.push(tile_entry(t, &bytes)?);
         files.push((t.path(), bytes));
     }
-    Ok((zone_entry(pkg, &frame, blocks, tiles), files))
+    Ok((
+        zone_entry(pkg, &frame, blocks, tiles, format.block_km()),
+        files,
+    ))
+}
+
+/// The zone's [`super::keyed::PieceTable`] for keyed blocks (`None` for
+/// the older formats and a package without roads).
+pub fn piece_table(
+    pkg: &WorldPackage,
+    frame: &UtmFrame,
+    format: super::cut::BlockFormat,
+) -> Option<super::keyed::PieceTable> {
+    (format == super::cut::BlockFormat::V3Keyed)
+        .then(|| {
+            pkg.graph
+                .as_deref()
+                .map(|g| super::keyed::PieceTable::of(g, frame))
+        })
+        .flatten()
 }
 
 /// What [`grid_files_update`] gives: the zone's entry, the files cut
@@ -662,15 +764,17 @@ pub fn grid_files(pkg: &WorldPackage) -> Result<(ZoneEntry, GridFileList), Strin
 pub type GridUpdate = (ZoneEntry, GridFileList, Vec<String>);
 
 /// A new version of a zone built incrementally (spec 4.7.4 S-3d): the
-/// tiles in `tiles` and the blocks in `blocks` are cut from `pkg` (and any
-/// tile or block `prev` does not have); every other one keeps `prev`'s
-/// entry, whose file the caller copies unchanged. Tiles and blocks `pkg`
-/// no longer has are left out.
+/// tiles in `tiles` are cut from `pkg` (and any tile `prev` does not
+/// have); every other tile keeps `prev`'s entry, whose file the caller
+/// copies unchanged. Every graph block is cut (`OCWBLK03`, spec 4.7.5 E1:
+/// a block's bytes depend only on its own roads) and one whose bytes are
+/// the previous version's keeps its entry and file – so a road changed in
+/// one block changes that block alone. Tiles and blocks `pkg` no longer
+/// has are left out.
 pub fn grid_files_update(
     pkg: &WorldPackage,
     prev: &ZoneEntry,
     tiles: &BTreeSet<GridTile>,
-    blocks: &BTreeSet<GridBlock>,
 ) -> Result<GridUpdate, String> {
     let frame = super::cut::grid_frame(pkg)?;
     if prev.frame()? != frame
@@ -694,16 +798,17 @@ pub fn grid_files_update(
     // files themselves keep their bytes and hashes.
     let before_q11 = prev.tiles.iter().any(|t| t.stream.is_none());
     let parts = super::cut::cut_package(pkg)?;
+    let table = piece_table(pkg, &frame, super::cut::BlockFormat::V3Keyed);
     let (mut files, mut kept) = (Vec::new(), Vec::new());
     let (mut block_list, mut tile_list) = (Vec::new(), Vec::new());
     for part in &parts {
+        let bytes = write_block(part)?;
         match prev_blocks.get(part.block.name().as_str()) {
-            Some(e) if !blocks.contains(&part.block) && !before_q11 => {
+            Some(e) if e.sha256 == sha256(&bytes) && e.path == part.block.path() => {
                 block_list.push((*e).clone());
                 kept.push(e.path.clone());
             }
             _ => {
-                let bytes = write_block(part)?;
                 block_list.push(block_entry(part, &bytes));
                 files.push((part.block.path(), bytes));
             }
@@ -717,11 +822,15 @@ pub fn grid_files_update(
                 kept.push(e.path.clone());
             }
             _ => {
-                let bytes = write_tile(pkg, &frame, key)?;
+                let bytes = write_tile_on(pkg, &frame, key, table.as_ref())?;
                 tile_list.push(tile_entry(t, &bytes)?);
                 files.push((t.path(), bytes));
             }
         }
     }
-    Ok((zone_entry(pkg, &frame, block_list, tile_list), files, kept))
+    Ok((
+        zone_entry(pkg, &frame, block_list, tile_list, super::BLOCK_TILES),
+        files,
+        kept,
+    ))
 }

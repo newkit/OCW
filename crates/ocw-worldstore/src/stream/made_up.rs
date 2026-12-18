@@ -1,7 +1,7 @@
 //! A made-up grid world for tests (the GPX import's of this crate and the
 //! desktop's app test, spec 2.7 *GPX routes for hosted rides*): a thin
 //! strip of UTM 32N around Liechtenstein's latitude, 50 km east – west
-//! across four graph blocks, one long made-up road through it and a
+//! across seven 8 km graph blocks (`OCWBLK03`), one long made-up road through it and a
 //! made-up village. Not map data; never published.
 
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ use ocw_world::package::{Tile, TileKey};
 pub const TILES_X: i32 = 50;
 pub const TILES_Z: i32 = 2;
 /// Its frame: the strip's north-west corner (32N, E 526 km, N 5,224 km):
-/// blocks from E 512, 528, 544 and 560 km.
+/// blocks from E 520, 528, … 568 km.
 pub const FRAME: (f64, f64) = (526_000.0, 5_224_000.0);
 /// The road's line (package metres, z) and where it runs (x).
 pub const ROAD_Z: f64 = 1000.0;
@@ -150,4 +150,25 @@ pub fn write_grid(dir: &Path, version: &str, edge_m: f64, first_id: u64) -> (Pat
     let file = root.join(INDEX_FILE);
     std::fs::write(&file, index.to_json()).expect("index");
     (file, zone)
+}
+
+/// The package as its grid serves it, loaded whole (the keyed blocks
+/// joined, spec 4.7.5 E1: the edges cut at the 8 km lines, the routes on
+/// their pieces, the zone's road identity as the junctions' fingerprint).
+pub fn served(edge_m: f64, first_id: u64) -> WorldPackage {
+    let pkg = package(edge_m, first_id);
+    let (zone, files) = grid_files(&pkg).expect("grid files");
+    let files: BTreeMap<String, Vec<u8>> = files.into_iter().collect();
+    let blocks: Vec<Vec<u8>> = zone.blocks.iter().map(|b| files[&b.path].clone()).collect();
+    let a = ocw_world::grid::assemble::assemble(&zone, &blocks).expect("assembled");
+    let mut base = a.package.base().clone();
+    base.tiles = pkg.tiles;
+    base
+}
+
+/// The zone's whole road network as its grid serves it ([`served`]) –
+/// what a route matched on the grid resolves on.
+pub fn network(edge_m: f64, first_id: u64) -> ocw_world::RoadNetwork {
+    let base = served(edge_m, first_id);
+    ocw_world::RoadNetwork::new(base.graph.clone().expect("roads")).with_package_junctions(&base)
 }

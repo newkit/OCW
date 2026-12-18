@@ -138,6 +138,7 @@ fn the_junction_sections_keep_fitting_the_graph() {
             tiles: Default::default(),
         }),
         mini_roundabouts: None,
+        wire: None,
     }));
     seam_packages(&mut a, &mut b);
     let g = a.graph.as_deref().unwrap();

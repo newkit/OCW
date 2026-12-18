@@ -126,14 +126,14 @@ fn a_gpx_is_imported_previewed_kept_and_ridden_again_after_a_reload() {
         panic!("{:?}", phase(&app));
     };
     assert_eq!(p.name, "Ada's strip ride");
-    assert_eq!(p.blocks, (3, 4), "the western block is never fetched");
+    assert_eq!(p.blocks, (5, 7), "the western block is never fetched");
     assert!((p.length_m - 36_000.0).abs() < 600.0, "{}", p.length_m);
     assert!(p.trim_near_home);
     assert_eq!(p.track.len(), p.offroad.len());
     assert!(p.track.len() > 100);
     let text = ocw_client::menu::gpx_preview::text(&app.world().resource::<GpxPreviewMenu>().state);
     assert!(
-        text.iter().any(|l| l.contains("3 of 4 map blocks fetched")),
+        text.iter().any(|l| l.contains("5 of 7 map blocks fetched")),
         "{text:?}"
     );
     // The progress went through "fetching N of M map blocks" (the page's
@@ -145,7 +145,7 @@ fn a_gpx_is_imported_previewed_kept_and_ridden_again_after_a_reload() {
         .map(|(u, _)| u)
         .filter(|u| u.ends_with(".ocwblock"))
         .collect();
-    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(blocks.len(), 5, "{blocks:?}");
     // Trim off: imported again (the blocks now from the page's store).
     run(&mut app, "gpx.trim off");
     for _ in 0..3 {
@@ -194,8 +194,8 @@ fn a_gpx_is_imported_previewed_kept_and_ridden_again_after_a_reload() {
         panic!("{:?}", gpx.start());
     };
     assert_eq!(gpx.entries(&kept[0].world)[0].name, "Bea's strip ride");
-    let pkg = made_up::package(4000.0, 100);
-    let net = ocw_world::RoadNetwork::new(pkg.graph.clone().unwrap());
+    let pkg = made_up::served(4000.0, 100);
+    let net = made_up::network(4000.0, 100);
     let plan = crate::world::imported_plan(&net, &ride).unwrap();
     assert!((plan.length_m() - 36_000.0).abs() < 600.0);
     // The page's ride starts on it.
@@ -248,8 +248,7 @@ fn a_kept_route_is_matched_again_on_a_new_version_of_the_world() {
     assert_ne!(ride.route_text, old, "matched again");
     assert_eq!(store.get("ada-s-strip-ride").unwrap().version, V2);
     assert!(ride.route_text.contains("\nname Ada's strip ride\n"));
-    let pkg = made_up::package(2500.0, 700);
-    let net = ocw_world::RoadNetwork::new(pkg.graph.clone().unwrap());
+    let net = made_up::network(2500.0, 700);
     assert!(crate::world::imported_plan(&net, &ride).is_ok());
     // The old text does not fit the new roads (why it was matched again).
     let stale = ImportedRide {

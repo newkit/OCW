@@ -193,14 +193,16 @@ pub fn corridor_blocks(
     let frame = zone.frame()?;
     let xy: Vec<[f64; 2]> = points.iter().map(|p| frame.project(p.lat, p.lon)).collect();
     let mut names = BTreeSet::new();
+    // The zone's block size: 8 km (`OCWBLK03`) or 16 km (older grids).
+    let size = zone.block_km();
     let mut add = |p: [f64; 2]| {
         for dx in [-reach_m, 0.0, reach_m] {
             for dz in [-reach_m, 0.0, reach_m] {
-                names.insert(GridBlock::at(&frame, [p[0] + dx, p[1] + dz]).name());
+                names.insert(GridBlock::at_size(&frame, [p[0] + dx, p[1] + dz], size).name());
             }
         }
     };
-    // Every ~ reach along the track (blocks are 16 km: nothing slips by).
+    // Every ~ reach along the track (blocks are 8 or 16 km: nothing slips by).
     for w in xy.windows(2) {
         let len = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
         let k = (len / reach_m).ceil().max(1.0) as usize;
@@ -272,7 +274,7 @@ pub async fn import_on_zone<F: RangeFetch, S: ChunkStore>(
         .clone()
         .ok_or_else(|| format!("{}: the blocks have no road graph", zone.name))?;
     let net = ocw_world::RoadNetwork::new(graph)
-        .with_whole_numbering(Some(Arc::new(part.numbering().clone())));
+        .with_wire_numbering(Some(Arc::new(part.numbering().clone())));
     let fingerprint = net.fingerprint();
     let places = base
         .places

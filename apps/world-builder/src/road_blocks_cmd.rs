@@ -1,16 +1,23 @@
 //! The block-local roads pass (spec 4.7.5 E1): `world-builder roads
 //! --block-km 8` cuts the region's road graph at the 8 km block lines
-//! before the height solve, solves every block on its own with its border
-//! contracts (`ocw_worldgen::road_blocks`, `surface_solve`'s block-local
-//! solve), writes the contracts per block and checks the edge ids against
-//! the global index; `world-builder roads-compare` measures a block-local
-//! roads file against the whole-region reference and a block rebuilt later.
+//! before the height solve. With `--contracts DIR` (the default mode,
+//! `--block-mode auto`): a region none of whose blocks is in DIR yet is
+//! solved whole and its border contracts and block states (`.roads`:
+//! each block's roads with their signatures and solved heights) are
+//! written from that solution; a region built before is a rebuild – only
+//! its dirty blocks are solved, block-locally against the contracts, and
+//! the other blocks keep their stored heights (`ocw_worldgen::road_blocks`,
+//! `surface_solve`'s block-local solve). `--block-mode local` (or
+//! `--only-blocks`) solves every block (those named) on its own (E1 part
+//! 1). The edge ids are checked against the global index; `world-builder
+//! roads-compare` measures a block-local roads file against the
+//! whole-region reference and a block rebuilt later.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ocw_world::graph::RoadGraph;
-use ocw_worldgen::road_blocks::{self as rb, BlockKey, Cut, Lines, LocalInput};
+use ocw_worldgen::road_blocks::{self as rb, BlockKey, Cut, Lines, LocalInput, Mode};
 
 /// The options of the block-local pass (set once by `roads`).
 #[derive(Debug, Clone, Default)]
@@ -24,6 +31,14 @@ pub struct BlockLocal {
     pub only: Vec<String>,
     /// The pass's report as JSON.
     pub report: Option<PathBuf>,
+    /// Every block solved on its own (E1 part 1) instead of the first
+    /// build / rebuild rule.
+    pub local: bool,
+    /// A test hook (`--test-road-change WAY`): the reference profile of
+    /// this OSM way's edges lifted by a smooth bump of up to 0.5 m, as a
+    /// new DEM or a moved road would change it – a one-road rebuild
+    /// measured on real data without a second source.
+    pub test_change_way: Option<i64>,
 }
 
 static BLOCK_LOCAL: std::sync::OnceLock<BlockLocal> = std::sync::OnceLock::new();
@@ -74,7 +89,61 @@ pub fn cut(
             eprintln!("--contracts: {e}");
             std::process::exit(1);
         });
+        input.states = rb::StateBook::read_dir(dir, &lines).unwrap_or_else(|e| {
+            eprintln!("--contracts (block states): {e}");
+            std::process::exit(1);
+        });
     }
+    // The first build / rebuild rule needs the contracts' folder (where
+    // the block states are kept).
+    input.mode = if opt.local || !opt.only.is_empty() || opt.contracts.is_none() {
+        Mode::Local
+    } else {
+        Mode::Auto
+    };
+    if let Some(mut way) = opt.test_change_way {
+        if way == 0 {
+            // `0`: the longest road wholly inside one block, 300 m and
+            // more from its lines.
+            let inner = |p: [f64; 2]| {
+                let a = lines.abs(p);
+                a.iter().all(|&x| {
+                    let r = x.rem_euclid(lines.block_m);
+                    r.min(lines.block_m - r) > 300.0
+                })
+            };
+            way = g
+                .edges
+                .iter()
+                .filter(|e| {
+                    let b = lines.block_of(e.points[0]);
+                    e.points.iter().all(|&p| lines.block_of(p) == b && inner(p))
+                })
+                .max_by(|a, b| a.length_m().total_cmp(&b.length_m()).then(b.id.cmp(&a.id)))
+                .map_or(-1, |e| e.osm_way);
+            if let Some(e) = g.edges.iter().find(|e| e.osm_way == way) {
+                println!(
+                    "block-local: test hook: OSM way {way} picked ({:.0} m in block {})",
+                    e.length_m(),
+                    lines.name(lines.block_of(e.points[0]))
+                );
+            }
+        }
+        let mut n = 0;
+        for e in g.edges.iter_mut().filter(|e| e.osm_way == way) {
+            let len = e.profile.len().max(2) as f64 - 1.0;
+            for (i, h) in e.profile.iter_mut().enumerate() {
+                *h += 0.5 * (std::f64::consts::PI * i as f64 / len).sin();
+            }
+            n += 1;
+        }
+        println!("block-local: test hook: {n} edges of OSM way {way} lifted by up to 0.5 m");
+    }
+    input.sigs = g
+        .edges
+        .iter()
+        .map(|e| rb::edge_signature(&lines, e))
+        .collect();
     if !opt.only.is_empty() {
         let mut only = BTreeSet::new();
         for n in &opt.only {
@@ -94,7 +163,7 @@ pub fn cut(
         input.only = Some(only);
     }
     println!(
-        "block-local: {} of {edges} road edges cut at the 8 km block lines ({} cut vertices, {} → {} edges, {} → {} vertices); {} contracts of blocks built before",
+        "block-local: {} of {edges} road edges cut at the 8 km block lines ({} cut vertices, {} → {} edges, {} → {} vertices); {} contracts and {} block states of blocks built before; mode {}",
         cut.edges_cut(),
         cut.keys.len(),
         edges,
@@ -102,6 +171,11 @@ pub fn cut(
         vertices,
         g.vertices.len(),
         input.book.by_key.len(),
+        input.states.blocks.len(),
+        match input.mode {
+            Mode::Auto => "auto (first build: whole; else the dirty blocks)",
+            Mode::Local => "local (every block on its own)",
+        },
     );
     Some(Prepared { cut, input, t0 })
 }
@@ -114,6 +188,25 @@ pub fn finish(p: &Prepared, g: &mut RoadGraph, stats: &ocw_worldgen::surface_sol
         return;
     };
     println!("{}", r.summary());
+    match r.mode {
+        "fresh" => println!(
+            "block-local: a first build – the region solved whole ({} blocks), its {} border contracts set from that solution",
+            r.blocks,
+            r.book.by_key.len()
+        ),
+        "rebuild" => {
+            println!(
+                "block-local: a rebuild – {} dirty blocks solved, {} edges of the clean blocks kept their stored heights, {} blocks gone",
+                r.dirty.len(),
+                r.restored_edges,
+                r.gone.len()
+            );
+            for &(b, why) in &r.dirty {
+                println!("  dirty: {} ({why})", lines.name(b));
+            }
+        }
+        _ => {}
+    }
     for &(k, b) in r.relaxed.iter().take(20) {
         println!("  relaxed: contract {k:016x} in block {}", lines.name(b));
     }
@@ -137,13 +230,26 @@ pub fn finish(p: &Prepared, g: &mut RoadGraph, stats: &ocw_worldgen::surface_sol
         blocks_per.0,
         blocks_per.1
     );
+    let mut files_changed = (0, 0);
     if let Some(dir) = &opt.contracts {
-        match r.book.write_blocks(dir, &lines) {
-            Ok(n) => println!(
-                "contracts: {} of {n} blocks written to {}",
-                r.book.by_key.len(),
-                dir.display()
-            ),
+        // The contracts and block states of the blocks this run solved (a
+        // first build: all; a rebuild: the dirty ones) – every other file
+        // keeps its bytes.
+        let states = rb::StateBook::of_graph(g, &r.edge_blocks, &p.input.sigs, &r.written);
+        let written = r
+            .book
+            .write_only(dir, &lines, &r.written)
+            .and_then(|c| Ok((c, states.write_blocks(dir, &lines, &r.written)?)));
+        match written {
+            Ok((c, s)) => {
+                files_changed = (c, s);
+                println!(
+                    "contracts: {} set by the {} blocks of this run, {c} contract files and {s} block state files changed in {}",
+                    r.book.by_key.len(),
+                    r.written.len(),
+                    dir.display()
+                );
+            }
             Err(e) => {
                 eprintln!("{}: {e}", dir.display());
                 std::process::exit(1);
@@ -194,7 +300,14 @@ pub fn finish(p: &Prepared, g: &mut RoadGraph, stats: &ocw_worldgen::surface_sol
             "pass_seconds": p.t0.elapsed().as_secs_f64(),
             "ids_checked": ids.as_ref().map(|i| i.checked),
             "ids_resalted": ids.as_ref().map(|i| i.resalted.len()),
-            "solved_edges": if opt.only.is_empty() { serde_json::Value::Null } else { serde_json::json!(r.solved_edges) },
+            "solved_edges": if opt.only.is_empty() && r.mode != "rebuild" { serde_json::Value::Null } else { serde_json::json!(r.solved_edges) },
+            "mode": r.mode,
+            "dirty": r.dirty.iter().map(|&(b, why)| [lines.name(b), why.to_string()]).collect::<Vec<_>>(),
+            "gone": r.gone.iter().map(|&b| lines.name(b)).collect::<Vec<_>>(),
+            "restored_edges": r.restored_edges,
+            "written_blocks": r.written.iter().map(|&b| lines.name(b)).collect::<Vec<_>>(),
+            "contract_files_changed": files_changed.0,
+            "state_files_changed": files_changed.1,
         });
         if let Err(e) = std::fs::write(path, serde_json::to_string_pretty(&j).expect("json")) {
             eprintln!("{}: {e}", path.display());
