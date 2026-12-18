@@ -207,10 +207,12 @@ pub fn fog_visibility(view: &RideView, clouds: Option<&clouds::CloudState>) -> O
     Some(vis)
 }
 
-/// The wind (m/s, scene x / z) now.
-pub fn wind_vector(w: &WeatherView) -> Vec2 {
+/// The wind (m/s, scene x / z) now, in the drawn grid whose true north
+/// is `grid_north_deg` ([`crate::RideView::grid_north_deg`]).
+pub fn wind_vector(w: &WeatherView, grid_north_deg: f64) -> Vec2 {
     let v = w.state.wind_velocity(w.wind_mps);
-    Vec2::new(v[0], v[1])
+    let g = crate::sky::grid_rotation(grid_north_deg) * Vec3::new(v[0], 0.0, v[1]);
+    Vec2::new(g.x, g.z)
 }
 
 pub struct WeatherPlugin;
@@ -278,7 +280,7 @@ pub fn sync_surfaces(
     // the shader's clock).
     if let Some(mut trees) = trees {
         let dir = w.map_or(Vec2::X, |w| {
-            let v = wind_vector(w);
+            let v = wind_vector(w, view.as_ref().map_or(0.0, |v| v.grid_north_deg));
             if v.length() > 1e-3 {
                 v.normalize()
             } else {
