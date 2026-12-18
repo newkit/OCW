@@ -288,7 +288,7 @@ class NightlyTest(unittest.TestCase):
         self.assertEqual(mc.nightly_plan(True, ["marge", "leela"]),
                          {"macos": ["lint", "wasm"], "marge": ["tests-a", "tests-b", "voice"]})
         self.assertEqual(mc.nightly_plan(False, ["leela", "marge"]),
-                         {"leela": ["lint", "tests-a", "tests-b", "wasm", "voice"]})
+                         {"leela": ["tests-a", "tests-b", "lint", "wasm", "voice"]})
 
     def test_the_script_tests_of_make_test_unit_run_in_every_check(self):
         mk = (mc.ROOT / "Makefile").read_text()
