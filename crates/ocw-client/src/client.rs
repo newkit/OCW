@@ -445,6 +445,10 @@ pub struct ClientCore {
     /// Spec 6.2.1 N6 – N11 (compact snapshots, redundant samples, the
     /// input ack and replay, the own visual offset, late junction choices).
     sync: sync::NetSync,
+    /// A world of several UTM zones (spec 4.7.5 W1, E3): each point turned
+    /// into latitude / longitude by the zone it lies in
+    /// ([`ClientCore::geo_frames`]); `None`: the projection alone.
+    zone_frames: Option<ocw_world::ride_frame::ZoneFrames>,
 }
 
 /// Steering mode before the menu opened (spec §3.2.1), restored on closing.
@@ -574,6 +578,7 @@ impl ClientCore {
             landing_world: Default::default(),
             landing_ticks: Default::default(),
             sync: Default::default(),
+            zone_frames: None,
             route,
         }
     }
@@ -781,6 +786,26 @@ impl ClientCore {
     /// longitude (spec 2.8, 4.7.3 KP).
     pub fn geo_projection(&self) -> Option<ocw_world::geo::Projection> {
         self.route.geo_projection()
+    }
+
+    /// The zones of a world across a UTM zone seam (spec 4.7.5 W1, E3):
+    /// the GPS line, the FIT track and the sun's place turn each point into
+    /// latitude / longitude by the zone it lies in – 100 km into the next
+    /// zone the start zone's projection alone is about 55 m off. Kept only
+    /// when the world has more than one zone.
+    pub fn with_zone_frames(mut self, frames: ocw_world::ride_frame::ZoneFrames) -> Self {
+        self.zone_frames = frames.crosses_zones().then_some(frames);
+        self
+    }
+
+    /// How the local metres lie on the globe: the zones of a world across
+    /// a seam ([`Self::with_zone_frames`]), else the projection alone;
+    /// `None` without one (built-in test routes).
+    pub fn geo_frames(&self) -> Option<ocw_world::ride_frame::ZoneFrames> {
+        self.zone_frames.clone().or_else(|| {
+            self.geo_projection()
+                .map(ocw_world::ride_frame::ZoneFrames::single)
+        })
     }
 
     /// The same client with the geographic origin of its local metres

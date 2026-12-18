@@ -651,7 +651,9 @@ mod tests {
         for i in 0..30 {
             r.observe(
                 &route,
-                Some(ocw_world::geo::LocalProjection::new(28.4, -16.5).into()),
+                Some(&ocw_world::ride_frame::ZoneFrames::single(
+                    ocw_world::geo::LocalProjection::new(28.4, -16.5).into(),
+                )),
                 Sample {
                     game_s: i as f64,
                     distance: i as f64 * 8.0,

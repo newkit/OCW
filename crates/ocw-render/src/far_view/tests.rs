@@ -438,7 +438,7 @@ fn the_pyramid_draws_beside_a_local_package_and_instead_of_a_grid_one() {
     assert_eq!(fv.replaced(&set), vec![false]);
     // Its cells: dropped where the local package has tiles.
     let t = build_tile(l1_of_package(&pkg, z32())[0], &[&src]);
-    let to_home = ToHome::new(set.home().projection);
+    let to_home = ToHome::new(set.projection());
     let member = &set.members()[0];
     let pk = member.package().unwrap().clone();
     let drop = |p: [f64; 2]| pk.tiles.contains_key(&TileKey::containing(p, 1000.0));

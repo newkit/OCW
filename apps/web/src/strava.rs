@@ -302,7 +302,7 @@ fn observe(time: Res<Time>, session: Option<Res<Session>>, mut s: ResMut<WebStra
     let now = time.elapsed_secs_f64();
     s.rec.observe(
         c.track(),
-        c.geo_projection(),
+        c.geo_frames().as_ref(),
         ocw_client::recording::sample(c, now),
         unix_now(),
     );

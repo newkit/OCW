@@ -555,6 +555,74 @@ impl RidePath {
         }
     }
 
+    /// The same path on `net`, the same network's graph moved by a rigid
+    /// `frame` (the ride frame's rebase at a zone seam, spec 4.7.5 W1):
+    /// the 3D cache of every step (its raw line, rounded corner and ridden
+    /// points) and of its off-road parts moved, every distance, edge index
+    /// and step kept – the rider rides on at the same path distance.
+    pub fn mapped(&self, net: Arc<RoadNetwork>, frame: &crate::world_set::Frame) -> Self {
+        debug_assert_eq!(net.graph().edges.len(), self.net.graph().edges.len());
+        let old = self.net.clone();
+        // An edge's end stays its end: its length on the moved network may
+        // differ in the last bit, and `end_vertex` compares with it.
+        let snap = |seg: &mut Segment| {
+            if let Segment::Edge { edge, from_m, to_m } = seg {
+                let (a, b) = (old.geometry(*edge).length(), net.geometry(*edge).length());
+                for m in [from_m, to_m] {
+                    if *m >= a {
+                        *m = b;
+                    }
+                }
+            }
+        };
+        let mut out = Self {
+            net: net.clone(),
+            ..self.clone()
+        };
+        for s in &mut out.steps {
+            snap(&mut s.seg);
+        }
+        let map = |v: &mut Vec<[f64; 3]>| {
+            for p in v.iter_mut() {
+                *p = frame.apply3(*p);
+            }
+        };
+        for s in &mut out.steps {
+            map(&mut s.fillet);
+            map(&mut s.raw);
+            map(&mut s.points);
+        }
+        let map_parts = |t: &Arc<Vec<TrackPart>>| -> Arc<Vec<TrackPart>> {
+            Arc::new(
+                t.iter()
+                    .map(|part| {
+                        let mut part = part.clone();
+                        for p in &mut part.points {
+                            *p = frame.apply3(*p);
+                        }
+                        part
+                    })
+                    .collect(),
+            )
+        };
+        out.tracks = self.tracks.as_ref().map(map_parts);
+        // The route's off-road parts too: the steps appended later come
+        // from them (and the edges' from the moved network).
+        if let Some(plan) = &self.plan {
+            let mut plan = RoutePlan::clone(plan);
+            for seg in &mut plan.steps {
+                snap(seg);
+            }
+            plan.tracks = match (&self.tracks, &out.tracks) {
+                (Some(old), Some(new)) if Arc::ptr_eq(old, &plan.tracks) => new.clone(),
+                _ => map_parts(&plan.tracks),
+            };
+            out.plan = Some(Arc::new(plan));
+        }
+        out.route = self.route.mapped(frame, None);
+        out
+    }
+
     /// Index of the oldest step kept.
     pub fn first_index(&self) -> u64 {
         self.first_index
