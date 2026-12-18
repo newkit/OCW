@@ -65,7 +65,7 @@ TEST_RIDES = [
 ]
 
 # The public server (spec 11.5 *Join info*; since 11.6 Q1 (b) the deploy
-# server, its HTTPS on port 44433): the page
+# server, its HTTPS on port 443): the page
 # fetches its join info at runtime (the WebTransport URL and the
 # certificate hashes change at renewals and restarts) and joins with
 # ?together=1; voice goes to its voice server over wss://. `world` is the
@@ -73,17 +73,17 @@ TEST_RIDES = [
 # start page's ride needs it among the preview's worlds (the same package
 # file, or the road graphs differ).
 PUBLIC_SERVER = {
-    "join": "https://ocw.newk.it:44433/join.json",
-    "voice": "wss://ocw.newk.it:44433",
+    "join": "https://ocw.newk.it/join.json",
+    "voice": "wss://ocw.newk.it",
     # The accounts service (spec 9.2 H3): the page signs in there (Settings
     # -> Account; ocw_client::public::PUBLIC_ACCOUNT_SERVER, a test keeps the
     # two equal), its client ocw-web allowing this page as the redirect.
-    "signin": "https://ocw.newk.it:44433/id",
+    "signin": "https://ocw.newk.it/id",
     "world": "europe/spain/tenerife",
     # The brand font for the headings (spec 3.2.7 *Brand font*): served by
     # the public server with CORS for the preview's origin, never copied
     # into the site; the page keeps Oswald when it cannot fetch it.
-    "font": "https://ocw.newk.it:44433/fonts/gobold-uplow.otf",
+    "font": "https://ocw.newk.it/fonts/gobold-uplow.otf",
 }
 
 BUILD_FILES = ("index.html", "ocw_web.js", "ocw_web_bg.wasm", "ocw_web_webgl2.js",
@@ -473,7 +473,7 @@ server at <code>ocw.newk.it</code> (a server run by the project). Everyone on it
 ride with, your rider and where you ride; the server gets your power, cadence and steering to run the
 ride; its log notes when a rider joins and leaves, with the name and IP address. While you ride
 there, the name you ride with is also shown to anyone on the server's public status page
-(<a href="https://ocw.newk.it:44433/status">ocw.newk.it/status</a>), with how long and how far you have ridden this
+(<a href="https://ocw.newk.it/status">ocw.newk.it/status</a>), with how long and how far you have ridden this
 time – never your IP address or where you ride. Your voice is off when a ride starts; when you turn it on (M), it
 goes through the voice server to the riders who hear you, and is not recorded.</li>
 <li><b>Your settings</b> (graphics, audio, controls, the trainer's mode, remembered Bluetooth devices) are kept
@@ -485,7 +485,7 @@ their data stays in the page.</li>
 <li><b>Rides</b> are not uploaded anywhere; screenshots, videos and FIT files are downloads to your computer.</li>
 <li><b>Hosting:</b> the app is served by OCW's own server at <code>ocw.newk.it/ride/</code>, whose access
 log keeps visitors' addresses shortened (the last part of an IPv4 address dropped); its privacy page:
-<a href="https://ocw.newk.it:44433/privacy">ocw.newk.it/privacy</a>. The same site is mirrored on GitHub Pages
+<a href="https://ocw.newk.it/privacy">ocw.newk.it/privacy</a>. The same site is mirrored on GitHub Pages
 (<code>newkit.github.io/OCW/</code>), which logs visitors' IP addresses for security
 (<a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>).</li>
 <li><b>Signing in</b> (Settings → Account) is optional and goes to OCW's account server at

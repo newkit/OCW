@@ -22,7 +22,7 @@ Exits 0 when it joined, rode, connected to voice and saw others there.
 
 rides together as the public preview does (spec 11.5 *Join info*): the
 site's own config.json names the server's join info (web-preview-site.py
-PUBLIC_SERVER: the deploy server's https://ocw.newk.it:44433/join.json since
+PUBLIC_SERVER: the deploy server's https://ocw.newk.it/join.json since
 spec 11.6 Q1 (b)), the page opens with ?together=1 only and fetches the
 server's WebTransport URL, certificate hashes and world itself. A
 config.json without a `server` key takes the page's built-in public server

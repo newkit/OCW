@@ -9,7 +9,7 @@
 //!
 //! The backend comes from `--account-server URL`, `OCW_ACCOUNT_SERVER` or
 //! the setting `account.server` – by default the public accounts server on
-//! the deploy server, `https://ocw.newk.it:44433/id` (spec 9.2 H3,
+//! the deploy server, `https://ocw.newk.it/id` (spec 9.2 H3,
 //! [`ocw_client::public::PUBLIC_ACCOUNT_SERVER`]); `off` turns sign-in off
 //! and everyone rides anonymously (Phase 10 Q5), as without one.
 //!
@@ -594,6 +594,11 @@ mod tests {
             "asked for by name"
         );
         assert!(choose_issuer(&[Some("ftp://x".into())], None, true).is_err());
+        // An old saved setting or `--account-server` names the old port.
+        assert_eq!(
+            choose_issuer(&[None], Some("https://ocw.newk.it:44433/id"), true).unwrap(),
+            Some(ocw_client::public::PUBLIC_ACCOUNT_SERVER.to_owned())
+        );
     }
 
     #[test]

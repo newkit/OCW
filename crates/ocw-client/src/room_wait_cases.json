@@ -375,7 +375,7 @@
     },
     {
       "in": {
-        "body": "{\"webtransport\":\"https://ocw.example:44433\"}",
+        "body": "{\"webtransport\":\"https://ocw.example\"}",
         "client_now": 1797440400000,
         "jitter": 0.25,
         "received": 1797440399900,

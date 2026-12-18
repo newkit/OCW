@@ -1084,7 +1084,7 @@
     // config.json) takes the built-in public server – the deploy server
     // (spec 11.6 Q1), ocw_client::public::PUBLIC_JOIN_INFO (a test keeps the two
     // equal); `"server": ""` means none.
-    const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it:44433/join.json";
+    const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it/join.json";
     const joinInfo = config.server === undefined || config.server === null ? OCW_PUBLIC_JOIN_INFO
       : typeof config.server === "string" && /^https:\/\/[^ ]+\.json$/.test(config.server) ? config.server : "";
     // A sign-in coming back (?code=…&state=…): the ride's options are the

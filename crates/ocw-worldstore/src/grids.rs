@@ -298,7 +298,7 @@ mod file {
 mod tests {
     use super::*;
 
-    const SITE: &str = "https://files.invalid:44433/worlds/grid";
+    const SITE: &str = "https://files.invalid/worlds/grid";
 
     fn opened(version: &str, routes: &[&str]) -> GridWorld {
         GridWorld::opened(

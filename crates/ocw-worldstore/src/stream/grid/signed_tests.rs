@@ -329,10 +329,10 @@ fn grid_sources() {
 /// folder that is no grid's, unsigned indexes, packages or bad names.
 #[test]
 fn the_sessions_version_of_a_hosted_grid() {
-    let latest = "https://h.invalid:44433/worlds/grid/latest";
+    let latest = "https://h.invalid/worlds/grid/latest";
     assert_eq!(
         version_spec(latest, "2026.12.05").as_deref(),
-        Some("https://h.invalid:44433/worlds/grid/2026.12.05/root.json")
+        Some("https://h.invalid/worlds/grid/2026.12.05/root.json")
     );
     assert_eq!(
         version_spec(

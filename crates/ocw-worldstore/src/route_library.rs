@@ -51,7 +51,7 @@ pub const ROUTES_FILE: &str = "routes.json";
 pub const ROUTE_FILE: &str = "route.gpx";
 /// The files site's route library (`OCW_ROUTE_LIBRARY` overrides it in the
 /// desktop app; empty or `off`: none).
-pub const DEFAULT_ROUTES_URL: &str = "https://ocw-files.newk.it:44433/routes/routes.json";
+pub const DEFAULT_ROUTES_URL: &str = "https://ocw-files.newk.it/routes/routes.json";
 
 /// A route of the library.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -686,8 +686,8 @@ pub(crate) mod tests {
         );
         assert_eq!(l.index.min_reader, 1);
         assert_eq!(
-            r.url("https://h.invalid:44433/routes/routes.json"),
-            "https://h.invalid:44433/routes/valley/cy-sprint/3/route.gpx"
+            r.url("https://h.invalid/routes/routes.json"),
+            "https://h.invalid/routes/valley/cy-sprint/3/route.gpx"
         );
     }
 

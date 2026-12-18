@@ -861,7 +861,7 @@ mod tests {
         // The selected server's files host streams with no
         // `worlds.extra_hosts` entry (spec 4.7.4); the same host with the
         // production server selected falls back to the download.
-        let on_test_host = "https://ocw-test.newk.it:44433/worlds/test/valley/4/manifest.json";
+        let on_test_host = "https://ocw-test.newk.it/worlds/test/valley/4/manifest.json";
         let testing = JoinWorld {
             server: public::Server::Testing,
             ..streaming.clone()
