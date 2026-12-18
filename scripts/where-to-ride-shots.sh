@@ -2,7 +2,7 @@
 # Pictures of World -> Where to ride (spec 4.7.5 E6 part 1) on a Linux build
 # machine: a served grid version is linked (hard links, nothing of it
 # changes) into a scratch site with its name index (`world-builder
-# grid-names`, an unsigned root: a local test site), served on loopback,
+# grid-names`, the root signed with the preview test key when it is here), served on loopback,
 # and the desktop app – fresh config / data / cache dirs, a made-up rider,
 # the virtual trainer, no sound – shows the page's search, featured and
 # recent places, rides from a featured place (the streamed world opened at
@@ -38,8 +38,13 @@ rm -rf "$S/site/grid/$V/names"
 tdir=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 cargo build -q --release -p world-builder -p ocw-desktop
 export OCW_APP=$tdir/release/ocw-desktop
+# Signed with the preview test key (a made-up root the apps trust, as the
+# live test grid) when it is here, so the ride from a place opens it.
+KEY=${OCW_PREVIEW_SIGNING_KEY:-$HOME/.config/ocw/preview-keys/web-preview-2026.key}
+SIGN=()
+[ -f "$KEY" ] && SIGN=(--key "$KEY")
 scripts/capped.sh --max 12G --name where-to-ride -- \
-  "$tdir/release/world-builder" grid-names "$S/site/grid/$V" >"$OUT/grid-names.log" 2>&1
+  "$tdir/release/world-builder" grid-names "$S/site/grid/$V" "${SIGN[@]}" >"$OUT/grid-names.log" 2>&1
 "$tdir/release/world-builder" serve "$S/site" --bind "127.0.0.1:$PORT" >"$T/serve.log" 2>&1 &
 SERVE=$!
 trap 'kill $SERVE 2>/dev/null || true' EXIT
@@ -79,8 +84,6 @@ shot() {
   grep -E "place|world list|name files|zone|opened|start" "$OUT/$name.log" | head -12 || true
 }
 rc=0
-# The scratch site's root is unsigned (a local test site): the ride from
-# a place opens it with the unsigned switch.
 base=(--world "$RIDE" --free-ride --allow-unsigned)
 shot where-search 16 ada "${base[@]}" --cmd "menu worlds" --at "10=place.search Baden" --at "14=place.list"
 shot where-featured 14 bea "${base[@]}" --cmd "menu places-featured" --at "12=place.list"
