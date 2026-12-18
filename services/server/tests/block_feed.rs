@@ -261,3 +261,200 @@ fn the_server_holds_the_blocks_near_its_riders() {
         assert_eq!(a.id, b.id, "the same road in every slot");
     }
 }
+
+/// Spec 4.7.5 E2 part 2: the server knows the start place before the load
+/// (`--start`, a globe pick, a room's `start {lat, lon}`) and reads only
+/// the graph blocks within 4 km of it – here the first of five – and the
+/// ride starts on the road nearest it; a rider (the bot) who rides on
+/// toward the next block gets it read off the game loop, and both ride
+/// on. The same by latitude and longitude.
+#[test]
+fn the_server_opens_only_the_blocks_around_its_start() {
+    use ocw_server::worlds::{StartPlace, load_course_from};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = write_grid(tmp.path());
+    let spec = root.to_str().unwrap();
+    let (course, _, origin) = load_course_from(
+        spec,
+        CourseRoute::Free,
+        &opts(tmp.path()),
+        false,
+        7,
+        true,
+        Some(StartPlace::Local(1000.0, 500.0)),
+    )
+    .unwrap();
+    let Course::FreeRide { net, start } = &course else {
+        panic!("a free ride");
+    };
+    let p = net.geometry(start.edge).point_at(start.offset_m);
+    assert!((p[0] - 1000.0).abs() < 1.0, "starts at --start: {p:?}");
+    let feed = net.tile_feed().expect("lean").clone();
+    assert_eq!(
+        feed.resident_blocks()
+            .iter()
+            .map(east_km)
+            .collect::<Vec<_>>(),
+        vec![768],
+        "only the start's block read"
+    );
+    assert!(net.wire_numbering().is_some(), "named as the zone's graph");
+    let world_id = ocw_protocol::world_id(net);
+    // By latitude and longitude: the same blocks, the same start.
+    let (lat, lon) = origin.unproject([1000.0, 500.0]);
+    let (by_ll, _, _) = load_course_from(
+        spec,
+        CourseRoute::Free,
+        &opts(tmp.path()),
+        false,
+        7,
+        true,
+        Some(StartPlace::LatLon(lat, lon)),
+    )
+    .unwrap();
+    let Course::FreeRide { net: n2, start: s2 } = &by_ll else {
+        panic!("a free ride");
+    };
+    assert_eq!(n2.tile_feed().unwrap().resident_blocks().len(), 1);
+    assert_eq!((s2.edge, s2.forward), (start.edge, start.forward));
+    assert!((s2.offset_m - start.offset_m).abs() < 0.5);
+    // The whole zone's graph names the same world (fingerprint): a client
+    // that loaded more blocks rides with this server.
+    let (whole, _, _) =
+        load_course_as(spec, CourseRoute::Free, &opts(tmp.path()), false, 7, false).unwrap();
+    assert_eq!(
+        ocw_protocol::world_id(&net_of(&whole)).graph_hash,
+        world_id.graph_hash
+    );
+    // Riding: the bot 2 km from the next block's line brings it.
+    let mut s = GameServer::new(
+        course,
+        ServerConfig {
+            bots: 1,
+            geo_projection: Some(origin),
+            ..Default::default()
+        },
+    );
+    let conn = s.connect();
+    let hello = encode(&client_message(C::Hello(v1::Hello {
+        protocol_version: ocw_protocol::PROTOCOL_VERSION,
+        display_name: "Bea Climber".into(),
+        profile: Some(ocw_core::RiderProfile::default().into()),
+        ..Default::default()
+    })));
+    let _ = s.handle(conn, &hello);
+    let bot = s.session().bots()[0];
+    assert!(s.session_mut_for_tests().teleport_to(bot, 6000.0, 500.0));
+    let mut came = false;
+    for tick in 0..(50 * 20) {
+        let sample = encode(&client_message(C::Sample(v1::SensorSample {
+            seq: tick + 1,
+            power_w: Some(150.0),
+            cadence_rpm: Some(80.0),
+            ..Default::default()
+        })));
+        let _ = s.handle(conn, &sample);
+        let _ = s.tick();
+        if feed.resident_blocks().iter().any(|b| b.e_km == 776) {
+            came = true;
+            break;
+        }
+    }
+    assert!(came, "block 776 read: {}", feed.status_line().unwrap());
+    let _ = s.tick();
+    let net1 = s.session().network().unwrap().clone();
+    assert!(
+        net1.nearest_open([9000.0, 500.0])
+            .is_some_and(|(e, a)| (net1.geometry(e).point_at(a)[0] - 9000.0).abs() < 5.0),
+        "the next block's road is ridden on"
+    );
+    for p in s.session().places() {
+        assert!((p[1] - 500.0).abs() < 10.0, "on the road: {p:?}");
+    }
+}
+
+/// Spec 4.7.5 E2 part 2: a rider who rides out of the room's bound gets a
+/// `RoomBoundNotice` (outside, with the line) – once – and one more when
+/// back in; the other rider gets none.
+#[test]
+fn a_rider_out_of_the_rooms_bound_is_told() {
+    use ocw_protocol::decode_server;
+    use ocw_protocol::v1::server_message::Msg as S;
+    use ocw_server::worlds::{StartPlace, load_course_from};
+    use ocw_world::grid::feed::{RoomBound, TOO_FAR_TEXT};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = write_grid(tmp.path());
+    let (course, _, origin) = load_course_from(
+        root.to_str().unwrap(),
+        CourseRoute::Free,
+        &opts(tmp.path()),
+        false,
+        7,
+        true,
+        Some(StartPlace::Local(1000.0, 500.0)),
+    )
+    .unwrap();
+    net_of(&course)
+        .tile_feed()
+        .unwrap()
+        .set_room_bound(RoomBound::Radius {
+            centre: [1000.0, 500.0],
+            radius_m: 3000.0,
+        });
+    let mut s = GameServer::new(
+        course,
+        ServerConfig {
+            bots: 0,
+            geo_projection: Some(origin),
+            ..Default::default()
+        },
+    );
+    let hello = |name: &str| {
+        encode(&client_message(C::Hello(v1::Hello {
+            protocol_version: ocw_protocol::PROTOCOL_VERSION,
+            display_name: name.into(),
+            profile: Some(ocw_core::RiderProfile::default().into()),
+            ..Default::default()
+        })))
+    };
+    let ada = s.connect();
+    let ada_id = s
+        .handle(ada, &hello("Ada Rider"))
+        .iter()
+        .find_map(|b| match decode_server(b) {
+            Ok(S::Welcome(w)) => Some(ocw_core::RiderId(w.rider_id)),
+            _ => None,
+        })
+        .expect("welcomed");
+    let bea = s.connect();
+    let _ = s.handle(bea, &hello("Bea Climber"));
+    let notices = |s: &mut GameServer| -> Vec<(ocw_server::ConnectionId, v1::RoomBoundNotice)> {
+        s.take_directed()
+            .into_iter()
+            .filter_map(|(c, b)| match decode_server(&b) {
+                Ok(S::RoomBound(n)) => Some((c, n)),
+                _ => None,
+            })
+            .collect()
+    };
+    let run = |s: &mut GameServer, secs: u32| {
+        let mut out = Vec::new();
+        for _ in 0..(50 * secs) {
+            let _ = s.tick();
+            out.extend(notices(s));
+        }
+        out
+    };
+    assert!(run(&mut s, 2).is_empty(), "both within the bound");
+    assert!(s.session_mut_for_tests().teleport_to(ada_id, 6500.0, 500.0));
+    let got = run(&mut s, 3);
+    assert_eq!(got.len(), 1, "once: {got:?}");
+    assert_eq!(got[0].0, ada);
+    assert!(got[0].1.outside);
+    assert_eq!(got[0].1.text, TOO_FAR_TEXT);
+    assert!(got[0].1.beyond_m > 2000.0, "{:?}", got[0].1);
+    assert!(s.session_mut_for_tests().teleport_to(ada_id, 1200.0, 500.0));
+    let got = run(&mut s, 2);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(!got[0].1.outside);
+}

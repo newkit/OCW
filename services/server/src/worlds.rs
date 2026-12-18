@@ -166,6 +166,55 @@ pub fn load_course_as(
     seed: u64,
     lean: bool,
 ) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
+    load_course_from(spec, route, opts, neighbours, seed, lean, None)
+}
+
+/// Where a ride starts, known before its world is loaded (spec 4.7.5 E2
+/// part 2): `--start X,Z` and a globe pick in the world's metres, a room's
+/// `start` by latitude and longitude.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StartPlace {
+    Local(f64, f64),
+    LatLon(f64, f64),
+}
+
+impl StartPlace {
+    /// The place in the world's metres (`projection`: the world's).
+    pub fn local(&self, projection: &ocw_world::geo::Projection) -> (f64, f64) {
+        match *self {
+            Self::Local(x, z) => (x, z),
+            Self::LatLon(lat, lon) => {
+                let p = projection.project(lat, lon);
+                (p[0], p[1])
+            }
+        }
+    }
+
+    fn lean_at(&self) -> ocw_worldstore::stream::grid::LeanAt {
+        use ocw_worldstore::stream::grid::LeanAt;
+        match *self {
+            Self::Local(x, z) => LeanAt::Local([x, z]),
+            Self::LatLon(lat, lon) => LeanAt::LatLon(lat, lon),
+        }
+    }
+}
+
+/// [`load_course_as`] with the free ride's start place `start`: a grid
+/// zone loaded lean opens only the graph blocks around it (spec 4.7.5 E2
+/// part 2) and the ride starts on the road nearest it ([`with_start`]). A
+/// route ride starts at its route's start: its zone is opened whole first
+/// (the route's roads are found by id in the whole graph until route text
+/// v2 names their blocks), then the blocks no rider needs are dropped.
+pub fn load_course_from(
+    spec: &str,
+    route: CourseRoute<'_>,
+    opts: &LoadOptions,
+    neighbours: bool,
+    seed: u64,
+    lean: bool,
+    start: Option<StartPlace>,
+) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
+    let start = start.filter(|_| matches!(route, CourseRoute::Free));
     // A sent edge list's form first (nothing is loaded for a bad one).
     let sent = match route {
         CourseRoute::Edges(e) => Some((ocw_protocol::route_edges_from_wire(e)?, e)),
@@ -201,10 +250,18 @@ pub fn load_course_as(
     // ride. A world package is loaded whole.
     let (world, lean) = match lean_grid_spec(spec, lean) {
         Some(g) => {
-            let (w, l) = ocw_worldstore::stream::lean::open_lean_grid(&g, opts).map_err(fail)?;
+            let at = start.map(|s| s.lean_at());
+            let (w, l) =
+                ocw_worldstore::stream::lean::open_lean_grid_at(&g, opts, at).map_err(fail)?;
             tracing::info!(
                 tiles = l.tile_count(),
-                "grid zone loaded lean: tiles read around the riders (spec 4.7.4)"
+                blocks = l.blocks().len(),
+                "grid zone loaded lean: tiles read around the riders (spec 4.7.4){}",
+                if l.wire_numbering().is_some() {
+                    ", only the graph blocks around the start (spec 4.7.5 E2)"
+                } else {
+                    ""
+                }
             );
             (w, Some(l))
         }
@@ -246,6 +303,10 @@ pub fn load_course_as(
     let origin = pkg.projection();
     let sent = sent.as_ref().map(|(r, _)| r);
     let course = course_on(pkg, net, route, sent, &change.name, seed)?;
+    let course = match start {
+        Some(s) => with_start(course, s.local(&origin))?,
+        None => course,
+    };
     bind_room(&course);
     prime_tiles(&course);
     Ok((course, change, origin))
@@ -339,7 +400,7 @@ fn lean_network(
     // 4.7.5 E2).
     lean.keep_blocks_if_ridden_on(&graph);
     let feed: Arc<dyn ocw_world::network::TileFeed> = lean.clone();
-    lean.with_base(|base| {
+    let net = lean.with_base(|base| {
         RoadNetwork::new(graph)
             .with_package_name(name)
             // The stored junction surfaces (spec 4.8.10 W2), as drawn.
@@ -350,8 +411,14 @@ fn lean_network(
             .with_ground(Some(p.ground))
             .with_woods(p.woods)
             .with_traffic_of(base)
-    })
-    .with_tile_feed(Some(feed))
+    });
+    // Opened around its start (spec 4.7.5 E2 part 2): a part of the
+    // zone's graph, named on the wire as the zone's.
+    let net = match lean.wire_numbering() {
+        Some(w) => net.with_wire_numbering(Some(w)),
+        None => net,
+    };
+    net.with_tile_feed(Some(feed))
 }
 
 /// The network of a world loaded whole (a package, or a grid zone with

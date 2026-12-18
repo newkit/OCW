@@ -991,7 +991,24 @@ message ServerMessage {
     // clients that asked for compact snapshots, once per change, for
     // every rider to a joining client, and when a rider leaves.
     RiderInfo rider_info = 18;
+    // The rider rode out of the room's bound, or back in (spec 4.7.5 E2
+    // part 2, W5 (c)): to this rider only, once per change.
+    RoomBoundNotice room_bound = 19;
   }
+}
+
+// A rider out of the room's bound (spec 4.7.5 W5 (c)): a free-ride room's
+// riders stay within 150 km of its start, a route room's within its
+// route's corridor; beyond it the server reads no road blocks, so the
+// roads end ahead (a U-turn). Sent reliably to that rider when it rides
+// out (outside) and when it is back in (outside false: the notice goes).
+message RoomBoundNotice {
+  bool outside = 1;
+  // How far beyond the bound the rider is (m).
+  double beyond_m = 2;
+  // The line the apps show: "Too far from this room's riders – start a
+  // ride of your own".
+  string text = 3;
 }
 
 // What rarely changes about a rider (spec 6.2.1 T1), out of the 10 Hz

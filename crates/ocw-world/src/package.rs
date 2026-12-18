@@ -2403,7 +2403,125 @@ impl WorldPackage {
     }
 }
 
+/// What [`StreamedPackage::drop_block_extras`] took out of a base.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExtrasDropped {
+    pub places: usize,
+    pub landmarks: usize,
+    pub tunnels: usize,
+    pub layers: usize,
+}
+
+/// Whether `p` lies in one of the boxes (lo inclusive, hi exclusive: a
+/// point on a block line belongs to one block).
+fn in_rects(p: [f32; 2], rects: &[([f64; 2], [f64; 2])]) -> bool {
+    let p = [f64::from(p[0]), f64::from(p[1])];
+    rects
+        .iter()
+        .any(|(lo, hi)| p[0] >= lo[0] && p[0] < hi[0] && p[1] >= lo[1] && p[1] < hi[1])
+}
+
 impl StreamedPackage {
+    /// Takes the small parts of dropped graph blocks out of the base (spec
+    /// 4.7.5 E2 part 2: what a lean ride holds of the blocks behind it):
+    /// the places and landmarks that lie in a dropped block's box `gone`
+    /// and in none of the boxes `held` of the blocks still loaded, and the
+    /// tunnel sections and road layers of edge ids no live road of `graph`
+    /// carries. Only what is found again by position or by edge id is
+    /// taken – the parts that belong to one block alone; the rest (region,
+    /// time zone, look, the junction rules) stays.
+    pub fn drop_block_extras(
+        &mut self,
+        gone: &[([f64; 2], [f64; 2])],
+        held: &[([f64; 2], [f64; 2])],
+        graph: &RoadGraph,
+    ) -> ExtrasDropped {
+        let mut out = ExtrasDropped::default();
+        let off = |p: [f32; 2]| in_rects(p, gone) && !in_rects(p, held);
+        if let Some(pl) = self.base.places.as_mut() {
+            let n = pl.places.len();
+            pl.places.retain(|p| !off(p.pos));
+            out.places = n - pl.places.len();
+            let n = pl.landmarks.len();
+            pl.landmarks.retain(|l| !off(l.pos));
+            out.landmarks = n - pl.landmarks.len();
+        }
+        let live: std::collections::HashSet<u64> = graph
+            .edges
+            .iter()
+            .filter(|e| !e.is_tombstone())
+            .map(|e| e.id.0)
+            .collect();
+        if let Some(t) = self.base.look.tunnels.as_mut() {
+            let n = t.edges.len();
+            t.edges.retain(|id, _| live.contains(id));
+            out.tunnels = n - t.edges.len();
+        }
+        if let Some(l) = self.base.look.road_layers.as_mut() {
+            let n = l.edges.len();
+            l.edges.retain(|id, _| live.contains(id));
+            out.layers = n - l.edges.len();
+        }
+        out
+    }
+
+    /// Puts a block's small parts back when it is loaded again after a drop
+    /// ([`Self::drop_block_extras`]): the places and landmarks of `other`
+    /// (the block's package) in its box `rect` that the base does not hold,
+    /// and its tunnel sections and road layers. Nothing else is absorbed a
+    /// second time.
+    pub fn restore_block_extras(&mut self, other: &StreamedPackage, rect: ([f64; 2], [f64; 2])) {
+        let o = &other.base;
+        if let Some(op) = o.places.as_ref() {
+            let mine = self
+                .base
+                .places
+                .get_or_insert_with(|| crate::places::Places::new(Vec::new()));
+            let rects = [rect];
+            let mut added = false;
+            for p in op.places.iter().filter(|p| in_rects(p.pos, &rects)) {
+                if !mine
+                    .places
+                    .iter()
+                    .any(|q| q.osm_id == p.osm_id && q.name == p.name && q.pos == p.pos)
+                {
+                    mine.places.push(p.clone());
+                    added = true;
+                }
+            }
+            for l in op.landmarks.iter().filter(|l| in_rects(l.pos, &rects)) {
+                if !mine
+                    .landmarks
+                    .iter()
+                    .any(|q| q.osm_id == l.osm_id && q.name == l.name && q.pos == l.pos)
+                {
+                    mine.landmarks.push(l.clone());
+                    added = true;
+                }
+            }
+            if added {
+                crate::places::Places::normalise(&mut mine.places);
+                crate::landmarks::normalise(&mut mine.landmarks);
+            }
+        }
+        if let Some(t) = o.look.tunnels.as_ref() {
+            let mine = self.base.look.tunnels.get_or_insert_with(Default::default);
+            for (id, s) in &t.edges {
+                mine.edges.entry(*id).or_insert_with(|| s.clone());
+            }
+        }
+        if let Some(l) = o.look.road_layers.as_ref() {
+            let mine = self
+                .base
+                .look
+                .road_layers
+                .get_or_insert_with(Default::default);
+            for (id, v) in &l.edges {
+                mine.edges.entry(*id).or_insert(*v);
+            }
+        }
+    }
+
     /// Adds another part of the same package (the grid's blocks joined
     /// into one base, spec 4.7.4 S-3a): [`WorldPackage::absorb`] and the
     /// per-tile road looks and land use.

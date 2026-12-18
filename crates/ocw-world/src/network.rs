@@ -291,6 +291,12 @@ pub trait TileFeed: Send + Sync + std::fmt::Debug {
     /// How far the room's riders may spread (spec 4.7.5 W5 (c)): no
     /// graph block beyond it is read.
     fn set_room_bound(&self, _bound: crate::grid::feed::RoomBound) {}
+    /// How far `p` lies beyond the room's bound (m; 0 within it or
+    /// without a bound; spec 4.7.5 E2 part 2: "too far from this room's
+    /// riders").
+    fn beyond_bound_m(&self, _p: [f64; 2]) -> f64 {
+        0.0
+    }
     /// One line on what is held (the server's log; `None`: nothing to say).
     fn status_line(&self) -> Option<String> {
         None

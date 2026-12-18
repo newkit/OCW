@@ -85,6 +85,18 @@ fn grid_title(spec: &str) -> String {
     }
 }
 
+/// The resident-block counter of a lean grid ride (spec 4.7.5 E2), as the
+/// HUD's status line and the log show it in both apps: "road blocks 3 of
+/// 168 (5 dropped), 12 MB".
+pub fn blocks_line(st: &ocw_world::grid::part::PartStats, zone_blocks: usize) -> String {
+    format!(
+        "road blocks {} of {zone_blocks} ({} dropped), {}",
+        st.blocks,
+        st.dropped,
+        mb(st.live_bytes + st.tombstone_bytes)
+    )
+}
+
 /// `12.3 MB` (10^6 bytes, as browsers show storage).
 pub fn mb(bytes: u64) -> String {
     let m = bytes as f64 / 1e6;

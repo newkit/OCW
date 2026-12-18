@@ -46,6 +46,9 @@ pub const DESKTOP_MAX_BLOCKS: usize = 16;
 pub const SERVER_MAX_BLOCKS: usize = 72;
 /// W5 (c): how far from its start a free-ride room's riders may ride (m).
 pub const FREE_RIDE_BOUND_M: f64 = 150_000.0;
+/// What both apps show a rider beyond the room's bound (spec 4.7.5 E2
+/// part 2: the server's `RoomBoundNotice`).
+pub const TOO_FAR_TEXT: &str = "Too far from this room's riders – start a ride of your own";
 /// W5 (c): how far from its route a route room's riders may ride (m) –
 /// the blocks of the route's corridor.
 pub const ROUTE_CORRIDOR_M: f64 = KEEP_REACH_M;
@@ -94,6 +97,25 @@ impl RoomBound {
                 points,
                 half_width_m,
             } => polyline_distance(points, p) <= *half_width_m,
+        }
+    }
+
+    /// How far `p` lies beyond the bound (m; 0 within it).
+    pub fn beyond_m(&self, p: [f64; 2]) -> f64 {
+        match self {
+            Self::None => 0.0,
+            Self::Radius { centre, radius_m } => (dist(*centre, p) - radius_m).max(0.0),
+            Self::Corridor {
+                points,
+                half_width_m,
+            } => {
+                let d = polyline_distance(points, p);
+                if d.is_finite() {
+                    (d - half_width_m).max(0.0)
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
