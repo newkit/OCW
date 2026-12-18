@@ -65,8 +65,9 @@ pub struct GpxPreview {
     /// The off-road parts kept (`track` steps, G1 (b)) and their length (m).
     pub off_road_parts: usize,
     pub off_road_m: f64,
-    /// The cut at the world's edge ("leaves this world after 41 km near
-    /// Vaduz; the last 23 km are cut", G2), one line each; empty: none.
+    /// The cut at the edge of the built world ("leaves the built world
+    /// after 41 km near Vaduz; the last 23 km are not built yet", spec
+    /// 4.7.5 E5), one line each; empty: none.
     pub cut: Vec<String>,
     /// What the trim near home took (G3); `None`: nothing trimmed.
     pub trimmed: Option<String>,
@@ -81,6 +82,9 @@ pub struct GpxPreview {
     /// and which points are on an off-road part.
     pub track: Vec<[f64; 2]>,
     pub offroad: Vec<bool>,
+    /// The parts of the GPX not ridden – not built yet (spec 4.7.5 W3 (a):
+    /// before the start, the gaps, after the end), thinned, for the map.
+    pub outside: Vec<Vec<[f64; 2]>>,
 }
 
 impl GpxPreview {
@@ -112,6 +116,16 @@ impl GpxPreview {
             trim_near_home,
             track,
             offroad,
+            outside: imp
+                .cut
+                .as_ref()
+                .map(|c| {
+                    c.outside()
+                        .iter()
+                        .map(|g| thin_marked(g, &[], MAP_MAX_POINTS / 4).0)
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
     }
 
@@ -144,6 +158,9 @@ impl GpxPreview {
             }
         );
         let mut notes: Vec<String> = self.cut.iter().map(|l| sentence(l)).collect();
+        if !self.outside.is_empty() {
+            notes.push("What is not built yet is dashed grey.".into());
+        }
         notes.extend(self.trimmed.iter().map(|l| sentence(l)));
         notes.extend(self.thinned.clone());
         notes.push(format!(
@@ -161,6 +178,7 @@ impl GpxPreview {
             track: self.track.clone(),
             imperial,
             offroad: self.offroad.clone(),
+            outside: self.outside.clone(),
         })
     }
 }
@@ -435,13 +453,15 @@ mod tests {
             off_road_parts: 1,
             off_road_m: 1_200.0,
             cut: vec![
-                "leaves this world after 41.0 km near Vaduz; the last 23.0 km are cut".into(),
+                "leaves the built world after 41.0 km near Vaduz; the last 23.0 km are not built yet"
+                    .into(),
             ],
             trimmed: Some("trimmed near home: the start by 500 m".into()),
             thinned: None,
             blocks: (3, 4),
             track: vec![[47.1, 9.5], [47.11, 9.51], [47.12, 9.5]],
             offroad: vec![false, true, false],
+            outside: vec![vec![[47.12, 9.5], [47.13, 9.52]]],
             trim_near_home: true,
         }
     }
@@ -486,11 +506,13 @@ mod tests {
             t[0],
             "36.0 km, 361 m up, 97 % on roads; 1 off-road part (1.2 km) in orange."
         );
-        assert!(t[1].starts_with("Leaves this world after 41.0 km near Vaduz"));
+        assert!(t[1].starts_with("Leaves the built world after 41.0 km near Vaduz"));
+        assert!(t[1].contains("What is not built yet is dashed grey."));
         assert!(t[1].contains("Trimmed near home: the start by 500 m."));
         assert!(t[1].ends_with("3 of 4 map blocks fetched."));
         let m = map(&s, true).unwrap();
         assert_eq!(m.offroad, [false, true, false]);
+        assert_eq!(m.outside.len(), 1, "the part not built yet on the map");
         assert_eq!(m.caption, MAP_CAPTION);
         assert!(m.imperial);
         // While typing the name, the row shows the field.

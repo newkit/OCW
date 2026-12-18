@@ -529,6 +529,7 @@ mod tests {
                             track: vec![[47.1, 9.5], [47.12, 9.52]],
                             imperial: false,
                             offroad: Vec::new(),
+                            outside: Vec::new(),
                         })
                     }
                     Page::Sub(settings_pages::Page::HostGpx) => {
@@ -577,8 +578,8 @@ mod tests {
             off_road_parts: 12,
             off_road_m: 38_400.0,
             cut: vec![
-                "enters this world after 12.4 km near Madeupberg; the first 12.4 km are cut".into(),
-                "leaves this world after 241.0 km near Fictown-am-See; the last 58.9 km are cut"
+                "enters the built world after 12.4 km near Madeupberg; the first 12.4 km are not built yet".into(),
+                "leaves the built world after 241.0 km near Fictown-am-See; the last 58.9 km are not built yet"
                     .into(),
             ],
             trimmed: Some("trimmed near home: 0.5 km at the start, 0.5 km at the end".into()),
@@ -587,6 +588,7 @@ mod tests {
             trim_near_home: true,
             track: vec![[47.1, 9.5], [47.11, 9.51], [47.12, 9.52]],
             offroad: vec![false, true, false],
+            outside: Vec::new(),
         }))
     }
 

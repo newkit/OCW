@@ -96,8 +96,9 @@ pub fn advance_pending(
 
 /// A bot's exit (deterministic for a `seed`): on a route always the
 /// route's; in free ride mostly the default, else another exit that is not
-/// a dead end and not closed for bikes (spec 2.2.1, decision 2026-12-17:
-/// closed roads are never chosen for a rider who does not steer).
+/// a dead end, not closed for bikes (spec 2.2.1, decision 2026-12-17:
+/// closed roads are never chosen for a rider who does not steer) and does
+/// not lead out of the built world (spec 4.7.5 W3 (a)).
 pub fn bot_exit(j: &Junction, seed: u64) -> usize {
     if let Some(i) = j.route {
         return i;
@@ -107,7 +108,10 @@ pub fn bot_exit(j: &Junction, seed: u64) -> usize {
         return j.default;
     }
     let live: Vec<usize> = (0..j.exits.len())
-        .filter(|&i| !j.exits[i].dead_end && (!j.exits[i].closed || i == j.default))
+        .filter(|&i| {
+            let e = &j.exits[i];
+            !e.dead_end && !e.not_built && (!e.closed || i == j.default)
+        })
         .collect();
     if live.is_empty() {
         return j.default;

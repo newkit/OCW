@@ -783,6 +783,195 @@ fn send_steer(time: Res<Time>, link: Res<Link>, mut client: ResMut<ClientState>)
     }
 }
 
+/// `ride.edges`: the five ends of the built world nearest to the rider
+/// (spec 4.7.5 W3 (a), E5), each with a start 300 m before it on its road
+/// (`--free-ride --start X,Z`) and whether that start rides towards it.
+fn built_edges(world: &mut World, gpx: Option<std::path::PathBuf>) -> Result<String, String> {
+    let c = &world.resource::<ClientState>().0;
+    let net = c.free_network().ok_or("free ride only")?.clone();
+    let view = world.resource::<RideView>();
+    let at = view
+        .riders
+        .first()
+        .and_then(|r| {
+            view.paths
+                .get(&r.id)
+                .map(|p| ocw_world::Track::sample(p.as_ref(), r.state.distance).position)
+        })
+        .map_or([0.0, 0.0], |p| [p[0], p[2]]);
+    let near = net.built_edges_near(at, 5);
+    if near.is_empty() {
+        return Ok("no end of the built world in this road network".into());
+    }
+    if let Some(file) = gpx {
+        let proj = world
+            .get_resource::<FreeRideSetup>()
+            .map(|f| f.projection)
+            .ok_or("no projection (free ride on a world only)")?;
+        let points = edge_trial_gpx(&net, proj, near[0].0);
+        std::fs::write(
+            &file,
+            ocw_world::gpx::Gpx::to_text("Ada's ride to the edge", &points),
+        )
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+        return Ok(format!("{}: {} points", file.display(), points.len()));
+    }
+    let lines: Vec<String> = near
+        .iter()
+        .map(|&(v, d)| {
+            let q = net.graph().vertices[v.0 as usize];
+            let Some(&e) = net.edges_at(v).first() else {
+                return format!("{:.0},{:.0}: {d:.0} m", q[0], q[1]);
+            };
+            let g = net.geometry(e);
+            let edge = net.edge(e);
+            let towards = edge.to == v;
+            let s = if towards {
+                (g.length() - 300.0).max(0.0)
+            } else {
+                g.length().min(300.0)
+            };
+            let start = g.point_at(s);
+            format!(
+                "{:.0},{:.0}: {d:.0} m, {}; start {:.0},{:.0} ({})",
+                q[0],
+                q[1],
+                edge.name.as_deref().unwrap_or("unnamed road"),
+                start[0],
+                start[2],
+                if towards {
+                    "rides towards it"
+                } else {
+                    "rides away: U-turn first"
+                }
+            )
+        })
+        .collect();
+    let mut lines = lines;
+    lines.extend(junctions_leading_out(&net, at, 5));
+    Ok(lines.join("\n"))
+}
+
+/// The nearest junctions (three or more roads) with an exit that leads
+/// only out of the built world (spec 4.7.5 E5: drawn dimmed in the fan),
+/// each with a start 250 m back on a road that arrives there and does not
+/// lead out itself – for the tests' pictures.
+fn junctions_leading_out(net: &Arc<RoadNetwork>, at: [f64; 2], n: usize) -> Vec<String> {
+    let g = net.graph();
+    let mut found: Vec<(f64, String)> = Vec::new();
+    for (i, q) in g.vertices.iter().enumerate() {
+        let v = ocw_world::graph::VertexId(i as u32);
+        let at_v = net.edges_at(v);
+        if at_v.len() < 3 {
+            continue;
+        }
+        for &e in at_v {
+            let edge = net.edge(e);
+            let forward = edge.to == v;
+            let geo = net.geometry(e);
+            let len = geo.length();
+            let end = if forward { len } else { 0.0 };
+            let back = if forward { (len - 1.0).max(0.0) } else { len.min(1.0) };
+            let (a, b) = (geo.point_at(back), geo.point_at(end));
+            let heading = [b[0] - a[0], b[2] - a[2]];
+            let exits = net.exits(v, Some((e, forward)), heading);
+            if exits.iter().any(|x| x.not_built) && !exits.iter().all(|x| x.not_built) {
+                let s = if forward { (len - 250.0).max(0.0) } else { len.min(250.0) };
+                let start = geo.point_at(s);
+                let d = (q[0] - at[0]).hypot(q[1] - at[1]);
+                found.push((
+                    d,
+                    format!(
+                        "junction {:.0},{:.0}: {d:.0} m, {} of {} exits not built; start {:.0},{:.0} on {}",
+                        q[0],
+                        q[1],
+                        exits.iter().filter(|x| x.not_built).count(),
+                        exits.len(),
+                        start[0],
+                        start[2],
+                        edge.name.as_deref().unwrap_or("unnamed road"),
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().take(n).map(|(_, l)| l).collect()
+}
+
+/// A test GPX at the end of the built world `v` (spec 4.7.5 E5; for the
+/// tests' pictures of the GPX gap): about 2.5 km of road inside to `v`,
+/// a loop of 3 km beyond it (not built) back to `v`, and the same road
+/// back in.
+fn edge_trial_gpx(
+    net: &Arc<RoadNetwork>,
+    proj: ocw_world::geo::Projection,
+    v: ocw_world::graph::VertexId,
+) -> Vec<ocw_world::gpx::GpxPoint> {
+    let e = net.edges_at(v)[0];
+    let forward = net.edge(e).from == v;
+    let len = net.geometry(e).length();
+    let start = ocw_world::RidePath::start(
+        net.clone(),
+        e,
+        if forward { 0.0 } else { len },
+        forward,
+        0.0,
+        0,
+    );
+    let path = start.preview(0.0, 2500.0, None).unwrap_or(start);
+    let end = path
+        .turnaround_ahead(0.0)
+        .map_or(path.end_m(), |(at, _)| at)
+        .min(2500.0);
+    // Inward from the edge, every 20 m.
+    let inward: Vec<[f64; 2]> = (0..=(end / 20.0) as usize)
+        .map(|k| {
+            let p = ocw_world::Track::sample(&path, k as f64 * 20.0).position;
+            [p[0], p[2]]
+        })
+        .collect();
+    let q = net.graph().vertices[v.0 as usize];
+    let out = match inward.get(1) {
+        Some(b) => {
+            let (dx, dz) = (q[0] - b[0], q[1] - b[1]);
+            let l = dx.hypot(dz).max(1e-6);
+            [dx / l, dz / l]
+        }
+        None => [1.0, 0.0],
+    };
+    let side = [-out[1], out[0]];
+    let mut lp: Vec<[f64; 2]> = Vec::new();
+    for (a, b, n) in [
+        ([0.0, 0.0], [3000.0, 0.0], 60),
+        ([3000.0, 0.0], [3000.0, 1000.0], 20),
+        ([3000.0, 1000.0], [0.0, 0.0], 64),
+    ] {
+        for k in 1..=n {
+            let t = f64::from(k) / f64::from(n);
+            let (u, w) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+            lp.push([
+                q[0] + out[0] * u + side[0] * w,
+                q[1] + out[1] * u + side[1] * w,
+            ]);
+        }
+    }
+    let mut pts: Vec<[f64; 2]> = inward.iter().rev().copied().collect();
+    pts.extend(lp);
+    pts.extend(inward.iter().skip(1));
+    pts.into_iter()
+        .map(|p| {
+            let (lat, lon) = proj.unproject(p);
+            ocw_world::gpx::GpxPoint {
+                lat,
+                lon,
+                ele: None,
+            }
+        })
+        .collect()
+}
+
 /// Free ride: a U-turn (key U, console `ride.uturn`); sends it to the server.
 pub fn u_turn(world: &mut World) -> Result<String, String> {
     let now = world.resource::<Time>().elapsed_secs_f64();
@@ -1092,6 +1281,21 @@ fn register_commands(app: &mut App) {
         Permission::User,
         Command::new("ride.uturn").about("Turn round (free ride; key U)"),
         |world, _| u_turn(world),
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("ride.edges")
+            .about("Free ride on a grid world: the nearest ends of the built world (spec 4.7.5 E5) - where, how far, which road")
+            .arg(
+                Arg::new("gpx")
+                    .long("gpx")
+                    .value_parser(value_parser!(std::path::PathBuf))
+                    .help("Write a test GPX to FILE: the road to the nearest end, 3 km beyond it (not built) and back"),
+            ),
+        |world, m| {
+            let gpx = m.get_one::<std::path::PathBuf>("gpx").cloned();
+            built_edges(world, gpx)
+        },
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,

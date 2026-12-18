@@ -211,12 +211,37 @@ pub fn render_marked(
     imperial: bool,
     shade: Shade,
 ) -> Option<RideMapImage> {
+    render_marked_gaps(track, offroad, &[], width, height, imperial, shade)
+}
+
+/// The colour of the parts of a GPX not ridden (spec 4.7.5 W3 (a): what
+/// is not built yet), drawn dashed under the route.
+pub const NOT_BUILT: Rgba = [120, 120, 128, 255];
+
+/// [`render_marked`] with the parts of the GPX that are not ridden – not
+/// built yet (spec 4.7.5 W3 (a), E5: before the start, the gaps, after
+/// the end; each a polyline of latitude / longitude) – drawn dashed in
+/// [`NOT_BUILT`] under the route; the picture fits them too.
+pub fn render_marked_gaps(
+    track: &[[f64; 2]],
+    offroad: &[bool],
+    outside: &[Vec<[f64; 2]>],
+    width: u32,
+    height: u32,
+    imperial: bool,
+    shade: Shade,
+) -> Option<RideMapImage> {
     if track.len() < 2 || width < 16 || height < 16 {
         return None;
     }
     let origin = centre(track)?;
     let metres: Vec<[f64; 2]> = track.iter().map(|&p| to_metres(p, origin)).collect();
-    let (lo, hi) = metres.iter().fold(
+    let gaps: Vec<Vec<[f64; 2]>> = outside
+        .iter()
+        .filter(|g| g.len() >= 2)
+        .map(|g| g.iter().map(|&p| to_metres(p, origin)).collect())
+        .collect();
+    let (lo, hi) = metres.iter().chain(gaps.iter().flatten()).fold(
         ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
         |(lo, hi), p| {
             (
@@ -244,6 +269,27 @@ pub fn render_marked(
     let g = pal.ground;
     pm.fill(Color::from_rgba8(g[0], g[1], g[2], 255));
     let screen: Vec<[f32; 2]> = metres.iter().map(|&m| view.to_screen(m, mid)).collect();
+    let line = (w.min(h) / 64.0).clamp(2.0, 6.0);
+    // The parts not built yet, dashed under the route.
+    if !gaps.is_empty() {
+        let mut pb = PathBuilder::new();
+        for g in &gaps {
+            for (i, &m) in g.iter().enumerate() {
+                let p = view.to_screen(m, mid);
+                if i == 0 {
+                    pb.move_to(p[0], p[1]);
+                } else {
+                    pb.line_to(p[0], p[1]);
+                }
+            }
+        }
+        if let Some(path) = pb.finish() {
+            let mut st = stroke((line * 0.7).max(2.0));
+            st.line_cap = LineCap::Butt;
+            st.dash = tiny_skia::StrokeDash::new(vec![line * 2.0, line * 1.5], 0.0);
+            pm.stroke_path(&path, &paint(NOT_BUILT), &st, Transform::identity(), None);
+        }
+    }
     let mut pb = PathBuilder::new();
     for (i, p) in screen.iter().enumerate() {
         if i == 0 {
@@ -252,7 +298,6 @@ pub fn render_marked(
             pb.line_to(p[0], p[1]);
         }
     }
-    let line = (w.min(h) / 64.0).clamp(2.0, 6.0);
     if let Some(path) = pb.finish() {
         pm.stroke_path(
             &path,
@@ -324,6 +369,25 @@ pub fn render_marked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spec 4.7.5 W3 (a): the parts of a GPX not built yet are drawn
+    /// dashed in their own colour, and the picture fits them.
+    #[test]
+    fn the_parts_not_built_are_drawn_dashed_beside_the_route() {
+        let route: Vec<[f64; 2]> = (0..100).map(|i| [47.0, 9.0 + i as f64 * 1e-4]).collect();
+        let gap: Vec<[f64; 2]> = (0..100).map(|i| [47.0 + i as f64 * 1e-4, 9.0099]).collect();
+        let count = |img: &RideMapImage, c: Rgba| {
+            img.rgba
+                .chunks(4)
+                .filter(|p| (0..3).all(|k| (i32::from(p[k]) - i32::from(c[k])).abs() <= 6))
+                .count()
+        };
+        let plain = render_marked(&route, &[], 200, 200, false, Shade::Day).unwrap();
+        let with = render_marked_gaps(&route, &[], &[gap], 200, 200, false, Shade::Day).unwrap();
+        assert_eq!(count(&plain, NOT_BUILT), 0);
+        // The gap (1 km north of the route's end) is in the picture.
+        assert!(count(&with, NOT_BUILT) > 40, "{}", count(&with, NOT_BUILT));
+    }
 
     /// A loop of about 2.5 km near Freiburg (made up), a point a metre.
     fn lap() -> Vec<[f64; 2]> {

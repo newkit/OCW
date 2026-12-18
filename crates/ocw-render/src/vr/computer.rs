@@ -1077,6 +1077,7 @@ mod tests {
                     dead_end: false,
                     unpaved: false,
                     steep: false,
+                    not_built: false,
                 },
                 crate::ExitView {
                     angle_deg: 15.0,
@@ -1084,6 +1085,7 @@ mod tests {
                     dead_end: false,
                     unpaved: false,
                     steep: false,
+                    not_built: false,
                 },
             ],
             selected: 1,

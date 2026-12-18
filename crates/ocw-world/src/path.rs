@@ -122,6 +122,10 @@ pub enum TurnReason {
     /// The world is offline and the road leaves the tiles on the device
     /// (spec 4.7.4, [`crate::cached_area`]).
     Uncached,
+    /// The road leaves what is built of the world (spec 4.7.5 W3 (a),
+    /// E5): "End of the built world – not built yet"
+    /// ([`crate::RoadNetwork::at_built_edge`]).
+    BuiltEdge,
 }
 
 /// One piece of a path.
@@ -976,6 +980,8 @@ impl RidePath {
                                 .exits_beyond_cache(v, Some((edge, forward)), heading)
                             {
                                 TurnReason::Uncached
+                            } else if self.net.at_built_edge(v) {
+                                TurnReason::BuiltEdge
                             } else if self.net.graph().boundary_vertices.contains(&v) {
                                 TurnReason::Boundary
                             } else {
@@ -1231,6 +1237,8 @@ impl RidePath {
                     .arriving_direction(arrival.0, arrival.1, ARRIVAL_HEADING_M);
                 let reason = if !self.net.exits(v, Some(arrival), heading).is_empty() {
                     TurnReason::Manual
+                } else if self.net.at_built_edge(v) {
+                    TurnReason::BuiltEdge
                 } else if self.net.graph().boundary_vertices.contains(&v) {
                     TurnReason::Boundary
                 } else {
@@ -1560,14 +1568,27 @@ impl RidePath {
     /// Distance to the end of the dead end the rider is riding into
     /// (spec §2.2.2: "Dead end in 800 m"), from the graph's dead-end flags.
     pub fn dead_end_ahead(&self, d: f64) -> Option<f64> {
-        if let Some((at, TurnReason::DeadEnd | TurnReason::Boundary | TurnReason::Uncached)) =
-            self.turnaround_ahead(d)
+        if let Some((
+            at,
+            TurnReason::DeadEnd
+            | TurnReason::Boundary
+            | TurnReason::Uncached
+            | TurnReason::BuiltEdge,
+        )) = self.turnaround_ahead(d)
         {
             return Some(at - d);
         }
         let (edge, forward, offset) = self.locate(d)?;
         let e = self.net.edge(edge);
         (forward && e.dead_end_m.is_some()).then(|| e.dead_end_m.unwrap_or(0.0) - offset)
+    }
+
+    /// Why there is a U-turn loop at `d`, if `d` lies in one.
+    pub fn turnaround_at(&self, d: f64) -> Option<TurnReason> {
+        match self.step_at(d).seg {
+            Segment::Turnaround(r) if self.in_turnaround(d) => Some(r),
+            _ => None,
+        }
     }
 
     /// Whether `d` lies in a U-turn loop.
@@ -2692,6 +2713,42 @@ mod tests {
         let (_, reason) = p.turnaround_ahead(0.0).unwrap();
         assert_eq!(reason, TurnReason::Boundary);
         assert!(p.dead_end_ahead(0.0).unwrap() > 250.0);
+    }
+
+    /// A grid world's network (spec 4.7.5 E1: wire numbering by key), with
+    /// `frontier` the vertices that are only a block's cut.
+    fn grid_world(g: RoadGraph, frontier: &[u32]) -> Arc<RoadNetwork> {
+        let mut n = crate::grid::part::WireNumbering::default();
+        n.keyed = true;
+        n.frontier.extend(frontier);
+        Arc::new(RoadNetwork::new(g).with_wire_numbering(Some(Arc::new(n))))
+    }
+
+    /// Spec 4.7.5 W3 (a), E5: in a grid world a road that leaves what is
+    /// built ends in a U-turn of kind 5, "End of the built world"; a
+    /// block's cut whose next block is not loaded stays a border, and a
+    /// package world's border stays "End of region".
+    #[test]
+    fn at_the_edge_of_the_built_world_the_rider_turns_round() {
+        let mut g = graph(&[[0.0, 0.0], [300.0, 0.0]], &[(0, 1)]);
+        g.boundary_vertices.insert(VertexId(1));
+        let mut p = RidePath::start(grid_world(g.clone(), &[]), 0, 0.0, true, 0.0, 0);
+        p.extend(0.0, &mut straight);
+        let (at, reason) = p.turnaround_ahead(0.0).unwrap();
+        assert_eq!(reason, TurnReason::BuiltEdge);
+        assert_eq!(p.dead_end_ahead(0.0), Some(at));
+        // Through the loop it says why.
+        ride(&mut p, 0.0, at + 10.0, &mut straight);
+        assert_eq!(p.turnaround_at(at + 5.0), Some(TurnReason::BuiltEdge));
+        assert_eq!(p.turnaround_at(at - 5.0), None);
+        // A block's cut (the frontier) is no edge of the built world.
+        let mut p = RidePath::start(grid_world(g.clone(), &[1]), 0, 0.0, true, 0.0, 0);
+        p.extend(0.0, &mut straight);
+        assert_eq!(p.turnaround_ahead(0.0).unwrap().1, TurnReason::Boundary);
+        // A package world (no wire numbering): "End of region".
+        let mut p = RidePath::start(net(g), 0, 0.0, true, 0.0, 0);
+        p.extend(0.0, &mut straight);
+        assert_eq!(p.turnaround_ahead(0.0).unwrap().1, TurnReason::Boundary);
     }
 
     #[test]

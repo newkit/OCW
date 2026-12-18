@@ -1541,7 +1541,8 @@ message PathStep {
   double to_m = 3;
   // Instead of an edge, a U-turn loop: 1 dead end, 2 region border,
   // 3 manual (spec §2.2.2), 4 the edge of the cached area while the
-  // world is offline (spec 4.7.4).
+  // world is offline (spec 4.7.4), 5 the edge of the built world ("not
+  // built yet", spec 4.7.5 W3; older apps read it as a manual U-turn).
   uint32 turnaround = 4;
   // Instead of an edge, off-road part N − 1 of the session's route
   // (Welcome.graph_route_text, spec 2.2.1 *Off-road parts of a route*);

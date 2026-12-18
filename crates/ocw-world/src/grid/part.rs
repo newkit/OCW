@@ -60,6 +60,11 @@ pub struct WireNumbering {
     /// `OCWBLK03`: local vertex → key.
     pub keys: Vec<u64>,
     key_of: HashMap<u64, u32>,
+    /// The part's frontier ([`GraphPart::frontier`], local vertices): the
+    /// boundary vertices that are only a block's cut – the road goes on in
+    /// a block not loaded – not the edge of the built world (spec 4.7.5
+    /// E5, [`crate::network::RoadNetwork::at_built_edge`]).
+    pub frontier: BTreeSet<u32>,
 }
 
 impl WireNumbering {
@@ -94,6 +99,11 @@ impl WireNumbering {
     /// The whole graph's index of local edge `e`.
     pub fn wire_edge(&self, e: usize) -> u32 {
         self.edges.get(e).copied().unwrap_or(u32::MAX)
+    }
+
+    /// Whether local vertex `v` is only a block's cut ([`Self::frontier`]).
+    pub fn is_frontier(&self, v: VertexId) -> bool {
+        self.frontier.contains(&v.0)
     }
 }
 
@@ -192,6 +202,21 @@ impl GraphPart {
     /// (whole numbering, as the block holds them); `false` when the block
     /// was there already. Fails for a block of another graph.
     pub fn add(
+        &mut self,
+        block: GridBlock,
+        b: &BlockGraph,
+        junctions: Option<Arc<JunctionData>>,
+    ) -> Result<bool, String> {
+        let added = self.add_block(block, b, junctions)?;
+        if added {
+            // The network tells a block's cut from the edge of the built
+            // world by it (spec 4.7.5 E5).
+            self.numbering.frontier = self.frontier().into_iter().map(|v| v.0).collect();
+        }
+        Ok(added)
+    }
+
+    fn add_block(
         &mut self,
         block: GridBlock,
         b: &BlockGraph,

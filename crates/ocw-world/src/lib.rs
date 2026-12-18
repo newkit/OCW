@@ -14,6 +14,7 @@ pub mod bridges;
 pub mod buildings;
 pub mod cached_area;
 pub mod closure_gates;
+pub mod coverage;
 pub mod flora;
 pub mod forest;
 pub mod formats;

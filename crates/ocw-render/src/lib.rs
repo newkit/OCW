@@ -513,6 +513,9 @@ pub struct ExitView {
     pub dead_end: bool,
     pub unpaved: bool,
     pub steep: bool,
+    /// Leads only out of the built world: dimmed, "not built yet" (spec
+    /// 4.7.5 W3 (a)).
+    pub not_built: bool,
 }
 
 /// Ground height lookup (terrain or world package) at local (x, z), for
