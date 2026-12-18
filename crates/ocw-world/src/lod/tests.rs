@@ -831,3 +831,29 @@ mod blend_tests {
         }
     }
 }
+
+/// The globe lays lines without heights onto its relief (spec 3.2.1): a
+/// tile's height at a point is bilinear between its vertices, `None`
+/// outside it or next to a vertex without data.
+#[test]
+fn a_tiles_height_at_a_point() {
+    let name = LodName::containing(Level::L1, z32(), 458_100.0, 5_424_100.0);
+    let mut t = LodTile::empty(name);
+    for k in 0..N {
+        for i in 0..N {
+            let (e, n) = name.vertex_en(i, k);
+            t.heights[k * N + i] = (0.01 * e - 0.02 * n) as f32;
+        }
+    }
+    let [w, s, e, n] = name.rect_m();
+    let (pe, pn) = (w + 1234.5, s + 2345.6);
+    let want = (0.01 * pe - 0.02 * pn) as f32;
+    let got = t.height_at(pe, pn).unwrap();
+    assert!((got - want).abs() < 0.05, "{got} vs {want}");
+    assert!(t.height_at(e + 1.0, n).is_none());
+    assert!(t.height_at(w - 1.0, s).is_none());
+    // A vertex without data next to the point.
+    t.heights[0] = f32::NAN;
+    assert!(t.height_at(w + 1.0, n - 1.0).is_none());
+    assert!(t.height_at(pe, pn).is_some());
+}

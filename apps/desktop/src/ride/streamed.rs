@@ -63,6 +63,14 @@ fn insert_source(world: &mut World) {
     world.insert_resource(ocw_ui::globe_names::NameFetch(Box::new(
         ocw_ui::far_view::NativeFetch::default(),
     )));
+    // The roads of the graph blocks under the globe's view close in
+    // (spec 3.2.1), through the stream cache.
+    if let Some(args) = world.get_resource::<crate::Args>() {
+        match crate::world_stream::GlobeBlocksNative::new(args) {
+            Ok(f) => world.insert_resource(ocw_ui::globe_roads::GlobeBlockFetch(Box::new(f))),
+            Err(e) => warn!("the globe fetches no graph blocks: {e}"),
+        }
+    }
     world.insert_resource(WorldListSource {
         url,
         fetch: Arc::new(move |url, inbox| {

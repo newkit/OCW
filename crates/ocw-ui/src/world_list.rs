@@ -60,6 +60,7 @@ impl Plugin for WorldListPlugin {
     fn build(&self, app: &mut App) {
         crate::start_pick::build(app);
         crate::globe_names::build(app);
+        crate::globe_roads::build(app);
         app.init_resource::<StreamedWorldsMenu>()
             .init_resource::<Pending>()
             .add_systems(Update, (start_on_page, pump).chain())

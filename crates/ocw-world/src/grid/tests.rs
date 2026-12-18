@@ -1469,3 +1469,27 @@ fn bike_signs_stream_with_their_tiles() {
         assert!(d.min(std::f32::consts::TAU - d) < 0.02, "{s:?} {q:?}");
     }
 }
+
+/// The globe's roads (spec 3.2.1 *Start point on the globe*): a block's
+/// road graph read alone is the graph its package holds (the same edges
+/// as the full read), and a file that is no block is refused.
+#[test]
+fn a_blocks_road_graph_reads_alone() {
+    let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let (zone, files) = grid_files(&pkg).unwrap();
+    let by_path: BTreeMap<&str, &[u8]> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let mut edges = 0;
+    for b in &zone.blocks {
+        let bytes = by_path[b.path.as_str()];
+        let (block, graph) = super::files::block_graph(bytes).unwrap();
+        assert_eq!(block.name(), b.name);
+        let full = super::assemble::read_part_block(&zone, bytes).unwrap();
+        assert_eq!(graph, full.graph.graph, "{}", b.name);
+        edges += graph.edges.len();
+    }
+    assert!(edges > 0);
+    assert!(super::files::block_graph(b"OCWTILE1 not a block").is_err());
+}

@@ -149,13 +149,20 @@ pub struct GlobeMarks {
     pub areas: Vec<Vec<[f64; 2]>>,
     /// Roads near the camera: (lat, lon, height m) polylines.
     pub roads: Vec<Vec<[f64; 3]>>,
+    /// The roads of the worlds not ridden now (spec 3.2.1, written by
+    /// `crate::globe_roads`): the name index's lines by zoom and, close
+    /// in, all roads of the graph blocks under the view; (lat, lon,
+    /// height m) polylines, the height NaN where not known (laid on the
+    /// near view's relief). Drawn like `roads`, under the labels.
+    pub far_roads: Vec<Vec<[f64; 3]>>,
     /// The picked point (lat, lon).
     pub pick: Option<(f64, f64)>,
     /// Where on the road the ride starts (lat, lon), when known.
     pub snapped: Option<(f64, f64)>,
     /// Whether the picked point is in a built world (the pin's colour).
     pub built: bool,
-    /// Bumped whenever `areas` or `roads` change (the meshes are remade).
+    /// Bumped whenever `areas`, `roads` or `far_roads` change (the meshes
+    /// are remade).
     pub revision: u64,
     /// The name files of what the camera sees (spec 4.7.5 E4, 3.2.1 Q1):
     /// their places and roads are labelled by zoom, decluttered
@@ -264,7 +271,7 @@ struct Scene {
     pins: [Option<Entity>; 2],
     /// The start-point marks' meshes and what they were made for.
     marks: Vec<Entity>,
-    marks_for: Option<(u64, bool)>,
+    marks_for: Option<(u64, bool, u64)>,
     marks_bytes: usize,
     /// (selection revision, cached states, outlined parent) the dynamic
     /// layers were made for, and the zoom bucket.
@@ -1562,6 +1569,77 @@ fn labels(
     }
 }
 
+/// On the relief, a road piece without heights is split into steps of at
+/// most this (km), each laid on the relief's height there.
+const RELIEF_STEP_KM: f64 = 0.15;
+
+/// The line list of the roads: on the near view's relief (`on_relief`)
+/// at their heights – a point without one (NaN) at the relief's
+/// (`sample`), its pieces split so they follow the ground –, else flat
+/// just over the sphere.
+fn road_positions<'a>(
+    lines: impl Iterator<Item = &'a Vec<[f64; 3]>>,
+    on_relief: bool,
+    sample: &dyn Fn(f64, f64) -> Option<f64>,
+) -> Vec<[f32; 3]> {
+    use ocw_client::globe::geo::{EARTH_RADIUS_KM, distance_km, scale, unit};
+    let flat_r = EARTH_RADIUS_KM + LIFT_ROADS;
+    let radius = |lat: f64, lon: f64, h: f64| -> f64 {
+        if !on_relief {
+            return flat_r;
+        }
+        let h = if h.is_finite() {
+            Some(h)
+        } else {
+            sample(lat, lon)
+        };
+        match h {
+            Some(h) => {
+                EARTH_RADIUS_KM
+                    + crate::globe_near::LIFT_KM
+                    + h * crate::globe_near::EXAGGERATION / 1000.0
+                    + 0.004
+            }
+            None => flat_r,
+        }
+    };
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    for line in lines {
+        for w in line.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let steps = if on_relief && !(a[2].is_finite() && b[2].is_finite()) {
+                (distance_km((a[0], a[1]), (b[0], b[1])) / RELIEF_STEP_KM)
+                    .ceil()
+                    .clamp(1.0, 64.0) as usize
+            } else {
+                1
+            };
+            let at = |t: f64| -> [f32; 3] {
+                let lat = a[0] + (b[0] - a[0]) * t;
+                let lon = a[1] + (b[1] - a[1]) * t;
+                let h = if t == 0.0 {
+                    a[2]
+                } else if t == 1.0 {
+                    b[2]
+                } else if a[2].is_finite() && b[2].is_finite() {
+                    a[2] + (b[2] - a[2]) * t
+                } else {
+                    f64::NAN
+                };
+                scale(unit(lat, lon), radius(lat, lon, h)).map(|v| v as f32)
+            };
+            let mut last = at(0.0);
+            for i in 1..=steps {
+                let next = at(i as f64 / steps as f64);
+                pos.push(last);
+                pos.push(next);
+                last = next;
+            }
+        }
+    }
+    pos
+}
+
 /// The start-point globe's meshes (spec 3.2.1 *Start point on the
 /// globe*): the server's worlds' built areas filled lightly and outlined,
 /// the roads near the camera (on the near view's relief when it is drawn).
@@ -1581,8 +1659,14 @@ fn marks(
         return;
     }
     let start = view.purpose == GlobePurpose::StartPoint;
-    let on_relief = near.is_some_and(|n| n.shown != (0, 0));
-    let want = start.then_some((marks.revision, on_relief));
+    let near = near.filter(|n| n.shown != (0, 0));
+    let on_relief = near.is_some();
+    // Lines without heights follow the relief's tiles as they come.
+    let relief_rev = near
+        .as_ref()
+        .filter(|_| !marks.far_roads.is_empty())
+        .map_or(0, |n| n.revision);
+    let want = start.then_some((marks.revision, on_relief, relief_rev));
     if scene.marks_for == want {
         return;
     }
@@ -1640,24 +1724,13 @@ fn marks(
             &mut scene,
         );
     }
-    if !marks.roads.is_empty() {
-        use ocw_client::globe::geo::{EARTH_RADIUS_KM, scale, unit};
-        let mut pos: Vec<[f32; 3]> = Vec::new();
-        for line in &marks.roads {
-            for w in line.windows(2) {
-                for p in [w[0], w[1]] {
-                    let r = if on_relief {
-                        EARTH_RADIUS_KM
-                            + crate::globe_near::LIFT_KM
-                            + p[2] * crate::globe_near::EXAGGERATION / 1000.0
-                            + 0.004
-                    } else {
-                        EARTH_RADIUS_KM + LIFT_ROADS
-                    };
-                    pos.push(scale(unit(p[0], p[1]), r).map(|v| v as f32));
-                }
-            }
-        }
+    if !(marks.roads.is_empty() && marks.far_roads.is_empty()) {
+        let sample = |lat: f64, lon: f64| near.as_ref().and_then(|n| n.height_at(lat, lon));
+        let pos = road_positions(
+            marks.roads.iter().chain(&marks.far_roads),
+            on_relief,
+            &sample,
+        );
         let (m, b) = line_mesh(pos);
         bytes += b;
         spawn(m, materials.add(flat(ROAD, AlphaMode::Opaque)), &mut scene);

@@ -16,7 +16,9 @@
 # RIDE_WORLD  the package the app rides meanwhile (not in GRID's zone)
 # SHOT = NAME:SECONDS:RIDER:LAT,LON,ALT_KM[:PICK_LAT,PICK_LON]; RIDER
 #        ada|bea|cy|dee. Writes $OUT/NAME.jpg and .log (OUT: OCW_SHOTS_OUT,
-#        default test-output/globe-names). Run it through remote.sh, e.g.
+#        default test-output/globe-names). OCW_SHOT_ARGS: more app
+#        arguments (e.g. --allow-unsigned: the globe's graph blocks of
+#        spec 3.2.1 from the unsigned test root). Run it through remote.sh, e.g.
 #   scripts/remote.sh marge run 'scripts/globe-names-shots.sh \
 #     ocw-two-pass/site/grid 47895 ~/src/OCW/data/pilot/liechtenstein-freeride.ocwpkg'
 set -euo pipefail
@@ -84,7 +86,9 @@ for s in "${SHOTS[@]}"; do
     IFS=, read -r plat plon <<<"$pick"
     args+=(--at "6=world.pick $plat $plon")
   fi
-  args+=(--at "$((secs - 2))=globe.names")
+  args+=(--at "$((secs - 2))=globe.names" --at "$((secs - 1))=globe.roads")
+  # shellcheck disable=SC2206 # words on purpose
+  [ -n "${OCW_SHOT_ARGS:-}" ] && args+=(${OCW_SHOT_ARGS})
   echo "== $name ($secs s, rider $who): globe at $lat $lon $alt km ${pick:+, pick $pick}"
   if OCW_CONFIG_DIR=$c OCW_DATA_DIR=$d OCW_WORLD_CACHE=$k OCW_AUDIO=off OCW_TEST_OUTPUT=off \
     OCW_WORLD_CATALOGUE="http://127.0.0.1:$PORT/catalogue.json" \
@@ -94,6 +98,6 @@ for s in "${SHOTS[@]}"; do
     echo "FAILED: $name" >&2
     rc=1
   fi
-  grep -E "globe names|name files|named from the name index|start point|world list" "$OUT/$name.log" | head -8 || true
+  grep -E "globe names|globe roads|name files|named from the name index|start point|world list|drawn:" "$OUT/$name.log" | head -12 || true
 done
 exit $rc

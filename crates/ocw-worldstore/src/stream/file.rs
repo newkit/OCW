@@ -1465,6 +1465,50 @@ pub fn grid_root_routes(spec: &str, opts: HttpOpen) -> Result<super::grid::RootR
     }
 }
 
+/// The Change world globe's graph blocks from files sites (spec 3.2.1
+/// *Start point on the globe*, [`crate::globe_blocks`]): each world's
+/// signed root checked as a ride's (unsigned or untrusted roots refused),
+/// its blocks from the stream cache by their SHA-256, else fetched,
+/// checked and kept there – the cache a ride from there uses. Blocking
+/// ([`Self::lines`]): call it on a thread of its own.
+pub struct GlobeBlocksHttp {
+    inner: MetaHttp,
+    params: super::grid::IndexParams,
+    keep: DiskStore,
+    source: crate::globe_blocks::BlockSource,
+}
+
+impl GlobeBlocksHttp {
+    /// `allow_unsigned`: an unsigned root is read with a warning (a local
+    /// test site under `--allow-unsigned`); else refused, as a ride's.
+    pub fn new(opts: HttpOpen, allow_unsigned: bool) -> Self {
+        let (inner, mut params, tail) = http_grid_source(opts);
+        if allow_unsigned {
+            params.policy = UnsignedPolicy::Warn;
+        }
+        Self {
+            inner,
+            params,
+            keep: DiskStore::new(&tail.cache_dir),
+            source: Default::default(),
+        }
+    }
+
+    /// The roads of `ask`'s block.
+    pub fn lines(
+        &self,
+        ask: &crate::globe_blocks::BlockAsk,
+    ) -> Result<crate::globe_blocks::BlockLines, String> {
+        let spec = &ask.key.spec;
+        if !(spec.starts_with("http://") || spec.starts_with("https://")) {
+            return Err(format!("{spec}: not a hosted grid world"));
+        }
+        now(self
+            .source
+            .lines(&self.inner, ask, &self.params, Some(&self.keep)))
+    }
+}
+
 /// GPX import onto the grid worlds `specs` (spec 2.7 *GPX routes for
 /// hosted rides*; [`super::grid::gpx`]): files sites' grids through
 /// `http` (their blocks kept in its stream cache, unsigned roots refused),

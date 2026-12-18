@@ -9,6 +9,7 @@
 //!   land mask the sphere's texture is made of,
 //! - [`mesh`]: the meshes as data (sphere, lines, fills, tiles, ribbon),
 //! - [`view`]: what is shown and picked at a zoom, the names,
+//! - [`roads`]: the name index's roads as lines by zoom (spec 3.2.1),
 //! - [`Gesture`] and [`Globe`]: the pointer's drag / click / pinch and the
 //!   camera with its flight – the state `ocw_ui::globe` drives.
 //!
@@ -20,6 +21,7 @@ pub mod geo;
 pub mod mesh;
 pub mod names;
 pub mod natural_earth;
+pub mod roads;
 pub mod view;
 
 pub use camera::{Flight, GlobeCamera, Viewport};
