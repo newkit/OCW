@@ -24,6 +24,10 @@ pub mod rooms;
 // and the bundled voice server (spec §7.1.6 V2; native only).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod hosting;
+// The game server follows the newest world version (spec 4.7.4); native
+// only.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod latest;
 // Live aircraft (spec 14 Phase 18, 18E T10): the session's feed (pure)
 // and the HTTP requests (native only, `live_air::http`).
 pub mod live_air;

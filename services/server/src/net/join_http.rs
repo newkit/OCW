@@ -169,6 +169,11 @@ pub struct JoinRoom {
     pub world: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_version: Option<u64>,
+    /// A grid world's version the room rides (spec 4.7.4 *The game server
+    /// follows the newest world version*: each room keeps the version it
+    /// opened on; its own join info names it as `world_grid_version`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_grid_version: Option<String>,
     /// The manifest URL of the room's world (see [`JoinInfo::world_manifest`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_manifest: Option<String>,
