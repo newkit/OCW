@@ -1086,7 +1086,11 @@ impl DesktopStream {
         let plan = world
             .get_resource::<crate::connection::FreeRideSetup>()
             .is_some_and(|f| f.plan.is_some());
-        match road_ahead_work(view, self.net.as_deref(), plan, centre, size) {
+        let to_home = world
+            .get_resource::<ocw_render::drawn::DrawnFrame>()
+            .map_or(ocw_world::world_set::Frame::IDENTITY, |d| d.to_session());
+        let centre = to_home.apply(centre);
+        match road_ahead_work(view, self.net.as_deref(), plan, centre, size, &to_home) {
             AheadWork::Done(t) => Some(t),
             AheadWork::Fan(f) => {
                 if self.ahead_task.is_none()
@@ -1173,6 +1177,15 @@ pub fn stream_world(world: &mut World) {
         }
         None => (None, None, None, None),
     };
+    // The home package's tiles, its ground and lamps are in the session's
+    // metres, the view and the world set's members in the drawn ones
+    // (spec 4.7.5 E3 part 2: they differ after the ride frame's rebase).
+    let to_home = world
+        .get_resource::<ocw_render::drawn::DrawnFrame>()
+        .map_or(ocw_world::world_set::Frame::IDENTITY, |d| d.to_session());
+    let drawn_centre = centre;
+    let centre = centre.map(|c| to_home.apply(c));
+    let rider = rider.map(|r| to_home.apply(r));
     // 1b. A lean grid ride's graph blocks (spec 4.7.5 E2 part 2).
     if s.lean.is_some() {
         let riders: Vec<[f64; 2]> = rider.or(centre).into_iter().collect();
@@ -1234,8 +1247,8 @@ pub fn stream_world(world: &mut World) {
             s.stats.published += 1;
         }
     }
-    // The neighbours, near the rider (or the camera).
-    if let Some(c) = centre
+    // The neighbours, near the rider (or the camera): in the set's metres.
+    if let Some(c) = drawn_centre
         && plan_due
         && s.neighbour_specs.is_some()
     {

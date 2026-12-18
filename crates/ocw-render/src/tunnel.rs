@@ -461,6 +461,15 @@ pub struct Tunnels {
 }
 
 impl Tunnels {
+    /// The drawn world rebased by `f` (spec 4.7.5 E3 part 2): the cut
+    /// moves at once (the tubes move with every root entity), and the
+    /// next scan makes the tunnels near the rider again in the new metres
+    /// (the old ones go in the same frame).
+    pub fn rebased(&mut self, f: &ocw_world::world_set::Frame) {
+        self.cut = self.cut.moved(f);
+        self.scanned_at = None;
+    }
+
     /// Forgets everything (a ride switch despawns the tubes with the scene).
     pub fn reset(&mut self) {
         let materials = self.materials.take();

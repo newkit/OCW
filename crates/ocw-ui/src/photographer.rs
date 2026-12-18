@@ -207,6 +207,9 @@ pub struct WorldScene {
     solids: CameraObstacles,
     pkg: Option<Arc<WorldPackage>>,
     landmarks: Arc<Vec<Landmark>>,
+    /// The session's metres (the photographer's) → the drawn ones (the
+    /// ground's and the buildings'; spec 4.7.5 E3 part 2).
+    to_view: ocw_world::world_set::Frame,
 }
 
 /// Takes the loaded packages' peaks and viewpoints into the photographer
@@ -233,7 +236,31 @@ fn refresh_landmarks(world: &mut World) {
 
 impl WorldScene {
     pub fn of(world: &World) -> Self {
+        let to_view = world
+            .get_resource::<ocw_render::drawn::DrawnFrame>()
+            .map_or(ocw_world::world_set::Frame::IDENTITY, |d| d.from_session());
+        let landmarks: Arc<Vec<Landmark>> = world
+            .get_resource::<RidePhotographer>()
+            .map(|p| p.landmarks.clone())
+            .unwrap_or_default();
+        // The landmarks of the drawn set in the session's metres.
+        let landmarks = if to_view.is_identity() {
+            landmarks
+        } else {
+            let back = to_view.inverse();
+            Arc::new(
+                landmarks
+                    .iter()
+                    .map(|l| Landmark {
+                        pos: back.apply3(l.pos),
+                        ..l.clone()
+                    })
+                    .collect(),
+            )
+        };
         Self {
+            to_view,
+            landmarks,
             ground: world.get_resource::<ocw_render::Ground>().cloned(),
             solids: world
                 .get_resource::<CameraObstacles>()
@@ -242,10 +269,6 @@ impl WorldScene {
             pkg: world
                 .get_resource::<PackageWorld>()
                 .map(|p| p.home().clone()),
-            landmarks: world
-                .get_resource::<RidePhotographer>()
-                .map(|p| p.landmarks.clone())
-                .unwrap_or_default(),
         }
     }
 
@@ -257,6 +280,7 @@ impl WorldScene {
 
 impl PhotoScene for WorldScene {
     fn ground(&self, x: f64, z: f64) -> Option<f64> {
+        let [x, z] = self.to_view.apply([x, z]);
         self.ground.as_ref().and_then(|g| (g.0)(x, z))
     }
     fn water(&self, x: f64, z: f64) -> bool {
@@ -289,6 +313,7 @@ impl PhotoScene for WorldScene {
         if density >= 0.4 { 22.0 } else { 0.0 }
     }
     fn solid_top(&self, x: f64, z: f64) -> Option<f64> {
+        let [x, z] = self.to_view.apply([x, z]);
         self.solids.top_at(x, z)
     }
     fn landmarks(&self) -> &[Landmark] {
@@ -511,11 +536,15 @@ fn run(world: &mut World) {
         let id = r.next_id;
         r.next_id += 1;
         r.pending.insert(id, t.clone());
-        world.resource_mut::<PhotoRequests>().0.push(PhotoRequest {
+        let mut req = PhotoRequest {
             id,
             eye: t.pose.eye,
             look: t.pose.look,
-        });
+        };
+        if let Some(d) = world.get_resource::<ocw_render::drawn::DrawnFrame>() {
+            d.map(&mut req);
+        }
+        world.resource_mut::<PhotoRequests>().0.push(req);
         info!(
             n = t.n,
             score = t.score.total,
@@ -568,8 +597,13 @@ fn stop_drone_sound(world: &mut World, hooks: PhotographerHooks) {
 }
 
 fn set_view(world: &mut World, own: Option<&ph::Scene>, others: &[ph::Scene]) {
-    let want = own.map(ph::view);
-    let others: Vec<_> = others.iter().map(ph::view).collect();
+    let mut want = own.map(ph::view);
+    let mut others: Vec<_> = others.iter().map(ph::view).collect();
+    // Into the drawn metres (spec 4.7.5 E3 part 2).
+    if let Some(d) = world.get_resource::<ocw_render::drawn::DrawnFrame>() {
+        d.map(&mut want);
+        d.map(&mut others);
+    }
     if let Some(mut v) = world.get_resource_mut::<RideView>() {
         if v.photographer != want {
             v.photographer = want;

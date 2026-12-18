@@ -509,6 +509,11 @@ pub struct OffRoadTrack {
     y: f64,
     /// Horizontal metres per metre of the track.
     run: f64,
+    /// A drawn copy (spec 4.7.5 E3 part 2): [`Track::sample`] maps its
+    /// point and direction by this frame (the ride frame's rebase); the
+    /// track itself, its ground and every other method stay in the
+    /// session's metres.
+    view: Option<crate::world_set::Frame>,
 }
 
 impl OffRoadTrack {
@@ -530,6 +535,7 @@ impl OffRoadTrack {
             anchor_m,
             y,
             run: grade.atan().cos(),
+            view: None,
         }
     }
 
@@ -550,6 +556,18 @@ impl OffRoadTrack {
         self.anchor_m
     }
 
+    /// The same track drawn in other metres (spec 4.7.5 E3 part 2): its
+    /// samples moved by the rigid `frame` (composed with an earlier one),
+    /// the track, its ground and its distances unchanged.
+    pub fn drawn(&self, frame: &crate::world_set::Frame) -> Self {
+        let mut out = self.clone();
+        out.view = Some(match &self.view {
+            Some(f) => f.then(frame),
+            None => *frame,
+        });
+        out
+    }
+
     /// The horizontal point at track distance `distance`.
     pub fn point(&self, distance: f64) -> [f64; 2] {
         let s = (distance - self.anchor_m) * self.run;
@@ -566,10 +584,19 @@ impl OffRoadTrack {
 impl Track for OffRoadTrack {
     fn sample(&self, distance: f64) -> RoutePoint {
         let p = self.point(distance);
-        RoutePoint {
-            position: [p[0], self.ground.height(p[0], p[1]).unwrap_or(self.y), p[1]],
-            direction: self.dir,
-            grade: self.ground.slope(p[0], p[1], self.dir).unwrap_or(0.0),
+        let position = [p[0], self.ground.height(p[0], p[1]).unwrap_or(self.y), p[1]];
+        let grade = self.ground.slope(p[0], p[1], self.dir).unwrap_or(0.0);
+        match &self.view {
+            None => RoutePoint {
+                position,
+                direction: self.dir,
+                grade,
+            },
+            Some(f) => RoutePoint {
+                position: f.apply3(position),
+                direction: f.turn(self.dir),
+                grade,
+            },
         }
     }
     fn curvature(&self, _distance: f64) -> f64 {

@@ -361,6 +361,16 @@ pub struct OrthoStreamer {
     scene: u64,
 }
 
+/// The drawn world rebased (spec 4.7.5 E3 part 2): the corridor textures
+/// are per tile in its package's metres and stay.
+pub(crate) fn rebased_streamer(world: &mut World, old: u64, new: u64) {
+    if let Some(mut s) = world.get_resource_mut::<OrthoStreamer>()
+        && s.generation == old
+    {
+        s.generation = new;
+    }
+}
+
 impl OrthoStreamer {
     /// Tiles with a corridor texture.
     pub fn loaded(&self) -> usize {

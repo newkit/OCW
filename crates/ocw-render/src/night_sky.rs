@@ -368,14 +368,17 @@ fn place_night_sky(
     };
     let pollution = f64::from(pollution.0);
     let (lat, _) = sky.place;
-    let sun = sun_direction(sky.sun.azimuth_deg, sky.sun.elevation_deg);
+    // True bearings in the drawn grid (spec 4.7.5 E3 part 2).
+    let grid = crate::sky::grid_rotation(view.as_ref().map_or(0.0, |v| v.grid_north_deg));
+    let sun = grid * sun_direction(sky.sun.azimuth_deg, sky.sun.elevation_deg);
     let moon = &sky.moon;
-    let moon_dir = sun_direction(moon.azimuth_deg, moon.elevation_deg);
-    let pole = Vec3::new(
-        0.0,
-        lat.to_radians().sin() as f32,
-        -(lat.to_radians().cos() as f32),
-    );
+    let moon_dir = grid * sun_direction(moon.azimuth_deg, moon.elevation_deg);
+    let pole = grid
+        * Vec3::new(
+            0.0,
+            lat.to_radians().sin() as f32,
+            -(lat.to_radians().cos() as f32),
+        );
     let day = 1.0 - f64::from(sky.light.darkness);
     let limit = ocw_sky::night::limiting_magnitude(
         sky.sun.elevation_deg,
@@ -444,7 +447,7 @@ fn place_night_sky(
         &assets.glow,
         Color::linear_rgb(glow, glow, glow),
     );
-    let mw_rotation = equatorial_rotation(sky.lst_deg(), lat);
+    let mw_rotation = grid * equatorial_rotation(sky.lst_deg(), lat);
     let moon_size = (moon.diameter_deg as f32 * MOON_SCALE).to_radians() * MOON_DISTANCE_M;
     let planet_size = PLANET_SIZE_DEG.to_radians() * PLANET_DISTANCE_M;
     for (mut tf, mut vis, is_moon, planet, is_mw) in &mut objects {
@@ -461,7 +464,7 @@ fn place_night_sky(
             let Some(p) = sky.planets.get(i) else {
                 continue;
             };
-            let d = sun_direction(p.azimuth_deg, p.elevation_deg);
+            let d = grid * sun_direction(p.azimuth_deg, p.elevation_deg);
             let lit = ocw_sky::night::point_visibility(p.magnitude(), limit) > 0.0;
             (
                 Transform {
