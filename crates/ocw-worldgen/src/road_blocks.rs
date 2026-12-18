@@ -45,7 +45,7 @@ pub const BLOCK_M: f64 = BLOCK_KM as f64 * 1000.0;
 pub const RELAX_M: f64 = 0.05;
 /// The flag bit of a border vertex key (W2: a cut vertex's key never
 /// equals an OSM node id).
-pub const KEY_FLAG: u64 = 1 << 63;
+pub const KEY_FLAG: u64 = ocw_world::grid::keyed::KEY_FLAG;
 /// The side of the squares of the id index (m; 4.7.4's 64 km squares).
 pub const SQUARE_M: f64 = 64_000.0;
 
@@ -135,24 +135,18 @@ fn mm(x: f64) -> i64 {
 
 /// The key of the cut vertex of edge `id` at local point `p` (W2: the
 /// edge's id and the absolute position, with [`KEY_FLAG`]).
+/// The same key as the `OCWBLK03` blocks' ([`ocw_world::grid::keyed::cut_key`]).
 pub fn cut_key(lines: &Lines, id: EdgeId, p: [f64; 2]) -> u64 {
     let [e, n] = lines.abs(p);
-    let mut b = Vec::with_capacity(28);
-    b.extend(b"cut");
-    b.extend(id.0.to_le_bytes());
-    b.extend(mm(e).to_le_bytes());
-    b.extend(mm(n).to_le_bytes());
-    fnv1a(&b) | KEY_FLAG
+    ocw_world::grid::keyed::cut_key(id, e, n)
 }
 
-/// The key of a graph vertex that lies on a block line (by its position).
+/// The key of a graph vertex that lies on a block line (by its position;
+/// the `OCWBLK03` blocks' key of the vertex,
+/// [`ocw_world::grid::keyed::vertex_key`]).
 pub fn vertex_key(lines: &Lines, p: [f64; 2]) -> u64 {
     let [e, n] = lines.abs(p);
-    let mut b = Vec::with_capacity(20);
-    b.extend(b"vtx");
-    b.extend(mm(e).to_le_bytes());
-    b.extend(mm(n).to_le_bytes());
-    fnv1a(&b) | KEY_FLAG
+    ocw_world::grid::keyed::vertex_key(e, n)
 }
 
 /// The id of piece `k` of edge `id` cut at the 8 km lines.
@@ -441,6 +435,41 @@ impl ContractBook {
         Ok(n)
     }
 
+    /// Writes the files of `blocks` only (one whose block sets no contract
+    /// here is removed; one whose text is the same is left as it is);
+    /// returns how many files changed.
+    pub fn write_only(
+        &self,
+        dir: &Path,
+        lines: &Lines,
+        blocks: &BTreeSet<BlockKey>,
+    ) -> std::io::Result<usize> {
+        let setters = self.blocks();
+        let mut n = 0;
+        for &b in blocks {
+            let f = Self::block_file(dir, lines, b);
+            if !setters.contains(&b) {
+                if f.exists() {
+                    std::fs::remove_file(&f)?;
+                    n += 1;
+                }
+                continue;
+            }
+            let text = self.block_text(lines, b);
+            if std::fs::read_to_string(&f).ok().as_deref() == Some(text.as_str()) {
+                continue;
+            }
+            if let Some(p) = f.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            let tmp = f.with_extension("contracts.tmp");
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, &f)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// Parses one block's text into `self`.
     pub fn parse_block(&mut self, lines: &Lines, text: &str) -> Result<(), String> {
         let mut it = text.lines();
@@ -505,6 +534,23 @@ impl ContractBook {
     }
 }
 
+/// How the blocks of a run are solved (spec 4.7.5 E1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// The default: a region none of whose blocks was built before (no
+    /// block state or contract on disk) is solved **whole** as without
+    /// blocks, and its border contracts and block states are written from
+    /// that solution; a region built before is a **rebuild**: only its
+    /// dirty blocks ([`LocalReport::dirty`]) are solved, block-locally
+    /// against the contracts on disk, and every other block keeps its
+    /// stored heights.
+    #[default]
+    Auto,
+    /// Every block (or `only`) solved on its own (E1 part 1's mode: the
+    /// measurements, a block rebuilt by hand).
+    Local,
+}
+
 /// What the block-local solve takes besides the graph (spec 4.7.5 E1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalInput {
@@ -515,8 +561,14 @@ pub struct LocalInput {
     /// Contracts of blocks built before (published), read from disk.
     pub book: ContractBook,
     /// Solve only these blocks (the others are left as they are and
-    /// count as built elsewhere); `None`: every block.
+    /// count as built elsewhere); `None`: every block ([`Mode::Local`]).
     pub only: Option<BTreeSet<BlockKey>>,
+    pub mode: Mode,
+    /// Each edge's [`edge_signature`] (by index of the cut graph; empty:
+    /// no dirty rule – every block is solved).
+    pub sigs: Vec<u64>,
+    /// The block states of the build before ([`StateBook::read_dir`]).
+    pub states: StateBook,
 }
 
 impl LocalInput {
@@ -526,7 +578,179 @@ impl LocalInput {
             keys: cut.keys.clone(),
             book: ContractBook::default(),
             only: None,
+            mode: Mode::Local,
+            sigs: Vec::new(),
+            states: StateBook::default(),
         }
+    }
+}
+
+/// What a block's height solve takes from outside the solve for edge `e`
+/// (spec 4.7.5 E1 *Dirty blocks*): its id, its points (UTM mm), class,
+/// width, bridge / tunnel / one-way and its reference profile (mm) – the
+/// same road from the same sources has the same signature in every build.
+pub fn edge_signature(lines: &Lines, e: &Edge) -> u64 {
+    let mut b = Vec::with_capacity(64 + 16 * e.points.len() + 8 * e.profile.len());
+    b.extend(b"sig1");
+    b.extend(e.id.0.to_le_bytes());
+    for &p in &e.points {
+        let [x, y] = lines.abs(p);
+        b.extend(mm(x).to_le_bytes());
+        b.extend(mm(y).to_le_bytes());
+    }
+    b.extend(format!("{:?}{:?}", e.class, e.oneway).as_bytes());
+    b.extend(mm(e.width_m).to_le_bytes());
+    b.push(u8::from(e.bridge) | (u8::from(e.tunnel) << 1));
+    for &h in &e.profile {
+        b.extend(mm(h).to_le_bytes());
+    }
+    fnv1a(&b)
+}
+
+/// One block's roads as built (spec 4.7.5 E1 *Dirty blocks*): per edge
+/// (by id) its [`edge_signature`] and its solved profile (mm). A rebuild
+/// compares the signatures to find the dirty blocks and gives every other
+/// block its stored heights back.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlockState {
+    pub edges: BTreeMap<u64, (u64, Vec<i64>)>,
+}
+
+/// The block states of a build, per block.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StateBook {
+    pub blocks: BTreeMap<BlockKey, BlockState>,
+}
+
+impl StateBook {
+    /// `DIR/32N/456_5400_8.roads`.
+    pub fn block_file(dir: &Path, lines: &Lines, block: BlockKey) -> std::path::PathBuf {
+        let name = lines.name(block);
+        let mut it = name.split('/');
+        let zone = it.next().unwrap_or("local").to_string();
+        let rest: Vec<&str> = it.collect();
+        dir.join(zone).join(format!("{}.roads", rest.join("_")))
+    }
+
+    /// A block's file: `# OCW block roads 1 BLOCK`, then one line per edge
+    /// by growing id: `e ID SIGNATURE H0 H1 …` (hex, hex, heights in mm).
+    pub fn block_text(&self, lines: &Lines, block: BlockKey) -> String {
+        let mut t = format!("# OCW block roads 1 {}\n", lines.name(block));
+        if let Some(b) = self.blocks.get(&block) {
+            for (id, (sig, heights)) in &b.edges {
+                t.push_str(&format!("e {id:016x} {sig:016x}"));
+                for h in heights {
+                    t.push_str(&format!(" {h}"));
+                }
+                t.push('\n');
+            }
+        }
+        t
+    }
+
+    /// Writes the files of `blocks` (a block without roads: its file
+    /// removed); returns how many files changed.
+    pub fn write_blocks(
+        &self,
+        dir: &Path,
+        lines: &Lines,
+        blocks: &BTreeSet<BlockKey>,
+    ) -> std::io::Result<usize> {
+        let mut changed = 0;
+        for &b in blocks {
+            let path = Self::block_file(dir, lines, b);
+            if !self.blocks.contains_key(&b) {
+                if path.exists() {
+                    std::fs::remove_file(&path)?;
+                    changed += 1;
+                }
+                continue;
+            }
+            let text = self.block_text(lines, b);
+            if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+                continue;
+            }
+            if let Some(d) = path.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::write(&path, text)?;
+            changed += 1;
+        }
+        Ok(changed)
+    }
+
+    /// Reads one block's file into the book.
+    pub fn parse_block(&mut self, lines: &Lines, text: &str) -> Result<(), String> {
+        let mut it = text.lines();
+        let head = it.next().unwrap_or_default();
+        let name = head
+            .strip_prefix("# OCW block roads 1 ")
+            .ok_or("not a block roads file (version 1)")?;
+        let block = lines
+            .parse(name)
+            .ok_or_else(|| format!("{name}: not an 8 km block of this zone"))?;
+        let mut state = BlockState::default();
+        for (n, line) in it.enumerate() {
+            let mut w = line.split_whitespace();
+            if w.next() != Some("e") {
+                return Err(format!("line {}: not an edge", n + 2));
+            }
+            let hex = |x: Option<&str>| -> Result<u64, String> {
+                u64::from_str_radix(x.ok_or("short line")?, 16).map_err(|e| e.to_string())
+            };
+            let id = hex(w.next())?;
+            let sig = hex(w.next())?;
+            let heights = w
+                .map(|x| x.parse::<i64>().map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
+            state.edges.insert(id, (sig, heights));
+        }
+        self.blocks.insert(block, state);
+        Ok(())
+    }
+
+    /// The block states in `dir` (the zone's folder; none: an empty book).
+    pub fn read_dir(dir: &Path, lines: &Lines) -> Result<Self, String> {
+        let mut book = Self::default();
+        let zone = lines.zone.map_or("local".to_string(), |z| z.label());
+        let Ok(rd) = std::fs::read_dir(dir.join(&zone)) else {
+            return Ok(book);
+        };
+        let mut paths: Vec<_> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "roads"))
+            .collect();
+        paths.sort();
+        for p in paths {
+            let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            book.parse_block(lines, &text)
+                .map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        Ok(book)
+    }
+
+    /// The states of the run's `blocks` from the solved graph `g`
+    /// (`edge_blocks`: each edge's block, `sigs` its signature).
+    pub fn of_graph(
+        g: &RoadGraph,
+        edge_blocks: &[BlockKey],
+        sigs: &[u64],
+        blocks: &BTreeSet<BlockKey>,
+    ) -> Self {
+        let mut book = Self::default();
+        for (e, edge) in g.edges.iter().enumerate() {
+            let (Some(&b), Some(&sig)) = (edge_blocks.get(e), sigs.get(e)) else {
+                continue;
+            };
+            if !blocks.contains(&b) {
+                continue;
+            }
+            book.blocks.entry(b).or_default().edges.insert(
+                edge.id.0,
+                (sig, edge.profile.iter().map(|&h| mm(h)).collect()),
+            );
+        }
+        book
     }
 }
 
@@ -566,6 +790,23 @@ pub struct LocalReport {
     pub book: ContractBook,
     /// The edges this run solved (indices of the cut graph).
     pub solved_edges: Vec<usize>,
+    /// [`Mode::Auto`]: "fresh" (solved whole, contracts and states written
+    /// for every block) or "rebuild" (the dirty blocks solved); "local":
+    /// [`Mode::Local`].
+    pub mode: &'static str,
+    /// A rebuild's dirty blocks and why: "changed" (its roads differ from
+    /// its state), "new" (no state), "surface" (a junction surface shared
+    /// with a dirty block), "contract" (a road crossing its border with a
+    /// dirty block is new or gone).
+    pub dirty: Vec<(BlockKey, &'static str)>,
+    /// Blocks of the state book whose roads are all gone.
+    pub gone: Vec<BlockKey>,
+    /// Edges that got their stored heights back (clean blocks).
+    pub restored_edges: usize,
+    /// Each edge's block (the solve's assignment) and the blocks whose
+    /// contracts and states this run writes.
+    pub edge_blocks: Vec<BlockKey>,
+    pub written: BTreeSet<BlockKey>,
 }
 
 impl LocalReport {

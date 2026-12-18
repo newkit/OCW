@@ -1000,7 +1000,8 @@ pub async fn fetch_block<F: RangeFetch, S: super::ChunkStore>(
 /// of its start place (spec 4.7.4 *The browser's lean grid ride*).
 pub const LEAN_START_REACH_M: f64 = 1500.0;
 /// While riding: the blocks within this distance of the rider are
-/// fetched (a block is 16 km: the rider is minutes from its border).
+/// fetched (a block is 8 km – 16 km on older grids: the rider is
+/// minutes from its border).
 pub const LEAN_GROW_REACH_M: f64 = 4000.0;
 
 /// The blocks of `zone` whose square lies within `reach_m` of `at`

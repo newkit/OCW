@@ -326,6 +326,20 @@ enum Cmd {
         /// With --block-km: the block-local pass's report as JSON.
         #[arg(long, value_name = "FILE", requires = "block_km")]
         block_report: Option<PathBuf>,
+        /// With --block-km --contracts: `auto` (default) – a region none
+        /// of whose blocks is in --contracts yet is solved whole and its
+        /// contracts and block states written; one built before solves
+        /// only its dirty blocks against the contracts, the others keep
+        /// their stored heights (spec 4.7.5 E1); `local` – every block on
+        /// its own (E1 part 1, also with --only-blocks).
+        #[arg(long, value_name = "MODE", default_value = "auto", value_parser = ["auto", "local"], requires = "block_km")]
+        block_mode: String,
+        /// A test hook: the reference heights of this OSM way's edges
+        /// lifted by a bump of up to 0.5 m before the solve (a one-road
+        /// change for measuring a rebuild; never in a real build); `0`:
+        /// the longest road wholly inside one block.
+        #[arg(long, value_name = "WAY", hide = true, requires = "block_km")]
+        test_road_change: Option<i64>,
     },
     /// Compares a block-local roads file (`roads --block-km 8`) with the
     /// whole-region reference (`roads`): heights every 5 m, near the block
@@ -1096,8 +1110,10 @@ enum Cmd {
         /// repeatable): its tiles are dirty.
         #[arg(long, value_parser = parse_bbox)]
         area: Vec<Region>,
-        /// Cut every graph block again (not only those of dirty tiles).
-        #[arg(long)]
+        /// Kept for old scripts: every graph block is cut again anyway
+        /// (`OCWBLK03`, spec 4.7.5 E1); a block whose bytes did not change
+        /// keeps its file.
+        #[arg(long, hide = true)]
         all_blocks: bool,
         #[arg(long)]
         out: PathBuf,
@@ -3280,6 +3296,7 @@ fn solved_roads(
                 index: Some(index),
                 strip_edges: None,
                 mini_roundabouts: None,
+                wire: None,
             },
         )),
         traffic: None,
@@ -7078,6 +7095,8 @@ fn main() {
             ids,
             only_blocks,
             block_report,
+            block_mode,
+            test_road_change,
         } => {
             if block_km.is_some() {
                 road_blocks_cmd::enable(road_blocks_cmd::BlockLocal {
@@ -7085,6 +7104,8 @@ fn main() {
                     ids,
                     only: only_blocks,
                     report: block_report,
+                    local: block_mode == "local",
+                    test_change_way: test_road_change,
                 });
             }
             let cover = tile_cover(tiles_near_roads, land_tiles);

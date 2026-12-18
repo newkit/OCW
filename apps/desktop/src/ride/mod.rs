@@ -4406,7 +4406,7 @@ mod tests {
         let text = ocw_ui::gpx_host::text(app.world()).join("\n");
         assert!(text.contains("1 off-road part ("), "{text}");
         assert!(text.contains(") in orange."), "{text}");
-        assert!(text.contains("of 4 map blocks fetched"), "{text}");
+        assert!(text.contains("of 7 map blocks fetched"), "{text}");
         assert!(text.contains("% on roads;"), "{text}");
         let labels: Vec<String> = ocw_ui::gpx_host::rows(app.world())
             .iter()
@@ -4612,7 +4612,7 @@ mod tests {
         let (mut app, rides) = app("gpx-grid");
         assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
         let (index, zone) = made_up::write_grid(&rides.join("grid"), "2026.12.15", 4000.0, 100);
-        assert_eq!(zone.blocks.len(), 4);
+        assert_eq!(zone.blocks.len(), 7);
         let spec = format!("{}#32N", index.display());
         let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
         run(
@@ -4638,7 +4638,7 @@ mod tests {
                 dir.display()
             ),
         );
-        assert!(log.contains("3 of 4 map blocks fetched"), "{log}");
+        assert!(log.contains("5 of 7 map blocks fetched"), "{log}");
         assert!(log.contains("Bea's strip ride: 36.0"), "{log}");
         assert!(log.contains("m climbing, 100 % on the roads"), "{log}");
         let route = dir.join("Bea_s_strip_ride.ocw-graph-route");
@@ -4727,7 +4727,7 @@ mod tests {
         let dirs = [(dir.clone(), catalog::RouteSource::DataDir)];
         let proj = ocw_world::geo::Projection::Utm(made_up::frame());
         // The same version: untouched.
-        let old_net = ocw_world::RoadNetwork::new(made_up::package(4000.0, 100).graph.unwrap());
+        let old_net = made_up::network(4000.0, 100);
         let before = std::fs::read_to_string(&route).unwrap();
         let same = catalog::Rematch {
             version: Some("2026.12.15"),
@@ -4738,7 +4738,7 @@ mod tests {
         assert_eq!(scan.routes.len(), 1, "{scan:?}");
         assert_eq!(std::fs::read_to_string(&route).unwrap(), before);
         // The new version (the road rebuilt, other edge ids): matched again.
-        let new_net = ocw_world::RoadNetwork::new(made_up::package(3000.0, 9000).graph.unwrap());
+        let new_net = made_up::network(3000.0, 9000);
         let newer = catalog::Rematch {
             version: Some("2026.12.20"),
             projection: proj,

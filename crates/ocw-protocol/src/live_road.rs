@@ -62,6 +62,7 @@ pub fn event_to_wire(e: &EdgeEvent, road: &str, until_s: i64) -> v1::LiveRoadEve
             .map_or(0, |v| (v * 3.6).round().clamp(1.0, 250.0) as u32),
         road: road.chars().take(24).collect(),
         until_s,
+        edge_id: None,
     }
 }
 

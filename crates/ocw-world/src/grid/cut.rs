@@ -71,6 +71,10 @@ pub struct CutInfo {
     /// The package's routes this block holds (they start in it): their
     /// places in the package's list, so the joined list keeps its order.
     pub routes: Vec<u32>,
+    /// An `OCWBLK03` block's own numbering by vertex key (spec 4.7.5 E1):
+    /// then the whole-graph fields above are empty (counts and fingerprint
+    /// 0) – nothing in the block depends on the rest of the zone.
+    pub keyed: Option<super::keyed::KeyedInfo>,
 }
 
 /// A block's graph and its cut record.
@@ -89,16 +93,17 @@ pub fn piece_id(id: EdgeId, k: u16) -> EdgeId {
     EdgeId(fnv1a(&b))
 }
 
-/// The crossings of segment a → b with the block lines, as parameters in
-/// (0, 1), sorted.
-fn crossings(frame: &UtmFrame, a: [f64; 2], b: [f64; 2]) -> Vec<f64> {
+/// The crossings of segment a → b with the lines of blocks of side `size`
+/// km, as parameters in (0, 1), sorted.
+fn crossings(frame: &UtmFrame, a: [f64; 2], b: [f64; 2], size: i32) -> Vec<f64> {
     let mut ts = Vec::new();
-    // Easting lines: E = k · 16 km, x = E − E0.
+    let side = super::TILE_M * f64::from(size);
+    // Easting lines: E = k · side, x = E − E0.
     let line = |u0: f64, u1: f64, ts: &mut Vec<f64>| {
         let (lo, hi) = (u0.min(u1), u0.max(u1));
-        let mut k = (lo / super::BLOCK_M).floor() + 1.0;
-        while k * super::BLOCK_M < hi {
-            let t = (k * super::BLOCK_M - u0) / (u1 - u0);
+        let mut k = (lo / side).floor() + 1.0;
+        while k * side < hi {
+            let t = (k * side - u0) / (u1 - u0);
             if t > 0.0 && t < 1.0 {
                 ts.push(t);
             }
@@ -122,24 +127,25 @@ fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
 
 /// One piece of an edge: its block, points and where it starts along the
 /// edge.
-struct Piece {
-    block: GridBlock,
-    points: Vec<[f64; 2]>,
-    start_m: f64,
+pub(crate) struct Piece {
+    pub block: GridBlock,
+    pub points: Vec<[f64; 2]>,
+    pub start_m: f64,
 }
 
-/// `e` cut at the block lines into pieces, each in one block.
-fn pieces(frame: &UtmFrame, e: &Edge) -> Vec<Piece> {
+/// `e` cut at the lines of blocks of side `size` km into pieces, each in
+/// one block.
+pub(crate) fn pieces(frame: &UtmFrame, e: &Edge, size: i32) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     let mut along = 0.0;
     for w in e.points.windows(2) {
         let (a, b) = (w[0], w[1]);
         let mut ts = vec![0.0];
-        ts.extend(crossings(frame, a, b));
+        ts.extend(crossings(frame, a, b, size));
         ts.push(1.0);
         for s in ts.windows(2) {
             let (p, q) = (lerp(a, b, s[0]), lerp(a, b, s[1]));
-            let block = GridBlock::at(frame, lerp(a, b, (s[0] + s[1]) / 2.0));
+            let block = GridBlock::at_size(frame, lerp(a, b, (s[0] + s[1]) / 2.0), size);
             let p = if s[0] == 0.0 { a } else { p };
             let q = if s[1] == 1.0 { b } else { q };
             match out.last_mut() {
@@ -156,7 +162,7 @@ fn pieces(frame: &UtmFrame, e: &Edge) -> Vec<Piece> {
     if out.is_empty() {
         // A degenerate edge (one point twice): where its start lies.
         out.push(Piece {
-            block: GridBlock::at(frame, e.points[0]),
+            block: GridBlock::at_size(frame, e.points[0], size),
             points: e.points.clone(),
             start_m: 0.0,
         });
@@ -166,7 +172,7 @@ fn pieces(frame: &UtmFrame, e: &Edge) -> Vec<Piece> {
 
 /// The edge's profile from `start` for `len` metres, resampled every
 /// [`PROFILE_STEP_M`] with the last sample at the end.
-fn piece_profile(e: &Edge, start: f64, len: f64) -> Vec<f64> {
+pub(crate) fn piece_profile(e: &Edge, start: f64, len: f64) -> Vec<f64> {
     if e.profile.is_empty() {
         return Vec::new();
     }
@@ -180,10 +186,14 @@ fn piece_profile(e: &Edge, start: f64, len: f64) -> Vec<f64> {
     out
 }
 
-/// The graph cut into the blocks of `frame` (spec 4.7.4 *The road graph in
-/// blocks*). Every vertex goes to the block of its position, every edge
-/// whole or in pieces to the blocks it runs through.
+/// The graph cut into the 16 km blocks of `frame` with the whole graph's
+/// numbering (`OCWBLK02`, spec 4.7.4 *The road graph in blocks*; read
+/// until the old grids are gone – new grids are cut by
+/// [`super::keyed::cut_graph_keyed`]). Every vertex goes to the block of
+/// its position, every edge whole or in pieces to the blocks it runs
+/// through.
 pub fn cut_graph(g: &RoadGraph, frame: &UtmFrame) -> BTreeMap<GridBlock, BlockGraph> {
+    let size = super::LEGACY_BLOCK_TILES;
     let fingerprint = g.fingerprint();
     let mut out: BTreeMap<GridBlock, BlockGraph> = BTreeMap::new();
     let mut local: BTreeMap<GridBlock, BTreeMap<u32, VertexId>> = BTreeMap::new();
@@ -200,12 +210,13 @@ pub fn cut_graph(g: &RoadGraph, frame: &UtmFrame) -> BTreeMap<GridBlock, BlockGr
             whole_vertices: Vec::new(),
             whole: RoadGraph::default(),
             routes: Vec::new(),
+            keyed: None,
         },
     };
     let vertex_block: Vec<GridBlock> = g
         .vertices
         .iter()
-        .map(|&p| GridBlock::at(frame, p))
+        .map(|&p| GridBlock::at_size(frame, p, size))
         .collect();
     // Every vertex in the block of its position, in growing order.
     for (i, &p) in g.vertices.iter().enumerate() {
@@ -224,7 +235,7 @@ pub fn cut_graph(g: &RoadGraph, frame: &UtmFrame) -> BTreeMap<GridBlock, BlockGr
             .insert(i as u32, v);
     }
     for (ei, e) in g.edges.iter().enumerate() {
-        let ps = pieces(frame, e);
+        let ps = pieces(frame, e, size);
         let n = ps.len();
         let total = e.length_m();
         let cut = n > 1
@@ -407,7 +418,14 @@ pub fn join_blocks(blocks: &[&BlockGraph], projection: Projection) -> Option<Roa
 ///   + indices u32; then their graph: length u64 + a `GRPH` payload
 /// routes: count u32 + each one's place in the package's list u32
 /// ```
+///
+/// An `OCWBLK03` block's record is [`super::keyed::write_keyed`]'s
+/// (layout 2).
 pub fn write_cut(i: &CutInfo, b: &mut Vec<u8>) {
+    if let Some(k) = &i.keyed {
+        super::keyed::write_keyed(&i.block, k, b);
+        return;
+    }
     b.extend(CUT_VERSION.to_le_bytes());
     let name = i.block.name();
     b.extend((name.len() as u16).to_le_bytes());
@@ -447,6 +465,9 @@ pub fn write_cut(i: &CutInfo, b: &mut Vec<u8>) {
 pub fn read_cut(bytes: &[u8]) -> Result<CutInfo, String> {
     let mut r = Bytes::new(bytes);
     let v = r.u32()?;
+    if v == super::keyed::KEYED_LAYOUT {
+        return super::keyed::read_keyed(&mut r);
+    }
     if v != CUT_VERSION {
         return Err(format!(
             "graph block layout {v} is not supported; please update"
@@ -490,6 +511,7 @@ pub fn read_cut(bytes: &[u8]) -> Result<CutInfo, String> {
         whole_vertices,
         whole,
         routes,
+        keyed: None,
     })
 }
 
@@ -511,6 +533,8 @@ pub struct BlockPart {
     pub tiles: u32,
     /// The block carries its tiles' details (`OCWBLK01`, before Q11).
     pub details: bool,
+    /// The block file's format.
+    pub format: BlockFormat,
 }
 
 /// `p` without anything of a single tile: no tiles, land use, buildings,
@@ -553,23 +577,55 @@ pub fn grid_frame(pkg: &WorldPackage) -> Result<UtmFrame, String> {
     }
 }
 
-/// `pkg` cut on the grid: one part per graph block (spec 4.7.4 S-3a),
-/// the blocks without the tiles' details (Q11 (a)). Needs a UTM package
-/// whose origin lies on the kilometre lines.
+/// How a grid's graph blocks are cut and written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockFormat {
+    /// `OCWBLK01`: 16 km blocks with their tiles' details (before spec
+    /// 4.7.4 Q11; comparisons and the tests of older grids).
+    V1Details,
+    /// `OCWBLK02`: 16 km blocks in the whole zone graph's numbering
+    /// (before spec 4.7.5 E1; read until the old grids are gone).
+    V2Whole,
+    /// `OCWBLK03`: 8 km blocks by vertex key (spec 4.7.5 E1).
+    V3Keyed,
+}
+
+impl BlockFormat {
+    /// The block side (km).
+    pub fn block_km(self) -> i32 {
+        match self {
+            Self::V3Keyed => super::BLOCK_TILES,
+            _ => super::LEGACY_BLOCK_TILES,
+        }
+    }
+}
+
+/// `pkg` cut on the grid: one part per 8 km graph block by vertex key
+/// (`OCWBLK03`, spec 4.7.5 E1), the blocks without the tiles' details
+/// (4.7.4 Q11 (a)). Needs a UTM package whose origin lies on the kilometre
+/// lines.
 pub fn cut_package(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
-    cut_package_as(pkg, false)
+    cut_package_as(pkg, BlockFormat::V3Keyed)
+}
+
+/// [`cut_package`] as before spec 4.7.5 E1: 16 km blocks in the whole
+/// graph's numbering (`OCWBLK02`) – for the tests of the grids served
+/// today and comparisons.
+pub fn cut_package_v2(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
+    cut_package_as(pkg, BlockFormat::V2Whole)
 }
 
 /// [`cut_package`] as before spec 4.7.4 Q11: every block also carries the
 /// per-tile parts of its tiles (`OCWBLK01`) – for comparisons (`grid
 /// --measure`'s *before*) and for the tests of older grids.
 pub fn cut_package_with_details(pkg: &WorldPackage) -> Result<Vec<BlockPart>, String> {
-    cut_package_as(pkg, true)
+    cut_package_as(pkg, BlockFormat::V1Details)
 }
 
-fn cut_package_as(pkg: &WorldPackage, details: bool) -> Result<Vec<BlockPart>, String> {
+/// [`cut_package`] in `format`.
+pub fn cut_package_as(pkg: &WorldPackage, format: BlockFormat) -> Result<Vec<BlockPart>, String> {
     let keys: BTreeSet<TileKey> = pkg.tiles.keys().copied().collect();
-    cut_package_on(pkg, &keys, details)
+    cut_package_on(pkg, &keys, format)
 }
 
 /// [`cut_package`] of a package whose tiles are elsewhere (spec 4.7.3 Q7
@@ -579,20 +635,28 @@ fn cut_package_as(pkg: &WorldPackage, details: bool) -> Result<Vec<BlockPart>, S
 pub fn cut_package_on(
     pkg: &WorldPackage,
     keys: &BTreeSet<TileKey>,
-    details: bool,
+    format: BlockFormat,
 ) -> Result<Vec<BlockPart>, String> {
     let frame = grid_frame(pkg)?;
     let empty = RoadGraph::default();
     let g = pkg.graph.as_deref().unwrap_or(&empty);
-    let mut graphs = cut_graph(g, &frame);
+    let size = format.block_km();
+    let details = format == BlockFormat::V1Details;
+    let (mut graphs, keyed) = match format {
+        BlockFormat::V3Keyed => {
+            let (b, k) = super::keyed::cut_graph_keyed(g, &frame);
+            (b, Some(k))
+        }
+        _ => (cut_graph(g, &frame), None),
+    };
     // Every block with a tile, even without roads.
     let mut tiles: BTreeMap<GridBlock, BTreeSet<TileKey>> = BTreeMap::new();
     for &k in keys {
         let t = GridTile::of_key(&frame, k).expect("on the grid");
-        tiles.entry(t.block()).or_default().insert(k);
+        tiles.entry(t.block_of(size)).or_default().insert(k);
     }
     let blocks: BTreeSet<GridBlock> = graphs.keys().chain(tiles.keys()).copied().collect();
-    let at = |p: [f64; 2]| GridBlock::at(&frame, p);
+    let at = |p: [f64; 2]| GridBlock::at_size(&frame, p, size);
     let edge_block: Vec<GridBlock> = g
         .edges
         .iter()
@@ -662,15 +726,24 @@ pub fn cut_package_on(
             graph: RoadGraph::default(),
             info: CutInfo {
                 block,
-                vertex_count: g.vertices.len() as u32,
-                edge_count: g.edges.len() as u32,
-                fingerprint: g.fingerprint(),
+                vertex_count: if keyed.is_some() {
+                    0
+                } else {
+                    g.vertices.len() as u32
+                },
+                edge_count: if keyed.is_some() {
+                    0
+                } else {
+                    g.edges.len() as u32
+                },
+                fingerprint: if keyed.is_some() { 0 } else { g.fingerprint() },
                 vertices: Vec::new(),
                 edges: Vec::new(),
                 whole_edges: Vec::new(),
                 whole_vertices: Vec::new(),
                 whole: RoadGraph::default(),
                 routes: Vec::new(),
+                keyed: keyed.as_ref().map(|_| Default::default()),
             },
         });
         let mut p = pkg.cut(&keep);
@@ -687,10 +760,20 @@ pub fn cut_package_on(
                 Some(b) => b == block,
                 None => first,
             })
-            .map(|(i, r)| (r.clone(), i as u32))
+            .map(|(i, r)| {
+                // On keyed blocks a route rides the pieces of the edges cut
+                // at the 8 km lines (spec 4.7.5 E1).
+                let r = match &keyed {
+                    Some(k) => k.split_route(g, r),
+                    None => r.clone(),
+                };
+                (r, i as u32)
+            })
             .unzip();
         p.routes = mine;
-        info.routes = idx;
+        // A keyed block names no place in the zone's list (its bytes do
+        // not depend on routes elsewhere): the joined list is by name.
+        info.routes = if keyed.is_some() { Vec::new() } else { idx };
         p.places = pkg.places.as_ref().map(|pl| {
             let mine = |pos: [f32; 2]| at([f64::from(pos[0]), f64::from(pos[1])]) == block;
             Places {
@@ -703,48 +786,72 @@ pub fn cut_package_on(
                     .collect(),
             }
         });
-        p.junctions = pkg.junctions.as_ref().map(|j| {
-            Arc::new(JunctionData {
-                index: j.index.as_ref().map(|i| {
-                    Arc::new(JunctionIndex {
-                        flags: i.flags,
-                        fingerprint: i.fingerprint,
-                        vertex_count: i.vertex_count,
-                        rules: i
-                            .rules
+        p.junctions = match (&keyed, pkg.junctions.as_ref()) {
+            (Some(cut), Some(j)) => {
+                // The block's records in its key table (spec 4.7.5 E1).
+                let k = info.keyed.as_mut().expect("a keyed block");
+                let mut t = super::keyed::Tables::new(k, &bg.graph);
+                let owned = |v: u32| vertex_block(v) == Some(block);
+                let (index, minis) = super::keyed::block_records(
+                    g,
+                    cut,
+                    &mut t,
+                    &owned,
+                    j.index.as_deref(),
+                    |pl| at(pl.centre) == block,
+                    j.mini_roundabouts.as_ref(),
+                );
+                Some(Arc::new(JunctionData {
+                    index: index.map(Arc::new),
+                    strip_edges: None,
+                    mini_roundabouts: minis,
+                    wire: None,
+                }))
+            }
+            _ => pkg.junctions.as_ref().map(|j| {
+                Arc::new(JunctionData {
+                    index: j.index.as_ref().map(|i| {
+                        Arc::new(JunctionIndex {
+                            flags: i.flags,
+                            fingerprint: i.fingerprint,
+                            vertex_count: i.vertex_count,
+                            rules: i
+                                .rules
+                                .iter()
+                                .filter(|(v, _)| vertex_block(*v) == Some(block))
+                                .cloned()
+                                .collect(),
+                            // A place goes with the block of its centre.
+                            places: i
+                                .places
+                                .iter()
+                                .filter(|pl| at(pl.centre) == block)
+                                .cloned()
+                                .collect(),
+                        })
+                    }),
+                    strip_edges: j.strip_edges.as_ref().map(|s| StripEdges {
+                        fingerprint: s.fingerprint,
+                        tiles: s
+                            .tiles
                             .iter()
-                            .filter(|(v, _)| vertex_block(*v) == Some(block))
-                            .cloned()
+                            .filter(|(k, _)| keep.contains(k))
+                            .map(|(k, v)| (*k, v.clone()))
                             .collect(),
-                        // A place goes with the block of its centre.
-                        places: i
-                            .places
+                    }),
+                    mini_roundabouts: j.mini_roundabouts.as_ref().map(|m| MiniRoundabouts {
+                        vertex_count: m.vertex_count,
+                        vertices: m
+                            .vertices
                             .iter()
-                            .filter(|pl| at(pl.centre) == block)
-                            .cloned()
+                            .copied()
+                            .filter(|&v| vertex_block(v) == Some(block))
                             .collect(),
-                    })
-                }),
-                strip_edges: j.strip_edges.as_ref().map(|s| StripEdges {
-                    fingerprint: s.fingerprint,
-                    tiles: s
-                        .tiles
-                        .iter()
-                        .filter(|(k, _)| keep.contains(k))
-                        .map(|(k, v)| (*k, v.clone()))
-                        .collect(),
-                }),
-                mini_roundabouts: j.mini_roundabouts.as_ref().map(|m| MiniRoundabouts {
-                    vertex_count: m.vertex_count,
-                    vertices: m
-                        .vertices
-                        .iter()
-                        .copied()
-                        .filter(|&v| vertex_block(v) == Some(block))
-                        .collect(),
-                }),
-            })
-        });
+                    }),
+                    wire: None,
+                })
+            }),
+        };
         p.traffic = pkg.traffic.as_ref().map(|t| {
             let bus = bus_block == Some(block);
             Arc::new(TrafficData {
@@ -807,6 +914,7 @@ pub fn cut_package_on(
             info,
             tiles: keep.len() as u32,
             details,
+            format,
         });
     }
     Ok(out)
@@ -859,6 +967,7 @@ pub fn tile_package(pkg: &WorldPackage, key: TileKey) -> WorldPackage {
                     tiles,
                 }),
                 mini_roundabouts: None,
+                wire: None,
             })
         })
     });

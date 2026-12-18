@@ -2100,6 +2100,7 @@ pub fn junction_data_with(pkg: &WorldPackage, index: Arc<JunctionIndex>) -> Opti
             .junctions
             .as_ref()
             .and_then(|j| j.mini_roundabouts_for(g).cloned()),
+        wire: None,
     })
 }
 

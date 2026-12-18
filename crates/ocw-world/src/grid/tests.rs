@@ -43,24 +43,38 @@ fn tile_and_block_names() {
     ] {
         assert_eq!(GridTile::parse(bad), None, "{bad}");
     }
+    // The road blocks are 8 km (`OCWBLK03`, spec 4.7.5 E1) …
     let b = t.block();
-    assert_eq!((b.e_km, b.n_km), (448, 5424));
-    assert_eq!(b.name(), "32N/448/5424/16");
-    assert_eq!(GridBlock::parse("32N/448/5424/16"), Some(b));
+    assert_eq!((b.e_km, b.n_km, b.size), (456, 5424, 8));
+    assert_eq!(b.name(), "32N/456/5424/8");
+    assert_eq!(GridBlock::parse("32N/456/5424/8"), Some(b));
+    assert_eq!(
+        GridBlock::parse("32N/452/5424/8"),
+        None,
+        "not on the 8 km lines"
+    );
+    assert_eq!(b.path(), "blocks/32N/456_5424_8.ocwblock");
+    assert!(b.contains(&t));
+    // … the 16 km blocks of older grids keep their names and paths.
+    let old = t.block_of(16);
+    assert_eq!(old.name(), "32N/448/5424/16");
+    assert_eq!(GridBlock::parse("32N/448/5424/16"), Some(old));
     assert_eq!(
         GridBlock::parse("32N/450/5424/16"),
         None,
         "not on the 16 km lines"
     );
-    assert_eq!(b.path(), "blocks/32N/448_5424.ocwblock");
-    assert!(b.contains(&t));
+    assert_eq!(old.path(), "blocks/32N/448_5424.ocwblock");
+    assert!(old.contains(&t));
+    assert_eq!(GridBlock::parse("32N/448/5424/4"), None, "no 4 km blocks");
     // Negative kilometres (west of the false easting's origin) round down.
     let w = GridTile {
         zone: z32(),
         e_km: -1,
         n_km: 15,
     };
-    assert_eq!((w.block().e_km, w.block().n_km), (-16, 0));
+    assert_eq!((w.block().e_km, w.block().n_km), (-8, 8));
+    assert_eq!((w.block_of(16).e_km, w.block_of(16).n_km), (-16, 0));
     // A UTM package's keys: x east from E0, z south from N0.
     let f = UtmFrame {
         zone: z32(),
@@ -74,6 +88,9 @@ fn tile_and_block_names() {
     // The block of a point and its square.
     assert_eq!(GridBlock::at(&f, [500.0, 500.0]), b);
     let (lo, hi) = b.rect_in(&f);
+    assert_eq!((lo, hi), ([0.0, -4000.0], [8000.0, 4000.0]));
+    assert_eq!(GridBlock::at_size(&f, [500.0, 500.0], 16), old);
+    let (lo, hi) = old.rect_in(&f);
     assert_eq!((lo, hi), ([-8000.0, -12_000.0], [8000.0, 4000.0]));
     // Off the kilometre lines: not on the grid.
     let off = UtmFrame {
@@ -449,6 +466,7 @@ fn package() -> WorldPackage {
                 vertex_count: 8,
                 vertices: vec![1, 5],
             }),
+            wire: None,
         })),
         traffic: None,
         aero: None,
@@ -461,7 +479,10 @@ fn package() -> WorldPackage {
 #[test]
 fn a_package_cut_into_grid_files_reads_back_exactly() {
     let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
-    let (zone, files) = grid_files(&pkg).unwrap();
+    // The 16 km blocks with the whole numbering (`OCWBLK02`, still read):
+    // the package back byte for byte. `OCWBLK03`: `keyed::*`.
+    let (zone, files) =
+        super::files::grid_files_as(&pkg, super::cut::BlockFormat::V2Whole).unwrap();
     assert_eq!(zone.zone, "32N");
     assert_eq!(zone.tiles.len(), 16);
     assert_eq!(zone.blocks.len(), 4);
@@ -745,14 +766,24 @@ fn a_tile_streams_with_its_details() {
         one.obstacles.as_ref().unwrap().tiles[&k],
         pkg.obstacles.as_ref().unwrap().tiles[&k]
     );
-    // Its strip edges, resolved against the joined graph.
+    // Its strip edges, resolved against the joined graph: the package's
+    // edges, or their pieces where an 8 km line cuts them (spec 4.7.5 E1).
     let g = one.graph.as_ref().unwrap();
     let j = one.junctions.as_ref().unwrap();
     let want = pkg.junctions.as_ref().unwrap();
-    assert_eq!(
-        j.strip_edges_for(g).unwrap().tiles[&k],
-        want.strip_edges.as_ref().unwrap().tiles[&k]
-    );
+    let got = &j.strip_edges_for(g).unwrap().tiles[&k];
+    let want = &want.strip_edges.as_ref().unwrap().tiles[&k];
+    assert_eq!(got.len(), want.len());
+    let pg = pkg.graph.as_ref().unwrap();
+    for (&a, &b) in got.iter().zip(want) {
+        let (ga, pb) = (&g.edges[a as usize], &pg.edges[b as usize]);
+        assert!(
+            ga.id == pb.id || (0..8).any(|n| piece_id(pb.id, n) == ga.id),
+            "strip edge {:?} for {:?}",
+            ga.id,
+            pb.id
+        );
+    }
     // The neighbour's details are not there until it comes.
     let n = TileKey { x: 1, z: 0 };
     assert!(!one.buildings.as_ref().unwrap().contains_key(&n));
@@ -897,11 +928,15 @@ fn a_tile_file_does_not_change_with_a_road_far_away() {
     let ids = super::files::read_strip_edge_ids(&fb[&k.path])
         .unwrap()
         .unwrap();
-    assert_eq!(
-        super::files::strip_edges_in(&ids, b.graph.as_ref().unwrap()),
-        vec![2]
+    // (Edge 2, or its piece in the tile's 8 km block: spec 4.7.5 E1.)
+    let e2 = b.graph.as_ref().unwrap().edges[2].id;
+    assert_eq!(ids.len(), 1);
+    assert!(
+        ids[0] == e2.0 || (0..8).any(|n| piece_id(e2, n).0 == ids[0]),
+        "{ids:?}"
     );
-    // The blocks hold the whole graph's numbering: they change.
+    // The blocks (`OCWBLK03`, spec 4.7.5 E1) change only where the road
+    // was added: `keyed::a_road_changed_in_one_block_changes_that_block_alone`.
     assert_ne!(za.blocks, zb.blocks);
 }
 
@@ -923,7 +958,7 @@ fn an_update_cuts_only_the_dirty_tiles_and_keeps_the_rest() {
         .iter()
         .map(|x| GridBlock::parse(&x.name).unwrap())
         .collect();
-    let (zone, cut, kept) = grid_files_update(&b, &prev, &dirty, &all_blocks).unwrap();
+    let (zone, cut, kept) = grid_files_update(&b, &prev, &dirty).unwrap();
     assert_eq!(cut.len(), 1 + all_blocks.len(), "one tile and the blocks");
     assert_eq!(kept.len(), prev.tiles.len() - 1);
     // The incremental version equals a full cut of the new build.
@@ -931,7 +966,7 @@ fn an_update_cuts_only_the_dirty_tiles_and_keeps_the_rest() {
     assert_eq!(zone, full);
     // A dirty set that misses the changed tile keeps its old file: the
     // full cut tells (what `grid-update --verify` checks).
-    let (zone, _, _) = grid_files_update(&b, &prev, &BTreeSet::new(), &all_blocks).unwrap();
+    let (zone, _, _) = grid_files_update(&b, &prev, &BTreeSet::new()).unwrap();
     let differ: Vec<&str> = zone
         .tiles
         .iter()
@@ -946,7 +981,7 @@ fn an_update_cuts_only_the_dirty_tiles_and_keeps_the_rest() {
     // Another header (here: another name) is refused.
     let mut c = b.clone();
     c.name = "Another Grid".into();
-    assert!(grid_files_update(&c, &prev, &dirty, &all_blocks).is_err());
+    assert!(grid_files_update(&c, &prev, &dirty).is_err());
 }
 
 /// Spec 4.7.4 Q11: an update from a version cut before (blocks with the
@@ -962,10 +997,14 @@ fn an_update_from_a_version_before_q11_cuts_everything_again() {
     for t in &mut prev.tiles {
         t.stream = None;
     }
-    let (zone, cut, kept) =
-        grid_files_update(&pkg, &prev, &BTreeSet::new(), &BTreeSet::new()).unwrap();
-    assert!(kept.is_empty(), "nothing kept: {kept:?}");
-    assert_eq!(cut.len(), full.tiles.len() + full.blocks.len());
+    let (zone, cut, kept) = grid_files_update(&pkg, &prev, &BTreeSet::new()).unwrap();
+    // Every tile entry anew; the blocks (their bytes unchanged) kept.
+    assert_eq!(
+        kept.len(),
+        full.blocks.len(),
+        "only the blocks kept: {kept:?}"
+    );
+    assert_eq!(cut.len(), full.tiles.len());
     assert_eq!(zone, full);
     assert!(zone.tiles.iter().all(|t| t.stream.is_some()));
     let before: BTreeMap<&String, &Vec<u8>> = files.iter().map(|(p, b)| (p, b)).collect();
@@ -975,8 +1014,7 @@ fn an_update_from_a_version_before_q11_cuts_everything_again() {
         }
     }
     // From a version cut with Q11 nothing undirty is cut.
-    let (_, cut, kept) =
-        grid_files_update(&pkg, &full, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+    let (_, cut, kept) = grid_files_update(&pkg, &full, &BTreeSet::new()).unwrap();
     assert!(cut.is_empty());
     assert_eq!(kept.len(), full.tiles.len() + full.blocks.len());
 }
@@ -1023,6 +1061,7 @@ fn damaged_or_foreign_files_are_refused() {
 }
 
 // Spec 4.7.4 S-3c: the signed root and block manifests.
+mod keyed;
 mod root_manifests;
 
 /// The fixture with traffic rules on every edge, a signal, two bus stops
@@ -1198,8 +1237,16 @@ fn a_region_in_pieces_gives_the_whole_regions_grid() {
             }
         })
         .collect();
-    let refs: Vec<&BlockGraph> = bgs.iter().collect();
-    assert_eq!(heal(&refs).as_ref(), roads.graph.as_deref(), "one graph");
+    // The keyed blocks join into one whole graph: the roads file's roads,
+    // cut at the 8 km lines (spec 4.7.5 E1).
+    assert!(bgs.iter().all(|b| b.info.keyed.is_some()));
+    let blocks: Vec<Vec<u8>> = zone.blocks.iter().map(|b| got[&b.path].clone()).collect();
+    let a = assemble::assemble(&zone, &blocks).unwrap();
+    assert!(a.whole_graph, "one graph");
+    let joined = a.package.base().graph.clone().unwrap();
+    let rg = roads.graph.as_deref().unwrap();
+    assert!((joined.total_length_m() - rg.total_length_m()).abs() < 1e-6);
+    assert!(joined.edges.len() >= rg.edges.len());
     // A tile owned by two pieces, or a piece of another graph, is refused.
     let mut grid = PieceGrid::new(roads.clone(), None).unwrap();
     let all = |_: TileKey| true;
@@ -1299,7 +1346,10 @@ fn a_lean_base_grows_from_blocks_with_its_junction_rules_remapped() {
     use super::part::GraphPart;
     let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
     let whole = pkg.graph.as_deref().unwrap().clone();
-    let (zone, files) = grid_files(&pkg).unwrap();
+    // The 16 km blocks with the whole numbering (`OCWBLK02`, still read);
+    // the keyed blocks' rules by key: `keyed::junction_rules_are_stored_*`.
+    let (zone, files) =
+        super::files::grid_files_as(&pkg, super::cut::BlockFormat::V2Whole).unwrap();
     let by_path: BTreeMap<&str, &[u8]> = files
         .iter()
         .map(|(p, b)| (p.as_str(), b.as_slice()))
@@ -1346,7 +1396,7 @@ fn a_lean_base_grows_from_blocks_with_its_junction_rules_remapped() {
     assert!(part.is_whole());
     // The network names the whole graph and speaks its vertex numbers.
     let net =
-        RoadNetwork::new(g.clone()).with_whole_numbering(Some(Arc::new(part.numbering().clone())));
+        RoadNetwork::new(g.clone()).with_wire_numbering(Some(Arc::new(part.numbering().clone())));
     assert_eq!(net.fingerprint(), whole.fingerprint());
     for v in 0..g.vertices.len() as u32 {
         let w = net.wire_vertex(VertexId(v));

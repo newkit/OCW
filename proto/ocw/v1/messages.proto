@@ -561,7 +561,8 @@ message RouteRejoin {
 message TurnIntent {
   // Increasing per client; older intents are ignored.
   uint32 seq = 1;
-  // The junction: vertex index in the world package's road graph.
+  // The junction: vertex index in the world package's road graph
+  // (u32::MAX when junction_key names it).
   uint32 junction_id = 2;
   // Stable ID of the exit edge and whether it is ridden from its first
   // vertex to its last; absent = no choice (the default exit).
@@ -573,6 +574,10 @@ message TurnIntent {
   // still more than 12 m before it, re-locks the junction with it. 0 /
   // absent: an older client (no grace).
   uint32 chosen_at_cm = 5;
+  // The junction by its stable vertex key (spec 4.7.5 E1): a ride on a
+  // grid of OCWBLK03 blocks, where server and clients hold the zone's
+  // blocks in different orders; then junction_id is u32::MAX.
+  optional fixed64 junction_key = 6;
 }
 
 // Manual U-turn in free ride (spec §2.2.2), where the client turned: its
@@ -1060,6 +1065,10 @@ message LiveRoadEvent {
   string road = 5;
   // Until when it holds (Unix s; 0: open-ended).
   int64 until_s = 6;
+  // The edge's stable id (spec 4.7.5 E1): on a graph joined from keyed
+  // road blocks each part numbers its edges its own way, so a client finds
+  // the edge by this id; `edge` is the server's index (older clients).
+  optional fixed64 edge_id = 7;
 }
 
 enum LiveRoadDirection {

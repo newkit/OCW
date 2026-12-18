@@ -33,6 +33,11 @@ pub struct Assembled {
 /// already checked against its SHA-256 in the index).
 pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, String> {
     let frame = zone.frame()?;
+    if let Some(first) = blocks.first()
+        && first.starts_with(super::files::BLOCK_MAGIC)
+    {
+        return assemble_keyed(zone, blocks);
+    }
     let mut parts: Vec<(StreamedPackage, BlockGraph)> = Vec::with_capacity(blocks.len());
     let mut kinds = (0usize, 0usize);
     for bytes in blocks {
@@ -112,6 +117,78 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
     })
 }
 
+/// [`assemble`] of a zone of `OCWBLK03` blocks (spec 4.7.5 E1): the
+/// blocks joined by vertex key in the index's order, like a part holding
+/// every block ([`super::part::GraphPart`]) – the game server and every
+/// client name a junction by its key and the zone by
+/// [`super::keyed::blocks_identity`]; the traffic rules stay (by edge id).
+fn assemble_keyed(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, String> {
+    let frame = zone.frame()?;
+    // Keyed blocks hold no tile details: the tiles must bring them.
+    if let Some(t) = zone.tiles.iter().find(|t| t.stream.is_none()) {
+        return Err(format!(
+            "zone {}: tile {} has no stream part in the index (its blocks hold no details): cut the version again",
+            zone.zone, t.name
+        ));
+    }
+    let mut part = super::part::GraphPart::new();
+    let mut package: Option<StreamedPackage> = None;
+    let mut had_graph = false;
+    for bytes in blocks {
+        let f = read_block(bytes)?;
+        if f.cut.keyed.is_none() {
+            return Err(format!(
+                "zone {}: block {} is OCWBLK02 beside OCWBLK03 blocks: cut the version again",
+                zone.zone,
+                f.block.name()
+            ));
+        }
+        if f.block.zone != frame.zone {
+            return Err(format!(
+                "block {} is not of zone {}",
+                f.block.name(),
+                zone.zone
+            ));
+        }
+        let mut sp = StreamedPackage::from_parts(f.header, f.sections)
+            .map_err(|e| format!("block {}: {e}", f.block.name()))?;
+        had_graph |= sp.base().graph.is_some();
+        let graph = sp.base().graph.as_deref().cloned().unwrap_or_default();
+        let junctions = sp.take_graph_parts();
+        part.add(f.block, &BlockGraph { graph, info: f.cut }, junctions)?;
+        match package.as_mut() {
+            Some(p) => p.absorb(sp)?,
+            None => package = Some(sp),
+        }
+    }
+    let mut package = package.ok_or_else(|| format!("zone {}: no graph blocks", zone.zone))?;
+    part.set_identity(zone.road_identity());
+    let whole_graph = part.is_whole();
+    if had_graph {
+        let g = part.graph();
+        let fp = g.fingerprint();
+        let junctions = part.junctions(&g, fp);
+        package.set_part_graph(Arc::new(g), fp, junctions);
+    }
+    // Keyed blocks name no place in the zone's route list: by name.
+    package.routes_mut().sort_by(|a, b| a.name.cmp(&b.name));
+    package.set_tile_details(true);
+    package.set_head(PackageHead {
+        version: 2,
+        name: zone.name.clone(),
+        origin: zone.origin,
+        tile_size_m: zone.tile_size_m,
+        samples: zone.samples,
+        tile_count: zone.tiles.len() as u32,
+    });
+    Ok(Assembled {
+        package,
+        whole_graph,
+        blocks: blocks.len(),
+        details_in_tiles: true,
+    })
+}
+
 /// One graph block read for a lean ride's [`super::part::GraphPart`]
 /// (spec 4.7.4 *The browser's lean grid ride*): its package without the
 /// road network parts (places, tunnels, regions … to absorb into the
@@ -174,6 +251,7 @@ pub fn grow_part(
         if !part.add(b.block, &b.graph, b.junctions)? {
             continue;
         }
+        part.set_identity(zone.road_identity());
         match base.as_mut() {
             Some(p) => p.absorb(b.package)?,
             None => base = Some(b.package),

@@ -28,9 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::GridTile;
-use super::cut::{cut_package_on, grid_frame};
+use super::cut::{BlockFormat, cut_package_on, grid_frame};
 use super::files::{
-    GridFileList, TileEntry, ZoneEntry, block_entry, tile_entry, write_block, write_tile,
+    GridFileList, TileEntry, ZoneEntry, block_entry, tile_entry, write_block, write_tile_on,
     zone_entry,
 };
 use crate::geo::UtmFrame;
@@ -77,6 +77,9 @@ pub struct PieceGrid {
     roundabouts: BTreeMap<u32, bool>,
     /// Count of pieces given.
     pieces: usize,
+    /// The roads' pieces in the 8 km blocks (the tiles' strip ids, spec
+    /// 4.7.5 E1).
+    table: super::keyed::PieceTable,
 }
 
 /// What one piece gave.
@@ -102,7 +105,9 @@ impl PieceGrid {
             .as_ref()
             .ok_or("the roads file has no road graph")?;
         let fingerprint = g.fingerprint();
+        let table = super::keyed::PieceTable::of(g, &frame);
         Ok(Self {
+            table,
             frame,
             name: name.unwrap_or_else(|| roads.name.clone()),
             fingerprint,
@@ -179,7 +184,7 @@ impl PieceGrid {
                     t.name()
                 ));
             }
-            let bytes = write_tile(piece, &self.frame, key)?;
+            let bytes = write_tile_on(piece, &self.frame, key, Some(&self.table))?;
             self.tiles.insert(key, tile_entry(t, &bytes)?);
             files.push((t.path(), bytes));
             report.own_tiles += 1;
@@ -303,6 +308,7 @@ impl PieceGrid {
                 index,
                 strip_edges: None,
                 mini_roundabouts: mini,
+                wire: None,
             })
         });
         if let Some(ft) = first.traffic.as_deref() {
@@ -378,13 +384,16 @@ impl PieceGrid {
         let keys: BTreeSet<TileKey> = self.tiles.keys().copied().collect();
         let mut files = Vec::new();
         let mut blocks = Vec::new();
-        for part in cut_package_on(&pkg, &keys, false)? {
+        for part in cut_package_on(&pkg, &keys, BlockFormat::V3Keyed)? {
             let bytes = write_block(&part)?;
             blocks.push(block_entry(&part, &bytes));
             files.push((part.block.path(), bytes));
         }
         let tiles = self.tiles.into_values().collect();
-        Ok((zone_entry(&pkg, &self.frame, blocks, tiles), files))
+        Ok((
+            zone_entry(&pkg, &self.frame, blocks, tiles, super::BLOCK_TILES),
+            files,
+        ))
     }
 
     /// How many items no piece owned and came from the first piece that

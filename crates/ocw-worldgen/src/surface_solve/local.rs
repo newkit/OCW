@@ -22,12 +22,18 @@
 //! - **The shared height:** a contract's vertex keeps the height of the
 //!   block that set it; the follower's own value (within the contract)
 //!   only shapes its first step.
+//! - **First build and rebuild ([`Mode::Auto`], the default):** a region
+//!   none of whose blocks was built before is solved whole (exactly the
+//!   solve without blocks) and its contracts are set from that solution
+//!   ([`solve_fresh`]); a region built before solves only its dirty
+//!   blocks ([`dirty_blocks`]) as above, and every clean block gets its
+//!   stored heights back.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::blocks::{self, BlockOut, Layout, Pin, Solved, State};
 use super::*;
-use crate::road_blocks::{BlockKey, Contract, LocalInput, LocalReport, RELAX_M, vertex_key};
+use crate::road_blocks::{BlockKey, Contract, LocalInput, LocalReport, Mode, RELAX_M, vertex_key};
 
 /// How near a pinned vertex a relaxed limit counts as the contract's
 /// failure (m).
@@ -486,6 +492,13 @@ impl Run<'_> {
         for b in unit {
             self.solved.insert(*b);
         }
+        // A contract the unit set before and held again (a block rebuilt)
+        // stays the unit's contract.
+        for h in &a.held {
+            if unit.contains(&h.contract.set_by) {
+                self.book.by_key.insert(h.key, h.contract);
+            }
+        }
         // The contracts of the borders it set (the setter: the first of
         // the unit's blocks with a road there).
         let lines = &self.li.lines;
@@ -540,16 +553,39 @@ pub(super) fn solve_local(
     };
     let lay = blocks::layout(m, &lopt);
     let geo = geo(m, li);
-    let run_set: BTreeSet<BlockKey> = geo
-        .blocks
-        .keys()
-        .copied()
-        .filter(|k| li.only.as_ref().is_none_or(|o| o.contains(k)))
-        .collect();
+    let mut mode = "local";
+    let mut dirty = BTreeMap::new();
+    let mut gone = Vec::new();
+    if li.mode == Mode::Auto {
+        let setters: BTreeSet<BlockKey> = li.book.by_key.values().map(|c| c.set_by).collect();
+        let built = geo
+            .blocks
+            .keys()
+            .any(|k| li.states.blocks.contains_key(k) || setters.contains(k));
+        if !built {
+            return solve_fresh(m, opt, li, &geo, stats);
+        }
+        mode = "rebuild";
+        (dirty, gone) = dirty_blocks(m, li, &geo);
+    }
+    let run_set: BTreeSet<BlockKey> = match li.mode {
+        Mode::Auto => dirty.keys().copied().collect(),
+        Mode::Local => geo
+            .blocks
+            .keys()
+            .copied()
+            .filter(|k| li.only.as_ref().is_none_or(|o| o.contains(k)))
+            .collect(),
+    };
     let mut report = LocalReport {
         blocks: run_set.len(),
         border_vertices: geo.key_of.len(),
         straddling_surfaces: geo.plane_blocks.iter().filter(|b| b.len() > 1).count(),
+        mode,
+        dirty: dirty.into_iter().collect(),
+        gone: gone.clone(),
+        edge_blocks: edge_blocks(&geo, g.edges.len()),
+        written: run_set.iter().chain(&gone).copied().collect(),
         ..Default::default()
     };
     // Disk contracts on a border of this run whose road is gone.
@@ -579,7 +615,7 @@ pub(super) fn solve_local(
     } else {
         opt.threads
     };
-    // The waves.
+    // The waves (none in a rebuild with nothing dirty).
     let (rmin, cmin) = run_set
         .iter()
         .fold((i64::MAX, i64::MAX), |(r, c), k| (r.min(k.0), c.min(k.1)));
@@ -627,9 +663,207 @@ pub(super) fn solve_local(
     report.solved_edges = (0..g.edges.len())
         .filter(|&e| !run.interior[e].is_empty())
         .collect();
+    // A rebuild: every clean block gets its stored heights back (its
+    // roads are the same as when they were solved; its borders with the
+    // dirty blocks were held at the contracts made from them).
+    if li.mode == Mode::Auto {
+        for (k, es) in &geo.blocks {
+            if run_set.contains(k) {
+                continue;
+            }
+            let Some(st) = li.states.blocks.get(k) else {
+                continue;
+            };
+            for &e in es {
+                if !run.interior[e].is_empty() {
+                    continue;
+                }
+                let Some((sig, hs)) = st.edges.get(&g.edges[e].id.0) else {
+                    continue;
+                };
+                if li.sigs.get(e) == Some(sig) && hs.len() == g.edges[e].profile.len() {
+                    run.interior[e] = hs.iter().map(|&h| h as f64 / 1000.0).collect();
+                    report.restored_edges += 1;
+                }
+            }
+        }
+    }
     stats.local = Some(report);
     Solved {
         vertex: run.vertex,
         interior: run.interior,
     }
+}
+
+/// Each edge's block in the solve's assignment.
+fn edge_blocks(geo: &Geo, edges: usize) -> Vec<BlockKey> {
+    let mut out = vec![(0, 0); edges];
+    for (k, es) in &geo.blocks {
+        for &e in es {
+            out[e] = *k;
+        }
+    }
+    out
+}
+
+/// A first build ([`Mode::Auto`] with no block built before): the
+/// region solved whole, exactly as without blocks, and the contracts of
+/// every border vertex set from that solution by the block that comes
+/// first in the waves – a later rebuild of any block holds them.
+fn solve_fresh(
+    m: &Model<'_>,
+    opt: &Options,
+    li: &LocalInput,
+    geo: &Geo,
+    stats: &mut Stats,
+) -> Solved {
+    let g = m.g;
+    let solved = blocks::solve_blocks(m, opt, stats);
+    let all: BTreeSet<BlockKey> = geo.blocks.keys().copied().collect();
+    let (rmin, cmin) = all
+        .iter()
+        .fold((i64::MAX, i64::MAX), |(r, c), k| (r.min(k.0), c.min(k.1)));
+    let wave = |k: &BlockKey| (2 * (k.0 - rmin) + (k.1 - cmin), *k);
+    let mut book = crate::road_blocks::ContractBook::default();
+    for (&v, &key) in &geo.key_of {
+        let height = solved.vertex[v].or_else(|| {
+            m.adj[v].iter().find_map(|&e| {
+                let p = &solved.interior[e];
+                let at_from = g.edges[e].from.0 as usize == v;
+                if at_from { p.first() } else { p.last() }.copied()
+            })
+        });
+        let Some(height) = height else {
+            continue;
+        };
+        let Some(&setter) = geo.vblocks[v].iter().min_by_key(|k| wave(k)) else {
+            continue;
+        };
+        let grade = one_road(m, geo, &[setter], v).and_then(|(f, _, i1, ds)| {
+            let p = &solved.interior[f];
+            (p.len() == m.n(f)).then(|| round6((height - p[i1]) / ds))
+        });
+        let at = li.lines.abs(g.vertices[v]);
+        book.by_key.insert(
+            key,
+            Contract {
+                key,
+                at: [round_mm(at[0]), round_mm(at[1])],
+                height,
+                grade,
+                set_by: setter,
+            },
+        );
+    }
+    stats.local = Some(LocalReport {
+        blocks: all.len(),
+        border_vertices: geo.key_of.len(),
+        straddling_surfaces: geo.plane_blocks.iter().filter(|b| b.len() > 1).count(),
+        book,
+        solved_edges: (0..g.edges.len())
+            .filter(|&e| !solved.interior[e].is_empty())
+            .collect(),
+        mode: "fresh",
+        edge_blocks: edge_blocks(geo, g.edges.len()),
+        written: all,
+        ..Default::default()
+    });
+    solved
+}
+
+/// A rebuild's dirty blocks (spec 4.7.5 E1 *Dirty blocks*) and the blocks
+/// of the state book whose roads are all gone: a block whose roads (ids
+/// and [`crate::road_blocks::edge_signature`]s) differ from its stored
+/// state, or that has none; then, until nothing changes, every block of a
+/// junction surface shared with a dirty block, and both sides of a border
+/// vertex of a dirty block whose contract on disk is missing (a new
+/// crossing) or set by neither side, and of a contract on disk whose road
+/// is gone next to a dirty or gone block.
+fn dirty_blocks(
+    m: &Model<'_>,
+    li: &LocalInput,
+    geo: &Geo,
+) -> (BTreeMap<BlockKey, &'static str>, Vec<BlockKey>) {
+    let g = m.g;
+    let mut dirty: BTreeMap<BlockKey, &'static str> = BTreeMap::new();
+    for (k, es) in &geo.blocks {
+        let cur: BTreeMap<u64, u64> = es
+            .iter()
+            .map(|&e| (g.edges[e].id.0, li.sigs.get(e).copied().unwrap_or(0)))
+            .collect();
+        match li.states.blocks.get(k) {
+            None => {
+                dirty.insert(*k, "new");
+            }
+            Some(st) => {
+                let same = st.edges.len() == cur.len()
+                    && st
+                        .edges
+                        .iter()
+                        .all(|(id, (sig, _))| cur.get(id) == Some(sig));
+                if !same {
+                    dirty.insert(*k, "changed");
+                }
+            }
+        }
+    }
+    let gone: Vec<BlockKey> = li
+        .states
+        .blocks
+        .keys()
+        .filter(|k| !geo.blocks.contains_key(k))
+        .copied()
+        .collect();
+    let keys: BTreeSet<u64> = geo.key_of.values().copied().collect();
+    let lines = &li.lines;
+    loop {
+        let before = dirty.len();
+        for pb in &geo.plane_blocks {
+            if pb.len() > 1 && pb.iter().any(|b| dirty.contains_key(b)) {
+                for b in pb {
+                    dirty.entry(*b).or_insert("surface");
+                }
+            }
+        }
+        for (&v, key) in &geo.key_of {
+            let bs = &geo.vblocks[v];
+            if !bs.iter().any(|b| dirty.contains_key(b)) {
+                continue;
+            }
+            let held = li
+                .book
+                .by_key
+                .get(key)
+                .is_some_and(|c| bs.contains(&c.set_by));
+            if !held {
+                for b in bs {
+                    dirty.entry(*b).or_insert("contract");
+                }
+            }
+        }
+        for c in li.book.by_key.values() {
+            if keys.contains(&c.key) {
+                continue;
+            }
+            let p = [c.at[0] - lines.e0, lines.n0 - c.at[1]];
+            let touching: BTreeSet<BlockKey> = [[-0.5, -0.5], [-0.5, 0.5], [0.5, -0.5], [0.5, 0.5]]
+                .iter()
+                .map(|d| lines.block_of([p[0] + d[0], p[1] + d[1]]))
+                .collect();
+            if touching
+                .iter()
+                .any(|b| dirty.contains_key(b) || gone.contains(b))
+            {
+                for b in touching {
+                    if geo.blocks.contains_key(&b) {
+                        dirty.entry(b).or_insert("contract");
+                    }
+                }
+            }
+        }
+        if dirty.len() == before {
+            break;
+        }
+    }
+    (dirty, gone)
 }

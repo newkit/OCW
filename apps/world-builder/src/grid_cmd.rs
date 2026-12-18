@@ -522,7 +522,7 @@ pub fn measure(world: &Path) -> Result<(), String> {
     // A package on the grid: its block files with and without the tiles'
     // details (spec 4.7.4 Q11 (a); before: S-3a's transition).
     if matches!(proj, Projection::Utm(u) if ocw_world::grid::on_grid(&u)) {
-        use ocw_world::grid::cut::{cut_package, cut_package_with_details};
+        use ocw_world::grid::cut::{cut_package_v2, cut_package_with_details};
         use ocw_world::grid::files::write_block;
         let size = |parts: Vec<ocw_world::grid::cut::BlockPart>| -> Result<BTreeMap<String, usize>, String> {
             parts
@@ -530,7 +530,7 @@ pub fn measure(world: &Path) -> Result<(), String> {
                 .map(|p| Ok((p.block.name(), write_block(p)?.len())))
                 .collect()
         };
-        let after = size(cut_package(&pkg)?)?;
+        let after = size(cut_package_v2(&pkg)?)?;
         let before = size(cut_package_with_details(&pkg)?)?;
         for (name, a) in &after {
             println!(
