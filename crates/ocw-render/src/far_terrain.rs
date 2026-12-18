@@ -945,9 +945,14 @@ pub(crate) fn update_far_terrain(
             ))
             .with_children(|c| {
                 for (key, arrays) in p.tiles {
+                    // Its bounds from the start: Bevy adds them only in
+                    // PostUpdate, and `hide_far_under_near` decides in this
+                    // very update whether the tile stands in the band.
+                    let bounds = local_bounds(&arrays.positions);
                     let e = c
                         .spawn((
                             FarTile,
+                            bounds,
                             Mesh3d(crate::mesh_kind::add(
                                 &mut meshes,
                                 arrays.mesh(),
@@ -990,6 +995,19 @@ pub(crate) fn update_far_terrain(
 /// A far tile (tests).
 #[derive(Component)]
 pub struct FarTile;
+
+/// The box around a far tile's vertices (its own metres).
+fn local_bounds(positions: &[[f32; 3]]) -> bevy::camera::primitives::Aabb {
+    let (lo, hi) = positions.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), &p| (lo.min(Vec3::from(p)), hi.max(Vec3::from(p))),
+    );
+    if positions.is_empty() {
+        bevy::camera::primitives::Aabb::from_min_max(Vec3::ZERO, Vec3::ZERO)
+    } else {
+        bevy::camera::primitives::Aabb::from_min_max(lo, hi)
+    }
+}
 
 /// The sea plane of a package with sea (tests).
 #[derive(Component)]
@@ -1120,11 +1138,13 @@ pub(crate) fn hide_far_under_near(
         (
             &mut Visibility,
             Option<&bevy::camera::primitives::Aabb>,
-            &GlobalTransform,
+            &Transform,
+            Option<&ChildOf>,
             &mut MeshMaterial3d<FarMaterial>,
         ),
         With<FarTile>,
     >,
+    parents: Query<&Transform, Without<FarTile>>,
     (blend, mut variants, mut far_materials, mut coarse): (
         Option<Res<crate::lod_blend::LodBlend>>,
         Option<ResMut<crate::lod_blend::FarVariants>>,
@@ -1145,38 +1165,59 @@ pub(crate) fn hide_far_under_near(
     let mut hidden = 0;
     let mut below_eye = 0;
     for (id, &e) in &far.tiles {
-        let Ok((mut v, aabb, gt, mut mat)) = tiles.get_mut(e) else {
+        let Ok((mut v, aabb, local, parent, mut mat)) = tiles.get_mut(e) else {
             continue;
         };
+        // The tile's box in drawn metres, from its parent's frame (a root:
+        // its transform is set when it is spawned, and moved at a rebase),
+        // not from the `GlobalTransform`, which Bevy fills only in
+        // PostUpdate – a far tile spawned in this update has none yet.
+        let placed = aabb.map(|b| {
+            let a = parent
+                .and_then(|p| parents.get(p.parent()).ok())
+                .map_or(bevy::math::Affine3A::IDENTITY, Transform::compute_affine)
+                * local.compute_affine();
+            let m = a.matrix3;
+            let half = b.half_extents;
+            let h = Vec3::new(
+                m.row(0).abs().dot(half),
+                m.row(1).abs().dot(half),
+                m.row(2).abs().dot(half),
+            );
+            (a.transform_point3(Vec3::from(b.center)), h)
+        });
         // The blended switch from the level-0 tile (spec 4.7.4 Q12): the
         // far tile under a loaded one fades in over the ring's band and is
         // hidden only nearer than it.
         let loaded = streamer.loaded.contains_key(id);
-        let span = match (eye, aabb) {
-            (Some(eye), Some(b)) => {
-                let m = gt.affine().matrix3;
-                let half = b.half_extents;
-                let hx = m.row(0).abs().dot(half);
-                let hz = m.row(2).abs().dot(half);
-                let c = gt.transform_point(Vec3::from(b.center));
-                Some(crate::far_view::rect_span(
-                    [
-                        f64::from(c.x - hx),
-                        f64::from(c.z - hz),
-                        f64::from(c.x + hx),
-                        f64::from(c.z + hz),
-                    ],
-                    f64::from(eye.x),
-                    f64::from(eye.z),
-                ))
-            }
+        let span = match (eye, placed) {
+            (Some(eye), Some((c, h))) => Some(crate::far_view::rect_span(
+                [
+                    f64::from(c.x - h.x),
+                    f64::from(c.z - h.z),
+                    f64::from(c.x + h.x),
+                    f64::from(c.z + h.z),
+                ],
+                f64::from(eye.x),
+                f64::from(eye.z),
+            )),
             _ => None,
         };
         let covered = if blend.off {
             loaded
         } else {
             let (start, _) = ocw_world::lod::Reach::band(blend.reach.level0_m);
-            loaded && span.is_none_or(|(_, far)| far < start)
+            // A tile whose reach is not known is never taken as covered:
+            // the level-0 tile above it fades out over the band
+            // (`CoarseUnder`), and hiding the far one too left neither
+            // surface there for a frame at every far swap ("plants flash",
+            // 2026-12-18). Without a camera nothing is drawn.
+            loaded
+                && match (eye, span) {
+                    (None, _) => true,
+                    (Some(_), Some((_, far))) => far < start,
+                    (Some(_), None) => false,
+                }
         };
         if loaded && !blend.off {
             under.insert(*id);
@@ -1197,17 +1238,9 @@ pub(crate) fn hide_far_under_near(
                 mat.0 = want;
             }
         }
-        let beyond = match (limit, eye, aabb) {
-            (Some(limit), Some(eye), Some(b)) => {
-                // The box in world space: the tile's frame scales x.
-                let m = gt.affine().matrix3;
-                let half = b.half_extents;
-                let h = Vec3::new(
-                    m.row(0).abs().dot(half),
-                    m.row(1).abs().dot(half),
-                    m.row(2).abs().dot(half),
-                );
-                let c = gt.transform_point(Vec3::from(b.center));
+        let beyond = match (limit, eye, placed) {
+            (Some(limit), Some(eye), Some((c, h))) => {
+                // The box in world space (the tile's frame scales x).
                 // Only tiles that rise above the eye: they would stand against
                 // the sky; lower ones lie on the ground below the horizon,
                 // and hiding them would open holes onto the atmosphere's
@@ -1829,13 +1862,9 @@ mod tests {
         assert_eq!(end(Some(1e9)), FOG_END_M);
     }
 
-    /// Regression (2026-11-13, Tenerife): only the 5 × 5 tiles around the
-    /// rider were drawn and the camera saw 1 km, so the Teide 7 km ahead
-    /// was missing even with its tiles in the package. Every tile now has a
-    /// far mesh, hidden exactly where the full tile is loaded, and the
-    /// camera sees to the horizon.
-    #[test]
-    fn far_tiles_cover_the_package_except_under_the_loaded_tiles() {
+    /// A ride on [`package`]`(10)` with the package plugins: the rider
+    /// 50 m along the road at x 0 … 1000, z = 500 m.
+    fn far_test_app() -> App {
         use ocw_core::RiderId;
         use ocw_world::Route;
         let pts = (0..=100)
@@ -1876,6 +1905,17 @@ mod tests {
             .insert_resource(PackageWorld::single(Arc::new(package(10))))
             .insert_resource(view)
             .add_plugins(PackagePlugin);
+        app
+    }
+
+    /// Regression (2026-11-13, Tenerife): only the 5 × 5 tiles around the
+    /// rider were drawn and the camera saw 1 km, so the Teide 7 km ahead
+    /// was missing even with its tiles in the package. Every tile now has a
+    /// far mesh, hidden exactly where the full tile is loaded, and the
+    /// camera sees to the horizon.
+    #[test]
+    fn far_tiles_cover_the_package_except_under_the_loaded_tiles() {
+        let mut app = far_test_app();
         let camera = app
             .world_mut()
             .spawn((
@@ -1951,6 +1991,108 @@ mod tests {
         app.update();
         let fog = app.world().get::<DistanceFog>(camera).unwrap();
         assert!(same_falloff(&fog.falloff, &package_fog(Some(0.0))));
+    }
+
+    /// Regression (2026-12-18, test-li by Balzers): "plants flash" – every
+    /// second, for one frame, the ground 2.5 – 3 km out turned pale and the
+    /// plants and houses on it stood out. A streamed world without its own
+    /// far level rebuilds its far terrain at each publish of changed tiles
+    /// and spawns every far tile anew; in that update the new tiles had no
+    /// bounds yet (Bevy adds them in PostUpdate), so the far tile under a
+    /// loaded level-0 tile counted as covered and was hidden, while the
+    /// level-0 tile above it kept fading out over the band (`CoarseUnder`):
+    /// neither surface was there. Now, in the very update the new far tiles
+    /// spawn, every one under a loaded tile that reaches into the band is
+    /// drawn, and the ones wholly nearer than the band stay hidden.
+    #[test]
+    fn a_far_swap_leaves_no_gap_in_the_blend_band() {
+        let mut app = far_test_app();
+        app.world_mut().spawn((
+            FollowCamera,
+            Projection::Perspective(PerspectiveProjection::default()),
+            crate::world::fog(),
+            GlobalTransform::from_translation(Vec3::new(50.0, 102.0, 500.0)),
+        ));
+        for _ in 0..400 {
+            app.update();
+            if app.world().resource::<FarTerrain>().built.is_some()
+                && app.world().resource::<TileStreamer>().loaded.len() == 3
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.update();
+        // The tiles' reach from the eye, from their keys (1 km tiles at
+        // x … x + 1 km, z 0 … 1 km).
+        let reach = |k: TileKey| {
+            crate::far_view::rect_span(
+                [
+                    f64::from(k.x) * 1000.0,
+                    f64::from(k.z) * 1000.0,
+                    f64::from(k.x + 1) * 1000.0,
+                    f64::from(k.z + 1) * 1000.0,
+                ],
+                50.0,
+                500.0,
+            )
+            .1
+        };
+        // Every far tile under a loaded tile: drawn where it reaches into
+        // the band, hidden nearer. Returns (in the band, nearer).
+        let check = |app: &App, when: &str| {
+            let w = app.world();
+            let far = w.resource::<FarTerrain>();
+            let under = &w.resource::<crate::lod_blend::CoarseUnder>().far;
+            let level0 = w.resource::<crate::lod_blend::LodBlend>().reach.level0_m;
+            let (start, _) = ocw_world::lod::Reach::band(level0);
+            let (mut band, mut nearer) = (0, 0);
+            for id in under {
+                let v = *w.get::<Visibility>(far.tiles[id]).unwrap();
+                if reach(id.1) >= start {
+                    band += 1;
+                    assert_eq!(v, Visibility::Visible, "{when}: {id:?} in the band");
+                } else {
+                    nearer += 1;
+                    assert_eq!(v, Visibility::Hidden, "{when}: {id:?} nearer");
+                }
+            }
+            (band, nearer)
+        };
+        let (band, nearer) = check(&app, "first build");
+        assert!(
+            band > 0 && nearer > 0,
+            "{band} in the band, {nearer} nearer"
+        );
+        // A publish of changed tiles (the same tiles again: a new tiles
+        // version) rebuilds every far tile.
+        let old: Vec<Entity> = app
+            .world()
+            .resource::<FarTerrain>()
+            .tiles
+            .values()
+            .copied()
+            .collect();
+        {
+            let mut pw = app.world_mut().resource_mut::<PackageWorld>();
+            let mut set = (*pw.set).clone();
+            let pkg = set.home().package().unwrap().clone();
+            set.update_tiles(0, pkg);
+            pw.set = Arc::new(set);
+        }
+        let mut swapped = false;
+        for _ in 0..2000 {
+            app.update();
+            let far = app.world().resource::<FarTerrain>();
+            if !far.tiles.is_empty() && far.tiles.values().all(|e| !old.contains(e)) {
+                swapped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(swapped, "the far terrain was not built again");
+        // The update that spawned them: no gap.
+        assert_eq!(check(&app, "swap"), (band, nearer));
     }
 }
 
