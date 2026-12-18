@@ -608,3 +608,42 @@ pub fn t_junction_to_bridge(main_grade: f64, side_grade: f64, side_m: f64) -> Ro
     g.edges[3].bridge = true;
     g
 }
+
+/// The forest-track junction of the bug (Black Forest north, Klammrainweg,
+/// 2026-12-18): tracks 3 m wide; the ridden one comes in along +x and
+/// curves left (to −z) on a 25 m radius at the junction, another track
+/// goes on nearly straight (a fork of about 14°). Returns the graph and
+/// the curving arm's edge.
+pub fn curving_fork() -> (RoadGraph, usize) {
+    let r = 25.0f64;
+    let mut arc: Vec<[f64; 2]> = (0..=60)
+        .map(|k| {
+            let a = (k as f64 / 60.0) * std::f64::consts::FRAC_PI_2;
+            [r * a.sin(), -(r - r * a.cos())]
+        })
+        .collect();
+    arc.extend((1..=6).map(|k| [r, -r - 10.0 * k as f64]));
+    let v = [
+        [0.0, 0.0],
+        [-100.0, 0.0],
+        [100.0, 8.0],
+        *arc.last().unwrap(),
+    ];
+    let flat = |_: f64| 0.0;
+    let g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 1, 0, RoadClass::Track, 3.0, flat),
+            Road::straight(&v, 0, 2, RoadClass::Track, 3.0, flat),
+            Road {
+                from: 0,
+                to: 3,
+                points: arc,
+                class: RoadClass::Track,
+                width_m: 3.0,
+                height: Box::new(flat),
+            },
+        ],
+    );
+    (g, 2)
+}
