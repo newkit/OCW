@@ -62,6 +62,7 @@ pub fn graph(vertices: &[[f64; 2]], roads: Vec<Road>) -> RoadGraph {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: i as i64 + 1,
                 profile: Vec::new(),
             };

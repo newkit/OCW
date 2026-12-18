@@ -96,7 +96,8 @@ pub fn advance_pending(
 
 /// A bot's exit (deterministic for a `seed`): on a route always the
 /// route's; in free ride mostly the default, else another exit that is not
-/// a dead end.
+/// a dead end and not closed for bikes (spec 2.2.1, decision 2026-12-17:
+/// closed roads are never chosen for a rider who does not steer).
 pub fn bot_exit(j: &Junction, seed: u64) -> usize {
     if let Some(i) = j.route {
         return i;
@@ -106,7 +107,7 @@ pub fn bot_exit(j: &Junction, seed: u64) -> usize {
         return j.default;
     }
     let live: Vec<usize> = (0..j.exits.len())
-        .filter(|&i| !j.exits[i].dead_end)
+        .filter(|&i| !j.exits[i].dead_end && (!j.exits[i].closed || i == j.default))
         .collect();
     if live.is_empty() {
         return j.default;
@@ -191,6 +192,7 @@ pub(crate) mod tests {
                     dead_end_m: None,
                     boundary: false,
                     oneway: Oneway::No,
+                    bike: Default::default(),
                     osm_way: i64::from(i),
                     profile: Vec::new(),
                 })
@@ -258,6 +260,33 @@ pub(crate) mod tests {
         assert!(defaults > 20 && defaults < 60, "{defaults}");
         let distinct: std::collections::BTreeSet<_> = picks.iter().collect();
         assert_eq!(distinct.len(), 3);
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): closed roads are never chosen for
+    /// a rider who does not steer – bots included; a rider's choice still
+    /// takes one.
+    #[test]
+    fn closed_roads_are_no_default_and_no_bot_pick_but_can_be_steered() {
+        let mut g = crossroads();
+        g.edges[1].bike = ocw_world::graph::BikeAccess::NoBicycles; // east
+        let net = Arc::new(RoadNetwork::new(g));
+        let mut p = RidePath::start(net.clone(), 0, 200.0, false, 0.0, 0);
+        let (j, _) = p.next_junction().unwrap();
+        let east = j.exits.iter().position(|e| e.edge == 1).unwrap();
+        assert!(j.exits[east].closed);
+        assert_ne!(j.default, east, "straight on is closed: not the default");
+        assert!((0..200).all(|s| bot_exit(&j, s) != east));
+        let choice = TurnChoice {
+            junction: j.vertex,
+            edge: 1,
+            forward: j.exits[east].forward,
+        };
+        advance(&mut p, 181.0, 0.0, Some(&choice));
+        assert!(p.sample(260.0).direction[0] > 0.99, "steered east");
+        // Without a choice: off the closed road.
+        let mut q = RidePath::start(net, 0, 200.0, false, 0.0, 0);
+        advance(&mut q, 181.0, 0.0, None);
+        assert!(q.sample(260.0).direction[0].abs() < 0.01);
     }
 
     #[test]

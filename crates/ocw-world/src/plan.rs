@@ -173,7 +173,12 @@ impl EdgeCosts {
             let e = net.edge(i);
             let len = net.geometry(i).length().max(1e-3);
             let s = surface.map_or_else(|| RoadSurface::of_class(e.class), |f| f(i));
-            let base = profile.class_factor(e.class) * profile.surface_factor(s);
+            let closed = if e.bike.is_closed() {
+                CLOSED_FACTOR
+            } else {
+                1.0
+            };
+            let base = profile.class_factor(e.class) * profile.surface_factor(s) * closed;
             let (up_f, up_b) = climbs(net, i);
             let mut w = [f64::INFINITY; 2];
             let mut p = [f64::INFINITY; 2];
@@ -226,6 +231,13 @@ fn climbs(net: &RoadNetwork, edge: usize) -> (f64, f64) {
     (up, down)
 }
 
+/// How many times a metre of a road closed for bikes ("no bicycles",
+/// "dismount") counts for every profile (spec 2.2.1, decision 2026-12-17:
+/// "closed roads should be never chosen by default"): a planned route
+/// takes one only where no open way exists – a 10 m closed stretch costs
+/// as much as 100 km of open road.
+pub const CLOSED_FACTOR: f64 = 10_000.0;
+
 /// A via-point snapped onto the road graph.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Snap {
@@ -236,9 +248,10 @@ pub struct Snap {
     pub distance_m: f64,
 }
 
-/// The road point nearest to `p` (x, z).
+/// The road point nearest to `p` (x, z); a road open for bikes before a
+/// closed one ([`RoadNetwork::nearest_open`], decision 2026-12-17).
 pub fn snap(net: &RoadNetwork, p: [f64; 2]) -> Option<Snap> {
-    let (edge, s) = net.nearest(p)?;
+    let (edge, s) = net.nearest_open(p)?;
     let q = net.geometry(edge).point_at(s);
     Some(Snap {
         edge,
@@ -664,6 +677,7 @@ pub fn test_grid() -> RoadNetwork {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: i as i64,
             profile: Vec::new(),
         });
@@ -784,6 +798,68 @@ mod tests {
         )
         .unwrap();
         assert!((road.length_m() - 600.0).abs() < 1e-6);
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): a planned route never takes a road
+    /// closed for bikes while an open way exists, for every profile; with
+    /// no other way it does. A via-point beside a closed road snaps onto
+    /// the open one nearby.
+    #[test]
+    fn routes_avoid_closed_roads_when_an_open_way_exists() {
+        use crate::graph::BikeAccess;
+        let mut g = grid().graph().clone();
+        // Row 1 (z = 200) from x = 0 to x = 600 closed in its middle.
+        let mid = g
+            .edges
+            .iter()
+            .position(|e| e.points[0] == [200.0, 200.0] && e.points[1] == [400.0, 200.0])
+            .unwrap();
+        g.edges[mid].bike = BikeAccess::NoBicycles;
+        let net = RoadNetwork::new(g.clone());
+        let via = [[0.0, 200.0], [600.0, 200.0]];
+        for profile in [
+            Profile::RoadBike,
+            Profile::Gravel,
+            Profile::Mtb,
+            Profile::Quiet,
+        ] {
+            let r = plan_route(&net, &EdgeCosts::new(&net, profile, None), &via, "c").unwrap();
+            assert!(
+                r.steps
+                    .iter()
+                    .all(|s| !matches!(s, Segment::Edge { edge, .. } if *edge == mid)),
+                "{profile:?}"
+            );
+            assert!(r.length_m() > 600.0 + 1.0, "a detour");
+        }
+        // The only way: every edge into vertex 6 (x 400, z 200) but the
+        // closed one is closed too – the route still finds through.
+        let mut only = g.clone();
+        for e in &mut only.edges {
+            if e.points[0] == [400.0, 200.0] || e.points[1] == [400.0, 200.0] {
+                e.bike = BikeAccess::Dismount;
+            }
+        }
+        let net2 = RoadNetwork::new(only);
+        let to6 = [[0.0, 200.0], [400.0, 200.0]];
+        assert!(
+            plan_route(
+                &net2,
+                &EdgeCosts::new(&net2, Profile::RoadBike, None),
+                &to6,
+                "o"
+            )
+            .is_ok()
+        );
+        // Snapping: 5 m from the closed road, 100 m from open ones (the
+        // grid's other roads are 100 m away at its middle): the open road
+        // lies more than OPEN_SNAP_M further, so the closed one; 20 m
+        // further: the open one.
+        let near_closed = snap(&net, [300.0, 205.0]).unwrap();
+        assert_eq!(near_closed.edge, mid);
+        let corner = snap(&net, [215.0, 205.0]).unwrap();
+        assert_ne!(corner.edge, mid);
+        assert!(!net.edge(corner.edge).bike.is_closed());
     }
 
     #[test]

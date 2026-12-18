@@ -81,6 +81,29 @@ impl Oneway {
     }
 }
 
+/// Whether bikes may ride an edge (spec 2.2.1, decisions 2026-12-17):
+/// every road is rideable, the ones closed for bikes carry sign posts at
+/// their ends and are never chosen for a rider – no default exit, no
+/// route, no start – only a rider who steers into one in free ride rides
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BikeAccess {
+    /// Open for bikes.
+    #[default]
+    Open,
+    /// "No bicycles" (`bicycle=no`, motorways, `access=no|private`, …).
+    NoBicycles,
+    /// "Dismount" (`bicycle=dismount`).
+    Dismount,
+}
+
+impl BikeAccess {
+    /// Closed for riding: "no bicycles" or "dismount".
+    pub fn is_closed(self) -> bool {
+        self != Self::Open
+    }
+}
+
 /// A road segment between two vertices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Edge {
@@ -101,6 +124,8 @@ pub struct Edge {
     pub boundary: bool,
     /// One-way for bicycles (spec §2.2.1: no exits against it).
     pub oneway: Oneway,
+    /// Closed for bikes or not ([`BikeAccess`]; spec 2.2.1).
+    pub bike: BikeAccess,
     /// OSM way this edge comes from (for diagnostics and re-matching).
     pub osm_way: i64,
     /// Smoothed road elevation every [`PROFILE_STEP_M`] from `from` to `to`
@@ -467,6 +492,7 @@ mod tests {
                     tunnel: false,
                     dead_end_m: None,
                     oneway: Oneway::No,
+                    bike: Default::default(),
                     boundary: false,
                     osm_way: i as i64,
                     profile: Vec::new(),

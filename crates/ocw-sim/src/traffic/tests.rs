@@ -30,6 +30,7 @@ pub(super) fn graph(vertices: &[[f64; 2]], edges: &[(u32, u32, RoadClass)]) -> R
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: i as i64,
                 profile: Vec::new(),
             })

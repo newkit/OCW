@@ -176,6 +176,9 @@ pub struct Exit {
     pub unpaved: bool,
     /// Climbs steeper than [`STEEP_GRADE`] within the first 500 m.
     pub steep: bool,
+    /// Closed for bikes ("no bicycles" or "dismount", spec 2.2.1): never
+    /// the default, only taken when the rider steers into it.
+    pub closed: bool,
 }
 
 /// A junction ahead: its exits from leftmost to rightmost, and the default.
@@ -751,6 +754,7 @@ impl RoadNetwork {
                     dead_end: edge.dead_end_m.is_some() && forward,
                     unpaved: Surface::of_class(edge.class) != Surface::Asphalt,
                     steep: self.climbs_steeply(e, forward),
+                    closed: edge.bike.is_closed(),
                 });
             }
         }
@@ -785,14 +789,31 @@ impl RoadNetwork {
     /// 2. the straightest exit within ±30°;
     /// 3. the higher road category;
     /// 4. on equal roads, the rightmost (leftmost with `keep_left`);
-    /// 5. never a dead end while another exit exists.
+    /// 5. never a dead end while another exit exists;
+    /// 6. never from a road into a path ([`RoadClass::Path`]: paths,
+    ///    footways, bridleways, hiking paths) while a road goes on – the
+    ///    rider steers into a path (spec 2.2.1, decision 2026-12-17);
+    /// 7. never a road closed for bikes ([`Exit::closed`]) while any other
+    ///    exit exists, a dead end included (decision 2026-12-17: "closed
+    ///    roads should be never chosen by default, only if the user
+    ///    deliberately goes there in free mode").
+    ///
+    /// Rules 5 – 7 pick the pool the others choose from: open before
+    /// closed, then live before dead ends, then roads before paths. A
+    /// rider who arrives on a path, or on a closed road (who steered into
+    /// it), is not held to rule 6, or 7 – the default follows the way
+    /// they ride.
     pub fn default_exit(&self, exits: &[Exit], arrival_edge: Option<usize>) -> Option<usize> {
-        let live: Vec<usize> = (0..exits.len()).filter(|&i| !exits[i].dead_end).collect();
-        let candidates = if live.is_empty() {
-            (0..exits.len()).collect()
-        } else {
-            live
+        let arrived = arrival_edge.map(|a| &self.graph.edges[a]);
+        let on_path = arrived.is_some_and(|e| e.class == RoadClass::Path);
+        let on_closed = arrived.is_some_and(|e| e.bike.is_closed());
+        let tier = |i: usize| {
+            let e = &exits[i];
+            let path = self.graph.edges[e.edge].class == RoadClass::Path;
+            (e.closed && !on_closed, e.dead_end, path && !on_path)
         };
+        let best_tier = (0..exits.len()).map(tier).min()?;
+        let candidates: Vec<usize> = (0..exits.len()).filter(|&i| tier(i) == best_tier).collect();
         let straightest = |pool: &mut dyn Iterator<Item = usize>| {
             pool.min_by(|&a, &b| {
                 exits[a]
@@ -860,6 +881,30 @@ impl RoadNetwork {
     /// The point of the road graph nearest to `p` (x, z): (edge, metres
     /// from its `from` vertex).
     pub fn nearest(&self, p: [f64; 2]) -> Option<(usize, f64)> {
+        self.nearest_where(p, &|_| true)
+    }
+
+    /// The point nearest to `p` on a road open for bikes (spec 2.2.1,
+    /// decision 2026-12-17: a closed road is never a start or a route's
+    /// end when another choice exists) – unless the nearest open road is
+    /// more than [`OPEN_SNAP_M`] further away than the nearest road: then
+    /// the nearest road, closed or not.
+    pub fn nearest_open(&self, p: [f64; 2]) -> Option<(usize, f64)> {
+        let any = self.nearest(p)?;
+        if !self.edge(any.0).bike.is_closed() {
+            return Some(any);
+        }
+        let d = |(e, s): (usize, f64)| {
+            let q = self.geometry(e).point_at(s);
+            (q[0] - p[0]).hypot(q[2] - p[1])
+        };
+        match self.nearest_where(p, &|e| !e.bike.is_closed()) {
+            Some(open) if d(open) <= d(any) + OPEN_SNAP_M => Some(open),
+            _ => Some(any),
+        }
+    }
+
+    fn nearest_where(&self, p: [f64; 2], keep: &dyn Fn(&Edge) -> bool) -> Option<(usize, f64)> {
         // The dense geometry subdivides the edge's own polyline, so the
         // polyline's distance picks the candidates (equal within rounding)
         // without making every edge's geometry.
@@ -867,7 +912,13 @@ impl RoadNetwork {
             .graph
             .edges
             .iter()
-            .map(|e| polyline_d2(&e.points, p))
+            .map(|e| {
+                if keep(e) {
+                    polyline_d2(&e.points, p)
+                } else {
+                    f64::INFINITY
+                }
+            })
             .collect();
         let least = coarse.iter().copied().fold(f64::INFINITY, f64::min);
         if !least.is_finite() {
@@ -983,6 +1034,7 @@ impl RoadNetwork {
         let good = |e: &Edge| {
             e.dead_end_m.is_none()
                 && !matches!(e.class, RoadClass::Track | RoadClass::Path)
+                && !e.bike.is_closed()
                 && e.length_m() >= 200.0
         };
         let mut pool: Vec<usize> = (0..graph.edges.len())
@@ -1029,6 +1081,7 @@ impl RoadNetwork {
                     | RoadClass::Unclassified
             ) || (residential && e.class == RoadClass::Residential))
                 && e.dead_end_m.is_none()
+                && !e.bike.is_closed()
                 && e.length_m() >= SHARED_START_MIN_M
                 && e.width_m >= SHARED_START_MIN_WIDTH_M
                 && (!two_way || matches!(e.oneway, crate::graph::Oneway::No))
@@ -1055,14 +1108,19 @@ impl RoadNetwork {
 
     /// The start on the road nearest the point (x, z) (local metres;
     /// `ocw-server --start`), riding the way the road allows (forwards
-    /// along the edge on a two-way road).
+    /// along the edge on a two-way road); a road open for bikes before a
+    /// closed one ([`RoadNetwork::nearest_open`]).
     pub fn start_near(&self, p: [f64; 2]) -> Option<(usize, f64, bool)> {
-        let (edge, offset) = self.nearest(p)?;
+        let (edge, offset) = self.nearest_open(p)?;
         let e = self.edge(edge);
         let forward = e.oneway.allows(true);
         Some((edge, offset, forward))
     }
 }
+
+/// A road open for bikes this much further away than a closed one is
+/// still preferred as a start or a route's end ([`RoadNetwork::nearest_open`]; m).
+pub const OPEN_SNAP_M: f64 = 50.0;
 
 /// A shared session's start road is at least this long (m).
 pub const SHARED_START_MIN_M: f64 = 300.0;
@@ -1117,6 +1175,7 @@ pub(crate) mod tests {
                     dead_end_m: None,
                     boundary: false,
                     oneway: Oneway::No,
+                    bike: Default::default(),
                     osm_way: i as i64,
                     profile: Vec::new(),
                 })
@@ -1319,6 +1378,82 @@ pub(crate) mod tests {
         assert!(east.dead_end);
         assert_ne!(j.exits[j.default].edge, 1);
         assert_eq!(j.exits[j.default].class, TurnClass::Right);
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): paths are rideable, but the
+    /// default never leaves a road for a path – not straight on, not as
+    /// the only same-named way, not where the road bends away – unless
+    /// only paths (or dead-end roads) go on; on a path the usual rules.
+    #[test]
+    fn default_exit_prefers_the_road_over_a_path() {
+        // West → junction; east arm (1) is a path straight on, north (2)
+        // and south (3) are roads bending 90°.
+        let mut g = crossroads();
+        g.edges[1].class = RoadClass::Path;
+        g.edges[1].osm_way = g.edges[0].osm_way;
+        g.edges[2].class = RoadClass::Service;
+        g.edges[3].class = RoadClass::Service;
+        let n = RoadNetwork::new(g.clone());
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_ne!(n.edge(j.exits[j.default].edge).class, RoadClass::Path);
+        assert_eq!(j.exits[j.default].class, TurnClass::Right);
+        // Only paths go on: the straightest path.
+        let mut p = g.clone();
+        p.edges[2].class = RoadClass::Path;
+        p.edges[3].class = RoadClass::Path;
+        let n = RoadNetwork::new(p);
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_eq!(j.exits[j.default].edge, 1);
+        // The roads end in dead ends: the path that goes on.
+        let mut d = g.clone();
+        d.edges[2].dead_end_m = Some(80.0);
+        d.edges[3].dead_end_m = Some(80.0);
+        let n = RoadNetwork::new(d);
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_eq!(j.exits[j.default].edge, 1);
+        // Arriving on a path: straight on along it, even past roads.
+        let mut a = g.clone();
+        a.edges[0].class = RoadClass::Path;
+        let n = RoadNetwork::new(a);
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_eq!(j.exits[j.default].edge, 1);
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): a road closed for bikes is never
+    /// the default exit while any other exit exists – not straight on, not
+    /// as the same road, not against a dead end; a rider on a closed road
+    /// (who steered into it) follows it.
+    #[test]
+    fn default_exit_never_takes_a_closed_road() {
+        use crate::graph::BikeAccess;
+        let mut g = crossroads();
+        g.edges[1].bike = BikeAccess::NoBicycles; // east, straight on
+        g.edges[1].osm_way = g.edges[0].osm_way; // and the same road
+        let n = RoadNetwork::new(g.clone());
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        let east = j.exits.iter().position(|e| e.edge == 1).unwrap();
+        assert!(j.exits[east].closed);
+        assert_ne!(j.default, east);
+        // Rather a dead end than the closed road.
+        let mut d = g.clone();
+        d.edges[2].dead_end_m = Some(90.0);
+        d.edges[3].dead_end_m = Some(90.0);
+        let n = RoadNetwork::new(d.clone());
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_ne!(j.exits[j.default].edge, 1);
+        // Only closed roads go on: the usual rules among them.
+        let mut c = g.clone();
+        c.edges[2].bike = BikeAccess::Dismount;
+        c.edges[3].bike = BikeAccess::NoBicycles;
+        let n = RoadNetwork::new(c);
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_eq!(j.exits[j.default].edge, 1);
+        // Arriving on a closed road: it goes on along it.
+        let mut a = g.clone();
+        a.edges[0].bike = BikeAccess::NoBicycles;
+        let n = RoadNetwork::new(a);
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_eq!(j.exits[j.default].edge, 1);
     }
 
     #[test]

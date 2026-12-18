@@ -148,6 +148,7 @@ fn edge(id: u64, from: u32, to: u32, points: Vec<[f64; 2]>) -> Edge {
         dead_end_m: None,
         boundary: false,
         oneway: Oneway::No,
+        bike: Default::default(),
         osm_way: id as i64 * 10,
         // Heights as f32 values (the package stores them so).
         profile: (0..n)

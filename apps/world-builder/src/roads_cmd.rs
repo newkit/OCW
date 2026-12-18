@@ -413,6 +413,7 @@ mod tests {
             tunnel: false,
             dead_end_m: None,
             oneway: Oneway::No,
+            bike: Default::default(),
             boundary: false,
             osm_way: id as i64,
             profile: (0..21)

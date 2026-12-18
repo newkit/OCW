@@ -3838,6 +3838,17 @@ fn package(args: PackageArgs) {
             closed.sort_unstable();
             closed.dedup();
         }
+        // The graph knows them too (decision 2026-12-17: closed roads are
+        // never a default exit, a route or a start): the OSM ones from
+        // their tags already, a patch's closures here.
+        if let Some(g) = pkg.graph.as_mut().filter(|_| !closed.is_empty()) {
+            let g = std::sync::Arc::make_mut(g);
+            for &i in &closed {
+                if let Some(e) = g.edges.get_mut(i) {
+                    e.bike = ocw_world::graph::BikeAccess::NoBicycles;
+                }
+            }
+        }
         let signs = ocw_worldgen::obstacles::set_bike_signs(&mut pkg, &closed, &dismount);
         if !closed.is_empty() || !dismount.is_empty() {
             let at: Vec<String> = signs

@@ -29,6 +29,7 @@ fn road(width_m: f64, keep_left: bool) -> Arc<RoadNetwork> {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: i64::from(i),
             profile: Vec::new(),
         })

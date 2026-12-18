@@ -1889,6 +1889,7 @@ pub(crate) mod tests {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: 1,
                 profile: Vec::new(),
             }],

@@ -95,6 +95,7 @@ fn grid_world() -> WorldPackage {
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 70,
             profile: (0..=(len / 5.0).ceil() as usize)
                 .map(|i| {

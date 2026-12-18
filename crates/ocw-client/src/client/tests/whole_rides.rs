@@ -35,6 +35,7 @@ fn hill_road() -> Arc<RoadNetwork> {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: i as i64,
                 profile: (0..=n).map(|k| a + (b - a) * k as f64 / n as f64).collect(),
             }
@@ -432,6 +433,7 @@ fn road_on_the_globe(proj: &ocw_world::geo::Projection, lls: &[(f64, f64)]) -> A
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: 1,
                 profile: vec![115.0; n + 1],
             }

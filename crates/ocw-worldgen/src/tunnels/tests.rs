@@ -291,6 +291,7 @@ fn chain() -> (
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: 1 + i as i64,
             profile: (0..=n)
                 .map(|k| h((a + k as f64 * ocw_world::graph::PROFILE_STEP_M).min(b)))

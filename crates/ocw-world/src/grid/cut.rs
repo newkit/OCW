@@ -285,6 +285,7 @@ pub fn cut_graph(g: &RoadGraph, frame: &UtmFrame) -> BTreeMap<GridBlock, BlockGr
                     .filter(|_| piece.start_m < total),
                 boundary: true,
                 oneway: e.oneway,
+                bike: e.bike,
                 osm_way: e.osm_way,
                 profile: piece_profile(e, piece.start_m, len),
             });

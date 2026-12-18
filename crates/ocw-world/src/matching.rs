@@ -771,12 +771,33 @@ struct State {
     dist: f64,
     /// Against the edge's one-way direction.
     wrong: bool,
+    /// On a road closed for bikes.
+    closed: bool,
 }
 
-/// Road distance of `m` metres ridden in a direction (`wrong`: against a
-/// one-way road).
-fn ridden(m: f64, wrong: bool, params: &MatchParams) -> f64 {
-    if wrong { m * params.oneway_factor } else { m }
+impl State {
+    fn factor(&self, params: &MatchParams) -> f64 {
+        factor(self.wrong, self.closed, params)
+    }
+}
+
+/// How many metres of road distance a metre on a road closed for bikes
+/// counts (spec 2.2.1, decision 2026-12-17: closed roads are never chosen
+/// when another way exists): like a metre against a one-way road, so the
+/// open way wins wherever the track allows it, and a track that really
+/// rides a closed road is kept as ridden.
+pub const CLOSED_FACTOR: f64 = ONEWAY_FACTOR;
+
+/// How many metres of road distance a metre ridden counts (`wrong`:
+/// against a one-way road; `closed`: on a road closed for bikes).
+fn factor(wrong: bool, closed: bool, params: &MatchParams) -> f64 {
+    let w = if wrong { params.oneway_factor } else { 1.0 };
+    if closed { w * CLOSED_FACTOR } else { w }
+}
+
+/// Road distance of `m` metres ridden with `factor`.
+fn ridden(m: f64, factor: f64) -> f64 {
+    m * factor
 }
 
 /// How the route gets from one state to the next.
@@ -1179,7 +1200,7 @@ fn hop(
                 // Jitter backwards is allowed but not free (or a rider
                 // could drift back along a road without turning).
                 let d = if progress >= 0.0 {
-                    ridden(progress, a.wrong, params)
+                    ridden(progress, a.factor(params))
                 } else {
                     -3.0 * progress
                 };
@@ -1192,8 +1213,8 @@ fn hop(
                 a.s.min(b.s)
             };
             offer(
-                ridden((at - a.s).abs(), a.wrong, params)
-                    + ridden((at - b.s).abs(), b.wrong, params)
+                ridden((at - a.s).abs(), a.factor(params))
+                    + ridden((at - b.s).abs(), b.factor(params))
                     + params.uturn_penalty_m,
                 Hop::UTurn { at },
             );
@@ -1202,8 +1223,8 @@ fn hop(
     // Via the graph: off the end of a's edge, into b's edge at its start.
     let la = net.geometry(a.edge).length();
     let lb = net.geometry(b.edge).length();
-    let ra = ridden(if a.forward { la - a.s } else { a.s }, a.wrong, params);
-    let rb = ridden(if b.forward { b.s } else { lb - b.s }, b.wrong, params);
+    let ra = ridden(if a.forward { la - a.s } else { a.s }, a.factor(params));
+    let rb = ridden(if b.forward { b.s } else { lb - b.s }, b.factor(params));
     let vb = net.start_vertex(b.edge, b.forward);
     if let Some((d, path)) = reach.path_to(vb) {
         // Not straight back along the edge just arrived on.
@@ -1252,7 +1273,10 @@ impl Reach {
                         continue;
                     }
                     let o = net.end_vertex(e, forward).0;
-                    let nc = c + ridden(net.geometry(e).length(), wrong, params);
+                    let nc = c + ridden(
+                        net.geometry(e).length(),
+                        factor(wrong, edge.bike.is_closed(), params),
+                    );
                     if nc <= bound && dist.get(&o).is_none_or(|d| nc < d.0) {
                         dist.insert(o, (nc, Some((e, forward, v))));
                         heap.push(Reverse(((nc * 1000.0) as u64, o)));
@@ -1323,6 +1347,7 @@ fn candidates(
                     forward,
                     dist,
                     wrong,
+                    closed: net.edge(edge).bike.is_closed(),
                 });
             }
         }
@@ -1577,6 +1602,41 @@ mod tests {
             &net,
             &sample(&line, 10.0, 1.0),
             "oneway",
+            &MatchParams::default(),
+        )
+        .unwrap();
+        assert_eq!(edges_of(&r.plan), vec![(0, true)], "{}", r.summary());
+    }
+
+    /// Decision 2026-12-17 (spec 2.2.1): a track between a road closed
+    /// for bikes and an open one is matched onto the open road; a track
+    /// on a closed road with no other road near keeps it.
+    #[test]
+    fn closed_roads_lose_to_open_ones_but_a_track_on_one_keeps_it() {
+        let mut g: RoadGraph = graph(
+            &[[0.0, 0.0], [400.0, 0.0], [0.0, -30.0], [400.0, -30.0]],
+            &[(0, 1), (2, 3), (0, 2), (1, 3)],
+        );
+        g.edges[1].bike = crate::graph::BikeAccess::NoBicycles;
+        let net = RoadNetwork::new(g);
+        // Slightly nearer the closed north road.
+        let line = [[20.0, -17.0], [380.0, -17.0]];
+        let r = match_track(
+            &net,
+            &sample(&line, 10.0, 1.0),
+            "closed",
+            &MatchParams::default(),
+        )
+        .unwrap();
+        assert_eq!(edges_of(&r.plan), vec![(0, true)], "{}", r.summary());
+        // Right on the closed road: kept.
+        let mut lone: RoadGraph = graph(&[[0.0, 0.0], [400.0, 0.0]], &[(0, 1)]);
+        lone.edges[0].bike = crate::graph::BikeAccess::Dismount;
+        let net = RoadNetwork::new(lone);
+        let r = match_track(
+            &net,
+            &sample(&[[20.0, 0.0], [380.0, 0.0]], 10.0, 1.0),
+            "lone",
             &MatchParams::default(),
         )
         .unwrap();

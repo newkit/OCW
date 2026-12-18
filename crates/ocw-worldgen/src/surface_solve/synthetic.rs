@@ -106,6 +106,7 @@ pub fn network(cols: usize, rows: usize, spacing: f64, seed: u64) -> (RoadGraph,
             dead_end_m: None,
             boundary: false,
             oneway: Oneway::No,
+            bike: Default::default(),
             osm_way: k as i64 + 1,
             profile: Vec::new(),
         });

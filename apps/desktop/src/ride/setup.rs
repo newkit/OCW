@@ -421,7 +421,7 @@ fn free_ride_setup(
     }
     let start = match args.start {
         Some((x, z)) => net
-            .nearest([x, z])
+            .nearest_open([x, z])
             .map(|(edge, offset)| (edge, offset, net.edge(edge).oneway.allows(true))),
         None => {
             let random = args
@@ -702,6 +702,7 @@ mod tests {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: 1,
                 profile: Vec::new(),
             }],

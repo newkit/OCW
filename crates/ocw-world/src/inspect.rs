@@ -626,6 +626,7 @@ pub(crate) mod tests {
                 dead_end_m: None,
                 boundary: false,
                 oneway: Oneway::No,
+                bike: Default::default(),
                 osm_way: 4711,
                 profile: (0..=20).map(|i| 400.0 + f64::from(i) * 0.5).collect(),
             }],
