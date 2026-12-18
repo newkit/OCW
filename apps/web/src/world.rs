@@ -885,6 +885,9 @@ struct LeanRide {
     part: ocw_world::grid::part::GraphPart,
     asked: BTreeSet<usize>,
     last_s: f64,
+    /// Which blocks to hold (spec 4.7.5 E2: the blocks behind the rider
+    /// are dropped, at most `BROWSER_MAX_BLOCKS`).
+    feed: ocw_world::grid::feed::BlockFeed,
 }
 
 /// How often a lean ride looks for the graph blocks near the rider (s).
@@ -989,6 +992,13 @@ impl WorldStream {
             .map(|l| (l.part.blocks().len(), l.zone.zone.blocks.len()))
     }
 
+    /// A lean grid ride's road blocks for the HUD (spec 4.7.5 E2: the
+    /// resident-block counter): "road blocks 3 of 168 (5 dropped), 12 MB".
+    pub fn blocks_line(&self) -> Option<String> {
+        let l = self.lean.as_ref()?;
+        Some(blocks_line(&l.part.stats(), l.zone.zone.blocks.len()))
+    }
+
     /// The ride's road network (free ride and route rides).
     pub fn road_network(&self) -> Option<&Arc<RoadNetwork>> {
         self.net.as_ref()
@@ -1084,6 +1094,9 @@ fn on_base(stream: &mut WorldStream, base: StreamBase, start: RideStart<'_>) -> 
             part,
             asked: BTreeSet::new(),
             last_s: f64::NEG_INFINITY,
+            feed: ocw_world::grid::feed::BlockFeed::new(
+                ocw_world::grid::feed::BROWSER_MAX_BLOCKS,
+            ),
         }
     });
     // A grid zone whose tiles carry their details (spec 4.7.4 Q11 (a)):
@@ -1365,30 +1378,59 @@ pub fn stream_world(world: &mut World) {
     world.insert_resource(stream);
 }
 
-/// A lean grid ride's next graph blocks (spec 4.7.4 *The browser's lean
-/// grid ride*): every [`LEAN_CHECK_S`] the blocks within
-/// `LEAN_GROW_REACH_M` of the rider that the ride does not have are asked
-/// for (the page's block task fetches and checks them); those that came
-/// are joined into the graph part, the resident package gets the new
-/// graph, and the client and the local server ride on (their paths
-/// rebased: the part only grows, every index stays).
+/// The resident-block counter (spec 4.7.5 E2), as the HUD and the log
+/// show it.
+pub fn blocks_line(st: &ocw_world::grid::part::PartStats, zone_blocks: usize) -> String {
+    format!(
+        "road blocks {} of {zone_blocks} ({} dropped), {}",
+        st.blocks,
+        st.dropped,
+        mb(st.live_bytes + st.tombstone_bytes)
+    )
+}
+
+/// A lean grid ride's graph blocks (spec 4.7.4 *The browser's lean grid
+/// ride*, 4.7.5 E2): every [`LEAN_CHECK_S`] the blocks within
+/// `KEEP_REACH_M` of the rider that the ride does not have are asked for
+/// (the page's block task fetches and checks them) and the blocks behind
+/// that no path is on are dropped (`BlockFeed`: nobody within 10 km for 2
+/// minutes, at most `BROWSER_MAX_BLOCKS`); those that came are joined
+/// into the graph part, the resident package gets the new graph, and the
+/// client and the local server ride on (their paths rebased: every index
+/// they hold stays, a dropped road's slot is a tombstone).
 fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
     let Some(lean) = stream.lean.as_mut() else {
         return;
     };
     let arrived = std::mem::take(&mut stream.shared.lock().expect("not poisoned").blocks_arrived);
+    let mut gone_blocks = Vec::new();
     if now - lean.last_s >= LEAN_CHECK_S {
         lean.last_s = now;
         let focus = world
             .get_resource::<RideView>()
             .and_then(ocw_render::flight_world::stream_focus);
         if let Some(f) = focus {
-            let want: Vec<usize> = lean
-                .zone
-                .wanted(&lean.part, f.centre)
-                .into_iter()
-                .filter(|i| lean.asked.insert(*i))
-                .collect();
+            // The blocks the paths are on stay.
+            let mut in_use = BTreeSet::new();
+            if let Some(session) = world.get_resource::<crate::plugin::Session>() {
+                let s = &session.0;
+                in_use.extend(s.client.edges_in_use());
+                if let crate::session::ServerLink::Local(server) = &s.server {
+                    in_use.extend(server.server().session().edges_in_use());
+                }
+            }
+            let pinned = lean.part.blocks_of_edges(in_use);
+            let (want, gone) = lean.zone.plan(
+                &mut lean.feed,
+                now,
+                &lean.part,
+                &lean.asked,
+                &[f.centre],
+                &[],
+                &pinned,
+            );
+            gone_blocks = gone;
+            let want: Vec<usize> = want.into_iter().filter(|i| lean.asked.insert(*i)).collect();
             if !want.is_empty() {
                 info!(
                     "world: graph blocks {} asked for (the rider nears them)",
@@ -1402,9 +1444,6 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
             }
         }
     }
-    if arrived.is_empty() {
-        return;
-    }
     let mut bytes = Vec::new();
     for (i, got) in arrived {
         match got {
@@ -1416,7 +1455,7 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
             }
         }
     }
-    if bytes.is_empty() {
+    if bytes.is_empty() && gone_blocks.is_empty() {
         return;
     }
     let (Some(resident), Some(old)) = (stream.resident.as_mut(), stream.net.clone()) else {
@@ -1431,33 +1470,52 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
         }
     };
     drop(bytes);
-    let grown =
-        ocw_world::grid::assemble::grow_part_into(&mut lean.part, resident.streamed_mut(), blocks);
-    match grown {
-        Ok((_, true)) => {}
-        Ok((_, false)) => return,
-        Err(e) => {
-            warn!("world: graph blocks not joined: {e}");
-            return;
+    let mut changed = false;
+    if !gone_blocks.is_empty() {
+        match ocw_world::grid::assemble::drop_part_blocks(
+            &mut lean.part,
+            resident.streamed_mut(),
+            &gone_blocks,
+        ) {
+            Ok((_, d)) => changed |= d,
+            Err(e) => warn!("world: graph blocks not dropped: {e}"),
         }
+        info!(
+            "world: graph blocks {} dropped (no rider near)",
+            gone_blocks
+                .iter()
+                .map(|b| b.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    for b in &blocks {
+        if let Some(i) = lean
+            .zone
+            .zone
+            .blocks
+            .iter()
+            .position(|z| z.name == b.block.name())
+        {
+            lean.asked.remove(&i);
+        }
+    }
+    match ocw_world::grid::assemble::grow_part_into(&mut lean.part, resident.streamed_mut(), blocks)
+    {
+        Ok((_, grew)) => changed |= grew,
+        Err(e) => warn!("world: graph blocks not joined: {e}"),
+    }
+    if !changed {
+        return;
     }
     let pkg = resident.streamed().base();
     let Some(graph) = pkg.graph.clone() else {
         return;
     };
     let net = Arc::new(
-        RoadNetwork::new(graph)
-            .with_package_name(pkg.name.clone())
-            .with_package_junctions(pkg)
-            .with_obstacles(old.obstacles().cloned())
-            .with_road_feel(old.road_feel_map().cloned())
-            .with_leaves(old.leaves().cloned())
-            .with_ground(old.ground().cloned())
-            .with_woods(old.woods().cloned())
-            .with_driving_side_of(pkg)
+        old.regrown(graph, pkg)
             .with_wire_numbering(Some(Arc::new(lean.part.numbering().clone()))),
     );
-    let (v, e) = lean.part.size();
     let mut rode_on = false;
     if let Some(mut session) = world.get_resource_mut::<crate::plugin::Session>() {
         let s = &mut session.0;
@@ -1468,9 +1526,10 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
     }
     stream.net = Some(net);
     info!(
-        "world: the road network grew to {} of {} graph blocks ({v} vertices, {e} edges) in {:.0} ms{}",
-        lean.part.blocks().len(),
-        lean.zone.zone.blocks.len(),
+        "world: the road network changed: {} ({} vertices, {} edges live) in {:.0} ms{}",
+        blocks_line(&lean.part.stats(), lean.zone.zone.blocks.len()),
+        lean.part.stats().live_vertices,
+        lean.part.stats().live_edges,
         started.elapsed().as_secs_f64() * 1000.0,
         if rode_on {
             ""

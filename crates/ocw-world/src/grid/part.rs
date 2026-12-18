@@ -19,6 +19,20 @@
 //! blocks the same way ([`super::assemble`]), so both name every junction
 //! alike whichever blocks each holds.
 //!
+//! **Dropping blocks (spec 4.7.5 E2): slots.** A keyed part also drops
+//! blocks ([`GraphPart::drop_block`]) – the blocks behind a rider on a
+//! long ride – and keeps every index it gave out: a dropped road's slot
+//! becomes a *tombstone* (no points, no profile, both ends at one sink
+//! vertex no live road touches; [`crate::graph::Edge::is_tombstone`]), a
+//! vertex no loaded block holds any more is retired with its key, and a
+//! block that comes back takes its roads' and vertices' old slots again (by
+//! id and key). So a path, a plan or a junction index made before a drop
+//! names the same road after it; a slot is never given to another road.
+//! [`GraphPart::generation`] counts the changes; [`GraphPart::stats`]
+//! says what is live and what the tombstones cost (the memory bound:
+//! [`BlockFeed`](super::feed::BlockFeed) keeps the number of loaded blocks
+//! down, a tombstone costs about 0.2 kB).
+//!
 //! **`OCWBLK02` blocks (16 km, read until the old grids are gone – spec
 //! 4.7.5 Q1 (b)): the whole graph's numbering.** A game server rides the
 //! whole zone graph ([`super::cut::heal`]): its junctions are vertex
@@ -101,8 +115,36 @@ impl WireNumbering {
 /// and id tables (what its indices name).
 #[derive(Debug, Clone)]
 struct BlockRecords {
+    block: GridBlock,
     data: Arc<JunctionData>,
     tables: Option<(Vec<u64>, Vec<u64>)>,
+}
+
+/// Keyed: the vertex and edge slots a loaded block holds, and the keys it
+/// owns (what [`GraphPart::drop_block`] gives back).
+#[derive(Debug, Clone, Default)]
+struct Held {
+    vertices: Vec<u32>,
+    edges: Vec<u32>,
+    owned: Vec<u64>,
+}
+
+/// What a part holds (spec 4.7.5 E2: the resident-block counter).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PartStats {
+    /// Blocks loaded now, added and dropped so far.
+    pub blocks: usize,
+    pub added: u64,
+    pub dropped: u64,
+    /// Live vertices and edges, and the slots (live and tombstones).
+    pub live_vertices: usize,
+    pub live_edges: usize,
+    pub vertex_slots: usize,
+    pub edge_slots: usize,
+    /// About the bytes of the live roads (points, profiles, names) and of
+    /// the tombstones.
+    pub live_bytes: u64,
+    pub tombstone_bytes: u64,
 }
 
 /// A part of a zone's graph, grown block by block (see the module).
@@ -125,11 +167,35 @@ pub struct GraphPart {
     edge_by_id: HashMap<u64, u32>,
     /// Keyed: vertex keys owned by a loaded block.
     owned_keys: BTreeSet<u64>,
+    /// Keyed (spec 4.7.5 E2): per loaded block its slots; per vertex and
+    /// edge slot how many loaded blocks hold it (0: retired / tombstone).
+    held: std::collections::BTreeMap<GridBlock, Held>,
+    vertex_refs: Vec<u16>,
+    edge_refs: Vec<u16>,
+    /// Retired vertex keys and dropped edge ids → their slots (a block
+    /// coming back takes them again).
+    retired_vertices: HashMap<u64, u32>,
+    retired_edges: HashMap<u64, u32>,
+    /// The sink vertex every tombstone points at (made at the first drop).
+    sink: Option<u32>,
+    generation: u64,
+    added: u64,
+    dropped: u64,
+    /// Every block loaded so far (its places, tunnels … are in the base
+    /// once: a block coming back is not absorbed again).
+    ever: BTreeSet<GridBlock>,
 }
 
 impl GraphPart {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether block `b` was loaded before (and its package parts
+    /// absorbed into the ride's base: spec 4.7.5 E2, a block back after a
+    /// drop brings only its roads again).
+    pub fn was_loaded(&self, b: &GridBlock) -> bool {
+        self.ever.contains(b)
     }
 
     /// The blocks in this part.
@@ -284,8 +350,15 @@ impl GraphPart {
             self.push_edge(we, whole);
         }
         self.blocks.insert(block);
+        self.ever.insert(block);
+        self.generation += 1;
+        self.added += 1;
         if let Some(data) = junctions {
-            self.junctions.push(BlockRecords { data, tables: None });
+            self.junctions.push(BlockRecords {
+                block,
+                data,
+                tables: None,
+            });
         }
         Ok(true)
     }
@@ -315,21 +388,35 @@ impl GraphPart {
         if self.blocks.is_empty() {
             self.numbering.keyed = true;
         }
+        let mut held = Held::default();
         let mut local = Vec::with_capacity(n);
         for lv in 0..n {
             let key = k.keys[lv];
             let v = match self.numbering.key_of.get(&key) {
                 Some(&v) => v,
                 None => {
-                    let v = self.graph.vertices.len() as u32;
-                    self.graph.vertices.push(g.vertices[lv]);
-                    self.numbering.keys.push(key);
+                    let v = match self.retired_vertices.remove(&key) {
+                        // Back in its old slot (spec 4.7.5 E2).
+                        Some(v) => {
+                            self.graph.vertices[v as usize] = g.vertices[lv];
+                            v
+                        }
+                        None => {
+                            let v = self.graph.vertices.len() as u32;
+                            self.graph.vertices.push(g.vertices[lv]);
+                            self.numbering.keys.push(key);
+                            self.degree.push(0);
+                            self.have.push(0);
+                            self.vertex_refs.push(0);
+                            v
+                        }
+                    };
                     self.numbering.key_of.insert(key, v);
-                    self.degree.push(0);
-                    self.have.push(0);
                     v
                 }
             };
+            self.vertex_refs[v as usize] += 1;
+            held.vertices.push(v);
             let d = &mut self.degree[v as usize];
             *d = (*d).max(k.degree[lv]);
             if k.flags[lv] & super::keyed::REGION_BOUNDARY != 0 {
@@ -337,11 +424,14 @@ impl GraphPart {
             }
             if k.flags[lv] & super::keyed::OWNED != 0 {
                 self.owned_keys.insert(key);
+                held.owned.push(key);
             }
             local.push(v);
         }
         for e in &g.edges {
-            if self.edge_by_id.contains_key(&e.id.0) {
+            if let Some(&i) = self.edge_by_id.get(&e.id.0) {
+                self.edge_refs[i as usize] += 1;
+                held.edges.push(i);
                 continue;
             }
             let mut edge = e.clone();
@@ -351,22 +441,162 @@ impl GraphPart {
             if edge.to != edge.from {
                 self.have[edge.to.0 as usize] += 1;
             }
-            self.edge_by_id
-                .insert(e.id.0, self.graph.edges.len() as u32);
-            self.graph.edges.push(edge);
+            let i = match self.retired_edges.remove(&e.id.0) {
+                Some(i) => {
+                    self.graph.edges[i as usize] = edge;
+                    i
+                }
+                None => {
+                    self.graph.edges.push(edge);
+                    self.edge_refs.push(0);
+                    (self.graph.edges.len() - 1) as u32
+                }
+            };
+            self.edge_refs[i as usize] += 1;
+            self.edge_by_id.insert(e.id.0, i);
+            held.edges.push(i);
         }
         self.blocks.insert(block);
+        self.ever.insert(block);
+        self.held.insert(block, held);
+        self.generation += 1;
+        self.added += 1;
         if let Some(data) = junctions {
             let mut keys = k.keys.clone();
             keys.extend(&k.extra_keys);
             let mut ids: Vec<u64> = g.edges.iter().map(|e| e.id.0).collect();
             ids.extend(&k.extra_ids);
             self.junctions.push(BlockRecords {
+                block,
                 data,
                 tables: Some((keys, ids)),
             });
         }
         Ok(true)
+    }
+
+    /// Drops block `b` (spec 4.7.5 E2: a block behind the rider): its
+    /// roads no other loaded block holds become tombstones, its vertices no
+    /// other block holds are retired, its junction records go; every other
+    /// index stays (see the module). `false` when it was not loaded. Only
+    /// keyed (`OCWBLK03`) parts drop blocks.
+    pub fn drop_block(&mut self, b: &GridBlock) -> Result<bool, String> {
+        if !self.blocks.contains(b) {
+            return Ok(false);
+        }
+        if !self.numbering.keyed {
+            return Err(format!(
+                "block {}: only OCWBLK03 parts drop blocks",
+                b.name()
+            ));
+        }
+        let held = self.held.remove(b).unwrap_or_default();
+        self.blocks.remove(b);
+        let sink = self.sink();
+        for &i in &held.edges {
+            let r = &mut self.edge_refs[i as usize];
+            *r = r.saturating_sub(1);
+            if *r > 0 {
+                continue;
+            }
+            let e = &mut self.graph.edges[i as usize];
+            let (f, t) = (e.from, e.to);
+            let id = e.id;
+            *e = crate::graph::Edge::tombstone(id, sink);
+            self.have[f.0 as usize] = self.have[f.0 as usize].saturating_sub(1);
+            if t != f {
+                self.have[t.0 as usize] = self.have[t.0 as usize].saturating_sub(1);
+            }
+            self.edge_by_id.remove(&id.0);
+            self.retired_edges.insert(id.0, i);
+        }
+        for &v in &held.vertices {
+            let r = &mut self.vertex_refs[v as usize];
+            *r = r.saturating_sub(1);
+            if *r > 0 {
+                continue;
+            }
+            let key = self.numbering.keys[v as usize];
+            self.numbering.key_of.remove(&key);
+            self.retired_vertices.insert(key, v);
+            self.boundary.remove(&VertexId(v));
+            self.degree[v as usize] = 0;
+            self.have[v as usize] = 0;
+        }
+        for k in &held.owned {
+            // Owned by exactly one block.
+            self.owned_keys.remove(k);
+        }
+        self.junctions.retain(|r| r.block != *b);
+        self.generation += 1;
+        self.dropped += 1;
+        Ok(true)
+    }
+
+    /// The sink vertex of the tombstones (made once, held for good: no
+    /// key, no road, never a frontier).
+    fn sink(&mut self) -> VertexId {
+        if let Some(v) = self.sink {
+            return VertexId(v);
+        }
+        let v = self.graph.vertices.len() as u32;
+        self.graph.vertices.push([0.0, 0.0]);
+        self.numbering.keys.push(0);
+        self.degree.push(0);
+        self.have.push(0);
+        self.vertex_refs.push(u16::MAX);
+        self.sink = Some(v);
+        VertexId(v)
+    }
+
+    /// Counts every add and drop (a network made at an older generation
+    /// misses blocks or holds dropped ones).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The loaded blocks holding any of the edges `edges` (local indices;
+    /// the blocks a ride's paths are on, which must not be dropped).
+    pub fn blocks_of_edges(&self, edges: impl IntoIterator<Item = usize>) -> BTreeSet<GridBlock> {
+        let want: BTreeSet<u32> = edges.into_iter().map(|e| e as u32).collect();
+        self.held
+            .iter()
+            .filter(|(_, h)| h.edges.iter().any(|e| want.contains(e)))
+            .map(|(b, _)| *b)
+            .collect()
+    }
+
+    /// What the part holds now ([`PartStats`]).
+    pub fn stats(&self) -> PartStats {
+        let mut st = PartStats {
+            blocks: self.blocks.len(),
+            added: self.added,
+            dropped: self.dropped,
+            vertex_slots: self.graph.vertices.len(),
+            edge_slots: self.graph.edges.len(),
+            ..PartStats::default()
+        };
+        let slot = std::mem::size_of::<crate::graph::Edge>() as u64;
+        for e in &self.graph.edges {
+            if e.is_tombstone() {
+                st.tombstone_bytes += slot;
+            } else {
+                st.live_edges += 1;
+                st.live_bytes += slot
+                    + 16 * e.points.len() as u64
+                    + 8 * e.profile.len() as u64
+                    + e.name.as_ref().map_or(0, |n| n.len() as u64);
+            }
+        }
+        let vslot = 16 + 8 + 2 * 3;
+        st.live_vertices = if self.numbering.keyed {
+            self.numbering.key_of.len()
+        } else {
+            self.graph.vertices.len()
+        };
+        st.live_bytes += vslot * st.live_vertices as u64;
+        st.tombstone_bytes += vslot * (st.vertex_slots - st.live_vertices) as u64;
+        st
     }
 
     /// The local vertex of whole vertex `w` at `at`, added if new.

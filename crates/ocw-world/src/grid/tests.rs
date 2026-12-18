@@ -1062,6 +1062,8 @@ fn damaged_or_foreign_files_are_refused() {
 
 // Spec 4.7.4 S-3c: the signed root and block manifests.
 mod keyed;
+// Spec 4.7.5 E2: dropping blocks behind the rider.
+mod drop;
 mod root_manifests;
 
 /// The fixture with traffic rules on every edge, a signal, two bus stops
