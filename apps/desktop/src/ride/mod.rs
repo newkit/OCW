@@ -4667,7 +4667,7 @@ mod tests {
             ),
         );
         assert!(
-            log.contains("leaves this world after 10.0 km near Madeupberg; the last 20 km are cut"),
+            log.contains("leaves the built world after 9.9 km near Madeupberg; the last 20 km are not built yet"),
             "{log}"
         );
         // --ride: the route is ridden on the grid.

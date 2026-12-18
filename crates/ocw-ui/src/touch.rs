@@ -1677,6 +1677,7 @@ mod tests {
                     dead_end: false,
                     unpaved: false,
                     steep: false,
+                    not_built: false,
                 })
                 .collect(),
             selected: 1,
@@ -1753,6 +1754,7 @@ mod tests {
                     dead_end: false,
                     unpaved: false,
                     steep: false,
+                    not_built: false,
                 })
                 .collect(),
             selected: 1,

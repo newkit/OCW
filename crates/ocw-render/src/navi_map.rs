@@ -1697,6 +1697,7 @@ mod tests {
             dead_end: false,
             unpaved: false,
             steep: false,
+            not_built: false,
         };
         JunctionView {
             distance_m,

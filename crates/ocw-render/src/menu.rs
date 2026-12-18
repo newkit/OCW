@@ -196,6 +196,9 @@ pub struct MenuMap {
     /// colour (the GPX preview of *Host a ride*, spec 2.7); empty: all on
     /// the roads.
     pub offroad: Vec<bool>,
+    /// The parts of a GPX not ridden – not built yet (spec 4.7.5 W3 (a)):
+    /// polylines of latitude / longitude drawn dashed under the route.
+    pub outside: Vec<Vec<[f64; 2]>>,
 }
 
 /// The map picture's pixels (square) and its side (vh; the chart's
@@ -1913,9 +1916,10 @@ fn draw_menu(
 fn map_image(map: &MenuMap, images: &mut Assets<Image>) -> Option<(Handle<Image>, String, f32)> {
     use bevy::asset::RenderAssetUsages;
     use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-    let img = ocw_map::ride::render_marked(
+    let img = ocw_map::ride::render_marked_gaps(
         &map.track,
         &map.offroad,
+        &map.outside,
         MAP_PX,
         MAP_PX,
         map.imperial,
@@ -2677,6 +2681,7 @@ mod tests {
                 .collect(),
             imperial: false,
             offroad: Vec::new(),
+            outside: Vec::new(),
         };
         let mut v = page(&["Short."], 6);
         v.chart = Some(chart.clone());

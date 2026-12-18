@@ -188,7 +188,9 @@ fn a_gpx_leaving_the_world_is_cut_and_one_outside_is_refused() {
     assert_eq!(cut.leaves_near, "Madeupberg");
     let s = got.summary();
     assert!(
-        s.contains("leaves this world after 10.0 km near Madeupberg; the last 20 km are cut"),
+        s.contains(
+            "leaves the built world after 9.9 km near Madeupberg; the last 20 km are not built yet"
+        ),
         "{s}"
     );
     assert!((got.import.length_m() - 9_900.0).abs() < 150.0, "{s}");

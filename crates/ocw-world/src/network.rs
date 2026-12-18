@@ -22,6 +22,9 @@ pub const SHARP_DEG: f64 = 120.0;
 pub const SAME_ROAD_DEG: f64 = 60.0;
 /// Steep-climb icon: steeper than this over 100 m in the first 500 m.
 pub const STEEP_GRADE: f64 = 0.08;
+/// An exit leads out of the built world when it reaches the edge within
+/// this many plain continuations ([`RoadNetwork::at_built_edge`]).
+const LEADS_OUT_STEPS: usize = 256;
 
 /// The squared horizontal distance from `p` to a polyline (x, z).
 fn polyline_d2(points: &[[f64; 2]], p: [f64; 2]) -> f64 {
@@ -179,6 +182,10 @@ pub struct Exit {
     /// Closed for bikes ("no bicycles" or "dismount", spec 2.2.1): never
     /// the default, only taken when the rider steers into it.
     pub closed: bool,
+    /// Leads only out of the built world (spec 4.7.5 W3 (a), E5): the road
+    /// ends at the edge of what is built, with no junction before it –
+    /// shown dimmed with "not built yet", never the default.
+    pub not_built: bool,
 }
 
 /// A junction ahead: its exits from leftmost to rightmost, and the default.
@@ -862,11 +869,74 @@ impl RoadNetwork {
                     unpaved: Surface::of_class(edge.class) != Surface::Asphalt,
                     steep: self.climbs_steeply(e, forward),
                     closed: edge.bike.is_closed(),
+                    not_built: self.leads_out(e, forward),
                 });
             }
         }
         out.sort_by(|a, b| a.angle_deg.total_cmp(&b.angle_deg));
         out
+    }
+
+    /// Whether `v` is on the edge of the built world (spec 4.7.5 W3 (a),
+    /// E5): a road that leaves what is built was cut there by the builder
+    /// (a region boundary vertex of a grid world's graph), and no block of
+    /// the world holds its way on – not a block's cut whose next block is
+    /// not loaded yet ([`crate::grid::part::WireNumbering::frontier`]).
+    /// Only grid worlds have it (a package world's border is "End of
+    /// region", [`crate::TurnReason::Boundary`]). Decided from the graph
+    /// alone, so the server and every client decide it alike.
+    pub fn at_built_edge(&self, v: VertexId) -> bool {
+        match &self.numbering {
+            Some(n) => self.graph.boundary_vertices.contains(&v) && !n.is_frontier(v),
+            None => false,
+        }
+    }
+
+    /// The `n` vertices on the edge of the built world nearest to `p`
+    /// (x, z): (vertex, distance m) – the `ride.edges` command's list.
+    pub fn built_edges_near(&self, p: [f64; 2], n: usize) -> Vec<(VertexId, f64)> {
+        let mut out: Vec<(VertexId, f64)> = self
+            .graph
+            .boundary_vertices
+            .iter()
+            .copied()
+            .filter(|&v| self.at_built_edge(v))
+            .map(|v| {
+                let q = self.graph.vertices[v.0 as usize];
+                (v, (q[0] - p[0]).hypot(q[1] - p[1]))
+            })
+            .collect();
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        out.truncate(n);
+        out
+    }
+
+    /// Whether riding `edge` this way leads only out of the built world:
+    /// it and the plain continuations after it (no junction) end at a
+    /// vertex [`Self::at_built_edge`].
+    fn leads_out(&self, edge: usize, forward: bool) -> bool {
+        if self.numbering.is_none() || self.graph.boundary_vertices.is_empty() {
+            return false;
+        }
+        let (mut e, mut fwd) = (edge, forward);
+        for _ in 0..LEADS_OUT_STEPS {
+            let v = self.end_vertex(e, fwd);
+            if self.at_built_edge(v) {
+                return true;
+            }
+            let on: Vec<usize> = self
+                .edges_at(v)
+                .iter()
+                .copied()
+                .filter(|&o| o != e)
+                .collect();
+            let [next] = on[..] else {
+                return false;
+            };
+            fwd = self.graph.edges[next].from == v;
+            e = next;
+        }
+        false
     }
 
     /// The junction at `v` (two or more exits), or `None` when the road
@@ -903,10 +973,14 @@ impl RoadNetwork {
     /// 7. never a road closed for bikes ([`Exit::closed`]) while any other
     ///    exit exists, a dead end included (decision 2026-12-17: "closed
     ///    roads should be never chosen by default, only if the user
-    ///    deliberately goes there in free mode").
+    ///    deliberately goes there in free mode");
+    /// 8. never a road that leads only out of the built world
+    ///    ([`Exit::not_built`], spec 4.7.5 W3 (a)) while an open exit
+    ///    stays in it, a dead end included.
     ///
-    /// Rules 5 – 7 pick the pool the others choose from: open before
-    /// closed, then live before dead ends, then roads before paths. A
+    /// Rules 5 – 8 pick the pool the others choose from: open before
+    /// closed, then in the built world before out of it, then live before
+    /// dead ends, then roads before paths. A
     /// rider who arrives on a path, or on a closed road (who steered into
     /// it), is not held to rule 6, or 7 – the default follows the way
     /// they ride.
@@ -917,7 +991,12 @@ impl RoadNetwork {
         let tier = |i: usize| {
             let e = &exits[i];
             let path = self.graph.edges[e.edge].class == RoadClass::Path;
-            (e.closed && !on_closed, e.dead_end, path && !on_path)
+            (
+                e.closed && !on_closed,
+                e.not_built,
+                e.dead_end,
+                path && !on_path,
+            )
         };
         let best_tier = (0..exits.len()).map(tier).min()?;
         let candidates: Vec<usize> = (0..exits.len()).filter(|&i| tier(i) == best_tier).collect();
@@ -1485,6 +1564,58 @@ pub(crate) mod tests {
         assert!(east.dead_end);
         assert_ne!(j.exits[j.default].edge, 1);
         assert_eq!(j.exits[j.default].class, TurnClass::Right);
+    }
+
+    /// Spec 4.7.5 W3 (a), E5: an exit whose road leads only out of the
+    /// built world (to the edge, through plain continuations) is marked
+    /// "not built" and never the default while an exit stays in the built
+    /// world – not even straight on, not even against a dead end; a
+    /// closed road stays last (rule 7); a block's cut is no edge.
+    #[test]
+    fn exits_leading_out_of_the_built_world_are_never_the_default() {
+        // The east arm (1) goes on 200 m to vertex 5 at the edge of the
+        // built world.
+        let mut g = crossroads();
+        g.vertices.push([400.0, 10.0]);
+        g.edges
+            .push(graph(&g.vertices.clone(), &[(1, 5)]).edges[0].clone());
+        g.edges[4].id = EdgeId(2000);
+        g.boundary_vertices.insert(VertexId(5));
+        let world = |g: &RoadGraph, frontier: &[u32]| {
+            let mut n = crate::grid::part::WireNumbering::default();
+            n.keyed = true;
+            n.frontier.extend(frontier);
+            RoadNetwork::new(g.clone()).with_wire_numbering(Some(std::sync::Arc::new(n)))
+        };
+        let n = world(&g, &[]);
+        assert!(n.at_built_edge(VertexId(5)));
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        let east = j.exits.iter().position(|e| e.edge == 1).unwrap();
+        assert!(j.exits[east].not_built);
+        assert_eq!(j.exits.iter().filter(|e| e.not_built).count(), 1);
+        assert_ne!(j.default, east, "never straight out of the built world");
+        // Against a dead end: the dead end (it stays in the built world).
+        let mut d = g.clone();
+        d.edges[2].dead_end_m = Some(200.0);
+        d.edges[3].dead_end_m = Some(200.0);
+        let n = world(&d, &[]);
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert!(j.exits[j.default].dead_end && !j.exits[j.default].not_built);
+        // Against roads closed for bikes: out of the built world before
+        // closed (rule 7 stays first).
+        let mut c = g.clone();
+        c.edges[2].bike = crate::graph::BikeAccess::NoBicycles;
+        c.edges[3].bike = crate::graph::BikeAccess::NoBicycles;
+        let n = world(&c, &[]);
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert_eq!(j.default, east);
+        // A block's cut is not the edge; a package world has none.
+        let n = world(&g, &[5]);
+        assert!(!n.at_built_edge(VertexId(5)));
+        let j = n.junction(VertexId(4), Some((0, false)), EAST).unwrap();
+        assert!(j.exits.iter().all(|e| !e.not_built));
+        let n = RoadNetwork::new(g);
+        assert!(!n.at_built_edge(VertexId(5)));
     }
 
     /// Decision 2026-12-17 (spec 2.2.1): paths are rideable, but the

@@ -172,9 +172,9 @@ fn the_limits_refuse_long_tracks_and_thin_dense_ones() {
 }
 
 #[test]
-fn a_track_leaving_the_world_is_cut_where_it_leaves() {
+fn a_track_leaving_the_built_world_is_cut_where_it_leaves() {
     let n = net(false);
-    // The world ends at x = 2000 m; the track rides to 3000.
+    // The built world ends at x = 2000 m; the track rides to 3000.
     let p = proj();
     let inside = move |lat: f64, lon: f64| p.project(lat, lon)[0] < 2000.0;
     let prep = prepare(
@@ -190,8 +190,8 @@ fn a_track_leaving_the_world_is_cut_where_it_leaves() {
     assert!((imp.length_m() - 1990.0).abs() < 25.0, "{}", imp.length_m());
     let s = imp.summary();
     assert!(
-        s.contains("leaves this world after 2.0 km near 47.")
-            && s.contains("the last 1.0 km are cut"),
+        s.contains("leaves the built world after 2.0 km near 47.")
+            && s.contains("the last 1.0 km are not built yet"),
         "{s}"
     );
     // With a place there, the report names it.
@@ -421,4 +421,135 @@ fn a_route_is_matched_again_when_its_world_has_a_new_version() {
     assert!((again.length_m() - 3000.0).abs() < 25.0);
     // Writing the origin again replaces the old lines.
     assert_eq!(new_text.matches("# gpx-source").count(), 1);
+}
+
+/// Spec 4.7.5 W3 (a), E5: a track that leaves the built world and comes
+/// back rides on after the gap where the built roads join its sides (the
+/// road under the gap is built, the track's points there are not).
+#[test]
+fn a_track_with_a_gap_rides_on_where_the_built_roads_join_its_sides() {
+    let n = net(false);
+    let p = proj();
+    // Not built: x 1200 – 1800 m.
+    let inside = move |lat: f64, lon: f64| {
+        let x = p.project(lat, lon)[0];
+        !(1200.0..1800.0).contains(&x)
+    };
+    let opts = ImportOptions {
+        trim_near_home: false,
+        ..ImportOptions::default()
+    };
+    let prep = prepare(&gpx(&[[0.0, 0.0], [3000.0, 0.0]]), &opts).unwrap();
+    let (runs, cut) = coverage_cut(&prep.gpx.points, &inside).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(cut.gaps.len(), 1);
+    let g = &cut.gaps[0];
+    assert!((g.length_m() - 610.0).abs() < 25.0, "{g:?}");
+    assert!(g.points.len() >= 60, "the gap's points for the map");
+    let imp = import_on_network(&prep, &view(&n, &inside), &opts).unwrap();
+    let cut = imp.cut.clone().expect("a gap");
+    assert!(cut.gaps[0].bridged, "{cut:?}");
+    assert_eq!(cut.end_cut_m, 0.0);
+    // The whole road is ridden.
+    assert!((imp.length_m() - 3000.0).abs() < 30.0, "{}", imp.length_m());
+    let s = imp.summary();
+    assert!(
+        s.contains("leaves the built world after 1.2 km")
+            && s.contains("comes back after 1.8 km")
+            && s.contains("ridden on the built roads"),
+        "{s}"
+    );
+    assert_eq!(cut.outside().len(), 1, "the gap on the map");
+    // A short stretch outside (under 100 m) is no gap.
+    let corner = move |lat: f64, lon: f64| {
+        let x = p.project(lat, lon)[0];
+        !(1200.0..1250.0).contains(&x)
+    };
+    let (runs, cut) = coverage_cut(&prep.gpx.points, &corner).unwrap();
+    assert_eq!((runs.len(), cut.gaps.len()), (1, 0));
+    assert!(!cut.cut());
+}
+
+/// Spec 4.7.5 W3 (a): where no built road joins the two sides of a gap,
+/// the route ends where the track leaves and the rest is cut.
+#[test]
+fn a_gap_no_built_road_joins_ends_the_route() {
+    let mut g: RoadGraph = graph(
+        &[[0.0, 0.0], [1200.0, 0.0], [1800.0, 0.0], [3000.0, 0.0]],
+        &[(0, 1), (2, 3)],
+    );
+    for e in &mut g.edges {
+        e.class = RoadClass::Secondary;
+    }
+    let n = RoadNetwork::new(g);
+    let p = proj();
+    let inside = move |lat: f64, lon: f64| {
+        let x = p.project(lat, lon)[0];
+        !(1200.0..1800.0).contains(&x)
+    };
+    let opts = ImportOptions {
+        trim_near_home: false,
+        ..ImportOptions::default()
+    };
+    let prep = prepare(&gpx(&[[0.0, 0.0], [3000.0, 0.0]]), &opts).unwrap();
+    let imp = import_on_network(&prep, &view(&n, &inside), &opts).unwrap();
+    let cut = imp.cut.clone().expect("a gap");
+    assert!(!cut.gaps[0].bridged, "{cut:?}");
+    assert!(imp.length_m() < 1250.0, "{}", imp.length_m());
+    assert!((cut.end_cut_m - 1810.0).abs() < 30.0, "{cut:?}");
+    let s = imp.summary();
+    assert!(
+        s.contains("no built road joins the two: the route ends there"),
+        "{s}"
+    );
+    // The map shows the rest of the track as not ridden.
+    let out = cut.outside();
+    assert_eq!(out.len(), 1);
+    assert!(out[0].len() > 150, "{}", out[0].len());
+}
+
+/// Spec 4.7.5 E5: around a region's roads its land is built without
+/// roads (2 km of margin tiles); a track leaving through it is cut where
+/// the roads end, not where the tiles end – before, the 2 km without a
+/// road broke the match.
+#[test]
+fn the_built_world_ends_where_its_roads_end_on_the_margin() {
+    let n = net(false);
+    let p = proj();
+    // Tiles up to x = 5000 m, the road to 3000 m; the track to 6000 m.
+    let inside = move |lat: f64, lon: f64| p.project(lat, lon)[0] < 5000.0;
+    let opts = ImportOptions {
+        trim_near_home: false,
+        ..ImportOptions::default()
+    };
+    let prep = prepare(&gpx(&[[0.0, 0.0], [6000.0, 0.0]]), &opts).unwrap();
+    let (runs, _) = coverage_cut(&prep.gpx.points, &inside).unwrap();
+    assert!(runs[0].end > 490, "the tiles reach 5 km: {runs:?}");
+    let imp = import_on_network(&prep, &view(&n, &inside), &opts).unwrap();
+    let cut = imp.cut.clone().expect("cut");
+    assert!((cut.leaves_at_m - 3040.0).abs() < 30.0, "{cut:?}");
+    // The road and the last metres off it, to the last point near it.
+    assert!((imp.length_m() - 3040.0).abs() < 30.0, "{}", imp.length_m());
+}
+
+/// Spec 4.7.5 E5: a track that starts and ends outside the built world
+/// and has no gap is reported in one line (the menu page's room).
+#[test]
+fn a_track_built_only_in_its_middle_is_reported_in_one_line() {
+    let cut = CoverageCut {
+        start_cut_m: 12_400.0,
+        end_cut_m: 58_900.0,
+        enters_at_m: 12_400.0,
+        leaves_at_m: 241_000.0,
+        enters_near: "Madeupberg".into(),
+        leaves_near: "Fictown".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        cut.lines(),
+        vec![
+            "built from 12 km near Madeupberg to 241 km near Fictown; the first 12 km and the last 59 km are not built yet"
+                .to_string()
+        ]
+    );
 }
