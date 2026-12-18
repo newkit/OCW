@@ -659,7 +659,7 @@ pub(crate) fn update_far_view(
             .copied()
             .collect();
         // Nearest the rider first, L2 before L1 at the same distance.
-        let home = set.home().projection;
+        let home = set.projection();
         let to_home = ToHome::new(home);
         let p = view
             .as_deref()
@@ -917,7 +917,7 @@ pub(crate) fn far_view_visibility(
     // The level-0 tiles drawn, of the members on the grid.
     let set = &world.set;
     let replaced = fvr.replaced(set);
-    let to_home = ToHome::new(set.home().projection);
+    let to_home = ToHome::new(set.projection());
     let grid_members: Vec<(usize, ocw_world::geo::UtmFrame)> = set
         .members()
         .iter()

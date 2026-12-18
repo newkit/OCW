@@ -58,6 +58,11 @@ fn insert_source(world: &mut World) {
         .map_or_else(String::new, |s| s.value("worlds.extra_hosts").to_string())
         .replace("none", "");
     let hosts = public::world_hosts(&extra);
+    // The globe's place and road names (spec 4.7.5 E4): the files the
+    // root lists, each checked by its SHA-256.
+    world.insert_resource(ocw_ui::globe_names::NameFetch(Box::new(
+        ocw_ui::far_view::NativeFetch::default(),
+    )));
     world.insert_resource(WorldListSource {
         url,
         fetch: Arc::new(move |url, inbox| {

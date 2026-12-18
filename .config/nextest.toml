@@ -1,0 +1,10 @@
+# Tests that bind the bridge's UDP port slots (47810 - 47813) run one at a
+# time: nextest starts every test in its own process, so the in-process lock
+# of apps/desktop/src/bridge.rs cannot keep two of them from taking the same
+# slot (the pairing code carries the slot; seen failing on leela).
+[test-groups]
+bridge-ports = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/^bridge::tests::/) | binary(loopback) & package(ocw-bridge)'
+test-group = 'bridge-ports'

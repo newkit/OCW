@@ -139,6 +139,28 @@ impl Route {
         self
     }
 
+    /// The same route moved by a rigid `frame` (the ride frame's rebase at
+    /// a zone seam, spec 4.7.5 W1): points mapped, directions turned,
+    /// distances and grades kept; placed on the globe by `projection`
+    /// (the new metres'; `None` keeps the old one).
+    pub fn mapped(
+        &self,
+        frame: &crate::world_set::Frame,
+        projection: Option<crate::geo::Projection>,
+    ) -> Self {
+        let mut out = self.clone();
+        for p in &mut out.points {
+            *p = frame.apply3(*p);
+        }
+        for d in &mut out.vertex_direction {
+            *d = frame.turn(*d);
+        }
+        if projection.is_some() {
+            out.geo = projection;
+        }
+        out
+    }
+
     /// (lat, lon) of the local metres' origin of a route on real roads:
     /// the place of the sun and the time zone.
     pub fn geo_origin(&self) -> Option<(f64, f64)> {

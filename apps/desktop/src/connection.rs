@@ -237,6 +237,12 @@ pub fn start_session_with(world: &mut World, route: Route, keep_link: bool) {
             ClientCore::new(route, args.name.clone(), profile),
         ),
     };
+    // A world across a UTM zone seam (spec 4.7.5 W1, E3): the GPS line,
+    // the FIT track and the sun's place by the zone each point lies in.
+    let client = match world.get_resource::<ocw_render::package::PackageWorld>() {
+        Some(pw) => client.with_zone_frames(ocw_world::ride_frame::ZoneFrames::of(&pw.set)),
+        None => client,
+    };
     let rules = world
         .get_resource::<crate::collisions::CollisionSettings>()
         .copied()
