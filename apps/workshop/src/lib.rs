@@ -73,6 +73,37 @@ impl Open {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageOptions {
     pub open: Open,
+    /// `return=` as given (percent-decoded), not yet checked: the account
+    /// page's address, see [`resolve_return`].
+    pub return_to: Option<String>,
+}
+
+/// The address the page goes back to (`return=`, accepted: this page's
+/// origin or the accounts server's, [`ocw_ui::browser::return_url`]); Back
+/// and leaving the scene go there instead of opening the menu.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReturnTo {
+    pub back: Option<String>,
+    /// Why `return=` was refused.
+    pub refused: Option<String>,
+    left: bool,
+}
+
+/// `return=` checked against the page's origin and the accounts server.
+pub fn resolve_return(options: &PageOptions, page_origin: &str, issuer: Option<&str>) -> ReturnTo {
+    match options.return_to.as_deref() {
+        None => ReturnTo::default(),
+        Some(r) => match ocw_ui::browser::return_url::resolve_return(r, page_origin, issuer) {
+            Ok(back) => ReturnTo {
+                back: Some(back),
+                ..default()
+            },
+            Err(e) => ReturnTo {
+                refused: Some(e),
+                ..default()
+            },
+        },
+    }
 }
 
 /// Reads the page's query: `open=workshop|mirror|dressing-room`; the
@@ -87,6 +118,9 @@ pub fn parse_query(query: &str) -> (PageOptions, Vec<String>) {
         .split('&')
         .filter_map(|kv| kv.split_once('='))
     {
+        if k == "return" && !v.trim().is_empty() {
+            o.return_to = Some(ocw_ui::browser::return_url::percent_decode(v.trim()));
+        }
         if k == "open" {
             match v.trim().to_ascii_lowercase().as_str() {
                 "workshop" | "garage" => o.open = Open::Workshop,
@@ -116,6 +150,8 @@ pub struct WorkshopAppPlugin {
     /// Where the rider profiles, the local wallet and the settings are
     /// kept: the page's `localStorage` (tests: a memory map).
     pub storage: PageStorage,
+    /// `return=` checked ([`resolve_return`]).
+    pub back: ReturnTo,
 }
 
 impl Plugin for WorkshopAppPlugin {
@@ -133,7 +169,8 @@ impl Plugin for WorkshopAppPlugin {
                 riders: |world| world.get_resource::<RiderProfiles>().map(|r| &r.riders),
                 ..MenuHooks::default()
             })
-            .insert_resource(self.storage.clone());
+            .insert_resource(self.storage.clone())
+            .insert_resource(self.back.clone());
         if !app.world().contains_resource::<UserSettings>() {
             let store = Box::new(self.storage.text(SETTINGS_KEY));
             let (settings, warnings) = UserSettings::load(Some(store));
@@ -167,7 +204,10 @@ impl Plugin for WorkshopAppPlugin {
                 }
             },
         )
-        .add_systems(Update, (page_console, back_to_the_menu, open_page))
+        .add_systems(
+            Update,
+            (page_console, back_to_the_menu, leave_to_return, open_page),
+        )
         .add_systems(Last, publish);
     }
 }
@@ -213,7 +253,12 @@ fn back_to_the_menu(
     workshop: Option<Res<WorkshopState>>,
     menu: Option<Res<MenuState>>,
     mut console: ResMut<ConsoleState>,
+    back: Res<ReturnTo>,
 ) {
+    // Opened from the account page: leaving goes back there instead.
+    if back.back.is_some() {
+        return;
+    }
     let shown =
         workshop.is_some_and(|w| w.scene.is_some()) || menu.is_some_and(|m| m.menu.is_open());
     if shown {
@@ -223,6 +268,28 @@ fn back_to_the_menu(
     *frames += 1;
     if *frames == EMPTY_FRAMES {
         console.queue("menu open");
+    }
+}
+
+/// Opened from the account page (`return=`): once the scene has been
+/// open, leaving it (Back, Esc, the scene's back) asks the page to go back
+/// to that address – the browser's own navigation does the rest. "Go
+/// Ride!" stays the ride app.
+fn leave_to_return(
+    mut seen: Local<bool>,
+    workshop: Option<Res<WorkshopState>>,
+    mut back: ResMut<ReturnTo>,
+    mut navigation: ResMut<ocw_ui::workshop::PageNavigation>,
+) {
+    let open = workshop.is_some_and(|w| w.scene.is_some());
+    if open {
+        *seen = true;
+    } else if *seen
+        && !back.left
+        && let Some(url) = back.back.clone()
+    {
+        back.left = true;
+        navigation.0 = Some(url);
     }
 }
 
@@ -284,6 +351,10 @@ pub fn state(world: &World) -> serde_json::Value {
             _ => None,
         }),
         "issuer": account.and_then(|a| a.issuer.clone()),
+        "return": world.get_resource::<ReturnTo>().map(|r| serde_json::json!({
+            "back": r.back,
+            "refused": r.refused,
+        })),
         "menu": menu.map(|m| serde_json::json!({
             "open": m.menu.is_open(),
             "items": m.menu.labels(),
@@ -320,7 +391,7 @@ fn publish(world: &mut World) {
 /// The page's app: Bevy on the page's canvas with the workshop's drawing
 /// (the room, the riders' and bikes' models and materials, the menu, the
 /// fonts) and [`WorkshopAppPlugin`] – none of the world's renderers.
-pub fn app(options: PageOptions, start: AccountStart) -> App {
+pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -363,6 +434,7 @@ pub fn app(options: PageOptions, start: AccountStart) -> App {
     .add_plugins(WorkshopAppPlugin {
         open: options.open,
         storage: PageStorage::local(),
+        back,
     });
     app
 }
@@ -382,7 +454,13 @@ pub fn start() {
     let signin = page_signin(&config);
     let (query, account_start) = ocw_ui::browser::account::start_page(&query, signin.as_deref());
     let (options, warnings) = parse_query(&query);
-    let mut app = app(options, account_start);
+    let page_origin = web_sys::window()
+        .and_then(|w| w.location().origin().ok())
+        .unwrap_or_default();
+    let back = resolve_return(&options, &page_origin, account_start.issuer.as_deref());
+    let mut warnings = warnings;
+    warnings.extend(back.refused.clone());
+    let mut app = app(options, back, account_start);
     for w in warnings {
         warn!("page options: {w}");
     }
