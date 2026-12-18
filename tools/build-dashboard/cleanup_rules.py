@@ -11,7 +11,9 @@ goes too:
 * never touched: the main checkout, `<repo>-HEAD` (the release / deploy
   checkout of detached builds), `<repo>-merge` (the warm merge checkout
   every merge check reuses, `OCW_REMOTE_MERGE=1`; spec 11.2 *Faster
-  merges*: its target/ stays warm on purpose), a directory with a `.git` of its own (a
+  merges*: its target/ stays warm on purpose), `<repo>-nightly` and
+  `<repo>-trace` (the warm checkouts of the nightly and the traced full
+  runs, spec 11.2 *Only what changed*), a directory with a `.git` of its own (a
   clone such as `<repo>-ART`: remote.sh's checkouts are plain copies), a
   checkout a live task marker names (running or waiting), and anything
   synced within the last 24 h (`recent_h`) – except an agent checkout whose
@@ -85,7 +87,11 @@ AGENT_PREFIX = "worktree-agent-"
 HEAD_NAME = "HEAD"
 # Fixed checkouts reused by many branches (remote.sh OCW_REMOTE_CHECKOUT /
 # OCW_REMOTE_MERGE): kept warm, never cleaned (class "warm").
-WARM_NAMES = ("merge",)
+WARM_NAMES = ("merge", "nightly", "trace")
+# what each warm checkout is for (the reason a pass keeps it)
+WARM_WHY = {"merge": "warm merge checkout, reused by every merge check (never cleaned)",
+            "nightly": "warm nightly checkout, reused by every nightly full run (never cleaned)",
+            "trace": "warm trace checkout, reused by every traced weekly run (never cleaned)"}
 STRAY_MARKS = (".ocw-gc.", ".ocw-janitor.")
 TEMP_PREFIXES = ("ocw-chromium-",)
 RELOUT_RE = re.compile(r"^ocw-release-(\d+)\.(\d+)\.(\d+)$")
@@ -294,7 +300,7 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
     if cls == "head":
         return keep("release / deploy checkout (never cleaned)")
     if cls == "warm":
-        return keep("warm merge checkout, reused by every merge check (never cleaned)")
+        return keep(WARM_WHY.get(c.get("suffix") or "", WARM_WHY["merge"]))
     if cls == "foreign":
         return keep("has a .git of its own: not a remote.sh checkout (never cleaned)")
     if c.get("busy"):
@@ -611,7 +617,7 @@ while read -r k n; do
     relout) x="$HOME/$n"; case "$n" in ocw-release-[0-9]*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     *) echo "@@refused $k $n"; continue ;;
   esac
-  case "$k" in target|checkout) case "$n" in "$b"|"$b"-HEAD|"$b"-merge|*/*) echo "@@refused $k $n"; continue ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
+  case "$k" in target|checkout) case "$n" in "$b"|"$b"-HEAD|"$b"-merge|"$b"-nightly|"$b"-trace|*/*) echo "@@refused $k $n"; continue ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
   case "$c" in "") ;; "$b"|"$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac
   if [ -z "$x" ] || [ ! -e "$x" ]; then echo "@@gone $k $n"; continue; fi
   case "$k" in target|checkout) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
@@ -710,7 +716,7 @@ foreach ($op in @(@OPS@)) {
   elseif ($k -eq 'temp' -and $n -like 'ocw-chromium-*') { $x = Join-Path $env:TEMP $n }
   elseif ($k -eq 'relout' -and $n -match '^ocw-release-[0-9]') { $x = Join-Path $env:USERPROFILE $n }
   else { '@@refused ' + $tag; continue }
-  if (($k -eq 'target' -or $k -eq 'checkout') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
+  if (($k -eq 'target' -or $k -eq 'checkout') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -eq ($leaf + '-nightly') -or $n -eq ($leaf + '-trace') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
   if ($c -and $c -ne $leaf -and -not $c.StartsWith($leaf + '-')) { '@@refused ' + $tag; continue }
   if (-not (Test-Path -LiteralPath $x)) { '@@gone ' + $tag; continue }
   if (($k -eq 'target' -or $k -eq 'checkout') -and (Test-Path -LiteralPath (Join-Path (Join-Path $parent $n) '.git'))) { '@@refused ' + $tag; continue }

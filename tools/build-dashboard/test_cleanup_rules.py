@@ -48,7 +48,7 @@ def decide(c, lim=LIM, newest=(0, 2, 7), facts=FACTS):
 class ClassTest(unittest.TestCase):
     def test_classes_by_name(self):
         names = {"OCW": "main", "OCW-HEAD": "head", "OCW-worktree-agent-a1": "agent", "OCW-merge-hud": "merge",
-                 "OCW-merge-batch-2026-11-16": "merge", "OCW-merge": "warm", "OCW-release-0.2.1": "release",
+                 "OCW-merge-batch-2026-11-16": "merge", "OCW-merge": "warm", "OCW-nightly": "warm", "OCW-trace": "warm", "OCW-release-0.2.1": "release",
                  "OCW-release-0.2.7-webtest": "other", "OCW-fix-thumb-framing": "other", "OCW-agent-vr-x1": "other",
                  "OCW-strava-pending": "other", "OCW-merger": "other"}
         self.assertEqual({n: r.classify(n, "OCW")[0] for n in names}, names)
@@ -70,6 +70,16 @@ class ClassTest(unittest.TestCase):
 
 
 class NeverTest(unittest.TestCase):
+    def test_the_nightly_and_trace_checkouts_are_never_cleaned(self):
+        # OCW-nightly / OCW-trace (scripts/check-nightly.sh, spec 11.2 *Only
+        # what changed*): synced once a day / week, kept warm.
+        for name, what in (("nightly", "nightly full run"), ("trace", "traced weekly run")):
+            for idle in (2 * D, 400 * D):
+                a, why = decide(co(name, idle=idle))
+                self.assertEqual(a, "keep")
+                self.assertIn(what, why)
+            self.assertFalse(r.safe_op("target|OCW-" + name, "OCW"))
+
     def test_the_warm_merge_checkout_is_never_cleaned(self):
         # OCW-merge (remote.sh OCW_REMOTE_MERGE=1, spec 11.2 *Faster merges*):
         # reused by every merge check, so its target/ stays – whatever the

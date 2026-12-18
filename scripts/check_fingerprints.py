@@ -352,6 +352,16 @@ def write_pass(rdir: Path, platform: str, kind: str, name: str, fp: str, parts: 
     return p
 
 
+def drop_pass(rdir: Path, platform: str, kind: str, name: str, fp: str) -> bool:
+    """Delete a pass record (the skip-bug alarm: the unit failed with this
+    fingerprint, so the next check must run it)."""
+    try:
+        record_path(rdir, platform, kind, name, fp).unlink()
+        return True
+    except OSError:
+        return False
+
+
 def explain(old, parts: dict) -> str:
     """Why a unit runs: what differs from its latest pass on the platform."""
     if not old:
