@@ -311,7 +311,7 @@ impl StravaRecording {
     pub fn observe(
         &mut self,
         track: &dyn ocw_world::Track,
-        geo: Option<ocw_world::geo::Projection>,
+        geo: Option<&ocw_world::ride_frame::ZoneFrames>,
         s: Sample,
         wall_unix_s: i64,
     ) {

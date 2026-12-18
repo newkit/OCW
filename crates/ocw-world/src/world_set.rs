@@ -206,6 +206,38 @@ impl Frame {
     pub fn is_identity(&self) -> bool {
         *self == Self::IDENTITY
     }
+
+    /// `self` followed by `next` (`next ∘ self`): a point mapped by
+    /// [`Frame::apply`] of the result lands where `next.apply(self.apply(p))`
+    /// does. `next` must have no east–west scale (UTM frames, spec 4.7.5
+    /// W1's rebase); `self` may have one.
+    pub fn then(&self, next: &Frame) -> Frame {
+        debug_assert!(
+            next.scale_x == 1.0,
+            "a frame with a scale cannot follow a rotation"
+        );
+        Frame {
+            scale_x: self.scale_x,
+            rotation: self.rotation + next.rotation,
+            offset: next.apply(self.offset),
+        }
+    }
+
+    /// A direction (x, z) turned by the frame's rotation (no shift, no
+    /// scale): a heading, a wind or sun vector in the other frame.
+    pub fn turn(&self, d: [f64; 2]) -> [f64; 2] {
+        if self.rotation == 0.0 {
+            return d;
+        }
+        let (s, c) = self.rotation.sin_cos();
+        [c * d[0] + s * d[1], -s * d[0] + c * d[1]]
+    }
+
+    /// A point (x, y, z) mapped by the frame (the height kept).
+    pub fn apply3(&self, p: [f64; 3]) -> [f64; 3] {
+        let q = self.apply([p[0], p[2]]);
+        [q[0], p[1], q[1]]
+    }
 }
 
 /// A region in the home package's metres.
@@ -270,6 +302,8 @@ pub struct Member {
     /// Where they cross the border (home metres).
     pub crossings: Vec<[f64; 2]>,
     region: Option<MetricRegion>,
+    /// The region on the globe (made metric again by a rebase).
+    geo_region: Option<PackageRegion>,
     tile_size_m: f64,
     tile_keys: BTreeSet<TileKey>,
     /// Box of the tiles in home metres (the region when there is none).
@@ -378,6 +412,12 @@ impl WorldPavement {
 pub struct WorldSet {
     members: Vec<Member>,
     graph: Option<Arc<RoadGraph>>,
+    /// The projection of the set's metres: the home package's, or after a
+    /// rebase at a zone seam the member's whose metres the set is in now
+    /// (spec 4.7.5 W1, [`WorldSet::rebase`]).
+    projection: Projection,
+    /// The member whose metres the set is in ([`WorldSet::frame_member`]).
+    frame_member: usize,
     /// Counts changes of residency (renderers re-mesh seam tiles on it).
     generation: u64,
     /// Counts tiles streamed in or dropped ([`WorldSet::update_tiles`]).
@@ -420,6 +460,7 @@ fn member_in(
         links,
         crossings: Vec::new(),
         region: pkg.region.as_ref().map(|r| MetricRegion::new(r, home)),
+        geo_region: pkg.region.clone(),
         tile_size_m: size,
         tile_keys: pkg.tiles.keys().copied().collect(),
         tiles_min: lo,
@@ -431,7 +472,7 @@ fn member_in(
 
 /// `g` with its vertices and points mapped by `frame` (a neighbour's
 /// roads in home metres; the profiles stay: lengths are kept).
-fn map_graph(g: &RoadGraph, frame: &Frame) -> RoadGraph {
+pub(crate) fn map_graph(g: &RoadGraph, frame: &Frame) -> RoadGraph {
     let mut out = g.clone();
     for v in &mut out.vertices {
         *v = frame.apply(*v);
@@ -465,6 +506,8 @@ impl WorldSet {
         Self {
             members: vec![member(id, &home, &home.projection(), 0)],
             graph,
+            projection: home.projection(),
+            frame_member: 0,
             generation: 0,
             tiles_version: 0,
         }
@@ -480,7 +523,7 @@ impl WorldSet {
     /// [`generation`]: Self::generation
     /// [`tiles_version`]: Self::tiles_version
     pub fn update_tiles(&mut self, i: usize, pkg: Arc<WorldPackage>) {
-        let home = self.home().projection;
+        let home = self.projection;
         let Some(m) = self.members.get_mut(i) else {
             return;
         };
@@ -581,7 +624,7 @@ impl WorldSet {
         let Some(joined) = &self.graph else {
             return Err("the home package has no road graph".into());
         };
-        let home_proj = self.home().projection;
+        let home_proj = self.projection;
         Frame::between_projections(&pkg.projection(), &home_proj)
             .map_err(|e| format!("{id}: {e}"))?;
         let centre = region.centre();
@@ -646,6 +689,65 @@ impl WorldSet {
 
     pub fn home(&self) -> &Member {
         &self.members[0]
+    }
+
+    /// The projection of the set's metres (spec 4.7.5 W1): the home
+    /// package's until a rebase puts the set in another member's metres.
+    pub fn projection(&self) -> Projection {
+        self.projection
+    }
+
+    /// The member whose own metres the set's metres are (0, the home
+    /// package, until a rebase).
+    pub fn frame_member(&self) -> usize {
+        self.frame_member
+    }
+
+    /// The ride frame's rebase at a zone seam (spec 4.7.5 W1, stage E3):
+    /// the whole set – every member's frame, its region and tile box, the
+    /// joined graph, the crossings – put into the own metres of member
+    /// `to`, by one rigid rotation plus shift. Returns that map (the set's
+    /// old metres → its new ones) for everything else that holds positions
+    /// (paths, camera, entities); `None` (nothing changes) when the set is
+    /// in `to`'s metres already, `to` is not a member, or a member has an
+    /// east–west scale (the local rule: no zones, no seams).
+    ///
+    /// Lengths do not change (the map is rigid), vertex and edge indices
+    /// neither; the member `to` gets the identity frame (to rounding), so
+    /// its tiles, roads and far view are in their own zone's metres again.
+    pub fn rebase(&mut self, to: usize) -> Option<Frame> {
+        if to == self.frame_member || to >= self.members.len() {
+            return None;
+        }
+        if self.members.iter().any(|m| m.frame.scale_x != 1.0) {
+            return None;
+        }
+        let f = self.members[to].frame.inverse();
+        let proj = self.members[to].projection;
+        for (i, m) in self.members.iter_mut().enumerate() {
+            m.frame = if i == to {
+                Frame::IDENTITY
+            } else {
+                m.frame.then(&f)
+            };
+            m.region = m.geo_region.as_ref().map(|r| MetricRegion::new(r, &proj));
+            if !m.tile_keys.is_empty() {
+                let (lo, hi) = keys_box(&m.tile_keys, m.tile_size_m, &m.frame);
+                m.tiles_min = lo;
+                m.tiles_max = hi;
+            }
+            for c in &mut m.crossings {
+                *c = f.apply(*c);
+            }
+        }
+        if let Some(g) = &self.graph {
+            self.graph = Some(Arc::new(map_graph(g, &f)));
+        }
+        self.projection = proj;
+        self.frame_member = to;
+        self.generation += 1;
+        self.tiles_version += 1;
+        Some(f)
     }
 
     pub fn members(&self) -> &[Member] {
