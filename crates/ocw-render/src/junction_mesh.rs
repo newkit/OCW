@@ -932,28 +932,82 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
     };
     let base = m.positions.len() as u32;
     let uvs: Vec<[f64; 2]> = p.vertices.iter().map(|q| p.uv([q[0], q[2]])).collect();
-    for (lines, extra) in [on, off] {
-        for (q, uv) in p.vertices.iter().zip(&uvs) {
-            vertex(
-                m,
-                v3(*q) + lift,
-                far,
-                half,
-                [uv[0] as f32, uv[1] as f32],
-                [code_b(layer, Kind::Surface, extra), lines as f32],
-            );
-        }
-    }
-    let nv = p.vertices.len() as u32;
     let open = p.open_sides();
     let band = f64::from(half) - 1.2;
-    for t in &p.triangles {
-        let reaches_open = t.iter().any(|&i| {
+    let reaches_open = |t: &[u32; 3]| {
+        t.iter().any(|&i| {
             let u = uvs[i as usize][0];
             (u < -band && open[0]) || (u > band && open[1])
-        });
-        let copy = if reaches_open { nv } else { 0 };
-        m.indices.extend(t.map(|i| base + copy + i));
+        })
+    };
+    // A through road's painted lines run on in its frame across the
+    // patch; everywhere else the wear follows each arm's own centre line
+    // and fades out where the roads come together (spec 4.6 *Wear on
+    // junction surfaces*, `ocw_world::junction::wear`).
+    let painted = code.centre != ocw_world::road_dress::CentreLine::None
+        || code.edge_lines
+        || code.lane_lines
+        || code.cycle != [CycleLane::None; 2];
+    if p.through.is_some() && painted {
+        for (lines, extra) in [on, off] {
+            for (q, uv) in p.vertices.iter().zip(&uvs) {
+                vertex(
+                    m,
+                    v3(*q) + lift,
+                    far,
+                    half,
+                    [uv[0] as f32, uv[1] as f32],
+                    [code_b(layer, Kind::Surface, extra), lines as f32],
+                );
+            }
+        }
+        let nv = p.vertices.len() as u32;
+        for t in &p.triangles {
+            let copy = if reaches_open(t) { nv } else { 0 };
+            m.indices.extend(t.map(|i| base + copy + i));
+        }
+    } else {
+        let frame = p.wear_frame();
+        let xz = |i: u32| {
+            let q = p.vertices[i as usize];
+            [q[0], q[2]]
+        };
+        // Each triangle in the frame of the arm nearest its centroid
+        // (shared vertices once per arm: no across coordinate interpolated
+        // between two roads' frames).
+        let mut made: HashMap<(u32, bool, usize), u32> = HashMap::new();
+        for t in &p.triangles {
+            let c = t
+                .iter()
+                .map(|&i| xz(i))
+                .fold([0.0; 2], |a, q| [a[0] + q[0] / 3.0, a[1] + q[1] / 3.0]);
+            let arm = frame.nearest(c);
+            let open_copy = reaches_open(t);
+            let (lines, extra) = if open_copy { off } else { on };
+            let tri = t.map(|i| {
+                *made.entry((i, open_copy, arm)).or_insert_with(|| {
+                    let uv = frame.uv(arm, xz(i));
+                    // The wear this road keeps here (none where another
+                    // road's line is nearer: the triangle reaches across).
+                    let w = frame.weight_in(arm, xz(i)) as f32;
+                    let k = m.positions.len() as u32;
+                    vertex(
+                        m,
+                        v3(p.vertices[i as usize]) + lift,
+                        far,
+                        half,
+                        [uv[0] as f32, uv[1] as f32],
+                        [
+                            code_b(layer, Kind::Surface, extra)
+                                - crate::road_mesh::WEAR_FADE_CODE * (1.0 - w),
+                            lines as f32,
+                        ],
+                    );
+                    k
+                })
+            });
+            m.indices.extend(tri);
+        }
     }
     // The outline between the mouths.
     for c in &p.chains {
