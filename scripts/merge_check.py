@@ -22,7 +22,8 @@ one remote.sh run.
 
 --merge (merge agents): the runs use the warm checkout REPO-merge and the
 merge slot (OCW_REMOTE_MERGE=1) at normal priority on Linux; the Mac keeps
-its own (low) priority: it is the user's computer. Without --merge the
+the priority of its dashboard card (the user's computer; normal since
+2026-12-18). Without --merge the
 runs use the branch's own checkouts and slots, like any remote.sh run.
 
 Records (the skip rule): every result is written to the main checkout's
@@ -34,7 +35,17 @@ Before running, the script looks there:
   * a parent of HEAD (the merged branch, main) or --base REF passed and the
     tree differs from it only in documentation (DOC_PATHS): only the spec
     lint runs;
-  * else the full check. --force always runs the full check.
+  * else the check of what changed (spec 11.2 *Only what changed*,
+    scripts/check_fingerprints.py): every crate has a fingerprint (its
+    sources, its workspace dependencies' sources, the extra files of
+    tools/checks/test-inputs.toml, the global files); a crate's tests run
+    only if its fingerprint has no pass on the part's platform, clippy (the
+    whole workspace, as before) only if a crate's clippy fingerprint has
+    none, the voice clippy, the wasm check, the web build and the WebXR test
+    only if their crates' fingerprint has none. fmt, the spec lint, the
+    world-patches test and the [[always]] tests run every time. Every pass
+    is recorded per fingerprint, kind and platform in
+    test-output/checks/passes/. --force runs everything (and records it).
 Exit 0 only if every part passed (or the tree was already checked).
 """
 
@@ -51,6 +62,9 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_fingerprints as cf  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -80,6 +94,11 @@ DOC_PATHS = re.compile(r"^(?:[^/]+\.md|docs/.+)$")
 
 LINUX = ("marge", "leela")
 MAC = "macos"
+PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux"}
+
+
+def platform(machine: str) -> str:
+    return PLATFORMS.get(machine, "linux")
 DASHBOARD = os.environ.get("OCW_DASHBOARD_URL", "http://127.0.0.1:8765")
 
 SPEC_LINT = "python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
@@ -142,6 +161,32 @@ def tests_steps(crates: list, members: dict, extra: list) -> list:
     return [("tests", run)] + list(extra)
 
 
+def selective_tests_steps(half: list, run: list, always: list, members: dict, extra: list) -> list:
+    """The steps of a test half that runs only some crates: the half's
+    crates are built as in the full check (the same feature unification,
+    so a warm checkout's builds are reused), nextest runs the tests of the
+    crates in `run` and the [[always]] filters (crate, filterset); doctests
+    of the `run` crates. Without nextest: cargo test of those crates."""
+    run = [c for c in half if c in run]
+    always = [(c, f) for c, f in always if c in half and c not in run]
+    if not run and not always:
+        return list(extra)
+    ps = " ".join("-p " + c for c in half)
+    if set(run) == set(half):
+        flt = ""
+    else:
+        expr = " | ".join(["package(%s)" % c for c in run] + ["(package(%s) & (%s))" % (c, f) for c, f in always])
+        flt = " -E '%s'" % expr
+    libs = " ".join("-p " + c for c in run if members[c]["lib"])
+    doc = ("cargo test --doc --no-fail-fast %s" % libs) if libs else "true"
+    some = " ".join("-p " + c for c in sorted(set(run) | {c for c, _ in always}))
+    cmd = ("if cargo nextest --version >/dev/null 2>&1; then "
+           "cargo nextest run --no-fail-fast --no-tests=warn %s%s; ocw_t=$?; %s || ocw_t=1; exit $ocw_t; "
+           "else echo 'merge-check: cargo-nextest not installed here, cargo test instead (make deps-nextest)' >&2; "
+           "cargo test --no-fail-fast %s; fi" % (ps, flt, doc, some))
+    return [("tests", cmd)] + list(extra)
+
+
 def parts(members: dict) -> dict:
     a, b, _ = halves(members)
     return {
@@ -183,7 +228,7 @@ def tree_hash(root: Path = ROOT) -> str:
     with tempfile.TemporaryDirectory(prefix="ocw-check-") as t:
         tmp = Path(t) / "index"
         if idx.is_file():
-            shutil.copyfile(idx, tmp)
+            shutil.copy2(idx, tmp)  # keeps its mtime: git's racy-clean check needs it
         env = dict(os.environ, GIT_INDEX_FILE=str(tmp))
         git("add", "-A", cwd=root, env=env)
         return git("write-tree", cwd=root, env=env)
@@ -254,6 +299,95 @@ def write_record(rec: dict, rdir: Path) -> Path:
     tmp.write_text(json.dumps(rec, indent=1) + "\n")
     tmp.replace(p)
     return p
+
+
+# ---------------------------------------------------------------------------
+# Only what changed: the fingerprint plan
+# ---------------------------------------------------------------------------
+
+# check kind -> the part that runs it
+KIND_PART = {"clippy": "lint", "clippy-voice": "voice", "wasm": "wasm", "web-build": "wasm", "webxr": "tests-b"}
+
+
+def kind_platform(kind: str, name: str, part_machine: dict, half_of: dict):
+    """The platform a unit's run has in this plan (None: its part is not
+    planned)."""
+    if kind in ("wasm", "web-build"):
+        return "wasm32" if "wasm" in part_machine else None
+    part = half_of.get(name) if kind == "tests" else KIND_PART[kind]
+    m = part_machine.get(part)
+    return platform(m) if m else None
+
+
+def fingerprint_plan(tree: str, members: dict, pl: dict, rdir: Path, root: Path = ROOT, force: bool = False):
+    """(parts with the steps to run, covers, selection rows) for the machine
+    plan pl. covers: "part/step" -> [(kind, name, platform, fp, crates)] –
+    the units a passing step records. With force everything runs."""
+    snap = cf.Snapshot(tree, root)
+    fps = cf.Fingerprints(snap)
+    us = cf.units(fps)
+    a, b, _ = halves(members)
+    half_of = {c: "tests-a" for c in a}
+    half_of.update({c: "tests-b" for c in b})
+    part_machine = {p: m for m, ps in pl.items() for p in ps}
+    plat = lambda kind, name: kind_platform(kind, name, part_machine, half_of)  # noqa: E731
+    if force:
+        sel = {k: [(n, "run", "--force", fp, cs) for n, (fp, cs) in sorted(e.items())] for k, e in us.items()}
+    else:
+        sel = cf.select(fps, us, rdir, plat)
+    runs = {k: [n for n, act, *_ in rows if act == "run"] for k, rows in sel.items()}
+    always = [(x["crate"], x.get("filter", "")) for x in snap.cfg["always"]]
+    full = parts(members)
+    out = {
+        "lint": [full["lint"][0]] + ([full["lint"][1]] if runs.get("clippy") else []) + [full["lint"][2]],
+        "voice": full["voice"] if runs.get("clippy-voice") else [],
+        "tests-a": selective_tests_steps(a, runs.get("tests", []), always, members, EXTRA_A),
+        "tests-b": selective_tests_steps(b, runs.get("tests", []), always, members,
+                                         EXTRA_B if runs.get("webxr") else []),
+        "wasm": ([full["wasm"][0]] if runs.get("wasm") else []) + ([full["wasm"][1]] if runs.get("web-build") else []),
+    }
+    unit = lambda kind, names: [(kind, n, plat(kind, n), us[kind][n][0], sorted(us[kind][n][1]))  # noqa: E731
+                                for n in names if plat(kind, n)]
+    covers = {
+        "lint/clippy": unit("clippy", sorted(us["clippy"])),  # the whole workspace is linted
+        "voice/clippy-voice": unit("clippy-voice", runs.get("clippy-voice", [])),
+        "tests-a/tests": unit("tests", [c for c in runs.get("tests", []) if half_of.get(c) == "tests-a"]),
+        "tests-b/tests": unit("tests", [c for c in runs.get("tests", []) if half_of.get(c) == "tests-b"]),
+        "tests-b/webxr": unit("webxr", runs.get("webxr", [])),
+        "wasm/test-wasm": unit("wasm", runs.get("wasm", [])),
+        "wasm/test-web-build": unit("web-build", runs.get("web-build", [])),
+    }
+    return out, covers, sel, fps
+
+
+def print_selection(sel: dict, always: list) -> None:
+    for kind, rows in sel.items():
+        n = sum(1 for r in rows if r[1] == "run")
+        whys = {(r[1], r[2]) for r in rows}
+        if len(whys) == 1:
+            act, why = whys.pop()
+            print("merge-check: %s: %s %s– %s" % (kind, act, "all %d " % len(rows) if len(rows) > 1 else "", why))
+            continue
+        print("merge-check: %s: run %d of %d" % (kind, n, len(rows)))
+        for name, act, why, *_ in rows:
+            print("merge-check:   %-4s %-18s %s" % (act, name, why))
+    for c, f in always:
+        print("merge-check: always %-18s %s" % (c, f))
+
+
+def record_passes(results_rows: list, covers: dict, rdir: Path, fps, meta: dict) -> int:
+    """Write a pass record for every unit of every passing step."""
+    n = 0
+    for r in results_rows:
+        for st in r["steps"]:
+            key = "%s/%s" % (r["part"], st["step"])
+            if st["exit"] != 0 or key not in covers:
+                continue
+            for kind, name, plat, fp, crates in covers[key]:
+                cf.write_pass(rdir, plat, kind, name, fp, fps.parts(crates), dict(meta, machine=r["machine"],
+                                                                                    seconds=st["seconds"]))
+                n += 1
+    return n
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +478,7 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
     if merge:
         env["OCW_REMOTE_MERGE"] = "1"
         if machine != MAC:
-            env["OCW_REMOTE_PRIORITY"] = "normal"  # the Mac keeps its own: the user's computer
+            env["OCW_REMOTE_PRIORITY"] = "normal"  # the Mac keeps its dashboard card's priority
     log = logdir / ("%s-%s.log" % (tag, machine))
     t0 = time.time()
     with open(log, "w") as f:
@@ -405,10 +539,12 @@ def main(argv=None) -> int:
     kind, base, why = decide(tree, [] if a.only else head_bases(extra=a.base), rdir, force=a.force or bool(a.only))
     print("merge-check: tree %s (%s %s%s): %s – %s" % (tree[:12], branch, head[:10], ", uncommitted changes" if dirty else "",
                                                      {"skip": "nothing to run", "spec-lint": "spec lint only",
-                                                      "full": "full check"}[kind], why), flush=True)
+                                                      "full": "the check of what changed (fingerprints)"
+                                                      if not (a.force or a.only) else "full check"}[kind], why), flush=True)
     if kind == "skip":
         return 0
 
+    covers, fps = {}, None
     status = dashboard_status()
     if a.machines:
         names = a.machines.split(",")
@@ -427,6 +563,15 @@ def main(argv=None) -> int:
         merge = False  # a few seconds: no merge slot needed
     else:
         pl = plan(mac, linux)
+        if not a.only:
+            sel_parts, covers, sel, fps = fingerprint_plan(tree, members, pl, rdir, force=a.force)
+            all_parts = sel_parts
+            pl = {m: [p for p in ps if all_parts.get(p)] for m, ps in pl.items()}
+            pl = {m: ps for m, ps in pl.items() if ps}
+            skipped = sum(1 for rows in sel.values() for r in rows if r[1] == "skip")
+            if skipped:
+                kind = "partial"
+            print_selection(sel, [(x["crate"], x.get("filter", "")) for x in fps.snap.cfg["always"]])
         if a.only:
             want = a.only.split(",")
             unknown = [w for w in want if w not in all_parts]
@@ -467,6 +612,10 @@ def main(argv=None) -> int:
             print("  %s: exit %d, log %s" % (m, r["exit"], r["log"]))
     print("  wall time %s: %s" % (fmt(wall), "PASS" if rc == 0 else "FAIL"))
 
+    if fps is not None:
+        n = record_passes(rows, covers, rdir, fps, {"tree": tree, "head": head, "branch": branch,
+                                                    "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
+        print("  passes recorded: %d (test-output/checks/passes/)" % n)
     if not a.only:
         rec = {"tree": tree, "exit": rc, "kind": kind, "base": base, "why": why, "head": head, "branch": branch,
                "dirty": dirty, "merge": merge, "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),

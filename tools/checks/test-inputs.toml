@@ -1,0 +1,169 @@
+# What the merge check's fingerprints read besides the crates' own sources
+# (spec 11.2 *Only what changed*, read by scripts/check_fingerprints.py).
+#
+# A crate's fingerprint is its own folder (git tree hash), the folders of
+# every workspace crate it depends on (normal, dev and build dependencies,
+# from the Cargo.toml files), the files of [inputs] listed for it and for
+# those crates, the [global] files and every file of the tree that is in no
+# crate folder, no [inputs] entry and not [untested] (the "rest": a change
+# there runs everything). A test or clippy pass is reused only for the same
+# fingerprint, check kind and platform.
+#
+# Patterns: `*` matches within one path segment, `**` any number of
+# segments; a pattern without a `/` matches a top-level file only.
+# A change to this file runs the full check (it is in [global]).
+
+[global]
+# Any change here runs every crate's tests, clippy, the wasm and web builds.
+paths = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "**/build.rs",
+    "proto/**",
+    ".cargo/**",
+    ".config/**",
+    "clippy.toml",
+    "rustfmt.toml",
+    "Makefile",
+    # [patch.crates-io] bevy_render and the OpenXR port: path code under every Bevy crate
+    "vendor/**",
+    # the check itself
+    "scripts/merge-check.sh",
+    "scripts/merge_check.py",
+    "scripts/check_fingerprints.py",
+    "tools/checks/**",
+]
+
+[untested]
+# No build or Rust test reads these (the tree scans of [[always]] aside, and
+# the [inputs] entries below win over this list): a change here alone runs
+# only fmt, the spec lint and the always-run tests.
+paths = [
+    "*.md",
+    "docs/**",
+    "tools/**",
+    ".github/**",
+    ".claude/**",
+    "scripts/**",
+    "tests/perf-baselines/**",
+    ".gitignore",
+    ".gitattributes",
+    "LICENSE-*",
+    "artwork/README.md",
+    "config/README.md",
+    "worlds/README.md",
+]
+
+# crate = [patterns]: files outside the crate's folder that its code or
+# tests read (include_str!/include_bytes!, std::fs reads relative to
+# CARGO_MANIFEST_DIR). `scripts/check_fingerprints.py lint-inputs` finds the
+# literal include_str!/include_bytes!/CARGO_MANIFEST_DIR paths that are not
+# covered (a test runs it); the rest is by hand until the traced weekly run
+# learns the list (stage 2).
+[inputs]
+ocw-assets = [
+    "artwork/3dmodels/**",
+    "artwork/logos/**",
+    "assets/materials.toml",
+    "assets/parts.toml",
+    "assets/parts-sources.toml",
+    "crates/ocw-render/assets/fonts/**",
+]
+ocw-sim = ["assets/parts.toml"]
+ocw-world = ["assets/area-levels.toml"]
+ocw-render = [
+    "artwork/3dmodels/**",
+    "assets/building-styles.toml",
+    "assets/road-styles.toml",
+    "assets/materials.toml",
+    "assets/materials/**",
+]
+ocw-client = [
+    "apps/web/web/index.html",
+    "assets/areas/**",
+    "assets/globe/**",
+    "crates/ocw-sim/test-data/**",
+    "scripts/kiosk.env",
+    "scripts/ocw-kiosk.sh",
+    "scripts/ocw-kiosk.ps1",
+    "scripts/web-preview-site.py",
+    "services/server/src/live_road/fixtures/**",
+]
+ocw-desktop = [
+    "artwork/logos/**",
+    "packaging/**",
+    "crates/ocw-sim/test-data/**",
+    "scripts/kiosk-show.args",
+    "scripts/kiosk.env",
+    "scripts/ocw-kiosk.sh",
+    "scripts/deploy-test.sh",
+]
+ocw-studio = [
+    "artwork/logos/**",
+    "packaging/**",
+    "crates/ocw-edit/tests/fixtures/**",
+    "crates/ocw-world/tests/fixtures/**",
+]
+ocw-server = [
+    "artwork/logos/**",
+    "crates/ocw-weather/tests/data/**",
+]
+ocw-ui = ["artwork/logos/**", "packaging/linux/**"]
+ocw-winres = ["artwork/logos/**"]
+world-builder = ["crates/ocw-worldgen/tests/fixtures/**"]
+ocw-worldgen = ["worlds/golden.toml"]
+
+# Tests whose pass is never reused (spec 11.2 *Only what changed*): they run
+# in every check, whatever the fingerprints say. `filter` is a cargo-nextest
+# filterset joined with `package(CRATE) and (…)`; without nextest the whole
+# crate's tests run.
+[[always]]
+crate = "ocw-server"
+filter = "binary(accept_loopback) | binary(quic_loopback) | binary(rejoin_loopback) | binary(rooms_loopback) | binary(traffic_loopback) | binary(webtransport_loopback) | binary(woods_bench)"
+why = "timing: real sockets and clocks"
+
+[[always]]
+crate = "ocw-bridge"
+filter = "binary(loopback)"
+why = "timing: real WebTransport sockets"
+
+[[always]]
+crate = "ocw-voice"
+filter = "binary(bundled_voice_server)"
+why = "timing: real sockets to the bundled voice server"
+
+[[always]]
+crate = "ocw-render"
+filter = "test(no_private_font_is_tracked) | binary(pilot_tunnel) | binary(road_holes)"
+why = "tree scan: reads every tracked file; machine data: data/ packages (not tracked)"
+
+[[always]]
+crate = "ocw-ui"
+filter = "test(no_action_system_reads_only_the_key)"
+why = "tree scan: reads the sources of every crate"
+
+[[always]]
+crate = "ocw-desktop"
+filter = "binary(no_sound_in_test_runs)"
+why = "tree scan: reads scripts/, the Makefile and .claude/skills"
+
+[[always]]
+crate = "ocw-world"
+filter = "binary(pilot_grades)"
+why = "machine data: data/pilot (not tracked)"
+
+[[always]]
+crate = "ocw-worldgen"
+filter = "binary(pilot) | binary(patch)"
+why = "machine data: data/pilot (not tracked)"
+
+[[always]]
+crate = "ocw-client"
+filter = "test(freeride_scenarios)"
+why = "machine data: the Liechtenstein package in data/pilot (not tracked)"
+
+[[always]]
+crate = "ocw-studio"
+filter = "test(brouter_live_vaduz_malbun_follows_the_package)"
+why = "machine data: the Liechtenstein package in data/pilot (not tracked)"
