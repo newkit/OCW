@@ -126,7 +126,9 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
     // The lean ride's network (named on the wire as the zone's graph by
     // the base's junction records): its feed hands the app's own server
     // every new network (spec 4.7.5 E2 part 2).
-    if let (Some(ride), Some(net)) = (&lean, parts.net.take()) {
+    if let Some(ride) = &lean
+        && let Some(net) = parts.net.take()
+    {
         let feed: Arc<dyn ocw_world::network::TileFeed> = ride.feed();
         let n = Arc::unwrap_or_clone(net).with_tile_feed(Some(feed));
         parts.net = Some(Arc::new(n));
