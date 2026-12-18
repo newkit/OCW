@@ -364,6 +364,18 @@ if [ "${OCW_SCCACHE:-1}" != 0 ]; then
   sccache_sh="if [ -x \$HOME/.local/bin/sccache ]; then export RUSTC_WRAPPER=\$HOME/.local/bin/sccache SCCACHE_CACHE_SIZE=${sccache_size:-30G} SCCACHE_CLIENT_SIDE=1 SCCACHE_BASEDIRS=\$PWD; fi; "
 fi
 
+# The fixed warm checkouts (merge, nightly, trace, HEAD) build without
+# incremental compilation (spec 11.2 *Warm checkouts stay small*; user,
+# 2026-12-18: leela's OCW-merge/target reached 177 GB, 81 GB of it
+# incremental): CARGO_INCREMENTAL=0 there, so sccache caches those builds
+# too (it never caches incremental ones). Agents' own checkouts keep
+# incremental builds.
+incr_sh=""; incremental_off=0
+case "${checkout_name:-}:$branch" in
+  merge:* | nightly:* | trace:* | HEAD:* | :HEAD) incremental_off=1 ;;
+esac
+[ "$incremental_off" = 1 ] && incr_sh="export CARGO_INCREMENTAL=0; "
+
 # No sound on real speakers, no real microphones (spec 11.4 *Tests are local
 # and self-contained*; user, 2026-12-05: a test's sound reached an AirPlay
 # speaker on the LAN through leela's PipeWire). Every run exports
@@ -1121,6 +1133,7 @@ case "$action" in
     echo "$machine is enabled for building" ;;
   slots) echo "$slots" ;;
   checkout) echo "$repo" ;;
+  incremental) if [ "$incremental_off" = 1 ]; then echo "off (CARGO_INCREMENTAL=0)"; else echo "default"; fi ;;
   class) run_class_of "$@"; echo "$run_class" ;;
   priority)
     # The build priority a `run` applies here, and how (see prio_wrap).
@@ -1193,7 +1206,7 @@ case "$action" in
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "
     # The whole remote script runs under the build priority (prio_wrap).
-    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && { $*
+    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${incr_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && { $*
 } 9>&-"
     logged with_sync "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
     sync_s=$(cat "$snap_dir/sync_s" 2>/dev/null || true)

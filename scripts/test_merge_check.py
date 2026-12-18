@@ -16,6 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import merge_check as mc  # noqa: E402
 
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
 class PartitionTest(unittest.TestCase):
     def test_the_halves_cover_every_workspace_crate_once(self):
         members = mc.workspace_members()
@@ -103,6 +106,21 @@ class ScriptTest(unittest.TestCase):
         rows = mc.part_rows({"m": {"parts": ["p", "q", "r"], "steps": steps, "exit": 1}})
         self.assertEqual([(x["part"], x["exit"]) for x in rows], [("p", 3), ("q", 0), ("r", 1)])
         r = subprocess.run(["bash", "-c", mc.script([("a/b", "true")])], capture_output=True)
+        self.assertEqual(r.returncode, 0)
+
+
+    def test_a_warm_checkout_run_is_stamped_and_swept_and_keeps_the_exit_code(self):
+        # spec 11.2 *Warm checkouts stay small*: the sweep comes after every step, failed ones too.
+        plain = mc.script([("a/b", "true")])
+        self.assertNotIn("sweep_target", plain)
+        s = mc.script([("p/one", "exit 3"), ("p/two", "true")], sweep=True)
+        self.assertLess(s.index("sweep_target.py stamp"), s.index("@@step p/one"))
+        self.assertGreater(s.index("sweep_target.py sweep"), s.index("@@step p/two"))
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
+            r = subprocess.run(["bash", "-c", s], capture_output=True, text=True, cwd=d)  # no scripts/ here: sweep skipped
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual([(x["step"], x["exit"]) for x in mc.parse_steps(r.stdout)], [("p/one", 3), ("p/two", 0)])
+        r = subprocess.run(["bash", "-c", mc.script([("a/b", "true")], sweep=True)], capture_output=True, cwd=ROOT_DIR)
         self.assertEqual(r.returncode, 0)
 
 
