@@ -70,6 +70,15 @@ pub fn decode_fade(x: f32) -> f32 {
     ((x - x.round()) / FADE_CODE).clamp(0.0, 1.0)
 }
 
+/// Whether `road.wesl`'s dead-end fade can discard a pixel whose
+/// interpolated `uv_b.x` is `x` at `edge` (|u| over the half width, 0 –
+/// 1.5): the shader's test `n < fade · 1.15 − 0.1 + 0.45 · edge · fade`
+/// with the noise `n` at its lowest (0).
+pub fn fade_can_discard(x: f32, edge: f32) -> bool {
+    let f = decode_fade(x);
+    f > 0.0 && f * 1.15 - 0.1 + 0.45 * edge.clamp(0.0, 1.5) * f > 0.0
+}
+
 /// The dead ends of a road graph (x, z): vertices with one road, not
 /// cut by the region's border, not a loop's, not a tunnel's.
 pub fn dead_ends(g: &RoadGraph) -> Vec<[f64; 2]> {

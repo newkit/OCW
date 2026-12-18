@@ -3358,8 +3358,10 @@ mod tests {
         let p = package();
         let m = road_arrays(&p.tiles[&TileKey { x: 0, z: 0 }].roads);
         // Surface: 11 points × 2; per side the edge top, the lip, the
-        // shoulder (outer and its own inner row) and the skirt bottom.
-        assert_eq!(m.positions.len(), 22 + 2 * 5 * 11);
+        // shoulder (outer and its own inner row), the skirt's wall-coded
+        // copy of the outer row (no triangle mixes vertex codes) and the
+        // skirt bottom.
+        assert_eq!(m.positions.len(), 22 + 2 * 6 * 11);
         // Surface is 6 m wide (z 47 … 53), slightly above the centreline.
         assert!((m.positions[0][2] - 47.0).abs() < 1e-4 || (m.positions[0][2] - 53.0).abs() < 1e-4);
         assert!((m.positions[0][1] - 5.02).abs() < 1e-4);

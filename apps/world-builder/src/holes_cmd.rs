@@ -6,7 +6,9 @@
 //! area in m², its place, its road's OSM way), which fails the build like
 //! any safety class: `package` (its last check), the `junctions` post-step,
 //! `world-builder quality`. `world-builder holes --world PKG` prints the
-//! places and writes them as CSV.
+//! places and writes them as CSV. A tile whose road meshes have triangles
+//! of mixed vertex codes (cut open by the shader's dead-end fade, bug
+//! 2026-12-18) is a `road.holes` finding as well.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -34,13 +36,15 @@ pub fn summary(h: &PackageHoles, secs: f64) -> String {
     let found: Vec<&HolePlace> = h.findings().collect();
     let big: f32 = found.iter().map(|p| p.area_m2).sum();
     format!(
-        "road holes (I14, the drawn meshes): {} places above {TOLERANCE_M2} m² ({big:.1} m²), {:.1} m² in all over {:.1} km of strips ({:.3} m²/km), {} step samples, {:.1} m² culled carriageway; {} tiles in {secs:.1} s",
+        "road holes (I14, the drawn meshes): {} places above {TOLERANCE_M2} m² ({big:.1} m²), {:.1} m² in all over {:.1} km of strips ({:.3} m²/km), {} step samples, {:.1} m² culled carriageway, {} triangles of mixed vertex codes in {} tiles; {} tiles in {secs:.1} s",
         found.len(),
         h.area_m2(),
         h.km,
         f64::from(h.area_m2()) / h.km.max(1e-9),
         h.steps(),
         h.inverted_m2,
+        h.mixed.iter().map(|m| m.1).sum::<usize>(),
+        h.mixed.len(),
         h.tiles,
     )
 }
@@ -70,6 +74,24 @@ pub fn add_findings(pkg: &WorldPackage, h: &PackageHoles, r: &mut LintReport) {
                 at: [p.at[0], p.at[2]],
                 osm,
                 note: note(p),
+            },
+            Place::Point,
+        );
+    }
+    // Triangles of mixed vertex codes: the fade cuts them open (any is a
+    // fault of the road meshes, not of the world's data).
+    for (k, n, area, at) in &h.mixed {
+        r.add_at(
+            KEY,
+            f64::from(*area),
+            Case {
+                value: f64::from(*area),
+                at: [f64::from(at[0]), f64::from(at[2])],
+                osm: 0,
+                note: format!(
+                    "{n} triangles of mixed vertex codes (tile {},{}): the dead-end fade cuts them open",
+                    k.x, k.z
+                ),
             },
             Place::Point,
         );
@@ -145,7 +167,13 @@ pub fn run(world: &Path, tiles: Option<&str>, csv: Option<&PathBuf>, top: usize)
             );
         }
     }
-    let n = h.findings().count();
+    for (k, n, area, at) in &h.mixed {
+        println!(
+            "  {n} triangles of mixed vertex codes ({area:.2} m²) in tile {},{}, the first at ({:.1}, {:.1})",
+            k.x, k.z, at[0], at[2]
+        );
+    }
+    let n = h.findings().count() + h.mixed.len();
     if n > 0 && crate::quality_cmd::mode() != ocw_worldgen::findings::Mode::Report {
         eprintln!("{n} places of holes in the road surface (I14)");
         std::process::exit(1);
@@ -204,6 +232,34 @@ mod tests {
         let records = ocw_worldgen::findings::records(&empty, &r);
         assert_eq!(records[0].class, "road_hole");
         assert_eq!(records[0].size, 4.0);
+    }
+
+    /// A tile with triangles of mixed vertex codes (the dead-end fade cuts
+    /// them open, bug 2026-12-18) is a failing `road.holes` finding.
+    #[test]
+    fn mixed_vertex_codes_are_failing_findings() {
+        let h = PackageHoles {
+            mixed: vec![(TileKey { x: 2, z: -3 }, 5, 1.5, [10.0, 4.0, -20.0])],
+            ..Default::default()
+        };
+        let mut r = LintReport {
+            keep_all: true,
+            ..Default::default()
+        };
+        let empty = test_package();
+        add_findings(&empty, &h, &mut r);
+        assert_eq!(r.found.len(), 1);
+        assert_eq!(r.found[0].key, KEY);
+        assert_eq!(r.found[0].case.at, [10.0, -20.0]);
+        assert!(r.found[0].case.note.contains("mixed vertex codes"));
+        let c = ocw_worldgen::findings::check_report(
+            "package",
+            &empty,
+            &r,
+            ocw_worldgen::findings::Mode::Fail,
+        );
+        assert!(c.failure.is_some(), "{c:?}");
+        assert!(summary(&h, 1.0).contains("5 triangles of mixed vertex codes in 1 tiles"));
     }
 
     #[test]
