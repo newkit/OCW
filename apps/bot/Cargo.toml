@@ -20,11 +20,19 @@ ocw-world.workspace = true
 # NetClient (QUIC, spec §6.2), the server's physics profile rule and its
 # statistics report.
 ocw-server.workspace = true
+# Streamed worlds' road graph (spec 4.7.4 lean ride), join info over HTTPS.
+ocw-worldstore.workspace = true
+# The process's memory and CPU in the report (MIT; in the tree already).
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# Temporary grid worlds in tests (MIT OR Apache-2.0).
+tempfile = "3"
 
 [lints]
 workspace = true
