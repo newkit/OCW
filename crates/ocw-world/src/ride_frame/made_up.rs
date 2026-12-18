@@ -36,6 +36,7 @@ fn graph(vertices: &[[f64; 2]], edges: &[(u32, u32)]) -> RoadGraph {
                 oneway: Oneway::No,
                 osm_way: 0,
                 profile: Vec::new(),
+                bike: Default::default(),
             })
             .collect(),
         boundary_vertices: Default::default(),
