@@ -877,12 +877,20 @@ fn junctions_leading_out(net: &Arc<RoadNetwork>, at: [f64; 2], n: usize) -> Vec<
             let geo = net.geometry(e);
             let len = geo.length();
             let end = if forward { len } else { 0.0 };
-            let back = if forward { (len - 1.0).max(0.0) } else { len.min(1.0) };
+            let back = if forward {
+                (len - 1.0).max(0.0)
+            } else {
+                len.min(1.0)
+            };
             let (a, b) = (geo.point_at(back), geo.point_at(end));
             let heading = [b[0] - a[0], b[2] - a[2]];
             let exits = net.exits(v, Some((e, forward)), heading);
             if exits.iter().any(|x| x.not_built) && !exits.iter().all(|x| x.not_built) {
-                let s = if forward { (len - 90.0).max(0.0) } else { len.min(90.0) };
+                let s = if forward {
+                    (len - 90.0).max(0.0)
+                } else {
+                    len.min(90.0)
+                };
                 let start = geo.point_at(s);
                 let d = (q[0] - at[0]).hypot(q[1] - at[1]);
                 found.push((
