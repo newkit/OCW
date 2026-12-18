@@ -330,7 +330,7 @@ fn fill_routes(
     let frame = zone.frame()?;
     let base = a.package.base();
     let (list, skipped) = match base.graph.as_deref() {
-        Some(g) => ocw_world::grid::routes::zone_routes(&base.routes, g, &frame),
+        Some(g) => ocw_world::grid::routes::zone_routes(&base.routes, g, &frame, zone.block_km()),
         None => (Vec::new(), Vec::new()),
     };
     for s in &skipped {
