@@ -4,11 +4,14 @@
 //! they saw, for the multiplayer test (`make test-multiplayer`, spec
 //! §11.4). Bevy-free; the network is only in the binary's loop.
 
+pub mod cost;
+pub mod join;
 pub mod netcheck;
 pub mod pacing;
 pub mod relay;
 pub mod report;
 pub mod rider;
+pub mod world;
 
 pub use pacing::{Effort, Leader, Pacing};
 pub use report::{BotReport, Expect, RiderReport, Verdict, verdict};
@@ -26,15 +29,21 @@ pub fn rider_name(prefix: &str, i: u32) -> String {
     format!("{prefix}-{}", i + 1)
 }
 
+/// The display name of the load test's rider `k` (0-based, across all
+/// processes: `--index` + i): `PREFIX-<k+1>` zero-padded to three digits
+/// (`load-marge-017`), so the riders sort by number.
+pub fn padded_name(prefix: &str, k: u32) -> String {
+    format!("{prefix}-{:03}", k + 1)
+}
+
 /// Why `ocw-bot` has no default server (spec 11.5 *The public server as
 /// the default*): every other app offers the public server first, but the
 /// bots are test riders – the multiplayer test and the scripts start their
 /// own local server and must never load the public server (bursts of
-/// new UDP flows can get dropped on a hosting's path), and the public server
-/// rides a world's road graph, which bots cannot ride.
-pub const NO_DEFAULT_SERVER: &str = "--server HOST[:PORT] is required (or use `ocw-bot verdict`): \
-ocw-bot has no default server – its riders are for tests against your own server, and the public \
-server rides a world's road graph, which bots cannot ride";
+/// new UDP flows can get dropped on a hosting's path).
+pub const NO_DEFAULT_SERVER: &str = "--server HOST[:PORT] or --join-info URL is required (or use \
+`ocw-bot verdict`): ocw-bot has no default server – its riders are for tests against your own \
+(test) server, never the public one";
 
 /// The server to ride on: `--server`, never a default.
 pub fn server_or_why(server: Option<&str>) -> Result<&str, &'static str> {
@@ -60,7 +69,7 @@ mod tests {
     #[test]
     fn there_is_no_default_server() {
         let why = server_or_why(None).unwrap_err();
-        assert!(why.contains("--server HOST[:PORT] is required"), "{why}");
+        assert!(why.contains("--join-info URL is required"), "{why}");
         assert!(why.contains("no default server"), "{why}");
         assert_eq!(
             server_or_why(Some("127.0.0.1:47800")),
@@ -72,6 +81,8 @@ mod tests {
     fn names_and_powers_per_rider() {
         assert_eq!(rider_name("mac", 0), "mac-1");
         assert_eq!(rider_name("win", 2), "win-3");
+        assert_eq!(padded_name("load-marge", 16), "load-marge-017");
+        assert_eq!(padded_name("load-leela", 1199), "load-leela-1200");
         assert_eq!(rider_power_w(200.0, 0), 200.0);
         assert!((rider_power_w(200.0, 1) - 184.0).abs() < 1e-9);
         assert_eq!(rider_power_w(200.0, 5), 200.0);
