@@ -9,6 +9,16 @@
 #   scripts/two-pass/step.sh CONF seams          the seam tool along every border
 #   scripts/two-pass/step.sh CONF lod            the far view into the grid's version (LOD=1)
 #   scripts/two-pass/step.sh CONF sign           the signed root, grid/latest (SIGN_KEY)
+#   scripts/two-pass/step.sh CONF far            the far view alone, before the pieces
+#                                                (publish-each mode): OUT/far, and the
+#                                                version OCW_TP_VERSION made of it only
+#
+# Publish-each mode (the driver's PUBLISH_EACH=1, spec 4.7 *One build
+# driver*): OCW_TP_PIECES="r0c0 r1c0 …" limits grid and seams to the pieces
+# done so far (the seams to the borders with both sides done); such a
+# partial version (also OCW_TP_PARTIAL=1: the far view's sign step) keeps its state in OUT/grid-runs/VERSION (the full one in
+# OUT/grid-run) and gets the far view of OUT/far (hard links) instead of
+# its own lod step.
 #
 # Outputs in OUT (default ~/ocw-two-pass/NAME): NAME.ocwroads, roads/,
 # pieces/P.ocwpkg with pieces/P/ (one log per step, measure.log, state:
@@ -53,8 +63,8 @@
 #              OCW_WAIT_S   give up waiting for memory after this long (default 3 h, exit 4)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-CONF=${1:?usage: step.sh CONF roads|piece NAME|grid|seams}
-ACTION=${2:?usage: step.sh CONF roads|piece NAME|grid|seams}
+CONF=${1:?usage: step.sh CONF roads|piece NAME|grid|seams|lod|sign|far}
+ACTION=${2:?usage: step.sh CONF roads|piece NAME|grid|seams|lod|sign|far}
 # shellcheck source=/dev/null
 . "$CONF"
 NAME=${OCW_TP_NAME:-$NAME}
@@ -73,6 +83,19 @@ elif [ -f "$OUT/version.txt" ]; then V=$(cat "$OUT/version.txt")
 else V=$NAME-$(date +%Y%m%d)
 fi
 VD=$OUT/site/grid/$V
+# The grid steps' state: the full version's in grid-run, a partial
+# version's (OCW_TP_PIECES, or the far view alone) in grid-runs/VERSION.
+PARTIAL=${OCW_TP_PARTIAL:-${OCW_TP_PIECES:+1}}
+[ "$ACTION" = far ] && PARTIAL=1
+if [ -n "$PARTIAL" ]; then GD=$OUT/grid-runs/$V; else GD=$OUT/grid-run; fi
+# The pieces of this grid: all, or those of OCW_TP_PIECES.
+grid_pieces() {
+  if [ -n "${OCW_TP_PIECES:-}" ]; then
+    pieces | awk -v want=" ${OCW_TP_PIECES} " 'index(want, " " $1 " ")'
+  else
+    pieces
+  fi
+}
 
 cargo build -q --release -p world-builder --bin world-builder --example seam
 T=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
@@ -219,35 +242,40 @@ case $ACTION in
     while read -r p b; do
       [ -s "$OUT/pieces/$p.ocwpkg" ] || { echo "piece $p missing in $OUT/pieces" >&2; exit 2; }
       args+=(--piece "$OUT/pieces/$p.ocwpkg=$b")
-    done < <(pieces)
-    D=$OUT/grid-run; mkdir -p "$D"
+    done < <(grid_pieces)
+    [ ${#args[@]} -gt 0 ] || { echo "no pieces for the grid (OCW_TP_PIECES='${OCW_TP_PIECES:-}')" >&2; exit 2; }
+    D=$GD; mkdir -p "$D"
     # Cut again unless the grid of these very pieces was cut before.
-    sums=$(cat "$ROADS.sha256" "$OUT"/pieces/*.ocwpkg.sha256 2>/dev/null | sha256sum | cut -d' ' -f1)
+    sums=$( (cat "$ROADS.sha256"; for p in $(grid_pieces | cut -d' ' -f1); do cat "$OUT/pieces/$p.ocwpkg.sha256"; done) 2>/dev/null | sha256sum | cut -d' ' -f1)
     if [ -f "$D/done" ] && [ "$(cat "$D/done")" = "$sums" ]; then
       echo "== grid: done before for these pieces"
     else
       [ ! -e "$VD/root.json" ] || { echo "$VD is signed already: a new grid needs a new version (OCW_TP_VERSION)" >&2; exit 2; }
       rm -f "$D/state" "$D/done"
       rm -rf "$OUT/grid" "$VD"
-      echo "$V" >"$OUT/version.txt"
+      [ -n "$PARTIAL" ] || echo "$V" >"$OUT/version.txt"
       mkdir -p "$(dirname "$VD")"
       step "$D" grid "$CAP_PIECE" "$WB" grid --roads "$ROADS" --name "$TITLE" "${args[@]}" \
         --out "$VD" --version "$V"
       ln -sfn "site/grid/$V" "$OUT/grid"
+      # A partial version shows the far view built before the pieces.
+      if [ -n "$PARTIAL" ] && [ -f "$OUT/far/lod.json" ]; then
+        cp -al "$OUT/far/lod" "$OUT/far/lod.json" "$VD/"
+        echo "grid: the far view of $OUT/far linked in"
+      fi
       find "$VD" -type f | wc -l >"$D/files"
       du -sh "$VD" | cut -f1 >"$D/size"
       echo "$sums" >"$D/done"
-      # Seams measured on other pieces are stale.
-      rm -rf "$OUT/seams"
+      # (Seams are kept per border with their pieces' checksums: see seams.)
     fi
     grep -h "^piece \|owned by no piece\|pieces: zone\|: zone " "$D/grid.log" || true
-    echo "grid: version $(cat "$OUT/version.txt" 2>/dev/null || echo "$V"), $(cat "$D/files") files, $(cat "$D/size")"
+    echo "grid: version $V, $((${#args[@]} / 2)) piece(s), $(cat "$D/files") files, $(cat "$D/size")"
     # The largest graph block against the client's MAX_BLOCK_BYTES (64 MiB).
     find -L "$OUT/grid/blocks" -type f -printf '%s %p\n' 2>/dev/null | sort -n | tail -1 \
       | awk '{printf "grid: largest block %.2f MB of 67.11 MB (MAX_BLOCK_BYTES): %s\n", $1 / 1e6, ($1 <= 67108864 ? "ok" : "TOO LARGE")}'
     ;;
   lod)
-    D=$OUT/grid-run
+    D=$GD
     [ -f "$D/done" ] && [ -f "$VD/grid.json" ] || { echo "no grid of version $V (stage grid first)" >&2; exit 2; }
     FAR=${FAR_DATA:-$HOME/src/OCW/data/far-sources}
     [ -d "$FAR/srtm" ] && [ -d "$FAR/worldcover" ] || { echo "$FAR/srtm and $FAR/worldcover needed" >&2; exit 2; }
@@ -256,8 +284,9 @@ case $ACTION in
     echo "lod: $(find "$VD/lod" -type f 2>/dev/null | wc -l) far-view tiles in $VD"
     ;;
   sign)
-    D=$OUT/grid-run
-    [ -f "$VD/grid.json" ] || { echo "no grid of version $V (stage grid first)" >&2; exit 2; }
+    D=$GD; mkdir -p "$D"
+    # A grid, or the far view alone (the first version of publish-each).
+    [ -f "$VD/grid.json" ] || [ -f "$VD/lod.json" ] || { echo "no grid of version $V (stage grid first)" >&2; exit 2; }
     KEY=${SIGN_KEY/#\~/$HOME}
     [ -f "$KEY" ] || { echo "the signing key is not on this machine" >&2; exit 2; }
     if grep -q '^sign 0$' "$D/state" 2>/dev/null && [ -e "$VD/root.json" ]; then
@@ -267,17 +296,43 @@ case $ACTION in
       step "$D" sign 4 "$WB" grid-root "$VD" --key "$KEY" --version "$V" --latest
     fi
     echo "sign: $VD, latest = $(cat "$OUT/site/grid/latest" 2>/dev/null || echo none)"
-    "$WB" grid-first-ride "$VD" 2>&1 | tail -5 || true
+    if [ -f "$VD/grid.json" ]; then "$WB" grid-first-ride "$VD" 2>&1 | tail -5 || true; fi
+    ;;
+  far)
+    # The far view of the whole region before any piece is built: SRTM +
+    # WorldCover around a lattice over the pieces' area (plan.py around),
+    # in OUT/far; then the version V made of it alone (hard links).
+    FAR=${FAR_DATA:-$HOME/src/OCW/data/far-sources}
+    [ -d "$FAR/srtm" ] && [ -d "$FAR/worldcover" ] || { echo "$FAR/srtm and $FAR/worldcover needed" >&2; exit 2; }
+    F=$OUT/far; mkdir -p "$F"
+    [ -f "$F/lod.json" ] || sed -i '/^far /d' "$F/state" 2>/dev/null || true
+    around=()
+    while read -r c; do around+=(--around "$c"); done < <(python3 scripts/two-pass/plan.py "$CONF" around)
+    step "$F" far "$CAP_PIECE" "$WB" --invariants report lod --dem "$FAR/srtm" --cover "$FAR/worldcover" \
+      ${UTM_ZONE:+--zone "${UTM_ZONE}N"} "${around[@]}" --out "$F" --version "$NAME-far" --threads 6
+    echo "far: $(find "$F/lod" -type f 2>/dev/null | wc -l) far-view tiles from $((${#around[@]} / 2)) centres in $F"
+    if [ ! -e "$VD/root.json" ]; then
+      rm -rf "$VD"; mkdir -p "$VD"
+      cp -al "$F/lod" "$F/lod.json" "$VD/"
+      echo "far: version $V = the far view alone ($VD)"
+    fi
     ;;
   seams)
     S=$OUT/seams; mkdir -p "$S"
     : >"$S/summary.txt"
+    have=" $(grid_pieces | cut -d' ' -f1 | tr '\n' ' ') "
     while read -r a b spec; do
+      # Only borders with both sides in this grid (publish-each: done).
+      case $have in *" $a "*) ;; *) continue ;; esac
+      case $have in *" $b "*) ;; *) continue ;; esac
       f=$S/$a-$b.txt
+      # Measured before on the same two pieces: kept.
+      sums="$(cat "$OUT/pieces/$a.ocwpkg.sha256" "$OUT/pieces/$b.ocwpkg.sha256" 2>/dev/null | tr '\n' ' ')"
+      [ -s "$f" ] && [ "$(cat "$f.sums" 2>/dev/null)" = "$sums" ] || rm -f "$f"
       if [ ! -s "$f" ]; then
         scripts/capped.sh --max "${CAP_PIECE}G" --name "tp-$NAME-seam" -- \
           "$T/release/examples/seam" "$OUT/pieces/$a.ocwpkg" "$OUT/pieces/$b.ocwpkg" "$spec" >"$f.tmp" 2>&1 \
-          && mv "$f.tmp" "$f" || { echo "seam $a $b failed" >&2; tail -5 "$f.tmp"; }
+          && mv "$f.tmp" "$f" && echo "$sums" >"$f.sums" || { echo "seam $a $b failed" >&2; tail -5 "$f.tmp"; }
       fi
       { echo "## $a | $b ($spec)"; cat "$f" 2>/dev/null; echo; } >>"$S/summary.txt"
     done < <(python3 scripts/two-pass/plan.py "$CONF" borders)

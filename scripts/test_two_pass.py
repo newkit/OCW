@@ -232,5 +232,99 @@ class MachinesTest(unittest.TestCase):
             self.assertEqual(missing.stdout.split(), ["marge"])
 
 
+def bash_function(script, name):
+    """The text of shell function NAME in scripts/SCRIPT (up to its '}')."""
+    lines = (HERE / script).read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    end = lines.index("}", start)
+    return "\n".join(lines[start:end + 1])
+
+
+class PublishEachTest(unittest.TestCase):
+    """The publish-each mode (spec 4.7 *One build driver*, 2026-12-18):
+    the far view first, then a version after every finished piece."""
+
+    def test_far_view_centres_cover_the_pieces(self):
+        for name in REGIONS:
+            c = conf(name)
+            pts = plan.around(c)
+            pieces, _ = plan.plan(c)
+            s = min(b[0] for b in pieces.values())
+            w = min(b[1] for b in pieces.values())
+            n = max(b[2] for b in pieces.values())
+            e = max(b[3] for b in pieces.values())
+            lats = sorted({p[0] for p in pts})
+            lons = sorted({p[1] for p in pts})
+            # The lattice reaches the pieces' outer corners …
+            self.assertAlmostEqual(lats[0], s, places=4, msg=name)
+            self.assertAlmostEqual(lats[-1], n, places=4, msg=name)
+            self.assertAlmostEqual(lons[0], w, places=4, msg=name)
+            self.assertAlmostEqual(lons[-1], e, places=4, msg=name)
+            self.assertEqual(len(pts), len(lats) * len(lons), name)
+            # … with no step longer than the far view's L1 square (4 km).
+            for a, b in zip(lats, lats[1:]):
+                self.assertLessEqual((b - a) * 111.2, plan.AROUND_KM + 1e-6, name)
+            k = 111.2 * __import__("math").cos(__import__("math").radians((s + n) / 2))
+            for a, b in zip(lons, lons[1:]):
+                self.assertLessEqual((b - a) * k, plan.AROUND_KM + 1e-6, name)
+
+    def test_cli_around(self):
+        p = subprocess.run([sys.executable, str(CONFS / "plan.py"), str(CONFS / "bf-proof.conf"), "around"],
+                           capture_output=True, text=True, check=True)
+        first = p.stdout.splitlines()[0]
+        self.assertEqual(first, "48.70000,8.33000")
+
+    def test_configs(self):
+        bf = conf("blackforest-north")
+        self.assertEqual(bf.get("PUBLISH_EACH"), "1")
+        self.assertEqual(bf.get("PUBLISH_BASE"), "bf-north")
+        self.assertEqual(bf.get("LOD"), "1")
+        self.assertTrue(bf.get("SIGN_KEY"))
+        self.assertFalse(bf.get("PUBLISH_CMD"), "the ping until the coordinator names a command")
+        # The trial: off unless OCW_TP_PUBLISH_EACH=1, but ready for it.
+        pr = conf("bf-proof")
+        self.assertEqual(pr.get("PUBLISH_EACH"), "0")
+        self.assertEqual(pr.get("LOD"), "1")
+        self.assertTrue(pr.get("SIGN_KEY"))
+        for name in REGIONS:
+            self.assertIn(conf(name).get("PUBLISH_EACH", "0"), ("0", "1"), name)
+
+    def run_bash(self, code):
+        p = subprocess.run(["bash", "-c", "set -euo pipefail\n" + code], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout
+
+    def test_version_names_and_the_last_published(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "state"))
+            code = f"""RUN={d}; BASE=bf-north-20261218
+version_of() {{ printf '%s-p%02d' "$BASE" "$1"; }}
+{bash_function("two-pass-build.sh", "last_published")}
+last_published; echo
+version_of 0; echo; version_of 9; echo; version_of 12; echo
+printf 'bf-north-20261218-p00\nbf-north-20261218-p03\nbf-north-20261218-p09\nother-p11\n' >"$RUN/state/published.txt"
+last_published"""
+            self.assertEqual(self.run_bash(code).split(),
+                             ["-1", "bf-north-20261218-p00", "bf-north-20261218-p09",
+                              "bf-north-20261218-p12", "9"])
+
+    def test_grid_of_the_pieces_done(self):
+        code = f"""pieces() {{ printf 'r0c0 1,2,3,4\nr0c1 5,6,7,8\nr1c0 9,10,11,12\nr1c1 a,b,c,d\n'; }}
+{bash_function("two-pass/step.sh", "grid_pieces")}
+OCW_TP_PIECES="r1c1 r0c0" grid_pieces; echo --; grid_pieces"""
+        out = self.run_bash(code).split("--\n")
+        self.assertEqual(out[0], "r0c0 1,2,3,4\nr1c1 a,b,c,d\n")
+        self.assertEqual(len(out[1].splitlines()), 4)
+
+    def test_driver_orders_the_far_view_first(self):
+        text = (HERE / "two-pass-build.sh").read_text(encoding="utf-8")
+        self.assertIn("set -- plan far data roads pieces collect grid seams lod sign publish summary", text)
+        self.assertIn("set -- plan data roads pieces collect grid seams lod sign summary", text)
+        # The driver uploads nothing itself: PUBLISH_CMD or the ping.
+        self.assertIn('echo "publish-ready $v $dir"', text)
+        self.assertNotIn("deploy-server.sh", "\n".join(
+            l for l in text.splitlines() if not l.lstrip().startswith("#")))
+
+
 if __name__ == "__main__":
     unittest.main()

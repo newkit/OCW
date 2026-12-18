@@ -40,6 +40,34 @@
 #     summary  logs back to deb, RUN/pieces.md (per piece: box, tiles, peak
 #              RSS, wall time, checks; the roads pass, the grid, the seams)
 #
+# Publish-each mode (PUBLISH_EACH=1 in the config or OCW_TP_PUBLISH_EACH=1;
+# spec 4.7 *One build driver*, decision 2026-12-18): the world is visible
+# while it builds. STAGE all becomes
+#   plan far data roads pieces collect grid seams lod sign publish summary
+#     far      first the far view (SRTM + WorldCover over the whole region,
+#              `step.sh far`), signed as version BASE-p00 and published;
+#     pieces   after every finished piece, in the background while the
+#              other pieces keep building: collect the pieces done so far
+#              to the grid machine, the grid of them, the seams of the
+#              borders with both sides done, sign (grid-root --latest,
+#              grid-first-ride), publish as BASE-pNN (NN = pieces done).
+#              One such step at a time: pieces that finish meanwhile go
+#              into the next one (a number may be skipped, the newest
+#              state wins); the last piece's state is the final version;
+#     grid … sign  as without the mode, as version BASE-pNN of all NN
+#              pieces (the same content as the full build), then publish.
+#   BASE is PUBLISH_BASE-DATE (default NAME-DATE), fixed at the run's
+#   first use in RUN/state/version-base; a version name is never reused.
+#   Publishing: PUBLISH_CMD (config, or OCW_TP_PUBLISH_CMD) is called on
+#   deb as `PUBLISH_CMD DIR VERSION` (DIR: the signed version folder on the
+#   grid machine, absolute); without one the driver only "pings": it
+#   appends `publish-ready VERSION DIR` to RUN/progress.log and
+#   RUN/publish-queue.log (the upload to the test server is done by the
+#   private kit, from there). Needs LOD=1 and SIGN_KEY.
+#
+# Progress: one line per finished step (and every failure) in
+# RUN/progress.log as well as driver.log – `tail -F RUN/progress.log`.
+#
 # The piece machines are the build dashboard's enabled, online Linux build
 # machines (scripts/two-pass/machines.py), each also checked with
 # `scripts/remote.sh M enabled`; a machine disabled or gone offline during
@@ -50,9 +78,10 @@
 # marker on any machine, the roads file, the grid of the same pieces, the
 # seams measured). Everything stays on the build machines in
 # ~/ocw-two-pass/NAME; deb gets the logs and pieces.md in
-# test-output/bf-two-pass-run/NAME/ (driver.log there too). Nothing is
-# published, deployed or installed by this script: the signed site is
-# served for pictures by scripts/grid-world-shots.sh.
+# test-output/bf-two-pass-run/NAME/ (driver.log, progress.log there too).
+# Nothing is deployed or installed by this script, and it uploads nothing
+# itself: publish-each hands the signed versions to PUBLISH_CMD (or pings);
+# the signed site is served for pictures by scripts/grid-world-shots.sh.
 #
 # Environment: OCW_TP_MACHINES      the candidate piece machines (default:
 #                                   the dashboard's enabled Linux machines)
@@ -73,12 +102,20 @@
 #     >/home/claude/tmp/two-pass.out 2>&1 &
 set -euo pipefail
 cd "$(dirname "$0")/.."
-CONF=${1:?usage: two-pass-build.sh CONF [all|plan|data|roads|pieces|collect|grid|seams|lod|sign|summary ...]}
+CONF=${1:?usage: two-pass-build.sh CONF [all|plan|far|data|roads|pieces|collect|grid|seams|lod|sign|publish|summary ...]}
 shift
 [ $# -gt 0 ] || set -- all
-[ "$*" = all ] && set -- plan data roads pieces collect grid seams lod sign summary
 # shellcheck source=/dev/null
 . "$CONF"
+PUBLISH_EACH=${OCW_TP_PUBLISH_EACH:-${PUBLISH_EACH:-0}}
+PUBLISH_CMD=${OCW_TP_PUBLISH_CMD:-${PUBLISH_CMD:-}}
+if [ "$*" = all ]; then
+  if [ "$PUBLISH_EACH" = 1 ]; then
+    set -- plan far data roads pieces collect grid seams lod sign publish summary
+  else
+    set -- plan data roads pieces collect grid seams lod sign summary
+  fi
+fi
 case $CONF in /*) CONF_REL=${CONF#"$PWD"/} ;; *) CONF_REL=$CONF ;; esac
 # OCW_TP_NAME: another run of the same config (a fresh output folder).
 NAME=${OCW_TP_NAME:-$NAME}
@@ -90,6 +127,19 @@ RO=ocw-two-pass/$NAME
 mkdir -p "$RUN/logs" "$RUN/state" "$RUN/machines"
 exec > >(tee -a "$RUN/driver.log") 2>&1
 say() { echo "$(date '+%F %T') $*"; }
+# A finished step or a failure: driver.log and RUN/progress.log.
+progress() { local l; l="$(date '+%F %T') $*"; echo "$l"; echo "$l" >>"$RUN/progress.log"; }
+mins() { echo "$(( ($1 + 30) / 60 )) min"; }
+if [ "$PUBLISH_EACH" = 1 ]; then
+  [ "${LOD:-0}" = 1 ] && [ -n "${SIGN_KEY:-}" ] \
+    || { say "PUBLISH_EACH=1 needs LOD=1 and SIGN_KEY in $CONF"; exit 2; }
+  # The versions' common name, fixed at the run's first use.
+  [ -s "$RUN/state/version-base" ] || echo "${PUBLISH_BASE:-$NAME}-$(date +%Y%m%d)" >"$RUN/state/version-base"
+  BASE=$(cat "$RUN/state/version-base")
+  touch "$RUN/state/published.txt"
+fi
+# BASE-pNN: the version of NN pieces (00: the far view alone).
+version_of() { printf '%s-p%02d' "$BASE" "$1"; }
 # The piece machines: the dashboard's enabled, online Linux machines (or
 # those of OCW_TP_MACHINES), each also enabled for remote.sh.
 usable_machines() {
@@ -112,10 +162,12 @@ rs_in() { local m=$1; shift; scripts/remote.sh "$m" ssh "$@"; }
 data_of() {
   if [ "$1" = "$DATA_HOST" ]; then echo "$DATA_REL"; else echo "ocw-two-pass/data/$(basename "$DATA_REL")"; fi
 }
-# run_step MACHINE LOG ARGS... : step.sh on MACHINE through remote.sh run.
+# run_step MACHINE LOG ARGS... : step.sh on MACHINE through remote.sh run
+# (OCW_TP_VERSION, TP_PIECES, TP_PARTIAL: a version of some pieces only).
+TP_PIECES='' TP_PARTIAL=
 run_step() {
   local m=$1 log=$2; shift 2
-  scripts/remote.sh "$m" run "OCW_TP_NAME=$NAME ${OCW_TP_VERSION:+OCW_TP_VERSION=$OCW_TP_VERSION }${OCW_TP_SAMPLES:+OCW_TP_SAMPLES=$OCW_TP_SAMPLES }${OCW_ROAD_CLEARANCE_M:+OCW_ROAD_CLEARANCE_M=$OCW_ROAD_CLEARANCE_M }OCW_TP_DATA=\$HOME/$(data_of "$m") scripts/two-pass/step.sh $CONF_REL $*" \
+  scripts/remote.sh "$m" run "OCW_TP_NAME=$NAME ${OCW_TP_VERSION:+OCW_TP_VERSION=$OCW_TP_VERSION }${OCW_TP_SAMPLES:+OCW_TP_SAMPLES=$OCW_TP_SAMPLES }${OCW_ROAD_CLEARANCE_M:+OCW_ROAD_CLEARANCE_M=$OCW_ROAD_CLEARANCE_M }${TP_PIECES:+OCW_TP_PIECES='$TP_PIECES' }${TP_PARTIAL:+OCW_TP_PARTIAL=1 }OCW_TP_DATA=\$HOME/$(data_of "$m") scripts/two-pass/step.sh $CONF_REL $*" \
     </dev/null >"$log" 2>&1
 }
 # xfer FROM TO DIR FILE... : FILEs (relative to ~/DIR) from FROM to the same
@@ -189,8 +241,84 @@ stage_roads() {
     scripts/remote.sh "$DATA_HOST" enabled >/dev/null 2>&1 \
       || { say "roads: $DATA_HOST (DATA_HOST, the sources) is not enabled for building – enable it or move the sources (DATA_HOST in $CONF_REL)"; exit 3; }
     say "roads: pass 1 on $DATA_HOST (log $RUN/logs/roads.log)"
-    run_step "$DATA_HOST" "$RUN/logs/roads.log" roads || { say "roads: FAILED, see $RUN/logs/roads.log"; tail -20 "$RUN/logs/roads.log"; exit 1; }
+    local t=$SECONDS
+    run_step "$DATA_HOST" "$RUN/logs/roads.log" roads || { progress "roads: FAILED on $DATA_HOST, see $RUN/logs/roads.log"; tail -20 "$RUN/logs/roads.log"; exit 1; }
     grep '^measure\|roads: exit' "$RUN/logs/roads.log" || true
+    progress "roads pass done on $DATA_HOST ($(mins $((SECONDS - t))))"
+  fi
+}
+
+# The highest NN of the versions BASE-pNN published by this run (-1: none).
+last_published() {
+  local n
+  n=$(sed -n "s/^$BASE-p\([0-9][0-9]*\)\$/\1/p" "$RUN/state/published.txt" 2>/dev/null | sort -n | tail -1 || true)
+  if [ -n "$n" ]; then echo $((10#$n)); else echo -1; fi
+}
+
+# publish_version VERSION K: the signed version folder on the grid machine
+# to PUBLISH_CMD (`PUBLISH_CMD DIR VERSION`, on deb), or – without one –
+# the ping `publish-ready VERSION DIR` in progress.log and publish-queue.log.
+publish_version() {
+  local v=$1 k=$2 dir rc=0 total
+  total=$(wc -l <"$RUN/pieces.tsv")
+  if grep -qx "$v" "$RUN/state/published.txt" 2>/dev/null; then say "publish: $v published before"; return 0; fi
+  dir=$(rs "$GRID_HOST" "cd ~/$RO/site/grid/$v && test -f root.json && pwd") \
+    || { progress "publish $v: FAILED – no signed version folder on $GRID_HOST"; return 1; }
+  if [ -n "$PUBLISH_CMD" ]; then
+    bash -c "$PUBLISH_CMD \"\$@\"" publish-cmd "$dir" "$v" >>"$RUN/logs/publish-$v.log" 2>&1 </dev/null || rc=$?
+    if [ $rc -ne 0 ]; then progress "publish $v: FAILED (PUBLISH_CMD exit $rc, see $RUN/logs/publish-$v.log)"; return 1; fi
+    progress "published $v: $k of $total pieces$([ "$k" = 0 ] && echo ', the far view alone') (PUBLISH_CMD exit 0)"
+  else
+    echo "publish-ready $v $dir" | tee -a "$RUN/progress.log" "$RUN/publish-queue.log"
+    say "publish: $v ready ($k of $total pieces) – no PUBLISH_CMD, pinged in publish-queue.log"
+  fi
+  echo "$v" >>"$RUN/state/published.txt"
+}
+
+# One publish step (in the background while pieces build): the pieces done
+# now to the grid machine, their grid, the seams of borders with both
+# sides done, sign, publish as BASE-pNN. Nothing when NN is all pieces
+# (the final stages do that) or not newer than the last published.
+publish_partial() {
+  local list=$RUN/state/pub-done.txt k total t=$SECONDS v nb
+  stage_collect "$list"
+  total=$(wc -l <"$RUN/pieces.tsv"); k=$(wc -l <"$list")
+  [ "$k" -lt "$total" ] && [ "$k" -gt "$(last_published)" ] || return 0
+  v=$(version_of "$k")
+  local OCW_TP_VERSION=$v TP_PARTIAL=1 TP_PIECES
+  TP_PIECES=$(cut -d' ' -f1 "$list" | tr '\n' ' '); TP_PIECES=${TP_PIECES% }
+  say "publish step: version $v of $k piece(s): $TP_PIECES"
+  run_step "$GRID_HOST" "$RUN/logs/grid-$v.log" grid || { progress "version $v: grid FAILED, see $RUN/logs/grid-$v.log"; return 1; }
+  progress "grid of $k of $total pieces done on $GRID_HOST (version $v, $(( SECONDS - t )) s)"
+  nb=$(python3 scripts/two-pass/plan.py "$CONF" borders | awk -v have=" $TP_PIECES " 'index(have, " " $1 " ") && index(have, " " $2 " ")' | wc -l)
+  if [ "$nb" -gt 0 ]; then
+    run_step "$GRID_HOST" "$RUN/logs/seams-$v.log" seams || { progress "version $v: seams FAILED, see $RUN/logs/seams-$v.log"; return 1; }
+    progress "seams of $nb border(s) with both sides done (version $v)"
+  fi
+  run_step "$GRID_HOST" "$RUN/logs/sign-$v.log" sign || { progress "version $v: sign FAILED, see $RUN/logs/sign-$v.log"; return 1; }
+  progress "version $v signed ($k of $total pieces, $(( SECONDS - t )) s after the piece)"
+  publish_version "$v" "$k"
+}
+
+# Called by the piece loop: starts a publish step when more pieces are done
+# than the last one had (one at a time; `wait`: until the running one ends).
+publish_tick() {
+  local rc
+  [ "$PUBLISH_EACH" = 1 ] || return 0
+  if [ -n "$pub_pid" ]; then
+    if [ "${1:-}" = wait ]; then wait "$pub_pid" && rc=0 || rc=$?
+    else
+      kill -0 "$pub_pid" 2>/dev/null && return 0
+      rc=0; wait "$pub_pid" || rc=$?
+    fi
+    [ "$rc" -eq 0 ] || progress "publish step: FAILED (exit $rc) – the next finished piece tries again"
+    pub_pid=''
+    [ "${1:-}" = wait ] && return 0
+  fi
+  if [ "$pub_want" -gt "$pub_started" ] && [ "$pub_want" -lt "$total" ]; then
+    pub_started=$pub_want
+    publish_partial &
+    pub_pid=$!
   fi
 }
 
@@ -203,9 +331,12 @@ done_pieces() {
 }
 
 stage_pieces() {
-  local -A run_pid=() run_m=() count=() tries=() wait_until=()
-  local pending=() p m rc cands pick avail
+  local -A run_pid=() run_m=() count=() tries=() wait_until=() t0=()
+  local pending=() p m rc cands pick avail total ndone pub_pid='' pub_want pub_started
   done_pieces >"$RUN/state/done.txt"
+  total=$(wc -l <"$RUN/pieces.tsv"); ndone=$(wc -l <"$RUN/state/done.txt")
+  # Publish-each: the newest state of done pieces, one publish step at a time.
+  pub_want=$ndone; pub_started=$(last_published)
   while read -r p _; do
     grep -q "^$p " "$RUN/state/done.txt" && continue
     pending+=("$p")
@@ -225,15 +356,17 @@ stage_pieces() {
       unset "run_pid[$p]" "run_m[$p]"
       tries[$p]=$(( ${tries[$p]:-0} + 1 ))
       if [ $rc -eq 0 ]; then
+        ndone=$((ndone + 1)); pub_want=$ndone
         say "piece $p on $m: done; $(grep -ho 'measure: package:.*' "$RUN/logs/piece-$p.log" | tail -1)"
+        progress "piece $p done on $m ($ndone of $total, $(mins $((SECONDS - ${t0[$p]:-$SECONDS}))))"
       elif [ $rc -eq 3 ]; then
         # remote.sh refused (machine disabled meanwhile): not a try.
         tries[$p]=$(( tries[$p] - 1 )); pending+=("$p"); wait_until[$m]=$((SECONDS + 600))
         say "piece $p: $m refused the run (disabled?), queued again"
       elif [ "${tries[$p]}" -lt "$TRIES" ]; then
-        pending+=("$p"); say "piece $p on $m: FAILED (exit $rc), will try again"
+        pending+=("$p"); progress "piece $p on $m: FAILED (exit $rc), will try again"
       else
-        say "piece $p on $m: FAILED (exit $rc) after ${tries[$p]} tries, see $RUN/logs/piece-$p.log"
+        progress "piece $p on $m: FAILED (exit $rc) after ${tries[$p]} tries, see $RUN/logs/piece-$p.log"
         echo "$p $m $rc" >>"$RUN/state/failed.txt"
       fi
     done
@@ -260,21 +393,26 @@ stage_pieces() {
       p=${pending[0]}; pending=("${pending[@]:1}")
       say "piece $p ($(awk -v p="$p" '$1 == p {print $2}' "$RUN/pieces.tsv")) on $pick ($avail GB free)"
       run_step "$pick" "$RUN/logs/piece-$p.log" piece "$p" &
-      run_pid[$p]=$!; run_m[$p]=$pick
+      run_pid[$p]=$!; run_m[$p]=$pick; t0[$p]=$SECONDS
       count[$pick]=$((count[$pick] + 1))
       # Give the start some time before the next on the same machine.
       wait_until[$pick]=$((SECONDS + 120))
     done
+    publish_tick
     [ ${#pending[@]} -gt 0 ] || [ ${#run_pid[@]} -gt 0 ] || break
     sleep 30
   done
+  if [ -n "$pub_pid" ]; then
+    say "pieces: all ended; waiting for the publish step of $pub_started piece(s)"
+    pub_want=$pub_started; publish_tick wait
+  fi
   done_pieces >"$RUN/state/done.txt"
   say "pieces: $(wc -l <"$RUN/state/done.txt") of $(wc -l <"$RUN/pieces.tsv") done"
 }
 
 stage_collect() {
-  local p m want have
-  done_pieces >"$RUN/state/done.txt"
+  local p m want have list=${1:-$RUN/state/done.txt}
+  done_pieces >"$list"
   while read -r p m; do
     [ "$m" = "$GRID_HOST" ] && continue
     want=$(rs "$m" "cat ~/$RO/pieces/$p.ocwpkg.sha256")
@@ -283,9 +421,9 @@ stage_collect() {
       say "collect: piece $p from $m to $GRID_HOST"
       xfer "$m" "$GRID_HOST" "$RO/pieces" "$p.ocwpkg" "$p.ocwpkg.sha256" "$p"
       have=$(sha_of "$GRID_HOST" "$RO/pieces/$p.ocwpkg")
-      [ "$want" = "$have" ] || { say "collect: piece $p differs after the copy"; exit 1; }
+      [ "$want" = "$have" ] || { progress "collect: piece $p differs after the copy – FAILED"; exit 1; }
     fi
-  done <"$RUN/state/done.txt"
+  done <"$list"
   # The roads file on the grid machine too.
   [ "$GRID_HOST" = "$DATA_HOST" ] || roads_to "$GRID_HOST"
 }
@@ -295,28 +433,58 @@ stage_grid() {
   missing=$(awk '{print $1}' "$RUN/pieces.tsv" | grep -vxF -f <(awk '{print $1}' "$RUN/state/done.txt") || true)
   [ -z "$missing" ] || { say "grid: pieces not done: $(echo $missing)"; exit 1; }
   say "grid: pass 3 on $GRID_HOST (log $RUN/logs/grid.log)"
-  run_step "$GRID_HOST" "$RUN/logs/grid.log" grid || { say "grid: FAILED"; tail -20 "$RUN/logs/grid.log"; exit 1; }
+  local t=$SECONDS
+  run_step "$GRID_HOST" "$RUN/logs/grid.log" grid || { progress "grid: FAILED, see $RUN/logs/grid.log"; tail -20 "$RUN/logs/grid.log"; exit 1; }
   grep -E "grid: exit|^grid: |done before" "$RUN/logs/grid.log" || true
+  progress "grid of all $(wc -l <"$RUN/pieces.tsv") pieces done on $GRID_HOST${OCW_TP_VERSION:+ (version $OCW_TP_VERSION)} ($(( SECONDS - t )) s)"
 }
 
 stage_seams() {
   [ -s "$RUN/borders.tsv" ] || { say "seams: one piece, no borders"; return 0; }
   say "seams: the seam tool along $(wc -l <"$RUN/borders.tsv") borders on $GRID_HOST"
-  run_step "$GRID_HOST" "$RUN/logs/seams.log" seams || { say "seams: FAILED"; tail -20 "$RUN/logs/seams.log"; exit 1; }
+  run_step "$GRID_HOST" "$RUN/logs/seams.log" seams || { progress "seams: FAILED, see $RUN/logs/seams.log"; tail -20 "$RUN/logs/seams.log"; exit 1; }
+  progress "seams of all $(wc -l <"$RUN/borders.tsv") borders done"
 }
 
 stage_lod() {
   [ "${LOD:-0}" = 1 ] || { say "lod: not asked for (LOD=1 in the config)"; return 0; }
   say "lod: the far view on $GRID_HOST (log $RUN/logs/lod.log)"
-  run_step "$GRID_HOST" "$RUN/logs/lod.log" lod || { say "lod: FAILED"; tail -20 "$RUN/logs/lod.log"; exit 1; }
+  local t=$SECONDS
+  run_step "$GRID_HOST" "$RUN/logs/lod.log" lod || { progress "lod: FAILED, see $RUN/logs/lod.log"; tail -20 "$RUN/logs/lod.log"; exit 1; }
   grep -E "^lod: |^measure" "$RUN/logs/lod.log" || true
+  progress "far view of the finished world done ($(( SECONDS - t )) s)"
 }
 
 stage_sign() {
   [ -n "${SIGN_KEY:-}" ] || { say "sign: not asked for (SIGN_KEY in the config)"; return 0; }
   say "sign: the root of the version on $GRID_HOST (log $RUN/logs/sign.log)"
-  run_step "$GRID_HOST" "$RUN/logs/sign.log" sign || { say "sign: FAILED"; tail -20 "$RUN/logs/sign.log"; exit 1; }
+  run_step "$GRID_HOST" "$RUN/logs/sign.log" sign || { progress "sign: FAILED, see $RUN/logs/sign.log"; tail -20 "$RUN/logs/sign.log"; exit 1; }
   grep -E "^sign: |root SHA|latest" "$RUN/logs/sign.log" || true
+  progress "version ${OCW_TP_VERSION:-$(rs "$GRID_HOST" "cat ~/$RO/version.txt" 2>/dev/null)} signed"
+}
+
+# Publish-each: first the far view alone, signed and published as BASE-p00.
+stage_far() {
+  [ "$PUBLISH_EACH" = 1 ] || { say "far: only in publish-each mode (PUBLISH_EACH=1)"; return 0; }
+  local OCW_TP_VERSION TP_PARTIAL=1 t=$SECONDS
+  OCW_TP_VERSION=$(version_of 0)
+  grep -qx "$OCW_TP_VERSION" "$RUN/state/published.txt" && { say "far: $OCW_TP_VERSION published before"; return 0; }
+  say "far: the far view of the whole region on $GRID_HOST (log $RUN/logs/far.log)"
+  run_step "$GRID_HOST" "$RUN/logs/far.log" far || { progress "far view: FAILED, see $RUN/logs/far.log"; tail -20 "$RUN/logs/far.log"; exit 1; }
+  grep -E "^far: |^measure" "$RUN/logs/far.log" || true
+  progress "far view done on $GRID_HOST ($(( SECONDS - t )) s): $(grep -m1 -o 'far: [0-9]* far-view tiles' "$RUN/logs/far.log" | cut -d' ' -f2-)"
+  run_step "$GRID_HOST" "$RUN/logs/sign-$OCW_TP_VERSION.log" sign || { progress "far view: sign FAILED, see $RUN/logs/sign-$OCW_TP_VERSION.log"; exit 1; }
+  progress "version $OCW_TP_VERSION signed (the far view alone)"
+  publish_version "$OCW_TP_VERSION" 0 || exit 1
+}
+
+# Publish-each: the final version (all pieces), after sign.
+stage_publish() {
+  [ "$PUBLISH_EACH" = 1 ] || { say "publish: only in publish-each mode (PUBLISH_EACH=1)"; return 0; }
+  local n
+  n=$(wc -l <"$RUN/pieces.tsv")
+  publish_version "$(version_of "$n")" "$n" || exit 1
+  progress "build done: version $(version_of "$n") of all $n pieces"
 }
 
 stage_summary() {
@@ -335,9 +503,13 @@ stage_summary() {
 
 for s in "$@"; do
   case $s in
-    plan|data|roads|pieces|collect|grid|seams|lod|sign|summary)
+    plan|far|data|roads|pieces|collect|grid|seams|lod|sign|publish|summary)
       [ -f "$RUN/pieces.tsv" ] || [ "$s" = plan ] || stage_plan
       [ -f "$RUN/state/done.txt" ] || [ "$s" != grid ] || done_pieces >"$RUN/state/done.txt"
+      # Publish-each: the final stages build the version of all pieces.
+      if [ "$PUBLISH_EACH" = 1 ]; then
+        case $s in grid|seams|lod|sign) OCW_TP_VERSION=$(version_of "$(wc -l <"$RUN/pieces.tsv")") ;; esac
+      fi
       "stage_$s" ;;
     *) echo "unknown stage $s" >&2; exit 2 ;;
   esac
