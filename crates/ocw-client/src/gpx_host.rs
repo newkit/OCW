@@ -138,7 +138,7 @@ mod tests {
             off_road_parts: 1,
             off_road_m: 2_100.0,
             cut: vec![
-                "leaves this world after 23.4 km near Fictown; the last 5.1 km are cut".into(),
+                "leaves the built world after 23.4 km near Fictown; the last 5.1 km are not built yet".into(),
             ],
             trimmed: Some("trimmed near home: 0.5 km at the end".into()),
             thinned: None,
@@ -146,6 +146,7 @@ mod tests {
             trim_near_home: true,
             track: vec![[47.1, 9.5], [47.11, 9.51], [47.12, 9.52]],
             offroad: vec![false, true, true],
+            outside: Vec::new(),
         }
     }
 
@@ -154,7 +155,7 @@ mod tests {
         let text = text(&GpxHostState::Ready(Box::new(preview()))).join("\n");
         for want in [
             "23.4 km, 412 m up, 91 % on roads; 1 off-road part (2.1 km) in orange.",
-            "Leaves this world after 23.4 km near Fictown; the last 5.1 km are cut.",
+            "Leaves the built world after 23.4 km near Fictown; the last 5.1 km are not built yet.",
             "Trimmed near home: 0.5 km at the end.",
             "3 of 48 map blocks fetched.",
         ] {

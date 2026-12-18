@@ -216,7 +216,8 @@ pub fn label(j: &JunctionView) -> String {
         e.name.clone()
     };
     for (on, icon) in [
-        (e.dead_end, "dead end"),
+        (e.not_built, "not built yet"),
+        (e.dead_end && !e.not_built, "dead end"),
         (e.unpaved, "unpaved"),
         (e.steep, "steep"),
     ] {
@@ -252,6 +253,9 @@ pub fn arrow_style(j: &JunctionView, i: usize) -> (Color, f32) {
         (c, 14.0)
     } else if on_route {
         (ROUTE_COLOUR.with_alpha(0.85), 11.0)
+    } else if e.not_built {
+        // Out of the built world: dimmed (spec 4.7.5 W3 (a)).
+        (Color::srgba(0.6, 0.6, 0.62, 0.55), 7.0)
     } else if e.dead_end {
         (Color::srgba(0.95, 0.4, 0.35, 0.8), 9.0)
     } else {
@@ -259,9 +263,9 @@ pub fn arrow_style(j: &JunctionView, i: usize) -> (Color, f32) {
     }
 }
 
-/// One arrow of the fan: (angle in degrees, selected, locked, dead end,
-/// the route's).
-type FanArrow = (i32, bool, bool, bool, bool);
+/// One arrow of the fan: (angle in degrees, selected, locked, dead end or
+/// out of the built world, the route's).
+type FanArrow = (i32, bool, bool, (bool, bool), bool);
 
 /// What the fan shows (to respawn the arrows only when it changes).
 fn fan_key(j: &JunctionView) -> Vec<FanArrow> {
@@ -273,7 +277,7 @@ fn fan_key(j: &JunctionView) -> Vec<FanArrow> {
                 e.angle_deg.round() as i32,
                 i == j.selected,
                 j.locked,
-                e.dead_end,
+                (e.dead_end, e.not_built),
                 j.route == Some(i),
             )
         })
@@ -566,6 +570,7 @@ mod tests {
             dead_end: false,
             unpaved: false,
             steep: false,
+            not_built: false,
         };
         JunctionView {
             distance_m: 84.6,

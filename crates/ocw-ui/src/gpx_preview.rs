@@ -276,6 +276,7 @@ mod tests {
             blocks: (1, 2),
             track: vec![[47.1, 9.5], [47.11, 9.51]],
             offroad: vec![false, false],
+            outside: Vec::new(),
             trim_near_home: true,
         }
     }

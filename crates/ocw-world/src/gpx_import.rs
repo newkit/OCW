@@ -12,10 +12,13 @@
 //!    most [`MAX_LENGTH_M`]; more than [`MAX_POINTS`] points are thinned
 //!    with Douglas – Peucker within [`THIN_MAX_TOLERANCE_M`], else
 //!    refused).
-//! 2. **Cut at the world's edge** ([`world_edge_cut`], G2, temporary): the
-//!    track is matched from where it enters the world to where it leaves
-//!    it; the rest is cut and the report says where. The one function the
-//!    later "edge of the built world" replaces.
+//! 2. **Cut at the edge of the built world** ([`coverage_cut`], spec 4.7.5
+//!    W3 (a), E5 – it replaced 2.7 G2's cut at the world's edge): the
+//!    track is matched where it lies in the built world (the world's
+//!    [`crate::coverage::Coverage`]); before it enters and after it leaves
+//!    is cut, and a gap between two parts inside is ridden on the built
+//!    roads that join its sides – else the route ends there. The report
+//!    says where, and the preview map shows the parts not ridden.
 //! 3. **Trimmed near home** ([`trim_near_home`], G3): an end that lies on
 //!    a residential street (`highway=residential` / `living_street` /
 //!    `service`, or in a residential area where the caller knows land use)
@@ -217,12 +220,47 @@ fn seg_d2(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     (a[0] + ab[0] * t - p[0]).powi(2) + (a[1] + ab[1] * t - p[1]).powi(2)
 }
 
-/// Where a track was cut at the world's edge (G2).
+/// Gaps outside the built world shorter than this (m along the GPX) are
+/// ridden as part of the track (a corner of an unbuilt tile).
+pub const MIN_GAP_M: f64 = 100.0;
+
+/// A stretch of the track outside the built world between two kept parts
+/// (spec 4.7.5 W3 (a), E5).
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct WorldEdgeCut {
-    /// The track before it enters the world (m; 0: it starts inside).
+pub struct CoverageGap {
+    /// Along the GPX, where it leaves and where it comes back (m).
+    pub leaves_at_m: f64,
+    pub enters_at_m: f64,
+    /// Where it leaves / comes back (latitude, longitude).
+    pub leaves: (f64, f64),
+    pub enters: (f64, f64),
+    /// The place nearest to them ("Vaduz"; coordinates without places).
+    pub leaves_near: String,
+    pub enters_near: String,
+    /// The GPX points of the gap with the last point before it and the
+    /// first after it (latitude, longitude): the preview map's gap.
+    pub points: Vec<(f64, f64)>,
+    /// The route rides on after it: the built roads join where the track
+    /// leaves and where it comes back. Else the route ends where it leaves
+    /// and the rest of the track is refused.
+    pub bridged: bool,
+}
+
+impl CoverageGap {
+    /// Its length along the GPX (m).
+    pub fn length_m(&self) -> f64 {
+        self.enters_at_m - self.leaves_at_m
+    }
+}
+
+/// Where a track was cut at the edge of the built world (spec 4.7.5
+/// W3 (a), E5; replaces 2.7 G2's cut at the world's edge).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CoverageCut {
+    /// The track before it enters the built world (m; 0: it starts inside).
     pub start_cut_m: f64,
-    /// The track after it leaves the world (m; 0: it ends inside).
+    /// The track after it last leaves it (m; 0: it ends inside), or after
+    /// a gap that is not bridged.
     pub end_cut_m: f64,
     /// Along the GPX, where the kept part starts and ends (m).
     pub enters_at_m: f64,
@@ -233,34 +271,96 @@ pub struct WorldEdgeCut {
     /// The place nearest to them ("Vaduz"; coordinates without places).
     pub enters_near: String,
     pub leaves_near: String,
+    /// The stretches outside between kept parts, in order.
+    pub gaps: Vec<CoverageGap>,
+    /// The GPX points cut before the start and after the end, each with
+    /// the kept point next to it (latitude, longitude; the map).
+    pub start_points: Vec<(f64, f64)>,
+    pub end_points: Vec<(f64, f64)>,
 }
 
-impl WorldEdgeCut {
+impl CoverageCut {
     /// Whether anything was cut.
     pub fn cut(&self) -> bool {
-        self.start_cut_m > 0.0 || self.end_cut_m > 0.0
+        self.start_cut_m > 0.0 || self.end_cut_m > 0.0 || !self.gaps.is_empty()
     }
 
-    /// The report's lines ("leaves this world after 41 km near Vaduz; the
-    /// last 23 km are cut").
+    /// The report's lines ("leaves the built world after 41 km near Vaduz;
+    /// the last 23 km are not built yet").
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
+        let ends_at_gap = self.gaps.last().is_some_and(|g| !g.bridged);
+        // Both ends outside and nothing between: one line (the menu's
+        // page has room for about two).
+        if self.start_cut_m > 0.0 && self.end_cut_m > 0.0 && self.gaps.is_empty() {
+            out.push(format!(
+                "built from {} near {} to {} near {}; the first {} and the last {} are not built yet",
+                km(self.start_cut_m),
+                self.enters_near,
+                km(self.leaves_at_m),
+                self.leaves_near,
+                km(self.start_cut_m),
+                km(self.end_cut_m)
+            ));
+            return out;
+        }
         if self.start_cut_m > 0.0 {
             out.push(format!(
-                "enters this world after {} near {}; the first {} are cut",
-                km(self.enters_at_m),
+                "enters the built world after {} near {}; the first {} are not built yet",
+                km(self.start_cut_m),
                 self.enters_near,
                 km(self.start_cut_m)
             ));
         }
-        if self.end_cut_m > 0.0 {
+        for g in &self.gaps {
+            out.push(if g.bridged {
+                format!(
+                    "leaves the built world after {} near {} and comes back after {} near {}: \
+                     the {} between are not built yet and ridden on the built roads",
+                    km(g.leaves_at_m),
+                    g.leaves_near,
+                    km(g.enters_at_m),
+                    g.enters_near,
+                    km(g.length_m())
+                )
+            } else {
+                format!(
+                    "leaves the built world after {} near {} and comes back after {} near {}, \
+                     but no built road joins the two: the route ends there and the last {} are cut",
+                    km(g.leaves_at_m),
+                    g.leaves_near,
+                    km(g.enters_at_m),
+                    g.enters_near,
+                    km(self.end_cut_m)
+                )
+            });
+        }
+        if self.end_cut_m > 0.0 && !ends_at_gap {
             out.push(format!(
-                "leaves this world after {} near {}; the last {} are cut",
+                "leaves the built world after {} near {}; the last {} are not built yet",
                 km(self.leaves_at_m),
                 self.leaves_near,
                 km(self.end_cut_m)
             ));
         }
+        out
+    }
+
+    /// The parts of the GPX not ridden (latitude, longitude): before the
+    /// start, the gaps, after the end – the preview map draws them dimmed.
+    pub fn outside(&self) -> Vec<Vec<(f64, f64)>> {
+        let mut out = Vec::new();
+        for p in [&self.start_points, &self.end_points] {
+            if p.len() >= 2 {
+                out.push(p.clone());
+            }
+        }
+        out.extend(
+            self.gaps
+                .iter()
+                .filter(|g| g.bridged && g.points.len() >= 2)
+                .map(|g| g.points.clone()),
+        );
         out
     }
 }
@@ -276,56 +376,158 @@ fn km(m: f64) -> String {
     }
 }
 
-/// G2 (temporary; the "edge of the built world" of the one-world concept
-/// replaces this one function): the part of `points` that lies in the
-/// world – from the first point `inside` to the last one before the track
-/// leaves again – as the range of points kept and where it was cut;
-/// `None` when no point lies inside (the GPX is refused). A track that
-/// leaves and comes back is cut where it first leaves.
-pub fn world_edge_cut(
+/// "47.150 N, 9.520 E".
+fn coords((lat, lon): (f64, f64)) -> String {
+    format!(
+        "{:.3} {}, {:.3} {}",
+        lat.abs(),
+        if lat >= 0.0 { "N" } else { "S" },
+        lon.abs(),
+        if lon >= 0.0 { "E" } else { "W" }
+    )
+}
+
+/// The edge of the built world (spec 4.7.5 W3 (a), E5; it replaces 2.7
+/// G2's `world_edge_cut`, which cut at the world's edge): the parts of
+/// `points` that lie in the built world (`inside`, from the world's
+/// [`crate::coverage::Coverage`]) as ranges of points, in order, and
+/// where the track was cut – before it first enters, after it last
+/// leaves and the gaps between (stretches outside shorter than
+/// [`MIN_GAP_M`] are kept in the track). The import matches the parts
+/// together: where the built roads join a gap's two sides the route rides
+/// on after it ("resumes where it re-enters"), else it ends at the gap.
+/// `None` when no two points lie inside (the GPX is refused).
+pub fn coverage_cut(
     points: &[GpxPoint],
     inside: &dyn Fn(f64, f64) -> bool,
-) -> Option<(std::ops::Range<usize>, WorldEdgeCut)> {
-    let first = points.iter().position(|p| inside(p.lat, p.lon))?;
-    let end = points[first..]
-        .iter()
-        .position(|p| !inside(p.lat, p.lon))
-        .map_or(points.len(), |k| first + k);
-    if end - first < 2 {
-        return None;
+) -> Option<(Vec<std::ops::Range<usize>>, CoverageCut)> {
+    cut_with(points, inside, None)
+}
+
+/// [`coverage_cut`] where the built world ends at its roads: the land
+/// built around a region's roads (the margin tiles: terrain, no roads)
+/// counts as outside where the track comes from or goes to outside – an
+/// end of a part next to a gap loses its points with no road within
+/// [`ROAD_NEAR_M`] (`near_road`). The import's cut ([`import_on_network`]).
+pub fn coverage_cut_on_roads(
+    points: &[GpxPoint],
+    inside: &dyn Fn(f64, f64) -> bool,
+    near_road: &dyn Fn(f64, f64) -> bool,
+) -> Option<(Vec<std::ops::Range<usize>>, CoverageCut)> {
+    cut_with(points, inside, Some(near_road))
+}
+
+/// A point is on the built roads when one lies within this (m: the
+/// matcher's search radius).
+pub const ROAD_NEAR_M: f64 = 50.0;
+
+fn cut_with(
+    points: &[GpxPoint],
+    inside: &dyn Fn(f64, f64) -> bool,
+    near_road: Option<&dyn Fn(f64, f64) -> bool>,
+) -> Option<(Vec<std::ops::Range<usize>>, CoverageCut)> {
+    let mut along = vec![0.0; points.len()];
+    for i in 1..points.len() {
+        let (a, b) = (&points[i - 1], &points[i]);
+        along[i] = along[i - 1] + haversine_m(a.lat, a.lon, b.lat, b.lon);
     }
-    let along = |a: usize, b: usize| -> f64 {
-        points[a..b.max(a)]
+    // Runs of points inside.
+    let is_in: Vec<bool> = points.iter().map(|p| inside(p.lat, p.lon)).collect();
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut i = 0;
+    while i < points.len() {
+        if !is_in[i] {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < points.len() && is_in[i] {
+            i += 1;
+        }
+        // A short stretch outside joins the run before it.
+        match runs.last_mut() {
+            Some(r) if along[start] - along[r.end - 1] < MIN_GAP_M => r.end = i,
+            _ => runs.push(start..i),
+        }
+    }
+    // The margin's land without roads next to a gap or an end outside.
+    if let Some(road) = near_road {
+        let on = |i: usize| road(points[i].lat, points[i].lon);
+        for r in &mut runs {
+            if r.start > 0 {
+                while r.start < r.end && !on(r.start) {
+                    r.start += 1;
+                }
+            }
+            if r.end < points.len() {
+                while r.end > r.start && !on(r.end - 1) {
+                    r.end -= 1;
+                }
+            }
+        }
+    }
+    runs.retain(|r| r.len() >= 2);
+    let (first, last) = (runs.first()?.start, runs.last()?.end);
+    let at = |i: usize| (points[i].lat, points[i].lon);
+    let span = |a: usize, b: usize| -> Vec<(f64, f64)> { (a..b).map(at).collect() };
+    let gaps = runs
+        .windows(2)
+        .map(|w| {
+            let (l, e) = (w[0].end - 1, w[1].start);
+            CoverageGap {
+                leaves_at_m: along[l],
+                enters_at_m: along[e],
+                leaves: at(l),
+                enters: at(e),
+                leaves_near: coords(at(l)),
+                enters_near: coords(at(e)),
+                points: span(l, e + 1),
+                bridged: true,
+            }
+        })
+        .collect();
+    let total = *along.last().unwrap_or(&0.0);
+    let cut = CoverageCut {
+        start_cut_m: along[first],
+        end_cut_m: total - along[last - 1],
+        enters_at_m: along[first],
+        leaves_at_m: along[last - 1],
+        enters: at(first),
+        leaves: at(last - 1),
+        enters_near: coords(at(first)),
+        leaves_near: coords(at(last - 1)),
+        gaps,
+        start_points: if first > 0 {
+            span(0, first + 1)
+        } else {
+            Vec::new()
+        },
+        end_points: if last < points.len() {
+            span(last - 1, points.len())
+        } else {
+            Vec::new()
+        },
+    };
+    Some((runs, cut))
+}
+
+impl CoverageCut {
+    /// The cut when the route ends at gap `k` (no built road joins its
+    /// sides): the gaps after it go, the rest of the track is cut.
+    fn ends_at_gap(&mut self, k: usize, points: &[GpxPoint], from: usize) {
+        let g = &mut self.gaps[k];
+        g.bridged = false;
+        let total: f64 = points
             .windows(2)
             .map(|w| haversine_m(w[0].lat, w[0].lon, w[1].lat, w[1].lon))
-            .sum()
-    };
-    let start_cut_m = along(0, first + 1);
-    let leaves_at_m = start_cut_m + along(first, end);
-    let end_cut_m = along(end - 1, points.len());
-    let at = |i: usize| (points[i].lat, points[i].lon);
-    let coords = |(lat, lon): (f64, f64)| {
-        format!(
-            "{:.3} {}, {:.3} {}",
-            lat.abs(),
-            if lat >= 0.0 { "N" } else { "S" },
-            lon.abs(),
-            if lon >= 0.0 { "E" } else { "W" }
-        )
-    };
-    Some((
-        first..end,
-        WorldEdgeCut {
-            start_cut_m,
-            end_cut_m,
-            enters_at_m: start_cut_m,
-            leaves_at_m,
-            enters: at(first),
-            leaves: at(end - 1),
-            enters_near: coords(at(first)),
-            leaves_near: coords(at(end - 1)),
-        },
-    ))
+            .sum();
+        self.leaves_at_m = g.leaves_at_m;
+        self.leaves = g.leaves;
+        self.leaves_near = g.leaves_near.clone();
+        self.end_cut_m = total - g.leaves_at_m;
+        self.end_points = points[from..].iter().map(|p| (p.lat, p.lon)).collect();
+        self.gaps.truncate(k + 1);
+    }
 }
 
 /// The name of the place nearest to `p` (package metres) within 15 km.
@@ -448,7 +650,8 @@ pub struct WorldView<'a> {
     /// The package line of the route text (the world's name and graph
     /// fingerprint).
     pub package: Option<(&'a str, u64)>,
-    /// Whether a point (latitude, longitude) lies in the world (G2).
+    /// Whether a point (latitude, longitude) lies in the built world (spec
+    /// 4.7.5 E5: the world's [`crate::coverage::Coverage`]).
     pub inside: &'a dyn Fn(f64, f64) -> bool,
     /// The world's places (the report's "near X").
     pub places: &'a [Place],
@@ -468,8 +671,9 @@ pub struct GpxImport {
     /// The matcher's report (length, matched share, off-road parts).
     pub matched: RouteMatch,
     pub thinned: Option<Thinned>,
-    /// Where the track was cut at the world's edge (G2).
-    pub cut: Option<WorldEdgeCut>,
+    /// Where the track was cut at the edge of the built world (spec 4.7.5
+    /// W3 (a), E5): before it enters, after it leaves, the gaps.
+    pub cut: Option<CoverageCut>,
     pub trimmed: Trimmed,
     /// Climbing of one lap (m).
     pub climb_m: f64,
@@ -537,17 +741,30 @@ impl GpxImport {
     }
 }
 
-/// Imports `prep` onto `view` with `opts`: cut at the world's edge (G2),
-/// trimmed near home (G3), matched with its off-road parts, reported.
-/// Errors: entirely outside the world, nothing left after trimming, or
-/// the matcher's error.
+/// A matched route passes a part of the track after a gap when it comes
+/// this near one of its points (m).
+const BRIDGED_NEAR_M: f64 = 150.0;
+
+/// Imports `prep` onto `view` with `opts`: cut at the edge of the built
+/// world ([`coverage_cut`], spec 4.7.5 E5), trimmed near home (G3),
+/// matched with its off-road parts, reported. The parts inside are
+/// matched together, so the route rides on after a gap where the built
+/// roads join its two sides; where they do not, the route ends at the gap
+/// and the rest is cut. Errors: entirely outside the built world, nothing
+/// left after trimming, or the matcher's error.
 pub fn import_on_network(
     prep: &Prepared,
     view: &WorldView,
     opts: &ImportOptions,
 ) -> Result<GpxImport, String> {
-    let (range, mut cut) = world_edge_cut(&prep.gpx.points, view.inside)
-        .ok_or_else(|| "the GPX lies entirely outside this world".to_string())?;
+    let all = &prep.gpx.points;
+    let near_road = |lat: f64, lon: f64| {
+        view.net
+            .nearest_within(view.projection.project(lat, lon), ROAD_NEAR_M)
+            .is_some()
+    };
+    let (runs, mut cut) = coverage_cut_on_roads(all, view.inside, &near_road)
+        .ok_or_else(|| "the GPX lies entirely outside the built world".to_string())?;
     let name_of =
         |(lat, lon): (f64, f64)| nearest_place(view.places, view.projection.project(lat, lon));
     if let Some(n) = name_of(cut.enters) {
@@ -556,27 +773,69 @@ pub fn import_on_network(
     if let Some(n) = name_of(cut.leaves) {
         cut.leaves_near = n;
     }
-    let kept = &prep.gpx.points[range];
-    let (points, trimmed) = if opts.trim_near_home {
-        trim_near_home(kept, view.projection, view.net, view.residential_area)
-    } else {
-        (kept.to_vec(), Trimmed::default())
-    };
-    let gpx = Gpx {
-        name: Some(prep.name.clone()),
-        points,
-        segments: Vec::new(),
-    };
+    for g in &mut cut.gaps {
+        if let Some(n) = name_of(g.leaves) {
+            g.leaves_near = n;
+        }
+        if let Some(n) = name_of(g.enters) {
+            g.enters_near = n;
+        }
+    }
     let params = MatchParams::default().with_rule(opts.rule);
-    let mut matched = match_gpx_report_with(
-        view.net,
-        view.projection,
-        &gpx,
-        &prep.name,
-        view.package,
-        &params,
-    )
-    .map_err(|e| e.to_string())?;
+    // The parts up to `upto` (all of them first; fewer when a gap is not
+    // bridged).
+    let mut upto = runs.len();
+    let (mut matched, trimmed) = loop {
+        let kept: Vec<GpxPoint> = runs[..upto]
+            .iter()
+            .flat_map(|r| all[r.clone()].iter().copied())
+            .collect();
+        let (points, trimmed) = if opts.trim_near_home {
+            trim_near_home(&kept, view.projection, view.net, view.residential_area)
+        } else {
+            (kept, Trimmed::default())
+        };
+        let gpx = Gpx {
+            name: Some(prep.name.clone()),
+            points,
+            segments: Vec::new(),
+        };
+        let result = match_gpx_report_with(
+            view.net,
+            view.projection,
+            &gpx,
+            &prep.name,
+            view.package,
+            &params,
+        );
+        // The first part after a gap the route does not reach.
+        let missed = match &result {
+            Ok(m) => {
+                let line: Vec<[f64; 2]> = m
+                    .report
+                    .plan
+                    .points_marked(view.net, 25.0)
+                    .into_iter()
+                    .map(|(p, _)| p)
+                    .collect();
+                (1..upto).find(|&k| !passes(&line, &all[runs[k].clone()], view.projection))
+            }
+            Err(_) if upto > 1 => Some(upto - 1),
+            Err(_) => None,
+        };
+        match (result, missed) {
+            (Ok(m), None) => break (m, trimmed),
+            (Err(e), None) => return Err(e.to_string()),
+            (_, Some(k)) => {
+                // The route ends at gap k – 1.
+                cut.ends_at_gap(k - 1, all, runs[k - 1].end - 1);
+                if let Some(n) = name_of(cut.leaves) {
+                    cut.leaves_near = n;
+                }
+                upto = k;
+            }
+        }
+    };
     // Off-road parts take the world's heights where it has them (spec
     // 2.2.1, M7).
     let plan = matched.report.plan.clone().with_ground(view.net);
@@ -601,6 +860,16 @@ pub fn import_on_network(
         climb_m,
         preview,
         preview_offroad,
+    })
+}
+
+/// Whether the polyline `line` (package metres) comes within
+/// [`BRIDGED_NEAR_M`] of one of `points`.
+fn passes(line: &[[f64; 2]], points: &[GpxPoint], proj: Projection) -> bool {
+    let near2 = BRIDGED_NEAR_M * BRIDGED_NEAR_M;
+    points.iter().any(|p| {
+        let q = proj.project(p.lat, p.lon);
+        line.windows(2).any(|w| seg_d2(q, w[0], w[1]) <= near2)
     })
 }
 
