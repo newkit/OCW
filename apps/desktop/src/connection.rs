@@ -860,7 +860,7 @@ fn built_edges(world: &mut World, gpx: Option<std::path::PathBuf>) -> Result<Str
 
 /// The nearest junctions (three or more roads) with an exit that leads
 /// only out of the built world (spec 4.7.5 E5: drawn dimmed in the fan),
-/// each with a start 90 m back on a road that arrives there and does not
+/// each with a start 110 m back on a road that arrives there and does not
 /// lead out itself – for the tests' pictures.
 fn junctions_leading_out(net: &Arc<RoadNetwork>, at: [f64; 2], n: usize) -> Vec<String> {
     let g = net.graph();
@@ -873,18 +873,16 @@ fn junctions_leading_out(net: &Arc<RoadNetwork>, at: [f64; 2], n: usize) -> Vec<
         }
         for &e in at_v {
             let edge = net.edge(e);
-            let forward = edge.to == v;
+            // `--start` rides forwards along the edge (`start_near`): only
+            // edges that arrive forwards, long enough to see the fan come.
             let geo = net.geometry(e);
             let len = geo.length();
-            let end = if forward { len } else { 0.0 };
-            let back = if forward {
-                (len - 1.0).max(0.0)
-            } else {
-                len.min(1.0)
-            };
-            let (a, b) = (geo.point_at(back), geo.point_at(end));
+            if edge.to != v || edge.from == v || len < 130.0 {
+                continue;
+            }
+            let (a, b) = (geo.point_at(len - 1.0), geo.point_at(len));
             let heading = [b[0] - a[0], b[2] - a[2]];
-            let exits = net.exits(v, Some((e, forward)), heading);
+            let exits = net.exits(v, Some((e, true)), heading);
             // An exit leading out ahead (not a sharp turn back), so the
             // fan shows it beside the others.
             let out_ahead = exits
@@ -894,12 +892,7 @@ fn junctions_leading_out(net: &Arc<RoadNetwork>, at: [f64; 2], n: usize) -> Vec<
             if let Some(angle) = out_ahead
                 && !exits.iter().all(|x| x.not_built)
             {
-                let s = if forward {
-                    (len - 90.0).max(0.0)
-                } else {
-                    len.min(90.0)
-                };
-                let start = geo.point_at(s);
+                let start = geo.point_at(len - 110.0);
                 let d = (q[0] - at[0]).hypot(q[1] - at[1]);
                 found.push((
                     d,
