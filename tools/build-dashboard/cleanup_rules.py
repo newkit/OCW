@@ -127,6 +127,8 @@ LIMITS = {
     "temp_h": (24.0, 3600, "browser profile of a web test in the temp directory: older than this many hours"),
     "tmp_hours": (12.0, 3600, "scratch folder in /tmp (tmp.* with only app-scratch entries, appimage_extracted_*, "
                           "ocw-lean-site-*), ours, not open by any process: older than this many hours"),
+    "warm_max_gb": (80.0, 1e9, "size cap of a warm checkout (merge, nightly, trace): its target/ is cleared when it is above "
+                               "this many GB and the checkout is not busy (warm checkouts are otherwise never cleaned)"),
     "low_free_gb": (15.0, 1e9, "low-disk mode: when the checkouts' disk has less free space than this many GB, also "
                                "delete the target/ of merged branches synced within recent_h, oldest first, "
                                "until this much is free (open branches stay)"),
@@ -317,6 +319,10 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
     if cls == "head":
         return keep("release / deploy checkout (never cleaned)")
     if cls == "warm":
+        tb = c.get("target_bytes")
+        if tb is not None and tb > lim["warm_max_gb"] and not c.get("busy"):
+            return dict(out, action="target", reason="warm checkout's target/ is %s, above the %s cap (OCW_GC_WARM_MAX_GB)" % (
+                gb(tb), gb(lim["warm_max_gb"])))
         return keep(WARM_WHY.get(c.get("suffix") or "", WARM_WHY["merge"]))
     if cls == "foreign":
         return keep("has a .git of its own: not a remote.sh checkout (never cleaned)")
@@ -525,6 +531,8 @@ def safe_op(op: str, base: str) -> bool:
     if kind not in KINDS or not all(_SAFE_NAME.match(x) and x not in (".", "..") for x in parts):
         return False
     cls, _ = classify(parts[0], base)
+    if kind == "target" and len(parts) == 1 and cls == "warm":
+        return not is_stray(name)  # the size cap (decide): the warm checkout's target/ only
     if kind in ("target", "checkout"):
         return len(parts) == 1 and cls in ("agent", "merge", "release", "other") and not is_stray(name)
     if kind == "stray":
@@ -667,7 +675,7 @@ while read -r k n; do
     relout) x="$HOME/$n"; case "$n" in ocw-release-[0-9]*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     *) echo "@@refused $k $n"; continue ;;
   esac
-  case "$k" in target|checkout) case "$n" in "$b"|"$b"-HEAD|"$b"-merge|"$b"-nightly|"$b"-trace|*/*) echo "@@refused $k $n"; continue ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
+  case "$k" in target|checkout) case "$n" in "$b"|"$b"-HEAD|*/*) echo "@@refused $k $n"; continue ;; "$b"-merge|"$b"-nightly|"$b"-trace) [ "$k" = target ] || { echo "@@refused $k $n"; continue; } ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
   case "$c" in "") ;; "$b"|"$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac
   if [ -z "$x" ] || [ ! -e "$x" ]; then echo "@@gone $k $n"; continue; fi
   case "$k" in target|checkout) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
