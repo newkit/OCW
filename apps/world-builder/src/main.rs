@@ -329,11 +329,16 @@ enum Cmd {
         /// With --block-km --contracts: `auto` (default) – a region none
         /// of whose blocks is in --contracts yet is solved whole and its
         /// contracts and block states written; one built before solves
-        /// only its dirty blocks against the contracts, the others keep
-        /// their stored heights (spec 4.7.5 E1); `local` – every block on
-        /// its own (E1 part 1, also with --only-blocks).
+        /// only its dirty blocks, block by block, the others keep their
+        /// stored heights (spec 4.7.5 E1); `local` – every block solved
+        /// block by block with its margin (also with --only-blocks).
         #[arg(long, value_name = "MODE", default_value = "auto", value_parser = ["auto", "local"], requires = "block_km")]
         block_mode: String,
+        /// With --block-km: the margin of a block's solve in the block by
+        /// block modes – the neighbours' roads this far around a block
+        /// are solved with it (m; spec 4.7.5 E1 Q3 (b)).
+        #[arg(long, value_name = "M", default_value_t = ocw_worldgen::road_blocks::MARGIN_M, requires = "block_km")]
+        block_margin: f64,
         /// A test hook: the reference heights of this OSM way's edges
         /// lifted by a bump of up to 0.5 m before the solve (a one-road
         /// change for measuring a rebuild; never in a real build); `0`:
@@ -361,6 +366,13 @@ enum Cmd {
         blocks: Vec<String>,
         #[arg(long, value_name = "FILE")]
         json: Option<PathBuf>,
+        /// The heights of both files along the road nearest --profile-at
+        /// (UTM E,N; default: where they differ most), 400 m each way, as
+        /// CSV (for a profile plot near a block line).
+        #[arg(long, value_name = "FILE")]
+        profile_csv: Option<PathBuf>,
+        #[arg(long, value_name = "E,N", requires = "profile_csv")]
+        profile_at: Option<String>,
     },
     /// World patches (spec §14 Phase 16 16C).
     Patch {
@@ -2490,10 +2502,11 @@ fn prepared_graph(
         }
     }
     stage("profiles", || add_profiles(&mut graph, dem, proj));
-    // The block-local roads (spec 4.7.5 E1): cut at the 8 km block lines
-    // before anything is placed on the roads.
+    // The block-local roads (spec 4.7.5 E1): the cut at the 8 km block
+    // lines planned here and made after the height solve, which sees the
+    // roads uncut (Q3 (b)).
     let local = if log && clean.is_some() && heights() == Heights::Solve {
-        road_blocks_cmd::cut(&mut graph, proj, &mut snaps)
+        road_blocks_cmd::plan(&mut graph, proj)
     } else {
         None
     };
@@ -2658,12 +2671,16 @@ fn prepared_graph(
                 ss::surface_solve(&mut graph, &inputs, &solve_options(proj))
             })
         };
-        check(ss::STAGE, &graph);
-        if let Some(l) = &local {
-            road_blocks_cmd::finish(l, &mut graph, &st);
-        }
         if log {
             print_solve(&st, &graph, proj);
+        }
+        // The solved roads cut at the block lines: part of the solve's
+        // output (the pieces take its heights).
+        if let Some(l) = &local {
+            road_blocks_cmd::finish(l, &mut graph, &st, &mut spans);
+        }
+        check(ss::STAGE, &graph);
+        if log {
             quality_cmd::heights_solved();
         }
         return (graph, stats, spans);
@@ -7126,6 +7143,7 @@ fn main() {
             only_blocks,
             block_report,
             block_mode,
+            block_margin,
             test_road_change,
         } => {
             if block_km.is_some() {
@@ -7135,6 +7153,7 @@ fn main() {
                     only: only_blocks,
                     report: block_report,
                     local: block_mode == "local",
+                    margin_m: block_margin,
                     test_change_way: test_road_change,
                 });
             }
@@ -7162,12 +7181,27 @@ fn main() {
             rebuilt_report,
             blocks,
             json,
+            profile_csv,
+            profile_at,
         } => road_blocks_cmd::compare(
             &reference,
             &local,
             rebuilt.as_deref().zip(rebuilt_report.as_deref()),
             &blocks,
             json.as_deref(),
+            profile_csv.as_deref().map(|f| {
+                let at = profile_at.as_deref().map(|t| {
+                    let v: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                    match v[..] {
+                        [e, n] => [e, n],
+                        _ => {
+                            eprintln!("--profile-at: {t:?} is no E,N");
+                            std::process::exit(2);
+                        }
+                    }
+                });
+                (f, at)
+            }),
         ),
         Cmd::Patch { command } => patch_cmd::run(command),
         Cmd::Recipe { command } => recipe_cmd::run(command),
