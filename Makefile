@@ -573,9 +573,9 @@ test-vr-wivrn: ## VR: WiVRn without a headset – scripts/vr-wivrn.sh's logic wi
 remote-gc: ## Build machines: dry run of the cleanup rules – stale checkouts' target/, old checkouts, leftovers, per class with reasons (GC=1 deletes; MACHINES="a b" limits; the janitor does it daily)
 	GC=$(GC) scripts/remote-gc.sh $(MACHINES)
 
-remote-gc-branch: ## Cleanup on merge: delete the target/ of BRANCH's checkout on every reachable build machine (DRY=1: only list)
-	@[ -n "$(BRANCH)" ] || { echo "usage: make remote-gc-branch BRANCH=<branch> [DRY=1]" >&2; exit 2; }
-	scripts/remote-gc.sh --branch $(BRANCH) $(if $(DRY),--dry-run) $(MACHINES)
+remote-gc-branch: ## Cleanup on merge: copy BRANCH's test-output/ to deb, then delete its whole checkout on every reachable build machine (dry run; GC=1 does it)
+	@[ -n "$(BRANCH)" ] || { echo "usage: make remote-gc-branch BRANCH=<branch> [GC=1]" >&2; exit 2; }
+	GC=$(GC) scripts/remote-gc.sh --branch $(BRANCH) $(MACHINES)
 
 janitor-plan: ## Dry run of the dashboard's disk janitor on every reachable machine: what the routine pass and each disk threshold would delete
 	python3 tools/build-dashboard/dashboard.py --janitor-plan --no-record

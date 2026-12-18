@@ -449,7 +449,11 @@ class SafetyTest(unittest.TestCase):
             r.windows_delete("B:\\src\\OCW", ["checkout|OCW-merge"])
 
     def test_branch_cleanup_refuses_main_and_head(self):
-        self.assertEqual(r.branch_item("OCW", "merge/hud")["op"], "target|OCW-merge-hud")
+        self.assertEqual(r.branch_item("OCW", "merge/hud")["op"], "branchco|OCW-merge-hud")
+        # the whole-checkout op is allowed for a branch checkout only
+        self.assertTrue(r.safe_op("branchco|OCW-merge-hud", "OCW"))
+        for bad in ("OCW", "OCW-HEAD", "OCW-merge", "OCW-nightly", "OCW-trace", "OCW-x/y", "OCW-x.ocw-gc.3", "other-x"):
+            self.assertFalse(r.safe_op("branchco|" + bad, "OCW"), bad)
         for b in ("HEAD", "merge", "x y", "a;b"):
             with self.assertRaises(ValueError):
                 r.branch_item("OCW", b)
@@ -465,6 +469,19 @@ class SafetyTest(unittest.TestCase):
 
 
 class SnippetTextTest(unittest.TestCase):
+    def test_windows_whole_checkout_snippet(self):
+        s = r.windows_delete("B:\\src\\OCW", ["branchco|OCW-fix-x"], False, 1800)
+        self.assertNotRegex(s, r"@[A-Z]+@")
+        self.assertIn("-lt 1800", s)
+        self.assertIn("-ge %d" % r.DATA_KEEP_KB, s)
+        self.assertIn("$k -eq 'branchco'", s)
+        for warm in ("-HEAD", "-merge", "-nightly", "-trace"):
+            self.assertIn("$n -eq ($leaf + '%s')" % warm, s)
+        with self.assertRaises(ValueError):
+            r.windows_delete("B:\\src\\OCW", ["branchco|OCW-merge"])
+        with self.assertRaises(ValueError):
+            r.windows_delete("B:\\src\\OCW", ["branchco|OCW"])
+
     def test_paths_are_quoted(self):
         self.assertIn('r="$HOME"\'/src/OCW\'', r.posix_inventory("~/src/OCW"))
         self.assertIn("r='/data/it'\\''s/OCW'", r.posix_delete("/data/it's/OCW"))
@@ -614,8 +631,161 @@ class PosixRunTest(unittest.TestCase):
         self.assertEqual({x["name"]: x["worlds"] for x in inv["relout"]},
                          {"ocw-release-0.2.1": False, "ocw-release-0.2.3": True})
 
-    def delete(self, ops, dry=False):
-        return r.parse_results(self.sh(r.posix_delete(str(self.repo), dry), r.ops_stdin(ops, "OCW")))
+    def delete(self, ops, dry=False, recent_s=3600):
+        return r.parse_results(self.sh(r.posix_delete(str(self.repo), dry, recent_s), r.ops_stdin(ops, "OCW")))
+
+    def branch_checkout(self, name, data=100, age=3 * H):
+        src = self.repo.parent
+        put(src / name / "crates" / "lib.rs", 2000)
+        put(src / name / "target" / "debug" / "x", 9000)
+        put(src / name / "test-output" / "2026-12-18" / "shot.jpg", 4000)
+        put(src / name / "data" / "pilot" / "w.pkg", data)
+        put(src / name / ".ocw-sync" / "synced.txt", 10, age=age)
+        t = time.time() - age
+        os.utime(src / name / ".ocw-sync", (t, t))
+        return src / name
+
+    def test_branch_checkout_goes_whole(self):
+        d = self.branch_checkout("OCW-worktree-agent-old")
+        res = self.delete(["branchco|OCW-worktree-agent-old"], dry=True)
+        e = res["branchco|OCW-worktree-agent-old"]
+        self.assertEqual(e["result"], "would")
+        self.assertGreater(e["test_output"], 0)
+        self.assertTrue(d.is_dir())
+        res = self.delete(["branchco|OCW-worktree-agent-old"])
+        self.assertEqual(res["branchco|OCW-worktree-agent-old"]["result"], "deleted")
+        self.assertFalse(d.exists())
+        self.assertEqual(self.delete(["branchco|OCW-worktree-agent-old"])["branchco|OCW-worktree-agent-old"]["result"], "gone")
+        self.assertEqual([p.name for p in self.repo.parent.iterdir() if p.name.startswith("OCW-worktree-agent-old")], [])
+
+    def test_branch_checkout_synced_within_the_hour_stays(self):
+        d = self.branch_checkout("OCW-worktree-agent-new", age=600)
+        res = self.delete(["branchco|OCW-worktree-agent-new"])
+        self.assertEqual(res["branchco|OCW-worktree-agent-new"]["result"], "recent")
+        self.assertTrue((d / "test-output" / "2026-12-18" / "shot.jpg").is_file())
+        # the limit is a parameter (OCW_GC_BRANCH_RECENT_H)
+        res = self.delete(["branchco|OCW-worktree-agent-new"], recent_s=60)
+        self.assertEqual(res["branchco|OCW-worktree-agent-new"]["result"], "deleted")
+
+    def test_branch_checkout_big_data_stays_in_place(self):
+        from unittest import mock
+        d = self.branch_checkout("OCW-fix-big", data=300 * 1024)
+        with mock.patch.object(r, "DATA_KEEP_KB", 200):  # "1 GB" in the test: 200 KB
+            res = self.delete(["branchco|OCW-fix-big"], dry=True)
+            self.assertGreaterEqual(res["branchco|OCW-fix-big"]["data"], 300 * 1024)
+            self.assertEqual(res["branchco|OCW-fix-big"]["result"], "would")
+            self.assertTrue((d / "crates").is_dir())
+            res = self.delete(["branchco|OCW-fix-big"])
+        self.assertEqual(res["branchco|OCW-fix-big"]["result"], "deleted")
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["data"])
+        self.assertEqual((d / "data" / "pilot" / "w.pkg").stat().st_size, 300 * 1024)
+        self.assertEqual([p.name for p in self.repo.parent.iterdir() if p.name.startswith("OCW-fix-big.ocw-gc.")], [])
+
+    def test_branch_checkout_small_data_goes_with_it(self):
+        from unittest import mock
+        d = self.branch_checkout("OCW-fix-small", data=100)
+        with mock.patch.object(r, "DATA_KEEP_KB", 200):
+            res = self.delete(["branchco|OCW-fix-small"])
+        self.assertEqual(res["branchco|OCW-fix-small"]["result"], "deleted")
+        self.assertFalse(d.exists())
+
+    def test_branch_checkout_refusals_in_the_snippet(self):
+        # even when the op list is not checked (stdin written by hand) the machine refuses
+        src = self.repo.parent
+        self.branch_checkout("OCW-nightly")
+        put(src / "OCW-ART" / "crates" / "lib.rs", 10, age=3 * H)
+        stdin = "".join("branchco %s\n" % n for n in ("OCW", "OCW-HEAD", "OCW-merge", "OCW-nightly", "OCW-ART", "x/y", "../OCW-x"))
+        res = r.parse_results(self.sh(r.posix_delete(str(self.repo), False, 3600), stdin))
+        self.assertEqual({k: v["result"] for k, v in res.items()}, {
+            "branchco|OCW": "refused", "branchco|OCW-HEAD": "refused", "branchco|OCW-merge": "refused",
+            "branchco|OCW-nightly": "refused", "branchco|OCW-ART": "refused", "branchco|x/y": "refused",
+            "branchco|../OCW-x": "refused"})
+        for n in ("OCW", "OCW-HEAD", "OCW-merge", "OCW-nightly", "OCW-ART"):
+            self.assertTrue((src / n).is_dir(), n)
+
+    def flow(self, delete, fetch_ok=True, collect_ok=True, name="OCW-fix-flow"):
+        """remote_gc.branch_cleanup against this scratch machine, with fake copy steps that log their order."""
+        import types
+        import remote_gc
+        calls = []
+        m = types.SimpleNamespace(name="fakebox", os="linux", repo_path=str(self.repo), roles=[])
+
+        def ssh(mm, script, timeout, stdin=None):
+            res = subprocess.run(["/bin/sh", "-c", script], input=stdin or "", capture_output=True, text=True,
+                                 env=self.env, timeout=120)
+            return res.stdout
+
+        def fetch(mm, n, dest, main_repo):
+            calls.append(("fetch", n, (self.repo.parent / n).is_dir()))
+            if fetch_ok:
+                (dest / "test-output").mkdir(parents=True)
+            return fetch_ok, "" if fetch_ok else "exit 23"
+
+        def collect(staged, main_repo):
+            calls.append(("collect", len(staged), (self.repo.parent / name).is_dir()))
+            return [(collect_ok, "collected")] + [(True, "art collector ran")]
+
+        logged = []
+        lines, freed, kept = remote_gc.branch_cleanup(
+            [m], ssh, delete, name.replace("OCW-", ""), r.limits({}), logged.append, self.repo, (),
+            fetch=fetch, collect=collect, stage_root=self.tmp)
+        return calls, lines, freed, kept, logged
+
+    def test_flow_dry_run_changes_nothing(self):
+        d = self.branch_checkout("OCW-fix-flow")
+        calls, lines, freed, kept, logged = self.flow(False)
+        self.assertEqual((calls, logged), ([], []))
+        self.assertTrue((d / "test-output").is_dir())
+        self.assertTrue(any("would delete" in l and "OCW-fix-flow (whole checkout)" in l for l in lines), lines)
+        self.assertTrue(any("would copy" in l for l in lines), lines)
+
+    def test_flow_copies_then_collects_then_deletes(self):
+        d = self.branch_checkout("OCW-fix-flow")
+        calls, lines, freed, kept, logged = self.flow(True)
+        # the checkout still existed when it was fetched and when the collectors ran
+        self.assertEqual(calls, [("fetch", "OCW-fix-flow", True), ("collect", 1, True)])
+        self.assertFalse(d.exists())
+        self.assertGreater(freed, 0)
+        self.assertEqual([x["action"] for x in logged], ["copy", "delete"])
+        self.assertTrue(any(l.strip().startswith("deleted") for l in lines), lines)
+
+    def test_flow_failed_copy_keeps_the_checkout(self):
+        d = self.branch_checkout("OCW-fix-flow")
+        calls, lines, freed, kept, logged = self.flow(True, fetch_ok=False)
+        self.assertTrue((d / "test-output" / "2026-12-18" / "shot.jpg").is_file())
+        self.assertEqual(freed, 0)
+        self.assertTrue(any("NOT deleted" in l for l in lines), lines)
+        self.assertNotIn("delete", [x["action"] for x in logged])
+
+    def test_flow_failed_collector_keeps_the_checkout(self):
+        d = self.branch_checkout("OCW-fix-flow")
+        calls, lines, freed, kept, logged = self.flow(True, collect_ok=False)
+        self.assertTrue((d / "test-output").is_dir())
+        self.assertTrue(any("NOT deleted" in l for l in lines), lines)
+
+    def test_flow_lists_a_big_data_dir_and_keeps_it(self):
+        from unittest import mock
+        d = self.branch_checkout("OCW-fix-flow", data=300 * 1024)
+        with mock.patch.object(r, "DATA_KEEP_KB", 200):
+            calls, lines, freed, kept, logged = self.flow(True)
+        self.assertEqual(sorted(p.name for p in d.iterdir()), ["data"])
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0][0].endswith("OCW-fix-flow/data on fakebox"), kept)
+        self.assertGreaterEqual(kept[0][1], 300 * 1024)
+
+    def test_flow_leaves_main_head_and_warm_checkouts(self):
+        src = self.repo.parent
+        self.branch_checkout("OCW-fix-flow")
+        before = sorted(p.name for p in src.iterdir())
+        self.flow(True)
+        self.assertEqual(sorted(p.name for p in src.iterdir()), [n for n in before if n != "OCW-fix-flow"])
+
+    def test_branch_checkout_busy_stays(self):
+        d = self.branch_checkout("OCW-fix-busy")
+        self.marker(os.getpid(), "OCW-fix-busy")
+        res = self.delete(["branchco|OCW-fix-busy"])
+        self.assertEqual(res["branchco|OCW-fix-busy"]["result"], "busy")
+        self.assertTrue((d / "test-output").is_dir())
 
     def test_scratch_inventory_and_delete(self):
         inv = self.inventory()

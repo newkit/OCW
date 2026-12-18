@@ -38,6 +38,15 @@ worktree uses the branch and it holds no file under `test-output/` or
 `data/` (output that may never have been fetched: such a checkout stays and
 the plan says so).
 
+Cleanup on merge (`remote-gc.sh --branch BRANCH`, op `branchco`): after the
+branch's `test-output/` was copied to the coordinator (and the art collector
+ran), the branch's WHOLE checkout directory goes – `OCW-<branch>` and
+`OCW-merge-<branch>` – on every reachable machine, except the main checkout,
+`<repo>-HEAD`, the warm checkouts, a busy checkout (live task marker) and one
+synced within `branch_recent_h` (1 h). `data/` goes with it only when it is
+under 1 GB; a larger `data/` stays in place (the rest of the checkout goes) and
+is listed. A checkout whose copy failed is not deleted.
+
 Low-disk mode (`low_free_gb`, default 15 GB): when the checkouts' disk has
 less free space than that, the target/ of every agent, merge and other
 checkout whose branch is merged into main (or gone) is deleted too, even
@@ -113,7 +122,7 @@ RELOUT_RE = re.compile(r"^ocw-release-(\d+)\.(\d+)\.(\d+)$")
 RELEASE_RE = re.compile(r"^release-(\d+)\.(\d+)\.(\d+)$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
 CLASSES = ("main", "head", "warm", "foreign", "agent", "merge", "release", "other")
-KINDS = ("target", "checkout", "stray", "temp", "relout", "scratch")
+KINDS = ("target", "checkout", "branchco", "stray", "temp", "relout", "scratch")
 
 # The thresholds, in one place: (default, unit in seconds, what it is).
 LIMITS = {
@@ -129,6 +138,8 @@ LIMITS = {
                           "ocw-lean-site-*), ours, not open by any process: older than this many hours"),
     "warm_max_gb": (80.0, 1e9, "size cap of a warm checkout (merge, nightly, trace): its target/ is cleared when it is above "
                                "this many GB and the checkout is not busy (warm checkouts are otherwise never cleaned)"),
+    "branch_recent_h": (1.0, 3600, "cleanup on merge (--branch): a branch checkout synced within this many hours is kept "
+                                   "(run it again later)"),
     "low_free_gb": (15.0, 1e9, "low-disk mode: when the checkouts' disk has less free space than this many GB, also "
                                "delete the target/ of merged branches synced within recent_h, oldest first, "
                                "until this much is free (open branches stay)"),
@@ -462,13 +473,14 @@ def _aged(kind, cls, name, path, e, now, limit, what, busy, busy_text="in use (r
 
 
 def branch_item(base: str, branch: str) -> dict:
-    """Cleanup on merge: the target/ of that branch's checkout, whatever
-    the rules say (the coordinator names the branch it merged or abandoned)."""
+    """Cleanup on merge: the whole checkout of that branch (after its
+    test-output/ was copied away; `data/` over 1 GB stays), whatever the
+    rules say (the coordinator names the branch it merged or abandoned)."""
     name = base + "-" + dir_suffix(branch)
     cls, _ = classify(name, base)
     if cls in (None, "main", "head", "warm") or not _SAFE_NAME.match(name):
         raise ValueError("refusing branch %r" % branch)
-    return {"kind": "target", "cls": cls, "name": name, "op": "target|" + name, "path": name + "/target",
+    return {"kind": "branchco", "cls": cls, "name": name, "op": "branchco|" + name, "path": name,
             "bytes": 0, "delete": True, "reason": "cleanup on merge (--branch %s)" % branch, "note": None}
 
 
@@ -533,7 +545,7 @@ def safe_op(op: str, base: str) -> bool:
     cls, _ = classify(parts[0], base)
     if kind == "target" and len(parts) == 1 and cls == "warm":
         return not is_stray(name)  # the size cap (decide): the warm checkout's target/ only
-    if kind in ("target", "checkout"):
+    if kind in ("target", "checkout", "branchco"):
         return len(parts) == 1 and cls in ("agent", "merge", "release", "other") and not is_stray(name)
     if kind == "stray":
         if len(parts) == 1:
@@ -645,7 +657,10 @@ echo @@end
 """.replace("@REPO@", _sh_path(repo_path))
 
 
-def posix_delete(repo_path: str, dry: bool = False) -> str:
+DATA_KEEP_KB = 1048576  # a branch checkout's data/ of this size (1 GB) or more stays when the checkout goes
+
+
+def posix_delete(repo_path: str, dry: bool = False, recent_s: int = 3600) -> str:
     """Deletes the ops read from stdin (lines "kind name", see ops_stdin):
     never the main checkout or <repo>-HEAD, never a checkout a live task
     marker names (checked right before each deletion), never a checkout with
@@ -657,6 +672,8 @@ def posix_delete(repo_path: str, dry: bool = False) -> str:
     return r"""
 export LC_ALL=C
 r=@REPO@; p=${r%/*}; b=${r##*/}; dry=@DRY@
+mt() { stat -c %Y "$@" 2>/dev/null || stat -f %m "$@" 2>/dev/null; }
+newest() { for f in "$@"; do [ -e "$f" ] && mt "$f"; done | sort -n | tail -n 1; }
 @BUSY@
 inuse() { if [ -d /proc/self ]; then
     [ -n "$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null)" ] && return 0
@@ -668,17 +685,17 @@ while read -r k n; do
   c=; g=; x=
   case "$k" in
     target) c=$n; x="$p/$n/target"; g="$p/$n/target.ocw-gc.$$" ;;
-    checkout) c=$n; x="$p/$n"; g="$p/$n.ocw-gc.$$" ;;
+    checkout|branchco) c=$n; x="$p/$n"; g="$p/$n.ocw-gc.$$" ;;
     stray) c=${n%%/*}; x="$p/$n"; case "$n" in *.ocw-gc.*|*.ocw-janitor.*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     temp) for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do [ -z "$x" ] && [ -d "$t/$n" ] && x="$t/$n"; done; case "$n" in ocw-chromium-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     scratch) for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do [ -z "$x" ] && [ -d "$t/$n" ] && x="$t/$n"; done; case "$n" in appimage_extracted_*|ocw-lean-site-*|tmp.?*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     relout) x="$HOME/$n"; case "$n" in ocw-release-[0-9]*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     *) echo "@@refused $k $n"; continue ;;
   esac
-  case "$k" in target|checkout) case "$n" in "$b"|"$b"-HEAD|*/*) echo "@@refused $k $n"; continue ;; "$b"-merge|"$b"-nightly|"$b"-trace) [ "$k" = target ] || { echo "@@refused $k $n"; continue; } ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
+  case "$k" in target|checkout|branchco) case "$n" in "$b"|"$b"-HEAD|*/*) echo "@@refused $k $n"; continue ;; "$b"-merge|"$b"-nightly|"$b"-trace) [ "$k" = target ] || { echo "@@refused $k $n"; continue; } ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
   case "$c" in "") ;; "$b"|"$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac
   if [ -z "$x" ] || [ ! -e "$x" ]; then echo "@@gone $k $n"; continue; fi
-  case "$k" in target|checkout) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
+  case "$k" in target|checkout|branchco) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
   if [ -n "$c" ] && busy "$c"; then echo "@@busy $k $n"; continue; fi
   if [ "$k" = temp ] && pgrep -f "$n" >/dev/null 2>&1; then echo "@@busy $k $n"; continue; fi
   if [ "$k" = scratch ]; then
@@ -689,7 +706,24 @@ while read -r k n; do
   fi
   if [ "$k" = checkout ] && [ -n "$(find "$x/test-output" "$x/data" -type f 2>/dev/null | head -n 1)" ]; then echo "@@kept $k $n"; continue; fi
   if [ "$k" = relout ] && ls "$x" 2>/dev/null | grep -qi "^world"; then echo "@@kept $k $n"; continue; fi
+  dk=0
+  if [ "$k" = branchco ]; then
+    sy=$(newest "$x/.ocw-sync" "$x/.ocw-sync/synced.txt" "$x/.ocw-last-run"); sy=${sy:-0}
+    if [ "$sy" -gt 0 ] && [ $(( $(date +%s) - sy )) -lt @RECENT@ ]; then echo "@@recent $k $n"; continue; fi
+    ot=$(du -sk "$x/test-output" 2>/dev/null | cut -f1); dk=$(du -sk "$x/data" 2>/dev/null | cut -f1); dk=${dk:-0}
+    echo "@@sizes $k $n ${ot:-0} $dk"
+  fi
   s=$(du -sk "$x" 2>/dev/null | cut -f1)
+  if [ "$k" = branchco ] && [ "$dk" -ge @DATAKEEP@ ]; then  # a big data/ stays in place, the rest goes
+    if [ "$dry" = 1 ]; then echo "@@would $k $n $(( ${s:-0} - dk ))"; continue; fi
+    if mv "$x" "$g" 2>/dev/null; then
+      if mkdir "$x" && mv "$g/data" "$x/data"; then
+        rm -rf "$g" 2>/dev/null
+        if [ -e "$g" ]; then echo "@@failed $k $n"; else echo "@@deleted $k $n $(( ${s:-0} - dk ))"; fi
+      else [ -e "$x" ] || mv "$g" "$x"; echo "@@failed $k $n"; fi
+    else echo "@@failed $k $n"; fi
+    continue
+  fi
   if [ "$dry" = 1 ]; then echo "@@would $k $n ${s:-0}"; continue; fi
   if [ -n "$g" ] && mv "$x" "$g" 2>/dev/null; then x=$g; fi  # rename failed (full disk): delete in place
   rm -rf "$x" 2>/dev/null
@@ -697,6 +731,7 @@ while read -r k n; do
 done
 echo @@end
 """.replace("@REPO@", _sh_path(repo_path)).replace("@DRY@", "1" if dry else "0").replace("@BUSY@", POSIX_BUSY) \
+        .replace("@RECENT@", str(int(recent_s))).replace("@DATAKEEP@", str(DATA_KEEP_KB)) \
         .replace("@ALLOWED@", "|".join(SCRATCH_ALLOWED))
 
 
@@ -758,7 +793,7 @@ $o | ConvertTo-Json -Depth 6 -Compress
 """.replace("@REPO@", _psq(repo_path)).replace("@FUNCS@", WINDOWS_FUNCS).replace("@BUSY@", WINDOWS_BUSY)
 
 
-def windows_delete(repo_path: str, ops: list, dry: bool = False) -> str:
+def windows_delete(repo_path: str, ops: list, dry: bool = False, recent_s: int = 3600) -> str:
     """The PowerShell twin of posix_delete (the ops are part of the script:
     it is sent encoded, so no process list shows them)."""
     base = re.split(r"[\\/]", repo_path.rstrip("\\/"))[-1]
@@ -776,21 +811,36 @@ foreach ($op in @(@OPS@)) {
   $c = $null; $g = $null; $x = $null; $tag = $k + ' ' + $n
   if ($n -match '^[\\/]|\.\.|/.*/|\\') { '@@refused ' + $tag; continue }
   if ($k -eq 'target') { $c = $n; $x = Join-Path (Join-Path $parent $n) 'target'; $g = 'target.ocw-gc.' + $PID }
-  elseif ($k -eq 'checkout') { $c = $n; $x = Join-Path $parent $n; $g = $n + '.ocw-gc.' + $PID }
+  elseif ($k -eq 'checkout' -or $k -eq 'branchco') { $c = $n; $x = Join-Path $parent $n; $g = $n + '.ocw-gc.' + $PID }
   elseif ($k -eq 'stray' -and $n -match '\.ocw-(gc|janitor)\.') { $c = ($n -split '/')[0]; $x = Join-Path $parent ($n -replace '/', '\') }
   elseif ($k -eq 'temp' -and $n -like 'ocw-chromium-*') { $x = Join-Path $env:TEMP $n }
   elseif ($k -eq 'relout' -and $n -match '^ocw-release-[0-9]') { $x = Join-Path $env:USERPROFILE $n }
   else { '@@refused ' + $tag; continue }
-  if (($k -eq 'target' -or $k -eq 'checkout') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -eq ($leaf + '-nightly') -or $n -eq ($leaf + '-trace') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
+  if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -eq ($leaf + '-nightly') -or $n -eq ($leaf + '-trace') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
   if ($c -and $c -ne $leaf -and -not $c.StartsWith($leaf + '-')) { '@@refused ' + $tag; continue }
   if (-not (Test-Path -LiteralPath $x)) { '@@gone ' + $tag; continue }
-  if (($k -eq 'target' -or $k -eq 'checkout') -and (Test-Path -LiteralPath (Join-Path (Join-Path $parent $n) '.git'))) { '@@refused ' + $tag; continue }
+  if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and (Test-Path -LiteralPath (Join-Path (Join-Path $parent $n) '.git'))) { '@@refused ' + $tag; continue }
   if ($c -and ($busy -contains $c)) { '@@busy ' + $tag; continue }
   if ($k -eq 'checkout') {
     $has = $false; foreach ($s in 'test-output', 'data') { if (Get-ChildItem -LiteralPath (Join-Path $x $s) -Recurse -File -Force | Select-Object -First 1) { $has = $true } }
     if ($has) { '@@kept ' + $tag; continue } }
   if ($k -eq 'relout' -and @(Get-ChildItem -LiteralPath $x -Force | Where-Object { $_.Name -like 'world*' }).Count) { '@@kept ' + $tag; continue }
+  $dk = [int64]0
+  if ($k -eq 'branchco') {
+    $sy = Mt @((Join-Path $x '.ocw-sync'), (Join-Path $x '.ocw-sync\manifest.tsv'), (Join-Path $x '.ocw-last-run'))
+    if ($sy -gt 0 -and ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $sy) -lt @RECENT@) { '@@recent ' + $tag; continue }
+    $ot = [int64]((Sz (Join-Path $x 'test-output')) / 1024); $dk = [int64]((Sz (Join-Path $x 'data')) / 1024)
+    '@@sizes ' + $tag + ' ' + $ot + ' ' + $dk }
   $kb = [int64]((Sz $x) / 1024)
+  if ($k -eq 'branchco' -and $dk -ge @DATAKEEP@) {  # a big data/ stays in place, the rest goes
+    if ($dry) { '@@would ' + $tag + ' ' + ($kb - $dk); continue }
+    $y = Join-Path (Split-Path $x) $g; Rename-Item -LiteralPath $x -NewName $g
+    if ((Test-Path -LiteralPath $y) -and -not (Test-Path -LiteralPath $x)) {
+      [void](New-Item -ItemType Directory -Path $x); Move-Item -LiteralPath (Join-Path $y 'data') -Destination (Join-Path $x 'data')
+      OcwRemove $y
+      if (Test-Path -LiteralPath $y) { '@@failed ' + $tag } else { '@@deleted ' + $tag + ' ' + ($kb - $dk) }
+    } else { '@@failed ' + $tag }
+    continue }
   if ($dry) { '@@would ' + $tag + ' ' + $kb; continue }
   if ($g) { $y = Join-Path (Split-Path $x) $g; Rename-Item -LiteralPath $x -NewName $g; if (Test-Path -LiteralPath $y) { $x = $y } }  # rename failed (full disk): delete in place
   OcwRemove $x
@@ -799,6 +849,7 @@ foreach ($op in @(@OPS@)) {
 '@@end'
 """.replace("@REPO@", _psq(repo_path)).replace("@DRY@", "$true" if dry else "$false") \
         .replace("@FUNCS@", WINDOWS_FUNCS).replace("@RM@", WINDOWS_RM).replace("@BUSY@", WINDOWS_BUSY) \
+        .replace("@RECENT@", str(int(recent_s))).replace("@DATAKEEP@", str(DATA_KEEP_KB)) \
         .replace("@OPS@", ", ".join(_psq(op) for op in ops))
 
 
@@ -934,13 +985,21 @@ def parse_windows_inventory(text: str, base: str) -> dict:
 
 
 def parse_results(text: str) -> dict:
-    """op ("kind|name") -> {"result", "bytes"} from the delete snippets' lines."""
+    """op ("kind|name") -> {"result", "bytes"} from the delete snippets' lines;
+    a whole-checkout op also gets "test_output" and "data" (bytes, from its
+    "@@sizes" line)."""
     out = {}
     for l in text.splitlines():
-        m = re.match(r"@@(deleted|would|busy|gone|kept|refused|failed)\s+(\w+)\s+(\S+)(?:\s+(\d+))?\s*$", l.strip())
+        l = l.strip()
+        m = re.match(r"@@(deleted|would|busy|gone|kept|refused|failed|recent)\s+(\w+)\s+(\S+)(?:\s+(\d+))?\s*$", l)
         if m:
-            out["%s|%s" % (m.group(2), m.group(3))] = {
-                "result": m.group(1), "bytes": int(m.group(4)) * 1024 if m.group(4) else None}
+            out.setdefault("%s|%s" % (m.group(2), m.group(3)), {}).update(
+                result=m.group(1), bytes=int(m.group(4)) * 1024 if m.group(4) else None)
+            continue
+        m = re.match(r"@@sizes\s+(\w+)\s+(\S+)\s+(\d+)\s+(\d+)\s*$", l)
+        if m:
+            out.setdefault("%s|%s" % (m.group(1), m.group(2)), {}).update(
+                test_output=int(m.group(3)) * 1024, data=int(m.group(4)) * 1024)
     return out
 
 
