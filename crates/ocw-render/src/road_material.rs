@@ -458,6 +458,32 @@ mod tests {
         );
     }
 
+    /// The shader keeps the junction surfaces' wear fade (spec 4.6
+    /// *Wear on junction surfaces*): it decodes it as the mesh encodes it
+    /// and applies it to the grass between the ruts, the ruts and the tyre
+    /// tracks; the dead ends' fade still reads only the positive fraction.
+    #[test]
+    fn the_shader_fades_the_wear_as_the_mesh_encodes_it() {
+        use crate::road_mesh::{Kind, WEAR_FADE_CODE, code_b, decode_b, decode_wear};
+        let wgsl = include_str!("road.wesl");
+        assert!(wgsl.contains(&format!(
+            "let wear = 1.0 - clamp((round(in.uv_b.x) - in.uv_b.x) / {WEAR_FADE_CODE:.1}, 0.0, 1.0);"
+        )));
+        for applied in [
+            "tr = tracks(u, half, lines & 7u, (lines >> 3u) & 7u) * wear;",
+            "let g = exp(-d * d) * wear;",
+            "let g = (1.0 - smoothstep(0.22, 0.42, abs(u + wobble))) * wear;",
+        ] {
+            assert!(wgsl.contains(applied), "{applied}");
+        }
+        // The code survives the fade; no dead-end fade comes with it.
+        let x = code_b(2, Kind::Surface, 16 | 3 << 5) - WEAR_FADE_CODE * 0.75;
+        assert_eq!(decode_b(x), (2, 0, 16 | 3 << 5));
+        assert!((decode_wear(x) - 0.25).abs() < 2e-3);
+        assert_eq!(crate::road_ends::decode_fade(x), 0.0);
+        assert_eq!(decode_wear(code_b(2, Kind::Surface, 16)), 1.0);
+    }
+
     #[test]
     fn damage_tables_follow_the_grades_and_the_preset() {
         use crate::quality::{QualityLevel, QualityPreset};

@@ -997,3 +997,96 @@ fn a_path_going_on_from_a_bridge_is_drawn() {
         );
     }
 }
+
+/// The rider's view of the forest-track bug (Black Forest north,
+/// Klammrainweg, 2026-12-18; spec 4.6 *Wear on junction surfaces*): on
+/// the drawn junction surface, along the centre line of the track that
+/// curves away at a fork, the across coordinate the shader draws the grass
+/// band from stays the distance from that centre line (within 8 cm, the
+/// triangles' chords) wherever the mesh keeps the wear, and the wear is
+/// gone at the vertex where the tracks come together.
+#[test]
+fn the_grass_band_stays_on_a_curving_track_across_the_junction_surface() {
+    let (g, ei) = fixtures::curving_fork();
+    let parts = parts(&g);
+    let (_, m) = parts
+        .iter()
+        .find(|(o, _)| matches!(o, Owner::Patch(0)))
+        .expect("a junction surface at the fork");
+    let m = &m.roads;
+    let pj = PackageJunctions::of_graph(&g, SIZE);
+    let mouth = pj
+        .set
+        .patch(&g, 0)
+        .unwrap()
+        .arms
+        .iter()
+        .find(|a| a.edge == ei)
+        .unwrap()
+        .mouth_m;
+    // The carriageway's triangles with each corner's (x, z), across and
+    // wear.
+    let tris: Vec<[(Vec2, f32, f32); 3]> = m
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|t| decode_b(m.uvs_b[t[0] as usize][0]).1 == Kind::Surface as u8)
+        .map(|t| {
+            t.map(|i| {
+                let i = i as usize;
+                (
+                    Vec3::from(m.positions[i]).xz(),
+                    m.uvs[i][0],
+                    crate::road_mesh::decode_wear(m.uvs_b[i][0]),
+                )
+            })
+        })
+        .collect();
+    let at = |q: Vec2| {
+        tris.iter().find_map(|t| {
+            let (a, b, c) = (t[0].0, t[1].0, t[2].0);
+            let d = (b - a).perp_dot(c - a);
+            let w1 = (q - a).perp_dot(c - a) / d;
+            let w2 = (b - a).perp_dot(q - a) / d;
+            let w0 = 1.0 - w1 - w2;
+            (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4).then(|| {
+                (
+                    w0 * t[0].1 + w1 * t[1].1 + w2 * t[2].1,
+                    w0 * t[0].2 + w1 * t[1].2 + w2 * t[2].2,
+                )
+            })
+        })
+    };
+    let pts = &g.edges[ei].points;
+    let (mut s, mut checked, mut worst) = (0.0f64, 0, 0.0f32);
+    for w in pts.windows(2) {
+        let (a, b) = (
+            Vec2::new(w[0][0] as f32, w[0][1] as f32),
+            Vec2::new(w[1][0] as f32, w[1][1] as f32),
+        );
+        for k in 0..4 {
+            let q = a + (b - a) * (k as f32 / 4.0);
+            let d = s + f64::from((b - a).length() * k as f32 / 4.0);
+            if d > mouth - 0.05 {
+                continue;
+            }
+            let Some((u, wear)) = at(q) else {
+                continue;
+            };
+            if wear >= 0.5 {
+                worst = worst.max(u.abs());
+                checked += 1;
+            }
+        }
+        s += f64::from((b - a).length());
+    }
+    println!("{checked} points on the curving track's centre line: across up to {worst:.3} m");
+    assert!(checked >= 20, "{checked} points with wear");
+    assert!(
+        worst < 0.08,
+        "the grass band leaves the centre line by {worst} m"
+    );
+    let (_, wear) = at(Vec2::new(0.01, 0.0)).expect("the vertex on the surface");
+    assert!(wear < 0.05, "wear at the vertex {wear}");
+}

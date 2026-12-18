@@ -9,7 +9,10 @@
 // 4 * half; colour = far colour (rgb) and the road's half width over
 // ROAD_HALF_SCALE (alpha; packed in 16 bits, spec 14 Phase 10, 10G);
 // the fraction of uv_b.x is an unpaved road's fade before a dead end
-// (crate::road_ends, 0 - 0.4).
+// (crate::road_ends, 0 - 0.4); a negative fraction (0 - -0.4) fades the
+// wear on a junction surface where roads come together (grass, ruts, tyre
+// tracks; crate::road_mesh::WEAR_FADE_CODE, spec 4.6 *Wear on junction
+// surfaces*).
 //
 // The markings are coverage integrated over each pixel's footprint in road
 // metres (box filter, Rust twins in ocw_world::road_dress): crisp near, the
@@ -880,8 +883,10 @@ fn fragment(
     let fpx = max(du, dv);
     // The wheel tracks (wear, loose stones, puddles), once.
     var tr = 0.0;
+    // The wear kept on a junction surface (1 elsewhere).
+    let wear = 1.0 - clamp((round(in.uv_b.x) - in.uv_b.x) / 0.4, 0.0, 1.0);
     if kind == 0u {
-        tr = tracks(u, half, lines & 7u, (lines >> 3u) & 7u);
+        tr = tracks(u, half, lines & 7u, (lines >> 3u) & 7u) * wear;
     }
     if kind == 0u && layer <= 1u && look.line_colour.w > 0.0 {
         let ts = select(0.1, rep.w, grade > 0u);
@@ -923,7 +928,7 @@ fn fragment(
     // loose material lighter between them.
     if damaged && (layer == 2u || layer == 4u) {
         let d = (abs(u) - 0.8) / 0.28;
-        let g = exp(-d * d);
+        let g = exp(-d * d) * wear;
         albedo = albedo * (1.0 - 0.18 * loose.y * g) * (1.0 + 0.08 * loose.y * (1.0 - g));
         let tilt = loose.y * 0.6 * (2.0 * d * g) * sign(u);
         N = normalize(N + T * tilt);
@@ -931,11 +936,11 @@ fn fragment(
     // Tracks: grass between the wheel ruts.
     if kind == 0u && ((extra >> 4u) & 1u) == 1u {
         let wobble = 0.12 * (vnoise(vec2<f32>(v * 0.4, 3.0)) - 0.5);
-        let g = 1.0 - smoothstep(0.22, 0.42, abs(u + wobble));
+        let g = (1.0 - smoothstep(0.22, 0.42, abs(u + wobble))) * wear;
         let grass = vec3<f32>(0.10, 0.16, 0.05) * (0.7 + 0.6 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 2.3));
         albedo = mix(albedo, grass, g * 0.85);
         let r = (abs(u) - 0.8) / 0.25;
-        albedo = albedo * (1.0 - 0.15 * exp(-r * r));
+        albedo = albedo * (1.0 - 0.15 * exp(-r * r) * wear);
     }
     if kind == 3u || kind == 4u {
         // Kerb stones and pavers: the photographed textures are warm; the
