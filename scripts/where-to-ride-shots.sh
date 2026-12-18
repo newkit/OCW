@@ -82,10 +82,10 @@ shot where-featured 14 bea "${base[@]}" --cmd "menu places-featured" --at "12=pl
 shot where-recent 12 cy "${base[@]}" --cmd "set world.recent_places $RECENT" --at "3=menu places-recent"
 # Ride from a featured place: the streamed Black Forest north opened at the
 # road nearest Baden-Baden, then About this place there.
-shot about-baden-baden 45 dee "${base[@]}" --at "3=place.go Baden-Baden 48.7606 8.2398" \
-  --at "38=menu place-info" --at "42=place.list"
-shot recent-after-ride 40 ada "${base[@]}" --at "3=place.go Baden-Baden 48.7606 8.2398" \
-  --at "36=menu places-recent"
+shot about-baden-baden 50 dee "${base[@]}" --cmd "menu worlds" --at "10=place.go Baden-Baden 48.7606 8.2398" \
+  --at "43=menu place-info" --at "47=place.list"
+shot recent-after-ride 45 ada "${base[@]}" --cmd "menu worlds" --at "10=place.go Baden-Baden 48.7606 8.2398" \
+  --at "41=menu places-recent"
 # The HUD's clock in the rider's zone: made-up positions on both sides of the
 # Portuguese border (Badajoz, Spain; Elvas, Portugal).
 shot hud-zone-spain 12 bea "${base[@]}" --cmd "hud on" --at "4=sky.at 38.878 -6.970"

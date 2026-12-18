@@ -173,13 +173,14 @@ fn list_text(world: &World) -> String {
     }
 }
 
-/// The Change world page asks for the list when it opens and none is
-/// there (a failed fetch waits for the retry row).
+/// Where to ride and its place pages (spec 4.7.5 E6) ask for the list
+/// when they open and none is there (a failed fetch waits for the retry
+/// row): a featured or recent place is located in it.
 fn start_on_page(world: &mut World) {
-    let shown = world
-        .get_resource::<MenuState>()
-        .and_then(|m| m.menu.page())
-        == Some(MenuPage::Sub(Page::Worlds));
+    let shown = matches!(
+        world.get_resource::<MenuState>().and_then(|m| m.menu.page()),
+        Some(MenuPage::Sub(p)) if p == Page::Worlds || p.is_place_page()
+    );
     if !shown || !world.contains_resource::<WorldListSource>() {
         return;
     }

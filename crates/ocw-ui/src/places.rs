@@ -444,6 +444,46 @@ mod tests {
         app.world().resource::<ConsoleState>().log().join("\n")
     }
 
+    /// Regression (pictures of 2026-12-18): Featured places opened
+    /// straight (not through Where to ride) listed every place "world
+    /// list not loaded" and `place.go` refused – the list was asked only
+    /// on Where to ride. Every place page asks for it now.
+    #[test]
+    fn the_place_pages_ask_for_the_world_list() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, ocw_render::console::ConsoleCorePlugin))
+            .add_message::<KeyboardInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::settings::UserSettings>()
+            .init_resource::<crate::menu::MenuState>()
+            .insert_resource(WorldListSource {
+                url: "https://h.invalid/worlds/catalogue.json".into(),
+                fetch: Arc::new(move |_, _| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }),
+                open: |_, spec, at| Ok(format!("opened {spec} {at:?}")),
+            })
+            .add_plugins(crate::world_list::WorldListPlugin);
+        app.update();
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "no menu, no fetch");
+        {
+            let mut m = app.world_mut().resource_mut::<crate::menu::MenuState>();
+            m.menu.apply(ocw_client::menu::model::Action::Open);
+            m.menu.apply(ocw_client::menu::model::Action::OpenSub(
+                Page::PlacesFeatured,
+            ));
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<crate::menu::MenuState>().menu.page(),
+            Some(MenuPage::Sub(Page::PlacesFeatured))
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "Featured places asks");
+    }
+
     /// Spec 4.7.5 E6 at the app layer: a featured place's row rides from
     /// there – `place.go` locates it in the listed world, remembers it as
     /// recent and opens the world at its metres (`world.open … --start`);
