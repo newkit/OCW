@@ -531,3 +531,25 @@ fn the_built_world_ends_where_its_roads_end_on_the_margin() {
     // The road and the last metres off it, to the last point near it.
     assert!((imp.length_m() - 3040.0).abs() < 30.0, "{}", imp.length_m());
 }
+
+/// Spec 4.7.5 E5: a track that starts and ends outside the built world
+/// and has no gap is reported in one line (the menu page's room).
+#[test]
+fn a_track_built_only_in_its_middle_is_reported_in_one_line() {
+    let cut = CoverageCut {
+        start_cut_m: 12_400.0,
+        end_cut_m: 58_900.0,
+        enters_at_m: 12_400.0,
+        leaves_at_m: 241_000.0,
+        enters_near: "Madeupberg".into(),
+        leaves_near: "Fictown".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        cut.lines(),
+        vec![
+            "built from 12 km near Madeupberg to 241 km near Fictown; the first 12 km and the last 59 km are not built yet"
+                .to_string()
+        ]
+    );
+}

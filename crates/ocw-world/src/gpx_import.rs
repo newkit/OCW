@@ -289,6 +289,21 @@ impl CoverageCut {
     /// the last 23 km are not built yet").
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
+        let ends_at_gap = self.gaps.last().is_some_and(|g| !g.bridged);
+        // Both ends outside and nothing between: one line (the menu's
+        // page has room for about two).
+        if self.start_cut_m > 0.0 && self.end_cut_m > 0.0 && self.gaps.is_empty() {
+            out.push(format!(
+                "built from {} near {} to {} near {}; the first {} and the last {} are not built yet",
+                km(self.start_cut_m),
+                self.enters_near,
+                km(self.leaves_at_m),
+                self.leaves_near,
+                km(self.start_cut_m),
+                km(self.end_cut_m)
+            ));
+            return out;
+        }
         if self.start_cut_m > 0.0 {
             out.push(format!(
                 "enters the built world after {} near {}; the first {} are not built yet",
@@ -320,7 +335,6 @@ impl CoverageCut {
                 )
             });
         }
-        let ends_at_gap = self.gaps.last().is_some_and(|g| !g.bridged);
         if self.end_cut_m > 0.0 && !ends_at_gap {
             out.push(format!(
                 "leaves the built world after {} near {}; the last {} are not built yet",

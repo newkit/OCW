@@ -578,8 +578,7 @@ mod tests {
             off_road_parts: 12,
             off_road_m: 38_400.0,
             cut: vec![
-                "enters the built world after 12.4 km near Madeupberg; the first 12.4 km are not built yet".into(),
-                "leaves the built world after 241.0 km near Fictown-am-See; the last 58.9 km are not built yet"
+                "built from 12 km near Madeupberg to 241 km near Fictown-am-See; the first 12 km and the last 59 km are not built yet"
                     .into(),
             ],
             trimmed: Some("trimmed near home: 0.5 km at the start, 0.5 km at the end".into()),
