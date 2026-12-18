@@ -214,14 +214,25 @@ def parts(members: dict) -> dict:
     }
 
 
-def script(steps: list) -> str:
+SWEEP = "scripts/sweep_target.py"
+
+
+def script(steps: list, sweep: bool = False) -> str:
     """One POSIX shell command (bash on Linux, zsh on the Mac) running the
     steps in order, each in a subshell (so `exit` ends only the step),
-    printing "@@step PART/NAME RC SECONDS" after each; exit 1 if one failed."""
+    printing "@@step PART/NAME RC SECONDS" after each; exit 1 if one failed.
+    sweep (a warm checkout, spec 11.2 *Warm checkouts stay small*): a stamp
+    before the first step, and after the last one (all parts of this
+    machine are done, a failed step too) the artifacts of target/ that none
+    of the steps touched are deleted; the sweep never changes the exit code."""
     out = ["ocw_rc=0"]
+    if sweep:
+        out.append("{ command -v python3 >/dev/null 2>&1 && python3 %s stamp target; } || true" % SWEEP)
     for name, cmd in steps:
         out.append("ocw_s=$(date +%%s); ( %s ); ocw_x=$?; echo \"@@step %s $ocw_x $(($(date +%%s) - ocw_s))\"; "
                    "[ $ocw_x = 0 ] || ocw_rc=1" % (cmd, name))
+    if sweep:
+        out.append("{ command -v python3 >/dev/null 2>&1 && python3 %s sweep target; } || true" % SWEEP)
     out.append("exit $ocw_rc")
     return "; ".join(out)
 
@@ -499,7 +510,7 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
     log = logdir / ("%s-%s.log" % (tag, machine))
     t0 = time.time()
     with open(log, "w") as f:
-        rc = subprocess.run([str(ROOT / "scripts" / "remote.sh"), machine, "run", script(steps)],
+        rc = subprocess.run([str(ROOT / "scripts" / "remote.sh"), machine, "run", script(steps, sweep=bool(merge or checkout))],
                             cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
     secs = round(time.time() - t0)
     text = log.read_text(errors="replace")

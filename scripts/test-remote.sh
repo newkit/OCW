@@ -80,7 +80,7 @@ else
   cat "$ocw_d/gc.log"; echo "FAIL gc: cleanup rules"; fail=1
 fi
 rm -f "$ocw_d/gc.log"
-check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 9 "gc: --help lists the thresholds"
+check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 13 "gc: --help lists the thresholds"
 
 # remote.sh's tree copy (v2.63): the snapshot taken at invocation, the
 # content-based rsync without source mtimes, the slot/sync handshake and the
@@ -602,6 +602,12 @@ EOF
   check "$(C OCW_REMOTE_MERGE=1 scripts/remote.sh win checkout)" 'D:\src\OCW-merge' "checkout: on Windows too"
   check "$(C OCW_REMOTE_MERGE=1 OCW_REMOTE_CHECKOUT=x scripts/remote.sh lin checkout)" /home/b/src/OCW-x "checkout: OCW_REMOTE_CHECKOUT wins over the merge default"
   check "$(C OCW_REMOTE_MERGE=1 OCW_REMOTE_DIR=/d/e scripts/remote.sh lin checkout)" /d/e "checkout: OCW_REMOTE_DIR wins"
+  # No incremental compilation in the fixed checkouts (spec 11.2 *Warm checkouts stay small*).
+  check "$(C OCW_REMOTE_MERGE=1 scripts/remote.sh lin incremental)" "off (CARGO_INCREMENTAL=0)" "incremental: a merge run builds without it"
+  check "$(C OCW_REMOTE_CHECKOUT=nightly scripts/remote.sh lin incremental)" "off (CARGO_INCREMENTAL=0)" "incremental: the nightly checkout too"
+  check "$(C OCW_REMOTE_CHECKOUT=trace scripts/remote.sh lin incremental)" "off (CARGO_INCREMENTAL=0)" "incremental: the trace checkout too"
+  check "$(C OCW_REMOTE_CHECKOUT=x scripts/remote.sh lin incremental)" default "incremental: another checkout keeps it"
+  check "$(C scripts/remote.sh lin incremental)" default "incremental: the default run keeps it"
   for bad in HEAD a/b '..' 'x y'; do
     out=$(C OCW_REMOTE_CHECKOUT="$bad" scripts/remote.sh lin checkout 2>&1) && rc=0 || rc=$?
     check "$rc" 2 "checkout: '$bad' is refused"

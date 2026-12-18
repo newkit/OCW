@@ -341,7 +341,7 @@ def inventory(ssh, m) -> dict:
     return rules.parse_posix_inventory(ssh(m, rules.posix_inventory(m.repo_path), 1800), base)
 
 
-def run_ops(ssh, m, ops: list, dry: bool = False) -> dict:
+def run_ops(ssh, m, ops: list, dry: bool = False, recent_s: int = 3600) -> dict:
     """Deletes (or with `dry` only measures) the ops on machine `m`:
     op -> {"result", "bytes"}; an op without an answer counts as failed.
     Never on a deploy server (raises deploy_servers.NotForDeployServers)."""
@@ -353,10 +353,11 @@ def run_ops(ssh, m, ops: list, dry: bool = False) -> dict:
     if m.os == "windows":
         res = {}
         for i in range(0, len(ops), 40):  # an encoded command line has a length limit
-            res.update(rules.parse_results(ssh(m, rules.windows_delete(m.repo_path, ops[i:i + 40], dry), 3600)))
+            res.update(rules.parse_results(ssh(m, rules.windows_delete(m.repo_path, ops[i:i + 40], dry, recent_s), 3600)))
     else:
-        res = rules.parse_results(ssh(m, rules.posix_delete(m.repo_path, dry), 3600, stdin=rules.ops_stdin(ops, base)))
-    return {op: res.get(op, {"result": "failed", "bytes": None}) for op in ops}
+        res = rules.parse_results(ssh(m, rules.posix_delete(m.repo_path, dry, recent_s), 3600, stdin=rules.ops_stdin(ops, base)))
+    return {op: (res[op] if "result" in res.get(op, {}) else dict(res.get(op, {}), result="failed", bytes=None))
+            for op in ops}
 
 
 # --------------------------------------------------------------------------

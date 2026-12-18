@@ -361,6 +361,15 @@ def remote_command(filterset: str) -> str:
             "exit $ocw_t" % (RUNNER, filterset))
 
 
+def swept(cmd: str) -> str:
+    """The command between a stamp and a sweep of target/ (scripts/sweep_target.py,
+    spec 11.2 *Warm checkouts stay small*): artifacts the run did not touch
+    go; the command's exit code stays."""
+    sw = "scripts/sweep_target.py"
+    return ("{ command -v python3 >/dev/null 2>&1 && python3 %s stamp target; } || true; ( %s ); ocw_rc=$?; "
+            "{ command -v python3 >/dev/null 2>&1 && python3 %s sweep target; } || true; exit $ocw_rc" % (sw, cmd, sw))
+
+
 def parse_output(text: str):
     """(summary or None, tests exit or None) from the run's output."""
     summary, rc = None, None
@@ -448,7 +457,7 @@ def main(argv=None) -> int:
     fps = cf.Fingerprints(snap)
     machine = a.machine or subprocess.run([str(ROOT / "scripts" / "pick-machine.sh"), "--long"], capture_output=True,
                                           text=True).stdout.strip() or "marge"
-    cmd = remote_command(exclude_always(snap.cfg["always"]))
+    cmd = swept(remote_command(exclude_always(snap.cfg["always"])))
     print("check-trace: tree %s (%s), %d crates, on %s (checkout %s)" % (tree[:12], head[:10], len(snap.crates),
                                                                         machine, CHECKOUT), flush=True)
     if a.plan:
