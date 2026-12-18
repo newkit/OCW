@@ -37,6 +37,7 @@ screen, the ride after 10 s, at the end) and the console log; prints one
 summary line as JSON.
 """
 import argparse
+import atexit
 import base64
 import datetime
 import importlib.util
@@ -54,6 +55,19 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+_SCRATCH = []
+
+
+def scratch(prefix: str) -> str:
+    """A temp folder removed at exit (the lean site, keys and browser profile
+    were left behind in the RAM-backed /tmp of the build machines)."""
+    d = tempfile.mkdtemp(prefix=prefix)
+    _SCRATCH.append(d)
+    return d
+
+
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in _SCRATCH])
 
 
 def load(name, file):
@@ -92,7 +106,7 @@ def local_server(a, tw, out):
     process, Chromium flags)."""
     grid = os.path.abspath(a.local_server)
     version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
-    site = tempfile.mkdtemp(prefix="ocw-lean-site-")
+    site = scratch("ocw-lean-site-")
     site_dir = os.path.join(site, "web")
     shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
     os.makedirs(os.path.join(site_dir, "worlds", "grid"))
@@ -140,7 +154,7 @@ def local_server(a, tw, out):
 
     httpd = serve.http.server.ThreadingHTTPServer(
         ("127.0.0.1", port), serve.functools.partial(type("S", (Site,), {"stats": {}}), directory=site_dir))
-    keys = tempfile.mkdtemp(prefix="ocw-https-")
+    keys = scratch("ocw-https-")
     cert, key = os.path.join(keys, "cert.pem"), os.path.join(keys, "key.pem")
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
                     "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1", "-addext",
@@ -266,7 +280,7 @@ def main():
     elif a.url:
         url = a.url
     else:
-        site = tempfile.mkdtemp(prefix="ocw-lean-site-")
+        site = scratch("ocw-lean-site-")
         site_dir = os.path.join(site, "web")
         shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
         if a.config:
@@ -284,7 +298,7 @@ def main():
     sep = "&" if "?" in url else "?"
     url += f"{sep}name={a.name.replace(' ', '%20')}"
     w, h = (int(x) for x in a.size.split("x"))
-    profile = tempfile.mkdtemp(prefix="ocw-chromium-")
+    profile = scratch("ocw-chromium-")
     log = open(os.path.join(out, f"{a.label}-browser.log"), "w")
     proc, cdp = tw.start_browser(chromium, tw.chromium_flags(profile, w, h, gpu=a.gpu) + extra_flags, log)
     cdp.strict = False

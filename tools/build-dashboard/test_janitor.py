@@ -259,6 +259,17 @@ class LoopTest(unittest.TestCase):
         st = self.state(60, disks=[{"name": "home", "role": "home, checkouts", "free": 30 * GB}])
         self.assertEqual(jan.tick(st)["why"], "disk")
 
+    def test_ram_backed_tmp_above_half_full_is_pressure(self):
+        jan, _ = self.make("on", 60, routine_s=0)
+        st = self.state(60)
+        self.assertIsNone(jan.tick(st))
+        for s in st:
+            s["tmp_pct"] = 49.0
+        self.assertIsNone(jan.tick(st))
+        for s in st:
+            s["tmp_pct"] = 51.0
+        self.assertEqual(jan.tick(st)["why"], "disk")
+
     def test_other_trees_are_cleaned_by_the_same_rules(self):
         """The private repository's checkouts (remote.sh OCW_REMOTE_TREE,
         ~/src/ocw-server-<branch>) – only with its checkout next to ours,
