@@ -15,9 +15,9 @@ plus `cargo test --doc` (nextest skips doctests), else `cargo test`.
 
 Machines: the Mac takes lint and wasm when it is online, enabled and its
 build slot is free (CLAUDE.md: platform-independent checks on the Mac);
-marge and leela (enabled ones, least busy first) take the test halves. With
-one Linux machine it takes both halves; without the Mac the Linux machines
-take lint and wasm too. Parts on one machine run one after the other in
+the least busy enabled one of marge / leela takes BOTH test halves (decision
+2026-12-18, so two merge checks run side by side). Without a free Mac the
+other Linux machine takes lint and wasm, else the same one after the tests. Parts on one machine run one after the other in
 one remote.sh run.
 
 --merge (merge agents): the runs use the warm checkout REPO-merge and the
@@ -461,13 +461,14 @@ def plan_base(mac: bool, linux: list) -> dict:
         raise RuntimeError("no build machine available (marge, leela, macos)")
     if not linux:
         return {MAC: ["lint", "wasm", "tests-a", "tests-b"]}
+    # One Linux machine (the least busy, linux[0]) takes both test halves;
+    # the Mac takes lint and wasm only if it is free right now, else the
+    # other Linux machine (if any) does, else the same one after the tests.
     if mac:
-        if len(linux) >= 2:
-            return {MAC: ["lint", "wasm"], linux[0]: ["tests-a"], linux[1]: ["tests-b"]}
         return {MAC: ["lint", "wasm"], linux[0]: ["tests-a", "tests-b"]}
     if len(linux) >= 2:
-        return {linux[0]: ["lint", "tests-a"], linux[1]: ["wasm", "tests-b"]}
-    return {linux[0]: ["lint", "tests-a", "tests-b", "wasm"]}
+        return {linux[0]: ["tests-a", "tests-b"], linux[1]: ["lint", "wasm"]}
+    return {linux[0]: ["tests-a", "tests-b", "lint", "wasm"]}
 
 
 # ---------------------------------------------------------------------------

@@ -61,12 +61,15 @@ class PartitionTest(unittest.TestCase):
 
 class PlanTest(unittest.TestCase):
     def test_plans(self):
-        self.assertEqual(mc.plan(True, ["leela", "marge"]), {"macos": ["lint", "wasm"], "leela": ["tests-a"], "marge": ["tests-b", "voice"]})
+        # both halves on the first (least busy) Linux machine
+        self.assertEqual(mc.plan(True, ["leela", "marge"]), {"macos": ["lint", "wasm", "voice"], "leela": ["tests-a", "tests-b"]})
         self.assertEqual(mc.plan(True, ["marge"]), {"macos": ["lint", "wasm"], "marge": ["tests-a", "tests-b", "voice"]})
-        self.assertEqual(mc.plan(False, ["marge", "leela"]), {"marge": ["lint", "tests-a", "voice"], "leela": ["wasm", "tests-b"]})
-        # leela first (less busy): the voice clippy still goes to marge, which has clang-21
-        self.assertEqual(mc.plan(False, ["leela", "marge"]), {"leela": ["lint", "tests-a"], "marge": ["wasm", "tests-b", "voice"]})
-        self.assertEqual(mc.plan(False, ["marge"]), {"marge": ["lint", "tests-a", "tests-b", "wasm", "voice"]})
+        # Mac busy: lint and wasm on the other Linux machine
+        self.assertEqual(mc.plan(False, ["marge", "leela"]), {"marge": ["tests-a", "tests-b", "voice"], "leela": ["lint", "wasm"]})
+        # leela least busy: the voice clippy still goes to marge, which has clang-21
+        self.assertEqual(mc.plan(False, ["leela", "marge"]), {"leela": ["tests-a", "tests-b"], "marge": ["lint", "wasm", "voice"]})
+        # one Linux machine only: everything there, tests first
+        self.assertEqual(mc.plan(False, ["marge"]), {"marge": ["tests-a", "tests-b", "lint", "wasm", "voice"]})
         # no voice toolchain host: Mac, else the first machine, where it fails clearly
         self.assertEqual(mc.plan(True, []), {"macos": ["lint", "wasm", "tests-a", "tests-b", "voice"]})
         self.assertIn("voice", mc.plan(False, ["leela"])["leela"])
