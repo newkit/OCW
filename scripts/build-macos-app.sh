@@ -65,14 +65,16 @@ scripts/install-materials.sh "$app/Contents/Resources/materials"
 
 # Icon: iconset from the PNG renders (the 1024 px 512@2x is missing: no
 # render of that size yet, and upscaling would only blur it).
-iconset=$(mktemp -d)/$logo.iconset
+iconset_root=$(mktemp -d)
+trap 'rm -rf "$iconset_root" "${stage:-}"' EXIT
+iconset=$iconset_root/$logo.iconset
 mkdir -p "$iconset"
 for s in 16 32 128 256 512; do
   cp "artwork/logos/$logo-$s.png" "$iconset/icon_${s}x${s}.png"
   [ "$s" = 512 ] || cp "artwork/logos/$logo-$((s * 2)).png" "$iconset/icon_${s}x${s}@2x.png"
 done
 iconutil -c icns -o "$app/Contents/Resources/$logo.icns" "$iconset"
-rm -rf "$(dirname "$iconset")"
+rm -rf "$iconset_root"
 
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

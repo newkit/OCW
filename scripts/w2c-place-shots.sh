@@ -8,13 +8,14 @@
 # Headless Wayland (weston), only the app's window; no sound. The rider is
 # a made-up one with the same look in both runs.
 set -u
+. "$(dirname "$0")/lib-scratch.sh"
 O=${1:?outdir}
 APP=${2:?ocw-desktop binary}
 W=${3:?world package}
 TAG=${4:?before or after}
 mkdir -p "$O"
 export OCW_AUDIO=off OCW_FPS=0 OCW_APP=$APP
-CFG=$(mktemp -d)
+CFG=$(ocw_scratch_dir cfg) && ocw_scratch_cleanup "$CFG"
 export OCW_CONFIG_DIR=$CFG
 cat > "$CFG/riders.toml" <<'R'
 active = "Bea Climber"

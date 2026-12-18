@@ -476,7 +476,7 @@ fn plugin(app: &mut App) {
             let Some(w) = world.get_resource::<PackageWorld>() else {
                 return Err("no world".into());
             };
-            let p = w.set.home().projection.project(lat, lon);
+            let p = w.set.projection().project(lat, lon);
             // `god.pose` counts from the loaded ground; where the level-0
             // tiles are not here yet (a streamed world), from the far
             // view's height there, so the unicorn is not put into a

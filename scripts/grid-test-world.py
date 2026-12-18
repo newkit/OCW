@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""A made-up test world across the UTM zone border at 6 E (spec 4.7.4 S-3a).
+"""A made-up test world across a UTM zone border (spec 4.7.4 S-3a, 4.7.5 E3).
 
-Writes into OUT (default data/grid-test/): `made-up.osm.pbf` (made-up roads
-and villages, not real map data), synthetic SRTM3 tiles `N47E005.hgt` and
-`N47E006.hgt` (rolling hills), and `whole.poly` (the region; the packages
-take the two sides of the meridian 6 E with `--bbox`). `scripts/grid-test-world.sh` builds a UTM package per
-zone from them and cuts both into grid files. Test data only: never
-published, never copied to kiosks or the deploy server.
+    grid-test-world.py [OUT] [--seam LON]
+
+The seam is 6 E (31N / 32N, the default) or 12 E (`--seam 12`: 32N / 33N,
+the one-world plan's zone seam of stage E3, where the ride frame rebases
+2 km past the meridian). Writes into OUT (default data/grid-test/):
+`made-up.osm.pbf` (made-up roads and villages, not real map data), the
+synthetic SRTM3 tiles on both sides of the meridian (`N47E005.hgt` and
+`N47E006.hgt` at 6 E, `N47E011.hgt` and `N47E012.hgt` at 12 E; rolling
+hills), and `whole.poly` (the region; the packages take the two sides of
+the meridian with `--bbox`). `scripts/grid-test-world.sh` builds a UTM
+package per zone from them and cuts both into grid files. Test data only:
+never published, never copied to kiosks or the deploy server.
 
 The PBF is written without compression (raw blobs), which every reader
 accepts.
@@ -17,8 +23,15 @@ import os
 import struct
 import sys
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "data/grid-test"
-LAT0, LON0 = 47.50, 6.00
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--seam")]
+OUT = ARGS[0] if ARGS and not ARGS[0].replace(".", "").isdigit() else "data/grid-test"
+LAT0 = 47.50
+LON0 = 6.00
+for i, a in enumerate(sys.argv):
+    if a == "--seam" and i + 1 < len(sys.argv):
+        LON0 = float(sys.argv[i + 1])
+    elif a.startswith("--seam="):
+        LON0 = float(a.split("=", 1)[1])
 
 
 def varint(v):
@@ -185,24 +198,24 @@ def world():
             out.append((lat, lon))
         return out
 
-    # The main road, west to east across 6 E (about 15 km).
+    # The main road, west to east across the seam (about 15 km).
     main = road(1, "Ada-Landstrasse", "secondary",
-                wiggle((47.500, 5.900), (47.503, 6.100), 300, 0.25, 0.3))
+                wiggle((47.500, LON0 - 0.100), (47.503, LON0 + 0.100), 300, 0.25, 0.3))
     # A road north-south crossing it east of the border, and one west of it.
     bea = road(2, "Bea-Weg", "tertiary",
-               wiggle((47.455, 6.030), (47.545, 6.035), 200, 0.3, 1.1), [main])
+               wiggle((47.455, LON0 + 0.030), (47.545, LON0 + 0.035), 200, 0.3, 1.1), [main])
     cleo = road(3, "Cleo-Steige", "tertiary",
-                wiggle((47.540, 5.955), (47.460, 5.960), 200, 0.35, 2.0), [main])
+                wiggle((47.540, LON0 - 0.045), (47.460, LON0 - 0.040), 200, 0.35, 2.0), [main])
     # A second crossing of the border further north, between the two.
     road(4, "Dora-Weg", "unclassified",
-         wiggle((47.530, 5.957), (47.532, 6.033), 150, 0.2, 0.9), [cleo, bea])
+         wiggle((47.530, LON0 - 0.043), (47.532, LON0 + 0.033), 150, 0.2, 0.9), [cleo, bea])
     # Villages (made-up names).
     for lat, lon, name in [
-        (47.501, 5.925, "Adaville"),
-        (47.503, 5.985, "Beaumont-sur-Grille"),
-        (47.502, 6.018, "Cleodorf"),
-        (47.531, 6.050, "Dorahausen"),
-        (47.470, 5.958, "Emmaweiler"),
+        (47.501, LON0 - 0.075, "Adaville"),
+        (47.503, LON0 - 0.015, "Beaumont-sur-Grille"),
+        (47.502, LON0 + 0.018, "Cleodorf"),
+        (47.531, LON0 + 0.050, "Dorahausen"),
+        (47.470, LON0 - 0.042, "Emmaweiler"),
     ]:
         node(lat, lon, [("place", "village"), ("name", name), ("population", "800")])
     return nodes, ways, main
@@ -214,12 +227,13 @@ def main():
     pbf = blob(b"OSMHeader", header_block()) + blob(b"OSMData", block(nodes, ways))
     with open(os.path.join(OUT, "made-up.osm.pbf"), "wb") as f:
         f.write(pbf)
-    for lon0 in (5, 6):
-        write_hgt(47, lon0, os.path.join(OUT, f"N47E00{lon0}.hgt"))
+    seam = int(round(LON0))
+    for lon0 in (seam - 1, seam):
+        write_hgt(47, lon0, os.path.join(OUT, f"N47E{lon0:03d}.hgt"))
     # One region for both packages (each built with --bbox for its side, so
     # the roads beyond the meridian are context and the heights agree).
-    poly(os.path.join(OUT, "whole.poly"), "made-up", 5.88, 47.44, 6.12, 47.56)
-    print(f"made-up grid test world in {OUT}: {len(nodes)} nodes, {len(ways)} ways")
+    poly(os.path.join(OUT, "whole.poly"), "made-up", LON0 - 0.12, 47.44, LON0 + 0.12, 47.56)
+    print(f"made-up grid test world across {LON0:g} E in {OUT}: {len(nodes)} nodes, {len(ways)} ways")
 
 
 if __name__ == "__main__":

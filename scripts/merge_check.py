@@ -47,6 +47,17 @@ Before running, the script looks there:
     is recorded per fingerprint, kind and platform in
     test-output/checks/passes/. --force runs everything (and records it).
 Exit 0 only if every part passed (or the tree was already checked).
+
+--nightly (stage 2, P2 (c); scripts/check-nightly.sh runs it at origin/main):
+the full check without skipping, on the least busy of marge and leela (both
+test halves there) plus the Mac's parts (lint, wasm) when it is online, in
+the warm checkouts REPO-nightly; passes are recorded as usual. The skip-bug
+alarm (every run): a unit that fails while a pass of the same fingerprint,
+kind and platform is recorded – a skipping run would have reused that pass –
+is written to test-output/checks/skip-bugs.jsonl (shown on the build
+dashboard) and its pass is dropped, so the next check runs it. Same tree:
+flaky or machine data; another tree: an input the fingerprint misses (or
+flaky). The result of a nightly run is in test-output/checks/nightly/.
 """
 
 import argparse
@@ -83,7 +94,9 @@ TESTS_B = [
     "ocw-sky", "ocw-weather", "ocw-audio", "ocw-edit", "ocw-xr",
 ]
 # Extra steps of `make test-unit` besides `cargo test --workspace`.
-EXTRA_A = [("world-patches", "scripts/test-world-patches.sh")]
+# The script tests of `make test-unit` run in every check (they are in no
+# crate, so no fingerprint skips them).
+EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 
 # A tree that differs from a checked one only here needs only the spec lint:
@@ -471,10 +484,13 @@ def parse_steps(text: str) -> list:
     return out
 
 
-def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir: Path, tag: str, results: dict):
+def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir: Path, tag: str, results: dict,
+                checkout=None):
     steps = [("%s/%s" % (p, n), c) for p in names for n, c in all_parts[p]]
     env = dict(os.environ)
     env.pop("OCW_REMOTE_DIR", None)
+    if checkout:
+        env["OCW_REMOTE_CHECKOUT"] = checkout
     if merge:
         env["OCW_REMOTE_MERGE"] = "1"
         if machine != MAC:
@@ -488,10 +504,123 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
     text = log.read_text(errors="replace")
     got = parse_steps(text)
     results[machine] = {"machine": machine, "parts": names, "exit": rc, "seconds": secs, "steps": got,
-                        "log": str(log),
+                        "log": str(log), "texts": step_texts(text),
                         "runner": "nextest" if "merge-check: cargo-nextest not installed" not in text
                         and any(p.startswith("tests") for p in names) else None}
     print("merge-check: %s finished (%s) in %s: exit %d" % (machine, ", ".join(names), fmt(secs), rc), flush=True)
+
+
+def step_texts(text: str) -> dict:
+    """"PART/STEP" -> the output the step printed (the lines before its
+    @@step line, after the one before)."""
+    out, cur = {}, []
+    for l in text.splitlines():
+        m = re.match(r"^@@step (\S+) (\d+) (\d+)\s*$", l.strip())
+        if m:
+            out[m.group(1)] = "\n".join(cur)
+            cur = []
+        else:
+            cur.append(l)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The skip-bug alarm (stage 2)
+# ---------------------------------------------------------------------------
+
+# nextest: "FAIL [ 0.004s] ( 3/16) ocw-world::loopback some::test"
+NEXTEST_FAIL = re.compile(r"^\s*(?:FAIL|TIMEOUT|SIGSEGV|SIGABRT|SIGBUS|SIGILL|SIGKILL|SIGTERM|ABORT|LEAK-FAIL)\s+"
+                          r"\[[^\]]*\]\s+(?:\(\s*\d+/\d+\)\s+)?([A-Za-z0-9_-]+)(?:::\S+)?\s+(\S+)")
+COMPILE_FAIL = re.compile(r"error: could not compile `([^`]+)`")
+CARGO_RUNNING = re.compile(r"^\s*Running .*\((?:.*[/\\])?deps[/\\]([A-Za-z0-9_]+)-[0-9a-f]+(?:\.exe)?\)")
+DOC_TESTS = re.compile(r"^\s*Doc-tests (\S+)")
+
+
+def failed_crates(text: str, names) -> dict:
+    """crate -> [failed tests] named in a step's output: nextest's FAIL /
+    TIMEOUT / signal lines, cargo's "could not compile", and cargo test's
+    "test result: FAILED" after its "Running …deps/CRATE-hash" or
+    "Doc-tests CRATE" line. Only crates of `names`."""
+    by_lib = {n.replace("-", "_"): n for n in names}
+    out, cur = {}, None
+    for l in text.splitlines():
+        m = NEXTEST_FAIL.match(l)
+        if m and m.group(1) in names:
+            t = out.setdefault(m.group(1), [])
+            if m.group(2) not in t:
+                t.append(m.group(2))
+            continue
+        m = COMPILE_FAIL.search(l)
+        if m and m.group(1) in names:
+            out.setdefault(m.group(1), [])
+            continue
+        m = CARGO_RUNNING.match(l) or DOC_TESTS.match(l)
+        if m:
+            cur = by_lib.get(m.group(1).replace("-", "_"))
+            continue
+        if "test result: FAILED" in l and cur:
+            out.setdefault(cur, [])
+    return out
+
+
+def failed_units(units: list, text: str) -> list:
+    """[(unit, tests)] of a failed step's units that failed: for the crate
+    kinds (tests, clippy) the crates its output names (none named: none –
+    the step's failure is not pinned on a crate), for the one-unit kinds
+    the unit."""
+    crate_units = [u for u in units if u[0] in cf.CRATE_KINDS]
+    out = [(u, []) for u in units if u[0] not in cf.CRATE_KINDS]
+    if crate_units:
+        named = failed_crates(text or "", {u[1] for u in crate_units})
+        out += [(u, named[u[1]]) for u in crate_units if u[1] in named]
+    return out
+
+
+def skip_bugs(rows: list, covers: dict, texts: dict, rdir: Path, meta: dict, drop: bool = True) -> list:
+    """The skip-bug entries of a run: every unit of a failed step that has
+    a recorded pass of the same fingerprint, kind and platform (a skipping
+    run would have reused it). With drop the pass is deleted, so the next
+    check runs the unit. texts: (machine, "part/step") -> output."""
+    out = []
+    for r in rows:
+        for st in r["steps"]:
+            key = "%s/%s" % (r["part"], st["step"])
+            if st["exit"] == 0 or key not in covers:
+                continue
+            for (kind, name, plat, fp, crates), tests in failed_units(covers[key], texts.get((r["machine"], key), "")):
+                hit = cf.find_pass(rdir, plat, kind, name, fp)
+                if not hit:
+                    continue
+                same = hit.get("tree") == meta.get("tree")
+                out.append({
+                    "time": meta.get("time"), "kind": kind, "name": name, "platform": plat, "fp": fp,
+                    "tests": tests[:20], "same_tree": same,
+                    "cause": "same tree: a flaky test or machine data" if same
+                    else "another tree, same fingerprint: an input the fingerprint misses, or a flaky test",
+                    "pass": {k: hit.get(k) for k in ("tree", "head", "branch", "time", "machine")},
+                    "run": {"tree": meta.get("tree"), "head": meta.get("head"), "branch": meta.get("branch"),
+                            "kind": meta.get("kind"), "machine": r["machine"], "step": key, "log": meta.get("logs", {}).get(r["machine"])},
+                })
+                if drop:
+                    cf.drop_pass(rdir, plat, kind, name, fp)
+    return out
+
+
+def append_skip_bugs(entries: list, rdir: Path) -> Path:
+    p = rdir / "skip-bugs.jsonl"
+    if entries:
+        rdir.mkdir(parents=True, exist_ok=True)
+        with open(p, "a") as f:
+            for e in entries:
+                f.write(json.dumps(e, sort_keys=True) + "\n")
+    return p
+
+
+def nightly_plan(mac: bool, linux: list) -> dict:
+    """The nightly full run (P2 (c)): the least busy Linux machine takes
+    both test halves (and lint and wasm without the Mac); the Mac its parts
+    when it is online."""
+    return plan(mac, linux[:1])
 
 
 def fmt(s) -> str:
@@ -524,7 +653,13 @@ def main(argv=None) -> int:
     ap.add_argument("--plan", action="store_true", help="print the decision and the machine plan, run nothing")
     ap.add_argument("--only", help="run only these parts (comma-separated: lint,voice,tests-a,tests-b,wasm); not recorded")
     ap.add_argument("--machines", help="use these machines (comma-separated) instead of asking the dashboard")
+    ap.add_argument("--nightly", action="store_true",
+                    help="the nightly full run (implies --force): one Linux machine + the Mac, warm REPO-nightly checkouts")
     a = ap.parse_args(argv)
+    if a.nightly:
+        a.force = True
+        if a.merge:
+            ap.error("--nightly and --merge do not go together")
 
     members = workspace_members()
     _, _, new = halves(members)
@@ -562,7 +697,7 @@ def main(argv=None) -> int:
         pl = {machine: ["spec-lint"]}
         merge = False  # a few seconds: no merge slot needed
     else:
-        pl = plan(mac, linux)
+        pl = nightly_plan(mac, linux) if a.nightly else plan(mac, linux)
         if not a.only:
             sel_parts, covers, sel, fps = fingerprint_plan(tree, members, pl, rdir, force=a.force)
             all_parts = sel_parts
@@ -591,7 +726,8 @@ def main(argv=None) -> int:
     logdir.mkdir(parents=True, exist_ok=True)
     results: dict = {}
     t0 = time.time()
-    threads = [threading.Thread(target=run_machine, args=(m, ps, all_parts, merge, logdir, tag, results))
+    checkout = "nightly" if a.nightly else None
+    threads = [threading.Thread(target=run_machine, args=(m, ps, all_parts, merge, logdir, tag, results, checkout))
                for m, ps in pl.items()]
     for t in threads:
         t.start()
@@ -612,15 +748,37 @@ def main(argv=None) -> int:
             print("  %s: exit %d, log %s" % (m, r["exit"], r["log"]))
     print("  wall time %s: %s" % (fmt(wall), "PASS" if rc == 0 else "FAIL"))
 
+    if a.nightly:
+        kind = "nightly"
+    now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    bugs = []
     if fps is not None:
-        n = record_passes(rows, covers, rdir, fps, {"tree": tree, "head": head, "branch": branch,
-                                                    "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
+        texts = {(m, k): t for m, r in results.items() for k, t in (r.get("texts") or {}).items()}
+        bugs = skip_bugs(rows, covers, texts, rdir, {"tree": tree, "head": head, "branch": branch, "time": now,
+                                                     "kind": kind, "logs": {m: r["log"] for m, r in results.items()}})
+        if bugs:
+            p = append_skip_bugs(bugs, rdir)
+            print("  SKIP BUG: %d unit(s) failed with the fingerprint of a recorded pass (%s); their passes are dropped:"
+                  % (len(bugs), p))
+            for b in bugs:
+                print("    %s %s on %s: %s (passed %s on %s)" % (b["kind"], b["name"], b["platform"], b["cause"],
+                                                            b["pass"].get("time"), b["pass"].get("branch")))
+        n = record_passes(rows, covers, rdir, fps, {"tree": tree, "head": head, "branch": branch, "time": now})
         print("  passes recorded: %d (test-output/checks/passes/)" % n)
+    if a.nightly:
+        nd = rdir / "nightly"
+        nd.mkdir(parents=True, exist_ok=True)
+        res = {"time": now, "tree": tree, "head": head, "branch": branch, "exit": rc, "seconds": wall,
+               "machines": {m: r["parts"] for m, r in results.items()},
+               "parts": [{k: v for k, v in r.items() if k != "steps"} for r in rows],
+               "failed": [r["part"] for r in rows if r["exit"] != 0], "skip_bugs": len(bugs)}
+        (nd / ("%s.json" % tag)).write_text(json.dumps(res, indent=1) + "\n")
+        (nd / "latest.json").write_text(json.dumps(res, indent=1) + "\n")
     if not a.only:
         rec = {"tree": tree, "exit": rc, "kind": kind, "base": base, "why": why, "head": head, "branch": branch,
-               "dirty": dirty, "merge": merge, "time": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+               "dirty": dirty, "merge": merge, "time": now,
                "seconds": wall, "parts": rows,
-               "runs": [{k: v for k, v in r.items() if k != "steps"} for r in results.values()]}
+               "runs": [{k: v for k, v in r.items() if k not in ("steps", "texts")} for r in results.values()]}
         print("  record: %s" % write_record(rec, rdir))
     return rc
 

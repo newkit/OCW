@@ -284,7 +284,7 @@ fn record(
     {
         let t = time.elapsed_secs_f64();
         let c = &client.0;
-        s.0.observe(c.track(), c.geo_projection(), sample(c, t), unix_now());
+        s.0.observe(c.track(), c.geo_frames().as_ref(), sample(c, t), unix_now());
         if let Some(crash) = c.own_crash(t) {
             s.0.mark_crash(t - crash.elapsed_s);
         }
@@ -1239,7 +1239,10 @@ mod tests {
         for i in 0..3 {
             r.observe(
                 &route,
-                route.geo_projection(),
+                route
+                    .geo_projection()
+                    .map(ocw_world::ride_frame::ZoneFrames::single)
+                    .as_ref(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 0,
             );
@@ -1271,7 +1274,10 @@ mod tests {
         for i in 0..3 {
             r.observe(
                 &route,
-                route.geo_projection(),
+                route
+                    .geo_projection()
+                    .map(ocw_world::ride_frame::ZoneFrames::single)
+                    .as_ref(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 0,
             );
@@ -1351,7 +1357,10 @@ mod tests {
         for i in 0..5 {
             rec.observe(
                 &route,
-                route.geo_projection(),
+                route
+                    .geo_projection()
+                    .map(ocw_world::ride_frame::ZoneFrames::single)
+                    .as_ref(),
                 sample(f64::from(i), f64::from(i) * 8.0),
                 0,
             );
@@ -1450,9 +1459,12 @@ mod tests {
                 power_w: 200.0,
                 ..Sample::default()
             };
-            w.resource_mut::<Recording>()
-                .recorder
-                .observe(&route, geo, s, 1_796_810_700);
+            w.resource_mut::<Recording>().recorder.observe(
+                &route,
+                geo.map(ocw_world::ride_frame::ZoneFrames::single).as_ref(),
+                s,
+                1_796_810_700,
+            );
             follow_file_at(w, t);
             crate::activities::session_folder(w);
         }
