@@ -436,6 +436,13 @@ function card(m, now) {
     html += `<div class="line"><span class="k">Build slots</span>${pips} ${q.used} of ${q.total} used${held ? ` <span class="muted">(${held})</span>` : ""}` +
             ` · ${q.waiting ? `<b class="warnt">${q.waiting} waiting</b>` : "0 waiting"}` +
             ((q.merge || []).length ? ` · <b>merge check running</b> <span class="muted">(${(q.merge || []).map(esc).join(", ")}; long jobs wait)</span>` : "") + `</div>`;
+    const ms = q.merge_slot;
+    if (ms) {
+      const w = ms.waiting || [];
+      html += `<div class="line"><span class="k">Merge slot</span>` +
+        (ms.busy ? `<b>busy</b> – ${esc(ms.branch)} <span class="muted">(running ${ms.elapsed != null ? Math.floor(ms.elapsed / 60) : "?"} min)</span>` : "free") +
+        (w.length ? ` · <b class="warnt">${w.length} waiting</b> <span class="muted">${w.map((x, i) => `${i + 1}. ${esc(x.branch)} (${x.elapsed != null ? Math.floor(x.elapsed / 60) : "?"} min)`).join(", ")}</span>` : "") + `</div>`;
+    }
   }
   const k = m.kiosk;
   if (k) {
