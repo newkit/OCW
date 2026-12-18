@@ -18,6 +18,7 @@
 //! level of detail, each node's girth ([`rider::girth_transform`]) and
 //! the hips as wide as the body's seat ([`rider::node_translation`]).
 
+use crate::stable::Stable;
 use glam::{Affine3A, Vec2, Vec3};
 use ocw_core::Character;
 
@@ -78,7 +79,7 @@ pub fn outside_seat(detail: Detail, p: Vec3) -> f32 {
     let across = -inside_distance(&section, Vec2::new(p.x, p.z));
     let along = (p.y - top).max(rider::SEAT_BOTTOM - p.y);
     if along > 0.0 {
-        across.max(0.0).hypot(along)
+        across.max(0.0).hypot_st(along)
     } else {
         // Inside its height: the nearer of the sides and the ends.
         across.max(along)

@@ -30,6 +30,7 @@
 //! rider wears the default one). Everything here is a pure function of
 //! constants: the same bytes on every machine.
 
+use crate::stable::Stable;
 use std::f32::consts::PI;
 use std::sync::OnceLock;
 
@@ -201,8 +202,8 @@ impl Frame {
 
     /// The azimuth (rad, −π … π) and polar angle (rad) of direction `d`.
     pub fn angles(&self, d: Vec3) -> (f32, f32) {
-        let ph = d.dot(self.pole).clamp(-1.0, 1.0).acos();
-        let th = d.dot(self.side).atan2(d.dot(self.back));
+        let ph = d.dot(self.pole).clamp(-1.0, 1.0).acos_st();
+        let th = d.dot(self.side).atan2_st(d.dot(self.back));
         (th, ph)
     }
 }
@@ -342,7 +343,7 @@ const BIN_V: usize = 36;
 
 impl Bins {
     fn uv(d: Vec3) -> (f32, f32) {
-        (d.x.atan2(-d.z), d.y.clamp(-1.0, 1.0).asin())
+        (d.x.atan2_st(-d.z), d.y.clamp(-1.0, 1.0).asin_st())
     }
 
     fn cell(u: f32, v: f32) -> (usize, usize) {
@@ -1283,7 +1284,7 @@ fn flow_crown(a: At) -> f32 {
 
 /// Falling straight down from the top (meridians round the vertical).
 fn flow_fall(d: Vec3) -> f32 {
-    d.x.atan2(d.z).abs() * 0.09
+    d.x.atan2_st(d.z).abs() * 0.09
 }
 
 /// Combed towards `tie` (from the skull's centre): the great circles
@@ -1292,7 +1293,7 @@ fn flow_to(d: Vec3, tie: Vec3) -> f32 {
     let a = tie.normalize();
     let e1 = (Vec3::Y - a * a.y).normalize();
     let e2 = a.cross(e1);
-    d.dot(e2).atan2(d.dot(e1)).abs() * 0.09
+    d.dot(e2).atan2_st(d.dot(e1)).abs() * 0.09
 }
 
 // ---------------------------------------------------------------------
@@ -2378,7 +2379,7 @@ fn ridge(s: &mut Shape, fit: Fit, x0: f32, half: f32, height: f32) {
     // Rows: degrees from the side axis (the pole at +x), around 90 ∓ the
     // offset; columns round the side axis from the forehead over the top
     // to the nape.
-    let r0 = (x0 / 0.078).clamp(-0.9, 0.9).acos().to_degrees();
+    let r0 = (x0 / 0.078).clamp(-0.9, 0.9).acos_st().to_degrees();
     let rows: Vec<f32> = (0..=4)
         .map(|k| (r0 - half + k as f32 * half / 2.0).to_radians())
         .collect();

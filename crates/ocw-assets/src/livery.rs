@@ -19,6 +19,7 @@
 //! so every decal triangle is clipped at the facets' edges and laid flat
 //! on its facet, a hair above it; a rim face is a plane.
 
+use crate::stable::Stable;
 use std::f32::consts::{PI, TAU};
 
 use glam::{Vec2, Vec3};
@@ -454,8 +455,8 @@ fn outer_ring(flat: &mut Flat, contour: &[Vec2], d: f32, w: f32) {
         let turn = nm.perp_dot(nn);
         let convex = if area < 0.0 { turn < 0.0 } else { turn > 0.0 };
         if convex {
-            let a0 = nm.y.atan2(nm.x);
-            let mut da = nn.y.atan2(nn.x) - a0;
+            let a0 = nm.y.atan2_st(nm.x);
+            let mut da = nn.y.atan2_st(nn.x) - a0;
             while da > PI {
                 da -= TAU;
             }

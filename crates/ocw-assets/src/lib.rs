@@ -67,6 +67,7 @@ pub mod pylon;
 pub mod rider;
 pub mod rider_split;
 pub mod slots;
+pub mod stable;
 pub mod unicorn;
 pub mod vehicles;
 pub mod workshop;
@@ -357,12 +358,26 @@ mod tests {
                 // Positions within a few steps of the writer's 1/65536 m
                 // grid (sin / cos differ in the last bits between
                 // platforms), normals within its 1/32767.
-                let far = p
+                let far: Vec<(usize, f32)> = p
                     .positions
                     .iter()
                     .zip(&q.positions)
-                    .any(|(u, v)| glam::Vec3::from(*u).distance(glam::Vec3::from(*v)) > 1e-4);
-                assert!(!far, "{stale}: {} positions", x.name);
+                    .map(|(u, v)| glam::Vec3::from(*u).distance(glam::Vec3::from(*v)))
+                    .enumerate()
+                    .filter(|(_, d)| *d > 1e-4)
+                    .collect();
+                if let Some(&(i, d)) = far.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+                    panic!(
+                        "{stale}: {} positions: {} of {} off, worst #{i} by {d:.6} m \
+                         (generated {:?}, file {:?}; first off: {:?})",
+                        x.name,
+                        far.len(),
+                        p.positions.len(),
+                        p.positions[i],
+                        q.positions[i],
+                        &far[..far.len().min(12)],
+                    );
+                }
                 let bent = p
                     .normals
                     .iter()
