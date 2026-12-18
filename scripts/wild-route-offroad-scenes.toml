@@ -1,0 +1,58 @@
+# Wild mode leaves the road on a route ride (spec 5.2.1, v10.51; before:
+# main, after: branch wild-route-offroad-2): a route ride on Vaduz - Malbun
+# in streamed Liechtenstein (a grid version's folder with grid.json, or its
+# URL) at km 2.0, wild mode and collisions on, the simulated steering plate
+# (dev.steer, the Elite Sterzo's path) steers left off the road into the
+# meadow and on round in a tight loop back onto the route, then straightens.
+# Before: the rider is held in the band and turns round on the road (the
+# band never lets a route rider into the terrain); after: out onto the
+# meadow ("Off the route"), round and back onto the road, on the route
+# again. wild-route-far: out at ~75 degrees and straight on; before: held at
+# the band's 60 m edge; after: on across the terrain past it.
+#
+#   scripts/render-scenes.sh --scenes scripts/wild-route-offroad-scenes.toml \
+#     --world ~/ocw-two-pass/REGION/site/grid/VERSION --out test-output/…
+[defaults]
+args = ["--virtual", "--no-args-file", "--window", "1600x900", "--no-vsync"]
+
+[[scene]]
+name = "wild-route-meadow"
+description = "Route ride Vaduz - Malbun at km 2.0, wild mode and collisions on, the simulated steering plate steers off the road into the meadow, loops round and back onto the route (chase camera)"
+world = true
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "260"]
+at = ["0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "0.5=ride.collisions on", "0.6=dev.steer 0", "1=teleport 2.0", "2=rider.wild on", "5=dev.steer 14", "13.2=dev.steer 0", "13.6=dev.steer -8", "14.4=dev.steer 0", "5=rider.state", "6=rider.state", "7=rider.state", "7.5=rider.state", "8=rider.state", "8.5=rider.state", "9=rider.state", "9.5=rider.state", "10=rider.state", "10.5=rider.state", "11=rider.state", "11.5=rider.state", "12=rider.state", "12.5=rider.state", "13=rider.state", "13.5=rider.state", "14=rider.state", "15=rider.state", "16=rider.state", "17=rider.state", "18=rider.state", "19=rider.state", "20=rider.state", "21=rider.state", "22=rider.state"]
+warmup = 3
+video = 20
+riders = """
+active = "Dora Descender"
+[[rider]]
+name = "Dora Descender"
+weight_kg = 58.0
+height_cm = 163.0
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#FDD835"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+
+[[scene]]
+name = "wild-route-far"
+description = "Route ride Vaduz - Malbun at km 2.0, wild mode and collisions on, the simulated steering plate steers off the road at ~75 degrees and rides straight on past wild mode's 60 m band (chase camera)"
+world = true
+args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "260"]
+at = ["0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "0.5=ride.collisions on", "0.6=dev.steer 0", "1=teleport 2.0", "2=rider.wild on", "5=dev.steer 14", "7=dev.steer 0", "5=rider.state", "6=rider.state", "7=rider.state", "8=rider.state", "9=rider.state", "10=rider.state", "11=rider.state", "12=rider.state", "13=rider.state", "14=rider.state", "15=rider.state", "16=rider.state", "17=rider.state", "18=rider.state", "19=rider.state", "20=rider.state", "21=rider.state", "22=rider.state", "23=rider.state", "24=rider.state", "25=rider.state", "26=rider.state", "27=rider.state"]
+warmup = 3
+video = 24
+riders = """
+active = "Emil Rouleur"
+[[rider]]
+name = "Emil Rouleur"
+weight_kg = 81.0
+height_cm = 188.0
+bike = "mtb"
+frame_color = "#37474F"
+jersey_color = "#E53935"
+helmet_color = "#1565C0"
+kit = "stripes"
+"""
