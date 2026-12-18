@@ -32,6 +32,7 @@ pub mod cut;
 pub mod feed;
 pub mod files;
 pub mod keyed;
+pub mod names;
 pub mod part;
 pub mod pieces;
 pub mod root;

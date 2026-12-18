@@ -438,6 +438,7 @@ mod tests {
             area_km2: Some(10752.0),
             routes: Vec::new(),
             area: None,
+            names: Vec::new(),
         }
     }
 

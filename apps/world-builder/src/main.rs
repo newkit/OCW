@@ -1019,6 +1019,24 @@ enum Cmd {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Adds the name index (spec 4.7.5 E4: the place and road names per
+    /// 64 km square and level, for the globe's labels and for naming a
+    /// picked start point) to the existing signed root of the version in
+    /// DIR, read from its graph blocks and written to DIR/names/, and
+    /// signs the root again with --key (unsigned without: a local test
+    /// site). `grid-root` writes it with every new root; this adds it to a
+    /// version signed before.
+    GridNames {
+        /// The version's folder (with `root.json`, its block manifests and
+        /// graph blocks).
+        dir: PathBuf,
+        /// Signing key file (from `keys new-signing`).
+        #[arg(long, value_name = "KEY")]
+        key: Option<PathBuf>,
+        /// Write the new root here instead of DIR/root.json.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+    },
     /// The far view's L1 / L2 / L3 pyramid (spec 4.7.4 S-3b, Q12): L1 (4
     /// km, 100 m grid) from the worlds' level-0 tiles, L2 (16 km, 400 m)
     /// from 16 L1 tiles, L3 (64 km, 1.6 km) from 16 L2 tiles, and around
@@ -6949,6 +6967,18 @@ fn main() {
                 std::process::exit(1);
             });
             if let Err(e) = grid_cmd::add_routes(&dir, &key, out.as_deref()) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::GridNames { dir, key, out } => {
+            let key = key.map(|k| {
+                ocw_worldstore::keys::read_signing_key(&k).unwrap_or_else(|e| {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                })
+            });
+            if let Err(e) = grid_cmd::add_names(&dir, key.as_ref(), out.as_deref()) {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }

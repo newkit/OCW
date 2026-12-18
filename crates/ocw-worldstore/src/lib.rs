@@ -56,6 +56,8 @@ pub mod http;
 pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod load;
+// The name index of the grid worlds for the globe (spec 4.7.5 E4).
+pub mod names;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod neighbours;
 // Region downloads for offline rides (spec 4.7.4, R-2).

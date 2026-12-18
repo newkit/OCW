@@ -66,6 +66,22 @@ pub struct ListedWorld {
     /// Where it is built (the globe of World → Change world draws it and
     /// picks start points in it); `None` when the list does not say.
     pub area: Option<ListedArea>,
+    /// Its name index (spec 4.7.5 E4): the files of place and road names
+    /// per 64 km square and level its root lists; empty for a package or
+    /// a root without them.
+    pub names: Vec<ListedNames>,
+}
+
+/// A name file of a grid zone (spec 4.7.5 E4): where to fetch it and
+/// what it must be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedNames {
+    pub square: ocw_world::grid::root::Square,
+    pub level: ocw_world::grid::names::NameLevel,
+    /// Absolute URL (beside the root).
+    pub url: String,
+    pub size: u64,
+    pub sha256: ocw_world::manifest::Sha256Hash,
 }
 
 /// Where a listed world is built on the Earth.
@@ -509,6 +525,7 @@ pub fn worlds_of_catalogue(catalogue_url: &str, c: &Catalogue) -> Vec<ListedWorl
             area_km2: w.region.bounds.map(bounds_km2),
             routes: w.routes.iter().map(|r| r.name.clone()).collect(),
             area: w.region.bounds.map(ListedArea::Bounds),
+            names: Vec::new(),
         })
         .collect();
     out.sort_by(|a, b| a.title.cmp(&b.title));
@@ -544,6 +561,22 @@ pub fn worlds_of_root(root_url: &str, bytes: &[u8]) -> Result<Vec<ListedWorld>, 
     }
     .map_err(|e| format!("{root_url}: {e}"))?;
     let base = root_url.split(ZONE_SEP).next().unwrap_or(root_url);
+    let names_of = |zone: &str| -> Vec<ListedNames> {
+        root.names
+            .iter()
+            .filter_map(|n| {
+                let square = ocw_world::grid::root::Square::parse(&n.square)?;
+                let level = ocw_world::grid::names::NameLevel::from_code(n.level)?;
+                (square.zone.label() == zone).then(|| ListedNames {
+                    square,
+                    level,
+                    url: crate::catalogue::resolve(base, &n.path),
+                    size: n.size,
+                    sha256: n.sha256,
+                })
+            })
+            .collect()
+    };
     Ok(root
         .zones
         .iter()
@@ -580,6 +613,7 @@ pub fn worlds_of_root(root_url: &str, bytes: &[u8]) -> Result<Vec<ListedWorld>, 
                     },
                     blocks: z.blocks.iter().filter_map(|b| block_square(b)).collect(),
                 }),
+                names: names_of(&z.zone),
             }
         })
         .collect())

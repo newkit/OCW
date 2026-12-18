@@ -283,3 +283,48 @@ fn an_unchanged_square_keeps_its_manifest_and_only_changed_files_are_new() {
     assert!(root::check_version("../x").is_err());
     assert_eq!(root::read_latest("2026.12.06\n").unwrap(), "2026.12.06");
 }
+
+/// Spec 4.7.5 E4: the name index of a version is listed in the root by
+/// square and level beside the square manifests, which keep their bytes
+/// and hashes (an app before it reads the same manifests and ignores the
+/// names); each file is the root's by SHA-256 and reads back.
+#[test]
+fn the_name_index_is_listed_beside_unchanged_square_manifests() {
+    use crate::grid::names;
+    let (root_key, key) = keys(3);
+    let trust = TrustStore::new([root_key.public()]);
+    let (g, l) = (grid(), pyramid());
+    let plain = build(Some(&g), Some(&l), "v1", NOW).unwrap();
+    let mut with = build(Some(&g), Some(&l), "v1", NOW).unwrap();
+    let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let frame = super::cut::grid_frame(&pkg).unwrap();
+    let files = names::build(&frame, pkg.graph.as_deref(), pkg.places.as_ref());
+    assert!(!files.is_empty());
+    with.add_names(&files);
+    assert_eq!(
+        with.root.manifests, plain.root.manifests,
+        "square manifests unchanged"
+    );
+    assert_eq!(with.root.names.len(), files.len());
+    let json = to_signed_json(&with.root, &key);
+    let o = open_root(json.as_bytes(), &trust, NOW, UnsignedPolicy::Refuse).unwrap();
+    assert_eq!(o.root.names, with.root.names);
+    let all = manifests(&with);
+    for r in &o.root.names {
+        let b = &all[&r.path];
+        assert_eq!((b.len() as u64, sha256(b)), (r.size, r.sha256));
+        let f = names::read(b).unwrap();
+        assert_eq!(f.square.name(), r.square);
+        assert_eq!(f.level.code(), r.level);
+        assert_eq!(
+            (f.places.len() as u32, f.roads.len() as u32),
+            (r.places, r.roads)
+        );
+    }
+    assert!(o.root.names.iter().any(|r| r.places > 0) && o.root.names.iter().any(|r| r.roads > 0));
+    // A root without names (signed before) reads with none.
+    let old = to_signed_json(&plain.root, &key);
+    assert!(!old.contains("\"names\""));
+    let o = open_root(old.as_bytes(), &trust, NOW, UnsignedPolicy::Refuse).unwrap();
+    assert!(o.root.names.is_empty());
+}
