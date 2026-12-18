@@ -4,6 +4,7 @@ config (scripts/two-pass/*.conf): their boxes and the borders between them.
 
     scripts/two-pass/plan.py CONF pieces    -> NAME S,W,N,E        (one per line)
     scripts/two-pass/plan.py CONF borders   -> A B lat=LAT:W:E | lon=LON:S:N
+    scripts/two-pass/plan.py CONF around    -> LAT,LON             (the far view's centres)
 
 The config's BOX (S,W,N,E) is cut along LAT_CUTS / LON_CUTS (degrees), or
 along the UTM graph-block lines UTM_ROWS (northing, km) / UTM_COLS
@@ -15,6 +16,12 @@ pieces reach OUTER_DEG (default 0.05) beyond BOX, so the whole region's
 margin tiles belong to a piece too. Pieces are named rRcC, row 0 south,
 column 0 west. Only lines strictly inside the box cut it. The borders are
 given inside BOX (where both pieces have ground), for the seam tool.
+
+The far view built before the pieces (the driver's publish-each mode, spec
+4.7 *One build driver*) has no built tiles to measure its rings from: its
+centres are a lattice of AROUND_KM (4 km, the far view's L1 square) over
+the pieces' whole area, so it covers the same L1 / L2 / L3 squares as the
+far view of the finished world (`world-builder lod --around`).
 """
 import math
 import re
@@ -108,10 +115,31 @@ def plan(c):
     return pieces, borders
 
 
+AROUND_KM = 4.0
+
+
+def around(c, step_km=AROUND_KM):
+    """The far view's centres: (lat, lon) on a lattice of step_km over
+    BOX and its outer margin, the edges included."""
+    s, w, n, e = (float(x) for x in c["BOX"].split(","))
+    outer = float(c.get("OUTER_DEG", "0.05"))
+    s, w, n, e = s - outer, w - outer, n + outer, e + outer
+    dlat = step_km / 111.2
+    dlon = step_km / (111.2 * math.cos(math.radians((s + n) / 2)))
+    rows = max(1, math.ceil((n - s) / dlat))
+    cols = max(1, math.ceil((e - w) / dlon))
+    return [(round(s + (n - s) * r / rows, 5), round(w + (e - w) * k / cols, 5))
+            for r in range(rows + 1) for k in range(cols + 1)]
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[2] not in ("pieces", "borders"):
+    if len(sys.argv) != 3 or sys.argv[2] not in ("pieces", "borders", "around"):
         print(__doc__, file=sys.stderr)
         return 2
+    if sys.argv[2] == "around":
+        for la, lo in around(conf_vars(sys.argv[1])):
+            print(f"{la:.5f},{lo:.5f}")
+        return 0
     pieces, borders = plan(conf_vars(sys.argv[1]))
     if sys.argv[2] == "pieces":
         for (r, k), b in sorted(pieces.items()):
