@@ -277,10 +277,12 @@ pub struct Inputs<'a> {
     /// steeper than its class grade + 1 % where it was not
     /// ([`HOLD_WEIGHT`]; W2c junction heights, the bound).
     pub base: Option<&'a [Vec<f64>]>,
-    /// The block-local solve (spec 4.7.5 E1): each 8 km block solved on
-    /// its own, its roads meeting its neighbours' at their border
-    /// contracts ([`crate::road_blocks`]); `None`: the blocks with their
-    /// context rings (the whole region at once).
+    /// The block-local solve (spec 4.7.5 E1): the graph (uncut) solved
+    /// whole on a first build, else block by block on the 8 km blocks with
+    /// a margin of their neighbours' roads, a rebuild's clean blocks held
+    /// at their stored heights ([`crate::road_blocks`]; the cut comes after
+    /// the solve); `None`: the blocks with their context rings (the whole
+    /// region at once).
     pub local: Option<&'a crate::road_blocks::LocalInput>,
 }
 
@@ -309,6 +311,9 @@ pub struct Options {
     /// the fixed order; 0: all cores). The result is the same bits for every
     /// count; more threads hold 1 - 4 GB more while blocks overlap.
     pub threads: usize,
+    /// Each block's solve a stage of the build profile (time and peak
+    /// memory; one thread only): the block-by-block modes (4.7.5 E1).
+    pub stage_blocks: bool,
 }
 
 /// The block anchor on the grid's absolute lines (spec 4.7.4, 4.7.3 Q7
@@ -326,6 +331,7 @@ impl Default for Options {
             anchor: None,
             qp: qp::Settings::default(),
             threads: 1,
+            stage_blocks: false,
         }
     }
 }
@@ -588,8 +594,6 @@ enum Kind {
     Bound,
     ZeroLength,
     OnRoad,
-    /// A border contract (spec 4.7.5 E1).
-    Pin,
 }
 
 impl Kind {
@@ -607,7 +611,6 @@ impl Kind {
             Kind::Bound => "bound",
             Kind::ZeroLength => "zero_length",
             Kind::OnRoad => "on_road",
-            Kind::Pin => "border_contract",
         }
     }
 }

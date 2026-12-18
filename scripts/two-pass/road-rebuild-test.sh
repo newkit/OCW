@@ -12,9 +12,15 @@
 #   2. a rebuild with one road changed (`--test-road-change WAY`, 0: the
 #      longest road wholly inside one block) against a copy of the first
 #      build's contracts and block states: its dirty blocks, the files it
-#      changed, `roads-compare` of the rebuild against the first build.
+#      changed, `roads-compare` of the rebuild against the first build;
+#   3. the block-by-block solve (`--block-mode local`, a fresh contracts
+#      folder) with its stage profile (each block's time and peak memory)
+#      and `roads-compare` against the reference (4.7.5 E1 Q3 (b)).
+# The compares write the heights near the place where the first build
+# differs most from the reference as CSV (profile-*.csv; PROFILE_AT=E,N
+# picks the place) for a profile plot.
 # Every builder step runs memory-capped and measured (wall time, peak RSS).
-# Environment: OCW_TP_DATA as step.sh.
+# Environment: OCW_TP_DATA as step.sh; MARGIN the block margin (m).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 CONF=${1:?usage: road-rebuild-test.sh CONF RUN_NAME [WAY]}
@@ -46,8 +52,13 @@ cp -r "$FIRST/roads/blocks" "$OUT/blocks"
 # 1. The whole-region reference and the first build against it.
 [ -s "$OUT/reference.ocwroads" ] || run reference "$WB" roads "${SRC[@]}" --bbox "$BOX" --projection utm \
   "${COVER_ARGS[@]}" --name "$TITLE" --out "$OUT/reference.ocwroads"
+AT=()
+[ -n "${PROFILE_AT:-}" ] && AT=(--profile-at "$PROFILE_AT")
 run compare-first "$WB" roads-compare --reference "$OUT/reference.ocwroads" --local "$OUT/first.ocwroads" \
-  --json "$OUT/compare-first.json"
+  --json "$OUT/compare-first.json" --profile-csv "$OUT/profile-first.csv" "${AT[@]}"
+if [ ${#AT[@]} -eq 0 ]; then
+  AT=(--profile-at "$(python3 -c 'import json,sys; print(",".join(str(x) for x in json.load(open(sys.argv[1]))["worst_at_utm"]))' "$OUT/compare-first.json")")
+fi
 tail -n 12 "$OUT/compare-first.log"
 # 2. The rebuild with one road changed.
 run rebuild "$WB" roads "${SRC[@]}" --bbox "$BOX" --projection utm "${COVER_ARGS[@]}" \
@@ -60,4 +71,15 @@ diff "$OUT/blocks-before.sha256" "$OUT/blocks-after.sha256" | grep '^[<>]' | awk
 run compare-rebuild "$WB" roads-compare --reference "$OUT/first.ocwroads" --local "$OUT/rebuilt.ocwroads" \
   --json "$OUT/compare-rebuild.json"
 tail -n 12 "$OUT/compare-rebuild.log"
-sha256sum "$OUT/first.ocwroads" "$OUT/rebuilt.ocwroads" "$OUT/reference.ocwroads"
+# 3. Block by block, from nothing (a fresh contracts folder).
+rm -rf "$OUT/local-blocks"
+run local "$WB" roads "${SRC[@]}" --bbox "$BOX" --projection utm "${COVER_ARGS[@]}" \
+  --block-km 8 --contracts "$OUT/local-blocks" --block-mode local ${MARGIN:+--block-margin "$MARGIN"} \
+  --block-report "$OUT/local.json" --profile "$OUT/local.profile.json" \
+  --name "$TITLE" --out "$OUT/local.ocwroads"
+grep -E "block-local|REBUILD" "$OUT/local.log" || true
+grep -E "surface solve block" "$OUT/local.log" | head -40 || true
+run compare-local "$WB" roads-compare --reference "$OUT/reference.ocwroads" --local "$OUT/local.ocwroads" \
+  --json "$OUT/compare-local.json" --profile-csv "$OUT/profile-local.csv" "${AT[@]}"
+tail -n 12 "$OUT/compare-local.log"
+sha256sum "$OUT/first.ocwroads" "$OUT/rebuilt.ocwroads" "$OUT/reference.ocwroads" "$OUT/local.ocwroads"

@@ -56,12 +56,19 @@ pub(super) struct Layout {
     pub(super) planes_of: Vec<Vec<u32>>,
 }
 
-/// What the blocks committed so far.
+/// What the blocks committed so far (and what the solve holds from the
+/// start: stored heights of blocks not solved, spec 4.7.5 E1).
 pub(super) struct State {
     vertex: Vec<Option<f64>>,
     plane: Vec<Option<[f64; 5]>>,
     interior: Vec<Vec<f64>>,
     edge_done: Vec<bool>,
+    /// Per edge not done: interior samples held from the start (NaN:
+    /// free; empty: none held).
+    held_s: Vec<Vec<f64>>,
+    /// Junction surfaces left out (their rows dropped): those of blocks
+    /// not solved.
+    plane_off: Vec<bool>,
 }
 
 impl State {
@@ -71,7 +78,46 @@ impl State {
             plane: vec![None; np],
             interior: vec![Vec::new(); ne],
             edge_done: vec![false; ne],
+            held_s: vec![Vec::new(); ne],
+            plane_off: vec![false; np],
         }
+    }
+
+    /// A state holding `vertex` heights and `samples` (per edge its
+    /// profile with NaN where free; empty: nothing held) from the start;
+    /// an edge held whole is done. `plane_off`: the surfaces left out.
+    pub(super) fn held(
+        m: &Model<'_>,
+        vertex: Vec<Option<f64>>,
+        samples: Vec<Vec<f64>>,
+        plane_off: Vec<bool>,
+    ) -> Self {
+        let g = m.g;
+        let ne = g.edges.len();
+        let mut st = Self::new(g.vertices.len(), m.plan.junctions.len(), ne);
+        st.vertex = vertex;
+        st.plane_off = plane_off;
+        for (e, row) in samples.into_iter().enumerate() {
+            if row.is_empty() {
+                continue;
+            }
+            let edge = &g.edges[e];
+            let n = m.n(e);
+            let ends = [edge.from.0 as usize, edge.to.0 as usize].map(|v| st.vertex[v]);
+            let whole = row.len() == n
+                && row[1..n.saturating_sub(1)].iter().all(|h| !h.is_nan())
+                && ends.iter().all(Option::is_some);
+            if whole && n >= 2 {
+                let mut p = row;
+                p[0] = ends[0].expect("held");
+                p[n - 1] = ends[1].expect("held");
+                st.interior[e] = p;
+                st.edge_done[e] = true;
+            } else {
+                st.held_s[e] = row;
+            }
+        }
+        st
     }
 }
 
@@ -89,102 +135,6 @@ pub(super) struct Sel<'b> {
     pvar: Vec<u32>,
     ebase: Vec<u32>,
     in_block: Vec<bool>,
-    /// The border contracts this selection holds (spec 4.7.5 E1; only in
-    /// the block-local solve).
-    pub(super) pins: Vec<Pin>,
-}
-
-/// A border contract as rows of a block-local solve (spec 4.7.5 E1): the
-/// vertex's height within `tol` of `height`, and – where the block has one
-/// road at the vertex – that road's next sample within `tol` of
-/// `height + next.1` (the contract's grade continued into the block).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Pin {
-    pub vertex: usize,
-    pub height: f64,
-    pub tol: f64,
-    pub next: Option<(Node, f64)>,
-}
-
-/// Every vertex, sample and surface of `own` and `context` free (nothing
-/// committed; `context` solved but not committed): the selection of the
-/// block-local solve (spec 4.7.5 E1).
-/// `plane_ok` says which junction surfaces the unit solves (those wholly
-/// in it); the others are absent, their rows left out.
-pub(super) fn select_local<'b>(
-    m: &Model<'_>,
-    lay: &Layout,
-    key: (i64, i64),
-    own: Vec<usize>,
-    context: Vec<usize>,
-    plane_ok: &dyn Fn(usize) -> bool,
-    pins: Vec<Pin>,
-) -> Sel<'b> {
-    let g = m.g;
-    let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
-    let mut vvar = vec![u32::MAX; nv];
-    let mut pvar = vec![u32::MAX; np];
-    let mut ebase = vec![u32::MAX; ne];
-    let mut in_block = vec![false; ne];
-    let mut n = 0u32;
-    let mut vlist: Vec<usize> = Vec::new();
-    let mut plist: Vec<usize> = Vec::new();
-    let touch_v = |v: usize, vvar: &mut Vec<u32>, n: &mut u32, vlist: &mut Vec<usize>| {
-        if vvar[v] == u32::MAX {
-            vvar[v] = *n;
-            *n += 1;
-            vlist.push(v);
-        }
-    };
-    let add_plane = |j: usize, pvar: &mut Vec<u32>, n: &mut u32, plist: &mut Vec<usize>| {
-        if pvar[j] == u32::MAX && plane_ok(j) {
-            pvar[j] = *n;
-            *n += m.plan.junctions[j].kind.unknowns() as u32;
-            plist.push(j);
-        }
-    };
-    let mut free: Vec<usize> = own.iter().chain(&context).copied().collect();
-    free.sort_unstable();
-    free.dedup();
-    for &e in &free {
-        in_block[e] = true;
-        let edge = &g.edges[e];
-        touch_v(edge.from.0 as usize, &mut vvar, &mut n, &mut vlist);
-        touch_v(edge.to.0 as usize, &mut vvar, &mut n, &mut vlist);
-        let k = m.n(e).saturating_sub(2);
-        if k > 0 {
-            ebase[e] = n;
-            n += k as u32;
-        }
-        for &j in &lay.planes_of[e] {
-            add_plane(j as usize, &mut pvar, &mut n, &mut plist);
-        }
-    }
-    for &v in &vlist {
-        if let Some(j) = m.plan_of[v] {
-            add_plane(j as usize, &mut pvar, &mut n, &mut plist);
-        }
-    }
-    plist.sort_unstable();
-    for &j in &plist {
-        for &mv in &m.plan.junctions[j].members {
-            touch_v(mv as usize, &mut vvar, &mut n, &mut vlist);
-        }
-    }
-    Sel {
-        key,
-        free,
-        own: std::borrow::Cow::Owned(own),
-        context: context.len(),
-        n,
-        vlist,
-        plist,
-        vvar,
-        pvar,
-        ebase,
-        in_block,
-        pins,
-    }
 }
 
 pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
@@ -344,7 +294,13 @@ fn select<'b>(
 ) -> Sel<'b> {
     let g = m.g;
     let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
-    let own = &lay.blocks[&key][..];
+    let all = &lay.blocks[&key][..];
+    // Edges held whole from the start are not the block's to solve.
+    let own: std::borrow::Cow<'b, [usize]> = if all.iter().any(|&e| st.edge_done[e]) {
+        std::borrow::Cow::Owned(all.iter().copied().filter(|&e| !st.edge_done[e]).collect())
+    } else {
+        std::borrow::Cow::Borrowed(all)
+    };
     let (z0, x0) = (
         lay.minz + key.0 as f64 * lay.bm,
         lay.minx + key.1 as f64 * lay.bm,
@@ -404,7 +360,7 @@ fn select<'b>(
         }
         for &j in &lay.planes_of[e] {
             let j = j as usize;
-            if st.plane[j].is_none() && pvar[j] == u32::MAX {
+            if st.plane[j].is_none() && !st.plane_off[j] && pvar[j] == u32::MAX {
                 pvar[j] = n;
                 n += m.plan.junctions[j].kind.unknowns() as u32;
                 plist.push(j);
@@ -414,7 +370,7 @@ fn select<'b>(
     for &v in &vlist {
         if let Some(j) = m.plan_of[v] {
             let j = j as usize;
-            if st.plane[j].is_none() && pvar[j] == u32::MAX {
+            if st.plane[j].is_none() && !st.plane_off[j] && pvar[j] == u32::MAX {
                 pvar[j] = n;
                 n += m.plan.junctions[j].kind.unknowns() as u32;
                 plist.push(j);
@@ -429,7 +385,7 @@ fn select<'b>(
     }
     Sel {
         key,
-        own: std::borrow::Cow::Borrowed(own),
+        own,
         free,
         context,
         n,
@@ -439,7 +395,6 @@ fn select<'b>(
         pvar,
         ebase,
         in_block,
-        pins: Vec::new(),
     }
 }
 
@@ -459,6 +414,10 @@ fn var(st: &State, sel: &Sel<'_>, node: Node) -> Var {
             let e = e as usize;
             if st.edge_done[e] {
                 Var::Fixed(st.interior[e][i as usize])
+            } else if let Some(&h) = st.held_s[e].get(i as usize)
+                && !h.is_nan()
+            {
+                Var::Fixed(h)
             } else if sel.in_block[e] {
                 Var::Free(sel.ebase[e] + i - 1)
             } else {
@@ -467,7 +426,9 @@ fn var(st: &State, sel: &Sel<'_>, node: Node) -> Var {
         }
         Node::P(j, k) => {
             let j = j as usize;
-            if let Some(s) = st.plane[j] {
+            if st.plane_off[j] {
+                Var::Absent
+            } else if let Some(s) = st.plane[j] {
                 Var::Fixed(s[k as usize])
             } else if sel.pvar[j] != u32::MAX {
                 Var::Free(sel.pvar[j] + u32::from(k))
@@ -553,32 +514,6 @@ fn rows_of(
         m.vertex_rows(v, rows);
         sink.flush(rows, squares);
     }
-    // The border contracts (spec 4.7.5 E1): hard rows, the height and
-    // the grade into the block.
-    for p in &sel.pins {
-        let owner = Owner::Vertex(p.vertex as u32);
-        let mut lin = Lin::default();
-        lin.add(Node::V(p.vertex as u32), 1.0);
-        rows.push(RowDef {
-            lin,
-            lo: p.height - p.tol,
-            hi: p.height + p.tol,
-            kind: Kind::Pin,
-            owner,
-        });
-        if let Some((node, rise)) = p.next {
-            let mut lin = Lin::default();
-            lin.add(node, 1.0).add(Node::V(p.vertex as u32), -1.0);
-            rows.push(RowDef {
-                lin,
-                lo: rise - p.tol,
-                hi: rise + p.tol,
-                kind: Kind::Pin,
-                owner,
-            });
-        }
-    }
-    sink.flush(rows, squares);
     // Every surface the block touches, solved already or not: a fixed
     // plane still holds the free samples of its arms.
     let mut relevant: Vec<usize> = sel.plist.clone();
@@ -1266,7 +1201,17 @@ impl Drop for FailGuard<'_> {
 pub(super) fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
     let g = m.g;
     let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
-    let lay = layout(m, opt);
+    solve_from(m, opt, State::new(nv, np, ne), stats)
+}
+
+/// The blocks solved from `start` (what it holds stays; spec 4.7.5 E1):
+/// only the blocks with an edge not held whole run, in the fixed order.
+pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut Stats) -> Solved {
+    let g = m.g;
+    let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
+    let mut lay = layout(m, opt);
+    lay.keys
+        .retain(|k| lay.blocks[k].iter().any(|&e| !start.edge_done[e]));
     let nb = lay.keys.len();
     let threads = if opt.threads == 0 {
         crate::par::threads()
@@ -1277,9 +1222,8 @@ pub(super) fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> S
     let mut outs: Vec<Option<Stats>> = (0..nb).map(|_| None).collect();
     // The blocks' dependencies (none needed with one thread).
     let deps = if threads > 1 {
-        let empty = State::new(nv, np, ne);
         let fps = crate::par::map(&lay.keys, threads, |&key| {
-            footprint(m, &lay, opt, &empty, key)
+            footprint(m, &lay, opt, &start, key)
         });
         dependencies(&fps, nv, ne, np)
     } else {
@@ -1289,9 +1233,17 @@ pub(super) fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> S
         // The fixed order, one block after the other (also where every
         // block waits for the one before: nothing to run together, and
         // one thread keeps the memory of one block).
-        let st = RwLock::new(State::new(nv, np, ne));
+        let st = RwLock::new(start);
         for (b, &key) in lay.keys.iter().enumerate() {
-            let mut out = run_block(m, &lay, opt, &st, key);
+            // The block-by-block modes: each block a stage of the build
+            // profile (its time and peak memory, spec 4.7.5 E1 Q3 (b)).
+            let mut out = if opt.stage_blocks {
+                crate::stages::time(&format!("surface solve block {key:?}"), || {
+                    run_block(m, &lay, opt, &st, key)
+                })
+            } else {
+                run_block(m, &lay, opt, &st, key)
+            };
             st.write().expect("state").commit(&mut out);
             outs[b] = Some(out.stats);
         }
@@ -1310,7 +1262,7 @@ pub(super) fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> S
             failed: false,
         });
         let wake = Condvar::new();
-        let st = RwLock::new(State::new(nv, np, ne));
+        let st = RwLock::new(start);
         let done: Mutex<Vec<Option<Stats>>> = Mutex::new(std::mem::take(&mut outs));
         std::thread::scope(|s| {
             for _ in 0..threads {
