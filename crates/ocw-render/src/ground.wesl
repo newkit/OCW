@@ -338,6 +338,12 @@ fn fragment(
     // Derivatives in uniform control flow, for the sampling below.
     let dx = dpdx(wp);
     let dy = dpdy(wp);
+    // The patterns in the session's metres (spec 4.7.5 E3 part 2): the
+    // ground looks the same after the ride frame's rebase at a zone seam.
+    let pw = terrain_shadow::pattern_xz(wp.xz);
+    let pp = vec3<f32>(pw.x, wp.y, pw.y);
+    let pdx = terrain_shadow::pattern_dir3(dx);
+    let pdy = terrain_shadow::pattern_dir3(dy);
     let fade_start = look.mode.z;
     let fade_end = look.mode.w;
     // The land-use colour the materials stand for (the colour map).
@@ -348,8 +354,8 @@ fn fragment(
         let cells = look.mode.y;
         let warp = look.params.w / look.tile.x;
         let wofs = vec2<f32>(
-            vnoise(wp.xz * 0.13) - 0.5,
-            vnoise(wp.xz * 0.13 + vec2<f32>(31.7, 11.3)) - 0.5,
+            vnoise(pw * 0.13) - 0.5,
+            vnoise(pw * 0.13 + vec2<f32>(31.7, 11.3)) - 0.5,
         ) * 2.0 * warp;
         let uv = clamp(in.uv + wofs, vec2<f32>(0.0), vec2<f32>(1.0));
         let suv = (uv * cells + 0.5) / (cells + 1.0);
@@ -374,7 +380,7 @@ fn fragment(
         var top = -1.0;
         for (var i = 0u; i < LAYERS; i = i + 1u) {
             let o = vec2<f32>(f32(i) * 17.3, f32(i) * 9.1);
-            let nz = vnoise(wp.xz / 4.0 + o) * 0.6 + vnoise(wp.xz / 1.3 + o) * 0.4;
+            let nz = vnoise(pw / 4.0 + o) * 0.6 + vnoise(pw / 1.3 + o) * 0.4;
             h[i] = select(-1.0, w[i] + nz * 0.5, w[i] > 0.0);
             top = max(top, h[i]);
         }
@@ -398,26 +404,26 @@ fn fragment(
                 // Triplanar on steep ground: no stretched texture on cliffs.
                 var b = pow(abs(N), vec3<f32>(4.0));
                 b = b / (b.x + b.y + b.z);
-                let sy = sample_layer(i, wp.xz, dx.xz, dy.xz, far);
-                let sx = sample_layer(i, vec2<f32>(wp.z, -wp.y), vec2<f32>(dx.z, -dx.y), vec2<f32>(dy.z, -dy.y), far);
-                let sz = sample_layer(i, vec2<f32>(wp.x, -wp.y), vec2<f32>(dx.x, -dx.y), vec2<f32>(dy.x, -dy.y), far);
+                let sy = sample_layer(i, pw, pdx.xz, pdy.xz, far);
+                let sx = sample_layer(i, vec2<f32>(pp.z, -pp.y), vec2<f32>(pdx.z, -pdx.y), vec2<f32>(pdy.z, -pdy.y), far);
+                let sz = sample_layer(i, vec2<f32>(pp.x, -pp.y), vec2<f32>(pdx.x, -pdx.y), vec2<f32>(pdy.x, -pdy.y), far);
                 s.albedo = sy.albedo * b.y + sx.albedo * b.x + sz.albedo * b.z;
                 s.n = sy.n * b.y;
                 tri_n = tri_n + wi * (vec3<f32>(0.0, sx.n.y, sx.n.x) * b.x + vec3<f32>(sz.n.x, sz.n.y, 0.0) * b.z);
             } else {
-                s = sample_layer(i, wp.xz, dx.xz, dy.xz, far);
+                s = sample_layer(i, pw, pdx.xz, pdy.xz, far);
             }
             var a = s.albedo.rgb;
             if look.season[3].x > 0.5 {
                 if i == 0u {
                     a = season_grass(a, wp.y);
                 } else if i == 1u {
-                    a = season_crop(a, wp, crop_a);
+                    a = season_crop(a, pp, crop_a);
                 }
             }
             a = a * look.material_tint[i].rgb;
             if i == 0u && look.season[3].x > 0.5 {
-                a = alpine_grass(a, wp);
+                a = alpine_grass(a, pp);
             }
             albedo = albedo + wi * a;
             rough = rough + wi * s.albedo.a;
@@ -427,7 +433,7 @@ fn fragment(
         albedo = albedo * mix(1.0, look.tile.y, clamp(wa.z, 0.0, 1.0));
         // Top-down projection: texture u = +x, image up (GL green) = -z.
         let strength = look.params.x;
-        let nw = normalize(N + strength * (vec3<f32>(n.x, 0.0, -n.y) + tri_n));
+        let nw = normalize(N + strength * terrain_shadow::pattern_back3(vec3<f32>(n.x, 0.0, -n.y) + tri_n));
         let t = smoothstep(fade_start, fade_end, dist);
         pbr_input.material.base_color = vec4<f32>(mix(albedo, pbr_input.material.base_color.rgb, t), 1.0);
         pbr_input.material.perceptual_roughness = mix(clamp(rough, 0.3, 1.0), pbr_input.material.perceptual_roughness, t);
@@ -458,8 +464,8 @@ fn fragment(
                 let cells = look.mode.y;
                 let suv = (ouv * cells + 0.5) / (cells + 1.0);
                 let sw = textureSampleLevel(splat_a, splat_sampler, suv, 0.0);
-                photo = mix(photo, alpine_grass(season_grass(photo, in.world_position.y), in.world_position.xyz), clamp(sw.x, 0.0, 1.0));
-                photo = mix(photo, season_crop(photo, in.world_position.xyz, crop_a), clamp(sw.y, 0.0, 1.0));
+                photo = mix(photo, alpine_grass(season_grass(photo, in.world_position.y), pp), clamp(sw.x, 0.0, 1.0));
+                photo = mix(photo, season_crop(photo, pp, crop_a), clamp(sw.y, 0.0, 1.0));
             }
             let lw = vec3<f32>(0.2126, 0.7152, 0.0722);
             let detail = clamp(dot(base, lw) / max(dot(colour_map, lw), 0.01), 0.4, 2.2);
@@ -475,7 +481,7 @@ fn fragment(
     let wx = look.weather;
     let snow = max(wx.z, alt_ramp(look.season[0].x, look.season[0].y, in.world_position.y));
     if wx.x > 0.0 || snow > 0.0 {
-        let gp = in.world_position.xyz;
+        let gp = pp;
         let up = normalize(in.world_normal).y;
         var c = pbr_input.material.base_color.rgb;
         var r = pbr_input.material.perceptual_roughness;

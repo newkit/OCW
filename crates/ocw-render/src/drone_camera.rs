@@ -136,7 +136,18 @@ pub(crate) fn drone_camera(
     time: Res<Time>,
     mut camera: Query<(&mut Transform, &mut Projection), With<FollowCamera>>,
     mut state: Local<FollowState>,
+    (drawn, mut seen): (Option<Res<crate::drawn::DrawnFrame>>, Local<u64>),
 ) {
+    // The ride frame rebased at a zone seam (spec 4.7.5 E3 part 2).
+    if let Some(f) = drawn.as_deref().and_then(|d| d.rebased_since(&mut seen)) {
+        if let Some(e) = state.eye.as_mut() {
+            *e = crate::drawn::move_vec3(&f, *e);
+        }
+        if let Some(h) = state.heading.as_mut() {
+            let t = f.turn([f64::from(h.x), f64::from(h.z)]);
+            *h = Vec3::new(t[0] as f32, h.y, t[1] as f32);
+        }
+    }
     let drone = match *mode {
         DroneCamera::Off => None,
         _ => drone_of(&view),

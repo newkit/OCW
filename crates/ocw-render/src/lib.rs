@@ -19,6 +19,7 @@ pub mod console;
 pub mod damage_hud;
 pub mod damage_icon;
 pub mod damage_look;
+pub mod drawn;
 pub mod drone_camera;
 pub mod echo_scope;
 pub mod echo_tag;
@@ -253,6 +254,12 @@ pub struct RideView {
     /// The UFOs (spec 14 Phase 18, T9; `None`: none drawn – `traffic.ufo
     /// off`, a race or event, or no ride).
     pub ufo: Option<ufo::UfoView>,
+    /// True north in the drawn metres' grid at the rider (degrees,
+    /// clockwise from the grid's north, −z; spec 4.7.5 E3 part 2): the
+    /// sun, the moon, the wind and the lightning are drawn at their true
+    /// bearing plus this – the zone's grid convergence and the ride
+    /// frame's rotation ([`drawn::DrawnFrame`] writes it every frame).
+    pub grid_north_deg: f64,
 }
 
 /// The camera's pose on a guided path (spec §14 Phase 13 G5).
@@ -377,6 +384,7 @@ impl RideView {
     pub fn new(route: Route) -> Self {
         Self {
             route,
+            grid_north_deg: 0.0,
             off_road: BTreeMap::new(),
             riders: Vec::new(),
             echo: None,
@@ -601,6 +609,8 @@ impl Plugin for OcwRenderPlugins {
         ))
         // The Echo rider's speaker label (spec 7 *Echo bot*).
         .add_plugins(echo_tag::EchoTagPlugin)
+        // The ride frame's rebase at a zone seam (spec 4.7.5 E3 part 2).
+        .add_plugins(drawn::DrawnFramePlugin)
         .add_plugins((
             sky::SkyPlugin,
             night_sky::NightSkyPlugin,

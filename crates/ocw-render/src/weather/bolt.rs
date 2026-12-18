@@ -101,8 +101,10 @@ pub(crate) fn update(
     let Some(rider) = clouds::rider_position(&view) else {
         return;
     };
+    // Its true bearing in the drawn grid (spec 4.7.5 E3 part 2).
     let o = s.strike.offset();
-    let (x, z) = (rider.x + o[0], rider.z + o[1]);
+    let o = crate::sky::grid_rotation(view.grid_north_deg) * Vec3::new(o[0], 0.0, o[1]);
+    let (x, z) = (rider.x + o.x, rider.z + o.z);
     let foot = ground
         .as_ref()
         .and_then(|g| (g.0)(f64::from(x), f64::from(z)))

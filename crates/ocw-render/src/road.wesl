@@ -912,7 +912,7 @@ fn fragment(
             rough = rough + 0.05 * al.x + 0.03 * bl.x;
             wet_rough = max(0.55 * crack, 0.42 * max(al.x, bl.x) * (1.0 - pc));
         }
-        albedo = albedo * (0.94 + 0.12 * vnoise(wp.xz / 9.0));
+        albedo = albedo * (0.94 + 0.12 * vnoise(terrain_shadow::pattern_xz(wp.xz) / 9.0));
         if concrete {
             // Concrete is a lighter, cooler grey than asphalt.
             let l = dot(albedo, vec3<f32>(0.3, 0.59, 0.11));
@@ -932,7 +932,7 @@ fn fragment(
     if kind == 0u && ((extra >> 4u) & 1u) == 1u {
         let wobble = 0.12 * (vnoise(vec2<f32>(v * 0.4, 3.0)) - 0.5);
         let g = 1.0 - smoothstep(0.22, 0.42, abs(u + wobble));
-        let grass = vec3<f32>(0.10, 0.16, 0.05) * (0.7 + 0.6 * vnoise(wp.xz * 2.3));
+        let grass = vec3<f32>(0.10, 0.16, 0.05) * (0.7 + 0.6 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 2.3));
         albedo = mix(albedo, grass, g * 0.85);
         let r = (abs(u) - 0.8) / 0.25;
         albedo = albedo * (1.0 - 0.15 * exp(-r * r));
@@ -946,7 +946,7 @@ fn fragment(
     if kind == 2u {
         // The verge: half-desaturated and darker, so it sits in any ground.
         let l = dot(albedo, vec3<f32>(0.3, 0.59, 0.11));
-        albedo = mix(vec3<f32>(l), albedo, 0.5) * (0.72 + 0.16 * vnoise(wp.xz * 1.7));
+        albedo = mix(vec3<f32>(l), albedo, 0.5) * (0.72 + 0.16 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 1.7));
     } else if kind == 1u {
         albedo = albedo * 0.8;
     }
@@ -1080,7 +1080,7 @@ fn fragment(
         N = normalize(mix(N, geo_n, wet * 0.6));
         let pud = look.weather.y;
         if pud > 0.0 && (kind == 0u || kind == 4u) {
-            var hollow = vnoise(wp.xz / 3.1) * 0.65 + vnoise(wp.xz / 0.9 + vec2<f32>(7.3, 1.9)) * 0.35;
+            var hollow = vnoise(terrain_shadow::pattern_xz(wp.xz) / 3.1) * 0.65 + vnoise(terrain_shadow::pattern_xz(wp.xz) / 0.9 + vec2<f32>(7.3, 1.9)) * 0.35;
             if kind == 0u {
                 hollow = hollow + 0.18 * tr
                     + 0.12 * smoothstep(half * 0.7, half, abs(u));
@@ -1105,7 +1105,7 @@ fn fragment(
     }
     let snow = max(look.weather.z, clamp(look.season.x + look.season.y * wp.y, 0.0, 1.0));
     if snow > 0.0 && kind == 2u {
-        let s = snow * (0.55 + 0.45 * vnoise(wp.xz * 0.8));
+        let s = snow * (0.55 + 0.45 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 0.8));
         albedo = mix(albedo, vec3<f32>(0.86, 0.89, 0.93), s);
         rough = mix(rough, 0.6, s);
     }

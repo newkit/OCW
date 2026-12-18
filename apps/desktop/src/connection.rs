@@ -810,11 +810,13 @@ pub fn rejoin_route(world: &mut World) -> Result<String, String> {
 }
 
 /// What else the view needs: the loading notice, the camera shake setting
-/// and the accessibility options (reduced motion).
+/// and the accessibility options (reduced motion), and the drawn world's
+/// frame (spec 4.7.5 E3 part 2: the view is written in drawn metres).
 type ViewOptions<'w> = (
     Option<Res<'w, crate::ride::Loading>>,
     Option<Res<'w, crate::camera_path::CameraShake>>,
     Option<Res<'w, ocw_render::access::Accessibility>>,
+    Option<ResMut<'w, ocw_render::drawn::DrawnFrame>>,
 );
 
 pub(crate) fn update_view(
@@ -823,7 +825,7 @@ pub(crate) fn update_view(
     client: Res<ClientState>,
     link: Res<LinkNotice>,
     session: Option<Res<SessionStart>>,
-    (loading, shake, access): ViewOptions,
+    (loading, shake, access, drawn): ViewOptions,
     mut view: ResMut<RideView>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -841,6 +843,11 @@ pub(crate) fn update_view(
         // Reduced motion (spec §3.2.1 M9): no shake.
         shake.is_none_or(|s| s.0) && !access.is_some_and(|a| a.reduced_motion),
     );
+    // From the session's metres into the drawn ones (the ride frame past
+    // a zone seam, spec 4.7.5 E3 part 2).
+    if let Some(mut d) = drawn {
+        d.map_fill(&mut view);
+    }
 }
 
 /// `dev.bot_bike` (spec §14 Phase 4, W3): a stock and an upgraded bot

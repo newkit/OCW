@@ -537,7 +537,13 @@ fn bus_command(world: &mut World, mode: Option<&str>) -> Result<String, String> 
         .map(|&a| bus_camera(at, heading, net.keep_left, a))
         .find(|c| clear_view(&mut cache, [c[0], c[1]], at))
         .unwrap_or_else(|| bus_camera(at, heading, net.keep_left, aheads[0]));
+    // The buses are in the session's metres, the ground in the drawn
+    // ones (spec 4.7.5 E3 part 2).
+    let drawn = world
+        .get_resource::<ocw_render::drawn::DrawnFrame>()
+        .map_or(ocw_world::world_set::Frame::IDENTITY, |d| d.from_session());
     let ground = |x: f64, z: f64| {
+        let [x, z] = drawn.apply([x, z]);
         world
             .get_resource::<ocw_render::Ground>()
             .and_then(|g| (g.0)(x, z))
@@ -549,12 +555,14 @@ fn bus_command(world: &mut World, mode: Option<&str>) -> Result<String, String> 
     let n = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2])
         .sqrt()
         .max(1e-6);
-    let mut view = world.resource_mut::<ocw_render::RideView>();
-    view.guided_camera = Some(ocw_render::GuidedCamera {
+    let mut guided = ocw_render::GuidedCamera {
         eye,
         look: [to[0] / n, to[1] / n, to[2] / n],
         velocity: [0.0, 0.0],
-    });
+    };
+    ocw_render::drawn::Drawn::drawn(&mut guided, &drawn);
+    let mut view = world.resource_mut::<ocw_render::RideView>();
+    view.guided_camera = Some(guided);
     Ok(format!("camera by {what} (x {x:.0} z {z:.0})"))
 }
 

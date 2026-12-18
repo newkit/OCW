@@ -194,6 +194,9 @@ pub type RayWorld<'a> = (
     Option<&'a ocw_render::Ground>,
     &'a ocw_render::camera::CameraObstacles,
     Option<&'a ocw_render::package::PackageWorld>,
+    // The session's metres → the drawn ones (spec 4.7.5 E3 part 2):
+    // the flight is in the former, the world in the latter.
+    ocw_world::world_set::Frame,
 );
 
 /// Runs `f` with the world's ray surfaces (none registered: no obstacles).
@@ -205,22 +208,25 @@ fn with_ray_world<R>(world: &World, f: impl FnOnce(&RayWorld<'_>) -> R) -> R {
             .get_resource::<ocw_render::camera::CameraObstacles>()
             .unwrap_or(&none),
         world.get_resource::<ocw_render::package::PackageWorld>(),
+        world
+            .get_resource::<ocw_render::drawn::DrawnFrame>()
+            .map_or(ocw_world::world_set::Frame::IDENTITY, |d| d.from_session()),
     );
     f(&ray)
 }
 
 /// Casts the crosshair's ray from the camera along the view; returns the
-/// hit and what is there.
+/// hit and what is there (in the drawn metres).
 pub fn cast(
     client: &ClientCore,
-    (ground, obstacles, packages): &RayWorld<'_>,
+    (ground, obstacles, packages, to_view): &RayWorld<'_>,
 ) -> Option<Inspection> {
     let g = client.god();
     let f = g.flight();
     let solid = |x: f64, z: f64| ocw_render::camera::solid_height(*ground, obstacles, x, z);
     let view = ocw_render::FlightView {
-        pos: f.pos,
-        yaw: f.view_yaw(),
+        pos: to_view.apply3(f.pos),
+        yaw: ocw_render::drawn::yaw_ccw(to_view, f.view_yaw()),
         pitch: f.view_pitch(),
         first_person: g.first_person(),
         ..Default::default()
@@ -319,11 +325,16 @@ pub(crate) fn inspect(world: &mut World) {
 /// Puts a pin where the crosshair points (below the unicorn when it
 /// points at the sky).
 fn put_pin(c: &ClientCore, world: &RayWorld<'_>, inspector: &mut Inspector) -> String {
+    // Pins are kept in the session's metres (spec 4.7.5 E3 part 2).
     let (pos, label) = match cast(c, world) {
-        Some(i) => (i.point, i.lines().first().cloned().unwrap_or_default()),
+        Some(i) => (
+            world.3.inverse().apply3(i.point),
+            i.lines().first().cloned().unwrap_or_default(),
+        ),
         None => {
             let p = c.god().flight().pos;
-            let y = world.0.and_then(|g| (g.0)(p[0], p[2])).unwrap_or(p[1]);
+            let q = world.3.apply3(p);
+            let y = world.0.and_then(|g| (g.0)(q[0], q[2])).unwrap_or(p[1]);
             ([p[0], y, p[2]], "below the unicorn".into())
         }
     };
@@ -339,9 +350,13 @@ fn put_pin(c: &ClientCore, world: &RayWorld<'_>, inspector: &mut Inspector) -> S
 }
 
 /// The panel, the crosshair and the pins for the renderer.
-pub(crate) fn update_view(inspector: Res<Inspector>, view: Option<ResMut<RideView>>) {
+pub(crate) fn update_view(
+    inspector: Res<Inspector>,
+    view: Option<ResMut<RideView>>,
+    drawn: Option<Res<ocw_render::drawn::DrawnFrame>>,
+) {
     let Some(mut view) = view else { return };
-    let pins: Vec<ocw_render::PinView> = inspector
+    let mut pins: Vec<ocw_render::PinView> = inspector
         .pins
         .list()
         .iter()
@@ -350,6 +365,10 @@ pub(crate) fn update_view(inspector: Res<Inspector>, view: Option<ResMut<RideVie
             pos: p.pos,
         })
         .collect();
+    // Into the drawn metres (spec 4.7.5 E3 part 2).
+    if let Some(d) = drawn.as_deref() {
+        d.map(&mut pins);
+    }
     if view.pins != pins {
         view.pins = pins;
     }

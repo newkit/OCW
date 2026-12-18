@@ -47,13 +47,42 @@ pub const CELL_M: f64 = if cfg!(target_arch = "wasm32") {
 pub const RECOMPUTE_DEG: f32 = 0.25;
 
 /// `terrain_shadow.wesl`'s uniform (binding 120 of each material).
-#[derive(Clone, Copy, Debug, ShaderType, Reflect, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, ShaderType, Reflect, PartialEq)]
 pub struct TerrainShadowUniform {
-    /// uv = world xz · scale.xy + scale.zw.
+    /// uv = grid xz · scale.xy + scale.zw.
     pub scale: Vec4,
     /// x on (1) / off (0), y the base height of the texture's lines (m),
     /// z strength (0 … 1).
     pub params: Vec4,
+    /// The drawn metres → the metres the texture's grid was built in
+    /// ([`frame_vec4`]; spec 4.7.5 E3 part 2): the identity but between a
+    /// rebase at a zone seam and the grid built again.
+    pub grid: Vec4,
+    /// The drawn metres → the session's: the world-space patterns of the
+    /// ground, roads, water and trees are made there, so they stay put
+    /// when the ride frame rebases.
+    pub pattern: Vec4,
+}
+
+impl Default for TerrainShadowUniform {
+    fn default() -> Self {
+        Self {
+            scale: Vec4::ZERO,
+            params: Vec4::ZERO,
+            grid: IDENTITY_FRAME,
+            pattern: IDENTITY_FRAME,
+        }
+    }
+}
+
+/// [`frame_vec4`] of the identity.
+pub const IDENTITY_FRAME: Vec4 = Vec4::new(1.0, 0.0, 0.0, 0.0);
+
+/// A rigid frame (no east–west scale) for the shaders: (cos, sin, shift
+/// x, shift z), applied as `ocw_world::world_set::Frame::apply`.
+pub fn frame_vec4(f: &ocw_world::world_set::Frame) -> Vec4 {
+    let (s, c) = f.rotation.sin_cos();
+    Vec4::new(c as f32, s as f32, f.offset[0] as f32, f.offset[1] as f32)
 }
 
 /// A material extension with the terrain shadow's bindings (120 – 122).
@@ -112,9 +141,60 @@ pub struct TerrainShadowMap {
     /// Milliseconds of the last grid build and line computation (`terrain.shadow`).
     pub grid_ms: f32,
     pub lines_ms: f32,
+    /// The drawn metres → the metres of [`Self::grid`] and of the shown
+    /// texture's grid (spec 4.7.5 E3 part 2: the identity, but after a
+    /// rebase until the grid and its lines are made again).
+    grid_frame: ocw_world::world_set::Frame,
+    shown_frame: ocw_world::world_set::Frame,
+    /// [`Self::grid_frame`] when the line computation in flight started.
+    lines_frame: ocw_world::world_set::Frame,
+    /// The drawn metres → the session's (the patterns' frame).
+    pattern: ocw_world::world_set::Frame,
 }
 
 impl TerrainShadowMap {
+    /// The ride frame rebased by `f` (old drawn metres → new ones, spec
+    /// 4.7.5 E3 part 2): the grid and the texture keep serving in their
+    /// own metres through the frames until they are made again from the
+    /// rebased set (no gap); a line computation in flight is dropped (it
+    /// starts again at once); `to_session` is the new drawn metres → the
+    /// session's.
+    pub fn rebased(
+        &mut self,
+        f: &ocw_world::world_set::Frame,
+        to_session: ocw_world::world_set::Frame,
+    ) {
+        let back = f.inverse();
+        self.grid_frame = back.then(&self.grid_frame);
+        self.shown_frame = back.then(&self.shown_frame);
+        self.pattern = to_session;
+        self.lines_task = None;
+        self.grid_task = None;
+        if let Some(t) = self.towards {
+            let d = f.turn([f64::from(t.x), f64::from(t.z)]);
+            self.towards = Some(Vec3::new(d[0] as f32, t.y, d[1] as f32));
+        }
+        self.uniform = self.framed(self.uniform);
+        self.generation += 1;
+    }
+
+    /// The drawn metres → the session's, for the world-space patterns
+    /// (set again after a world switch).
+    pub fn set_pattern(&mut self, to_session: ocw_world::world_set::Frame) {
+        if self.pattern != to_session {
+            self.pattern = to_session;
+            self.uniform = self.framed(self.uniform);
+            self.generation += 1;
+        }
+    }
+
+    /// `u` with the frames of now.
+    fn framed(&self, mut u: TerrainShadowUniform) -> TerrainShadowUniform {
+        u.grid = frame_vec4(&self.shown_frame);
+        u.pattern = frame_vec4(&self.pattern);
+        u
+    }
+
     /// The grid now (tests, the console).
     pub fn grid(&self) -> Option<&HeightGrid> {
         self.grid.as_deref()
@@ -153,12 +233,14 @@ impl Plugin for TerrainShadowPlugin {
 /// is 4° below the horizon and the moon is up (as `sky::key_light`).
 pub fn key_towards(view: &crate::RideView) -> Option<Vec3> {
     let s = &view.sky.as_ref()?.sky;
+    // True bearings in the drawn grid (spec 4.7.5 E3 part 2).
     Some(
-        if s.sun.elevation_deg > -4.0 || s.moon.elevation_deg <= 0.0 {
-            crate::sky::sun_direction(s.sun.azimuth_deg, s.sun.elevation_deg)
-        } else {
-            crate::sky::sun_direction(s.moon.azimuth_deg, s.moon.elevation_deg)
-        },
+        crate::sky::grid_rotation(view.grid_north_deg)
+            * if s.sun.elevation_deg > -4.0 || s.moon.elevation_deg <= 0.0 {
+                crate::sky::sun_direction(s.sun.azimuth_deg, s.sun.elevation_deg)
+            } else {
+                crate::sky::sun_direction(s.moon.azimuth_deg, s.moon.elevation_deg)
+            },
     )
 }
 
@@ -176,6 +258,7 @@ pub fn uniform_for(lines: &ShadowLines, base: f32, on: bool) -> TerrainShadowUni
             (0.5 / lines.nz as f64 - lines.origin[1] * sz) as f32,
         ),
         params: Vec4::new(if on { 1.0 } else { 0.0 }, base, 1.0, 0.0),
+        ..Default::default()
     }
 }
 
@@ -271,6 +354,7 @@ fn update_map(
         map.grid_ms = ms;
         map.grid_key = Some(k);
         map.grid = grid.map(Arc::new);
+        map.grid_frame = ocw_world::world_set::Frame::IDENTITY;
         map.towards = None;
     }
     let Some(grid) = map.grid.clone() else {
@@ -287,11 +371,18 @@ fn update_map(
     if stale && map.lines_task.is_none() && (map.towards.is_none() || now - *last > 0.25) {
         *last = now;
         let g = grid.clone();
+        // The light in the grid's metres (turned while the grid is from
+        // before a rebase, spec 4.7.5 E3 part 2).
+        map.lines_frame = map.grid_frame;
+        let t = map
+            .grid_frame
+            .turn([f64::from(towards.x), f64::from(towards.z)]);
+        let in_grid = Vec3::new(t[0] as f32, towards.y, t[1] as f32);
         map.lines_task = Some((
             towards,
             AsyncComputeTaskPool::get().spawn(async move {
                 let t0 = bevy::platform::time::Instant::now();
-                let l = shadow_lines(&g, towards.to_array());
+                let l = shadow_lines(&g, in_grid.to_array());
                 (l, t0.elapsed().as_secs_f32() * 1000.0)
             }),
         ));
@@ -314,7 +405,8 @@ fn update_map(
             None => images.add(image),
         };
         map.image = Some(handle);
-        map.uniform = uniform_for(&lines, base, !map.off);
+        map.shown_frame = map.lines_frame;
+        map.uniform = map.framed(uniform_for(&lines, base, !map.off));
         map.generation += 1;
     }
 }
