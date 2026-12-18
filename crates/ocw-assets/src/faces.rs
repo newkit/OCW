@@ -57,6 +57,7 @@
 //! Everything here is a pure function of constants: the same bytes on
 //! every machine.
 
+use crate::stable::Stable;
 use std::f32::consts::PI;
 use std::sync::OnceLock;
 
@@ -793,11 +794,11 @@ impl Face {
             (q.y, flat)
         } else {
             (
-                PIVOT + below.atan2(flat) * TURN,
+                PIVOT + below.atan2_st(flat) * TURN,
                 (flat * flat + below * below).sqrt(),
             )
         };
-        (q.x.atan2(-q.z), h, reach)
+        (q.x.atan2_st(-q.z), h, reach)
     }
 }
 

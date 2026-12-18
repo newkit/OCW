@@ -10,6 +10,7 @@
 //! rider's state and game time, blended smoothly – the same for the own
 //! rider and for others from snapshots; looks only, never physics.
 
+use crate::stable::Stable;
 use std::f32::consts::TAU;
 
 use crate::pose::PoseParams;
@@ -480,7 +481,7 @@ pub const MAX_LEAN: f64 = 0.61;
 /// leans by atan(v² κ / g).
 pub fn lean_angle(curvature: f64, speed_mps: f64) -> f64 {
     (speed_mps * speed_mps * curvature / 9.81)
-        .atan()
+        .atan_st()
         .clamp(-MAX_LEAN, MAX_LEAN)
 }
 

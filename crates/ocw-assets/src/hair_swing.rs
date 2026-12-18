@@ -16,6 +16,7 @@
 //! speed, the wind or the frame time (`crate::hair`'s tests check the
 //! clamped corners against the helmets and the head).
 
+use crate::stable::Stable;
 use glam::{Quat, Vec2, Vec3};
 
 use crate::hair::SWING_SEGMENTS as N;
@@ -115,8 +116,8 @@ impl Swing {
             i.gust.clamp(0.0, 1.0) * 0.08 * (i.time_s * 7.3 + self.seed).sin() * (1.0 + 0.3 * air);
         // Gravity as the head tilts (upright: none).
         let g = i.gravity.normalize_or(Vec3::NEG_Y);
-        let back_g = g.z.atan2(-g.y);
-        let side_g = g.x.atan2(-g.y);
+        let back_g = g.z.atan2_st(-g.y);
+        let side_g = g.x.atan2_st(-g.y);
         Vec2::new(
             bob + air + 0.6 * back_g,
             side - wind + flutter + 0.6 * side_g,
