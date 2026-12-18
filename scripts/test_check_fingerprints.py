@@ -17,6 +17,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_fingerprints as cf  # noqa: E402
 import merge_check as mc  # noqa: E402
 
+if cf.tomllib is None:
+    print("test_check_fingerprints.py: skipped, needs Python 3.11 or newer (tomllib)")
+    sys.exit(0)
+
 INPUTS = """
 [global]
 paths = ["Cargo.lock", "Cargo.toml", "**/build.rs", "Makefile", "tools/checks/**"]
@@ -267,6 +271,8 @@ class PlanTest(Workspace):
 
 class RealRepositoryTest(unittest.TestCase):
     def test_the_inputs_file_and_the_literal_paths(self):
+        if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=cf.ROOT, capture_output=True).returncode != 0:
+            self.skipTest("not a git checkout (a build machine's synced copy)")
         snap = cf.Snapshot(mc.tree_hash(), cf.ROOT)
         fps = cf.Fingerprints(snap)
         self.assertEqual(cf.lint_inputs(snap, fps), [],

@@ -41,8 +41,12 @@ import os
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11 (the Mac's system Python): the planner runs on deb
+    tomllib = None
 
 ROOT = Path(__file__).resolve().parent.parent
 INPUTS_FILE = "tools/checks/test-inputs.toml"
@@ -110,12 +114,18 @@ class Patterns:
 # ---------------------------------------------------------------------------
 
 
+def need_tomllib():
+    if tomllib is None:
+        raise RuntimeError("check_fingerprints.py needs Python 3.11 or newer (tomllib)")
+
+
 class Snapshot:
     """A git tree: its blobs and subtrees, the workspace's crates with their
     dependencies, and the inputs file – all read from git objects, so it is
     exactly the tree that is checked."""
 
     def __init__(self, tree: str, root: Path = ROOT, inputs_text=None):
+        need_tomllib()
         self.tree, self.root = tree, root
         self.inputs_text = inputs_text
         self.blobs, self.trees = {}, {}
