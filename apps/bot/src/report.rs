@@ -420,10 +420,19 @@ pub fn verdict(server: &ServerReport, bots: &[BotReport], expect: &Expect) -> Ve
             server.max_late_ms
         ),
     );
-    // The course: every bot loaded the server's route.
+    // The course: every bot loaded the server's route – or, on a road
+    // network (the server's statistics name no route), the same world as
+    // the other bots, with the course the server's Welcome named.
+    let first_world = bots
+        .iter()
+        .find_map(|b| b.world.as_ref().map(|w| w.name.clone()));
     let wrong: Vec<String> = bots
         .iter()
         .filter(|b| {
+            if expect.road_network {
+                return b.world.as_ref().map(|w| &w.name) != first_world.as_ref()
+                    || Some(&b.route_id) != bots.first().map(|f| &f.route_id);
+            }
             b.route_id != server.route_id
                 || (!server.route_sha256.is_empty() && b.route_sha256 != server.route_sha256)
         })
@@ -432,7 +441,9 @@ pub fn verdict(server: &ServerReport, bots: &[BotReport], expect: &Expect) -> Ve
     v.check(
         "same course everywhere",
         wrong.is_empty(),
-        if wrong.is_empty() {
+        if wrong.is_empty() && expect.road_network {
+            format!("the road network of {:?}", first_world.unwrap_or_default())
+        } else if wrong.is_empty() {
             format!(
                 "{:?}{}",
                 server.route_id,
@@ -730,6 +741,66 @@ mod tests {
         let v = verdict(&server, &bots, &expect);
         assert!(v.passed(), "{:#?}", v.lines());
         assert!(v.lines().last().unwrap().starts_with("RESULT: PASS"));
+    }
+
+    /// `--road-network` (spec 11.4.1 *Bots on road networks*): the server
+    /// names no route; the bots rode the same world, each saw another
+    /// (not all: they spread), read every path, and the field chose exits.
+    #[test]
+    fn a_road_network_session() {
+        let (mut server, mut bots, mut expect) = setup();
+        server.route_id.clear();
+        expect.road_network = true;
+        expect.clients.clear();
+        server.joined.retain(|n| n != "Kiosk");
+        server.peak_riders = 2;
+        for b in &mut bots {
+            b.route_id = "free-ride".into();
+            b.world = Some(crate::world::WorldStats {
+                name: "Bot town (made up)".into(),
+                ..Default::default()
+            });
+            b.cost = Some(ProcessCost {
+                rss_mb: 40.0,
+                riders: 1,
+                ..Default::default()
+            });
+            let r = &mut b.riders[0];
+            r.route_id = "free-ride".into();
+            r.free_ride = true;
+            r.junctions = 4;
+            r.turns_chosen = 1;
+            r.max_riders_seen = 2;
+            r.others_seen.retain(|n| n != "Kiosk");
+            r.others_moving.retain(|n| n != "Kiosk");
+        }
+        let v = verdict(&server, &bots, &expect);
+        assert!(v.passed(), "{:#?}", v.lines());
+        let names: Vec<_> = v.checks.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"junctions ridden with exit choices"));
+        assert!(names.contains(&"bot process [linux] cost"));
+        let failing = |f: &dyn Fn(&mut Vec<BotReport>)| {
+            let mut b = bots.clone();
+            f(&mut b);
+            verdict(&server, &b, &expect)
+                .checks
+                .into_iter()
+                .filter(|c| !c.ok)
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            failing(&|b| b[1].riders[0].path_errors = 2),
+            ["rider mac-1 [macos]"]
+        );
+        assert_eq!(
+            failing(&|b| b.iter_mut().for_each(|x| x.riders[0].turns_chosen = 0)),
+            ["junctions ridden with exit choices"]
+        );
+        assert_eq!(
+            failing(&|b| b[1].world.as_mut().unwrap().name = "Another world".into()),
+            ["same course everywhere"]
+        );
     }
 
     #[test]

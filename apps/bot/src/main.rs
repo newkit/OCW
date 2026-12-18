@@ -229,7 +229,8 @@ struct VerdictArgs {
     /// the field must choose exits at junctions.
     #[arg(long)]
     road_network: bool,
-    /// Output of each bot process (with its OCW-BOT-REPORT line).
+    /// Output of each bot process (with its OCW-BOT-REPORT line), or its
+    /// --report file (JSON).
     outputs: Vec<PathBuf>,
 }
 
@@ -742,7 +743,13 @@ fn ride(args: &RideArgs) -> i32 {
     }
     println!("{}", report.to_line());
     if let Some(path) = &args.report
-        && let Err(e) = std::fs::write(path, serde_json::to_string_pretty(&report).expect("data"))
+        && let Err(e) = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| {
+                std::fs::write(path, serde_json::to_string_pretty(&report).expect("data"))
+            })
     {
         eprintln!("{}: {e}", path.display());
     }
@@ -764,7 +771,14 @@ fn run_verdict(args: &VerdictArgs) -> i32 {
     let mut bots = Vec::new();
     for path in &args.outputs {
         let out = std::fs::read_to_string(path).unwrap_or_default();
-        match BotReport::from_output(&out).into_iter().next() {
+        // A process's output with its report line, or its `--report` file
+        // (JSON; whole even where a long line is cut on the way).
+        let found = if out.trim_start().starts_with('{') {
+            vec![serde_json::from_str::<BotReport>(&out).map_err(|e| e.to_string())]
+        } else {
+            BotReport::from_output(&out)
+        };
+        match found.into_iter().next() {
             Some(Ok(r)) => bots.push(r),
             Some(Err(e)) => println!("FAIL {}: unreadable report: {e}", path.display()),
             None => println!(
