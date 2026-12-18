@@ -2062,7 +2062,7 @@ mod tests {
     #[test]
     fn the_host_wizard_walks_a_grid_world_and_its_routes() {
         let grid = ocw_worldstore::grids::GridWorld::opened(
-            "https://files.invalid:44433/worlds/grid/2026.12.14/root.json#32N",
+            "https://files.invalid/worlds/grid/2026.12.14/root.json#32N",
             "Fictional Valley",
             "2026.12.14",
             "32N",

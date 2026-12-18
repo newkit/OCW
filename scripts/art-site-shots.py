@@ -49,8 +49,8 @@ def shot(exe, url, out, size, phone=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--site", default="https://ocw-art.newk.it:44433/")
-    ap.add_argument("--files", default="https://ocw-files.newk.it:44433/art/")
+    ap.add_argument("--site", default="https://ocw-art.newk.it/")
+    ap.add_argument("--files", default="https://ocw-files.newk.it/art/")
     ap.add_argument("--day", default=None, help="the day page (default: the newest on the home page)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)

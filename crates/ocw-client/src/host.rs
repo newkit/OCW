@@ -1150,7 +1150,7 @@ mod tests {
     fn the_wizard_offers_grid_worlds_and_their_routes_not_packages() {
         use ocw_worldstore::grids::{GridWorld, listing};
         let kept = GridWorld::opened(
-            "https://files.invalid:44433/worlds/grid/latest",
+            "https://files.invalid/worlds/grid/latest",
             "Fictional Valley",
             "2026.12.14",
             "32N",
@@ -1175,7 +1175,7 @@ mod tests {
         p.apply(&["world", "0"], &w).unwrap();
         assert_eq!(
             p.world_of(&w).unwrap().spec.as_deref(),
-            Some("https://files.invalid:44433/worlds/grid/2026.12.14/root.json#32N"),
+            Some("https://files.invalid/worlds/grid/2026.12.14/root.json#32N"),
             "hosted on the version its routes belong to"
         );
         assert_eq!(

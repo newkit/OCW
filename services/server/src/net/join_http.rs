@@ -6,7 +6,7 @@
 //! runtime instead of having it baked in when it was built. Everything
 //! else on the port is passed on unchanged to an upstream (the bundled
 //! voice server's signalling port), so one TLS port of a hosting's proxy
-//! (the deploy server's `https://HOST:44433`, `wss://HOST:44433`) serves both.
+//! (the deploy server's `https://HOST`, `wss://HOST`) serves both.
 //!
 //! The answer holds no secret: it is what a join link says. It is allowed
 //! for every origin (`Access-Control-Allow-Origin: *`, no credentials) and
@@ -847,14 +847,13 @@ mod tests {
         let none = serde_json::to_string(&info()).unwrap();
         assert!(!none.contains("world_manifest"), "{none}");
         let mut i = info();
-        i.world_manifest = Some(
-            "https://files.example.org:44433/ride/worlds/liechtenstein/10/manifest.json".into(),
-        );
+        i.world_manifest =
+            Some("https://files.example.org/ride/worlds/liechtenstein/10/manifest.json".into());
         i.rooms = vec![
             JoinRoom {
                 id: "a".into(),
                 world_manifest: Some(
-                    "https://files.example.org:44433/ride/worlds/andorra/27/manifest.json".into(),
+                    "https://files.example.org/ride/worlds/andorra/27/manifest.json".into(),
                 ),
                 ..Default::default()
             },
@@ -866,11 +865,11 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(&i).unwrap();
         assert_eq!(
             v["world_manifest"],
-            "https://files.example.org:44433/ride/worlds/liechtenstein/10/manifest.json"
+            "https://files.example.org/ride/worlds/liechtenstein/10/manifest.json"
         );
         assert_eq!(
             v["rooms"][0]["world_manifest"],
-            "https://files.example.org:44433/ride/worlds/andorra/27/manifest.json"
+            "https://files.example.org/ride/worlds/andorra/27/manifest.json"
         );
         assert!(v["rooms"][1].get("world_manifest").is_none());
     }

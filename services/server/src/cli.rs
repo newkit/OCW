@@ -374,7 +374,7 @@ pub struct Args {
     pub voice_public_host: Option<String>,
     /// The voice URL riders from the internet get, whole, instead of
     /// ws://HOST:SIGNAL (spec 11.5): `wss://NAME` when TLS in front of the
-    /// signalling port forwards to it (a hosting's proxy, the deploy server's on 44433),
+    /// signalling port forwards to it (a hosting's proxy, the deploy server's on 443),
     /// so browser pages served over https:// can connect. Riders on this
     /// machine and the LAN keep ws://.
     #[arg(long, value_name = "URL", requires = "listen", value_parser = parse_voice_url)]
@@ -2045,7 +2045,7 @@ mod tests {
     /// field without a version, refused values.
     #[test]
     fn world_manifest_url_is_filled_per_world() {
-        let t = Some("https://files.example.org:44433/ride/worlds/<id>/<version>/manifest.json");
+        let t = Some("https://files.example.org/ride/worlds/<id>/<version>/manifest.json");
         let tenerife = JoinWorld {
             id: Some("europe/spain/tenerife".into()),
             version: Some(18),
@@ -2053,9 +2053,7 @@ mod tests {
         };
         assert_eq!(
             manifest_url(t, &tenerife, false).as_deref(),
-            Some(
-                "https://files.example.org:44433/ride/worlds/europe/spain/tenerife/18/manifest.json"
-            )
+            Some("https://files.example.org/ride/worlds/europe/spain/tenerife/18/manifest.json")
         );
         assert_eq!(
             manifest_url(t, &tenerife, true),

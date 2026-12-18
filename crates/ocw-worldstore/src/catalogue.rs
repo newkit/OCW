@@ -11,7 +11,7 @@
 //!   or hiding new ones, and a client refuses a catalogue older than the
 //!   one it has ([`Catalogue::newer_than`]).
 //! - **Relative paths:** every `path` is relative to the catalogue's URL
-//!   ([`resolve`]), so the port 44433 and a later move change nothing.
+//!   ([`resolve`]), so the port and a later move change nothing.
 //! - **Safe names:** paths are relative segments (no `..`, no `\`, no
 //!   drive letters, no leading `/`), ids are package ids, file names
 //!   single segments; at most [`MAX_CATALOGUE_BYTES`].
@@ -286,10 +286,51 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// `path` against the catalogue's URL (`https://h:44433/worlds/catalogue.json`
-/// + `pkg/a/1/manifest.json` → `https://h:44433/worlds/pkg/a/1/manifest.json`).
+/// `path` against the catalogue's URL (`https://h/worlds/catalogue.json`
+/// + `pkg/a/1/manifest.json` → `https://h/worlds/pkg/a/1/manifest.json`).
 pub fn resolve(catalogue_url: &str, path: &str) -> String {
     crate::stream::sibling_url(catalogue_url, path)
+}
+
+/// The port the public hosts' HTTPS was on until 2026-12-17 (spec 11.6).
+const LEGACY_HTTPS_PORT: &str = ":44433";
+
+/// A URL of the project's own hosts (`*.newk.it`) without the old
+/// external port 44433: `https://ocw.newk.it:44433/join.json` →
+/// `https://ocw.newk.it/join.json` (also `wss://`). Everything saved or
+/// served before 2026-12-17 (a setting, a join info, a deep link, a
+/// catalogue entry) still names that port; the hosts answer on the
+/// standard port 443 now. Other hosts and ports are returned unchanged.
+pub fn drop_legacy_port(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    let host = authority.strip_suffix(LEGACY_HTTPS_PORT);
+    match host {
+        Some(h)
+            if h.eq_ignore_ascii_case("newk.it")
+                || h.to_ascii_lowercase().ends_with(".newk.it") =>
+        {
+            format!("{scheme}://{h}{tail}")
+        }
+        _ => url.to_owned(),
+    }
+}
+
+/// The inverse of [`drop_legacy_port`] for an `https://HOST/…` URL: the
+/// port 44433 put back after the host.
+pub fn with_legacy_port(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    format!(
+        "{scheme}://{}{LEGACY_HTTPS_PORT}{}",
+        &rest[..end],
+        &rest[end..]
+    )
 }
 
 impl Catalogue {
@@ -597,6 +638,38 @@ pub fn grid_version_of_root(path: &str, bytes: &[u8]) -> Result<GridVersionRef, 
 
 #[cfg(test)]
 mod tests {
+    /// Saved settings and old join infos name the old external port.
+    #[test]
+    fn the_old_port_44433_of_our_hosts_is_dropped() {
+        for (old, new) in [
+            (
+                "https://ocw.newk.it:44433/join.json",
+                "https://ocw.newk.it/join.json",
+            ),
+            ("wss://ocw.newk.it:44433", "wss://ocw.newk.it"),
+            (
+                "https://OCW-files.newk.it:44433/worlds/catalogue.json?x=1",
+                "https://OCW-files.newk.it/worlds/catalogue.json?x=1",
+            ),
+            (
+                "https://ocw.newk.it/join.json",
+                "https://ocw.newk.it/join.json",
+            ),
+            (
+                "https://example.org:44433/join.json",
+                "https://example.org:44433/join.json",
+            ),
+            ("https://ocw.newk.it:8443/x", "https://ocw.newk.it:8443/x"),
+            (
+                "https://ocw.newk.it.evil.example:44433/",
+                "https://ocw.newk.it.evil.example:44433/",
+            ),
+            ("no url", "no url"),
+        ] {
+            assert_eq!(drop_legacy_port(old), new, "{old}");
+        }
+    }
+
     /// Spec 4.7.4 S-3e: the catalogue lists the grid's versions (signed
     /// roots by size and SHA-256, newest found), the apps find a version's
     /// root or `latest` from it; an unsigned root, a root in another
@@ -630,14 +703,14 @@ mod tests {
         c.check().unwrap();
         let g = c.grid.as_ref().unwrap();
         assert_eq!(g.newest().unwrap().version, "2026.12.06");
-        let url = "https://h.invalid:44433/worlds/catalogue.json";
+        let url = "https://h.invalid/worlds/catalogue.json";
         assert_eq!(
             c.grid_url(url, None).as_deref(),
-            Some("https://h.invalid:44433/worlds/grid/latest")
+            Some("https://h.invalid/worlds/grid/latest")
         );
         assert_eq!(
             c.grid_url(url, Some("2026.12.05")).as_deref(),
-            Some("https://h.invalid:44433/worlds/grid/2026.12.05/root.json")
+            Some("https://h.invalid/worlds/grid/2026.12.05/root.json")
         );
         assert!(c.grid_url(url, Some("2026.12.01")).is_none());
         let loaded = read(c.to_signed_json(&key).as_bytes()).unwrap();
@@ -859,10 +932,10 @@ mod tests {
 
     #[test]
     fn paths_resolve_against_a_url_with_a_port() {
-        let url = "https://ocw-files.newk.it:44433/worlds/catalogue.json";
+        let url = "https://ocw-files.newk.it/worlds/catalogue.json";
         assert_eq!(
             resolve(url, "pkg/europe/andorra/27/manifest.json"),
-            "https://ocw-files.newk.it:44433/worlds/pkg/europe/andorra/27/manifest.json"
+            "https://ocw-files.newk.it/worlds/pkg/europe/andorra/27/manifest.json"
         );
         let w = world("europe/andorra", 27);
         assert_eq!(

@@ -37,6 +37,7 @@ fn road(
         boundary: false,
         oneway: Oneway::No,
         osm_way: id as i64,
+        bike: ocw_world::graph::BikeAccess::Open,
     }
 }
 

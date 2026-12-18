@@ -618,7 +618,7 @@ class PreviewWorldsIndex(unittest.TestCase):
 
 class PublicServerDefault(unittest.TestCase):
     """The public server is the deploy server (spec 11.6 Q1 (b)): the live
-    page's config.json names its join info with the HTTPS port 44433 and its
+    page's config.json names its join info with the HTTPS (port 443) and its
     voice, its world is the preview's Tenerife, and test-remote-web.py rides
     there by default."""
 
@@ -627,8 +627,8 @@ class PublicServerDefault(unittest.TestCase):
                             "km": 42.0}]}
 
     def test_the_live_page_rides_on_the_deploy_server(self):
-        self.assertEqual(site.PUBLIC_SERVER["join"], "https://ocw.newk.it:44433/join.json")
-        self.assertEqual(site.PUBLIC_SERVER["voice"], "wss://ocw.newk.it:44433")
+        self.assertEqual(site.PUBLIC_SERVER["join"], "https://ocw.newk.it/join.json")
+        self.assertEqual(site.PUBLIC_SERVER["voice"], "wss://ocw.newk.it")
         self.assertEqual(site.PUBLIC_SERVER["world"], "europe/spain/tenerife")
         liechtenstein = dict(self.TENERIFE, id="liechtenstein", name="Liechtenstein")
         found = [liechtenstein, self.TENERIFE]
@@ -638,19 +638,19 @@ class PublicServerDefault(unittest.TestCase):
         self.assertEqual(rides[0]["title"], "Ride together: Tenerife (public server)")
         self.assertEqual(rides[0]["query"], "together=1")
         config = site.page_config(found, server, "abc", rides)
-        self.assertEqual(config["server"], "https://ocw.newk.it:44433/join.json")
-        self.assertEqual(config["voice"], "wss://ocw.newk.it:44433")
+        self.assertEqual(config["server"], "https://ocw.newk.it/join.json")
+        self.assertEqual(config["voice"], "wss://ocw.newk.it")
         # The brand font from the public server (spec 3.2.7 *Brand font*):
         # a URL there, never a file of the site.
-        self.assertEqual(config["brand_font"], "https://ocw.newk.it:44433/fonts/gobold-uplow.otf")
+        self.assertEqual(config["brand_font"], "https://ocw.newk.it/fonts/gobold-uplow.otf")
         self.assertIn("fonts/Oswald-Bold.ttf", site.BUILD_FILES)
         self.assertFalse([f for f in site.BUILD_FILES + site.XR_FILES if "gobold" in f.lower()])
         # Sign-in at the accounts service (9.2 H3), with or without the
         # server's world.
-        self.assertEqual(site.PUBLIC_SERVER["signin"], "https://ocw.newk.it:44433/id")
-        self.assertEqual(config["signin"], "https://ocw.newk.it:44433/id")
+        self.assertEqual(site.PUBLIC_SERVER["signin"], "https://ocw.newk.it/id")
+        self.assertEqual(config["signin"], "https://ocw.newk.it/id")
         self.assertEqual(site.page_config(found, None, "abc", rides)["signin"],
-                         "https://ocw.newk.it:44433/id")
+                         "https://ocw.newk.it/id")
         # Without the server's world among the preview's: no riding together.
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertIsNone(site.public_server([liechtenstein]))
@@ -658,13 +658,13 @@ class PublicServerDefault(unittest.TestCase):
     def test_test_remote_web_defaults_to_the_public_server(self):
         trw = load("test_remote_web", "test-remote-web.py")
         self.assertEqual(trw.PUBLIC_SERVER["world"], "europe/spain/tenerife")
-        self.assertTrue(trw.together_config_ok({"server": "https://ocw.newk.it:44433/join.json"}))
+        self.assertTrue(trw.together_config_ok({"server": "https://ocw.newk.it/join.json"}))
         self.assertTrue(trw.together_config_ok({"channel": "dev"}), "no server key: the built-in default")
         self.assertFalse(trw.together_config_ok({"server": ""}))
         self.assertFalse(trw.together_config_ok({"server": "https://203.0.113.9:47801"}))
         # The page's built-in fallback is the same URL.
         page = Path(HERE, "..", "apps", "web", "web", "index.html").read_text()
-        self.assertIn('const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it:44433/join.json";', page)
+        self.assertIn('const OCW_PUBLIC_JOIN_INFO = "https://ocw.newk.it/join.json";', page)
 
 
 # ------------------------------------------------ garbled screenshots (11.4.4)

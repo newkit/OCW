@@ -1634,9 +1634,8 @@ pub(crate) mod tests {
     #[test]
     fn the_sessions_grid_version_is_followed_only_from_a_files_site() {
         assert_eq!(
-            session_version_spec("https://h.invalid:44433/worlds/grid/latest", "2026.12.05")
-                .as_deref(),
-            Some("https://h.invalid:44433/worlds/grid/2026.12.05/root.json")
+            session_version_spec("https://h.invalid/worlds/grid/latest", "2026.12.05").as_deref(),
+            Some("https://h.invalid/worlds/grid/2026.12.05/root.json")
         );
         assert!(session_version_spec("data/grid-test/li/grid/latest", "test-li").is_none());
         assert!(

@@ -1839,13 +1839,13 @@ mod tests {
     /// note), no bots, standing still.
     #[test]
     fn deep_link_options() {
-        let ret = "https%3A%2F%2Focw.newk.it%3A44433%2Fid%2Faccount";
+        let ret = "https%3A%2F%2Focw.newk.it%2Fid%2Faccount";
         let (c, w) = parse_query(&format!("?open=workshop&return={ret}"), false);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.open, Some(deep_link::Open::Workshop));
         assert_eq!(
             c.return_to.as_deref(),
-            Some("https://ocw.newk.it:44433/id/account")
+            Some("https://ocw.newk.it/id/account")
         );
         assert!(c.world.is_none() && c.remote.is_none());
         assert_eq!(
@@ -1882,7 +1882,7 @@ mod tests {
         let r = deep_link::resolve_return(
             c.return_to.as_deref().unwrap(),
             "https://newkit.github.io",
-            Some("https://ocw.newk.it:44433/id"),
+            Some("https://ocw.newk.it/id"),
         );
         assert!(r.unwrap_err().contains("refused"));
     }

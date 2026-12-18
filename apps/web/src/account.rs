@@ -15,7 +15,7 @@ mod tests {
     fn the_page_config_names_the_accounts_server() {
         use ocw_client::public::PUBLIC_ACCOUNT_SERVER as PUBLIC;
         let cfg = crate::page_config::PageConfig::parse(
-            r#"{"channel": "preview", "signin": "https://ocw.newk.it:44433/id"}"#,
+            r#"{"channel": "preview", "signin": "https://ocw.newk.it/id"}"#,
         )
         .unwrap();
         assert_eq!(

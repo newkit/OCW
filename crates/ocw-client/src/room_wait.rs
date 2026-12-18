@@ -996,7 +996,7 @@ mod tests {
         assert!(!valid_token(""));
         assert!(!valid_token(&"a".repeat(33)));
         assert!(!valid_token("a b"));
-        let j = "https://ocw.example:44433/join.json";
+        let j = "https://ocw.example/join.json";
         assert_eq!(
             poll_url(j, "ride-7", Some("tok_1")),
             format!("{j}?room=ride-7&wait=tok_1")

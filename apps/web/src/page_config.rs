@@ -19,7 +19,7 @@
 //!   public page multiplayer (`?server=`) and voice are then off, with the
 //!   note [`HOSTED_NOTE`] (the stage-1 preview on GitHub Pages).
 //!   A `server` ending in `.json` is the public server's **join info**
-//!   (spec 11.5 *Join info*, `https://ocw.newk.it:44433/join.json`):
+//!   (spec 11.5 *Join info*, `https://ocw.newk.it/join.json`):
 //!   index.html fetches it for `?together=1` before the module starts and
 //!   puts the server's current WebTransport URL, certificate hashes and
 //!   world into the query (`server=`, `cert-hash=`, `world=`), which the
@@ -95,7 +95,12 @@ impl PageConfig {
                         "config.json: {key} must be an https:// or wss:// URL (or empty)"
                     ))
                 }
-                other => Ok(other),
+                // A page saved before 2026-12-17 names the old port 44433
+                // (the sign-in's issuer too: `migrate_issuer`).
+                other if key == "signin" => {
+                    Ok(other.map(|u| ocw_client::public::migrate_issuer(&u)))
+                }
+                other => Ok(other.map(|u| ocw_worldstore::catalogue::drop_legacy_port(&u))),
             }
         };
         let routes = match text("routes")? {
@@ -240,6 +245,21 @@ pub fn from_page() -> (PageConfig, Option<String>) {
 
 #[cfg(test)]
 mod tests {
+    /// A page config saved before 2026-12-17 names the old port 44433; the
+    /// links and the sign-in issuer lose it.
+    #[test]
+    fn an_old_config_with_the_port_44433_still_works() {
+        let c = PageConfig::parse(
+            r#"{"server": "https://ocw.newk.it:44433/join.json",
+                "voice": "wss://ocw.newk.it:44433",
+                "signin": "https://ocw.newk.it:44433/id"}"#,
+        )
+        .unwrap();
+        assert_eq!(c.join_info(), Some("https://ocw.newk.it/join.json"));
+        assert_eq!(c.voice.as_deref(), Some("wss://ocw.newk.it"));
+        assert_eq!(c.signin.as_deref(), Some("https://ocw.newk.it/id"));
+    }
+
     use super::*;
 
     const PREVIEW: &str = r#"{
@@ -348,8 +368,8 @@ mod tests {
     #[test]
     fn the_live_page_signs_in_at_the_public_accounts_server() {
         let c = PageConfig::parse(
-            r#"{"channel": "preview", "server": "https://ocw.newk.it:44433/join.json",
-                "voice": "wss://ocw.newk.it:44433", "signin": "https://ocw.newk.it:44433/id/"}"#,
+            r#"{"channel": "preview", "server": "https://ocw.newk.it/join.json",
+                "voice": "wss://ocw.newk.it", "signin": "https://ocw.newk.it/id/"}"#,
         )
         .unwrap();
         assert_eq!(c.account_server(), Some(PUBLIC_ACCOUNT_SERVER));
@@ -362,11 +382,11 @@ mod tests {
     fn the_public_server_turns_multiplayer_and_voice_on() {
         let c = PageConfig::parse(
             r#"{"channel": "preview", "worlds": "worlds/",
-                "server": "https://ocw.newk.it:44433/join.json",
-                "voice": "wss://ocw.newk.it:44433", "signin": ""}"#,
+                "server": "https://ocw.newk.it/join.json",
+                "voice": "wss://ocw.newk.it", "signin": ""}"#,
         )
         .unwrap();
-        assert_eq!(c.join_info(), Some("https://ocw.newk.it:44433/join.json"));
+        assert_eq!(c.join_info(), Some("https://ocw.newk.it/join.json"));
         assert!(c.multiplayer_off(false).is_none() && c.voice_off(false).is_none());
         assert!(c.signin_off(false).is_some());
         // The query index.html makes from it is the app's usual one.
@@ -413,14 +433,14 @@ mod tests {
         ))
         .unwrap();
         let root = info
-            .grid_root_url("https://ocw-test.example.org:44433/join.json")
+            .grid_root_url("https://ocw-test.example.org/join.json")
             .unwrap();
         assert_eq!(
             root,
-            "https://ocw-test.example.org:44433/worlds/grid/bf-2pass/root.json#32N"
+            "https://ocw-test.example.org/worlds/grid/bf-2pass/root.json#32N"
         );
-        let c = PageConfig::parse(r#"{"server": "https://ocw-test.example.org:44433/join.json"}"#)
-            .unwrap();
+        let c =
+            PageConfig::parse(r#"{"server": "https://ocw-test.example.org/join.json"}"#).unwrap();
         let q = format!(
             "together=1&server=https%3A%2F%2F203.0.113.7%3A47811&cert-hash={}&world={}",
             "ab".repeat(32),

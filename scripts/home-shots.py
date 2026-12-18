@@ -54,7 +54,7 @@ def shot(exe, url, out, size, phone=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--site", default="https://ocw.newk.it:44433/")
+    ap.add_argument("--site", default="https://ocw.newk.it/")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
     site = a.site.rstrip("/") + "/"
