@@ -1184,7 +1184,7 @@ pub fn world_list_source(join_info: Option<&str>) -> ocw_ui::world_list::WorldLi
     {
         ocw_ui::world_list::WorldListSource {
             url,
-            fetch: std::sync::Arc::new(|url, inbox| crate::browser::fetch_world_list(url, inbox)),
+            fetch: std::sync::Arc::new(crate::browser::fetch_world_list),
             open: open_world,
         }
     }
