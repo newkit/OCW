@@ -307,6 +307,7 @@ pub fn channel(p: &Plane, c: usize) -> Plane {
 #[allow(clippy::needless_range_loop)] // parallel arrays
 mod tests {
     use super::*;
+    use crate::stable::Stable;
 
     /// A synthetic material: stones on a gradient, with bumps.
     fn sample(size: u32) -> SourceMaps {
@@ -317,7 +318,7 @@ mod tests {
         for y in 0..size {
             for x in 0..size {
                 let (u, v) = (x as f32 / size as f32, y as f32 / size as f32);
-                let stone = ((u * 8.0).fract() - 0.5).hypot((v * 8.0).fract() - 0.5) < 0.35;
+                let stone = ((u * 8.0).fract() - 0.5).hypot_st((v * 8.0).fract() - 0.5) < 0.35;
                 let base = if stone {
                     [0.55, 0.52, 0.48]
                 } else {

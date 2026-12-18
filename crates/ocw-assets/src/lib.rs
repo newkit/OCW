@@ -67,6 +67,7 @@ pub mod pylon;
 pub mod rider;
 pub mod rider_split;
 pub mod slots;
+pub mod stable;
 pub mod unicorn;
 pub mod vehicles;
 pub mod workshop;

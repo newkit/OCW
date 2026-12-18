@@ -5,6 +5,7 @@
 //! two-bone inverse kinematics. Pure and Bevy-free; the app writes the
 //! result into the rider's node transforms each frame.
 
+use crate::stable::Stable;
 use glam::{Mat3, Quat, Vec3};
 
 use crate::model::Model;
@@ -1209,7 +1210,7 @@ fn along_axis(k: Vec3, fore: Vec3, inward: Vec3) -> Vec3 {
         up = -up;
     }
     let f = (fore - k * fore.dot(k)).normalize_or(up);
-    let a = k.dot(up.cross(f)).atan2(up.dot(f));
+    let a = k.dot(up.cross(f)).atan2_st(up.dot(f));
     Quat::from_axis_angle(k, a.clamp(-ALONG_PALM_TILT, ALONG_PALM_TILT)) * up
 }
 
@@ -1955,8 +1956,8 @@ mod tests {
         let along = f.dot(Vec3::NEG_Y);
         let palm = Vec3::X * hand::palm_sign(s);
         (
-            f.dot(palm).atan2(along).to_degrees(),
-            f.dot(Vec3::Z).atan2(along).to_degrees(),
+            f.dot(palm).atan2_st(along).to_degrees(),
+            f.dot(Vec3::Z).atan2_st(along).to_degrees(),
         )
     }
 
