@@ -223,7 +223,11 @@ pub fn road_ahead_work(
     };
     let focus = ocw_render::flight_world::stream_focus(view);
     if let Some(a) = focus.as_ref().and_then(|f| f.ahead) {
-        return AheadWork::Done(corridor_tiles(&[to_home.apply(a)], tile_size_m, tile_size_m));
+        return AheadWork::Done(corridor_tiles(
+            &[to_home.apply(a)],
+            tile_size_m,
+            tile_size_m,
+        ));
     }
     let Some(local) = view.local() else {
         return AheadWork::Done(Vec::new());

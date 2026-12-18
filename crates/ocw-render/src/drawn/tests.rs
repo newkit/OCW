@@ -5,9 +5,9 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use ocw_core::RiderId;
 use ocw_sim::RiderState;
+use ocw_world::Route;
 use ocw_world::ride_frame::made_up::{HALF_M, LAT, lon_at, seam_world, west_proj};
 use ocw_world::world_set::Frame;
-use ocw_world::Route;
 
 use super::*;
 use crate::package::{PackageWorld, frame_transform};
@@ -33,7 +33,11 @@ fn a_root_transform_moves_like_the_frame() {
         .with_rotation(Quat::from_rotation_y(0.3))
         .with_scale(Vec3::new(1.0, 2.0, 1.0));
     let r = rebased_transform(&f, &t);
-    for p in [Vec3::ZERO, Vec3::new(10.0, 1.0, -3.0), Vec3::new(-50.0, 0.0, 80.0)] {
+    for p in [
+        Vec3::ZERO,
+        Vec3::new(10.0, 1.0, -3.0),
+        Vec3::new(-50.0, 0.0, 80.0),
+    ] {
         let before = t.transform_point(p);
         let want = f.apply3([before.x.into(), before.y.into(), before.z.into()]);
         let got = r.transform_point(p);
@@ -289,7 +293,9 @@ fn a_ride_across_the_seam_rebases_the_drawn_world_once() {
         .id();
     app.insert_resource(SessionCar(at(seam_d + 1600.0)));
     let set_rider = |app: &mut App, d: f64| {
-        app.world_mut().resource_mut::<RideView>().riders[0].state.distance = d;
+        app.world_mut().resource_mut::<RideView>().riders[0]
+            .state
+            .distance = d;
     };
     // 1.5 and 1.9 km past the seam: no rebase (the band).
     for d in [seam_d - 3000.0, seam_d + 1500.0, seam_d + 1900.0] {
@@ -324,10 +330,7 @@ fn a_ride_across_the_seam_rebases_the_drawn_world_once() {
         "{}",
         f.rotation.to_degrees()
     );
-    assert_eq!(
-        app.world().resource::<PackageWorld>().set.frame_member(),
-        1
-    );
+    assert_eq!(app.world().resource::<PackageWorld>().set.frame_member(), 1);
     let (cam1, tile1, car1, north1) = before(&app);
     // The east tile is in its own metres now.
     assert!(tile1.translation.length() < 0.05, "{}", tile1.translation);
@@ -335,7 +338,11 @@ fn a_ride_across_the_seam_rebases_the_drawn_world_once() {
     // The camera sees the tile as before (the picture is the same).
     let rel0 = cam0.compute_affine().inverse() * tile0.compute_affine();
     let rel1 = cam1.compute_affine().inverse() * tile1.compute_affine();
-    for p in [Vec3::ZERO, Vec3::new(500.0, 0.0, 500.0), Vec3::new(-900.0, 3.0, 200.0)] {
+    for p in [
+        Vec3::ZERO,
+        Vec3::new(500.0, 0.0, 500.0),
+        Vec3::new(-900.0, 3.0, 200.0),
+    ] {
         let a = rel0.transform_point3(p);
         let b = rel1.transform_point3(p);
         assert!(a.distance(b) < 0.1, "{a} {b}");
@@ -347,7 +354,10 @@ fn a_ride_across_the_seam_rebases_the_drawn_world_once() {
         v.track(l.id).sample(seam_d + 2100.0).position
     };
     let moved = f.apply3(route.sample(seam_d + 2100.0).position);
-    assert!(close(rider_drawn1, moved, 0.01), "{rider_drawn1:?} {moved:?}");
+    assert!(
+        close(rider_drawn1, moved, 0.01),
+        "{rider_drawn1:?} {moved:?}"
+    );
     // The ground under the rider answers in the new metres.
     let ground1 = (app.world().resource::<crate::Ground>().0)(rider_drawn1[0], rider_drawn1[2]);
     assert_eq!(ground0.map(|g| g.round()), ground1.map(|g| g.round()));

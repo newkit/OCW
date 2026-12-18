@@ -502,9 +502,10 @@ fn rebase_now(world: &mut World, drawn: &mut DrawnFrame, p: [f64; 2]) -> Option<
     let set = Arc::make_mut(&mut pw.set);
     let f = drawn.ride.follow(set, p)?;
     let new_generation = set.generation();
-    let net = set.graph_arc().cloned().map(|g| {
-        Arc::new(RoadNetwork::new(g).with_package_name(set.name()))
-    });
+    let net = set
+        .graph_arc()
+        .cloned()
+        .map(|g| Arc::new(RoadNetwork::new(g).with_package_name(set.name())));
     let (ground, pavement) = (pw.ground(), pw.pavement());
     drawn.net = net.clone();
     drawn.paths.clear();
