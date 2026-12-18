@@ -185,6 +185,55 @@ pub struct RootManifest {
     pub manifests: Vec<ManifestRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lod: Option<RootLod>,
+    /// The name index (spec 4.7.5 E4, 3.2.1 Q1): per square and level its
+    /// file of place and road names ([`super::names`]), for the globe's
+    /// labels and for naming a picked start point without any graph
+    /// block. Listed beside the square manifests, which stay as they are
+    /// (an app before it ignores the field). Empty in roots signed before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<NamesRef>,
+}
+
+/// A name file of the root ([`RootManifest::names`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamesRef {
+    /// "32N/448/5376/64".
+    pub square: String,
+    /// 0: places and major roads, 1: streets ([`super::names::NameLevel`]).
+    pub level: u8,
+    /// Relative to the root's folder (`names/32N/448_5376_64.0.ocwnames`).
+    pub path: String,
+    pub size: u64,
+    pub sha256: Sha256Hash,
+    /// What it holds (for logs).
+    #[serde(default)]
+    pub places: u32,
+    #[serde(default)]
+    pub roads: u32,
+}
+
+impl BuiltRoot {
+    /// Adds the name files `names` (spec 4.7.5 E4) to the root and its
+    /// files: each square's files by level, referenced by SHA-256.
+    pub fn add_names(&mut self, names: &[super::names::NameIndex]) {
+        for f in names {
+            let bytes = super::names::write(f);
+            let path = f.path();
+            self.root.names.push(NamesRef {
+                square: f.square.name(),
+                level: f.level.code(),
+                path: path.clone(),
+                size: bytes.len() as u64,
+                sha256: sha256(&bytes),
+                places: f.places.len() as u32,
+                roads: f.roads.len() as u32,
+            });
+            self.files.push((path, bytes));
+        }
+        self.root
+            .names
+            .sort_by(|a, b| a.square.cmp(&b.square).then(a.level.cmp(&b.level)));
+    }
 }
 
 /// A block manifest: the files of one square (no version: see the module
@@ -327,6 +376,7 @@ pub fn build(
             zones,
             manifests,
             lod: root_lod,
+            names: Vec::new(),
         },
         files,
     })
@@ -490,6 +540,17 @@ fn check_root(r: &RootManifest) -> Result<(), String> {
         Square::parse(&m.square).ok_or_else(|| format!("{}: not a square", m.square))?;
         if !squares.insert(m.square.clone()) {
             return Err(format!("square {} twice", m.square));
+        }
+    }
+    let mut names = BTreeSet::new();
+    for n in &r.names {
+        check_path(&n.path)?;
+        Square::parse(&n.square).ok_or_else(|| format!("{}: not a square", n.square))?;
+        if !names.insert((n.square.clone(), n.level)) {
+            return Err(format!(
+                "names of square {} level {} twice",
+                n.square, n.level
+            ));
         }
     }
     Ok(())

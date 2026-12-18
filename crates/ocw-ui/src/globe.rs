@@ -45,6 +45,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::FontSize;
 use bevy::window::PrimaryWindow;
 use ocw_client::globe::mesh::{self, MeshData};
+use ocw_client::globe::names;
 use ocw_client::globe::natural_earth::{self, is_cut_edge};
 use ocw_client::globe::view::{self, Pick};
 use ocw_client::globe::{
@@ -83,6 +84,18 @@ const FILL_EDGE_KM: f64 = 40.0;
 const LABELS: usize = 24;
 /// The width of a label's character (logical px) for the fit.
 const CHAR_PX: f64 = 8.0;
+/// The place and road names' text height at size 1 (% of the window).
+const NAME_VH: f32 = 1.6;
+/// A character of a name at size 1 per window height (logical px).
+const NAME_CHAR_PER_H: f64 = NAME_VH as f64 / 100.0 * 0.58;
+/// A place name's colour by rank; a road name's.
+const NAME_PLACE: [Color; 4] = [
+    Color::srgb(1.0, 1.0, 1.0),
+    Color::srgb(0.97, 0.97, 0.97),
+    Color::srgb(0.90, 0.90, 0.90),
+    Color::srgb(0.82, 0.82, 0.82),
+];
+const NAME_ROAD: Color = Color::srgb(1.0, 0.93, 0.62);
 
 const OCEAN: [u8; 3] = [16, 33, 58];
 const LAND: [u8; 3] = [64, 72, 62];
@@ -144,6 +157,12 @@ pub struct GlobeMarks {
     pub built: bool,
     /// Bumped whenever `areas` or `roads` change (the meshes are remade).
     pub revision: u64,
+    /// The name files of what the camera sees (spec 4.7.5 E4, 3.2.1 Q1):
+    /// their places and roads are labelled by zoom, decluttered
+    /// (`ocw_client::globe::names`).
+    pub names: Vec<std::sync::Arc<ocw_world::grid::names::NameIndex>>,
+    /// Bumped whenever `names` change (the labels are laid out again).
+    pub names_revision: u64,
 }
 
 /// What the globe shows and where (the region page writes it).
@@ -236,6 +255,8 @@ struct Scene {
     statics: Vec<Entity>,
     dynamic: Vec<Entity>,
     labels: Vec<Entity>,
+    /// The place and road names' labels (spec 4.7.5 E4).
+    names: Vec<Entity>,
     bar: Option<Entity>,
     cross: Option<Entity>,
     /// The picked point's pin and the road point's dot (UI nodes over the
@@ -638,6 +659,28 @@ fn open_close(
         );
     }
     scene.labels = labels;
+    let mut names = Vec::with_capacity(ocw_client::globe::names::MAX_LABELS);
+    for _ in 0..ocw_client::globe::names::MAX_LABELS {
+        names.push(
+            commands
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        display: Display::None,
+                        padding: UiRect::axes(px(3), px(0)),
+                        ..default()
+                    },
+                    Text::new(""),
+                    font(NAME_VH),
+                    TextColor(Color::WHITE),
+                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.38)),
+                    ChildOf(root),
+                    Name::new("globe name"),
+                ))
+                .id(),
+        );
+    }
+    scene.names = names;
     scene.cross = Some(
         commands
             .spawn((
@@ -757,6 +800,7 @@ fn close(commands: &mut Commands, scene: &mut Scene, images: &mut Assets<Image>)
         commands.entity(e).despawn();
     }
     scene.labels.clear();
+    scene.names.clear();
     scene.bar = None;
     scene.cross = None;
     scene.pins = [None, None];
@@ -1334,7 +1378,14 @@ fn layers(
 
 /// What the labels were last drawn for: the camera, the names' revision,
 /// the focused name and the bar.
-type LabelsShown = (GlobeCamera, u64, Option<String>, Option<String>);
+type LabelsShown = (
+    GlobeCamera,
+    u64,
+    Option<String>,
+    Option<String>,
+    u64,
+    Option<(f64, f64)>,
+);
 
 /// The names that fit, the crosshair and the bar.
 #[allow(clippy::too_many_arguments)]
@@ -1346,10 +1397,14 @@ fn labels(
     windows: Query<&Window, With<PrimaryWindow>>,
     mut nodes: Query<&mut Node>,
     mut texts: Query<&mut Text>,
+    mut fonts: Query<(&mut TextFont, &mut TextColor)>,
+    marks: Res<GlobeMarks>,
     mut last: Local<Option<LabelsShown>>,
+    mut names_shown: Local<std::collections::BTreeSet<u64>>,
 ) {
     let Some(_root) = scene.root else {
         *last = None;
+        names_shown.clear();
         return;
     };
     let cam = view.globe.camera;
@@ -1358,6 +1413,8 @@ fn labels(
         sel.revision(),
         view.last_pick.clone(),
         view.bar.clone(),
+        marks.names_revision,
+        marks.pick,
     );
     if last.as_ref() == Some(&now) {
         return;
@@ -1377,6 +1434,74 @@ fn labels(
         areas.insert(0, a);
     }
     let found = view::labels(&areas, &cam, vp, CHAR_PX);
+    // The place and road names (spec 4.7.5 E4), around the area names
+    // and the pins.
+    let window_h = windows
+        .iter()
+        .next()
+        .map_or(720.0, |w| f64::from(w.height()));
+    let name_char = window_h * NAME_CHAR_PER_H;
+    let named = if start && !marks.names.is_empty() {
+        let mut keep: Vec<names::LabelBox> = found
+            .iter()
+            .map(|l| {
+                let w = l.text.chars().count() as f64 * CHAR_PX / 2.0 + 4.0;
+                [l.at[0] - w, l.at[1] - 10.0, l.at[0] + w, l.at[1] + 10.0]
+            })
+            .collect();
+        // The bar at the bottom (up to four lines of text).
+        let bar_h = window_h * 0.018 * 1.3 * 4.0 + 12.0;
+        keep.push([0.0, vp.height - bar_h, vp.width, vp.height]);
+        for p in [marks.pick, marks.snapped].into_iter().flatten() {
+            if let Some(a) = cam.project(vp, p.0, p.1) {
+                keep.push([a[0] - 14.0, a[1] - 14.0, a[0] + 14.0, a[1] + 14.0]);
+            }
+        }
+        names::layout(
+            marks.names.iter().map(|f| f.as_ref()),
+            &cam,
+            vp,
+            name_char,
+            &keep,
+            &names_shown,
+        )
+    } else {
+        Vec::new()
+    };
+    *names_shown = named.iter().map(|l| l.id).collect();
+    for (i, e) in scene.names.iter().enumerate() {
+        let Ok(mut n) = nodes.get_mut(*e) else {
+            continue;
+        };
+        let Some(l) = named.get(i) else {
+            if n.display != Display::None {
+                n.display = Display::None;
+            }
+            continue;
+        };
+        let b = names::label_box(&l.text, l.at, l.size, name_char);
+        n.display = Display::Flex;
+        n.left = px(b[0] as f32);
+        n.top = px(b[1] as f32);
+        if let Ok(mut t) = texts.get_mut(*e)
+            && t.0 != l.text
+        {
+            t.0.clone_from(&l.text);
+        }
+        if let Ok((mut f, mut c)) = fonts.get_mut(*e) {
+            let size = FontSize::Vh(NAME_VH * l.size as f32);
+            if f.font_size != size {
+                f.font_size = size;
+            }
+            let want = match l.kind {
+                names::NameKind::Place { rank } => NAME_PLACE[usize::from(rank.min(3))],
+                names::NameKind::Road { .. } => NAME_ROAD,
+            };
+            if c.0 != want {
+                c.0 = want;
+            }
+        }
+    }
     for (i, e) in scene.labels.iter().enumerate() {
         let Ok(mut n) = nodes.get_mut(*e) else {
             continue;

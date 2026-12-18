@@ -18,6 +18,7 @@
 pub mod camera;
 pub mod geo;
 pub mod mesh;
+pub mod names;
 pub mod natural_earth;
 pub mod view;
 
