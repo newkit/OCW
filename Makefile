@@ -603,8 +603,9 @@ merge-check: ## The full check split across the build machines in parallel, from
 test-two-pass-scripts: ## Unit tests of the world build driver's helpers (scripts/two-pass/: the piece plan of every region config, the piece machines, the configs; spec 4.7 *One build driver*)
 	python3 scripts/test_two_pass.py
 
-test-merge-check: ## Unit tests of scripts/merge_check.py (the test halves cover the workspace, the plan, the skip rule)
+test-merge-check: ## Unit tests of scripts/merge_check.py and check_fingerprints.py (the test halves, the plan, the skip rule, the crate fingerprints)
 	python3 scripts/test_merge_check.py
+	python3 scripts/test_check_fingerprints.py
 
 run: ## Start the desktop client (needs a display)
 	$(CARGO) run -p ocw-desktop

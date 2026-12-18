@@ -135,6 +135,17 @@ class RecordTest(unittest.TestCase):
         self.assertNotEqual(t1, t0, "untracked files count")
         self.assertEqual(self.g("status", "--porcelain"), "?? new.rs", "the real index is untouched")
 
+    def test_a_same_size_edit_right_after_a_commit_counts(self):
+        # git's racy-clean check compares a file's mtime with the index
+        # file's; the scratch index must keep the real one's mtime, or an
+        # edit of the same size in the same second as the commit is missed.
+        for i in range(5):
+            (self.repo / "lib.rs").write_text("fn %s() {}\n" % "bcdef"[i])
+            self.g("commit", "-q", "-am", "c%d" % i)
+            (self.repo / "lib.rs").write_text("fn z() {}\n")
+            self.assertNotEqual(mc.tree_hash(self.repo), self.g("rev-parse", "HEAD^{tree}"))
+            self.g("checkout", "-q", "lib.rs")
+
     def test_skip_rule(self):
         t0 = mc.tree_hash(self.repo)
         self.assertEqual(mc.decide(t0, [], self.rdir, self.repo)[0], "full")
