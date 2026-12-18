@@ -1212,6 +1212,12 @@ pub(crate) fn side_dress(
     }
     // Lip, shoulder and skirt (nothing on a bridge deck).
     let rows = m.positions.len() as u32;
+    // The drop below the edge smoothed along it (decision 2026-12-18): the
+    // ground grid (5 m) cannot draw a path's cut beside a 1.8 m tread, so
+    // the drawn ground at the edge rises and falls with the grid's period
+    // and the verge's width with it (saw teeth along a path on a side
+    // slope, Binderswegle).
+    let drops = smoothed_drops(&tops, d.decks, ctx.ground);
     let mut shoulders: Vec<Shoulder> = (0..n)
         .map(|i| {
             let top = tops[i];
@@ -1221,6 +1227,11 @@ pub(crate) fn side_dress(
                     outer_y: top.y,
                     bottom_y: top.y,
                 }
+            } else if let Some(drop) = drops[i] {
+                let keep = 1.0 - d.narrow[i].clamp(0.0, 1.0);
+                let w =
+                    SHOULDER_MIN_M + SHOULDER_SLOPE * drop.clamp(0.0, SHOULDER_MAX_DROP_M) * keep;
+                shoulder_sized(top, d.out[i], ctx.ground, 0.0, Some(w))
             } else {
                 shoulder_blend(top, d.out[i], ctx.ground, d.narrow[i])
             }
@@ -1398,6 +1409,71 @@ pub(crate) fn side_dress(
         recoded(m, r2 + i, wall_code);
     }
     face(m, r2w, r3, true);
+}
+
+/// The verge's drop is averaged along the edge over this far before and
+/// after each point (m, a triangular window; 1.5 cells of the 5 m ground
+/// grid, whose interpolation error repeats with the cells).
+pub const DROP_SMOOTH_M: f32 = 7.5;
+
+/// Per point of an edge `tops` (the shoulder's top), how far the ground
+/// lies below it, averaged along the edge over [`DROP_SMOOTH_M`] each way
+/// (not over bridge decks). Towards the edge's ends the average gives way
+/// to the drop at the point itself, which the end keeps: a junction's
+/// corner verge and the next strip go on from there with the same width.
+/// `None` where there is no ground at the point.
+fn smoothed_drops(
+    tops: &[Vec3],
+    decks: &[bool],
+    ground: &dyn Fn(f32, f32) -> Option<f32>,
+) -> Vec<Option<f32>> {
+    let n = tops.len();
+    let mut cum = vec![0.0f32; n];
+    for i in 1..n {
+        cum[i] = cum[i - 1] + (tops[i] - tops[i - 1]).with_y(0.0).length();
+    }
+    // The edge at arc length `s` (straight on beyond the ends), and
+    // whether it lies on a deck.
+    let at = |s: f32| -> (Vec3, bool) {
+        if s <= 0.0 || n < 2 {
+            let d = (tops[1.min(n - 1)] - tops[0]).normalize_or_zero();
+            return (tops[0] + d * s, decks[0]);
+        }
+        if s >= cum[n - 1] {
+            let d = (tops[n - 1] - tops[n - 2]).normalize_or_zero();
+            return (tops[n - 1] + d * (s - cum[n - 1]), decks[n - 1]);
+        }
+        let k = cum.partition_point(|&c| c <= s).clamp(1, n - 1);
+        let l = (cum[k] - cum[k - 1]).max(1e-6);
+        let t = (s - cum[k - 1]) / l;
+        (tops[k - 1].lerp(tops[k], t), decks[k - 1] || decks[k])
+    };
+    const STEP: f32 = 0.5;
+    let half = (DROP_SMOOTH_M / STEP).round() as i32;
+    (0..n)
+        .map(|i| {
+            let raw = tops[i].y - ground(tops[i].x, tops[i].z)?;
+            let (mut sum, mut wsum) = (0.0f32, 0.0f32);
+            for j in -half..=half {
+                let u = j as f32 * STEP;
+                let (q, deck) = at(cum[i] + u);
+                if deck {
+                    continue;
+                }
+                let Some(g) = ground(q.x, q.z) else {
+                    continue;
+                };
+                let w = 1.0 - u.abs() / (DROP_SMOOTH_M + STEP);
+                sum += w * (q.y - g);
+                wsum += w;
+            }
+            if wsum <= 0.0 {
+                return Some(raw);
+            }
+            let f = (cum[i].min(cum[n - 1] - cum[i]) / DROP_SMOOTH_M).clamp(0.0, 1.0);
+            Some(raw + (sum / wsum - raw) * f)
+        })
+        .collect()
 }
 
 /// A copy of vertex `v` of `m` with the code `code` (its index).
@@ -2013,6 +2089,111 @@ mod tests {
                 assert!((b1 - b0).abs() < 0.15, "wall foot steps: {cols:?}");
             }
         }
+    }
+
+    /// Report 2026-12-18 (Binderswegle, the 5 m grid): a 1.8 m path
+    /// crossing the 5 m ground grid diagonally on a 30 % side slope. The
+    /// builder (cleaned mode) cuts the ground down to 0.3 m under the path
+    /// only at grid vertices within 0.5 m of its tread and blends it
+    /// towards the path over 8 m; the drawn ground between the vertices
+    /// is interpolated, so at the path's edge it rises and falls with the
+    /// cells and the verge's width jumped from column to column (saw
+    /// teeth on both sides). The verge's outer edge runs on smoothly now.
+    #[test]
+    fn a_paths_verge_is_smooth_across_a_5_m_grid_on_a_side_slope() {
+        const SP: f32 = 5.0;
+        let dir = Vec2::new(1.0, 0.37).normalize();
+        let across = dir.perp();
+        let road_y = 100.0f32;
+        let half = 0.9f32;
+        // The builder's ground at a grid vertex (`GraphTerrain::height`,
+        // cleaned: a path's corridor 0.5 m beside the tread, an 8 m blend,
+        // the cut 0.5 m beside it, 0.3 m under the path).
+        let vertex = |x: f32, z: f32| -> f32 {
+            let d = (Vec2::new(x, z) - Vec2::new(0.0, 50.0)).dot(across);
+            let natural = road_y + 0.3 * d;
+            let road = road_y - 0.3;
+            let corridor = half + 0.5;
+            let t = ((d.abs() - corridor) / 8.0).clamp(0.0, 1.0);
+            let w = 1.0 - t * t * (3.0 - 2.0 * t);
+            let h = road * w + natural * (1.0 - w);
+            if d.abs() <= half + 0.5 {
+                h.min(road)
+            } else {
+                h
+            }
+        };
+        // The drawn ground: the grid's triangles (as `surface_height`).
+        let g = move |x: f32, z: f32| -> Option<f32> {
+            let (fx, fz) = (x / SP, z / SP);
+            let (i, k) = (fx.floor(), fz.floor());
+            let (tx, tz) = (fx - i, fz - k);
+            let h = |a: f32, b: f32| vertex(a * SP, b * SP);
+            let (h00, h10, h01, h11) = (h(i, k), h(i + 1.0, k), h(i, k + 1.0), h(i + 1.0, k + 1.0));
+            Some(if tx + tz <= 1.0 {
+                h00 + tx * (h10 - h00) + tz * (h01 - h00)
+            } else {
+                h11 + (1.0 - tx) * (h01 - h11) + (1.0 - tz) * (h10 - h11)
+            })
+        };
+        let mut path = strip(
+            RoadClass::Path,
+            2.0 * half,
+            road_y,
+            RoadDress::of_class(RoadClass::Path, 2.0 * half),
+        );
+        path.points = (0..40)
+            .map(|i| {
+                let p = Vec2::new(0.0, 50.0) + dir * (i as f32 * 5.0);
+                [p.x, road_y, p.y]
+            })
+            .collect();
+        let top = road_y + crate::ROAD_SURFACE_LIFT_M;
+        // The bug's cause: the ground at the edge (and so the old verge's
+        // width) jumps between neighbouring points.
+        let mut raw_step = 0.0f32;
+        for side in [-1.0f32, 1.0] {
+            let out = Vec3::new(across.x, 0.0, across.y) * side;
+            let raw: Vec<f32> = path
+                .points
+                .iter()
+                .map(|q| {
+                    let e = Vec3::new(q[0], top, q[2]) + out * half;
+                    shoulder(e, out, &g, false).width
+                })
+                .collect();
+            for w in raw.windows(2) {
+                raw_step = raw_step.max((w[1] - w[0]).abs());
+            }
+        }
+        assert!(raw_step > 0.2, "the grid makes no steps here: {raw_step}");
+        // The verge's outer edge per column (distance from the centre
+        // line), both sides, away from the strip's ends.
+        let m = meshes(&[path], &g).roads;
+        for side in [-1.0f32, 1.0] {
+            let mut cols: std::collections::BTreeMap<i32, f32> = Default::default();
+            for (q, b) in m.positions.iter().zip(&m.uvs_b) {
+                if decode_b(b[0]).1 != Kind::Shoulder as u8 {
+                    continue;
+                }
+                let v = Vec2::new(q[0], q[2]) - Vec2::new(0.0, 50.0);
+                let (s, d) = (v.dot(dir), v.dot(across) * side);
+                let c = cols.entry((s / 5.0).round() as i32).or_insert(0.0);
+                *c = c.max(d);
+            }
+            let w: Vec<f32> = cols.into_values().collect();
+            assert_eq!(w.len(), 40);
+            let inner = &w[3..37];
+            let step = inner
+                .windows(2)
+                .map(|p| (p[1] - p[0]).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                step < 0.08,
+                "side {side}: the outer edge steps {step:.2} m: {inner:?}"
+            );
+        }
+        assert!(crate::road_holes::mixed_code_triangles(&m).is_empty());
     }
 
     /// Decision 2026-12-18 (spec 4.8.3): a path 1.3 m above a main road
