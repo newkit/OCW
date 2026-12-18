@@ -1339,8 +1339,55 @@ pub(crate) fn side_dress(
             [code_b(layer, kind, 0), 0.0],
         );
     }
-    face(m, si_row, r2, false);
-    face(m, r2, r3, true);
+    // No triangle mixes vertex codes (bug 2026-12-18: the dead-end fade
+    // reads the fraction of the interpolated `uv_b.x`, so a triangle
+    // joining a wall-coded and a shoulder-coded corner was cut open by
+    // the fade's noise, and its kind changed inside it). The ledge's quads
+    // between a wall column and a verge column get their own copies of
+    // their four corners (same places: no crack) with the wall's code; the
+    // skirt hangs from a wall-coded copy of the outer row.
+    let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
+    for k in 0..nn - 1 {
+        let (a0, a1, b0, b1) = (si_row + k, si_row + k + 1, r2 + k, r2 + k + 1);
+        let i = k as usize;
+        if shoulders[i].wall == shoulders[i + 1].wall {
+            quad(m, [a0, a1, b0, b1], side, false);
+        } else {
+            let c = [a0, a1, b0, b1].map(|v| recoded(m, v, wall_code));
+            quad(m, c, side, false);
+        }
+    }
+    let r2w = m.positions.len() as u32;
+    for i in 0..nn {
+        recoded(m, r2 + i, wall_code);
+    }
+    face(m, r2w, r3, true);
+}
+
+/// A copy of vertex `v` of `m` with the code `code` (its index).
+fn recoded(m: &mut MeshArrays, v: u32, code: f32) -> u32 {
+    let i = v as usize;
+    let at = m.positions.len() as u32;
+    m.positions.push(m.positions[i]);
+    m.normals.push(m.normals[i]);
+    m.colors.push(m.colors[i]);
+    m.uvs.push(m.uvs[i]);
+    m.uvs_b.push([code, m.uvs_b[i][1]]);
+    at
+}
+
+/// One quad of a [`ribbon`] (`[a0, a1, b0, b1]`), wound for `side` as
+/// `side_dress`'s rows are.
+fn quad(m: &mut MeshArrays, [a0, a1, b0, b1]: [u32; 4], side: f32, both: bool) {
+    let (a0, a1, b0, b1) = if side > 0.0 {
+        (a0, a1, b0, b1)
+    } else {
+        (b0, b1, a0, a1)
+    };
+    m.indices.extend([a0, b0, a1, b0, b1, a1]);
+    if both {
+        m.indices.extend([a0, a1, b0, b0, a1, b1]);
+    }
 }
 
 /// The outer edge of a junction corner's verge bends at most as a curve
@@ -1785,6 +1832,94 @@ mod tests {
             .count();
         // Only the lip's top row (11 points × 2 sides) is above the lip.
         assert_eq!(walls_above, 22);
+    }
+
+    /// Ground that drops 3 m (a wall) and 0.5 m (a verge) by turns along
+    /// [`strip`]'s points (every 10 m), below the drawn surface over
+    /// `road_y`.
+    fn saw_ground(road_y: f32) -> impl Fn(f32, f32) -> Option<f32> {
+        let top = road_y + crate::ROAD_SURFACE_LIFT_M;
+        move |x, _| {
+            let wall = (x / 10.0).round() as i32 % 2 == 0;
+            Some(top - if wall { 3.0 } else { 0.5 })
+        }
+    }
+
+    /// The side dress beside [`saw_ground`] with and without a sidewalk:
+    /// walls and verges by turns.
+    fn saw_meshes() -> Vec<RoadMeshes> {
+        let g = saw_ground(100.0);
+        let plain = strip(
+            RoadClass::Secondary,
+            6.0,
+            100.0,
+            RoadDress::of_class(RoadClass::Secondary, 6.0),
+        );
+        let mut walked = plain.clone();
+        walked.dress.sidewalk_m = [2.0, 2.0];
+        walked.dress.town = true;
+        let m = [meshes(&[plain], &g), meshes(&[walked], &g)];
+        for m in &m {
+            // Both kinds stand at the outer row: verges (shoulder) and walls
+            // reaching down past the 3 m drop.
+            assert!(
+                m.roads
+                    .uvs_b
+                    .iter()
+                    .any(|b| decode_b(b[0]).1 == Kind::Shoulder as u8)
+            );
+            assert!(m.roads.positions.iter().any(|q| q[1] < 100.0 - 3.0));
+        }
+        m.into()
+    }
+
+    /// Bug 2026-12-18 (see-through holes in the walls and verges beside
+    /// raised roads): every column of the side dress had its own point's
+    /// code, so the ledge and skirt triangles between a wall and a verge
+    /// (and every verge's skirt) mixed codes, and the shader's dead-end fade
+    /// – the fraction of the interpolated code – cut them open. No road
+    /// triangle mixes codes.
+    #[test]
+    fn side_dress_triangles_never_mix_vertex_codes() {
+        for m in saw_meshes() {
+            for (what, a) in [("roads", &m.roads), ("overlays", &m.overlays)] {
+                let mixed = crate::road_holes::mixed_code_triangles(a);
+                assert!(
+                    mixed.is_empty(),
+                    "{what}: {} triangles of mixed codes, the first at {:?}",
+                    mixed.len(),
+                    mixed.first()
+                );
+            }
+        }
+    }
+
+    /// The same as the shader sees it (`road.wesl`: the fade from the
+    /// fraction of the interpolated `uv_b.x`, the kind from its rounded
+    /// value): inside every triangle of the side dress away from dead ends
+    /// no pixel can be discarded and the kind is its corners'.
+    #[test]
+    fn the_shaders_fade_never_cuts_the_side_dress() {
+        use crate::road_ends::fade_can_discard;
+        for m in saw_meshes() {
+            let a = &m.roads;
+            for t in a.indices.as_chunks::<3>().0 {
+                let x = t.map(|i| a.uvs_b[i as usize][0]);
+                let kind = decode_b(x[0]).1;
+                const N: u32 = 6;
+                for i in 0..=N {
+                    for j in 0..=N - i {
+                        let (w0, w1) = (i as f32 / N as f32, j as f32 / N as f32);
+                        let v = x[0] * w0 + x[1] * w1 + x[2] * (1.0 - w0 - w1);
+                        assert!(
+                            !fade_can_discard(v, 1.5),
+                            "discard at {v} in a triangle of codes {x:?}"
+                        );
+                        assert_eq!(decode_b(v).1, kind, "{x:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
