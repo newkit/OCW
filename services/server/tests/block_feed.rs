@@ -225,7 +225,10 @@ fn the_server_holds_the_blocks_near_its_riders() {
         step(&mut s, 120.0);
     }
     let held: Vec<i32> = feed.resident_blocks().iter().map(east_km).collect();
-    assert!(!held.contains(&784), "the block nobody is near went: {held:?}");
+    assert!(
+        !held.contains(&784),
+        "the block nobody is near went: {held:?}"
+    );
     assert!(held.contains(&768) && held.contains(&800), "{held:?}");
     let net1 = s.session().network().unwrap().clone();
     assert!(!Arc::ptr_eq(&net0, &net1), "the network changed");
@@ -243,7 +246,11 @@ fn the_server_holds_the_blocks_near_its_riders() {
             break;
         }
     }
-    assert!(back, "block 784 read again: {}", feed.status_line().unwrap());
+    assert!(
+        back,
+        "block 784 read again: {}",
+        feed.status_line().unwrap()
+    );
     // One more tick: the network on the grown graph, in the old slots.
     step(&mut s, 120.0);
     let net2 = s.session().network().unwrap().clone();
