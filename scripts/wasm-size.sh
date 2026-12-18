@@ -50,6 +50,7 @@ for gpu in $gpus; do
   raw=$out/$gpu.raw.wasm
   cp "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/$dir/ocw_web.wasm" "$raw"
   bound=$(mktemp -d)
+  trap 'rm -rf "$bound"' EXIT
   wasm-bindgen --target web --no-typescript --remove-name-section --remove-producers-section \
     --out-name ocw_web --out-dir "$bound" "$raw"
   served=$bound/ocw_web_bg.wasm

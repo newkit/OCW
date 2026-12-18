@@ -11,6 +11,9 @@
 # test-output/DATE/camera-reset-after/ with an index.md line per file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/lib-scratch.sh
+homes=$(ocw_scratch_dir homes)  # the fresh homes of the scenes, removed on exit
+ocw_scratch_cleanup "$homes"
 mode=${1:?before|after}
 export OCW_AUDIO=off OCW_TEST_OUTPUT=off
 unset OCW_HOME OCW_CONFIG_DIR OCW_DATA_DIR OCW_ACTIVITIES_DIR
@@ -27,7 +30,7 @@ cargo build -p ocw-desktop
 # A fresh home per run, with a made-up rider (a different look each scene).
 fresh() {
   local home
-  home=$(mktemp -d)
+  home=$(mktemp -d "$homes/home.XXXXXX")
   mkdir -p "$home/config" "$home/data"
   cat >"$home/config/riders.toml" <<EOF
 active = "$1"

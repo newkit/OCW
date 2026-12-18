@@ -112,7 +112,7 @@ class ConfigTest(unittest.TestCase):
         """The config sourced by bash as step.sh does, with DATA set."""
         script = f"""
 set -euo pipefail
-DATA=/data
+DATA=/data OUT=/out
 ROADS_ARGS=() PIECE_ARGS=() COVER_ARGS=()
 . "{CONFS / (name + '.conf')}"
 sources

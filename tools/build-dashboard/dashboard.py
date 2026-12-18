@@ -47,6 +47,7 @@ import coordinator
 import deploy_servers
 import fix_tests
 import smoothness
+import checks
 import world_quality
 import janitor
 import priority_apply
@@ -58,7 +59,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.19.1"
+VERSION = "1.21.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -383,6 +384,7 @@ echo @@uptime; cat /proc/uptime
 echo @@meminfo; grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
 echo @@df; df -Pk "$HOME" | tail -n 1
 echo @@dfsrc; df -Pk @SRC@ 2>/dev/null | tail -n 1
+echo @@dftmp; df -Pk -t tmpfs /tmp 2>/dev/null | tail -n 1
 echo @@now; date +%s
 echo @@clk; getconf CLK_TCK
 ticks() { cat /proc/uptime; cat /proc/[0-9]*/stat 2>/dev/null | awk '{ n = split(substr($0, index($0, ") ") + 2), a, " "); print $1, a[12] + a[13] }'; }
@@ -603,6 +605,16 @@ def parse_disks_posix(df: list, dfsrc: list) -> dict:
         disks[0]["role"] = "home, checkouts"
     build = next((d for d in disks if "checkouts" in d["role"]), disks[0] if disks else None)
     return {"disks": disks, "disk_pct": build["pct"] if build else None}
+
+
+def parse_tmpfs(lines: list) -> dict:
+    """`df -Pk -t tmpfs /tmp`: tmp_pct when /tmp is RAM-backed (the janitor's
+    scratch rule runs at once above 50 %); nothing when it is a disk."""
+    for l in lines:
+        f = l.split()
+        if len(f) >= 6 and f[1].isdigit() and f[2].isdigit() and int(f[1]) > 0:
+            return {"tmp_pct": round(100.0 * int(f[2]) / int(f[1]), 1)}
+    return {}
 
 
 def posix_script(script: str, repo_path: str) -> str:
@@ -1189,6 +1201,7 @@ def parse_linux(text: str, machine_repo: str = "~/src/OCW", slots: int = OS_DEFA
     out.update(parse_meminfo(s.get("meminfo", [])))
     out.update(parse_df(s.get("df", [])))
     out.update(parse_disks_posix(s.get("df", []), s.get("dfsrc", [])))
+    out.update(parse_tmpfs(s.get("dftmp", [])))
     out["cpu_busy"] = parse_cpu_busy(s.get("stat", []) + s.get("stat2", []))
     procs = parse_ps(s.get("ps", []))
     cwd = parse_cwd_linux(s.get("cwd", []))
@@ -1528,6 +1541,9 @@ class Dashboard:
         # The frame-rate results and the gate of 11.4.2 Q3 (S10).
         if getattr(self, "smoothness", None) is not None:
             status["smoothness"] = self.smoothness.status()
+        # The merge check's full runs and the skip-bug alarm (11.2 *Only what changed*).
+        if getattr(self, "checks", None) is not None:
+            status["checks"] = self.checks.status()
         # The worlds' findings and quality levels (spec 4.8.10 W1).
         wqs = world_quality_status(self)
         if wqs is not None:
@@ -1841,6 +1857,7 @@ def format_text(status: dict) -> str:
     lines += deploy_servers.text_lines(status.get("deploy_servers") or [])
     lines += fix_tests.text(status.get("fix_tests"))
     lines += smoothness.text(status.get("smoothness"))
+    lines += checks.text(status.get("checks"))
     lines += world_quality.text(status.get("world_quality"))
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
@@ -3375,6 +3392,8 @@ def main(argv=None) -> int:
     dash.fix_tests = fix_tests.FixTests(main_repo)
     # The frame-rate runs in the main checkout's test-output/perf (11.4.2 S10).
     dash.smoothness = smoothness.Smoothness(main_repo)
+    # The nightly / traced full runs and the skip bugs in test-output/checks (11.2).
+    dash.checks = checks.Checks(main_repo)
     # The worlds' findings and quality levels (spec 4.8.10 W1).
     dash.world_quality = world_quality.WorldQuality(main_repo)
     if a.janitor_plan:
@@ -3399,6 +3418,8 @@ def main(argv=None) -> int:
         status["fix_tests"] = dash.fix_tests.status()
         dash.smoothness.refresh()
         status["smoothness"] = dash.smoothness.status()
+        dash.checks.refresh()
+        status["checks"] = dash.checks.status()
         status["world_quality"] = world_quality_status(dash)
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
@@ -3430,6 +3451,7 @@ def main(argv=None) -> int:
         dash.coordinator.start()
     threading.Thread(target=dash.fix_tests.loop, args=(dash.stop,), daemon=True, name="fix-tests").start()
     threading.Thread(target=dash.smoothness.loop, args=(dash.stop,), daemon=True, name="smoothness").start()
+    threading.Thread(target=dash.checks.loop, args=(dash.stop,), daemon=True, name="checks").start()
     # Also with --janitor off: the thread then only measures test-output/.
     threading.Thread(target=janitor_loop, args=(dash, dash.janitor, repo / "test-output"), daemon=True,
                      name="janitor").start()

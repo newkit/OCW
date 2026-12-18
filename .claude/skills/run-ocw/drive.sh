@@ -44,6 +44,20 @@
 #   video). OCW_FPS=0 hides the FPS counter, which every run shows by default
 #   (the real render rate, also during --capture).
 set -euo pipefail
+# Scratch (frames of video runs, a weston runtime dir) lives on a disk, not in
+# the RAM-backed /tmp of the build machines, and is removed on exit (spec 11.2).
+OCW_DRIVE_CLEAN=()
+OCW_DRIVE_PIDS=()
+mkscratch() { # NAME -> $scratch
+  mkdir -p "${OCW_SCRATCH_DIR:-$HOME/.cache/ocw-scratch}"
+  scratch=$(mktemp -d "${OCW_SCRATCH_DIR:-$HOME/.cache/ocw-scratch}/$1.XXXXXX")
+  OCW_DRIVE_CLEAN+=("$scratch")
+}
+drive_cleanup() {
+  [ -z "${weston_pid:-}" ] || kill "$weston_pid" 2>/dev/null || true
+  rm -rf ${OCW_DRIVE_CLEAN[@]+"${OCW_DRIVE_CLEAN[@]}"}
+}
+trap drive_cleanup EXIT
 
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
@@ -132,7 +146,7 @@ parse_video_args() {
   if [ $# -gt 0 ] && [ "$1" != "--" ]; then seconds=$1; shift; fi
   [ "${1:-}" = "--" ] && shift
   log="${out%.*}.log"; shot="${out%.*}.jpg"
-  frames=$(mktemp -d)
+  mkscratch frames; frames=$scratch
   pick_size "$@"
   VIDEO_APP_ARGS=(--capture "$frames" --capture-fps "${OCW_CAPTURE_FPS:-25}" --capture-seconds "$seconds" "${FPS_ARGS[@]}" "${SIZE_ARGS[@]}" "$@")
   ARCHIVE_APP_ARGS=(--capture-seconds "$seconds" "$@")
@@ -193,14 +207,13 @@ start_weston() {
   command -v weston >/dev/null || { echo "weston not installed (apt-get install weston)" >&2; exit 1; }
   runtime=${XDG_RUNTIME_DIR:-}
   if [ -z "$runtime" ] || [ ! -w "$runtime" ]; then
-    runtime=$(mktemp -d); chmod 700 "$runtime"
+    mkscratch runtime; runtime=$scratch; chmod 700 "$runtime"
   fi
   socket="ocw-wayland-$$"
   XDG_RUNTIME_DIR=$runtime weston --backend=headless --renderer="$renderer" \
     --socket="$socket" --width="${WESTON_WIDTH:-${width:-1280}}" --height="${WESTON_HEIGHT:-${height:-720}}" \
     --idle-time=0 >"$logfile" 2>&1 &
   weston_pid=$!
-  trap 'kill $weston_pid 2>/dev/null || true' EXIT
   for _ in $(seq 50); do [ -S "$runtime/$socket" ] && break; sleep 0.1; done
   [ -S "$runtime/$socket" ] || { echo "weston did not start, see $logfile" >&2; exit 1; }
 }
@@ -307,7 +320,7 @@ case "$cmd" in
     if [ $# -gt 0 ] && [ "$1" != "--" ]; then seconds=$1; shift; fi
     [ "${1:-}" = "--" ] && shift
     log="${out%.*}.log"; shot="${out%.*}.png"
-    frames=$(mktemp -d)
+    mkscratch frames; frames=$scratch
     rm -f "$out" "$shot"
     ARCHIVE_APP_ARGS=(--capture-seconds "$seconds" "$@")
     cargo build -q --release -p ocw-spike

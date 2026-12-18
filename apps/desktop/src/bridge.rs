@@ -855,7 +855,11 @@ mod tests {
         else {
             panic!()
         };
-        assert_eq!(code2, code);
+        // The slot is only "the first free one" and other test processes
+        // (nextest) or checkouts may hold ports: the saved part is the secret.
+        let parse = |c: &str| ocw_bridge::code::PairingCode::parse(c).expect("a valid code");
+        assert_eq!(parse(&code2).secret, parse(&code).secret);
+        assert_eq!(parse(&code2).ip, parse(&code).ip);
         again.start(true).unwrap();
         let BridgeInfo::Host {
             code: Some(code3), ..
@@ -863,7 +867,7 @@ mod tests {
         else {
             panic!()
         };
-        assert_ne!(code3, code);
+        assert_ne!(parse(&code3).secret, parse(&code).secret);
         assert!(again.status().contains(&code3));
         assert_eq!(again.stop(), "stopped sharing the trainer");
         assert_eq!(again.stop(), "the trainer is not shared");
