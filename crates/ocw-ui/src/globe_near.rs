@@ -7,7 +7,8 @@
 //! [`FarViewLoader`]) around the point the camera looks at; nothing of it
 //! exists while the globe is far out or hidden.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::NotShadowCaster;
@@ -15,7 +16,8 @@ use bevy::prelude::*;
 use ocw_client::globe::geo::EARTH_RADIUS_KM;
 use ocw_render::far_view::globe_arrays;
 use ocw_render::package::TileLook;
-use ocw_world::lod::{Level, LodName};
+use ocw_world::geo::UtmZone;
+use ocw_world::lod::{Level, LodName, LodTile};
 use ocw_worldstore::farview::{FarViewPlan, base_of};
 
 use crate::far_view::{FarViewLoader, Inbox};
@@ -45,6 +47,12 @@ pub struct GlobeNear {
     with_l1: bool,
     /// Shown tiles by level (`globe info`).
     pub shown: (usize, usize),
+    /// The tiles' heights (lines without heights are laid on the relief
+    /// by them, spec 3.2.1) and their zones.
+    heights: HashMap<LodName, Arc<LodTile>>,
+    zones: BTreeSet<UtmZone>,
+    /// Bumped whenever a tile comes or goes.
+    pub revision: u64,
 }
 
 impl GlobeNear {
@@ -55,6 +63,32 @@ impl GlobeNear {
         self.plan = None;
         self.in_flight = 0;
         self.shown = (0, 0);
+        self.heights.clear();
+        self.revision += 1;
+    }
+
+    /// The relief's height (m) at (lat, lon) as the near view draws it:
+    /// from its L1 tile when the L1 tiles are shown, else its L2 tile;
+    /// `None` where no tile with data is here.
+    pub fn height_at(&self, lat: f64, lon: f64) -> Option<f64> {
+        let levels: &[Level] = if self.with_l1 {
+            &[Level::L1, Level::L2]
+        } else {
+            &[Level::L2]
+        };
+        for &level in levels {
+            for &zone in &self.zones {
+                if (lon - zone.central_meridian()).abs() > 9.0 {
+                    continue;
+                }
+                let (e, n) = zone.forward(lat, lon);
+                let name = LodName::containing(level, zone, e, n);
+                if let Some(h) = self.heights.get(&name).and_then(|t| t.height_at(e, n)) {
+                    return Some(f64::from(h));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -101,6 +135,7 @@ pub fn near_view(
             l2,
         ));
         near.with_l1 = with_l1;
+        near.revision += 1;
     }
     // Answers in: a mesh per tile.
     let mat = near
@@ -139,6 +174,9 @@ pub fn near_view(
         if arrays.indices.is_empty() {
             continue;
         }
+        near.zones.insert(name.zone);
+        near.heights.insert(name, Arc::new(tile));
+        near.revision += 1;
         let e = commands
             .spawn((
                 Mesh3d(meshes.add(arrays.mesh())),
@@ -170,6 +208,9 @@ pub fn near_view(
     for n in step.evict {
         if let Some(e) = near.tiles.remove(&n) {
             commands.entity(e).try_despawn();
+        }
+        if near.heights.remove(&n).is_some() {
+            near.revision += 1;
         }
     }
     // An L2 square is hidden where all four L1 … its L1 tile is drawn.

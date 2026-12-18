@@ -610,7 +610,57 @@ pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
         .get_resource::<WorldStream>()
         .is_some_and(|s| s.session.remote.is_some());
     let lean = opts.lean_focus(remote);
+    // Change world's globe: the roads of the graph blocks under its view
+    // close in (spec 3.2.1), checked as this ride's and kept in its store.
+    app.insert_resource(ocw_ui::globe_roads::GlobeBlockFetch(Box::new(
+        GlobeBlocksWeb {
+            params: ocw_worldstore::stream::grid::IndexParams {
+                trust: config.trust.clone(),
+                now_unix_s,
+                policy: config.policy,
+            },
+            source: Arc::new(Default::default()),
+            use_cache: opts.use_cache,
+        },
+    )));
     wasm_bindgen_futures::spawn_local(drive(shared, config, opts.use_cache, lean));
+}
+
+/// The Change world globe's graph blocks in the browser (spec 3.2.1
+/// *Start point on the globe*): `fetch()` from the page, each block from
+/// the Origin Private File System by its SHA-256 first, else fetched,
+/// checked against the signed block manifest and kept there – the store a
+/// ride from there reads. A block no longer under the view when its turn
+/// comes is skipped.
+struct GlobeBlocksWeb {
+    params: ocw_worldstore::stream::grid::IndexParams,
+    source: Arc<ocw_worldstore::globe_blocks::BlockSource>,
+    use_cache: bool,
+}
+
+impl ocw_ui::globe_roads::BlockFetch for GlobeBlocksWeb {
+    fn request(
+        &self,
+        ask: ocw_worldstore::globe_blocks::BlockAsk,
+        jobs: ocw_worldstore::globe_blocks::BlockJobs,
+    ) {
+        let (params, source, use_cache) =
+            (self.params.clone(), self.source.clone(), self.use_cache);
+        wasm_bindgen_futures::spawn_local(async move {
+            if !jobs.wanted(&ask.key) {
+                return;
+            }
+            let store = if use_cache {
+                OpfsStore::open().await.ok()
+            } else {
+                None
+            };
+            let got = source
+                .lines(&BrowserFetch, &ask, &params, store.as_ref())
+                .await;
+            jobs.put(ask.key, got);
+        });
+    }
 }
 
 async fn drive(

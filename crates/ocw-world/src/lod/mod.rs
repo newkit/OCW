@@ -454,6 +454,37 @@ impl LodTile {
         self.heights[k * N + i]
     }
 
+    /// The height (m) at easting / northing `(e, n)` of the tile's zone,
+    /// bilinear between its vertices; `None` outside the tile or where a
+    /// vertex around the point has no data (the globe lays lines without
+    /// heights onto its relief by this, spec 3.2.1).
+    pub fn height_at(&self, e: f64, n: f64) -> Option<f32> {
+        let [w, s, east, north] = self.name.rect_m();
+        if !(e >= w && e <= east && n >= s && n <= north) {
+            return None;
+        }
+        let step = self.name.level.spacing_m();
+        let fi = ((e - w) / step).clamp(0.0, CELLS as f64);
+        let fk = ((north - n) / step).clamp(0.0, CELLS as f64);
+        let (i, k) = (
+            (fi.floor() as usize).min(CELLS - 1),
+            (fk.floor() as usize).min(CELLS - 1),
+        );
+        let (ti, tk) = ((fi - i as f64) as f32, (fk - k as f64) as f32);
+        let h = [
+            self.height(i, k),
+            self.height(i + 1, k),
+            self.height(i, k + 1),
+            self.height(i + 1, k + 1),
+        ];
+        if h.iter().any(|v| v.is_nan()) {
+            return None;
+        }
+        let top = h[0] + (h[1] - h[0]) * ti;
+        let bottom = h[2] + (h[3] - h[2]) * ti;
+        Some(top + (bottom - top) * tk)
+    }
+
     /// The ground at raster cell `(c, r)`.
     pub fn ground(&self, c: usize, r: usize) -> Ground {
         let j = r * RASTER + c;

@@ -226,6 +226,65 @@ pub fn grid_root_routes(
     )
 }
 
+/// The Change world globe's graph blocks (spec 3.2.1 *Start point on the
+/// globe*): fetched on a thread each, from the hosts this app may fetch
+/// worlds from, checked and kept in the stream cache like a ride's (a
+/// ride from there finds them); a block no longer under the view when its
+/// thread starts is skipped.
+pub struct GlobeBlocksNative(Arc<ocw_worldstore::stream::file::GlobeBlocksHttp>);
+
+impl GlobeBlocksNative {
+    pub fn new(args: &crate::Args) -> Result<Self, String> {
+        use ocw_worldstore::http::{HttpConfig, HttpRangeFetch};
+        use ocw_worldstore::stream::disk::{RegionChunks, STREAM_DIR, budget_of_gb};
+        let opts = crate::worlds::load_options(args)?;
+        let hosts = ocw_client::public::world_hosts(&args.world_extra_hosts);
+        let root = opts.cache.root().to_path_buf();
+        Ok(Self(Arc::new(
+            ocw_worldstore::stream::file::GlobeBlocksHttp::new(
+                ocw_worldstore::stream::file::HttpOpen {
+                    trust: opts.trust.clone(),
+                    now_unix_s: opts.now_unix_s,
+                    cache_dir: root.join(STREAM_DIR),
+                    cache_budget: budget_of_gb(args.world_cache_gb as i64),
+                    pinned: Some(Arc::new(RegionChunks::in_cache(&root))),
+                    http: HttpRangeFetch::new(HttpConfig {
+                        hosts,
+                        ..HttpConfig::default()
+                    }),
+                },
+                args.allow_unsigned,
+            ),
+        )))
+    }
+}
+
+impl ocw_ui::globe_roads::BlockFetch for GlobeBlocksNative {
+    fn request(
+        &self,
+        ask: ocw_worldstore::globe_blocks::BlockAsk,
+        jobs: ocw_worldstore::globe_blocks::BlockJobs,
+    ) {
+        let src = self.0.clone();
+        let spawned = std::thread::Builder::new()
+            .name("ocw-globe-block".into())
+            .spawn({
+                let jobs = jobs.clone();
+                let ask = ask.clone();
+                move || {
+                    if !jobs.wanted(&ask.key) {
+                        return;
+                    }
+                    let got = src.lines(&ask);
+                    jobs.put(ask.key, got);
+                }
+            });
+        if let Err(e) = spawned {
+            jobs.put(ask.key, Err(format!("cannot start: {e}")));
+        }
+    }
+}
+
 /// Imports the GPX text `gpx_text` onto the grid worlds `specs` (spec 2.7
 /// *GPX routes for hosted rides*: only the graph blocks the track crosses
 /// are fetched, kept in the stream cache like a ride's): the first spec
