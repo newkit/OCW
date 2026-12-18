@@ -3,7 +3,7 @@
 //! streamed tiles of [`crate::package`] are not – out to the horizon, so
 //! the Teide stands above Las Cañadas from 8 km and above the coast from
 //! 40 km. A far tile is hidden while its full tile is loaded (no z-fight,
-//! no coarse triangles poking through the 10 m terrain); skirts hide the
+//! no coarse triangles poking through the near terrain); skirts hide the
 //! cracks between the two grids along the border.
 //!
 //! With the far terrain the view reaches farther: the camera's far plane
@@ -220,7 +220,8 @@ impl Plugin for FarMaterialPlugin {
     }
 }
 
-/// Grid spacing of the far terrain (m): every 10th sample of the 10 m grid.
+/// Grid spacing of the far terrain (m): every 20th sample of the 5 m grid
+/// (every 10th of the former 10 m grid; spec 4.3 *Resolution decision*).
 pub const FAR_SPACING_M: f64 = 100.0;
 /// The skirts along a far tile's border reach this far down (m).
 pub const FAR_SKIRT_M: f32 = 40.0;
@@ -1604,6 +1605,11 @@ mod tests {
         assert_eq!(far_stride(&p), 1);
         p.samples = 61; // 16.7 m: 6 of the 60 cells
         assert_eq!(far_stride(&p), 6);
+        // The 5 m grid of spec 4.3 (2026-12-18): every 20th sample, the
+        // far grid stays at 100 m.
+        p.samples = ocw_world::grid::GRID_SAMPLES;
+        assert_eq!(far_stride(&p), 20);
+        assert_eq!(p.spacing_m() * far_stride(&p) as f64, FAR_SPACING_M);
     }
 
     #[test]

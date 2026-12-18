@@ -406,6 +406,25 @@ pub fn read_tile(bytes: &[u8]) -> Result<(TileHead, WorldPackage), String> {
     Ok((head, pkg))
 }
 
+/// Whether a tile file's one-tile package (from [`read_tile`]) has the
+/// ground grid of its zone (`samples` per side): the spacing is data (spec
+/// 4.3 *Resolution decision*: 5 m grids beside the former 10 m ones), but
+/// one zone is built on one grid – a tile of another grid is refused
+/// rather than joined to tiles whose heights it would misread.
+pub fn same_grid(tile: &WorldPackage, samples: u32) -> Result<(), String> {
+    if tile.samples == samples {
+        return Ok(());
+    }
+    Err(format!(
+        "tile {}: {} ground samples per side, its zone has {samples} (another grid)",
+        tile.tiles
+            .keys()
+            .next()
+            .map_or_else(|| "?".into(), |k| format!("{},{}", k.x, k.z)),
+        tile.samples
+    ))
+}
+
 /// A block's part as an `.ocwblock` (its package without the tile
 /// records, the cut record appended as a section).
 pub fn write_block(part: &BlockPart) -> Result<Vec<u8>, String> {

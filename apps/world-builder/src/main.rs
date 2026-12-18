@@ -147,8 +147,9 @@ enum Cmd {
         src: SourceArgs,
         #[arg(long, default_value = "Liechtenstein")]
         name: String,
-        /// Terrain samples per 1 km tile side (101 = 10 m grid).
-        #[arg(long, default_value_t = 101)]
+        /// Terrain samples per 1 km tile side (201 = the 5 m grid of
+        /// spec 4.3 *Resolution decision*; 101 = the former 10 m grid).
+        #[arg(long, default_value_t = ocw_world::grid::GRID_SAMPLES)]
         samples: u32,
         /// Extra ring of terrain-only tiles around the roads.
         #[arg(long, default_value_t = 2)]
@@ -275,7 +276,7 @@ enum Cmd {
         no_clean: bool,
         /// Terrain samples per tile side of the pieces (as `package
         /// --samples`): the water levels are made for its grid.
-        #[arg(long, default_value_t = 101)]
+        #[arg(long, default_value_t = ocw_world::grid::GRID_SAMPLES)]
         samples: u32,
         /// The tile cover of the whole region, as `package
         /// --margin-tiles` (the pieces must be built with the same): the
@@ -3225,6 +3226,20 @@ fn park_dem(dem: &mut Dem, cache_mb: u64, dir: Option<PathBuf>, out: &std::path:
     }
 }
 
+/// The terrain's depth under the roads of a trial build
+/// (`OCW_ROAD_CLEARANCE_M`, metres, 0 – 2; spec 4.3 *Resolution
+/// decision*), `None` for the default [`ocw_worldgen::package::ROAD_CLEARANCE_M`].
+fn road_clearance_env() -> Option<f64> {
+    let v = std::env::var("OCW_ROAD_CLEARANCE_M").ok()?;
+    match v.trim().parse::<f64>() {
+        Ok(m) if (0.0..=2.0).contains(&m) => Some(m),
+        _ => {
+            eprintln!("OCW_ROAD_CLEARANCE_M={v}: not a depth of 0 – 2 m");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// `world-builder roads` (spec 4.7.3 Q7 (C), pass 1): the solved roads of
 /// the whole region, written to `out` for its pieces.
 #[allow(clippy::too_many_arguments)]
@@ -3314,7 +3329,7 @@ fn solved_roads(
         name: name.to_string(),
         origin: proj.origin(),
         tile_size_m: 1000.0,
-        samples: 101,
+        samples,
         tiles: Default::default(),
         graph: Some(std::sync::Arc::new(graph)),
         landuse: None,
@@ -3557,6 +3572,12 @@ fn package(args: PackageArgs) {
     });
     if clean {
         terrain = terrain.nearest_point_only();
+    }
+    // A trial of the terrain's depth under the roads (spec 4.3 *Resolution
+    // decision*): OCW_ROAD_CLEARANCE_M instead of ROAD_CLEARANCE_M.
+    if let Some(m) = road_clearance_env() {
+        println!("terrain under the roads: {m} m below the surface (OCW_ROAD_CLEARANCE_M)");
+        terrain = terrain.with_clearance(m);
     }
     // A piece takes the tiles of the whole region's cover whose middle
     // lies in its box, and a ring of --piece-margin-tiles around them.
@@ -6813,6 +6834,7 @@ fn main() {
                     c.image_bytes() as f64 / 1e6
                 );
             }
+            println!("{}", ocw_worldgen::lint::float_share(&pkg).line());
             let (worst, at, above, total) = pkg.road_pokes(1.0);
             println!(
                 "terrain above road surface: {above} of {total} samples ({:.3} %), worst {:.2} m at x {:.0} z {:.0}",

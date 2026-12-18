@@ -2142,6 +2142,91 @@ pub fn format_report(r: &LintReport, proj: ocw_world::geo::Projection) -> String
     s
 }
 
+/// The floating-road measure of `world-builder check` (spec 4.3
+/// *Resolution decision*): how much of the roads and of the paths lies
+/// above the drawn ground under its tread – the share of samples (every
+/// [`ROAD_STEP_M`] along, at the centre and 0.25 m inside both edges, the
+/// highest gap of the three) more than 0.5 m and more than 1.5 m above it,
+/// and those under it (the ground over the surface by more than 5 cm).
+/// Bridges (tagged and detected decks) and tunnels are left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FloatShare {
+    /// Samples, over 0.5 m, over 1.5 m, buried: of paths (class `Path`,
+    /// 1.8 m wide by default).
+    pub path: [usize; 4],
+    /// The same of tracks (class `Track`).
+    pub track: [usize; 4],
+    /// The same of every other road.
+    pub road: [usize; 4],
+}
+
+impl FloatShare {
+    /// One line for the check's output.
+    pub fn line(&self) -> String {
+        let part = |name: &str, c: &[usize; 4]| {
+            let pc = |n: usize| 100.0 * n as f64 / c[0].max(1) as f64;
+            format!(
+                "{name} {} samples: {:.2} % > 0.5 m, {:.2} % > 1.5 m above the ground, {:.3} % under it",
+                c[0],
+                pc(c[1]),
+                pc(c[2]),
+                pc(c[3])
+            )
+        };
+        format!(
+            "floating roads: {}; {}; {}",
+            part("roads", &self.road),
+            part("tracks", &self.track),
+            part("paths", &self.path)
+        )
+    }
+}
+
+/// [`FloatShare`] of `pkg` (its graph's profiles against the drawn ground,
+/// [`WorldPackage::surface_height`]).
+pub fn float_share(pkg: &WorldPackage) -> FloatShare {
+    let mut out = FloatShare::default();
+    let Some(g) = &pkg.graph else {
+        return out;
+    };
+    let decks = Decks::new(pkg);
+    for e in &g.edges {
+        let p = &e.profile;
+        if e.tunnel || e.bridge || p.is_empty() {
+            continue;
+        }
+        let len = e.length_m();
+        let half = e.width_m / 2.0;
+        let c = match e.class {
+            ocw_world::graph::RoadClass::Path => &mut out.path,
+            ocw_world::graph::RoadClass::Track => &mut out.track,
+            _ => &mut out.road,
+        };
+        for (at, s, dir) in walk(&e.points, ROAD_STEP_M) {
+            let y = profile_at(p, len, s);
+            if decks.on_deck(at, y) {
+                continue;
+            }
+            let (mut max_gap, mut min_gap) = (f64::NEG_INFINITY, f64::INFINITY);
+            for off in [-(half - 0.25).max(0.0), 0.0, (half - 0.25).max(0.0)] {
+                let q = [at[0] - dir[1] * off, at[1] + dir[0] * off];
+                if let Some(t) = pkg.surface_height(q[0], q[1]) {
+                    max_gap = max_gap.max(y - t);
+                    min_gap = min_gap.min(y - t);
+                }
+            }
+            if !max_gap.is_finite() {
+                continue;
+            }
+            c[0] += 1;
+            c[1] += usize::from(max_gap > 0.5);
+            c[2] += usize::from(max_gap > 1.5);
+            c[3] += usize::from(min_gap < -0.05);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
