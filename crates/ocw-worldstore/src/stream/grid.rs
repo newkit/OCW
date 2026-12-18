@@ -10,7 +10,7 @@
 //! tiles as they do on a package's (S-1, S-2). Pure: the files come
 //! through any [`RangeFetch`] (local files on the desktop, HTTP later).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 use ocw_world::grid::files::{GridIndex, ZoneEntry};
@@ -847,6 +847,23 @@ pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
     expect: Option<ocw_world::manifest::Sha256Hash>,
     on_block: &mut dyn FnMut(&BlockProgress),
 ) -> Result<GridOpened, String> {
+    open_base_with_part(fetch, spec, params, keep, expect, on_block, false)
+        .await
+        .map(|(o, _)| o)
+}
+
+/// [`open_base_expecting`], also giving back the zone's graph part for
+/// `OCWBLK03` blocks when `keep_part` (spec 4.7.5 E2: the game server's
+/// block feed drops blocks from it).
+pub async fn open_base_with_part<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+    expect: Option<ocw_world::manifest::Sha256Hash>,
+    on_block: &mut dyn FnMut(&BlockProgress),
+    keep_part: bool,
+) -> Result<(GridOpened, Option<ocw_world::grid::part::GraphPart>), String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
     let base_url = version.base_url.clone();
@@ -861,7 +878,8 @@ pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
         on_block(&done);
         blocks.push(bytes);
     }
-    let a = ocw_world::grid::assemble::assemble(&zone, &blocks)?;
+    let (a, part) = ocw_world::grid::assemble::assemble_with_part(&zone, &blocks, keep_part)?;
+    drop(blocks);
     let file_name = format!("grid-{}.ocwgrid", zone.zone.to_ascii_lowercase());
     let layout = std::sync::Arc::new(GridLayout::new(
         &zone,
@@ -870,20 +888,23 @@ pub async fn open_base_expecting<F: RangeFetch, S: super::ChunkStore>(
         a.details_in_tiles,
     )?);
     let manifest = layout.manifest(&zone, &version.version)?;
-    Ok(GridOpened {
-        base: super::driver::StreamBase {
-            package: a.package,
-            manifest,
-            trust: version.trust.clone(),
-            file: layout.entry.clone(),
-            file_url: format!("{base_url}{file_name}"),
+    Ok((
+        GridOpened {
+            base: super::driver::StreamBase {
+                package: a.package,
+                manifest,
+                trust: version.trust.clone(),
+                file: layout.entry.clone(),
+                file_url: format!("{base_url}{file_name}"),
+            },
+            layout,
+            base_url,
+            whole_graph: a.whole_graph,
+            zone,
+            version,
         },
-        layout,
-        base_url,
-        whole_graph: a.whole_graph,
-        zone,
-        version,
-    })
+        part,
+    ))
 }
 
 /// How far the graph blocks of a grid load are (the loading screen, spec
@@ -1059,6 +1080,55 @@ impl LeanZone {
                     .is_some_and(|b| !part.has(&b))
             })
             .collect()
+    }
+
+    /// The zone's blocks, in the zone's list order (`None` for a name
+    /// that is not a block).
+    pub fn grid_blocks(&self) -> Vec<Option<ocw_world::grid::GridBlock>> {
+        self.zone
+            .blocks
+            .iter()
+            .map(|b| ocw_world::grid::GridBlock::parse(&b.name))
+            .collect()
+    }
+
+    /// The blocks to fetch (places in the zone's list, nearest to a rider
+    /// first) and to drop now (spec 4.7.5 E2, [`ocw_world::grid::feed`]):
+    /// `asked` the places asked for and not come yet (held already for
+    /// the rules), `riders` where the riders are, `ahead` the route
+    /// corridor ahead, `pinned` the blocks the ride's paths are on.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan(
+        &self,
+        feed: &mut ocw_world::grid::feed::BlockFeed,
+        now_s: f64,
+        part: &ocw_world::grid::part::GraphPart,
+        asked: &BTreeSet<usize>,
+        riders: &[[f64; 2]],
+        ahead: &[[f64; 2]],
+        pinned: &BTreeSet<ocw_world::grid::GridBlock>,
+    ) -> (Vec<usize>, Vec<ocw_world::grid::GridBlock>) {
+        let Ok(frame) = self.zone.frame() else {
+            return Default::default();
+        };
+        let names = self.grid_blocks();
+        let zone: Vec<ocw_world::grid::GridBlock> = names.iter().flatten().copied().collect();
+        let mut held = part.blocks().clone();
+        held.extend(
+            asked
+                .iter()
+                .filter_map(|&i| names.get(i).copied().flatten()),
+        );
+        let plan = feed.plan(now_s, &frame, &zone, &held, riders, ahead, pinned);
+        let want = plan
+            .want
+            .iter()
+            .filter_map(|b| names.iter().position(|n| n.as_ref() == Some(b)))
+            .collect();
+        // Only blocks the part holds are dropped (one asked for stays
+        // asked for).
+        let drop = plan.drop.into_iter().filter(|b| part.has(b)).collect();
+        (want, drop)
     }
 
     /// Reads fetched blocks for [`ocw_world::grid::assemble::grow_part`].

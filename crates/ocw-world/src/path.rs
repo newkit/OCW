@@ -623,6 +623,15 @@ impl RidePath {
         out
     }
 
+    /// The edges of the kept steps (a lean ride's paths pin their blocks:
+    /// spec 4.7.5 E2, [`crate::grid::part::GraphPart::blocks_of_edges`]).
+    pub fn edges(&self) -> impl Iterator<Item = usize> + '_ {
+        self.steps.iter().filter_map(|s| match s.seg {
+            Segment::Edge { edge, .. } => Some(edge),
+            _ => None,
+        })
+    }
+
     /// Index of the oldest step kept.
     pub fn first_index(&self) -> u64 {
         self.first_index

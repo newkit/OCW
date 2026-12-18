@@ -572,6 +572,7 @@ fn update_view(
     mut session: ResMut<Session>,
     shake: Option<Res<ocw_ui::collisions::CameraShake>>,
     access: Option<Res<ocw_render::access::Accessibility>>,
+    stream: Option<Res<crate::world::WorldStream>>,
     mut view: ResMut<RideView>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -591,6 +592,13 @@ fn update_view(
         shake.is_none_or(|s| s.0) && !access.is_some_and(|a| a.reduced_motion),
     );
     view.status = s.status_line();
+    // A lean grid ride's resident road blocks (spec 4.7.5 E2).
+    if let Some(line) = stream.as_ref().and_then(|w| w.blocks_line()) {
+        if !view.status.is_empty() {
+            view.status.push_str(" | ");
+        }
+        view.status.push_str(&line);
+    }
     view.status_compact = Some(s.status_compact());
     // How smoothly the riders move (remote rides; `net.stats`).
     s.observe_motion(now, fixed.overstep_fraction_f64());

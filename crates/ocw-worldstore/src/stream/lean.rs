@@ -17,16 +17,35 @@
 //! for bit (`services/server/tests/lean_grid.rs`).
 //!
 //! Every tile is checked against its SHA-256 in the zone's index (itself
-//! checked against the version's signed root when it was opened). Reading
-//! is synchronous: [`TileFeed::around`] returns when the tiles are in the
-//! maps; a rider crossing into a new tile waits for one ring of tiles
-//! (a few ms each from a local disk).
+//! checked against the version's signed root when it was opened).
+//! **Reading is a prefetch (spec 4.7.5 E2):** a reader thread reads and
+//! checks the tiles one ring beyond those the maps need ([`PREFETCH_RING`])
+//! while the riders are still a kilometre away, so [`TileFeed::around`]
+//! finds them read and only decodes them; a tile not read in time is read
+//! at once (counted in [`LeanStats::stalls`]: the game loop waited for a
+//! file).
+//!
+//! **Graph blocks around the riders (spec 4.7.5 E2, `OCWBLK03` zones):**
+//! the zone opens with all its blocks (the start is chosen on the whole
+//! graph, as before), then the blocks no rider has been within 10 km of
+//! for 2 minutes are dropped and those within 4 km of a rider read again
+//! by the reader thread ([`ocw_world::grid::feed::BlockFeed`], at most
+//! [`ocw_world::grid::feed::SERVER_MAX_BLOCKS`]); a block a rider's path,
+//! the start or a route room's route is on stays. [`TileFeed::regrow`]
+//! gives the game server the network on the changed graph (every live
+//! index kept: [`ocw_world::grid::part::GraphPart`]). A free-ride room
+//! loads no block beyond 150 km of its start, a route room none beyond its
+//! route's corridor (W5 (c), [`LeanGrid::set_bound`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
-use ocw_world::grid::files::TileEntry;
+use ocw_world::grid::GridBlock;
+use ocw_world::grid::assemble::PartBlock;
+use ocw_world::grid::feed::{BlockFeed, RoomBound, SERVER_MAX_BLOCKS};
+use ocw_world::grid::files::{TileEntry, ZoneEntry};
+use ocw_world::grid::part::GraphPart;
 use ocw_world::junction::JunctionSet;
 use ocw_world::network::TileFeed;
 use ocw_world::package::{StreamedPackage, Tile, TileKey};
@@ -38,6 +57,12 @@ use crate::{LoadError, LoadOptions, LoadedWorld};
 /// The tiles within this many rings of a rider's tile are active (their
 /// maps filled): 1 – everything a rider reads lies within metres of them.
 pub const ACTIVE_RING: i32 = 1;
+/// The tiles within this many rings of a rider's tile are read ahead by the
+/// reader thread (one ring beyond the active tiles' neighbours: spec 4.7.5
+/// E2, no file read on the game loop while a rider rides on).
+pub const PREFETCH_RING: i32 = ACTIVE_RING + 2;
+/// How often the block feed looks at the riders (s of session time).
+pub const BLOCK_CHECK_S: f64 = 3.0;
 
 /// The maps of the riders' physics a lean world fills (shared with the
 /// [`ocw_world::RoadNetwork`] built with them).
@@ -66,21 +91,98 @@ pub struct LeanStats {
     pub active: usize,
     /// Tiles whose file could not be read or failed its check.
     pub failed: u64,
+    /// Tiles the reader thread read ahead, and those the game loop had to
+    /// read itself because they were not read in time (spec 4.7.5 E2).
+    pub prefetched: u64,
+    pub stalls: u64,
+    /// Graph blocks held now and the most there were, read again and
+    /// dropped so far, and the time joining them took (ms; spec 4.7.5 E2).
+    pub blocks: usize,
+    pub peak_blocks: usize,
+    pub block_loads: u64,
+    pub block_drops: u64,
+    pub block_ms: f64,
+    /// Riders outside the room's bound now (W5 (c)).
+    pub out_of_bound: usize,
 }
 
 /// A grid zone loaded lean (see the module).
 pub struct LeanGrid {
     name: String,
     tile_size_m: f64,
+    files: Arc<Files>,
+    index: BTreeMap<TileKey, TileEntry>,
+    parts: LeanParts,
+    /// The reader thread (tiles ahead, graph blocks).
+    reader: Reader,
+    state: Mutex<State>,
+}
+
+/// What the reader thread reads from: the version's files.
+struct Files {
     base_url: String,
     index: BTreeMap<TileKey, TileEntry>,
     details: bool,
-    parts: LeanParts,
-    /// Each tile's graph edges and the junction surfaces, made once: the
-    /// street lamps of a tile are placed with them.
-    tile_edges: HashMap<TileKey, Vec<u32>>,
-    junctions: Option<JunctionSet>,
-    state: Mutex<State>,
+    zone: ZoneEntry,
+}
+
+enum Job {
+    Tile(TileKey),
+    Block(usize),
+}
+
+enum Done {
+    Tile(TileKey, Result<Vec<u8>, String>),
+    Block(usize, Box<Result<PartBlock, String>>),
+}
+
+/// The reader thread's ends (it ends when the grid is dropped).
+struct Reader {
+    jobs: Mutex<mpsc::Sender<Job>>,
+    done: Mutex<mpsc::Receiver<Done>>,
+}
+
+impl Reader {
+    fn start(files: Arc<Files>) -> Self {
+        let (jobs, rx) = mpsc::channel::<Job>();
+        let (tx, done) = mpsc::channel::<Done>();
+        let spawned = std::thread::Builder::new()
+            .name("ocw-lean-reader".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let out = match job {
+                        Job::Tile(k) => Done::Tile(k, files.read_file(k)),
+                        Job::Block(i) => Done::Block(i, Box::new(files.read_block(i))),
+                    };
+                    if tx.send(out).is_err() {
+                        break;
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            eprintln!("warning: lean world: no reader thread ({e}): tiles are read when needed");
+        }
+        Self {
+            jobs: Mutex::new(jobs),
+            done: Mutex::new(done),
+        }
+    }
+
+    fn ask(&self, job: Job) -> bool {
+        self.jobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .send(job)
+            .is_ok()
+    }
+
+    fn take(&self) -> Vec<Done> {
+        self.done
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .try_iter()
+            .collect()
+    }
 }
 
 struct State {
@@ -90,7 +192,28 @@ struct State {
     /// Tiles a [`TileFeed::cover`] asked for since the last `around`.
     covered: BTreeSet<TileKey>,
     failed: BTreeSet<TileKey>,
+    /// Tiles asked of the reader, and those it read (checked bytes).
+    reading: BTreeSet<TileKey>,
+    read: HashMap<TileKey, Result<Vec<u8>, String>>,
+    /// Each tile's graph edges and the junction surfaces, made again when
+    /// the graph changes: the street lamps of a tile are placed with them.
+    tile_edges: HashMap<TileKey, Vec<u32>>,
+    junctions: Option<JunctionSet>,
+    /// The graph blocks around the riders (`OCWBLK03` zones).
+    blocks: Option<Blocks>,
     stats: LeanStats,
+}
+
+/// The block feed of a lean zone (spec 4.7.5 E2).
+struct Blocks {
+    frame: ocw_world::geo::UtmFrame,
+    names: Vec<Option<GridBlock>>,
+    part: GraphPart,
+    feed: BlockFeed,
+    /// Places in the zone's list asked of the reader.
+    asked: BTreeSet<usize>,
+    arrived: Vec<PartBlock>,
+    last_s: f64,
 }
 
 impl std::fmt::Debug for LeanGrid {
@@ -111,7 +234,7 @@ pub fn open_lean_grid(
     g: &GridSpec,
     opts: &LoadOptions,
 ) -> Result<(LoadedWorld, Arc<LeanGrid>), LoadError> {
-    let (world, opened) = super::file::grid_base(g, opts)?;
+    let (world, opened, part) = super::file::grid_base_with_part(g, opts, true)?;
     let err = |e: String| LoadError::Package(g.index.clone(), e);
     let index: BTreeMap<TileKey, TileEntry> = opened
         .zone
@@ -142,12 +265,37 @@ pub fn open_lean_grid(
     let junctions = base.graph.as_deref().map(|gr| {
         JunctionSet::with_index(gr, base.junctions.as_ref().and_then(|j| j.index_for(gr)))
     });
+    let frame = opened.zone.frame().map_err(err)?;
+    let blocks = part.map(|part| {
+        let names = opened
+            .zone
+            .blocks
+            .iter()
+            .map(|b| GridBlock::parse(&b.name))
+            .collect();
+        Blocks {
+            frame,
+            names,
+            part,
+            feed: BlockFeed::new(SERVER_MAX_BLOCKS),
+            asked: BTreeSet::new(),
+            arrived: Vec::new(),
+            last_s: f64::NEG_INFINITY,
+        }
+    });
+    let held = blocks.as_ref().map_or(0, |b| b.part.blocks().len());
+    let files = Arc::new(Files {
+        base_url: opened.base_url.clone(),
+        index: index.clone(),
+        details,
+        zone: opened.zone.clone(),
+    });
     let lean = LeanGrid {
         name: g.spec(),
         tile_size_m: size,
-        base_url: opened.base_url.clone(),
+        reader: Reader::start(files.clone()),
+        files,
         index,
-        details,
         parts: LeanParts {
             obstacles,
             road_feel,
@@ -155,18 +303,71 @@ pub fn open_lean_grid(
             ground,
             woods,
         },
-        tile_edges,
-        junctions,
         state: Mutex::new(State {
             streamed,
             loaded: BTreeMap::new(),
             active: BTreeSet::new(),
             covered: BTreeSet::new(),
             failed: BTreeSet::new(),
-            stats: LeanStats::default(),
+            reading: BTreeSet::new(),
+            read: HashMap::new(),
+            tile_edges,
+            junctions,
+            blocks,
+            stats: LeanStats {
+                blocks: held,
+                peak_blocks: held,
+                ..LeanStats::default()
+            },
         }),
     };
     Ok((world, Arc::new(lean)))
+}
+
+impl Files {
+    fn read_file(&self, key: TileKey) -> Result<Vec<u8>, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let t = self.index.get(&key).ok_or("not in the zone")?;
+        let path = PathBuf::from(format!("{}{}", self.base_url, t.path));
+        let shown = path.display();
+        if !self.details {
+            let bytes = std::fs::read(&path).map_err(|e| format!("{shown}: {e}"))?;
+            if ocw_world::manifest::sha256(&bytes) != t.sha256 {
+                return Err(format!("{shown}: SHA-256 does not match the index"));
+            }
+            return Ok(bytes);
+        }
+        let p = t.stream.ok_or("no stream part in the index")?;
+        let mut f = std::fs::File::open(&path).map_err(|e| format!("{shown}: {e}"))?;
+        f.seek(SeekFrom::Start(p.offset))
+            .map_err(|e| format!("{shown}: {e}"))?;
+        let mut bytes = vec![0; p.size as usize];
+        f.read_exact(&mut bytes)
+            .map_err(|e| format!("{shown}: tile file truncated ({e})"))?;
+        if ocw_world::manifest::sha256(&bytes) != p.sha256 {
+            return Err(format!("{shown}: SHA-256 does not match the index"));
+        }
+        Ok(bytes)
+    }
+
+    /// Graph block `i` of the zone, read, checked against its SHA-256 in
+    /// the index and decoded (off the game loop).
+    fn read_block(&self, i: usize) -> Result<PartBlock, String> {
+        let b = self
+            .zone
+            .blocks
+            .get(i)
+            .ok_or_else(|| format!("no graph block {i}"))?;
+        let path = PathBuf::from(format!("{}{}", self.base_url, b.path));
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if ocw_world::manifest::sha256(&bytes) != b.sha256 || bytes.len() as u64 != b.size {
+            return Err(format!(
+                "{}: SHA-256 does not match the index",
+                path.display()
+            ));
+        }
+        ocw_world::grid::assemble::read_part_block(&self.zone, &bytes)
+    }
 }
 
 impl LeanGrid {
@@ -189,6 +390,110 @@ impl LeanGrid {
     /// What it did so far.
     pub fn stats(&self) -> LeanStats {
         self.lock().stats.clone()
+    }
+
+    /// The graph blocks held now (spec 4.7.5 E2; empty for a zone of
+    /// older blocks, which are all held).
+    pub fn blocks(&self) -> Vec<GridBlock> {
+        self.lock()
+            .blocks
+            .as_ref()
+            .map(|b| b.part.blocks().iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The room's bound (spec 4.7.5 W5 (c)): no block beyond it is read,
+    /// riders beyond it are counted ([`LeanStats::out_of_bound`]).
+    pub fn set_bound(&self, bound: RoomBound) {
+        if let Some(b) = self.lock().blocks.as_mut() {
+            b.feed.bound = bound;
+        }
+    }
+
+    /// Keeps the block feed only when the network is ridden on the zone's
+    /// own graph (`graph`: the same roads in the same slots); a graph
+    /// joined with neighbours keeps all its blocks.
+    pub fn keep_blocks_if_ridden_on(&self, graph: &ocw_world::graph::RoadGraph) {
+        let mut st = self.lock();
+        let fits = st.streamed.base().graph.as_deref().is_some_and(|g| {
+            g.edges.len() == graph.edges.len() && g.vertices.len() == graph.vertices.len()
+        });
+        if !fits && st.blocks.take().is_some() {
+            eprintln!(
+                "warning: lean world {}: the network is not the zone's own graph: all its blocks stay",
+                self.name
+            );
+        }
+    }
+
+    /// The block rules (tests: a shorter wait, another bound of blocks).
+    pub fn set_block_rules(&self, drop_after_s: f64, max_blocks: usize) {
+        if let Some(b) = self.lock().blocks.as_mut() {
+            b.feed.drop_after_s = drop_after_s;
+            b.feed.max_blocks = max_blocks.max(1);
+        }
+    }
+
+    /// One line on the blocks and tiles held (the server's log).
+    pub fn status_line(&self) -> String {
+        let st = self.stats();
+        format!(
+            "lean world {}: road blocks {} (peak {}, {} read again, {} dropped), tiles {} resident (peak {}), {} read ahead, {} read on the game loop, {} riders out of the room's bound",
+            self.name,
+            st.blocks,
+            st.peak_blocks,
+            st.block_loads,
+            st.block_drops,
+            st.resident,
+            st.peak_resident,
+            st.prefetched,
+            st.stalls,
+            st.out_of_bound
+        )
+    }
+
+    /// Takes what the reader thread finished: read tiles, decoded blocks.
+    fn collect(&self, st: &mut State) {
+        for d in self.reader.take() {
+            match d {
+                Done::Tile(k, r) => {
+                    st.reading.remove(&k);
+                    st.read.insert(k, r);
+                    st.stats.prefetched += 1;
+                }
+                Done::Block(i, r) => {
+                    let Some(b) = st.blocks.as_mut() else {
+                        continue;
+                    };
+                    b.asked.remove(&i);
+                    match *r {
+                        Ok(pb) => b.arrived.push(pb),
+                        Err(e) => {
+                            eprintln!("warning: lean world {}: graph block {i}: {e}", self.name)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Asks the reader for the tiles within [`PREFETCH_RING`] of `mine`
+    /// not in memory, read or asked for; forgets read tiles beyond it.
+    fn prefetch(&self, st: &mut State, mine: &BTreeSet<TileKey>) {
+        let ahead = self.ring_of(mine, PREFETCH_RING);
+        st.read.retain(|k, _| ahead.contains(k));
+        for k in ahead {
+            if st.loaded.contains_key(&k)
+                || st.reading.contains(&k)
+                || st.read.contains_key(&k)
+                || st.failed.contains(&k)
+            {
+                continue;
+            }
+            if self.reader.ask(Job::Tile(k)) {
+                st.reading.insert(k);
+            }
+        }
     }
 
     /// The active tiles now (those in the maps).
@@ -260,7 +565,19 @@ impl LeanGrid {
             .collect();
         if !missing.is_empty() {
             let t0 = std::time::Instant::now();
-            for (key, read) in self.read_files(&missing) {
+            // Read ahead by the reader thread where it was in time; the
+            // rest now (the game loop waits: a stall).
+            let mut reads = Vec::with_capacity(missing.len());
+            let mut late = Vec::new();
+            for k in missing {
+                match st.read.remove(&k) {
+                    Some(r) => reads.push((k, r)),
+                    None => late.push(k),
+                }
+            }
+            st.stats.stalls += late.len() as u64;
+            reads.extend(self.read_files(&late));
+            for (key, read) in reads {
                 match read.and_then(|bytes| self.decode(&mut st.streamed, key, &bytes)) {
                     Ok(tile) => {
                         st.loaded.insert(key, tile);
@@ -308,28 +625,7 @@ impl LeanGrid {
     }
 
     fn read_file(&self, key: TileKey) -> Result<Vec<u8>, String> {
-        use std::io::{Read, Seek, SeekFrom};
-        let t = self.index.get(&key).ok_or("not in the zone")?;
-        let path = PathBuf::from(format!("{}{}", self.base_url, t.path));
-        let shown = path.display();
-        if !self.details {
-            let bytes = std::fs::read(&path).map_err(|e| format!("{shown}: {e}"))?;
-            if ocw_world::manifest::sha256(&bytes) != t.sha256 {
-                return Err(format!("{shown}: SHA-256 does not match the index"));
-            }
-            return Ok(bytes);
-        }
-        let p = t.stream.ok_or("no stream part in the index")?;
-        let mut f = std::fs::File::open(&path).map_err(|e| format!("{shown}: {e}"))?;
-        f.seek(SeekFrom::Start(p.offset))
-            .map_err(|e| format!("{shown}: {e}"))?;
-        let mut bytes = vec![0; p.size as usize];
-        f.read_exact(&mut bytes)
-            .map_err(|e| format!("{shown}: tile file truncated ({e})"))?;
-        if ocw_world::manifest::sha256(&bytes) != p.sha256 {
-            return Err(format!("{shown}: SHA-256 does not match the index"));
-        }
-        Ok(bytes)
+        self.files.read_file(key)
     }
 
     /// The tile of checked `bytes`, as [`super::file::load_grid`] makes it.
@@ -339,7 +635,7 @@ impl LeanGrid {
         key: TileKey,
         bytes: &[u8],
     ) -> Result<Tile, String> {
-        if self.details {
+        if self.files.details {
             return streamed.arrive_tile(bytes);
         }
         let (_, one) = ocw_world::grid::files::read_tile(bytes)?;
@@ -376,10 +672,9 @@ impl LeanGrid {
         let none: &[u32] = &[];
         p.obstacles.sync_streamed_lamps(&active, |key| {
             let edges = ocw_world::lamps::ring_edges(key, |k| {
-                self.tile_edges.get(&k).map_or(none, Vec::as_slice)
+                st.tile_edges.get(&k).map_or(none, Vec::as_slice)
             });
-            let space =
-                ocw_world::lamps::LampSpace::new(&wide, key, &edges, self.junctions.as_ref());
+            let space = ocw_world::lamps::LampSpace::new(&wide, key, &edges, st.junctions.as_ref());
             ocw_world::lamps::tile_lamps(&wide, key, &space)
         });
         if let Some(w) = &p.woods {
@@ -391,6 +686,7 @@ impl LeanGrid {
 impl TileFeed for LeanGrid {
     fn around(&self, places: &[[f64; 2]]) {
         let mut st = self.lock();
+        self.collect(&mut st);
         let mine = self.tiles_of(places);
         let want = self.ring_of(&mine, ACTIVE_RING);
         let hold = self.ring_of(&mine, ACTIVE_RING + 1);
@@ -401,6 +697,99 @@ impl TileFeed for LeanGrid {
             .chain(st.active.iter().filter(|k| hold.contains(k)).copied())
             .collect();
         self.apply(&mut st, active);
+        self.prefetch(&mut st, &mine);
+    }
+
+    fn set_room_bound(&self, bound: RoomBound) {
+        self.set_bound(bound);
+    }
+
+    fn status_line(&self) -> Option<String> {
+        Some(LeanGrid::status_line(self))
+    }
+
+    fn resident_blocks(&self) -> Vec<GridBlock> {
+        self.blocks()
+    }
+
+    fn regrow(
+        &self,
+        now_s: f64,
+        places: &[[f64; 2]],
+        in_use: &BTreeSet<usize>,
+        net: &ocw_world::RoadNetwork,
+    ) -> Option<ocw_world::RoadNetwork> {
+        let mut st = self.lock();
+        self.collect(&mut st);
+        let st = &mut *st;
+        let b = st.blocks.as_mut()?;
+        let mut drop = Vec::new();
+        if now_s - b.last_s >= BLOCK_CHECK_S {
+            b.last_s = now_s;
+            let pinned = b.part.blocks_of_edges(in_use.iter().copied());
+            let zone: Vec<GridBlock> = b.names.iter().flatten().copied().collect();
+            let mut held = b.part.blocks().clone();
+            held.extend(
+                b.asked
+                    .iter()
+                    .filter_map(|&i| b.names.get(i).copied().flatten()),
+            );
+            held.extend(b.arrived.iter().map(|p| p.block));
+            let plan = b
+                .feed
+                .plan(now_s, &b.frame, &zone, &held, places, &[], &pinned);
+            st.stats.out_of_bound = places.iter().filter(|p| !b.feed.bound.allows(**p)).count();
+            for want in plan.want {
+                if let Some(i) = b.names.iter().position(|n| *n == Some(want))
+                    && self.reader.ask(Job::Block(i))
+                {
+                    b.asked.insert(i);
+                }
+            }
+            drop = plan.drop.into_iter().filter(|g| b.part.has(g)).collect();
+        }
+        if drop.is_empty() && b.arrived.is_empty() {
+            return None;
+        }
+        let t0 = std::time::Instant::now();
+        let mut changed = false;
+        if !drop.is_empty() {
+            match ocw_world::grid::assemble::drop_part_blocks(&mut b.part, &mut st.streamed, &drop)
+            {
+                Ok((_, d)) => {
+                    changed |= d;
+                    st.stats.block_drops += drop.len() as u64;
+                }
+                Err(e) => eprintln!("warning: lean world {}: blocks not dropped: {e}", self.name),
+            }
+        }
+        let arrived = std::mem::take(&mut b.arrived);
+        let n = arrived.len() as u64;
+        match ocw_world::grid::assemble::grow_part_into(&mut b.part, &mut st.streamed, arrived) {
+            Ok((_, grew)) => {
+                changed |= grew;
+                st.stats.block_loads += n;
+            }
+            Err(e) => eprintln!("warning: lean world {}: blocks not joined: {e}", self.name),
+        }
+        st.stats.blocks = b.part.blocks().len();
+        st.stats.peak_blocks = st.stats.peak_blocks.max(st.stats.blocks);
+        if !changed {
+            return None;
+        }
+        let numbering = Arc::new(b.part.numbering().clone());
+        let base = st.streamed.base();
+        let graph = base.graph.clone()?;
+        st.tile_edges = ocw_world::junction::section::tile_edges(&graph, self.tile_size_m);
+        st.junctions = Some(JunctionSet::with_index(
+            &graph,
+            base.junctions.as_ref().and_then(|j| j.index_for(&graph)),
+        ));
+        let next = net
+            .regrown(graph, base)
+            .with_wire_numbering(Some(numbering));
+        st.stats.block_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        Some(next)
     }
 
     fn cover(&self, lo: [f64; 2], hi: [f64; 2]) {
