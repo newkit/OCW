@@ -777,6 +777,7 @@ mod tests {
             boundary: false,
             oneway,
             osm_way: id as i64,
+            bike: ocw_world::graph::BikeAccess::Open,
             profile: Vec::new(),
         };
         // A road east-west through the origin, and one north-south 1.5 km
