@@ -28,6 +28,7 @@
 pub mod assemble;
 pub mod cut;
 pub mod files;
+pub mod names;
 pub mod part;
 pub mod pieces;
 pub mod root;

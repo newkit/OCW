@@ -223,12 +223,27 @@ pub fn root(
     // The route list of every zone, from its graph blocks (spec 4.7.4
     // *The route list in the root*): what the apps list before any block.
     let mut grid = grid;
+    let mut names = Vec::new();
     if let Some(g) = grid.as_mut() {
         for z in &mut g.zones {
-            fill_routes(dir, z)?;
+            names.extend(fill_routes(dir, z)?);
         }
     }
-    let built = root::build(grid.as_ref(), lod.as_ref(), &version, created)?;
+    let mut built = root::build(grid.as_ref(), lod.as_ref(), &version, created)?;
+    built.add_names(&names);
+    let blocks_bytes: u64 = grid
+        .iter()
+        .flat_map(|g| &g.zones)
+        .flat_map(|z| &z.blocks)
+        .map(|b| b.size)
+        .sum();
+    let name_files: Vec<(String, Vec<u8>)> = built
+        .files
+        .iter()
+        .filter(|(p, _)| p.starts_with(ocw_world::grid::names::NAMES_DIR))
+        .cloned()
+        .collect();
+    report_names(&name_files, blocks_bytes);
     let mut bytes = 0u64;
     for (path, b) in &built.files {
         let p = dir.join(path);
@@ -298,22 +313,35 @@ pub fn read_blocks(dir: &Path, zone: &ZoneEntry) -> Result<Vec<Vec<u8>>, String>
 }
 
 /// Lists the routes of `zone`'s graph blocks in its entry (spec 4.7.4
-/// *The route list in the root*), from the blocks in `dir`.
-fn fill_routes(dir: &Path, zone: &mut ZoneEntry) -> Result<(), String> {
+/// *The route list in the root*), from the blocks in `dir`, and returns
+/// the zone's name index (spec 4.7.5 E4: its place and road names per
+/// 64 km square and level) from the same joined blocks.
+fn fill_routes(
+    dir: &Path,
+    zone: &mut ZoneEntry,
+) -> Result<Vec<ocw_world::grid::names::NameIndex>, String> {
     if zone.blocks.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let blocks = read_blocks(dir, zone)?;
-    let (list, skipped) = ocw_world::grid::routes::blocks_routes(zone, &blocks)
+    let a = ocw_world::grid::assemble::assemble(zone, &blocks)
         .map_err(|e| format!("zone {}: {e}", zone.zone))?;
+    drop(blocks);
+    let frame = zone.frame()?;
+    let base = a.package.base();
+    let (list, skipped) = match base.graph.as_deref() {
+        Some(g) => ocw_world::grid::routes::zone_routes(&base.routes, g, &frame),
+        None => (Vec::new(), Vec::new()),
+    };
     for s in &skipped {
         eprintln!(
             "warning: zone {}: route left out of the list: {s}",
             zone.zone
         );
     }
+    let names = ocw_world::grid::names::build(&frame, base.graph.as_deref(), base.places.as_ref());
     println!(
-        "zone {} ({}): {} route(s) listed in the root{}",
+        "zone {} ({}): {} route(s) listed in the root{}; name index: {} file(s), {} places, {} roads",
         zone.zone,
         ocw_world::grid::world_id(&ocw_world::grid::GridWorldName {
             zone: &zone.zone,
@@ -326,10 +354,35 @@ fn fill_routes(dir: &Path, zone: &mut ZoneEntry) -> Result<(), String> {
             String::new()
         } else {
             format!(", {} left out", skipped.len())
-        }
+        },
+        names.len(),
+        names.iter().map(|f| f.places.len()).sum::<usize>(),
+        names.iter().map(|f| f.roads.len()).sum::<usize>(),
     );
     zone.routes = list;
-    Ok(())
+    Ok(names)
+}
+
+/// The name index's files (spec 4.7.5 E4) written into the version's
+/// folder; prints their sizes against the graph blocks'.
+fn report_names(names: &[(String, Vec<u8>)], blocks_bytes: u64) {
+    let (l0, l1): (Vec<_>, Vec<_>) = names.iter().partition(|(p, _)| p.ends_with(".0.ocwnames"));
+    let sum = |v: &[&(String, Vec<u8>)]| v.iter().map(|(_, b)| b.len() as u64).sum::<u64>();
+    let (a, b) = (sum(&l0), sum(&l1));
+    let largest = names.iter().map(|(_, b)| b.len()).max().unwrap_or(0);
+    println!(
+        "name index: {} file(s), places and major roads {:.1} kB, streets {:.1} kB (largest file {:.1} kB); {:.2} % of the graph blocks ({:.1} MB)",
+        names.len(),
+        a as f64 / 1e3,
+        b as f64 / 1e3,
+        largest as f64 / 1e3,
+        if blocks_bytes > 0 {
+            (a + b) as f64 * 100.0 / blocks_bytes as f64
+        } else {
+            0.0
+        },
+        blocks_bytes as f64 / 1e6
+    );
 }
 
 /// The checked root of the version in `dir` and its grid index (from the
@@ -391,7 +444,7 @@ pub fn add_routes(
             .zone(&z.zone)
             .cloned()
             .ok_or_else(|| format!("zone {} is not in the block manifests", z.zone))?;
-        fill_routes(dir, &mut entry)?;
+        let _ = fill_routes(dir, &mut entry)?;
         z.routes = entry.routes;
     }
     r.created_unix_s = std::time::SystemTime::now()
@@ -405,6 +458,80 @@ pub fn add_routes(
         p.display(),
         r.version,
         r.zones.iter().map(|z| z.routes.len()).sum::<usize>(),
+        opened.sha256,
+        ocw_world::manifest::sha256(json.as_bytes()),
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
+    Ok(())
+}
+
+/// `world-builder grid-names` (spec 4.7.5 E4): adds the name index to the
+/// existing signed root of the version in `dir` – the place and road names
+/// of every zone per 64 km square and level, read from its graph blocks
+/// and written to `dir/names/` – and signs the root again with `key`
+/// (`out`: where to write it, default `dir/root.json`). The square
+/// manifests and every other file stay as they are; the root's SHA-256
+/// changes.
+pub fn add_names(
+    dir: &Path,
+    key: Option<&ocw_world::manifest::SigningKeyPair>,
+    out: Option<&Path>,
+) -> Result<(), String> {
+    use ocw_world::grid::root;
+    let t0 = std::time::Instant::now();
+    let (opened, grid) = read_root(dir, &ocw_world::manifest::TrustStore::default())?;
+    let Some(grid) = grid else {
+        return Err(format!("{}: the root lists no zone", dir.display()));
+    };
+    let mut names = Vec::new();
+    for z in &opened.root.zones {
+        let mut entry = grid
+            .zone(&z.zone)
+            .cloned()
+            .ok_or_else(|| format!("zone {} is not in the block manifests", z.zone))?;
+        names.extend(fill_routes(dir, &mut entry)?);
+    }
+    let mut built = root::BuiltRoot {
+        root: opened.root.clone(),
+        files: Vec::new(),
+    };
+    built.root.names.clear();
+    built.add_names(&names);
+    write_files(dir, &built.files)?;
+    let blocks_bytes: u64 = grid
+        .zones
+        .iter()
+        .flat_map(|z| &z.blocks)
+        .map(|b| b.size)
+        .sum();
+    report_names(&built.files, blocks_bytes);
+    let mut r = built.root;
+    r.created_unix_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let json = match key {
+        Some(k) => root::to_signed_json(&r, k),
+        None => {
+            eprintln!(
+                "warning: no --key: root.json is unsigned (a local test site; loads only with the unsigned switch)"
+            );
+            root::to_unsigned_json(&r)
+        }
+    };
+    let p = out.map_or_else(|| dir.join(root::ROOT_FILE), Path::to_path_buf);
+    // A new file (the old root may be a hard link of a served version).
+    let _ = std::fs::remove_file(&p);
+    std::fs::write(&p, &json).map_err(|e| format!("{}: {e}", p.display()))?;
+    println!(
+        "{}: version {}, {} name file(s) listed, {}; root SHA-256 {} -> {} ({:.0} ms)",
+        p.display(),
+        r.version,
+        r.names.len(),
+        if key.is_some() {
+            "signed again"
+        } else {
+            "UNSIGNED"
+        },
         opened.sha256,
         ocw_world::manifest::sha256(json.as_bytes()),
         t0.elapsed().as_secs_f64() * 1000.0
