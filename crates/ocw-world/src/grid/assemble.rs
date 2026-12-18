@@ -32,11 +32,23 @@ pub struct Assembled {
 /// Joins the zone's blocks (`blocks`: the `.ocwblock` files' bytes, each
 /// already checked against its SHA-256 in the index).
 pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, String> {
+    assemble_with_part(zone, blocks, false).map(|(a, _)| a)
+}
+
+/// [`assemble`], also giving back the zone's graph part for `OCWBLK03`
+/// blocks when `keep_part` (spec 4.7.5 E2: the game server drops the
+/// blocks no rider is near from it).
+pub fn assemble_with_part(
+    zone: &ZoneEntry,
+    blocks: &[Vec<u8>],
+    keep_part: bool,
+) -> Result<(Assembled, Option<super::part::GraphPart>), String> {
     let frame = zone.frame()?;
     if let Some(first) = blocks.first()
         && first.starts_with(super::files::BLOCK_MAGIC)
     {
-        return assemble_keyed(zone, blocks);
+        let (a, part) = assemble_keyed(zone, blocks)?;
+        return Ok((a, part.filter(|_| keep_part)));
     }
     let mut parts: Vec<(StreamedPackage, BlockGraph)> = Vec::with_capacity(blocks.len());
     let mut kinds = (0usize, 0usize);
@@ -109,12 +121,15 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
         samples: zone.samples,
         tile_count: zone.tiles.len() as u32,
     });
-    Ok(Assembled {
-        package,
-        whole_graph,
-        blocks: n,
-        details_in_tiles,
-    })
+    Ok((
+        Assembled {
+            package,
+            whole_graph,
+            blocks: n,
+            details_in_tiles,
+        },
+        None,
+    ))
 }
 
 /// [`assemble`] of a zone of `OCWBLK03` blocks (spec 4.7.5 E1): the
@@ -122,7 +137,10 @@ pub fn assemble(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Strin
 /// every block ([`super::part::GraphPart`]) – the game server and every
 /// client name a junction by its key and the zone by
 /// [`super::keyed::blocks_identity`]; the traffic rules stay (by edge id).
-fn assemble_keyed(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, String> {
+fn assemble_keyed(
+    zone: &ZoneEntry,
+    blocks: &[Vec<u8>],
+) -> Result<(Assembled, Option<super::part::GraphPart>), String> {
     let frame = zone.frame()?;
     // Keyed blocks hold no tile details: the tiles must bring them.
     if let Some(t) = zone.tiles.iter().find(|t| t.stream.is_none()) {
@@ -181,12 +199,15 @@ fn assemble_keyed(zone: &ZoneEntry, blocks: &[Vec<u8>]) -> Result<Assembled, Str
         samples: zone.samples,
         tile_count: zone.tiles.len() as u32,
     });
-    Ok(Assembled {
-        package,
-        whole_graph,
-        blocks: blocks.len(),
-        details_in_tiles: true,
-    })
+    Ok((
+        Assembled {
+            package,
+            whole_graph,
+            blocks: blocks.len(),
+            details_in_tiles: true,
+        },
+        Some(part),
+    ))
 }
 
 /// One graph block read for a lean ride's [`super::part::GraphPart`]
@@ -294,13 +315,43 @@ pub fn grow_part_into(
                 b.block.name()
             ));
         }
+        let again = part.was_loaded(&b.block);
         if !part.add(b.block, &b.graph, b.junctions)? {
             continue;
         }
-        base.absorb(b.package)?;
+        // A block back after a drop (spec 4.7.5 E2): its places, tunnels
+        // … stayed in the base.
+        if !again {
+            base.absorb(b.package)?;
+        }
         added = true;
     }
     if !added {
+        return Ok((0, false));
+    }
+    let g = part.graph();
+    let fp = g.fingerprint();
+    let junctions = part.junctions(&g, fp);
+    base.set_part_graph(Arc::new(g), fp, junctions);
+    Ok((fp, true))
+}
+
+/// Blocks `drop` dropped from `part` on a base that is riding (spec 4.7.5
+/// E2: the blocks behind a rider, [`super::part::GraphPart::drop_block`]):
+/// the part's graph – the dropped roads now tombstones, every other index
+/// the same – and its junction rules replace the base's. The places,
+/// tunnels and other small parts the blocks brought stay in the base.
+/// Returns the part graph's fingerprint and whether anything was dropped.
+pub fn drop_part_blocks(
+    part: &mut super::part::GraphPart,
+    base: &mut StreamedPackage,
+    drop: &[super::GridBlock],
+) -> Result<(u64, bool), String> {
+    let mut dropped = false;
+    for b in drop {
+        dropped |= part.drop_block(b)?;
+    }
+    if !dropped {
         return Ok((0, false));
     }
     let g = part.graph();

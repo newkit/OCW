@@ -91,7 +91,7 @@ VIDEO ?= /tmp/ocw.mp4
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-portrait test-web-start test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
+.PHONY: help workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-portrait test-web-start test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-merge-check check-nightly check-trace deps-strace release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-pointer test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
@@ -603,9 +603,21 @@ merge-check: ## The full check split across the build machines in parallel, from
 test-two-pass-scripts: ## Unit tests of the world build driver's helpers (scripts/two-pass/: the piece plan of every region config, the piece machines, the configs; spec 4.7 *One build driver*)
 	python3 scripts/test_two_pass.py
 
-test-merge-check: ## Unit tests of scripts/merge_check.py and check_fingerprints.py (the test halves, the plan, the skip rule, the crate fingerprints)
+test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py and check_trace.py (the test halves, the plan, the skip rule, the crate fingerprints, the traced run, the skip-bug alarm)
 	python3 scripts/test_merge_check.py
 	python3 scripts/test_check_fingerprints.py
+	python3 scripts/test_check_trace.py
+
+# Stage 2 of "merge checks run only what changed" (spec 11.2 *Only what
+# changed*): no timer – the coordinator starts them (nightly / weekly).
+check-nightly: ## The nightly full run without skipping at origin/main (one Linux machine + the Mac's parts), with the skip-bug alarm (scripts/check-nightly.sh run; spec 11.2)
+	scripts/check-nightly.sh run
+
+check-trace: ## The traced weekly full test run at origin/main: fails on a file a crate's tests read that tools/checks/test-inputs.toml does not list (scripts/check-nightly.sh trace; spec 11.2)
+	scripts/check-nightly.sh trace
+
+deps-strace: ## Linux: strace for make check-trace (the system's, else the pinned release built into ~/.local, no sudo)
+	scripts/deps-strace.sh
 
 run: ## Start the desktop client (needs a display)
 	$(CARGO) run -p ocw-desktop

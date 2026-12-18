@@ -198,6 +198,7 @@ PY
       local name tmp
       name=$(basename "$1")
       tmp=$(mktemp -d)
+      trap 'rm -rf "$tmp"' RETURN
       unzip -q -o "$1" '*.xyz' '*.csv' -d "$tmp" || true
       if ! ls "$tmp"/*/*.xyz > /dev/null 2>&1; then
         # A 2 km zip with metadata only (no points: the Rhine's border

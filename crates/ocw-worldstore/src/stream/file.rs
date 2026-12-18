@@ -972,15 +972,35 @@ pub(crate) fn grid_base(
     g: &GridSpec,
     opts: &LoadOptions,
 ) -> Result<(LoadedWorld, super::grid::GridOpened), LoadError> {
-    let opened = now(super::grid::open_base(
+    grid_base_with_part(g, opts, false).map(|(w, o, _)| (w, o))
+}
+
+/// [`grid_base`], also giving back the zone's graph part for `OCWBLK03`
+/// blocks when `keep_part` (spec 4.7.5 E2: the server's block feed).
+pub(crate) fn grid_base_with_part(
+    g: &GridSpec,
+    opts: &LoadOptions,
+    keep_part: bool,
+) -> Result<
+    (
+        LoadedWorld,
+        super::grid::GridOpened,
+        Option<ocw_world::grid::part::GraphPart>,
+    ),
+    LoadError,
+> {
+    let (opened, part) = now(super::grid::open_base_with_part(
         &LocalFiles::default(),
         &g.spec(),
         &local_index_params(opts),
         None::<&MemoryStore>,
+        None,
+        &mut |_| {},
+        keep_part,
     ))
     .map_err(|e| LoadError::Package(g.index.clone(), e))?;
     let world = grid_world(&g.index, &opened)?;
-    Ok((world, opened))
+    Ok((world, opened, part))
 }
 
 /// How a grid version on this computer is checked: `opts`' trust store,

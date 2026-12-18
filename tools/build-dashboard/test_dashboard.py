@@ -195,6 +195,13 @@ LINUX_OUTPUT = (
     "@@bt\nDevice F1:22:33:44:55:66 Wahoo KICKR A208\n\x1b[0;94m[bluetooth]\x1b[0m# \n@@end\n")
 
 
+class TmpfsTest(unittest.TestCase):
+    def test_tmp_pct_only_for_a_ram_backed_tmp(self):
+        self.assertEqual(d.parse_tmpfs(["tmpfs 16000000 9000000 7000000 57% /tmp"]), {"tmp_pct": 56.2})
+        self.assertEqual(d.parse_tmpfs([]), {})  # df -t tmpfs prints nothing for a disk
+        self.assertIn("df -Pk -t tmpfs /tmp", d.LINUX_SCRIPT)
+
+
 class ProcTest(unittest.TestCase):
     def test_cpu_busy(self):
         self.assertEqual(d.parse_cpu_busy(["cpu  100 0 100 700 100", "cpu  150 0 150 800 100"]), 50.0)

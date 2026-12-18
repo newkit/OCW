@@ -186,11 +186,16 @@ struct Rider {
     /// God mode (spec §14 Phase 13): out of the physics, the road
     /// position frozen, flying as a unicorn.
     god: Option<GodRider>,
-    /// Off the road on the terrain (spec §14 Phase 13A, free ride only):
+    /// Off the road on the terrain (spec §14 Phase 13A; route rides in
+    /// wild mode too, 5.2.1):
     /// the straight track through the rider along the heading
     /// ([`crate::offroad`]); the path is kept but not ridden until the
     /// rider joins a road again.
     off_road: Option<ocw_world::ground::OffRoadTrack>,
+    /// The route state where the rider left the road for the terrain in
+    /// a route ride (spec 5.2.1 *Wild mode leaves the road on a route
+    /// ride*): the path the rider joins goes on from it (step, lap).
+    route_left: Option<ocw_world::RouteState>,
     /// Collisions (spec §14 Phase 12): the crash under way, the last soft
     /// bump, autodrive's passing line, a chaotic bot's (or a staged)
     /// mistake until this tick and its drift, and when the rider joined.
@@ -578,9 +583,12 @@ impl Session {
     }
 
     /// The free ride's network replaced by `net`, a part of the same grid
-    /// zone's graph grown from it by appending (spec 4.7.4 *The browser's
-    /// lean grid ride*: the browser's local server rides the blocks around
-    /// its rider): every index stays, the riders' paths ride on.
+    /// zone's graph that grew by appending or dropped blocks behind its
+    /// riders (spec 4.7.4 *The browser's lean grid ride*, 4.7.5 E2: the
+    /// slots of dropped roads stay as tombstones): every index stays, the
+    /// riders' paths ride on. `false` (nothing changed) without a free
+    /// ride, for a network of another graph or a smaller one, or when a
+    /// road a rider's path or the start is on is not there any more.
     pub fn grow_network(&mut self, net: Arc<RoadNetwork>) -> bool {
         let Some((old, _)) = &self.free else {
             return false;
@@ -588,6 +596,7 @@ impl Session {
         if net.fingerprint() != old.fingerprint()
             || net.graph().edges.len() < old.graph().edges.len()
             || net.graph().vertices.len() < old.graph().vertices.len()
+            || !net.keeps_edges(old, self.edges_in_use())
         {
             return false;
         }
@@ -600,6 +609,29 @@ impl Session {
             f.0 = net;
         }
         true
+    }
+
+    /// The roads in use: every rider's path, the free ride's start and the
+    /// route's roads (spec 4.7.5 E2: the blocks holding them are never
+    /// dropped).
+    pub fn edges_in_use(&self) -> std::collections::BTreeSet<usize> {
+        let mut out: std::collections::BTreeSet<usize> = self
+            .riders
+            .values()
+            .filter_map(|r| r.path.as_ref())
+            .flat_map(|p| p.edges())
+            .collect();
+        if let Some((_, start)) = &self.free {
+            out.insert(start.edge);
+        }
+        // A route room keeps its route's roads (W5 (c): its corridor).
+        if let Some(plan) = &self.plan {
+            out.extend(plan.steps.iter().filter_map(|s| match s {
+                ocw_world::path::Segment::Edge { edge, .. } => Some(*edge),
+                _ => None,
+            }));
+        }
+        out
     }
 
     /// A rider's free-ride path.
@@ -633,6 +665,19 @@ impl Session {
     pub fn off_road_allowed(&self) -> bool {
         self.plan.is_none()
             && self.event.is_none()
+            && self
+                .free
+                .as_ref()
+                .is_some_and(|(n, _)| n.ground().is_some())
+    }
+
+    /// Whether a wild rider who leaves wild mode's band rides on into the
+    /// terrain (spec 5.2.1 *Wild mode leaves the road on a route ride*,
+    /// 14 Phase 13A): a free ride or a route ride – the route does not
+    /// bind a wild rider –, outside events, on a world with ground. Where
+    /// the unicorn may land stays [`Self::off_road_allowed`].
+    pub fn wild_terrain_allowed(&self) -> bool {
+        self.event.is_none()
             && self
                 .free
                 .as_ref()
@@ -1004,6 +1049,7 @@ impl Session {
                 slot,
                 god: None,
                 off_road: None,
+                route_left: None,
                 crash: None,
                 bump: None,
                 avoid,
@@ -1596,6 +1642,15 @@ impl Session {
             let r = self.riders.get_mut(&id).expect("checked");
             r.state.speed = 0.0;
             r.state.turn_curvature = 0.0;
+            // A route ride (spec 5.2.1): on from that road back to the
+            // route, as J does on the road.
+            if let Some(path) = r.path.as_mut()
+                && path.plan().is_some()
+                && let Ok(i) = path.rejoin_route(r.state.distance, 0.0)
+            {
+                r.path_changed = Some(r.path_changed.map_or(i, |c| c.min(i)));
+                r.turns.clear();
+            }
             return Ok(());
         }
         let r = self.riders.get_mut(&id).ok_or("no such rider")?;
@@ -1620,6 +1675,7 @@ impl Session {
         let finish = self.route.finish();
         let r = self.riders.get_mut(&id)?;
         r.off_road = None;
+        r.route_left = None;
         match &mut r.path {
             Some(path) => {
                 if let Some(i) = path.extend(distance, &mut |j| j.default) {
@@ -1655,8 +1711,8 @@ impl Session {
         let forward = net.edge(edge).oneway.allows(true);
         let next = r.path.as_ref().map_or(0, RidePath::next_index);
         let d = r.state.distance;
-        let mut path =
-            RidePath::start(net, edge, offset, forward, d, next).with_plan(self.plan.clone());
+        let mut path = RidePath::start(net, edge, offset, forward, d, next)
+            .with_plan_after(self.plan.clone(), r.route_left.take());
         path.extend(d, &mut |j| j.default);
         r.path = Some(path);
         r.path_reset = true;
@@ -1681,8 +1737,8 @@ impl Session {
         };
         let next = r.path.as_ref().map_or(0, RidePath::next_index);
         let d = r.state.distance;
-        let mut path =
-            RidePath::start(net, join.edge, join.offset_m, join.forward, d, next).with_plan(plan);
+        let mut path = RidePath::start(net, join.edge, join.offset_m, join.forward, d, next)
+            .with_plan_after(plan, r.route_left.take());
         path.extend(d, &mut |j| j.default);
         r.path = Some(path);
         r.path_reset = true;
@@ -1912,7 +1968,7 @@ impl Session {
         // Riding off the road (spec §14 Phase 13A): free rides on a world
         // with ground; who reached a road joins it after the loop.
         let off_ground = self
-            .off_road_allowed()
+            .wild_terrain_allowed()
             .then(|| self.free.as_ref().and_then(|(n, _)| n.ground().cloned()))
             .flatten();
         let net = self.free.as_ref().map(|(n, _)| n.clone());
@@ -2279,7 +2335,8 @@ impl Session {
             {
                 edge_hits.push((*id, speed_before, heading_before));
             }
-            // Out of wild mode's band in a free ride (spec §14 Phase 13A):
+            // Out of wild mode's band (spec §14 Phase 13A; route rides too,
+            // 5.2.1 *Wild mode leaves the road on a route ride*):
             // on into the terrain, in 2D.
             if let Some(g) = &off_ground
                 && rider.control == Control::Client
@@ -2293,6 +2350,10 @@ impl Session {
                 )
             {
                 let t = crate::offroad::from_band(g.clone(), track, &rider.state);
+                rider.route_left = rider
+                    .path
+                    .as_ref()
+                    .and_then(|p| p.route_state_before(rider.state.distance));
                 rider.state.lateral_offset = 0.0;
                 rider.state.heading = 0.0;
                 rider.off_road = Some(t);

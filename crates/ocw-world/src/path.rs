@@ -364,12 +364,25 @@ impl RidePath {
 
     /// The same path following `plan` (or none); whether each step is on
     /// the route is worked out from the steps.
-    pub fn with_plan(mut self, plan: Option<Arc<RoutePlan>>) -> Self {
+    pub fn with_plan(self, plan: Option<Arc<RoutePlan>>) -> Self {
+        self.with_plan_after(plan, None)
+    }
+
+    /// [`Self::with_plan`] going on from route state `before` (the state a
+    /// path the rider rode before had where this one starts: a turn round,
+    /// a join from the terrain; spec 5.2.1): riding a route edge from the
+    /// step left at on rejoins it, the lap kept. `None`: from the route's
+    /// start.
+    pub fn with_plan_after(
+        mut self,
+        plan: Option<Arc<RoutePlan>>,
+        before: Option<RouteState>,
+    ) -> Self {
         if let Some(p) = &plan {
             self.tracks = Some(p.tracks.clone());
         }
         self.plan = plan;
-        let mut state = None;
+        let mut state = before;
         for i in 0..self.steps.len() {
             let (st, idx) = self.route_after(state, &self.steps[i].seg);
             self.steps[i].route = st;
@@ -393,12 +406,6 @@ impl RidePath {
     /// edge in its direction rejoins it. `None` in a U-turn loop.
     pub fn turned_round(&self, d: f64) -> Option<RidePath> {
         let (edge, forward, offset) = self.locate(d)?;
-        let k = self.step_index_at(d);
-        let before = if k > 0 {
-            Some(self.steps[k - 1].route)
-        } else {
-            None
-        };
         let mut path = RidePath::start(
             self.net.clone(),
             edge,
@@ -406,17 +413,35 @@ impl RidePath {
             !forward,
             d,
             self.next_index(),
-        );
-        path.plan = self.plan.clone();
-        let mut state = before;
-        for i in 0..path.steps.len() {
-            let (st, idx) = path.route_after(state, &path.steps[i].seg);
-            path.steps[i].route = st;
-            path.steps[i].plan_index = idx;
-            state = Some(st);
-        }
+        )
+        .with_plan_after(self.plan.clone(), self.route_state_before(d));
         path.extend(d, &mut |j| j.default);
         Some(path)
+    }
+
+    /// Route state just before the step at path distance `d`: where a
+    /// path started at `d` goes on from ([`Self::with_plan_after`]). `None`
+    /// without a route.
+    pub fn route_state_before(&self, d: f64) -> Option<RouteState> {
+        let plan = self.plan.as_ref()?;
+        let k = self.step_index_at(d);
+        if k > 0 {
+            return Some(self.steps[k - 1].route);
+        }
+        // The first known step: its state before from its own.
+        let s = &self.steps[0];
+        Some(match (s.plan_index, s.route) {
+            (Some(i), RouteState::On { next, lap }) => RouteState::On {
+                next: i,
+                lap: if next == 0 && i + 1 == plan.steps.len() {
+                    lap.saturating_sub(1)
+                } else {
+                    lap
+                },
+            },
+            (Some(i), _) => RouteState::On { next: i, lap: 0 },
+            (None, st) => st,
+        })
     }
 
     /// Route state at the end of the known path (`None` without a route).
@@ -621,6 +646,15 @@ impl RidePath {
         }
         out.route = self.route.mapped(frame, None);
         out
+    }
+
+    /// The edges of the kept steps (a lean ride's paths pin their blocks:
+    /// spec 4.7.5 E2, [`crate::grid::part::GraphPart::blocks_of_edges`]).
+    pub fn edges(&self) -> impl Iterator<Item = usize> + '_ {
+        self.steps.iter().filter_map(|s| match s.seg {
+            Segment::Edge { edge, .. } => Some(edge),
+            _ => None,
+        })
     }
 
     /// Index of the oldest step kept.
@@ -2749,6 +2783,42 @@ mod tests {
         assert!(pr.on_route);
         assert!((pr.done_m - 100.0).abs() < 25.0, "{pr:?}");
         assert!(matches!(p.route_state(), Some(RouteState::On { .. })));
+    }
+
+    /// A path started anew where the rider was on a route (a turn
+    /// round, a join from the terrain, spec 5.2.1) goes on from the route
+    /// state before that place: the same step and lap, not the start.
+    #[test]
+    fn route_state_before_keeps_the_step_and_lap() {
+        let g = net(grid());
+        let steps = vec![
+            whole(&g, 0, 1),
+            whole(&g, 1, 4),
+            whole(&g, 4, 3),
+            whole(&g, 3, 0),
+        ];
+        let plan = Arc::new(RoutePlan::new(&g, "block", steps, true).unwrap());
+        let mut p = RidePath::on_route(g.clone(), plan.clone(), 0.0, 0);
+        ride(&mut p, 0.0, 1300.0, &mut |j| j.default);
+        let d = 900.0;
+        assert_eq!(p.route_progress(d).unwrap().lap, 1);
+        let before = p.route_state_before(d).unwrap();
+        assert!(
+            matches!(before, RouteState::On { lap: 1, .. }),
+            "{before:?}"
+        );
+        let (edge, forward, offset) = p.locate(d).unwrap();
+        let joined = RidePath::start(g.clone(), edge, offset, forward, d, p.next_index())
+            .with_plan_after(Some(plan.clone()), Some(before));
+        let pr = joined.route_progress(d).unwrap();
+        assert!(pr.on_route && pr.lap == 1, "{pr:?}");
+        // Without it the lap would start over.
+        let fresh = RidePath::start(g.clone(), edge, offset, forward, d, p.next_index())
+            .with_plan(Some(plan));
+        assert_eq!(fresh.route_progress(d).unwrap().lap, 0);
+        // No route, no state.
+        let free = RidePath::start(g, edge, offset, forward, d, 0);
+        assert_eq!(free.route_state_before(d), None);
     }
 
     #[test]

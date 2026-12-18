@@ -13,6 +13,7 @@
 # and data dirs, the virtual trainer, a made-up rider with a different look
 # per scene (the same in both runs).
 set -u
+. "$(dirname "$0")/lib-scratch.sh"
 O=${1:?outdir}
 APP=${2:?ocw-desktop binary}
 SCENES=${3:?scenes file}
@@ -34,7 +35,7 @@ while read -r name pkg start yaw pitch dist; do
     case $name in \#*) continue ;; esac
     look=${LOOKS[$((i % ${#LOOKS[@]}))]}
     i=$((i + 1))
-    tmp=$(mktemp -d)
+    tmp=$(ocw_scratch_dir shots) && ocw_scratch_cleanup "$tmp"
     mkdir -p "$tmp/config" "$tmp/data"
     OCW_CONFIG_DIR=$tmp/config OCW_DATA_DIR=$tmp/data \
         $DR shot-wayland "$O/$TAG-$name.jpg" 12 -- --world "$HOME/src/OCW/data/$pkg" --no-neighbours --free-ride \
