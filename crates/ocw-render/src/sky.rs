@@ -235,6 +235,15 @@ pub fn sun_direction(azimuth_deg: f64, elevation_deg: f64) -> Vec3 {
     )
 }
 
+/// A direction of true bearings (x east, y up, z south as
+/// [`sun_direction`] makes it) in the drawn grid, whose true north is
+/// `grid_north_deg` clockwise from its −z ([`crate::RideView::grid_north_deg`],
+/// spec 4.7.5 E3 part 2): turned about the vertical, so a sun at azimuth
+/// `a` stands at `a + grid_north_deg` in the scene.
+pub fn grid_rotation(grid_north_deg: f64) -> Quat {
+    Quat::from_rotation_y(-(grid_north_deg.to_radians()) as f32)
+}
+
 /// The sun light's transform: shining from `towards_sun` (its -Z axis
 /// points away from the sun).
 pub fn sun_transform(towards_sun: Vec3) -> Transform {
@@ -330,7 +339,9 @@ fn apply_sky(
     let moon = &sky.sky.moon;
     let moonlight = ocw_sky::night::moonlight(moon.elevation_deg, moon.phase_angle_deg);
     let atmosphere = settings.mode == SkyMode::Atmosphere && support.0;
-    let key = key_light(&sky.sky, &light, &moonlight, atmosphere);
+    let mut key = key_light(&sky.sky, &light, &moonlight, atmosphere);
+    // True bearings in the drawn grid (spec 4.7.5 E3 part 2).
+    key.towards = grid_rotation(view.as_ref().map_or(0.0, |v| v.grid_north_deg)) * key.towards;
     // The weather (spec §14 Phase 9, S4): clouds take the direct light
     // (a passing heap in front of the sun: its shadow sweeps over the
     // rider), overcast leaves a flat grey sky light, storms are dark.

@@ -92,7 +92,10 @@ fn fragment(
     let wind_dir = vec2<f32>(cos(water.params.z), sin(water.params.z));
     let calm = select(1.0, 1.4, kind > 1.5);
     let strength = water.params.x * calm * clamp(0.25 + water.params.y / 8.0, 0.25, 1.6);
-    let slope = ripple_slope(wp.xz, globals.time, wind_dir, footprint) * 0.09 * strength;
+    // The ripples in the session's metres (spec 4.7.5 E3 part 2).
+    let slope = terrain_shadow::pattern_back(
+        ripple_slope(terrain_shadow::pattern_xz(wp.xz), globals.time, terrain_shadow::pattern_dir(wind_dir), footprint),
+    ) * 0.09 * strength;
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     pbr_input.N = n;
     pbr_input.world_normal = n;
@@ -134,7 +137,7 @@ fn fragment(
     // The shore: a light, broken band of foam on the shallowest water,
     // and the surface fading out where it gets thin, so the bank shows
     // through instead of a hard edge.
-    let foam_n = vnoise(wp.xz * 0.9 + vec2<f32>(globals.time * 0.15, 0.0));
+    let foam_n = vnoise(terrain_shadow::pattern_xz(wp.xz) * 0.9 + vec2<f32>(globals.time * 0.15, 0.0));
     let foam = (1.0 - smoothstep(0.02, 0.22, depth)) * smoothstep(0.35, 0.75, foam_n)
         * (1.0 - smoothstep(30.0, 120.0, dist));
     let foam_rgb = mix(rgb, horizon * 1.6 + vec3<f32>(0.05), foam * 0.35);

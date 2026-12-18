@@ -358,6 +358,27 @@ fn flight_bounds(
     (min[0] <= max[0]).then(|| Bounds { min, max }.grown(3_000.0))
 }
 
+/// The box around `b` (drawn metres) in the session's metres (`to_session`
+/// maps one into the other).
+fn session_bounds(b: Bounds, to_session: &ocw_world::world_set::Frame) -> Bounds {
+    let corners = [
+        [b.min[0], b.min[1]],
+        [b.min[0], b.max[1]],
+        [b.max[0], b.min[1]],
+        [b.max[0], b.max[1]],
+    ]
+    .map(|p| to_session.apply(p));
+    let mut out = Bounds {
+        min: corners[0],
+        max: corners[0],
+    };
+    for c in &corners[1..] {
+        out.min = [out.min[0].min(c[0]), out.min[1].min(c[1])];
+        out.max = [out.max[0].max(c[0]), out.max[1].max(c[1])];
+    }
+    out
+}
+
 /// The input devices of the flight.
 type InputParams<'w> = (
     Option<Res<'w, ButtonInput<KeyCode>>>,
@@ -510,7 +531,18 @@ fn fly(world: &mut World) {
             .and_then(|f| f.extent().0),
         world.get_resource::<RideView>(),
     );
+    // The flight is in the session's metres, the world drawn in the ride
+    // frame's (spec 4.7.5 E3 part 2): asked through the frame.
+    let to_view = world
+        .get_resource::<ocw_render::drawn::DrawnFrame>()
+        .map(|d| d.from_session())
+        .filter(|f| !f.is_identity());
+    let bounds = match (bounds, to_view) {
+        (Some(b), Some(f)) => Some(session_bounds(b, &f.inverse())),
+        (b, _) => b,
+    };
     let surface = |x: f64, z: f64| {
+        let [x, z] = to_view.map_or([x, z], |f| f.apply([x, z]));
         let solid = ocw_render::camera::solid_height(ground.as_ref(), &obstacles, x, z);
         let tree = trees.as_ref().and_then(|t| t.0.top_at(x, z));
         match (solid, tree) {
@@ -724,6 +756,12 @@ fn update_view(world: &mut World) {
             ..Default::default()
         }
     });
+    // Into the drawn metres (spec 4.7.5 E3 part 2).
+    let (mut unicorns, mut flight) = (unicorns, flight);
+    if let Some(d) = world.get_resource::<ocw_render::drawn::DrawnFrame>() {
+        d.map(&mut unicorns);
+        d.map(&mut flight);
+    }
     let Some(mut view) = world.get_resource_mut::<RideView>() else {
         return;
     };

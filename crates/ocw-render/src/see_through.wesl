@@ -97,7 +97,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 }
     let amount = see_through.wind.y;
     if amount > 0.0 {
-        let phase = globals.time * (1.3 + 0.8 * amount) + dot(wp.xz, vec2<f32>(0.021, 0.034));
+        let phase = globals.time * (1.3 + 0.8 * amount) + dot(terrain_shadow::pattern_xz(wp.xz), vec2<f32>(0.021, 0.034));
         let d = sway_offset(height, 9.0, amount, phase);
         wp = vec4<f32>(wp.x + see_through.wind.x * d, wp.y - 0.08 * d * d, wp.z + see_through.wind.z * d, wp.w);
     }

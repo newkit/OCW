@@ -2005,6 +2005,26 @@ pub(crate) struct TileStreamer {
     lanes: Arc<Vec<Vec<[f64; 2]>>>,
 }
 
+/// The drawn world rebased by `f` (spec 4.7.5 E3 part 2): the loaded
+/// tiles stay (their parents are moved with every root entity, their
+/// meshes are in their package's own metres), the generation the rebase
+/// bumped is taken as theirs, the focus and the lanes move with it.
+pub(crate) fn rebased_streamer(world: &mut World, f: &Frame, old: u64, new: u64) {
+    let Some(mut s) = world.get_resource_mut::<TileStreamer>() else {
+        return;
+    };
+    if s.generation == old {
+        s.generation = new;
+    }
+    s.last_position = s.last_position.map(|p| f.apply(p));
+    let lanes: Vec<Vec<[f64; 2]>> = s
+        .lanes
+        .iter()
+        .map(|l| l.iter().map(|&p| f.apply(p)).collect())
+        .collect();
+    s.lanes = Arc::new(lanes);
+}
+
 /// The lines of the off-road parts of the routes the riders ride (world
 /// metres x, z; spec 2.7): the fields' stands leave a lane free along
 /// them ([`crate::vegetation::LANE_CLEAR_M`]). Each route once.
