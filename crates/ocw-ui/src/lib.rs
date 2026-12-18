@@ -57,6 +57,7 @@ pub mod far_view;
 pub mod globe;
 pub mod globe_names;
 pub mod globe_near;
+pub mod globe_roads;
 pub mod god;
 pub mod gpx_host;
 pub mod gpx_preview;
