@@ -3435,17 +3435,15 @@ mod tests {
         for line in ["menu open", "menu down", "menu down", "menu select"] {
             run(&mut app, line);
         }
-        // World → Change world → (About this world, Regions, no packages
-        // here) → Test route: Hills → "Change the ride?" → Ride now.
-        for line in [
-            "menu select",
-            "menu down",
-            "menu down",
-            "menu down",
-            "menu select",
-            "menu up",
-            "menu select",
-        ] {
+        // World → Where to ride (the places first, spec 4.7.5 E6; the
+        // worlds on its later pages) → Test route: Hills → "Change the
+        // ride?" → Ride now.
+        run(&mut app, "menu select");
+        app.update();
+        app.update();
+        let hills = reveal(&mut app, "Test route: Hills");
+        focus_at(&mut app, hills);
+        for line in ["menu select", "menu up", "menu select"] {
             run(&mut app, line);
         }
         // Menu actions from the console apply in the next frame.
@@ -4828,12 +4826,10 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| {
-            w.resource::<ocw_render::menu::MenuView>()
-                .items
-                .iter()
-                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
-        }));
+        assert!(update_until(&mut app, |w| listed(
+            w,
+            "Black Forest (north, Karlsruhe)"
+        )));
         let v = app.world().resource::<GlobeView>().clone();
         assert!(v.shown, "the globe beside Change world");
         assert_eq!(v.purpose, GlobePurpose::StartPoint);
@@ -4899,12 +4895,10 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| {
-            w.resource::<ocw_render::menu::MenuView>()
-                .items
-                .iter()
-                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
-        }));
+        assert!(update_until(&mut app, |w| listed(
+            w,
+            "Black Forest (north, Karlsruhe)"
+        )));
         let hint = app
             .world()
             .resource::<ocw_render::menu::MenuView>()
@@ -4952,14 +4946,8 @@ mod tests {
             .globe
             .jump_to(ocw_client::globe::GlobeCamera::new(0.0, -60.0, 16_000.0));
         app.update();
-        let items = menu_items(&app);
-        let at = items
-            .iter()
-            .position(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
-            .unwrap();
-        for _ in 0..at {
-            menu(&mut app, "down");
-        }
+        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
+        focus_at(&mut app, at);
         app.update();
         let v = app.world().resource::<GlobeView>().clone();
         let to = v.globe.flight.expect("flying to the focused world").to;
@@ -4976,6 +4964,51 @@ mod tests {
         let log = run(app, &format!("menu {action}"));
         app.update();
         log
+    }
+
+    /// Whether the menu's page lists a row starting with `prefix`, on
+    /// any of its pages (Where to ride's places come first, spec 4.7.5
+    /// E6).
+    fn listed(w: &World, prefix: &str) -> bool {
+        w.resource::<crate::menu::MenuState>()
+            .menu
+            .all_rows()
+            .iter()
+            .any(|r| r.label.starts_with(prefix))
+    }
+
+    /// Turns the menu's pages (its Next item) until a row starting with
+    /// `prefix` shows: its index among the items.
+    fn reveal(app: &mut App, prefix: &str) -> usize {
+        for _ in 0..10 {
+            let items = menu_items(app);
+            if let Some(i) = items.iter().position(|i| i.starts_with(prefix)) {
+                return i;
+            }
+            let next = items
+                .iter()
+                .position(|i| i.starts_with("Next ("))
+                .unwrap_or_else(|| panic!("{prefix} not listed: {items:?}"));
+            focus_at(app, next);
+            menu(app, "select");
+        }
+        panic!("{prefix} not on the menu's pages")
+    }
+
+    /// Moves the menu's focus to item `i`.
+    fn focus_at(app: &mut App, i: usize) {
+        for _ in 0..30 {
+            let f = app
+                .world()
+                .resource::<crate::menu::MenuState>()
+                .menu
+                .focus();
+            if f == i {
+                return;
+            }
+            menu(app, if f < i { "down" } else { "up" });
+        }
+        panic!("the focus did not reach item {i}");
     }
 
     /// The menu's items now.
@@ -5000,22 +5033,15 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| {
-            w.resource::<ocw_render::menu::MenuView>()
-                .items
-                .iter()
-                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
-        }));
+        assert!(update_until(&mut app, |w| listed(
+            w,
+            "Black Forest (north, Karlsruhe)"
+        )));
+        assert!(!listed(app.world(), "No world"));
+        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
         let items = menu_items(&app);
-        assert!(items.iter().all(|i| !i.contains("No world")), "{items:?}");
-        let at = items
-            .iter()
-            .position(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
-            .unwrap();
         assert_eq!(items[at], "Black Forest (north, Karlsruhe):  256 km2");
-        for _ in 0..at {
-            menu(&mut app, "down");
-        }
+        focus_at(&mut app, at);
         menu(&mut app, "select");
         assert_eq!(
             app.world().resource::<crate::menu::MenuState>().menu.page(),
@@ -5052,38 +5078,25 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| {
-            w.resource::<ocw_render::menu::MenuView>()
-                .items
-                .iter()
-                .any(|i| i.starts_with(ocw_client::menu::streamed::UNREACHABLE))
-        }));
-        let items = menu_items(&app);
-        assert!(
-            items.iter().any(|i| i.starts_with("Test route: Loop")),
-            "{items:?}"
-        );
-        assert!(items.iter().all(|i| !i.contains("No world")), "{items:?}");
+        assert!(update_until(&mut app, |w| listed(
+            w,
+            ocw_client::menu::streamed::UNREACHABLE
+        )));
+        assert!(listed(app.world(), "Test route: Loop"));
+        assert!(!listed(app.world(), "No world"));
         // The retry: the site answers now.
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
             streamed_site(),
             streamed::open_for_tests,
         ));
-        let at = items
-            .iter()
-            .position(|i| i.starts_with(ocw_client::menu::streamed::UNREACHABLE))
-            .unwrap();
-        for _ in 0..at {
-            menu(&mut app, "down");
-        }
+        let at = reveal(&mut app, ocw_client::menu::streamed::UNREACHABLE);
+        focus_at(&mut app, at);
         menu(&mut app, "select");
-        assert!(update_until(&mut app, |w| {
-            w.resource::<ocw_render::menu::MenuView>()
-                .items
-                .iter()
-                .any(|i| i.starts_with("Black Forest (north, Karlsruhe)"))
-        }));
+        assert!(update_until(&mut app, |w| listed(
+            w,
+            "Black Forest (north, Karlsruhe)"
+        )));
         let _ = std::fs::remove_dir_all(&rides);
     }
 }

@@ -90,7 +90,7 @@ pub(crate) fn name_view(world: &mut World) -> NameView {
     }
 }
 
-fn request(world: &World, urls: Vec<String>) {
+pub(crate) fn request(world: &World, urls: Vec<String>) {
     if urls.is_empty() {
         return;
     }

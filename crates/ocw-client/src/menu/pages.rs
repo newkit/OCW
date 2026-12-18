@@ -71,6 +71,16 @@ pub enum Page {
     WorldSources,
     /// One source with its full notice (index into the credits).
     WorldSource(usize),
+    /// Where to ride → Featured places: today's regions, a place each
+    /// (spec 4.7.5 E6, W4 (c); rows from `places`, shared by both apps).
+    PlacesFeatured,
+    /// Where to ride → Recent places.
+    PlacesRecent,
+    /// Where to ride → Near me: the places around the rider.
+    PlacesNear,
+    /// Where to ride → About this place (W4): the place, its area path,
+    /// local time, the region and the earth version.
+    PlaceInfo,
     /// World → Weather: the weather machine (spec §14 Phase 9, S5; rows
     /// from `weather`): mode, presets, custom, transition, random weather.
     Weather,
@@ -363,14 +373,18 @@ impl Page {
             Self::CharacterMakeup => "Character: eyes and make-up",
             Self::CharacterPick(a) => a.title(),
             Self::WorldHome => "World",
-            Self::Worlds => "Change world",
+            Self::Worlds => "Where to ride",
             Self::World(_) => "World",
             Self::WorldRoutes(_) => "Routes of the world",
             Self::WorldParts(_) => "Parts of the world",
-            Self::WorldInfo => "About this world",
+            Self::WorldInfo => "World details",
             Self::WorldSun => "Sun and time",
             Self::WorldSources => "Data sources",
             Self::WorldSource(_) => "Data source",
+            Self::PlacesFeatured => "Featured places",
+            Self::PlacesRecent => "Recent places",
+            Self::PlacesNear => "Near me",
+            Self::PlaceInfo => "About this place",
             Self::Weather => "Weather machine",
             Self::WeatherPresets => "Weather presets",
             Self::WeatherCustom => "Custom weather: sky",
@@ -461,6 +475,14 @@ impl Page {
         }
     }
 
+    /// Where to ride's place pages (rows from `places`, shared).
+    pub fn is_place_page(self) -> bool {
+        matches!(
+            self,
+            Self::PlacesFeatured | Self::PlacesRecent | Self::PlacesNear | Self::PlaceInfo
+        )
+    }
+
     /// The Ride and Navi lists (rows from `ride::pages`) and the World
     /// pages: lists without values to change.
     pub fn is_ride_page(self) -> bool {
@@ -472,6 +494,10 @@ impl Page {
                 | Self::Workouts
                 | Self::HostWorld
                 | Self::HostRoute
+                | Self::PlacesFeatured
+                | Self::PlacesRecent
+                | Self::PlacesNear
+                | Self::PlaceInfo
         ) || self.is_world_page()
     }
 
@@ -619,6 +645,10 @@ impl Page {
             Self::World(_) => Some(Self::Worlds),
             Self::WorldRoutes(i) | Self::WorldParts(i) => Some(Self::World(i)),
             Self::WorldSource(_) => Some(Self::WorldSources),
+            // Where to ride's places (spec 4.7.5 E6).
+            Self::PlacesFeatured | Self::PlacesRecent | Self::PlacesNear | Self::PlaceInfo => {
+                Some(Self::Worlds)
+            }
             Self::VoiceDevices | Self::VoiceParticipants | Self::VoiceSelect => Some(Self::Voice),
             Self::VoiceRider(_) | Self::VoiceBlocked => Some(Self::VoiceParticipants),
             Self::EchoTest => Some(Self::VoiceDevices),
@@ -661,9 +691,9 @@ impl Page {
             Self::Traffic => Some(Self::WorldHome),
             // Settings → Devices → Heart rate (spec 3.4.2).
             Self::HeartRate => Some(Self::Devices),
-            // Change world → About this world (spec 3.4.2 Q1: Traffic took
-            // its row on the World page).
-            Self::WorldInfo => Some(Self::Worlds),
+            // Where to ride → About this place → World details (spec
+            // 4.7.5 E6; the desktop's page of the world ridden now).
+            Self::WorldInfo => Some(Self::PlaceInfo),
             Self::UnicornFlight | Self::TouchHand => Some(Self::UnicornControls),
             _ => None,
         }
@@ -706,7 +736,7 @@ impl Page {
                 "The world you ride in: change it without restarting, its data and credits, the time of day and the weather.",
             ],
             Self::Worlds => &[
-                "The server's streamed worlds (each region a row), then the worlds on this computer and the test routes. The ride so far is saved.",
+                "A ride starts at a place: search one, take a featured or recent place, or pick a point on the globe. The ride so far is saved.",
             ],
             Self::World(_) => &[
                 "Ride: its first route, else a free ride. In a shared ride only the host changes the world.",
@@ -723,6 +753,10 @@ impl Page {
                 &["The credits of the world's data. Enter shows the full notice."]
             }
             Self::WorldSource(_) => &[],
+            Self::PlacesFeatured => &["Today's regions, a place in each to start from."],
+            Self::PlacesRecent => &["The places you rode from last, newest first."],
+            Self::PlacesNear => &["Places of the map around you, nearest first."],
+            Self::PlaceInfo => &["Where you are on the map, its local time and the world's data."],
             Self::Weather => &[super::weather::MACHINE_NOTE],
             Self::WeatherPresets => &[],
             Self::WeatherCustom | Self::WeatherAir => &[super::weather::CUSTOM_NOTE],
@@ -1064,7 +1098,7 @@ pub fn world_home_rows(
     let mut out = Vec::new();
     if home.switch {
         out.push(open_row(
-            "Change world",
+            "Where to ride",
             Some(short_label(&home.name, 28)),
             Page::Worlds,
         ));
@@ -2037,6 +2071,10 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::WorldSun
         | Page::WorldSources
         | Page::WorldSource(_)
+        | Page::PlacesFeatured
+        | Page::PlacesRecent
+        | Page::PlacesNear
+        | Page::PlaceInfo
         | Page::Routes
         | Page::Rides
         | Page::GpxImport

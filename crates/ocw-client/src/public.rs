@@ -335,6 +335,10 @@ pub struct JoinInfo {
     /// The server's rooms (`rooms[]`, spec 6.2 *Rooms*), each with its
     /// own world and manifest; empty for a server without rooms.
     pub rooms: Vec<RoomInfo>,
+    /// Where the session's riders start, as a place (`start`, spec 4.7.5
+    /// E6: a join names a start, not a world's id); `None` from older
+    /// servers and test routes.
+    pub start: Option<StartPlace>,
     /// The route the server rides (its name; a test route's of a server
     /// without a world).
     pub route: Option<String>,
@@ -460,6 +464,7 @@ impl JoinInfo {
                 .and_then(|r| r.as_array())
                 .map(|a| a.iter().filter_map(RoomInfo::parse).take(100).collect())
                 .unwrap_or_default(),
+            start: StartPlace::parse(obj.get("start")),
             route,
             route_from_server,
             voice: text("voice")
@@ -567,11 +572,56 @@ pub fn grid_root_url(url: &str, version: &str, zone: Option<String>) -> Option<S
     ))
 }
 
+/// A start place of a join info or a room (spec 4.7.5 E6): degrees and
+/// its name – only checked values.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct StartPlace {
+    pub lat: f64,
+    pub lon: f64,
+    pub name: Option<String>,
+}
+
+// Only finite values are taken: equality is total.
+impl Eq for StartPlace {}
+
+impl StartPlace {
+    /// `{"lat": …, "lon": …, "name": …}`: a point on the globe, a name of
+    /// at most 80 printable characters (else none).
+    pub fn parse(v: Option<&serde_json::Value>) -> Option<Self> {
+        let o = v?.as_object()?;
+        let lat = o.get("lat")?.as_f64()?;
+        let lon = o.get("lon")?.as_f64()?;
+        if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)) {
+            return None;
+        }
+        let name = o
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map(str::trim)
+            .filter(|n| {
+                !n.is_empty() && n.chars().count() <= 80 && !n.chars().any(char::is_control)
+            })
+            .map(str::to_owned);
+        Some(Self { lat, lon, name })
+    }
+
+    /// "Vaduz (47.1410 N, 9.5210 E)", or the coordinates alone.
+    pub fn label(&self) -> String {
+        let at = crate::menu::streamed::lat_lon_label(self.lat, self.lon);
+        match &self.name {
+            Some(n) => format!("{n} ({at})"),
+            None => at,
+        }
+    }
+}
+
 /// One room of the server's `rooms[]` (spec 6.2 *Rooms*): its id, world
 /// and manifest URL – only checked values.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RoomInfo {
     pub id: String,
+    /// Where its riders start (spec 4.7.5 E6).
+    pub start: Option<StartPlace>,
     pub world: Option<String>,
     pub world_version: Option<u64>,
     pub world_manifest: Option<String>,
@@ -603,6 +653,7 @@ impl RoomInfo {
             world_manifest: text("world_manifest")
                 .filter(|u| valid_manifest_url(u))
                 .map(ocw_worldstore::catalogue::drop_legacy_port),
+            start: StartPlace::parse(o.get("start")),
         })
     }
 }
@@ -1201,6 +1252,33 @@ mod tests {
     /// (`ocw-server --world-manifest-url`) and every room's own, as the
     /// server writes them; a room's join takes its room's manifest, the
     /// main room the top one; bad values are dropped.
+    /// Spec 4.7.5 E6: the join info and its rooms name their start as a
+    /// place; values off the globe or names with control characters are
+    /// dropped.
+    #[test]
+    fn the_join_info_names_its_start_place() {
+        let json = short_id_info().replace(
+            "\"voice\"",
+            r#""start": {"lat": 47.141, "lon": 9.521, "name": " Vaduz "},
+               "rooms": [
+                 {"id": "a", "start": {"lat": 47.2, "lon": 9.5}},
+                 {"id": "b", "start": {"lat": 95.0, "lon": 9.5, "name": "Nowhere"}},
+                 {"id": "c", "start": {"lat": 47.0, "lon": 9.0, "name": "bad\u0007"}}
+               ],
+               "voice""#,
+        );
+        let i = JoinInfo::parse(&json).unwrap();
+        let s = i.start.clone().unwrap();
+        assert_eq!(s.name.as_deref(), Some("Vaduz"));
+        assert_eq!(s.label(), "Vaduz (47.1410 N, 9.5210 E)");
+        assert_eq!(
+            i.rooms[0].start.as_ref().unwrap().label(),
+            "47.2000 N, 9.5000 E"
+        );
+        assert_eq!(i.rooms[1].start, None);
+        assert_eq!(i.rooms[2].start.as_ref().unwrap().name, None);
+    }
+
     #[test]
     fn the_join_info_names_the_world_manifest_and_each_rooms() {
         let top = "https://files.example.org/ride/worlds/liechtenstein/10/manifest.json";
@@ -1223,6 +1301,7 @@ mod tests {
         );
         let i = JoinInfo::parse(&json).unwrap();
         assert_eq!(i.world_manifest.as_deref(), Some(top));
+        assert_eq!(i.start, None, "an older server names no start");
         let ids: Vec<&str> = i.rooms.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["main", "andorra-climb", "no-manifest", "evil"]);
         assert_eq!(i.rooms[1].world.as_deref(), Some("andorra"));
