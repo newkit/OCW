@@ -83,7 +83,7 @@ fn name_view(world: &mut World) -> NameView {
     }
 }
 
-fn request(world: &World, urls: Vec<String>) {
+pub(crate) fn request(world: &World, urls: Vec<String>) {
     if urls.is_empty() {
         return;
     }
@@ -316,6 +316,7 @@ mod tests {
             oneway: Oneway::No,
             osm_way: id as i64,
             profile: Vec::new(),
+            bike: Default::default(),
         }
     }
 

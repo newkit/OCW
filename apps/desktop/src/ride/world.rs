@@ -215,14 +215,10 @@ pub fn rows_with(
         }
         Page::Worlds => {
             let names = labels(&c.worlds);
-            // About the world ridden now first (spec 3.4.2 Q1: Traffic took
-            // its row on the World page).
+            // The places come first (`ocw_ui::places::where_rows`, spec
+            // 4.7.5 E6: search, featured, recent, near, About this place –
+            // its *World details* is this world's old About page).
             let mut out = vec![
-                open(
-                    "About this world",
-                    Some(short(&current_name(c), 22)),
-                    Page::WorldInfo,
-                ),
                 // World → Download worlds: the Regions page with the globe
                 // (spec 4.7.4 R-2): here, the World page is full (the
                 // ten-foot rule).
@@ -234,7 +230,7 @@ pub fn rows_with(
             ];
             // The server's streamed worlds, a row per region (selectable),
             // or the list's state (loading, the retry row).
-            out.extend(ocw_client::menu::streamed::rows(streamed));
+            out.extend(ocw_client::menu::streamed::list_rows(streamed));
             out.extend(
                 c.worlds
                     .iter()
@@ -1008,7 +1004,7 @@ pub(crate) mod tests {
         assert_eq!(
             m.labels(),
             [
-                "Change world:  Liechtenstein",
+                "Where to ride:  Liechtenstein",
                 "Routes:  1",
                 "Time:  14:05 CET",
                 "Weather:  clear",
@@ -1020,9 +1016,9 @@ pub(crate) mod tests {
         // World → Traffic (spec 3.4.2 Q1: next to Time and Weather).
         let m = open_at(&c, &[2, 4]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::Traffic)));
-        // About this world is the first row of Change world.
-        let m = open_at(&c, &[2, 0, 0]);
-        assert_eq!(m.page(), Some(MenuPage::Sub(Page::WorldInfo)));
+        // The old About this world is World details under Where to ride →
+        // About this place (spec 4.7.5 E6).
+        assert_eq!(Page::WorldInfo.parent(), Some(Page::PlaceInfo));
         // A time-lapse shows its speed; Time opens the time machine.
         let mut tm = time_machine();
         tm.speed = 600.0;
@@ -1051,15 +1047,15 @@ pub(crate) mod tests {
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::Worlds)));
         let l = m.labels();
         assert!(l.len() <= MAX_ITEMS, "{l:?}");
-        // About the world ridden now first (spec 3.4.2 Q1), then the
-        // worlds and the test routes: paged (ten-foot rule).
+        // The worlds and the test routes (the shared places come first in
+        // the app, spec 4.7.5 E6): paged (ten-foot rule).
         assert_eq!(
             l,
             [
-                "About this world:  Liechtenstein",
                 "Download worlds:  Regions, offline",
                 "liechtenstein:  30 MB, +1 part - riding",
                 "Black Forest:  30 MB",
+                "liechtenstein-freeride:  30 MB, unsigned",
                 "Next (1/2)",
                 "Back"
             ]
@@ -1068,7 +1064,6 @@ pub(crate) mod tests {
         assert_eq!(
             m.labels(),
             [
-                "liechtenstein-freeride:  30 MB, unsigned",
                 "zip:  broken",
                 "Test route: Hills:  built in",
                 "Test route: Loop:  built in",
@@ -1076,10 +1071,10 @@ pub(crate) mod tests {
                 "Back"
             ]
         );
-        assert_eq!(m.apply_with(Action::Click(3), &r), Effect::None);
+        assert_eq!(m.apply_with(Action::Click(2), &r), Effect::None);
         assert_eq!(m.pending(), Some("ride.switch --route loop"));
         // The Black Forest: its default ride (the first route), after asking.
-        let mut m = open_at(&c, &[2, 0, 3]);
+        let mut m = open_at(&c, &[2, 0, 2]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::World(1))));
         assert_eq!(
             m.labels(),
@@ -1109,13 +1104,13 @@ pub(crate) mod tests {
         );
         assert!(!m.is_open());
         // Its routes, from the package summary.
-        let mut m = open_at(&c, &[2, 0, 3, 2]);
+        let mut m = open_at(&c, &[2, 0, 2, 2]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::WorldRoutes(1))));
         assert_eq!(m.labels()[0], "Freiburg - Schauinsland:  12.4 km");
         m.apply_with(Action::Click(0), &r);
         assert_eq!(m.page(), Some(MenuPage::ConfirmSwitch));
         // The world ridden now: from here, its routes (Navi's), its parts.
-        let m = open_at(&c, &[2, 0, 2]);
+        let m = open_at(&c, &[2, 0, 1]);
         assert_eq!(
             m.labels(),
             [
@@ -1128,7 +1123,7 @@ pub(crate) mod tests {
                 "Back"
             ]
         );
-        let mut m = open_at(&c, &[2, 0, 2, 4]);
+        let mut m = open_at(&c, &[2, 0, 1, 4]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::WorldParts(0))));
         assert_eq!(m.labels()[0], "Graubuenden:  free ride here");
         m.apply_with(Action::Click(0), &r);
@@ -1137,10 +1132,10 @@ pub(crate) mod tests {
             Some("ride.switch --world \"/var/tmp/ocw/gr.ocwpkg\" --free-ride")
         );
         // A world without routes: a free ride by default.
-        let m = open_at(&c, &[2, 0, 4, 0]);
+        let m = open_at(&c, &[2, 0, 3]);
         assert_eq!(m.labels()[0], "Ride:  free ride");
         // A broken package says why and offers nothing to ride.
-        let m = open_at(&c, &[2, 0, 4, 1]);
+        let m = open_at(&c, &[2, 0, 4, 0]);
         let l = m.labels();
         assert!(
             l[0].starts_with("Cannot ride:  not an OCW world package"),
@@ -1164,19 +1159,22 @@ pub(crate) mod tests {
             std::slice::from_ref(&pilot),
         );
         let r = rows_of(&c);
-        // Beside the packages, on the list's second page.
-        let m = open_at(&c, &[2, 0, 4]);
+        // Beside the packages (one page: the shared places come first in
+        // the app, spec 4.7.5 E6).
+        let m = open_at(&c, &[2, 0]);
         assert_eq!(
             m.labels(),
             [
+                "Download worlds:  Regions, offline",
+                "Liechtenstein:  30 MB, +1 part - riding",
+                "Black Forest:  30 MB",
                 "Liechtenstein (streaming pilot):  streamed",
                 "Test route: Hills:  built in",
                 "Test route: Loop:  built in",
-                "Previous (2/2)",
                 "Back"
             ]
         );
-        let mut m = open_at(&c, &[2, 0, 4, 0]);
+        let mut m = open_at(&c, &[2, 0, 3]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::World(2))));
         assert_eq!(
             m.labels(),
@@ -1197,7 +1195,7 @@ pub(crate) mod tests {
             )
         );
         // Its route is known by name until the ride opens the world.
-        let m = open_at(&c, &[2, 0, 4, 0, 2]);
+        let m = open_at(&c, &[2, 0, 3, 2]);
         assert_eq!(m.labels()[0], "Vaduz - Malbun:  streamed");
         // `world switch` takes its id or its name; `world list` says where
         // it comes from.

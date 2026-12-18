@@ -1291,6 +1291,16 @@ pub const SETTINGS: &[SettingDef] = &[
         scope: Scope::Live,
         apply: Apply::App,
     },
+    // Where to ride's recent places (spec 4.7.5 E6): written by
+    // `place.go` (`ocw_ui::places`), newest first.
+    SettingDef {
+        key: "world.recent_places",
+        kind: Kind::Text,
+        default: "none",
+        description: "The places World -> Where to ride lists as recent, newest first: NAME|LAT|LON separated by ';' (at most 5, degrees), or none; written when you ride from a place (spec 4.7.5 E6)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
     // Download on join (spec 4.7.1 *Download on join*, W1): a public or
     // shared ride whose world is missing downloads it from the files site.
     SettingDef {

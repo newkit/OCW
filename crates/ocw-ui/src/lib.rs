@@ -73,7 +73,10 @@ pub mod menu_walk;
 pub mod net;
 // The frame-time recorder, `perf`, the performance graph (spec 11.4.2 S5).
 pub mod perf;
+// World → Where to ride: search, featured, recent and near places, About
+// this place (spec 4.7.5 E6).
 pub mod photographer;
+pub mod places;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).
 pub mod portrait;
 // Where a frame's time goes, as `prof` lines in the log (spec 14I).

@@ -1109,12 +1109,17 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
         // page, as on the desktop), then the server's streamed worlds –
         // choosing one opens the page of that world.
         sub::Page::Worlds => {
-            let mut out = vec![sub::open_row(
+            // Where to ride (spec 4.7.5 E6): the places first, as on the
+            // desktop.
+            let mut out = ocw_ui::places::where_rows(world);
+            out.push(sub::open_row(
                 sub::DOWNLOAD_WORLDS,
                 Some("Regions".into()),
                 sub::Page::Regions,
-            )];
-            out.extend(ocw_client::menu::streamed::rows(&streamed_shown(world)));
+            ));
+            out.extend(ocw_client::menu::streamed::list_rows(&streamed_shown(
+                world,
+            )));
             Some(out)
         }
         sub::Page::Workouts => {
@@ -1787,6 +1792,58 @@ mod tests {
         app.world().resource::<MenuView>().clone()
     }
 
+    /// Whether the menu's page lists a row starting with `prefix`, on any
+    /// of its pages (Where to ride's places come first, spec 4.7.5 E6).
+    fn listed(app: &App, prefix: &str) -> bool {
+        app.world()
+            .resource::<ocw_ui::menu::MenuState>()
+            .menu
+            .all_rows()
+            .iter()
+            .any(|r| r.label.starts_with(prefix))
+    }
+
+    /// Moves the menu's focus to item `i` (↑ / ↓).
+    fn focus_at(app: &mut App, i: usize) {
+        for _ in 0..30 {
+            let f = app
+                .world()
+                .resource::<ocw_ui::menu::MenuState>()
+                .menu
+                .focus();
+            if f == i {
+                return;
+            }
+            tap(
+                app,
+                if f < i {
+                    KeyCode::ArrowDown
+                } else {
+                    KeyCode::ArrowUp
+                },
+            );
+        }
+        panic!("the focus did not reach item {i}");
+    }
+
+    /// Turns the menu's pages (its Next item) until a row starting with
+    /// `prefix` shows: its index among the items.
+    fn reveal(app: &mut App, prefix: &str) -> usize {
+        for _ in 0..10 {
+            let items = view(app).items;
+            if let Some(i) = items.iter().position(|i| i.starts_with(prefix)) {
+                return i;
+            }
+            let next = items
+                .iter()
+                .position(|i| i.starts_with("Next ("))
+                .unwrap_or_else(|| panic!("{prefix} not listed: {items:?}"));
+            focus_at(app, next);
+            tap(app, KeyCode::Enter);
+        }
+        panic!("{prefix} not on the menu's pages")
+    }
+
     fn console(app: &mut App, line: &str) -> String {
         app.world_mut().resource_mut::<ConsoleState>().queue(line);
         app.update();
@@ -1945,8 +2002,8 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         let v = view(&app);
         assert_eq!(v.title, "World");
-        // Change world (spec 3.2.1) as on the desktop.
-        assert_eq!(v.items[0], "Change world:  Test Hills");
+        // Where to ride (spec 3.2.1, 4.7.5 E6) as on the desktop.
+        assert_eq!(v.items[0], "Where to ride:  Test Hills");
         assert!(v.items[1].starts_with("Routes:"), "{:?}", v.items);
         assert!(v.items[2].starts_with("Time:"), "{:?}", v.items);
         assert!(v.items[3].starts_with("Weather:"), "{:?}", v.items);
@@ -2034,14 +2091,13 @@ mod tests {
         console(&mut app, "menu worlds");
         run_for(&mut app, 50);
         let v = view(&app);
-        assert_eq!(v.title, "Change world");
-        assert_eq!(v.items[0], "Download worlds:  Regions");
-        assert!(
-            v.items[1].starts_with(ocw_client::menu::streamed::UNREACHABLE),
-            "{:?}",
-            v.items
-        );
-        assert!(v.items.iter().all(|i| !i.contains("No world")));
+        assert_eq!(v.title, "Where to ride");
+        // Where to ride's places first (spec 4.7.5 E6), then Download
+        // worlds and the server's list.
+        assert_eq!(v.items[0], "Search places:  type a place");
+        assert!(listed(&app, "Download worlds"));
+        assert!(!listed(&app, "No world"));
+        let at = reveal(&mut app, ocw_client::menu::streamed::UNREACHABLE);
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
             vec![
@@ -2057,11 +2113,15 @@ mod tests {
             open_world,
         ));
         // The retry row.
-        tap(&mut app, KeyCode::ArrowDown);
+        focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 50);
-        let v = view(&app);
-        assert_eq!(v.items[1], "Black Forest (north, Karlsruhe):  256 km2");
+        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
+        assert_eq!(
+            view(&app).items[at],
+            "Black Forest (north, Karlsruhe):  256 km2"
+        );
+        focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         assert_eq!(view(&app).title, "Change the ride?");
         tap(&mut app, KeyCode::ArrowUp);
@@ -2103,19 +2163,15 @@ mod tests {
         ));
         console(&mut app, "menu worlds");
         run_for(&mut app, 50);
-        assert!(
-            view(&app)
-                .items
-                .iter()
-                .any(|i| i.starts_with("Black Forest"))
-        );
+        assert!(listed(&app, "Black Forest"));
         assert_eq!(
             app.world().resource::<ocw_ui::globe::GlobeView>().purpose,
             ocw_ui::globe::GlobePurpose::StartPoint
         );
         console(&mut app, "world.pick 48.86 2.35");
         let v = view(&app);
-        assert!(v.items[1].starts_with(NOT_BUILT), "{:?}", v.items);
+        // A pick's rows come first (spec 4.7.5 E6).
+        assert!(v.items[0].starts_with(NOT_BUILT), "{:?}", v.items);
         let frame = ocw_world::geo::UtmFrame {
             zone: ocw_world::geo::UtmZone::parse("32N").unwrap(),
             easting0: 454_000.0,
@@ -2129,9 +2185,7 @@ mod tests {
             .iter()
             .position(|i| i.starts_with(RIDE_FROM_HERE))
             .unwrap_or_else(|| panic!("{:?}", v.items));
-        for _ in 0..at {
-            tap(&mut app, KeyCode::ArrowDown);
-        }
+        focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         assert_eq!(view(&app).title, "Change the ride?");
         tap(&mut app, KeyCode::ArrowUp);

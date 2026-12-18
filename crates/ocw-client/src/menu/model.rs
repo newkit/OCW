@@ -910,6 +910,12 @@ impl Menu {
         !self.stack.is_empty()
     }
 
+    /// Every row of the current sub page, on all pages of a paged list
+    /// (what the menu shows a page of; tests look across the pages).
+    pub fn all_rows(&self) -> &[Row] {
+        &self.rows
+    }
+
     /// The current page, if open.
     pub fn page(&self) -> Option<Page> {
         self.stack.last().map(|l| l.page)

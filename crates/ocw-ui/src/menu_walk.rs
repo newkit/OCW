@@ -159,9 +159,13 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::CharacterMakeup
         | P::CharacterPick(_) => Absent("the character is edited in the dressing room"),
         P::WorldHome => Walk,
-        // Change world lists the server's streamed worlds in both apps
-        // (spec 3.2.1); the browser's has no About row.
+        // Where to ride lists the places and the server's streamed worlds
+        // in both apps (spec 3.2.1, 4.7.5 E6); World details (under About
+        // this place) only on the desktop.
         P::Worlds => Walk,
+        // Where to ride's places and About this place (spec 4.7.5 E6),
+        // in both apps.
+        P::PlacesFeatured | P::PlacesRecent | P::PlacesNear | P::PlaceInfo => Walk,
         P::WorldInfo | P::WorldSun => only_desktop("the browser rides the page's world"),
         P::WorldSources => Data("a world package (a test route has no data sources)"),
         P::World(_) => Data("a world package in the cache"),
@@ -354,6 +358,10 @@ pub fn all_pages() -> Vec<Page> {
         P::RegionReady,
         P::RegionDownloads,
         P::RegionDownload(0),
+        P::PlacesFeatured,
+        P::PlacesRecent,
+        P::PlacesNear,
+        P::PlaceInfo,
     ];
     [
         Page::Top,

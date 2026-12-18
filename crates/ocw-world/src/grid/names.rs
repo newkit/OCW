@@ -690,6 +690,7 @@ mod tests {
             oneway: Oneway::No,
             osm_way: id as i64,
             profile: Vec::new(),
+            bike: Default::default(),
         }
     }
 
