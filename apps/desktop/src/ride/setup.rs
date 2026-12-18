@@ -845,6 +845,7 @@ mod tests {
                 frame,
                 blocks: vec![[448, 5408, 16]],
             }),
+            names: Vec::new(),
         };
         // The rider clicks 120 m west of the Hauptstrasse, 300 m south of
         // the Talstrasse: the Hauptstrasse is the nearer road.

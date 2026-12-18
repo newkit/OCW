@@ -1686,6 +1686,10 @@ pub fn start() {
     }
     // World → Change world: the page's server's streamed worlds (3.2.1).
     app.insert_resource(ui::world_list_source(page.join_info()));
+    // Its globe's place and road names (spec 4.7.5 E4).
+    app.insert_resource(ocw_ui::globe_names::NameFetch(Box::new(
+        browser::FarViewFetch,
+    )));
     browser::start_world(&mut app, world);
     app.run();
 }
