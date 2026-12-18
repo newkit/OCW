@@ -300,3 +300,71 @@ fn flying_back_from_the_terrain_returns_there() {
     let back = s.off_road(me).unwrap();
     assert!((back.x - before.x).abs() < 1e-9 && (back.z - before.z).abs() < 1e-9);
 }
+
+/// Wild mode leaves the road on a route ride too (spec 5.2.1 *Wild mode
+/// leaves the road on a route ride*, v9.52): out of the band onto the
+/// meadow (the unicorn's landing stays on the route), the route state
+/// where the rider left kept; J puts them on the nearest road, on the
+/// route again with its step and lap.
+#[test]
+fn a_wild_route_rider_leaves_the_band_and_j_brings_them_back_to_the_route() {
+    let net = world();
+    let plan = ocw_world::RoutePlan::new(
+        &net,
+        "row",
+        vec![Segment::whole(&net, 0, true), Segment::whole(&net, 1, true)],
+        false,
+    )
+    .unwrap();
+    let mut s = Session::route_ride(net, Arc::new(plan));
+    let me = s.add_rider("Cleo Sprinter", RiderProfile::default());
+    assert!(!s.off_road_allowed(), "the unicorn lands on the route");
+    assert!(s.wild_terrain_allowed());
+    pedal(&mut s, me, 1, 250.0);
+    ride(&mut s, 5.0);
+    s.set_wild(me, true);
+    s.set_lean(me, 1, -0.3);
+    let mut out = false;
+    for _ in 0..(60.0 / SIM_DT) as usize {
+        s.step();
+        if s.off_road(me).is_some() {
+            out = true;
+            break;
+        }
+    }
+    assert!(out, "left the band on the route ride");
+    assert_eq!(
+        s.riders[&me].route_left,
+        Some(ocw_world::RouteState::On { next: 0, lap: 0 })
+    );
+    ride(&mut s, 2.0);
+    s.rejoin_route(me, None).unwrap();
+    assert!(s.off_road(me).is_none());
+    let st = s.rider_state(me).unwrap();
+    assert_eq!(st.speed, 0.0);
+    let p = s.path(me).unwrap().route_progress(st.distance).unwrap();
+    assert!(p.on_route && p.lap == 0 && !p.finished, "{p:?}");
+    assert!(s.riders[&me].route_left.is_none());
+}
+
+/// Without wild mode a route rider never leaves the road (spec 5.2.1).
+#[test]
+fn without_wild_mode_a_route_rider_stays_on_the_road() {
+    let net = world();
+    let plan = ocw_world::RoutePlan::new(
+        &net,
+        "row",
+        vec![Segment::whole(&net, 0, true), Segment::whole(&net, 1, true)],
+        false,
+    )
+    .unwrap();
+    let mut s = Session::route_ride(net, Arc::new(plan));
+    let me = s.add_rider("Dora Descender", RiderProfile::default());
+    pedal(&mut s, me, 1, 250.0);
+    ride(&mut s, 5.0);
+    s.set_lean(me, 1, -0.3);
+    for _ in 0..(30.0 / SIM_DT) as usize {
+        s.step();
+        assert!(s.off_road(me).is_none());
+    }
+}
