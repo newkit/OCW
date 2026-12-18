@@ -1181,15 +1181,66 @@ pub async fn open_lean<F: RangeFetch, S: super::ChunkStore>(
     near: Option<[f64; 2]>,
     on_block: &mut dyn FnMut(&BlockProgress),
 ) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
+    let at = match near {
+        Some(p) => LeanAt::Local(p),
+        None => LeanAt::Middle,
+    };
+    open_lean_at(
+        fetch,
+        spec,
+        params,
+        keep,
+        expect,
+        at,
+        LEAN_START_REACH_M,
+        on_block,
+    )
+    .await
+}
+
+/// Where a lean open loads its first graph blocks (spec 4.7.5 E2 part 2:
+/// the start place before the load).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LeanAt {
+    /// The middle of the zone's tiles ([`zone_middle`]).
+    Middle,
+    /// A place in the zone's metres (x, z): `--start X,Z`, a globe pick.
+    Local([f64; 2]),
+    /// A place by latitude and longitude (a room's `start`).
+    LatLon(f64, f64),
+}
+
+impl LeanAt {
+    /// The place in `zone`'s metres.
+    pub fn in_zone(&self, zone: &ZoneEntry) -> Result<[f64; 2], String> {
+        match *self {
+            Self::Middle => zone_middle(zone),
+            Self::Local(p) => Ok(p),
+            Self::LatLon(lat, lon) => Ok(zone.frame()?.project(lat, lon)),
+        }
+    }
+}
+
+/// [`open_lean`] with the first blocks within `reach_m` of `at` (the
+/// desktop and the game server load the blocks within the feed's keep
+/// reach, 4 km, spec 4.7.5 E2 part 2).
+#[allow(clippy::too_many_arguments)]
+pub async fn open_lean_at<F: RangeFetch, S: super::ChunkStore>(
+    fetch: &F,
+    spec: &str,
+    params: &IndexParams,
+    keep: Option<&S>,
+    expect: Option<ocw_world::manifest::Sha256Hash>,
+    at: LeanAt,
+    reach_m: f64,
+    on_block: &mut dyn FnMut(&BlockProgress),
+) -> Result<(GridOpened, LeanZone, ocw_world::grid::part::GraphPart), String> {
     let src = source_of(spec).ok_or_else(|| format!("{spec}: not a grid version"))?;
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
     let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
-    let near = match near {
-        Some(p) => p,
-        None => zone_middle(&zone)?,
-    };
-    let want = blocks_near(&zone, near, LEAN_START_REACH_M)?;
+    let near = at.in_zone(&zone)?;
+    let want = blocks_near(&zone, near, reach_m)?;
     let mut done = BlockProgress::of(&zone, want.clone());
     on_block(&done);
     let lean = LeanZone {

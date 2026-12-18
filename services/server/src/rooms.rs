@@ -66,6 +66,29 @@ pub struct RoomSpec {
     /// the real time); the clock runs on from there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_of_day: Option<f32>,
+    /// Where a free-ride room starts (spec 4.7.5 W4, E2 part 2): the road
+    /// nearest this point, and a grid world reads only the graph blocks
+    /// around it at the start (none: the seeded start on the whole zone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<RoomStart>,
+}
+
+/// A room's start place (spec 4.7.5 W4: `start {lat, lon, name}`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RoomStart {
+    /// Degrees north and east (WGS 84).
+    pub lat: f64,
+    pub lon: f64,
+    /// What riders see ("Vaduz"; empty: none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+}
+
+impl RoomStart {
+    /// The start place to load the room's world from.
+    pub fn place(&self) -> crate::worlds::StartPlace {
+        crate::worlds::StartPlace::LatLon(self.lat, self.lon)
+    }
 }
 
 /// The kind of a room's event.
@@ -447,6 +470,22 @@ impl RoomSpec {
         {
             return Err(format!("time_of_day {h}: 0 to 24 hours"));
         }
+        if let Some(st) = &mut self.start {
+            if self.route.is_some() || self.route_text.is_some() {
+                return Err("start is a free ride's (a route starts at its own start)".into());
+            }
+            if !(st.lat.is_finite()
+                && st.lon.is_finite()
+                && (-90.0..=90.0).contains(&st.lat)
+                && (-180.0..=180.0).contains(&st.lon))
+            {
+                return Err(format!(
+                    "start {}, {}: not a place on earth",
+                    st.lat, st.lon
+                ));
+            }
+            st.name = st.name.trim().chars().take(80).collect();
+        }
         Ok(self)
     }
 
@@ -639,7 +678,28 @@ mod tests {
             }),
             organiser: Some("acc-ada-rider".into()),
             time_of_day: Some(18.5),
+            start: None,
         }
+    }
+
+    /// A free-ride room's start place (spec 4.7.5 W4, E2 part 2): read
+    /// from JSON, its name trimmed; refused with a route, off the earth.
+    #[test]
+    fn a_free_ride_rooms_start_place() {
+        let r: RoomSpec = serde_json::from_str(
+            r#"{"id":"vaduz","world":"w","start":{"lat":47.14,"lon":9.52,"name":" Vaduz "}}"#,
+        )
+        .unwrap();
+        let r = r.checked().unwrap();
+        let st = r.start.clone().unwrap();
+        assert_eq!(st.name, "Vaduz");
+        assert_eq!(st.place(), crate::worlds::StartPlace::LatLon(47.14, 9.52));
+        let mut bad = r.clone();
+        bad.route = Some("Loop".into());
+        assert!(bad.checked().is_err());
+        let mut bad = r;
+        bad.start.as_mut().unwrap().lat = 95.0;
+        assert!(bad.checked().is_err());
     }
 
     /// Spec 6.2 *Rooms*: the new keys are optional – a rooms file of the

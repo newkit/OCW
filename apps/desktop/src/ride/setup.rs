@@ -83,8 +83,16 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
     // The home package streamed from its file (spec 4.7.4 S-1): its base
     // and coarse far level now, its tiles around the rider; a route file
     // is fitted to the whole package's roads, so it loads it whole.
+    // A free ride from a start place on a grid zone (spec 4.7.5 E2 part
+    // 2): only the graph blocks around the start, the rest as the rider
+    // nears them (the lean ride's blocks, off the frame).
+    let mut lean = None;
     let mut opened = if args.whole_world || args.route_file.is_some() {
         None
+    } else if let Some(at) = crate::world_stream::lean_start(args, spec) {
+        let (o, ride) = crate::world_stream::open_lean(args, spec, at)?;
+        lean = Some(ride);
+        Some(o)
     } else {
         Some(crate::world_stream::open(args, spec)?)
     };
@@ -92,7 +100,17 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
         Some(o) => o.world.clone(),
         None => worlds::try_load(args, spec)?,
     };
-    let mut hood = worlds::try_neighbourhood(args, spec, &loaded)?;
+    // A lean ride's graph keeps its slots: no neighbour is joined into it.
+    let lean_alone;
+    let hood_args = if lean.is_some() {
+        let mut a = args.clone();
+        a.no_neighbours = true;
+        lean_alone = a;
+        &lean_alone
+    } else {
+        args
+    };
+    let mut hood = worlds::try_neighbourhood(hood_args, spec, &loaded)?;
     let info = WorldInfo::of(spec, &loaded, &hood);
     let details = super::world::WorldDetails::of(&loaded, &hood.worlds);
     let pkg = &loaded.package;
@@ -101,10 +119,18 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
     if let (Some(path), None) = (&args.route_file, &args.server) {
         setup.route = route_file_on_package(path, pkg)?;
     }
-    let parts = match &opened {
+    let mut parts = match &opened {
         Some(o) => streamed_parts(o, &hood),
         None => whole_parts(pkg, &hood),
     };
+    // The lean ride's network (named on the wire as the zone's graph by
+    // the base's junction records): its feed hands the app's own server
+    // every new network (spec 4.7.5 E2 part 2).
+    if let (Some(ride), Some(net)) = (&lean, parts.net.take()) {
+        let feed: Arc<dyn ocw_world::network::TileFeed> = ride.feed();
+        let n = Arc::unwrap_or_clone(net).with_tile_feed(Some(feed));
+        parts.net = Some(Arc::new(n));
+    }
     let net = parts.net.clone();
     // `--world` alone: the package's first route, else a free ride.
     let world_alone = args.world_alone();
@@ -177,7 +203,8 @@ pub fn build(args: &Args) -> Result<RideSetup, String> {
             let mut parts = parts;
             parts.route_points =
                 crate::world_stream::route_points(setup.free.as_ref(), &setup.route);
-            let (stream, first) = crate::world_stream::start(o, start, &ahead, parts)?;
+            let (mut stream, first) = crate::world_stream::start(o, start, &ahead, parts)?;
+            stream.lean = lean.take();
             // A route's off-road parts take the terrain's heights and cover
             // now that their tiles are in (spec 2.7: they streamed in with
             // the road ahead; before, only the GPX heights were known).
