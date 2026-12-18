@@ -4393,7 +4393,7 @@ mod tests {
         let text = ocw_ui::gpx_host::text(app.world()).join("\n");
         assert!(text.contains("1 off-road part ("), "{text}");
         assert!(text.contains(") in orange."), "{text}");
-        assert!(text.contains("of 4 map blocks fetched"), "{text}");
+        assert!(text.contains("of 7 map blocks fetched"), "{text}");
         assert!(text.contains("% on roads;"), "{text}");
         let labels: Vec<String> = ocw_ui::gpx_host::rows(app.world())
             .iter()
@@ -4599,7 +4599,7 @@ mod tests {
         let (mut app, rides) = app("gpx-grid");
         assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
         let (index, zone) = made_up::write_grid(&rides.join("grid"), "2026.12.15", 4000.0, 100);
-        assert_eq!(zone.blocks.len(), 4);
+        assert_eq!(zone.blocks.len(), 7);
         let spec = format!("{}#32N", index.display());
         let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
         run(
@@ -4625,7 +4625,7 @@ mod tests {
                 dir.display()
             ),
         );
-        assert!(log.contains("3 of 4 map blocks fetched"), "{log}");
+        assert!(log.contains("5 of 7 map blocks fetched"), "{log}");
         assert!(log.contains("Bea's strip ride: 36.0"), "{log}");
         assert!(log.contains("m climbing, 100 % on the roads"), "{log}");
         let route = dir.join("Bea_s_strip_ride.ocw-graph-route");

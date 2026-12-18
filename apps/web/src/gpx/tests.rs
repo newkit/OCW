@@ -126,14 +126,14 @@ fn a_gpx_is_imported_previewed_kept_and_ridden_again_after_a_reload() {
         panic!("{:?}", phase(&app));
     };
     assert_eq!(p.name, "Ada's strip ride");
-    assert_eq!(p.blocks, (3, 4), "the western block is never fetched");
+    assert_eq!(p.blocks, (5, 7), "the western block is never fetched");
     assert!((p.length_m - 36_000.0).abs() < 600.0, "{}", p.length_m);
     assert!(p.trim_near_home);
     assert_eq!(p.track.len(), p.offroad.len());
     assert!(p.track.len() > 100);
     let text = ocw_client::menu::gpx_preview::text(&app.world().resource::<GpxPreviewMenu>().state);
     assert!(
-        text.iter().any(|l| l.contains("3 of 4 map blocks fetched")),
+        text.iter().any(|l| l.contains("5 of 7 map blocks fetched")),
         "{text:?}"
     );
     // The progress went through "fetching N of M map blocks" (the page's
@@ -145,7 +145,7 @@ fn a_gpx_is_imported_previewed_kept_and_ridden_again_after_a_reload() {
         .map(|(u, _)| u)
         .filter(|u| u.ends_with(".ocwblock"))
         .collect();
-    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(blocks.len(), 5, "{blocks:?}");
     // Trim off: imported again (the blocks now from the page's store).
     run(&mut app, "gpx.trim off");
     for _ in 0..3 {

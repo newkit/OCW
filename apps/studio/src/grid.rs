@@ -832,7 +832,7 @@ pub(crate) mod tests {
     }
 
     /// "Gridtown" (made up): 20 × 2 tiles of 1 km in UTM 32N, across three
-    /// graph blocks (block lines at x = 2 and 18 km), a road along z = 500
+    /// 8 km graph blocks (block lines at x = 4 and 12 km), a road along z = 500
     /// from x 100 to 19,900 m in two edges, the route "Long Road Out" on
     /// the second.
     pub fn package() -> WorldPackage {
@@ -917,7 +917,7 @@ pub(crate) mod tests {
         };
         pkg.set_projection(ocw_world::geo::Projection::Utm(ocw_world::geo::UtmFrame {
             zone: ocw_world::geo::UtmZone::new(32, false).unwrap(),
-            easting0: 766_000.0,
+            easting0: 764_000.0,
             northing0: 5_232_000.0,
         }));
         WorldPackage::from_bytes(&pkg.to_bytes()).unwrap()
@@ -1111,8 +1111,8 @@ pub(crate) mod tests {
             let mut studio = app.world_mut().resource_mut::<crate::edit::Studio>();
             crate::routes::command(&mut studio, R::New(Some("Ada's grid ride".into())), 1.0)
                 .unwrap();
-            crate::routes::command(&mut studio, R::Click([11_000.0, 500.0], 20.0), 2.0).unwrap();
-            crate::routes::command(&mut studio, R::Click([13_000.0, 500.0], 20.0), 3.0).unwrap();
+            crate::routes::command(&mut studio, R::Click([9_000.0, 500.0], 20.0), 2.0).unwrap();
+            crate::routes::command(&mut studio, R::Click([11_000.0, 500.0], 20.0), 3.0).unwrap();
             let net = studio.routes.net.clone().unwrap();
             let len = studio
                 .route()
@@ -1134,7 +1134,10 @@ pub(crate) mod tests {
         for _ in 0..2000 {
             app.update();
             let s = app.world().resource::<GridStream>();
-            if s.area.loaded == 2 && drawn_has(&app, TileKey { x: 0, z: 0 }) {
+            // The west block for the camera; the east one came with the
+            // middle's reach (4 km, 2 km from the 12 km line on 8 km
+            // blocks).
+            if s.area.loaded == 3 && drawn_has(&app, TileKey { x: 0, z: 0 }) {
                 done = true;
                 break;
             }
@@ -1142,10 +1145,10 @@ pub(crate) mod tests {
         }
         let status = app.world().resource::<GridStream>().status_line();
         assert!(done, "{status}");
-        assert!(status.contains("graph blocks 2 of 3"), "{status}");
-        assert!(row(&app, "Graph blocks").starts_with("2 of 3 loaded"));
+        assert!(status.contains("graph blocks 3 of 3"), "{status}");
+        assert!(row(&app, "Graph blocks").starts_with("3 of 3 loaded"));
         let w = app.world().resource::<crate::world::OpenWorld>();
-        assert_eq!(w.loaded.as_ref().unwrap().loaded, 2);
+        assert_eq!(w.loaded.as_ref().unwrap().loaded, 3);
         assert!(w.map.roads.len() >= roads_before);
         assert!(net_edges(&app) >= before_edges);
         // The route made before still plans on the grown graph, the view
