@@ -255,7 +255,7 @@ pub fn arrow_style(j: &JunctionView, i: usize) -> (Color, f32) {
         (ROUTE_COLOUR.with_alpha(0.85), 11.0)
     } else if e.not_built {
         // Out of the built world: dimmed (spec 4.7.5 W3 (a)).
-        (Color::srgba(0.55, 0.55, 0.55, 0.3), 7.0)
+        (Color::srgba(0.6, 0.6, 0.62, 0.55), 7.0)
     } else if e.dead_end {
         (Color::srgba(0.95, 0.4, 0.35, 0.8), 9.0)
     } else {

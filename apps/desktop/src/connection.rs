@@ -885,7 +885,15 @@ fn junctions_leading_out(net: &Arc<RoadNetwork>, at: [f64; 2], n: usize) -> Vec<
             let (a, b) = (geo.point_at(back), geo.point_at(end));
             let heading = [b[0] - a[0], b[2] - a[2]];
             let exits = net.exits(v, Some((e, forward)), heading);
-            if exits.iter().any(|x| x.not_built) && !exits.iter().all(|x| x.not_built) {
+            // An exit leading out ahead (not a sharp turn back), so the
+            // fan shows it beside the others.
+            let out_ahead = exits
+                .iter()
+                .find(|x| x.not_built && x.angle_deg.abs() < 100.0)
+                .map(|x| x.angle_deg);
+            if let Some(angle) = out_ahead
+                && !exits.iter().all(|x| x.not_built)
+            {
                 let s = if forward {
                     (len - 90.0).max(0.0)
                 } else {
@@ -896,7 +904,7 @@ fn junctions_leading_out(net: &Arc<RoadNetwork>, at: [f64; 2], n: usize) -> Vec<
                 found.push((
                     d,
                     format!(
-                        "junction {:.0},{:.0}: {d:.0} m, {} of {} exits not built; start {:.0},{:.0} on {}",
+                        "junction {:.0},{:.0}: {d:.0} m, {} of {} exits not built (one at {angle:.0}°); start {:.0},{:.0} on {}",
                         q[0],
                         q[1],
                         exits.iter().filter(|x| x.not_built).count(),
