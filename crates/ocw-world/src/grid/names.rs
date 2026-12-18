@@ -691,7 +691,6 @@ mod tests {
             bike: Default::default(),
             osm_way: id as i64,
             profile: Vec::new(),
-            bike: Default::default(),
         }
     }
 
