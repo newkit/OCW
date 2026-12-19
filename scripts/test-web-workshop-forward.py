@@ -51,10 +51,11 @@ def main():
         sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]], env=dict(os.environ, OCW_FWD_REEXEC="1")))
     sys.path.insert(0, HERE)
     import web_browser
+    from web_browser import MUTE_FLAGS
     page_html = open(PAGE, encoding="utf-8").read()
     failures = []
     with sync_playwright() as pw:
-        browser = web_browser.mute_browser(pw.chromium.launch(executable_path=web_browser.find()))
+        browser = web_browser.mute_browser(pw.chromium.launch(executable_path=web_browser.find(), args=[*MUTE_FLAGS]))
         for url, path, query, frag in CASES:
             pg = browser.new_context().new_page()
             seen = []
