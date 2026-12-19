@@ -484,7 +484,7 @@ def available(status, enabled=remote_enabled, heavy=()):
     return mac, [n for *_, n in sorted(lin)]
 
 
-VOICE_HOSTS = ["marge"]  # the machine with the voice toolchain (clang-21); the Mac cannot build voice yet
+VOICE_HOSTS = ["marge", "ocw-ibg-build"]  # machines with the voice toolchain (clang-21; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
 
 
 def plan(mac: bool, linux: list) -> dict:
@@ -703,13 +703,14 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
     def linux_group(i, parts):
         try:
             only = None
-            if i > 0 and voice and "marge" in cands and "marge" not in claims.taken.values():
-                only = ["marge"]  # the voice clippy needs marge
+            hosts = [h for h in VOICE_HOSTS if h in cands]
+            if i > 0 and voice and hosts and not any(h in claims.taken.values() for h in VOICE_HOSTS):
+                only = hosts  # the voice clippy needs a voice host
             m = claims.take("part group %d" % (i + 1), only=only)
         finally:
             if i == 0:
                 first_done.set()
-        names = parts + (["voice"] if voice and (m == "marge" or i == 0 and "marge" not in cands) else [])
+        names = parts + (["voice"] if voice and (m in VOICE_HOSTS or i == 0 and not any(h in cands for h in VOICE_HOSTS)) else [])
         print("merge-check: %s takes %s (first free merge slot)" % (m, " + ".join(names)), flush=True)
         run_machine(m, names, all_parts, True, logdir, tag, results)
 
@@ -721,13 +722,13 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
         # one Linux group only (the Mac took lint and wasm) and it did not land on
         # marge: the voice clippy runs as its own group on marge's merge slot
         first_done.wait()
-        if "marge" in claims.taken.values():
+        if any(h in claims.taken.values() for h in VOICE_HOSTS):
             return
-        m = claims.take("voice group", only=["marge"])
+        m = claims.take("voice group", only=[h for h in VOICE_HOSTS if h in cands])
         print("merge-check: %s takes voice (first free merge slot)" % m, flush=True)
         run_machine(m, ["voice"], all_parts, True, logdir, tag, results)
 
-    if voice and len(lin_groups) == 1 and "marge" in cands:
+    if voice and len(lin_groups) == 1 and any(h in cands for h in VOICE_HOSTS):
         threads.append(threading.Thread(target=voice_group))
     for i, parts in enumerate(lin_groups):
         threads.append(threading.Thread(target=linux_group if i == 0 else after_first, args=(i, parts)))

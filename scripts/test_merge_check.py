@@ -140,6 +140,13 @@ class ThirdLinuxMachineTest(unittest.TestCase):
         p = mc.plan(True, ["ocw-ibg-build", "marge", "leela"])
         self.assertEqual(sorted(x for ps in p.values() for x in ps), ["lint", "tests-a", "tests-b", "voice", "wasm"])
 
+    def test_the_voice_clippy_runs_on_either_voice_host(self):
+        self.assertEqual(mc.VOICE_HOSTS, ["marge", "ocw-ibg-build"])
+        p = mc.plan(False, ["ocw-ibg-build", "leela"])
+        self.assertIn("voice", p["ocw-ibg-build"])
+        p = mc.plan(False, ["leela", "ocw-ibg-build"])
+        self.assertEqual(p, {"leela": ["tests-a", "tests-b"], "ocw-ibg-build": ["lint", "wasm", "voice"]})
+
     def test_a_merge_slot_of_the_third_machine_is_taken_when_the_others_are_busy(self):
         st = _st(**{"marge": (True, []), "leela": (True, []), "ocw-ibg-build": (False, [])})
         self.assertEqual(mc.merge_slot_free(st, list(mc.LINUX), "me"), ["ocw-ibg-build"])
