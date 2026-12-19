@@ -1555,6 +1555,11 @@ fn register_commands(app: &mut App) {
                     .help("Keep the ends near home (default: an end on a residential street loses up to 500 m)"),
             )
             .arg(
+                Arg::new("gap")
+                    .long("gap")
+                    .help("A GPX that leaves the built world and comes back: ride-on (default: over the built roads), end (at the gap) or part N (only that part; spec 4.7.5 Q5)"),
+            )
+            .arg(
                 Arg::new("into")
                     .long("into")
                     .value_parser(value_parser!(PathBuf))
@@ -1571,10 +1576,16 @@ fn register_commands(app: &mut App) {
                 m.get_one::<f64>("offroad-min").copied().unwrap_or(set.min_m),
                 m.get_one::<f64>("offroad-away").copied().unwrap_or(set.away_m),
             );
+            let gap = match m.get_one::<String>("gap") {
+                Some(g) => ocw_world::gpx_import::GapChoice::parse(g)
+                    .ok_or_else(|| format!("--gap {g:?}: ride-on, end or part N"))?,
+                None => ocw_world::gpx_import::GapChoice::RideOn,
+            };
             let opts = ocw_world::gpx_import::ImportOptions {
                 name: m.get_one::<String>("name").cloned(),
                 rule,
                 trim_near_home: !m.get_flag("no-trim"),
+                gap,
             };
             let grid = m.get_one::<String>("grid").cloned();
             import_gpx_with(world, &file, &dir, m.get_flag("ride"), &opts, grid)
@@ -4484,6 +4495,187 @@ mod tests {
         assert!(!text.contains("# gpx-source"), "{text}");
         let (r, _) = ocw_world::GraphRoute::parse(text).unwrap();
         assert!(r.has_tracks());
+        run(&mut app, "host stop");
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// A made-up GPX along the made-up strip's road from 4 to 16 km that
+    /// leaves the built world between 8 and 10 km – a bow 2.6 km off the
+    /// strip, where no tile is built – and comes back (spec 4.7.5 Q5).
+    pub(crate) fn gap_gpx(name: &str) -> String {
+        let frame = ocw_worldstore::stream::made_up::frame();
+        let road = ocw_worldstore::stream::made_up::ROAD_Z;
+        let mut s = format!(
+            "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"Made-up watch\"><trk><name>{name}</name><trkseg>\n"
+        );
+        let mut x = 4000.0;
+        while x <= 16_000.0 {
+            let away = if x < 8000.0 || x > 10_000.0 {
+                2.0
+            } else if x < 8200.0 {
+                2.0 + (x - 8000.0) * 13.0
+            } else if x > 9800.0 {
+                2.0 + (10_000.0 - x) * 13.0
+            } else {
+                2600.0
+            };
+            let (lat, lon) = frame.unproject([x, road + away]);
+            s.push_str(&format!(
+                "<trkpt lat=\"{lat:.7}\" lon=\"{lon:.7}\"><ele>{:.1}</ele></trkpt>\n",
+                420.0 + x * 0.01
+            ));
+            x += 20.0;
+        }
+        s.push_str("</trkseg></trk></gpx>\n");
+        s
+    }
+
+    /// Spec 4.7.5 Q5 (c) at the app layer: a GPX for a hosted ride that
+    /// leaves the built world and comes back – the host is asked on the
+    /// preview (*After a gap*: ride on, end at the gap, part 1, part 2),
+    /// each answer imports again and the route follows it; the chosen part
+    /// is saved with its answer, hosted, and the server rides it: a rider
+    /// who joins gets that route, starting where the track comes back.
+    #[test]
+    fn the_host_is_asked_what_a_gpx_with_a_gap_rides_and_the_server_follows() {
+        use ocw_client::gpx_host::GpxHostState;
+        use ocw_client::menu::pages::Activate;
+        use ocw_server::net::{ClientOptions, NetClient, ServerTrust};
+        use ocw_world::gpx_import::GapChoice;
+        let (mut app, rides) = app("host-gpx-gap");
+        app_routes(&mut app, &rides.join("routes"));
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        ride_strip_grid(&mut app, &rides.join("grid"));
+        let file = rides.join("ada-gap.gpx");
+        std::fs::write(&file, gap_gpx("Ada's gap ride")).unwrap();
+        import_for_hosting(&mut app, &file);
+        let frame = ocw_worldstore::stream::made_up::frame();
+        // The matched route's first and last x (package metres) and length.
+        let route_of = |app: &App| {
+            let r = app.world().resource::<gpx_host::GpxReady>();
+            let first = r.import.import.preview.first().copied().unwrap();
+            let last = r.import.import.preview.last().copied().unwrap();
+            let x = |(lat, lon): (f64, f64)| frame.project(lat, lon)[0];
+            (x(first), x(last), r.import.import.length_m())
+        };
+        let ready = |app: &mut App| {
+            assert!(
+                update_until(app, |w| matches!(
+                    w.resource::<ocw_ui::gpx_host::GpxHostMenu>().0,
+                    GpxHostState::Ready(_)
+                )),
+                "{:?}",
+                app.world().resource::<ocw_ui::gpx_host::GpxHostMenu>().0
+            );
+        };
+        // 1. The question: the row, ride on by default; the note says what
+        // it does.
+        let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(
+            text.contains(" not built yet between its parts are ridden on the built roads."),
+            "{text}"
+        );
+        let rows = ocw_ui::gpx_host::rows(app.world());
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Name", "Trim near home", "After a gap", "Host this route"]
+        );
+        assert_eq!(rows[2].value.as_deref(), Some("ride on"));
+        let (a, b, len) = route_of(&app);
+        assert!(a < 4300.0 && b > 15_700.0, "ride on: {a} – {b}");
+        assert!((len - 12_000.0).abs() < 400.0, "{len}");
+        // 2. Enter on the row: end at the gap.
+        let Some(Activate::Command(line)) = rows[2].confirm.clone() else {
+            panic!("{:?}", rows[2])
+        };
+        assert_eq!(line, "host.gpx gap end");
+        let log = run(&mut app, &line);
+        assert!(
+            log.contains("after a gap: end at the gap; importing again"),
+            "{log}"
+        );
+        ready(&mut app);
+        let (a, b, _) = route_of(&app);
+        assert!(
+            a < 4300.0 && (7700.0..8300.0).contains(&b),
+            "end: {a} – {b}"
+        );
+        let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(
+            text.contains("The route ends where the track first leaves the built world, after "),
+            "{text}"
+        );
+        assert_eq!(
+            ocw_ui::gpx_host::rows(app.world())[2].value.as_deref(),
+            Some("end at the gap")
+        );
+        // 3. Only the part after the gap.
+        let log = run(&mut app, "host.gpx gap part 2");
+        assert!(log.contains("part 2 of 2"), "{log}");
+        ready(&mut app);
+        let (a, b, len) = route_of(&app);
+        assert!(
+            (9700.0..10_300.0).contains(&a) && b > 15_700.0,
+            "part 2: {a} – {b}"
+        );
+        let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(text.contains("Only part 2 of 2 is ridden."), "{text}");
+        assert!(
+            ocw_ui::gpx_host::rows(app.world())[2]
+                .value
+                .as_deref()
+                .is_some_and(|v| v.starts_with("part 2 of 2: ")),
+        );
+        assert!(run(&mut app, "host.gpx gap part 3").contains("2 parts"));
+        // 4. Hosted: saved with its answer; the server rides that part.
+        let log = run(&mut app, "host.gpx host");
+        assert!(log.contains("host route: Ada's gap ride"), "{log}");
+        let saved = rides.join("routes").join("Ada_s_gap_ride.ocw-graph-route");
+        let file_text = std::fs::read_to_string(&saved).unwrap();
+        assert!(file_text.contains("\n# gpx-gap part 2\n"), "{file_text}");
+        assert_eq!(
+            ocw_world::gpx_import::RouteOrigin::read(&file_text).map(|o| o.gap),
+            Some(GapChoice::Part(1))
+        );
+        let (port, fp) = start_hosting(&mut app);
+        let hosted = client(app.world())
+            .route_plan()
+            .cloned()
+            .expect("a route ride");
+        assert!(
+            (hosted.length_m() - len).abs() < 50.0,
+            "{} vs {len}",
+            hosted.length_m()
+        );
+        let trust = ServerTrust::Pinned(ocw_server::net::tls::parse_fingerprint(&fp).unwrap());
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let guest =
+            NetClient::connect(addr, "localhost", &trust, ClientOptions::default()).unwrap();
+        guest.send(ocw_client::join::probe_hello(
+            &crate::client::ClientCore::new(
+                Route::test_loop(),
+                "Guest Cleo".to_string(),
+                ocw_core::RiderProfile::default(),
+            )
+            .hello(),
+        ));
+        let welcome = std::sync::Mutex::new(None);
+        assert!(update_until(&mut app, |_| {
+            for bytes in guest.receive() {
+                if let Ok(ocw_protocol::v1::server_message::Msg::Welcome(w)) =
+                    ocw_protocol::decode_server(&bytes)
+                {
+                    *welcome.lock().unwrap() = Some(w);
+                }
+            }
+            welcome.lock().unwrap().is_some()
+        }));
+        let w = welcome.into_inner().unwrap().unwrap();
+        assert_eq!(w.graph_route, "Ada's gap ride");
+        let (shared, _) = ocw_world::GraphRoute::parse(&w.graph_route_text).unwrap();
+        let (mine, _) = ocw_world::GraphRoute::parse(&file_text).unwrap();
+        assert_eq!(shared.steps, mine.steps, "the joiner rides the chosen part");
         run(&mut app, "host stop");
         let _ = std::fs::remove_dir_all(&rides);
     }

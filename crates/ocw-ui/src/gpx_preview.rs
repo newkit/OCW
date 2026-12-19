@@ -2,7 +2,8 @@
 //! for hosted rides*, stages 2 and 3): the shared state the menu draws
 //! ([`GpxPreviewMenu`], the model `ocw_client::menu::gpx_preview`), the
 //! name typed into its row ([`capture`]) and the rows' commands. What
-//! needs the app – importing again with another *Trim near home*, keeping
+//! needs the app – importing again with another *Trim near home* or
+//! another answer to *After a gap* (spec 4.7.5 Q5 (c)), keeping
 //! and riding the route, dropping a running import – comes back to it as
 //! [`GpxRequest`]s ([`GpxPreviewMenu::take_requests`]); the app fills the
 //! phase ([`GpxPreviewMenu::set_phase`]) and opens the page
@@ -12,20 +13,26 @@ use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::menu::gpx_preview::{
-    CANCEL_COMMAND, GpxPhase, GpxPreviewState, NAME_COMMAND, RIDE_COMMAND, TRIM_COMMAND,
+    CANCEL_COMMAND, GAP_COMMAND, GpxPhase, GpxPreviewState, NAME_COMMAND, RIDE_COMMAND,
+    TRIM_COMMAND,
 };
 use ocw_client::menu::join::TextField;
 use ocw_client::menu::model::Action;
 use ocw_client::menu::pages as sub;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
+use ocw_world::gpx_import::GapChoice;
 
 use crate::join::{FieldEnd, ctrl_held, edit_field, pads_pressed};
 
 /// What the app is asked to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum GpxRequest {
-    /// Import the same GPX again with this *Trim near home* (G3).
-    Reimport { trim_near_home: bool },
+    /// Import the same GPX again with this *Trim near home* (G3) and this
+    /// answer for its gaps (spec 4.7.5 Q5 (c)).
+    Reimport {
+        trim_near_home: bool,
+        gap: GapChoice,
+    },
     /// Keep the route under `name` and ride it.
     Ride { name: String, trim_near_home: bool },
     /// Drop the import (a running one stops).
@@ -117,12 +124,50 @@ impl GpxPreviewMenu {
             ));
         }
         p.trim_near_home = on;
-        self.requests
-            .push(GpxRequest::Reimport { trim_near_home: on });
+        self.requests.push(GpxRequest::Reimport {
+            trim_near_home: on,
+            gap: p.gap,
+        });
         Ok(format!(
             "trim near home {}: importing again",
             if on { "on" } else { "off" }
         ))
+    }
+
+    /// `gpx.gap ride-on|end|part N|next|prev`: the host's answer for a
+    /// track that leaves the built world and comes back (spec 4.7.5 Q5
+    /// (c)); a new answer imports again.
+    fn gap(&mut self, how: &str) -> Result<String, String> {
+        let busy = self.state.busy();
+        let p = self.state.preview_mut().ok_or(if busy {
+            "the GPX is still being imported"
+        } else {
+            "no imported GPX (import one first)"
+        })?;
+        if !p.asks_gap() {
+            return Err("this GPX does not leave the built world and come back".into());
+        }
+        let n = p.parts.len();
+        let choice = match how {
+            "next" => p.gap.step(n, true),
+            "prev" => p.gap.step(n, false),
+            w => GapChoice::parse(w)
+                .ok_or_else(|| format!("{w:?}: ride-on, end, part N, next or prev"))?,
+        };
+        if let GapChoice::Part(k) = choice
+            && k >= n
+        {
+            return Err(format!("this GPX has {n} parts in the built world"));
+        }
+        if choice == p.gap {
+            return Ok(format!("after a gap: {} already", choice.label(n)));
+        }
+        p.gap = choice;
+        self.requests.push(GpxRequest::Reimport {
+            trim_near_home: p.trim_near_home,
+            gap: choice,
+        });
+        Ok(format!("after a gap: {}; importing again", choice.label(n)))
     }
 
     fn ride(&mut self) -> Result<String, String> {
@@ -240,6 +285,24 @@ impl Plugin for GpxPreviewPlugin {
             ))
             .console_command(ConsoleCommand::new(
                 Permission::User,
+                Command::new(GAP_COMMAND)
+                    .about("What the imported GPX does after it leaves the built world and comes back: ride on over the built roads, end there, or ride one part only (spec 4.7.5 Q5); changing it imports the GPX again")
+                    .arg(
+                        Arg::new("how")
+                            .num_args(1..=2)
+                            .default_value("next")
+                            .help("ride-on, end, part N, next or prev"),
+                    ),
+                |world, m| {
+                    let how: Vec<String> = m
+                        .get_many::<String>("how")
+                        .map(|v| v.cloned().collect())
+                        .unwrap_or_default();
+                    world.resource_mut::<GpxPreviewMenu>().gap(&how.join(" "))
+                },
+            ))
+            .console_command(ConsoleCommand::new(
+                Permission::User,
                 Command::new(RIDE_COMMAND)
                     .about("Keep the imported GPX route and ride it"),
                 |world, _| world.resource_mut::<GpxPreviewMenu>().ride(),
@@ -278,6 +341,8 @@ mod tests {
             offroad: vec![false, false],
             outside: Vec::new(),
             trim_near_home: true,
+            parts: Vec::new(),
+            gap: GapChoice::RideOn,
         }
     }
 
@@ -321,7 +386,8 @@ mod tests {
         assert_eq!(
             m.take_requests(),
             [GpxRequest::Reimport {
-                trim_near_home: false
+                trim_near_home: false,
+                gap: GapChoice::RideOn,
             }]
         );
         // The import comes again (without trimming): the name stays.
@@ -343,6 +409,67 @@ mod tests {
         let mut m = app.world_mut().resource_mut::<GpxPreviewMenu>();
         assert_eq!(m.take_requests(), [GpxRequest::Cancel]);
         assert_eq!(m.state.phase, GpxPhase::Idle);
+    }
+
+    /// Spec 4.7.5 Q5 (c): the host is asked what a GPX that leaves the
+    /// built world and comes back rides – the row's lines step through
+    /// the answers, each imports again with the trim kept; a part past
+    /// the last and a GPX without a gap are refused.
+    #[test]
+    fn the_gap_row_asks_and_imports_again() {
+        let mut app = app();
+        let gappy = GpxPreview {
+            parts: vec!["0 – 1.2 km".into(), "1.8 – 3.0 km".into()],
+            ..preview()
+        };
+        app.world_mut()
+            .resource_mut::<GpxPreviewMenu>()
+            .set_phase(GpxPhase::Ready(Box::new(gappy.clone())));
+        // The row's Enter line, as the menu sends it.
+        let rows =
+            ocw_client::menu::gpx_preview::rows(&app.world().resource::<GpxPreviewMenu>().state);
+        let row = rows.iter().find(|r| r.label == "After a gap").unwrap();
+        let Some(ocw_client::menu::pages::Activate::Command(line)) = row.confirm.clone() else {
+            panic!("{row:?}")
+        };
+        assert_eq!(line, "gpx.gap end");
+        run(&mut app, &line);
+        run(&mut app, "gpx.gap part 2");
+        run(&mut app, "gpx.gap part 3");
+        let mut m = app.world_mut().resource_mut::<GpxPreviewMenu>();
+        assert_eq!(
+            m.take_requests(),
+            [
+                GpxRequest::Reimport {
+                    trim_near_home: true,
+                    gap: GapChoice::EndAtGap
+                },
+                GpxRequest::Reimport {
+                    trim_near_home: true,
+                    gap: GapChoice::Part(1)
+                },
+            ]
+        );
+        assert_eq!(m.state.preview().unwrap().gap, GapChoice::Part(1));
+        // The trim row keeps the answer.
+        run(&mut app, "gpx.trim off");
+        let mut m = app.world_mut().resource_mut::<GpxPreviewMenu>();
+        assert_eq!(
+            m.take_requests(),
+            [GpxRequest::Reimport {
+                trim_near_home: false,
+                gap: GapChoice::Part(1)
+            }]
+        );
+        // Without a gap there is nothing to ask.
+        m.set_phase(GpxPhase::Ready(Box::new(preview())));
+        run(&mut app, "gpx.gap end");
+        assert!(
+            app.world_mut()
+                .resource_mut::<GpxPreviewMenu>()
+                .take_requests()
+                .is_empty()
+        );
     }
 
     #[test]
