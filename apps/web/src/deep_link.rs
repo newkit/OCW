@@ -395,9 +395,6 @@ fn go_to(_: &str) {}
 mod tests {
     use super::*;
 
-    const ISSUER: &str = "https://ocw.newk.it/id";
-    const PAGE: &str = "https://newkit.github.io";
-
     #[test]
     fn open_values() {
         assert_eq!(Open::parse("workshop"), Some(Open::Workshop));
