@@ -10,6 +10,7 @@ pub mod account;
 // The imported GPX routes (spec 2.7, stage 3).
 pub mod gpx_routes;
 pub mod refresh_lock;
+pub mod return_url;
 pub mod storage;
 pub mod workshop;
 

@@ -25,6 +25,11 @@ const ISSUER: &str = "https://accounts.example.org/id";
 
 /// The app without a window or renderer over `storage`.
 fn app_on(storage: &PageStorage, open: Open) -> App {
+    app_back(storage, open, ReturnTo::default())
+}
+
+/// The same, opened from the account page with `return=` checked.
+fn app_back(storage: &PageStorage, open: Open, back: ReturnTo) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
         .insert_resource(TimeUpdateStrategy::ManualDuration(
@@ -40,6 +45,7 @@ fn app_on(storage: &PageStorage, open: Open) -> App {
         .add_plugins(WorkshopAppPlugin {
             open,
             storage: storage.clone(),
+            back,
         });
     app
 }
@@ -400,4 +406,131 @@ fn the_colour_row_shows_a_custom_jersey_colour() {
         .expect("a swatch row");
     assert!(s.label.contains("#1565C0"), "{}", s.label);
     assert_eq!(s.colours[s.selected], ocw_core::Rgb(0x1565C0));
+}
+
+const ACCOUNT_PAGE: &str = "https://accounts.example.org/id/account";
+
+fn options_for(query: &str) -> PageOptions {
+    parse_query(query).0
+}
+
+/// `return=` as the full app takes it (spec 9.2.1 P6): the page's own
+/// origin or the accounts server's, nothing else; percent-encoded values
+/// are decoded.
+#[test]
+fn return_is_accepted_only_for_our_origins() {
+    let page = "https://ride.example.org";
+    let ok = resolve_return(
+        &options_for(&format!("open=mirror&return={ACCOUNT_PAGE}")),
+        page,
+        Some(ISSUER),
+    );
+    assert_eq!(ok.back.as_deref(), Some(ACCOUNT_PAGE));
+    assert_eq!(ok.refused, None);
+    let enc = resolve_return(
+        &options_for("open=mirror&return=https%3A%2F%2Faccounts.example.org%2Fid%2Faccount"),
+        page,
+        Some(ISSUER),
+    );
+    assert_eq!(enc.back.as_deref(), Some(ACCOUNT_PAGE));
+    let same = resolve_return(
+        &options_for("return=https://ride.example.org/ride/"),
+        page,
+        Some(ISSUER),
+    );
+    assert!(same.back.is_some());
+    for bad in [
+        "https://evil.example/id/account",
+        "http://accounts.example.org/id/account",
+        "javascript:alert(1)",
+    ] {
+        let r = resolve_return(&options_for(&format!("return={bad}")), page, Some(ISSUER));
+        assert_eq!(r.back, None, "{bad}");
+        assert!(r.refused.as_deref().is_some_and(|e| e.contains("refused")));
+    }
+    assert_eq!(
+        resolve_return(&options_for("open=mirror"), page, Some(ISSUER)),
+        ReturnTo::default()
+    );
+}
+
+fn accepted(url: &str) -> ReturnTo {
+    ReturnTo {
+        back: Some(url.into()),
+        ..ReturnTo::default()
+    }
+}
+
+/// Back out of the dressing room: with `return=` the page goes there (the
+/// navigation request), never opens the menu; without it the menu opens.
+#[test]
+fn back_goes_to_the_return_address_or_the_menu() {
+    use ocw_ui::workshop::PageNavigation;
+    use ocw_ui::workshop::input::Act;
+    for back in [true, false] {
+        let storage = PageStorage::memory();
+        let mut app = app_back(
+            &storage,
+            Open::Mirror,
+            if back {
+                accepted(ACCOUNT_PAGE)
+            } else {
+                ReturnTo::default()
+            },
+        );
+        frames(&mut app, 200);
+        assert_eq!(state_of(&app)["open"], true);
+        assert_eq!(app.world().resource::<PageNavigation>().0, None);
+        // Back until the scene closes.
+        for _ in 0..4 {
+            if state_of(&app)["open"] == false {
+                break;
+            }
+            app.world_mut()
+                .resource_mut::<WorkshopState>()
+                .queued
+                .push(Act::Back);
+            frames(&mut app, 5);
+        }
+        frames(&mut app, EMPTY_FRAMES as usize + 10);
+        let s = state_of(&app);
+        assert_eq!(s["open"], false, "{s}");
+        if back {
+            assert_eq!(
+                app.world().resource::<PageNavigation>().0.as_deref(),
+                Some(ACCOUNT_PAGE)
+            );
+            assert_eq!(s["return"]["back"], ACCOUNT_PAGE);
+        } else {
+            assert_eq!(app.world().resource::<PageNavigation>().0, None);
+            assert_eq!(s["menu"]["open"], true, "{s}");
+        }
+    }
+}
+
+/// "Go Ride!" stays the ride app even with `return=`.
+#[test]
+fn go_ride_stays_the_ride_app_with_a_return_address() {
+    use ocw_ui::workshop::PageNavigation;
+    use ocw_ui::workshop::input::Act;
+    use ocw_ui::workshop::model::go_ride_point;
+    let storage = PageStorage::memory();
+    let mut app = app_back(&storage, Open::Workshop, accepted(ACCOUNT_PAGE));
+    frames(&mut app, 200);
+    let size = bevy::math::Vec2::new(1280.0, 720.0);
+    let at = {
+        let ws = app.world().resource::<WorkshopState>();
+        let scene = ws.scene.as_ref().expect("open");
+        let layout = ocw_assets::workshop::layout(scene.bikes.len());
+        go_ride_point(&scene.pose(&layout), &layout, size)
+    };
+    app.world_mut()
+        .resource_mut::<WorkshopState>()
+        .queued
+        .push(Act::Activate(at));
+    frames(&mut app, 3);
+    assert_eq!(
+        app.world().resource::<PageNavigation>().0.as_deref(),
+        Some("../")
+    );
 }
