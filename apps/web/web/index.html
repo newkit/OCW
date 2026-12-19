@@ -13,6 +13,23 @@
        "Show log". Every script of the page loads with crossorigin="anonymous"
        (spec 10G *Bisecting a phone's crash*): its errors keep their message
        and stack in the log instead of the browser's bare "Script error.". -->
+  <!-- The workshop deep link goes to the workshop app (spec 14 Phase 4, 4Q
+       *Workshop and dressing room on every browser*, decision 2026-12-19):
+       /ride/?open=workshop | mirror | dressing-room[&return=...][#signin=...]
+       leaves for workshop/ (beside this page) with the same query and
+       fragment, before anything else runs – the heavy ride app never
+       starts, so old links and bookmarks land in the small app. A plain
+       /ride/ stays. -->
+  <script>
+    (() => {
+      try {
+        const q = new URLSearchParams(location.search);
+        if (!["workshop", "mirror", "dressing-room"].includes(q.get("open"))) return;
+        const dir = location.pathname.replace(/[^/]*$/, "");
+        location.replace(dir + "workshop/" + location.search + location.hash);
+      } catch (e) { /* no forward: the ride app opens it itself */ }
+    })();
+  </script>
   <!-- The account page's one-time sign-in code (spec 9.2 *Sign-in from
        the account page*): #signin=CODE leaves the address bar before
        anything else runs (never in the history, a bookmark or a log) and
