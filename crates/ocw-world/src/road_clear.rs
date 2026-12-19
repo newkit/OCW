@@ -383,15 +383,46 @@ fn patch_of(p: &crate::junction::section::StoredPatch, at: [f64; 2], y: f64) -> 
     Some(Patch { ring, lo, hi, y })
 }
 
-type CacheEntry = (Weak<RoadGraph>, Option<Weak<JunctionData>>, Arc<GraphIndex>);
+/// The cached indices: one per road graph, stored junction index
+/// ([`JunctionData::index`], the only part of the junctions the index
+/// reads), tile size and tunnels. Keyed by the junction *index*, not the
+/// whole [`JunctionData`]: a streamed package's versions share the graph
+/// and the index while their junction data change with every arrived tile
+/// (its strip edges), and keyed by the junction data each arrived tile
+/// built a new index of the whole graph and kept every old one as long as
+/// the graph lived – the browser's heap grew by megabytes with every tile
+/// a ride passed (the iPhone of 2026-12-18: 330 → 432 MB of wasm memory in
+/// 85 s, the page killed; spec 14 Phase 10 B7 *The memory guard*). An
+/// entry goes when its graph or its junction index is gone.
+type CacheEntry = (
+    Weak<RoadGraph>,
+    Option<Weak<crate::junction::section::JunctionIndex>>,
+    Arc<GraphIndex>,
+);
 static CACHE: Mutex<Vec<CacheEntry>> = Mutex::new(Vec::new());
+
+fn live(e: &CacheEntry) -> bool {
+    e.0.strong_count() > 0 && e.1.as_ref().is_none_or(|j| j.strong_count() > 0)
+}
+
+/// The indices cached now for graph `g` that are still alive (tests).
+#[cfg(test)]
+pub(crate) fn cached_indices(g: &Arc<RoadGraph>) -> usize {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(live);
+    cache
+        .iter()
+        .filter(|e| std::ptr::eq(e.0.as_ptr(), Arc::as_ptr(g)))
+        .count()
+}
 
 fn graph_index(pkg: &WorldPackage) -> Option<Arc<GraphIndex>> {
     let g = pkg.graph.as_ref()?;
     let tile_size = f64::from(pkg.tile_size_m);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|(w, _, _)| w.strong_count() > 0);
-    let same_j = |j: &Option<Weak<JunctionData>>| match (j, &pkg.junctions) {
+    cache.retain(live);
+    let stored = pkg.junctions.as_ref().and_then(|j| j.index.as_ref());
+    let same_j = |j: &Option<Weak<crate::junction::section::JunctionIndex>>| match (j, stored) {
         (None, None) => true,
         (Some(w), Some(a)) => std::ptr::eq(w.as_ptr(), Arc::as_ptr(a)),
         _ => false,
@@ -408,11 +439,7 @@ fn graph_index(pkg: &WorldPackage) -> Option<Arc<GraphIndex>> {
     let mut ix = build_index(g, pkg.junctions.as_deref(), pkg, tile_size);
     ix.tunnels = tunnels;
     let ix = Arc::new(ix);
-    cache.push((
-        Arc::downgrade(g),
-        pkg.junctions.as_ref().map(Arc::downgrade),
-        ix.clone(),
-    ));
+    cache.push((Arc::downgrade(g), stored.map(Arc::downgrade), ix.clone()));
     Some(ix)
 }
 
