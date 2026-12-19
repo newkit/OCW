@@ -43,6 +43,12 @@ class PartitionTest(unittest.TestCase):
         self.assertIn("-D warnings", steps["clippy"])
         self.assertIn("--features ocw-desktop/voice", steps["clippy-voice"])
         self.assertIn("spec_questions.py lint", steps["spec-lint"])
+        # one shared detection (scripts/find-clang.sh), no clang++-21 by name; Windows has its own form
+        self.assertIn("scripts/find-clang.sh", steps["clippy-voice"])
+        self.assertNotIn("clang++-21", steps["clippy-voice"])
+        self.assertIn("exit 1", steps["clippy-voice"])
+        self.assertIn("LIBCLANG_PATH", mc.VOICE_CLIPPY_WIN)
+        self.assertIn("--features ocw-desktop/voice", mc.VOICE_CLIPPY_WIN)
         self.assertEqual(steps["test-wasm"], "make test-wasm")
         self.assertEqual(steps["test-web-build"], "make test-web-build")
         self.assertIn("test-world-patches.sh", steps["world-patches"])

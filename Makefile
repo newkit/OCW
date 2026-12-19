@@ -18,13 +18,16 @@ WASM_BINDGEN_VERSION := $(shell awk '/^name = "wasm-bindgen"$$/ { getline; gsub(
 WEB_PORT ?= 8080
 # make web-serve's address: 127.0.0.1, or 0.0.0.0 for the LAN (no secure context there: see the README).
 WEB_BIND ?= 127.0.0.1
-# Voice chat (spec §7): the LiveKit SDK's bindings need clang >= 21 on Linux
-# (`make deps-llvm-debian`). With clang-21 installed, `build` and `release`
-# include the desktop's `voice` feature; without it they build as before.
-# VOICE=0 turns it off, VOICE=1 insists on it.
-VOICE ?= $(if $(shell command -v clang++-21 2>/dev/null),1,0)
+# Voice chat (spec §7): the LiveKit SDK's bindings need clang >= 21. Per platform:
+# Debian `make deps-llvm-debian`, Fedora clang + clang-devel + lld (`make deps-linux-fedora`),
+# macOS working Command Line Tools (Apple clang; `make deps-macos` tests the headers),
+# Windows LLVM (`make deps-windows`, LIBCLANG_PATH). scripts/find-clang.sh finds the
+# compiler pair (clang++-NN >= 21 or clang++ >= 21; it also compiles <algorithm>).
+# With one installed, `build` and `release` include the desktop's `voice` feature;
+# without it they build as before. VOICE=0 turns it off, VOICE=1 insists on it.
+VOICE ?= $(if $(shell scripts/find-clang.sh -q >/dev/null 2>&1 && echo y),1,0)
 ifeq ($(VOICE),1)
-VOICE_ENV := CC=clang-21 CXX=clang++-21
+VOICE_ENV := $(shell scripts/find-clang.sh)
 VOICE_FEATURES := --features ocw-desktop/voice
 endif
 # Build: compiler, Bevy (audio, input, windowing), btleplug (D-Bus), GLib / GIO
@@ -44,7 +47,8 @@ DNF_PACKAGES := gcc gcc-c++ pkgconf-pkg-config curl git git-lfs rsync \
 	alsa-lib-devel systemd-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel \
 	dbus-devel libX11-devel libXcursor-devel libXrandr-devel libXi-devel libxcb-devel \
 	mesa-vulkan-drivers vulkan-tools bluez \
-	xorg-x11-server-Xvfb xorg-x11-xauth weston fuse-libs glib2-devel
+	xorg-x11-server-Xvfb xorg-x11-xauth weston fuse-libs glib2-devel \
+	clang clang-devel lld
 # The same for Arch / Manjaro (pacman); the Vulkan driver depends on the GPU
 # (vulkan-radeon, vulkan-intel, nvidia-utils), mesa covers OpenGL.
 PACMAN_PACKAGES := base-devel pkgconf curl git git-lfs rsync \
@@ -226,8 +230,9 @@ deps-windows: ## Windows: Git, VS Build Tools (C++), rustup via winget + Rust to
 	winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements \
 		--override "--quiet --wait --norestart --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 	winget install --id Rustlang.Rustup -e --accept-source-agreements --accept-package-agreements
+	winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements
 	rustup show active-toolchain || rustup toolchain install
-	@echo "Open a new terminal so PATH includes rustup, Git and the MSVC tools."
+	@echo "Open a new terminal so PATH includes rustup, Git, LLVM and the MSVC tools."
 
 deps-macos: ## macOS: Xcode Command Line Tools + ffmpeg (Homebrew; prints how to get it if missing) + Rust toolchain
 	@xcode-select -p >/dev/null 2>&1 || { xcode-select --install; \
@@ -241,6 +246,9 @@ deps-macos: ## macOS: Xcode Command Line Tools + ffmpeg (Homebrew; prints how to
 		echo "To record videos, install Homebrew (asks for an admin password), then ffmpeg:"; \
 		echo '  /bin/bash -c "$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'; \
 		echo '  brew install ffmpeg'; fi
+	@echo '#include <algorithm>' | clang++ -x c++ -fsyntax-only - >/dev/null 2>&1 || { \
+		echo "The Command Line Tools cannot compile C++ ('algorithm' file not found): the voice build needs them."; \
+		echo "Fix (run yourself): sudo rm -rf /Library/Developer/CommandLineTools && xcode-select --install"; }
 	$(MAKE) deps-rust
 	$(MAKE) deps-nextest
 
@@ -614,6 +622,7 @@ test-two-pass-scripts: ## Unit tests of the world build driver's helpers (script
 
 test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py and check_trace.py (the test halves, the plan, the skip rule, the crate fingerprints, the traced run, the skip-bug alarm)
 	python3 scripts/test_merge_check.py
+	python3 scripts/test_find_clang.py
 	python3 scripts/test_check_fingerprints.py
 	python3 scripts/test_check_trace.py
 	python3 scripts/test_sweep_target.py

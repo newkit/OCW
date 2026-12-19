@@ -123,12 +123,15 @@ def platform(machine: str) -> str:
 DASHBOARD = os.environ.get("OCW_DASHBOARD_URL", "http://127.0.0.1:8765")
 
 SPEC_LINT = "python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
-VOICE_CLIPPY = (
-    "if command -v clang++-21 >/dev/null 2>&1; then "
-    "CC=clang-21 CXX=clang++-21 cargo clippy --workspace --all-targets --features ocw-desktop/voice -- -D warnings; "
-    "elif [ \"$(uname -s)\" = Darwin ]; then "
-    "cargo clippy --workspace --all-targets --features ocw-desktop/voice -- -D warnings; "
-    "else echo 'voice clippy: no clang-21 here' >&2; exit 1; fi"
+VOICE_CARGO = "cargo clippy --workspace --all-targets --features ocw-desktop/voice -- -D warnings"
+# scripts/find-clang.sh finds clang / clang++ >= 21 (or Apple clang) and checks it compiles <algorithm>;
+# without one it exits 1 with what to install.
+VOICE_CLIPPY = 'cc=$(scripts/find-clang.sh) || exit 1; env $cc ' + VOICE_CARGO
+# Windows (PowerShell, for remote.sh runs there; not part of merge checks): LLVM's bin as LIBCLANG_PATH.
+VOICE_CLIPPY_WIN = (
+    "$llvm = 'C:\\Program Files\\LLVM\\bin'; "
+    "if (-not (Test-Path \"$llvm\\libclang.dll\")) { Write-Error 'voice: needs LLVM (winget install --id LLVM.LLVM -e)'; exit 1 }; "
+    "$env:LIBCLANG_PATH = $llvm; " + VOICE_CARGO
 )
 
 
