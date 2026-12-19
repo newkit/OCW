@@ -401,3 +401,19 @@ fn the_colour_row_shows_a_custom_jersey_colour() {
     assert!(s.label.contains("#1565C0"), "{}", s.label);
     assert_eq!(s.colours[s.selected], ocw_core::Rgb(0x1565C0));
 }
+
+#[test]
+fn the_gpu_memory_json_has_the_sums_and_the_peak() {
+    let a = bevy::render::render_resource::GpuAllocated {
+        texture_bytes: 3 << 20,
+        textures: 4,
+        buffer_bytes: 1 << 20,
+        buffers: 9,
+        peak_bytes: 7 << 20,
+    };
+    let v: serde_json::Value = serde_json::from_str(&crate::gpu_allocated_json(&a)).unwrap();
+    assert_eq!(v["total"], 4 << 20);
+    assert_eq!(v["peak"], 7 << 20);
+    assert_eq!(v["textures"], 4);
+    assert_eq!(v["buffers"], 9);
+}

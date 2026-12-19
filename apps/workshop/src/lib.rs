@@ -403,5 +403,53 @@ pub fn page_state() -> String {
     state_json()
 }
 
+/// `window.ocw.wasmMemory()`: the wasm memory in bytes (it never shrinks;
+/// the phone budget's test, `scripts/diag-workshop-memory.py`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = wasmMemory)]
+pub fn page_wasm_memory() -> f64 {
+    use wasm_bindgen::JsCast;
+    wasm_bindgen::memory()
+        .dyn_into::<js_sys::WebAssembly::Memory>()
+        .ok()
+        .and_then(|m| m.buffer().dyn_into::<js_sys::ArrayBuffer>().ok())
+        .map_or(0.0, |b| f64::from(b.byte_length()))
+}
+
+/// `window.ocw.gpuAllocated()`: the GPU memory the renderer allocated
+/// (the vendored `bevy_render`'s count, as the browser app's) as JSON:
+/// `{"textures":…,"texture_bytes":…,"buffers":…,"buffer_bytes":…,
+/// "total":…,"peak":…}` (bytes).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = gpuAllocated)]
+pub fn page_gpu_allocated() -> String {
+    gpu_allocated_json(&bevy::render::render_resource::gpu_allocated())
+}
+
+/// [`page_gpu_allocated`]'s JSON.
+pub fn gpu_allocated_json(a: &bevy::render::render_resource::GpuAllocated) -> String {
+    serde_json::json!({
+        "textures": a.textures,
+        "texture_bytes": a.texture_bytes,
+        "buffers": a.buffers,
+        "buffer_bytes": a.buffer_bytes,
+        "total": a.total_bytes(),
+        "peak": a.peak_bytes,
+    })
+    .to_string()
+}
+
+/// `window.ocw.gpuTextures()`: the biggest live textures (JSON list of
+/// "12.0 MB 1170×1266 Rgba8UnormSrgb MSAA×4", biggest first).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = gpuTextures)]
+pub fn page_gpu_textures() -> String {
+    let lines: Vec<String> = bevy::render::render_resource::gpu_allocated::largest_textures(12)
+        .into_iter()
+        .map(|(b, what)| format!("{:.1} MB {what}", b as f64 / 1048576.0))
+        .collect();
+    serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into())
+}
+
 #[cfg(test)]
 mod tests;
