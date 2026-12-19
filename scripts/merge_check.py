@@ -105,7 +105,8 @@ TESTS_B = [
 # The script tests of `make test-unit` run in every check (they are in no
 # crate, so no fingerprint skips them).
 EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py"),
-           ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py")]
+           ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
+           ("spec-version", "python3 scripts/test_spec_version.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 
 # A tree that differs from a checked one only here needs only the spec lint:
@@ -123,7 +124,11 @@ def platform(machine: str) -> str:
     return PLATFORMS.get(machine, "linux")
 DASHBOARD = os.environ.get("OCW_DASHBOARD_URL", "http://127.0.0.1:8765")
 
-SPEC_LINT = "python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
+SPEC_LINT = ("python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
+             " && python3 scripts/spec_version.py lint SPECIFICATION.md")
+# The landed tree of a merge and main (the nightly run): no `| next |` row left
+# (spec 11.2 *The merge queue*, stage 1).
+SPEC_LINT_STRICT = SPEC_LINT + " --strict"
 VOICE_CARGO = "cargo clippy --workspace --all-targets --features ocw-desktop/voice -- -D warnings"
 # scripts/find-clang.sh finds clang / clang++ >= 21 (or Apple clang) and checks it compiles <algorithm>;
 # without one it exits 1 with what to install.
@@ -864,12 +869,49 @@ def main(argv=None) -> int:
     ap.add_argument("--machines", help="use these machines (comma-separated) instead of asking the dashboard")
     ap.add_argument("--nightly", action="store_true",
                     help="the nightly full run (implies --force): one Linux machine + the Mac, warm REPO-nightly checkouts")
+    ap.add_argument("--landed", action="store_true", help=argparse.SUPPRESS)  # the check after land_spec()
     a = ap.parse_args(argv)
     if a.nightly:
         a.force = True
         if a.merge:
             ap.error("--nightly and --merge do not go together")
+    rc = check(a)
+    if rc == 0 and a.merge and not (a.only or a.plan or a.landed):
+        checked = tree_hash()  # the tree just checked (with uncommitted files, if any)
+        given = land_spec()
+        if given:
+            # the landing commit changes only SPECIFICATION.md: by the skip rule spec lint only, strict
+            print("merge-check: version numbers given at landing (%s), committed; the landed tree:" % ", ".join(given),
+                  flush=True)
+            again = ["--merge", "--landed", "--base", checked] + (["--machines", a.machines] if a.machines else [])
+            return main(again)
+    return rc
 
+
+def land_spec(root: Path = ROOT) -> list:
+    """Spec numbers given at landing (spec 11.2 *The merge queue*): the
+    `| next |` rows of SPECIFICATION.md get their numbers and are committed
+    (only that file). The numbers given, or [] when there was nothing to do."""
+    sys.path.insert(0, str(root / "scripts"))
+    import spec_version
+    spec = root / "SPECIFICATION.md"
+    text = spec.read_text(encoding="utf-8")
+    out, given = spec_version.renumber(text)
+    if not given:
+        return []
+    spec.write_text(out, encoding="utf-8")
+    git("commit", "-q", "-m", "Spec: version numbers at landing (%s)" % ", ".join(given), "--", "SPECIFICATION.md",
+        cwd=root)
+    return given
+
+
+def with_spec_lint(all_parts: dict, strict: bool) -> dict:
+    if not strict:
+        return all_parts
+    return {p: [(n, SPEC_LINT_STRICT if c == SPEC_LINT else c) for n, c in steps] for p, steps in all_parts.items()}
+
+
+def check(a) -> int:
     members = workspace_members()
     _, _, new = halves(members)
     if new:
@@ -925,6 +967,7 @@ def main(argv=None) -> int:
             pl = {m: [p for p in ps if p in want] for m, ps in pl.items()}
             pl = {m: ps for m, ps in pl.items() if ps}
         merge = a.merge
+    all_parts = with_spec_lint(all_parts, a.nightly or a.landed)
     for m, ps in pl.items():
         print("merge-check:   %-12s %s" % (m, " + ".join(ps)))
     if a.plan:
