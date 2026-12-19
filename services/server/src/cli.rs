@@ -2858,6 +2858,17 @@ mod tests {
             std::fs::write(grid.join(v).join(root::ROOT_FILE), json).unwrap();
             std::fs::write(grid.join(root::LATEST_FILE), format!("{v}\n")).unwrap();
         };
+        // A far-view-only version (spec 10.68): a signed root without zones.
+        let publish_far = |v: &str| {
+            let built = root::build(None, None, v, now + 5).unwrap();
+            std::fs::create_dir_all(grid.join(v)).unwrap();
+            std::fs::write(
+                grid.join(v).join(root::ROOT_FILE),
+                root::to_signed_json(&built.root, &key),
+            )
+            .unwrap();
+            std::fs::write(grid.join(root::LATEST_FILE), format!("{v}\n")).unwrap();
+        };
         publish("fictional-1", false);
         let latest = format!("{}", grid.join(root::LATEST_FILE).display());
         let args = Args::try_parse_from([
@@ -2928,6 +2939,26 @@ mod tests {
         open(&latest, "room-c", &mut rooms, &mut follow);
         assert_eq!(version(&rooms, "room-c"), ("fictional-2".into(), None));
         assert_eq!(follow.newest().unwrap().version, "fictional-2");
+        // A newest version without the zone: ignored too, room D opens on
+        // the last good version and nothing fails.
+        publish_far("fictional-4");
+        open(&format!("{latest}#32N"), "room-d", &mut rooms, &mut follow);
+        assert_eq!(version(&rooms, "room-d"), ("fictional-2".into(), None));
+        assert_eq!(follow.newest().unwrap().version, "fictional-2");
+        // Started when `latest` names it: the newest version with the zone
+        // is chosen, not the zone-less one.
+        let mut fresh = LatestGrid::of(&latest).unwrap();
+        let o = load_options(&args).unwrap();
+        let r = fresh
+            .resolve(Some(&format!("{latest}#32N")), &o.trust, o.now_unix_s)
+            .unwrap();
+        assert_eq!(r.known.version, "fictional-2", "{}", r.spec);
+        // No version has the zone: a clear error.
+        let mut none = LatestGrid::of(&latest).unwrap();
+        let e = none
+            .resolve(Some(&format!("{latest}#33N")), &o.trust, o.now_unix_s)
+            .unwrap_err();
+        assert!(e.contains("zone 33N"), "{e}");
         // The status (the hosting service's page) and the join info: each
         // room's own version, its root and its manifest.
         let statuses = room_statuses(&rooms, &[], &[]);
