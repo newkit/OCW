@@ -339,6 +339,11 @@ pub enum Page {
     /// One of them (index into the download list): pause, resume, update,
     /// cancel, delete.
     RegionDownload(usize),
+    /// Where to ride → Download for offline (spec 4.7.5 O1 (b), O4 (a);
+    /// rows from `menu::offline_area`): a rectangle on the globe snapped
+    /// to 8 km blocks, its size, the download; the named regions as
+    /// presets.
+    OfflineArea,
 }
 
 impl Page {
@@ -472,6 +477,7 @@ impl Page {
             Self::RegionReady => "Ready-made regions",
             Self::RegionDownloads => "Downloads",
             Self::RegionDownload(_) => "Downloaded region",
+            Self::OfflineArea => "Download for offline",
         }
     }
 
@@ -683,8 +689,11 @@ impl Page {
             Self::HostGpx => Some(Self::HostRoute),
             Self::TrafficMore => Some(Self::Traffic),
             // World → Regions (spec 4.7.4 R-2).
-            Self::Regions => Some(Self::WorldHome),
-            Self::RegionLevel(_) | Self::RegionReady | Self::RegionDownloads => Some(Self::Regions),
+            // Since 4.7.5 E6 part 2 under Where to ride → Download for
+            // offline (the named regions are its presets).
+            Self::OfflineArea => Some(Self::Worlds),
+            Self::Regions | Self::RegionDownloads => Some(Self::OfflineArea),
+            Self::RegionLevel(_) | Self::RegionReady => Some(Self::Regions),
             Self::RegionDownload(_) => Some(Self::RegionDownloads),
             // World → Traffic (spec 3.4.2 Q1: a condition of the ride, next
             // to Time and Weather).
@@ -756,7 +765,7 @@ impl Page {
             Self::PlacesFeatured => &["Today's regions, a place in each to start from."],
             Self::PlacesRecent => &["The places you rode from last, newest first."],
             Self::PlacesNear => &["Places of the map around you, nearest first."],
-            Self::PlaceInfo => &["Where you are on the map, its local time and the world's data."],
+            Self::PlaceInfo => &["Where you are on the map, its local time and the map's data."],
             Self::Weather => &[super::weather::MACHINE_NOTE],
             Self::WeatherPresets => &[],
             Self::WeatherCustom | Self::WeatherAir => &[super::weather::CUSTOM_NOTE],
@@ -911,7 +920,9 @@ impl Page {
             Self::Traffic => &[super::traffic::NOTE],
             Self::TrafficMore => &[super::traffic::MORE_NOTE],
             // The selection's lines come from `menu::regions::text`.
-            Self::Regions | Self::RegionDownloads | Self::RegionDownload(_) => &[],
+            Self::Regions | Self::RegionDownloads | Self::RegionDownload(_) | Self::OfflineArea => {
+                &[]
+            }
             Self::RegionLevel(_) => &["All: everything in the dropdown above."],
             Self::RegionReady => &["Today's worlds by name, each kept as a whole."],
         }
@@ -1839,7 +1850,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::RegionLevel(_)
         | Page::RegionReady
         | Page::RegionDownloads
-        | Page::RegionDownload(_) => Vec::new(),
+        | Page::RegionDownload(_)
+        | Page::OfflineArea => Vec::new(),
         Page::Traffic | Page::TrafficMore => super::traffic::rows(
             page,
             settings,

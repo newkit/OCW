@@ -92,10 +92,11 @@ fn desktop_rows(world: &World, page: settings_pages::Page) -> Option<Vec<setting
             .unwrap_or_default();
         let streamed = crate::ride::streamed::shown(world, catalog);
         let mut rows = crate::ride::world::rows_with(page, catalog, &streamed, &tm, &weather);
-        // Where to ride (spec 4.7.5 E6): the places first, as in the
-        // browser.
+        // Where to ride (spec 4.7.5 E6): the places and Download for
+        // offline, the same rows as in the browser; no worlds (one world,
+        // E6 part 2).
         if page == settings_pages::Page::Worlds {
-            rows.splice(0..0, ocw_ui::places::where_rows(world));
+            rows = ocw_ui::places::where_rows(world);
         }
         // A listed world's direct download link (spec 4.7.4 R-2): in the
         // place of the package line (the World pages' ten-foot rule),
@@ -274,6 +275,7 @@ mod tests {
             RegionReady,
             RegionDownloads,
             RegionDownload(0),
+            OfflineArea,
             PlacesFeatured,
             PlacesRecent,
             PlacesNear,
@@ -304,7 +306,7 @@ mod tests {
                 | CharacterFacialHair | CharacterMakeup | CharacterPick(_) | Traffic
                 | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
                 | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_)
-                | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo => {}
+                | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo | OfflineArea => {}
             }
         }
         all

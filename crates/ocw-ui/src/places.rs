@@ -19,8 +19,8 @@ use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, Command};
 use ocw_client::menu::join::TextField;
-use ocw_client::menu::model::{Page as MenuPage, Platform};
-use ocw_client::menu::pages::{Page, Row, open_row};
+use ocw_client::menu::model::Page as MenuPage;
+use ocw_client::menu::pages::{Page, Row};
 use ocw_client::menu::places::{
     self, AboutPlace, GO_COMMAND, Place, PlacesInfo, RECENT_KEY, SEARCH_COMMAND, TYPE_COMMAND,
 };
@@ -310,7 +310,6 @@ fn about(
         });
         if let Some(i) = ocw_worldstore::world_list::locate(worlds, lat, lon).map(|(i, _)| i) {
             let w = &worlds[i];
-            a.region = Some(w.title.clone());
             a.version = Some(match &w.kind {
                 ListedKind::Grid { version, zone } => format!("{version} ({zone})"),
                 ListedKind::Package { id, version } => format!("{id} v{version}"),
@@ -331,15 +330,19 @@ fn about(
     a
 }
 
-/// The first rows of *Where to ride* (both apps put them above their
-/// worlds): a globe pick's (*Start point*, *Ride from here*), then the
-/// places'.
+/// The rows of *Where to ride*, the same in both apps: a globe pick's
+/// (*Start point*, *Ride from here*), then the places' and *Download for
+/// offline*, and the retry row when the built map's list did not come.
+/// No worlds (4.7.5 E6 part 2: one world; O2).
 pub fn where_rows(world: &World) -> Vec<Row> {
-    let mut out = world
-        .get_resource::<StreamedWorldsMenu>()
+    let menu = world.get_resource::<StreamedWorldsMenu>();
+    let mut out = menu
         .and_then(|m| m.0.pick.as_ref().map(ocw_client::menu::streamed::pick_rows))
         .unwrap_or_default();
     out.extend(places::where_rows(&info(world)));
+    if let Some(m) = menu {
+        out.extend(ocw_client::menu::streamed::status_rows(&m.0));
+    }
     out
 }
 
@@ -350,18 +353,8 @@ pub fn rows(world: &World, page: Page) -> Vec<Row> {
         Page::PlacesFeatured => places::featured_rows(&info),
         Page::PlacesRecent => places::recent_rows(&info),
         Page::PlacesNear => places::near_rows(&info),
-        Page::PlaceInfo => {
-            let mut out = places::about_rows(&info.about);
-            // The desktop's world pages: the sun's day, the package and
-            // the credits of the world ridden now.
-            let desktop = world
-                .get_resource::<crate::UiPlatform>()
-                .is_none_or(|p| p.0 == Platform::Desktop);
-            if desktop {
-                out.push(open_row("World details", None, Page::WorldInfo));
-            }
-            out
-        }
+        // No *Region*, no *World details* (4.7.5 E6 part 2: one world).
+        Page::PlaceInfo => places::about_rows(&info.about),
         _ => Vec::new(),
     }
 }
@@ -555,11 +548,15 @@ mod tests {
         assert!(!p.typing && p.query.is_empty());
         run(&mut app, "place.search Baden");
         assert_eq!(app.world().resource::<PlacesMenu>().query, "Baden");
-        // About this place without a position: dashes; the desktop's
-        // world details row.
+        // About this place without a position: dashes; no region and no
+        // world details (one world, 4.7.5 E6 part 2).
         let a = rows_of(&mut app, Page::PlaceInfo);
         assert_eq!(a[0].label, "Place");
-        assert_eq!(a.last().unwrap().label, "World details");
+        assert!(
+            a.iter()
+                .all(|r| r.label != "World details" && r.label != "Region"),
+            "{a:?}"
+        );
         assert_eq!(
             rows_of(&mut app, Page::PlacesNear)[0].label,
             "Not on the map"

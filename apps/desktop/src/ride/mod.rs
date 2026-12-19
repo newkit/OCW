@@ -3429,32 +3429,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&rides);
     }
 
+    /// One world (spec 4.7.5 E6 part 2, O2 (a)): World → Where to ride
+    /// reached through the menu lists the places and Download for
+    /// offline – no test routes, no worlds of this computer, no Download
+    /// worlds; the test routes ride from the console (`--route`).
     #[test]
-    fn the_menu_switches_after_asking() {
+    fn where_to_ride_lists_no_test_routes_and_no_worlds() {
         let (mut app, _) = app("menu");
         for line in ["menu open", "menu down", "menu down", "menu select"] {
             run(&mut app, line);
         }
-        // World → Where to ride (the places first, spec 4.7.5 E6; the
-        // worlds on its later pages) → Test route: Hills → "Change the
-        // ride?" → Ride now.
         run(&mut app, "menu select");
         app.update();
         app.update();
-        let hills = reveal(&mut app, "Test route: Hills");
-        focus_at(&mut app, hills);
-        for line in ["menu select", "menu up", "menu select"] {
-            run(&mut app, line);
-        }
-        // Menu actions from the console apply in the next frame.
-        app.update();
-        app.update();
-        assert!(
-            !app.world()
-                .resource::<crate::menu::MenuState>()
-                .menu
-                .is_open()
+        assert_eq!(
+            app.world().resource::<crate::menu::MenuState>().menu.page(),
+            Some(ocw_client::menu::model::Page::Sub(
+                ocw_client::menu::pages::Page::Worlds
+            ))
         );
+        assert!(listed(app.world(), ocw_client::menu::places::SEARCH));
+        assert!(listed(app.world(), ocw_client::menu::offline_area::ENTRY));
+        for gone in ["Test route", "Download worlds", "World details"] {
+            assert!(!listed(app.world(), gone), "{gone}");
+        }
+        // The test route still rides from the console.
+        run(&mut app, "menu close");
+        run(&mut app, "ride.switch --route hills");
         assert!(update_until(&mut app, |w| w
             .resource::<CurrentRide>()
             .switched
@@ -4826,10 +4827,7 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
         let v = app.world().resource::<GlobeView>().clone();
         assert!(v.shown, "the globe beside Change world");
         assert_eq!(v.purpose, GlobePurpose::StartPoint);
@@ -4883,10 +4881,11 @@ mod tests {
     }
 
     /// Spec 3.2.1 *Start point on the globe*: keys reach the globe and
-    /// back (Tab), the hint says what they do, and focusing a world's row
-    /// flies the globe to its built area.
+    /// back (Tab), the hint says what they do. (Focusing a world's row
+    /// flew the globe to it; since 4.7.5 E6 part 2 there are no world
+    /// rows.)
     #[test]
-    fn change_world_keys_reach_the_globe_and_rows_fly_it() {
+    fn change_world_keys_reach_the_globe() {
         use ocw_ui::globe::GlobeView;
         let (mut app, rides) = app("streamed-keys");
         app.insert_resource(ocw_ui::world_list::memory_source(
@@ -4895,10 +4894,7 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
         let hint = app
             .world()
             .resource::<ocw_render::menu::MenuView>()
@@ -4934,28 +4930,6 @@ mod tests {
             .clear();
         app.update();
         assert!(!app.world().resource::<GlobeView>().keys);
-        // Away from the Black Forest, then focus its row: the globe flies.
-        for _ in 0..200 {
-            app.update();
-            if app.world().resource::<GlobeView>().globe.flight.is_none() {
-                break;
-            }
-        }
-        app.world_mut()
-            .resource_mut::<GlobeView>()
-            .globe
-            .jump_to(ocw_client::globe::GlobeCamera::new(0.0, -60.0, 16_000.0));
-        app.update();
-        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
-        focus_at(&mut app, at);
-        app.update();
-        let v = app.world().resource::<GlobeView>().clone();
-        let to = v.globe.flight.expect("flying to the focused world").to;
-        assert!(
-            (to.lat - 48.85).abs() < 0.3 && (to.lon - 8.4).abs() < 0.3,
-            "{to:?}"
-        );
-        assert!(to.altitude_km < 100.0, "{to:?}");
         let _ = std::fs::remove_dir_all(&rides);
     }
 
@@ -5019,28 +4993,55 @@ mod tests {
             .clone()
     }
 
-    /// World → Change world at the menu layer (spec 3.2.1, 11.4.3 T4):
-    /// opening the page fetches the server's list (here from memory), its
-    /// regions are rows; choosing one asks "Change the ride?" and, on OK,
-    /// switches the ride to it (`world.open` → `ride.switch --world URL
-    /// --free-ride`). Never a "No world package found" row.
+    /// Whether the server's list of what is built has come.
+    fn list_loaded(w: &World) -> bool {
+        matches!(
+            w.resource::<ocw_ui::world_list::StreamedWorldsMenu>()
+                .0
+                .state,
+            ocw_client::menu::streamed::ListState::Loaded(_)
+        )
+    }
+
+    /// One world at the menu layer (spec 4.7.5 E6 part 2, 11.4.3 T4):
+    /// opening Where to ride fetches the list of what is built (here from
+    /// memory) but lists no world; a featured place names its region as a
+    /// hint only, asks "Change the ride?" and, on OK, rides from the road
+    /// nearest it (`place.go` → `world.open URL --start X,Z` →
+    /// `ride.switch --world URL --free-ride --start X,Z`).
     #[test]
-    fn change_world_lists_the_servers_streamed_worlds_and_opens_one() {
+    fn where_to_ride_rides_from_a_featured_place_not_a_world() {
         let (mut app, rides) = app("streamed-worlds");
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101,
+              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
+            "manifests": []}}"#;
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
-            streamed_site(),
+            vec![
+                (
+                    "https://files.invalid/worlds/grid/latest".into(),
+                    b"v1\n".to_vec(),
+                ),
+                (
+                    "https://files.invalid/worlds/grid/v1/root.json".into(),
+                    root.as_bytes().to_vec(),
+                ),
+            ],
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
+        app.update();
+        assert!(!listed(app.world(), "Black Forest (north, Karlsruhe)"));
         assert!(!listed(app.world(), "No world"));
-        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
+        run(&mut app, "menu places-featured");
+        app.update();
+        let at = reveal(&mut app, "Baden-Baden");
         let items = menu_items(&app);
-        assert_eq!(items[at], "Black Forest (north, Karlsruhe):  256 km2");
+        assert_eq!(items[at], "Baden-Baden:  Black Forest north");
         focus_at(&mut app, at);
         menu(&mut app, "select");
         assert_eq!(
@@ -5058,20 +5059,23 @@ mod tests {
             log.contains("opening https://files.invalid/worlds/grid/v1/root.json#32N"),
             "{log}"
         );
-        assert_eq!(
-            app.world().resource::<streamed::Opened>().0,
-            [
-                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride"
-            ]
+        let opened = app.world().resource::<streamed::Opened>().0.clone();
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert!(
+            opened[0].starts_with(
+                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride --start "
+            ),
+            "{opened:?}"
         );
         let _ = std::fs::remove_dir_all(&rides);
     }
 
     /// Offline (spec 3.2.1): the page says it could not reach the list and
-    /// offers a retry; the worlds of this computer (here the test routes)
-    /// stay; the retry fetches again and lists the server's worlds.
+    /// offers a retry; no worlds of this computer and no test routes (one
+    /// world, 4.7.5 E6 part 2); the retry fetches again – the server's
+    /// worlds are no rows, the retry row goes.
     #[test]
-    fn change_world_offline_offers_a_retry_and_keeps_the_local_worlds() {
+    fn where_to_ride_offline_offers_a_retry_and_lists_no_worlds() {
         let (mut app, rides) = app("streamed-offline");
         app.insert_resource(ocw_ui::world_list::offline_source(
             "https://files.invalid/worlds/catalogue.json",
@@ -5082,7 +5086,7 @@ mod tests {
             w,
             ocw_client::menu::streamed::UNREACHABLE
         )));
-        assert!(listed(app.world(), "Test route: Loop"));
+        assert!(!listed(app.world(), "Test route: Loop"));
         assert!(!listed(app.world(), "No world"));
         // The retry: the site answers now.
         app.insert_resource(ocw_ui::world_list::memory_source(
@@ -5093,10 +5097,13 @@ mod tests {
         let at = reveal(&mut app, ocw_client::menu::streamed::UNREACHABLE);
         focus_at(&mut app, at);
         menu(&mut app, "select");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
+        app.update();
+        assert!(!listed(app.world(), "Black Forest (north, Karlsruhe)"));
+        assert!(!listed(
+            app.world(),
+            ocw_client::menu::streamed::UNREACHABLE
+        ));
         let _ = std::fs::remove_dir_all(&rides);
     }
 }

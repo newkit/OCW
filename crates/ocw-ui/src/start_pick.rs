@@ -7,7 +7,7 @@
 //! *Not built yet*. When the app rides that world now, the point snaps to
 //! the road it will start on (its name and distance shown, the road point
 //! marked) and the roads near the camera are drawn, so a street can be
-//! picked. Choosing (focusing) a world's row flies the globe to it.
+//! picked. (Since 4.7.5 E6 part 2 the page has no world rows to focus.)
 //!
 //! The pure model is [`ocw_client::menu::streamed`]; the globe's input
 //! hands the picked points over in [`GlobeView::picks`], the drawing
@@ -19,7 +19,7 @@ use bevy::window::PrimaryWindow;
 use clap::{Arg, Command};
 use ocw_client::globe::{GlobeCamera, Viewport};
 use ocw_client::menu::model::Page as MenuPage;
-use ocw_client::menu::pages::{Page, short_label};
+use ocw_client::menu::pages::Page;
 use ocw_client::menu::streamed::{ListState, PickPlace, RoadNear, StartPick};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 
@@ -39,7 +39,7 @@ pub(crate) fn build(app: &mut App) {
         .init_resource::<GlobeMarks>()
         .add_systems(
         Update,
-        (take_picks, frame_on_open, follow_focus, sync_marks, forget_on_close).chain(),
+        (take_picks, frame_on_open, sync_marks, forget_on_close).chain(),
     )
     .console_command(ConsoleCommand::new(
         Permission::User,
@@ -120,8 +120,12 @@ pub fn pick_at(world: &mut World, lat: f64, lon: f64) -> StartPick {
     p
 }
 
-/// The globe's clicks (start points) become picks.
+/// The globe's clicks (start points) become picks (on Where to ride;
+/// Download for offline takes its own, `crate::offline_area`).
 fn take_picks(world: &mut World) {
+    if world.resource::<GlobeView>().purpose != GlobePurpose::StartPoint {
+        return;
+    }
     let picks = std::mem::take(&mut world.resource_mut::<GlobeView>().picks);
     for (lat, lon) in picks {
         pick_at(world, lat, lon);
@@ -194,48 +198,6 @@ fn frame_on_open(world: &mut World, mut state: Local<Option<(GlobeCamera, bool)>
         world.resource_mut::<GlobeView>().globe.fly_to(to);
         // Not again on this visit.
         *state = Some((cam, true));
-    }
-}
-
-/// Choosing a world's row (focusing it, by keys, the pad or the pointer)
-/// flies the globe to that world's built area.
-fn follow_focus(world: &mut World, mut last: Local<Option<String>>) {
-    let showing = world
-        .get_resource::<GlobeView>()
-        .is_some_and(|v| v.shown && v.purpose == GlobePurpose::StartPoint);
-    if !showing || !on_page(world) {
-        *last = None;
-        return;
-    }
-    let focused = {
-        let m = &world.resource::<crate::menu::MenuState>().menu;
-        m.labels().get(m.focus()).cloned()
-    };
-    if *last == focused {
-        return;
-    }
-    let first = last.is_none();
-    last.clone_from(&focused);
-    // The page's first frame is no choice.
-    if first {
-        return;
-    }
-    let Some(label) = focused else { return };
-    let rings = {
-        let m = &world.resource::<StreamedWorldsMenu>().0;
-        m.worlds()
-            .iter()
-            .find(|w| {
-                let t = short_label(&w.title, 34);
-                label == t || label.starts_with(&format!("{t}:"))
-            })
-            .and_then(|w| w.area.as_ref())
-            .map(|a| a.rings())
-    };
-    let Some(rings) = rings else { return };
-    let vp = viewport(world);
-    if let Some(to) = frame_rings(vp, &rings) {
-        world.resource_mut::<GlobeView>().globe.fly_to(to);
     }
 }
 

@@ -686,13 +686,16 @@ pub fn rows(page: Page, info: &RegionsInfo) -> Vec<Row> {
                     }
                 }
             }
-            out.push(Row {
-                label: "Show on the Regions page".into(),
-                value: None,
-                left: None,
-                right: None,
-                confirm: Some(Activate::CommandBack(format!("region select {}", r.id))),
-            });
+            // A drawn area (4.7.5 O1) is not on the Regions page.
+            if !r.id.starts_with(super::offline_area::ID_PREFIX) {
+                out.push(Row {
+                    label: "Show on the Regions page".into(),
+                    value: None,
+                    left: None,
+                    right: None,
+                    confirm: Some(Activate::CommandBack(format!("region select {}", r.id))),
+                });
+            }
             if r.state == Some(State::Done) {
                 out.push(Row {
                     value: Some(format_size(r.total)),
@@ -905,6 +908,7 @@ pub fn is_regions_page(page: Page) -> bool {
             | Page::RegionReady
             | Page::RegionDownloads
             | Page::RegionDownload(_)
+            | Page::OfflineArea
     )
 }
 

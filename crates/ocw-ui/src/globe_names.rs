@@ -59,7 +59,7 @@ pub(crate) fn build(app: &mut App) {
 fn showing(world: &World) -> bool {
     world
         .get_resource::<GlobeView>()
-        .is_some_and(|v| v.shown && v.purpose == GlobePurpose::StartPoint)
+        .is_some_and(|v| v.shown && v.purpose != GlobePurpose::Regions)
 }
 
 /// The globe's viewport (as the page placed it).
