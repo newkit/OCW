@@ -552,7 +552,7 @@ WAIT_MARKER_SH = (
     "printf '{\"v\":1,\"pid\":%s,\"state\":\"waiting\",\"slot\":null,\"start\":%s,\"since\":%s,\"hold\":\"\","
     "\"slots\":0,\"checkout\":\"merge-check-wait\",\"branch\":\"BRANCH\",\"command\":\"merge-check: waits for the first free "
     "merge slot of CANDS\",\"kind\":\"merge\",\"q\":\"merge\",\"os\":\"linux\"}\n' $$ $t $t >$f; "
-    "while ps -p $PPID >/dev/null 2>&1 && sleep 5; do :; done")
+    "cat >/dev/null")  # ends (and the trap removes the marker) when the local ssh closes its stdin
 
 
 class Waiting:
@@ -574,12 +574,17 @@ class Waiting:
     @staticmethod
     def _spawn(machine, snippet):
         return subprocess.Popen([str(ROOT / "scripts" / "remote.sh"), machine, "ssh", snippet],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def drop(self, machine=None):
         for n in ([machine] if machine else list(self.procs)):
             p = self.procs.pop(n, None)
             if p is not None:
+                try:
+                    if getattr(p, "stdin", None):
+                        p.stdin.close()  # EOF: the remote marker ends and removes itself
+                except OSError:
+                    pass
                 p.terminate()
 
 
