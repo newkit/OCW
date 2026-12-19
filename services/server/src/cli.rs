@@ -1076,7 +1076,8 @@ pub fn run(args: &Args, extras: Extras) {
     let mut follow = args
         .world
         .as_deref()
-        .and_then(ocw_server::latest::LatestGrid::of);
+        .and_then(ocw_server::latest::LatestGrid::of)
+        .map(|f| f.with_state_dir(ocw_server::latest::LatestGrid::default_state_dir()));
     let course = match (&args.world, &args.route_file) {
         (Some(spec), _) => {
             let (spec, want) = match follow.as_mut() {
