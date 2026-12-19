@@ -186,7 +186,50 @@ impl Plugin for WebGlPlugin {
                     // This frame's new materials are filled before the
                     // render world extracts them.
                     .after(bevy::asset::AssetEventSystems),
-            );
+            )
+            .add_systems(Last, warn_full_clusters);
+    }
+}
+
+/// The light clusters' uniform index list on WebGL 2 (Bevy's
+/// `ViewClusterBindings::MAX_INDICES`): a view whose clusters list more
+/// lights than this loses the rest.
+pub const CLUSTER_INDEX_MAX: usize = 16_384;
+
+/// The warning of a camera whose clusters overflow on WebGL 2 (lights
+/// missing in parts of the picture): its words, `None` while they fit.
+pub fn full_clusters_line(name: &str, indices: usize, clusters: UVec3) -> Option<String> {
+    (indices >= CLUSTER_INDEX_MAX).then(|| {
+        format!(
+            "webgl2: lights dropped – the light clusters of {name} list {indices} lights in {}×{}×{} clusters (at most {CLUSTER_INDEX_MAX} on WebGL 2); fewer clusters (ClusterConfig) keep them",
+            clusters.x, clusters.y, clusters.z
+        )
+    })
+}
+
+/// Bevy warns of full light clusters on every frame ("Clusterable object
+/// index lists are full", a flood in the page's log; the workshop app
+/// filters it out): here once per camera, with the numbers.
+fn warn_full_clusters(
+    gl: Res<OnWebGl>,
+    cams: Query<(Entity, &bevy::light::cluster::Clusters, Option<&Name>)>,
+    mut told: Local<Vec<Entity>>,
+) {
+    if !gl.0 {
+        return;
+    }
+    for (e, c, name) in &cams {
+        if told.contains(&e) {
+            continue;
+        }
+        let name = name.map_or_else(|| format!("camera {e}"), |n| n.to_string());
+        if let Some(line) = c
+            .last_frame_total_cluster_index_count
+            .and_then(|n| full_clusters_line(&name, n, c.dimensions))
+        {
+            warn!("{line}");
+            told.push(e);
+        }
     }
 }
 
@@ -269,6 +312,19 @@ mod tests {
         assert_eq!(a, Some(fallback.clone()));
         assert_eq!(b, Some(own));
         assert!(!fill_slots([&mut a, &mut b], &fallback));
+    }
+
+    /// Full light clusters on WebGL 2 are told once, with the numbers;
+    /// lists that fit say nothing.
+    #[test]
+    fn full_clusters_are_named_with_their_numbers() {
+        assert_eq!(
+            full_clusters_line("the workshop", 900, UVec3::new(16, 9, 24)),
+            None
+        );
+        let line = full_clusters_line("the workshop", 16_384, UVec3::new(16, 9, 24)).unwrap();
+        assert!(line.contains("16384 lights in 16×9×24 clusters"), "{line}");
+        assert!(line.starts_with("webgl2: lights dropped"));
     }
 
     /// The ranges without fading switch in the middle of each margin; an

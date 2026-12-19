@@ -968,33 +968,9 @@ pub fn near_reach(config: &SessionConfig, memory: memory::MemoryMode) -> Option<
         .unwrap_or(memory.near_reach_m())
 }
 
-/// The window's size at the start: the page's (CSS pixels), never more
-/// than Bevy's default; natively Bevy's default.
-pub fn initial_resolution() -> bevy::window::WindowResolution {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let size = web_sys::window().map(|w| {
-            let n = |v: Result<wasm_bindgen::JsValue, _>| {
-                v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
-            };
-            (n(w.inner_width()), n(w.inner_height()))
-        });
-        if let Some((w, h)) = size {
-            let (w, h) = start_size(w, h);
-            return bevy::window::WindowResolution::new(w, h);
-        }
-    }
-    bevy::window::WindowResolution::default()
-}
-
-/// [`initial_resolution`]'s numbers: the page's size in whole pixels, at
-/// most 1280 each way (a page without a size: Bevy's default 1280 × 720).
-pub fn start_size(w: f64, h: f64) -> (u32, u32) {
-    if !(w >= 1.0 && h >= 1.0) {
-        return (1280, 720);
-    }
-    (w.min(1280.0) as u32, h.min(1280.0) as u32)
-}
+// The window's size at the start (the page's, within Bevy's default) –
+// shared with the workshop app.
+pub use ocw_ui::browser::page::{initial_resolution, start_size};
 
 /// Whether the renderer's error was already reported to the page (the
 /// handler runs every frame while rendering is stopped).
@@ -1233,16 +1209,7 @@ pub fn gpu_api() -> ocw_client::quality::GpuApi {
 /// The page's facts about the device (`window.ocwDeviceInfo`, set by
 /// index.html); natively nothing known.
 pub fn device_info() -> ocw_client::quality::DeviceInfo {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let text = web_sys::window()
-            .and_then(|w| js_sys::Reflect::get(&w, &"ocwDeviceInfo".into()).ok())
-            .and_then(|v| v.as_string())
-            .unwrap_or_default();
-        ocw_client::quality::DeviceInfo::from_json(&text)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    ocw_client::quality::DeviceInfo::default()
+    ocw_ui::browser::page::device_info()
 }
 
 /// Console lines from the page (`window.ocw.console("teleport 3")`, the

@@ -9,6 +9,8 @@
 pub mod account;
 // The imported GPX routes (spec 2.7, stage 3).
 pub mod gpx_routes;
+// The page's first window size and device facts (both apps).
+pub mod page;
 pub mod refresh_lock;
 pub mod return_url;
 pub mod storage;

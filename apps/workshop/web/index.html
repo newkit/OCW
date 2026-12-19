@@ -7,10 +7,13 @@
   (window.ocwConfig: `signin`, the accounts server; an empty value: none),
   the account page's sign-in code (#signin=CODE) kept in this tab for the
   app. Page options: open=workshop | mirror (the dressing room), auth=URL
-  (another accounts server; auth=off: none).
+  (another accounts server; auth=off: none), pixel-ratio=N (0.5 – 4; a
+  phone in WebKit draws at 1.5 by default: the phone's memory).
 
   window.ocw.console(line) runs a console line, window.ocw.state() returns
-  the app's state as JSON (the browser test, scripts/test-workshop-web.py).
+  the app's state as JSON (the browser test, scripts/test-workshop-web.py);
+  window.ocw.wasmMemory(), gpuAllocated() and gpuTextures() the memory
+  (scripts/diag-workshop-memory.py, the phone budget).
 -->
 <html lang="en">
 <head>
@@ -62,8 +65,31 @@
       try { return !!document.createElement("canvas").getContext("webgl2"); } catch (e) { return false; }
     };
     const storage = (() => { try { return window.localStorage; } catch (e) { return null; } })();
+    const query = new URLSearchParams(location.search);
+    const gpuFacts = ocwGpuChoice.facts(navigator, window);
+    // What the quality preset's `auto` and the phone's memory decide by
+    // (the browser app's; read by the app as JSON), with the device's own
+    // pixel ratio.
+    window.ocwDeviceInfo = JSON.stringify(ocwGpuChoice.deviceInfo(navigator, window));
+    // A phone in WebKit draws at a smaller pixel ratio (ocw-gpu.js
+    // pixelRatioCap, as the browser app: WebKit sizes the canvas at the
+    // full device pixel ratio – 1290 × 2796 on an iPhone – and every
+    // render target with it; `?pixel-ratio=N` chooses).
+    {
+      const hasDeviceBox = typeof ResizeObserverEntry !== "undefined"
+        && "devicePixelContentBoxSize" in ResizeObserverEntry.prototype;
+      const real = window.devicePixelRatio || 1;
+      const cap = ocwGpuChoice.pixelRatioCap(gpuFacts, query, real, hasDeviceBox);
+      window.ocwPixelRatio = {device: real, used: cap || real};
+      if (cap) {
+        try {
+          Object.defineProperty(window, "devicePixelRatio", {get: () => cap, configurable: true});
+          console.log(`ocw-workshop: drawing at pixel ratio ${cap} (the device's: ${real})`);
+        } catch (e) { console.warn("ocw-workshop: the pixel ratio stays: " + e); }
+      }
+    }
     const gpu = await ocwGpuChoice.choose({
-      query: new URLSearchParams(location.search), facts: ocwGpuChoice.facts(navigator, window),
+      query, facts: gpuFacts,
       gpu: navigator.gpu, webgl2: hasWebgl2, storage,
     });
     window.ocwGpu = gpu;

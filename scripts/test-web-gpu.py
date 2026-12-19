@@ -237,6 +237,18 @@ LOGIC = r"""
         && G.pixelRatioCap(F.iphone, qs(""), 1, false) === null, "");
   check("pixel ratio: ?pixel-ratio= chooses (0.5 – 4)", G.pixelRatioCap(F.chrome, qs("pixel-ratio=1.25"), 2, true) === 1.25
         && G.pixelRatioCap(F.iphone, qs("pixel-ratio=9"), 3, false) === 1.5, "");
+  // Both browser apps' window.ocwDeviceInfo (the workshop app's phone
+  // memory, 4Q): an iPhone with its own pixel ratio, a desktop as nothing
+  // special.
+  const di = G.deviceInfo({userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15",
+    platform: "iPhone", maxTouchPoints: 5, hardwareConcurrency: 6},
+    {devicePixelRatio: 3, screen: {width: 430, height: 932}, matchMedia: () => ({matches: true})});
+  check("device info: an iPhone is mobile, touch-first, at its own pixel ratio", di.mobile && di.coarse_pointer
+        && di.max_touch_points === 5 && di.pixel_ratio === 3 && di.screen_px[0] === 1290 && di.platform === "iPhone"
+        && !di.ipad_as_mac, JSON.stringify(di));
+  const dd = G.deviceInfo({userAgent: "Mozilla/5.0 (X11; Linux x86_64) Chrome/131", platform: "Linux x86_64"}, {});
+  check("device info: a desktop (and a window without screen or matchMedia) is nothing special",
+        !dd.mobile && !dd.coarse_pointer && dd.max_touch_points === 0 && dd.pixel_ratio === 1, JSON.stringify(dd));
   let sp = G.startPage(F.chrome, null, true);
   check("start page, desktop Chrome: unticked; ticked adds gpu=webgl2&quality=low",
         !sp.ticked && sp.query(true) === "&gpu=webgl2&quality=low" && sp.query(false) === "", JSON.stringify(sp));
