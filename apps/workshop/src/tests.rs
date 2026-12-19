@@ -701,3 +701,69 @@ fn the_decoration_is_small_on_phones_and_follows_the_window() {
     assert!(!ocw_ui::workshop::decor_small(false, None));
     assert!(ocw_ui::workshop::decor_small(true, None));
 }
+
+/// Regression (the user's iPhone, 2026-12-19: dark blocks with straight,
+/// jumping edges flickered over the floor below and right of the stand):
+/// on iOS WebKit with the WebGL 2 build the page draws no shadow maps, as
+/// the browser app (10G) – `noshadow=0` turns them on there, `noshadow=1`
+/// off anywhere; Android, desktops and iOS on WebGPU keep them.
+#[test]
+fn ios_webkit_on_webgl2_draws_the_workshop_without_shadow_maps() {
+    use ocw_render::switches::ShadowsOffWhy;
+    let android = DeviceInfo {
+        mobile: true,
+        coarse_pointer: true,
+        ..DeviceInfo::default()
+    };
+    assert!(iphone().ios);
+    assert_eq!(
+        shadows_off(&iphone(), GpuApi::WebGl2, None),
+        Some(ShadowsOffWhy::IosWebKit)
+    );
+    assert_eq!(shadows_off(&iphone(), GpuApi::WebGl2, Some(false)), None);
+    assert_eq!(shadows_off(&iphone(), GpuApi::WebGpu, None), None);
+    assert_eq!(shadows_off(&android, GpuApi::WebGl2, None), None);
+    assert_eq!(
+        shadows_off(&DeviceInfo::default(), GpuApi::WebGpu, None),
+        None
+    );
+    assert_eq!(
+        shadows_off(&DeviceInfo::default(), GpuApi::WebGpu, Some(true)),
+        Some(ShadowsOffWhy::Switch)
+    );
+    // The page's query.
+    assert_eq!(parse_query("noshadow=0").0.noshadow, Some(false));
+    assert_eq!(
+        parse_query("?open=mirror&noshadow=1").0.noshadow,
+        Some(true)
+    );
+    assert_eq!(parse_query("").0.noshadow, None);
+    assert_eq!(parse_query("noshadow=yes").1.len(), 1);
+}
+
+/// … and through the app's glue: the room's stand spot, spawned with its
+/// shadow when the scene opens, draws without it from its first frame on
+/// an iPhone's page (WebGL 2), and keeps it elsewhere.
+#[test]
+fn the_stand_spot_casts_no_shadow_on_an_iphones_webgl2_page() {
+    for (api, casts) in [(GpuApi::WebGl2, false), (GpuApi::WebGpu, true)] {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        add_render_switches(&mut app, shadows_off(&iphone(), api, None));
+        app.update();
+        // As `ocw_render::workshop` spawns it when the scene opens.
+        let spot = app
+            .world_mut()
+            .spawn(bevy::light::SpotLight {
+                shadow_maps_enabled: true,
+                ..default()
+            })
+            .id();
+        app.update();
+        let s = app.world().get::<bevy::light::SpotLight>(spot).unwrap();
+        assert_eq!(s.shadow_maps_enabled, casts, "{api:?}");
+        app.update();
+        let s = app.world().get::<bevy::light::SpotLight>(spot).unwrap();
+        assert_eq!(s.shadow_maps_enabled, casts, "{api:?}: stays");
+    }
+}
