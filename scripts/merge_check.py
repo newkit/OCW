@@ -104,7 +104,8 @@ TESTS_B = [
 # Extra steps of `make test-unit` besides `cargo test --workspace`.
 # The script tests of `make test-unit` run in every check (they are in no
 # crate, so no fingerprint skips them).
-EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py")]
+EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py"),
+           ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 
 # A tree that differs from a checked one only here needs only the spec lint:

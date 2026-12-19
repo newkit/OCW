@@ -156,6 +156,29 @@ The user must stay logged in on the desktop (the screen may be locked) with
 Meta Quest Link running; the VR session shows once the headset is awake. More:
 README, *Kiosks and deploys*.
 
+### macOS kiosk (the Mac)
+
+`scripts/deploy-test.sh macos` (any machine with `os = "macos"`;
+`scripts/deploy-test-macos.sh`) builds `Open Cycling World.app` there with
+`scripts/build-macos-app.sh` (with voice when `scripts/find-clang.sh` finds a
+working C++ compiler, else without it – the output says which) and installs
+it into the build account's `~/ocw-kiosk` (`builds/<id>/`, the links
+`current` and `previous`: a new build is switched to only after its
+`--version` run and signature check pass; `ocw-kiosk-macos.sh rollback`
+goes back). The kiosk runs in the build account (user, 2026-12-19): over
+SSH in that account, `~/ocw-kiosk/ocw-kiosk-macos.sh install` writes the
+LaunchAgent `~/Library/LaunchAgents/it.newk.ocw.kiosk.plist` (KeepAlive, the
+Aqua session) and loads it; `stop` (stays stopped across logins), `start`,
+`status`, `uninstall`, `dry-run`. It runs only while that account has a
+desktop session on the Mac (log it in once – fast user switching, or
+automatic login for that account). The app starts fullscreen in show mode,
+joins the public server (`--join public`, `OCW_KIOSK_JOIN`), is muted
+(`OCW_KIOSK_AUDIO=on` turns the sound on) and keeps its own OCW folder
+(`~/ocw-kiosk/home`); settings in `~/ocw-kiosk/kiosk.env` (from
+`scripts/kiosk-macos.env`) and `kiosk-local.env` (kept, wins); logs in
+`~/ocw-kiosk/logs`. `make test-kiosk-macos` tests the plist, the swap and the
+command line.
+
 ## Per-OS prerequisites on the machines
 
 - **Linux:** run `make deps-linux` in a checkout (detects Debian/Ubuntu, Fedora or Arch; packages via
