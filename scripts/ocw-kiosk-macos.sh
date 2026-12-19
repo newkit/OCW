@@ -35,7 +35,10 @@
 # app) and restarts it when a new build is deployed (the `current` link
 # changes), when it exits or crashes (30 s pause after three quick exits) and
 # when the join is given up (`Disconnected: …` / `join failed: …` in its log;
-# 5 s, doubling up to 5 min). Sound is off unless OCW_KIOSK_AUDIO=on.
+# 5 s, doubling up to 5 min). Sound is off unless OCW_KIOSK_AUDIO=on. While
+# the app runs, `caffeinate -di` keeps the display and the Mac awake
+# (OCW_KIOSK_AWAKE=0: not). A locked screen still holds the app's frames
+# back: the account's session must be unlocked at the Mac.
 set -o pipefail
 
 label=it.newk.ocw.kiosk
@@ -305,6 +308,11 @@ run() {
     [ -n "$offset" ] || offset=0
     "${CMD[@]}" >>"$applog" 2>&1 &
     child=$!
+    # Keep the display and the Mac awake while the app runs (the Mac's
+    # energy settings would let it sleep after a minute without input).
+    if [ "${OCW_KIOSK_AWAKE:-1}" = 1 ] && command -v caffeinate >/dev/null 2>&1; then
+      caffeinate -di -w "$child" &
+    fi
     while kill -0 "$child" 2>/dev/null; do
       sleep "$poll"
       if [ "$(build_sig)" != "$sig" ]; then
@@ -362,6 +370,7 @@ dry_run() {
   echo "build: $(cat "$dir/VERSION" 2>/dev/null || echo none) ($(readlink "$dir/current" 2>/dev/null || echo 'no current build'))"
   echo "app command:"
   printf ' %q' "${CMD[@]}"; echo
+  if [ "${OCW_KIOSK_AWAKE:-1}" = 1 ]; then echo "keeps the Mac awake while the app runs: caffeinate -di -w APP_PID"; else echo "lets the Mac sleep (OCW_KIOSK_AWAKE=0)"; fi
   echo "arguments file ($dir/ocw-desktop.args):"
   grep -v '^#' "$dir/ocw-desktop.args" 2>/dev/null | sed 's/^/  /'
   return 0
@@ -374,7 +383,7 @@ status() {
   if [ -f "$plist_file" ]; then echo "LaunchAgent: installed ($plist_file)"; else echo "LaunchAgent: not installed"; fi
   if has_gui_session; then
     echo "desktop session of this account: yes"
-    launchctl print "$(domain)/$label" 2>/dev/null | grep -E '^[[:space:]]*(state|pid|last exit code) =' | sed 's/^[[:space:]]*/  /' ||
+    grep -E '^[[:space:]]*(state|pid|last exit code) =' <<<"$(launchctl print "$(domain)/$label" 2>/dev/null)" | head -n 3 | sed 's/^[[:space:]]*/  /' ||
       echo "  the kiosk is not loaded"
     grep -qE "\"$label\" => (true|disabled)" <<<"$(launchctl print-disabled "$(domain)" 2>/dev/null)" && echo "  (stopped: ocw-kiosk-macos.sh start)"
   else

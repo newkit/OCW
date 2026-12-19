@@ -173,7 +173,9 @@ Aqua session) and loads it; `stop` (stays stopped across logins), `start`,
 desktop session on the Mac (log it in once – fast user switching, or
 automatic login for that account). The app starts fullscreen in show mode,
 joins the public server (`--join public`, `OCW_KIOSK_JOIN`), is muted
-(`OCW_KIOSK_AUDIO=on` turns the sound on) and keeps its own OCW folder
+(`OCW_KIOSK_AUDIO=on` turns the sound on), keeps the Mac awake while it
+runs (`caffeinate -di`; `OCW_KIOSK_AWAKE=0` not; a locked screen still holds
+the app's frames back – unlock that session at the Mac) and keeps its own OCW folder
 (`~/ocw-kiosk/home`); settings in `~/ocw-kiosk/kiosk.env` (from
 `scripts/kiosk-macos.env`) and `kiosk-local.env` (kept, wins); logs in
 `~/ocw-kiosk/logs`. `make test-kiosk-macos` tests the plist, the swap and the

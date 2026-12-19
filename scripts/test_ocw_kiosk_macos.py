@@ -120,10 +120,13 @@ class KioskMacos(unittest.TestCase):
         self.assertIn("--fullscreen", cmd)
         self.assertIn("--join public", cmd)
         self.assertIn("OCW_ARGS_FILE=", cmd)
+        self.assertIn("caffeinate -di", out)
         # kiosk-local.env wins over kiosk.env: sound on, ride alone.
         with open(os.path.join(self.dir, "kiosk-local.env"), "w") as f:
-            f.write("OCW_KIOSK_AUDIO=on\nOCW_KIOSK_JOIN=\n")
-        cmd = next(l for l in self.kiosk("dry-run").stdout.splitlines() if "OCW_HOME" in l)
+            f.write("OCW_KIOSK_AUDIO=on\nOCW_KIOSK_JOIN=\nOCW_KIOSK_AWAKE=0\n")
+        out = self.kiosk("dry-run").stdout
+        self.assertIn("OCW_KIOSK_AWAKE=0", out)
+        cmd = next(l for l in out.splitlines() if "OCW_HOME" in l)
         self.assertNotIn("OCW_AUDIO", cmd)
         self.assertNotIn("--join", cmd)
         # A deploy keeps kiosk-local.env.
