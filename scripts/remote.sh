@@ -1221,7 +1221,7 @@ case "$action" in
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "
     # The whole remote script runs under the build priority (prio_wrap).
-    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${incr_sh}${shim_sh}${tim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && ${prof_start_sh}( { $*
+    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${incr_sh}${tim_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && ${prof_start_sh}( { $*
 } 9>&- )${prof_end_sh}"
     logged with_sync "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
     sync_s=$(cat "$snap_dir/sync_s" 2>/dev/null || true)
