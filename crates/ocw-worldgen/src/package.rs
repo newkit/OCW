@@ -14,14 +14,14 @@ use crate::profile::sample_along;
 pub const SHOULDER_M: f64 = 4.0;
 /// Blend from road level into the natural terrain, in metres.
 pub const BLEND_M: f64 = 60.0;
-/// Terrain lies this far below the road surface in the corridor. The tile
-/// grid interpolates across roads (it was chosen for the former 10 m
-/// grid), so it is larger than for the 5 m test-route grid; the client's
-/// road edge faces cover the step. A trial build may set another
+/// Terrain lies this far below the road surface in the corridor (0.1 m,
+/// decided 2026-12-18, spec 4.3 Q3 (b)). On the 5 m ground grid the
+/// triangles follow a road closely, so a small step is enough; it was 0.3 m
+/// for the former 10 m grid, whose triangles interpolate across roads. The
+/// client's road edge faces cover the step. A trial build may set another
 /// ([`GraphTerrain::with_clearance`], `world-builder`'s
-/// `OCW_ROAD_CLEARANCE_M`; spec 4.3 *Resolution decision*: measured at
-/// 0.3, 0.1 and 0.05 m on the 5 m grid, the value is the user's).
-pub const ROAD_CLEARANCE_M: f64 = 0.3;
+/// `OCW_ROAD_CLEARANCE_M`; measured at 0.3, 0.1 and 0.05 m on the 5 m grid).
+pub const ROAD_CLEARANCE_M: f64 = 0.1;
 /// A path's flat strip beside its tread (m): paths, footways, bridleways
 /// and hiking paths (spec 4.3, decision 2026-12-17) conform only their
 /// narrow tread, so the slope they cross stays as it is.
