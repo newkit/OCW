@@ -2870,7 +2870,7 @@ mod tests {
             .unwrap();
             std::fs::write(grid.join(root::LATEST_FILE), format!("{v}\n")).unwrap();
         };
-        publish("fictional-1", false);
+        publish("fictional-20261201", false);
         let latest = format!("{}", grid.join(root::LATEST_FILE).display());
         let args = Args::try_parse_from([
             "ocw-server",
@@ -2924,28 +2924,43 @@ mod tests {
         };
         // Room A on version 1 (by `latest` named; the server's own world).
         open(&latest, "room-a", &mut rooms, &mut follow);
-        assert_eq!(version(&rooms, "room-a"), ("fictional-1".into(), None));
-        // `latest` moves on: room B (`latest` with its zone) opens on
-        // version 2, room A keeps version 1.
-        publish("fictional-2", false);
-        open(&format!("{latest}#32N"), "room-b", &mut rooms, &mut follow);
-        assert_eq!(version(&rooms, "room-b"), ("fictional-2".into(), None));
         assert_eq!(
             version(&rooms, "room-a"),
-            ("fictional-1".into(), Some("fictional-2".into()))
+            ("fictional-20261201".into(), None)
+        );
+        // `latest` moves on: room B (`latest` with its zone) opens on
+        // version 2, room A keeps version 1.
+        publish("fictional-20261202", false);
+        open(&format!("{latest}#32N"), "room-b", &mut rooms, &mut follow);
+        assert_eq!(
+            version(&rooms, "room-b"),
+            ("fictional-20261202".into(), None)
+        );
+        assert_eq!(
+            version(&rooms, "room-a"),
+            (
+                "fictional-20261201".into(),
+                Some("fictional-20261202".into())
+            )
         );
         // A version whose root's signature fails: ignored, room C opens on
         // the last good version.
-        publish("fictional-3", true);
+        publish("fictional-20261203", true);
         open(&latest, "room-c", &mut rooms, &mut follow);
-        assert_eq!(version(&rooms, "room-c"), ("fictional-2".into(), None));
-        assert_eq!(follow.newest().unwrap().version, "fictional-2");
+        assert_eq!(
+            version(&rooms, "room-c"),
+            ("fictional-20261202".into(), None)
+        );
+        assert_eq!(follow.newest().unwrap().version, "fictional-20261202");
         // A newest version without the zone: ignored too, room D opens on
         // the last good version and nothing fails.
-        publish_far("fictional-4");
+        publish_far("fictional-20261204");
         open(&format!("{latest}#32N"), "room-d", &mut rooms, &mut follow);
-        assert_eq!(version(&rooms, "room-d"), ("fictional-2".into(), None));
-        assert_eq!(follow.newest().unwrap().version, "fictional-2");
+        assert_eq!(
+            version(&rooms, "room-d"),
+            ("fictional-20261202".into(), None)
+        );
+        assert_eq!(follow.newest().unwrap().version, "fictional-20261202");
         // Started when `latest` names it: the newest version with the zone
         // is chosen, not the zone-less one.
         let mut fresh = LatestGrid::of(&latest).unwrap();
@@ -2953,7 +2968,7 @@ mod tests {
         let r = fresh
             .resolve(Some(&format!("{latest}#32N")), &o.trust, o.now_unix_s)
             .unwrap();
-        assert_eq!(r.known.version, "fictional-2", "{}", r.spec);
+        assert_eq!(r.known.version, "fictional-20261202", "{}", r.spec);
         // No version has the zone: a clear error.
         let mut none = LatestGrid::of(&latest).unwrap();
         let e = none
@@ -2970,19 +2985,19 @@ mod tests {
                 .find(|r| r.id == id)
                 .and_then(|r| r.world_grid_version.clone())
         };
-        assert_eq!(in_list("room-a").as_deref(), Some("fictional-1"));
-        assert_eq!(in_list("room-c").as_deref(), Some("fictional-2"));
+        assert_eq!(in_list("room-a").as_deref(), Some("fictional-20261201"));
+        assert_eq!(in_list("room-c").as_deref(), Some("fictional-20261202"));
         let status_a = statuses.iter().find(|s| s.spec.id == "room-a").unwrap();
         assert_eq!(
             status_a.world.as_ref().unwrap().newer_grid_version(),
-            Some("fictional-2")
+            Some("fictional-20261202")
         );
         let identity = ServerIdentity::self_signed().unwrap();
         let net = NetServer::bind("127.0.0.1:0".parse().unwrap(), &identity).unwrap();
         for (id, v) in [
-            ("room-a", "fictional-1"),
-            ("room-b", "fictional-2"),
-            ("room-c", "fictional-2"),
+            ("room-a", "fictional-20261201"),
+            ("room-b", "fictional-20261202"),
+            ("room-c", "fictional-20261202"),
         ] {
             let r = rooms.iter().find(|r| r.spec.id == id).unwrap();
             let info = join_info(&args, &net, &r.world, Some(id));

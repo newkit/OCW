@@ -299,7 +299,9 @@ impl LatestGrid {
         {
             return Ok(k);
         }
-        let zone_text = zone.map(|z| format!(" with the zone {z}")).unwrap_or_default();
+        let zone_text = zone
+            .map(|z| format!(" with the zone {z}"))
+            .unwrap_or_default();
         if unusable == "?" {
             return Err(format!(
                 "no remembered good version{zone_text} (latest is unreadable)"
@@ -313,7 +315,9 @@ impl LatestGrid {
                 continue;
             }
             if let Some((t, k)) = check(&version)
-                && best.as_ref().is_none_or(|(bt, b)| (t, &k.version) > (*bt, &b.version))
+                && best
+                    .as_ref()
+                    .is_none_or(|(bt, b)| (t, &k.version) > (*bt, &b.version))
             {
                 best = Some((t, k));
             }
@@ -442,7 +446,10 @@ mod tests {
         let mut f = LatestGrid::of(&spec).unwrap();
         let a = f.resolve(None, &trust, now()).unwrap();
         assert_eq!(a.known.version, "bf-20261201");
-        assert_eq!(a.spec, format!("{}/bf-20261201/root.json#32N", grid.display()));
+        assert_eq!(
+            a.spec,
+            format!("{}/bf-20261201/root.json#32N", grid.display())
+        );
         // Live: a newer good one is taken, a later zone-less one ignored.
         publish(&grid, "bf-20261202", &k, false);
         assert_eq!(
@@ -494,7 +501,10 @@ mod tests {
         assert!(!f.follows(&format!("{}/w-20261201/root.json", grid.display())));
         let a = f.resolve(None, &trust, now()).unwrap();
         assert_eq!(a.known.version, "w-20261201");
-        assert_eq!(a.spec, format!("{}/w-20261201/root.json#32n", grid.display()));
+        assert_eq!(
+            a.spec,
+            format!("{}/w-20261201/root.json#32n", grid.display())
+        );
         publish(&grid, "w-20261202", &k, false);
         let b = f.resolve(None, &trust, now()).unwrap();
         assert_eq!(b.known.version, "w-20261202");
@@ -557,7 +567,10 @@ mod tests {
         let a = f.resolve(None, &trust, now()).unwrap();
         assert_eq!(a.known.version, "bf-north-20261210");
         assert_eq!(world_key("bf-north-20261219-p00"), "bf-north");
-        assert_eq!(world_key("blackforest-north-2pass"), "blackforest-north-2pass");
+        assert_eq!(
+            world_key("blackforest-north-2pass"),
+            "blackforest-north-2pass"
+        );
     }
 
     /// The remembered version wins, also over a newer one of the same
