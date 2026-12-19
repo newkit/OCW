@@ -10,6 +10,8 @@ spec §3.1.1).
 | `machines.toml` | **no** | Your machines (copy of the template, filled in) |
 | `ssh/` | **no** | Private keys and `known_hosts` for these machines |
 
+**Voice build (LiveKit, clang >= 21; `scripts/find-clang.sh` finds it, `make deps` installs it):** Debian: apt.llvm.org clang (`make deps-llvm-debian`); Fedora: `clang clang-devel lld`; macOS: working Command Line Tools (`make deps-macos` tests `#include <algorithm>`; if broken: `sudo rm -rf /Library/Developer/CommandLineTools` then `xcode-select --install`); Windows: LLVM (`winget install --id LLVM.LLVM -e`, `LIBCLANG_PATH` = its `bin`).
+
 Everything in `config/` except this README and `*.example.*` files is ignored by
 git (see `.gitignore`), so the real configuration and keys cannot be committed by
 accident. Check with:
@@ -153,6 +155,31 @@ supervisor in the desktop session. `status`, `start`, `stop`, `restart`,
 The user must stay logged in on the desktop (the screen may be locked) with
 Meta Quest Link running; the VR session shows once the headset is awake. More:
 README, *Kiosks and deploys*.
+
+### macOS kiosk (the Mac)
+
+`scripts/deploy-test.sh macos` (any machine with `os = "macos"`;
+`scripts/deploy-test-macos.sh`) builds `Open Cycling World.app` there with
+`scripts/build-macos-app.sh` (with voice when `scripts/find-clang.sh` finds a
+working C++ compiler, else without it – the output says which) and installs
+it into the build account's `~/ocw-kiosk` (`builds/<id>/`, the links
+`current` and `previous`: a new build is switched to only after its
+`--version` run and signature check pass; `ocw-kiosk-macos.sh rollback`
+goes back). The kiosk runs in the build account (user, 2026-12-19): over
+SSH in that account, `~/ocw-kiosk/ocw-kiosk-macos.sh install` writes the
+LaunchAgent `~/Library/LaunchAgents/it.newk.ocw.kiosk.plist` (KeepAlive, the
+Aqua session) and loads it; `stop` (stays stopped across logins), `start`,
+`status`, `uninstall`, `dry-run`. It runs only while that account has a
+desktop session on the Mac (log it in once – fast user switching, or
+automatic login for that account). The app starts fullscreen in show mode,
+joins the public server (`--join public`, `OCW_KIOSK_JOIN`), is muted
+(`OCW_KIOSK_AUDIO=on` turns the sound on), keeps the Mac awake while it
+runs (`caffeinate -di`; `OCW_KIOSK_AWAKE=0` not; a locked screen still holds
+the app's frames back – unlock that session at the Mac) and keeps its own OCW folder
+(`~/ocw-kiosk/home`); settings in `~/ocw-kiosk/kiosk.env` (from
+`scripts/kiosk-macos.env`) and `kiosk-local.env` (kept, wins); logs in
+`~/ocw-kiosk/logs`. `make test-kiosk-macos` tests the plist, the swap and the
+command line.
 
 ## Per-OS prerequisites on the machines
 

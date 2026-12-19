@@ -641,6 +641,30 @@ impl ShadowMapCap {
     }
 }
 
+/// What a phone's memory guard takes away from every preset (the browser
+/// app's `memory::MemoryGuard`, spec 14 Phase 10 B7 *The memory guard*):
+/// the far plants (their meshes go, as at the headsets' level,
+/// [`draws_no_far_plants`]) and the ground detail. The default cuts
+/// nothing.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MemoryCut {
+    pub no_far_plants: bool,
+    pub no_ground_detail: bool,
+}
+
+impl MemoryCut {
+    /// `preset` with the cuts.
+    pub fn apply(&self, mut preset: QualityPreset) -> QualityPreset {
+        if self.no_far_plants {
+            preset.tree_view_m = Some(0.0);
+        }
+        if self.no_ground_detail {
+            preset.ground_detail = 0.0;
+        }
+        preset
+    }
+}
+
 /// A house mesh of a tile with its level of detail (0 near, 1 mid, 2
 /// far; `houses::lod_ranges`).
 #[derive(Component, Debug, Clone, Copy)]

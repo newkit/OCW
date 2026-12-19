@@ -425,11 +425,16 @@ mod tests {
         assert_eq!(searched[0], PathBuf::from(USER_FLATPAK));
         assert!(searched.contains(&PathBuf::from(SYSTEM_FLATPAK)));
         assert!(searched.contains(&PathBuf::from(DISTRO_WIVRN)));
-        let msg = e.to_string();
+        // Windows joins the fake Linux paths with `\`: compare with `/`.
+        let msg = e.to_string().replace('\\', "/");
         assert!(msg.contains("make deps-vr-wivrn"), "{msg}");
         assert!(msg.contains(USER_FLATPAK), "{msg}");
         assert!(msg.contains(DISTRO_WIVRN), "{msg}");
-        let msg = Fake::linux().resolve("monado").unwrap_err().to_string();
+        let msg = Fake::linux()
+            .resolve("monado")
+            .unwrap_err()
+            .to_string()
+            .replace('\\', "/");
         assert!(msg.contains("Monado is not installed"), "{msg}");
         assert!(
             msg.contains("/usr/share/openxr/1/openxr_monado.json"),

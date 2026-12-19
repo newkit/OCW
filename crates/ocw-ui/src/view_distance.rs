@@ -238,6 +238,15 @@ pub fn upper_limit(world: &World) -> Option<f64> {
 /// The preset with the render distance that runs, for the renderer
 /// (`ocw_ui::quality::set_quality` uses it too).
 pub fn adjusted(world: &World, base: QualityPreset) -> QualityPreset {
+    // A phone's memory guard's cuts (the browser), whatever the distance.
+    let cut = world
+        .get_resource::<ocw_render::quality::MemoryCut>()
+        .copied()
+        .unwrap_or_default();
+    cut.apply(at_distance(world, base))
+}
+
+fn at_distance(world: &World, base: QualityPreset) -> QualityPreset {
     match world.get_resource::<ViewDistanceState>() {
         Some(s) => {
             let ceiling = s.setting.ceiling(base.view_m);
