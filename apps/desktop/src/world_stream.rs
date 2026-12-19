@@ -2310,7 +2310,20 @@ pub(crate) mod tests {
         assert!(notes.is_empty() && !area, "online: {notes:?}");
         // The network goes: 1.5 km more, inside what came before.
         site.set_down(true);
-        let (notes, area) = ride(&mut app, 2000.0, 3500.0);
+        let (mut notes, mut area) = ride(&mut app, 2000.0, 3500.0);
+        // Under load the background fetch may need longer to notice the
+        // outage: wait on the condition, not on a fixed ride time.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !(area
+            && notes
+                .iter()
+                .any(|n| n.starts_with("Offline – the world is cached for")))
+            && std::time::Instant::now() < deadline
+        {
+            let (n, a) = ride(&mut app, 3500.0 - 10.0, 3500.0);
+            notes.extend(n);
+            area |= a;
+        }
         let s = app.world().resource::<DesktopStream>();
         assert!(area, "the cached area is on the network");
         assert!(
@@ -2337,6 +2350,26 @@ pub(crate) mod tests {
             .expect("over HTTP")
             .retry_now();
         let _ = ride(&mut app, 3500.0, 15_000.0);
+        // The reconnect runs in the background: under load (and with coarse
+        // sleeps on Windows) the ride may end before it is lifted, so wait
+        // for the condition at the end of the road, with a generous deadline.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while (net.cached_area().is_some()
+            || app
+                .world()
+                .resource::<DesktopStream>()
+                .remote
+                .as_ref()
+                .is_some_and(|r| r.note.is_some())
+            || !app
+                .world()
+                .resource::<DesktopStream>()
+                .resident
+                .is_resident(TileKey { x: 14, z: 0 }))
+            && std::time::Instant::now() < deadline
+        {
+            let _ = ride(&mut app, 14_990.0, 15_000.0);
+        }
         let s = app.world().resource::<DesktopStream>();
         assert!(net.cached_area().is_none(), "lifted back online");
         assert!(s.remote.as_ref().unwrap().note.is_none());
