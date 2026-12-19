@@ -991,7 +991,7 @@ mod tests {
         let shallow = GraphTerrain::new(&g, |_, _| 100.0, 0.5).with_clearance(0.05);
         assert!((shallow.height(500.0, 500.0) - 14.95).abs() < 1e-6);
         // Just beside the tread: still at the path's level.
-        assert!((path.height(500.0, 500.0 + 0.9 + PATH_SHOULDER_M) - 14.7).abs() < 1e-6);
+        assert!((path.height(500.0, 500.0 + 0.9 + PATH_SHOULDER_M) - (15.0 - ROAD_CLEARANCE_M)).abs() < 1e-6);
         // Past the short blend the natural terrain, where the road's
         // blend still pulls it far down.
         let past = 0.9 + PATH_SHOULDER_M + PATH_BLEND_M + 0.5;
