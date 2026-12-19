@@ -22,6 +22,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::{Aabb, MeshAabb};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -41,12 +42,14 @@ pub struct RidersPlugin;
 
 impl Plugin for RidersPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RiderEntities>().add_systems(
-            PostUpdate,
-            (sync_riders, ghost_casts_no_shadow, animate, lod_shadows)
-                .chain()
-                .before(TransformSystems::Propagate),
-        );
+        app.init_resource::<RiderEntities>()
+            .init_resource::<RiderBudget>()
+            .add_systems(
+                PostUpdate,
+                (sync_riders, ghost_casts_no_shadow, animate, lod_shadows)
+                    .chain()
+                    .before(TransformSystems::Propagate),
+            );
     }
 }
 
@@ -706,13 +709,148 @@ pub fn riders_drawn(view: &RideView, cap: Option<usize>) -> Option<Vec<RiderId>>
     Some(others.into_iter().take(cap).map(|(_, id)| id).collect())
 }
 
+/// How an avatar is built (spec 14 Phase 10, 10G *Other riders' memory*).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AvatarTier {
+    /// The full models, near and far; `signs`: with the status signs.
+    Full { signs: bool },
+    /// Only the bike's shared far model ([`spawn_cheap`]).
+    Cheap,
+}
+
+/// How many other riders get what (spec 14 Phase 10, 10G *Other riders'
+/// memory*: an iPhone that joined a ride of 45 bots died within a second,
+/// every rider built in one frame). The own rider and the ghost always
+/// get the full model with signs and are built at once.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct RiderBudget {
+    /// The other riders built with their full models at most, the nearest
+    /// first (`None`: all within [`Self::full_m`]); the others are cheap
+    /// ([`AvatarTier::Cheap`]).
+    pub full: Option<usize>,
+    /// … and only within this distance of the camera (m; farther the far
+    /// model shows anyway, from [`LOD_DISTANCE_M`] on). Desktops: no
+    /// limit (all full, as before).
+    pub full_m: f32,
+    /// The status signs (headphones, headset, phone; spec 2.6) on the
+    /// nearest this many full riders (`None`: on all).
+    pub signs: Option<usize>,
+    /// Avatars built in one frame at most, the nearest first (the own
+    /// rider, the ghost and a remount after a fall are not counted).
+    pub per_frame: usize,
+    /// Riders farther than this from the camera are not built at all
+    /// (m; `None`: all are).
+    pub drop_m: Option<f32>,
+}
+
+impl Default for RiderBudget {
+    fn default() -> Self {
+        Self {
+            full: None,
+            full_m: f32::INFINITY,
+            signs: None,
+            per_frame: 4,
+            drop_m: None,
+        }
+    }
+}
+
+impl RiderBudget {
+    /// Phones (the browser's `memory` modes but `normal`, the memory
+    /// guard): the 6 nearest in full, the 3 nearest with signs, 2 built a
+    /// frame, none beyond 1.5 km.
+    pub const LOW: Self = Self {
+        full: Some(6),
+        full_m: 80.0,
+        signs: Some(3),
+        per_frame: 2,
+        drop_m: Some(1500.0),
+    };
+}
+
+/// Ranks a rider keeps its tier beyond the budget's edge, and the share of
+/// the distances it keeps it beyond them (no rebuilds back and forth at
+/// the edge).
+const RANK_MARGIN: usize = 3;
+const RANGE_MARGIN: f32 = 1.25;
+
+/// The tier rider at `rank` (0: the nearest other) at `distance` m gets
+/// (`None`: not built), given what it has now (`current`) – with the
+/// margins for a tier it already has. `crashed` riders are full within
+/// the range whatever their rank (the ragdoll needs the full model).
+pub fn rider_tier(
+    budget: &RiderBudget,
+    rank: usize,
+    distance: Option<f32>,
+    current: Option<AvatarTier>,
+    crashed: bool,
+) -> Option<AvatarTier> {
+    let has = |full: bool| match current {
+        Some(AvatarTier::Full { .. }) => full,
+        Some(AvatarTier::Cheap) => !full,
+        None => false,
+    };
+    let within =
+        |m: f32, kept: bool| distance.is_none_or(|d| d <= if kept { m * RANGE_MARGIN } else { m });
+    if let Some(drop) = budget.drop_m
+        && !within(drop, current.is_some())
+    {
+        return None;
+    }
+    let ranked = |n: Option<usize>, kept: bool| {
+        n.is_none_or(|n| rank < if kept { n + RANK_MARGIN } else { n })
+    };
+    let full = within(budget.full_m, has(true)) && (crashed || ranked(budget.full, has(true)));
+    if !full {
+        return Some(AvatarTier::Cheap);
+    }
+    let had_signs = current == Some(AvatarTier::Full { signs: true });
+    Some(AvatarTier::Full {
+        signs: ranked(budget.signs, had_signs),
+    })
+}
+
+/// An avatar keeps its tier at least this long after it was built (s):
+/// in a bunch the ranks change all the time, and every change would
+/// rebuild an avatar (the browser's frame rate fell from 17 to 5 fps).
+pub const TIER_HOLD_S: f64 = 3.0;
+
+/// When an avatar was built (s of app time).
+#[derive(Component, Debug, Clone, Copy)]
+struct BuiltAt(f64);
+
+/// An avatar to build this frame.
+struct Wanted {
+    id: RiderId,
+    is_local: bool,
+    look: AvatarLook,
+    tier: AvatarTier,
+    transform: Transform,
+    ragdoll: bool,
+    /// Built before the others, not counted ([`RiderBudget::per_frame`]).
+    first: bool,
+    distance: f32,
+}
+
+/// What [`sync_riders`] reads and writes of a built avatar.
+type AvatarParts = (
+    &'static mut Transform,
+    &'static AvatarLook,
+    &'static AvatarTier,
+    &'static mut Visibility,
+    Option<&'static BuiltAt>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn sync_riders(
     mut commands: Commands,
     view: Res<RideView>,
     quality: Option<Res<crate::quality::RenderQuality>>,
+    budget: Option<Res<RiderBudget>>,
+    cameras: Query<&GlobalTransform, With<crate::camera::FollowCamera>>,
     mut entities: ResMut<RiderEntities>,
-    mut avatars: Query<(&mut Transform, &AvatarLook, &mut Visibility), With<Avatar>>,
+    mut avatars: Query<AvatarParts, With<Avatar>>,
+    time: Res<Time>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut gear_materials: ResMut<Assets<GearMaterial>>,
@@ -721,9 +859,17 @@ fn sync_riders(
     ragdolls: Option<Res<crate::ragdoll::Ragdolls>>,
     mut library: Local<Option<Library>>,
 ) {
-    let lib = library.get_or_insert_with(|| Library::new(&mut meshes));
+    let lib = library.get_or_insert_with(Library::new);
+    let budget = budget.map(|b| *b).unwrap_or_default();
+    // What went last frame is let go now (its handles are dropped).
+    lib.since_prune += 1;
+    if lib.prune_due && lib.since_prune >= PRUNE_DUE_AFTER || lib.since_prune >= PRUNE_EVERY {
+        lib.prune();
+    }
     // The quality's cap on the other riders (14I W3).
     let drawn = riders_drawn(&view, quality.and_then(|q| q.0.max_riders));
+    let eye = cameras.iter().next().map(GlobalTransform::translation);
+    let local_at = view.local().map(|l| l.state.distance);
     // The ghost rides on the local rider's track.
     let ghost = view
         .ghost
@@ -740,6 +886,7 @@ fn sync_riders(
         let keep = present.contains(id);
         if !keep {
             commands.entity(*e).despawn();
+            lib.prune_due = true;
         }
         keep
     });
@@ -757,7 +904,17 @@ fn sync_riders(
             let kit = kit_variants(&r.parts);
             let name = kit_name(r.look.as_ref(), &r.name);
             (
-                r.id, r.state, r.id, r.is_local, r.bike, r.look, variants, kit, r.wobble, name,
+                r.id,
+                r.state,
+                r.id,
+                r.is_local,
+                r.bike,
+                r.look,
+                variants,
+                kit,
+                r.wobble,
+                name,
+                r.crash.is_some(),
             )
         })
         .chain(ghost.and_then(|(id, state, on)| {
@@ -773,9 +930,12 @@ fn sync_riders(
                 Vec::new(),
                 0.0,
                 [0; 4],
+                false,
             ))
         }));
-    for (id, state, track_of, is_local, bike, look, variants, kit, wobble, name) in all {
+    // The riders shown this frame, with their place and distance.
+    let mut shown = Vec::new();
+    for (id, state, track_of, is_local, bike, look, variants, kit, wobble, name, crashed) in all {
         let rig = &lib.bike_rigs[profile_index(bike)];
         let mut t = avatar_transform_on(
             view.track(track_of),
@@ -794,38 +954,127 @@ fn sync_riders(
             !is_local && id != GHOST_ID && drawn.as_ref().is_some_and(|d| !d.contains(&id));
         if capped {
             if let Some(e) = entities.0.get(&id).copied()
-                && let Ok((_, _, mut vis)) = avatars.get_mut(e)
+                && let Ok((_, _, _, mut vis, _)) = avatars.get_mut(e)
             {
                 vis.set_if_neq(Visibility::Hidden);
             }
             continue;
         }
-        // Falling or down as a ragdoll, or remounting: the ragdoll shows
-        // the rider (spec §14 Phase 12C).
-        let ragdoll = ragdolls.as_ref().is_some_and(|r| r.hidden.contains(&id));
-        let wanted = AvatarLook {
+        // From the camera; without one along the road from the own rider.
+        let distance = match (eye, local_at) {
+            (Some(eye), _) => eye.distance(t.translation),
+            (None, Some(at)) => (state.distance - at).abs() as f32,
+            (None, None) => 0.0,
+        };
+        let look = AvatarLook {
             bike,
             look,
             name,
             variants,
             kit,
         };
-        if let Some(e) = entities.0.get(&id).copied() {
-            match avatars.get_mut(e) {
-                Ok((mut tr, built, mut vis)) if *built == wanted => {
-                    *tr = t;
-                    // God mode (spec §14 Phase 13C): the unicorn is the rider.
-                    let shown = if flying(&view, id) || ragdoll {
-                        Visibility::Hidden
-                    } else {
-                        Visibility::Inherited
-                    };
-                    vis.set_if_neq(shown);
-                    continue;
+        shown.push((id, is_local, look, t, distance, crashed, eye.is_some()));
+    }
+    // The others nearest first: their ranks.
+    let mut order: Vec<usize> = (0..shown.len())
+        .filter(|&i| !shown[i].1 && shown[i].0 != GHOST_ID)
+        .collect();
+    order.sort_by(|&a, &b| shown[a].4.total_cmp(&shown[b].4));
+    let mut rank = vec![0; shown.len()];
+    for (k, &i) in order.iter().enumerate() {
+        rank[i] = k;
+    }
+    let mut build: Vec<Wanted> = Vec::new();
+    for (i, (id, is_local, look, t, distance, crashed, camera)) in shown.into_iter().enumerate() {
+        // Falling or down as a ragdoll, or remounting: the ragdoll shows
+        // the rider (spec §14 Phase 12C).
+        let ragdoll = ragdolls.as_ref().is_some_and(|r| r.hidden.contains(&id));
+        let own = is_local || id == GHOST_ID;
+        let now = time.elapsed_secs_f64();
+        let mut held = None;
+        let existing = entities.0.get(&id).copied().and_then(|e| {
+            avatars.get(e).ok().map(|(_, l, tier, _, at)| {
+                if *l == look && at.is_some_and(|a| now - a.0 < TIER_HOLD_S) {
+                    held = Some(*tier);
                 }
-                // Another bike or look: build the avatar again.
-                _ => commands.entity(e).despawn(),
+                (*l == look, *tier)
+            })
+        });
+        let tier = if own {
+            Some(AvatarTier::Full {
+                signs: id != GHOST_ID,
+            })
+        } else {
+            rider_tier(
+                &budget,
+                rank[i],
+                camera.then_some(distance),
+                existing.filter(|(same, _)| *same).map(|(_, t)| t),
+                crashed,
+            )
+            // Just built: kept for a while (a crash still gets the full
+            // model at once).
+            .map(|t| match (held, t) {
+                (Some(AvatarTier::Cheap), AvatarTier::Full { .. }) if crashed => t,
+                (Some(h), _) => h,
+                (None, _) => t,
+            })
+            .or(held)
+        };
+        let Some(tier) = tier else {
+            // Too far: not built (gone if it was).
+            if let Some(e) = entities.0.remove(&id) {
+                commands.entity(e).despawn();
+                lib.prune_due = true;
             }
+            continue;
+        };
+        if let Some(e) = entities.0.get(&id).copied()
+            && let Ok((mut tr, _, _, mut vis, _)) = avatars.get_mut(e)
+        {
+            // Moved also while a rebuild waits for its turn.
+            *tr = t;
+            // God mode (spec §14 Phase 13C): the unicorn is the rider.
+            let hidden = flying(&view, id) || ragdoll;
+            vis.set_if_neq(if hidden {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            });
+            // A ragdoll's avatar is the ragdoll's until it remounts.
+            if existing == Some((true, tier)) || ragdoll && existing.is_some_and(|(same, _)| same) {
+                continue;
+            }
+        }
+        build.push(Wanted {
+            id,
+            is_local,
+            look,
+            tier,
+            transform: t,
+            ragdoll,
+            first: own || ragdoll || !entities.0.contains_key(&id) && crashed,
+            distance,
+        });
+    }
+    // The own rider, the ghost and remounts first, then the nearest.
+    build.sort_by(|a, b| {
+        b.first
+            .cmp(&a.first)
+            .then(a.distance.total_cmp(&b.distance))
+    });
+    let mut counted = 0;
+    for w in build {
+        if !w.first {
+            if counted >= budget.per_frame {
+                break;
+            }
+            counted += 1;
+        }
+        // Another bike, look or tier: build the avatar again.
+        if let Some(e) = entities.0.remove(&w.id) {
+            commands.entity(e).despawn();
+            lib.prune_due = true;
         }
         let e = spawn_avatar(
             &mut commands,
@@ -835,16 +1084,18 @@ fn sync_riders(
                 standard: &mut materials,
                 gear: &mut gear_materials,
             },
-            id,
-            is_local,
-            wanted,
-            t,
+            w.id,
+            w.is_local,
+            w.look,
+            w.tier,
+            w.transform,
         );
-        if ragdoll {
+        commands.entity(e).insert(BuiltAt(time.elapsed_secs_f64()));
+        if w.ragdoll || flying(&view, w.id) {
             // A fresh avatar for the remount: hidden until it takes over.
             commands.entity(e).insert(Visibility::Hidden);
         }
-        entities.0.insert(id, e);
+        entities.0.insert(w.id, e);
     }
 }
 
@@ -878,38 +1129,81 @@ pub fn far_range() -> VisibilityRange {
     crate::lod::RIDER.far_range(None)
 }
 
-/// A model's meshes, uploaded once: `(mesh, material index)` per primitive,
-/// per node. Near parts carry their rest coordinates for the gear shader
-/// (spec §14 Phase 8 T6; `rider`: the rider model's rest pose and body
-/// regions), the far LOD only positions and normals.
-struct Meshes(Vec<Vec<(Handle<Mesh>, usize)>>);
-
-impl Meshes {
-    fn new(model: &Model, meshes: &mut Assets<Mesh>, rider: bool) -> Self {
-        let far = model.node(bike_nodes::LOD1);
-        Self(
-            model
-                .nodes
-                .iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    let is_far = far.is_some_and(|f| model.is_below(i, f));
-                    let (rest, region) = gear::rest_frame(model, i, rider);
-                    n.primitives
-                        .iter()
-                        .map(|p| {
-                            let m = if is_far {
-                                plain_mesh(p)
-                            } else {
-                                gear::gear_mesh(p, rest, region)
-                            };
-                            (meshes.add(m), p.material)
-                        })
-                        .collect()
-                })
-                .collect(),
-        )
+/// The usage of the avatars' meshes: in the browser they live on the GPU
+/// alone (`RENDER_WORLD`: no copy stays in the wasm heap, which never
+/// shrinks – the iPhone's memory, spec 14 Phase 10, 10G *Other riders'
+/// memory*); the desktop keeps the main world's copy as before.
+pub(crate) fn part_usage() -> RenderAssetUsages {
+    if cfg!(target_arch = "wasm32") {
+        RenderAssetUsages::RENDER_WORLD
+    } else {
+        RenderAssetUsages::default()
     }
+}
+
+/// One primitive of a model on the GPU, shared by every avatar that shows
+/// it, with its material index and its bounds (computed once: a mesh kept
+/// only in the render world has no positions left for the next avatar's
+/// bounds).
+#[derive(Debug, Clone)]
+pub(crate) struct Part {
+    pub(crate) mesh: Handle<Mesh>,
+    pub(crate) material: usize,
+    pub(crate) aabb: Option<Aabb>,
+}
+
+/// Uploads `m` as a shared [`Part`] ([`part_usage`]).
+pub(crate) fn upload_part(mut m: Mesh, material: usize, meshes: &mut Assets<Mesh>) -> Part {
+    let aabb = m.get_aabb();
+    m.asset_usage = part_usage();
+    Part {
+        mesh: meshes.add(m),
+        material,
+        aabb,
+    }
+}
+
+/// Spawned with a [`Part`]: its mesh, its bounds (never recomputed).
+pub(crate) fn part_bundle(p: &Part) -> impl Bundle {
+    (
+        Mesh3d(p.mesh.clone()),
+        p.aabb.unwrap_or_default(),
+        bevy::camera::visibility::NoAutoAabb,
+    )
+}
+
+/// Whether a library's handle is held by anything but the library itself
+/// (an avatar's mesh entity, a lens): else it can go.
+pub(crate) fn in_use<A: Asset>(h: &Handle<A>) -> bool {
+    match h {
+        Handle::Strong(a) => std::sync::Arc::strong_count(a) > 1,
+        _ => true,
+    }
+}
+
+/// A model's parts per node (empty: the node is not shown or has none).
+type NodeParts = Vec<Vec<Part>>;
+
+/// Node `i` of `model` uploaded: near nodes with their rest coordinates
+/// for the gear shader (spec 14 Phase 8 T6; `rider`: the rider model's
+/// rest pose and body regions), the far LOD with positions and normals
+/// only.
+fn node_parts(model: &Model, i: usize, rider: bool, meshes: &mut Assets<Mesh>) -> Vec<Part> {
+    let far = model.node(bike_nodes::LOD1);
+    let is_far = far.is_some_and(|f| model.is_below(i, f));
+    let (rest, region) = gear::rest_frame(model, i, rider);
+    model.nodes[i]
+        .primitives
+        .iter()
+        .map(|p| {
+            let m = if is_far {
+                plain_mesh(p)
+            } else {
+                gear::gear_mesh(p, rest, region)
+            };
+            upload_part(m, p.material, meshes)
+        })
+        .collect()
 }
 
 /// A mesh with positions and normals only (the far LOD).
@@ -942,55 +1236,127 @@ pub enum PartMaterial {
 /// figure (the far rider in its `lod1`, 4S F2).
 type FittedKey = (ProfileId, Vec<String>, ocw_assets::figure::Figure);
 
-/// The shipped models on the GPU, their rigs, and the materials by slot
-/// and colour (riders in the same colours share them).
+/// What a set of uploaded nodes belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ModelKey {
+    /// The rider model of a figure (4S F2).
+    Rider(ocw_assets::figure::Figure),
+    /// A face shape's nodes baked at a step of its slider (4S F3, N8).
+    Face(u8, u8),
+    /// A profile's shipped bike.
+    Bike(ProfileId),
+    /// A bike with fitted parts (4G) or the far rider of a figure.
+    Fitted(FittedKey),
+}
+
+/// The models' meshes on the GPU, their rigs, and the materials by slot
+/// and colour (riders in the same colours share them). Every avatar
+/// shares them: a node is uploaded when the first avatar shows it (not
+/// the rider model's every hair, kit and helmet variant up front), and
+/// what no avatar shows any more is let go ([`Library::prune`]) – the
+/// iPhone's memory with 45 riders joining at once (spec 14 Phase 10, 10G
+/// *Other riders' memory*).
 struct Library {
-    rider: Meshes,
-    /// The rider's meshes for the other figures (base body and the kit's
-    /// cut, spec 14 Phase 4, 4S F2), uploaded once each.
-    figures: HashMap<ocw_assets::figure::Figure, Meshes>,
-    /// The face's nodes baked at a place of the female-to-male slider
-    /// (4S F3, N8: once per face shape and step), by (shape, step).
-    faces: HashMap<(u8, u8), FaceMeshes>,
-    bikes: Vec<Meshes>,
+    uploaded: HashMap<ModelKey, Vec<Option<Vec<Part>>>>,
     rider_rig: RiderRig,
     bike_rigs: Vec<BikeRig>,
     /// Bikes with fitted parts (the others' and the own, spec §14 Phase 4,
-    /// 4G), built and uploaded once per profile and variant set.
-    /// Since 4S F2 also per figure: the far rider in the bike's `lod1`
-    /// has the figure's outline and chest.
-    fitted: HashMap<FittedKey, (std::sync::Arc<Model>, Meshes)>,
+    /// 4G), built once per profile, variant set and figure (the far rider
+    /// in the bike's `lod1` has the figure's outline and chest, 4S F2);
+    /// kept while an avatar holds it ([`AvatarModel`]).
+    fitted: HashMap<FittedKey, std::sync::Arc<Model>>,
     /// Far materials by slot and colour; gear materials by surface.
     materials: HashMap<(&'static str, [u8; 4]), Handle<StandardMaterial>>,
     gear: HashMap<Vec<u32>, Handle<GearMaterial>>,
     /// Near parts without a shader of their own, by surface.
     plain_near: HashMap<Vec<u32>, Handle<StandardMaterial>>,
     ghost: Option<Handle<StandardMaterial>>,
+    /// The status signs' meshes and materials (spec 2.6).
+    signs: crate::status_signs::SignAssets,
+    /// An avatar went: let its assets go on the next run.
+    prune_due: bool,
+    /// Runs since the last prune (a periodic one catches avatars others
+    /// despawned, e.g. the ragdoll's).
+    since_prune: u32,
 }
 
+/// Every how many runs the library prunes anyway.
+const PRUNE_EVERY: u32 = 600;
+/// … and after an avatar went, at the soonest (runs; not every frame
+/// while riders come and go).
+const PRUNE_DUE_AFTER: u32 = 30;
+
 impl Library {
-    fn new(meshes: &mut Assets<Mesh>) -> Self {
+    fn new() -> Self {
         let rider_rig = ocw_assets::shipped::rider_rig();
         let bike_rigs: Vec<BikeRig> = ProfileId::ALL
             .iter()
             .map(|p| ocw_assets::shipped::bike_rig(*p))
             .collect();
         Self {
-            rider: Meshes::new(ocw_assets::shipped::rider_model(), meshes, true),
-            bikes: ProfileId::ALL
-                .iter()
-                .map(|p| Meshes::new(ocw_assets::shipped::bike_model(*p), meshes, false))
-                .collect(),
+            uploaded: HashMap::new(),
             rider_rig,
             bike_rigs,
-            figures: HashMap::new(),
-            faces: HashMap::new(),
             fitted: HashMap::new(),
             materials: HashMap::new(),
             gear: HashMap::new(),
             plain_near: HashMap::new(),
             ghost: None,
+            signs: Default::default(),
+            prune_due: false,
+            since_prune: 0,
         }
+    }
+
+    /// Lets go of every mesh, material and fitted model no avatar uses
+    /// any more (Bevy frees an asset with its last handle).
+    fn prune(&mut self) {
+        for list in self.uploaded.values_mut() {
+            for slot in list.iter_mut() {
+                if slot
+                    .as_ref()
+                    .is_some_and(|ps| !ps.iter().any(|p| in_use(&p.mesh)))
+                {
+                    *slot = None;
+                }
+            }
+        }
+        self.uploaded
+            .retain(|_, l| l.iter().any(|s| s.as_ref().is_some_and(|p| !p.is_empty())));
+        self.fitted
+            .retain(|_, m| std::sync::Arc::strong_count(m) > 1);
+        self.materials.retain(|_, h| in_use(h));
+        self.gear.retain(|_, h| in_use(h));
+        self.plain_near.retain(|_, h| in_use(h));
+        self.signs.prune();
+        self.prune_due = false;
+        self.since_prune = 0;
+    }
+
+    /// The parts of `model` (`key`) for the nodes `wanted` (others empty),
+    /// uploaded where no avatar had shown them yet.
+    fn parts(
+        &mut self,
+        key: ModelKey,
+        model: &Model,
+        rider: bool,
+        wanted: impl Fn(usize) -> bool,
+        meshes: &mut Assets<Mesh>,
+    ) -> NodeParts {
+        let list = self
+            .uploaded
+            .entry(key)
+            .or_insert_with(|| vec![None; model.nodes.len()]);
+        (0..model.nodes.len())
+            .map(|i| {
+                if !wanted(i) {
+                    return Vec::new();
+                }
+                list[i]
+                    .get_or_insert_with(|| node_parts(model, i, rider, meshes))
+                    .clone()
+            })
+            .collect()
     }
 
     /// The material of a part in paint slot `slot` on node `node` (model
@@ -1048,10 +1414,21 @@ impl Library {
 /// (4S F3): (node, its meshes) for every node with a morph target.
 pub(crate) type FaceMeshes = Vec<(usize, Vec<(Handle<Mesh>, usize)>)>;
 
+/// The female-to-male weight of face shape `face` at slider step
+/// `slider` (0: the male end, the meshes as shipped).
+fn face_weight(face: u8, slider: u8) -> (f32, u8) {
+    let c = ocw_core::Character {
+        face,
+        face_slider: slider,
+        ..Default::default()
+    };
+    (c.face_female(), c.validated().face)
+}
+
 /// Face shape `face`'s nodes of the rider `model` (every node with a
 /// morph target: the face, its lips, lids, lines, jaw, eyeliner and its
 /// facial hair) baked at slider step `slider` (4S F3, N8) and uploaded:
-/// rest frames and regions as [`Meshes::new`] gives them, so they replace
+/// rest frames and regions as [`node_parts`] gives them, so they replace
 /// those nodes' meshes one for one. Empty at the male end (the meshes as
 /// shipped).
 pub(crate) fn bake_face(
@@ -1060,102 +1437,105 @@ pub(crate) fn bake_face(
     slider: u8,
     meshes: &mut Assets<Mesh>,
 ) -> FaceMeshes {
-    let c = ocw_core::Character {
-        face,
-        face_slider: slider,
-        ..Default::default()
-    };
-    let w = c.face_female();
+    let (w, shape) = face_weight(face, slider);
     if w == 0.0 {
         return Vec::new();
     }
-    ocw_assets::faces::morph_nodes(model, c.validated().face)
+    ocw_assets::faces::morph_nodes(model, shape)
         .into_iter()
         .map(|i| {
-            let (rest, region) = gear::rest_frame(model, i, true);
-            let list = model.nodes[i]
-                .primitives
-                .iter()
-                .map(|p| {
-                    (
-                        meshes.add(gear::gear_mesh(&p.morphed(&[w]), rest, region)),
-                        p.material,
-                    )
-                })
+            let list = bake_node(model, i, w)
+                .into_iter()
+                .map(|(m, mat)| (meshes.add(m), mat))
                 .collect();
             (i, list)
         })
         .collect()
 }
 
+/// Node `i` of the rider `model` with its morph target at weight `w`.
+fn bake_node(model: &Model, i: usize, w: f32) -> Vec<(Mesh, usize)> {
+    let (rest, region) = gear::rest_frame(model, i, true);
+    model.nodes[i]
+        .primitives
+        .iter()
+        .map(|p| (gear::gear_mesh(&p.morphed(&[w]), rest, region), p.material))
+        .collect()
+}
+
 impl Library {
-    /// The rider's meshes for `look` (4S F2, F3): its figure's
-    /// ([`Library::rider_meshes`]) with its face shape's nodes baked at
-    /// its place of the female-to-male slider.
-    fn look_meshes(&mut self, look: Option<&RiderLook>, meshes: &mut Assets<Mesh>) -> Meshes {
+    /// The rider's parts for `look` and the nodes `wanted` (4S F2, F3):
+    /// its figure's, with its face shape's nodes baked at its place of the
+    /// female-to-male slider.
+    fn look_parts(
+        &mut self,
+        look: Option<&RiderLook>,
+        wanted: impl Fn(usize) -> bool,
+        meshes: &mut Assets<Mesh>,
+    ) -> NodeParts {
         let figure = look.map(ocw_assets::figure::Figure::of).unwrap_or_default();
-        let mut list = self.rider_meshes(figure, meshes);
+        let model = ocw_assets::shipped::rider_model_for(figure);
+        let mut list = self.parts(ModelKey::Rider(figure), model, true, &wanted, meshes);
         let c = look.map(|l| l.character.validated()).unwrap_or_default();
+        let (w, shape) = face_weight(c.face, c.face_slider);
+        if w == 0.0 {
+            return list;
+        }
+        let rider = ocw_assets::shipped::rider_model();
         let baked = self
-            .faces
-            .entry((c.face, c.face_slider))
-            .or_insert_with(|| {
-                bake_face(
-                    ocw_assets::shipped::rider_model(),
-                    c.face,
-                    c.face_slider,
-                    meshes,
-                )
-            });
-        for (i, m) in baked.iter() {
-            list.0[*i] = m.clone();
+            .uploaded
+            .entry(ModelKey::Face(c.face, c.face_slider))
+            .or_insert_with(|| vec![None; rider.nodes.len()]);
+        for i in ocw_assets::faces::morph_nodes(rider, shape) {
+            if !wanted(i) {
+                continue;
+            }
+            list[i] = baked[i]
+                .get_or_insert_with(|| {
+                    bake_node(rider, i, w)
+                        .into_iter()
+                        .map(|(m, mat)| upload_part(m, mat, meshes))
+                        .collect()
+                })
+                .clone();
         }
         list
     }
 
-    /// The rider's meshes for figure `f` (4S F2): the shipped model's
-    /// for body A in the standard cut, the shaped model's otherwise.
-    fn rider_meshes(&mut self, f: ocw_assets::figure::Figure, meshes: &mut Assets<Mesh>) -> Meshes {
-        if f.is_plain() {
-            return Meshes(self.rider.0.clone());
-        }
-        let list = self
-            .figures
-            .entry(f)
-            .or_insert_with(|| Meshes::new(ocw_assets::shipped::rider_model_for(f), meshes, true));
-        Meshes(list.0.clone())
-    }
-
-    /// The bike of `profile` with the part `variants` (none: the shipped
-    /// model) and its meshes.
-    fn bike(
+    /// The bike model of `profile` with the part `variants` and the far
+    /// rider of `figure` (none and the plain figure: the shipped model,
+    /// `None`) and its key.
+    fn bike_model(
         &mut self,
         profile: ProfileId,
         variants: &[String],
         figure: ocw_assets::figure::Figure,
-        meshes: &mut Assets<Mesh>,
-    ) -> (Option<std::sync::Arc<Model>>, Meshes) {
+    ) -> (Option<std::sync::Arc<Model>>, ModelKey) {
         if variants.is_empty() && figure.is_plain() {
-            return (None, Meshes(self.bikes[profile_index(profile)].0.clone()));
+            return (None, ModelKey::Bike(profile));
         }
-        let (m, list) = self
+        let key = (profile, variants.to_vec(), figure);
+        let m = self
             .fitted
-            .entry((profile, variants.to_vec(), figure))
+            .entry(key.clone())
             .or_insert_with(|| {
                 let low = ocw_assets::shipped::rider_low_model_for(figure);
                 let ids: Vec<&str> = variants.iter().map(String::as_str).collect();
-                let m = ocw_assets::bikes::build_with(
+                std::sync::Arc::new(ocw_assets::bikes::build_with(
                     profile,
                     ocw_assets::shipped::rider_model(),
                     low,
                     &ids,
-                );
-                let list = Meshes::new(&m, meshes, false);
-                (std::sync::Arc::new(m), list)
-            });
-        (Some(m.clone()), Meshes(list.0.clone()))
+                ))
+            })
+            .clone();
+        (Some(m), ModelKey::Fitted(key))
     }
 }
+
+/// A fitted bike model an avatar is built from (kept while it is shown).
+#[derive(Component)]
+struct AvatarModel(#[allow(dead_code)] std::sync::Arc<Model>);
 
 fn profile_index(p: ProfileId) -> usize {
     ProfileId::ALL.iter().position(|q| *q == p).unwrap_or(0)
@@ -1340,7 +1720,7 @@ fn spawn_model(
     commands: &mut Commands,
     parent: Entity,
     model: &Model,
-    meshes: &Meshes,
+    meshes: &NodeParts,
     skip: &[usize],
     hidden: &[usize],
     far: Option<usize>,
@@ -1382,10 +1762,10 @@ fn spawn_model(
         let (girth, shift) = body.map_or((Vec3::ONE, Vec3::ZERO), |c| {
             ocw_assets::rider::girth_transform(model, i, c)
         });
-        for (mesh, mat) in &meshes.0[i] {
-            let m = &model.materials[*mat];
+        for p in &meshes[i] {
+            let m = &model.materials[p.material];
             let mut part = commands.spawn((
-                Mesh3d(mesh.clone()),
+                part_bundle(p),
                 Transform::from_translation(shift).with_scale(girth),
                 range.clone(),
                 LodPart { far: is_far },
@@ -1422,11 +1802,17 @@ fn spawn_avatar(
     id: RiderId,
     is_local: bool,
     built: AvatarLook,
+    tier: AvatarTier,
     transform: Transform,
 ) -> Entity {
     let mut colours = avatar_colours(id, is_local, built.look.as_ref());
     colours.kit.name = built.name;
     colours.gloved_tips = ocw_assets::rider::hand::covers_fingertips(&built.kit);
+    if tier == AvatarTier::Cheap {
+        return spawn_cheap(
+            commands, lib, meshes, materials, id, is_local, built, &colours, transform,
+        );
+    }
     let ghost = id == GHOST_ID;
     let b = profile_index(built.bike);
     // The fitted parts' variants (the stock bike: the shipped model).
@@ -1437,7 +1823,7 @@ fn spawn_avatar(
         .as_ref()
         .map(ocw_assets::figure::Figure::of)
         .unwrap_or_default();
-    let (fitted, bike_list) = lib.bike(built.bike, &built.variants, figure, meshes);
+    let (fitted, bike_key) = lib.bike_model(built.bike, &built.variants, figure);
     let bike_model: &Model = fitted
         .as_deref()
         .unwrap_or_else(|| ocw_assets::shipped::bike_model(built.bike));
@@ -1459,8 +1845,12 @@ fn spawn_avatar(
             Visibility::default(),
             Avatar { id, is_local },
             built.clone(),
+            tier,
         ))
         .id();
+    if let Some(m) = &fitted {
+        commands.entity(root).insert(AvatarModel(m.clone()));
+    }
     let sway = commands
         .spawn((Transform::default(), Visibility::default(), ChildOf(root)))
         .id();
@@ -1472,9 +1862,14 @@ fn spawn_avatar(
         Vec::new()
     };
     // Handles are cheap to clone; the copies free `lib` for the materials.
-    // The figure's meshes with the face at its place of the slider (4S F2,
-    // F3).
-    let rider_list = lib.look_meshes(built.look.as_ref(), meshes);
+    // Only the nodes shown are uploaded.
+    let bike_list = lib.parts(
+        bike_key,
+        bike_model,
+        false,
+        |i| !skip.iter().any(|&s| bike_model.is_below(i, s)),
+        meshes,
+    );
     let bike_nodes_e = spawn_model(
         commands,
         sway,
@@ -1518,6 +1913,13 @@ fn spawn_avatar(
         .into_iter()
         .filter_map(|n| rider_model.node(n))
         .collect();
+    // The figure's meshes with the face at its place of the slider (4S F2,
+    // F3), of the nodes the look shows.
+    let rider_list = lib.look_parts(
+        built.look.as_ref(),
+        |i| !skip_rider.iter().any(|&s| rider_model.is_below(i, s)),
+        meshes,
+    );
     // One hand shape shown per hand (the pose picks it; spec §14 Phase 4,
     // 4N, the hands).
     let hand_hidden: Vec<usize> = ocw_assets::rider::hand::others(HandShape::Relaxed)
@@ -1635,8 +2037,9 @@ fn spawn_avatar(
     };
     commands.entity(root).insert(rig);
     // The status signs (spec §2.6): worn at the head, the phone in the
-    // hand; not for the ghost.
-    if !ghost {
+    // hand; not for the ghost, nor beyond the nearest riders on a phone
+    // ([`RiderBudget::signs`]).
+    if !ghost && tier == (AvatarTier::Full { signs: true }) {
         let glasses: Vec<Entity> = [
             ocw_assets::rider::opt::GLASSES_SPORT,
             ocw_assets::rider::opt::GLASSES_ROUND,
@@ -1648,6 +2051,7 @@ fn spawn_avatar(
         .collect();
         let parts = crate::status_signs::spawn(
             commands,
+            &mut lib.signs,
             meshes,
             materials.standard,
             find(nodes::HEAD),
@@ -1657,6 +2061,109 @@ fn spawn_avatar(
             &colours,
         );
         commands.entity(root).insert(parts);
+    }
+    root
+}
+
+/// A rider beyond the nearest on a phone, or far from the camera
+/// ([`RiderBudget`]): only the bike's far model (`lod1`: the bike and the
+/// seated far rider of the figure, a few meshes every such rider of the
+/// profile and figure shares) in plain materials by slot and colour, not
+/// posed, without the status signs; its lamps glow at the lenses
+/// ([`LampAnchors`] on the bike's frame). It takes over the full avatar's
+/// far look, so the swap at the budget's edge shows no change but the
+/// fitted parts' detail.
+#[allow(clippy::too_many_arguments)]
+fn spawn_cheap(
+    commands: &mut Commands,
+    lib: &mut Library,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Mats,
+    id: RiderId,
+    is_local: bool,
+    built: AvatarLook,
+    colours: &AvatarColours,
+    transform: Transform,
+) -> Entity {
+    let figure = built
+        .look
+        .as_ref()
+        .map(ocw_assets::figure::Figure::of)
+        .unwrap_or_default();
+    // The figure's far rider on the stock bike of the profile: shared by
+    // every cheap rider of that profile and figure.
+    let (fitted, key) = lib.bike_model(built.bike, &[], figure);
+    let model: &Model = fitted
+        .as_deref()
+        .unwrap_or_else(|| ocw_assets::shipped::bike_model(built.bike));
+    let root = commands
+        .spawn((
+            transform,
+            Visibility::default(),
+            Avatar { id, is_local },
+            built,
+            AvatarTier::Cheap,
+        ))
+        .id();
+    if let Some(m) = &fitted {
+        commands.entity(root).insert(AvatarModel(m.clone()));
+    }
+    let sway = commands
+        .spawn((Transform::default(), Visibility::default(), ChildOf(root)))
+        .id();
+    let Some(far) = model.node(bike_nodes::LOD1) else {
+        return root;
+    };
+    let parts = lib.parts(key, model, false, |i| model.is_below(i, far), meshes);
+    let mut out = vec![Entity::PLACEHOLDER; model.nodes.len()];
+    for (i, node) in model.nodes.iter().enumerate() {
+        // The far model and the nodes above it (their frames).
+        if !model.is_below(i, far) && !model.is_below(far, i) {
+            continue;
+        }
+        let up = node.parent.map_or(sway, |p| out[p]);
+        if up == Entity::PLACEHOLDER {
+            continue;
+        }
+        out[i] = commands
+            .spawn((
+                Transform {
+                    translation: node.translation,
+                    rotation: node.rotation,
+                    scale: node.scale,
+                },
+                Visibility::Inherited,
+                ChildOf(up),
+            ))
+            .id();
+        for p in &parts[i] {
+            let m = &model.materials[p.material];
+            let PartMaterial::Plain(h) = lib.material(
+                materials, &m.name, &node.name, m.color, colours, false, true,
+            ) else {
+                continue;
+            };
+            commands.spawn((
+                part_bundle(p),
+                MeshMaterial3d(h),
+                Transform::default(),
+                ChildOf(out[i]),
+            ));
+        }
+    }
+    // The lamps at the near lenses' places, in the bike's frame.
+    let lenses = lamp_lenses(model);
+    if !lenses.is_empty() {
+        let at = |rear: bool| {
+            lenses
+                .iter()
+                .find(|l| l.2 == rear)
+                .map(|(i, c, _)| (sway, model.world(*i).transform_point3(*c)))
+        };
+        commands.entity(root).insert(LampAnchors {
+            front: at(false),
+            rear: at(true),
+        });
     }
     root
 }
@@ -2440,7 +2947,8 @@ mod tests {
             .map(|i| rider(i, ProfileId::ALL[i as usize % ProfileId::ALL.len()], i == 1))
             .collect();
         let mut app = app(view);
-        app.update();
+        // Built a few a frame (spec 14 Phase 10, 10G).
+        settle(&mut app, 10);
         let entities = app.world().resource::<RiderEntities>().0.clone();
         let counts = |app: &mut App| {
             let w = app.world_mut();
@@ -2524,6 +3032,304 @@ mod tests {
         out
     }
 
+    /// The other riders' memory (spec 14 Phase 10, 10G *Other riders'
+    /// memory*; the iPhone that died joining 45 bots): what an app holds
+    /// with `n` others – meshes, their bytes, materials, entities.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Held {
+        meshes: usize,
+        mesh_kb: usize,
+        materials: usize,
+        entities: usize,
+    }
+
+    fn held(app: &mut App) -> Held {
+        let w = app.world_mut();
+        let entities = w.query::<Entity>().iter(w).count();
+        let m = w.resource::<Assets<Mesh>>();
+        let bytes: usize = m
+            .iter()
+            .map(|(_, m)| {
+                m.count_vertices() * m.get_vertex_size() as usize
+                    + m.indices().map_or(0, |i| i.len() * 4)
+            })
+            .sum();
+        Held {
+            meshes: m.len(),
+            mesh_kb: bytes / 1024,
+            materials: w.resource::<Assets<StandardMaterial>>().len()
+                + w.resource::<Assets<GearMaterial>>().len(),
+            entities,
+        }
+    }
+
+    /// Bots as the load test sends them: seven bikes, seven kits.
+    fn bot(id: u32) -> crate::RiderView {
+        let k = (id as usize) % 7;
+        let palette = ocw_core::bike::PALETTE;
+        let mut r = rider(id, ProfileId::ALL[k % ProfileId::ALL.len()], false);
+        // One name: the newk.it kit prints the rider's name, so riders in
+        // it with their own names have their own jersey materials.
+        r.name = "Bot Rider".into();
+        r.look = Some(RiderLook {
+            jersey: palette[1 + k],
+            helmet: palette[2 + k],
+            pattern: ocw_core::KitPattern::ALL[k % ocw_core::KitPattern::ALL.len()],
+            ..Default::default()
+        });
+        r
+    }
+
+    fn crowd(others: u32) -> RideView {
+        let mut view = RideView::new(Route::test_loop());
+        view.riders.push(rider(1, ProfileId::Road, true));
+        view.riders.extend((2..2 + others).map(bot));
+        view
+    }
+
+    /// Runs frames until every rider is built (at most `frames`).
+    fn settle(app: &mut App, frames: usize) -> usize {
+        for f in 0..frames {
+            app.update();
+            let built = app.world().resource::<RiderEntities>().0.len();
+            if built == app.world().resource::<RideView>().riders.len() {
+                return f + 1;
+            }
+        }
+        frames
+    }
+
+    fn tiers(app: &mut App) -> (usize, usize, usize) {
+        let w = app.world_mut();
+        let mut q = w.query::<(
+            &Avatar,
+            &AvatarTier,
+            Option<&crate::status_signs::SignParts>,
+        )>();
+        let (mut full, mut cheap, mut signs) = (0, 0, 0);
+        for (a, t, s) in q.iter(w) {
+            if a.is_local {
+                continue;
+            }
+            match t {
+                AvatarTier::Full { .. } => full += 1,
+                AvatarTier::Cheap => cheap += 1,
+            }
+            signs += usize::from(s.is_some());
+        }
+        (full, cheap, signs)
+    }
+
+    /// 50 others share their meshes and materials (as many as 7 riders in
+    /// the same seven looks), at most [`RiderBudget::per_frame`] are built
+    /// a frame, nearest first, and when they leave everything they used
+    /// is let go – the own rider's assets stay.
+    #[test]
+    fn fifty_riders_share_their_assets_and_let_them_go() {
+        let mut alone = app(crowd(0));
+        settle(&mut alone, 3);
+        let one = held(&mut alone);
+        let mut seven = app(crowd(7));
+        settle(&mut seven, 10);
+        for _ in 0..40 {
+            seven.update();
+        }
+        let seven = held(&mut seven);
+        let mut app = app(crowd(50));
+        let per_frame = RiderBudget::default().per_frame;
+        app.update();
+        let built = app.world().resource::<RiderEntities>().0.clone();
+        assert_eq!(
+            built.len(),
+            1 + per_frame,
+            "the own rider and the first few"
+        );
+        // Nearest first: the bots are 3 m apart behind the own rider.
+        for id in 2..2 + per_frame as u32 {
+            assert!(
+                built.contains_key(&RiderId(id)),
+                "{id} is among the nearest"
+            );
+        }
+        let mut before = built.len();
+        for _ in 0..40 {
+            app.update();
+            let now = app.world().resource::<RiderEntities>().0.len();
+            assert!(now - before <= per_frame, "{before} → {now} in a frame");
+            before = now;
+        }
+        assert_eq!(before, 51, "all built after a few frames");
+        let fifty = held(&mut app);
+        eprintln!("held: alone {one:?}, 7 others {seven:?}, 50 others {fifty:?}");
+        assert_eq!(
+            fifty.meshes, seven.meshes,
+            "50 riders share the 7 looks' meshes"
+        );
+        assert_eq!(fifty.materials, seven.materials, "… and their materials");
+        // They leave: their meshes and materials go, the own rider's stay.
+        app.world_mut()
+            .resource_mut::<RideView>()
+            .riders
+            .retain(|r| r.is_local);
+        // Let go at the next prune (not every frame).
+        for _ in 0..PRUNE_DUE_AFTER + 3 {
+            app.update();
+        }
+        let after = held(&mut app);
+        eprintln!("held after they left: {after:?}");
+        assert_eq!(app.world().resource::<RiderEntities>().0.len(), 1);
+        assert_eq!(after.meshes, one.meshes);
+        assert_eq!(after.materials, one.materials);
+        assert_eq!(after.entities, one.entities, "no entity left behind");
+    }
+
+    /// On a phone ([`RiderBudget::LOW`]) only the nearest are full, fewer
+    /// of them with the signs; the rest share the bike's far model. A
+    /// rider coming near is rebuilt in full, one going away cheap.
+    #[test]
+    fn phones_build_the_nearest_in_full_and_the_rest_cheap() {
+        let low = RiderBudget::LOW;
+        let mut full = app(crowd(50));
+        settle(&mut full, 40);
+        let all_full = held(&mut full);
+        let mut app = app(crowd(50));
+        app.insert_resource(low);
+        let frames = settle(&mut app, 60);
+        assert!(frames >= 50 / low.per_frame, "{frames} frames");
+        let phone = held(&mut app);
+        eprintln!("held: 50 others in full {all_full:?}, on a phone {phone:?}");
+        let n = low.full.unwrap();
+        assert_eq!(tiers(&mut app), (n, 50 - n, low.signs.unwrap()));
+        assert!(
+            phone.entities * 3 < all_full.entities,
+            "{phone:?} {all_full:?}"
+        );
+        assert!(phone.meshes < all_full.meshes);
+        // The nearest are full.
+        let tier = |app: &App, id: u32| {
+            let e = app.world().resource::<RiderEntities>().0[&RiderId(id)];
+            *app.world().get::<AvatarTier>(e).unwrap()
+        };
+        assert_eq!(tier(&app, 2), AvatarTier::Full { signs: true });
+        assert_eq!(
+            tier(&app, 2 + n as u32 - 1),
+            AvatarTier::Full { signs: false }
+        );
+        assert_eq!(tier(&app, 40), AvatarTier::Cheap);
+        // Rider 40 rides up to the own rider: full; the old nearest drop
+        // back past the margin.
+        {
+            let mut v = app.world_mut().resource_mut::<RideView>();
+            let at = v.riders[0].state.distance;
+            for r in v.riders.iter_mut().filter(|r| !r.is_local) {
+                if r.id == RiderId(40) {
+                    r.state.distance = at + 1.0;
+                } else if r.id.0 < 12 {
+                    r.state.distance += 400.0;
+                }
+            }
+        }
+        // Past the tiers' hold (3 s at 20 ms a frame).
+        for _ in 0..200 {
+            app.update();
+        }
+        assert_eq!(tier(&app, 40), AvatarTier::Full { signs: true });
+        assert_eq!(tier(&app, 2), AvatarTier::Cheap);
+        let (f, _, s) = tiers(&mut app);
+        assert!(f <= n + RANK_MARGIN && s <= low.signs.unwrap() + RANK_MARGIN);
+    }
+
+    /// In a bunch the ranks change all the time: an avatar keeps its tier
+    /// for [`TIER_HOLD_S`] after it was built, so the riders are not
+    /// rebuilt every frame (the browser fell from 17 to 5 fps).
+    #[test]
+    fn a_bunch_is_not_rebuilt_every_frame() {
+        let mut app = app(crowd(45));
+        app.insert_resource(RiderBudget::LOW);
+        settle(&mut app, 60);
+        let ids = |app: &App| app.world().resource::<RiderEntities>().0.clone();
+        let mut last = ids(&app);
+        let mut rebuilt = 0;
+        let frames = 400;
+        for f in 0..frames {
+            // Everyone within a metre of everyone, shuffled every frame.
+            for r in &mut app.world_mut().resource_mut::<RideView>().riders {
+                let k = f64::from(r.id.0 * 7919 + f * 104_729 % 997);
+                r.state.distance = 30.0 + (k % 100.0) / 100.0;
+            }
+            app.update();
+            let now = ids(&app);
+            rebuilt += now.iter().filter(|(id, e)| last.get(id) != Some(e)).count();
+            last = now;
+        }
+        let hold = (TIER_HOLD_S / 0.02) as u32;
+        let most = 45 * (frames / hold + 1) as usize;
+        eprintln!("rebuilt {rebuilt} avatars in {frames} frames (at most {most})");
+        assert!(rebuilt <= most, "{rebuilt}");
+    }
+
+    /// The tiers' edges: ranks and distances, kept a little beyond them.
+    #[test]
+    fn rider_tiers_keep_their_level_a_little_beyond_the_edge() {
+        let b = RiderBudget::LOW;
+        let full = Some(AvatarTier::Full { signs: false });
+        assert_eq!(
+            rider_tier(&b, 0, Some(5.0), None, false),
+            Some(AvatarTier::Full { signs: true })
+        );
+        assert_eq!(
+            rider_tier(&b, 6, Some(5.0), None, false),
+            Some(AvatarTier::Cheap)
+        );
+        assert_eq!(
+            rider_tier(&b, 6, Some(5.0), full, false),
+            full,
+            "kept within the margin"
+        );
+        assert_eq!(
+            rider_tier(&b, 6 + RANK_MARGIN, Some(5.0), full, false),
+            Some(AvatarTier::Cheap)
+        );
+        assert_eq!(
+            rider_tier(&b, 0, Some(90.0), None, false),
+            Some(AvatarTier::Cheap)
+        );
+        assert_eq!(
+            rider_tier(
+                &b,
+                0,
+                Some(90.0),
+                Some(AvatarTier::Full { signs: true }),
+                false
+            ),
+            Some(AvatarTier::Full { signs: true })
+        );
+        assert_eq!(
+            rider_tier(&b, 20, Some(5.0), None, true),
+            Some(AvatarTier::Full { signs: false }),
+            "a crash: full"
+        );
+        assert_eq!(
+            rider_tier(&b, 0, Some(1600.0), None, false),
+            None,
+            "too far"
+        );
+        assert_eq!(
+            rider_tier(&b, 0, Some(1600.0), Some(AvatarTier::Cheap), false),
+            Some(AvatarTier::Cheap)
+        );
+        let d = RiderBudget::default();
+        assert_eq!(
+            rider_tier(&d, 49, None, None, false),
+            Some(AvatarTier::Full { signs: true })
+        );
+        assert_eq!(
+            rider_tier(&d, 0, Some(5000.0), None, false),
+            Some(AvatarTier::Full { signs: true }),
+            "desktops: all full"
+        );
+    }
+
     /// Regression (user report 2026-11-13, "two shadows of the rider"):
     /// at every camera distance exactly one of an avatar's two models
     /// (near or far LOD) casts a shadow, all of its parts, and the switch
@@ -2598,7 +3404,7 @@ mod tests {
             view.riders.push(rider(i as u32 + 1, *p, i == 0));
         }
         let mut app = app(view);
-        app.update();
+        settle(&mut app, 10);
         let entities = app.world().resource::<RiderEntities>().0.clone();
         assert_eq!(entities.len(), ProfileId::ALL.len());
         let rider = ocw_assets::shipped::rider_model();

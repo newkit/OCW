@@ -183,19 +183,23 @@ pub mod shipped {
     /// cut is [`rider_model`] itself.
     pub fn rider_model_for(f: crate::figure::Figure) -> &'static Model {
         use crate::figure::Figure;
-        static M: OnceLock<Vec<(Figure, Model)>> = OnceLock::new();
+        static M: OnceLock<Vec<(Figure, OnceLock<Model>)>> = OnceLock::new();
         if f.is_plain() {
             return rider_model();
         }
+        // Each figure built when first drawn, not all at once (a whole
+        // rider model each; the phones' memory, spec 14 Phase 10, 10G).
         let all = M.get_or_init(|| {
             Figure::all()
                 .filter(|f| !f.is_plain())
-                .map(|f| (f, crate::figure::shaped(rider_model(), f)))
+                .map(|f| (f, OnceLock::new()))
                 .collect()
         });
         all.iter()
             .find(|(g, _)| *g == f)
-            .map_or_else(rider_model, |(_, m)| m)
+            .map_or_else(rider_model, |(_, m)| {
+                m.get_or_init(|| crate::figure::shaped(rider_model(), f))
+            })
     }
 
     /// The rider model drawn for `look` ([`rider_model_for`] of its
@@ -224,19 +228,23 @@ pub mod shipped {
     /// [`rider_low_model`] itself.
     pub fn rider_low_model_for(f: crate::figure::Figure) -> &'static Model {
         use crate::figure::Figure;
-        static M: OnceLock<Vec<(Figure, Model)>> = OnceLock::new();
+        static M: OnceLock<Vec<(Figure, OnceLock<Model>)>> = OnceLock::new();
         if f.is_plain() {
             return rider_low_model();
         }
+        // Each figure built when first drawn, not all at once (a whole
+        // rider model each; the phones' memory, spec 14 Phase 10, 10G).
         let all = M.get_or_init(|| {
             Figure::all()
                 .filter(|f| !f.is_plain())
-                .map(|f| (f, crate::figure::shaped(rider_low_model(), f)))
+                .map(|f| (f, OnceLock::new()))
                 .collect()
         });
         all.iter()
             .find(|(g, _)| *g == f)
-            .map_or_else(rider_low_model, |(_, m)| m)
+            .map_or_else(rider_low_model, |(_, m)| {
+                m.get_or_init(|| crate::figure::shaped(rider_low_model(), f))
+            })
     }
 
     /// The bike model of `p`.
