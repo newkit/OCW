@@ -158,7 +158,7 @@ def main():
         lines, samples = [], []
         t0 = time.time()
         if d["engine"] == "webkit":
-            browser = pw.webkit.launch()
+            browser = mute_browser(pw.webkit.launch())
         else:
             exe = load("web_browser", "web_browser.py").find()
             browser = mute_browser(pw.chromium.launch(executable_path=exe, args=[
