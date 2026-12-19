@@ -229,6 +229,14 @@ def parts(members: dict) -> dict:
 SWEEP = "scripts/sweep_target.py"
 
 
+def profile_step(name: str) -> str:
+    """The shell snippet after a step that prints "@@profile PART/NAME {json}":
+    the step's compile times and test times (scripts/build_profile.py profile,
+    spec 11.2 *Every run records its profile*). Never changes the exit code."""
+    return ("{ command -v python3 >/dev/null 2>&1 && python3 scripts/build_profile.py profile "
+            "\"${CARGO_TARGET_DIR:-target}\" $ocw_s %s; } 2>/dev/null || true" % name)
+
+
 def script(steps: list, sweep: bool = False) -> str:
     """One POSIX shell command (bash on Linux, zsh on the Mac) running the
     steps in order, each in a subshell (so `exit` ends only the step),
@@ -242,7 +250,7 @@ def script(steps: list, sweep: bool = False) -> str:
         out.append("{ command -v python3 >/dev/null 2>&1 && python3 %s stamp target; } || true" % SWEEP)
     for name, cmd in steps:
         out.append("ocw_s=$(date +%%s); ( %s ); ocw_x=$?; echo \"@@step %s $ocw_x $(($(date +%%s) - ocw_s))\"; "
-                   "[ $ocw_x = 0 ] || ocw_rc=1" % (cmd, name))
+                   "[ $ocw_x = 0 ] || ocw_rc=1; %s" % (cmd, name, profile_step(name)))
     if sweep:
         out.append("{ command -v python3 >/dev/null 2>&1 && python3 %s sweep target; } || true" % SWEEP)
     out.append("exit $ocw_rc")
@@ -656,6 +664,10 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
     secs = round(time.time() - t0)
     text = log.read_text(errors="replace")
     got = parse_steps(text)
+    profs = parse_profiles(text)
+    for st in got:
+        if st["step"] in profs:
+            st["profile"] = profs[st["step"]]
     results[machine] = {"machine": machine, "parts": names, "exit": rc, "seconds": secs, "steps": got,
                         "log": str(log), "texts": step_texts(text),
                         "runner": "nextest" if "merge-check: cargo-nextest not installed" not in text
@@ -719,6 +731,20 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
     return threads, claims
 
 
+def parse_profiles(text: str) -> dict:
+    """"PART/STEP" -> {"timings": …, "tests": …} from the "@@profile STEP json"
+    lines of profile_step (a line that is not valid JSON is skipped)."""
+    out = {}
+    for l in text.splitlines():
+        m = re.match(r"^@@profile (\S+) (\{.*\})\s*$", l.strip())
+        if m:
+            try:
+                out[m.group(1)] = json.loads(m.group(2))
+            except ValueError:
+                pass
+    return out
+
+
 def step_texts(text: str) -> dict:
     """"PART/STEP" -> the output the step printed (the lines before its
     @@step line, after the one before)."""
@@ -728,6 +754,8 @@ def step_texts(text: str) -> dict:
         if m:
             out[m.group(1)] = "\n".join(cur)
             cur = []
+        elif l.startswith("@@profile "):
+            continue
         else:
             cur.append(l)
     return out

@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# cargo with `--timings` (spec 11.2 *Every run records its profile*):
+# scripts/remote.sh puts this directory first on PATH on Linux and macOS, so
+# every build, check, clippy, test, bench, doc and `nextest run` of a run
+# writes cargo's timing report (target/cargo-timings/cargo-timing-*.html;
+# the report costs well under 1 % of a build). scripts/build_profile.py
+# profile reads the reports and nextest's JUnit file at the end of the run.
+# After `cargo nextest run` the JUnit file target/nextest/default/junit.xml
+# (.config/nextest.toml) is copied to target/ocw-profile/ (nextest overwrites
+# it with the next run). Never makes a call fail: OCW_TIMINGS=0 turns it off,
+# a call that already has --timings, and nextest without --timings, run as given.
+set -o pipefail
+self_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+real=""
+IFS=: read -r -a dirs <<<"$PATH"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] || continue
+  [ "$(cd "$d" 2>/dev/null && pwd)" = "$self_dir" ] && continue
+  if [ -x "$d/cargo" ]; then real=$d/cargo; break; fi
+done
+[ -n "$real" ] || { echo "cargo-timing: no cargo on PATH" >&2; exit 127; }
+[ "${OCW_TIMINGS:-1}" = 0 ] && exec "$real" "$@"
+
+args=("$@")
+n=${#args[@]}
+i=0
+while [ "$i" -lt "$n" ]; do
+  case "${args[$i]}" in +*) i=$((i + 1)) ;; *) break ;; esac  # +toolchain
+done
+sub=${args[$i]:-}
+want=0
+nextest=0
+case "$sub" in
+  build | b | check | c | clippy | test | t | bench | doc | d | run | r) want=1 ;;
+  nextest)
+    case "${args[$((i + 1))]:-}" in
+      run | r)
+        nextest=1
+        if "$real" nextest run --help 2>/dev/null | grep -q -- '--timings'; then want=1; fi ;;
+    esac ;;
+esac
+if [ "$want" = 1 ]; then
+  have=0
+  for a in "${args[@]}"; do
+    case "$a" in --) break ;; --timings | --timings=*) have=1 ;; esac
+  done
+  if [ "$have" = 0 ]; then
+    pos=$((i + 1))
+    [ "$nextest" = 1 ] && pos=$((i + 2))
+    args=("${args[@]:0:$pos}" --timings "${args[@]:$pos}")
+  fi
+fi
+
+if [ "$nextest" = 1 ]; then
+  rm -f "${CARGO_TARGET_DIR:-target}/nextest/default/junit.xml" 2>/dev/null
+  "$real" "${args[@]}"
+  rc=$?
+  { j=${CARGO_TARGET_DIR:-target}/nextest/default/junit.xml
+    if [ -f "$j" ]; then
+      mkdir -p "${CARGO_TARGET_DIR:-target}/ocw-profile" &&
+        cp "$j" "${CARGO_TARGET_DIR:-target}/ocw-profile/junit-$(date +%s)-$$.xml"
+    fi
+  } >/dev/null 2>&1 || true
+  exit "$rc"
+fi
+exec "$real" "${args[@]}"

@@ -97,5 +97,96 @@ class Reports(unittest.TestCase):
             self.assertNotIn("noop", c)
 
 
+HTML2 = """<html><table><tr><td>Profile:</td><td>dev</td></tr></table><script>
+const UNIT_DATA = [
+  {"i":0,"name":"ocw-world","version":"0.2.0","mode":"todo","target":"","start":0.0,"duration":30.0,
+   "sections":[["frontend",{"start":0.0,"end":12.0}],["codegen",{"start":12.0,"end":30.0}]]},
+  {"i":1,"name":"ocw-world","version":"0.2.0","mode":"todo","target":" \\"lib\\" (test)","start":30.0,"duration":8.5,"sections":null},
+  {"i":2,"name":"serde","version":"1.0","mode":"todo","target":"","start":0.0,"duration":2.0,"sections":null}
+];
+const CONCURRENCY_DATA = [];
+</script></html>"""
+
+JUNIT = """<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="4" failures="0" errors="0">
+<testsuite name="ocw-world" tests="3">
+<testcase name="a::fast" classname="ocw-world" time="0.002"/>
+<testcase name="b::slow" classname="ocw-world" time="12.5"/>
+<testcase name="c::ignored" classname="ocw-world" time="0"><skipped/></testcase>
+</testsuite>
+<testsuite name="ocw-sim::prediction" tests="1">
+<testcase name="d::mid" classname="ocw-sim::prediction" time="1.25"/>
+</testsuite></testsuites>"""
+
+
+class Profile(unittest.TestCase):
+    def test_timings_top_units_with_sections(self):
+        t = bp.timings([HTML2, HTML2], top=2)
+        self.assertEqual((t["reports"], t["units"]), (2, 6))
+        self.assertEqual(t["sum_s"], 81.0)
+        self.assertEqual(t["span_s"], 77.0)  # (30 + 8.5) per report
+        self.assertEqual(t["top"][0], {"crate": "ocw-world", "v": "0.2.0", "kind": "lib", "profile": "dev", "s": 30.0,
+                                       "frontend_s": 12.0, "codegen_s": 18.0})
+        self.assertEqual(len(t["top"]), 2)
+
+    def test_timings_without_units_is_none(self):
+        self.assertIsNone(bp.timings(["<html>no data</html>", ""]))
+
+    def test_tests_slowest_skipped_left_out(self):
+        t = bp.tests([JUNIT])
+        self.assertEqual(t["count"], 3)
+        self.assertEqual(t["total_s"], 13.8)
+        self.assertEqual([r["test"] for r in t["slow"]],
+                         ["ocw-world b::slow", "ocw-sim::prediction d::mid", "ocw-world a::fast"])
+
+    def test_broken_junit_is_ignored(self):
+        self.assertIsNone(bp.tests(["<testsuites><testcase"]))
+
+    def test_profile_reads_files_since_and_prunes(self):
+        import os
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            tg = Path(d)
+            (tg / "cargo-timings").mkdir()
+            (tg / "ocw-profile").mkdir()
+            new = tg / "cargo-timings" / "cargo-timing-2026.html"
+            old = tg / "cargo-timings" / "cargo-timing-2020.html"
+            stale = tg / "cargo-timings" / "cargo-timing-2021.html"
+            for f in (new, old, stale):
+                f.write_text(HTML2)
+            (tg / "cargo-timings" / "cargo-timing.html").write_text(HTML2)  # the "latest" copy: not read
+            (tg / "ocw-profile" / "junit-1-2.xml").write_text(JUNIT)
+            now = time.time()
+            os.utime(old, (now - 9 * 86400, now - 9 * 86400))  # past KEEP_DAYS: deleted
+            os.utime(stale, (now - 3600, now - 3600))  # kept, but before `since`
+            p = bp.profile(tg, since=now - 60)
+            self.assertEqual(p["timings"]["reports"], 1)
+            self.assertEqual(p["tests"]["count"], 3)
+            self.assertFalse(old.exists())
+            self.assertTrue(stale.exists())
+
+    def test_profile_of_an_empty_target_and_a_missing_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(bp.profile(Path(d)), {"timings": None, "tests": None})
+        self.assertEqual(bp.profile(Path("/nonexistent/ocw-target")), {"timings": None, "tests": None})
+
+    def test_profile_log_takes_the_last_line_and_survives_none(self):
+        line = '@@ocw-profile {"timings":{"units":3,"top":[]},"tests":null}'
+        got = bp.profile_log("x\n" + line + "\ny\n")
+        self.assertEqual(got, {"timings": {"units": 3, "top": []}, "tests": None})
+        # A run without timings (profiling off, Windows, cargo -q): the record still has the keys, null.
+        self.assertEqual(bp.profile_log(LOG), {"timings": None, "tests": None})
+        self.assertEqual(bp.profile_log("@@ocw-profile {broken"), {"timings": None, "tests": None})
+
+    def test_cli_profile_prints_the_marker_line(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            r = subprocess.run([sys.executable, str(Path(bp.__file__)), "profile", d, "0", "tests-a/units"],
+                               capture_output=True, text=True)
+            self.assertTrue(r.stdout.startswith("@@profile tests-a/units {"), r.stdout)
+            r = subprocess.run([sys.executable, str(Path(bp.__file__)), "profile", d], capture_output=True, text=True)
+            self.assertTrue(r.stdout.startswith("@@ocw-profile {"), r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

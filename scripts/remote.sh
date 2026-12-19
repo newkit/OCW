@@ -370,6 +370,18 @@ fi
 # incremental): CARGO_INCREMENTAL=0 there, so sccache caches those builds
 # too (it never caches incremental ones). Agents' own checkouts keep
 # incremental builds.
+# Every cargo build, check, clippy, test and nextest run of a run writes its
+# timing report (scripts/cargo-timing/cargo, first on PATH; spec 11.2 *Every
+# run records its profile*) and, at the end, build_profile.py profile prints
+# the run's profile as one "@@ocw-profile {json}" line (log_end records it
+# in runs.jsonl). OCW_TIMINGS=0 turns it off. Linux and macOS only; a
+# failure of any of it is ignored.
+tim_sh=""; prof_start_sh=""; prof_end_sh=""
+if [ "${OCW_TIMINGS:-1}" != 0 ] && [ "$os" != windows ]; then
+  tim_sh="if [ -x scripts/cargo-timing/cargo ]; then export PATH=\$PWD/scripts/cargo-timing:\$PATH; fi; "
+  prof_start_sh="ocw_pt=\$(date +%s); "
+  prof_end_sh="; ocw_prc=\$?; { command -v python3 >/dev/null 2>&1 && python3 scripts/build_profile.py profile \"\${CARGO_TARGET_DIR:-target}\" \"\$ocw_pt\"; } 2>/dev/null || true; exit \$ocw_prc"
+fi
 incr_sh=""; incremental_off=0
 case "${checkout_name:-}:$branch" in
   merge:* | nightly:* | trace:* | HEAD:* | :HEAD) incremental_off=1 ;;
@@ -1101,6 +1113,9 @@ log_end() {
   fi
   # Cargo's own numbers from the output: {"cargo_s":…,…} without braces.
   extra=$(python3 "$ocw_root/scripts/build_profile.py" cargo-log "$log_file" 2>/dev/null | sed -n 's/^{\(.*\)}$/,\1/p' || true)
+  # The run's profile (per-crate compile times, per-test times) from the
+  # "@@ocw-profile" line: "timings" and "tests" (null where there is none).
+  extra="$extra$(python3 "$ocw_root/scripts/build_profile.py" profile-log "$log_file" 2>/dev/null | sed -n 's/^{\(.*\)}$/,\1/p' || true)"
   # commit: the build id of the tree that ran (short commit, -dirty with
   # uncommitted changes), for the art journal's check results (§2.7).
   printf '{"start":%s,"seconds":%s,"machine":%s,"os":%s,"checkout":%s,"branch":%s,"commit":%s,"command":%s,"exit":%s,"log":%s,"sync_s":%s%s}\n' \
@@ -1206,8 +1221,8 @@ case "$action" in
     # command; .ocw-last-run tells the janitor when the checkout was used.
     sync_sh="echo \"@@ocw-sync \$\$\"; read -r ocw_go; [ \"\$ocw_go\" = go ] || { echo 'remote.sh: tree sync failed' >&2; exit 1; }; "
     # The whole remote script runs under the build priority (prio_wrap).
-    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${incr_sh}${shim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && { $*
-} 9>&-"
+    remote_sh="${marker}${slot_guard}ocw_mark running \$ocw_n; ${sync_sh}cd $repo && : >.ocw-last-run && . ~/.cargo/env && ${sccache_sh}${incr_sh}${shim_sh}${tim_sh}${audio_sh}export ${jobs_env:-OCW_REMOTE=1} OCW_BUILD_ID='$build_id' && ${prof_start_sh}( { $*
+} 9>&- )${prof_end_sh}"
     logged with_sync "${SSH[@]}" "$target" "$(prio_wrap "$remote_sh")" || status=$?
     sync_s=$(cat "$snap_dir/sync_s" 2>/dev/null || true)
     # Builds only happen remotely: bring back a Cargo.lock that cargo
