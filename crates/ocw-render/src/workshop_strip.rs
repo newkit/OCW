@@ -131,7 +131,10 @@ pub fn tile_strip_input(
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     wheel: Option<Res<AccumulatedMouseScroll>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    (safe, ui_scale): (Option<Res<crate::safe_area::SafeArea>>, Option<Res<UiScale>>),
+    (safe, ui_scale): (
+        Option<Res<crate::safe_area::SafeArea>>,
+        Option<Res<UiScale>>,
+    ),
     view: Res<WorkshopView>,
     mut state: ResMut<TileStripState>,
     (mut rows, tiles, mut dots): (RowQuery, TileQuery, DotQuery),

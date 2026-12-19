@@ -393,7 +393,12 @@ mod tests {
         // A flick the other way back to the start.
         s.press(50.0, 1.0);
         for k in 1..=3 {
-            s.drag(50.0 + 30.0 * k as f32, 1.0 + k as f64 * 0.02, &st, TAP_SLOP_PX);
+            s.drag(
+                50.0 + 30.0 * k as f32,
+                1.0 + k as f64 * 0.02,
+                &st,
+                TAP_SLOP_PX,
+            );
         }
         s.release(1.07, &st);
         settle(&mut s, &st);

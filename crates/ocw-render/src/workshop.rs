@@ -1783,9 +1783,7 @@ fn draw_ui(
     // On an upright window the note goes into the picker's panel, under
     // the tiles (the user's iPhone, 2026-12-19: the note lay over the
     // panel's tiles); elsewhere it stays at the bottom left.
-    let upright_now = windows
-        .single()
-        .is_ok_and(|w| w.width() < w.height());
+    let upright_now = windows.single().is_ok_and(|w| w.width() < w.height());
     let caption_in_panel = upright_now && view.picker.is_some();
     if let Ok(mut n) = nodes.p4().single_mut() {
         n.display = if view.caption.is_some() && !caption_in_panel {
@@ -3920,9 +3918,7 @@ pub(crate) fn observe_tile(tile: &mut EntityCommands, i: usize) {
         move |click: On<PointerClick>,
               strip: Option<Res<TileStripState>>,
               mut ptr: ResMut<WorkshopPointer>| {
-            if click.button == PointerButton::Primary
-                && !strip.is_some_and(|s| s.blocks_tap())
-            {
+            if click.button == PointerButton::Primary && !strip.is_some_and(|s| s.blocks_tap()) {
                 ptr.0.push(WorkshopPointerEvent::RowClick(i));
             }
         },
