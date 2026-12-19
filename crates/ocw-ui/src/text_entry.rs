@@ -61,6 +61,10 @@ pub struct TextEntry {
     pub touch_arrows: bool,
     repeat: LetterRepeat,
     was_typing: bool,
+    /// The field ended with a key last frame: the menu skips this frame's
+    /// keys (a scripted or forwarded key reaches the held-key state a frame
+    /// late; its Enter would start the field again).
+    swallow: bool,
 }
 
 /// The on-screen keys under a field typed by touch without a keyboard.
@@ -256,6 +260,7 @@ pub struct Frame {
     pass: bool,
     /// X / Tab: the field was left for the rows under it.
     jump: bool,
+    ended: bool,
 }
 
 /// This frame's keys `typed` (read by the field's own cursor), pad
@@ -322,6 +327,7 @@ pub fn frame(world: &mut World, typed: Vec<KeyboardInput>) -> Frame {
         touch_arrows,
         pass: false,
         jump: false,
+        ended: false,
     }
 }
 
@@ -366,6 +372,12 @@ impl Frame {
     /// Applies the frame to the field `f`: returns whether a paste was
     /// asked for (Ctrl+V / ⌘V) and how the typing ended, if it did.
     pub fn edit(&mut self, f: &mut TextField) -> (bool, Option<FieldEnd>) {
+        let r = self.edit_inner(f);
+        self.ended = r.1.is_some();
+        r
+    }
+
+    fn edit_inner(&mut self, f: &mut TextField) -> (bool, Option<FieldEnd>) {
         let l = self.letters;
         // Taps: on the on-screen arrows they are keys; elsewhere (another
         // row, Back) they leave the field and the menu takes them.
@@ -476,7 +488,21 @@ pub fn finish(world: &mut World, frame: Frame) -> bool {
     {
         m.queue(Action::Down);
     }
+    if frame.ended
+        && !frame.pass
+        && let Some(mut e) = world.get_resource_mut::<TextEntry>()
+    {
+        e.swallow = true;
+    }
     !frame.pass
+}
+
+/// Whether the menu skips this frame's keys: the field ended with a key
+/// last frame ([`finish`]).
+pub fn take_swallow(world: &mut World) -> bool {
+    world
+        .get_resource_mut::<TextEntry>()
+        .is_some_and(|mut e| std::mem::take(&mut e.swallow))
 }
 
 /// While a field is typed into: its row's cursor letter highlighted and

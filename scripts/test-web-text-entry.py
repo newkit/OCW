@@ -271,11 +271,12 @@ def main():
         for n, keys in enumerate(inplace_keys(a.query)):
             for k in keys:
                 console(f"key.tap {k}")
-                pg.wait_for_timeout(90)
+                pg.wait_for_timeout(120)
             if n == 2:
+                pg.wait_for_timeout(500)
                 m = js("menu")
                 check("the arrows type in place: the half-typed name in the row, the hint under it",
-                      any(t.endswith(f"Search places:  {want[:3]}") for t in m.get("items") or [])
+                      any(t.endswith(f"Search places:  {want[:3]}_") for t in m.get("items") or [])
                       and "↑↓ letter" in (m.get("hint") or "") and not m.get("grid"),
                       {"items": (m.get("items") or [])[:3], "hint": m.get("hint")})
                 shot("inplace-half-typed")

@@ -731,6 +731,12 @@ fn menu_input(world: &mut World) {
         world.resource_mut::<MenuPointer>().0.clear();
         return;
     }
+    // A field just ended with Enter / Esc / Tab: that key, seen held a
+    // frame late (`key.tap`, the page's text bar), must not act again.
+    if crate::text_entry::take_swallow(world) {
+        world.resource_mut::<MenuState>().repeat.reset();
+        return;
+    }
     // A binding row waits for its new key or button (spec §3.2.1 M9):
     // this frame's input is that, not the menu's.
     if crate::bindings::capture(world) {
