@@ -947,27 +947,11 @@
     requestAnimationFrame(countFrames);
     // What the quality preset's `auto` needs to know about this device
     // (B7; read by the app as JSON).
-    window.ocwDeviceInfo = JSON.stringify({
-      mobile: !!(navigator.userAgentData ? navigator.userAgentData.mobile
-        : /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)),
-      coarse_pointer: !!(window.matchMedia && matchMedia("(pointer: coarse)").matches),
-      // Touch steering's hints (spec §3.2.3): a touch-first device, an
-      // iPad that reports a Mac.
-      max_touch_points: Number(navigator.maxTouchPoints || 0),
-      ipad_as_mac: navigator.platform === "MacIntel" && Number(navigator.maxTouchPoints || 0) > 1,
-      // iOS / iPadOS WebKit (spec 14 Phase 10, 10G: no shadows there on
-      // WebGL 2, the saver memory mode): the app reads these two with the
-      // touch points (`ocw_client::quality::is_ios_webkit`).
-      user_agent: String(navigator.userAgent || ""),
-      platform: String(navigator.platform || ""),
-      cores: navigator.hardwareConcurrency || 0,
-      memory_gb: navigator.deviceMemory || 0,
-      screen_px: [screen.width * (devicePixelRatio || 1), screen.height * (devicePixelRatio || 1)],
-      pixel_ratio: devicePixelRatio || 1,
+    window.ocwDeviceInfo = JSON.stringify(Object.assign(ocwGpuChoice.deviceInfo(navigator, window), {
       // The safe-area insets at the start (spec 3.2.3; the app follows
       // window.ocwScreen.safeArea() after a resize or a turn).
       safe_insets: window.ocwScreen.insets(),
-    });
+    }));
     // The GPU API (B7): Bevy is compiled for WebGPU or WebGL 2, so there
     // are two builds; ocw-gpu.js decides (`?gpu=webgl2` / `webgpu` choose,
     // a WebGPU failure remembered here and Safari's WebGPU take WebGL 2).

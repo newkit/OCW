@@ -220,7 +220,7 @@ impl MemoryMode {
     pub fn shadow_map_cap(self) -> Option<usize> {
         match self {
             Self::Normal => None,
-            Self::Phone | Self::Saver => Some(1024),
+            Self::Phone | Self::Saver => Some(ocw_render::quality::PHONE_SHADOW_MAP_PX),
             Self::Minimal => Some(512),
         }
     }
@@ -280,7 +280,7 @@ impl MemoryMode {
     pub fn point_shadow_px(self) -> Option<usize> {
         match self {
             Self::Normal => None,
-            _ => Some(16),
+            _ => Some(ocw_render::quality::PHONE_POINT_SHADOW_PX),
         }
     }
 

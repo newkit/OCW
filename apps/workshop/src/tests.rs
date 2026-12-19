@@ -417,3 +417,154 @@ fn the_gpu_memory_json_has_the_sums_and_the_peak() {
     assert_eq!(v["textures"], 4);
     assert_eq!(v["buffers"], 9);
 }
+
+/// The iPhone of the memory measurement (4Q *The phone's memory*): a
+/// Firefox-iOS user agent, touch, as the page's `window.ocwDeviceInfo`.
+fn iphone() -> DeviceInfo {
+    DeviceInfo::from_json(
+        r#"{"mobile": true, "coarse_pointer": true, "max_touch_points": 5,
+            "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/145.0 Mobile/15E148 Safari/605.1.15",
+            "platform": "iPhone", "pixel_ratio": 3}"#,
+    )
+}
+
+/// The app headless with the page's GPU API and device (the quality is
+/// resolved at its first frame).
+fn app_with(storage: &PageStorage, open: Open, api: GpuApi, device: DeviceInfo) -> App {
+    let mut app = app_on(storage, open);
+    app.insert_resource(QualityContext {
+        api,
+        device,
+        xr: None,
+        xr_level: None,
+    });
+    app
+}
+
+#[test]
+fn a_phone_takes_the_small_shadow_maps_and_desktops_keep_theirs() {
+    let p = phone_memory(&iphone());
+    assert!(p.phone);
+    assert_eq!(p.shadow_map_cap, Some(1024));
+    assert_eq!(p.point_shadow_px, Some(16));
+    let android = DeviceInfo::from_json(r#"{"mobile": true}"#);
+    assert!(phone_memory(&android).phone);
+    let desktop = phone_memory(&DeviceInfo::default());
+    assert_eq!(
+        desktop,
+        PhoneMemory {
+            phone: false,
+            shadow_map_cap: None,
+            point_shadow_px: None
+        }
+    );
+    // A big touch screen that is no phone: as the desktop.
+    let laptop = DeviceInfo::from_json(r#"{"max_touch_points": 10, "cores": 16}"#);
+    assert!(!phone_memory(&laptop).phone);
+}
+
+#[test]
+fn the_menu_camera_is_off_under_the_scene_and_takes_its_msaa() {
+    use bevy::render::view::Msaa;
+    assert_eq!(menu_camera_plan(true, Msaa::Off, true), (false, Msaa::Off));
+    assert_eq!(
+        menu_camera_plan(false, Msaa::Sample4, true),
+        (true, Msaa::Off)
+    );
+    assert_eq!(
+        menu_camera_plan(false, Msaa::Sample4, false),
+        (true, Msaa::Sample4),
+        "the desktop's WebGPU as before"
+    );
+}
+
+#[test]
+fn the_page_log_drops_bevys_cluster_flood() {
+    let f = log_filter();
+    assert!(f.starts_with(bevy::log::DEFAULT_FILTER));
+    assert!(f.ends_with(",bevy_pbr::cluster=error"));
+}
+
+/// The quality the app resolves at the start (4Q, the phone's memory):
+/// Low without MSAA on the iPhone's WebGL 2 and on a phone's WebGPU, High
+/// with 4× MSAA on the desktop's WebGPU – the look as before.
+#[test]
+fn phones_and_webgl2_draw_at_low_and_desktops_at_high() {
+    use bevy::render::view::Msaa;
+    use ocw_render::quality::QualityLevel;
+    let level = |api, device| {
+        let mut app = app_with(&PageStorage::memory(), Open::Mirror, api, device);
+        frames(&mut app, 3);
+        app.world().resource::<RenderQuality>().0
+    };
+    let q = level(GpuApi::WebGl2, iphone());
+    assert_eq!((q.level, q.msaa()), (QualityLevel::Low, Msaa::Off));
+    let q = level(GpuApi::WebGpu, iphone());
+    assert_eq!((q.level, q.msaa()), (QualityLevel::Low, Msaa::Off));
+    let q = level(GpuApi::WebGl2, DeviceInfo::default());
+    assert_eq!(q.level, QualityLevel::Low, "WebGL 2 on a desktop: no MSAA");
+    let q = level(GpuApi::WebGpu, DeviceInfo::default());
+    assert_eq!((q.level, q.msaa()), (QualityLevel::High, Msaa::Sample4));
+    // `quality` works in the workshop app too.
+    let mut app = app_with(
+        &PageStorage::memory(),
+        Open::Workshop,
+        GpuApi::WebGpu,
+        DeviceInfo::default(),
+    );
+    frames(&mut app, 3);
+    let out = run(&mut app, "quality low");
+    assert!(out.contains("quality: low"), "{out}");
+}
+
+fn decor_small_of(app: &App) -> Option<bool> {
+    app.world()
+        .get_resource::<ocw_ui::workshop::decor::WorkshopDecor>()
+        .and_then(|d| d.view.as_ref().map(|v| v.0.small))
+}
+
+/// The decoration's atlases follow the quality and the window (4Q, the
+/// phone's memory): an iPhone's room the small ones from the start; a
+/// desktop's the full-size ones – until its window is narrowed to a
+/// phone's, then the small ones (the size decided after the window's real
+/// size, not at Bevy's first 1280 × 720).
+#[test]
+fn the_decoration_is_small_on_phones_and_follows_the_window() {
+    let mut app = app_with(
+        &PageStorage::memory(),
+        Open::Mirror,
+        GpuApi::WebGl2,
+        iphone(),
+    );
+    frames(&mut app, 20);
+    assert_eq!(decor_small_of(&app), Some(true));
+
+    let mut app = app_with(
+        &PageStorage::memory(),
+        Open::Workshop,
+        GpuApi::WebGpu,
+        DeviceInfo::default(),
+    );
+    let mut window = Window::default();
+    window.resolution.set(1280.0, 800.0);
+    let w = app.world_mut().spawn(window).id();
+    frames(&mut app, 20);
+    assert_eq!(decor_small_of(&app), Some(false), "the desktop's look");
+    app.world_mut()
+        .get_mut::<Window>(w)
+        .unwrap()
+        .resolution
+        .set(430.0, 932.0);
+    frames(&mut app, 3);
+    assert_eq!(decor_small_of(&app), Some(true), "a phone-sized window");
+    assert!(ocw_ui::workshop::decor_small(
+        false,
+        Some(Vec2::new(599.0, 900.0))
+    ));
+    assert!(!ocw_ui::workshop::decor_small(
+        false,
+        Some(Vec2::new(1280.0, 720.0))
+    ));
+    assert!(!ocw_ui::workshop::decor_small(false, None));
+    assert!(ocw_ui::workshop::decor_small(true, None));
+}

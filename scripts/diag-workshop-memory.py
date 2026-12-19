@@ -132,7 +132,8 @@ def main():
     if not playwright_importable():
         # Once into the venv's Python; never again from there.
         py = os.path.join(VENV, "bin", "python")
-        if os.environ.get(REEXEC) or not os.path.exists(py) or os.path.realpath(py) == os.path.realpath(sys.executable):
+        in_venv = os.path.realpath(sys.prefix) == os.path.realpath(VENV)
+        if os.environ.get(REEXEC) or in_venv or not os.path.exists(py):
             sys.exit("diag-workshop-memory: Playwright cannot be imported (make deps-webkit makes its venv)")
         sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]], env=dict(os.environ, **{REEXEC: "1"})))
     from playwright.sync_api import sync_playwright

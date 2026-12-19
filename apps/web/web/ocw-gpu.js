@@ -74,6 +74,36 @@
     return {ua, ios, webkit, mobile, coarse, phone: mobile || (coarse && touch > 0)};
   }
 
+  // What the quality preset's `auto` and the phone's memory need to know
+  // about this device (both browser apps' `window.ocwDeviceInfo`, read by
+  // the app as JSON: `ocw_client::quality::DeviceInfo`). The pixel ratio
+  // is the device's, before any cap (`pixelRatioCap`).
+  function deviceInfo(nav, win) {
+    nav = nav || {};
+    win = win || {};
+    const scr = win.screen || {};
+    const dpr = win.devicePixelRatio || 1;
+    const touch = Number(nav.maxTouchPoints || 0);
+    return {
+      mobile: !!(nav.userAgentData ? nav.userAgentData.mobile
+        : /Android|iPhone|iPad|iPod|Mobile/i.test(String(nav.userAgent || ""))),
+      coarse_pointer: !!(win.matchMedia && win.matchMedia("(pointer: coarse)").matches),
+      // Touch steering's hints (spec 3.2.3): a touch-first device, an
+      // iPad that reports a Mac.
+      max_touch_points: touch,
+      ipad_as_mac: nav.platform === "MacIntel" && touch > 1,
+      // iOS / iPadOS WebKit (spec 14 Phase 10, 10G: no shadows there on
+      // WebGL 2, the saver memory mode): the app reads these two with the
+      // touch points (`ocw_client::quality::is_ios_webkit`).
+      user_agent: String(nav.userAgent || ""),
+      platform: String(nav.platform || ""),
+      cores: nav.hardwareConcurrency || 0,
+      memory_gb: nav.deviceMemory || 0,
+      screen_px: [(scr.width || 0) * dpr, (scr.height || 0) * dpr],
+      pixel_ratio: dpr,
+    };
+  }
+
   function storageGet(storage, key) {
     try { return storage ? storage.getItem(key) : null; } catch (e) { return null; }
   }
@@ -407,7 +437,7 @@
     return state;
   }
 
-  root.ocwGpuChoice = {facts, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
+  root.ocwGpuChoice = {facts, deviceInfo, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
     mayFallBack, mayReload, RELOAD_KEY, RELOAD_WINDOW_MS, lastRideDied, rideStarted, rideClosed, saverUrl, RIDE_KEY,
     pixelRatioCap, nextMemoryStep, memoryStepNote, MEMORY_STEPS, simd, SIMD_TEST, TOO_OLD};
 })(typeof window !== "undefined" ? window : globalThis);
