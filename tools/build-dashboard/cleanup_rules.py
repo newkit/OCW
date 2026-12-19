@@ -16,7 +16,8 @@ goes too:
   runs, spec 11.2 *Only what changed*), a directory with a `.git` of its own (a
   clone such as `<repo>-ART`: remote.sh's checkouts are plain copies), a
   checkout a live task marker names (running or waiting), and anything
-  synced within the last 24 h (`recent_h`) – except an agent checkout whose
+  used or synced within the last hour (`target_idle_h`, env
+  `OCW_GC_TARGET_IDLE_H`, default 1; user 2026-12-19, was 24 h) – except an agent checkout whose
   branch is gone;
 * agent (`worktree-agent-*`): branch gone → at once; merged into main with
   its local worktree removed; merged into main with commits of its own (so
@@ -50,7 +51,7 @@ is listed. A checkout whose copy failed is not deleted.
 Low-disk mode (`low_free_gb`, default 15 GB): when the checkouts' disk has
 less free space than that, the target/ of every agent, merge and other
 checkout whose branch is merged into main (or gone) is deleted too, even
-when it was synced within `recent_h`, oldest first, until the free space,
+when it was synced within `target_idle_h`, oldest first, until the free space,
 with what the plan already frees, is back above the threshold; each
 deletion says "low disk (X free, below Y)". Open (unmerged) branches, the
 main checkout, `<repo>-HEAD`, `<repo>-merge`, release checkouts and busy
@@ -126,7 +127,9 @@ KINDS = ("target", "checkout", "branchco", "stray", "temp", "relout", "scratch")
 
 # The thresholds, in one place: (default, unit in seconds, what it is).
 LIMITS = {
-    "recent_h": (24.0, 3600, "never touch a checkout synced within this many hours (except agent, branch gone)"),
+    "target_idle_h": (1.0, 3600, "never touch a checkout used or synced within this many hours (except agent, branch gone); "
+                                 "a finished checkout's target/ goes once it was idle this long (was 24 h until 2026-12-19; "
+                                 "OCW_GC_RECENT_H still works as a fallback)"),
     "agent_days": (2.0, 86400, "agent checkout merged into main with its own commits: not synced for this many days"),
     "merge_days": (3.0, 86400, "merge checkout: not synced for this many days (whatever its branch)"),
     "release_days": (7.0, 86400, "release checkout / release output folder older than the newest release: idle days"),
@@ -141,7 +144,7 @@ LIMITS = {
     "branch_recent_h": (1.0, 3600, "cleanup on merge (--branch): a branch checkout synced within this many hours is kept "
                                    "(run it again later)"),
     "low_free_gb": (15.0, 1e9, "low-disk mode: when the checkouts' disk has less free space than this many GB, also "
-                               "delete the target/ of merged branches synced within recent_h, oldest first, "
+                               "delete the target/ of merged branches synced within target_idle_h, oldest first, "
                                "until this much is free (open branches stay)"),
 }
 
@@ -160,6 +163,8 @@ def limits(env=None) -> dict:
         v = default
         try:
             raw = env.get(env_name(key))
+            if raw in (None, "") and key == "target_idle_h":
+                raw = env.get("OCW_GC_RECENT_H")  # the old name
             if raw not in (None, ""):
                 f = float(raw)
                 if f >= 0:
@@ -342,7 +347,7 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
     if idle is None:
         return keep("last sync unknown")
     ago = fmt_age(idle)
-    recent = idle < lim["recent_h"]
+    recent = idle < lim["target_idle_h"]
     why, final = None, False  # final: the reason cannot end (the whole checkout may go)
     if cls == "agent":
         if state == "gone":
@@ -489,13 +494,14 @@ def lru_candidates(p: dict, idle_s: float) -> list:
     agent, merge and other checkouts idle for `idle_s`, oldest first."""
     c = [i for i in p["items"] if i["kind"] == "target" and not i["delete"] and i.get("has_target") and not i["busy"]
          and i["cls"] in ("agent", "merge", "other") and i["idle"] is not None and i["idle"] >= idle_s]
-    return sorted(c, key=lambda i: -i["idle"])
+    # oldest first (by whole hours), the largest first among equal age
+    return sorted(c, key=lambda i: (-int(i["idle"] // 3600), -(i["bytes"] or 0)))
 
 
 def low_disk_candidates(p: dict) -> list:
     """Low-disk mode: kept checkouts of merged (or gone) branches – agent,
     merge and other – whose target/ stays only because it was synced within
-    `recent_h`; oldest first. Open branches, the main checkout, HEAD,
+    `target_idle_h`; oldest first. Open branches, the main checkout, HEAD,
     releases and busy checkouts are never in it."""
     c = [i for i in p["items"] if i["kind"] == "target" and not i["delete"] and i.get("has_target") and not i["busy"]
          and i.get("merged_recent") and i["cls"] in ("agent", "merge", "other")]
