@@ -909,6 +909,7 @@ pub fn app_with_settings(
     if let Some(guard) = memory::MemoryGuard::for_mode(memory) {
         app.insert_resource(guard);
     }
+    app.insert_resource(memory::AheadCap(memory.ahead_cap()));
     if let Some(size) = memory.photo_size() {
         app.insert_resource(size);
     }
@@ -1559,6 +1560,9 @@ pub fn page_heap() -> String {
         "cpu_images_top": gpu_memory::cpu_images_top(),
         "gpu_kinds": gpu_memory::kinds(),
         "trace": heap::trace_marks(),
+        "guard": memory::guard_json(),
+        "net_by_stage": heap::net_by_stage(),
+        "probes": heap::probes(),
     })
     .to_string()
 }

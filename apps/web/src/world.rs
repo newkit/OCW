@@ -852,6 +852,9 @@ pub struct WorldStream {
     /// The renderer's current package (shared with it), for the poles
     /// near the rider as the rider moves.
     lamp_pkg: Option<Arc<WorldPackage>>,
+    /// Where the rider was at the last streaming step (package metres;
+    /// the status line: a test starts a second ride there).
+    last_centre: Option<[f64; 2]>,
     /// The trees off the road (spec 14 Phase 13 Q10): the resident tiles'
     /// package is shared with it.
     woods: Option<Arc<ocw_world::woods::Woods>>,
@@ -917,6 +920,7 @@ impl WorldStream {
             ground: None,
             obstacles: None,
             lamp_pkg: None,
+            last_centre: None,
             woods: None,
             started_s: 0.0,
             stage_mark: 0,
@@ -946,7 +950,7 @@ impl WorldStream {
         let s = self.shared.lock().expect("not poisoned");
         let t = &s.tile_stats;
         format!(
-            "world streaming: {} of {} tiles resident ({}, peak {}), {} loaded, {} dropped, {} pending; tiles from network {}, from cache {}{}",
+            "world streaming: {} of {} tiles resident ({}, peak {}), {} loaded, {} dropped, {} pending; {} drawn, {} ahead; the ride's details: obstacles {}, ground {}, leaves {}; tiles from network {}, from cache {}{}{}",
             r.len(),
             r.tile_count(),
             mb(r.resident_bytes()),
@@ -954,6 +958,18 @@ impl WorldStream {
             r.loaded_total,
             r.dropped_total,
             r.pending(),
+            self.lamp_pkg.as_ref().map_or(0, |p| p.tiles.len()),
+            self.ahead.len(),
+            mb(self
+                .obstacles
+                .as_ref()
+                .map_or(0, |o| o.approx_bytes() as u64)),
+            mb(self.ground.as_ref().map_or(0, |g| g.approx_bytes() as u64)),
+            mb(self
+                .net
+                .as_ref()
+                .and_then(|n| n.leaves())
+                .map_or(0, |l| l.approx_bytes() as u64)),
             mb(t.network_bytes),
             mb(t.cache_bytes),
             wasm_memory.map_or(String::new(), |m| format!(
@@ -961,7 +977,11 @@ impl WorldStream {
                 mb(m),
                 crate::heap::summary(),
                 crate::gpu_memory::GpuMemory::now().summary()
-            ))
+            )),
+            self.last_centre.map_or(String::new(), |c| format!(
+                "; rider at {:.0},{:.0}",
+                c[0], c[1]
+            )),
         )
     }
 
@@ -1267,7 +1287,9 @@ pub fn stream_world(world: &mut World) {
     }
     {
         let mut console = world.get_resource_mut::<ConsoleState>();
-        take_arrived(&mut stream, console.as_deref_mut());
+        crate::heap::probe("stream: tiles arrived", || {
+            take_arrived(&mut stream, console.as_deref_mut())
+        });
     }
     if !stream.started {
         let ready = stream
@@ -1289,6 +1311,12 @@ pub fn stream_world(world: &mut World) {
             .map_or(ocw_render::package::STREAM_RADIUS, |r| r.0);
         let policy = residency_for(stream.options.residency, ring);
         let centre = focus.as_ref().map(|f| f.centre);
+        if centre.is_some() {
+            stream.last_centre = centre;
+        }
+        let ahead_cap = world
+            .get_resource::<crate::memory::AheadCap>()
+            .and_then(|c| c.0);
         if let (Some(focus), Some(r)) = (focus, stream.resident.as_mut()) {
             r.policy = policy;
             // The road ahead (the shared rules), every AHEAD_INTERVAL_S.
@@ -1304,9 +1332,18 @@ pub fn stream_world(world: &mut World) {
                     focus.centre,
                     size,
                 );
+                // A phone streams only the nearest tiles ahead (nearest
+                // along the road first; `memory::AheadCap`).
+                if let Some(cap) = ahead_cap {
+                    stream.ahead.truncate(cap);
+                }
             }
-            let gone = r.forget_left_behind(focus.centre, &stream.ahead);
-            let wanted = r.update_ahead(focus.centre, &stream.ahead);
+            let (gone, wanted) = crate::heap::probe("stream: plan", || {
+                (
+                    r.forget_left_behind(focus.centre, &stream.ahead),
+                    r.update_ahead(focus.centre, &stream.ahead),
+                )
+            });
             if !gone.is_empty() {
                 let gone: BTreeSet<TileKey> = gone.into_iter().collect();
                 stream
@@ -1318,23 +1355,38 @@ pub fn stream_world(world: &mut World) {
             }
             stream.request(wanted);
         }
+        // Only the resident tiles within the keep radius go to the
+        // renderer and the ride, as on the desktop (`take_package_within`):
+        // before, every resident tile – the corridor ahead included, 110 →
+        // 220 tiles on the iPhone of 2026-12-18 – was copied into each new
+        // package with its details (buildings, land use, obstacles,
+        // leaves), and the renderer, the ground map and the obstacles kept
+        // them all.
+        let keep = stream.resident.as_ref().map_or(0, |r| r.policy.keep_radius);
         if now - stream.last_publish_s >= PUBLISH_INTERVAL_S
+            && let Some(c) = centre
             && let Some(pkg) = stream
                 .resident
                 .as_mut()
-                .and_then(ResidentTiles::take_package)
+                .and_then(|r| r.take_package_within(c, keep))
         {
             stream.last_publish_s = now;
-            ocw_ui::world_stream::ground_tiles(stream.ground.as_deref(), &pkg);
-            detail_tiles(stream.net.as_deref(), &pkg);
+            crate::heap::probe("stream: ground map", || {
+                ocw_ui::world_stream::ground_tiles(stream.ground.as_deref(), &pkg)
+            });
+            crate::heap::probe("stream: details", || {
+                detail_tiles(stream.net.as_deref(), &pkg)
+            });
             let pkg = Arc::new(pkg);
             stream.lamp_pkg = Some(pkg.clone());
-            publish(
-                world,
-                pkg,
-                stream.road_feel.as_deref(),
-                stream.woods.as_deref(),
-            );
+            crate::heap::probe("stream: publish", || {
+                publish(
+                    world,
+                    pkg,
+                    stream.road_feel.as_deref(),
+                    stream.woods.as_deref(),
+                )
+            });
         }
         // Poles are only hit in wild mode (also off the road): placed
         // while the own rider is wild, dropped when it is back on the road
@@ -1348,7 +1400,9 @@ pub fn stream_world(world: &mut World) {
         }
     }
     if stream.started {
-        grow_lean(world, &mut stream, now);
+        crate::heap::probe("stream: graph blocks", || {
+            grow_lean(world, &mut stream, now)
+        });
     }
     {
         let s = stream.shared.lock().expect("not poisoned");
@@ -1367,6 +1421,7 @@ pub fn stream_world(world: &mut World) {
     if stream.started && now - stream.last_log_s >= LOG_INTERVAL_S {
         stream.last_log_s = now;
         info!("{}", stream.status_line(crate::wasm_memory_bytes()));
+        info!("{}", ecs_line(world));
         info!(
             "{}",
             crate::gpu_memory::kinds_line(&crate::gpu_memory::kinds())
@@ -1376,6 +1431,23 @@ pub fn stream_world(world: &mut World) {
         info!("{}", ocw_render::mesh_kind::entities_line(world, 16));
     }
     world.insert_resource(stream);
+}
+
+/// What the main world holds (entities, meshes, materials, images): the
+/// log's line next to the streaming state, so a count that grows with the
+/// distance ridden shows.
+fn ecs_line(world: &World) -> String {
+    let n = |len: Option<usize>| len.map_or("-".to_string(), |l| l.to_string());
+    format!(
+        "world ecs: {} entities, {} archetypes, {} meshes, {} materials, {} images",
+        world.entities().len(),
+        world.archetypes().len(),
+        n(world.get_resource::<Assets<Mesh>>().map(|a| a.len())),
+        n(world
+            .get_resource::<Assets<StandardMaterial>>()
+            .map(|a| a.len())),
+        n(world.get_resource::<Assets<Image>>().map(|a| a.len())),
+    )
 }
 
 /// The resident-block counter (spec 4.7.5 E2), as the HUD and the log
