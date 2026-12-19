@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::crs::Crs;
@@ -540,7 +540,42 @@ pub struct GridLayer {
     /// The heights parked on disk (see [`GridLayer::spill_to`]); the tiles
     /// keep only their place then.
     spill: Option<Arc<Spill>>,
+    /// The scratch file the tiles go to as they are added, while the
+    /// layer is parked from its first tile ([`GridLayer::park_from_start`]).
+    parking: Option<Arc<Mutex<SpillWriter>>>,
 }
+
+/// The scratch file of a layer parked while its tiles are read: each tile's
+/// heights written as it comes, then read back like [`GridLayer::spill_to`]'s.
+#[derive(Debug)]
+struct SpillWriter {
+    file: std::fs::File,
+    path: Option<PathBuf>,
+    offsets: HashMap<(i64, i64), u64>,
+    next: u64,
+    uid: u64,
+}
+
+/// Opens a scratch file in `dir` for a layer's heights: on Unix without a
+/// name from the start (the space is freed with the handle).
+fn spill_file(dir: &Path) -> std::io::Result<(std::fs::File, Option<PathBuf>, u64)> {
+    let uid = SPILL_UID.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(".ocw-dem-spill-{}-{uid}", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    #[cfg(unix)]
+    let path = std::fs::remove_file(&path).map_or(Some(path), |()| None);
+    #[cfg(not(unix))]
+    let path = Some(path);
+    Ok((file, path, uid))
+}
+
+/// Tiles of a layer parked from its first tile kept in memory until the
+/// caller sets the budget ([`GridLayer::set_cache_tiles`]).
+const PARKING_CACHE_TILES: usize = 16;
 
 impl GridLayer {
     pub fn new(like: &GridTile) -> Self {
@@ -602,9 +637,98 @@ impl GridLayer {
                 t.x0, t.y0, self.nx, self.ny
             )));
         }
-        self.tiles.insert((gi / nx, gj.div_euclid(ny)), t);
+        let key = (gi / nx, gj.div_euclid(ny));
+        let mut t = t;
+        if let Some(w) = &self.parking {
+            use std::io::Write;
+            let mut w = w.lock().unwrap_or_else(|e| e.into_inner());
+            let bytes: Vec<u8> = t
+                .data
+                .iter()
+                .flat_map(|v| v.to_bits().to_le_bytes())
+                .collect();
+            (&w.file)
+                .write_all(&bytes)
+                .map_err(|e| format(format!("DEM spill file: {e}")))?;
+            // A later tile at the same place replaces the earlier: its
+            // heights are written anew, the old ones stay unread.
+            let at = w.next;
+            w.offsets.insert(key, at);
+            w.next += bytes.len() as u64;
+            t.data = Vec::new();
+        }
+        self.tiles.insert(key, t);
         self.finished = false;
         Ok(())
+    }
+
+    /// Parks the heights on disk from the first tile on (spec 4.7 *Build
+    /// memory*): each tile added is written to a scratch file in `dir` at
+    /// once and keeps only its place, so the whole layer never sits in
+    /// memory. [`GridLayer::finish`] reads them back through the bounded
+    /// cache; the heights are the same bits as in memory. Call on a layer
+    /// without tiles.
+    pub fn park_from_start(&mut self, dir: &Path) -> std::io::Result<()> {
+        if self.parking.is_some() || self.spill.is_some() || !self.tiles.is_empty() {
+            return Ok(());
+        }
+        let (file, path, uid) = spill_file(dir)?;
+        self.parking = Some(Arc::new(Mutex::new(SpillWriter {
+            file,
+            path,
+            offsets: HashMap::new(),
+            next: 0,
+            uid,
+        })));
+        Ok(())
+    }
+
+    /// Ends the writing of a layer parked from its first tile: from here on
+    /// its heights are read back as a spilled layer's.
+    fn seal_parking(&mut self) {
+        let Some(w) = self.parking.take() else {
+            return;
+        };
+        let w = match Arc::try_unwrap(w) {
+            Ok(m) => m.into_inner().unwrap_or_else(|e| e.into_inner()),
+            Err(_) => panic!("a parked layer shared while its tiles are added"),
+        };
+        self.spill = Some(Arc::new(Spill {
+            file: Some(w.file),
+            path: w.path,
+            offsets: w.offsets,
+            samples: self.nx * self.ny,
+            budget: AtomicUsize::new(PARKING_CACHE_TILES),
+            uid: w.uid,
+            cache: Mutex::default(),
+        }));
+    }
+
+    /// Keeps at most `cache_tiles` (at least 4) tiles of a parked layer in
+    /// memory.
+    pub fn set_cache_tiles(&mut self, cache_tiles: usize) {
+        if let Some(s) = &self.spill {
+            s.budget.store(cache_tiles.max(4), Ordering::Relaxed);
+        }
+    }
+
+    /// Takes a parked layer's heights back into memory (the same bits).
+    pub fn unpark(&mut self) {
+        self.seal_parking();
+        let Some(s) = self.spill.take() else {
+            return;
+        };
+        for (k, t) in &mut self.tiles {
+            t.data = s.tile(*k).to_vec();
+        }
+    }
+
+    /// The heights of tile `key`: in memory, or read back.
+    fn tile_heights(&self, key: (i64, i64), t: &GridTile) -> Arc<[f32]> {
+        match &self.spill {
+            None => Arc::from(t.data.as_slice()),
+            Some(s) => s.tile(key),
+        }
     }
 
     /// The sample with global index (gi, gj).
@@ -635,21 +759,10 @@ impl GridLayer {
     /// is deleted when the layer goes (on Unix at once: it has no name).
     pub fn spill_to(&mut self, dir: &Path, cache_tiles: usize) -> std::io::Result<()> {
         use std::io::Write;
-        if self.spill.is_some() || self.tiles.is_empty() {
+        if self.spill.is_some() || self.parking.is_some() || self.tiles.is_empty() {
             return Ok(());
         }
-        let uid = SPILL_UID.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!(".ocw-dem-spill-{}-{uid}", std::process::id()));
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        // Unix: no name from here on, the space is freed with the handle.
-        #[cfg(unix)]
-        let path = std::fs::remove_file(&path).map_or(Some(path), |()| None);
-        #[cfg(not(unix))]
-        let path = Some(path);
+        let (file, path, uid) = spill_file(dir)?;
         let samples = self.nx * self.ny;
         let mut keys: Vec<(i64, i64)> = self.tiles.keys().copied().collect();
         keys.sort_unstable();
@@ -673,7 +786,7 @@ impl GridLayer {
             path,
             offsets,
             samples,
-            budget: cache_tiles.max(4),
+            budget: AtomicUsize::new(cache_tiles.max(4)),
             uid,
             cache: Mutex::default(),
         }));
@@ -682,7 +795,7 @@ impl GridLayer {
 
     /// Whether the heights are parked on disk.
     pub fn is_spilled(&self) -> bool {
-        self.spill.is_some()
+        self.spill.is_some() || self.parking.is_some()
     }
 
     /// Tiles read back from the scratch file so far (0 when in memory).
@@ -736,7 +849,13 @@ impl GridLayer {
     /// Computes the coverage distances: coarse cells (about 50 m) with a
     /// void, or next to a missing tile, are the edge.
     pub fn finish(&mut self, feather_m: f64) {
-        assert!(self.spill.is_none(), "finish a layer before spilling it");
+        // A layer parked from its first tile is read back from here on;
+        // one spilled after finishing cannot be finished again.
+        self.seal_parking();
+        assert!(
+            self.spill.is_none() || !self.finished,
+            "finish a layer before spilling it"
+        );
         self.block = ((COVERAGE_CELL_M / self.cell).round() as i64).max(1);
         self.feather = ((feather_m / (self.block as f64 * self.cell)).ceil() as u8).max(1);
         self.edge.clear();
@@ -744,6 +863,11 @@ impl GridLayer {
         let mut queue = VecDeque::new();
         // Coarse cells with a void.
         for (&(ti, tj), t) in &self.tiles {
+            let data = self.tile_heights((ti, tj), t);
+            let get = |i: usize, j: usize| {
+                let v = data[j * self.nx + i];
+                (!v.is_nan()).then_some(v)
+            };
             let (gi0, gj0) = (ti * self.nx as i64, tj * self.ny as i64);
             let (ci0, cj0) = self.coarse_of(gi0, gj0);
             let (ci1, cj1) = self.coarse_of(gi0 + self.nx as i64 - 1, gj0 + self.ny as i64 - 1);
@@ -756,7 +880,7 @@ impl GridLayer {
                                 // Belongs to the neighbouring tile.
                                 return self.value(gi, gj).is_none();
                             }
-                            t.get(li as usize, lj as usize).is_none()
+                            get(li as usize, lj as usize).is_none()
                         })
                     });
                     if void && self.edge.insert((ci, cj), 0).is_none() {
@@ -862,7 +986,7 @@ struct Spill {
     path: Option<PathBuf>,
     offsets: HashMap<(i64, i64), u64>,
     samples: usize,
-    budget: usize,
+    budget: AtomicUsize,
     uid: u64,
     cache: Mutex<SpillCache>,
 }
@@ -936,7 +1060,7 @@ impl Spill {
             *used = now;
             return Arc::clone(d);
         }
-        while c.tiles.len() >= self.budget {
+        while c.tiles.len() >= self.budget.load(Ordering::Relaxed) {
             let oldest = c
                 .tiles
                 .iter()
@@ -1297,6 +1421,94 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
+    /// The tiles of [`spill_layer`], in the order it adds them.
+    fn spill_tiles() -> Vec<GridTile> {
+        let mut out = Vec::new();
+        for ti in 0..6i32 {
+            for tj in 0..5i32 {
+                let mut t = plane(f64::from(ti) * 50.0, -f64::from(tj) * 50.0, 5.0, 10, 0.0);
+                for (k, v) in t.data.iter_mut().enumerate() {
+                    *v += (k as f32 * 0.37 + (ti * 7 + tj) as f32).sin() * 3.1;
+                }
+                if (ti + tj) % 4 == 0 {
+                    t.data[((ti * 13 + tj) % 100) as usize] = f32::NAN;
+                }
+                out.push(t);
+            }
+        }
+        out
+    }
+
+    /// A layer parked from its first tile (spec 4.7 *Build memory*: the
+    /// box's heights never all in memory) samples and weighs the same bits
+    /// as one kept in memory, a tile added twice included (the later one
+    /// counts), and goes back into memory unchanged.
+    #[test]
+    fn layers_parked_while_read_sample_the_same_bits() {
+        let mut want_layer = spill_layer();
+        let mut doubled = plane(100.0, -50.0, 5.0, 10, 1.0);
+        doubled.data[7] = f32::NAN;
+        want_layer.insert(doubled.clone()).unwrap();
+        want_layer.finish(20.0);
+        let pts = spill_points();
+        let bits = |l: &GridLayer| -> Vec<(Option<u64>, u64)> {
+            pts.iter()
+                .map(|&(x, y)| (l.sample(x, y).map(f64::to_bits), l.weight(x, y).to_bits()))
+                .collect()
+        };
+        let want = bits(&want_layer);
+        let dir = tempfile::tempdir().unwrap();
+        let tiles = spill_tiles();
+        let mut l = GridLayer::new(&tiles[0]);
+        l.park_from_start(dir.path()).unwrap();
+        for t in tiles {
+            l.insert(t).unwrap();
+        }
+        l.insert(doubled).unwrap();
+        assert!(l.is_spilled());
+        assert!(
+            l.tiles.values().all(|t| t.data.is_empty()),
+            "no heights in memory"
+        );
+        l.finish(20.0);
+        l.set_cache_tiles(4);
+        assert_eq!(bits(&l), want);
+        assert!(l.spill_reads() > 30, "read back through the small cache");
+        // Back into memory: the same.
+        l.unpark();
+        assert!(!l.is_spilled());
+        assert_eq!(bits(&l), want);
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// A DEM parked while read keeps its grids parked above the cache size
+    /// and takes them back into memory below it.
+    #[test]
+    fn a_dem_parked_while_read_keeps_them_parked_only_above_the_cache_size() {
+        use crate::dem::Dem;
+        let dir = tempfile::tempdir().unwrap();
+        for (cache, parked) in [(usize::MAX, false), (30 * 100 * 4 / 3, true)] {
+            let mut dem = Dem::default();
+            dem.park_while_reading(dir.path());
+            for t in spill_tiles() {
+                dem.add_grid(t).unwrap();
+            }
+            assert!(dem.grids[0].is_spilled());
+            dem.finish();
+            assert_eq!(dem.spill_grids(dir.path(), cache).unwrap(), parked);
+            assert_eq!(dem.grids[0].is_spilled(), parked);
+            let l = &dem.grids[0];
+            assert_eq!(
+                l.sample(123.4, -77.7).map(f64::to_bits),
+                spill_layer().sample(123.4, -77.7).map(f64::to_bits)
+            );
+            if parked {
+                assert_eq!(l.spill.as_ref().unwrap().budget.load(Ordering::Relaxed), 10);
+            }
+        }
+    }
+
     #[test]
     fn a_dem_parks_its_grids_only_above_the_cache_size() {
         use crate::dem::Dem;
@@ -1309,6 +1521,14 @@ mod tests {
         assert!(!dem.grids[0].is_spilled());
         assert!(dem.spill_grids(dir.path(), bytes / 3).unwrap());
         assert!(dem.grids[0].is_spilled());
-        assert_eq!(dem.grids[0].spill.as_ref().unwrap().budget, 10);
+        assert_eq!(
+            dem.grids[0]
+                .spill
+                .as_ref()
+                .unwrap()
+                .budget
+                .load(Ordering::Relaxed),
+            10
+        );
     }
 }

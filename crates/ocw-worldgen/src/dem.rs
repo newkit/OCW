@@ -141,6 +141,9 @@ impl HgtTile {
 pub struct Dem {
     pub tiles: Vec<HgtTile>,
     pub grids: Vec<GridLayer>,
+    /// Where the grid layers are parked while their tiles are read
+    /// ([`Dem::park_while_reading`]).
+    park_dir: Option<std::path::PathBuf>,
 }
 
 /// Width of the band at the edge of a grid layer's coverage in which it is
@@ -153,6 +156,7 @@ impl Dem {
         Self {
             tiles,
             grids: Vec::new(),
+            park_dir: None,
         }
     }
 
@@ -164,11 +168,28 @@ impl Dem {
             Some(layer) => layer.insert(tile),
             None => {
                 let mut layer = GridLayer::new(&tile);
+                if let Some(dir) = &self.park_dir {
+                    layer.park_from_start(dir).map_err(|e| {
+                        DemError::Format(format!(
+                            "{}: {e} (the DTM cannot be parked on disk)",
+                            dir.display()
+                        ))
+                    })?;
+                }
                 layer.insert(tile)?;
                 self.grids.push(layer);
                 Ok(())
             }
         }
+    }
+
+    /// Parks the grid layers made from now on in scratch files in `dir`
+    /// while their tiles are added (spec 4.7 *Build memory*;
+    /// [`GridLayer::park_from_start`]): the whole box's heights never sit
+    /// in memory at once. [`Dem::spill_grids`] then sets the cache, or takes
+    /// them back into memory when they fit. Every height stays the same.
+    pub fn park_while_reading(&mut self, dir: &std::path::Path) {
+        self.park_dir = Some(dir.to_path_buf());
     }
 
     /// Computes the coverage of every grid layer (for the feathering).
@@ -193,8 +214,13 @@ impl Dem {
         dir: &std::path::Path,
         cache_bytes: usize,
     ) -> std::io::Result<bool> {
+        self.park_dir = None;
         let total = self.grid_bytes();
         if total <= cache_bytes {
+            // Parked while reading but small enough: back into memory.
+            for l in &mut self.grids {
+                l.unpark();
+            }
             return Ok(false);
         }
         for l in &mut self.grids {
@@ -202,6 +228,7 @@ impl Dem {
             // The cache split by the layers' sizes.
             let share = (cache_bytes as f64 * l.bytes() as f64 / total as f64) as usize;
             l.spill_to(dir, share / tile)?;
+            l.set_cache_tiles(share / tile);
         }
         Ok(true)
     }
