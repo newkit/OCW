@@ -155,6 +155,7 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<crate::gpx_preview::GpxPreviewPlugin>() {
             app.add_plugins(crate::gpx_preview::GpxPreviewPlugin);
         }
+        crate::text_entry::build(app);
         app.init_resource::<MenuState>()
             .init_resource::<VoiceMenu>()
             .init_resource::<AccountMenu>()
@@ -223,13 +224,14 @@ impl Plugin for MenuPlugin {
                                 "host-link",
                                 "routes",
                                 "gpx-preview",
+                                "tap",
                             ])
                             .default_value("toggle"),
                     )
                     .arg(
                         Arg::new("n")
                             .value_parser(clap::value_parser!(usize))
-                            .help("ride: the training history's ride (1 = the newest); device: the Devices list's device (1 = the first); hr-sensor: the heart-rate sensor of the Discover list (1 = the first)"),
+                            .help("ride: the training history's ride (1 = the newest); device: the Devices list's device (1 = the first); hr-sensor: the heart-rate sensor of the Discover list (1 = the first); tap: the page's item N as a tap on it (1 = the first)"),
                     ),
                 |world, m| {
                     // `menu hr-sensor N`: the N-th heart-rate sensor's index
@@ -252,6 +254,12 @@ impl Plugin for MenuPlugin {
                         Some("select") => Action::Confirm,
                         Some("back") => Action::Back,
                         Some("workshop-page") => Action::RiderPage,
+                        // The browser page's tap on a text field's row, sent
+                        // when the focus its keyboard needs took the app's
+                        // own tap (spec 3.2.1 *Text fields*).
+                        Some("tap") => Action::Click(
+                            m.get_one::<usize>("n").copied().unwrap_or(1).max(1) - 1,
+                        ),
                         // A ride's page of the training history.
                         Some("ride") => Action::OpenSub(sub::Page::HistoryRide(
                             m.get_one::<usize>("n").copied().unwrap_or(1).max(1) - 1,
@@ -706,7 +714,11 @@ fn menu_input(world: &mut World) {
         .get_resource::<ocw_render::menu::MenuFit>()
         .and_then(|f| f.room);
     world.resource_mut::<MenuState>().menu.set_room(room);
+    // A field that just started opens the letter grid for a pad or a
+    // touch without the phone keyboard (spec 3.2.1 *Text fields*).
+    crate::text_entry::observe(world);
     // A text field of Ride → Join is typed into: this frame's keys are its.
+    // A tap elsewhere, ↑ / ↓ leave it: the menu takes them (`false`).
     // The ANT+ network key is typed (Devices → ANT+, spec 14 Phase 17).
     // The account page's sign-in code is typed (spec 9.2).
     if crate::join::capture(world)
@@ -1095,6 +1107,8 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     if let Some(c) = &view.calendar {
         view.title = c.title.clone();
     }
+    // The letter grid over a text field (spec 3.2.1 *Text fields*).
+    crate::text_entry::apply_view(world, &mut view);
     // The echo test page (spec 7.1.14): its live status, the server
     // test's lines and the meters; wide, so the strips' labels fit.
     if page == Page::Sub(sub::Page::EchoTest) {
@@ -1153,6 +1167,16 @@ fn write_view(world: &mut World) {
         view_of(world, &state.menu)
     });
     world.resource_mut::<MenuView>().set_if_neq(new);
+    // The text fields' items (the browser's page raises the phone's
+    // keyboard on a touch there; none while the letter grid shows).
+    let rows = if world.resource::<MenuView>().grid.is_some() {
+        Vec::new()
+    } else {
+        world.resource::<MenuState>().menu.text_rows()
+    };
+    world
+        .resource_mut::<crate::text_entry::TextRows>()
+        .set_if_neq(crate::text_entry::TextRows(rows));
 }
 
 #[cfg(test)]
