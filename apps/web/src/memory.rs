@@ -158,6 +158,12 @@ pub fn guard_memory(world: &mut World) {
             .and_then(|r| r.0)
             .map_or(MINIMAL_REACH_M, |r| r.min(MINIMAL_REACH_M));
         world.insert_resource(ocw_render::package::NearTileReach(Some(reach)));
+        // The other riders: the nearest three in full, one with signs.
+        let riders = world
+            .get_resource::<ocw_render::riders::RiderBudget>()
+            .copied()
+            .unwrap_or(ocw_render::riders::RiderBudget::LOW);
+        world.insert_resource(guard_riders(riders));
     }
     let line = format!(
         "memory guard: {:.0} of {:.0} MB used – {}",
@@ -171,6 +177,17 @@ pub fn guard_memory(world: &mut World) {
     warn!("{line}");
     if let Some(mut c) = world.get_resource_mut::<ocw_render::console::ConsoleState>() {
         c.print(line);
+    }
+}
+
+/// The other riders' budget after the guard's last step: at most the
+/// three nearest in full, one with signs, one built a frame.
+pub fn guard_riders(now: ocw_render::riders::RiderBudget) -> ocw_render::riders::RiderBudget {
+    ocw_render::riders::RiderBudget {
+        full: Some(now.full.unwrap_or(3).min(3)),
+        signs: Some(now.signs.unwrap_or(1).min(1)),
+        per_frame: now.per_frame.min(1),
+        ..now
     }
 }
 
@@ -263,6 +280,22 @@ impl MemoryMode {
             Self::Normal | Self::Phone => None,
             Self::Saver => Some(SAVER_REACH_M),
             Self::Minimal => Some(MINIMAL_REACH_M),
+        }
+    }
+
+    /// The other riders' models (spec 14 Phase 10, 10G *Other riders'
+    /// memory*): phones build the nearest few in full, a couple a frame,
+    /// the rest as the shared far model.
+    pub fn rider_budget(self) -> ocw_render::riders::RiderBudget {
+        use ocw_render::riders::RiderBudget;
+        match self {
+            Self::Normal => RiderBudget::default(),
+            Self::Phone | Self::Saver => RiderBudget::LOW,
+            Self::Minimal => RiderBudget {
+                full: Some(4),
+                signs: Some(2),
+                ..RiderBudget::LOW
+            },
         }
     }
 
@@ -407,6 +440,17 @@ mod tests {
         assert_eq!(MemoryMode::Saver.point_shadow_px(), Some(16));
         // Tiles meshed one at a time on phones, as before on desktops.
         use ocw_render::package::TileBuildPace;
+        assert_eq!(
+            MemoryMode::Normal.rider_budget(),
+            ocw_render::riders::RiderBudget::default()
+        );
+        assert_eq!(MemoryMode::Saver.rider_budget().full, Some(6));
+        assert_eq!(MemoryMode::Minimal.rider_budget().full, Some(4));
+        let last = guard_riders(MemoryMode::Saver.rider_budget());
+        assert_eq!(
+            (last.full, last.signs, last.per_frame),
+            (Some(3), Some(1), 1)
+        );
         assert_eq!(MemoryMode::Normal.tile_pace(), TileBuildPace::default());
         assert_eq!(MemoryMode::Phone.tile_pace(), TileBuildPace::PHONE);
         // The world's per-tile parts along the course on phones only.

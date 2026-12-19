@@ -11,6 +11,8 @@
 //! rider's head: two dark discs, a dark band; the phone a dark slab at the
 //! chest (no grab animation there). Looks only.
 
+use std::collections::HashMap;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -19,7 +21,9 @@ use ocw_assets::model::Model;
 use ocw_assets::pose::{self, BikeRig, Fit, PoseParams, RiderRig, bike_nodes, nodes};
 use ocw_assets::slots;
 
-use crate::riders::{AvatarColours, far_range, near_range, tint_color};
+use crate::riders::{
+    AvatarColours, Part, far_range, in_use, near_range, part_bundle, tint_color, upload_part,
+};
 
 /// The model files of the signs (spec §2.6; Phase 15 names: function
 /// first, then shape).
@@ -41,18 +45,51 @@ pub struct SignParts {
     pub glasses: Vec<Entity>,
 }
 
-/// One model's meshes and slot names, per node: `lod1` and below are far.
+/// One model's parts with their slot names and colours: `lod1` and below
+/// are far.
+#[derive(Default)]
 struct SignMesh {
-    near: Vec<(Mesh, String, [f32; 4])>,
-    far: Vec<(Mesh, String, [f32; 4])>,
+    near: Vec<(Part, String, [f32; 4])>,
+    far: Vec<(Part, String, [f32; 4])>,
 }
 
-fn mesh_of(model: &Model) -> SignMesh {
+/// The signs' meshes and materials, shared by every avatar (before, each
+/// avatar uploaded its own: 7 models' meshes and materials per rider, the
+/// iPhone's memory, spec 14 Phase 10, 10G *Other riders' memory*), let go
+/// when no avatar shows them ([`SignAssets::prune`]).
+#[derive(Default)]
+pub struct SignAssets {
+    meshes: HashMap<&'static str, SignMesh>,
+    materials: HashMap<(String, [u8; 4]), Handle<StandardMaterial>>,
+}
+
+impl SignAssets {
+    /// Lets go of what no avatar shows.
+    pub fn prune(&mut self) {
+        self.meshes
+            .retain(|_, m| m.near.iter().chain(&m.far).any(|(p, _, _)| in_use(&p.mesh)));
+        self.materials.retain(|_, h| in_use(h));
+    }
+
+    /// The meshes and materials in the library (shared ones count once).
+    pub fn len(&self) -> (usize, usize) {
+        (
+            self.meshes
+                .values()
+                .map(|m| m.near.len() + m.far.len())
+                .sum(),
+            self.materials.len(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.meshes.is_empty() && self.materials.is_empty()
+    }
+}
+
+fn mesh_of(model: &Model, meshes: &mut Assets<Mesh>) -> SignMesh {
     let lod = model.node(bike_nodes::LOD1);
-    let mut out = SignMesh {
-        near: Vec::new(),
-        far: Vec::new(),
-    };
+    let mut out = SignMesh::default();
     for (i, n) in model.nodes.iter().enumerate() {
         let w = model.world(i);
         let far = lod.is_some_and(|l| model.is_below(i, l));
@@ -79,7 +116,11 @@ fn mesh_of(model: &Model) -> SignMesh {
             m.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
             m.insert_indices(Indices::U32(p.indices.clone()));
             let mat = &model.materials[p.material];
-            let entry = (m, mat.name.clone(), mat.color);
+            let entry = (
+                upload_part(m, p.material, meshes),
+                mat.name.clone(),
+                mat.color,
+            );
             if far {
                 out.far.push(entry);
             } else {
@@ -140,11 +181,12 @@ pub fn far_head(bike: &BikeRig) -> (Transform, Transform) {
 #[allow(clippy::too_many_arguments)]
 fn spawn_one(
     commands: &mut Commands,
+    assets: &mut SignAssets,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     parent: Entity,
     at: Transform,
-    id: &str,
+    id: &'static str,
     far: bool,
     colours: &AvatarColours,
 ) -> Entity {
@@ -156,14 +198,23 @@ fn spawn_one(
             Name::new(format!("sign {id}")),
         ))
         .id();
-    let model = ocw_assets::shipped::model(id);
-    let m = mesh_of(&model);
-    let list = if far { m.far } else { m.near };
+    let m = assets
+        .meshes
+        .entry(id)
+        .or_insert_with(|| mesh_of(&ocw_assets::shipped::model(id), meshes));
+    let list = if far { &m.far } else { &m.near };
     let range = if far { far_range() } else { near_range() };
-    for (mesh, slot, color) in list {
+    for (part, slot, color) in list {
+        let mat = material(slot, *color, colours);
+        let key = (slot.clone(), mat.base_color.to_srgba().to_u8_array());
+        let mat = assets
+            .materials
+            .entry(key)
+            .or_insert_with(|| materials.add(mat))
+            .clone();
         commands.spawn((
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(materials.add(material(&slot, color, colours))),
+            part_bundle(part),
+            MeshMaterial3d(mat),
             range.clone(),
             ChildOf(root),
         ));
@@ -176,6 +227,7 @@ fn spawn_one(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     commands: &mut Commands,
+    assets: &mut SignAssets,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     head: Entity,
@@ -190,8 +242,10 @@ pub fn spawn(
     // (bug 2026-11-28): they sit that much lower in the head's frame.
     let in_head = Transform::from_translation(-Vec3::from(ocw_assets::rider::HEAD_JOINT));
     let far_head = far_head.mul_transform(in_head);
-    let mut one = |parent: Entity, at: Transform, id: &str, far: bool| {
-        spawn_one(commands, meshes, materials, parent, at, id, far, colours)
+    let mut one = |parent: Entity, at: Transform, id: &'static str, far: bool| {
+        spawn_one(
+            commands, assets, meshes, materials, parent, at, id, far, colours,
+        )
     };
     let headphones = [
         one(head, in_head, HEADPHONES, false),
@@ -293,7 +347,7 @@ mod tests {
     fn the_sign_files_are_shipped_with_their_far_models() {
         for id in [HEADPHONES, HEADSET, MOUTH, PHONE] {
             let m = ocw_assets::shipped::model(id);
-            let s = mesh_of(&m);
+            let s = mesh_of(&m, &mut Assets::<Mesh>::default());
             assert!(!s.near.is_empty(), "{id}");
             // The X mouth is too small for the far model.
             assert_eq!(s.far.is_empty(), id == MOUTH, "{id}");

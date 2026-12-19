@@ -870,6 +870,8 @@ pub fn app_with_settings(
     .insert_resource(ocw_render::quality::ShadowMapCap(shadow_cap))
     .insert_resource(memory.tile_pace())
     .insert_resource(ocw_render::package::PlantThinning(memory.plant_thinning()))
+    // Phones: the nearest riders in full, the rest cheap, a few a frame.
+    .insert_resource(memory.rider_budget())
     // Saver / minimal: only the neighbour tiles near the rider meshed (10G).
     .insert_resource(ocw_render::package::NearTileReach(near_reach))
     // Near the phone's budget the world steps down (`memory::MemoryGuard`).
