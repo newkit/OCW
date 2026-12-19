@@ -820,6 +820,43 @@ pub fn solve_all(
     })
 }
 
+/// [`solve_all`] block by block: the places grouped by the 8 km block of
+/// their centre ([`ocw_world::junction::PASS_BLOCK_M`]), each block's
+/// places on all cores, and `js` forgets its patches after each block
+/// ([`JunctionSet::forget`]; spec 4.7 *The roads pass keeps no junction
+/// meshes*). The same results, in the places' order.
+pub fn solve_all_by_blocks(
+    g: &RoadGraph,
+    js: &mut JunctionSet,
+    surfaces: &[PlannedSurface],
+    places: &[Place],
+    outlines: &[PlaceOutline],
+    block_m: f64,
+) -> Vec<(StoredPlace, SolveStats)> {
+    let size = block_m;
+    let n = places.len().min(outlines.len());
+    let mut blocks: std::collections::BTreeMap<(i64, i64), Vec<usize>> = Default::default();
+    for (i, p) in places.iter().enumerate().take(n) {
+        let key = (
+            (p.centre[1] / size).floor() as i64,
+            (p.centre[0] / size).floor() as i64,
+        );
+        blocks.entry(key).or_default().push(i);
+    }
+    let mut out: Vec<Option<(StoredPlace, SolveStats)>> = (0..n).map(|_| None).collect();
+    for idx in blocks.into_values() {
+        let set: &JunctionSet = js;
+        let solved = par::map(&idx, par::threads(), |&i| {
+            solve(g, set, surfaces, &places[i], &outlines[i])
+        });
+        for (i, r) in idx.into_iter().zip(solved) {
+            out[i] = Some(r);
+        }
+        js.forget();
+    }
+    out.into_iter().flatten().collect()
+}
+
 /// The report's lines of [`solve_all`].
 pub fn solve_summary(r: &[(StoredPlace, SolveStats)], secs: f64) -> Vec<String> {
     let solved = r.iter().filter(|x| x.1.failed.is_none()).count();

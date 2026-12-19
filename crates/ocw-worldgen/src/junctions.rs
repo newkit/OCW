@@ -2083,8 +2083,23 @@ pub fn junction_data(pkg: &WorldPackage, settled: bool) -> Option<JunctionData> 
 /// places): the graph's alone, no tile needed – the roads pass of a
 /// region makes them once for all its pieces (spec 4.7.3 Q7 (C)).
 pub fn junction_index(g: &RoadGraph, settled: bool) -> JunctionIndex {
-    let js = junction_set(g);
-    JunctionIndex::of_set(g, &js, FLAG_PLAN | if settled { FLAG_SETTLED } else { 0 })
+    junction_index_in_blocks(g, settled, Some(ocw_world::junction::PASS_BLOCK_M))
+}
+
+/// [`junction_index`] block by block (`block_m` metres a side; spec 4.7
+/// *The roads pass keeps no junction meshes*), or with every patch kept
+/// (`None`, the way before; the same index).
+pub fn junction_index_in_blocks(
+    g: &RoadGraph,
+    settled: bool,
+    block_m: Option<f64>,
+) -> JunctionIndex {
+    let mut js = junction_set(g);
+    let flags = FLAG_PLAN | if settled { FLAG_SETTLED } else { 0 };
+    match block_m {
+        Some(b) => JunctionIndex::of_set_by_blocks(g, &mut js, flags, b),
+        None => JunctionIndex::of_set(g, &js, flags),
+    }
 }
 
 /// [`junction_data`] with the rules `index` made before (by

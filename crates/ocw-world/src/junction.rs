@@ -3185,6 +3185,32 @@ pub type Crossings = Vec<Vec<(f64, f64)>>;
 type Mouths = Vec<(usize, bool, f64)>;
 
 /// A vertex's W2b level-1 rule, or why it has none.
+/// The block size of the passes that ask every junction of a region once
+/// ([`JunctionSet::for_each_block`]): the 8 km blocks of the grid worlds.
+pub const PASS_BLOCK_M: f64 = crate::grid::BLOCK_M;
+
+/// The vertices of `g` by square blocks of `block_m` metres (in the
+/// graph's local coordinates), the blocks row by row (z, then x), each
+/// block's vertices in index order; no empty block.
+pub fn vertex_blocks(g: &RoadGraph, block_m: f64) -> Vec<Vec<usize>> {
+    let size = if block_m.is_finite() && block_m > 0.0 {
+        block_m
+    } else {
+        f64::INFINITY
+    };
+    let key = |p: [f64; 2]| -> (i64, i64) {
+        if size.is_infinite() {
+            return (0, 0);
+        }
+        ((p[1] / size).floor() as i64, (p[0] / size).floor() as i64)
+    };
+    let mut blocks: std::collections::BTreeMap<(i64, i64), Vec<usize>> = Default::default();
+    for (v, &p) in g.vertices.iter().enumerate() {
+        blocks.entry(key(p)).or_default().push(v);
+    }
+    blocks.into_values().collect()
+}
+
 type L1Entry = (Option<Arc<VertexRule>>, Option<&'static str>);
 /// A W2b cluster's surface, or why it could not be made.
 type ClusterEntry = Result<Arc<VertexRule>, &'static str>;
@@ -3351,6 +3377,47 @@ impl JunctionSet {
     /// graph (a set nothing has asked yet).
     pub fn set_fitting_index(&mut self, index: Arc<section::JunctionIndex>) {
         self.stored = Some(index);
+    }
+
+    /// Forgets every rule, patch and strip end this set made so far (its
+    /// caches; spec 4.7 *The roads pass keeps no junction meshes*): asked
+    /// again they are made again, the same. The passes that ask every
+    /// vertex once ([`JunctionSet::for_each_block`]) call it after each
+    /// block, so a region's junctions never sit in memory all at once.
+    /// The settings (stored index, crossings, plan vertices) and the
+    /// region-wide lookups (the edge grid, the places) stay.
+    pub fn forget(&mut self) {
+        fn clear<T>(slots: &mut [OnceLock<T>]) {
+            for s in slots {
+                s.take();
+            }
+        }
+        clear(&mut self.rules);
+        clear(&mut self.l0);
+        clear(&mut self.l1);
+        for c in &mut self.plan_clusters {
+            clear(c);
+        }
+        clear(&mut self.alone);
+        for c in &mut self.conformed {
+            clear(c);
+        }
+        clear(&mut self.beside);
+    }
+
+    /// Calls `f` once for every vertex of `g`, block by block
+    /// ([`vertex_blocks`], `block_m` metres a side), and forgets the
+    /// set's caches after each block ([`JunctionSet::forget`]). The
+    /// results do not depend on the order: every rule is a function of the
+    /// graph alone; a cluster across a block border is made in each block
+    /// that asks for it.
+    pub fn for_each_block(&mut self, g: &RoadGraph, block_m: f64, mut f: impl FnMut(&Self, usize)) {
+        for block in vertex_blocks(g, block_m) {
+            for v in block {
+                f(self, v);
+            }
+            self.forget();
+        }
     }
 
     /// Per edge: a path drawn as a band of a road's side, not a road of
