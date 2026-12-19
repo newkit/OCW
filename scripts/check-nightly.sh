@@ -7,7 +7,7 @@
 #
 #   scripts/check-nightly.sh run [--plan]     the nightly full run without
 #       skipping: scripts/merge-check.sh --nightly at origin/main – the least
-#       busy of marge and leela (both test halves), the Mac's parts (lint,
+#       busy of marge, leela and ocw-ibg-build (a tie goes to the `heavy` one; both test halves), the Mac's parts (lint,
 #       wasm) when it is online; passes recorded as usual; a unit that fails
 #       with the fingerprint of a recorded pass is a skip bug
 #       (test-output/checks/skip-bugs.jsonl, the build dashboard's Checks

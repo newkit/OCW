@@ -106,6 +106,45 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(mc.available(st, yes)[1], ["leela", "marge"])
 
 
+class ThirdLinuxMachineTest(unittest.TestCase):
+    """ocw-ibg-build, the big builder with a slow link to deb, as a third Linux machine."""
+
+    def test_it_is_a_linux_candidate_and_last_in_the_fixed_order(self):
+        self.assertEqual(mc.LINUX, ("marge", "leela", "ocw-ibg-build"))
+        self.assertEqual(mc.platform("ocw-ibg-build"), "linux")
+        st = {n: {"online": True, "enabled": True, "queue": {"used": 1, "waiting": 0}} for n in mc.LINUX}
+        yes = lambda n: True  # noqa: E731
+        self.assertEqual(mc.available(st, yes)[1], ["marge", "leela", "ocw-ibg-build"])  # ties: the fixed order
+        st["marge"]["queue"]["used"] = 3
+        self.assertEqual(mc.available(st, yes)[1], ["leela", "ocw-ibg-build", "marge"])  # least busy first
+
+    def test_nightly_prefers_the_heavy_machine_on_equal_load(self):
+        st = {n: {"online": True, "enabled": True, "queue": {"used": 0, "waiting": 0}} for n in mc.LINUX}
+        yes = lambda n: True  # noqa: E731
+        _, lin = mc.available(st, yes, heavy=("ocw-ibg-build",))
+        self.assertEqual(lin[0], "ocw-ibg-build")
+        st["ocw-ibg-build"]["queue"]["used"] = 2  # busier: fewer jobs win
+        _, lin = mc.available(st, yes, heavy=("ocw-ibg-build",))
+        self.assertEqual(lin[0], "marge")
+        self.assertEqual(list(mc.nightly_plan(False, lin)), ["marge"])
+
+    def test_heavy_comes_from_the_config_flag_not_the_name(self):
+        flags = {("ocw-ibg-build", "heavy"): True}
+        self.assertEqual(mc.heavy_machines(mc.LINUX, lambda n, k: flags.get((n, k), False)), ("ocw-ibg-build",))
+        self.assertEqual(mc.heavy_machines(mc.LINUX, lambda n, k: False), ())
+
+    def test_plans_with_three_linux_machines_use_two(self):
+        # the test halves on the first, lint + wasm on the second; the third stays free
+        p = mc.plan(False, ["ocw-ibg-build", "marge", "leela"])
+        self.assertEqual(p, {"ocw-ibg-build": ["tests-a", "tests-b"], "marge": ["lint", "wasm", "voice"]})
+        p = mc.plan(True, ["ocw-ibg-build", "marge", "leela"])
+        self.assertEqual(sorted(x for ps in p.values() for x in ps), ["lint", "tests-a", "tests-b", "voice", "wasm"])
+
+    def test_a_merge_slot_of_the_third_machine_is_taken_when_the_others_are_busy(self):
+        st = _st(**{"marge": (True, []), "leela": (True, []), "ocw-ibg-build": (False, [])})
+        self.assertEqual(mc.merge_slot_free(st, list(mc.LINUX), "me"), ["ocw-ibg-build"])
+
+
 def _st(**kw):
     """A dashboard status: machine=(busy, [waiting branch since...], enabled)."""
     out = {}

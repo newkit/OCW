@@ -84,6 +84,16 @@ connect_timeout_s = 10
 # nice           nice value of low / background (optional, 0-19; 15 / 19)
 # sccache_size   size of the shared compiler cache when sccache is installed
 #                there (`make deps-sccache`; optional, default "30G")
+# slow_link      true = a slow link to deb (optional, default false; e.g.
+#                ~20 MB/s up, ~100 Mbit/s down): `scripts/pick-machine.sh
+#                --no-slow-link` leaves the machine out, for runs whose
+#                pictures, videos or large test-output/ must come back to deb
+#                in bulk. Merge checks still use it (only the tree delta goes
+#                there, a small summary comes back).
+# heavy          true = the big builder for CPU-heavy work (optional, default
+#                false): on equal job counts `pick-machine.sh --heavy` / `--long`
+#                and the nightly check take it first (world builds, traced
+#                runs, large regions).
 # notes          free text
 
 [[machine]]
@@ -101,6 +111,20 @@ cpu = "Intel Core i5-7500 (4 cores)"
 ram_gb = 8
 display = "wayland"
 notes = "Reference machine for the §3.1.1 spike (close to the §15 minimum spec)."
+
+# A big headless Linux builder with everything on a large disk and a slow link to deb.
+# [[machine]]
+# name = "linux-big"
+# os = "linux"
+# roles = ["build", "test"]
+# host = "linux-big.example.lan"
+# user = "ocw"
+# identity_file = "ocw_linux_ed25519"
+# shell = "bash"
+# repo_path = "/srv/build/src/OCW"
+# display = "headless"
+# slow_link = true
+# heavy = true
 
 [[machine]]
 name = "windows"
