@@ -76,6 +76,7 @@ pub mod net;
 pub mod perf;
 // World → Where to ride: search, featured, recent and near places, About
 // this place (spec 4.7.5 E6).
+pub mod offline_area;
 pub mod photographer;
 pub mod places;
 // The riding rider's portrait, `portrait` (spec 9.2.1 P1).

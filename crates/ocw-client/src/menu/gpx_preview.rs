@@ -9,8 +9,11 @@
 //! distance, climb, the share on roads, the off-road parts, the cut at
 //! the world's edge, the trimming near home, the thinning, the map blocks
 //! fetched), the name (editable), the *Trim near home* switch (G3: on by
-//! default; off imports again without trimming) and the page's action
-//! ([`preview_rows`] with the page's [`PreviewActions`]).
+//! default; off imports again without trimming), for a track that leaves
+//! the built world and comes back the host's question *After a gap*
+//! (spec 4.7.5 Q5 (c): ride on over the built roads, end the route at the
+//! gap, or ride one part only – changing it imports again) and the page's
+//! action ([`preview_rows`] with the page's [`PreviewActions`]).
 //!
 //! Pure: the app runs the import (the browser over its `fetch()` and the
 //! page's chunk store, the desktop in the background over its files or
@@ -21,7 +24,7 @@
 //! desktop's `host.gpx …` lines by the desktop.
 
 use ocw_render::menu::MenuMap;
-use ocw_world::gpx_import::GpxImport;
+use ocw_world::gpx_import::{GapChoice, GpxImport};
 use ocw_worldstore::stream::grid::gpx::GridGpxImport;
 
 use super::pages::{Activate, Row, info_row, short_label};
@@ -31,6 +34,9 @@ use super::routes::{km, route_value};
 pub const NAME_COMMAND: &str = "gpx.name";
 /// `gpx.trim on|off|toggle`: trim near home (G3), importing again.
 pub const TRIM_COMMAND: &str = "gpx.trim";
+/// `gpx.gap ride-on|end|part N|next|prev`: what the route does after a
+/// gap in the built world (spec 4.7.5 Q5 (c)), importing again.
+pub const GAP_COMMAND: &str = "gpx.gap";
 /// Keeps the route and rides it.
 pub const RIDE_COMMAND: &str = "gpx.ride";
 /// Drops the import.
@@ -85,6 +91,12 @@ pub struct GpxPreview {
     /// The parts of the GPX not ridden – not built yet (spec 4.7.5 W3 (a):
     /// before the start, the gaps, after the end), thinned, for the map.
     pub outside: Vec<Vec<[f64; 2]>>,
+    /// The track's parts inside the built world ("0 – 12 km"); two or
+    /// more: the track leaves the built world and comes back, and the
+    /// host is asked what the route does (spec 4.7.5 Q5 (c)).
+    pub parts: Vec<String>,
+    /// What was chosen for the gaps (the row's value).
+    pub gap: GapChoice,
 }
 
 impl GpxPreview {
@@ -98,7 +110,19 @@ impl GpxPreview {
         trim_near_home: bool,
     ) -> Self {
         let (track, offroad) = thin_marked(&imp.preview, &imp.preview_offroad, MAP_MAX_POINTS);
+        let parts: Vec<String> = imp
+            .cut
+            .as_ref()
+            .map(|c| c.parts.iter().map(|p| p.span()).collect())
+            .unwrap_or_default();
+        let gap = if parts.len() >= 2 {
+            imp.gap
+        } else {
+            GapChoice::RideOn
+        };
         Self {
+            parts,
+            gap,
             name: imp.name.clone(),
             file: file.to_owned(),
             world: world.to_owned(),
@@ -107,7 +131,14 @@ impl GpxPreview {
             on_road_pct: imp.matched.matched_pct,
             off_road_parts: imp.off_road_parts(),
             off_road_m: imp.off_road_m(),
-            cut: imp.cut.as_ref().map(|c| c.lines()).unwrap_or_default(),
+            // Asked about a gap: the parts are in the question, the cut in
+            // one short line (the page keeps its height; the console's
+            // report has the whole cut).
+            cut: match &imp.cut {
+                Some(c) if c.parts.len() >= 2 => vec![gap_note(c)],
+                Some(c) => c.lines(),
+                None => Vec::new(),
+            },
             trimmed: imp.trimmed.line(),
             thinned: imp
                 .thinned
@@ -158,6 +189,15 @@ impl GpxPreview {
             }
         );
         let mut notes: Vec<String> = self.cut.iter().map(|l| sentence(l)).collect();
+        if self.asks_gap() {
+            // Asked about a gap (spec 4.7.5 Q5 (c)): the row is the
+            // question and the cut one line of what the answer does; with
+            // the trimming that is all, so the page keeps its height with
+            // the extra row (the import's full report, in the console and
+            // the log, has the rest).
+            notes.extend(self.trimmed.iter().map(|l| sentence(l)));
+            return vec![head, notes.join(" ")];
+        }
         if !self.outside.is_empty() {
             notes.push("What is not built yet is dashed grey.".into());
         }
@@ -170,6 +210,12 @@ impl GpxPreview {
         vec![head, notes.join(" ")]
     }
 
+    /// The track leaves the built world and comes back: the host is asked
+    /// (spec 4.7.5 Q5 (c)).
+    pub fn asks_gap(&self) -> bool {
+        self.parts.len() >= 2
+    }
+
     /// The preview map: the route north up, its off-road parts in their
     /// own colour (miles with `imperial`).
     pub fn map(&self, imperial: bool) -> Option<MenuMap> {
@@ -180,6 +226,28 @@ impl GpxPreview {
             offroad: self.offroad.clone(),
             outside: self.outside.clone(),
         })
+    }
+}
+
+/// What the answer to *After a gap* does, in one line for the preview
+/// (spec 4.7.5 Q5 (c)).
+pub fn gap_note(c: &ocw_world::gpx_import::CoverageCut) -> String {
+    match c.choice {
+        GapChoice::Part(k) => format!("only part {} of {} is ridden", k + 1, c.parts.len()),
+        GapChoice::EndAtGap => format!(
+            "the route ends where the track first leaves the built world, after {}",
+            km(c.leaves_at_m)
+        ),
+        GapChoice::RideOn => match c.gaps.iter().find(|g| !g.bridged) {
+            Some(g) => format!(
+                "no built road joins the gap after {}: the route ends there",
+                km(g.leaves_at_m)
+            ),
+            None => format!(
+                "the {} not built yet between its parts are ridden on the built roads",
+                km(c.gaps.iter().map(|g| g.length_m()).sum())
+            ),
+        },
     }
 }
 
@@ -234,6 +302,8 @@ pub struct PreviewActions {
     pub rename: String,
     /// The *Trim near home* row's command: `TRIM on|off`.
     pub trim: String,
+    /// The *After a gap* row's command: `GAP ride-on|end|part N`.
+    pub gap: String,
     /// The action row's label and what it does.
     pub go_label: String,
     pub go: Activate,
@@ -247,7 +317,7 @@ pub struct PreviewActions {
 pub fn preview_rows(p: &GpxPreview, typing: Option<&str>, a: &PreviewActions) -> Vec<Row> {
     let trim = if p.trim_near_home { "on" } else { "off" };
     let toggle = format!("{} {}", a.trim, if p.trim_near_home { "off" } else { "on" });
-    vec![
+    let mut rows = vec![
         Row {
             label: "Name".into(),
             value: Some(typing.map_or_else(|| short_label(&p.name, 28), str::to_owned)),
@@ -262,14 +332,40 @@ pub fn preview_rows(p: &GpxPreview, typing: Option<&str>, a: &PreviewActions) ->
             right: Some(toggle.clone()),
             confirm: Some(Activate::Command(toggle)),
         },
-        Row {
-            label: a.go_label.clone(),
-            value: Some(route_value(p.length_m, Some(p.climb_m))),
-            left: None,
-            right: None,
-            confirm: Some(a.go.clone()),
-        },
-    ]
+    ];
+    if p.asks_gap() {
+        rows.push(gap_row(p, &a.gap));
+    }
+    rows.push(Row {
+        label: a.go_label.clone(),
+        value: Some(route_value(p.length_m, Some(p.climb_m))),
+        left: None,
+        right: None,
+        confirm: Some(a.go.clone()),
+    });
+    rows
+}
+
+/// The host's question as a row (spec 4.7.5 Q5 (c)): *After a gap* with
+/// the choice; left / right and Enter step through ride on, end at the
+/// gap, part 1, part 2, … (each imports again).
+pub fn gap_row(p: &GpxPreview, command: &str) -> Row {
+    let n = p.parts.len();
+    let line = |c: GapChoice| format!("{command} {}", c.word());
+    Row {
+        label: "After a gap".into(),
+        value: Some(match p.gap {
+            GapChoice::Part(k) => format!(
+                "{}: {}",
+                p.gap.label(n),
+                p.parts.get(k).map_or("", String::as_str)
+            ),
+            c => c.label(n),
+        }),
+        left: Some(line(p.gap.step(n, false))),
+        right: Some(line(p.gap.step(n, true))),
+        confirm: Some(Activate::Command(line(p.gap.step(n, true)))),
+    }
 }
 
 /// The browser page's action: *Ride this route*.
@@ -277,6 +373,7 @@ pub fn ride_actions() -> PreviewActions {
     PreviewActions {
         rename: NAME_COMMAND.into(),
         trim: TRIM_COMMAND.into(),
+        gap: GAP_COMMAND.into(),
         go_label: "Ride this route".into(),
         go: Activate::Run(RIDE_COMMAND.into()),
     }
@@ -463,6 +560,8 @@ mod tests {
             offroad: vec![false, true, false],
             outside: vec![vec![[47.12, 9.5], [47.13, 9.52]]],
             trim_near_home: true,
+            parts: Vec::new(),
+            gap: GapChoice::RideOn,
         }
     }
 
@@ -556,6 +655,7 @@ mod tests {
         let host = PreviewActions {
             rename: "host.gpx rename".into(),
             trim: "host.gpx trim".into(),
+            gap: "host.gpx gap".into(),
             go_label: "Host this route".into(),
             go: Activate::Command("host.gpx host".into()),
         };

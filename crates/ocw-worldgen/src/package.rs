@@ -14,10 +14,14 @@ use crate::profile::sample_along;
 pub const SHOULDER_M: f64 = 4.0;
 /// Blend from road level into the natural terrain, in metres.
 pub const BLEND_M: f64 = 60.0;
-/// Terrain lies this far below the road surface in the corridor. The tile
-/// grid (10 m) interpolates across roads, so it is larger than for the
-/// 5 m test-route grid; the client's road edge faces cover the step.
-pub const ROAD_CLEARANCE_M: f64 = 0.3;
+/// Terrain lies this far below the road surface in the corridor (0.1 m,
+/// decided 2026-12-18, spec 4.3 Q3 (b)). On the 5 m ground grid the
+/// triangles follow a road closely, so a small step is enough; it was 0.3 m
+/// for the former 10 m grid, whose triangles interpolate across roads. The
+/// client's road edge faces cover the step. A trial build may set another
+/// ([`GraphTerrain::with_clearance`], `world-builder`'s
+/// `OCW_ROAD_CLEARANCE_M`; measured at 0.3, 0.1 and 0.05 m on the 5 m grid).
+pub const ROAD_CLEARANCE_M: f64 = 0.1;
 /// A path's flat strip beside its tread (m): paths, footways, bridleways
 /// and hiking paths (spec 4.3, decision 2026-12-17) conform only their
 /// narrow tread, so the slope they cross stays as it is.
@@ -60,6 +64,9 @@ pub struct GraphTerrain<'a, F: Fn(f64, f64) -> f64> {
     /// World cleaning (spec §4.8.3): each road acts through its nearest
     /// point only (see [`GraphTerrain::nearest_point_only`]).
     nearest_only: bool,
+    /// The terrain's depth under the road surface in the corridor (m;
+    /// [`ROAD_CLEARANCE_M`] unless [`GraphTerrain::with_clearance`]).
+    clearance_m: f64,
 }
 
 impl<'a, F: Fn(f64, f64) -> f64> GraphTerrain<'a, F> {
@@ -105,7 +112,16 @@ impl<'a, F: Fn(f64, f64) -> f64> GraphTerrain<'a, F> {
             bucket_m,
             spans: HashMap::new(),
             nearest_only: false,
+            clearance_m: ROAD_CLEARANCE_M,
         }
+    }
+
+    /// The terrain lies `m` below the road surface in the corridor instead
+    /// of [`ROAD_CLEARANCE_M`] (a trial of spec 4.3 *Resolution
+    /// decision*).
+    pub fn with_clearance(mut self, m: f64) -> Self {
+        self.clearance_m = m;
+        self
     }
 
     /// Each road shapes the terrain through its nearest point only (spec
@@ -187,7 +203,7 @@ impl<'a, F: Fn(f64, f64) -> f64> GraphTerrain<'a, F> {
                         }
                         continue;
                     }
-                    let road = e.height_at(s).unwrap_or(base) - ROAD_CLEARANCE_M;
+                    let road = e.height_at(s).unwrap_or(base) - self.clearance_m;
                     if d <= cut {
                         ceiling = ceiling.min(road);
                     }
@@ -208,7 +224,7 @@ impl<'a, F: Fn(f64, f64) -> f64> GraphTerrain<'a, F> {
             let e = &self.graph.edges[ei as usize];
             let (shoulder, blend) = conform_m(e.class);
             let corridor = e.width_m / 2.0 + shoulder;
-            let road = e.height_at(s).unwrap_or(base) - ROAD_CLEARANCE_M;
+            let road = e.height_at(s).unwrap_or(base) - self.clearance_m;
             if d <= e.width_m / 2.0 + self.cut_m {
                 ceiling = ceiling.min(road);
             }
@@ -971,8 +987,14 @@ mod tests {
         for h in [road.height(500.0, 500.0), path.height(500.0, 500.0)] {
             assert!((h - (15.0 - ROAD_CLEARANCE_M)).abs() < 1e-6, "{h}");
         }
+        // A trial depth (spec 4.3 *Resolution decision*): 5 cm instead.
+        let shallow = GraphTerrain::new(&g, |_, _| 100.0, 0.5).with_clearance(0.05);
+        assert!((shallow.height(500.0, 500.0) - 14.95).abs() < 1e-6);
         // Just beside the tread: still at the path's level.
-        assert!((path.height(500.0, 500.0 + 0.9 + PATH_SHOULDER_M) - 14.7).abs() < 1e-6);
+        assert!(
+            (path.height(500.0, 500.0 + 0.9 + PATH_SHOULDER_M) - (15.0 - ROAD_CLEARANCE_M)).abs()
+                < 1e-6
+        );
         // Past the short blend the natural terrain, where the road's
         // blend still pulls it far down.
         let past = 0.9 + PATH_SHOULDER_M + PATH_BLEND_M + 0.5;
@@ -1343,5 +1365,75 @@ mod tests {
         };
         assert!(tile_has_land(key, 1000.0, islet));
         assert!(!tile_has_land(TileKey { x: 3, z: -1 }, 1000.0, islet));
+    }
+
+    /// Spec 4.3 *Resolution decision* (2026-12-18): a 1.8 m path across a
+    /// 40 % side slope, once along the grid and once diagonal, built on
+    /// the former 10 m grid and on the 5 m grid. On the 5 m grid less of
+    /// it floats over the drawn ground (the cut beside the tread is 1.5
+    /// cells: 7.5 m instead of 15 m), and nothing of it by over 1.5 m.
+    #[test]
+    fn a_path_on_a_side_slope_floats_less_on_the_5_m_grid() {
+        let base = |_: f64, z: f64| 0.4 * z;
+        let path = |id: u32, a: [f64; 2], b: [f64; 2]| {
+            let tmp = Edge {
+                id: EdgeId(u64::from(id)),
+                from: VertexId(2 * id),
+                to: VertexId(2 * id + 1),
+                points: vec![a, b],
+                class: RoadClass::Path,
+                name: None,
+                width_m: 1.8,
+                bridge: false,
+                tunnel: false,
+                dead_end_m: None,
+                oneway: ocw_world::graph::Oneway::No,
+                bike: Default::default(),
+                boundary: false,
+                osm_way: i64::from(id),
+                profile: vec![],
+            };
+            let len = tmp.length_m();
+            let steps = (len / PROFILE_STEP_M).ceil() as usize;
+            let profile = (0..=steps)
+                .map(|i| {
+                    let t = (i as f64 * PROFILE_STEP_M).min(len) / len;
+                    base(0.0, a[1] + (b[1] - a[1]) * t)
+                })
+                .collect();
+            Edge { profile, ..tmp }
+        };
+        let g = RoadGraph {
+            vertices: vec![
+                [100.0, 302.5],
+                [900.0, 302.5],
+                [100.0, 520.0],
+                [900.0, 690.0],
+            ],
+            edges: vec![
+                path(0, [100.0, 302.5], [900.0, 302.5]),
+                path(1, [100.0, 520.0], [900.0, 690.0]),
+            ],
+            boundary_vertices: Default::default(),
+        };
+        let share = |samples: u32| {
+            let p = build_package("slope", (47.0, 9.0), &g, base, 1000.0, samples, 0);
+            assert_eq!(p.spacing_m(), 1000.0 / f64::from(samples - 1));
+            let (worst, at, above, _) = p.road_pokes(0.5);
+            assert_eq!(above, 0, "terrain {worst:.2} m above the path at {at:?}");
+            crate::lint::float_share(&p)
+        };
+        let (ten, five) = (share(101), share(ocw_world::grid::GRID_SAMPLES));
+        assert_eq!(ocw_world::grid::GRID_SPACING_M, 5.0);
+        assert_eq!(cut_margin_m(1000.0, ocw_world::grid::GRID_SAMPLES), 7.5);
+        assert!(
+            ten.path[0] > 700 && ten.path[0] == five.path[0],
+            "{ten:?} {five:?}"
+        );
+        assert_eq!(five.road, [0; 4]);
+        eprintln!("10 m: {ten:?}\n 5 m: {five:?}");
+        assert!(ten.path[1] > 100, "{ten:?}");
+        assert_eq!(five.path[1], 0, "{five:?}");
+        assert_eq!(five.path[2], 0, "{five:?}");
     }
 }

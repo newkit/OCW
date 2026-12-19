@@ -1495,3 +1495,37 @@ fn a_blocks_road_graph_reads_alone() {
     assert!(edges > 0);
     assert!(super::files::block_graph(b"OCWTILE1 not a block").is_err());
 }
+
+/// The ground grid is data (spec 4.3 *Resolution decision*, 2026-12-18):
+/// a zone cut on the 5 m grid (201 samples per side) and one on the
+/// former 10 m grid (101) both read back from their tile files with their
+/// own samples, and a tile of another grid than its zone's is refused.
+#[test]
+fn tile_files_carry_their_ground_grid() {
+    for samples in [crate::grid::GRID_SAMPLES, 101] {
+        let mut pkg = package();
+        pkg.samples = samples;
+        let n = samples as usize;
+        for t in pkg.tiles.values_mut() {
+            let h0 = t.heights[0];
+            t.heights = (0..n * n).map(|j| h0 + (j % n) as f32 * 0.01).collect();
+        }
+        let pkg = WorldPackage::from_bytes(&pkg.to_bytes()).unwrap();
+        let (zone, files) = grid_files(&pkg).unwrap();
+        assert_eq!(zone.samples, samples);
+        let by_path: BTreeMap<&str, &[u8]> = files
+            .iter()
+            .map(|(p, b)| (p.as_str(), b.as_slice()))
+            .collect();
+        for t in &zone.tiles {
+            let (head, one) = read_tile(by_path[t.path.as_str()]).unwrap();
+            assert_eq!((head.samples, one.samples), (samples, samples));
+            let key = head.tile.key_in(&zone.frame().unwrap()).unwrap();
+            assert_eq!(one.tiles[&key].heights, pkg.tiles[&key].heights);
+            super::files::same_grid(&one, samples).unwrap();
+            let other = if samples == 101 { 201 } else { 101 };
+            let e = super::files::same_grid(&one, other).unwrap_err();
+            assert!(e.contains("another grid"), "{e}");
+        }
+    }
+}

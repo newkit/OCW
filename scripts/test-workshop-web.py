@@ -240,12 +240,40 @@ def main():
         issuer, issuer_url = start_issuer(issuer_log)
         try:
             signed_in_at(browser, gpu, issuer_url)
+            from_account(browser, gpu, issuer_url)
         finally:
             issuer.stdin.close()
             try:
                 issuer.wait(10)
             except subprocess.TimeoutExpired:
                 issuer.kill()
+
+    def from_account(browser, gpu, issuer_url):
+        """The account page's *Dressing room* button (spec 14 Phase 4 4Q, row 7.91):
+        `?open=mirror&return=<account page>` signed in starts in the dressing room
+        with the account's rider; Back goes to the return address."""
+        look = LOOKS[gpu]
+        back = issuer_url.rstrip("/") + "/id/account"
+        ctx, pg, errors, _ = session(browser, gpu, "from the account", "")
+        pg.goto(f"{root}?gpu={gpu}&auth={issuer_url}&open=mirror&return={back}")
+        wait(pg, lambda s: s.get("open"))
+        s0 = state(pg)
+        check(f"{gpu}: return= accepted", (s0.get("return") or {}).get("back") == back, str(s0.get("return")))
+        pg.evaluate("() => window.ocw.console('account signin google')")
+        s = wait(pg, lambda s: s.get("signed_in") and s["wallet"]["account"] and not s.get("connecting") and s.get("open"), 90)
+        check(f"{gpu}: from the account: signed in, in the dressing room",
+              bool(s.get("signed_in")) and str(s.get("view")) != "None" and s.get("open"),
+              f"{s.get('signed_in')} {s.get('view')} {s.get('return')}")
+        console(pg, f"kit.design --jersey {look['jersey']} --pattern stripes", 1500)
+        shot(pg, gpu, "from-account-mirror", f"Opened from the account page signed in (made-up {s.get('signed_in')}): the dressing room, Back returns to the account")
+        for _ in range(6):
+            if pg.url.startswith(issuer_url.rstrip("/")):
+                break
+            pg.keyboard.press("Escape")
+            pg.wait_for_timeout(1500)
+        check(f"{gpu}: Back goes to the return address", pg.url.startswith(back), pg.url)
+        check(f"{gpu}: from the account, no page errors", not errors, errors[:5])
+        ctx.close()
 
     def signed_in_at(browser, gpu, issuer_url):
         look = LOOKS[gpu]

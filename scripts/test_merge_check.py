@@ -65,7 +65,7 @@ class PartitionTest(unittest.TestCase):
 class PlanTest(unittest.TestCase):
     def test_plans(self):
         # both halves on the first (least busy) Linux machine
-        self.assertEqual(mc.plan(True, ["leela", "marge"]), {"macos": ["lint", "wasm", "voice"], "leela": ["tests-a", "tests-b"]})
+        self.assertEqual(mc.plan(True, ["leela", "marge"]), {"macos": ["lint", "wasm"], "leela": ["tests-a", "tests-b", "voice"]})  # dynamic mode moves it to marge
         self.assertEqual(mc.plan(True, ["marge"]), {"macos": ["lint", "wasm"], "marge": ["tests-a", "tests-b", "voice"]})
         # Mac busy: lint and wasm on the other Linux machine
         self.assertEqual(mc.plan(False, ["marge", "leela"]), {"marge": ["tests-a", "tests-b", "voice"], "leela": ["lint", "wasm"]})
@@ -73,7 +73,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(mc.plan(False, ["leela", "marge"]), {"leela": ["tests-a", "tests-b"], "marge": ["lint", "wasm", "voice"]})
         # one Linux machine only: everything there, tests first
         self.assertEqual(mc.plan(False, ["marge"]), {"marge": ["tests-a", "tests-b", "lint", "wasm", "voice"]})
-        # no voice toolchain host: Mac, else the first machine, where it fails clearly
+        # the Mac never takes the voice clippy (its C++ headers are missing) while marge or another Linux machine is there
+        # no voice toolchain host: the first machine, where it fails clearly
         self.assertEqual(mc.plan(True, []), {"macos": ["lint", "wasm", "tests-a", "tests-b", "voice"]})
         self.assertIn("voice", mc.plan(False, ["leela"])["leela"])
         self.assertIn("exit 1", mc.VOICE_CLIPPY)
@@ -97,6 +98,100 @@ class PlanTest(unittest.TestCase):
         st["marge"]["queue"] = {"used": 0, "waiting": 0, "merge": ["merge"]}  # a merge check counts
         st["leela"]["queue"] = {"used": 0, "waiting": 0}
         self.assertEqual(mc.available(st, yes)[1], ["leela", "marge"])
+
+
+def _st(**kw):
+    """A dashboard status: machine=(busy, [waiting branch since...], enabled)."""
+    out = {}
+    for n, (busy, waiting, *rest) in kw.items():
+        out[n] = {"online": True, "enabled": rest[0] if rest else True,
+                  "queue": {"used": 0, "waiting": 0, "merge_slot": {
+                      "busy": busy, "waiting": [{"branch": b, "since": t} for b, t in waiting]}}}
+    return out
+
+
+class FirstFreeSlotTest(unittest.TestCase):
+    """The Linux machine is taken when its merge slot frees (decision 2026-12-18)."""
+
+    def test_the_free_machine_is_taken_in_the_fixed_order(self):
+        st = _st(marge=(False, []), leela=(False, []))
+        self.assertEqual(mc.merge_slot_free(st, ["marge", "leela"], "me"), ["marge", "leela"])
+        st = _st(marge=(True, []), leela=(False, []))
+        self.assertEqual(mc.merge_slot_free(st, ["marge", "leela"], "me"), ["leela"])
+
+    def test_both_busy_nothing_is_free(self):
+        st = _st(marge=(True, []), leela=(True, []))
+        self.assertEqual(mc.merge_slot_free(st, ["marge", "leela"], "me"), [])
+
+    def test_older_waiters_go_first(self):
+        # one other check waits on both machines since before us: it gets the first free slot
+        st = _st(marge=(False, [("other", 10), ("me", 20)]), leela=(True, [("other", 10), ("me", 20)]))
+        self.assertEqual(mc.merge_slot_free(st, ["marge", "leela"], "me"), [])
+        st = _st(marge=(False, [("other", 10), ("me", 20)]), leela=(False, [("other", 10), ("me", 20)]))
+        self.assertEqual(mc.merge_slot_free(st, ["marge", "leela"], "me"), ["leela"])
+        # a younger waiter does not hold us back
+        st = _st(marge=(False, [("me", 10), ("other", 30)]), leela=(True, []))
+        self.assertEqual(mc.merge_slot_free(st, ["marge", "leela"], "me"), ["marge"])
+
+    def test_claimed_machines_are_excluded(self):
+        st = _st(marge=(False, []), leela=(False, []))
+        self.assertEqual(mc.merge_slot_free(st, ["marge", "leela"], "me", exclude={"marge"}), ["leela"])
+
+    def test_a_disabled_machine_is_never_a_candidate(self):
+        st = _st(marge=(False, []), leela=(False, [], False))
+        self.assertEqual(mc.linux_candidates(st, lambda n: True), ["marge"])
+        st = _st(marge=(False, []), leela=(False, []))
+        st["marge"]["online"] = False
+        self.assertEqual(mc.linux_candidates(st, lambda n: True), ["leela"])
+
+    def test_claims_wait_until_a_slot_frees_and_pick_the_first(self):
+        seq = [_st(marge=(True, []), leela=(True, [])), _st(marge=(True, []), leela=(True, [])),
+               _st(marge=(True, []), leela=(False, []))]
+        calls = []
+        sts = iter(seq + [seq[-1]] * 5)
+        c = mc.Claims("me", ["marge", "leela"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30)
+        self.assertEqual(c.take("tests"), "leela")  # marge frees later: leela was first
+        self.assertEqual(len(calls), 2)  # it waited twice, every 30 s
+        self.assertEqual(calls, [30, 30])
+
+    def test_the_second_part_group_avoids_the_first_ones_machine(self):
+        st = _st(marge=(False, []), leela=(False, []))
+        c = mc.Claims("me", ["marge", "leela"], lambda: st, sleep=lambda s: None, poll=1)
+        self.assertEqual(c.take("tests"), "marge")
+        self.assertEqual(c.take("lint"), "leela")
+        # only the same machine left: the second group waits (never takes the claimed one)
+        st2 = _st(marge=(False, []), leela=(True, []))
+        c2 = mc.Claims("me", ["marge", "leela"], iter([st2, st2, _st(marge=(False, []), leela=(False, []))]).__next__,
+                       sleep=lambda s: None, poll=1)
+        self.assertEqual(c2.take("tests"), "marge")
+        self.assertEqual(c2.take("lint"), "leela")
+
+    def test_without_the_dashboard_the_first_candidate_is_taken(self):
+        c = mc.Claims("me", ["marge", "leela"], lambda: None, sleep=lambda s: None, poll=1)
+        self.assertEqual(c.take("tests"), "marge")
+        self.assertEqual(c.take("lint"), "leela")
+
+    def test_the_waiting_markers_stay_until_each_machine_is_taken(self):
+        spawned = {}
+
+        class P:
+            def __init__(self, n): self.n, self.dead = n, False
+            def terminate(self): self.dead = True
+        w = mc.Waiting("my-branch", ["marge", "leela"], spawn=lambda n, sh: spawned.setdefault(n, (P(n), sh))[0])
+        self.assertEqual(sorted(spawned), ["leela", "marge"])
+        sh = spawned["marge"][1]
+        self.assertIn('"kind":"merge"', sh)
+        self.assertIn('"state":"waiting"', sh)
+        self.assertIn("my-branch", sh)
+        self.assertIn("marge or leela", sh)  # says on which machines it waits
+        st = _st(marge=(False, []), leela=(False, []))
+        c = mc.Claims("my-branch", ["marge", "leela"], lambda: st, waiting=w, sleep=lambda s: None, poll=1)
+        c.expected = 2
+        c.take("tests")
+        self.assertTrue(spawned["marge"][0].dead)
+        self.assertFalse(spawned["leela"][0].dead)
+        c.take("lint")
+        self.assertTrue(spawned["leela"][0].dead)
 
 
 class ScriptTest(unittest.TestCase):

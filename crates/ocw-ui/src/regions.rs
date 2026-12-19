@@ -61,7 +61,7 @@ impl RegionDownloads {
         }
     }
 
-    fn send(&self, c: Dl) -> Result<(), String> {
+    pub(crate) fn send(&self, c: Dl) -> Result<(), String> {
         match &self.downloader {
             Some(d) => {
                 d.send(c);
@@ -78,16 +78,16 @@ impl RegionDownloads {
 pub fn with_globe(page: Page) -> bool {
     matches!(
         page,
-        Page::Regions | Page::RegionLevel(_) | Page::RegionReady | Page::Worlds
+        Page::Regions | Page::RegionLevel(_) | Page::RegionReady | Page::Worlds | Page::OfflineArea
     )
 }
 
 /// What the globe beside `page` picks.
 pub fn globe_purpose(page: Page) -> crate::globe::GlobePurpose {
-    if page == Page::Worlds {
-        crate::globe::GlobePurpose::StartPoint
-    } else {
-        crate::globe::GlobePurpose::Regions
+    match page {
+        Page::Worlds => crate::globe::GlobePurpose::StartPoint,
+        Page::OfflineArea => crate::globe::GlobePurpose::Area,
+        _ => crate::globe::GlobePurpose::Regions,
     }
 }
 
@@ -140,13 +140,19 @@ pub fn with_info<T>(world: &World, f: impl FnOnce(&RegionsInfo) -> T) -> T {
     })
 }
 
-/// The rows of a Regions page.
+/// The rows of a Regions page (and of Download for offline, 4.7.5 O1).
 pub fn rows(world: &World, page: Page) -> Vec<ocw_client::menu::pages::Row> {
+    if page == Page::OfflineArea {
+        return crate::offline_area::rows(world);
+    }
     with_info(world, |i| model::rows(page, i))
 }
 
 /// The text over a Regions page's rows.
 pub fn text(world: &World, page: Page) -> Vec<String> {
+    if page == Page::OfflineArea {
+        return crate::offline_area::text(world);
+    }
     with_info(world, |i| model::text(page, i))
 }
 
@@ -187,6 +193,8 @@ fn poll(mut dl: ResMut<RegionDownloads>, sel: Option<ResMut<RegionSelect>>) {
     let ids: Vec<(String, CachedState)> = s
         .regions
         .iter()
+        // A drawn area (4.7.5 O1) is no selection of the Regions page.
+        .filter(|r| !r.id.starts_with(ocw_client::menu::offline_area::ID_PREFIX))
         .filter_map(|r| {
             Selection::from_region_id(&r.id)
                 .id()
@@ -318,6 +326,9 @@ pub fn globe_hint(world: &World) -> Option<String> {
         }
         crate::globe::GlobePurpose::Regions => {
             "Globe: arrows turn  +/- zoom  Enter/A pick  Tab/Y list".to_string()
+        }
+        crate::globe::GlobePurpose::Area => {
+            "Globe: drag draws  arrows turn  +/- zoom  Enter/A block  Tab/Y list".to_string()
         }
     })
 }
@@ -460,6 +471,7 @@ pub struct RegionsPlugin;
 impl Plugin for RegionsPlugin {
     fn build(&self, app: &mut App) {
         crate::region_select::init(app);
+        crate::offline_area::build(app);
         app.init_resource::<RegionDownloads>()
             .add_systems(
                 Update,

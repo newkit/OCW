@@ -1555,6 +1555,11 @@ fn register_commands(app: &mut App) {
                     .help("Keep the ends near home (default: an end on a residential street loses up to 500 m)"),
             )
             .arg(
+                Arg::new("gap")
+                    .long("gap")
+                    .help("A GPX that leaves the built world and comes back: ride-on (default: over the built roads), end (at the gap) or part N (only that part; spec 4.7.5 Q5)"),
+            )
+            .arg(
                 Arg::new("into")
                     .long("into")
                     .value_parser(value_parser!(PathBuf))
@@ -1571,10 +1576,16 @@ fn register_commands(app: &mut App) {
                 m.get_one::<f64>("offroad-min").copied().unwrap_or(set.min_m),
                 m.get_one::<f64>("offroad-away").copied().unwrap_or(set.away_m),
             );
+            let gap = match m.get_one::<String>("gap") {
+                Some(g) => ocw_world::gpx_import::GapChoice::parse(g)
+                    .ok_or_else(|| format!("--gap {g:?}: ride-on, end or part N"))?,
+                None => ocw_world::gpx_import::GapChoice::RideOn,
+            };
             let opts = ocw_world::gpx_import::ImportOptions {
                 name: m.get_one::<String>("name").cloned(),
                 rule,
                 trim_near_home: !m.get_flag("no-trim"),
+                gap,
             };
             let grid = m.get_one::<String>("grid").cloned();
             import_gpx_with(world, &file, &dir, m.get_flag("ride"), &opts, grid)
@@ -3429,32 +3440,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&rides);
     }
 
+    /// One world (spec 4.7.5 E6 part 2, O2 (a)): World → Where to ride
+    /// reached through the menu lists the places and Download for
+    /// offline – no test routes, no worlds of this computer, no Download
+    /// worlds; the test routes ride from the console (`--route`).
     #[test]
-    fn the_menu_switches_after_asking() {
+    fn where_to_ride_lists_no_test_routes_and_no_worlds() {
         let (mut app, _) = app("menu");
         for line in ["menu open", "menu down", "menu down", "menu select"] {
             run(&mut app, line);
         }
-        // World → Where to ride (the places first, spec 4.7.5 E6; the
-        // worlds on its later pages) → Test route: Hills → "Change the
-        // ride?" → Ride now.
         run(&mut app, "menu select");
         app.update();
         app.update();
-        let hills = reveal(&mut app, "Test route: Hills");
-        focus_at(&mut app, hills);
-        for line in ["menu select", "menu up", "menu select"] {
-            run(&mut app, line);
-        }
-        // Menu actions from the console apply in the next frame.
-        app.update();
-        app.update();
-        assert!(
-            !app.world()
-                .resource::<crate::menu::MenuState>()
-                .menu
-                .is_open()
+        assert_eq!(
+            app.world().resource::<crate::menu::MenuState>().menu.page(),
+            Some(ocw_client::menu::model::Page::Sub(
+                ocw_client::menu::pages::Page::Worlds
+            ))
         );
+        assert!(listed(app.world(), ocw_client::menu::places::SEARCH));
+        assert!(listed(app.world(), ocw_client::menu::offline_area::ENTRY));
+        for gone in ["Test route", "Download worlds", "World details"] {
+            assert!(!listed(app.world(), gone), "{gone}");
+        }
+        // The test route still rides from the console.
+        run(&mut app, "menu close");
+        run(&mut app, "ride.switch --route hills");
         assert!(update_until(&mut app, |w| w
             .resource::<CurrentRide>()
             .switched
@@ -4487,6 +4499,187 @@ mod tests {
         let _ = std::fs::remove_dir_all(&rides);
     }
 
+    /// A made-up GPX along the made-up strip's road from 4 to 16 km that
+    /// leaves the built world between 8 and 10 km – a bow 2.6 km off the
+    /// strip, where no tile is built – and comes back (spec 4.7.5 Q5).
+    pub(crate) fn gap_gpx(name: &str) -> String {
+        let frame = ocw_worldstore::stream::made_up::frame();
+        let road = ocw_worldstore::stream::made_up::ROAD_Z;
+        let mut s = format!(
+            "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"Made-up watch\"><trk><name>{name}</name><trkseg>\n"
+        );
+        let mut x = 4000.0;
+        while x <= 16_000.0 {
+            let away = if x < 8000.0 || x > 10_000.0 {
+                2.0
+            } else if x < 8200.0 {
+                2.0 + (x - 8000.0) * 13.0
+            } else if x > 9800.0 {
+                2.0 + (10_000.0 - x) * 13.0
+            } else {
+                2600.0
+            };
+            let (lat, lon) = frame.unproject([x, road + away]);
+            s.push_str(&format!(
+                "<trkpt lat=\"{lat:.7}\" lon=\"{lon:.7}\"><ele>{:.1}</ele></trkpt>\n",
+                420.0 + x * 0.01
+            ));
+            x += 20.0;
+        }
+        s.push_str("</trkseg></trk></gpx>\n");
+        s
+    }
+
+    /// Spec 4.7.5 Q5 (c) at the app layer: a GPX for a hosted ride that
+    /// leaves the built world and comes back – the host is asked on the
+    /// preview (*After a gap*: ride on, end at the gap, part 1, part 2),
+    /// each answer imports again and the route follows it; the chosen part
+    /// is saved with its answer, hosted, and the server rides it: a rider
+    /// who joins gets that route, starting where the track comes back.
+    #[test]
+    fn the_host_is_asked_what_a_gpx_with_a_gap_rides_and_the_server_follows() {
+        use ocw_client::gpx_host::GpxHostState;
+        use ocw_client::menu::pages::Activate;
+        use ocw_server::net::{ClientOptions, NetClient, ServerTrust};
+        use ocw_world::gpx_import::GapChoice;
+        let (mut app, rides) = app("host-gpx-gap");
+        app_routes(&mut app, &rides.join("routes"));
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        ride_strip_grid(&mut app, &rides.join("grid"));
+        let file = rides.join("ada-gap.gpx");
+        std::fs::write(&file, gap_gpx("Ada's gap ride")).unwrap();
+        import_for_hosting(&mut app, &file);
+        let frame = ocw_worldstore::stream::made_up::frame();
+        // The matched route's first and last x (package metres) and length.
+        let route_of = |app: &App| {
+            let r = app.world().resource::<gpx_host::GpxReady>();
+            let first = r.import.import.preview.first().copied().unwrap();
+            let last = r.import.import.preview.last().copied().unwrap();
+            let x = |(lat, lon): (f64, f64)| frame.project(lat, lon)[0];
+            (x(first), x(last), r.import.import.length_m())
+        };
+        let ready = |app: &mut App| {
+            assert!(
+                update_until(app, |w| matches!(
+                    w.resource::<ocw_ui::gpx_host::GpxHostMenu>().0,
+                    GpxHostState::Ready(_)
+                )),
+                "{:?}",
+                app.world().resource::<ocw_ui::gpx_host::GpxHostMenu>().0
+            );
+        };
+        // 1. The question: the row, ride on by default; the note says what
+        // it does.
+        let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(
+            text.contains(" not built yet between its parts are ridden on the built roads."),
+            "{text}"
+        );
+        let rows = ocw_ui::gpx_host::rows(app.world());
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["Name", "Trim near home", "After a gap", "Host this route"]
+        );
+        assert_eq!(rows[2].value.as_deref(), Some("ride on"));
+        let (a, b, len) = route_of(&app);
+        assert!(a < 4300.0 && b > 15_700.0, "ride on: {a} – {b}");
+        assert!((len - 12_000.0).abs() < 400.0, "{len}");
+        // 2. Enter on the row: end at the gap.
+        let Some(Activate::Command(line)) = rows[2].confirm.clone() else {
+            panic!("{:?}", rows[2])
+        };
+        assert_eq!(line, "host.gpx gap end");
+        let log = run(&mut app, &line);
+        assert!(
+            log.contains("after a gap: end at the gap; importing again"),
+            "{log}"
+        );
+        ready(&mut app);
+        let (a, b, _) = route_of(&app);
+        assert!(
+            a < 4300.0 && (7700.0..8300.0).contains(&b),
+            "end: {a} – {b}"
+        );
+        let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(
+            text.contains("The route ends where the track first leaves the built world, after "),
+            "{text}"
+        );
+        assert_eq!(
+            ocw_ui::gpx_host::rows(app.world())[2].value.as_deref(),
+            Some("end at the gap")
+        );
+        // 3. Only the part after the gap.
+        let log = run(&mut app, "host.gpx gap part 2");
+        assert!(log.contains("part 2 of 2"), "{log}");
+        ready(&mut app);
+        let (a, b, len) = route_of(&app);
+        assert!(
+            (9700.0..10_300.0).contains(&a) && b > 15_700.0,
+            "part 2: {a} – {b}"
+        );
+        let text = ocw_ui::gpx_host::text(app.world()).join("\n");
+        assert!(text.contains("Only part 2 of 2 is ridden."), "{text}");
+        assert!(
+            ocw_ui::gpx_host::rows(app.world())[2]
+                .value
+                .as_deref()
+                .is_some_and(|v| v.starts_with("part 2 of 2: ")),
+        );
+        assert!(run(&mut app, "host.gpx gap part 3").contains("2 parts"));
+        // 4. Hosted: saved with its answer; the server rides that part.
+        let log = run(&mut app, "host.gpx host");
+        assert!(log.contains("host route: Ada's gap ride"), "{log}");
+        let saved = rides.join("routes").join("Ada_s_gap_ride.ocw-graph-route");
+        let file_text = std::fs::read_to_string(&saved).unwrap();
+        assert!(file_text.contains("\n# gpx-gap part 2\n"), "{file_text}");
+        assert_eq!(
+            ocw_world::gpx_import::RouteOrigin::read(&file_text).map(|o| o.gap),
+            Some(GapChoice::Part(1))
+        );
+        let (port, fp) = start_hosting(&mut app);
+        let hosted = client(app.world())
+            .route_plan()
+            .cloned()
+            .expect("a route ride");
+        assert!(
+            (hosted.length_m() - len).abs() < 50.0,
+            "{} vs {len}",
+            hosted.length_m()
+        );
+        let trust = ServerTrust::Pinned(ocw_server::net::tls::parse_fingerprint(&fp).unwrap());
+        let addr: std::net::SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+        let guest =
+            NetClient::connect(addr, "localhost", &trust, ClientOptions::default()).unwrap();
+        guest.send(ocw_client::join::probe_hello(
+            &crate::client::ClientCore::new(
+                Route::test_loop(),
+                "Guest Cleo".to_string(),
+                ocw_core::RiderProfile::default(),
+            )
+            .hello(),
+        ));
+        let welcome = std::sync::Mutex::new(None);
+        assert!(update_until(&mut app, |_| {
+            for bytes in guest.receive() {
+                if let Ok(ocw_protocol::v1::server_message::Msg::Welcome(w)) =
+                    ocw_protocol::decode_server(&bytes)
+                {
+                    *welcome.lock().unwrap() = Some(w);
+                }
+            }
+            welcome.lock().unwrap().is_some()
+        }));
+        let w = welcome.into_inner().unwrap().unwrap();
+        assert_eq!(w.graph_route, "Ada's gap ride");
+        let (shared, _) = ocw_world::GraphRoute::parse(&w.graph_route_text).unwrap();
+        let (mine, _) = ocw_world::GraphRoute::parse(&file_text).unwrap();
+        assert_eq!(shared.steps, mine.steps, "the joiner rides the chosen part");
+        run(&mut app, "host stop");
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
     /// Spec 2.7 G1 (b) and G5 (b) from the joiner's side, at the app layer:
     /// a second app riding the same grid joins the host's GPX route over the
     /// real network path – it rides the host's route with its off-road part
@@ -4826,10 +5019,7 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
         let v = app.world().resource::<GlobeView>().clone();
         assert!(v.shown, "the globe beside Change world");
         assert_eq!(v.purpose, GlobePurpose::StartPoint);
@@ -4883,10 +5073,11 @@ mod tests {
     }
 
     /// Spec 3.2.1 *Start point on the globe*: keys reach the globe and
-    /// back (Tab), the hint says what they do, and focusing a world's row
-    /// flies the globe to its built area.
+    /// back (Tab), the hint says what they do. (Focusing a world's row
+    /// flew the globe to it; since 4.7.5 E6 part 2 there are no world
+    /// rows.)
     #[test]
-    fn change_world_keys_reach_the_globe_and_rows_fly_it() {
+    fn change_world_keys_reach_the_globe() {
         use ocw_ui::globe::GlobeView;
         let (mut app, rides) = app("streamed-keys");
         app.insert_resource(ocw_ui::world_list::memory_source(
@@ -4895,10 +5086,7 @@ mod tests {
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
         let hint = app
             .world()
             .resource::<ocw_render::menu::MenuView>()
@@ -4934,28 +5122,6 @@ mod tests {
             .clear();
         app.update();
         assert!(!app.world().resource::<GlobeView>().keys);
-        // Away from the Black Forest, then focus its row: the globe flies.
-        for _ in 0..200 {
-            app.update();
-            if app.world().resource::<GlobeView>().globe.flight.is_none() {
-                break;
-            }
-        }
-        app.world_mut()
-            .resource_mut::<GlobeView>()
-            .globe
-            .jump_to(ocw_client::globe::GlobeCamera::new(0.0, -60.0, 16_000.0));
-        app.update();
-        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
-        focus_at(&mut app, at);
-        app.update();
-        let v = app.world().resource::<GlobeView>().clone();
-        let to = v.globe.flight.expect("flying to the focused world").to;
-        assert!(
-            (to.lat - 48.85).abs() < 0.3 && (to.lon - 8.4).abs() < 0.3,
-            "{to:?}"
-        );
-        assert!(to.altitude_km < 100.0, "{to:?}");
         let _ = std::fs::remove_dir_all(&rides);
     }
 
@@ -5019,28 +5185,55 @@ mod tests {
             .clone()
     }
 
-    /// World → Change world at the menu layer (spec 3.2.1, 11.4.3 T4):
-    /// opening the page fetches the server's list (here from memory), its
-    /// regions are rows; choosing one asks "Change the ride?" and, on OK,
-    /// switches the ride to it (`world.open` → `ride.switch --world URL
-    /// --free-ride`). Never a "No world package found" row.
+    /// Whether the server's list of what is built has come.
+    fn list_loaded(w: &World) -> bool {
+        matches!(
+            w.resource::<ocw_ui::world_list::StreamedWorldsMenu>()
+                .0
+                .state,
+            ocw_client::menu::streamed::ListState::Loaded(_)
+        )
+    }
+
+    /// One world at the menu layer (spec 4.7.5 E6 part 2, 11.4.3 T4):
+    /// opening Where to ride fetches the list of what is built (here from
+    /// memory) but lists no world; a featured place names its region as a
+    /// hint only, asks "Change the ride?" and, on OK, rides from the road
+    /// nearest it (`place.go` → `world.open URL --start X,Z` →
+    /// `ride.switch --world URL --free-ride --start X,Z`).
     #[test]
-    fn change_world_lists_the_servers_streamed_worlds_and_opens_one() {
+    fn where_to_ride_rides_from_a_featured_place_not_a_world() {
         let (mut app, rides) = app("streamed-worlds");
+        let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101,
+              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
+            "manifests": []}}"#;
         app.insert_resource(ocw_ui::world_list::memory_source(
             "https://files.invalid/worlds/catalogue.json",
-            streamed_site(),
+            vec![
+                (
+                    "https://files.invalid/worlds/grid/latest".into(),
+                    b"v1\n".to_vec(),
+                ),
+                (
+                    "https://files.invalid/worlds/grid/v1/root.json".into(),
+                    root.as_bytes().to_vec(),
+                ),
+            ],
             streamed::open_for_tests,
         ));
         run(&mut app, "menu worlds");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
+        app.update();
+        assert!(!listed(app.world(), "Black Forest (north, Karlsruhe)"));
         assert!(!listed(app.world(), "No world"));
-        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
+        run(&mut app, "menu places-featured");
+        app.update();
+        let at = reveal(&mut app, "Baden-Baden");
         let items = menu_items(&app);
-        assert_eq!(items[at], "Black Forest (north, Karlsruhe):  256 km2");
+        assert_eq!(items[at], "Baden-Baden:  Black Forest north");
         focus_at(&mut app, at);
         menu(&mut app, "select");
         assert_eq!(
@@ -5058,20 +5251,23 @@ mod tests {
             log.contains("opening https://files.invalid/worlds/grid/v1/root.json#32N"),
             "{log}"
         );
-        assert_eq!(
-            app.world().resource::<streamed::Opened>().0,
-            [
-                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride"
-            ]
+        let opened = app.world().resource::<streamed::Opened>().0.clone();
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert!(
+            opened[0].starts_with(
+                "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride --start "
+            ),
+            "{opened:?}"
         );
         let _ = std::fs::remove_dir_all(&rides);
     }
 
     /// Offline (spec 3.2.1): the page says it could not reach the list and
-    /// offers a retry; the worlds of this computer (here the test routes)
-    /// stay; the retry fetches again and lists the server's worlds.
+    /// offers a retry; no worlds of this computer and no test routes (one
+    /// world, 4.7.5 E6 part 2); the retry fetches again – the server's
+    /// worlds are no rows, the retry row goes.
     #[test]
-    fn change_world_offline_offers_a_retry_and_keeps_the_local_worlds() {
+    fn where_to_ride_offline_offers_a_retry_and_lists_no_worlds() {
         let (mut app, rides) = app("streamed-offline");
         app.insert_resource(ocw_ui::world_list::offline_source(
             "https://files.invalid/worlds/catalogue.json",
@@ -5082,7 +5278,7 @@ mod tests {
             w,
             ocw_client::menu::streamed::UNREACHABLE
         )));
-        assert!(listed(app.world(), "Test route: Loop"));
+        assert!(!listed(app.world(), "Test route: Loop"));
         assert!(!listed(app.world(), "No world"));
         // The retry: the site answers now.
         app.insert_resource(ocw_ui::world_list::memory_source(
@@ -5093,10 +5289,13 @@ mod tests {
         let at = reveal(&mut app, ocw_client::menu::streamed::UNREACHABLE);
         focus_at(&mut app, at);
         menu(&mut app, "select");
-        assert!(update_until(&mut app, |w| listed(
-            w,
-            "Black Forest (north, Karlsruhe)"
-        )));
+        assert!(update_until(&mut app, list_loaded));
+        app.update();
+        assert!(!listed(app.world(), "Black Forest (north, Karlsruhe)"));
+        assert!(!listed(
+            app.world(),
+            ocw_client::menu::streamed::UNREACHABLE
+        ));
         let _ = std::fs::remove_dir_all(&rides);
     }
 }

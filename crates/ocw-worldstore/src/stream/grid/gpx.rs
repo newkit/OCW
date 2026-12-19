@@ -85,6 +85,7 @@ impl GridGpxImport {
             version: self.version.clone(),
             fingerprint: self.fingerprint,
             trim_near_home,
+            gap: self.import.gap,
         }
     }
 
@@ -395,6 +396,7 @@ pub async fn rematch_on_grid<F: RangeFetch, S: ChunkStore>(
             .filter(|n| !n.is_empty()),
         rule,
         trim_near_home: origin.trim_near_home,
+        gap: origin.gap,
     };
     let prep = prepare(kept_gpx, &opts)?;
     let prefer = source_of(spec).and_then(|s| s.zone);

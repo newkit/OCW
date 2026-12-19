@@ -726,14 +726,41 @@ fn strip_bands(
     out.iter().any(|r| r[0] > 0.0 || r[1] > 0.0).then_some(out)
 }
 
+/// Every carriageway of a shaped tile – its strips, junction and place
+/// surfaces – for cutting back the side dress of the others (spec 4.8.3):
+/// the index, the owner of the first patch and of the first place (the
+/// strips are `0..`).
+pub fn tile_carriageways(
+    t: &ShapedTile<'_>,
+    rows: &[Option<&crate::road_mesh::Rows>],
+) -> (crate::carriageways::Carriageways, u32, u32) {
+    let lift = crate::ROAD_SURFACE_LIFT_M;
+    let mut ways = crate::road_mesh::strip_carriageways(&t.strips, rows);
+    let first_patch = t.strips.len() as u32;
+    for (k, (p, _)) in t.patches.iter().enumerate() {
+        ways.add_mesh(&p.vertices, &p.triangles, lift, first_patch + k as u32);
+    }
+    let first_place = first_patch + t.patches.len() as u32;
+    for (k, d) in t.places.iter().enumerate() {
+        let sf = &d.surface;
+        ways.add_mesh(&sf.vertices, &sf.triangles, lift, first_place + k as u32);
+    }
+    (ways, first_patch, first_place)
+}
+
 /// The road meshes of a shaped tile (all strips together, as the renderer
 /// draws them, plus the patches).
 pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     let rows: Vec<Option<&crate::road_mesh::Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
     let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
-    let mut out = road_meshes_bands(&t.strips, &rows, &bands, ctx);
-    for (p, looks) in &t.patches {
-        patch_mesh(&mut out.roads, p, looks, ctx);
+    let (ways, first_patch, first_place) = tile_carriageways(t, &rows);
+    let with = |own: u32| RoadContext {
+        clip: Some(crate::road_mesh::Clip { ways: &ways, own }),
+        ..*ctx
+    };
+    let mut out = road_meshes_bands(&t.strips, &rows, &bands, &with(u32::MAX));
+    for (k, (p, looks)) in t.patches.iter().enumerate() {
+        patch_mesh(&mut out.roads, p, looks, &with(first_patch + k as u32));
     }
     for (p, c) in &t.discs {
         mini_disc(&mut out.overlays, p, *c, ctx);
@@ -743,9 +770,10 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     }
     // The places (spec 4.8.10 W2c (2b-4)).
     if let Some(g) = t.graph {
-        for d in &t.places {
+        for (k, d) in t.places.iter().enumerate() {
             crate::place_mesh::place_mesh(&mut out.roads, g, d, ctx);
-            crate::place_mesh::place_outline(&mut out.roads, g, d, ctx);
+            let own = with(first_place + k as u32);
+            crate::place_mesh::place_outline(&mut out.roads, g, d, &own);
             crate::place_mesh::place_markings(&mut out.overlays, g, d, ctx);
             crate::place_mesh::place_painted(&mut out.overlays, d, ctx);
         }

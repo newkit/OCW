@@ -20,7 +20,7 @@ use clap::{Arg, Command};
 use ocw_client::menu::streamed::StreamedWorlds;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_world::manifest::Attribution;
-use ocw_worldstore::discover::{Source, Status, WorldEntry};
+use ocw_worldstore::discover::{Status, WorldEntry};
 
 use super::choice::{RideChoice, WorldMode};
 use super::pages::{Catalog, LoadedWorld};
@@ -92,55 +92,6 @@ pub fn iso_date(unix_s: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// The names the list shows: a name that occurs twice (a test build next
-/// to the release) shows its file name instead.
-pub fn labels(worlds: &[WorldEntry]) -> Vec<String> {
-    worlds
-        .iter()
-        .map(|w| {
-            let twice = worlds.iter().filter(|o| o.name == w.name).count() > 1;
-            match (&w.path, twice) {
-                (Some(p), true) => p
-                    .file_stem()
-                    .map_or_else(|| w.name.clone(), |s| s.to_string_lossy().into()),
-                _ => w.name.clone(),
-            }
-        })
-        .collect()
-}
-
-/// A world's value in the list: "30 MB", "30 MB, unsigned, +1 part",
-/// "broken" (version and signer: on its page).
-fn list_value(w: &WorldEntry) -> String {
-    if w.status.is_broken() {
-        return "broken".into();
-    }
-    if w.source == Source::Streamed {
-        // Its host and signature: on its page (the name takes the room).
-        return "streamed".into();
-    }
-    let mut v = ocw_worldstore::discover::megabytes(w.size_bytes);
-    // A user's own world (spec §4.7 *User keys*): "unofficial, 'Ada
-    // Rider'" or "unknown key, 'Ada Rider'" (the name as the key claims).
-    match &w.status {
-        Status::Unofficial(by) => v.push_str(&format!(", unofficial, '{}'", short(by, 16))),
-        Status::UnknownKey { signer, .. } => {
-            v.push_str(&format!(", unknown key, '{}'", short(signer, 16)));
-        }
-        Status::Verified(_) => {}
-        s => {
-            v.push_str(", ");
-            v.push_str(s.label());
-        }
-    }
-    match w.parts.len() {
-        0 => {}
-        1 => v.push_str(", +1 part"),
-        n => v.push_str(&format!(", +{n} parts")),
-    }
-    v
-}
-
 /// The ride a world's "Ride" row starts: its first route, else a free ride
 /// (as `--world` alone does, spec §3.2.1 M3).
 pub fn default_choice(w: &WorldEntry) -> RideChoice {
@@ -196,7 +147,7 @@ pub fn rows(page: Page, c: &Catalog, tm: &TimeMachineInfo, weather: &WeatherStat
 pub fn rows_with(
     page: Page,
     c: &Catalog,
-    streamed: &StreamedWorlds,
+    _streamed: &StreamedWorlds,
     tm: &TimeMachineInfo,
     weather: &WeatherState,
 ) -> Vec<Row> {
@@ -213,54 +164,12 @@ pub fn rows_with(
             };
             ocw_client::menu::pages::world_home_rows(&home, tm, weather)
         }
-        Page::Worlds => {
-            let names = labels(&c.worlds);
-            // The places come first (`ocw_ui::places::where_rows`, spec
-            // 4.7.5 E6: search, featured, recent, near, About this place –
-            // its *World details* is this world's old About page).
-            let mut out = vec![
-                // World → Download worlds: the Regions page with the globe
-                // (spec 4.7.4 R-2): here, the World page is full (the
-                // ten-foot rule).
-                open(
-                    ocw_client::menu::pages::DOWNLOAD_WORLDS,
-                    Some("Regions, offline".into()),
-                    Page::Regions,
-                ),
-            ];
-            // The server's streamed worlds, a row per region (selectable),
-            // or the list's state (loading, the retry row).
-            out.extend(ocw_client::menu::streamed::list_rows(streamed));
-            out.extend(
-                c.worlds
-                    .iter()
-                    .zip(&names)
-                    .enumerate()
-                    .filter(|(_, (w, _))| !super::streamed::listed_by_server(streamed, w))
-                    .map(|(i, (w, name))| {
-                        let mut value = list_value(w);
-                        if is_current(c, w) {
-                            value.push_str(" - riding");
-                        }
-                        // "Liechtenstein (streaming pilot):  streamed"
-                        // fits the row whole.
-                        let width = if w.source == Source::Streamed { 34 } else { 22 };
-                        open(&short(name, width), Some(value), Page::World(i))
-                    }),
-            );
-            for (name, label) in [("hills", "Hills"), ("loop", "Loop")] {
-                out.push(ask(
-                    format!("Test route: {label}"),
-                    if matches!(&c.current, Some(RideChoice::TestRoute(r)) if r == name) {
-                        "built in - riding"
-                    } else {
-                        "built in"
-                    },
-                    RideChoice::TestRoute(name.into()).to_line(),
-                ));
-            }
-            out
-        }
+        // Where to ride: the shared rows (`ocw_ui::places::where_rows`,
+        // spec 4.7.5 E6). One world (E6 part 2): no server's worlds, no
+        // worlds of this computer and no test routes here any more (O2:
+        // `--world PATH`, `--route`, and `world list` / `world switch`
+        // for developers).
+        Page::Worlds => Vec::new(),
         Page::World(i) => {
             let Some(w) = c.worlds.get(i) else {
                 return Vec::new();
@@ -557,13 +466,10 @@ pub fn text(page: Page, c: &Catalog, w: &WeatherState) -> Vec<String> {
 pub fn text_with(
     page: Page,
     c: &Catalog,
-    streamed: &StreamedWorlds,
+    _streamed: &StreamedWorlds,
     w: &WeatherState,
 ) -> Vec<String> {
     match page {
-        Page::Worlds if !streamed.host.is_empty() => {
-            vec![ocw_client::menu::streamed::note(streamed)]
-        }
         Page::WorldSource(i) => all_credits(c, w)
             .get(i)
             .map(|a| vec![a.notice.clone()])
@@ -832,10 +738,11 @@ pub fn switch_words(c: &Catalog) -> Vec<String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::menu::model::{Action, Effect, MAX_ITEMS, Menu, Page as MenuPage, row_label};
+    use crate::menu::model::{Action, Effect, Menu, Page as MenuPage, row_label};
     use crate::ride::pages::MAX_ROW_CHARS;
     use crate::timemachine::SunToday;
     use ocw_world::summary::PackageSummary;
+    use ocw_worldstore::discover::Source;
 
     fn entry(id: &str, name: &str, spec: &str, routes: &[&str]) -> WorldEntry {
         WorldEntry {
@@ -965,6 +872,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// The menu over `c` at the page of its world `i`, clicked along
+    /// `path` (the world pages are not reached from Where to ride since
+    /// 4.7.5 E6 part 2).
+    fn open_world(c: &Catalog, i: usize, path: &[usize]) -> Menu {
+        let mut m = Menu::default();
+        let r = rows_of(c);
+        m.apply_with(Action::Open, &r);
+        m.apply_with(Action::OpenSub(Page::World(i)), &r);
+        for &k in path {
+            m.apply_with(Action::Click(k), &r);
+        }
+        m
+    }
+
     /// The menu over `c`, opened at the top and clicked along `path`.
     fn open_at(c: &Catalog, path: &[usize]) -> Menu {
         let mut m = Menu::default();
@@ -1038,43 +959,19 @@ pub(crate) mod tests {
         );
     }
 
+    /// A world package's page and its routes and parts (spec 3.2.1; since
+    /// 4.7.5 E6 part 2 not reached from Where to ride any more – O2 (a):
+    /// one world, packages by `--world PATH` – the pages stay for the
+    /// developers' `world …` commands).
     #[test]
-    fn the_world_list_switches_after_asking() {
+    fn a_world_page_switches_after_asking() {
         let c = catalog();
         let r = rows_of(&c);
-        // World → Change world.
-        let mut m = open_at(&c, &[2, 0]);
-        assert_eq!(m.page(), Some(MenuPage::Sub(Page::Worlds)));
-        let l = m.labels();
-        assert!(l.len() <= MAX_ITEMS, "{l:?}");
-        // The worlds and the test routes (the shared places come first in
-        // the app, spec 4.7.5 E6): paged (ten-foot rule).
-        assert_eq!(
-            l,
-            [
-                "Download worlds:  Regions, offline",
-                "liechtenstein:  30 MB, +1 part - riding",
-                "Black Forest:  30 MB",
-                "liechtenstein-freeride:  30 MB, unsigned",
-                "Next (1/2)",
-                "Back"
-            ]
-        );
-        m.apply_with(Action::Click(4), &r);
-        assert_eq!(
-            m.labels(),
-            [
-                "zip:  broken",
-                "Test route: Hills:  built in",
-                "Test route: Loop:  built in",
-                "Previous (2/2)",
-                "Back"
-            ]
-        );
-        assert_eq!(m.apply_with(Action::Click(2), &r), Effect::None);
-        assert_eq!(m.pending(), Some("ride.switch --route loop"));
+        // Where to ride lists no worlds here (the places are the app's,
+        // `ocw_ui::places::where_rows`).
+        assert!(rows(Page::Worlds, &c, &time_machine(), &WeatherState::default()).is_empty());
         // The Black Forest: its default ride (the first route), after asking.
-        let mut m = open_at(&c, &[2, 0, 2]);
+        let mut m = open_world(&c, 1, &[]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::World(1))));
         assert_eq!(
             m.labels(),
@@ -1104,13 +1001,13 @@ pub(crate) mod tests {
         );
         assert!(!m.is_open());
         // Its routes, from the package summary.
-        let mut m = open_at(&c, &[2, 0, 2, 2]);
+        let mut m = open_world(&c, 1, &[2]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::WorldRoutes(1))));
         assert_eq!(m.labels()[0], "Freiburg - Schauinsland:  12.4 km");
         m.apply_with(Action::Click(0), &r);
         assert_eq!(m.page(), Some(MenuPage::ConfirmSwitch));
         // The world ridden now: from here, its routes (Navi's), its parts.
-        let m = open_at(&c, &[2, 0, 1]);
+        let m = open_world(&c, 0, &[]);
         assert_eq!(
             m.labels(),
             [
@@ -1123,7 +1020,7 @@ pub(crate) mod tests {
                 "Back"
             ]
         );
-        let mut m = open_at(&c, &[2, 0, 1, 4]);
+        let mut m = open_world(&c, 0, &[4]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::WorldParts(0))));
         assert_eq!(m.labels()[0], "Graubuenden:  free ride here");
         m.apply_with(Action::Click(0), &r);
@@ -1132,10 +1029,10 @@ pub(crate) mod tests {
             Some("ride.switch --world \"/var/tmp/ocw/gr.ocwpkg\" --free-ride")
         );
         // A world without routes: a free ride by default.
-        let m = open_at(&c, &[2, 0, 3]);
+        let m = open_world(&c, 2, &[]);
         assert_eq!(m.labels()[0], "Ride:  free ride");
         // A broken package says why and offers nothing to ride.
-        let m = open_at(&c, &[2, 0, 4, 0]);
+        let m = open_world(&c, 3, &[0]);
         let l = m.labels();
         assert!(
             l[0].starts_with("Cannot ride:  not an OCW world package"),
@@ -1159,22 +1056,7 @@ pub(crate) mod tests {
             std::slice::from_ref(&pilot),
         );
         let r = rows_of(&c);
-        // Beside the packages (one page: the shared places come first in
-        // the app, spec 4.7.5 E6).
-        let m = open_at(&c, &[2, 0]);
-        assert_eq!(
-            m.labels(),
-            [
-                "Download worlds:  Regions, offline",
-                "Liechtenstein:  30 MB, +1 part - riding",
-                "Black Forest:  30 MB",
-                "Liechtenstein (streaming pilot):  streamed",
-                "Test route: Hills:  built in",
-                "Test route: Loop:  built in",
-                "Back"
-            ]
-        );
-        let mut m = open_at(&c, &[2, 0, 3]);
+        let mut m = open_world(&c, 2, &[]);
         assert_eq!(m.page(), Some(MenuPage::Sub(Page::World(2))));
         assert_eq!(
             m.labels(),
@@ -1195,7 +1077,7 @@ pub(crate) mod tests {
             )
         );
         // Its route is known by name until the ride opens the world.
-        let m = open_at(&c, &[2, 0, 3, 2]);
+        let m = open_world(&c, 2, &[2]);
         assert_eq!(m.labels()[0], "Vaduz - Malbun:  streamed");
         // `world switch` takes its id or its name; `world list` says where
         // it comes from.
@@ -1215,7 +1097,7 @@ pub(crate) mod tests {
         let list = list_text(&c);
         assert!(list.contains("signature checked when opened"), "{list}");
         // The ten-foot limits hold on its pages.
-        for p in [Page::Worlds, Page::World(2), Page::WorldRoutes(2)] {
+        for p in [Page::World(2), Page::WorldRoutes(2)] {
             for row in rows(p, &c, &time_machine(), &WeatherState::default()) {
                 let l = row_label(&row);
                 assert!(l.chars().count() <= MAX_ROW_CHARS, "{p:?}: {l}");
@@ -1351,7 +1233,6 @@ pub(crate) mod tests {
         let tm = time_machine();
         for p in [
             Page::WorldHome,
-            Page::Worlds,
             Page::World(0),
             Page::World(1),
             Page::World(3),

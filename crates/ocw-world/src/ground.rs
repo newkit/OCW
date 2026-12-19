@@ -36,8 +36,8 @@ use crate::track::Track;
 /// Half the base of the gradient's central difference along the heading (m).
 pub const SLOPE_HALF_BASE_M: f64 = 2.0;
 /// Gradients beyond this (rise over run) are taken as this: a cliff in the
-/// 10 m grid is at most a few hundred percent, so this only keeps the
-/// numbers finite (spec Phase 13 Q7 (b): every slope at its real gradient).
+/// 5 m grid (10 m in older grids) is at most a few hundred percent, so
+/// this only keeps the numbers finite (spec Phase 13 Q7 (b): every slope at its real gradient).
 pub const MAX_GRADE: f64 = 20.0;
 /// Width the off-road track reports (m): the rider is always on its
 /// "road" (the surface is the cover's), and nothing beside it.

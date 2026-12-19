@@ -712,15 +712,30 @@ pub fn mirror_height(window_h: u32, on_gl: bool) -> u32 {
 }
 
 /// The MSAA of the scene's camera and of the mirror's: the preset's (a
-/// phone's Low: none), the mirror without on WebGL 2 (a reflection at
-/// half size; its samples cost as much again).
+/// phone's Low: none), none at all on WebGL 2 (the workshop app's phone
+/// memory, 4Q: 4× colour and depth at an iPhone's canvas were 165 MB; the
+/// mirror's reflection at half size costs as much again).
 pub fn scene_msaa(
     preset: Option<bevy::render::view::Msaa>,
     on_gl: bool,
 ) -> (bevy::render::view::Msaa, bevy::render::view::Msaa) {
     use bevy::render::view::Msaa;
+    if on_gl {
+        return (Msaa::Off, Msaa::Off);
+    }
     let scene = preset.unwrap_or_default();
-    (scene, if on_gl { Msaa::Off } else { scene })
+    (scene, scene)
+}
+
+/// The light clusters of the scene's cameras: on WebGL 2 one cluster for
+/// the whole view (`None`: Bevy's default elsewhere). WebGL 2 has no
+/// storage buffers, so the clusters' light lists share one uniform array
+/// of 16 384 entries; the room's 13 – 16 lights reach 8 – 14 m and lie in
+/// nearly every cluster of Bevy's grid, the array overflowed and Bevy
+/// dropped lights in parts of the picture ("Clusterable object index
+/// lists are full", every frame). One cluster holds each light once.
+pub fn scene_clusters(on_gl: bool) -> Option<bevy::light::cluster::ClusterConfig> {
+    on_gl.then_some(bevy::light::cluster::ClusterConfig::Single)
 }
 
 /// The dressing room's way to the room's overview: its label.
@@ -896,6 +911,9 @@ fn open_close(
             msaa.0,
         ))
         .id();
+    if let Some(c) = scene_clusters(on_gl) {
+        commands.entity(camera).insert(c);
+    }
     scene.camera = Some(camera);
     let layout_m = ocw_assets::workshop::layout(view.bikes.len());
     if view.mirror {
@@ -925,6 +943,9 @@ fn open_close(
                 msaa.1,
             ))
             .id();
+        if let Some(c) = scene_clusters(on_gl) {
+            commands.entity(mcam).insert(c);
+        }
         scene.mirror_cam = Some(mcam);
         let quad = materials.add(StandardMaterial {
             base_color_texture: Some(mimage),
@@ -3806,12 +3827,29 @@ mod tests {
             (Msaa::Off, Msaa::Off),
             "Low"
         );
-        assert_eq!(scene_msaa(Some(Msaa::Sample4), true).1, Msaa::Off);
+        assert_eq!(
+            scene_msaa(Some(Msaa::Sample4), true),
+            (Msaa::Off, Msaa::Off),
+            "WebGL 2: never MSAA (4Q, the phone's memory)"
+        );
+        assert_eq!(scene_msaa(None, true), (Msaa::Off, Msaa::Off));
         assert_eq!(
             scene_msaa(Some(Msaa::Sample4), false),
             (Msaa::Sample4, Msaa::Sample4)
         );
         assert_eq!(scene_msaa(None, false).0, Msaa::default());
+    }
+
+    /// The workshop app on WebGL 2 (4Q, the phone's memory): one light
+    /// cluster per scene camera, so no light is dropped; elsewhere Bevy's
+    /// clusters as before.
+    #[test]
+    fn webgl2_draws_the_room_with_one_light_cluster() {
+        assert!(matches!(
+            scene_clusters(true),
+            Some(bevy::light::cluster::ClusterConfig::Single)
+        ));
+        assert!(scene_clusters(false).is_none());
     }
 
     /// Regression (the user's iPhone, 2026-12-02: "when the torso is

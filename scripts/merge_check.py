@@ -14,10 +14,18 @@ Tests run with `cargo nextest run` where it is installed (`make deps-nextest`)
 plus `cargo test --doc` (nextest skips doctests), else `cargo test`.
 
 Machines: the Mac takes lint and wasm when it is online, enabled and its
-build slot is free (CLAUDE.md: platform-independent checks on the Mac);
-the least busy enabled one of marge / leela takes BOTH test halves (decision
-2026-12-18, so two merge checks run side by side). Without a free Mac the
-other Linux machine takes lint and wasm, else the same one after the tests. Parts on one machine run one after the other in
+build slot is free (CLAUDE.md: platform-independent checks on the Mac).
+The Linux machines are not chosen at the start (decision 2026-12-18): a
+merge check (--merge) waits for a free merge slot and takes the Linux
+machine (marge or leela, enabled and online; leela's battery guard applies)
+whose slot frees first for BOTH test halves; lint and wasm, when the Mac is
+not free, take the next free merge slot of another machine (a single Linux
+machine runs them after the tests). The check polls the dashboard's queue
+(no ssh) every POLL_S = 30 s and shows as waiting (kind merge, state waiting
+task marker) on every candidate machine until each part has its machine;
+other waiting checks go first in the order they started. Without the
+dashboard, and for non-merge runs, the plan is made at the start (the
+machines least busy first). Parts on one machine run one after the other in
 one remote.sh run.
 
 --merge (merge agents): the runs use the warm checkout REPO-merge and the
@@ -454,15 +462,18 @@ def available(status, enabled=remote_enabled):
     return mac, [n for _, _, n in sorted(lin)]
 
 
-VOICE_HOSTS = ["marge", MAC]  # the machines with the voice toolchain (clang-21 / Xcode)
+VOICE_HOSTS = ["marge"]  # the machine with the voice toolchain (clang-21); the Mac cannot build voice yet
 
 
 def plan(mac: bool, linux: list) -> dict:
     """machine -> [part, ...]; the voice clippy part runs only where the
-    voice toolchain is (marge, else the Mac); with neither it goes to the
-    first machine, where it fails clearly (never silently passes)."""
+    voice toolchain is (marge); without marge it goes to the first Linux
+    machine, where it fails clearly (never silently passes)."""
     pl = plan_base(mac, linux)
-    host = next((h for h in VOICE_HOSTS if h in pl), next(iter(pl)))
+    # The voice clippy stays on marge's group (the Mac cannot build voice
+    # right now: its C++ headers are missing; leela has no clang-21). The Mac
+    # can take it back (host = MAC first) once its toolchain is fixed.
+    host = next((h for h in VOICE_HOSTS if h in pl), next((m for m in pl if m != MAC), next(iter(pl))))
     pl[host] = pl[host] + ["voice"]
     return pl
 
@@ -496,6 +507,132 @@ def parse_steps(text: str) -> list:
     return out
 
 
+POLL_S = 30  # how often a waiting merge check looks at the merge slots again
+
+
+def linux_candidates(status, enabled=remote_enabled) -> list:
+    """The Linux machines a merge check may take, in the fixed order marge,
+    leela: enabled in the dashboard (leela's battery guard disables it) and
+    online. Without the dashboard: the enabled ones."""
+    out = []
+    for n in LINUX:
+        m = (status or {}).get(n)
+        if status is not None and (not m or not m.get("online") or m.get("enabled") is False):
+            continue
+        if enabled(n):
+            out.append(n)
+    return out
+
+
+def merge_slot_free(status, candidates, me: str, exclude=()) -> list:
+    """The candidates whose merge slot this merge check (branch `me`) may
+    take now, best first: not busy, not claimed (exclude), and fair to older
+    waiters: the other merge checks waiting on a candidate (by branch, oldest
+    first) take the first free slots before us, so with k older waiters we
+    get the free slot number k + 1."""
+    free, older = [], set()
+    mine = None
+    for n in candidates:
+        ms = (((status or {}).get(n) or {}).get("queue") or {}).get("merge_slot") or {}
+        for w in ms.get("waiting") or []:
+            if w.get("branch") == me:
+                mine = min(mine, w.get("since") or 0) if mine is not None else (w.get("since") or 0)
+        if not ms.get("busy") and n not in exclude:
+            free.append(n)
+    for n in candidates:
+        ms = (((status or {}).get(n) or {}).get("queue") or {}).get("merge_slot") or {}
+        for w in ms.get("waiting") or []:
+            if w.get("branch") != me and (mine is None or (w.get("since") or 0) <= mine):
+                older.add(w.get("branch"))
+    return free[len(older):]
+
+
+WAIT_MARKER_SH = (
+    "d=/tmp/ocw-tasks; mkdir -p $d; t=$(date +%s); f=$d/$$-$t.json; trap 'rm -f $f $f.tmp' EXIT HUP TERM INT; "
+    "printf '{\"v\":1,\"pid\":%s,\"state\":\"waiting\",\"slot\":null,\"start\":%s,\"since\":%s,\"hold\":\"\","
+    "\"slots\":0,\"checkout\":\"merge-check-wait\",\"branch\":\"BRANCH\",\"command\":\"merge-check: waits for the first free "
+    "merge slot of CANDS\",\"kind\":\"merge\",\"q\":\"merge\",\"os\":\"linux\"}\n' $$ $t $t >$f; "
+    "cat >/dev/null")  # ends (and the trap removes the marker) when the local ssh closes its stdin
+
+
+class Waiting:
+    """The waiting merge check as the dashboard sees it: one task marker
+    (kind merge, state waiting) on every candidate machine, kept alive by one
+    ssh each (remote.sh MACHINE ssh): the marker is removed when the ssh ends.
+    Dropped per machine when a part takes it, all when the check starts."""
+
+    def __init__(self, branch: str, candidates: list, spawn=None):
+        self.branch = re.sub(r"[^A-Za-z0-9._/-]", "_", branch)
+        self.procs = {}
+        spawn = spawn or self._spawn
+        for n in candidates:
+            try:
+                self.procs[n] = spawn(n, WAIT_MARKER_SH.replace("BRANCH", self.branch).replace("CANDS", " or ".join(candidates)))
+            except OSError:
+                pass
+
+    @staticmethod
+    def _spawn(machine, snippet):
+        return subprocess.Popen([str(ROOT / "scripts" / "remote.sh"), machine, "ssh", snippet],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def drop(self, machine=None):
+        for n in ([machine] if machine else list(self.procs)):
+            p = self.procs.pop(n, None)
+            if p is not None:
+                try:
+                    if getattr(p, "stdin", None):
+                        p.stdin.close()  # EOF: the remote marker ends and removes itself
+                except OSError:
+                    pass
+                p.terminate()
+
+
+class Claims:
+    """The Linux machines the parts of one merge check take, each when its
+    merge slot frees first (a lock: the test halves choose first, then lint
+    and wasm choose another one; spec 11.2 *Faster merges*, 2026-12-18)."""
+
+    def __init__(self, branch, candidates, status_fn, waiting=None, sleep=time.sleep, poll=None):
+        self.branch, self.candidates = branch, list(candidates)
+        self.status_fn, self.waiting, self.sleep = status_fn, waiting, sleep
+        self.poll = POLL_S if poll is None else poll
+        self.lock = threading.Lock()
+        self.taken = {}
+        self.expected = None
+
+    def close(self):
+        if self.waiting:
+            self.waiting.drop()
+
+    def take(self, who: str, only=None):
+        """Block until a machine's merge slot is free; returns its name.
+        only: restrict to these machines. Without the dashboard (status
+        None): the first candidate not taken."""
+        said = 0.0
+        while True:
+            with self.lock:
+                status = self.status_fn()
+                cands = [c for c in (linux_candidates(status) if status is not None else self.candidates)
+                         if (not only or c in only)]
+                if status is None:
+                    free = [c for c in cands if c not in self.taken.values()]
+                else:
+                    free = merge_slot_free(status, cands, self.branch, exclude=set(self.taken.values()))
+                pick = free[0] if free else None
+                if pick:
+                    self.taken[who] = pick
+                    if self.waiting:
+                        self.waiting.drop(pick)
+                        if self.expected is not None and len(self.taken) >= self.expected:
+                            self.waiting.drop()
+                    return pick
+            if time.time() - said > 300:
+                said = time.time()
+                print("merge-check: %s waits for the first free merge slot on %s" % (who, " or ".join(cands or ["(no machine)"])), flush=True)
+            self.sleep(self.poll)
+
+
 def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir: Path, tag: str, results: dict,
                 checkout=None):
     steps = [("%s/%s" % (p, n), c) for p in names for n, c in all_parts[p]]
@@ -520,6 +657,62 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
                         "runner": "nextest" if "merge-check: cargo-nextest not installed" not in text
                         and any(p.startswith("tests") for p in names) else None}
     print("merge-check: %s finished (%s) in %s: exit %d" % (machine, ", ".join(names), fmt(secs), rc), flush=True)
+
+
+def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdir, tag, results, claims=None) -> tuple:
+    """(threads, claims) of a merge check that takes its Linux machines when their
+    merge slots free (decision 2026-12-18; spec 11.2 *Faster merges*): the
+    Mac's group (if any) starts at once; the group with the test halves waits
+    for the first free merge slot of marge or leela, the lint and wasm group
+    (when the Mac is not free) for the next one. The voice clippy is in the
+    group that lands on marge (so the second group
+    waits for marge when the first one took leela). pl is the provisional
+    plan (machine -> parts, Linux names are placeholders)."""
+    cands = linux_candidates(status)
+    waiting = Waiting(branch, cands) if cands else None
+    branch = waiting.branch if waiting else branch
+    claims = claims or Claims(branch, cands, dashboard_status, waiting)
+    lin_groups = [[p for p in ps if p != "voice"] for m, ps in pl.items() if m != MAC]
+    lin_groups.sort(key=lambda ps: "tests-a" not in ps)  # the test halves choose first
+    voice = any("voice" in ps for ps in pl.values())
+    first_done = threading.Event()
+    threads = []
+
+    def linux_group(i, parts):
+        try:
+            only = None
+            if i > 0 and voice and "marge" in cands and "marge" not in claims.taken.values():
+                only = ["marge"]  # the voice clippy needs marge
+            m = claims.take("part group %d" % (i + 1), only=only)
+        finally:
+            if i == 0:
+                first_done.set()
+        names = parts + (["voice"] if voice and (m == "marge" or i == 0 and "marge" not in cands) else [])
+        print("merge-check: %s takes %s (first free merge slot)" % (m, " + ".join(names)), flush=True)
+        run_machine(m, names, all_parts, True, logdir, tag, results)
+
+    def after_first(i, parts):
+        first_done.wait()
+        linux_group(i, parts)
+
+    def voice_group():
+        # one Linux group only (the Mac took lint and wasm) and it did not land on
+        # marge: the voice clippy runs as its own group on marge's merge slot
+        first_done.wait()
+        if "marge" in claims.taken.values():
+            return
+        m = claims.take("voice group", only=["marge"])
+        print("merge-check: %s takes voice (first free merge slot)" % m, flush=True)
+        run_machine(m, ["voice"], all_parts, True, logdir, tag, results)
+
+    if voice and len(lin_groups) == 1 and "marge" in cands:
+        threads.append(threading.Thread(target=voice_group))
+    for i, parts in enumerate(lin_groups):
+        threads.append(threading.Thread(target=linux_group if i == 0 else after_first, args=(i, parts)))
+    if MAC in pl:
+        threads.append(threading.Thread(target=run_machine, args=(MAC, pl[MAC], all_parts, True, logdir, tag, results)))
+    claims.expected = len(lin_groups)  # the waiting markers go when every group has its machine
+    return threads, claims
 
 
 def step_texts(text: str) -> dict:
@@ -739,12 +932,19 @@ def main(argv=None) -> int:
     results: dict = {}
     t0 = time.time()
     checkout = "nightly" if a.nightly else None
-    threads = [threading.Thread(target=run_machine, args=(m, ps, all_parts, merge, logdir, tag, results, checkout))
-               for m, ps in pl.items()]
+    dynamic = merge and not (a.nightly or a.only or a.machines) and status is not None and bool(linux)
+    if dynamic:
+        threads, claims = dynamic_threads(pl, linux, branch, status, all_parts, logdir, tag, results)
+    else:
+        claims = None
+        threads = [threading.Thread(target=run_machine, args=(m, ps, all_parts, merge, logdir, tag, results, checkout))
+                   for m, ps in pl.items()]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
+    if claims:
+        claims.close()
     wall = round(time.time() - t0)
     rows = part_rows(results)
     rc = 0 if rows and all(r["exit"] == 0 for r in rows) and all(r["exit"] == 0 for r in results.values()) else 1

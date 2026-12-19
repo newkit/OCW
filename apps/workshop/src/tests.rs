@@ -25,6 +25,11 @@ const ISSUER: &str = "https://accounts.example.org/id";
 
 /// The app without a window or renderer over `storage`.
 fn app_on(storage: &PageStorage, open: Open) -> App {
+    app_back(storage, open, ReturnTo::default())
+}
+
+/// The same, opened from the account page with `return=` checked.
+fn app_back(storage: &PageStorage, open: Open, back: ReturnTo) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
         .insert_resource(TimeUpdateStrategy::ManualDuration(
@@ -40,6 +45,7 @@ fn app_on(storage: &PageStorage, open: Open) -> App {
         .add_plugins(WorkshopAppPlugin {
             open,
             storage: storage.clone(),
+            back,
         });
     app
 }
@@ -400,4 +406,298 @@ fn the_colour_row_shows_a_custom_jersey_colour() {
         .expect("a swatch row");
     assert!(s.label.contains("#1565C0"), "{}", s.label);
     assert_eq!(s.colours[s.selected], ocw_core::Rgb(0x1565C0));
+}
+
+const ACCOUNT_PAGE: &str = "https://accounts.example.org/id/account";
+
+fn options_for(query: &str) -> PageOptions {
+    parse_query(query).0
+}
+
+/// `return=` as the full app takes it (spec 9.2.1 P6): the page's own
+/// origin or the accounts server's, nothing else; percent-encoded values
+/// are decoded.
+#[test]
+fn return_is_accepted_only_for_our_origins() {
+    let page = "https://ride.example.org";
+    let ok = resolve_return(
+        &options_for(&format!("open=mirror&return={ACCOUNT_PAGE}")),
+        page,
+        Some(ISSUER),
+    );
+    assert_eq!(ok.back.as_deref(), Some(ACCOUNT_PAGE));
+    assert_eq!(ok.refused, None);
+    let enc = resolve_return(
+        &options_for("open=mirror&return=https%3A%2F%2Faccounts.example.org%2Fid%2Faccount"),
+        page,
+        Some(ISSUER),
+    );
+    assert_eq!(enc.back.as_deref(), Some(ACCOUNT_PAGE));
+    let same = resolve_return(
+        &options_for("return=https://ride.example.org/ride/"),
+        page,
+        Some(ISSUER),
+    );
+    assert!(same.back.is_some());
+    for bad in [
+        "https://evil.example/id/account",
+        "http://accounts.example.org/id/account",
+        "javascript:alert(1)",
+    ] {
+        let r = resolve_return(&options_for(&format!("return={bad}")), page, Some(ISSUER));
+        assert_eq!(r.back, None, "{bad}");
+        assert!(r.refused.as_deref().is_some_and(|e| e.contains("refused")));
+    }
+    assert_eq!(
+        resolve_return(&options_for("open=mirror"), page, Some(ISSUER)),
+        ReturnTo::default()
+    );
+}
+
+fn accepted(url: &str) -> ReturnTo {
+    ReturnTo {
+        back: Some(url.into()),
+        ..ReturnTo::default()
+    }
+}
+
+/// Back out of the dressing room: with `return=` the page goes there (the
+/// navigation request), never opens the menu; without it the menu opens.
+#[test]
+fn back_goes_to_the_return_address_or_the_menu() {
+    use ocw_ui::workshop::PageNavigation;
+    use ocw_ui::workshop::input::Act;
+    for back in [true, false] {
+        let storage = PageStorage::memory();
+        let mut app = app_back(
+            &storage,
+            Open::Mirror,
+            if back {
+                accepted(ACCOUNT_PAGE)
+            } else {
+                ReturnTo::default()
+            },
+        );
+        frames(&mut app, 200);
+        assert_eq!(state_of(&app)["open"], true);
+        assert_eq!(app.world().resource::<PageNavigation>().0, None);
+        // Back until the scene closes.
+        for _ in 0..4 {
+            if state_of(&app)["open"] == false {
+                break;
+            }
+            app.world_mut()
+                .resource_mut::<WorkshopState>()
+                .queued
+                .push(Act::Back);
+            frames(&mut app, 5);
+        }
+        frames(&mut app, EMPTY_FRAMES as usize + 10);
+        let s = state_of(&app);
+        assert_eq!(s["open"], false, "{s}");
+        if back {
+            assert_eq!(
+                app.world().resource::<PageNavigation>().0.as_deref(),
+                Some(ACCOUNT_PAGE)
+            );
+            assert_eq!(s["return"]["back"], ACCOUNT_PAGE);
+        } else {
+            assert_eq!(app.world().resource::<PageNavigation>().0, None);
+            assert_eq!(s["menu"]["open"], true, "{s}");
+        }
+    }
+}
+
+/// "Go Ride!" stays the ride app even with `return=`.
+#[test]
+fn go_ride_stays_the_ride_app_with_a_return_address() {
+    use ocw_ui::workshop::PageNavigation;
+    use ocw_ui::workshop::input::Act;
+    use ocw_ui::workshop::model::go_ride_point;
+    let storage = PageStorage::memory();
+    let mut app = app_back(&storage, Open::Workshop, accepted(ACCOUNT_PAGE));
+    frames(&mut app, 200);
+    let size = bevy::math::Vec2::new(1280.0, 720.0);
+    let at = {
+        let ws = app.world().resource::<WorkshopState>();
+        let scene = ws.scene.as_ref().expect("open");
+        let layout = ocw_assets::workshop::layout(scene.bikes.len());
+        go_ride_point(&scene.pose(&layout), &layout, size)
+    };
+    app.world_mut()
+        .resource_mut::<WorkshopState>()
+        .queued
+        .push(Act::Activate(at));
+    frames(&mut app, 3);
+    assert_eq!(
+        app.world().resource::<PageNavigation>().0.as_deref(),
+        Some("../")
+    );
+}
+
+#[test]
+fn the_gpu_memory_json_has_the_sums_and_the_peak() {
+    let a = bevy::render::render_resource::GpuAllocated {
+        texture_bytes: 3 << 20,
+        textures: 4,
+        buffer_bytes: 1 << 20,
+        buffers: 9,
+        peak_bytes: 7 << 20,
+    };
+    let v: serde_json::Value = serde_json::from_str(&crate::gpu_allocated_json(&a)).unwrap();
+    assert_eq!(v["total"], 4 << 20);
+    assert_eq!(v["peak"], 7 << 20);
+    assert_eq!(v["textures"], 4);
+    assert_eq!(v["buffers"], 9);
+}
+
+/// The iPhone of the memory measurement (4Q *The phone's memory*): a
+/// Firefox-iOS user agent, touch, as the page's `window.ocwDeviceInfo`.
+fn iphone() -> DeviceInfo {
+    DeviceInfo::from_json(
+        r#"{"mobile": true, "coarse_pointer": true, "max_touch_points": 5,
+            "user_agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/145.0 Mobile/15E148 Safari/605.1.15",
+            "platform": "iPhone", "pixel_ratio": 3}"#,
+    )
+}
+
+/// The app headless with the page's GPU API and device (the quality is
+/// resolved at its first frame).
+fn app_with(storage: &PageStorage, open: Open, api: GpuApi, device: DeviceInfo) -> App {
+    let mut app = app_on(storage, open);
+    app.insert_resource(QualityContext {
+        api,
+        device,
+        xr: None,
+        xr_level: None,
+    });
+    app
+}
+
+#[test]
+fn a_phone_takes_the_small_shadow_maps_and_desktops_keep_theirs() {
+    let p = phone_memory(&iphone());
+    assert!(p.phone);
+    assert_eq!(p.shadow_map_cap, Some(1024));
+    assert_eq!(p.point_shadow_px, Some(16));
+    let android = DeviceInfo::from_json(r#"{"mobile": true}"#);
+    assert!(phone_memory(&android).phone);
+    let desktop = phone_memory(&DeviceInfo::default());
+    assert_eq!(
+        desktop,
+        PhoneMemory {
+            phone: false,
+            shadow_map_cap: None,
+            point_shadow_px: None
+        }
+    );
+    // A big touch screen that is no phone: as the desktop.
+    let laptop = DeviceInfo::from_json(r#"{"max_touch_points": 10, "cores": 16}"#);
+    assert!(!phone_memory(&laptop).phone);
+}
+
+#[test]
+fn the_menu_camera_is_off_under_the_scene_and_takes_its_msaa() {
+    use bevy::render::view::Msaa;
+    assert_eq!(menu_camera_plan(true, Msaa::Off, true), (false, Msaa::Off));
+    assert_eq!(
+        menu_camera_plan(false, Msaa::Sample4, true),
+        (true, Msaa::Off)
+    );
+    assert_eq!(
+        menu_camera_plan(false, Msaa::Sample4, false),
+        (true, Msaa::Sample4),
+        "the desktop's WebGPU as before"
+    );
+}
+
+#[test]
+fn the_page_log_drops_bevys_cluster_flood() {
+    let f = log_filter();
+    assert!(f.starts_with(bevy::log::DEFAULT_FILTER));
+    assert!(f.ends_with(",bevy_pbr::cluster=error"));
+}
+
+/// The quality the app resolves at the start (4Q, the phone's memory):
+/// Low without MSAA on the iPhone's WebGL 2 and on a phone's WebGPU, High
+/// with 4× MSAA on the desktop's WebGPU – the look as before.
+#[test]
+fn phones_and_webgl2_draw_at_low_and_desktops_at_high() {
+    use bevy::render::view::Msaa;
+    use ocw_render::quality::QualityLevel;
+    let level = |api, device| {
+        let mut app = app_with(&PageStorage::memory(), Open::Mirror, api, device);
+        frames(&mut app, 3);
+        app.world().resource::<RenderQuality>().0
+    };
+    let q = level(GpuApi::WebGl2, iphone());
+    assert_eq!((q.level, q.msaa()), (QualityLevel::Low, Msaa::Off));
+    let q = level(GpuApi::WebGpu, iphone());
+    assert_eq!((q.level, q.msaa()), (QualityLevel::Low, Msaa::Off));
+    let q = level(GpuApi::WebGl2, DeviceInfo::default());
+    assert_eq!(q.level, QualityLevel::Low, "WebGL 2 on a desktop: no MSAA");
+    let q = level(GpuApi::WebGpu, DeviceInfo::default());
+    assert_eq!((q.level, q.msaa()), (QualityLevel::High, Msaa::Sample4));
+    // `quality` works in the workshop app too.
+    let mut app = app_with(
+        &PageStorage::memory(),
+        Open::Workshop,
+        GpuApi::WebGpu,
+        DeviceInfo::default(),
+    );
+    frames(&mut app, 3);
+    let out = run(&mut app, "quality low");
+    assert!(out.contains("quality: low"), "{out}");
+}
+
+fn decor_small_of(app: &App) -> Option<bool> {
+    app.world()
+        .get_resource::<ocw_ui::workshop::decor::WorkshopDecor>()
+        .and_then(|d| d.view.as_ref().map(|v| v.0.small))
+}
+
+/// The decoration's atlases follow the quality and the window (4Q, the
+/// phone's memory): an iPhone's room the small ones from the start; a
+/// desktop's the full-size ones – until its window is narrowed to a
+/// phone's, then the small ones (the size decided after the window's real
+/// size, not at Bevy's first 1280 × 720).
+#[test]
+fn the_decoration_is_small_on_phones_and_follows_the_window() {
+    let mut app = app_with(
+        &PageStorage::memory(),
+        Open::Mirror,
+        GpuApi::WebGl2,
+        iphone(),
+    );
+    frames(&mut app, 20);
+    assert_eq!(decor_small_of(&app), Some(true));
+
+    let mut app = app_with(
+        &PageStorage::memory(),
+        Open::Workshop,
+        GpuApi::WebGpu,
+        DeviceInfo::default(),
+    );
+    let mut window = Window::default();
+    window.resolution.set(1280.0, 800.0);
+    let w = app.world_mut().spawn(window).id();
+    frames(&mut app, 20);
+    assert_eq!(decor_small_of(&app), Some(false), "the desktop's look");
+    app.world_mut()
+        .get_mut::<Window>(w)
+        .unwrap()
+        .resolution
+        .set(430.0, 932.0);
+    frames(&mut app, 3);
+    assert_eq!(decor_small_of(&app), Some(true), "a phone-sized window");
+    assert!(ocw_ui::workshop::decor_small(
+        false,
+        Some(Vec2::new(599.0, 900.0))
+    ));
+    assert!(!ocw_ui::workshop::decor_small(
+        false,
+        Some(Vec2::new(1280.0, 720.0))
+    ));
+    assert!(!ocw_ui::workshop::decor_small(false, None));
+    assert!(ocw_ui::workshop::decor_small(true, None));
 }

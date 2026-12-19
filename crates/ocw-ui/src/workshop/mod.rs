@@ -270,7 +270,10 @@ impl Plugin for WorkshopPlugin {
             warn!("workshop: {w}");
         }
         app.init_resource::<decor::WallPhotos>()
-            .init_resource::<decor::WorkshopDecor>();
+            .init_resource::<decor::WorkshopDecor>()
+            // The decoration's size follows the quality and the window
+            // (4Q, the phone's memory).
+            .add_systems(Update, refit_decor);
         let mut state = WorkshopState::new(wallet);
         let (name, bike) = rider(app.world());
         // The kit's colours live with the garage (spec 4C): also for the
@@ -1606,6 +1609,23 @@ fn open(world: &mut World) -> Result<String, String> {
         layout
     };
     let _ = layout;
+    set_decor(world);
+    if let Some(mut c) = crate::client_mut(world) {
+        c.hold_steering();
+    }
+    // Signed in: the account's balance and garage fresh from the backend
+    // (answered later; the cached one shows meanwhile).
+    let h = host(world);
+    if (h.signed_in)(world) {
+        (h.sync_workshop)(world);
+    }
+    info!("workshop opened");
+    Ok(String::new())
+}
+
+/// The room's decoration for the open scene, and the photo wall's photos
+/// where its plan hangs them (4P W-P5).
+fn set_decor(world: &mut World) {
     let d = decor_now(world);
     // The photo wall's photos where the plan hangs them (4P W-P5).
     let photos = {
@@ -1628,17 +1648,55 @@ fn open(world: &mut World) -> Result<String, String> {
         w.photo_sel = 0;
     }
     world.insert_resource(decor::WorkshopDecor { view: Some(d) });
-    if let Some(mut c) = crate::client_mut(world) {
-        c.hold_steering();
+}
+
+/// Whether the room's decoration takes the small atlases (1024 px) and the
+/// best 9 photos (spec 4P, Q39): Low graphics, or a window under 600
+/// logical px across (a phone). `window`: the primary window's logical
+/// size, if there is one.
+pub fn decor_small(low: bool, window: Option<Vec2>) -> bool {
+    low || window.is_some_and(|w| w.x.min(w.y) < DECOR_SMALL_BELOW_PX)
+}
+
+/// [`decor_small`]'s window limit (logical px, the window's shorter side).
+pub const DECOR_SMALL_BELOW_PX: f32 = 600.0;
+
+/// [`decor_small`] for this app now.
+fn decor_small_now(world: &World) -> bool {
+    let low = world
+        .get_resource::<ocw_render::quality::RenderQuality>()
+        .is_some_and(|q| q.0.level == ocw_render::quality::QualityLevel::Low);
+    let window = world
+        .iter_entities()
+        .find_map(|e| e.get::<Window>().map(|w| Vec2::new(w.width(), w.height())));
+    decor_small(low, window)
+}
+
+/// The decoration again when its size no longer fits (4Q, the phone's
+/// memory): the quality resolved or the window's real size arrived after
+/// the room opened – a phone's room then gets the small atlases, not the
+/// 2048 px ones chosen for Bevy's first 1280 × 720 window.
+fn refit_decor(world: &mut World) {
+    let open = world
+        .get_resource::<WorkshopState>()
+        .is_some_and(|s| s.scene.is_some());
+    let Some(have) = world
+        .get_resource::<decor::WorkshopDecor>()
+        .and_then(|d| d.view.as_ref().map(|v| v.0.small))
+    else {
+        return;
+    };
+    if !open {
+        return;
     }
-    // Signed in: the account's balance and garage fresh from the backend
-    // (answered later; the cached one shows meanwhile).
-    let h = host(world);
-    if (h.signed_in)(world) {
-        (h.sync_workshop)(world);
+    let want = decor_small_now(world);
+    if want != have {
+        info!(
+            "workshop: the decoration again with the {} atlases",
+            if want { "small" } else { "full-size" }
+        );
+        set_decor(world);
     }
-    info!("workshop opened");
-    Ok(String::new())
 }
 
 /// The open room's layout (its hooks: the garage's bikes).
@@ -1673,13 +1731,7 @@ fn decor_now(world: &World) -> ocw_render::workshop_decor::DecorView {
     };
     // A phone (a window under 600 px across) or Low graphics: the small
     // atlases and the best 9 photos (spec 4P, Q39).
-    let small = world
-        .get_resource::<ocw_render::quality::RenderQuality>()
-        .is_some_and(|q| q.0.level == ocw_render::quality::QualityLevel::Low)
-        || world
-            .iter_entities()
-            .find_map(|e| e.get::<Window>().map(|w| w.width().min(w.height()) < 600.0))
-            .unwrap_or(false);
+    let small = decor_small_now(world);
     let now = s.wallet.clock();
     // The clock shows the game's time of day.
     let minutes = world

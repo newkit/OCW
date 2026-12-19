@@ -789,6 +789,7 @@ fn join_room(args: &Args, s: &ocw_server::rooms::RoomStatus) -> ocw_server::net:
         title: s.spec.title.clone(),
         world: s.world.as_ref().and_then(|w| w.id.clone()),
         world_version: s.world.as_ref().and_then(|w| w.version),
+        world_grid_version: s.world.as_ref().and_then(|w| w.grid_version.clone()),
         // A route text names its route once the world loaded.
         route: s
             .spec
@@ -818,6 +819,7 @@ fn apply_room_order(
     loads: &mut Vec<RoomLoad>,
     failed: &mut Vec<RoomFailure>,
     net: Option<&mut NetServer>,
+    follow: Option<&mut ocw_server::latest::LatestGrid>,
 ) {
     use ocw_server::rooms::{RoomOrder, check_id};
     match order {
@@ -866,6 +868,18 @@ fn apply_room_order(
                     }
                     (w, _) => w.to_owned(),
                 };
+                // The followed grid's `latest` (spec 4.7.4 *The game
+                // server follows the newest world version*): read again
+                // now, the room opens on the newest good version and keeps
+                // it.
+                let (world, want) = match follow {
+                    Some(f) if f.follows(&world) => {
+                        let r = f.resolve(Some(&world), &opts.trust, opts.now_unix_s)?;
+                        tracing::info!(room = %spec.id, version = %r.known.version, "the room opens on the newest world version");
+                        (r.spec, Some(r.known))
+                    }
+                    _ => (world, None),
+                };
                 let route = spec.route.clone();
                 let start_at = spec.start.clone();
                 let route_text = spec.route_text.clone();
@@ -895,6 +909,13 @@ fn apply_room_order(
                                 start,
                             ),
                         };
+                        // The version resolved, not one a moved `latest`
+                        // named meanwhile.
+                        let r = r.and_then(|(c, change, origin)| match &want {
+                            Some(w) => ocw_server::latest::check_opened(change.grid.as_ref(), w)
+                                .map(|()| (c, change, origin)),
+                            None => Ok((c, change, origin)),
+                        });
                         // A free ride from the room's start place: the
                         // road nearest it (spec 4.7.5 E6).
                         let r = r.and_then(|(c, change, origin)| match &start_at {
@@ -1049,15 +1070,43 @@ pub fn run(args: &Args, extras: Extras) {
     // What the join info names (--join-http, spec 11.5).
     let mut join_world = JoinWorld::default();
     let mut ridden = None;
+    // A grid's `latest` (spec 4.7.4 *The game server follows the newest
+    // world version*): the session and every room open on the newest
+    // version whose root passes the signature check.
+    let mut follow = args
+        .world
+        .as_deref()
+        .and_then(ocw_server::latest::LatestGrid::of)
+        .map(|f| f.with_state_dir(ocw_server::latest::LatestGrid::default_state_dir()));
     let course = match (&args.world, &args.route_file) {
         (Some(spec), _) => {
-            let (course, origin, change) = free_ride(&args, spec);
+            let (spec, want) = match follow.as_mut() {
+                Some(f) => {
+                    let r = load_options(&args)
+                        .and_then(|o| f.resolve(None, &o.trust, o.now_unix_s))
+                        .unwrap_or_else(|e| {
+                            eprintln!("{spec}: {e}");
+                            std::process::exit(1);
+                        });
+                    tracing::info!(latest = %spec, version = %r.known.version, "following the newest world version: new rooms open on it");
+                    (r.spec, Some(r.known))
+                }
+                None => (spec.clone(), None),
+            };
+            let (course, origin, change) = free_ride(&args, &spec);
+            if let Some(w) = &want
+                && let Err(e) = ocw_server::latest::check_opened(change.grid.as_ref(), w)
+            {
+                eprintln!("{spec}: {e}");
+                std::process::exit(1);
+            }
             geo_projection = Some(origin);
             ridden = Some(Ridden {
                 change: change.clone(),
                 origin,
             });
             join_world = JoinWorld::of(&change);
+            join_world.note_newest(follow.as_ref());
             link_world = (
                 Some(if change.package_id.starts_with("local/") {
                     change.package_id.clone()
@@ -1250,6 +1299,7 @@ pub fn run(args: &Args, extras: Extras) {
         );
         if let Some(change) = &switched {
             join_world = JoinWorld::of(change).starting_at(&server);
+            join_world.note_newest(follow.as_ref());
         }
         let mut join_changed = switched.is_some();
         if let Some(n) = &mut net
@@ -1353,6 +1403,7 @@ pub fn run(args: &Args, extras: Extras) {
                     &mut room_loads,
                     &mut room_failures,
                     net.as_mut(),
+                    follow.as_mut(),
                 );
             }
             for room in finish_room_loads(
@@ -1365,6 +1416,11 @@ pub fn run(args: &Args, extras: Extras) {
                 tracing::info!(room = %room.spec.id, title = %room.spec.title, world = ?room.world.id, "room open");
                 rooms.push(room);
             }
+            // Each room's version and the newest known (the status page).
+            for room in &mut rooms {
+                room.world.note_newest(follow.as_ref());
+            }
+            join_world.note_newest(follow.as_ref());
             let listed = room_statuses(&rooms, &room_loads, &room_failures);
             if let (Some(board), Some(n)) = (&join, &net) {
                 let list = join_rooms_of(&args, &listed);
@@ -1780,6 +1836,12 @@ pub struct JoinWorld {
     pub route: Option<String>,
     /// A grid world's version (spec 4.7.4 S-3c).
     pub grid_version: Option<String>,
+    /// The newest version of the grid this world's `latest` names that
+    /// the server knows (spec 4.7.4 *The game server follows the newest
+    /// world version*): set only for a world opened on the followed
+    /// `latest`; the same as `grid_version` while nothing newer is known.
+    /// For the status page, never in the join info.
+    pub newest_grid_version: Option<String>,
     /// Where its riders start (metres x, z; the join info's
     /// `world_start`, spec 4.7.4 *The browser's lean grid ride*).
     pub start: Option<[i64; 2]>,
@@ -1808,10 +1870,28 @@ impl JoinWorld {
             }),
             route: (!change.route.is_empty()).then(|| change.route.clone()),
             grid_version: change.grid.as_ref().map(|g| g.version.clone()),
+            newest_grid_version: None,
             start: None,
             route_from_server: change.route_edges.is_some(),
             place: None,
         }
+    }
+
+    /// A newer version of its grid than the one it rides, when the
+    /// server knows one (spec 4.7.4 *The game server follows the newest
+    /// world version*: the status page's "newer version known").
+    pub fn newer_grid_version(&self) -> Option<&str> {
+        let newest = self.newest_grid_version.as_deref()?;
+        (Some(newest) != self.grid_version.as_deref()).then_some(newest)
+    }
+
+    /// Notes the newest version `follow` knows when this world rides a
+    /// version it opened (none else).
+    pub fn note_newest(&mut self, follow: Option<&ocw_server::latest::LatestGrid>) {
+        self.newest_grid_version = follow.and_then(|f| {
+            let opened = f.opened(self.grid_version.as_deref()?, self.sha256.as_deref()?);
+            opened.then(|| f.newest().map(|n| n.version.clone()))?
+        });
     }
 
     /// The same with the start place of `server`'s session.
@@ -1922,8 +2002,24 @@ fn parse_manifest_url(s: &str) -> Result<String, String> {
 /// world and is given for the main room only (`in_room` false). None
 /// without a template, for a world without id (a test route) or, when
 /// the template needs a version, without one.
+///
+/// A grid world (spec 4.7.4 *The game server follows the newest world
+/// version*): `<grid-version>` is replaced by its version, and a template
+/// naming a grid version's root (`…/grid/<v>/root.json`) names the root of
+/// the world's own version instead – both for every room, so each room's
+/// join info names the version that room rides.
 fn manifest_url(template: Option<&str>, world: &JoinWorld, in_room: bool) -> Option<String> {
     let t = template?;
+    if t.contains("<grid-version>") {
+        return Some(t.replace("<grid-version>", world.grid_version.as_deref()?));
+    }
+    if let Some(v) = world.grid_version.as_deref()
+        && let Some(dir) = t.strip_suffix("/root.json")
+        && let Some((grid, _)) = dir.rsplit_once('/')
+        && grid.ends_with("/grid")
+    {
+        return Some(format!("{grid}/{v}/root.json"));
+    }
     let id = world.id.as_deref()?;
     if !t.contains("<id>") && !t.contains("<version>") {
         return (!in_room).then(|| t.to_owned());
@@ -2143,6 +2239,29 @@ mod tests {
         let fixed = Some("https://files.example.org/m.json");
         assert_eq!(manifest_url(fixed, &tenerife, false).as_deref(), fixed);
         assert_eq!(manifest_url(fixed, &tenerife, true), None);
+        // A grid world (spec 4.7.4 *The game server follows the newest
+        // world version*): its own version's root, in every room.
+        let grid = JoinWorld {
+            id: Some("grid/32n/blackforest-north".into()),
+            grid_version: Some("bf-2".into()),
+            ..JoinWorld::default()
+        };
+        let root = "https://files.example.org/worlds/grid/bf-2/root.json";
+        for t in [
+            "https://files.example.org/worlds/grid/<grid-version>/root.json",
+            "https://files.example.org/worlds/grid/bf-1/root.json",
+            "https://files.example.org/worlds/grid/latest/root.json",
+        ] {
+            for in_room in [false, true] {
+                assert_eq!(
+                    manifest_url(Some(t), &grid, in_room).as_deref(),
+                    Some(root),
+                    "{t}"
+                );
+            }
+        }
+        let placeholder = Some("https://files.example.org/worlds/grid/<grid-version>/root.json");
+        assert_eq!(manifest_url(placeholder, &tenerife, false), None);
         let a = Args::try_parse_from([
             "ocw-server",
             "--world-manifest-url",
@@ -2263,7 +2382,15 @@ mod tests {
                     rooms: &mut Vec<Room>,
                     loads: &mut Vec<RoomLoad>,
                     failed: &mut Vec<RoomFailure>| {
-            apply_room_order(&args, RoomOrder::Open(spec), rooms, loads, failed, None);
+            apply_room_order(
+                &args,
+                RoomOrder::Open(spec),
+                rooms,
+                loads,
+                failed,
+                None,
+                None,
+            );
         };
         let error = |failed: &[RoomFailure], id: &str| {
             let st = room_statuses(&[], &[], failed);
@@ -2412,6 +2539,7 @@ mod tests {
             &mut rooms,
             &mut loads,
             &mut failed,
+            None,
             None,
         );
         assert!(!failed.iter().any(|(s, _)| s.id == "second"));
@@ -2676,5 +2804,218 @@ mod tests {
         rooms[0].server.poll_scheduled_event(now + 1000);
         assert_eq!(status(&rooms).results.len(), 5);
         assert_eq!(status(&rooms).state, RoomEventState::Finished);
+    }
+
+    /// Spec 4.7.4 *The game server follows the newest world version*,
+    /// stage 1, where the riders see it – the rooms the game loop opens
+    /// and their join info: a server started on a grid's `latest` opens
+    /// room A on version 1; `latest` moves to version 2 and room B opens
+    /// on it while A keeps version 1 (its status: a newer version known);
+    /// a version 3 whose root's signature fails is ignored and room C
+    /// opens on version 2, the last good one. Made-up grid and keys.
+    #[test]
+    fn rooms_open_on_the_newest_world_version_and_keep_it() {
+        use crate::latest::LatestGrid;
+        use crate::rooms::{RoomOrder, RoomSpec};
+        use ocw_world::grid::root;
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        let tmp = tempfile::tempdir().unwrap();
+        let grid = tmp.path().join("files").join("worlds").join("grid");
+        let now = crate::unix_now_ms() / 1000;
+        let rk = RootKeyPair::from_seed("Fictional test root", [71; 32]);
+        let s = [72; 32];
+        let cert = rk.certify(
+            "fictional grid signing",
+            SigningKeyPair::public_key_of(s),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new(s, cert).unwrap();
+        let trusted = tmp.path().join("fictional-root.pub.json");
+        std::fs::write(&trusted, rk.public().to_json()).unwrap();
+        // publish-grid's layout: the version's folder, then `latest`.
+        let publish = |v: &str, tamper: bool| {
+            let (index_file, _) = ocw_worldstore::stream::made_up::write_grid(&grid, v, 500.0, 1);
+            let index = ocw_world::grid::files::GridIndex::parse(
+                &std::fs::read_to_string(index_file).unwrap(),
+            )
+            .unwrap();
+            let built = root::build(Some(&index), None, v, now).unwrap();
+            for (path, bytes) in &built.files {
+                let p = grid.join(v).join(path);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, bytes).unwrap();
+            }
+            let mut json = root::to_signed_json(&built.root, &key);
+            if tamper {
+                let t = json.replacen(
+                    &format!("\"created_unix_s\": {now}"),
+                    &format!("\"created_unix_s\": {}", now - 1),
+                    1,
+                );
+                assert_ne!(t, json, "one signed field changed");
+                json = t;
+            }
+            std::fs::write(grid.join(v).join(root::ROOT_FILE), json).unwrap();
+            std::fs::write(grid.join(root::LATEST_FILE), format!("{v}\n")).unwrap();
+        };
+        // A far-view-only version (spec 10.68): a signed root without zones.
+        let publish_far = |v: &str| {
+            let built = root::build(None, None, v, now + 5).unwrap();
+            std::fs::create_dir_all(grid.join(v)).unwrap();
+            std::fs::write(
+                grid.join(v).join(root::ROOT_FILE),
+                root::to_signed_json(&built.root, &key),
+            )
+            .unwrap();
+            std::fs::write(grid.join(root::LATEST_FILE), format!("{v}\n")).unwrap();
+        };
+        publish("fictional-20261201", false);
+        let latest = format!("{}", grid.join(root::LATEST_FILE).display());
+        let args = Args::try_parse_from([
+            "ocw-server",
+            "--world",
+            &latest,
+            "--trust-root",
+            &trusted.display().to_string(),
+            "--world-manifest-url",
+            "https://files.example.org/worlds/grid/<grid-version>/root.json",
+        ])
+        .unwrap();
+        let mut follow = LatestGrid::of(&latest).expect("the server follows latest");
+        let (mut rooms, mut loads, mut failed) = (Vec::<Room>::new(), Vec::new(), Vec::new());
+        let mut opened = 0;
+        let mut open = |world: &str, id: &str, rooms: &mut Vec<Room>, follow: &mut LatestGrid| {
+            let spec: RoomSpec =
+                serde_json::from_value(serde_json::json!({"id": id, "title": id, "world": world}))
+                    .unwrap();
+            apply_room_order(
+                &args,
+                RoomOrder::Open(spec),
+                rooms,
+                &mut loads,
+                &mut failed,
+                None,
+                Some(follow),
+            );
+            let t0 = Instant::now();
+            while !loads.is_empty() {
+                assert!(t0.elapsed() < Duration::from_secs(120), "room {id} loads");
+                rooms.extend(finish_room_loads(
+                    &mut loads,
+                    &mut failed,
+                    &ServerConfig::default(),
+                    ocw_weather::real::Choice::default(),
+                    &mut opened,
+                ));
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(failed.is_empty(), "{failed:?}");
+            for r in rooms.iter_mut() {
+                r.world.note_newest(Some(follow));
+            }
+        };
+        let version = |rooms: &[Room], id: &str| {
+            let r = rooms.iter().find(|r| r.spec.id == id).expect("open");
+            (
+                r.world.grid_version.clone().unwrap(),
+                r.world.newer_grid_version().map(str::to_owned),
+            )
+        };
+        // Room A on version 1 (by `latest` named; the server's own world).
+        open(&latest, "room-a", &mut rooms, &mut follow);
+        assert_eq!(
+            version(&rooms, "room-a"),
+            ("fictional-20261201".into(), None)
+        );
+        // `latest` moves on: room B (`latest` with its zone) opens on
+        // version 2, room A keeps version 1.
+        publish("fictional-20261202", false);
+        open(&format!("{latest}#32N"), "room-b", &mut rooms, &mut follow);
+        assert_eq!(
+            version(&rooms, "room-b"),
+            ("fictional-20261202".into(), None)
+        );
+        assert_eq!(
+            version(&rooms, "room-a"),
+            (
+                "fictional-20261201".into(),
+                Some("fictional-20261202".into())
+            )
+        );
+        // A version whose root's signature fails: ignored, room C opens on
+        // the last good version.
+        publish("fictional-20261203", true);
+        open(&latest, "room-c", &mut rooms, &mut follow);
+        assert_eq!(
+            version(&rooms, "room-c"),
+            ("fictional-20261202".into(), None)
+        );
+        assert_eq!(follow.newest().unwrap().version, "fictional-20261202");
+        // A newest version without the zone: ignored too, room D opens on
+        // the last good version and nothing fails.
+        publish_far("fictional-20261204");
+        open(&format!("{latest}#32N"), "room-d", &mut rooms, &mut follow);
+        assert_eq!(
+            version(&rooms, "room-d"),
+            ("fictional-20261202".into(), None)
+        );
+        assert_eq!(follow.newest().unwrap().version, "fictional-20261202");
+        // Started when `latest` names it: the newest version with the zone
+        // is chosen, not the zone-less one.
+        let mut fresh = LatestGrid::of(&latest).unwrap();
+        let o = load_options(&args).unwrap();
+        let r = fresh
+            .resolve(Some(&format!("{latest}#32N")), &o.trust, o.now_unix_s)
+            .unwrap();
+        assert_eq!(r.known.version, "fictional-20261202", "{}", r.spec);
+        // No version has the zone: a clear error.
+        let mut none = LatestGrid::of(&latest).unwrap();
+        let e = none
+            .resolve(Some(&format!("{latest}#33N")), &o.trust, o.now_unix_s)
+            .unwrap_err();
+        assert!(e.contains("zone 33N"), "{e}");
+        // The status (the hosting service's page) and the join info: each
+        // room's own version, its root and its manifest.
+        let statuses = room_statuses(&rooms, &[], &[]);
+        let listed = join_rooms_of(&args, &statuses);
+        let in_list = |id: &str| {
+            listed
+                .iter()
+                .find(|r| r.id == id)
+                .and_then(|r| r.world_grid_version.clone())
+        };
+        assert_eq!(in_list("room-a").as_deref(), Some("fictional-20261201"));
+        assert_eq!(in_list("room-c").as_deref(), Some("fictional-20261202"));
+        let status_a = statuses.iter().find(|s| s.spec.id == "room-a").unwrap();
+        assert_eq!(
+            status_a.world.as_ref().unwrap().newer_grid_version(),
+            Some("fictional-20261202")
+        );
+        let identity = ServerIdentity::self_signed().unwrap();
+        let net = NetServer::bind("127.0.0.1:0".parse().unwrap(), &identity).unwrap();
+        for (id, v) in [
+            ("room-a", "fictional-20261201"),
+            ("room-b", "fictional-20261202"),
+            ("room-c", "fictional-20261202"),
+        ] {
+            let r = rooms.iter().find(|r| r.spec.id == id).unwrap();
+            let info = join_info(&args, &net, &r.world, Some(id));
+            assert_eq!(info.world_grid_version.as_deref(), Some(v), "{id}");
+            assert_eq!(
+                info.world_manifest.as_deref(),
+                Some(format!("https://files.example.org/worlds/grid/{v}/root.json").as_str()),
+                "{id}"
+            );
+            let root_sha = ocw_world::manifest::sha256(
+                &std::fs::read(grid.join(v).join(root::ROOT_FILE)).unwrap(),
+            );
+            assert_eq!(
+                info.world_sha256.as_deref(),
+                Some(root_sha.to_string().as_str()),
+                "{id}: the room's root"
+            );
+        }
+        net.shutdown();
     }
 }

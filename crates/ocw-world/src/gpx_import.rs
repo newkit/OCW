@@ -70,6 +70,9 @@ pub struct ImportOptions {
     pub rule: OffRoadRule,
     /// Trim the ends near home (G3; on by default).
     pub trim_near_home: bool,
+    /// What a track that leaves the built world and comes back rides
+    /// (spec 4.7.5 Q5 (c): the host is asked; ride on by default).
+    pub gap: GapChoice,
 }
 
 impl Default for ImportOptions {
@@ -78,6 +81,85 @@ impl Default for ImportOptions {
             name: None,
             rule: OffRoadRule::default(),
             trim_near_home: true,
+            gap: GapChoice::default(),
+        }
+    }
+}
+
+/// What the host chose for a GPX that leaves the built world and comes
+/// back (spec 4.7.5 Q5, decided (c): the host is asked, with the three
+/// ways the question named). Without a gap the choice changes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GapChoice {
+    /// (a) Ride on after a gap over the built roads that join its two
+    /// sides (where none do, the route ends there) – the behaviour before
+    /// the ask, and where the host's row starts.
+    #[default]
+    RideOn,
+    /// (b) End the route where the track first leaves the built world.
+    EndAtGap,
+    /// (c) Ride one part of the track inside the built world only (0: the
+    /// first; a number past the last part rides the last).
+    Part(usize),
+}
+
+impl GapChoice {
+    /// The word of the console lines and the route file (`ride-on`,
+    /// `end`, `part 2` – parts counted from 1).
+    pub fn word(self) -> String {
+        match self {
+            Self::RideOn => "ride-on".into(),
+            Self::EndAtGap => "end".into(),
+            Self::Part(k) => format!("part {}", k + 1),
+        }
+    }
+
+    /// [`Self::word`] back (`part N` also as `partN` / `N`).
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        match s {
+            "ride-on" | "on" | "a" => return Some(Self::RideOn),
+            "end" | "b" => return Some(Self::EndAtGap),
+            _ => {}
+        }
+        let n = s.strip_prefix("part").unwrap_or(s).trim();
+        let n: usize = n.parse().ok()?;
+        (n >= 1).then(|| Self::Part(n - 1))
+    }
+
+    /// Every choice for a track of `parts` parts inside the built world,
+    /// in the row's order: ride on, end at the gap, part 1, part 2, …
+    /// (none without a gap).
+    pub fn all(parts: usize) -> Vec<Self> {
+        if parts < 2 {
+            return Vec::new();
+        }
+        let mut v = vec![Self::RideOn, Self::EndAtGap];
+        v.extend((0..parts).map(Self::Part));
+        v
+    }
+
+    /// The next (`forward`) or previous choice among [`Self::all`],
+    /// wrapping round.
+    pub fn step(self, parts: usize, forward: bool) -> Self {
+        let all = Self::all(parts);
+        let Some(i) = all.iter().position(|c| *c == self) else {
+            return all.first().copied().unwrap_or_default();
+        };
+        let n = all.len();
+        all[if forward {
+            (i + 1) % n
+        } else {
+            (i + n - 1) % n
+        }]
+    }
+
+    /// The row's value ("ride on", "end at the gap", "part 2 of 3").
+    pub fn label(self, parts: usize) -> String {
+        match self {
+            Self::RideOn => "ride on".into(),
+            Self::EndAtGap => "end at the gap".into(),
+            Self::Part(k) => format!("part {} of {parts}", k.min(parts.saturating_sub(1)) + 1),
         }
     }
 }
@@ -253,6 +335,25 @@ impl CoverageGap {
     }
 }
 
+/// A part of the track inside the built world (between gaps; spec 4.7.5
+/// Q5 (c): the host may ride one of them).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CoveragePart {
+    /// Along the GPX, where it starts and ends (m).
+    pub from_m: f64,
+    pub to_m: f64,
+    /// The place nearest to its ends.
+    pub from_near: String,
+    pub to_near: String,
+}
+
+impl CoveragePart {
+    /// "0 – 12 km".
+    pub fn span(&self) -> String {
+        format!("{} – {}", km_short(self.from_m), km(self.to_m))
+    }
+}
+
 /// Where a track was cut at the edge of the built world (spec 4.7.5
 /// W3 (a), E5; replaces 2.7 G2's cut at the world's edge).
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -277,6 +378,12 @@ pub struct CoverageCut {
     /// the kept point next to it (latitude, longitude; the map).
     pub start_points: Vec<(f64, f64)>,
     pub end_points: Vec<(f64, f64)>,
+    /// The track's parts inside the built world, in order (all of them,
+    /// whatever was chosen; two or more: the host is asked, Q5 (c)).
+    pub parts: Vec<CoveragePart>,
+    /// What the host chose for the gaps ([`GapChoice`]; ride on when the
+    /// track has no gap).
+    pub choice: GapChoice,
 }
 
 impl CoverageCut {
@@ -289,6 +396,27 @@ impl CoverageCut {
     /// the last 23 km are not built yet").
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
+        if let GapChoice::Part(k) = self.choice {
+            let n = self.parts.len();
+            let mut l = format!(
+                "part {} of {n} in the built world chosen: from {} near {} to {} near {}",
+                k + 1,
+                km(self.enters_at_m),
+                self.enters_near,
+                km(self.leaves_at_m),
+                self.leaves_near
+            );
+            let parts: Vec<String> = [("first", self.start_cut_m), ("last", self.end_cut_m)]
+                .into_iter()
+                .filter(|(_, m)| *m > 0.0)
+                .map(|(w, m)| format!("the {w} {}", km(m)))
+                .collect();
+            if !parts.is_empty() {
+                l.push_str(&format!("; {} are not ridden", parts.join(" and ")));
+            }
+            out.push(l);
+            return out;
+        }
         let ends_at_gap = self.gaps.last().is_some_and(|g| !g.bridged);
         // Both ends outside and nothing between: one line (the menu's
         // page has room for about two).
@@ -322,6 +450,16 @@ impl CoverageCut {
                     km(g.enters_at_m),
                     g.enters_near,
                     km(g.length_m())
+                )
+            } else if self.choice == GapChoice::EndAtGap {
+                format!(
+                    "leaves the built world after {} near {} and comes back after {} near {}: \
+                     as chosen, the route ends there and the last {} are cut",
+                    km(g.leaves_at_m),
+                    g.leaves_near,
+                    km(g.enters_at_m),
+                    g.enters_near,
+                    km(self.end_cut_m)
                 )
             } else {
                 format!(
@@ -373,6 +511,17 @@ fn km(m: f64) -> String {
         format!("{:.1} km", m / 1000.0)
     } else {
         format!("{m:.0} m")
+    }
+}
+
+/// The start of a span in km without the unit ("0", "1.8", "130").
+fn km_short(m: f64) -> String {
+    if m < 50.0 {
+        "0".into()
+    } else if m >= 10_000.0 {
+        format!("{:.0}", m / 1000.0)
+    } else {
+        format!("{:.1}", m / 1000.0)
     }
 }
 
@@ -487,6 +636,15 @@ fn cut_with(
         })
         .collect();
     let total = *along.last().unwrap_or(&0.0);
+    let parts = runs
+        .iter()
+        .map(|r| CoveragePart {
+            from_m: along[r.start],
+            to_m: along[r.end - 1],
+            from_near: coords(at(r.start)),
+            to_near: coords(at(r.end - 1)),
+        })
+        .collect();
     let cut = CoverageCut {
         start_cut_m: along[first],
         end_cut_m: total - along[last - 1],
@@ -507,6 +665,8 @@ fn cut_with(
         } else {
             Vec::new()
         },
+        parts,
+        choice: GapChoice::RideOn,
     };
     Some((runs, cut))
 }
@@ -527,6 +687,38 @@ impl CoverageCut {
         self.end_cut_m = total - g.leaves_at_m;
         self.end_points = points[from..].iter().map(|p| (p.lat, p.lon)).collect();
         self.gaps.truncate(k + 1);
+    }
+
+    /// The cut when only part `k` of the track inside the built world is
+    /// ridden (spec 4.7.5 Q5 (c)): no gaps, the rest of the track before
+    /// and after it cut. `run` is the part's range of `points`.
+    fn only_part(&mut self, k: usize, points: &[GpxPoint], run: std::ops::Range<usize>) {
+        let total: f64 = points
+            .windows(2)
+            .map(|w| haversine_m(w[0].lat, w[0].lon, w[1].lat, w[1].lon))
+            .sum();
+        let p = self.parts[k].clone();
+        let at = |i: usize| (points[i].lat, points[i].lon);
+        self.choice = GapChoice::Part(k);
+        self.gaps.clear();
+        self.start_cut_m = p.from_m;
+        self.end_cut_m = total - p.to_m;
+        self.enters_at_m = p.from_m;
+        self.leaves_at_m = p.to_m;
+        self.enters = at(run.start);
+        self.leaves = at(run.end - 1);
+        self.enters_near = p.from_near;
+        self.leaves_near = p.to_near;
+        self.start_points = if run.start > 0 {
+            (0..=run.start).map(at).collect()
+        } else {
+            Vec::new()
+        };
+        self.end_points = if run.end < points.len() {
+            (run.end - 1..points.len()).map(at).collect()
+        } else {
+            Vec::new()
+        };
     }
 }
 
@@ -674,6 +866,9 @@ pub struct GpxImport {
     /// Where the track was cut at the edge of the built world (spec 4.7.5
     /// W3 (a), E5): before it enters, after it leaves, the gaps.
     pub cut: Option<CoverageCut>,
+    /// What was chosen for the gaps (spec 4.7.5 Q5 (c)) – kept in the
+    /// route file ([`RouteOrigin::gap`]) for a rematch.
+    pub gap: GapChoice,
     pub trimmed: Trimmed,
     /// Climbing of one lap (m).
     pub climb_m: f64,
@@ -781,6 +976,30 @@ pub fn import_on_network(
             g.enters_near = n;
         }
     }
+    for (p, r) in cut.parts.iter_mut().zip(&runs) {
+        let (a, b) = (r.start, r.end - 1);
+        if let Some(n) = name_of((all[a].lat, all[a].lon)) {
+            p.from_near = n;
+        }
+        if let Some(n) = name_of((all[b].lat, all[b].lon)) {
+            p.to_near = n;
+        }
+    }
+    // The host's choice for the gaps (spec 4.7.5 Q5 (c)).
+    let runs = match opts.gap {
+        _ if runs.len() < 2 => runs,
+        GapChoice::RideOn => runs,
+        GapChoice::EndAtGap => {
+            cut.choice = GapChoice::EndAtGap;
+            cut.ends_at_gap(0, all, runs[0].end - 1);
+            vec![runs[0].clone()]
+        }
+        GapChoice::Part(k) => {
+            let k = k.min(runs.len() - 1);
+            cut.only_part(k, all, runs[k].clone());
+            vec![runs[k].clone()]
+        }
+    };
     let params = MatchParams::default().with_rule(opts.rule);
     // The parts up to `upto` (all of them first; fewer when a gap is not
     // bridged).
@@ -855,6 +1074,7 @@ pub fn import_on_network(
         route_text,
         matched,
         thinned: prep.thinned,
+        gap: opts.gap,
         cut: cut.cut().then_some(cut),
         trimmed,
         climb_m,
@@ -931,6 +1151,17 @@ pub fn origin_world(route_text: &str) -> Option<(String, String, u64)> {
     })
 }
 
+/// The host's choice for the gaps written in `route_text` (its
+/// `# gpx-gap` line, also in a shared copy; spec 4.7.5 Q5 (c)); ride on
+/// without one.
+pub fn gap_of(route_text: &str) -> GapChoice {
+    route_text
+        .lines()
+        .find_map(|l| l.strip_prefix(ORIGIN_GAP))
+        .and_then(GapChoice::parse)
+        .unwrap_or_default()
+}
+
 /// Where an imported route came from (G6 (a)): the kept GPX beside it and
 /// the world version it was matched on. Stored as comment lines of the
 /// route text, so every app reads the route as before.
@@ -946,9 +1177,13 @@ pub struct RouteOrigin {
     pub fingerprint: u64,
     /// The import's options (G3: trim near home).
     pub trim_near_home: bool,
+    /// What the host chose for the gaps (spec 4.7.5 Q5 (c)); written only
+    /// when it is not the default (ride on).
+    pub gap: GapChoice,
 }
 
 const ORIGIN_GPX: &str = "# gpx-source ";
+const ORIGIN_GAP: &str = "# gpx-gap ";
 const ORIGIN_WORLD: &str = "# gpx-world ";
 const ORIGIN_TRIM: &str = "# gpx-trim ";
 
@@ -960,6 +1195,7 @@ impl RouteOrigin {
             !l.starts_with(ORIGIN_GPX)
                 && !l.starts_with(ORIGIN_WORLD)
                 && !l.starts_with(ORIGIN_TRIM)
+                && !l.starts_with(ORIGIN_GAP)
         });
         let mut s = String::new();
         if let Some(first) = lines.next() {
@@ -984,6 +1220,9 @@ impl RouteOrigin {
             "{ORIGIN_TRIM}{}\n",
             if self.trim_near_home { "yes" } else { "no" }
         ));
+        if self.gap != GapChoice::RideOn {
+            s.push_str(&format!("{ORIGIN_GAP}{}\n", self.gap.word()));
+        }
         for l in lines {
             s.push_str(l);
             s.push('\n');
@@ -996,6 +1235,7 @@ impl RouteOrigin {
         let mut gpx_file = None;
         let mut world = None;
         let mut trim = true;
+        let mut gap = GapChoice::RideOn;
         for l in route_text.lines() {
             if let Some(f) = l.strip_prefix(ORIGIN_GPX) {
                 gpx_file = Some(f.trim().to_string());
@@ -1015,6 +1255,8 @@ impl RouteOrigin {
                 ));
             } else if let Some(t) = l.strip_prefix(ORIGIN_TRIM) {
                 trim = t.trim() != "no";
+            } else if let Some(g) = l.strip_prefix(ORIGIN_GAP) {
+                gap = GapChoice::parse(g).unwrap_or_default();
             }
         }
         let (world, version, fingerprint) = world?;
@@ -1024,6 +1266,7 @@ impl RouteOrigin {
             version,
             fingerprint,
             trim_near_home: trim,
+            gap,
         })
     }
 
@@ -1051,6 +1294,7 @@ pub fn rematch(
         name: None,
         rule,
         trim_near_home: origin.trim_near_home,
+        gap: origin.gap,
     };
     let prep = prepare(kept_gpx, &opts)?;
     let imp = import_on_network(&prep, view, &opts)?;

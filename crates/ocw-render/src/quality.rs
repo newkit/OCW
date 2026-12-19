@@ -625,6 +625,15 @@ pub struct RenderQuality(pub QualityPreset);
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ShadowMapCap(pub Option<usize>);
 
+/// A phone's browser (both browser apps; spec 14 Phase 10 B7, 14 Phase 4
+/// 4Q *The phone's memory*): the sun's and the spot lights' shadow map at
+/// most this (4 MB of GPU memory instead of 2048²'s 16 MB).
+pub const PHONE_SHADOW_MAP_PX: usize = 1024;
+
+/// … and the point lights' shadow cube map this small: Bevy allocates
+/// one (1024² × 6, 24 MB) although no light of ours casts a point shadow.
+pub const PHONE_POINT_SHADOW_PX: usize = 16;
+
 impl ShadowMapCap {
     /// `px` within the cap (at least 256).
     pub fn limit(&self, px: usize) -> usize {

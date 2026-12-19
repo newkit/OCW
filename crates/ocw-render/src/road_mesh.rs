@@ -43,7 +43,9 @@ pub const SHOULDER_STEP_M: f32 = 0.03;
 pub const SHOULDER_MIN_M: f32 = 0.4;
 /// Horizontal metres of shoulder per metre the ground lies below the edge.
 pub const SHOULDER_SLOPE: f32 = 1.5;
-/// Deeper than this below the edge, the ground gets a wall, not a verge.
+/// The verge goes at most this deep below the edge (at its widest,
+/// [`SHOULDER_MIN_M`] + [`SHOULDER_SLOPE`] × this); a wall below its outer
+/// edge takes the rest of the drop ([`Shoulder`]).
 pub const SHOULDER_MAX_DROP_M: f32 = 1.5;
 /// The shoulder ends this far under the terrain surface.
 pub const SHOULDER_SINK_M: f32 = 0.04;
@@ -108,7 +110,13 @@ pub const SIDEWALK_COLOUR: [f32; 3] = [0.25, 0.24, 0.22];
 pub const KERB_COLOUR: [f32; 3] = [0.36, 0.35, 0.33];
 
 /// The shoulder beside a road edge at `top` (the edge of the drawn
-/// surface) going out along `out`.
+/// surface) going out along `out`: one profile for every drop (spec 4.8.3
+/// *Road edge into the terrain*, decision 2026-12-18) – a verge sloping
+/// down to the ground, at most [`SHOULDER_MAX_DROP_M`] deep at its widest,
+/// then a wall (the skirt below its outer edge) for whatever drop is left.
+/// The width and both heights change smoothly with the drop: no point
+/// turns from a verge into a wall (the old saw teeth where the drop
+/// hovered near 1.5 m).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shoulder {
     /// Horizontal width (m).
@@ -117,8 +125,14 @@ pub struct Shoulder {
     pub outer_y: f32,
     /// Bottom of the skirt or wall below the outer edge.
     pub bottom_y: f32,
-    /// The ground lies too far below: a retaining wall.
-    pub wall: bool,
+}
+
+impl Shoulder {
+    /// How high the wall below the outer edge stands above the ground
+    /// there (m; 0 where the verge reaches the ground).
+    pub fn wall_m(&self) -> f32 {
+        (self.outer_y - (self.bottom_y + SKIRT_M)).max(0.0)
+    }
 }
 
 /// The shoulder at a road edge: `ground` is the terrain surface height at
@@ -143,7 +157,8 @@ pub fn shoulder_blend(
     shoulder_sized(top, out, ground, narrow, None)
 }
 
-/// [`shoulder_blend`], or `width` wide where given (not a wall).
+/// [`shoulder_blend`], or `width` wide where given (narrower than its
+/// own: the verge slopes steeper, at most as deep).
 pub fn shoulder_sized(
     top: Vec3,
     out: Vec3,
@@ -157,35 +172,33 @@ pub fn shoulder_sized(
             width: SHOULDER_MIN_M,
             outer_y: lip - 0.1,
             bottom_y: top.y - EDGE_DEPTH_M,
-            wall: false,
         };
     };
-    let drop = top.y - g0;
-    if drop > SHOULDER_MAX_DROP_M {
-        // A wall down to below the ground at the edge (and no deeper than
-        // the deepest wall).
-        let o = top + out * SHOULDER_MIN_M;
-        let g = ground(o.x, o.z).unwrap_or(g0).min(g0);
-        let bottom = (g - SKIRT_M).max(top.y - MAX_WALL_M);
-        return Shoulder {
-            width: SHOULDER_MIN_M,
-            outer_y: lip - 0.05,
-            bottom_y: bottom.min(lip - 0.05 - SKIRT_M),
-            wall: true,
-        };
-    }
-    let width = width.unwrap_or(
-        SHOULDER_MIN_M + SHOULDER_SLOPE * drop.max(0.0) * (1.0 - narrow.clamp(0.0, 1.0)),
-    );
+    let drop = (top.y - g0).clamp(0.0, SHOULDER_MAX_DROP_M);
+    let width =
+        width.unwrap_or(SHOULDER_MIN_M + SHOULDER_SLOPE * drop * (1.0 - narrow.clamp(0.0, 1.0)));
     let o = top + out * width;
     let g = ground(o.x, o.z).unwrap_or(g0);
-    let outer_y = (g - SHOULDER_SINK_M).min(lip);
+    // Down to the ground, at most as deep as the widest verge goes; the
+    // wall below takes the rest.
+    let deepest = top.y - SHOULDER_MAX_DROP_M - SHOULDER_SINK_M;
+    let outer_y = (g - SHOULDER_SINK_M).max(deepest).min(lip);
+    let bottom_y = (outer_y.min(g) - SKIRT_M)
+        .max(top.y - MAX_WALL_M)
+        .min(outer_y - SKIRT_M);
     Shoulder {
         width,
         outer_y,
-        bottom_y: outer_y.min(g) - SKIRT_M,
-        wall: false,
+        bottom_y,
     }
+}
+
+/// The carriageways a road's side dress is cut back at (spec 4.8.3 *Road
+/// edge into the terrain*), and the surface being drawn (left out).
+#[derive(Clone, Copy)]
+pub struct Clip<'a> {
+    pub ways: &'a crate::carriageways::Carriageways,
+    pub own: crate::carriageways::Owner,
 }
 
 /// How the strips of a tile are drawn: the colours of the library's road
@@ -204,6 +217,10 @@ pub struct RoadContext<'a> {
     /// round cap, an unpaved one fades into the ground (spec 4.4 *Dead
     /// ends*, step 1).
     pub dead_ends: &'a [[f32; 2]],
+    /// The other carriageways of the tile: a verge or wall that would
+    /// reach over one ends at its edge (`None`: [`road_meshes`] takes its
+    /// strips').
+    pub clip: Option<Clip<'a>>,
 }
 
 impl RoadContext<'_> {
@@ -727,6 +744,16 @@ fn meshes_owned(
     mut owners: Option<&mut [Vec<u32>; 2]>,
 ) -> RoadMeshes {
     let mut out = RoadMeshes::default();
+    // The other carriageways the side dress is cut back at (spec 4.8.3):
+    // the caller's, or these strips'.
+    let own_ways;
+    let ways = match ctx.clip {
+        Some(c) => c.ways,
+        None => {
+            own_ways = strip_carriageways(strips, rows);
+            &own_ways
+        }
+    };
     let shaped = |i: usize| rows.get(i).copied().flatten().is_some();
     let mut corners = crate::road_corners::corners(strips);
     corners.retain(|c| c.ends.iter().all(|e| !shaped(e.0)));
@@ -760,6 +787,13 @@ fn meshes_owned(
             (sm, r, band)
         };
         let base = out.roads.positions.len();
+        let ctx = &RoadContext {
+            clip: Some(Clip {
+                ways,
+                own: i as u32,
+            }),
+            ..*ctx
+        };
         ends.extend(
             strip_mesh(&mut out.roads, sm, ctx, trim, r, band, caps)
                 .into_iter()
@@ -783,6 +817,44 @@ fn meshes_owned(
 /// The carriageway edges of a strip: per point [left, right] (drawn
 /// heights, before the lift).
 pub type Rows = [[[f32; 3]; 2]];
+
+/// A strip's carriageway edges as drawn (lifted): per point [left,
+/// right], along `rows` where given.
+pub(crate) fn strip_edges(s: &RoadStrip, rows: Option<&Rows>) -> Vec<[Vec3; 2]> {
+    let lift = Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
+    let p: Vec<Vec3> = s.points.iter().map(|q| Vec3::from(*q) + lift).collect();
+    let n = p.len();
+    let half = s.width_m / 2.0;
+    let mut edges: Vec<[Vec3; 2]> = match rows {
+        Some(r) if r.len() == n => r
+            .iter()
+            .map(|e| [Vec3::from(e[0]) + lift, Vec3::from(e[1]) + lift])
+            .collect(),
+        _ => (0..n)
+            .map(|i| {
+                let (r, mitre) = mitred_right(&p, i);
+                [p[i] - r * half * mitre, p[i] + r * half * mitre]
+            })
+            .collect(),
+    };
+    unfold_edges(&mut edges, &p);
+    edges
+}
+
+/// The carriageways of `strips` (owners: their indices), for cutting
+/// back the side dress ([`Clip`]).
+pub fn strip_carriageways(
+    strips: &[RoadStrip],
+    rows: &[Option<&Rows>],
+) -> crate::carriageways::Carriageways {
+    let mut c = crate::carriageways::Carriageways::default();
+    for (i, s) in strips.iter().enumerate() {
+        if s.points.len() >= 2 {
+            c.add_edges(&strip_edges(s, rows.get(i).copied().flatten()), i as u32);
+        }
+    }
+    c
+}
 
 fn strip_mesh(
     m: &mut MeshArrays,
@@ -816,20 +888,7 @@ fn strip_mesh(
         along[i] = s.dress.start_m + local[i];
     }
     // The carriageway's edges and the direction to the right.
-    let edges: Vec<[Vec3; 2]> = match rows {
-        Some(r) if r.len() == n => r
-            .iter()
-            .map(|e| [Vec3::from(e[0]) + lift, Vec3::from(e[1]) + lift])
-            .collect(),
-        _ => (0..n)
-            .map(|i| {
-                let (r, mitre) = mitred_right(&p, i);
-                [p[i] - r * half * mitre, p[i] + r * half * mitre]
-            })
-            .collect(),
-    };
-    let mut edges = edges;
-    unfold_edges(&mut edges, &p);
+    let edges = strip_edges(s, rows);
     let rights: Vec<Vec3> = edges
         .iter()
         .map(|e| (e[1] - e[0]).with_y(0.0).normalize_or_zero())
@@ -1173,7 +1232,6 @@ pub(crate) fn side_dress(
                     width: 0.0,
                     outer_y: top.y,
                     bottom_y: top.y,
-                    wall: false,
                 }
             } else {
                 shoulder_blend(top, d.out[i], ctx.ground, d.narrow[i])
@@ -1189,7 +1247,7 @@ pub(crate) fn side_dress(
     // keep theirs.
     if !d.corner && n >= 3 {
         let mut w: Vec<f32> = shoulders.iter().map(|s| s.width).collect();
-        let free_at: Vec<bool> = (0..n).map(|i| !d.decks[i] && !shoulders[i].wall).collect();
+        let free_at: Vec<bool> = (0..n).map(|i| !d.decks[i]).collect();
         let free = |i: usize| free_at[i];
         for i in 1..n - 1 {
             if free(i) && free(i - 1) {
@@ -1218,7 +1276,7 @@ pub(crate) fn side_dress(
     if n >= 3 && (d.corner || !d.decks.iter().any(|&x| x)) {
         let outer = corner_outer(&tops, d.out, &shoulders, d.corner);
         for i in 1..n - 1 {
-            if d.decks[i] || shoulders[i].wall {
+            if d.decks[i] {
                 continue;
             }
             let v = (outer[i] - Vec2::new(tops[i].x, tops[i].z)).extend(0.0);
@@ -1229,6 +1287,22 @@ pub(crate) fn side_dress(
             }
             outs[i] = v / w;
             shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
+        }
+    }
+    // Cut back at other carriageways (spec 4.8.3, decision 2026-12-18): a
+    // verge or wall reaching over another road ends at its edge.
+    if let Some(c) = ctx.clip {
+        for i in 0..n {
+            let sh = shoulders[i];
+            if d.decks[i] || sh.width <= 0.0 {
+                continue;
+            }
+            let lip = tops[i].y - SHOULDER_STEP_M;
+            let dress_y = |t: f32| lip + (sh.outer_y - lip) * (t / sh.width).min(1.0);
+            let w = c.ways.reach(c.own, tops[i], outs[i], sh.width, &dress_y);
+            if w < sh.width - 1e-3 {
+                shoulders[i] = shoulder_sized(tops[i], outs[i], ctx.ground, 0.0, Some(w));
+            }
         }
     }
     let d = &SideDress { out: &outs, ..*d };
@@ -1261,25 +1335,14 @@ pub(crate) fn side_dress(
                 ),
                 2 => {
                     let n = (out * (lip - sh.outer_y) + Vec3::Y * sh.width.max(1e-3)).normalize();
-                    if sh.wall {
-                        (
-                            outer.with_y(sh.outer_y),
-                            e + side * sh.width,
-                            Kind::Wall,
-                            KERB_LAYER,
-                            look.wall_colour,
-                            n,
-                        )
-                    } else {
-                        (
-                            outer.with_y(sh.outer_y),
-                            e + side * sh.width,
-                            Kind::Shoulder,
-                            look.shoulder_layer,
-                            look.shoulder_colour,
-                            n,
-                        )
-                    }
+                    (
+                        outer.with_y(sh.outer_y),
+                        e + side * sh.width,
+                        Kind::Shoulder,
+                        look.shoulder_layer,
+                        look.shoulder_colour,
+                        n,
+                    )
                 }
                 _ => (
                     outer.with_y(sh.bottom_y),
@@ -1324,39 +1387,24 @@ pub(crate) fn side_dress(
         let out = d.out[i];
         let nrm = (out * (lip - sh.outer_y) + Vec3::Y * sh.width.max(1e-3)).normalize();
         let e = e0 + side * (d.kerbs[i].0 + 0.03);
-        let (layer, kind, colour) = if sh.wall {
-            (KERB_LAYER, Kind::Wall, look.wall_colour)
-        } else {
-            (look.shoulder_layer, Kind::Shoulder, look.shoulder_colour)
-        };
         vertex(
             m,
             top.with_y(lip),
             nrm,
-            colour,
+            look.shoulder_colour,
             half,
             [e, d.along[i]],
-            [code_b(layer, kind, 0), 0.0],
+            [code_b(look.shoulder_layer, Kind::Shoulder, 0), 0.0],
         );
     }
     // No triangle mixes vertex codes (bug 2026-12-18: the dead-end fade
     // reads the fraction of the interpolated `uv_b.x`, so a triangle
     // joining a wall-coded and a shoulder-coded corner was cut open by
-    // the fade's noise, and its kind changed inside it). The ledge's quads
-    // between a wall column and a verge column get their own copies of
-    // their four corners (same places: no crack) with the wall's code; the
-    // skirt hangs from a wall-coded copy of the outer row.
+    // the fade's noise, and its kind changed inside it). The verge is
+    // shoulder-coded at every point (one profile, decision 2026-12-18);
+    // the skirt or wall hangs from a wall-coded copy of its outer row.
     let wall_code = code_b(KERB_LAYER, Kind::Wall, 0);
-    for k in 0..nn - 1 {
-        let (a0, a1, b0, b1) = (si_row + k, si_row + k + 1, r2 + k, r2 + k + 1);
-        let i = k as usize;
-        if shoulders[i].wall == shoulders[i + 1].wall {
-            quad(m, [a0, a1, b0, b1], side, false);
-        } else {
-            let c = [a0, a1, b0, b1].map(|v| recoded(m, v, wall_code));
-            quad(m, c, side, false);
-        }
-    }
+    face(m, si_row, r2, false);
     let r2w = m.positions.len() as u32;
     for i in 0..nn {
         recoded(m, r2 + i, wall_code);
@@ -1374,20 +1422,6 @@ fn recoded(m: &mut MeshArrays, v: u32, code: f32) -> u32 {
     m.uvs.push(m.uvs[i]);
     m.uvs_b.push([code, m.uvs_b[i][1]]);
     at
-}
-
-/// One quad of a [`ribbon`] (`[a0, a1, b0, b1]`), wound for `side` as
-/// `side_dress`'s rows are.
-fn quad(m: &mut MeshArrays, [a0, a1, b0, b1]: [u32; 4], side: f32, both: bool) {
-    let (a0, a1, b0, b1) = if side > 0.0 {
-        (a0, a1, b0, b1)
-    } else {
-        (b0, b1, a0, a1)
-    };
-    m.indices.extend([a0, b0, a1, b0, b1, a1]);
-    if both {
-        m.indices.extend([a0, a1, b0, b0, a1, b1]);
-    }
 }
 
 /// The outer edge of a junction corner's verge bends at most as a curve
@@ -1480,15 +1514,7 @@ fn corner_outer(tops: &[Vec3], out: &[Vec3], sh: &[Shoulder], corner: bool) -> V
     let inner: Vec<Vec2> = tops.iter().map(|t| xz(*t)).collect();
     let cum = lengths2(&inner);
     // The widths smoothed along the corner, the ends kept.
-    let mut w: Vec<f32> = (0..n)
-        .map(|i| {
-            if sh[i].wall {
-                SHOULDER_MIN_M
-            } else {
-                sh[i].width
-            }
-        })
-        .collect();
+    let mut w: Vec<f32> = (0..n).map(|i| sh[i].width).collect();
     for _ in 0..4 {
         let prev = w.clone();
         for i in 1..n - 1 {
@@ -1773,6 +1799,7 @@ mod tests {
                 deck: &|_| false,
                 style: &st,
                 dead_ends: &[],
+                clip: None,
             },
         )
     }
@@ -1811,7 +1838,7 @@ mod tests {
         let sh = shoulder(Vec3::new(0.0, top, 53.0), Vec3::Z, &g, false);
         assert!((sh.width - (SHOULDER_MIN_M + SHOULDER_SLOPE * 0.08)).abs() < 1e-4);
         assert!((sh.outer_y - (terrain - SHOULDER_SINK_M)).abs() < 1e-4);
-        assert!(!sh.wall && sh.bottom_y < sh.outer_y);
+        assert!(sh.wall_m() == 0.0 && sh.bottom_y < sh.outer_y);
         // The tallest vertical face above the terrain is the lip (3 cm):
         // the old 2 m edge face stood 8 cm above the plain along the road.
         let above: f32 = m
@@ -1924,10 +1951,14 @@ mod tests {
 
     #[test]
     fn deep_drops_get_walls_and_rising_ground_a_flat_verge() {
-        // The ground 5 m below: a retaining wall down to below it.
+        // The ground 5 m below: the widest verge, 1.5 m deep, then a wall
+        // down to below the ground (one profile, decision 2026-12-18).
         let sh = shoulder(Vec3::new(0.0, 10.0, 0.0), Vec3::X, &flat(5.0), false);
-        assert!(sh.wall);
+        let widest = SHOULDER_MIN_M + SHOULDER_SLOPE * SHOULDER_MAX_DROP_M;
+        assert!((sh.width - widest).abs() < 1e-4);
+        assert!((sh.outer_y - (10.0 - SHOULDER_MAX_DROP_M - SHOULDER_SINK_M)).abs() < 1e-4);
         assert!((sh.bottom_y - (5.0 - SKIRT_M)).abs() < 1e-4);
+        assert!((sh.wall_m() - (sh.outer_y - 5.0)).abs() < 1e-4);
         // A cutting (ground above the road): the narrowest verge at the lip.
         let cut = shoulder(Vec3::new(0.0, 10.0, 0.0), Vec3::X, &flat(11.0), false);
         assert_eq!(cut.width, SHOULDER_MIN_M);
@@ -1938,6 +1969,118 @@ mod tests {
         // In a junction zone the verge stays narrow.
         let j = shoulder(Vec3::new(0.0, 10.0, 0.0), Vec3::X, &flat(9.0), true);
         assert_eq!(j.width, SHOULDER_MIN_M);
+    }
+
+    /// Per side and point of a straight strip along x at z = 50 (half
+    /// width `half`): the verge's outer edge (distance beyond the
+    /// carriageway's edge, height) and the lowest wall vertex below it.
+    fn outline(m: &MeshArrays, half: f32, side: f32) -> Vec<(f32, f32, f32)> {
+        let mut cols: std::collections::BTreeMap<i32, (f32, f32, f32)> = Default::default();
+        for (q, b) in m.positions.iter().zip(&m.uvs_b) {
+            let d = (q[2] - 50.0) * side - half;
+            if d < 0.05 {
+                continue;
+            }
+            let c = cols
+                .entry((q[0] * 10.0).round() as i32)
+                .or_insert((0.0, 0.0, f32::MAX));
+            let kind = decode_b(b[0]).1;
+            if kind == Kind::Shoulder as u8 && d > c.0 {
+                (c.0, c.1) = (d, q[1]);
+            }
+            if kind == Kind::Wall as u8 {
+                c.2 = c.2.min(q[1]);
+            }
+        }
+        cols.into_values().collect()
+    }
+
+    /// Decision 2026-12-18 (spec 4.8.3): one profile for every drop. Where
+    /// the ground's drop hovers round the old 1.5 m threshold (1.45 m and
+    /// 1.55 m by turns, every 10 m) the outer edge, its height and the
+    /// wall's foot change by no more than the ground does – the old dress
+    /// turned from a 2.6 m verge into a 0.4 m wall and back (saw teeth).
+    #[test]
+    fn the_profile_is_continuous_where_the_drop_hovers_near_the_old_threshold() {
+        let top = 100.0 + crate::ROAD_SURFACE_LIFT_M;
+        let g = move |x: f32, _: f32| {
+            let deep = (x / 10.0).round() as i32 % 2 == 0;
+            Some(top - if deep { 1.55 } else { 1.45 })
+        };
+        let s = strip(
+            RoadClass::Secondary,
+            6.0,
+            100.0,
+            RoadDress::of_class(RoadClass::Secondary, 6.0),
+        );
+        let m = meshes(&[s], &g);
+        assert!(crate::road_holes::mixed_code_triangles(&m.roads).is_empty());
+        for side in [-1.0, 1.0] {
+            let cols = outline(&m.roads, 3.0, side);
+            assert_eq!(cols.len(), 11, "{cols:?}");
+            for w in cols.windows(2) {
+                let ((w0, y0, b0), (w1, y1, b1)) = (w[0], w[1]);
+                assert!((w1 - w0).abs() < 0.2, "outer edge steps: {cols:?}");
+                assert!((y1 - y0).abs() < 0.15, "outer height steps: {cols:?}");
+                assert!((b1 - b0).abs() < 0.15, "wall foot steps: {cols:?}");
+            }
+        }
+    }
+
+    /// Decision 2026-12-18 (spec 4.8.3): a path 1.3 m above a main road
+    /// beside it (centres 6 m apart, 1.5 m of ground between their edges)
+    /// drew its verge over the main road's lanes; it ends at the main
+    /// road's edge now. The main road's own dress keeps its width.
+    #[test]
+    fn a_verge_is_cut_back_at_another_roads_carriageway() {
+        let mut main = strip(
+            RoadClass::Primary,
+            7.0,
+            100.0,
+            RoadDress::of_class(RoadClass::Primary, 7.0),
+        );
+        main.points.iter_mut().for_each(|p| p[2] = 50.0);
+        let mut path = strip(
+            RoadClass::Path,
+            2.0,
+            101.3,
+            RoadDress::of_class(RoadClass::Path, 2.0),
+        );
+        path.points.iter_mut().for_each(|p| p[2] = 56.0);
+        let g = flat(100.0);
+        let st = style();
+        let ctx = RoadContext {
+            colours: None,
+            ground: &g,
+            deck: &|_| false,
+            style: &st,
+            dead_ends: &[],
+            clip: None,
+        };
+        let strips = [main, path];
+        let (m, own) = road_meshes_owned(&strips, &[], &[], &ctx);
+        let a = &m.roads;
+        let main_edge = 50.0 + 3.5;
+        let mut path_dress = 0;
+        for (t, &o) in a.indices.as_chunks::<3>().0.iter().zip(&own[0]) {
+            let kinds = t.map(|i| decode_b(a.uvs_b[i as usize][0]).1);
+            if o != 1 || kinds[0] == Kind::Surface as u8 {
+                continue;
+            }
+            path_dress += 1;
+            for i in t {
+                let q = a.positions[*i as usize];
+                assert!(
+                    q[2] >= main_edge - 1e-3,
+                    "path dress over the main road: {q:?}"
+                );
+            }
+        }
+        assert!(path_dress > 0);
+        assert!(crate::road_holes::mixed_code_triangles(a).is_empty());
+        // Without the main road the path's verge reaches past its edge.
+        let alone = meshes(std::slice::from_ref(&strips[1]), &g).roads;
+        assert!(alone.positions.iter().any(|q| q[2] < main_edge - 0.5));
     }
 
     #[test]
@@ -2149,6 +2292,7 @@ mod tests {
             deck: &|_| false,
             style: &st,
             dead_ends: &[],
+            clip: None,
         };
         let near = road_meshes(std::slice::from_ref(&s), &ctx).roads;
         let far = far_road_mesh(std::slice::from_ref(&s), &ctx);

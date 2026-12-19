@@ -481,8 +481,8 @@ fn resolve_track(net: &RoadNetwork, step: usize, t: &TrackStep) -> Result<TrackP
 }
 
 /// Spacing (m) of an off-road part's points on the drawn ground: the
-/// terrain is a 10 m grid of triangles, so a line of 1 m chords lies
-/// within a few centimetres of it.
+/// terrain is a 5 m grid of triangles (10 m in older grids), so a line of
+/// 1 m chords lies within a few centimetres of it.
 pub const DRAPE_STEP_M: f64 = 1.0;
 
 /// The line `pts` laid on `ground`: every leg cut into chords of at most

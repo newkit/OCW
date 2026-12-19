@@ -343,17 +343,6 @@ impl Plugin for WebUiPlugin {
         }
         app.insert_resource(MenuHooks {
             rows: web_rows,
-            text: |world, page| match page {
-                ocw_client::menu::model::Page::Sub(sub::Page::Worlds) => {
-                    let s = streamed_shown(world);
-                    if s.host.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![ocw_client::menu::streamed::note(&s)]
-                    }
-                }
-                _ => Vec::new(),
-            },
             ..MenuHooks::default()
         })
         // The training history in the page's localStorage (spec §14
@@ -1105,23 +1094,10 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
             };
             Some(sub::world_home_rows(&home, &tm, &weather))
         }
-        // World → Change world (spec 3.2.1): Download worlds (the Regions
-        // page, as on the desktop), then the server's streamed worlds –
-        // choosing one opens the page of that world.
-        sub::Page::Worlds => {
-            // Where to ride (spec 4.7.5 E6): the places first, as on the
-            // desktop.
-            let mut out = ocw_ui::places::where_rows(world);
-            out.push(sub::open_row(
-                sub::DOWNLOAD_WORLDS,
-                Some("Regions".into()),
-                sub::Page::Regions,
-            ));
-            out.extend(ocw_client::menu::streamed::list_rows(&streamed_shown(
-                world,
-            )));
-            Some(out)
-        }
+        // World → Where to ride (spec 4.7.5 E6): the places and Download
+        // for offline, the same rows as on the desktop; no worlds (one
+        // world, E6 part 2).
+        sub::Page::Worlds => Some(ocw_ui::places::where_rows(world)),
         sub::Page::Workouts => {
             let now = world
                 .get_resource::<Session>()
@@ -1136,18 +1112,6 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
         p if p.is_ride_page() => Some(Vec::new()),
         _ => None,
     }
-}
-
-/// The server's streamed worlds with the page's world as the one ridden.
-fn streamed_shown(world: &World) -> ocw_client::menu::streamed::StreamedWorlds {
-    let mut s = world
-        .get_resource::<ocw_ui::world_list::StreamedWorldsMenu>()
-        .map(|m| m.0.clone())
-        .unwrap_or_default();
-    s.riding = world
-        .get_resource::<crate::world::WorldStream>()
-        .map(|w| w.options.spec.clone());
-    s
 }
 
 /// The pages `world.open` opened (natively: the tests read them).
@@ -2071,17 +2035,18 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), 0);
     }
 
-    /// World → Change world in the browser (spec 3.2.1, 11.4.3 T4), as on
-    /// the desktop: the page fetches the server's list (here from memory),
-    /// each region a row; choosing one asks first, then opens the page of
-    /// that world (a free ride). Offline: the retry row. Never a "No world
-    /// package found" row.
+    /// World → Where to ride in the browser (spec 4.7.5 E6 part 2, 11.4.3
+    /// T4), as on the desktop: one world – no world rows, no Download
+    /// worlds; offline the retry row; once the built map's list is there
+    /// a featured place (its region as a hint, never the world's title)
+    /// asks first, then opens the page riding from the road nearest it.
     #[test]
-    fn change_world_lists_the_servers_streamed_worlds_in_the_browser() {
+    fn where_to_ride_lists_places_not_worlds_in_the_browser() {
         let root = r#"{"signed": {"format": 1, "version": "v1", "created_unix_s": 1, "source": "t",
-            "zones": [{"zone": "32N", "easting0": 0, "northing0": 0,
-              "name": "Black Forest (north, Karlsruhe)", "origin": [48.8, 8.3],
-              "tile_size_m": 1000, "samples": 101, "blocks": ["32N/400/5360/16"]}],
+            "zones": [{"zone": "32N", "easting0": 454000, "northing0": 5414000,
+              "name": "Black Forest (north, Karlsruhe)", "origin": [48.877, 8.373],
+              "tile_size_m": 1000, "samples": 101,
+              "blocks": ["32N/432/5392/16", "32N/448/5392/16", "32N/432/5408/16", "32N/448/5408/16"]}],
             "manifests": []}}"#;
         let mut app = app(DownloadLog::default());
         app.insert_resource(ocw_ui::world_list::offline_source(
@@ -2092,10 +2057,11 @@ mod tests {
         run_for(&mut app, 50);
         let v = view(&app);
         assert_eq!(v.title, "Where to ride");
-        // Where to ride's places first (spec 4.7.5 E6), then Download
-        // worlds and the server's list.
+        // Where to ride's places (spec 4.7.5 E6), Download for offline;
+        // no worlds (E6 part 2).
         assert_eq!(v.items[0], "Search places:  type a place");
-        assert!(listed(&app, "Download worlds"));
+        assert!(listed(&app, ocw_client::menu::offline_area::ENTRY));
+        assert!(!listed(&app, "Download worlds"));
         assert!(!listed(&app, "No world"));
         let at = reveal(&mut app, ocw_client::menu::streamed::UNREACHABLE);
         app.insert_resource(ocw_ui::world_list::memory_source(
@@ -2116,20 +2082,28 @@ mod tests {
         focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 50);
-        let at = reveal(&mut app, "Black Forest (north, Karlsruhe)");
-        assert_eq!(
-            view(&app).items[at],
-            "Black Forest (north, Karlsruhe):  256 km2"
-        );
+        assert!(!listed(&app, "Black Forest (north, Karlsruhe)"));
+        assert!(!listed(&app, ocw_client::menu::streamed::UNREACHABLE));
+        let at = reveal(&mut app, ocw_client::menu::places::FEATURED);
+        focus_at(&mut app, at);
+        tap(&mut app, KeyCode::Enter);
+        run_for(&mut app, 5);
+        assert_eq!(view(&app).title, "Featured places");
+        let at = reveal(&mut app, "Baden-Baden");
+        assert_eq!(view(&app).items[at], "Baden-Baden:  Black Forest north");
         focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         assert_eq!(view(&app).title, "Change the ride?");
         tap(&mut app, KeyCode::ArrowUp);
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 50);
-        assert_eq!(
-            app.world().resource::<OpenedPages>().0,
-            ["?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1"]
+        let opened = &app.world().resource::<OpenedPages>().0;
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert!(
+            opened[0].starts_with(
+                "?world=https%3A%2F%2Ffiles.invalid%2Fworlds%2Fgrid%2Fv1%2Froot.json%2332N&free=1&near="
+            ),
+            "{opened:?}"
         );
     }
 
@@ -2163,7 +2137,15 @@ mod tests {
         ));
         console(&mut app, "menu worlds");
         run_for(&mut app, 50);
-        assert!(listed(&app, "Black Forest"));
+        // The list has come (one world: no row of it, 4.7.5 E6 part 2).
+        assert!(matches!(
+            app.world()
+                .resource::<ocw_ui::world_list::StreamedWorldsMenu>()
+                .0
+                .state,
+            ocw_client::menu::streamed::ListState::Loaded(_)
+        ));
+        assert!(!listed(&app, "Black Forest"));
         assert_eq!(
             app.world().resource::<ocw_ui::globe::GlobeView>().purpose,
             ocw_ui::globe::GlobePurpose::StartPoint

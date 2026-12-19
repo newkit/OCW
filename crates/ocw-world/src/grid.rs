@@ -104,6 +104,14 @@ pub fn same_world(entry: &str, id: &str) -> bool {
 
 /// A grid tile's side (m).
 pub const TILE_M: f64 = 1000.0;
+/// The ground grid of the worlds the builder makes: terrain samples per
+/// tile side (spec 4.3 *Resolution decision*, 2026-12-18: 5 m instead of
+/// 10 m, so 1.8 m paths no longer fall between grid points). The spacing
+/// is data – every package, tile file and zone carries its `samples` –
+/// so grids built on the former 101 (10 m) still load.
+pub const GRID_SAMPLES: u32 = 201;
+/// The spacing of [`GRID_SAMPLES`] on a [`TILE_M`] tile (m).
+pub const GRID_SPACING_M: f64 = TILE_M / (GRID_SAMPLES - 1) as f64;
 /// A graph block's side in tiles (spec 4.7.5: uniform 8 × 8 km blocks,
 /// `OCWBLK03`).
 pub const BLOCK_TILES: i32 = 8;

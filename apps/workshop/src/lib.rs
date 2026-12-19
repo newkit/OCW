@@ -29,12 +29,15 @@
 //! `window.ocw.state()` returns the app's state as JSON (the browser test).
 
 use bevy::prelude::*;
+use ocw_client::quality::{DeviceInfo, GpuApi};
 use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
+use ocw_render::quality::{PHONE_POINT_SHADOW_PX, PHONE_SHADOW_MAP_PX, RenderQuality};
 use ocw_ui::browser::account::{AccountStart, WebAccountPlugin};
 use ocw_ui::browser::storage::PageStorage;
 use ocw_ui::browser::workshop::WebWorkshopPlugin;
 use ocw_ui::menu::{MenuHooks, MenuState, WorkshopAppMenu};
 use ocw_ui::profiles::RiderProfiles;
+use ocw_ui::quality::QualityContext;
 use ocw_ui::settings::UserSettings;
 use ocw_ui::workshop::WorkshopState;
 use ocw_ui::{Platform, UiPlatform};
@@ -73,6 +76,37 @@ impl Open {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageOptions {
     pub open: Open,
+    /// `return=` as given (percent-decoded), not yet checked: the account
+    /// page's address, see [`resolve_return`].
+    pub return_to: Option<String>,
+}
+
+/// The address the page goes back to (`return=`, accepted: this page's
+/// origin or the accounts server's, [`ocw_ui::browser::return_url`]); Back
+/// and leaving the scene go there instead of opening the menu.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReturnTo {
+    pub back: Option<String>,
+    /// Why `return=` was refused.
+    pub refused: Option<String>,
+    left: bool,
+}
+
+/// `return=` checked against the page's origin and the accounts server.
+pub fn resolve_return(options: &PageOptions, page_origin: &str, issuer: Option<&str>) -> ReturnTo {
+    match options.return_to.as_deref() {
+        None => ReturnTo::default(),
+        Some(r) => match ocw_ui::browser::return_url::resolve_return(r, page_origin, issuer) {
+            Ok(back) => ReturnTo {
+                back: Some(back),
+                ..default()
+            },
+            Err(e) => ReturnTo {
+                refused: Some(e),
+                ..default()
+            },
+        },
+    }
 }
 
 /// Reads the page's query: `open=workshop|mirror|dressing-room`; the
@@ -87,6 +121,9 @@ pub fn parse_query(query: &str) -> (PageOptions, Vec<String>) {
         .split('&')
         .filter_map(|kv| kv.split_once('='))
     {
+        if k == "return" && !v.trim().is_empty() {
+            o.return_to = Some(ocw_ui::browser::return_url::percent_decode(v.trim()));
+        }
         if k == "open" {
             match v.trim().to_ascii_lowercase().as_str() {
                 "workshop" | "garage" => o.open = Open::Workshop,
@@ -116,6 +153,8 @@ pub struct WorkshopAppPlugin {
     /// Where the rider profiles, the local wallet and the settings are
     /// kept: the page's `localStorage` (tests: a memory map).
     pub storage: PageStorage,
+    /// `return=` checked ([`resolve_return`]).
+    pub back: ReturnTo,
 }
 
 impl Plugin for WorkshopAppPlugin {
@@ -133,7 +172,8 @@ impl Plugin for WorkshopAppPlugin {
                 riders: |world| world.get_resource::<RiderProfiles>().map(|r| &r.riders),
                 ..MenuHooks::default()
             })
-            .insert_resource(self.storage.clone());
+            .insert_resource(self.storage.clone())
+            .insert_resource(self.back.clone());
         if !app.world().contains_resource::<UserSettings>() {
             let store = Box::new(self.storage.text(SETTINGS_KEY));
             let (settings, warnings) = UserSettings::load(Some(store));
@@ -145,6 +185,14 @@ impl Plugin for WorkshopAppPlugin {
         if !app.world().contains_resource::<AccountStart>() {
             app.insert_resource(AccountStart::default());
         }
+        // The quality preset as in the browser app (4Q, the phone's
+        // memory): `auto` by the page's GPU API and device – Low on WebGL 2
+        // and on phones (no MSAA, the small decoration), the desktop's
+        // WebGPU High as before; `display.quality` and `quality` choose.
+        if !app.world().contains_resource::<QualityContext>() {
+            app.insert_resource(QualityContext::default());
+        }
+        app.add_plugins(ocw_ui::quality::QualityPlugin);
         app.add_plugins(ocw_ui::settings::SettingsPlugin)
             // The workshop with the browser's account and, signed out, the
             // page's storage (4Q); first, so the riders are there.
@@ -167,7 +215,10 @@ impl Plugin for WorkshopAppPlugin {
                 }
             },
         )
-        .add_systems(Update, (page_console, back_to_the_menu, open_page))
+        .add_systems(
+            Update,
+            (page_console, back_to_the_menu, leave_to_return, open_page),
+        )
         .add_systems(Last, publish);
     }
 }
@@ -213,7 +264,12 @@ fn back_to_the_menu(
     workshop: Option<Res<WorkshopState>>,
     menu: Option<Res<MenuState>>,
     mut console: ResMut<ConsoleState>,
+    back: Res<ReturnTo>,
 ) {
+    // Opened from the account page: leaving goes back there instead.
+    if back.back.is_some() {
+        return;
+    }
     let shown =
         workshop.is_some_and(|w| w.scene.is_some()) || menu.is_some_and(|m| m.menu.is_open());
     if shown {
@@ -223,6 +279,28 @@ fn back_to_the_menu(
     *frames += 1;
     if *frames == EMPTY_FRAMES {
         console.queue("menu open");
+    }
+}
+
+/// Opened from the account page (`return=`): once the scene has been
+/// open, leaving it (Back, Esc, the scene's back) asks the page to go back
+/// to that address – the browser's own navigation does the rest. "Go
+/// Ride!" stays the ride app.
+fn leave_to_return(
+    mut seen: Local<bool>,
+    workshop: Option<Res<WorkshopState>>,
+    mut back: ResMut<ReturnTo>,
+    mut navigation: ResMut<ocw_ui::workshop::PageNavigation>,
+) {
+    let open = workshop.is_some_and(|w| w.scene.is_some());
+    if open {
+        *seen = true;
+    } else if *seen
+        && !back.left
+        && let Some(url) = back.back.clone()
+    {
+        back.left = true;
+        navigation.0 = Some(url);
     }
 }
 
@@ -284,6 +362,10 @@ pub fn state(world: &World) -> serde_json::Value {
             _ => None,
         }),
         "issuer": account.and_then(|a| a.issuer.clone()),
+        "return": world.get_resource::<ReturnTo>().map(|r| serde_json::json!({
+            "back": r.back,
+            "refused": r.refused,
+        })),
         "menu": menu.map(|m| serde_json::json!({
             "open": m.menu.is_open(),
             "items": m.menu.labels(),
@@ -317,21 +399,116 @@ fn publish(world: &mut World) {
     *STATE_JSON.lock().unwrap_or_else(|e| e.into_inner()) = s;
 }
 
+/// This build's GPU API for the quality preset (the native tests count as
+/// the WebGPU build, the page's default).
+pub fn gpu_api() -> GpuApi {
+    if cfg!(feature = "webgl2") {
+        GpuApi::WebGl2
+    } else {
+        GpuApi::WebGpu
+    }
+}
+
+/// What a phone's page asks of the renderer's memory (4Q *The phone's
+/// memory*; the browser app's phone mode): the iPhone's WebKit held 313 MB
+/// of GPU memory in the dressing room, 710 MB at the start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PhoneMemory {
+    /// A phone or tablet (iOS WebKit, a mobile browser, a coarse pointer).
+    pub phone: bool,
+    /// The sun's and the stand spot's shadow map at most this (`None`: the
+    /// preset's; Bevy's 2048² on the desktop).
+    pub shadow_map_cap: Option<usize>,
+    /// The point lights' shadow cube (`None`: Bevy's 1024² × 6, 24 MB –
+    /// none of the room's point lights casts a shadow).
+    pub point_shadow_px: Option<usize>,
+}
+
+/// [`PhoneMemory`] for the page's device: phones get the 1024² shadow map
+/// and a tiny point shadow cube; desktops and big screens as before.
+pub fn phone_memory(device: &DeviceInfo) -> PhoneMemory {
+    let phone = device.ios || device.handheld();
+    PhoneMemory {
+        phone,
+        shadow_map_cap: phone.then_some(PHONE_SHADOW_MAP_PX),
+        point_shadow_px: phone.then_some(PHONE_POINT_SHADOW_PX),
+    }
+}
+
+/// The page's log filter: Bevy's, without Bevy's full-clusters warning of
+/// every frame (`ocw_render::webgl` tells it once, with the numbers).
+pub fn log_filter() -> String {
+    format!("{},bevy_pbr::cluster=error", bevy::log::DEFAULT_FILTER)
+}
+
+/// The menu's own camera (while the scene is closed).
+#[derive(Component, Debug)]
+pub struct MenuCamera;
+
+/// The menu camera while the scene is `scene_open`: off (the scene's
+/// camera draws the menu then; two cameras on the window took two depth
+/// targets), and the scene camera's MSAA (`ocw_render::workshop::
+/// scene_msaa`: the preset's, none on WebGL 2).
+pub fn menu_camera_plan(
+    scene_open: bool,
+    preset: bevy::render::view::Msaa,
+    on_gl: bool,
+) -> (bool, bevy::render::view::Msaa) {
+    (
+        !scene_open,
+        ocw_render::workshop::scene_msaa(Some(preset), on_gl).0,
+    )
+}
+
+fn menu_camera(
+    mut commands: Commands,
+    quality: Option<Res<RenderQuality>>,
+    gl: Option<Res<ocw_render::webgl::OnWebGl>>,
+    view: Option<Res<ocw_render::workshop::WorkshopView>>,
+    mut cams: Query<(Entity, &mut Camera, Option<&bevy::render::view::Msaa>), With<MenuCamera>>,
+) {
+    let preset = quality.map(|q| q.0.msaa()).unwrap_or_default();
+    let (active, msaa) = menu_camera_plan(
+        view.is_some_and(|v| v.open),
+        preset,
+        gl.is_some_and(|g| g.0),
+    );
+    for (e, mut cam, has) in &mut cams {
+        if cam.is_active != active {
+            cam.is_active = active;
+        }
+        if has != Some(&msaa) {
+            commands.entity(e).insert(msaa);
+        }
+    }
+}
+
 /// The page's app: Bevy on the page's canvas with the workshop's drawing
 /// (the room, the riders' and bikes' models and materials, the menu, the
 /// fonts) and [`WorkshopAppPlugin`] – none of the world's renderers.
-pub fn app(options: PageOptions, start: AccountStart) -> App {
+pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
     let mut app = App::new();
+    let device = ocw_ui::browser::page::device_info();
+    let memory = phone_memory(&device);
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
                 primary_window: Some(Window {
                     title: TITLE.into(),
                     canvas: Some(format!("#{CANVAS_ID}")),
+                    // The page's size from the first frame (4Q, the
+                    // phone's memory): Bevy's default 1280 × 720 at an
+                    // iPhone's pixel ratio made 3840 × 2160 targets with
+                    // 4× MSAA, ~600 MB of GPU memory for the first frames.
+                    resolution: ocw_ui::browser::page::initial_resolution(),
                     fit_canvas_to_parent: true,
                     prevent_default_event_handling: true,
                     ..default()
                 }),
+                ..default()
+            })
+            .set(bevy::log::LogPlugin {
+                filter: log_filter(),
                 ..default()
             })
             // Everything the app loads is embedded: no `.meta` requests.
@@ -354,7 +531,17 @@ pub fn app(options: PageOptions, start: AccountStart) -> App {
     ))
     // The menu's camera while the scene is closed (the scene has its own).
     .add_systems(Startup, |mut commands: Commands| {
-        commands.spawn(Camera2d);
+        commands.spawn((Camera2d, MenuCamera));
+    })
+    .add_systems(PostUpdate, menu_camera)
+    // The preset on the renderer (the sun's map within the cap).
+    .add_plugins(ocw_render::quality::QualityPlugin)
+    .insert_resource(ocw_render::quality::ShadowMapCap(memory.shadow_map_cap))
+    .insert_resource(QualityContext {
+        api: gpu_api(),
+        device,
+        xr: None,
+        xr_level: None,
     })
     .add_systems(Startup, || {
         info!("{TITLE} {} starting", env!("CARGO_PKG_VERSION"))
@@ -363,7 +550,20 @@ pub fn app(options: PageOptions, start: AccountStart) -> App {
     .add_plugins(WorkshopAppPlugin {
         open: options.open,
         storage: PageStorage::local(),
+        back,
     });
+    if let Some(size) = memory.point_shadow_px {
+        app.insert_resource(bevy::light::PointLightShadowMap { size });
+    }
+    if memory.phone {
+        app.add_systems(Startup, move || {
+            info!(
+                "phone memory: shadow map at most {}², point shadow cube {}²",
+                memory.shadow_map_cap.unwrap_or_default(),
+                memory.point_shadow_px.unwrap_or_default()
+            )
+        });
+    }
     app
 }
 
@@ -382,7 +582,13 @@ pub fn start() {
     let signin = page_signin(&config);
     let (query, account_start) = ocw_ui::browser::account::start_page(&query, signin.as_deref());
     let (options, warnings) = parse_query(&query);
-    let mut app = app(options, account_start);
+    let page_origin = web_sys::window()
+        .and_then(|w| w.location().origin().ok())
+        .unwrap_or_default();
+    let back = resolve_return(&options, &page_origin, account_start.issuer.as_deref());
+    let mut warnings = warnings;
+    warnings.extend(back.refused.clone());
+    let mut app = app(options, back, account_start);
     for w in warnings {
         warn!("page options: {w}");
     }
@@ -401,6 +607,54 @@ pub fn page_console_line(line: &str) {
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = state)]
 pub fn page_state() -> String {
     state_json()
+}
+
+/// `window.ocw.wasmMemory()`: the wasm memory in bytes (it never shrinks;
+/// the phone budget's test, `scripts/diag-workshop-memory.py`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = wasmMemory)]
+pub fn page_wasm_memory() -> f64 {
+    use wasm_bindgen::JsCast;
+    wasm_bindgen::memory()
+        .dyn_into::<js_sys::WebAssembly::Memory>()
+        .ok()
+        .and_then(|m| m.buffer().dyn_into::<js_sys::ArrayBuffer>().ok())
+        .map_or(0.0, |b| f64::from(b.byte_length()))
+}
+
+/// `window.ocw.gpuAllocated()`: the GPU memory the renderer allocated
+/// (the vendored `bevy_render`'s count, as the browser app's) as JSON:
+/// `{"textures":…,"texture_bytes":…,"buffers":…,"buffer_bytes":…,
+/// "total":…,"peak":…}` (bytes).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = gpuAllocated)]
+pub fn page_gpu_allocated() -> String {
+    gpu_allocated_json(&bevy::render::render_resource::gpu_allocated())
+}
+
+/// [`page_gpu_allocated`]'s JSON.
+pub fn gpu_allocated_json(a: &bevy::render::render_resource::GpuAllocated) -> String {
+    serde_json::json!({
+        "textures": a.textures,
+        "texture_bytes": a.texture_bytes,
+        "buffers": a.buffers,
+        "buffer_bytes": a.buffer_bytes,
+        "total": a.total_bytes(),
+        "peak": a.peak_bytes,
+    })
+    .to_string()
+}
+
+/// `window.ocw.gpuTextures()`: the biggest live textures (JSON list of
+/// "12.0 MB 1170×1266 Rgba8UnormSrgb MSAA×4", biggest first).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = gpuTextures)]
+pub fn page_gpu_textures() -> String {
+    let lines: Vec<String> = bevy::render::render_resource::gpu_allocated::largest_textures(12)
+        .into_iter()
+        .map(|(b, what)| format!("{:.1} MB {what}", b as f64 / 1048576.0))
+        .collect();
+    serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into())
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ pub mod join;
 pub mod model;
 pub mod pages;
 // World → Where to ride (spec 4.7.5 E6).
+pub mod offline_area;
 pub mod places;
 // World → Regions (spec 4.7.4 R-2).
 pub mod regions;

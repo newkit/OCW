@@ -11379,3 +11379,62 @@ args = ["--route", "hills", "--bots", "0", "--window", "1600x900"]
 riders = "active = \"Hana Rider\"\n[[rider]]\nname = \"Hana Rider\"\nweight_kg = 61.0\nheight_cm = 169.0\n"
 at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.4=character --body b --age 30s --hair bun --hair-colour #3B2A20 --skin 6 --glasses 1", "1.5=character --face oval", "1.55=character --face-slider 1", "1.58=character --lips red", "1.59=character --eyeliner black", "1.6=kit.design --pattern plain --jersey #E53935", "1.7=workshop.mirror off", "2=workshop open", "2.6=workshop.dress face face-shape"]
 shot = 22
+
+# --- 4.7.5 E6 part 2: one world in the menu ----------------------------------
+# Where to ride lists places, not worlds; Download for offline draws an area
+# of 8 km blocks on the globe (O1 (b), O2 (a), O4 (a)).
+
+[[scene]]
+name = "one-world-where-to-ride"
+description = "World -> Where to ride (spec 4.7.5 E6 part 2): its first page - the places (search, featured, recent, near)"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Mira Kettle\"\n[[rider]]\nname = \"Mira Kettle\"\nweight_kg = 58.0\nheight_cm = 164.0\nbike = \"gravel\"\njersey_color = \"#00897B\"\nhelmet_color = \"#FFB300\"\nkit = \"band\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body a --hair bun --hair-colour #4E342E --skin 3", "12=menu worlds"]
+shot = 45
+
+
+[[scene]]
+name = "one-world-featured"
+description = "World -> Where to ride -> Featured places (spec 4.7.5 E6 part 2): the place's name, its region only as a hint"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Ines Col\"\n[[rider]]\nname = \"Ines Col\"\nweight_kg = 62.0\nheight_cm = 171.0\nbike = \"road\"\nframe_color = \"#6A1B9A\"\njersey_color = \"#FDD835\"\nhelmet_color = \"#6A1B9A\"\nkit = \"hoops\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body a --hair long --hair-colour #F9A825 --skin 2", "12=menu worlds", "20=menu places-featured"]
+shot = 45
+
+[[scene]]
+name = "one-world-about"
+description = "World -> Where to ride -> About this place (spec 4.7.5 E6 part 2): no Region, no World details"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Ben Sprint\"\n[[rider]]\nname = \"Ben Sprint\"\nweight_kg = 76.0\nheight_cm = 180.0\nbike = \"tt\"\nframe_color = \"#0D47A1\"\njersey_color = \"#FF7043\"\nhelmet_color = \"#0D47A1\"\nkit = \"plain\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body b --hair short --hair-colour #8D6E63 --skin 4 --glasses 1", "12=menu worlds", "20=menu place-info"]
+shot = 45
+
+[[scene]]
+name = "one-world-offline-area"
+description = "Where to ride -> Download for offline (spec 4.7.5 O1 (b)): a rectangle around Baden-Baden snapped to 8 km blocks on the globe, its count and size"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Lia Berg\"\n[[rider]]\nname = \"Lia Berg\"\nweight_kg = 55.0\nheight_cm = 160.0\nbike = \"mtb\"\nframe_color = \"#2E7D32\"\njersey_color = \"#E91E63\"\nhelmet_color = \"#2E7D32\"\nkit = \"band\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body a --hair short --hair-colour #3E2723 --skin 6", "12=menu worlds", "18=menu offline-area", "22=area rect 48.70 8.12 48.82 8.30"]
+shot = 45
+
+[[scene]]
+name = "one-world-offline-area-large"
+description = "Where to ride -> Download for offline (spec 4.7.5 O1 (b)): a large rectangle over the Black Forest north, more than 2 GB - Download says large and the text warns; a block tapped on at its edge"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Kai Ridge\"\n[[rider]]\nname = \"Kai Ridge\"\nweight_kg = 90.0\nheight_cm = 186.0\nbike = \"road\"\nframe_color = \"#FF6F00\"\njersey_color = \"#37474F\"\nhelmet_color = \"#FF6F00\"\nkit = \"plain\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body b --hair long --hair-colour #BDBDBD --skin 3", "12=menu worlds", "18=menu offline-area", "22=area rect 48.45 7.85 48.95 8.55", "24=area toggle 48.60 8.62"]
+shot = 45
+
+[[scene]]
+name = "one-world-about-2"
+description = "World -> Where to ride -> About this place, its second page (spec 4.7.5 E6 part 2): no Region, no World details"
+world = "blackforest"
+args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"]
+riders = "active = \"Noa Climb\"\n[[rider]]\nname = \"Noa Climb\"\nweight_kg = 67.0\nheight_cm = 174.0\nbike = \"gravel\"\nframe_color = \"#795548\"\njersey_color = \"#26C6DA\"\nhelmet_color = \"#795548\"\nkit = \"sash\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body a --hair bun --hair-colour #6D4C41 --skin 5", "12=menu worlds", "20=menu place-info", "26=menu down", "27=menu down", "28=menu down", "29=menu down", "30=menu select"]
+shot = 45

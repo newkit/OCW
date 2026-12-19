@@ -893,6 +893,7 @@ mod tests {
             deck: &|_| false,
             style: &st,
             dead_ends: &[],
+            clip: None,
         };
         corner_mesh(&mut m, &cs[0], &strips, &ctx);
         let road = 10.0 + crate::ROAD_SURFACE_LIFT_M;

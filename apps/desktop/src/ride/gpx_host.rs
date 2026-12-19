@@ -13,7 +13,10 @@
 //! - The result is the preview (`ocw_client::gpx_host`, the page
 //!   [`Page::HostGpx`]): the route on a small map, the off-road parts in
 //!   amber, the report; `host.gpx name NAME` (`rename` opens the console
-//!   with it), `host.gpx trim on|off` (imports again), `host.gpx cancel`.
+//!   with it), `host.gpx trim on|off` (imports again), `host.gpx gap
+//!   ride-on|end|part N` (a GPX that leaves the built world and comes
+//!   back: the host's answer, spec 4.7.5 Q5 (c); imports again),
+//!   `host.gpx cancel`.
 //! - `host.gpx host` saves the route into the user's routes
 //!   (`NAME.ocw-graph-route` with `NAME.source.gpx`, G6 – listed under Navi
 //!   → Routes and rematched on a new version) and chooses it in the host
@@ -32,7 +35,7 @@ use clap::{Arg, ArgAction, Command, value_parser};
 use ocw_client::gpx_host::{GpxHostState, GpxPreview};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_ui::gpx_host::GpxHostMenu;
-use ocw_world::gpx_import::ImportOptions;
+use ocw_world::gpx_import::{GapChoice, ImportOptions};
 use ocw_worldstore::stream::grid::gpx::GridGpxImport;
 
 use super::host::HostPlanState;
@@ -93,7 +96,7 @@ pub fn build(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("host.gpx")
-            .about("Host a ride from a GPX file (Ride -> Host a ride -> route -> Import GPX): pick, import FILE, name NAME, rename, trim on|off, host, cancel, status")
+            .about("Host a ride from a GPX file (Ride -> Host a ride -> route -> Import GPX): pick, import FILE, name NAME, rename, trim on|off, gap ride-on|end|part N, host, cancel, status")
             .subcommand(Command::new("pick").about("Choose the GPX file in the system's file dialog"))
             .subcommand(
                 Command::new("import")
@@ -106,6 +109,11 @@ pub fn build(app: &mut App) {
                             .long("no-trim")
                             .action(ArgAction::SetTrue)
                             .help("Keep the ends near home"),
+                    )
+                    .arg(
+                        Arg::new("gap")
+                            .long("gap")
+                            .help("After a gap in the built world: ride-on (default), end, or part N (spec 4.7.5 Q5)"),
                     )
                     .arg(
                         Arg::new("into")
@@ -125,6 +133,11 @@ pub fn build(app: &mut App) {
                     .about("Trim the ends near home (on) or keep them (off): imports again")
                     .arg(Arg::new("on").required(true).value_parser(["on", "off"])),
             )
+            .subcommand(
+                Command::new("gap")
+                    .about("A GPX that leaves the built world and comes back: ride on over the built roads (ride-on), end the route at the gap (end) or ride one part only (part N); imports again")
+                    .arg(Arg::new("how").num_args(1..=2).required(true)),
+            )
             .subcommand(Command::new("host").about("Save the imported route and choose it for the hosted ride"))
             .subcommand(Command::new("cancel").about("Stop the import, forget the preview"))
             .subcommand(Command::new("status").about("The import's state")),
@@ -133,10 +146,16 @@ pub fn build(app: &mut App) {
             Some(("import", s)) => {
                 let file = s.get_one::<PathBuf>("file").expect("required").clone();
                 let rule = super::import_rule(world);
+                let gap = match s.get_one::<String>("gap") {
+                    Some(g) => GapChoice::parse(g)
+                        .ok_or_else(|| format!("--gap {g:?}: ride-on, end or part N"))?,
+                    None => GapChoice::RideOn,
+                };
                 let opts = ImportOptions {
                     name: s.get_one::<String>("name").cloned(),
                     rule,
                     trim_near_home: !s.get_flag("no-trim"),
+                    gap,
                 };
                 start_import(
                     world,
@@ -166,6 +185,13 @@ pub fn build(app: &mut App) {
             Some(("trim", s)) => {
                 let on = s.get_one::<String>("on").is_some_and(|v| v == "on");
                 trim(world, on)
+            }
+            Some(("gap", s)) => {
+                let how: Vec<String> = s
+                    .get_many::<String>("how")
+                    .map(|v| v.cloned().collect())
+                    .unwrap_or_default();
+                gap(world, &how.join(" "))
             }
             Some(("host", _)) => host(world),
             Some(("cancel", _)) => {
@@ -422,6 +448,49 @@ fn trim(world: &mut World, on: bool) -> Result<String, String> {
     ))
 }
 
+/// `host.gpx gap ride-on|end|part N|next|prev`: the host's answer for a
+/// GPX that leaves the built world and comes back (spec 4.7.5 Q5 (c)); the
+/// same GPX imported again with it.
+fn gap(world: &mut World, how: &str) -> Result<String, String> {
+    let ready = world
+        .get_resource::<GpxReady>()
+        .ok_or("nothing imported yet (host.gpx pick)")?;
+    let parts = ready
+        .import
+        .import
+        .cut
+        .as_ref()
+        .map_or(0, |c| c.parts.len());
+    if parts < 2 {
+        return Err("this GPX does not leave the built world and come back".into());
+    }
+    let now = ready.request.opts.gap;
+    let choice = match how {
+        "next" => now.step(parts, true),
+        "prev" => now.step(parts, false),
+        w => GapChoice::parse(w)
+            .ok_or_else(|| format!("{w:?}: ride-on, end, part N, next or prev"))?,
+    };
+    if let GapChoice::Part(k) = choice
+        && k >= parts
+    {
+        return Err(format!("this GPX has {parts} parts in the built world"));
+    }
+    if choice == now {
+        return Ok(format!("after a gap: {} already", choice.label(parts)));
+    }
+    let ready = world.remove_resource::<GpxReady>().expect("checked");
+    let mut request = ready.request;
+    request.opts.gap = choice;
+    request.specs = vec![ready.spec];
+    request.opts.name = Some(ready.import.import.name.clone());
+    spawn(world, request)?;
+    Ok(format!(
+        "after a gap: {}; importing again",
+        choice.label(parts)
+    ))
+}
+
 /// `host.gpx cancel`.
 fn cancel(world: &mut World) {
     world.remove_resource::<GpxJob>();
@@ -594,6 +663,7 @@ pub fn save_shared_route(
             version,
             fingerprint,
             trim_near_home: !text.lines().any(|l| l == "# gpx-trim no"),
+            gap: ocw_world::gpx_import::gap_of(&text),
         };
         text = origin.put_into(&text);
         with_gpx = true;

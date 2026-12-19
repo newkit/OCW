@@ -1065,6 +1065,8 @@ pub fn load_grid(g: &GridSpec, opts: &LoadOptions) -> Result<LoadedWorld, LoadEr
         }
         if !base.carries_tile_details() {
             let (_, one) = ocw_world::grid::files::read_tile(&bytes).map_err(|e| err(&path, e))?;
+            ocw_world::grid::files::same_grid(&one, base.head.samples)
+                .map_err(|e| err(&path, e))?;
             tiles.extend(one.tiles.into_values());
             continue;
         }

@@ -6909,6 +6909,7 @@ dependencies = [
  "bevy",
  "clap",
  "dirs",
+ "js-sys",
  "ocw-account-api",
  "ocw-assets",
  "ocw-audio",

@@ -4,8 +4,14 @@
 //! places (the E4 name index, `ocw_world::grid::names`, plus the area
 //! index's names), today's regions as **featured places**, the **recent
 //! places** (setting `world.recent_places`), the places **near me** and
-//! *About this place*; the server's streamed worlds and the globe's pick
-//! follow ([`super::streamed`]).
+//! *About this place*, after a globe pick's rows ([`super::streamed`]),
+//! and last *Download for offline* ([`super::offline_area`]).
+//!
+//! **One world** (4.7.5 *Only one world*, stage E6 part 2): the page
+//! lists no worlds – not the server's, not this computer's packages, no
+//! test routes (O2: developers open them with `--world` / `--route`); a
+//! place's row names the place only (a featured place its region as a
+//! hint), never the world it lies in.
 //!
 //! A place's row rides from there: `place.go "NAME" LAT LON` (asked
 //! first: *Change the ride?*) – the app locates the point in the listed
@@ -333,7 +339,8 @@ pub struct PlacesInfo {
 }
 
 /// *About this place* (W4): where the rider is, what it is called, the
-/// area path, local time and the world's version.
+/// area path, local time and the map's version (no region: one world,
+/// 4.7.5 E6 part 2).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AboutPlace {
     pub position: Option<(f64, f64)>,
@@ -343,39 +350,45 @@ pub struct AboutPlace {
     pub area_path: Option<String>,
     /// "14:05 CET (Europe/Berlin)".
     pub local_time: Option<String>,
-    /// The region (its listed world's title) and its version.
-    pub region: Option<String>,
+    /// The map's version there.
     pub version: Option<String>,
     /// The tiles' data and their licences.
     pub sources: Vec<String>,
 }
 
-/// A place's row: rides from there when it lies in a listed world,
-/// else dimmed with why.
+/// Why a place cannot be ridden from: not built, or the built map's list
+/// not here yet.
+pub const NOT_BUILT: &str = "not built yet";
+pub const NOT_LOADED: &str = "map not loaded";
+
+/// A place's row: rides from there when it lies in what is built, else
+/// dimmed with why. The value is `value` only (what the place is, its
+/// distance, a featured place's region) – never the world it lies in
+/// (4.7.5 *Only one world*).
 pub fn place_row(info: &PlacesInfo, p: &Place, value: Option<String>) -> Row {
     let pick = StartPick::at(&info.worlds, info.listed, p.lat, p.lon);
-    let (where_, confirm) = match &pick.place {
-        PickPlace::Built { title, .. } => (short_label(title, 24), Some(Activate::Ask(go_line(p)))),
-        PickPlace::NotBuilt => ("not built yet".into(), Some(Activate::Disabled)),
-        PickPlace::Unknown => ("world list not loaded".into(), Some(Activate::Disabled)),
+    let (why, confirm) = match &pick.place {
+        PickPlace::Built { .. } => (None, Some(Activate::Ask(go_line(p)))),
+        PickPlace::NotBuilt => (Some(NOT_BUILT), Some(Activate::Disabled)),
+        PickPlace::Unknown => (Some(NOT_LOADED), Some(Activate::Disabled)),
     };
-    let value = match value {
-        Some(v) if pick.rideable() => format!("{v}, {where_}"),
-        Some(v) => format!("{v} - {where_}"),
-        None => where_,
+    let value = match (value, why) {
+        (Some(v), None) => Some(v),
+        (Some(v), Some(w)) => Some(format!("{v} - {w}")),
+        (None, w) => w.map(str::to_owned),
     };
     Row {
         label: short_label(&p.name, 28),
-        value: Some(short_label(&value, 32)),
+        value: value.map(|v| short_label(&v, 32)),
         left: None,
         right: None,
         confirm,
     }
 }
 
-/// The first rows of *Where to ride* (after a globe pick's): the search
-/// (and its results), the featured, recent and near pages and *About
-/// this place* – with *Download worlds* one page of the ten-foot rule.
+/// The rows of *Where to ride* (after a globe pick's): the search (and
+/// its results), the featured, recent and near pages, *About this place*
+/// and *Download for offline* (4.7.5 O1) – no worlds (O2).
 pub fn where_rows(info: &PlacesInfo) -> Vec<Row> {
     let mut out = vec![Row {
         label: SEARCH.into(),
@@ -431,18 +444,20 @@ pub fn where_rows(info: &PlacesInfo) -> Vec<Row> {
         }),
         Page::PlaceInfo,
     ));
+    out.push(open_row(
+        super::offline_area::ENTRY,
+        Some("an area on the globe".into()),
+        Page::OfflineArea,
+    ));
     out
 }
 
-/// *Featured places*: today's regions, one place each.
+/// *Featured places*: today's regions, one place each – the place's
+/// name, its region as a hint.
 pub fn featured_rows(info: &PlacesInfo) -> Vec<Row> {
     featured()
         .iter()
-        .map(|p| {
-            // Built: the world it is in; else its region and why not.
-            let built = StartPick::at(&info.worlds, info.listed, p.lat, p.lon).rideable();
-            place_row(info, p, (!built).then(|| p.detail.clone()))
-        })
+        .map(|p| place_row(info, p, Some(p.detail.clone())))
         .collect()
 }
 
@@ -519,10 +534,6 @@ pub fn about_rows(a: &AboutPlace) -> Vec<Row> {
         ),
         info_row("Local time", a.local_time.clone().or_else(dash)),
         info_row(
-            "Region",
-            a.region.as_ref().map(|r| short_label(r, 34)).or_else(dash),
-        ),
-        info_row(
             "Earth version",
             a.version.as_ref().map(|v| short_label(v, 30)).or_else(dash),
         ),
@@ -535,7 +546,7 @@ pub fn about_rows(a: &AboutPlace) -> Vec<Row> {
 
 /// The page's note for *Where to ride*.
 pub fn note() -> &'static str {
-    "A ride starts at a place: search one, take a featured or recent place, or pick a point on the globe. A place outside what is built is shown dimmed."
+    "A ride starts at a place: search one, take a featured or recent place, or pick a point on the globe (Tab/Y). A place outside what is built is shown dimmed."
 }
 
 #[cfg(test)]
@@ -676,7 +687,17 @@ mod tests {
         assert_eq!(r[0].label, SEARCH);
         assert_eq!(r[0].confirm, Some(Activate::Command(TYPE_COMMAND.into())));
         let labels: Vec<&str> = r.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(labels, [SEARCH, FEATURED, RECENT, NEAR_ME, ABOUT]);
+        assert_eq!(
+            labels,
+            [
+                SEARCH,
+                FEATURED,
+                RECENT,
+                NEAR_ME,
+                ABOUT,
+                super::super::offline_area::ENTRY
+            ]
+        );
         assert_eq!(r[1].value.as_deref(), Some("4"));
         let f = featured_rows(&info);
         let bb = f.iter().find(|r| r.label == "Baden-Baden").unwrap();
@@ -684,7 +705,8 @@ mod tests {
             matches!(&bb.confirm, Some(Activate::Ask(l)) if l.starts_with("place.go \"Baden-Baden\" 48.76060 8.23980")),
             "{bb:?}"
         );
-        assert_eq!(bb.value.as_deref(), Some("Black Forest (north, ..."));
+        // The place's name, its region only as a hint (no world title).
+        assert_eq!(bb.value.as_deref(), Some("Black Forest north"));
         let teide = f.iter().find(|r| r.label == "Teide").unwrap();
         assert_eq!(teide.confirm, Some(Activate::Disabled));
         assert_eq!(teide.value.as_deref(), Some("Tenerife - not built yet"));
@@ -693,10 +715,7 @@ mod tests {
         info.results = search(&files(), None, "muster");
         let r = where_rows(&info);
         assert_eq!(r[1].label, "Musterstadt");
-        assert_eq!(
-            r[1].value.as_deref(),
-            Some("town, Black Forest (north, ...")
-        );
+        assert_eq!(r[1].value.as_deref(), Some("town"));
         assert!(matches!(r[1].confirm, Some(Activate::Ask(_))));
         info.results.clear();
         info.loading = true;
@@ -738,7 +757,6 @@ mod tests {
             place: Some(("Musterstadt".into(), 0.1)),
             area_path: Some("Germany › Baden-Württemberg".into()),
             local_time: Some("14:05 CET (Europe/Berlin)".into()),
-            region: Some("Black Forest (north, Karlsruhe)".into()),
             version: Some("2026.12.18".into()),
             sources: vec!["© OpenStreetMap contributors (ODbL)".into()],
         };
@@ -751,7 +769,6 @@ mod tests {
                 "Area",
                 "Position",
                 "Local time",
-                "Region",
                 "Earth version",
                 "Data"
             ]
@@ -761,7 +778,7 @@ mod tests {
         assert!(
             about_rows(&AboutPlace::default())
                 .iter()
-                .take(6)
+                .take(5)
                 .all(|r| r.value.as_deref() == Some("-"))
         );
     }

@@ -343,6 +343,7 @@ fn a_renamed_import_renames_its_route_text_and_a_shared_copy_drops_the_kept_gpx(
         version: "2026.12.15".into(),
         fingerprint: 0xabc,
         trim_near_home: true,
+        gap: GapChoice::RideOn,
     };
     let file = origin.put_into(&imp.route_text);
     let shared = shared_route_text(&file);
@@ -372,6 +373,7 @@ fn a_route_is_matched_again_when_its_world_has_a_new_version() {
         version: "2026.12.14".into(),
         fingerprint: n.fingerprint(),
         trim_near_home: true,
+        gap: GapChoice::RideOn,
     };
     let text = origin.put_into(&imp.route_text);
     assert!(
@@ -552,4 +554,149 @@ fn a_track_built_only_in_its_middle_is_reported_in_one_line() {
                 .to_string()
         ]
     );
+}
+
+/// Spec 4.7.5 Q5 (c): the host is asked what a track that leaves the
+/// built world and comes back rides – ride on over the built roads, end
+/// the route at the gap, or one of its parts only; the report says what
+/// was chosen, the route file keeps the answer for a rematch.
+#[test]
+fn the_hosts_answer_for_a_gap_decides_what_is_ridden() {
+    let n = net(false);
+    let p = proj();
+    let inside = move |lat: f64, lon: f64| {
+        let x = p.project(lat, lon)[0];
+        !(1200.0..1800.0).contains(&x)
+    };
+    let prep = prepare(
+        &gpx(&[[0.0, 0.0], [3000.0, 0.0]]),
+        &ImportOptions::default(),
+    )
+    .unwrap();
+    let with = |gap: GapChoice| {
+        let opts = ImportOptions {
+            trim_near_home: false,
+            gap,
+            ..ImportOptions::default()
+        };
+        import_on_network(&prep, &view(&n, &inside), &opts).unwrap()
+    };
+    let ends = |imp: &GpxImport| {
+        let x = |q: (f64, f64)| p.project(q.0, q.1)[0];
+        (
+            x(*imp.preview.first().unwrap()),
+            x(*imp.preview.last().unwrap()),
+        )
+    };
+    // (a) Ride on: the whole road; the two parts are offered.
+    let on = with(GapChoice::RideOn);
+    let cut = on.cut.clone().unwrap();
+    assert_eq!(cut.parts.len(), 2);
+    assert_eq!(cut.parts[0].span(), "0 – 1.2 km");
+    assert_eq!(cut.parts[1].span(), "1.8 – 3.0 km");
+    assert!((on.length_m() - 3000.0).abs() < 30.0, "{}", on.length_m());
+    // (b) End at the gap: up to where the track leaves.
+    let end = with(GapChoice::EndAtGap);
+    let (a, b) = ends(&end);
+    assert!(a < 20.0 && (1150.0..1220.0).contains(&b), "{a} – {b}");
+    let cut = end.cut.clone().unwrap();
+    assert_eq!(cut.choice, GapChoice::EndAtGap);
+    assert!(!cut.gaps[0].bridged);
+    let s = end.summary();
+    assert!(
+        s.contains("as chosen, the route ends there and the last 1.8 km are cut"),
+        "{s}"
+    );
+    assert_eq!(cut.outside().len(), 1, "the rest dashed");
+    // (c) One part: the second, from where the track comes back.
+    let second = with(GapChoice::Part(1));
+    let (a, b) = ends(&second);
+    assert!((1780.0..1850.0).contains(&a) && b > 2970.0, "{a} – {b}");
+    assert!(
+        (second.length_m() - 1200.0).abs() < 40.0,
+        "{}",
+        second.length_m()
+    );
+    let cut = second.cut.clone().unwrap();
+    assert!(cut.gaps.is_empty());
+    let s = second.summary();
+    assert!(
+        s.contains("part 2 of 2 in the built world chosen: from 1.8 km near")
+            && s.contains("the first 1.8 km are not ridden"),
+        "{s}"
+    );
+    assert_eq!(cut.outside().len(), 1, "the first part and the gap dashed");
+    // The first part; a number past the last rides the last.
+    let (_, b) = ends(&with(GapChoice::Part(0)));
+    assert!((1150.0..1220.0).contains(&b), "{b}");
+    let (a, _) = ends(&with(GapChoice::Part(7)));
+    assert!(a > 1780.0, "{a}");
+    // Without a gap the answer changes nothing.
+    let whole = import_on_network(
+        &prep,
+        &view(&n, &everywhere),
+        &ImportOptions {
+            trim_near_home: false,
+            gap: GapChoice::EndAtGap,
+            ..ImportOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(whole.cut.is_none());
+    assert!((whole.length_m() - 3000.0).abs() < 30.0);
+    // The answer in the route file and back (a rematch keeps it).
+    let origin = RouteOrigin {
+        gpx_file: "Ada_s_evening_loop.source.gpx".into(),
+        world: "grid/32n/made-up-valley".into(),
+        version: "2026.12.14".into(),
+        fingerprint: n.fingerprint(),
+        trim_near_home: false,
+        gap: GapChoice::Part(1),
+    };
+    let text = origin.put_into(&second.route_text);
+    assert!(text.contains("\n# gpx-gap part 2\n"), "{text}");
+    assert_eq!(RouteOrigin::read(&text), Some(origin.clone()));
+    assert_eq!(gap_of(&shared_route_text(&text)), GapChoice::Part(1));
+    let (again, imp) = rematch(
+        &prep.kept_gpx,
+        &origin,
+        OffRoadRule::default(),
+        &view(&n, &inside),
+        "2026.12.20",
+    )
+    .unwrap();
+    assert_eq!(imp.gap, GapChoice::Part(1));
+    assert!((imp.length_m() - 1200.0).abs() < 40.0);
+    assert!(again.contains("\n# gpx-gap part 2\n"));
+    // Ride on is the default and is not written.
+    let plain = RouteOrigin {
+        gap: GapChoice::RideOn,
+        ..origin
+    };
+    assert!(!plain.put_into(&on.route_text).contains("gpx-gap"));
+}
+
+/// The answers' words, steps and labels (the row and the console lines).
+#[test]
+fn gap_choices_step_through_ride_on_end_and_the_parts() {
+    assert!(GapChoice::all(1).is_empty(), "no gap, no question");
+    assert_eq!(
+        GapChoice::all(2),
+        [
+            GapChoice::RideOn,
+            GapChoice::EndAtGap,
+            GapChoice::Part(0),
+            GapChoice::Part(1)
+        ]
+    );
+    for c in GapChoice::all(3) {
+        assert_eq!(GapChoice::parse(&c.word()), Some(c));
+    }
+    assert_eq!(GapChoice::parse("part0"), None);
+    assert_eq!(GapChoice::parse("3"), Some(GapChoice::Part(2)));
+    assert_eq!(GapChoice::RideOn.step(2, true), GapChoice::EndAtGap);
+    assert_eq!(GapChoice::RideOn.step(2, false), GapChoice::Part(1));
+    assert_eq!(GapChoice::Part(1).step(2, true), GapChoice::RideOn);
+    assert_eq!(GapChoice::Part(1).label(3), "part 2 of 3");
+    assert_eq!(GapChoice::EndAtGap.label(3), "end at the gap");
 }
