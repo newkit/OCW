@@ -4,7 +4,10 @@
 //! the version `latest` names and that version's signed root whenever a
 //! room opens, and opens the room on it; every room keeps the version it
 //! opened on. A version whose root fails the signature check is ignored
-//! (logged once) and the last good version is used.
+//! (logged once) and the last good version is used. A version whose
+//! root lacks the asked zone (a far-view-only version of a piece-by-piece
+//! build, spec 10.68) counts as broken too: at the start the newest
+//! version that has the zone is chosen, later one without it is ignored.
 //!
 //! Reads the server's own files (the files site's grid folder on the
 //! server's disk); native only.
@@ -99,7 +102,22 @@ impl LatestGrid {
         now_unix_s: i64,
     ) -> Result<Resolved, String> {
         let spec = spec.unwrap_or(&self.spec).to_owned();
-        match self.read(trust, now_unix_s) {
+        let zone = zone_of(&spec);
+        let first = self.good.is_none();
+        let mut read = self.read(trust, now_unix_s, zone);
+        if first
+            && let Err((what, e)) = &read
+            && let Some(k) = self.newest_with_zone(trust, now_unix_s, zone)
+        {
+            tracing::warn!(
+                version = %what.0,
+                error = %e,
+                falls_back_to = %k.version,
+                "the version named by grid/latest is unusable: the newest good version with the zone is used"
+            );
+            read = Ok(k);
+        }
+        match read {
             Ok(known) => {
                 if self.good.as_ref() != Some(&known) {
                     tracing::info!(
@@ -124,8 +142,10 @@ impl LatestGrid {
         }
         let known = self.good.clone().ok_or_else(|| {
             format!(
-                "{}: no version with a root signed by a trusted key",
-                self.latest.display()
+                "{}: no version with a root signed by a trusted key{}",
+                self.latest.display(),
+                zone.map(|z| format!(" and with the zone {z}"))
+                    .unwrap_or_default()
             )
         })?;
         let spec = version_spec(&spec, &known.version)
@@ -142,6 +162,7 @@ impl LatestGrid {
         &self,
         trust: &TrustStore,
         now_unix_s: i64,
+        zone: Option<&str>,
     ) -> Result<KnownVersion, ((String, Sha256Hash), String)> {
         let unread = |v: &str, e: String| ((v.to_owned(), ocw_world::manifest::Hex([0; 32])), e);
         let text = std::fs::read_to_string(&self.latest)
@@ -153,13 +174,6 @@ impl LatestGrid {
             .map_err(|e| unread(&version, format!("{}: {e}", path.display())))?;
         let sha = ocw_world::manifest::sha256(&bytes);
         let refused = |e: String| ((version.clone(), sha), e);
-        // Already checked: the same root as the last good version.
-        if let Some(g) = &self.good
-            && g.version == version
-            && g.root_sha256 == sha
-        {
-            return Ok(g.clone());
-        }
         let opened = root::open_root(&bytes, trust, now_unix_s, UnsignedPolicy::Refuse)
             .map_err(|e| refused(format!("{}: {e}", path.display())))?;
         if opened.root.version != version {
@@ -169,11 +183,77 @@ impl LatestGrid {
                 opened.root.version
             )));
         }
+        if let Some(z) = zone
+            && !opened
+                .root
+                .zones
+                .iter()
+                .any(|r| r.zone.eq_ignore_ascii_case(z))
+        {
+            return Err(refused(format!(
+                "{}: the grid has no zone {z} (it has {})",
+                path.display(),
+                opened
+                    .root
+                    .zones
+                    .iter()
+                    .map(|r| r.zone.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
         Ok(KnownVersion {
             version,
             root_sha256: opened.sha256,
         })
     }
+
+    /// The newest version folder beside `latest` whose root passes the
+    /// check and has the zone (by the time its root was signed).
+    fn newest_with_zone(
+        &self,
+        trust: &TrustStore,
+        now_unix_s: i64,
+        zone: Option<&str>,
+    ) -> Option<KnownVersion> {
+        let dir = self.latest.parent()?;
+        let mut best: Option<(i64, KnownVersion)> = None;
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            let version = e.file_name().to_string_lossy().into_owned();
+            let Ok(bytes) = std::fs::read(e.path().join(root::ROOT_FILE)) else {
+                continue;
+            };
+            let Ok(o) = root::open_root(&bytes, trust, now_unix_s, UnsignedPolicy::Refuse) else {
+                continue;
+            };
+            let has =
+                zone.is_none_or(|z| o.root.zones.iter().any(|r| r.zone.eq_ignore_ascii_case(z)));
+            if o.root.version != version || !has {
+                continue;
+            }
+            let key = (o.root.created_unix_s, version.clone());
+            if best
+                .as_ref()
+                .is_none_or(|(t, b)| key > (*t, b.version.clone()))
+            {
+                best = Some((
+                    o.root.created_unix_s,
+                    KnownVersion {
+                        version,
+                        root_sha256: o.sha256,
+                    },
+                ));
+            }
+        }
+        best.map(|(_, k)| k)
+    }
+}
+
+/// The `#ZONE` of a world spec.
+fn zone_of(spec: &str) -> Option<&str> {
+    spec.rsplit_once('#')
+        .map(|(_, z)| z)
+        .filter(|z| !z.is_empty())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -223,9 +303,70 @@ mod tests {
         (r, SigningKeyPair::new(s, cert).unwrap())
     }
 
-    /// A root of version `v` (no zones) in `grid/<v>/`, `latest` moved to it.
+    fn zone_32n() -> ocw_world::grid::root::RootZone {
+        ocw_world::grid::root::RootZone {
+            zone: "32N".into(),
+            easting0: 0.0,
+            northing0: 0.0,
+            name: "Fictional".into(),
+            origin: (48.0, 8.0),
+            tile_size_m: 1000.0,
+            samples: 1,
+            blocks: Vec::new(),
+            routes: Vec::new(),
+        }
+    }
+
+    /// A far-view-only root of version `v` (no zones), `latest` moved to it.
+    fn publish_far(grid: &Path, v: &str, key: &SigningKeyPair) {
+        let built = root::build(None, None, v, now() + 5).unwrap();
+        std::fs::create_dir_all(grid.join(v)).unwrap();
+        std::fs::write(
+            grid.join(v).join(root::ROOT_FILE),
+            root::to_signed_json(&built.root, key),
+        )
+        .unwrap();
+        std::fs::write(grid.join(root::LATEST_FILE), format!("{v}\n")).unwrap();
+    }
+
+    /// Spec 10.71: a newest version without the ride's zone counts as
+    /// broken: the start picks the newest one with it, a live update to a
+    /// zone-less one is ignored, and no version with the zone is an error.
+    #[test]
+    fn a_version_without_the_zone_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grid = tmp.path().join("grid");
+        let (rk, k) = key(31);
+        let trust = TrustStore::new([rk.public()]);
+        publish(&grid, "good", &k, false);
+        publish_far(&grid, "far-only", &k);
+        let spec = format!("{}/latest#32N", grid.display());
+        // Start with the zone-less version named: the good one is chosen.
+        let mut f = LatestGrid::of(&spec).unwrap();
+        let a = f.resolve(None, &trust, now()).unwrap();
+        assert_eq!(a.known.version, "good");
+        assert_eq!(a.spec, format!("{}/good/root.json#32N", grid.display()));
+        // Live: a newer good one is taken, a later zone-less one ignored.
+        publish(&grid, "good2", &k, false);
+        assert_eq!(
+            f.resolve(None, &trust, now()).unwrap().known.version,
+            "good2"
+        );
+        publish_far(&grid, "far-only-2", &k);
+        assert_eq!(
+            f.resolve(None, &trust, now()).unwrap().known.version,
+            "good2"
+        );
+        // Another zone: nothing has it.
+        let mut g = LatestGrid::of(&format!("{}/latest#33N", grid.display())).unwrap();
+        let e = g.resolve(None, &trust, now()).unwrap_err();
+        assert!(e.contains("zone 33N"), "{e}");
+    }
+
+    /// A root of version `v` (zone 32N) in `grid/<v>/`, `latest` moved to it.
     fn publish(grid: &Path, v: &str, key: &SigningKeyPair, tamper: bool) {
-        let built = root::build(None, None, v, now()).unwrap();
+        let mut built = root::build(None, None, v, now()).unwrap();
+        built.root.zones.push(zone_32n());
         let mut json = root::to_signed_json(&built.root, key);
         if tamper {
             json = json.replacen(
@@ -270,9 +411,20 @@ mod tests {
         let hex = |k: &KnownVersion| k.root_sha256.to_string();
         assert!(f.opened("v1", &hex(&a.known)) && f.opened("v2", &hex(&b.known)));
         assert!(!f.opened("v1", &hex(&b.known)) && !f.opened("v3", &hex(&b.known)));
-        // A follower that never saw a good version has none to give.
+        // A follower started while `latest` names a bad version falls back
+        // to the newest good one (v2 and v1 were signed at the same time;
+        // the later name wins).
         let mut fresh = LatestGrid::of(&spec).unwrap();
-        assert!(fresh.resolve(None, &trust, now()).is_err());
+        assert_eq!(
+            fresh.resolve(None, &trust, now()).unwrap().known.version,
+            "v2"
+        );
+        // No good version at all: nothing to give.
+        let empty = tmp.path().join("empty").join("grid");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join("latest"), "v9\n").unwrap();
+        let mut none = LatestGrid::of(&format!("{}/latest", empty.display())).unwrap();
+        assert!(none.resolve(None, &trust, now()).is_err());
         // Not a latest: a fixed version, a URL.
         assert!(LatestGrid::of(&format!("{}/v1/root.json", grid.display())).is_none());
         assert!(LatestGrid::of("https://files.invalid/worlds/grid/latest").is_none());
