@@ -731,12 +731,6 @@ fn menu_input(world: &mut World) {
         world.resource_mut::<MenuPointer>().0.clear();
         return;
     }
-    // A field just ended with Enter / Esc / Tab: that key, seen held a
-    // frame late (`key.tap`, the page's text bar), must not act again.
-    if crate::text_entry::take_swallow(world) {
-        world.resource_mut::<MenuState>().repeat.reset();
-        return;
-    }
     // A binding row waits for its new key or button (spec §3.2.1 M9):
     // this frame's input is that, not the menu's.
     if crate::bindings::capture(world) {
@@ -758,6 +752,12 @@ fn menu_input(world: &mut World) {
         let mut q = world.query::<&Gamepad>();
         controls::pressed(keys.as_ref(), q.iter(world), swap)
     };
+    // A text field just ended with Enter / Esc / Tab: that key, seen held
+    // a frame late (`key.tap`, the page's text bar), must not act again
+    // (taps still count).
+    if crate::text_entry::take_swallow(world) {
+        pressed = Default::default();
+    }
     let console_open = world.resource::<ConsoleState>().is_open();
     let open = world.resource::<MenuState>().menu.is_open();
     // God mode (spec §14 Phase 13A, both apps): Esc first frees the
