@@ -1,6 +1,6 @@
 //! A secret typed into a menu row: the ANT+ network key on Devices → ANT+
 //! (spec 3.4.1, 14 Phase 17 Q1 (b)). While typing, this frame's keys are
-//! the field's (as for Ride → Join's fields: [`crate::join::edit_field`]);
+//! the field's (as for Ride → Join's fields: [`crate::text_entry`]);
 //! the row shows the field masked – one `*` per character, the cursor and
 //! the count of hex digits – never the key. Enter or Esc ends; the app
 //! reads how ([`KeyEntry::take_end`]) and saves or drops the text.
@@ -9,7 +9,7 @@ use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use ocw_client::menu::join::TextField;
 
-use crate::join::{FieldEnd, ctrl_held, edit_field, pads_pressed};
+use crate::join::FieldEnd;
 
 /// The field and whether it is being typed into.
 #[derive(Resource, Default)]
@@ -85,18 +85,19 @@ pub fn capture(world: &mut World) -> bool {
     if !world.get_resource::<KeyEntry>().is_some_and(|k| k.typing) {
         return false;
     }
-    let pads = pads_pressed(world);
-    let ctrl = ctrl_held(world);
-    let mut entry = world.resource_mut::<KeyEntry>();
-    let (paste, end) = edit_field(&mut entry.field, &typed, &pads, ctrl);
-    if paste {
-        entry.paste = true;
+    let mut frame = crate::text_entry::frame(world, typed);
+    {
+        let mut entry = world.resource_mut::<KeyEntry>();
+        let (paste, end) = frame.edit(&mut entry.field);
+        if paste {
+            entry.paste = true;
+        }
+        if let Some(e) = end {
+            entry.typing = false;
+            entry.end = Some(e);
+        }
     }
-    if let Some(e) = end {
-        entry.typing = false;
-        entry.end = Some(e);
-    }
-    true
+    crate::text_entry::finish(world, frame)
 }
 
 #[cfg(test)]

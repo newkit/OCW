@@ -9,13 +9,13 @@
 //!   `localStorage`).
 //! - [`capture`]: while a field is being typed into, this frame's keys
 //!   are the field's (typed text, ← / →, Home / End, Backspace / Delete,
-//!   Ctrl+V / ⌘V, Enter / Esc end); a gamepad turns the character wheel
-//!   (↑ / ↓), moves (← / →), deletes (B / X) and ends (A / Start).
+//!   Ctrl+V / ⌘V, Enter / Esc end; a tap elsewhere, ↑ / ↓ and the pad's
+//!   B leave it; a pad opens the letter grid: [`crate::text_entry`]).
 //! - Console: `join [LINK|N] [--cert HEX]` (alone: the recent list),
 //!   `leave`, `ride.join` / `ride.leave` (the same), and the page's
 //!   `join.edit link|fingerprint`, `join.paste`, `join.go`, `join.cancel`.
 
-use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::join::{JoinFailure, RecentJoins};
@@ -304,21 +304,21 @@ pub fn capture(world: &mut World) -> bool {
     let Some(field) = world.get_resource::<JoinUi>().and_then(|u| u.info.typing) else {
         return false;
     };
-    let pads = pads_pressed(world);
-    let ctrl = ctrl_held(world);
+    let mut frame = crate::text_entry::frame(world, typed);
     let paste = {
         let mut ui = world.resource_mut::<JoinUi>();
         let f = field_mut(&mut ui.info, field);
-        let (paste, ended) = edit_field(f, &typed, &pads, ctrl);
+        let (paste, ended) = frame.edit(f);
         if ended.is_some() {
             ui.info.typing = None;
         }
         paste
     };
+    let taken = crate::text_entry::finish(world, frame);
     if paste && let Err(e) = paste_into(world, field) {
         world.resource_mut::<ConsoleState>().print(e);
     }
-    true
+    taken
 }
 
 /// How typing into a field ended.
@@ -328,57 +328,6 @@ pub enum FieldEnd {
     Enter,
     /// Esc: cancelled.
     Escape,
-}
-
-/// This frame's keys and pad buttons into a text field (shared by the
-/// Join page's fields and the ANT+ network key, spec 14 Phase 17): typed
-/// text, ← / →, Home / End, Backspace / Delete; a gamepad turns the
-/// character wheel (↑ / ↓), moves (← / →), deletes (B / X) and ends (A /
-/// Start). Returns whether a paste was asked for (Ctrl+V / ⌘V) and how
-/// the typing ended, if it did.
-pub fn edit_field(
-    f: &mut ocw_client::menu::join::TextField,
-    typed: &[KeyboardInput],
-    pads: &[GamepadButton],
-    ctrl: bool,
-) -> (bool, Option<FieldEnd>) {
-    let mut paste = false;
-    let mut end = None;
-    for e in typed.iter().filter(|e| e.state.is_pressed()) {
-        match &e.logical_key {
-            Key::Enter => end = Some(FieldEnd::Enter),
-            Key::Escape => end = Some(FieldEnd::Escape),
-            Key::Backspace => f.backspace(),
-            Key::Delete => f.delete(),
-            Key::ArrowLeft => f.left(),
-            Key::ArrowRight => f.right(),
-            Key::Home => f.home(),
-            Key::End => f.end(),
-            Key::Paste => paste = true,
-            Key::Character(c) if ctrl && c.eq_ignore_ascii_case("v") => paste = true,
-            Key::Character(_) if ctrl => {}
-            Key::Space => f.insert(" "),
-            _ => {
-                if let Some(t) = &e.text
-                    && !ctrl
-                {
-                    f.insert(t);
-                }
-            }
-        }
-    }
-    for b in pads {
-        match b {
-            GamepadButton::DPadUp => f.wheel(1),
-            GamepadButton::DPadDown => f.wheel(-1),
-            GamepadButton::DPadLeft => f.left(),
-            GamepadButton::DPadRight => f.right(),
-            GamepadButton::East | GamepadButton::West => f.backspace(),
-            GamepadButton::South | GamepadButton::Start => end = Some(FieldEnd::Enter),
-            _ => {}
-        }
-    }
-    (paste, end)
 }
 
 /// Whether Ctrl (⌘) is held.
@@ -406,6 +355,7 @@ pub fn pads_pressed(world: &mut World) -> Vec<GamepadButton> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::input::keyboard::Key;
     use ocw_render::console::ConsoleCorePlugin;
     use std::sync::{Arc, Mutex};
 

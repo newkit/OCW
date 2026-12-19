@@ -692,22 +692,14 @@ fn touch_steer(world: &mut World) {
     *world.resource_mut::<RideTouch>() = touch;
 }
 
-/// A text field of the menu is being typed into (Ride → Join's fields,
-/// the ANT+ network key): on a touch device the browser's page shows a
-/// text bar that raises the on-screen keyboard and sends its keys here.
+/// A text field of the menu is being typed into (any of them: the place
+/// search, Ride → Join's fields, the GPX name, the ANT+ network key, the
+/// sign-in code; [`crate::text_entry`]): on a touch device the browser's
+/// page shows a text bar that raises the on-screen keyboard and sends its
+/// keys here. (The place search was missing here, so a phone never got
+/// its keyboard on *Where to ride*.)
 pub fn typing(world: &World) -> bool {
-    world
-        .get_resource::<crate::join::JoinUi>()
-        .is_some_and(|u| u.info.typing.is_some())
-        || world
-            .get_resource::<crate::key_entry::KeyEntry>()
-            .is_some_and(|k| k.typing)
-        || world
-            .get_resource::<crate::code_entry::CodeEntry>()
-            .is_some_and(|k| k.typing)
-        || world
-            .get_resource::<crate::gpx_preview::GpxPreviewMenu>()
-            .is_some_and(crate::gpx_preview::GpxPreviewMenu::typing)
+    crate::text_entry::typing(world)
 }
 
 /// The tip is shown once per device: the first touch steer ends it.
@@ -741,6 +733,25 @@ pub fn state_json(world: &World) -> String {
         // A text field of the menu is typed into (the page offers its
         // on-screen keyboard bar on a touch device).
         ("typing", typing(world).to_string()),
+        // The field's label and kind (the text bar's placeholder and the
+        // phone keyboard's layout), and whether the letter grid shows
+        // instead (then no bar).
+        (
+            "typing_label",
+            crate::text_entry::active(world).map_or("null".into(), |a| format!("{:?}", a.label)),
+        ),
+        (
+            "typing_kind",
+            crate::text_entry::active(world)
+                .map_or("null".into(), |a| format!("\"{}\"", a.kind.as_str())),
+        ),
+        (
+            "letter_grid",
+            world
+                .get_resource::<crate::text_entry::TextEntry>()
+                .is_some_and(|e| e.grid.is_some())
+                .to_string(),
+        ),
         (
             "line_m",
             c.and_then(|c| c.line_target())
