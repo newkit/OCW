@@ -227,10 +227,14 @@ fn place_globe(
     view: Option<ResMut<GlobeView>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut ours: Local<bool>,
+    text: Option<Res<crate::text_entry::TextEntry>>,
 ) {
     let Some(mut view) = view else { return };
+    // The letter grid over the place search takes the whole panel: no
+    // globe meanwhile (spec 3.2.1 *Text fields*).
+    let grid = text.is_some_and(|t| t.grid.is_some());
     let page = match menu.menu.page() {
-        Some(MenuPage::Sub(p)) if menu.menu.is_open() && with_globe(p) => Some(p),
+        Some(MenuPage::Sub(p)) if menu.menu.is_open() && with_globe(p) && !grid => Some(p),
         _ => None,
     };
     let Some(page) = page else {
