@@ -10,6 +10,8 @@ spec §3.1.1).
 | `machines.toml` | **no** | Your machines (copy of the template, filled in) |
 | `ssh/` | **no** | Private keys and `known_hosts` for these machines |
 
+**Voice build (LiveKit, clang >= 21; `scripts/find-clang.sh` finds it, `make deps` installs it):** Debian: apt.llvm.org clang (`make deps-llvm-debian`); Fedora: `clang clang-devel lld`; macOS: working Command Line Tools (`make deps-macos` tests `#include <algorithm>`; if broken: `sudo rm -rf /Library/Developer/CommandLineTools` then `xcode-select --install`); Windows: LLVM (`winget install --id LLVM.LLVM -e`, `LIBCLANG_PATH` = its `bin`).
+
 Everything in `config/` except this README and `*.example.*` files is ignored by
 git (see `.gitignore`), so the real configuration and keys cannot be committed by
 accident. Check with:
