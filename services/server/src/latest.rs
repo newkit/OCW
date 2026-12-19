@@ -184,12 +184,22 @@ impl LatestGrid {
             )));
         }
         if let Some(z) = zone
-            && !opened.root.zones.iter().any(|r| r.zone.eq_ignore_ascii_case(z))
+            && !opened
+                .root
+                .zones
+                .iter()
+                .any(|r| r.zone.eq_ignore_ascii_case(z))
         {
             return Err(refused(format!(
                 "{}: the grid has no zone {z} (it has {})",
                 path.display(),
-                opened.root.zones.iter().map(|r| r.zone.as_str()).collect::<Vec<_>>().join(", ")
+                opened
+                    .root
+                    .zones
+                    .iter()
+                    .map(|r| r.zone.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         }
         Ok(KnownVersion {
@@ -216,15 +226,22 @@ impl LatestGrid {
             let Ok(o) = root::open_root(&bytes, trust, now_unix_s, UnsignedPolicy::Refuse) else {
                 continue;
             };
-            let has = zone.is_none_or(|z| o.root.zones.iter().any(|r| r.zone.eq_ignore_ascii_case(z)));
+            let has =
+                zone.is_none_or(|z| o.root.zones.iter().any(|r| r.zone.eq_ignore_ascii_case(z)));
             if o.root.version != version || !has {
                 continue;
             }
             let key = (o.root.created_unix_s, version.clone());
-            if best.as_ref().is_none_or(|(t, b)| key > (*t, b.version.clone())) {
+            if best
+                .as_ref()
+                .is_none_or(|(t, b)| key > (*t, b.version.clone()))
+            {
                 best = Some((
                     o.root.created_unix_s,
-                    KnownVersion { version, root_sha256: o.sha256 },
+                    KnownVersion {
+                        version,
+                        root_sha256: o.sha256,
+                    },
                 ));
             }
         }
@@ -234,7 +251,9 @@ impl LatestGrid {
 
 /// The `#ZONE` of a world spec.
 fn zone_of(spec: &str) -> Option<&str> {
-    spec.rsplit_once('#').map(|(_, z)| z).filter(|z| !z.is_empty())
+    spec.rsplit_once('#')
+        .map(|(_, z)| z)
+        .filter(|z| !z.is_empty())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -329,9 +348,15 @@ mod tests {
         assert_eq!(a.spec, format!("{}/good/root.json#32N", grid.display()));
         // Live: a newer good one is taken, a later zone-less one ignored.
         publish(&grid, "good2", &k, false);
-        assert_eq!(f.resolve(None, &trust, now()).unwrap().known.version, "good2");
+        assert_eq!(
+            f.resolve(None, &trust, now()).unwrap().known.version,
+            "good2"
+        );
         publish_far(&grid, "far-only-2", &k);
-        assert_eq!(f.resolve(None, &trust, now()).unwrap().known.version, "good2");
+        assert_eq!(
+            f.resolve(None, &trust, now()).unwrap().known.version,
+            "good2"
+        );
         // Another zone: nothing has it.
         let mut g = LatestGrid::of(&format!("{}/latest#33N", grid.display())).unwrap();
         let e = g.resolve(None, &trust, now()).unwrap_err();
@@ -386,9 +411,20 @@ mod tests {
         let hex = |k: &KnownVersion| k.root_sha256.to_string();
         assert!(f.opened("v1", &hex(&a.known)) && f.opened("v2", &hex(&b.known)));
         assert!(!f.opened("v1", &hex(&b.known)) && !f.opened("v3", &hex(&b.known)));
-        // A follower that never saw a good version has none to give.
+        // A follower started while `latest` names a bad version falls back
+        // to the newest good one (v2 and v1 were signed at the same time;
+        // the later name wins).
         let mut fresh = LatestGrid::of(&spec).unwrap();
-        assert!(fresh.resolve(None, &trust, now()).is_err());
+        assert_eq!(
+            fresh.resolve(None, &trust, now()).unwrap().known.version,
+            "v2"
+        );
+        // No good version at all: nothing to give.
+        let empty = tmp.path().join("empty").join("grid");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join("latest"), "v9\n").unwrap();
+        let mut none = LatestGrid::of(&format!("{}/latest", empty.display())).unwrap();
+        assert!(none.resolve(None, &trust, now()).is_err());
         // Not a latest: a fixed version, a URL.
         assert!(LatestGrid::of(&format!("{}/v1/root.json", grid.display())).is_none());
         assert!(LatestGrid::of("https://files.invalid/worlds/grid/latest").is_none());
