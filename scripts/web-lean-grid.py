@@ -120,7 +120,8 @@ def local_server(a, tw, out):
         [a.server_bin, "--world", f"{grid}/root.json#{a.zone}", "--allow-unsigned",
          "--listen", f"127.0.0.1:{quic}", "--webtransport", f"127.0.0.1:{wt}",
          "--join-http", f"127.0.0.1:{join}", "--join-upstream", "none",
-         "--voice", "off", "--voice-public-host", "127.0.0.1", "--seconds", str(int(a.seconds) + 120)],
+         "--voice", "off", "--voice-public-host", "127.0.0.1", "--seconds", str(int(a.seconds) + 120)]
+        + (["--start", a.start] if getattr(a, "start", None) else []),
         stdout=slog, stderr=subprocess.STDOUT, env=dict(os.environ, OCW_AUDIO="off"))
     # Until its join info answers (the zone's graph blocks loaded).
     deadline = time.time() + 600
@@ -259,6 +260,8 @@ def main():
                    help="the time machine once the ride runs (console `time …`, e.g. noon)")
     p.add_argument("--server-bin", default="target/release/ocw-server")
     p.add_argument("--zone", default="32N")
+    p.add_argument("--start", default=None, metavar="X,Z",
+                   help="with --local-server: the free ride's start (the server's --start, package metres)")
     p.add_argument("--shots-at", default="", metavar="S,S,…",
                    help="screenshots of the loading screen at these seconds after the start, while it shows "
                         "(LABEL-load-Ss.jpg; 10G *One loading screen*)")

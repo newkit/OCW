@@ -219,13 +219,22 @@ impl Plugin for WebSessionPlugin {
         app.add_systems(PreUpdate, clock_catch_up.before(ocw_ui::net::CatchUpSet));
         app.add_systems(
             PreUpdate,
-            (arm_rejoin, frame)
+            (arm_rejoin, crate::heap::open, frame, || {
+                crate::heap::close("session: frame")
+            })
                 .chain()
                 .after(ocw_ui::net::CatchUpSet)
                 .run_if(riding),
         )
         .add_systems(Last, (flush, publish_stats).run_if(riding))
-        .add_systems(FixedUpdate, predict.run_if(resource_exists::<Session>))
+        .add_systems(
+            FixedUpdate,
+            (crate::heap::open, predict, || {
+                crate::heap::close("session: predict")
+            })
+                .chain()
+                .run_if(resource_exists::<Session>),
+        )
         .add_systems(
             Update,
             // Unicorn mode (spec §14 Phase 13B): the riding keys do
@@ -233,7 +242,9 @@ impl Plugin for WebSessionPlugin {
             (
                 keys.run_if(ride_input).run_if(ocw_ui::god::not_flying),
                 send_steer,
+                crate::heap::open,
                 update_view,
+                || crate::heap::close("session: view"),
             )
                 .chain()
                 .in_set(ViewUpdated)

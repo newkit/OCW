@@ -375,10 +375,9 @@ def main():
         pg.screenshot(path=path)
         shots.append(path)
         # The early log's new lines: the panel scrolled to the first
-        # pipeline compile (or the load before's title), at full height.
+        # pipeline compile (or the load before's title).
         scrolled = pg.evaluate("""() => { const p = document.getElementById('ocw-log');
             if (!p || p.hidden) return false;
-            p.classList.add('full');
             const body = p.querySelector('.body');
             const want = /--- the page load before|pipeline \\d+ (ok|waits)|frames=\\d+: the cameras/;
             const el = [...body.childNodes].find((n) => want.test(n.textContent || ''));

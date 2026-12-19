@@ -310,14 +310,42 @@ def main():
                    help="a console command to run once the ride runs (repeatable; e.g. 'time 13:00')")
     p.add_argument("--gpu-budget-mb", type=float, default=0.0,
                    help="the mesh buffers a world may hold on the GPU at the ride's end (MB; 0: no check)")
+    p.add_argument("--local-server", default=None, metavar="GRID_DIR",
+                   help="ride together on a game server of this checkout on the grid version GRID_DIR (its "
+                        "root.json, zone --zone), the page and the grid served over https:// on 127.0.0.1 as "
+                        "the test server's site serves them (scripts/web-lean-grid.py's local server)")
+    p.add_argument("--grid", default=None, metavar="GRID_DIR",
+                   help="a free ride alone on the grid version GRID_DIR (the page's own server; WebKit on "
+                        "Linux has no WebTransport, so --local-server cannot connect there): the grid served "
+                        "under worlds/grid/VERSION/, starting near --start")
+    p.add_argument("--server-bin", default="target/release/ocw-server")
+    p.add_argument("--zone", default="32N")
+    p.add_argument("--start", default=None, metavar="X,Z",
+                   help="with --local-server: the free ride's start (the server's --start, package metres)")
+    p.add_argument("--growth-mb", type=float, default=0.0,
+                   help="the wasm memory at the end may exceed the value 30 s after the ride's start by at "
+                        "most this much (MB; 0: no check) – a ride's memory is flat after its start")
+    p.add_argument("--guard-budget-mb", type=float, default=0.0,
+                   help="the memory guard's budget (MB; saver 400): what the guard counts (the live heap + "
+                        "the app's GPU memory) stays under it, and the log names every time it would not "
+                        "(0: no check)")
     p.add_argument("--python", default=None)
     a = p.parse_args()
     if not in_venv():
         py = a.python or os.path.join(VENV, "bin", "python")
+        # Started again by itself and still no Playwright (the venv's Python
+        # was upgraded under it: leela's 3.14 venv on 3.15, 2026-12-19 – the
+        # script started itself without end until the machine ran out of
+        # memory): stop instead.
+        if os.environ.get("OCW_PLAYWRIGHT_REEXEC"):
+            print(f"test-web-ios: the Playwright venv is broken ({py} cannot import playwright) – "
+                  "rebuild it with `make deps-webkit`", file=sys.stderr)
+            sys.exit(2)
         if not os.path.exists(py):
             print("test-web-ios: no Playwright here – run `make deps-webkit` first", file=sys.stderr)
             sys.exit(2)
-        sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]]))
+        env = dict(os.environ, OCW_PLAYWRIGHT_REEXEC="1")
+        sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]], env=env))
     from playwright.sync_api import sync_playwright
 
     ws = web_serve()
@@ -330,14 +358,49 @@ def main():
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     base = os.path.join(a.out, f"{label}-{stamp}")
     httpd = None
-    if a.site:
+    server = None
+    if a.local_server:
+        # The local game server and its https:// site (web-lean-grid.py).
+        import importlib.util
+        import types
+        spec = importlib.util.spec_from_file_location("web_lean_grid", os.path.join(HERE, "web-lean-grid.py"))
+        lean = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lean)
+        ns = types.SimpleNamespace(local_server=a.local_server, dir=a.dir, label=label,
+                                   seconds=a.minutes * 60 + 900, server_bin=a.server_bin, zone=a.zone,
+                                   query="", start=a.start)
+        root, httpd, server, _flags = lean.local_server(ns, types.SimpleNamespace(web_serve=web_serve), a.out)
+        root = root.split("?")[0]
+    elif a.grid:
+        import shutil
+        import tempfile
+        grid = os.path.abspath(os.path.expanduser(a.grid))
+        version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
+        site = tempfile.mkdtemp(prefix="ocw-ios-grid-")
+        site_dir = os.path.join(site, "web")
+        shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
+        os.makedirs(os.path.join(site_dir, "worlds", "grid"))
+        os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
+        grid_world = f"/worlds/grid/{version}/root.json%23{a.zone}"
+        httpd = ws.server(site_dir, stats={})
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        root = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    elif a.site:
         root = a.site.rstrip("/") + "/"
     else:
         httpd = ws.server(a.dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         root = f"http://127.0.0.1:{httpd.server_address[1]}/"
     opts = [f"power={a.power}", "touch=on", "bots=2", "safe-insets=" + ("0,59,21,59" if a.landscape else "59,0,34,0")]
-    if a.world:
+    if a.local_server:
+        opts = [f"power={a.power}", "touch=on", "name=Ada%20Rider", "together=1",
+                "safe-insets=" + ("0,59,21,59" if a.landscape else "59,0,34,0")]
+    elif a.grid:
+        opts = [f"world={grid_world}", "free=1", f"power={a.power}", "touch=on", "name=Ada%20Rider",
+                "safe-insets=" + ("0,59,21,59" if a.landscape else "59,0,34,0")]
+        if a.start:
+            opts.append(f"near={a.start}")
+    elif a.world:
         opts.insert(0, f"world={a.world}")
         if a.free:
             opts.append("free=1")
@@ -371,7 +434,7 @@ def main():
             w, h = (int(v) for v in a.viewport.lower().split("x"))
             dev["viewport"] = {"width": w, "height": h} if not a.landscape else {"width": h, "height": w}
             dev["screen"] = dict(dev["viewport"])
-        ctx = browser.new_context(**dev)
+        ctx = browser.new_context(**dev, ignore_https_errors=bool(a.local_server))
         ctx.add_init_script(FAKE_GPU)
         ctx.add_init_script(GL_TRACK)
         pg = ctx.new_page()
@@ -419,6 +482,16 @@ def main():
                  "rss_web_mb": round(rss["web"], 1), "rss_gpu_mb": round(rss["gpu"], 1),
                  "loads": st.get("loads"), "status": (st.get("status") or "")[:160],
                  "context": st.get("context")}
+            try:
+                s["distance_m"] = round(float(json.loads(pg.evaluate("window.ocw && window.ocw.netStats ? window.ocw.netStats() : '{}'") or "{}").get("distance_m") or 0))
+            except Exception:  # noqa: BLE001
+                s["distance_m"] = None
+            tiles = [x for x in lines if "world streaming:" in x]
+            m = re.search(r"world streaming: (\d+) of \d+ tiles resident \(([0-9.]+) MB", tiles[-1]) if tiles else None
+            s["tiles_resident"] = int(m.group(1)) if m else None
+            s["guard"] = h.get("guard")
+            s["net_by_stage"] = h.get("net_by_stage")
+            s["probes"] = h.get("probes")
             gl = st.get("gl") or {}
             glm = lambda k: round((gl.get(k) or 0) / 1048576, 1)  # noqa: E731
             s.update({"gl_mb": glm("total"), "gl_peak_mb": glm("peak"), "gl_textures_mb": glm("textures"),
@@ -435,7 +508,8 @@ def main():
             timeline.append(s)
             print(f"  {s['t']:7.1f} s {tag:10s} wasm {s['wasm_mb']:7.1f}  heap {s['heap_mb']:7.1f}  "
                   f"gpu {s['gpu_buffers_mb']:6.1f}+{s['gpu_textures_mb']:6.1f}  gl {s['gl_mb']:6.1f} (rt {s['gl_renderbuffers_mb']:.0f} tex {s['gl_textures_mb']:.0f} buf {s['gl_buffers_mb']:.0f})  phone {s['phone_mb']:7.1f}  rss web {s['rss_web_mb']:7.1f} "
-                  f"gpu {s['rss_gpu_mb']:6.1f}  frames {s['frames']}  loads {s['loads']}  {s['status'][:60]}",
+                  f"gpu {s['rss_gpu_mb']:6.1f}  frames {s['frames']}  loads {s['loads']}  {s.get('distance_m')} m  "
+                  f"tiles {s.get('tiles_resident')}  {s['status'][:60]}",
                   flush=True)
             return st
 
@@ -647,6 +721,14 @@ def main():
                     next_shot += 60
             st = sample("end")
             summary["heap_end"] = st.get("heap")
+            # Where the heap that stayed was taken: per frame stage (1:
+            # between frames – the page's tasks) and per probed step.
+            he = st.get("heap") or {}
+            if he.get("net_by_stage"):
+                print("  heap moved per stage since the start (MB): " + ", ".join(
+                    f"{i}: {v / 1048576:+.1f}" for i, v in enumerate(he["net_by_stage"])), flush=True)
+            for label, moved, calls in he.get("probes") or []:
+                print(f"  heap probe {label:<28} {moved / 1048576:+8.1f} MB in {calls} calls", flush=True)
             # The meshes on the GPU by kind (10G *The first tiles' GPU
             # memory*: terrain, roads, houses, plants, …).
             kinds = (st.get("heap") or {}).get("gpu_kinds") or []
@@ -698,6 +780,42 @@ def main():
                 check(f"the steady state (end of the ride) stays under the phone budget of {budget:g} MB",
                       steady["phone_mb"] <= budget,
                       f"{steady['phone_mb']} MB (wasm {steady['wasm_mb']}, GL {steady['gl_mb']} MB)")
+            # The ride's memory is flat after its start (the iPhone of
+            # 2026-12-18: 330 → 432 MB of wasm memory in 85 s of riding on
+            # the Black Forest north grid, the tab killed at ~100 s).
+            ride = [s for s in timeline if s["tag"] not in ("lost-hidden", "reloaded", "lost-again")]
+            after30 = [s for s in ride if s["t"] >= ready_t - t0 + 30]
+            if after30:
+                base30, last = after30[0], ride[-1]
+                summary["growth"] = {"wasm_30s_mb": base30["wasm_mb"], "wasm_end_mb": last["wasm_mb"],
+                                     "heap_30s_mb": base30["heap_mb"], "heap_end_mb": last["heap_mb"],
+                                     "distance_30s_m": base30.get("distance_m"), "distance_end_m": last.get("distance_m")}
+                n0, n1 = base30.get("net_by_stage"), last.get("net_by_stage")
+                if n0 and n1:
+                    summary["growth"]["heap_by_stage_mb"] = [round((b - c) / 1048576, 1) for b, c in zip(n1, n0)]
+                    print("  heap moved per stage while riding (MB): " + ", ".join(
+                        f"{i}: {v:+.1f}" for i, v in enumerate(summary["growth"]["heap_by_stage_mb"])), flush=True)
+            if a.growth_mb > 0:
+                g = summary.get("growth") or {}
+                check("the rider rode on after the first 30 s (else the memory checks say nothing)",
+                      g and (g.get("distance_end_m") or 0) - (g.get("distance_30s_m") or 0) > 200, g)
+                check(f"the wasm memory after {a.minutes:g} min exceeds the value 30 s into the ride by at most "
+                      f"{a.growth_mb:g} MB", g and g["wasm_end_mb"] - g["wasm_30s_mb"] <= a.growth_mb, g)
+                # The live heap too: what the tiles' derived data (details,
+                # obstacles, ground, plants, meshes kept on the CPU) holds,
+                # also over a fast ride with many tiles coming and going.
+                check(f"the live heap after {a.minutes:g} min exceeds the value 30 s into the ride by at most "
+                      f"{a.growth_mb:g} MB", g and g["heap_end_mb"] - g["heap_30s_mb"] <= a.growth_mb, g)
+                tiles = [s.get("tiles_resident") for s in after30 if s.get("tiles_resident") is not None]
+                summary["growth"]["tiles_resident_max"] = max(tiles) if tiles else None
+            if a.guard_budget_mb > 0:
+                over = [s for s in ride if s["heap_mb"] + s["app_gpu_mb"] > a.guard_budget_mb]
+                said = [x for x in lines if "memory guard:" in x]
+                check(f"the memory guard holds its budget of {a.guard_budget_mb:g} MB (live heap + GPU), "
+                      "and says so whenever it would not",
+                      not over or any("over its budget" in x or "no tiles ahead" in x for x in said),
+                      {"over": [(s["t"], s["heap_mb"], s["app_gpu_mb"]) for s in over][:10], "guard": said[-6:]})
+                summary["guard_lines"] = said
             summary["ok"] = all(c["ok"] for c in checks)
         except Exception as e:  # noqa: BLE001
             summary["error"] = repr(e)
@@ -709,6 +827,8 @@ def main():
                 pass
             if httpd:
                 httpd.shutdown()
+            if server:
+                server.kill()
     summary.update({"checks": checks, "timeline": timeline, "navigations": navigations, "crashes": crashes})
     with open(base + ".log", "w") as f:
         f.write("\n".join(lines) + "\n")
