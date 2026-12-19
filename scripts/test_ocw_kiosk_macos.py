@@ -9,6 +9,7 @@ import os
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -69,7 +70,7 @@ class KioskMacos(unittest.TestCase):
         self.assertEqual(p["LimitLoadToSessionType"], "Aqua")
         self.assertEqual(p["EnvironmentVariables"]["OCW_KIOSK_DIR"], self.dir)
         self.assertEqual(p["StandardErrorPath"], os.path.join(self.dir, "logs", "launchd.log"))
-        if shutil.which("plutil"):
+        if sys.platform == "darwin":
             f = os.path.join(self.tmp, "a.plist")
             with open(f, "w") as fh:
                 fh.write(text)

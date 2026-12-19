@@ -127,9 +127,9 @@ deploy() {
     return 1
   fi
   # The kiosk's own files first (the running kiosk restarts on `current`).
-  [ -f "$stage/ocw-kiosk-macos.sh" ] && put 755 "$stage/ocw-kiosk-macos.sh" ocw-kiosk-macos.sh
-  [ -f "$stage/kiosk-macos.env" ] && put 644 "$stage/kiosk-macos.env" kiosk.env
-  [ -f "$stage/ocw-desktop.args" ] && put 644 "$stage/ocw-desktop.args" ocw-desktop.args
+  [ -f "$stage/ocw-kiosk-macos.sh" ] && put "$stage/ocw-kiosk-macos.sh" ocw-kiosk-macos.sh 755
+  [ -f "$stage/kiosk-macos.env" ] && put "$stage/kiosk-macos.env" kiosk.env 644
+  [ -f "$stage/ocw-desktop.args" ] && put "$stage/ocw-desktop.args" ocw-desktop.args 644
   old=$(readlink "$dir/current" 2>/dev/null || true)
   [ -n "$old" ] && [ -d "$dir/$old" ] && swap_link "$old" "$dir/previous"
   swap_link "builds/$id" "$dir/current" || return 1
@@ -364,6 +364,7 @@ dry_run() {
   printf ' %q' "${CMD[@]}"; echo
   echo "arguments file ($dir/ocw-desktop.args):"
   grep -v '^#' "$dir/ocw-desktop.args" 2>/dev/null | sed 's/^/  /'
+  return 0
 }
 
 status() {
