@@ -676,7 +676,7 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
     def linux_group(i, parts):
         try:
             only = None
-            if (i > 0 or len(lin_groups) == 1) and voice and "marge" in cands and "marge" not in claims.taken.values():
+            if i > 0 and voice and "marge" in cands and "marge" not in claims.taken.values():
                 only = ["marge"]  # the voice clippy needs marge
             m = claims.take("part group %d" % (i + 1), only=only)
         finally:
@@ -690,6 +690,18 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
         first_done.wait()
         linux_group(i, parts)
 
+    def voice_group():
+        # one Linux group only (the Mac took lint and wasm) and it did not land on
+        # marge: the voice clippy runs as its own group on marge's merge slot
+        first_done.wait()
+        if "marge" in claims.taken.values():
+            return
+        m = claims.take("voice group", only=["marge"])
+        print("merge-check: %s takes voice (first free merge slot)" % m, flush=True)
+        run_machine(m, ["voice"], all_parts, True, logdir, tag, results)
+
+    if voice and len(lin_groups) == 1 and "marge" in cands:
+        threads.append(threading.Thread(target=voice_group))
     for i, parts in enumerate(lin_groups):
         threads.append(threading.Thread(target=linux_group if i == 0 else after_first, args=(i, parts)))
     if MAC in pl:
