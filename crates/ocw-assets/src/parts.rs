@@ -1367,6 +1367,30 @@ pub fn reprice(text: &str, sources: &Sources) -> (String, Vec<Change>) {
 
 #[cfg(test)]
 mod tests {
+    /// Every part of the catalogue has a proper name for its tile: not
+    /// empty, with letters, not its id, and no two parts of one slot with
+    /// the same name (the user, 2026-12-19: items without a name).
+    #[test]
+    fn every_part_has_its_own_name() {
+        let cat = Catalogue::parse(crate::shipped::PARTS).expect("parts.toml");
+        let mut seen = std::collections::BTreeSet::new();
+        for p in &cat.parts {
+            let n = p.name.trim();
+            assert!(n.chars().any(char::is_alphabetic), "{}: {n:?}", p.id);
+            assert!(n.len() >= 4 && n != p.id, "{}: {n:?}", p.id);
+            assert!(
+                n.contains(' ') || !n.contains(['.', '_']),
+                "{}: {n:?} looks like an id",
+                p.id
+            );
+            assert!(
+                seen.insert((p.slot, n.to_string())),
+                "{}: {n:?} twice",
+                p.id
+            );
+        }
+    }
+
     use super::*;
 
     fn shipped() -> (Catalogue, Sources) {

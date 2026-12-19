@@ -195,3 +195,119 @@ fn every_category_with_options_has_its_button() {
         assert!(!e.status.is_gap(), "{}", e.key());
     }
 }
+
+/// What is wrong with a tile's name, if anything: empty, no letter, a
+/// hex code or an id (no space, with dots, dashes or underscores).
+fn name_problem(name: &str) -> Option<String> {
+    let t = name.trim();
+    if t.is_empty() {
+        return Some("empty".into());
+    }
+    if !t.chars().any(char::is_alphabetic) {
+        return Some(format!("{t:?} has no letters"));
+    }
+    if t.contains('#') {
+        return Some(format!("{t:?} shows a colour code"));
+    }
+    if !t.contains(' ') && t.contains(['.', '_']) {
+        return Some(format!("{t:?} looks like an id"));
+    }
+    None
+}
+
+/// Every item of the workshop and the dressing room has a proper name
+/// (the user, 2026-12-19: "make sure all the items in the dressing room
+/// and workshop have a name"): the catalogue's parts and kit, every
+/// picker row of every slot on every bike (parts, paints, the kit, the
+/// free character choices) and every tile of the menu's editor – each
+/// non-empty, no id or colour code, and no two rows of one list with the
+/// same name.
+#[test]
+fn every_item_of_the_workshop_and_the_dressing_room_has_a_name() {
+    let cat = ocw_assets::shipped::catalogue();
+    let w = wallet();
+    let g = w.get("Ann").unwrap();
+    assert_eq!(
+        g.bikes.len(),
+        ProfileId::ALL.len(),
+        "a bike of every profile"
+    );
+    let check = |what: &str, names: Vec<String>| {
+        let mut seen = BTreeSet::new();
+        for n in &names {
+            if let Some(why) = name_problem(n) {
+                panic!("{what}: {why}");
+            }
+            assert!(seen.insert(n.clone()), "{what}: two tiles named {n:?}");
+        }
+    };
+    let balance = 1_000_000;
+    // The bike's pickers, on every profile's bikes.
+    {
+        for b in &g.bikes {
+            for slot in Slot::ALL {
+                let names = picker::rows(cat, g, b, slot)
+                    .iter()
+                    .map(|r| picker::row_text(cat, r, balance).0)
+                    .collect();
+                check(&format!("{:?} {slot:?}", b.profile()), names);
+            }
+        }
+        // The kit's pickers.
+        for slot in Slot::KIT {
+            let names = picker::kit_rows(cat, g, slot)
+                .iter()
+                .map(|r| picker::row_text(cat, r, balance).0)
+                .collect();
+            check(&format!("kit {slot:?}"), names);
+        }
+    }
+    // The dressing room's free choices and the menu editor's tiles.
+    for slot in MirrorSlot::ALL {
+        if let MirrorSlot::Char(c) = slot {
+            let names = picker::free_rows(c)
+                .iter()
+                .map(|r| picker::row_text(cat, r, balance).0)
+                .collect();
+            check(&format!("dressing room {c:?}"), names);
+        }
+    }
+    let rider = ocw_client::riders::Rider::default();
+    for a in Attr::ALL {
+        // The skin tones are numbered swatches (a longer label does not
+        // fit the page); every other tile has a name, and the large
+        // grids of renderings (the hair styles) name the focused one in
+        // the status line.
+        if a == Attr::Skin {
+            continue;
+        }
+        let names: Vec<String> = menu_ch::tiles(a, &rider)
+            .into_iter()
+            .map(|t| t.label)
+            .collect();
+        check(&format!("menu {a:?}"), names.clone());
+        let g = menu_ch::grid(a, &rider);
+        if !ocw_render::menu::grid_labels(&g) {
+            for (i, n) in names.iter().enumerate() {
+                assert_eq!(
+                    &menu_ch::status(a, &rider, i),
+                    n,
+                    "{a:?}: the status names it"
+                );
+            }
+        }
+    }
+}
+
+/// The paint rows' names are the colours' names, never a code.
+#[test]
+fn the_paint_tiles_are_named_colours() {
+    for c in ocw_core::bike::PALETTE {
+        let n = picker::colour_name(Some(c));
+        assert!(!n.contains('#'), "{n}");
+    }
+    assert_eq!(
+        picker::colour_name(Some(ocw_core::bike::PALETTE[0])),
+        "Hot pink"
+    );
+}

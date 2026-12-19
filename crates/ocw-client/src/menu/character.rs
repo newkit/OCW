@@ -575,9 +575,9 @@ pub fn tiles(attr: Attr, rider: &Rider) -> Vec<Tile> {
         Attr::Base => BaseBody::ALL
             .into_iter()
             .map(|b| {
-                // Pictures only, no words (4N Q7, 4S).
+                // Every tile has a name ("Body A" …).
                 tile(
-                    String::new(),
+                    b.name().to_string(),
                     None,
                     format!("--body {}", b.id()),
                     C { base: b, ..c },
@@ -614,7 +614,7 @@ pub fn tiles(attr: Attr, rider: &Rider) -> Vec<Tile> {
             .into_iter()
             .map(|a| {
                 tile(
-                    a.id().into(),
+                    format!("Age {}", a.id()),
                     None,
                     format!("--age {}", a.id()),
                     C { age: a, ..c },

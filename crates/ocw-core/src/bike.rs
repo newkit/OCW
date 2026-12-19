@@ -527,6 +527,29 @@ pub const PALETTE: [Rgb; 12] = [
     Rgb(0x1E1E22),
 ];
 
+/// The name of a workshop colour: the twelve palette colours, bare carbon
+/// and the livery (spec 14 Phase 4, 4B: every paint tile has a name).
+pub fn paint_name(c: Rgb) -> Option<&'static str> {
+    Some(match c {
+        BARE_CARBON => "Bare carbon",
+        NEWKIT_LIVERY => "\"newk it\" livery",
+        c => match PALETTE.iter().position(|p| *p == c)? {
+            0 => "Hot pink",
+            1 => "Signal red",
+            2 => "Amber orange",
+            3 => "Sunny yellow",
+            4 => "Meadow green",
+            5 => "Deep teal",
+            6 => "Sky blue",
+            7 => "Royal indigo",
+            8 => "Plum purple",
+            9 => "Pearl white",
+            10 => "Steel grey",
+            _ => "Night black",
+        },
+    })
+}
+
 /// The palette colour `dir` steps from `c` (a colour not in the palette
 /// steps from its start).
 pub fn palette_step(c: Rgb, dir: i32) -> Rgb {
@@ -565,6 +588,21 @@ mod tests {
         assert_ne!(e, RiderLook::anonymous());
         assert_eq!(e.design.validated(), e.design, "valid on the wire");
         assert_eq!(e, RiderLook::echo(), "always the same");
+    }
+
+    /// Every colour of the paint rows has its own name (spec 14 Phase 4).
+    #[test]
+    fn every_paint_colour_has_a_name() {
+        let mut names = std::collections::BTreeSet::new();
+        for c in PALETTE.into_iter().chain([BARE_CARBON, NEWKIT_LIVERY]) {
+            let n = paint_name(c).unwrap_or_else(|| panic!("{c} has no name"));
+            assert!(
+                n.chars().any(char::is_alphabetic) && !n.contains('#'),
+                "{n}"
+            );
+            assert!(names.insert(n), "{n} twice");
+        }
+        assert_eq!(paint_name(Rgb(0x010203)), None, "a custom colour");
     }
 
     #[test]
