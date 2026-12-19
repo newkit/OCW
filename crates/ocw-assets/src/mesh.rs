@@ -46,6 +46,25 @@ impl Ring {
         }
     }
 
+    /// The ring a `t` of the way from `self` to `to`, point for point
+    /// (the section of a loft between the two at that place).
+    pub fn lerp(&self, to: &Ring, t: f32) -> Ring {
+        Ring {
+            centre: self.centre.lerp(to.centre, t),
+            u: self.u.lerp(to.u, t),
+            v: self.v.lerp(to.v, t),
+        }
+    }
+
+    /// This ring scaled about its centre by `k` (same orientation).
+    pub fn scaled(&self, k: f32) -> Ring {
+        Ring {
+            u: self.u * k,
+            v: self.v * k,
+            ..*self
+        }
+    }
+
     /// An ellipse in the plane ⟂ `axis` with half-axes `a` along `side`
     /// (made ⟂ `axis`) and `b` across.
     pub fn ellipse(centre: Vec3, axis: Vec3, side: Vec3, a: f32, b: f32) -> Self {
@@ -225,27 +244,7 @@ impl Shape {
     /// A tube along a polyline with a radius per point (parallel-transported
     /// rings, no twist).
     pub fn sweep(&mut self, path: &[Vec3], radii: &[f32], sides: u32, caps: bool) {
-        assert!(path.len() >= 2 && path.len() == radii.len());
-        let tangent = |i: usize| {
-            let prev = path[i.saturating_sub(1)];
-            let next = path[(i + 1).min(path.len() - 1)];
-            (next - prev).normalize()
-        };
-        let mut t0 = tangent(0);
-        let mut u = t0.any_orthonormal_vector();
-        let mut rings = Vec::with_capacity(path.len());
-        for i in 0..path.len() {
-            let t = tangent(i);
-            // Parallel transport: turn u by the rotation from t0 to t.
-            u = Quat::from_rotation_arc(t0, t) * u;
-            u = (u - t * u.dot(t)).normalize();
-            t0 = t;
-            rings.push(Ring {
-                centre: path[i],
-                u: u * radii[i],
-                v: t.cross(u) * radii[i],
-            });
-        }
+        let rings = sweep_rings(path, radii);
         let cap = if caps { Cap::Flat } else { Cap::Open };
         self.loft(&rings, sides, false, cap, cap);
     }
@@ -590,6 +589,34 @@ impl Parts {
             model.nodes[node].primitives[first + k].targets = vec![d];
         }
     }
+}
+
+/// The rings of a [`Shape::sweep`] along `path` with a radius per point
+/// (parallel-transported, no twist): shapes that must fit over a sweep
+/// (the socks over the calf) take its rings, point for point.
+pub fn sweep_rings(path: &[Vec3], radii: &[f32]) -> Vec<Ring> {
+    assert!(path.len() >= 2 && path.len() == radii.len());
+    let tangent = |i: usize| {
+        let prev = path[i.saturating_sub(1)];
+        let next = path[(i + 1).min(path.len() - 1)];
+        (next - prev).normalize()
+    };
+    let mut t0 = tangent(0);
+    let mut u = t0.any_orthonormal_vector();
+    let mut rings = Vec::with_capacity(path.len());
+    for i in 0..path.len() {
+        let t = tangent(i);
+        // Parallel transport: turn u by the rotation from t0 to t.
+        u = Quat::from_rotation_arc(t0, t) * u;
+        u = (u - t * u.dot(t)).normalize();
+        t0 = t;
+        rings.push(Ring {
+            centre: path[i],
+            u: u * radii[i],
+            v: t.cross(u) * radii[i],
+        });
+    }
+    rings
 }
 
 #[cfg(test)]

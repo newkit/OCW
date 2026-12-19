@@ -11438,3 +11438,100 @@ args = ["--world", "{world}", "--no-neighbours", "--bots", "3", "--power", "240"
 riders = "active = \"Noa Climb\"\n[[rider]]\nname = \"Noa Climb\"\nweight_kg = 67.0\nheight_cm = 174.0\nbike = \"gravel\"\nframe_color = \"#795548\"\njersey_color = \"#26C6DA\"\nhelmet_color = \"#795548\"\nkit = \"sash\"\n"
 at = ["0.5=time pause", "0.5=time 2026-06-12 11:00", "0.6=character --body a --hair bun --hair-colour #6D4C41 --skin 5", "12=menu worlds", "20=menu place-info", "26=menu down", "27=menu down", "28=menu down", "29=menu down", "30=menu select"]
 shot = 45
+
+# --- Socks closed all round up to their top (bug 2026-12-19) -----------------
+# Close-ups of the calves and socks from behind and from the side, riding
+# (pedalling) and standing in the dressing room, for every sock length and
+# both base bodies: the socks are the outermost surface all the way up to
+# their top edge (the calf came through the back of their top before).
+
+[[scene]]
+name = "socks-ride-back-a-standard"
+description = "Socks closed all round (bug 2026-12-19): body A riding (pedalling at 250 W), the standard socks, the calves and socks close up from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.2=character --body a --hair 2 --hair-colour #4E342E --skin 3", "1.3=kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --shorts #0D1B2A --socks #F5F5F0", "2.5=camera.orbit 0 8 2.5", "2.5=camera.fov 14", "2.5=camera.aim 0 -4.4"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-left-a-standard"
+description = "Socks closed all round (bug 2026-12-19): body A riding (pedalling at 250 W), the standard socks, the calves and socks close up from the left"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.2=character --body a --hair 2 --hair-colour #4E342E --skin 3", "1.3=kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --shorts #0D1B2A --socks #F5F5F0", "2.5=camera.orbit 90 8 2.5", "2.5=camera.fov 18", "2.5=camera.aim 12 -12.5"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-right-a-standard"
+description = "Socks closed all round (bug 2026-12-19): body A riding (pedalling at 250 W), the standard socks, the calves and socks close up from the right"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.2=character --body a --hair 2 --hair-colour #4E342E --skin 3", "1.3=kit.design --pattern stripes --jersey #1565C0 --second #FFFFFF --shorts #0D1B2A --socks #F5F5F0", "2.5=camera.orbit -90 8 2.5", "2.5=camera.fov 18", "2.5=camera.aim -12 -12.5"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-back-a-tall"
+description = "Socks closed all round (bug 2026-12-19): body A riding (pedalling at 250 W), the tall socks, the calves and socks close up from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.tall.entry", "1.2=character --body a --shape fat --hair 3 --hair-colour #212121 --skin 6", "1.3=kit.design --pattern band --jersey #C62828 --second #212121 --shorts #212121 --socks #FFEB3B", "2.5=camera.orbit 0 8 2.5", "2.5=camera.fov 14", "2.5=camera.aim 0 -4.4"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-back-a-aero"
+description = "Socks closed all round (bug 2026-12-19): body A riding (pedalling at 250 W), the aero socks, the calves and socks close up from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.aero.upper", "1.2=character --body a --hair 5 --hair-colour #8D6E63 --skin 1", "1.3=kit.design --pattern chevrons --jersey #2E7D32 --second #A5D6A7 --shorts #1B5E20 --socks standard", "2.5=camera.orbit 0 8 2.5", "2.5=camera.fov 14", "2.5=camera.aim 0 -4.4"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-back-b-standard"
+description = "Socks closed all round (bug 2026-12-19): body B riding (pedalling at 250 W), the standard socks, the calves and socks close up from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.2=character --body b --hair bun --hair-colour #C49A6C --skin 2", "1.3=kit.design --pattern sash --jersey #6A1B9A --second #F8BBD0 --shorts #263238 --socks #80DEEA", "2.5=camera.orbit 0 8 2.5", "2.5=camera.fov 14", "2.5=camera.aim 0 -4.4"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-back-b-tall"
+description = "Socks closed all round (bug 2026-12-19): body B riding (pedalling at 250 W), the tall socks, the calves and socks close up from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.tall.entry", "1.2=character --body b --shape slim --hair 4 --hair-colour #B3482A --skin 5", "1.3=kit.design --pattern gradient --jersey #FF6F00 --second #FFD54F --shorts #37474F --socks #FFFFFF", "2.5=camera.orbit 0 8 2.5", "2.5=camera.fov 14", "2.5=camera.aim 0 -4.4"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-left-b-tall"
+description = "Socks closed all round (bug 2026-12-19): body B riding (pedalling at 250 W), the tall socks, the calves and socks close up from the left"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.tall.entry", "1.2=character --body b --shape slim --hair 4 --hair-colour #B3482A --skin 5", "1.3=kit.design --pattern gradient --jersey #FF6F00 --second #FFD54F --shorts #37474F --socks #FFFFFF", "2.5=camera.orbit 90 8 2.5", "2.5=camera.fov 18", "2.5=camera.aim 12 -12.5"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-right-b-tall"
+description = "Socks closed all round (bug 2026-12-19): body B riding (pedalling at 250 W), the tall socks, the calves and socks close up from the right"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.tall.entry", "1.2=character --body b --shape slim --hair 4 --hair-colour #B3482A --skin 5", "1.3=kit.design --pattern gradient --jersey #FF6F00 --second #FFD54F --shorts #37474F --socks #FFFFFF", "2.5=camera.orbit -90 8 2.5", "2.5=camera.fov 18", "2.5=camera.aim -12 -12.5"]
+shot = 16
+
+[[scene]]
+name = "socks-ride-back-b-aero"
+description = "Socks closed all round (bug 2026-12-19): body B riding (pedalling at 250 W), the aero socks, the calves and socks close up from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.aero.upper", "1.2=character --body b --hair long --hair-colour #212121 --skin 4", "1.3=kit.design --pattern plain --jersey #00897B --shorts #004D40 --socks standard", "2.5=camera.orbit 0 8 2.5", "2.5=camera.fov 14", "2.5=camera.aim 0 -4.4"]
+shot = 16
+
+[[scene]]
+name = "socks-dressing-back-a-tall"
+description = "Socks closed all round (bug 2026-12-19): body A standing in the dressing room, the tall socks, the legs seen from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.tall.entry", "1.2=character --body a --shape fat --hair 3 --hair-colour #212121 --skin 6", "1.3=kit.design --pattern band --jersey #C62828 --second #212121 --shorts #212121 --socks #FFEB3B", "2=workshop open", "2.6=workshop.dress feet socks", "7=workshop orbit 180"]
+shot = 26
+
+[[scene]]
+name = "socks-dressing-back-b-standard"
+description = "Socks closed all round (bug 2026-12-19): body B standing in the dressing room, the standard socks, the legs seen from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.2=character --body b --hair bun --hair-colour #C49A6C --skin 2", "1.3=kit.design --pattern sash --jersey #6A1B9A --second #F8BBD0 --shorts #263238 --socks #80DEEA", "2=workshop open", "2.6=workshop.dress feet socks", "7=workshop orbit 180"]
+shot = 26
+
+[[scene]]
+name = "socks-dressing-back-b-aero"
+description = "Socks closed all round (bug 2026-12-19): body B standing in the dressing room, the aero socks, the legs seen from behind"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.aero.upper", "1.2=character --body b --hair long --hair-colour #212121 --skin 4", "1.3=kit.design --pattern plain --jersey #00897B --shorts #004D40 --socks standard", "2=workshop open", "2.6=workshop.dress feet socks", "7=workshop orbit 180"]
+shot = 26
