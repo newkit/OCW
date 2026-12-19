@@ -22,6 +22,15 @@ both builds):
               device      requestDevice rejected,
               noframe     the canvas' configure throws (wgpu reports the
                           surface lost: no frame is ever drawn);
+              pipeline    the Quest 3 of 2026-12-19: after the ride shows,
+                          the next render pipeline fails as Dawn reports a
+                          driver failure – a GPUInternalError ("Create-
+                          GraphicsPipelines failed with VK_ERROR_UNKNOWN")
+                          and an invalid pipeline – with gpu=webgpu forced
+                          in the URL: no panic ("Unexpected error",
+                          "unreachable"), one "webgpu failed" line and one
+                          "WebGPU pipeline failed" line naming the pipeline,
+                          and the switch to WebGL 2 despite gpu=webgpu;
             each must reload the ride on WebGL 2 (gpu=webgl2&quality=low&
             webgpu-failed=1) with the note, remember the failure and draw.
             Then: the remembered failure takes WebGL 2 without ?gpu=;
@@ -42,6 +51,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -66,6 +76,11 @@ IOS_FIREFOX_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleW
                   "(KHTML, like Gecko) FxiOS/145.0 Mobile/15E148 Safari/605.1.15")
 IOS_EDGE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 "
                "(KHTML, like Gecko) Version/26.0 EdgiOS/142.0 Mobile/15E148 Safari/605.1.15")
+
+# The Meta Quest 3's own browser (the report of 2026-12-19: Oculus Browser,
+# Chrome 158, Adreno 740).
+QUEST_UA = ("Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) "
+            "OculusBrowser/41.0.0.0 SamsungBrowser/4.0 Chrome/158.0.0.0 VR Safari/537.36")
 
 # ocw-gpu.js's rules, run in the page; returns [{check, ok, detail}].
 LOGIC = r"""
@@ -95,6 +110,8 @@ LOGIC = r"""
     android: G.facts({userAgent: CHROME_UA.replace("X11; Linux x86_64", "Linux; Android 15; Pixel 9") + " Mobile",
                       vendor: "Google Inc.", platform: "Linux armv8l", maxTouchPoints: 5,
                       userAgentData: {mobile: true}}, win(true)),
+    quest: G.facts({userAgent: QUEST_UA, vendor: "Google Inc.", platform: "Linux armv8l", maxTouchPoints: 0,
+                    userAgentData: {mobile: false}}, win(false)),
   };
   // WebAssembly SIMD (Q10 (a)): this Chromium has it.
   check("simd: Chromium validates the SIMD test module; a refusing, missing or throwing WebAssembly → too old",
@@ -178,8 +195,45 @@ LOGIC = r"""
   check("fallback: a chosen WebGPU falls back once", G.mayFallBack(wgpu, href, true), "");
   check("fallback: never from WebGL 2", !G.mayFallBack({api: "webgl2", forced: false}, href, true)
         && !G.mayFallBack({api: "webgl2", forced: true}, href, true), "");
-  check("fallback: never from a forced WebGPU or without WebGL 2",
-        !G.mayFallBack({api: "webgpu", forced: true}, href, true) && !G.mayFallBack(wgpu, href, false), "");
+  check("fallback: a forced WebGPU (gpu=webgpu) falls back too, never without WebGL 2",
+        G.mayFallBack({api: "webgpu", forced: true}, href + "&gpu=webgpu", true) && !G.mayFallBack(wgpu, href, false), "");
+  const fu = new URL(G.fallbackUrl(href + "&gpu=webgpu", true));
+  check("fallback of a forced WebGPU: WebGL 2, marked forced, never again",
+        fu.searchParams.get("gpu") === "webgl2" && fu.searchParams.get(G.FORCED_PARAM) === "1"
+        && !G.mayFallBack({api: "webgpu", forced: true}, fu.toString(), true)
+        && !new URL(G.fallbackUrl(fu.toString(), false)).searchParams.has(G.FORCED_PARAM), fu.toString());
+  c = await choose(F.chrome, "gpu=webgl2&quality=low&webgpu-failed=1&webgpu-forced=1");
+  check("the forced fallback's note says gpu=webgpu failed", /forced by gpu=webgpu/.test(c.note || ""), JSON.stringify(c));
+  // The adapter rule (the Quest 3, 2026-12-19): Adreno → WebGL 2.
+  check("adapter rule: Adreno (vendor qualcomm or architecture adreno) → a reason",
+        /Adreno/.test(G.adapterRule({vendor: "qualcomm", architecture: "adreno-7xx"}, F.android) || "")
+        && /Adreno/.test(G.adapterRule({vendor: "", architecture: "", description: "Adreno (TM) 740"}, F.chrome) || "")
+        && /Adreno/.test(G.adapterRule({vendor: "qualcomm"}, F.android) || ""), "");
+  check("adapter rule: the Quest's browser → a reason whatever its adapter says",
+        /Quest/.test(G.adapterRule({}, F.quest) || "") && /Quest/.test(G.adapterRule(null, F.quest) || ""), "");
+  check("adapter rule: other GPUs → none", G.adapterRule({vendor: "nvidia", architecture: "ampere"}, F.chrome) === null
+        && G.adapterRule({vendor: "arm", architecture: "valhall"}, F.android) === null
+        && G.adapterRule({vendor: "intel"}, F.chrome) === null && G.adapterRule(null, F.chrome) === null, "");
+  const adreno = {requestAdapter: async () => ({info: {vendor: "qualcomm", architecture: "adreno-7xx"}})};
+  c = await choose(F.quest, "", {gpu: adreno});
+  check("Quest 3 (Adreno): WebGL 2 by default", c.api === "webgl2" && !c.forced && /Adreno/.test(c.reason), JSON.stringify(c));
+  c = await choose(F.android, "", {gpu: adreno});
+  check("an Adreno phone: WebGL 2 by default", c.api === "webgl2" && /Adreno/.test(c.reason), JSON.stringify(c));
+  c = await choose(F.quest, "gpu=webgpu", {gpu: adreno});
+  check("Quest 3 with gpu=webgpu: WebGPU, forced", c.api === "webgpu" && c.forced, JSON.stringify(c));
+  check("facts: the Quest's browser is a Quest, no WebKit", F.quest.quest && !F.quest.webkit && !F.chrome.quest, JSON.stringify(F.quest));
+  const qsp = G.startPage(F.quest, null, true);
+  check("start page, Quest: ticked; unticked tries WebGPU", qsp.ticked && qsp.query(false) === "&gpu=webgpu", JSON.stringify(qsp));
+  // The error guard's pipeline description (the line the next Quest run logs).
+  const desc = G.describePipeline({label: "pbr_opaque_mesh_pipeline",
+    vertex: {entryPoint: "vertex", buffers: [{arrayStride: 48, attributes: [{shaderLocation: 0, format: "float32x3"},
+      {shaderLocation: 5, format: "float32x4"}]}]},
+    fragment: {entryPoint: "fragment", targets: [{format: "rgba16float"}]},
+    depthStencil: {format: "depth32float", depthCompare: "greater"}, multisample: {count: 4},
+    primitive: {topology: "triangle-list", cullMode: "back"}}, "var<uniform> joint_matrices: SkinnedMesh; morph_weights");
+  check("pipeline description: layout, targets, depth, msaa, shader features",
+        /48B \[0:float32x3,5:float32x4\]/.test(desc) && /rgba16float/.test(desc) && /depth32float/.test(desc)
+        && /msaa 4/.test(desc) && /cull back/.test(desc) && /skinned/.test(desc) && /morph/.test(desc), desc);
   check("fallback: never from a page that already is the fallback",
         !G.mayFallBack(wgpu, G.fallbackUrl(href), true) && !G.mayFallBack(wgpu, href + "&gpu=webgl2", true), "");
   const tab = mem();
@@ -269,7 +323,7 @@ LOGIC = r"""
   check("noise within 2 still uniform", G.uniform(near), "");
   return out;
 })()
-""".replace("IOS_FIREFOX_UA", json.dumps(IOS_FIREFOX_UA)).replace("IOS_EDGE_UA", json.dumps(IOS_EDGE_UA)) \
+""".replace("QUEST_UA", json.dumps(QUEST_UA)).replace("IOS_FIREFOX_UA", json.dumps(IOS_FIREFOX_UA)).replace("IOS_EDGE_UA", json.dumps(IOS_EDGE_UA)) \
    .replace("IOS_CHROME_UA", json.dumps(IOS_CHROME_UA)).replace("CHROME_UA", json.dumps(CHROME_UA)) \
    .replace("SAFARI_UA", json.dumps(SAFARI_UA)).replace("IPHONE_UA", json.dumps(IPHONE_UA))
 
@@ -288,6 +342,29 @@ INJECT = {
       if (!window.GPUAdapter) return;
       GPUAdapter.prototype.requestDevice = function () {
         return Promise.reject(new DOMException("injected by test-web-gpu", "OperationError"));
+      };
+    })();""",
+    # Armed by the test (window.ocwInjectArm) once the ride shows: the next
+    # createRenderPipeline gets a missing entry point (an invalid pipeline,
+    # its own validation error swallowed by a scope) and the device reports
+    # what Dawn reported on the Quest 3, a GPUInternalError.
+    "pipeline": r"""(() => {
+      if (!window.GPUDevice) return;
+      const crp = GPUDevice.prototype.createRenderPipeline;
+      let done = false;
+      GPUDevice.prototype.createRenderPipeline = function (d) {
+        if (!window.ocwInjectArm || done) return crp.call(this, d);
+        done = true;
+        window.ocwInjected = (d && d.label) || "(no label)";
+        this.pushErrorScope("validation");
+        const bad = Object.assign({}, d, {vertex: Object.assign({}, d.vertex, {entryPoint: "ocw_injected_missing"})});
+        const p = crp.call(this, bad);
+        this.popErrorScope();
+        const dev = this;
+        setTimeout(() => dev.dispatchEvent(new GPUUncapturedErrorEvent("uncapturederror", {error: new GPUInternalError(
+          "CreateGraphicsPipelines failed with VK_ERROR_UNKNOWN (injected by test-web-gpu)\n - While initializing "
+          + "[RenderPipeline \"" + window.ocwInjected + "\"]")})), 0);
+        return p;
       };
     })();""",
     "noframe": r"""(() => {
@@ -370,6 +447,7 @@ class Run:
         return json.loads(self.cdp.eval("""JSON.stringify({gpu: window.ocwGpu || null, href: location.href,
             failure: window.ocwGpuFailure || null, note: document.getElementById('ocw-gpu-note')?.hidden === false
               ? document.getElementById('ocw-gpu-note').textContent : null,
+            noteText: document.getElementById('ocw-gpu-note')?.textContent || null,
             watch: window.ocwGpuWatch ? {frames: window.ocwGpuWatch.frames, ok: window.ocwGpuWatch.ok,
               failed: window.ocwGpuWatch.failed, samples: window.ocwGpuWatch.samples} : null,
             remembered: (() => { try { return localStorage.getItem('ocw.gpu.webgpu-failed'); } catch (e) { return 'error ' + e; } })(),
@@ -387,21 +465,52 @@ class Run:
         return path
 
 
+# What makes new pipelines once the ride shows (another MSAA, the rain).
+NEW_PIPELINES = ["set display.quality high", "weather rain", "set display.quality low", "weather snow"]
+
+
 def fallback_case(r, root, case):
     """A WebGPU failure injected: the ride must come back on WebGL 2 and draw."""
     cdp = r.cdp
     cdp.eval("localStorage.clear()")
     ident = cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": INJECT[case]})["identifier"]
     mark = len(r.lines)
-    cdp.call("Page.navigate", {"url": f"{root}?route=hills&bots=1"})
+    forced = case == "pipeline"
+    if forced:
+        # The Quest 3's browser window (landscape), for the pictures.
+        cdp.call("Emulation.setDeviceMetricsOverride",
+                 {"width": 2000, "height": 1070, "deviceScaleFactor": 1, "mobile": False})
+    cdp.call("Page.navigate", {"url": f"{root}?route=hills&bots=1" + ("&gpu=webgpu" if forced else "")})
+    if case == "pipeline":
+        rode = r.ticking(90)
+        r.check("pipeline: the forced WebGPU ride shows first", rode and r.cdp.eval("window.ocwGpu && window.ocwGpu.api") == "webgpu",
+                r.cdp.eval("location.href"))
+        cdp.eval("window.ocwInjectArm = true")
+        for cmd in NEW_PIPELINES:
+            if r.wait("window.ocwInjected || location.search.includes('webgpu-failed=1')", 6):
+                break
+            try:
+                cdp.eval(f"window.ocw && window.ocw.console({json.dumps(cmd)})")
+            except Exception:  # noqa: BLE001 – a navigation in between
+                pass
+        r.check("pipeline: a pipeline failed after the ride showed", r.wait("window.ocwInjected || location.search.includes('webgpu-failed=1')", 10), "")
+        if r.wait("(document.getElementById('ocw-status').textContent || '').includes('switching to WebGL 2')", 10):
+            r.shot("pipeline-switching")
     back = r.wait("location.search.includes('webgpu-failed=1') && window.ocwGpu && window.ocwGpu.api === 'webgl2'", 75)
+    if forced and back and r.wait("document.getElementById('ocw-gpu-note').hidden === false", 10):
+        r.pump(1.0)
+        r.shot("pipeline-note")
     cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": ident})
     r.check(f"{case}: reloaded on WebGL 2", back, r.cdp.eval("location.href"))
     if not back:
         return
     rode = r.ticking(90)
+    if forced and r.cdp.eval("document.getElementById('ocw-gpu-note').hidden === false"):
+        r.shot("pipeline-note-ride")
     st = r.state()
-    r.check(f"{case}: the note says WebGPU failed", st.get("note") and "WebGPU failed" in st["note"], st.get("note"))
+    # (The note shows for 12 s; a slow start may hide it before the ride
+    # ticks: its text stays.)
+    r.check(f"{case}: the note says WebGPU failed", st.get("noteText") and re.search(r"WebGPU( \(forced by gpu=webgpu\))? failed", st["noteText"]), st.get("noteText"))
     rem = json.loads(st.get("remembered") or "null") or {}
     r.check(f"{case}: the failure is remembered", rem.get("reason"), rem)
     r.pump(2.0)
@@ -409,6 +518,20 @@ def fallback_case(r, root, case):
     drawn, how = image_drawn(shot)
     r.check(f"{case}: WebGL 2 rides and draws", rode and drawn, f"{how}; {shot}")
     said = "\n".join(r.lines[mark:])
+    if case == "pipeline":
+        panics = [ln for ln in r.lines[mark:] if "panicked" in ln or "Unexpected error" in ln or "unreachable" in ln]
+        r.check("pipeline: no panic (wgpu never sees a GPUInternalError)", not panics, panics[:3])
+        failed = [ln for ln in r.lines[mark:] if "ocw-web: webgpu failed" in ln]
+        r.check("pipeline: one \"webgpu failed\" line", len(failed) == 1, failed[:3])
+        named = [ln for ln in r.lines[mark:] if "WebGPU pipeline failed" in ln]
+        r.check("pipeline: one line names the failing pipeline (label, vertex layout, msaa)",
+                len(named) == 1 and "VK_ERROR_UNKNOWN" in named[0] and "vertex " in named[0] and "msaa " in named[0],
+                named[:2])
+        r.check("pipeline: the forced WebGPU switched (the note says it was forced)",
+                "webgpu-forced=1" in st.get("href", "") and "forced by gpu=webgpu" in (st.get("noteText") or ""), st.get("noteText"))
+        r.check("pipeline: the reason is kept for the next load", "VK_ERROR_UNKNOWN" in rem.get("reason", ""), rem)
+        cdp.call("Emulation.setDeviceMetricsOverride",
+                 {"width": 1280, "height": 720, "deviceScaleFactor": 1, "mobile": False})
     if case == "uncaptured":
         r.check("uncaptured: Bevy's renderer told the page (no quit)",
                 "renderer stopped (Validation)" in said and "Quitting the application" not in said,
@@ -465,7 +588,7 @@ def main():
             for c in results:
                 r.check("logic: " + c["check"], c["ok"], c["detail"])
         if a.part in ("fallback", "all"):
-            for case in ("uncaptured", "device", "noframe"):
+            for case in ("uncaptured", "device", "noframe", "pipeline"):
                 fallback_case(r, root, case)
             # The remembered failure: WebGL 2 without ?gpu=.
             cdp.call("Page.navigate", {"url": f"{root}?route=hills&bots=1"})
