@@ -29,7 +29,7 @@ use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permissio
 use ocw_worldstore::world_list::ListedKind;
 
 use crate::globe_names::{GlobeNames, NameFetch};
-use crate::join::{FieldEnd, ctrl_held, edit_field, pads_pressed};
+use crate::join::FieldEnd;
 use crate::world_list::StreamedWorldsMenu;
 
 /// The search row and its results.
@@ -207,7 +207,8 @@ fn update_results(world: &mut World) {
 }
 
 /// While the search row is typed into: this frame's keys are its; each
-/// key searches again. `true`: the input was taken.
+/// key searches again. `true`: the input was taken (`false`: a tap or ↑ /
+/// ↓ left the field and the menu takes them, `crate::text_entry`).
 pub fn capture(world: &mut World) -> bool {
     #[derive(Resource, Default)]
     struct Cursor(bevy::ecs::message::MessageCursor<KeyboardInput>);
@@ -221,21 +222,22 @@ pub fn capture(world: &mut World) -> bool {
     if !world.get_resource::<PlacesMenu>().is_some_and(|p| p.typing) {
         return false;
     }
-    let pads = pads_pressed(world);
-    let ctrl = ctrl_held(world);
-    let mut p = world.resource_mut::<PlacesMenu>();
-    let p = p.as_mut();
-    let (_, end) = edit_field(&mut p.field, &typed, &pads, ctrl);
-    match end {
-        Some(FieldEnd::Enter) => p.typing = false,
-        Some(FieldEnd::Escape) => {
-            p.typing = false;
-            p.field.clear();
+    let mut frame = crate::text_entry::frame(world, typed);
+    {
+        let mut p = world.resource_mut::<PlacesMenu>();
+        let p = p.as_mut();
+        let (_, end) = frame.edit(&mut p.field);
+        match end {
+            Some(FieldEnd::Enter) => p.typing = false,
+            Some(FieldEnd::Escape) => {
+                p.typing = false;
+                p.field.clear();
+            }
+            None => {}
         }
-        None => {}
+        p.query = p.field.text.trim().to_owned();
     }
-    p.query = p.field.text.trim().to_owned();
-    true
+    crate::text_entry::finish(world, frame)
 }
 
 /// What the pages list now.

@@ -1,8 +1,8 @@
 //! The account page's one-time sign-in code typed into Settings → Account
 //! → *Sign in with a code* (spec 9.2 *Sign-in from the account page*: a
 //! kiosk or another device), in both apps. While typing, this frame's keys
-//! are the field's (as Ride → Join's fields: [`crate::join::edit_field`];
-//! a gamepad turns the character wheel); the row shows the code as typed.
+//! are the field's (as Ride → Join's fields: [`crate::text_entry`]; a
+//! gamepad types with the letter grid); the row shows the code as typed.
 //! Enter or Esc ends; the app reads how ([`CodeEntry::take_end`]) and
 //! exchanges the code or drops it.
 
@@ -10,7 +10,7 @@ use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use ocw_client::menu::join::TextField;
 
-use crate::join::{FieldEnd, ctrl_held, edit_field, pads_pressed};
+use crate::join::FieldEnd;
 
 /// The field and whether it is being typed into.
 #[derive(Resource, Default)]
@@ -75,18 +75,19 @@ pub fn capture(world: &mut World) -> bool {
     if !world.get_resource::<CodeEntry>().is_some_and(|k| k.typing) {
         return false;
     }
-    let pads = pads_pressed(world);
-    let ctrl = ctrl_held(world);
-    let mut entry = world.resource_mut::<CodeEntry>();
-    let (paste, end) = edit_field(&mut entry.field, &typed, &pads, ctrl);
-    if paste {
-        entry.paste = true;
+    let mut frame = crate::text_entry::frame(world, typed);
+    {
+        let mut entry = world.resource_mut::<CodeEntry>();
+        let (paste, end) = frame.edit(&mut entry.field);
+        if paste {
+            entry.paste = true;
+        }
+        if let Some(e) = end {
+            entry.typing = false;
+            entry.end = Some(e);
+        }
     }
-    if let Some(e) = end {
-        entry.typing = false;
-        entry.end = Some(e);
-    }
-    true
+    crate::text_entry::finish(world, frame)
 }
 
 #[cfg(test)]

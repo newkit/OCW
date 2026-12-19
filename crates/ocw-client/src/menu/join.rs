@@ -4,10 +4,10 @@
 //! A [`TextField`] is a row: Enter starts typing (the menu's keys go to
 //! the field until Enter or Esc ends it), typed characters go in at the
 //! cursor, ← / → / Home / End move it, Backspace / Delete remove, Ctrl+V
-//! (⌘V, the browser's paste event) and the *Paste link* row paste. On a
-//! gamepad the field is a character wheel: ↑ / ↓ change the character at
-//! the cursor ([`WHEEL`]), ← / → move, A ends, B deletes; touch uses
-//! *Paste link*. The rows show the text with a bar at the cursor.
+//! (⌘V, the browser's paste event) and the *Paste link* row paste. A
+//! gamepad, or a touch without the phone's keyboard, types with the
+//! menu's letter grid ([`super::letter_grid`], spec 3.2.1 *Text fields*).
+//! The rows show the text with a bar at the cursor.
 
 use super::pages::{Activate, Page, Row};
 use crate::join::{JoinFlow, RecentJoins};
@@ -17,8 +17,6 @@ use ocw_protocol::join::JoinLink;
 pub const MAX_LEN: usize = 400;
 /// Characters shown of a long text (the row's width at 16:9).
 pub const SHOWN: usize = 34;
-/// The gamepad's character wheel: what links are made of.
-pub const WHEEL: &str = "abcdefghijklmnopqrstuvwxyz0123456789.:/?=&-_[]@%";
 
 /// Which field is being typed into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,27 +103,6 @@ impl TextField {
 
     pub fn clear(&mut self) {
         *self = Self::default();
-    }
-
-    /// The gamepad's wheel: the character before the cursor steps through
-    /// [`WHEEL`] (`dir` ±1); at the start or after a step past the end a
-    /// new character is added.
-    pub fn wheel(&mut self, dir: i32) {
-        let wheel: Vec<char> = WHEEL.chars().collect();
-        let n = wheel.len() as i32;
-        if self.cursor == 0 {
-            self.insert(&wheel[if dir > 0 { 0 } else { (n - 1) as usize }].to_string());
-            return;
-        }
-        let at = self.byte(self.cursor - 1);
-        let c = self.text[at..].chars().next().expect("a character");
-        let i = wheel
-            .iter()
-            .position(|w| *w == c.to_ascii_lowercase())
-            .map_or(-1, |i| i as i32);
-        let next = wheel[(i + dir).rem_euclid(n) as usize];
-        self.text
-            .replace_range(at..at + c.len_utf8(), &next.to_string());
     }
 
     /// The text as the row shows it: with `|` at the cursor while typing,
@@ -419,24 +396,6 @@ mod tests {
         let mut f = TextField::default();
         f.insert("a\tb\r\nc");
         assert_eq!(f.text, "abc");
-    }
-
-    #[test]
-    fn the_gamepad_wheel_steps_characters() {
-        let mut f = TextField::default();
-        f.wheel(1);
-        assert_eq!(f.text, "a");
-        f.wheel(1);
-        f.wheel(1);
-        assert_eq!(f.text, "c");
-        f.wheel(-1);
-        f.wheel(-1);
-        f.wheel(-1);
-        assert_eq!(f.text, "%");
-        f.end();
-        f.insert(":");
-        f.wheel(1);
-        assert_eq!(f.text, "%/");
     }
 
     #[test]
