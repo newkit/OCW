@@ -275,6 +275,46 @@ def main():
         got = open(path, encoding="utf-8").read() if path else ""
         check(f"{phone}: Download gives a .txt with the log", dl.value.suggested_filename.endswith(".txt")
               and "user agent:" in got and "ocw-web: GPU API" in got, dl.value.suggested_filename)
+        # The size button: the normal panel <-> only the button row.
+        vis = """() => { const q = (s) => { const e = document.querySelector('#ocw-log ' + s);
+            return !!e && e.getClientRects().length > 0; };
+            return {body: q('.body'), note: q('.note'), copy: q('button[data-log=copy]'),
+                    size: q('button[data-log=size]'), hide: q('button[data-log=hide]')}; }"""
+        v0 = pg.evaluate(vis)
+        check(f"{phone}: normal size shows the log text and the buttons",
+              v0["body"] and v0["copy"] and state(pg)["size"] == "normal", v0)
+        pg.click("#ocw-log button[data-log=size]")
+        pg.wait_for_timeout(300)
+        v1 = pg.evaluate(vis)
+        h1 = pg.evaluate("document.getElementById('ocw-log').getBoundingClientRect().height")
+        check(f"{phone}: the size button hides the body and keeps the buttons",
+              not v1["body"] and not v1["note"] and v1["copy"] and v1["size"] and v1["hide"]
+              and state(pg)["size"] == "bar" and h1 < 120, {"vis": v1, "height": h1})
+        check(f"{phone}: the size button says what it does (aria-label)",
+              "Show" in (pg.get_attribute("#ocw-log button[data-log=size]", "aria-label") or ""))
+        shot(pg, phone, "bar-only")
+        pg.click("#ocw-log button[data-log=copy]")
+        pg.wait_for_timeout(1000)
+        note = pg.evaluate("document.querySelector('#ocw-log .note').textContent")
+        if phone == "android":
+            try:
+                clip = pg.evaluate("navigator.clipboard.readText()")
+            except Exception as e:  # noqa: BLE001
+                clip = f"(read failed: {e})"
+        else:
+            clip = "user agent: --- this page load" if (note.startswith("Copied") or "selected" in note) else ""
+        check(f"{phone}: in the bar-only state Copy still yields the lines",
+              "user agent:" in clip and "--- this page load" in clip, note + " | " + clip[:80])
+        check(f"{phone}: lines keep being collected while only the bar shows",
+              pg.evaluate("(() => { const n = window.ocwLog.lines().length; window.ocwLog.add('ocw-test: while bar only');"
+                          " return window.ocwLog.lines().length > n; })()"))
+        pg.evaluate("window.ocwLog.hide(); window.ocwLog.show()")
+        check(f"{phone}: the bar-only state is kept (session) when the panel is shown again",
+              state(pg)["size"] == "bar" and not pg.evaluate(vis)["body"])
+        pg.click("#ocw-log button[data-log=size]")
+        pg.wait_for_timeout(300)
+        v2 = pg.evaluate(vis)
+        check(f"{phone}: the size button again shows the body", v2["body"] and state(pg)["size"] == "normal", v2)
         share = pg.evaluate("!!navigator.share")
         hidden = pg.evaluate("document.querySelector('#ocw-log button[data-log=share]').hidden")
         check(f"{phone}: Share is offered exactly where the browser can share", hidden == (not share),
