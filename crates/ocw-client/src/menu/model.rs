@@ -1091,7 +1091,7 @@ impl Menu {
     }
 
     /// The items of the current page that are text fields (their row
-    /// starts typing: [`super::letter_grid::starts_typing`]) – a touch
+    /// starts typing: [`super::inplace::starts_typing`]) – a touch
     /// there raises the browser's on-screen keyboard (spec 3.2.1 *Text
     /// fields*).
     pub fn text_rows(&self) -> Vec<usize> {
@@ -1104,7 +1104,7 @@ impl Menu {
                     Slot::Row(i) => self.rows[i]
                         .confirm
                         .as_ref()
-                        .is_some_and(super::letter_grid::starts_typing)
+                        .is_some_and(super::inplace::starts_typing)
                         .then_some(k),
                     _ => None,
                 })

@@ -4,10 +4,10 @@
 //! A [`TextField`] is a row: Enter starts typing (the menu's keys go to
 //! the field until Enter or Esc ends it), typed characters go in at the
 //! cursor, ← / → / Home / End move it, Backspace / Delete remove, Ctrl+V
-//! (⌘V, the browser's paste event) and the *Paste link* row paste. A
-//! gamepad, or a touch without the phone's keyboard, types with the
-//! menu's letter grid ([`super::letter_grid`], spec 3.2.1 *Text fields*).
-//! The rows show the text with a bar at the cursor.
+//! (⌘V, the browser's paste event) and the *Paste link* row paste. The
+//! arrows and a gamepad choose letters in place ([`super::inplace`], spec
+//! 3.2.1 *Text fields*). The rows show the text with the cursor letter
+//! highlighted (an empty slot `_` after the text).
 
 use super::pages::{Activate, Page, Row};
 use crate::join::{JoinFlow, RecentJoins};
@@ -105,25 +105,37 @@ impl TextField {
         *self = Self::default();
     }
 
-    /// The text as the row shows it: with `|` at the cursor while typing,
-    /// cut to [`SHOWN`] characters around the cursor ("…" where cut).
+    /// The text as the row shows it, cut to [`SHOWN`] characters around
+    /// the cursor ("…" where cut): [`Self::shown_at`] without the cursor.
     pub fn shown(&self, typing: bool, empty: &str) -> String {
+        self.shown_at(typing, empty).0
+    }
+
+    /// The text as the row shows it and, while typing, where its cursor
+    /// letter is (in characters): the character at the cursor, or an empty
+    /// slot `_` after the text – the menu highlights it (in-place entry,
+    /// [`super::inplace`], spec 3.2.1 *Text fields*). Cut to [`SHOWN`]
+    /// characters around the cursor ("…" where cut); not typing, the start
+    /// (the host) shows.
+    pub fn shown_at(&self, typing: bool, empty: &str) -> (String, Option<usize>) {
         if self.text.is_empty() && !typing {
-            return empty.to_owned();
+            return (empty.to_owned(), None);
         }
-        let chars: Vec<char> = self.text.chars().collect();
-        let mut shown: Vec<char> = chars.clone();
-        // Not typing: the start (the host) shows.
-        let mut cur = if typing { self.cursor } else { 0 };
-        if typing {
-            shown.insert(cur, '|');
-            cur += 1;
+        let mut shown: Vec<char> = self.text.chars().collect();
+        let cur = if typing {
+            self.cursor.min(shown.len())
+        } else {
+            0
+        };
+        if typing && cur == shown.len() {
+            shown.push('_');
         }
+        let at = typing.then_some(cur);
         if shown.len() <= SHOWN {
-            return shown.into_iter().collect();
+            return (shown.into_iter().collect(), at);
         }
         // A window ending a little after the cursor.
-        let end = (cur + 4).clamp(SHOWN - 1, shown.len());
+        let end = (cur + 5).clamp(SHOWN - 1, shown.len());
         let start = end.saturating_sub(SHOWN - 1);
         let mut out = String::new();
         if start > 0 {
@@ -133,7 +145,7 @@ impl TextField {
         if end < shown.len() {
             out.push('…');
         }
-        out
+        (out, at.map(|c| c - start + usize::from(start > 0)))
     }
 }
 
@@ -401,13 +413,20 @@ mod tests {
     #[test]
     fn long_text_is_shown_around_the_cursor() {
         let f = TextField::new(&format!("ocw://10.0.0.1?cert={FP}"));
-        let s = f.shown(true, "");
-        assert!(s.starts_with('…') && s.ends_with('|'), "{s}");
+        let (s, at) = f.shown_at(true, "");
+        assert!(s.starts_with('…') && s.ends_with('_'), "{s}");
         assert!(s.chars().count() <= SHOWN + 1);
+        assert_eq!(at, Some(s.chars().count() - 1), "the empty slot at the end");
         let mut g = f.clone();
         g.home();
-        let s = g.shown(true, "");
-        assert!(s.starts_with("|ocw://") && s.ends_with('…'), "{s}");
+        let (s, at) = g.shown_at(true, "");
+        assert!(s.starts_with("ocw://") && s.ends_with('…'), "{s}");
+        assert_eq!(at, Some(0), "the cursor letter: o");
+        g.cursor = 20;
+        let (s, at) = g.shown_at(true, "");
+        let c = s.chars().nth(at.unwrap()).unwrap();
+        assert_eq!(c, f.text.chars().nth(20).unwrap(), "{s} {at:?}");
+        assert_eq!(f.shown_at(false, "").1, None);
         assert_eq!(TextField::default().shown(false, "(empty)"), "(empty)");
         assert_eq!(TextField::new("ab").shown(false, "-"), "ab");
     }
@@ -456,7 +475,7 @@ mod tests {
         // While typing the row shows the cursor.
         let mut i = info("ab");
         i.typing = Some(Field::Link);
-        assert_eq!(rows(Page::Join, &i)[0].value.as_deref(), Some("ab|"));
+        assert_eq!(rows(Page::Join, &i)[0].value.as_deref(), Some("ab_"));
         assert!(rows(Page::Routes, &i).is_empty());
     }
 

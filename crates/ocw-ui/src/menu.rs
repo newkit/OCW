@@ -714,11 +714,11 @@ fn menu_input(world: &mut World) {
         .get_resource::<ocw_render::menu::MenuFit>()
         .and_then(|f| f.room);
     world.resource_mut::<MenuState>().menu.set_room(room);
-    // A field that just started opens the letter grid for a pad or a
+    // A field that just started gets the on-screen arrows for a
     // touch without the phone keyboard (spec 3.2.1 *Text fields*).
     crate::text_entry::observe(world);
     // A text field of Ride → Join is typed into: this frame's keys are its.
-    // A tap elsewhere, ↑ / ↓ leave it: the menu takes them (`false`).
+    // A tap elsewhere leaves it: the menu takes the tap (`false`).
     // The ANT+ network key is typed (Devices → ANT+, spec 14 Phase 17).
     // The account page's sign-in code is typed (spec 9.2).
     if crate::join::capture(world)
@@ -1060,6 +1060,7 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                             .and_then(|i| actions.get(i))
                             .filter(|a| crate::bindings::in_conflict(world, **a))
                             .map(|_| (warn.icon().to_owned(), warn.rgb())),
+                        cursor: None,
                     })
                     .collect()
             }
@@ -1107,7 +1108,7 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
     if let Some(c) = &view.calendar {
         view.title = c.title.clone();
     }
-    // The letter grid over a text field (spec 3.2.1 *Text fields*).
+    // A text field's cursor letter and hint (spec 3.2.1 *Text fields*).
     crate::text_entry::apply_view(world, &mut view);
     // The echo test page (spec 7.1.14): its live status, the server
     // test's lines and the meters; wide, so the strips' labels fit.
@@ -1168,7 +1169,7 @@ fn write_view(world: &mut World) {
     });
     world.resource_mut::<MenuView>().set_if_neq(new);
     // The text fields' items (the browser's page raises the phone's
-    // keyboard on a touch there; none while the letter grid shows).
+    // keyboard on a touch there; none while the on-screen arrows show).
     let rows = if world.resource::<MenuView>().grid.is_some() {
         Vec::new()
     } else {

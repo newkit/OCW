@@ -796,7 +796,7 @@
       // input event). A touch on a text field's row (window.ocw.menu()'s
       // text_rows) shows and focuses the bar at once, so the keyboard comes
       // with the first tap; Enter submits, the keyboard's Done (a blur)
-      // leaves the field. No bar while the app's letter grid shows.
+      // leaves the field. No bar while the app's on-screen arrows show.
       const typeBar = document.getElementById("ocw-type-bar");
       const typeField = document.getElementById("ocw-type-input");
       const KEEP = "\u200b";
@@ -906,7 +906,7 @@
       // The bar follows the app's typing (also before a ride starts).
       setInterval(() => {
         const steer = parse("steer");
-        const on = !!steer.typing && !steer.letter_grid && touchDevice();
+        const on = !!steer.typing && !steer.touch_arrows && touchDevice();
         if (on) typeKind(steer.typing_kind, steer.typing_label);
         if (on || performance.now() > typeGrace) showTypeBar(on);
       }, 250);

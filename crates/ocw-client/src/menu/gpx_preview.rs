@@ -615,8 +615,8 @@ mod tests {
         assert_eq!(m.caption, MAP_CAPTION);
         assert!(m.imperial);
         // While typing the name, the row shows the field.
-        s.typing = Some("Ada's|".into());
-        assert_eq!(rows(&s)[0].value.as_deref(), Some("Ada's|"));
+        s.typing = Some("Ada's_".into());
+        assert_eq!(rows(&s)[0].value.as_deref(), Some("Ada's_"));
         // A note about keeping it comes last.
         s.note = Some("Not kept: the storage is full.".into());
         assert_eq!(text(&s).last().unwrap(), "Not kept: the storage is full.");

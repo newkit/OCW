@@ -15,9 +15,9 @@ Android phone), the Hills ride on WebGL 2 at Low on the virtual trainer:
   field and searches;
 - never stuck: a tap on *Back* while the field is typed into leaves it and
   goes back, the text kept (the iPhone report of 2026-12-19);
-- the letter grid (`text.grid on`, as a pad or a screen without a
-  keyboard): taps on its keys type a place, the field and what it finds
-  show over the grid, *OK* ends;
+- in-place letters (the arrow keys, as a pad): ↑ / ↓ turn the cursor
+  letter, → moves on – the half-typed place in its row with the hint
+  under it –, Enter searches and the results show;
 - no page error.
 
   OUT/web-text-entry-<time>-<engine>-<what>.png   the screenshots
@@ -67,6 +67,23 @@ SIZE = (390, 844)
 INSETS = (47, 0, 34, 0)
 # A made-up rider; the bots around vary the looks in the picture.
 NAME = "Fia Roller"
+
+
+# The in-place alphabet (ocw_client::menu::inplace::TEXT).
+TEXT = " abcdefghijklmnopqrstuvwxyz0123456789äöüßéèêëàâáçñóòôøíìîúùûåæœ-.,'/&@_:?=%#+!()~;"
+
+
+def inplace_keys(word):
+    """The key taps that type `word` (small letters and digits) in place:
+    per letter one ↑ for the new letter (it starts at the previous letter,
+    `a` at first), then the shorter way round to it, then →."""
+    out, prev = [], "a"
+    for ch in word.lower():
+        d = (TEXT.index(ch) - TEXT.index(prev)) % len(TEXT)
+        turn = ["Up"] * d if d <= len(TEXT) - d else ["Down"] * (len(TEXT) - d)
+        out.append(["Up", *turn, "Right"])
+        prev = ch
+    return out
 
 
 def in_venv():
@@ -223,15 +240,15 @@ def main():
             return [f.getAttribute('inputmode'), f.getAttribute('enterkeyhint'), f.getAttribute('autocorrect'),
                     f.getAttribute('autocapitalize'), f.placeholder]; })()""")
         check("a tap on the search row starts typing and focuses the page's input at once",
-              st.get("typing") and focused == "ocw-type-input" and not st.get("letter_grid"),
-              {"typing": st.get("typing"), "focused": focused, "grid": st.get("letter_grid")})
+              st.get("typing") and focused == "ocw-type-input" and not st.get("touch_arrows"),
+              {"typing": st.get("typing"), "focused": focused, "arrows": st.get("touch_arrows")})
         check("… a search keyboard without autocorrect or capitals",
               attrs[0] == "search" and attrs[1] == "search" and attrs[2] == "off" and attrs[3] == "off"
               and "Search places" in attrs[4], attrs)
         pg.keyboard.type(a.query[:3], delay=60)
         pg.wait_for_timeout(800)
         m = js("menu")
-        check("… the typed text reaches the field", any(f"{a.query[:3]}|" in t for t in m.get("items") or []),
+        check("… the typed text reaches the field", any(f"{a.query[:3]}_" in t for t in m.get("items") or []),
               m.get("items"))
         shot("search-keyboard")
         # Never stuck: Back while typing goes back, the text kept.
@@ -242,35 +259,37 @@ def main():
         check("a tap on Back while typing leaves the field and goes back",
               not st.get("typing") and m.get("title") != "Where to ride", {"typing": st.get("typing"), "title": m.get("title")})
         shot("after-back")
-        # The letter grid, typed by taps.
+        # In-place letters (the arrows, as a pad or a keyboard without the
+        # phone's keyboard): ↑ / ↓ turn the cursor letter, → moves on,
+        # Enter searches.
         console("menu worlds")
         pg.wait_for_timeout(600)
-        console("text.grid on")
         console("place.search")
         console("place.type")
-        m = wait(lambda: (lambda m: m if m.get("grid") and (m.get("rows") or [None])[0] else None)(js("menu")))
-        check("text.grid opens the letter grid over the search field", m and m.get("grid") == 10,
-              m and {"items": (m.get("items") or [])[:12], "emphasis": m.get("emphasis")})
-        for n, ch in enumerate(a.query):
-            for _ in range(2):  # once more if the tap was lost while the page moved
-                k = item(ch)
-                if k is not None:
-                    tap_item(k)
-                if any(f"Search places: {a.query[:n + 1]}|" in e for e in js("menu").get("emphasis") or []):
-                    break
-        pg.wait_for_timeout(2500)
+        wait(lambda: js("steer").get("typing"))
+        want = a.query[:1].upper() + a.query[1:]
+        for n, keys in enumerate(inplace_keys(a.query)):
+            for k in keys:
+                console(f"key.tap {k}")
+                pg.wait_for_timeout(90)
+            if n == 2:
+                m = js("menu")
+                check("the arrows type in place: the half-typed name in the row, the hint under it",
+                      any(t.endswith(f"Search places:  {want[:3]}") for t in m.get("items") or [])
+                      and "↑↓ letter" in (m.get("hint") or "") and not m.get("grid"),
+                      {"items": (m.get("items") or [])[:3], "hint": m.get("hint")})
+                shot("inplace-half-typed")
+        pg.wait_for_timeout(1500)
         m = js("menu")
-        check("taps on the grid's keys type the place",
-              any(f"Search places: {a.query}" in e for e in m.get("emphasis") or []), m.get("emphasis"))
-        lines.append(f"grid page text: {m.get('text')}")
-        shot("letter-grid")
-        ok_key = item("OK")
-        tap_item(ok_key)
-        pg.wait_for_timeout(600)
+        check("… the whole place typed in place",
+              any(t.endswith(f"Search places:  {want}_") for t in m.get("items") or []), m.get("items"))
+        console("key.tap Enter")
+        pg.wait_for_timeout(2500)
         st, m = js("steer"), js("menu")
-        check("OK ends the typing: the page's rows again, the search kept",
-              not st.get("typing") and not m.get("grid") and any(a.query in t for t in m.get("items") or []),
+        check("Enter ends the typing: the search kept, the results under it",
+              not st.get("typing") and any(want in t for t in m.get("items") or []),
               {"typing": st.get("typing"), "items": m.get("items")})
+        lines.append(f"results page: {m.get('items')} {m.get('text')}")
         shot("search-results")
         check("no page error", not errors, errors[:3])
         browser.close()
