@@ -394,7 +394,7 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // The page's choice of build (index.html, B7), and its mark of
             // a ride reloaded on WebGL 2 after WebGPU failed (ocw-gpu.js).
             ("gpu", _) if matches!(value.as_str(), "webgpu" | "webgl2") => {}
-            ("webgpu-failed", _) => {}
+            ("webgpu-failed", _) | ("webgpu-forced", _) => {}
             // The world's memory (`memory::MemoryMode`; the page sets
             // `saver` after a page died in a ride, ocw-gpu.js).
             ("memory", _) => match memory::MemoryMode::parse(value) {
@@ -1007,10 +1007,36 @@ pub fn page_render_error(
     if !RENDER_ERROR_REPORTED.swap(true, Ordering::Relaxed) {
         let (kind, text) = render_error_report(error);
         error!("renderer stopped ({kind}): {text}; the page falls back or shows it");
+        // The pipelines compiled just before (their shader defs, vertex
+        // layout, MSAA): a driver's pipeline failure arrives a frame after
+        // its compile, so the failing variant is among these (the Quest 3,
+        // 2026-12-19; the page's "WebGPU pipeline failed" line names it in
+        // WebGPU's terms).
+        if let Some(line) = recent_compiles_line(&ocw_render::switches::compiles_since(
+            ocw_render::switches::compiled_total().saturating_sub(RECENT_COMPILES as u64),
+        )) {
+            error!("{line}");
+        }
         #[cfg(target_arch = "wasm32")]
         browser::render_failed(&kind, &text);
     }
     bevy::render::error_handler::RenderErrorPolicy::StopRendering
+}
+
+/// How many of the last compiles a renderer error lists.
+pub const RECENT_COMPILES: usize = 4;
+
+/// The log line of the pipelines compiled before a renderer error (newest
+/// last); `None` without any.
+pub fn recent_compiles_line(compiles: &[String]) -> Option<String> {
+    let start = compiles.len().saturating_sub(RECENT_COMPILES);
+    let last = &compiles[start..];
+    (!last.is_empty()).then(|| {
+        format!(
+            "the pipelines compiled just before the error (newest last): {}",
+            last.join(" | ")
+        )
+    })
 }
 
 /// The canvas' scale factor for a device pixel ratio `base` under the
@@ -1767,8 +1793,30 @@ mod tests {
         }
         assert!(main.resource::<Messages<AppExit>>().is_empty());
         // The page's mark of a WebGPU fallback is a known option.
-        let (_, w) = parse_query("route=hills&gpu=webgl2&quality=low&webgpu-failed=1", false);
+        let (_, w) = parse_query(
+            "route=hills&gpu=webgl2&quality=low&webgpu-failed=1&webgpu-forced=1",
+            false,
+        );
         assert!(w.is_empty(), "{w:?}");
+    }
+
+    /// A renderer error lists the last compiled pipelines with their
+    /// variant (the Quest 3's driver failure, 2026-12-19): at most
+    /// [`RECENT_COMPILES`], newest last; nothing without compiles.
+    #[test]
+    fn render_errors_name_the_last_pipelines() {
+        assert_eq!(recent_compiles_line(&[]), None);
+        let compiles: Vec<String> = (1..=6)
+            .map(|i| format!("pbr_opaque_mesh_pipeline [SKINNED msaa=4 attrs={i}] 3 ms"))
+            .collect();
+        let line = recent_compiles_line(&compiles).unwrap();
+        assert!(line.starts_with("the pipelines compiled just before the error"));
+        assert!(!line.contains("attrs=2]"), "{line}");
+        assert!(
+            line.contains("attrs=3]") && line.ends_with("attrs=6] 3 ms"),
+            "{line}"
+        );
+        assert_eq!(line.matches(" | ").count(), RECENT_COMPILES - 1);
     }
 
     /// 10G *B3 worker*: who reads the connections, and the tests' frame

@@ -1727,10 +1727,15 @@
       return w;
     }
 
-    // A GPU failure: WebGPU chosen by the page falls back to WebGL 2 (the
-    // failure remembered in this browser, the same ride reloaded with low
-    // graphics); a forced API or WebGL 2 shows the error.
+    // A GPU failure: WebGPU – chosen by the page or forced by gpu=webgpu –
+    // falls back to WebGL 2 (the failure remembered in this browser, the
+    // same ride reloaded with low graphics); WebGL 2 and a page that
+    // already is the fallback show the error. Once per page: the watchdog
+    // and the app may both report the same failure.
+    let renderFailedOnce = false;
     function renderFailed(gpu, why) {
+      if (renderFailedOnce) return;
+      renderFailedOnce = true;
       console.error(`ocw-web: ${gpu.api || "no GPU"} failed: ${why}`);
       window.ocwGpuFailure = why;
       status.hidden = false;
@@ -1744,8 +1749,8 @@
         ocwGpuChoice.remember(pageStorage, gpuFacts.ua, why, new Date().toISOString().slice(0, 10),
           config.build || "");
         pageOwns(); status.className = "loading";
-        status.textContent = `WebGPU failed on this browser (${why}) – switching to WebGL 2 …`;
-        setTimeout(() => location.replace(ocwGpuChoice.fallbackUrl(location.href)), 1500);
+        status.textContent = `WebGPU${gpu.forced ? " (forced by gpu=webgpu)" : ""} failed on this browser (${why}) – switching to WebGL 2 …`;
+        setTimeout(() => location.replace(ocwGpuChoice.fallbackUrl(location.href, gpu.forced)), 1500);
         return;
       }
       const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));

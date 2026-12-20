@@ -13,6 +13,12 @@
 //                                       the start page's checkbox
 //   ocwGpuChoice.uniform(rgba)          a sampled canvas of one colour
 //   ocwGpuChoice.watch({...})           the WebGPU watchdog (below)
+//   ocwGpuChoice.adapterRule(info, facts)
+//                                       WebGL 2 by default for this GPU?
+//                                       (Adreno / Quest: a reason, else null)
+//   ocwGpuChoice.guardErrors(win, log)  WebGPU errors wgpu cannot take
+//                                       (GPUInternalError) made into ones
+//                                       it can, the failing pipeline named
 //   ocwGpuChoice.simd(WebAssembly)      WebAssembly SIMD there? (Q10 (a):
 //                                       both builds use it; the page says
 //                                       "too old" without, TOO_OLD)
@@ -25,19 +31,28 @@
 //      iPadOS) → WebGL 2. Safari 26 ships WebGPU on by default, and the
 //      WebGPU build gave an iPhone 15 on iOS 26 sound but no image
 //      (2026-11-15); WebKit's WebGL 2 build draws (checked in WebKit);
-//   4. a WebGPU adapter → WebGPU; else WebGL 2; else neither.
+//   4. an Adreno GPU (Qualcomm; the Meta Quest's browser) → WebGL 2: the
+//      Quest 3 (Oculus Browser 158, Adreno 740, Dawn on Vulkan) failed one
+//      PBR pipeline in the driver – CreateGraphicsPipelines returned
+//      VK_ERROR_UNKNOWN after 53 good ones (2026-12-19); no shader of ours
+//      is wrong, so there is nothing to change in them (`adapterRule`);
+//   5. a WebGPU adapter → WebGPU; else WebGL 2; else neither.
 //
 // The watchdog (WebGPU only) reports a failure when the device is lost or
 // reports an uncaptured error, `requestDevice` fails, the module does not
 // start, Bevy's renderer reports an error (`window.ocwRenderFailed`, called
 // by the app), no frame was drawn after 20 s of a visible page, or the
 // canvas stays one colour once the ride shows. The page then remembers it
-// and reloads the ride on WebGL 2 with a note – unless `gpu=webgpu` forced
-// WebGPU, where it shows the error instead.
+// and reloads the ride on WebGL 2 with a note – also when `gpu=webgpu`
+// forced WebGPU (the Quest 3's log, 2026-12-19: the forced WebGPU failed
+// in the ride and only showed the error); the note then says that the
+// forced choice failed. A fallback page never falls back again.
 (function (root) {
   "use strict";
   const KEY = "ocw.gpu.webgpu-failed";
   const FAILED_PARAM = "webgpu-failed";
+  // The fallback of a WebGPU that `gpu=webgpu` forced (the note says so).
+  const FORCED_PARAM = "webgpu-forced";
 
   // WebAssembly SIMD (spec 14 Phase 10, Q10 (a)): both modules are built
   // with `+simd128`, and a browser without SIMD cannot compile them – so
@@ -71,7 +86,9 @@
     const coarse = !!(win.matchMedia && win.matchMedia("(pointer: coarse)").matches);
     const mobile = ios || !!(nav.userAgentData ? nav.userAgentData.mobile
       : /Android|iPhone|iPad|iPod|Mobile/i.test(ua));
-    return {ua, ios, webkit, mobile, coarse, phone: mobile || (coarse && touch > 0)};
+    // The Meta Quest's own browser ("OculusBrowser/…", "Quest 3").
+    const quest = /OculusBrowser|\bQuest\b/.test(ua);
+    return {ua, ios, webkit, mobile, coarse, quest, phone: mobile || (coarse && touch > 0)};
   }
 
   // What the quality preset's `auto` and the phone's memory need to know
@@ -130,10 +147,28 @@
   }
   function forget(storage) { storageDel(storage, KEY); }
 
+  // WebGL 2 by default on this GPU? `info`: the adapter's GPUAdapterInfo
+  // (vendor, architecture, device, description; may be empty), `f`: facts.
+  // A reason, or null. Adreno (Qualcomm), and the Quest's browser whatever
+  // its adapter says: Dawn's Vulkan pipelines fail in the Adreno driver
+  // (the Quest 3, 2026-12-19, spec 14 Phase 10 B7).
+  function adapterRule(info, f) {
+    const i = info || {};
+    const text = [i.vendor, i.architecture, i.device, i.description].map((v) => String(v || "")).join(" ");
+    const adreno = /adreno/i.test(text) || /^qualcomm/i.test(String(i.vendor || ""));
+    if (adreno || (f && f.quest)) {
+      return (adreno ? "an Adreno GPU" : "the Meta Quest's browser")
+        + ": WebGPU pipelines fail in its Vulkan driver (VK_ERROR_UNKNOWN on the Quest 3)"
+        + " – WebGL 2 by default; ?gpu=webgpu tries it";
+    }
+    return null;
+  }
+
   async function probeAdapter(gpu) {
     if (!gpu) return {ok: false, why: "no WebGPU in this browser (navigator.gpu)"};
     try {
-      if (await gpu.requestAdapter()) return {ok: true, why: "WebGPU adapter found"};
+      const adapter = await gpu.requestAdapter();
+      if (adapter) return {ok: true, why: "WebGPU adapter found", info: adapter.info || null};
       return {ok: false, why: "WebGPU without an adapter (blocklisted or disabled GPU)"};
     } catch (e) {
       return {ok: false, why: "WebGPU failed: " + e};
@@ -150,7 +185,8 @@
     const remembered = recall(o.storage, f.ua);
     const webgl2 = () => { try { return !!o.webgl2(); } catch (e) { return false; } };
     const note = failedBefore || remembered
-      ? "WebGPU failed in this browser" + (remembered ? " (" + remembered.reason + ")" : "")
+      ? (q.has(FORCED_PARAM) ? "WebGPU (forced by gpu=webgpu) failed" : "WebGPU failed in this browser")
+        + (remembered ? " (" + remembered.reason + ")" : "")
         + " – using WebGL 2. ?gpu=webgpu tries WebGPU again."
       : null;
     if (want === "webgl2") return {api: "webgl2", reason: "page option gpu=webgl2", forced: true, note};
@@ -176,24 +212,30 @@
           + ") is not used yet – no image on iOS 26 (spec §14 Phase 10 B7); ?gpu=webgpu tries it"};
     }
     const a = await probeAdapter(o.gpu);
+    const rule = a.ok ? adapterRule(a.info, f) : null;
+    if (rule) return {api: "webgl2", reason: rule, forced: false, note: null};
     if (a.ok) return {api: "webgpu", reason: a.why, forced: false, note: null};
     return {api: "webgl2", reason: a.why, forced: false, note};
   }
 
-  // The same ride on WebGL 2 with low graphics, marked as a fallback.
-  function fallbackUrl(href) {
+  // The same ride on WebGL 2 with low graphics, marked as a fallback
+  // (`forced`: of a WebGPU that gpu=webgpu forced).
+  function fallbackUrl(href, forced) {
     const u = new URL(href);
     u.searchParams.set("gpu", "webgl2");
     u.searchParams.set("quality", "low");
     u.searchParams.set(FAILED_PARAM, "1");
+    if (forced) u.searchParams.set(FORCED_PARAM, "1");
+    else u.searchParams.delete(FORCED_PARAM);
     return u.toString();
   }
 
-  // Whether a failure of `gpu` may reload the page on WebGL 2: only a
-  // WebGPU the page chose itself, never from WebGL 2, never a second time
-  // (the URL already is a fallback) – else the error shows (no loop).
+  // Whether a failure of `gpu` may reload the page on WebGL 2: a WebGPU
+  // the page chose or `gpu=webgpu` forced (a forced choice that fails in
+  // the ride still switches, v10.84), never from WebGL 2, never a second
+  // time (the URL already is a fallback) – else the error shows (no loop).
   function mayFallBack(gpu, href, hasWebgl2) {
-    if (!gpu || gpu.api !== "webgpu" || gpu.forced || !hasWebgl2) return false;
+    if (!gpu || gpu.api !== "webgpu" || !hasWebgl2) return false;
     let q;
     try { q = new URL(href).searchParams; } catch (e) { return false; }
     return !q.has(FAILED_PARAM) && q.get("gpu") !== "webgl2";
@@ -308,12 +350,12 @@
   }
 
   // The start page's checkbox "WebGL 2 with low graphics": ticked where
-  // the page would take WebGL 2 anyway (Safari, a remembered failure, no
-  // WebGPU) and on phones and tablets. `query(checked)`: what a ride card
+  // the page would take WebGL 2 anyway (Safari, the Quest's browser, a
+  // remembered failure, no WebGPU) and on phones and tablets. `query(checked)`: what a ride card
   // adds to its options – the box unticked where the page would take
   // WebGL 2 means "try WebGPU".
   function startPage(f, remembered, hasGpu) {
-    const webgl2Anyway = !hasGpu || !!remembered || f.webkit;
+    const webgl2Anyway = !hasGpu || !!remembered || f.webkit || !!f.quest;
     const ticked = webgl2Anyway || f.phone;
     return {
       ticked,
@@ -330,6 +372,151 @@
       for (let c = 0; c < 3; c++) if (Math.abs(rgba[i + c] - rgba[c]) > tol) return false;
     }
     return true;
+  }
+
+  // WebGPU errors that wgpu cannot take (spec 14 Phase 10 B7, the Quest 3
+  // of 2026-12-19). wgpu 30's WebGPU backend knows GPUValidationError and
+  // GPUOutOfMemoryError only and panics on any other (`Error::from_js`:
+  // "Unexpected error") – Dawn reports a driver failure such as
+  // CreateGraphicsPipelines' VK_ERROR_UNKNOWN as a GPUInternalError, and
+  // the panic in the handler poisoned the module (a dozen panics,
+  // "RuntimeError: unreachable"). So the handlers wgpu sets
+  // (`onuncapturederror`) and the scopes it pops get such an error as a
+  // GPUValidationError whose message starts with "GPUInternalError: "; Bevy
+  // then stops rendering with a validation error and the page falls back.
+  // The render pipelines' descriptors of the last moments are kept, so the
+  // first error that names a pipeline (or any internal one) is logged once
+  // with that pipeline's vertex layout, targets, multisampling and the
+  // features its shader uses – the next run on the device names the
+  // variant. `log(line)`: console.error. Returns the guard's state.
+  const PIPELINES_KEPT = 16;
+  const SHADER_HINTS = [
+    ["skinned", /\bjoint_matrices\b|\bskin_model\b/], ["morph", /\bmorph_weights\b|\bmorph_targets\b/],
+    ["vertex colour", /\bVERTEX_COLORS\b|\bin\.color\b|\bvertex\.color\b/],
+    ["clustered", /\bclusterable_objects\b|\bcluster_offsets_and_counts\b/],
+    ["shadows", /\bdirectional_shadow_textures\b/], ["lightmap", /\blightmaps?_texture\b/],
+    ["visibility ranges", /\bvisibility_ranges\b/], ["texture arrays", /texture_2d_array/],
+    ["storage buffers", /var<storage/], ["prepass", /\bprepass\b/], ["alpha mask", /\balpha_cutoff\b/],
+  ];
+  function describePipeline(d, code) {
+    const parts = [];
+    const vb = (d && d.vertex && d.vertex.buffers) || [];
+    const layout = [];
+    for (const b of vb) {
+      if (!b) { layout.push("-"); continue; }
+      const attrs = Array.from(b.attributes || []).map((a) => a.shaderLocation + ":" + a.format).join(",");
+      layout.push((b.arrayStride || 0) + "B" + (b.stepMode === "instance" ? " inst" : "") + " [" + attrs + "]");
+    }
+    parts.push("vertex " + (layout.join(" | ") || "none") + " entry " + ((d.vertex && d.vertex.entryPoint) || "default"));
+    const frag = d.fragment;
+    if (frag) {
+      const t = Array.from(frag.targets || []).map((x) => !x ? "-" : x.format
+        + (x.blend ? " blend " + (x.blend.color && x.blend.color.dstFactor) : "")).join(", ");
+      parts.push("fragment " + (frag.entryPoint || "default") + " → " + t);
+    } else parts.push("no fragment");
+    if (d.depthStencil) parts.push("depth " + d.depthStencil.format + " " + (d.depthStencil.depthCompare || ""));
+    parts.push("msaa " + ((d.multisample && d.multisample.count) || 1));
+    const pr = d.primitive || {};
+    parts.push((pr.topology || "triangle-list") + " cull " + (pr.cullMode || "none"));
+    if (code) {
+      const hints = SHADER_HINTS.filter(([, re]) => re.test(code)).map(([n]) => n);
+      parts.push("shader " + code.length + " chars" + (hints.length ? " (" + hints.join(", ") + ")" : ""));
+    }
+    return parts.join("; ");
+  }
+  function guardErrors(win, log) {
+    if (win && win.ocwGpuGuard) return win.ocwGpuGuard;
+    const state = {converted: 0, logged: null, pipelines: []};
+    if (!win || !win.GPUDevice) return state;
+    const known = (err) => !err
+      || (win.GPUValidationError && err instanceof win.GPUValidationError)
+      || (win.GPUOutOfMemoryError && err instanceof win.GPUOutOfMemoryError);
+    const kind = (err) => (err && err.constructor && err.constructor.name) || "GPUError";
+    const validation = (message) => {
+      try { return new win.GPUValidationError(message); } catch (e) { /* no constructor */ }
+      const v = Object.create(win.GPUValidationError.prototype);
+      Object.defineProperty(v, "message", {value: message});
+      return v;
+    };
+    const shaders = new WeakMap();
+    const name = (d) => (d && d.label) || "(no label)";
+    // The first error that names a pipeline, or the first internal one:
+    // logged once, with the pipeline (the newest of that label).
+    const report = (err, internal) => {
+      if (state.logged) return;
+      const msg = String((err && err.message) || err || "");
+      const m = /RenderPipeline "([^"]*)"/.exec(msg);
+      if (!m && !internal) return;
+      const ps = state.pipelines;
+      let p = null;
+      for (let i = ps.length - 1; i >= 0; i--) if (!m || ps[i].label === m[1]) { p = ps[i]; break; }
+      const first = msg.split("\n")[0].slice(0, 300);
+      state.logged = (internal ? kind(err) + ": " : "") + first
+        + (p ? " – pipeline #" + p.n + " \"" + p.label + "\": " + p.text : " – no pipeline of that name kept");
+      try { log("ocw-web: WebGPU pipeline failed: " + state.logged); } catch (e) { /* ignore */ }
+    };
+    const convert = (err) => {
+      if (known(err)) {
+        if (err) report(err, false);
+        return err;
+      }
+      state.converted++;
+      report(err, true);
+      return validation(kind(err) + ": " + String((err && err.message) || err));
+    };
+    state.convert = convert;
+    const P = win.GPUDevice.prototype;
+    let n = 0;
+    if (P.createShaderModule) {
+      const csm = P.createShaderModule;
+      P.createShaderModule = function (d) {
+        const m = csm.call(this, d);
+        try { if (m && d && typeof d.code === "string") shaders.set(m, d.code); } catch (e) { /* ignore */ }
+        return m;
+      };
+    }
+    if (P.createRenderPipeline) {
+      const crp = P.createRenderPipeline;
+      P.createRenderPipeline = function (d) {
+        n++;
+        try {
+          const code = [d && d.vertex && d.vertex.module, d && d.fragment && d.fragment.module]
+            .map((m) => (m && shaders.get(m)) || "").join("\n");
+          state.pipelines.push({n, label: name(d), text: describePipeline(d || {}, code)});
+          if (state.pipelines.length > PIPELINES_KEPT) state.pipelines.shift();
+        } catch (e) { /* never in the way of the pipeline */ }
+        return crp.call(this, d);
+      };
+    }
+    if (P.popErrorScope) {
+      const pes = P.popErrorScope;
+      P.popErrorScope = function () {
+        return Promise.resolve(pes.call(this)).then(convert);
+      };
+    }
+    const attr = Object.getOwnPropertyDescriptor(P, "onuncapturederror");
+    if (attr && attr.set) {
+      const handlers = new WeakMap();
+      Object.defineProperty(P, "onuncapturederror", {
+        configurable: true, enumerable: attr.enumerable,
+        get() { return handlers.has(this) ? handlers.get(this) : attr.get.call(this); },
+        set(fn) {
+          handlers.set(this, fn);
+          if (typeof fn !== "function") { attr.set.call(this, fn); return; }
+          attr.set.call(this, function (e) {
+            const err = e && e.error;
+            const c = convert(err);
+            if (c === err) return fn.call(this, e);
+            let ev;
+            try { ev = new win.GPUUncapturedErrorEvent("uncapturederror", {error: c}); } catch (x) { ev = {error: c, type: "uncapturederror"}; }
+            return fn.call(this, ev);
+          });
+        },
+      });
+    }
+    state.installed = true;
+    win.ocwGpuGuard = state;
+    return state;
   }
 
   // The WebGPU watchdog. o: {win, canvas, started: () => bool (the module
@@ -355,6 +542,8 @@
       try { if (o.onOk) o.onOk(); } catch (e) { /* ignore */ }
     };
     state.fail = fail;
+    // wgpu must never see an error it panics on (guardErrors, above).
+    state.guard = guardErrors(win, o.log || ((t) => { try { win.console.error(t); } catch (e) { /* none */ } }));
     if (win.GPUAdapter && win.GPUAdapter.prototype.requestDevice) {
       const rd = win.GPUAdapter.prototype.requestDevice;
       win.GPUAdapter.prototype.requestDevice = function (desc) {
@@ -364,7 +553,9 @@
           try {
             dev.addEventListener("uncapturederror", (e) => {
               const err = e && e.error;
-              fail("WebGPU error: " + ((err && err.message) || String(err)).slice(0, 300));
+              const internal = err && win.GPUInternalError && err instanceof win.GPUInternalError;
+              fail("WebGPU error: " + (internal ? "GPUInternalError: " : "")
+                + ((err && err.message) || String(err)).replace(/\s*\n\s*/g, " ").slice(0, 300));
             });
             dev.lost.then((info) => {
               if (info && info.reason === "destroyed") return;
@@ -437,7 +628,7 @@
     return state;
   }
 
-  root.ocwGpuChoice = {facts, deviceInfo, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
+  root.ocwGpuChoice = {adapterRule, guardErrors, describePipeline, FORCED_PARAM, facts, deviceInfo, choose, recall, remember, forget, fallbackUrl, startPage, uniform, watch, KEY, FAILED_PARAM,
     mayFallBack, mayReload, RELOAD_KEY, RELOAD_WINDOW_MS, lastRideDied, rideStarted, rideClosed, saverUrl, RIDE_KEY,
     pixelRatioCap, nextMemoryStep, memoryStepNote, MEMORY_STEPS, simd, SIMD_TEST, TOO_OLD};
 })(typeof window !== "undefined" ? window : globalThis);
