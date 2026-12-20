@@ -20,8 +20,10 @@ use crate::event::{self, Event, EventChange, EventKind, EventSpec, Progress, Sta
 use crate::freeride::{self, TurnChoice, UTURN_INTERVAL_S};
 
 /// A late junction choice re-locks the junction only while the rider is
-/// more than this far before it (m; spec 6.2.1 P2).
-pub const RELOCK_MARGIN_M: f64 = 12.0;
+/// more than this far before it (m; spec 6.2.1 P2): the rounded corner
+/// starts at most `ocw_world::path::MAX_FILLET_TRIM_M` (10 m) before it.
+/// (12 m until the late lock of spec 2.2.1, v-next.)
+pub const RELOCK_MARGIN_M: f64 = 10.5;
 /// How far after its own lock point (as the server reckons it at the
 /// rider's speed) the client's choice may have been made (m).
 pub const RELOCK_TOLERANCE_M: f64 = 2.0;
@@ -1546,13 +1548,18 @@ impl Session {
     }
 
     /// A junction choice that reached the server after it locked that
-    /// junction (spec 6.2.1 P2): while the rider is still more than
-    /// [`RELOCK_MARGIN_M`] before the junction (the rounded corner starts
-    /// at most 10 m before it) and the client made the choice before its
-    /// own lock point (`chosen_at_m`, with [`RELOCK_TOLERANCE_M`]), the
-    /// junction locks again with it – the path from there is replaced (a
-    /// `PathUpdate` from that step), nothing moves, the rider is still on
-    /// the shared road. Returns whether the path changed.
+    /// junction (spec 6.2.1 P2), or a change after the lock (spec 2.2.1,
+    /// *Changeable until the last moment*: an exit locked early for its
+    /// slow-down, changed to one whose own lock point is still ahead):
+    /// while the rider is still more than [`RELOCK_MARGIN_M`] before the
+    /// junction (the rounded corner starts at most 10 m before it) and the
+    /// client made the choice before the new exit's lock point
+    /// (`chosen_at_m`, with [`RELOCK_TOLERANCE_M`]), the junction is taken
+    /// back and locks again with it – at once when the rider is past the
+    /// new exit's lock point, else at that point (the choice is kept
+    /// pending) – the path from there is replaced (a `PathUpdate` from
+    /// that step), nothing moves, the rider is still on the shared road.
+    /// Returns whether the path changed.
     pub fn relock_turn(
         &mut self,
         id: RiderId,
@@ -1574,12 +1581,18 @@ impl Session {
         let Some((first, at)) = trial.unlock_junction(junction, d) else {
             return false;
         };
-        // Locked at its lock point: the rider is past it (with a margin
-        // for a slower rider now), not yet within 12 m of the junction.
-        let lock = ocw_world::path::lock_distance(v);
+        // Locked at its lock point: the rider is past the earliest one
+        // (with a margin for a slower rider now), not yet within the
+        // margin of the junction, and the client chose before the new
+        // exit's lock point.
+        let Some((j, _)) = trial.next_junction().filter(|(j, _)| j.vertex == junction) else {
+            return false;
+        };
+        let new = freeride::exit_index(&j, choice.as_ref());
+        let lock_new = ocw_world::path::exit_lock_distance(v, j.exits[new].angle_deg);
         if at - d <= RELOCK_MARGIN_M
-            || at - d > lock + RELOCK_TOLERANCE_M
-            || chosen_at_m > at - lock + RELOCK_TOLERANCE_M
+            || at - d > ocw_world::path::lock_distance(v) + RELOCK_TOLERANCE_M
+            || chosen_at_m > at - lock_new + RELOCK_TOLERANCE_M
         {
             return false;
         }
@@ -1589,8 +1602,9 @@ impl Session {
         if trial.segments_from(first) == path.segments_from(first) {
             return false;
         }
-        // Used up here.
+        // Used up here – or kept for the new exit's lock point.
         r.turns.retain(|c| c.junction != junction);
+        r.turns.extend(pending);
         *path = trial;
         r.path_changed = Some(r.path_changed.map_or(first, |c| c.min(first)));
         true

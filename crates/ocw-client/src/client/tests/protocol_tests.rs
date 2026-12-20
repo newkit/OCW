@@ -633,15 +633,16 @@ fn a_junction_choice_comes_with_the_samples_when_the_stream_stalls() {
 }
 
 /// P2: everything up is held from the choice until the server has locked
-/// the junction (past its lock point) but the rider is still more than
-/// 12 m before it: the late intent (chosen before the client's lock point)
-/// re-locks the junction – the server rides the choice, the client's path
-/// is never swapped.
+/// the junction (past its lock point: straight on, the default, locks
+/// 12 m before it since the late lock of spec 2.2.1) but the rider is
+/// still more than 10.5 m before it: the late intent (chosen before the
+/// client's lock point) re-locks the junction – the server rides the
+/// choice, the client's path is never swapped.
 #[test]
 fn a_late_choice_within_the_grace_relocks_the_junction() {
     let mut l = Late::new();
     let msg = l.h.client.turn_message().expect("an intent");
-    l.hold_up_until(14.0);
+    l.hold_up_until(11.0);
     let default_taken = l.server_exit();
     assert!(
         default_taken.is_some() && default_taken != Some(l.wanted),
