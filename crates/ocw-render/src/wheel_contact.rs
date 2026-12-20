@@ -22,16 +22,26 @@ use crate::riders::{avatar_transform, sway_transform};
 /// Allowed |gap| between the tyre and the road (m).
 const TOLERANCE_M: f32 = 0.002;
 
-/// A drawn road surface: its upward triangles, bucketed on a 4 m grid.
+/// A drawn road surface: its upward triangles, bucketed on a square grid
+/// (1 m for test-sized meshes, 4 m for a whole package's strips).
 struct Surface {
     tris: Vec<[Vec3; 3]>,
     buckets: std::collections::HashMap<(i32, i32), Vec<u32>>,
+    bucket_m: f32,
 }
 
-const BUCKET_M: f32 = 4.0;
+/// Up to this many triangles the grid is fine (1 m): a junction's mesh
+/// has thousands of small triangles, and a 4 m bucket made every lookup
+/// test ~100 of them (the junction test spent its 6 minutes there).
+const FINE_BUCKETS_UP_TO: usize = 200_000;
 
 impl Surface {
     fn new(positions: &[[f32; 3]], indices: &[u32]) -> Self {
+        let bucket_m = if indices.len() / 3 <= FINE_BUCKETS_UP_TO {
+            1.0
+        } else {
+            4.0
+        };
         let mut tris = Vec::new();
         let mut buckets: std::collections::HashMap<(i32, i32), Vec<u32>> = Default::default();
         for t in indices.as_chunks::<3>().0 {
@@ -43,7 +53,7 @@ impl Surface {
             }
             let i = tris.len() as u32;
             let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
-            let k = |v: f32| (v / BUCKET_M).floor() as i32;
+            let k = |v: f32| (v / bucket_m).floor() as i32;
             for bx in k(lo.x)..=k(hi.x) {
                 for bz in k(lo.z)..=k(hi.z) {
                     buckets.entry((bx, bz)).or_default().push(i);
@@ -51,7 +61,11 @@ impl Surface {
             }
             tris.push([a, b, c]);
         }
-        Self { tris, buckets }
+        Self {
+            tris,
+            buckets,
+            bucket_m,
+        }
     }
 
     fn of_mesh(mesh: &Mesh) -> Self {
@@ -72,6 +86,10 @@ impl Surface {
         Self::new(&m.positions, &m.indices)
     }
 
+    fn key(&self, v: f32) -> i32 {
+        (v / self.bucket_m).floor() as i32
+    }
+
     /// The highest drawn surface straight under/over (x, z).
     fn height(&self, x: f32, z: f32) -> Option<f32> {
         self.heights(x, z).into_iter().reduce(f32::max)
@@ -81,15 +99,27 @@ impl Surface {
     /// strips overlap (a junction, a road crossing above or below), the
     /// one the tyre is on.
     fn height_near(&self, x: f32, z: f32, y: f32) -> Option<f32> {
-        self.heights(x, z)
-            .into_iter()
-            .min_by(|a, b| (a - y).abs().total_cmp(&(b - y).abs()))
+        let mut best: Option<f32> = None;
+        self.each_height(x, z, |h| {
+            // The first of equally near ones, like `min_by`.
+            if best.is_none_or(|b| (h - y).abs() < (b - y).abs()) {
+                best = Some(h);
+            }
+        });
+        best
     }
 
     /// Every drawn surface straight under/over (x, z).
     fn heights(&self, x: f32, z: f32) -> Vec<f32> {
-        let key = ((x / BUCKET_M).floor() as i32, (z / BUCKET_M).floor() as i32);
         let mut all = Vec::new();
+        self.each_height(x, z, |h| all.push(h));
+        all
+    }
+
+    /// Calls `f` with every drawn surface's height straight under/over
+    /// (x, z), without allocating (the wheel walk asks millions of times).
+    fn each_height(&self, x: f32, z: f32, mut f: impl FnMut(f32)) {
+        let key = (self.key(x), self.key(z));
         for &i in self.buckets.get(&key).map_or(&[][..], Vec::as_slice) {
             let [a, b, c] = self.tris[i as usize];
             let (v0, v1, p) = (
@@ -100,10 +130,46 @@ impl Surface {
             let d = v0.perp_dot(v1);
             let (s, t) = (p.perp_dot(v1) / d, v0.perp_dot(p) / d);
             if s >= -1e-5 && t >= -1e-5 && s + t <= 1.0 + 1e-5 {
-                all.push(a.y + s * (b.y - a.y) + t * (c.y - a.y));
+                f(a.y + s * (b.y - a.y) + t * (c.y - a.y));
             }
         }
-        all
+    }
+
+    /// An upper bound of every drawn surface's height inside the box
+    /// `lo`..`hi` (x, z): per triangle overlapping it the lower of its
+    /// highest corner and its plane's highest point over the box's
+    /// corners (a plane's maximum over a box is at a corner). `None`
+    /// without any triangle there.
+    fn max_height_in(&self, lo: Vec2, hi: Vec2) -> Option<f32> {
+        let mut top: Option<f32> = None;
+        for bx in self.key(lo.x)..=self.key(hi.x) {
+            for bz in self.key(lo.y)..=self.key(hi.y) {
+                for &i in self.buckets.get(&(bx, bz)).map_or(&[][..], Vec::as_slice) {
+                    let [a, b, c] = self.tris[i as usize];
+                    let (tlo, thi) = (a.min(b).min(c), a.max(b).max(c));
+                    if thi.x < lo.x || tlo.x > hi.x || thi.z < lo.y || tlo.z > hi.y {
+                        continue;
+                    }
+                    let (v0, v1) = (
+                        Vec2::new(b.x - a.x, b.z - a.z),
+                        Vec2::new(c.x - a.x, c.z - a.z),
+                    );
+                    let d = v0.perp_dot(v1);
+                    let plane = |x: f32, z: f32| {
+                        let p = Vec2::new(x - a.x, z - a.z);
+                        let (s, t) = (p.perp_dot(v1) / d, v0.perp_dot(p) / d);
+                        a.y + s * (b.y - a.y) + t * (c.y - a.y)
+                    };
+                    let over_box = plane(lo.x, lo.y)
+                        .max(plane(lo.x, hi.y))
+                        .max(plane(hi.x, lo.y))
+                        .max(plane(hi.x, hi.y));
+                    let h = over_box.min(thi.y);
+                    top = Some(top.map_or(h, |t| t.max(h)));
+                }
+            }
+        }
+        top
     }
 }
 
@@ -168,6 +234,13 @@ struct Case {
 
 /// The worst gap (m) between `bike`'s tyres and `road` over a full wheel
 /// turn: the minimum over all tyre vertices of height above the surface.
+///
+/// Exact, but not every vertex is looked up (the junction test asked 625
+/// million times before): per wheel an upper bound of the surface under
+/// it is taken ([`Surface::max_height_in`] over the box of its vertices),
+/// and a vertex higher above that bound than the worst gap found so far
+/// cannot be the worst – its gap to any surface under it is at least as
+/// large. The lowest vertices are measured first.
 fn gap(track: &dyn Track, road: &Surface, bike: ProfileId, lod: Lod, case: Case) -> f32 {
     let m = ocw_assets::shipped::bike_model(bike);
     let rig = ocw_assets::shipped::bike_rig(bike);
@@ -180,12 +253,49 @@ fn gap(track: &dyn Track, road: &Surface, bike: ProfileId, lod: Lod, case: Case)
             .collect(),
         Lod::Far => vec![0.0],
     };
-    let mut worst = f32::INFINITY;
+    // Front and rear wheel apart: between the hubs along the bike (z).
+    let hub_z = |n: &str| {
+        node_world(m, m.node(n).expect("wheel node"), 0.0)
+            .translation
+            .z
+    };
+    let mid_z = 0.5 * (hub_z(bike_nodes::WHEEL_FRONT) + hub_z(bike_nodes::WHEEL_REAR));
+    let mut wheels: [Vec<Vec3>; 2] = Default::default();
     for spin in spins {
         for p in wheel_points(m, lod, spin) {
-            let w = to_world.transform_point3(p);
-            if let Some(h) = road.height_near(w.x, w.z, w.y) {
-                worst = worst.min(w.y - h);
+            wheels[usize::from(p.z > mid_z)].push(to_world.transform_point3(p));
+        }
+    }
+    let mut worst = f32::INFINITY;
+    let measure = |w: &Vec3, worst: &mut f32| {
+        if let Some(h) = road.height_near(w.x, w.z, w.y) {
+            *worst = worst.min(w.y - h);
+        }
+    };
+    // The lowest 2 cm of each wheel first: a close first worst.
+    for pts in &wheels {
+        let low = pts.iter().map(|w| w.y).fold(f32::INFINITY, f32::min);
+        for w in pts.iter().filter(|w| w.y < low + 0.02) {
+            measure(w, &mut worst);
+        }
+    }
+    for pts in &wheels {
+        if pts.is_empty() {
+            continue;
+        }
+        let (lo, hi) = pts.iter().fold(
+            (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+            |(lo, hi), w| (lo.min(w.xz()), hi.max(w.xz())),
+        );
+        // No surface under the wheel at all: none of its vertices counts.
+        let Some(top) = road.max_height_in(lo, hi) else {
+            continue;
+        };
+        // A tenth of a millimetre for the rounding of the two evaluations.
+        let top = top + 1e-4;
+        for w in pts {
+            if w.y - top < worst {
+                measure(w, &mut worst);
             }
         }
     }
@@ -351,9 +461,11 @@ fn tyres_touch_package_road_strips() {
 
 /// A crest and a dip (grade changes of 8–9 % per point), where the bike's
 /// two wheels stand on different road segments. The points are 3.7 m
-/// apart: not on the ribbon's 2 m steps.
-#[test]
-fn tyres_touch_the_road_over_crests_and_dips() {
+/// apart: not on the ribbon's 2 m steps. One test per drawn road (the
+/// route ribbon, the package strips) and spot (the dip at 143 – 163 m,
+/// 0 → 8 → 15 %; the crest at 291 – 311 m, 15 → 6 → −2 %), so they run in
+/// parallel.
+fn crest_route() -> Route {
     let mut pts = Vec::new();
     let mut y = 0.0;
     for i in 0..120 {
@@ -368,18 +480,41 @@ fn tyres_touch_the_road_over_crests_and_dips() {
         pts.push([x, y, 0.0]);
         y += g * 3.7;
     }
-    let route = Route::from_points("t", "T", pts, false, 6.0).unwrap();
-    let at: Vec<f64> = (0..40).map(|k| 143.0 + k as f64 * 0.5).collect();
-    let mut at2: Vec<f64> = (0..40).map(|k| 291.0 + k as f64 * 0.5).collect();
-    let mut all = at;
-    all.append(&mut at2);
-    for (label, road) in [
-        ("crest ribbon", ribbon_of(&route)),
-        ("crest strips", Surface::of_strips(&strips_of(&route, 6.0))),
-    ] {
-        let worst = measure(label, &route, &road, &all);
-        assert!(worst <= TOLERANCE_M, "{label}: {worst}");
-    }
+    Route::from_points("t", "T", pts, false, 6.0).unwrap()
+}
+
+/// The crest/dip test on the ribbon (`strips == false`) or the package
+/// strips, every 0.5 m over 20 m from `from`.
+fn crest_or_dip(label: &str, strips: bool, from: f64) {
+    let route = crest_route();
+    let road = if strips {
+        Surface::of_strips(&strips_of(&route, 6.0))
+    } else {
+        ribbon_of(&route)
+    };
+    let at: Vec<f64> = (0..40).map(|k| from + k as f64 * 0.5).collect();
+    let worst = measure(label, &route, &road, &at);
+    assert!(worst <= TOLERANCE_M, "{label}: {worst}");
+}
+
+#[test]
+fn tyres_touch_the_road_over_crests_and_dips_ribbon_dip() {
+    crest_or_dip("dip ribbon", false, 143.0);
+}
+
+#[test]
+fn tyres_touch_the_road_over_crests_and_dips_ribbon_crest() {
+    crest_or_dip("crest ribbon", false, 291.0);
+}
+
+#[test]
+fn tyres_touch_the_road_over_crests_and_dips_strips_dip() {
+    crest_or_dip("dip strips", true, 143.0);
+}
+
+#[test]
+fn tyres_touch_the_road_over_crests_and_dips_strips_crest() {
+    crest_or_dip("crest strips", true, 291.0);
 }
 
 /// The real road of the Vaduz–Malbun climb in the Liechtenstein package:
@@ -569,6 +704,17 @@ fn tyres_touch_the_road_on_the_fitted_route_file() {
     );
 }
 
+/// How a junction's tyre gaps are held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum JunctionBounds {
+    /// Centre line within 2 mm, beside it within 15 mm.
+    Both,
+    /// Centre line within 2 mm, beside it printed only.
+    Centre,
+    /// Both printed only (the path on the drawn surface still asserted).
+    Printed,
+}
+
 /// Riders through junction surfaces (spec §4.8.8 J1c): on the synthetic
 /// T junction (main road 8 %, side road 20 %), an equal crossing and a
 /// hairpin split, ridden straight on, left and right, the path's own
@@ -584,9 +730,14 @@ fn tyres_touch_the_road_on_the_fitted_route_file() {
 /// 3° (W2b's following surface), one of 1° (no surface: its arms lie on
 /// each other, their heights W3's) and the turn back at a T of 170° (the
 /// U-turn loop) are printed only (the path on the drawn surface asserted).
-#[test]
-fn tyres_touch_the_junction_surfaces() {
-    use ocw_world::junction::fixtures;
+///
+/// One test per junction (`tyres_touch_the_junction_surfaces_*`), so they
+/// run in parallel; each holds its own junction to the bounds.
+fn tyres_touch_the_junction_surface(
+    label: &str,
+    g: ocw_world::graph::RoadGraph,
+    bounds: JunctionBounds,
+) {
     let style = ocw_world::road_dress::MarkingStyle::default();
     let ground = |_: f32, _: f32| Some(-100.0f32);
     let ctx = crate::road_mesh::RoadContext {
@@ -597,102 +748,118 @@ fn tyres_touch_the_junction_surfaces() {
         dead_ends: &[],
         clip: None,
     };
-    let junctions = [
-        (
-            "T 8 % / 20 %",
-            fixtures::t_junction_built(RoadClass::Secondary, 0.08, 0.20),
-        ),
-        (
-            "T 8 % / 20 %, not built",
-            fixtures::t_junction(RoadClass::Secondary, 0.08, 0.20),
-        ),
-        ("crossing", fixtures::crossing([0.06, -0.04, 0.10, 0.0])),
-        ("hairpin", fixtures::split(150.0, 5.0, 5.0, 0.1)),
-        // The road surface plan's surfaces (spec 4.8.10 W2): junctions
-        // J1 – J9 left without one.
-        ("plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0)),
-        // Printed only: a fork of 3° (W2b: one surface following both
-        // roads out to where they part, 3 % and 5 %), a fork of 1° whose
-        // arms lie on each other at different grades all the way – no
-        // surface, their heights the joint solve's (W3, I5 / I6); and
-        // the turn back into a side road at 170°, which rides the path's
-        // U-turn loop over the plan's surface (17 mm on the centre line,
-        // like the hairpin's corner beside it).
-        ("plan, W2b: fork 3°", fixtures::fork(3.0)),
-        ("no surface: fork 1°", fixtures::fork(1.0)),
-        (
-            "plan, turn back: T at 170°",
-            fixtures::t_junction_at(-0.05, 0.05, 170.0),
-        ),
-    ];
     let (mut centre, mut beside) = (0.0f32, 0.0f32);
-    for (label, g) in junctions {
-        let pj = crate::junction_mesh::PackageJunctions::of_graph(&g, 1000.0);
-        let strips: Vec<RoadStrip> = fixtures::strips(&g).into_iter().map(|s| s.1).collect();
-        let tile = crate::junction_mesh::shape_tile(
-            &g,
-            &pj,
-            ocw_world::TileKey { x: 0, z: 0 },
-            1000.0,
-            &strips,
-            &style,
-        );
-        let m = crate::junction_mesh::shaped_meshes(&tile, &ctx);
-        let road = Surface::new(&m.roads.positions, &m.roads.indices);
-        let net = std::sync::Arc::new(ocw_world::RoadNetwork::new(g.clone()));
-        // From 50 m before the vertex on the first edge.
-        let forward = net.edge(0).to.0 == 0;
-        let len = net.geometry(0).length();
-        let start = if forward { len - 50.0 } else { 50.0 };
-        for k in 0..3usize {
-            let mut path = ocw_world::RidePath::start(net.clone(), 0, start, forward, 0.0, 0);
-            // Through the junction (the exit locks 20 m before it).
-            for rider in [0.0, 40.0] {
-                path.extend(rider, &mut |j| k.min(j.exits.len() - 1));
-            }
-            let mut worst = [0.0f32; 2];
-            let mut d = 35.0;
-            while d < 75.0 {
-                let p = path.sample(d).position;
-                let lift = crate::ROAD_SURFACE_LIFT_M;
-                // The path's height is the drawn surface's.
-                let drawn = road
-                    .height_near(p[0] as f32, p[2] as f32, p[1] as f32 + lift)
-                    .expect("road under the path");
-                let dh = (p[1] as f32 + lift - drawn).abs();
-                // 4 mm: the corners between a main road's edge and a side
-                // road curve (J3), the path's points lie 0.5 m apart.
-                assert!(
-                    dh < 0.004,
-                    "{label} exit {k}: path {dh} m off the drawn surface at {d}"
-                );
-                for (ci, (_, case)) in cases(&path, d).into_iter().take(2).enumerate() {
-                    let gp = gap(&path, &road, ProfileId::Road, Lod::Near, case);
-                    worst[ci] = worst[ci].max(gp.abs());
-                }
-                d += 0.5;
-            }
-            println!(
-                "{label} exit {k}: worst |gap| {:.2} mm on the centre line, {:.2} mm beside it",
-                worst[0] * 1000.0,
-                worst[1] * 1000.0
-            );
-            if label.starts_with("plan, ") || label.starts_with("no surface") {
-                continue;
-            }
-            centre = centre.max(worst[0]);
-            // Printed only: the hairpin, and a side road the world builder
-            // has not shaped (it climbs from the vertex, 0.75 m above the
-            // main road at its edge: the corner takes that up, J3).
-            if label != "hairpin" && !label.ends_with("not built") {
-                beside = beside.max(worst[1]);
-            }
+    let pj = crate::junction_mesh::PackageJunctions::of_graph(&g, 1000.0);
+    let strips: Vec<RoadStrip> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|s| s.1)
+        .collect();
+    let tile = crate::junction_mesh::shape_tile(
+        &g,
+        &pj,
+        ocw_world::TileKey { x: 0, z: 0 },
+        1000.0,
+        &strips,
+        &style,
+    );
+    let m = crate::junction_mesh::shaped_meshes(&tile, &ctx);
+    let road = Surface::new(&m.roads.positions, &m.roads.indices);
+    let net = std::sync::Arc::new(ocw_world::RoadNetwork::new(g.clone()));
+    // From 50 m before the vertex on the first edge.
+    let forward = net.edge(0).to.0 == 0;
+    let len = net.geometry(0).length();
+    let start = if forward { len - 50.0 } else { 50.0 };
+    for k in 0..3usize {
+        let mut path = ocw_world::RidePath::start(net.clone(), 0, start, forward, 0.0, 0);
+        // Through the junction (the exit locks 20 m before it).
+        for rider in [0.0, 40.0] {
+            path.extend(rider, &mut |j| k.min(j.exits.len() - 1));
         }
+        let mut worst = [0.0f32; 2];
+        let mut d = 35.0;
+        while d < 75.0 {
+            let p = path.sample(d).position;
+            let lift = crate::ROAD_SURFACE_LIFT_M;
+            // The path's height is the drawn surface's.
+            let drawn = road
+                .height_near(p[0] as f32, p[2] as f32, p[1] as f32 + lift)
+                .expect("road under the path");
+            let dh = (p[1] as f32 + lift - drawn).abs();
+            // 4 mm: the corners between a main road's edge and a side
+            // road curve (J3), the path's points lie 0.5 m apart.
+            assert!(
+                dh < 0.004,
+                "{label} exit {k}: path {dh} m off the drawn surface at {d}"
+            );
+            for (ci, (_, case)) in cases(&path, d).into_iter().take(2).enumerate() {
+                let gp = gap(&path, &road, ProfileId::Road, Lod::Near, case);
+                worst[ci] = worst[ci].max(gp.abs());
+            }
+            d += 0.5;
+        }
+        println!(
+            "{label} exit {k}: worst |gap| {:.2} mm on the centre line, {:.2} mm beside it",
+            worst[0] * 1000.0,
+            worst[1] * 1000.0
+        );
+        centre = centre.max(worst[0]);
+        beside = beside.max(worst[1]);
     }
-    assert!(centre <= TOLERANCE_M + 1e-4, "centre line {centre}");
+    if bounds != JunctionBounds::Printed {
+        assert!(
+            centre <= TOLERANCE_M + 1e-4,
+            "{label}: centre line {centre}"
+        );
+    }
     // 15 mm (5 mm before J3, 12 mm before J5): a side road now leaves the
     // main road's edge at its own grade (§4.8.8 Q6 (d)), a crease under the
     // wheelbase of a rider 1.6 m beside the centre turning in, and its
     // mouth leans with the main road (J5; 13 mm at the T).
-    assert!(beside <= 0.015, "beside the centre {beside}");
+    if bounds == JunctionBounds::Both {
+        assert!(beside <= 0.015, "{label}: beside the centre {beside}");
+    }
+}
+
+macro_rules! junction_tests {
+    ($($(#[$doc:meta])* $name:ident: $label:literal, $graph:expr, $bounds:ident;)*) => {$(
+        $(#[$doc])*
+        #[test]
+        fn $name() {
+            use ocw_world::junction::fixtures;
+            tyres_touch_the_junction_surface($label, $graph, JunctionBounds::$bounds);
+        }
+    )*};
+}
+
+junction_tests! {
+    tyres_touch_the_junction_surfaces_t:
+        "T 8 % / 20 %", fixtures::t_junction_built(RoadClass::Secondary, 0.08, 0.20), Both;
+    /// Beside the centre printed only: a side road the world builder has
+    /// not shaped (it climbs from the vertex, 0.75 m above the main road
+    /// at its edge: the corner takes that up, J3).
+    tyres_touch_the_junction_surfaces_t_not_built:
+        "T 8 % / 20 %, not built", fixtures::t_junction(RoadClass::Secondary, 0.08, 0.20), Centre;
+    tyres_touch_the_junction_surfaces_crossing:
+        "crossing", fixtures::crossing([0.06, -0.04, 0.10, 0.0]), Both;
+    /// Beside the centre printed only: a corner of ~3 m radius.
+    tyres_touch_the_junction_surfaces_hairpin:
+        "hairpin", fixtures::split(150.0, 5.0, 5.0, 0.1), Centre;
+    /// The road surface plan's surfaces (spec 4.8.10 W2): junctions
+    /// J1 – J9 left without one.
+    tyres_touch_the_junction_surfaces_plan_t_10:
+        "plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0), Both;
+    /// Printed only: a fork of 3° (W2b: one surface following both roads
+    /// out to where they part, 3 % and 5 %).
+    tyres_touch_the_junction_surfaces_fork_3:
+        "plan, W2b: fork 3°", fixtures::fork(3.0), Printed;
+    /// Printed only: a fork of 1° whose arms lie on each other at
+    /// different grades all the way – no surface, their heights the joint
+    /// solve's (W3, I5 / I6).
+    tyres_touch_the_junction_surfaces_fork_1:
+        "no surface: fork 1°", fixtures::fork(1.0), Printed;
+    /// Printed only: the turn back into a side road at 170°, which rides
+    /// the path's U-turn loop over the plan's surface (17 mm on the centre
+    /// line, like the hairpin's corner beside it).
+    tyres_touch_the_junction_surfaces_t_170:
+        "plan, turn back: T at 170°", fixtures::t_junction_at(-0.05, 0.05, 170.0), Printed;
 }
