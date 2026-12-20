@@ -59,7 +59,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.25.0"
+VERSION = "1.26.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -764,7 +764,8 @@ def parse_marker(text):
     kind = m.get("kind") if m.get("kind") in ("merge", "long", "normal") else None
     hold = "merge" if m.get("hold") == "merge" else None
     return {"pid": m["pid"], "start": int(m["start"]), "since": since, "state": state, "slot": slot, "slots": slots,
-            "dir": s("checkout"), "branch": s("branch"), "command": s("command"), "kind": kind, "hold": hold}
+            "dir": s("checkout"), "branch": s("branch"), "command": s("command"), "kind": kind, "hold": hold,
+            "task_label": (" ".join(s("label").split())[:160] or None) if s("label") else None}
 
 
 def parse_marker_lines(lines: list) -> list:
@@ -837,7 +838,7 @@ def merge_tasks(markers: list, groups: list) -> list:
     for m in markers:
         t = {"checkout": m["label"], "command": m["command"], "state": m["state"], "slot": m["slot"],
              "elapsed": m["elapsed"], "started": m["start"], "rss": None, "cpu": None, "kinds": [],
-             "source": "marker", "kind": m.get("kind"), "hold": m.get("hold")}
+             "source": "marker", "kind": m.get("kind"), "hold": m.get("hold"), "label": m.get("task_label")}
         if m["state"] == "running":
             g = by_label.get(m["label"]) if m["label"] not in used else None
             if g is not None:
@@ -868,7 +869,8 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
             holders[sl] = lab
     total = max([total] + [m["slots"] for m in markers if m.get("slots") is not None] + list(holders))
     queued = [dict({"checkout": m["label"], "command": m.get("command"), "since": m["start"],
-                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold") if m.get(k)})
+                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold") if m.get(k)},
+                    **({"label": m["task_label"]} if m.get("task_label") else {}))
               for m in markers if m["state"] == "waiting"]
     for w in extra_waiting:
         w = w if isinstance(w, dict) else {"label": w}
@@ -2706,6 +2708,8 @@ def _act(kind, text, detail, check=False, prep=False, region=None) -> dict:
 def _classify_cargo(words, env, regions) -> dict | None:
     info = _cargo(words)
     sub = info["sub"] or ""
+    if sub == "nextest" and info["filters"] and info["filters"][0] in ("run", "list"):
+        info = dict(info, filters=info["filters"][1:])   # `cargo nextest run`: the word is its subcommand
     crates = info["crates"]
     scope = "workspace" if info["workspace"] or not crates else ", ".join(crates)
     voice = " with voice" if _voice(info, env) else ""
@@ -2854,6 +2858,14 @@ def _classify_script(name, words, env, regions, cmd) -> list:
     """Repository scripts (scripts/*.sh, the run-ocw skill, OCW-ART's diary.py)."""
     args = words[1:]
     base = re.sub(r"\.(sh?|py?)$", "", name)
+    if base == "sweep_target":   # the warm checkouts' target/ sweep around a merge check's steps
+        return [_act("sweep", "Sweeping target/", name + " " + " ".join(args), prep=True)]
+    if base == "step" and args and args[0].endswith(".conf"):
+        conf = Path(args[0]).stem
+        name_ = env.get("OCW_TP_NAME") or conf
+        stage = " ".join(args[1:3]) if len(args) > 1 and args[1] == "piece" else (args[1] if len(args) > 1 else "")
+        return [_act("world", "Building the %s world, step %s" % (name_, stage) if stage else
+                     "Building the %s world" % name_, name + " " + " ".join(args), region=[region_name(conf) or conf])]
     if base.startswith("build-") and base not in ("build-appimage", "build-macos-app", "build-id", "build-profile"):
         r = region_name(base[6:]) or base[6:].replace("-", " ").title()
         return [_act("world", "Building the %s world package" % r, name + " " + " ".join(args), region=[r])]
@@ -3129,7 +3141,12 @@ def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
 
 
-def describe_job(command, machine: str = "", os_name: str = "", agent=None, commit=None) -> dict:
+def check_parts(cmd: str) -> list:
+    """Parts of a merge-check script (`@@step PART/NAME` markers), in order."""
+    return list(dict.fromkeys(re.findall(r"@@step ([\w-]+)/", cmd or "")))
+
+
+def describe_job(command, machine: str = "", os_name: str = "", agent=None, commit=None, label=None) -> dict:
     """{"description": short sentence, "description_detail": tooltip} for a
     job. agent: the agent's task description (its checkout); commit: the
     subject of the commit or merge being checked (coordinator's checkout,
@@ -3137,6 +3154,19 @@ def describe_job(command, machine: str = "", os_name: str = "", agent=None, comm
     cmd = command or ""
     acts = classify_command(cmd) if cmd else []
     what, _ = describe_activities(acts, cmd)
+    parts = check_parts(cmd)
+    if label:
+        # The job's own label (OCW_REMOTE_LABEL, task marker): what it is.
+        where = machine_name(machine, os_name)
+        detail = ["Label: " + label] + ["• " + a["detail"] for a in acts]
+        if where:
+            detail.append("Machine: %s (%s)" % (machine, OS_NAMES.get((os_name or "").lower(), os_name or "?")))
+        if cmd:
+            detail.append("Command: " + cmd)
+        return {"description": _clip(label + ((" on " + where) if where else ""), DESC_MAX),
+                "description_detail": "\n".join(detail)}
+    if parts:
+        what = "Check, parts " + " + ".join(parts) + (" (" + what + ")" if what else "")
     code_job = any(a["check"] or a["kind"] in ("deploy", "app") for a in acts if not a["prep"])
     purpose = agent or (commit if code_job else None)
     where = machine_name(machine, os_name)
@@ -3216,8 +3246,8 @@ def annotate_jobs(status: dict, index=None, commits=None, mask=None, show_prompt
             if commits is not None and not _CHECKOUT_AGENT.search(checkout) and checkout == "main":
                 commit = commits.at(started)
             # A process group without a command (no marker) has nothing to describe.
-            info = describe_job(t.get("command"), m.get("name", ""), m.get("os", ""), agent, commit) \
-                if t.get("command") else {}
+            info = describe_job(t.get("command"), m.get("name", ""), m.get("os", ""), agent, commit,
+                                t.get("label")) if t.get("command") or t.get("label") else {}
             if show_prompts and index is not None:
                 info.update(index.for_job(checkout, started))
             for k, v in info.items():
