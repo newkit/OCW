@@ -1528,6 +1528,58 @@ pub fn swing_chains(m: &Model, piece: &str) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// How far (m) the calf's skin reaches down into the standard sock.
+const CALF_INSIDE: f32 = 0.02;
+/// How much wider (share of the calf's radius) a sock is than the calf
+/// at least, so the calf never shows through it.
+const SOCK_FIT: f32 = 0.03;
+
+/// The section of the calf (the skin's rings `calf`, knee first) at
+/// `y`: the loft's ring there, point for point.
+pub fn calf_ring(calf: &[Ring], y: f32) -> Ring {
+    let k = calf
+        .windows(2)
+        .position(|w| y <= w[0].centre.y && y >= w[1].centre.y)
+        .unwrap_or(calf.len() - 2);
+    let (a, b) = (calf[k], calf[k + 1]);
+    a.lerp(
+        &b,
+        ((a.centre.y - y) / (a.centre.y - b.centre.y)).clamp(0.0, 1.0),
+    )
+}
+
+/// A sock over the calf (bug 2026-12-19: holes at the back of its top):
+/// at each `(height above the ankle, radius)` of `rings` (top first) the
+/// calf's own ring there, widened to the radius (at least by
+/// [`SOCK_FIT`]), so the sock follows the calf's backward bulge and its
+/// corners lie over the calf's; then to the ankle (`ankle_r`). Seen from
+/// above, the few millimetres between the sock's edge and the calf show
+/// the calf's skin, which goes on inside the sock (no rim: the rider's
+/// triangle budget, `manifest::MAX_TRIANGLES_RIDER`).
+fn sock_shell(
+    s: &mut Shape,
+    calf: &[Ring],
+    ankle: Vec3,
+    rings: &[(f32, f32)],
+    ankle_r: f32,
+    n: u32,
+) {
+    let radius = |r: &Ring| r.u.length();
+    let mut out: Vec<Ring> = rings
+        .iter()
+        .map(|&(h, r)| {
+            let c = calf_ring(calf, ankle.y + h);
+            c.scaled((r / radius(&c)).max(1.0 + SOCK_FIT))
+        })
+        .collect();
+    let last = out[out.len() - 1];
+    out.push(Ring {
+        centre: ankle,
+        ..last.scaled(ankle_r / radius(&last))
+    });
+    s.loft(&out, n, false, Cap::Open, Cap::Open);
+}
+
 fn opt_node(m: &mut Model, name: &str, parent: usize, f: impl FnOnce(&mut Parts)) -> usize {
     let i = m.add(Node::new(name, Some(parent), Vec3::ZERO));
     let mut p = Parts::new();
@@ -2411,9 +2463,31 @@ pub fn build(detail: Detail) -> Model {
                 .ellipsoid(knee, Vec3::splat(0.05), Quat::IDENTITY, 4, n);
         }
         let calf = [knee, knee - Vec3::Y * 0.12 + Vec3::Z * 0.012, sock];
+        // The skin under the socks (bug 2026-12-19: holes at the back of
+        // the socks' top end). The calf bulges backwards and tapers to
+        // the ankle; the socks were round tubes about the shin's straight
+        // axis with their own ring orientation, so the calf came out
+        // through the back of the tall socks' top 6 cm (by up to 4 mm),
+        // its corners out between the socks' corners (the rings turned
+        // against each other), and the standard sock's top ring lay on
+        // the calf's last ring (flickering). Now the calf ends 2 cm
+        // inside the standard sock (on its own line, so its look above
+        // stays) and every sock is built on the calf's own rings, a
+        // little wider ([`sock_shell`]).
+        let calf_end = calf[2] + (calf[2] - calf[1]) * (CALF_INSIDE / 0.2);
+        let calf_path = [calf[0], calf[1], calf_end];
+        let calf_radii = [0.048, 0.054, 0.036 - 0.018 * (CALF_INSIDE / 0.2)];
+        let calf_rings = crate::mesh::sweep_rings(&calf_path, &calf_radii);
         p.slot("skin")
-            .sweep(&calf, &[0.048, 0.054, 0.036], n, false);
-        p.slot("sock").tube(sock, ankle, 0.036, 0.033, n, false);
+            .loft(&calf_rings, n, false, Cap::Open, Cap::Open);
+        sock_shell(
+            p.slot("sock"),
+            &calf_rings,
+            ankle,
+            &[(0.11, 0.036)],
+            0.033,
+            n,
+        );
         p.attach(&mut m, shin);
         opt_node(&mut m, opt::TIGHTS_SHIN[s], shin, |p| {
             if hi {
@@ -2426,11 +2500,13 @@ pub fn build(detail: Detail) -> Model {
                 .tube(sock, ankle + Vec3::Y * 0.02, 0.04, 0.037, n, false);
         });
         let tall = |p: &mut Parts, slot: &'static str| {
-            p.slot(slot).sweep(
-                &[ankle + Vec3::Y * 0.23, ankle + Vec3::Y * 0.11, ankle],
-                &[0.05, 0.04, 0.037],
+            sock_shell(
+                p.slot(slot),
+                &calf_rings,
+                ankle,
+                &[(0.23, 0.05), (0.11, 0.04)],
+                0.037,
                 n,
-                false,
             );
         };
         opt_node(&mut m, opt::SOCK_TALL[s], shin, |p| tall(p, "sock"));
@@ -4056,5 +4132,118 @@ mod tests {
             top("hair_afro_bare") > top(opt::HAIR_AFRO) + 0.02,
             "the afro unpressed"
         );
+    }
+
+    /// Bug 2026-12-19 ("socks should always be full and round, all the
+    /// way up"): seen from any side, each sock – standard, tall, aero, on
+    /// both legs, near and far model, every base body and the extreme
+    /// shapes – is the outermost surface of the leg from its top edge
+    /// down to the ankle, and its top edge runs round the leg at one
+    /// height (no notch where the calf comes through at the back). The
+    /// shin is one rigid node, so this holds in every pose (riding,
+    /// pedalling, standing in the dressing room).
+    #[test]
+    fn socks_cover_the_calf_all_round_up_to_their_top() {
+        use ocw_core::{BaseBody, BodyShape, Character};
+        for detail in [Detail::High, Detail::Low] {
+            let m = build(detail);
+            for base in BaseBody::ALL {
+                for shape in [BodyShape::Normal, BodyShape::SuperSkinny, BodyShape::Obese] {
+                    let c = Character {
+                        base,
+                        shape,
+                        ..Character::default()
+                    };
+                    for s in 0..2 {
+                        socks_cover_one_leg(&m, &c, s, detail);
+                    }
+                }
+            }
+        }
+    }
+
+    fn socks_cover_one_leg(m: &Model, c: &ocw_core::Character, s: usize, detail: Detail) {
+        // The triangles of `slot` on node `name`, in model space with the
+        // character's girth.
+        let tris = |name: &str, slot: &str| -> Vec<[Vec3; 3]> {
+            let i = m.node(name).unwrap();
+            let (k, t) = girth_transform(m, i, c);
+            let w = m.world(i);
+            m.nodes[i]
+                .primitives
+                .iter()
+                .filter(|p| m.materials[p.material].name == slot)
+                .flat_map(|p| {
+                    p.indices.chunks(3).map(|f| {
+                        [0, 1, 2].map(|j| {
+                            w.transform_point3(Vec3::from(p.positions[f[j] as usize]) * k + t)
+                        })
+                    })
+                })
+                .collect()
+        };
+        let skin = tris(SHIN[s], "skin");
+        let at = |n: &str| m.world(m.node(n).unwrap()).transform_point3(Vec3::ZERO);
+        let (knee, ankle) = (at(SHIN[s]), at(FOOT[s]));
+        let shin_len = knee.y - ankle.y;
+        let socks = [
+            ("standard", tris(SHIN[s], "sock"), 0.11),
+            ("tall", tris(opt::SOCK_TALL[s], "sock"), 0.23),
+            ("aero", tris(opt::SOCK_AERO[s], "sock_aero"), 0.23),
+        ];
+        let label =
+            |name: &str| format!("{detail:?} {:?} {:?} leg {s} {name} sock", c.base, c.shape);
+        for (name, sock, top) in socks {
+            assert!(!sock.is_empty(), "{}", label(name));
+            // The model's heights scale with the body's shin.
+            let top = top * shin_len / body::SHIN;
+            let steps = 72;
+            let mut tops = Vec::new();
+            for a in 0..steps {
+                let th = a as f32 / steps as f32 * std::f32::consts::TAU;
+                let d = Vec3::new(th.cos(), 0.0, th.sin());
+                // From the shin's axis at height `y` out along `d`: the
+                // sock covers there when it is hit beyond the skin.
+                let covers = |y: f32| {
+                    let o = knee.lerp(ankle, (knee.y - y) / shin_len);
+                    let o = Vec3::new(o.x, y, o.z);
+                    match (ray_last_hit(o, d, &sock), ray_last_hit(o, d, &skin)) {
+                        (Some(k), Some(sk)) => k > sk + 0.0004,
+                        (Some(_), None) => true,
+                        _ => false,
+                    }
+                };
+                // The sock's visible top at this angle: the highest place
+                // (1 mm steps) it covers.
+                let mut y = ankle.y + top + 0.01;
+                while y > ankle.y && !covers(y) {
+                    y -= 0.001;
+                }
+                tops.push(y - ankle.y);
+                // Below it, down to the ankle, nothing comes through.
+                let mut z = y - 0.001;
+                while z > ankle.y + 0.03 {
+                    assert!(
+                        covers(z),
+                        "{}: the leg comes through at {:.0} deg, {:.3} m above the ankle \
+                         (the top at {:.3} m)",
+                        label(name),
+                        th.to_degrees(),
+                        z - ankle.y,
+                        y - ankle.y
+                    );
+                    z -= 0.002;
+                }
+            }
+            let (lo, hi) = tops
+                .iter()
+                .fold((f32::INFINITY, 0.0f32), |(l, h), t| (l.min(*t), h.max(*t)));
+            assert!(
+                lo > top - 0.008 && hi - lo < 0.012,
+                "{}: its top edge runs from {lo:.3} to {hi:.3} m above the ankle \
+                 round the leg (made for {top:.3} m)",
+                label(name)
+            );
+        }
     }
 }
