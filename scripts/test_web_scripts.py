@@ -284,6 +284,29 @@ class NoSound(unittest.TestCase):
         self.assertIn("createGain", wb.MUTE_JS)
         self.assertIn("g.gain.value = 0", wb.MUTE_JS)
 
+    def test_mute_browser_works_with_the_async_api(self):
+        import asyncio
+
+        class Target:
+            def __init__(self):
+                self.scripts = []
+
+            async def add_init_script(self, s):
+                self.scripts.append(s)
+
+        class Browser:
+            async def new_context(self, **kw):
+                return Target()
+
+            async def new_page(self, **kw):
+                return Target()
+
+        async def go():
+            b = wb.mute_browser(Browser())
+            return (await b.new_context()).scripts, (await b.new_page()).scripts
+
+        self.assertEqual(asyncio.run(go()), ([wb.MUTE_JS], [wb.MUTE_JS]))
+
     def test_start_browser_always_mutes_chromium(self):
         flags = tw.chromium_flags("/p", 640, 480)
         self.assertIn("--mute-audio", flags)
