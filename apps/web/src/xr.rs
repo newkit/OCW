@@ -602,6 +602,12 @@ pub const PADS_LAYOUT: f32 = 1.0;
 /// axes (4: –, –, thumbstick x, thumbstick y; WebXR's y is + toward the
 /// rider).
 pub const PAD_LEN: usize = 20;
+/// The layout with the aim pose (14I stage 2, the laser pointer; what the
+/// page sends): [`PAD_LEN`] floats as above, then whether the aim pose
+/// (`targetRaySpace`) is known (0 / 1), its position (3) and orientation
+/// (4) in the reference space.
+pub const PADS_LAYOUT_AIM: f32 = 2.0;
+pub const PAD_LEN_AIM: usize = 28;
 /// More controllers than this are refused.
 pub const MAX_PADS: usize = 4;
 
@@ -619,21 +625,29 @@ pub struct XrPad {
     pub hand: Hand,
     /// The grip in the reference space (`None`: not tracked this frame).
     pub grip: Option<Pose>,
+    /// The aim pose (`targetRaySpace`: the laser pointer's ray along its
+    /// −Z) in the reference space (`None`: not tracked, or an older page).
+    pub aim: Option<Pose>,
     pub buttons: [f32; 7],
     pub axes: [f32; 4],
 }
 
 /// Reads the page's controller data: the layout, the count, then
-/// [`PAD_LEN`] floats per controller.
+/// [`PAD_LEN`] ([`PADS_LAYOUT`]) or [`PAD_LEN_AIM`] ([`PADS_LAYOUT_AIM`])
+/// floats per controller.
 pub fn parse_pads(d: &[f32]) -> Result<Vec<XrPad>, String> {
-    if d.len() < 2 || d[0] != PADS_LAYOUT {
-        return Err(format!(
-            "xr pads: layout {:?} (this build reads {PADS_LAYOUT})",
-            d.first()
-        ));
-    }
+    let len = match d.first() {
+        Some(&l) if d.len() >= 2 && l == PADS_LAYOUT => PAD_LEN,
+        Some(&l) if d.len() >= 2 && l == PADS_LAYOUT_AIM => PAD_LEN_AIM,
+        _ => {
+            return Err(format!(
+                "xr pads: layout {:?} (this build reads {PADS_LAYOUT} and {PADS_LAYOUT_AIM})",
+                d.first()
+            ));
+        }
+    };
     let n = d[1] as usize;
-    if d[1] < 0.0 || d[1].fract() != 0.0 || n > MAX_PADS || d.len() != 2 + n * PAD_LEN {
+    if d[1] < 0.0 || d[1].fract() != 0.0 || n > MAX_PADS || d.len() != 2 + n * len {
         return Err(format!("xr pads: {} floats for {} pads", d.len(), d[1]));
     }
     if d.iter().any(|v| !v.is_finite()) {
@@ -641,7 +655,7 @@ pub fn parse_pads(d: &[f32]) -> Result<Vec<XrPad>, String> {
     }
     Ok((0..n)
         .map(|i| {
-            let p = &d[2 + i * PAD_LEN..2 + (i + 1) * PAD_LEN];
+            let p = &d[2 + i * len..2 + (i + 1) * len];
             let mut buttons = [0.0; 7];
             buttons.copy_from_slice(&p[9..16]);
             let mut axes = [0.0; 4];
@@ -653,6 +667,7 @@ pub fn parse_pads(d: &[f32]) -> Result<Vec<XrPad>, String> {
                     _ => Hand::None,
                 },
                 grip: (p[1] > 0.5).then(|| pose_at(&p[2..9])),
+                aim: (len == PAD_LEN_AIM && p[20] > 0.5).then(|| pose_at(&p[21..28])),
                 buttons: buttons.map(|b| b.clamp(0.0, 1.0)),
                 axes: axes.map(|a| a.clamp(-1.0, 1.0)),
             }
@@ -660,9 +675,18 @@ pub fn parse_pads(d: &[f32]) -> Result<Vec<XrPad>, String> {
         .collect())
 }
 
+/// A page pose as `ocw_xr`'s.
+pub fn glam_pose(p: Pose) -> ocw_xr::Pose {
+    ocw_xr::Pose::new(
+        ocw_xr::Quat::from_array(p.orientation).normalize(),
+        ocw_xr::Vec3::from_array(p.position),
+    )
+}
+
 /// The controls in WebXR (14I W2), on the bike computer when the headset
 /// starts showing the ride.
-pub const CONTROLS_HINT: &str = "R stick: ride · L ◀▶: exits · L click: menu · hold R: log";
+pub const CONTROLS_HINT: &str =
+    "R stick: ride · L ◀▶: exits · L click: menu · trigger: select · hold R: log";
 
 /// The WebXR gamepads (`oculus-touch-v2`, spec 14A) as the desktop VR
 /// mode's controller state (`ocw_xr::controllers`, the Q10 map: the right
@@ -691,6 +715,15 @@ impl PadReader {
         let pressed = |v: f32| v > 0.5;
         let mut left_press = false;
         for p in pads {
+            // The aim pose for the laser pointer (14I stage 2).
+            let k = match p.hand {
+                Hand::Left => Some(0),
+                Hand::Right => Some(1),
+                Hand::None => None,
+            };
+            if let (Some(k), Some(a)) = (k, p.aim) {
+                s.aim[k] = Some(glam_pose(a)).filter(ocw_xr::Pose::is_valid);
+            }
             let stick = InputValue::Stick([p.axes[2], -p.axes[3]]);
             let b = p.buttons;
             match p.hand {
@@ -765,12 +798,11 @@ pub fn frame_line(stats: &FrameStats) -> String {
 /// the eyes; while the menu is open it is a panel in the world): ahead of
 /// the rider's eye point at a comfortable reading distance, a little below
 /// the eyes, facing the rider, turned with the bike only.
-pub const MENU_PANEL_AHEAD_M: f32 = 1.1;
-pub const MENU_PANEL_BELOW_M: f32 = 0.12;
-/// The panel's width (m; its height follows the UI's 16 : 9).
-pub const MENU_PANEL_WIDTH_M: f32 = 1.2;
-/// The UI's picture on the panel (px).
-pub const MENU_PANEL_PX: [u32; 2] = [1280, 720];
+/// One place for both headsets: `ocw_xr::pointer` (the desktop's PC VR
+/// panel and the laser pointer use them too).
+pub use ocw_xr::pointer::{
+    MENU_PANEL_AHEAD_M, MENU_PANEL_BELOW_M, MENU_PANEL_PX, MENU_PANEL_WIDTH_M,
+};
 
 /// The panel's centre and orientation in the world for the rider's eye
 /// point `eyes` and the bike's heading `yaw`.
@@ -1291,13 +1323,50 @@ mod tests {
         assert_eq!(p[0].grip.unwrap().position, [0.1, 1.0, -0.3]);
         assert_eq!(p[0].buttons[1], 1.0);
         assert_eq!(p[0].axes[2], -0.5);
-        assert!(parse_pads(&[2.0, 0.0]).is_err(), "another layout");
+        assert!(parse_pads(&[3.0, 0.0]).is_err(), "another layout");
         assert!(parse_pads(&[PADS_LAYOUT, 1.0, 1.0]).is_err(), "too short");
         assert_eq!(parse_pads(&[PADS_LAYOUT, 0.0]).unwrap(), vec![]);
         let mut d = vec![PADS_LAYOUT, 1.0];
         d.extend(pad(2.0, [0.0; 7], [0.0; 4]));
         d[5] = f32::NAN;
         assert!(parse_pads(&d).is_err());
+    }
+
+    /// 14I stage 2 (regression of the page's data): the layout with each
+    /// hand's aim pose (`targetRaySpace`) – read into the pads, into the
+    /// controller state's aim (per hand), absent without a pose; the old
+    /// layout still reads (no aim).
+    #[test]
+    fn the_pads_carry_the_aim_pose() {
+        let aimed = |hand: f32, known: bool| {
+            let mut v = pad(hand, [0.0; 7], [0.0; 4]);
+            // Turned a quarter left (+Y): the ray along −X.
+            let (sn, c) = (std::f32::consts::FRAC_PI_4).sin_cos();
+            v.push(if known { 1.0 } else { 0.0 });
+            v.extend_from_slice(&[0.25, 1.05, -0.35, 0.0, sn, 0.0, c]);
+            v
+        };
+        let mut d = vec![PADS_LAYOUT_AIM, 2.0];
+        d.extend(aimed(1.0, false));
+        d.extend(aimed(2.0, true));
+        let p = parse_pads(&d).unwrap();
+        assert_eq!(p[0].aim, None);
+        let a = p[1].aim.expect("the right hand's aim");
+        assert_eq!(a.position, [0.25, 1.05, -0.35]);
+        assert_eq!(p[1].grip.unwrap().position, [0.1, 1.0, -0.3]);
+        let s = PadReader::default().state(&p, true);
+        assert_eq!(s.aim[0], None);
+        let r = ocw_xr::pointer::Ray::from_pose(&s.aim[1].expect("in the state"));
+        assert!((r.dir - ocw_xr::Vec3::NEG_X).length() < 1e-4, "{r:?}");
+        assert!((r.origin - ocw_xr::Vec3::new(0.25, 1.05, -0.35)).length() < 1e-6);
+        // Wrong lengths are refused; the old layout has no aim.
+        assert!(parse_pads(&d[..d.len() - 1]).is_err());
+        let mut old = vec![PADS_LAYOUT, 1.0];
+        old.extend(pad(2.0, [0.0; 7], [0.0; 4]));
+        assert_eq!(parse_pads(&old).unwrap()[0].aim, None);
+        let mut bad = vec![PADS_LAYOUT_AIM, 1.0];
+        bad.extend(pad(2.0, [0.0; 7], [0.0; 4]));
+        assert!(parse_pads(&bad).is_err(), "20 floats in the aim layout");
     }
 
     /// The `oculus-touch-v2` indices (spec 14A) on the Q10 map: the right

@@ -230,9 +230,10 @@ fn frame_source(world: &mut World) -> Option<Source> {
     if pad {
         return Some(Source::Pad);
     }
-    let pointer = world
-        .get_resource::<MenuPointer>()
-        .is_some_and(|p| p.0.iter().any(|e| !matches!(e, MenuPointerEvent::Hover(_))));
+    let pointer = world.get_resource::<MenuPointer>().is_some_and(|p| {
+        p.0.iter()
+            .any(|e| !matches!(e, MenuPointerEvent::Hover(_) | MenuPointerEvent::Aim(_)))
+    });
     if pointer {
         return Some(Source::Pointer);
     }
@@ -383,7 +384,9 @@ impl Frame {
         // row, Back) they leave the field and the menu takes them.
         for e in std::mem::take(&mut self.pointer) {
             match e {
-                MenuPointerEvent::Hover(_) | MenuPointerEvent::Swipe(_) => {}
+                MenuPointerEvent::Hover(_)
+                | MenuPointerEvent::Aim(_)
+                | MenuPointerEvent::Swipe(_) => {}
                 // Back over the on-screen arrows: leaves the field only.
                 MenuPointerEvent::Back if self.touch_arrows => {
                     return (false, Some(FieldEnd::Enter));

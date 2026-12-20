@@ -18,6 +18,9 @@
 //!   sits on every bar, its size and tilt, and whether it is readable.
 //! - [`controllers`]: the Touch controllers' bindings and their map onto
 //!   a gamepad (and the recentre gesture).
+//! - [`pointer`]: the laser pointer of the VR menu: the ray against the
+//!   menu's panel, the row or tile under the dot, the trigger's click and
+//!   drag, the globe's grab, which hand points.
 //! - [`session`]: the session state machine (idle → ready → focused →
 //!   stopping → lost, reconnect) over a mockable [`session::XrRuntime`].
 //! - [`frame`]: the frame loop's order of calls and its timing statistics
@@ -37,6 +40,7 @@ pub mod controllers;
 pub mod frame;
 pub mod headset;
 pub mod mock;
+pub mod pointer;
 pub mod projection;
 pub mod recentre;
 pub mod runtime;

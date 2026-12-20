@@ -28,7 +28,8 @@
 //                          the last one (tests)
 //
 // The controllers (14I W2): each frame's WebXR gamepads (oculus-touch-v2:
-// the buttons and the thumbstick's axes 2 / 3) and grips go to the app
+// the buttons and the thumbstick's axes 2 / 3), grips and aim poses (the
+// laser pointer, 14I stage 2) go to the app
 // before the frame (window.ocw.xrPads); the app maps them like the desktop
 // VR mode's Touch controllers. The layer's render scale and foveation come
 // from the app's quality level for this headset (window.ocw.xrLayer: the
@@ -102,8 +103,10 @@
   const realCaf = root.cancelAnimationFrame.bind(root);
   // Frame data layout (apps/web/src/xr.rs: FRAME_LAYOUT, HEADER_LEN, VIEW_LEN).
   const LAYOUT = 1, HEADER = 13, VIEW = 28;
-  // Controller data (apps/web/src/xr.rs: PADS_LAYOUT, PAD_LEN, MAX_PADS).
-  const PADS_LAYOUT = 1, PAD = 20, MAX_PADS = 4;
+  // Controller data (apps/web/src/xr.rs: PADS_LAYOUT_AIM, PAD_LEN_AIM,
+  // MAX_PADS): with each hand's aim pose (targetRaySpace) for the laser
+  // pointer (14I stage 2).
+  const PADS_LAYOUT = 2, PAD = 28, MAX_PADS = 4;
   const query = new URLSearchParams(root.location.search);
   const st = {
     installed: false, app: null, state: "unknown", why: "",
@@ -799,7 +802,8 @@
   }
 
   // The controllers of this frame: per hand the grip's pose, the buttons'
-  // values and the axes (xr-standard; oculus-touch-v2 on the Quest).
+  // values, the axes (xr-standard; oculus-touch-v2 on the Quest) and the
+  // aim pose (targetRaySpace: the laser pointer's ray along its -Z).
   function padData(session, xrFrame) {
     const sources = [];
     for (const s of session.inputSources || []) {
@@ -817,6 +821,9 @@
       const b = s.gamepad.buttons || [], a = s.gamepad.axes || [];
       for (let k = 0; k < 7; k++) d[o + 9 + k] = b[k] ? b[k].value : 0;
       for (let k = 0; k < 4; k++) d[o + 16 + k] = a[k] || 0;
+      let aim = null;
+      try { aim = s.targetRaySpace ? xrFrame.getPose(s.targetRaySpace, st.space) : null; } catch (e) { aim = null; }
+      if (aim) { d[o + 20] = 1; putPose(d, o + 21, aim.transform); } else d[o + 27] = 1;
     });
     st.pads = sources.length;
     return d;

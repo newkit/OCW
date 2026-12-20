@@ -263,11 +263,18 @@ mod tests {
             assert!(!p.pressed(GamepadButton::South));
             assert!(p.just_pressed(GamepadButton::DPadDown));
         });
+        // The plain menu: A confirms, the right stick still rests (stage
+        // 2); the menu closed, the right stick rides again.
         app.world_mut().resource_mut::<VrSession>().globe_open = false;
         app.update();
         pad(&mut app, |p| {
-            assert!(p.get(GamepadAxis::LeftStickX).unwrap_or(0.0) > 0.8);
+            assert_eq!(p.get(GamepadAxis::LeftStickX).unwrap_or(0.0), 0.0);
             assert!(p.pressed(GamepadButton::South));
+        });
+        app.world_mut().resource_mut::<crate::menu::MenuView>().open = false;
+        app.update();
+        pad(&mut app, |p| {
+            assert!(p.get(GamepadAxis::LeftStickX).unwrap_or(0.0) > 0.8);
         });
         assert_eq!(pad_mode(false, false, true), PadMode::Scene);
         assert_eq!(pad_mode(false, true, false), PadMode::Ride);

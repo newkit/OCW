@@ -427,6 +427,8 @@ impl Plugin for WebXrPlugin {
                 )
                     .chain()
                     .after(TransformSystems::Propagate)
+                    // The panel placed before the laser pointer meets it.
+                    .before(ocw_render::vr::pointer::VrPointerSet)
                     .before(VisibilitySystems::UpdateFrusta)
                     // Cameras switched on or off here must be so before the
                     // shadow cascades are built: they are built only for
@@ -930,6 +932,8 @@ fn spawn_session_things(
         RenderLayers::layer(VR_LAYER),
         bevy::light::NotShadowCaster,
         XrMenuPanel,
+        // The laser pointer points at it (14I stage 2).
+        ocw_render::vr::pointer::VrPanel::menu(),
     ));
     // A Touch controller, simply: the handle and the tracking ring.
     let body = materials.add(StandardMaterial {
@@ -1132,11 +1136,37 @@ fn place_eyes(
     }
 }
 
+/// The laser pointer's world rays (left, right; 14I stage 2): each hand's
+/// aim pose (`targetRaySpace`, in the reference space) through the rig
+/// (`origin`, `yaw`: [`rig_origin`]) like the eyes.
+pub fn aim_rays(rig: Option<([f32; 3], f32)>, pads: &[XrPad]) -> [Option<ocw_xr::pointer::Ray>; 2] {
+    let Some((origin, yaw)) = rig else {
+        return [None; 2];
+    };
+    let mut aims = [None; 2];
+    for p in pads {
+        let k = match p.hand {
+            xr::Hand::Left => 0,
+            xr::Hand::Right => 1,
+            xr::Hand::None => continue,
+        };
+        aims[k] = p.aim.map(xr::glam_pose);
+    }
+    ocw_render::vr::pointer::aim_rays(aims, |a| {
+        let p = xr::Pose {
+            position: a.position.to_array(),
+            orientation: a.orientation.to_array(),
+        };
+        xr::glam_pose(xr::rig_eye(origin, yaw, p))
+    })
+}
+
 /// The controllers at their grips (in the rig like the eyes), hidden when
-/// not tracked.
+/// not tracked; the laser pointer's rays from their aim poses.
 #[allow(clippy::type_complexity)] // a Bevy system query
 fn place_controllers(
     xr: Res<WebXr>,
+    mut vr: ResMut<VrSession>,
     avatars: Query<(&Avatar, &AvatarRig, &GlobalTransform), Without<XrEyeCamera>>,
     follow: Query<&GlobalTransform, (With<FollowCamera>, Without<XrEyeCamera>)>,
     mut controllers: Query<
@@ -1149,14 +1179,19 @@ fn place_controllers(
         (Without<XrEyeCamera>, Without<FollowCamera>, Without<Avatar>),
     >,
 ) {
-    if controllers.is_empty() {
-        return;
-    }
     let rig = xr
         .frame
         .as_ref()
         .zip(rig_target(&avatars, &follow))
         .map(|(f, target)| rig_origin(&xr, &target, f));
+    let rays = if xr.state.in_headset() {
+        aim_rays(rig, &xr.pads)
+    } else {
+        [None; 2]
+    };
+    if vr.aim != rays {
+        vr.aim = rays;
+    }
     for (c, mut t, mut gt, mut v) in &mut controllers {
         let grip = xr
             .pads
@@ -1191,6 +1226,7 @@ fn publish(
     >,
     controllers: Query<(&XrController, &InheritedVisibility)>,
     log: Option<Res<VrLog>>,
+    pointer: Option<Res<ocw_render::vr::pointer::VrPointer>>,
 ) {
     let log = log.map(|l| {
         serde_json::json!({
@@ -1238,6 +1274,7 @@ fn publish(
             serde_json::json!({
                 "hand": format!("{:?}", p.hand).to_lowercase(),
                 "tracked": p.grip.is_some(),
+                "aimed": p.aim.is_some(),
                 "buttons": p.buttons,
                 "stick": [p.axes[2], p.axes[3]],
             })
@@ -1280,6 +1317,7 @@ fn publish(
         "computer_screen": {"shown": vr.shown, "link": vr.link, "frame": vr.frame},
         "controllers_shown": controllers_shown,
         "pads": pads,
+        "pointer": pointer.map(|p| p.line()),
         "error": xr.last_error,
         "failed": xr.failed,
     });
@@ -1529,6 +1567,143 @@ mod tests {
             .get(GamepadAxis::LeftStickX)
             .unwrap_or(0.0);
         assert!(steer > 0.8, "{steer}");
+    }
+
+    /// Spec 14I stage 2 through the WebXR glue: the page's pads with the
+    /// right hand's aim pose (`targetRaySpace`) → `PadReader` → the VR
+    /// session; the aim through the rig ([`aim_rays`], as
+    /// `place_controllers` does) → the shared laser pointer on the menu's
+    /// panel → the globe. The dot on the globe: the right stick's y zooms,
+    /// the trigger held while the dot moves turns it, a short pull picks
+    /// the point under the dot; the ride's stick rests.
+    #[test]
+    fn the_quest_laser_turns_and_picks_on_the_globe() {
+        use ocw_render::vr::pointer::{VrPanel, VrPointer, VrPointerGlobe};
+        use ocw_ui::globe::{GlobePurpose, GlobeView};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(50),
+            ))
+            .init_resource::<WebXr>()
+            .init_resource::<VrSession>()
+            .init_resource::<ocw_render::menu::MenuPointer>()
+            .insert_resource(MenuView {
+                open: true,
+                ..default()
+            })
+            .add_systems(Update, vr_session);
+        ocw_render::vr::controllers::plugin(&mut app);
+        ocw_render::vr::pointer::plugin(&mut app);
+        ocw_ui::globe::input_plugin(&mut app);
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        {
+            let mut v = app.world_mut().resource_mut::<GlobeView>();
+            v.shown = true;
+            v.rect = Some([0.0, 0.0, 853.0, 720.0]);
+            v.purpose = GlobePurpose::StartPoint;
+            let c = v.globe.take_over();
+            c.lat = 47.0;
+            c.lon = 8.0;
+            c.altitude_km = 3000.0;
+        }
+        app.world_mut().resource_mut::<WebXr>().state = XrState::Running;
+        // The rig: the reference space's origin at (3, 0, 5), turned a
+        // quarter left; the panel ahead of the eye point there.
+        let (origin, yaw) = ([3.0, 0.0, 5.0], std::f32::consts::FRAC_PI_2);
+        let eyes = Vec3::new(3.0, 1.5, 5.0);
+        let panel = ocw_xr::pointer::menu_panel_pose(eyes, yaw);
+        let t = Transform::from_translation(panel.position).with_rotation(panel.orientation);
+        app.world_mut().spawn((
+            VrPanel::menu(),
+            t,
+            GlobalTransform::from(t),
+            Visibility::Visible,
+        ));
+        app.world_mut().spawn((
+            VrPointerGlobe,
+            ComputedNode {
+                size: Vec2::new(853.0, 720.0),
+                ..default()
+            },
+            bevy::ui::UiGlobalTransform::from(bevy::math::Affine2::from_translation(Vec2::new(
+                426.5, 360.0,
+            ))),
+        ));
+        // The right hand 0.2 m right of and 0.5 m below the eyes (in the
+        // reference space: the rig turns it), aiming at the panel's px.
+        let quest = |app: &mut App, at: [f32; 2], trigger: f32, stick_y: f32| {
+            let p = VrPanel::menu();
+            let to = panel.transform_point(Vec3::new(
+                (at[0] / p.px.x - 0.5) * p.size_m.x,
+                (0.5 - at[1] / p.px.y) * p.size_m.y,
+                0.0,
+            ));
+            let turn = Quat::from_rotation_y(yaw);
+            let hand_ref = Vec3::new(0.2, 1.0, -0.3);
+            let hand = Vec3::from_array(origin) + turn * hand_ref;
+            let q_world = Quat::from_rotation_arc(Vec3::NEG_Z, (to - hand).normalize());
+            let q_ref = turn.inverse() * q_world;
+            let mut d = vec![xr::PADS_LAYOUT_AIM, 2.0];
+            d.extend_from_slice(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+            d.extend_from_slice(&[0.0; 11]);
+            d.extend_from_slice(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+            d.extend_from_slice(&[2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+            d.extend_from_slice(&[trigger, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            // WebXR's stick y is + toward the rider: up is −.
+            d.extend_from_slice(&[0.0, 0.0, 0.0, -stick_y]);
+            d.push(1.0);
+            d.extend_from_slice(&hand_ref.to_array());
+            d.extend_from_slice(&q_ref.to_array());
+            let pads = xr::parse_pads(&d).unwrap();
+            let rays = aim_rays(Some((origin, yaw)), &pads);
+            let mut x = app.world_mut().resource_mut::<WebXr>();
+            x.pads = pads;
+            drop(x);
+            app.world_mut().resource_mut::<VrSession>().aim = rays;
+            app.update();
+        };
+        let cam = |app: &App| app.world().resource::<GlobeView>().globe.camera;
+        for _ in 0..3 {
+            quest(&mut app, [426.0, 360.0], 0.0, 0.0);
+        }
+        let ptr = app.world().resource::<VrPointer>();
+        assert!(ptr.globe.is_some(), "{}", ptr.line());
+        let at = cam(&app).altitude_km;
+        for _ in 0..10 {
+            quest(&mut app, [426.0, 360.0], 0.0, 0.9);
+        }
+        assert!(cam(&app).altitude_km < at * 0.8);
+        let before = cam(&app);
+        quest(&mut app, [426.0, 360.0], 1.0, 0.0);
+        for k in 1..=10 {
+            quest(&mut app, [426.0, 360.0 - 12.0 * k as f32], 1.0, 0.0);
+        }
+        quest(&mut app, [426.0, 240.0], 0.0, 0.0);
+        quest(&mut app, [426.0, 240.0], 0.0, 0.0);
+        let turned = cam(&app);
+        assert!(
+            (turned.lat - before.lat).abs() > 0.2,
+            "{before:?} → {turned:?}"
+        );
+        let vp = ocw_client::globe::Viewport::new(853.0, 720.0);
+        let want = cam(&app).pick(vp, 600.0, 420.0).expect("on the Earth");
+        quest(&mut app, [600.0, 420.0], 0.0, 0.0);
+        quest(&mut app, [600.0, 420.0], 1.0, 0.0);
+        quest(&mut app, [600.0, 420.0], 0.0, 0.0);
+        quest(&mut app, [600.0, 420.0], 0.0, 0.0);
+        let v = app.world().resource::<GlobeView>();
+        assert_eq!(v.picks.len(), 1, "{:?}", v.picks);
+        assert!((v.picks[0].0 - want.0).abs() < 1e-3 && (v.picks[0].1 - want.1).abs() < 1e-3);
+        let mut pads = app
+            .world_mut()
+            .query_filtered::<&Gamepad, With<ocw_render::vr::controllers::VrPad>>();
+        let steer = pads
+            .single(app.world())
+            .unwrap()
+            .get(GamepadAxis::LeftStickX)
+            .unwrap_or(0.0);
+        assert_eq!(steer, 0.0, "no steering while the globe is open");
     }
 
     /// The page's session in the app: entering spawns the eyes at the

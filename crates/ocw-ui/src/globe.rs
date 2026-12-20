@@ -315,6 +315,8 @@ struct Pointer {
     trigger_rest: [Option<f32>; 2],
     /// Where a drawing drag started (lat, lon; [`GlobePurpose::Area`]).
     area_from: Option<(f64, f64)>,
+    /// The VR laser pointer's trigger held the globe last frame.
+    ray_down: bool,
 }
 
 /// A press at `at` on the area page: a drag from there draws.
@@ -407,19 +409,28 @@ pub struct GlobePad {
     pub zoom: f32,
     /// Pick at the crosshair (pressed this frame).
     pub pick: bool,
+    /// The VR laser pointer on the globe (14I stage 2): where its dot is
+    /// (a share of the globe's picture) and whether the trigger holds it –
+    /// a grab turns the globe as a mouse drag does, a short pull picks the
+    /// point under the dot.
+    pub ray: Option<ocw_xr::pointer::GlobeGrab>,
 }
 
 /// The globe's controls in VR, one line for the menu's hint and the bike
-/// computer (spec 14I).
+/// computer (spec 14I; stage 2: the laser pointer's trigger picks under
+/// the dot and drags to turn, the right stick turns and – on the globe –
+/// zooms, the other trigger zooms out, A still picks at the crosshair).
 pub fn vr_hint(purpose: GlobePurpose) -> &'static str {
     match purpose {
         GlobePurpose::StartPoint => {
-            "R stick: turn · triggers: zoom · A: ride from here · L stick: list · B: back"
+            "Trigger: ride from here · drag: turn · R stick: turn, zoom · L trigger: out · A: crosshair · B: back"
         }
         GlobePurpose::Regions => {
-            "R stick: turn · triggers: zoom · A: pick · L stick: list · B: back"
+            "Trigger: pick · drag: turn · R stick: turn, zoom · L trigger: out · A: crosshair · B: back"
         }
-        GlobePurpose::Area => "R stick: turn · triggers: zoom · A: block · L stick: list · B: back",
+        GlobePurpose::Area => {
+            "Trigger: block · drag: turn · R stick: turn, zoom · L trigger: out · A: crosshair · B: back"
+        }
     }
 }
 
@@ -462,6 +473,7 @@ fn globe_pad(
     mut out: ResMut<GlobePad>,
     pads: Query<&Gamepad>,
     vr: Option<Res<ocw_render::vr::VrSession>>,
+    laser: Option<Res<ocw_render::vr::pointer::VrPointer>>,
     mut a_was: Local<bool>,
 ) {
     *out = GlobePad::default();
@@ -487,17 +499,21 @@ fn globe_pad(
         }
         pointer.trigger_rest = rest;
     }
+    // The laser pointer (stage 2): the hand whose ray is on the panel and
+    // the globe under its dot or grabbed.
+    let (hand, ray) = laser.as_deref().map_or((None, None), |p| (p.hand, p.globe));
     let sticks = vr
         .as_deref()
         .and_then(|v| v.controllers)
         .filter(|_| view.stick)
-        .map(|c| ocw_xr::controllers::globe_sticks(&c))
+        .map(|c| ocw_xr::controllers::globe_sticks_pointing(&c, hand, ray.is_some()))
         .unwrap_or_default();
     if view.stick {
         out.turn[0] += sticks.turn[0];
         out.turn[1] += sticks.turn[1];
         out.zoom += sticks.zoom;
         out.pick |= sticks.pick && !*a_was;
+        out.ray = ray;
     }
     *a_was = sticks.pick;
     out.turn = out.turn.map(|v| v.clamp(-1.0, 1.0));
@@ -829,6 +845,8 @@ fn open_close(
             ImageNode::new(image),
             GlobalZIndex(GLOBE_Z),
             Name::new("globe"),
+            // The VR laser pointer finds the globe's picture by it.
+            ocw_render::vr::pointer::VrPointerGlobe,
         ))
         .id();
     let font = |vh: f32| TextFont {
@@ -1094,6 +1112,7 @@ fn input(
             area_press(&view, &mut pointer, vp, at);
         }
         if pointer.gesture.is_down()
+            && !pointer.ray_down
             && let Some(c) = cursor
         {
             let at = [f64::from(c.x - r[0]), f64::from(c.y - r[1])];
@@ -1114,6 +1133,44 @@ fn input(
             }
         }
     }
+    // The VR laser pointer (14I stage 2): like the mouse – the trigger
+    // pulled on the globe presses there, a drag turns it (grab and turn),
+    // let go without a drag it picks the point under the dot.
+    let ray = pad_in.ray;
+    let ray_down = ray.is_some_and(|g| g.down);
+    if let Some(g) = ray {
+        let at = [
+            f64::from(g.at[0]) * vp.width,
+            f64::from(g.at[1]) * vp.height,
+        ];
+        let inside = (0.0..1.0).contains(&g.at[0]) && (0.0..1.0).contains(&g.at[1]);
+        if ray_down && !pointer.ray_down && inside {
+            pointer.gesture.press(at);
+            area_press(&view, &mut pointer, vp, at);
+        }
+        if pointer.gesture.is_down() {
+            if let Some(d) = pointer.gesture.move_to(at)
+                && !area_move(&mut view, &pointer, vp, at)
+            {
+                view.globe.take_over().drag(vp, d[0], d[1]);
+            }
+            view.pad_pointer = false;
+            if !ray_down && pointer.ray_down {
+                if let Some(p) = pointer.gesture.release(at) {
+                    clicks.push(p);
+                    pointer.area_from = None;
+                    view.area_drag = None;
+                }
+                area_release(&mut view, &mut pointer);
+            }
+        }
+    } else if pointer.ray_down && pointer.gesture.is_down() {
+        // The pointer left the menu while it held the globe.
+        pointer.gesture.cancel();
+        pointer.area_from = None;
+        view.area_drag = None;
+    }
+    pointer.ray_down = ray_down;
     if let (Some(s), Some(c)) = (scroll.as_deref(), cursor)
         && s.delta.y != 0.0
         && local(c, r).is_some()
@@ -2375,6 +2432,146 @@ mod tests {
         }
         assert!(area_bar(true).starts_with("Drag to draw"));
         assert!(area_bar(false).starts_with("Drag to turn"));
+    }
+
+    /// Spec 14I stage 2, through the glue of the desktop's OpenXR mode:
+    /// the controllers' aim pose (tracking space) through the rig into
+    /// `VrSession::aim`, the shared laser pointer on the menu's panel, the
+    /// globe's seam. Pointing at the globe the right stick's y zooms; the
+    /// trigger grabs and turns it; a short pull picks the point under the
+    /// dot (not the crosshair); the ride's stick rests throughout.
+    #[test]
+    fn the_laser_pointer_grabs_turns_zooms_and_picks_on_the_globe() {
+        use ocw_render::menu::{MenuPointer, MenuView};
+        use ocw_render::vr::VrSession;
+        use ocw_render::vr::pointer::{self as laser, VrPanel, VrPointer, VrPointerGlobe};
+        use ocw_xr::controllers::{ControllerState, Input, InputValue};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(50),
+            ))
+            .init_resource::<VrSession>()
+            .init_resource::<MenuPointer>()
+            .insert_resource(MenuView {
+                open: true,
+                ..default()
+            });
+        ocw_render::vr::controllers::plugin(&mut app);
+        laser::plugin(&mut app);
+        input_plugin(&mut app);
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        {
+            let mut v = app.world_mut().resource_mut::<GlobeView>();
+            v.shown = true;
+            v.rect = Some([0.0, 0.0, 853.0, 720.0]);
+            v.purpose = GlobePurpose::StartPoint;
+            let c = v.globe.take_over();
+            c.lat = 47.0;
+            c.lon = 8.0;
+            c.altitude_km = 3000.0;
+        }
+        let panel = ocw_xr::pointer::menu_panel_pose(Vec3::new(0.0, 1.5, 0.0), 0.0);
+        let t = Transform::from_translation(panel.position).with_rotation(panel.orientation);
+        app.world_mut().spawn((
+            VrPanel::menu(),
+            t,
+            GlobalTransform::from(t),
+            Visibility::Visible,
+        ));
+        // The globe's picture: the panel picture's left 853 px.
+        app.world_mut().spawn((
+            VrPointerGlobe,
+            ComputedNode {
+                size: Vec2::new(853.0, 720.0),
+                ..default()
+            },
+            bevy::ui::UiGlobalTransform::from(bevy::math::Affine2::from_translation(Vec2::new(
+                426.5, 360.0,
+            ))),
+        ));
+        // The rig: the tracking space 2 m behind the world's origin.
+        let anchor = ocw_xr::Pose::from_position(Vec3::new(0.0, 0.0, 2.0));
+        let frame = |app: &mut App, at: [f32; 2], trigger: f32, stick: [f32; 2]| {
+            let p = VrPanel::menu();
+            let to = panel.transform_point(Vec3::new(
+                (at[0] / p.px.x - 0.5) * p.size_m.x,
+                (0.5 - at[1] / p.px.y) * p.size_m.y,
+                0.0,
+            ));
+            let hand = Vec3::new(0.2, 1.0, -0.3);
+            // The aim pose in the tracking space (the rig takes it back).
+            let aim = anchor.inverse().mul(&ocw_xr::Pose::new(
+                Quat::from_rotation_arc(Vec3::NEG_Z, (to - hand).normalize()),
+                hand,
+            ));
+            let mut c = ControllerState::at_rest(true);
+            c.set(Input::RightTrigger, InputValue::Value(trigger));
+            c.set(Input::RightStick, InputValue::Stick(stick));
+            c.aim = [None, Some(aim)];
+            let mut vr = app.world_mut().resource_mut::<VrSession>();
+            vr.controllers = Some(c);
+            vr.aim = laser::aim_rays(c.aim, |p| anchor.mul(p));
+            app.update();
+        };
+        let cam = |app: &App| app.world().resource::<GlobeView>().globe.camera;
+        let steer = |app: &mut App| {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<&Gamepad, With<ocw_render::vr::controllers::VrPad>>();
+            q.iter(app.world())
+                .next()
+                .map_or(0.0, |p| p.get(GamepadAxis::LeftStickX).unwrap_or(0.0))
+        };
+        for _ in 0..3 {
+            frame(&mut app, [426.0, 360.0], 0.0, [0.0; 2]);
+        }
+        let ptr = app.world().resource::<VrPointer>();
+        assert!(ptr.globe.is_some(), "{}", ptr.line());
+        assert!(app.world().resource::<VrSession>().globe_open);
+        // The right stick up while pointing at the globe: zoom in.
+        let at = cam(&app).altitude_km;
+        for _ in 0..10 {
+            frame(&mut app, [426.0, 360.0], 0.0, [0.0, 0.9]);
+        }
+        let closer = cam(&app).altitude_km;
+        assert!(closer < at * 0.8, "{at} → {closer}");
+        assert_eq!(steer(&mut app), 0.0, "no steering");
+        // Grab and turn: the trigger held while the dot moves right.
+        let before = cam(&app);
+        frame(&mut app, [426.0, 360.0], 1.0, [0.0; 2]);
+        for k in 1..=10 {
+            frame(&mut app, [426.0 + 15.0 * k as f32, 360.0], 1.0, [0.0; 2]);
+        }
+        frame(&mut app, [576.0, 360.0], 0.0, [0.0; 2]);
+        frame(&mut app, [576.0, 360.0], 0.0, [0.0; 2]);
+        let turned = cam(&app);
+        assert!(
+            (turned.lon - before.lon).abs() > 0.2,
+            "{before:?} → {turned:?}"
+        );
+        assert!(
+            app.world().resource::<GlobeView>().picks.is_empty(),
+            "a drag picks nothing"
+        );
+        // A short pull at (300, 300): the point under the dot.
+        let vp = Viewport::new(853.0, 720.0);
+        let want = cam(&app).pick(vp, 300.0, 300.0).expect("on the Earth");
+        let centre = cam(&app).pick(vp, 426.5, 360.0).expect("on the Earth");
+        frame(&mut app, [300.0, 300.0], 0.0, [0.0; 2]);
+        frame(&mut app, [300.0, 300.0], 1.0, [0.0; 2]);
+        frame(&mut app, [300.0, 300.0], 0.0, [0.0; 2]);
+        frame(&mut app, [300.0, 300.0], 0.0, [0.0; 2]);
+        let v = app.world().resource::<GlobeView>();
+        assert_eq!(v.picks.len(), 1, "{:?}", v.picks);
+        let got = v.picks[0];
+        assert!(
+            (got.0 - want.0).abs() < 1e-3 && (got.1 - want.1).abs() < 1e-3,
+            "{got:?} vs {want:?}"
+        );
+        assert!((got.0 - centre.0).abs() + (got.1 - centre.1).abs() > 0.1);
+        assert!(!v.pad_pointer, "no crosshair for the pointer's pick");
+        assert_eq!(steer(&mut app), 0.0);
     }
 
     fn app() -> App {
