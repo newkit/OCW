@@ -601,7 +601,7 @@ function renderJanitor(j, now) {
   let html = `<h2>Janitor <span class="badge ${j.mode === "on" ? "ok" : "warn"}">${esc(j.mode || "off")}</span>` +
     `<span class="muted" style="font-size:12px;font-weight:400">stale checkouts, leftovers and temp folders ` +
     (j.routine_h ? `every ${esc(j.routine_h)} h per enabled machine and ` : "") + `at once above ${esc(lv.merged ?? 75)} % ` +
-    `(or below ${esc(j.free_min_gb ?? 40)} GB free), idle checkouts above ${esc(lv.lru ?? 85)} %, alert above ${esc(lv.alert ?? 92)} %</span></h2>`;
+    `(or below ${esc(j.free_min_gb ?? 40)} GB free), checkouts idle for ${esc(j.target_idle_h ?? 1)} h lose their target/, least recently used ones above ${esc(lv.lru ?? 90)} % (down to ${esc(lv.lru_stop ?? 85)} %), alert above ${esc(lv.alert ?? 92)} %</span></h2>`;
   const bits = [];
   if (j.last_pass) bits.push(`last pass ${dur(now - j.last_pass)} ago`);
   if (j.next_pass && j.mode !== "off") bits.push(`next pass at the earliest in ${dur(Math.max(0, j.next_pass - now))}`);

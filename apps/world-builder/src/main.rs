@@ -96,14 +96,36 @@ struct Cli {
     /// points last), kept only to measure test builds before / after.
     #[arg(long, global = true, default_value = "solve")]
     heights: Heights,
-    /// Threads for the road height solve's 16 km blocks (spec 4.8.10 B3):
-    /// `1` (default) - the fixed south-to-north order, one block in memory
-    /// at a time; `0` - all cores; `N` - N threads. The heights are the same
-    /// bits for every count; more threads hold 1 - 4 GB more while blocks
-    /// overlap, so switch it on only where memory is plentiful.
-    #[arg(long, global = true, default_value_t = 1)]
+    /// Threads for the road height solve's 16 km blocks (spec 4.8.10 B3,
+    /// 4.7 *Checkerboard height solve*): `0` (default) - all cores; `N` - N
+    /// threads; `1` - one block after the other, one block in memory at a
+    /// time. The heights are the same bits for every count; the blocks
+    /// running at once stay within `--solve-mem-gb`.
+    #[arg(long, global = true, default_value_t = 0)]
     solve_threads: usize,
+    /// The road height solve's block order (spec 4.7 *Checkerboard height
+    /// solve*): `checkerboard` (default; four colours, each colour's blocks
+    /// at once) or `sequential` (rows south to north, the order before
+    /// v10.91; for comparisons). The order defines the heights.
+    #[arg(long, global = true, value_enum, default_value_t = SolveOrderArg::Checkerboard)]
+    solve_order: SolveOrderArg,
+    /// Memory the road height solve's blocks running at once may take
+    /// together (GB; each block estimated from its unknowns, about 2.5 GB
+    /// for the biggest of Black Forest north); `0` (default) - half of the
+    /// memory available when the solve starts.
+    #[arg(long, global = true, default_value_t = 0.0)]
+    solve_mem_gb: f64,
 }
+
+/// The height solve's block order (`--solve-order`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SolveOrderArg {
+    Checkerboard,
+    Sequential,
+}
+
+static SOLVE_ORDER: std::sync::OnceLock<SolveOrderArg> = std::sync::OnceLock::new();
+static SOLVE_MEM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How the road heights are made (`--heights`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -2484,6 +2506,11 @@ fn solve_options(proj: &ocw_world::geo::Projection) -> ocw_worldgen::surface_sol
             ocw_world::geo::Projection::Local(_) => None,
         },
         threads: SOLVE_THREADS.load(std::sync::atomic::Ordering::Relaxed),
+        order: match SOLVE_ORDER.get() {
+            Some(SolveOrderArg::Sequential) => ss::SolveOrder::Sequential,
+            _ => ss::SolveOrder::Checkerboard,
+        },
+        mem_budget: SOLVE_MEM.load(std::sync::atomic::Ordering::Relaxed),
         ..ss::Options::default()
     }
 }
@@ -6354,6 +6381,11 @@ fn main() {
     quality_cmd::set_mode(cli.invariants);
     let _ = HEIGHTS.set(cli.heights);
     SOLVE_THREADS.store(cli.solve_threads, std::sync::atomic::Ordering::Relaxed);
+    let _ = SOLVE_ORDER.set(cli.solve_order);
+    SOLVE_MEM.store(
+        (cli.solve_mem_gb.max(0.0) * f64::from(1u32 << 30)) as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     match cli.command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
         Cmd::AreasIndex {

@@ -1,20 +1,31 @@
 //! The blocks of the joint height solve and their schedule (spec 4.8.10
-//! B3, W3; 4.7 *Build profile*).
+//! B3, W3; 4.7 *Build profile*, *Checkerboard height solve*).
 //!
-//! The blocks are defined in a fixed order (by rows of growing z, west to
-//! east inside a row): a block sees the heights its predecessors committed
-//! and solves the rest of its ring free. That order is the result's
-//! definition. Since v9.35 the blocks run on all cores without changing a
-//! bit of it: every block's *footprint* – every vertex, edge and junction
+//! The blocks are defined in a fixed order ([`Options::order`]): a block
+//! sees the heights its predecessors committed and solves the rest of its
+//! ring free. That order is the result's definition. The default order
+//! is the checkerboard ([`SolveOrder::Checkerboard`]): four colours by the
+//! parity of a block's row and column, colour after colour. Four, not two:
+//! a block reads and solves its context ring in all eight neighbours, so
+//! two diagonal neighbours (one colour of a two-colour board) would meet
+//! in the corner they share – both commit its vertices. Under the four
+//! colours, blocks of one colour are a whole block apart in each
+//! direction, and their rings (1 km of 16 km) do not meet.
+//!
+//! The blocks run on all cores without changing a bit of the order's
+//! result: every block's *footprint* – every vertex, edge and junction
 //! surface it may read or write – is found first, with nothing committed
 //! (the largest set any state can give: a committed height only takes
 //! nodes out of a block). Two blocks whose footprints meet run in the
 //! fixed order; two that do not meet neither read nor write anything of
-//! each other, so they may run at the same time. A block starts once
-//! every earlier block whose footprint meets its own has committed – it
-//! sees exactly the heights it sees in the fixed order. With one thread
-//! ([`Options::threads`] = 1) the blocks run one after the other in the
-//! fixed order, as before.
+//! each other, so they may run at the same time, and their commits may
+//! come in either order. A block starts once every earlier block whose
+//! footprint meets its own has committed – it sees exactly the heights it
+//! sees in the fixed order – and once the blocks running hold less than
+//! the memory budget ([`Options::mem_budget`]). The scheduler checks that
+//! no two blocks with meeting footprints ever run at once. With one
+//! thread ([`Options::threads`] = 1) the blocks run one after the other in
+//! the fixed order.
 
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, RwLock};
@@ -264,7 +275,10 @@ pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
             }
         }
     }
-    let keys = blocks.keys().copied().collect();
+    let mut keys: Vec<(i64, i64)> = blocks.keys().copied().collect();
+    if opt.order == SolveOrder::Checkerboard {
+        keys.sort_by_key(|&k| (colour(k), k));
+    }
     Layout {
         minx,
         minz,
@@ -282,6 +296,12 @@ pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
         base_v,
         planes_of,
     }
+}
+
+/// A block's colour in the checkerboard order: 0 (even row, even column),
+/// 1 (even, odd), 2 (odd, even), 3 (odd, odd).
+pub(super) fn colour((z, x): (i64, i64)) -> u8 {
+    (2 * z.rem_euclid(2) + x.rem_euclid(2)) as u8
 }
 
 /// The free nodes of block `key` given what is committed.
@@ -661,6 +681,34 @@ struct Footprint {
     vertices: Vec<u32>,
     edges: Vec<u32>,
     planes: Vec<u32>,
+    /// The block's unknowns with nothing committed (the most it can have):
+    /// its memory estimate.
+    unknowns: u64,
+}
+
+impl Footprint {
+    /// Whether two footprints share a vertex, an edge or a surface.
+    fn meets(&self, o: &Footprint) -> bool {
+        fn any_common(a: &[u32], b: &[u32]) -> bool {
+            let (mut i, mut j) = (0, 0);
+            while i < a.len() && j < b.len() {
+                match a[i].cmp(&b[j]) {
+                    std::cmp::Ordering::Less => i += 1,
+                    std::cmp::Ordering::Greater => j += 1,
+                    std::cmp::Ordering::Equal => return true,
+                }
+            }
+            false
+        }
+        any_common(&self.vertices, &o.vertices)
+            || any_common(&self.edges, &o.edges)
+            || any_common(&self.planes, &o.planes)
+    }
+
+    /// The block's estimated memory (bytes).
+    fn bytes(&self) -> u64 {
+        self.unknowns.max(1) * BLOCK_BYTES_PER_UNKNOWN
+    }
 }
 
 /// Collects the nodes of the rows and squares it is given.
@@ -735,6 +783,7 @@ fn footprint(
         vertices: list(&nodes.v),
         edges: list(&nodes.e),
         planes: list(&nodes.p),
+        unknowns: u64::from(sel.n),
     }
 }
 
@@ -1175,12 +1224,32 @@ fn longest_chain(deps: &[Vec<usize>]) -> usize {
     level.into_iter().max().unwrap_or(0)
 }
 
-/// The blocks' queue: those whose predecessors have committed.
+/// The blocks' queue: those whose predecessors have committed, and those
+/// running with their memory.
 struct Queue {
     ready: std::collections::BTreeSet<usize>,
     waiting: Vec<usize>,
+    running: Vec<usize>,
+    in_use: u64,
     left: usize,
     failed: bool,
+}
+
+/// What a schedule did (for its log line and the tests).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(super) struct Trace {
+    /// Per block start and end, in the order they happened: `(block
+    /// index, true)` at its start, `(block index, false)` at its commit.
+    pub events: Vec<(usize, bool)>,
+    /// The most blocks that ran at once, and the most estimated memory
+    /// they held together (bytes).
+    pub most_at_once: usize,
+    pub most_bytes: u64,
+    /// The budget it ran with (bytes) and each block's estimate.
+    pub budget: u64,
+    pub bytes: Vec<u64>,
+    /// The blocks' keys in their fixed order.
+    pub keys: Vec<(i64, i64)>,
 }
 
 /// Wakes the other workers when one fails (a panic in a block), so none
@@ -1198,6 +1267,34 @@ impl Drop for FailGuard<'_> {
     }
 }
 
+/// The memory available to this process now (bytes; Linux
+/// `MemAvailable`), if known.
+fn available_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// The blocks' memory budget (bytes): the option's, else half of the
+/// memory available (8 GB where that is not known).
+fn budget(opt: &Options) -> u64 {
+    if opt.mem_budget > 0 {
+        opt.mem_budget
+    } else {
+        available_memory().map_or(8 << 30, |a| a / 2)
+    }
+}
+
+/// The next block to start: the first ready one (in the fixed order) whose
+/// estimate fits beside the blocks running; any block when none runs.
+fn pick(q: &Queue, bytes: &[u64], budget: u64) -> Option<usize> {
+    q.ready
+        .iter()
+        .copied()
+        .find(|&b| q.running.is_empty() || q.in_use + bytes[b] <= budget)
+}
+
 pub(super) fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> Solved {
     let g = m.g;
     let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
@@ -1207,6 +1304,34 @@ pub(super) fn solve_blocks(m: &Model<'_>, opt: &Options, stats: &mut Stats) -> S
 /// The blocks solved from `start` (what it holds stays; spec 4.7.5 E1):
 /// only the blocks with an edge not held whole run, in the fixed order.
 pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut Stats) -> Solved {
+    let (solved, trace) = solve_traced(m, opt, start, stats);
+    if let Some(t) = trace {
+        let gb = |b: u64| b as f64 / f64::from(1u32 << 30);
+        eprintln!(
+            "surface solve schedule: {} order, {} blocks, up to {} at once (memory budget {:.1} GB, \
+             blocks estimated up to {:.1} GB, {:.1} GB at once)",
+            match opt.order {
+                SolveOrder::Checkerboard => "checkerboard (4 colours)",
+                SolveOrder::Sequential => "sequential",
+            },
+            t.keys.len(),
+            t.most_at_once,
+            gb(t.budget),
+            gb(t.bytes.iter().copied().max().unwrap_or(0)),
+            gb(t.most_bytes),
+        );
+    }
+    solved
+}
+
+/// [`solve_from`], with the trace of a parallel schedule (`None`: the
+/// blocks ran one after the other).
+pub(super) fn solve_traced(
+    m: &Model<'_>,
+    opt: &Options,
+    start: State,
+    stats: &mut Stats,
+) -> (Solved, Option<Trace>) {
     let g = m.g;
     let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
     let mut lay = layout(m, opt);
@@ -1220,15 +1345,19 @@ pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut
     }
     .min(nb);
     let mut outs: Vec<Option<Stats>> = (0..nb).map(|_| None).collect();
-    // The blocks' dependencies (none needed with one thread).
-    let deps = if threads > 1 {
+    // The blocks' footprints and dependencies (none needed with one
+    // thread).
+    let (fps, deps) = if threads > 1 {
         let fps = crate::par::map(&lay.keys, threads, |&key| {
             footprint(m, &lay, opt, &start, key)
         });
-        dependencies(&fps, nv, ne, np)
+        let deps = dependencies(&fps, nv, ne, np);
+        (fps, deps)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
+    let budget = budget(opt);
+    let mut trace = None;
     let state = if threads <= 1 || longest_chain(&deps) == nb {
         // The fixed order, one block after the other (also where every
         // block waits for the one before: nothing to run together, and
@@ -1249,6 +1378,7 @@ pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut
         }
         st.into_inner().expect("state")
     } else {
+        let bytes: Vec<u64> = fps.iter().map(Footprint::bytes).collect();
         let mut next: Vec<Vec<usize>> = vec![Vec::new(); nb];
         for (b, d) in deps.iter().enumerate() {
             for &a in d {
@@ -1258,8 +1388,16 @@ pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut
         let queue = Mutex::new(Queue {
             ready: (0..nb).filter(|&b| deps[b].is_empty()).collect(),
             waiting: deps.iter().map(Vec::len).collect(),
+            running: Vec::new(),
+            in_use: 0,
             left: nb,
             failed: false,
+        });
+        let log = Mutex::new(Trace {
+            budget,
+            bytes: bytes.clone(),
+            keys: lay.keys.clone(),
+            ..Default::default()
         });
         let wake = Condvar::new();
         let st = RwLock::new(start);
@@ -1275,7 +1413,24 @@ pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut
                                 if q.failed || q.left == 0 {
                                     return;
                                 }
-                                if let Some(b) = q.ready.pop_first() {
+                                if let Some(b) = pick(&q, &bytes, budget) {
+                                    q.ready.remove(&b);
+                                    // Never two blocks that read or write
+                                    // the same node at once.
+                                    for &r in &q.running {
+                                        assert!(
+                                            !fps[b].meets(&fps[r]),
+                                            "blocks {:?} and {:?} meet but would run at once",
+                                            lay.keys[b],
+                                            lay.keys[r]
+                                        );
+                                    }
+                                    q.running.push(b);
+                                    q.in_use += bytes[b];
+                                    let mut t = log.lock().expect("trace");
+                                    t.events.push((b, true));
+                                    t.most_at_once = t.most_at_once.max(q.running.len());
+                                    t.most_bytes = t.most_bytes.max(q.in_use);
                                     break b;
                                 }
                                 q = wake.wait(q).expect("queue");
@@ -1286,6 +1441,9 @@ pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut
                         done.lock().expect("reports")[b] = Some(out.stats);
                         let mut q = queue.lock().expect("queue");
                         q.left -= 1;
+                        q.running.retain(|&r| r != b);
+                        q.in_use -= bytes[b];
+                        log.lock().expect("trace").events.push((b, false));
                         for &c in &next[b] {
                             q.waiting[c] -= 1;
                             if q.waiting[c] == 0 {
@@ -1299,15 +1457,20 @@ pub(super) fn solve_from(m: &Model<'_>, opt: &Options, start: State, stats: &mut
             }
         });
         outs = done.into_inner().expect("reports");
+        trace = Some(log.into_inner().expect("trace"));
         st.into_inner().expect("state")
     };
+    // The reports in the blocks' fixed order, whatever order they ran in.
     for part in outs {
         merge(stats, part.expect("every block solved"));
     }
-    Solved {
-        vertex: state.vertex,
-        interior: state.interior,
-    }
+    (
+        Solved {
+            vertex: state.vertex,
+            interior: state.interior,
+        },
+        trace,
+    )
 }
 
 #[cfg(test)]
@@ -1377,23 +1540,28 @@ mod tests {
         });
         let (keys, deps) = deps;
         let index = |k: (i64, i64)| keys.iter().position(|&x| x == k);
-        // A block waits for its western neighbour; blocks far apart do
-        // not wait for each other.
+        // Directly or through another block.
+        let reach = |b: usize| {
+            let mut reach = deps[b].clone();
+            let mut k = 0;
+            while k < reach.len() {
+                let more = deps[reach[k]].clone();
+                reach.extend(more);
+                k += 1;
+            }
+            reach
+        };
+        // A block and its western neighbour wait for each other (the
+        // later one in the fixed order for the earlier); blocks far apart
+        // do not.
         let mut waits_west = 0;
         for (b, &(z, x)) in keys.iter().enumerate() {
             if let Some(w) = index((z, x - 1)) {
                 waits_west += 1;
-                let mut reach = deps[b].clone();
-                // Directly or through another block.
-                let mut k = 0;
-                while k < reach.len() {
-                    let more = deps[reach[k]].clone();
-                    reach.extend(more);
-                    k += 1;
-                }
+                let (early, late) = (b.min(w), b.max(w));
                 assert!(
-                    reach.contains(&w),
-                    "{:?} does not wait for its west",
+                    reach(late).contains(&early),
+                    "{:?} and its west do not wait for each other",
                     (z, x)
                 );
             }
@@ -1403,6 +1571,223 @@ mod tests {
         // not a chain.
         let chain = (1..keys.len()).all(|b| deps[b].contains(&(b - 1)));
         assert!(!chain, "the blocks form a chain");
+    }
+
+    fn bits(s: &Solved) -> (Vec<Option<u64>>, Vec<Vec<u64>>) {
+        (
+            s.vertex.iter().map(|h| h.map(f64::to_bits)).collect(),
+            s.interior
+                .iter()
+                .map(|p| p.iter().map(|h| h.to_bits()).collect())
+                .collect(),
+        )
+    }
+
+    /// The checkerboard test network: 20 x 20 roads at 150 m in 700 m
+    /// blocks (5 x 5 blocks) with a 100 m ring, so blocks of one colour
+    /// (a block apart) never meet: a block reaches its ring, a road beyond
+    /// it and that road's junction surface into its neighbour.
+    fn net() -> (RoadGraph, SurfacePlan) {
+        synthetic::network(20, 20, 150.0, 5)
+    }
+
+    fn board(threads: usize, mem_budget: u64) -> Options {
+        Options {
+            block_m: 700.0,
+            ring_m: 100.0,
+            threads,
+            mem_budget,
+            order: SolveOrder::Checkerboard,
+            ..Default::default()
+        }
+    }
+
+    /// Runs the blocks of the network with `opt`: the heights, the report
+    /// (times cleared) and the schedule's trace.
+    fn run_board(opt: &Options) -> (Solved, Stats, Option<Trace>) {
+        let (g, plan) = net();
+        let inputs = Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        };
+        let m = model(&g, &inputs).expect("profiles");
+        let mut stats = Stats::default();
+        let start = State::new(g.vertices.len(), plan.junctions.len(), g.edges.len());
+        let (solved, trace) = solve_traced(&m, opt, start, &mut stats);
+        stats.blocks.iter_mut().for_each(|b| b.seconds = 0.0);
+        (solved, stats, trace)
+    }
+
+    /// The colours: four by the parity of row and column (negative rows
+    /// and columns too), and the checkerboard order sorts by colour first.
+    #[test]
+    fn the_checkerboard_has_four_colours_in_a_fixed_order() {
+        assert_eq!(colour((0, 0)), 0);
+        assert_eq!(colour((0, 1)), 1);
+        assert_eq!(colour((1, 0)), 2);
+        assert_eq!(colour((1, 1)), 3);
+        assert_eq!(colour((-339, 27)), 3);
+        assert_eq!(colour((-338, -2)), 0);
+        let (g, plan) = net();
+        with_model(&g, &plan, &board(1, 0), |_, lay| {
+            assert!(lay.keys.len() >= 16, "{}", lay.keys.len());
+            let c: Vec<u8> = lay.keys.iter().map(|&k| colour(k)).collect();
+            assert!(c.windows(2).all(|w| w[0] <= w[1]), "{c:?}");
+            // Inside a colour, the row order.
+            for w in lay.keys.windows(2) {
+                if colour(w[0]) == colour(w[1]) {
+                    assert!(w[0] < w[1]);
+                }
+            }
+        });
+    }
+
+    /// The checkerboard order gives the same bits and the same report on
+    /// 1, 2 and 8 threads, and its schedule is four rounds long.
+    #[test]
+    fn the_checkerboard_gives_the_same_bits_on_any_thread_count() {
+        let (s1, st1, t1) = run_board(&board(1, 0));
+        assert!(t1.is_none(), "one thread runs the fixed order");
+        assert!(st1.blocks.len() >= 16, "{}", st1.blocks.len());
+        for threads in [2, 8] {
+            let (s, st, t) = run_board(&board(threads, 0));
+            assert_eq!(bits(&s), bits(&s1), "{threads} threads");
+            assert_eq!(st, st1, "{threads} threads");
+            let t = t.expect("a parallel schedule");
+            assert!(t.most_at_once >= 2, "{threads} threads: {t:?}");
+        }
+        // Four rounds: no block waits for one of its own colour.
+        let (g, plan) = net();
+        let opt = board(4, 0);
+        with_model(&g, &plan, &opt, |m, lay| {
+            let empty = State::new(g.vertices.len(), plan.junctions.len(), g.edges.len());
+            let fps: Vec<Footprint> = lay
+                .keys
+                .iter()
+                .map(|&k| footprint(m, lay, &opt, &empty, k))
+                .collect();
+            let deps = dependencies(&fps, g.vertices.len(), g.edges.len(), plan.junctions.len());
+            for (b, d) in deps.iter().enumerate() {
+                for &a in d {
+                    assert_ne!(colour(lay.keys[a]), colour(lay.keys[b]));
+                }
+            }
+            assert_eq!(longest_chain(&deps), 4);
+        });
+    }
+
+    /// The checkerboard's heights differ from the sequential order's, but
+    /// only a little: the same roads, solved with other neighbours fixed.
+    #[test]
+    fn the_checkerboard_differs_little_from_the_sequential_order() {
+        let (cb, cbs, _) = run_board(&board(1, 0));
+        let (sq, sqs, _) = run_board(&Options {
+            order: SolveOrder::Sequential,
+            ..board(1, 0)
+        });
+        let mut worst = 0.0f64;
+        let mut changed = 0usize;
+        let mut total = 0usize;
+        for (a, b) in cb.interior.iter().zip(&sq.interior) {
+            for (x, y) in a.iter().zip(b) {
+                total += 1;
+                if x != y {
+                    changed += 1;
+                }
+                worst = worst.max((x - y).abs());
+            }
+        }
+        println!(
+            "checkerboard vs sequential: {changed} of {total} samples differ, up to {worst:.3} m; \
+             moved max {:.3} / {:.3} m",
+            cbs.moved_max_m, sqs.moved_max_m
+        );
+        assert!(changed > 0, "the order changes the result");
+        assert!(worst < 0.5, "{worst} m");
+        assert_eq!(cbs.blocks.len(), sqs.blocks.len());
+    }
+
+    /// No two blocks whose footprints meet ever run at the same time (the
+    /// scheduler asserts it; here checked from its trace), also with a
+    /// ring wide enough that blocks of one colour meet – then they wait.
+    #[test]
+    fn blocks_that_meet_never_run_at_once() {
+        let (g, plan) = net();
+        for ring_m in [100.0, 400.0] {
+            let opt = Options {
+                ring_m,
+                ..board(8, 0)
+            };
+            let (_, _, trace) = run_board(&opt);
+            let t = trace.expect("a parallel schedule");
+            let fps: Vec<Footprint> = with_model(&g, &plan, &opt, |m, lay| {
+                assert_eq!(lay.keys, t.keys);
+                let empty = State::new(g.vertices.len(), plan.junctions.len(), g.edges.len());
+                lay.keys
+                    .iter()
+                    .map(|&k| footprint(m, lay, &opt, &empty, k))
+                    .collect()
+            });
+            let mut running: Vec<usize> = Vec::new();
+            let mut neighbours_checked = 0;
+            for &(b, start) in &t.events {
+                if !start {
+                    running.retain(|&r| r != b);
+                    continue;
+                }
+                for &r in &running {
+                    assert!(
+                        !fps[b].meets(&fps[r]),
+                        "ring {ring_m}: {:?} {:?}",
+                        t.keys[b],
+                        t.keys[r]
+                    );
+                    let (kb, kr) = (t.keys[b], t.keys[r]);
+                    assert!(
+                        (kb.0 - kr.0).abs() > 1 || (kb.1 - kr.1).abs() > 1,
+                        "ring {ring_m}: neighbours {kb:?} and {kr:?} ran at once"
+                    );
+                    neighbours_checked += 1;
+                }
+                running.push(b);
+            }
+            assert!(neighbours_checked > 0, "ring {ring_m}: nothing ran at once");
+            assert_eq!(t.events.len(), 2 * t.keys.len());
+        }
+        // Neighbours always meet in this network (they share roads).
+        let opt = board(1, 0);
+        with_model(&g, &plan, &opt, |m, lay| {
+            let empty = State::new(g.vertices.len(), plan.junctions.len(), g.edges.len());
+            let fp = |k| footprint(m, lay, &opt, &empty, k);
+            let (a, b) = (fp((1, 1)), fp((1, 2)));
+            assert!(a.meets(&b));
+            assert!(a.meets(&fp((2, 2))));
+            assert!(!a.meets(&fp((1, 3))));
+        });
+    }
+
+    /// The memory budget: the blocks running at once never hold more than
+    /// it (a block bigger than the budget alone), and the heights stay
+    /// the same bits.
+    #[test]
+    fn the_memory_budget_limits_the_blocks_at_once() {
+        let (free, _, tf) = run_board(&board(8, u64::MAX));
+        let tf = tf.expect("a parallel schedule");
+        let biggest = tf.bytes.iter().copied().max().expect("blocks");
+        assert!(tf.most_at_once >= 3, "{}", tf.most_at_once);
+        // Room for two of the biggest.
+        let (two, _, t2) = run_board(&board(8, 2 * biggest));
+        let t2 = t2.expect("a parallel schedule");
+        assert!(t2.most_bytes <= 2 * biggest, "{t2:?}");
+        assert!(t2.most_at_once >= 2);
+        assert_eq!(bits(&two), bits(&free));
+        // Room for none: one block at a time.
+        let (one, _, t1) = run_board(&board(8, 1));
+        let t1 = t1.expect("a parallel schedule");
+        assert_eq!(t1.most_at_once, 1, "{t1:?}");
+        assert_eq!(bits(&one), bits(&free));
+        // The estimate grows with the block's unknowns.
+        assert!(tf.bytes.iter().all(|&b| b >= BLOCK_BYTES_PER_UNKNOWN));
     }
 
     /// Builds the model of `surface_solve` for `g` and calls `f` with it.

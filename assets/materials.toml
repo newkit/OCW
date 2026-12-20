@@ -465,6 +465,28 @@ albedo = { file = "Leather027_1K-JPG_Color.jpg", sha256 = "fa8dcf2341268e0ea22f1
 normal = { file = "Leather027_1K-JPG_NormalGL.jpg", sha256 = "5dbbaa3d66ec814bdcea712d8e863da77d55f72afb48490fb4cb8c7f55a1e2bd" }
 roughness = { file = "Leather027_1K-JPG_Roughness.jpg", sha256 = "1c06d09b0c2c7e7076c0dd73b935c68125b6883c778f2b2af8ce124d3419b37c" }
 
+# --- Interiors (spec 14 Phase 4, 4O / 4Q) ------------------------------------
+# The workshop's oak floor (the bike stand, the garage and the dressing room;
+# both apps). The renderer draws it from a 1024² copy shipped in the binary
+# (artwork/textures/workshop/, made from these pins by `ocw-assets materials
+# workshop-floor`; ocw_assets::oak_floor), so the browser's WebGPU and WebGL 2
+# builds and phones without BC compression show it too. Licence checked on
+# 2026-12-19 on the asset's page: "CC0 1.0 Universal - public domain
+# dedication". The 1.2 m source repeat is drawn 1.9 m wide (planks 14 – 17 cm).
+
+[[material]]
+id = "workshop_oak"
+name = "Oak floor planks (workshop)"
+group = "interior"
+size_m = 1.9
+license = "CC0-1.0"
+author = "Dimitrios Savva (Poly Haven)"
+title = "Oak Wood Planks"
+source = "https://polyhaven.com/a/oak_wood_planks"
+albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/oak_wood_planks/oak_wood_planks_diff_2k.jpg", sha256 = "ec3d2deb1fe21150ede5f987b48c691b3c7dbffe4183850a9b8717e904917a46" }
+normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/oak_wood_planks/oak_wood_planks_nor_gl_2k.jpg", sha256 = "340a51d81e5ec2ead28a1c864637375becb00a1e11861e47a72dde4c03950968" }
+roughness = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/2k/oak_wood_planks/oak_wood_planks_rough_2k.jpg", sha256 = "18b2a97f44b18e1a794652dbb2ec4bbdfc35869e2f028e4bbb85441258da1018" }
+
 # --- Regional material sets (spec §4.6; Phase 8 T3 extends them) -------------
 # A set applies to packages whose time zone (section TZID) is listed: ground
 # layer slots (meadow, farmland, forest_floor, rock, scree, gravel, sand,

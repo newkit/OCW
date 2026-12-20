@@ -8,9 +8,9 @@
 //!   store (the desktop `<config>/ocw/joins.txt`, the browser
 //!   `localStorage`).
 //! - [`capture`]: while a field is being typed into, this frame's keys
-//!   are the field's (typed text, ← / →, Home / End, Backspace / Delete,
-//!   Ctrl+V / ⌘V, Enter / Esc end; a tap elsewhere, ↑ / ↓ and the pad's
-//!   B leave it; a pad opens the letter grid: [`crate::text_entry`]).
+//!   are the field's (typed text, Home / End, Backspace / Delete, Ctrl+V
+//!   / ⌘V, Enter / Esc end; a tap elsewhere and the pad's B leave it; ↑ /
+//!   ↓ / ← / → choose letters in place: [`crate::text_entry`]).
 //! - Console: `join [LINK|N] [--cert HEX]` (alone: the recent list),
 //!   `leave`, `ride.join` / `ride.leave` (the same), and the page's
 //!   `join.edit link|fingerprint`, `join.paste`, `join.go`, `join.cancel`.

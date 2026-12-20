@@ -332,6 +332,32 @@ fn touch_swipes_through_the_bikes_and_two_fingers_go_back() {
     assert!(!view(&app).open);
 }
 
+/// Spec 14 Phase 4, 4G *A row that swipes* (11.4.3 T4, through the app's
+/// input): while a finger is on the picker's swiped tile row, its swipe is
+/// the row's – the scene does not swipe through the bikes (nor turn the
+/// rider); without the row the same swipe does.
+#[test]
+fn a_swipe_on_the_tile_row_is_not_the_scenes() {
+    use ocw_render::workshop_strip::TileStripState;
+    let mut app = app();
+    run(&mut app, "workshop open");
+    let swipe = |app: &mut App| {
+        let y = 400.0;
+        touch(app, TouchPhase::Started, 1, Vec2::new(900.0, y));
+        touch(app, TouchPhase::Moved, 1, Vec2::new(700.0, y));
+        touch(app, TouchPhase::Moved, 1, Vec2::new(500.0, y));
+        touch(app, TouchPhase::Ended, 1, Vec2::new(480.0, y));
+        frames(app, 30);
+    };
+    assert_eq!(scene(&app).focus, 0);
+    app.insert_resource(TileStripState::owning());
+    swipe(&mut app);
+    assert_eq!(scene(&app).focus, 0, "the row's swipe");
+    app.world_mut().remove_resource::<TileStripState>();
+    swipe(&mut app);
+    assert_eq!(scene(&app).focus, 1, "the scene's swipe");
+}
+
 #[test]
 fn the_gamepad_reaches_every_screen() {
     use bevy::input::gamepad::{Gamepad, GamepadButton};
@@ -1253,7 +1279,8 @@ fn the_bike_stand_tiles_with_every_device() {
     let p = view(&app).picker.expect("the wheels' picker");
     let t = p.tiles.expect("tiles");
     assert_eq!((t.cols, t.first), (3, 0));
-    assert_eq!(t.shown, p.rows.len().min(6));
+    // Every tile (more than the two rows hold lie in a swiped row, 4G).
+    assert_eq!((t.shown, t.rows), (p.rows.len(), 2));
     assert!(
         p.subtitle
             .as_deref()

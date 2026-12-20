@@ -152,10 +152,24 @@ pub struct SwatchRowView {
 pub struct TilesView {
     /// Tiles per row.
     pub cols: usize,
-    /// The first tile shown and how many (whole rows, scrolled to the
-    /// focus).
+    /// The first tile shown and how many (the app shows them all: tiles
+    /// that do not fit the grid's rows lie in one swiped row, 4G *A row
+    /// that swipes*).
     pub first: usize,
     pub shown: usize,
+    /// Rows of the grid on a wide window (an upright one has room for
+    /// one); more tiles than fit: one row that swipes ([`tile_strip`]).
+    pub rows: usize,
+}
+
+/// The tiles lie in one row that swipes (spec 14 Phase 4, 4G *A row that
+/// swipes*; the user's iPhone, 2026-12-19: a fourth helmet spilled out
+/// of the panel): more tiles than the grid's rows hold – one row on an
+/// upright window (`aspect` < 1), [`TilesView::rows`] on a wide one. Tiles
+/// that fit stay a grid.
+pub fn tile_strip(t: &TilesView, tiles: usize, aspect: f32) -> bool {
+    let rows = if aspect < 1.0 { 1 } else { t.rows.max(1) };
+    tiles.min(t.shown) > t.cols.max(1) * rows
 }
 
 /// What the workshop shows; written by the app's scene model.
@@ -593,6 +607,15 @@ impl Plugin for WorkshopPlugin {
             app.add_plugins(crate::workshop_decor::WorkshopDecorPlugin);
         }
         app.init_resource::<Scene>()
+            .init_resource::<crate::workshop_strip::TileStripState>()
+            // The swiped tile row reads the pointer before the picking
+            // turns it into hovers and clicks (4G *A row that swipes*).
+            .add_systems(
+                PreUpdate,
+                crate::workshop_strip::tile_strip_input
+                    .after(bevy::input::InputSystems)
+                    .before(bevy::picking::PickingSystems::Hover),
+            )
             .add_systems(
                 Update,
                 (
@@ -986,6 +1009,23 @@ fn open_close(
             ..default()
         }));
     }
+    // The oak floor (4O *The oak floor*) in place of the concrete slab:
+    // a phone (WebGL 2, Low) takes only the colour map, from 512².
+    let small = on_gl
+        || quality
+            .as_deref()
+            .is_some_and(|q| q.0.level == crate::quality::QualityLevel::Low);
+    crate::workshop_floor::spawn(
+        &mut commands,
+        root,
+        &layout,
+        small,
+        on_gl,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+        layer(),
+    );
     let mut nodes: Vec<Entity> = Vec::new();
     for n in &room.nodes {
         let parent = n.parent.map_or(root, |p| nodes[p]);
@@ -1001,7 +1041,11 @@ fn open_close(
                 layer(),
             ))
             .id();
-        for p in &n.primitives {
+        for p in n
+            .primitives
+            .iter()
+            .filter(|p| !crate::workshop_floor::replaced(&n.name, &room.materials[p.material].name))
+        {
             commands.spawn((
                 Mesh3d(meshes.add(mesh_of(p))),
                 MeshMaterial3d(mats[p.material].clone()),
@@ -1727,11 +1771,12 @@ fn draw_ui(
     mut last_aspect: Local<f32>,
     mut thumbs: ResMut<crate::thumbs::Thumbnails>,
     mut images: ResMut<Assets<Image>>,
-    (windows, safe, ui_scale, mut drawn): (
+    (windows, safe, ui_scale, mut drawn, strip): (
         Query<&Window, With<PrimaryWindow>>,
         Option<Res<crate::safe_area::SafeArea>>,
         Option<Res<UiScale>>,
         ResMut<WorkshopMarkersDrawn>,
+        Option<Res<crate::workshop_strip::TileStripState>>,
     ),
 ) {
     if !view.open || scene.ui.is_none() {
@@ -1756,8 +1801,13 @@ fn draw_ui(
     if let Ok(mut t) = texts.p2().single_mut() {
         t.0.clone_from(&view.hint);
     }
+    // On an upright window the note goes into the picker's panel, under
+    // the tiles (the user's iPhone, 2026-12-19: the note lay over the
+    // panel's tiles); elsewhere it stays at the bottom left.
+    let upright_now = windows.single().is_ok_and(|w| w.width() < w.height());
+    let caption_in_panel = upright_now && view.picker.is_some();
     if let Ok(mut n) = nodes.p4().single_mut() {
-        n.display = if view.caption.is_some() {
+        n.display = if view.caption.is_some() && !caption_in_panel {
             Display::Flex
         } else {
             Display::None
@@ -2180,7 +2230,11 @@ fn draw_ui(
             };
         }
     }
-    let changed = resized || last.as_ref().is_none_or(|l| l.picker != view.picker);
+    let caption_changed = aspect < 1.0
+        && view.picker.is_some()
+        && last.as_ref().is_some_and(|l| l.caption != view.caption);
+    let changed =
+        resized || caption_changed || last.as_ref().is_none_or(|l| l.picker != view.picker);
     if changed {
         if let Ok((panel, mut n)) = nodes.p0().single_mut() {
             n.display = if view.picker.is_some() {
@@ -2190,7 +2244,22 @@ fn draw_ui(
             };
             commands.entity(panel).despawn_children();
             if let Some(p) = &view.picker {
-                spawn_picker(&mut commands, panel, p, aspect, &mut thumbs, &mut images);
+                let note = view.caption.as_deref().filter(|_| aspect < 1.0);
+                let offset = strip
+                    .as_deref()
+                    .map_or(0.0, |s| s.spawn_offset(&p.title, p.rows.len()));
+                spawn_picker(
+                    &mut commands,
+                    panel,
+                    PickerLook {
+                        p,
+                        aspect,
+                        note,
+                        strip_offset: offset,
+                    },
+                    &mut thumbs,
+                    &mut images,
+                );
             }
         }
         if let Ok((dialog, mut n)) = nodes.p1().single_mut() {
@@ -3071,14 +3140,29 @@ const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 /// (U+2713), its square root sign (U+221A) is the closest check.
 const CHECK: &str = "√";
 
+/// What the picker panel is built from: the picker, the window's shape,
+/// the scene's note shown in the panel (an upright window) and the tile
+/// row's kept scroll position (logical px).
+struct PickerLook<'a> {
+    p: &'a PickerView,
+    aspect: f32,
+    note: Option<&'a str>,
+    strip_offset: f32,
+}
+
 fn spawn_picker(
     commands: &mut Commands,
     panel: Entity,
-    p: &PickerView,
-    aspect: f32,
+    look: PickerLook,
     thumbs: &mut crate::thumbs::Thumbnails,
     images: &mut Assets<Image>,
 ) {
+    let PickerLook {
+        p,
+        aspect,
+        note,
+        strip_offset,
+    } = look;
     let font = |vh: f32| TextFont {
         font_size: FontSize::VMin(vh),
         ..default()
@@ -3185,7 +3269,25 @@ fn spawn_picker(
             spawn_swatches(c, s, inner_w);
         }
         if let Some(t) = p.tiles {
-            spawn_tiles(c, p, t, &tile_images);
+            spawn_tiles(c, p, t, aspect, strip_offset, &tile_images);
+        }
+        // The scene's note under the tiles (an upright window; elsewhere
+        // it is at the bottom left, beside the panel).
+        if let Some(n) = note {
+            c.spawn((
+                Node {
+                    margin: UiRect::top(vh(panel_layout::GAP)),
+                    padding: UiRect::axes(vh(1.2), vh(0.6)),
+                    border_radius: BorderRadius::all(vh(0.8)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.6)),
+                children![(
+                    Text::new(n.to_string()),
+                    font(panel_layout::NOTE),
+                    TextColor(Color::WHITE),
+                )],
+            ));
         }
         let list_start = if p.tiles.is_some() {
             p.rows.len()
@@ -3255,7 +3357,7 @@ fn spawn_picker(
         // Under the tiles the card is fitted to the room left in the panel
         // (bug 2026-11-17: the stand's card ran out at the panel's bottom).
         use panel_layout::*;
-        let fitted = fitted_card(p, aspect);
+        let fitted = fitted_card_with(p, aspect, note);
         // No room for any line: no empty card under the tiles.
         if fitted.is_empty() {
             return;
@@ -3320,6 +3422,14 @@ mod panel_layout {
     pub const CARD_GAP: f32 = 0.4;
     pub const CARD_HEAD: f32 = 2.6;
     pub const CARD_TEXT: f32 = 2.2;
+    /// The scene's note in the panel (an upright window).
+    pub const NOTE: f32 = 2.2;
+    /// The swiped row (4G *A row that swipes*): a tile's width and the gap
+    /// in % of the row – three tiles and a cut-off fourth at the edge
+    /// show that there is more –, and the dots under it.
+    pub const STRIP_TILE_PCT: f32 = 29.0;
+    pub const STRIP_GAP_PCT: f32 = 2.0;
+    pub const DOT: f32 = 0.9;
     /// The swatch row (4N Q30 (a)): its label, the swatches' gap, their
     /// largest and smallest size (smaller rows wrap) and the outline.
     pub const SWATCH_LABEL: f32 = 1.9;
@@ -3382,8 +3492,13 @@ pub fn panel_room(p: &PickerView, aspect: f32) -> (f32, f32, f32) {
         if t.first > 0 {
             used += GAP + text_vh(1, MORE);
         }
+        let strip = tile_strip(&t, p.rows.len(), aspect);
         let cols = t.cols.max(1) as f32;
-        let tile_w = inner_w * (100.0 - 2.5 * (cols - 1.0)) / cols / 100.0;
+        let tile_w = if strip {
+            inner_w * STRIP_TILE_PCT / 100.0
+        } else {
+            inner_w * (100.0 - 2.5 * (cols - 1.0)) / cols / 100.0
+        };
         let text_w = tile_w - 2.0 * (TILE_PAD + TILE_BORDER);
         let tile_h = |r: &PickerRowView| {
             let pic = text_w / tile_picture_aspect(r);
@@ -3404,10 +3519,19 @@ pub fn panel_room(p: &PickerView, aspect: f32) -> (f32, f32, f32) {
             h
         };
         let shown: Vec<&PickerRowView> = p.rows.iter().skip(t.first).take(t.shown).collect();
+        // The swiped row: one row of all tiles and the dots under it.
+        let per_row = if strip {
+            shown.len().max(1)
+        } else {
+            t.cols.max(1)
+        };
         let rows: Vec<f32> = shown
-            .chunks(t.cols.max(1))
+            .chunks(per_row)
             .map(|row| row.iter().map(|r| tile_h(r)).fold(0.0, f32::max))
             .collect();
+        if strip {
+            used += GAP + DOT;
+        }
         if !rows.is_empty() {
             used += GAP + rows.iter().sum::<f32>() + GRID_GAP * (rows.len() - 1) as f32;
         }
@@ -3426,12 +3550,21 @@ pub fn panel_room(p: &PickerView, aspect: f32) -> (f32, f32, f32) {
 /// out (a shorter one after it may still fit). Under a list the card is
 /// shown whole.
 pub fn fitted_card(p: &PickerView, aspect: f32) -> Vec<String> {
+    fitted_card_with(p, aspect, None)
+}
+
+/// [`fitted_card`] with the scene's note in the panel under the tiles (an
+/// upright window): the card gets the room left under it.
+pub fn fitted_card_with(p: &PickerView, aspect: f32, note: Option<&str>) -> Vec<String> {
     use panel_layout::*;
     let card = p.compare.as_ref().unwrap_or(&p.detail);
     if p.tiles.is_none() {
         return card.clone();
     }
-    let (used, inner_h, inner_w) = panel_room(p, aspect);
+    let (mut used, inner_h, inner_w) = panel_room(p, aspect);
+    if let Some(n) = note {
+        used += GAP + 1.2 + text_vh(wrapped_lines(n, inner_w - 2.4, NOTE), NOTE);
+    }
     let text_w = inner_w - 2.0 * CARD_PAD;
     // Half a line to spare: the estimate never cuts the card.
     let mut room =
@@ -3602,12 +3735,22 @@ fn spawn_swatches(c: &mut ChildSpawnerCommands, s: &SwatchRowView, inner_w: f32)
 /// The picker's tiles (spec 4B *Tiles*): the shown rows of the grid, each
 /// a thumbnail of the part, its name, its gain and weight against the
 /// slot's base part and its badge (equipped, owned, price, lock).
+///
+/// Tiles that do not fit the grid's rows lie in one row that swipes
+/// ([`tile_strip`], 4G *A row that swipes*): narrower tiles, so a cut-off
+/// one at the edge shows there is more, and a dot per tile under the row
+/// (lit while in view); `strip_offset` is the row's kept scroll position.
 fn spawn_tiles(
     c: &mut ChildSpawnerCommands,
     p: &PickerView,
     t: TilesView,
+    aspect: f32,
+    strip_offset: f32,
     images: &[Option<Handle<Image>>],
 ) {
+    use crate::workshop_strip::{StripDot, TileStripNode};
+    use panel_layout::{DOT, STRIP_GAP_PCT, STRIP_TILE_PCT};
+    let strip = tile_strip(&t, p.rows.len(), aspect);
     let font = |vh: f32| TextFont {
         font_size: FontSize::VMin(vh),
         ..default()
@@ -3617,14 +3760,30 @@ fn spawn_tiles(
         c.spawn((Text::new("More above"), font(1.8), TextColor(dim)));
     }
     let cols = t.cols.max(1) as f32;
-    c.spawn(Node {
-        flex_direction: FlexDirection::Row,
-        flex_wrap: FlexWrap::Wrap,
-        column_gap: vh(0.8),
-        row_gap: vh(0.8),
-        ..default()
-    })
-    .with_children(|g| {
+    let mut grid = c.spawn(if strip {
+        Node {
+            width: percent(100),
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            align_items: AlignItems::Stretch,
+            column_gap: percent(STRIP_GAP_PCT),
+            overflow: Overflow::scroll_x(),
+            flex_shrink: 0.0,
+            ..default()
+        }
+    } else {
+        Node {
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: vh(0.8),
+            row_gap: vh(0.8),
+            ..default()
+        }
+    });
+    if strip {
+        grid.insert((TileStripNode, ScrollPosition(Vec2::new(strip_offset, 0.0))));
+    }
+    grid.with_children(|g| {
         // While the swatch row above has the focus no tile shows it.
         let on_swatches = p.swatches.as_ref().is_some_and(|s| s.focused);
         for (i, r) in p.rows.iter().enumerate().skip(t.first).take(t.shown) {
@@ -3636,9 +3795,14 @@ fn spawn_tiles(
             } else {
                 Color::srgb(0.85, 0.87, 0.9)
             };
-            g.spawn((
+            let mut tile = g.spawn((
                 Node {
-                    width: percent((100.0 - 2.5 * (cols - 1.0)) / cols),
+                    width: percent(if strip {
+                        STRIP_TILE_PCT
+                    } else {
+                        (100.0 - 2.5 * (cols - 1.0)) / cols
+                    }),
+                    flex_shrink: 0.0,
                     flex_direction: FlexDirection::Column,
                     padding: UiRect::all(vh(0.5)),
                     border: UiRect::all(vh(0.35)),
@@ -3663,8 +3827,8 @@ fn spawn_tiles(
                     (false, true) => Color::WHITE,
                     (false, false) => Color::NONE,
                 }),
-            ))
-            .with_children(|tile| {
+            ));
+            tile.with_children(|tile| {
                 let mut pic = tile.spawn((
                     Node {
                         width: percent(100),
@@ -3718,28 +3882,68 @@ fn spawn_tiles(
                         Color::srgb(1.0, 0.6, 0.7)
                     }),
                 ));
-            })
-            .observe(
-                move |_: On<PointerOver>, mut ptr: ResMut<WorkshopPointer>| {
-                    ptr.0.push(WorkshopPointerEvent::Row(i));
-                },
-            )
-            .observe(|_: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
-                ptr.0.push(WorkshopPointerEvent::RowLeave);
-            })
-            .insert(TapTarget(format!("row:{i}")))
-            .observe(
-                move |click: On<PointerClick>, mut ptr: ResMut<WorkshopPointer>| {
-                    if click.button == PointerButton::Primary {
-                        ptr.0.push(WorkshopPointerEvent::RowClick(i));
-                    }
-                },
-            );
+            });
+            observe_tile(&mut tile, i);
         }
     });
     if t.first + t.shown < p.rows.len() {
         c.spawn((Text::new("More below"), font(1.8), TextColor(dim)));
     }
+    // The swiped row's dots: one per tile, lit while it is in view (the
+    // row's glue sets their light as it scrolls).
+    if strip {
+        c.spawn(Node {
+            width: percent(100),
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::Center,
+            column_gap: vh(DOT * 0.8),
+            ..default()
+        })
+        .with_children(|d| {
+            for i in 0..t.shown.min(p.rows.len()) {
+                d.spawn((
+                    Node {
+                        width: vh(DOT),
+                        height: vh(DOT),
+                        border_radius: BorderRadius::all(vh(DOT / 2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.22)),
+                    StripDot(t.first + i),
+                ));
+            }
+        });
+    }
+}
+
+/// A picker tile's pointer (spec 4R): hovering previews it, leaving ends
+/// the preview, a click or a tap chooses it – not while a press on the
+/// swiped row is held (no previews under the swiping finger) and not at
+/// the release of a swipe (4G *A row that swipes*).
+pub(crate) fn observe_tile(tile: &mut EntityCommands, i: usize) {
+    use crate::workshop_strip::TileStripState;
+    tile.observe(
+        move |_: On<PointerOver>,
+              strip: Option<Res<TileStripState>>,
+              mut ptr: ResMut<WorkshopPointer>| {
+            if !strip.is_some_and(|s| s.blocks_hover()) {
+                ptr.0.push(WorkshopPointerEvent::Row(i));
+            }
+        },
+    )
+    .observe(|_: On<PointerOut>, mut ptr: ResMut<WorkshopPointer>| {
+        ptr.0.push(WorkshopPointerEvent::RowLeave);
+    })
+    .insert(TapTarget(format!("row:{i}")))
+    .observe(
+        move |click: On<PointerClick>,
+              strip: Option<Res<TileStripState>>,
+              mut ptr: ResMut<WorkshopPointer>| {
+            if click.button == PointerButton::Primary && !strip.is_some_and(|s| s.blocks_tap()) {
+                ptr.0.push(WorkshopPointerEvent::RowClick(i));
+            }
+        },
+    );
 }
 
 fn spawn_dialog(commands: &mut Commands, root: Entity, d: &DialogView) {
@@ -4073,6 +4277,7 @@ mod tests {
                 cols: 3,
                 first: 0,
                 shown,
+                rows: 2,
             }),
             ..Default::default()
         }
@@ -4186,6 +4391,7 @@ mod tests {
                 cols: 3,
                 first: 0,
                 shown: 6,
+                rows: 2,
             }),
             ..Default::default()
         };

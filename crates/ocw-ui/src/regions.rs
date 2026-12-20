@@ -230,9 +230,10 @@ fn place_globe(
     text: Option<Res<crate::text_entry::TextEntry>>,
 ) {
     let Some(mut view) = view else { return };
-    // The letter grid over the place search takes the whole panel: no
-    // globe meanwhile (spec 3.2.1 *Text fields*).
-    let grid = text.is_some_and(|t| t.grid.is_some());
+    // The on-screen arrows over the place search (a touch without a
+    // keyboard) take the whole panel: no globe meanwhile (spec 3.2.1 *Text
+    // fields*).
+    let grid = text.is_some_and(|t| t.touch_arrows);
     let page = match menu.menu.page() {
         Some(MenuPage::Sub(p)) if menu.menu.is_open() && with_globe(p) && !grid => Some(p),
         _ => None,
