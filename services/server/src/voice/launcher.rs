@@ -1062,6 +1062,26 @@ pub(crate) mod tests {
             }
         }
 
+        /// Starts a server with options from `make`; when a port that was
+        /// free a moment ago was taken meanwhile (another test binds
+        /// ephemeral ports too), tries again with fresh ports. Returns the
+        /// server and the ports it got.
+        pub(crate) fn start_retrying(
+            make: impl Fn() -> LaunchOptions,
+        ) -> Result<(VoiceServer, VoicePorts), String> {
+            let mut last = String::new();
+            for _ in 0..8 {
+                let opts = make();
+                let ports = opts.ports;
+                match VoiceServer::start(opts) {
+                    Ok(s) => return Ok((s, ports)),
+                    Err(e) if e.contains("is in use") => last = e,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(last)
+        }
+
         /// Whether `pid` is a live process (zombies count as gone).
         pub(crate) fn alive(pid: u32) -> bool {
             let out = Command::new("ps")
@@ -1093,6 +1113,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// A port taken between `free_ports()` and `start` (another test
+    /// binding ephemeral ports) must not fail the start: it is retried
+    /// with fresh ports.
+    #[cfg(unix)]
+    #[test]
+    fn a_port_taken_before_the_start_is_retried() {
+        use fake::*;
+        let d = tempfile::tempdir().unwrap();
+        let _ports = port_lock();
+        let bin = script(d.path(), READY);
+        // The race, made certain: a listener we hold stands for the port
+        // another test took after `free_ports()` had let it go.
+        let taken = TcpListener::bind("0.0.0.0:0").unwrap();
+        let taken_port = taken.local_addr().unwrap().port();
+        let attempts = std::cell::Cell::new(0);
+        let (server, ports) = start_retrying(|| {
+            let mut o = options(d.path(), bin.clone());
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                o.ports.signal = taken_port;
+            }
+            o
+        })
+        .unwrap();
+        assert_eq!(attempts.get(), 2, "the first start met the busy port");
+        assert!(server.is_running());
+        assert_ne!(ports.signal, taken_port);
+    }
+
     #[cfg(unix)]
     #[test]
     fn starts_with_keys_in_the_environment_and_stops() {
@@ -1100,9 +1149,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let _ports = port_lock();
         let bin = script(d.path(), READY);
-        let opts = options(d.path(), bin);
-        let ports = opts.ports;
-        let server = VoiceServer::start(opts).unwrap();
+        let (server, ports) = start_retrying(|| options(d.path(), bin.clone())).unwrap();
         assert!(server.is_running());
         let pid = server.pid().unwrap();
         let keys = server.keys().clone();
@@ -1142,8 +1189,8 @@ pub(crate) mod tests {
         assert!(!pid_file.exists());
         // A new start: new keys.
         let _ = fs::remove_file(d.path().join("ready"));
-        let again =
-            VoiceServer::start(options(d.path(), d.path().join("bin").join(BINARY))).unwrap();
+        let bin = d.path().join("bin").join(BINARY);
+        let (again, _) = start_retrying(|| options(d.path(), bin.clone())).unwrap();
         assert_ne!(again.keys().secret, keys.secret);
     }
 
@@ -1154,12 +1201,12 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let _ports = port_lock();
         let bin = script(d.path(), "exec sleep 1000");
-        let opts = LaunchOptions {
+        let make = || LaunchOptions {
             ready_timeout: Duration::from_millis(400),
-            ..options(d.path(), bin)
+            ..options(d.path(), bin.clone())
         };
         let t = Instant::now();
-        let e = VoiceServer::start(opts).unwrap_err();
+        let e = start_retrying(make).err().unwrap();
         assert!(e.contains("not ready after 0.4 s"), "{e}");
         assert!(t.elapsed() < Duration::from_secs(3));
         assert!(wait_gone(read_pid(d.path()), Duration::from_secs(3)));
@@ -1175,7 +1222,9 @@ pub(crate) mod tests {
             d.path(),
             "echo 'could not parse config: Ada test' >&2\nexit 3",
         );
-        let e = VoiceServer::start(options(d.path(), bin)).unwrap_err();
+        let e = start_retrying(|| options(d.path(), bin.clone()))
+            .err()
+            .unwrap();
         assert!(e.contains("exited at start"), "{e}");
         assert!(e.contains("could not parse config: Ada test"), "{e}");
     }
@@ -1187,7 +1236,7 @@ pub(crate) mod tests {
         let d = tempfile::tempdir().unwrap();
         let _ports = port_lock();
         let bin = script(d.path(), READY);
-        let mut server = VoiceServer::start(options(d.path(), bin)).unwrap();
+        let (mut server, _) = start_retrying(|| options(d.path(), bin.clone())).unwrap();
         let (pid, keys) = (server.pid().unwrap(), server.keys().clone());
         assert_eq!(server.poll(), None);
         let _ = fs::remove_file(d.path().join("ready"));
@@ -1260,7 +1309,7 @@ pub(crate) mod tests {
         };
         let dir = PathBuf::from(dir);
         let bin = fake::script(&dir, fake::READY);
-        let server = VoiceServer::start(fake::options(&dir, bin)).unwrap();
+        let (server, _) = fake::start_retrying(|| fake::options(&dir, bin.clone())).unwrap();
         fs::write(dir.join("child_pid"), server.pid().unwrap().to_string()).unwrap();
         std::thread::sleep(Duration::from_secs(60));
         drop(server);

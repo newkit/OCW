@@ -2043,6 +2043,21 @@ fn looks(
         .collect()
 }
 
+/// The scene's pointer gestures that a press on the swiped tile row takes
+/// for itself (4G *A row that swipes*): the drag's turn, the swipe, the
+/// wheel's zoom, the tap, the long press and the double tap.
+pub fn strip_owns(a: &Act) -> bool {
+    matches!(
+        a,
+        Act::Orbit(..)
+            | Act::Swipe(_)
+            | Act::Zoom(_)
+            | Act::Activate(_)
+            | Act::Compare
+            | Act::ResetView
+    )
+}
+
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn workshop_input(
     time: Res<Time>,
@@ -2064,7 +2079,11 @@ fn workshop_input(
     mut console: ResMut<ConsoleState>,
     mut state: ResMut<WorkshopState>,
     mut ride_now: ResMut<RideNow>,
-    (host, mut navigation): (Option<Res<WorkshopHost>>, ResMut<PageNavigation>),
+    (host, mut navigation, strip): (
+        Option<Res<WorkshopHost>>,
+        ResMut<PageNavigation>,
+        Option<Res<ocw_render::workshop_strip::TileStripState>>,
+    ),
 ) {
     let ride_url = host.and_then(|h| h.ride_url);
     let dt = time.delta_secs();
@@ -2144,6 +2163,12 @@ fn workshop_input(
                 st.active = ActiveInput::Mouse;
             }
             acts.extend(a);
+        }
+        // A press, a swipe or the wheel on the swiped tile row is the
+        // row's (4G *A row that swipes*): it neither turns the rider, nor
+        // swipes through the bikes, nor zooms, nor taps the scene.
+        if strip.as_deref().is_some_and(|s| s.owns_input()) {
+            acts.retain(|a| !strip_owns(a));
         }
         // A click or a tap on the scene's own buttons (a tab, a tile, a
         // swatch …) is theirs, not the body's behind them (v7.96: on an
@@ -2969,12 +2994,14 @@ fn fill_tiles(
         v.detail.remove(0);
     }
     v.detail.sort_by_key(|l| picker::tile_card_rank(l));
-    let len = v.rows.len();
-    let first = part_tiles::first_row(v.focus, len, COLUMNS, VISIBLE_ROWS) * COLUMNS;
+    // Every tile: those that do not fit the grid's rows lie in one row
+    // that swipes (4G *A row that swipes*; the renderer decides by the
+    // window's shape).
     v.tiles = Some(TilesView {
         cols: COLUMNS,
-        first,
-        shown: (VISIBLE_ROWS * COLUMNS).min(len.saturating_sub(first)),
+        first: 0,
+        shown: v.rows.len(),
+        rows: VISIBLE_ROWS,
     });
     if v.subtitle.is_none() && p.slot != Slot::Paint {
         let now = picker::build_with(cat(), g, bike, None);
@@ -2992,7 +3019,7 @@ fn fill_tiles(
 /// swatches; the focused tile previews on the rider at once, Confirm (or a
 /// click) keeps it, Back restores the saved look.
 fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ctx: &Ctx) {
-    use ocw_client::part_tiles::{self, COLUMNS};
+    use ocw_client::part_tiles::COLUMNS;
     use ocw_render::thumbs::RiderThumb;
     let shot = scene.dress.slot().shot();
     // A kit picker with a swatch row shows its items in the selected
@@ -3071,12 +3098,11 @@ fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ct
             }
         }
     }
-    let len = v.rows.len();
-    let first = part_tiles::first_row(v.focus, len, COLUMNS, RIDER_TILE_ROWS) * COLUMNS;
     v.tiles = Some(TilesView {
         cols: COLUMNS,
-        first,
-        shown: (RIDER_TILE_ROWS * COLUMNS).min(len.saturating_sub(first)),
+        first: 0,
+        shown: v.rows.len(),
+        rows: RIDER_TILE_ROWS,
     });
     v.swatches = p.swatches.as_ref().map(swatch_row_view);
 }

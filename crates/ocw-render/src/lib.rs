@@ -91,6 +91,7 @@ pub mod switches;
 pub mod terrain;
 pub mod terrain_shadow;
 pub mod thumbs;
+pub mod tile_strip;
 pub mod touch_hud;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
@@ -116,6 +117,8 @@ mod wheel_contact;
 pub mod workout;
 pub mod workshop;
 pub mod workshop_decor;
+pub mod workshop_floor;
+pub mod workshop_strip;
 pub mod world;
 
 use std::collections::BTreeMap;

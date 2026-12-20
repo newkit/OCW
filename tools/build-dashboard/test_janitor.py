@@ -35,11 +35,11 @@ def disk(pct, size_gb=1000):
 
 class DecisionTest(unittest.TestCase):
     def test_levels(self):
-        self.assertEqual([j.level_for(p) for p in (None, 50, 75, 75.1, 85.5, 92.1)], [0, 0, 0, 75, 85, 92])
+        self.assertEqual([j.level_for(p) for p in (None, 50, 75, 75.1, 85.5, 90.5, 92.1)], [0, 0, 0, 75, 75, 90, 92])
         # short of free space counts like above 75 %
         self.assertEqual(j.level_for(50, 30 * GB, 40 * GB), 75)
         self.assertEqual(j.level_for(50, 50 * GB, 40 * GB), 0)
-        self.assertEqual(j.level_for(90, 30 * GB, 40 * GB), 85)
+        self.assertEqual(j.level_for(90, 30 * GB, 40 * GB), 75)
 
     def test_pct_like_df(self):
         # used / (used + free): reserved blocks and other APFS volumes do not count
@@ -65,14 +65,32 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual([(a["kind"], a["path"]) for a in p["actions"]],
                          [("target", "OCW-worktree-agent-gone/target"), ("sweep", "OCW/target")])
 
-    def test_above_85_lru_oldest_first_until_below(self):
-        # 88 % of 1000 GB: the gone branch frees 20 GB (86 %), not enough:
-        # then the oldest idle > 24 h (the open branch bisect-1, 500 h, 3 GB),
-        # then the next (100 h, 50 GB) – and then it is below.
+    def test_88_percent_is_no_lru_yet(self):
         p = j.plan_machine(self.inv(88), FACTS, NOW, LIM)
+        self.assertEqual([a["path"].split("/")[0] for a in p["actions"]], ["OCW-worktree-agent-gone"])
+
+    def test_lru_keeps_the_one_hour_minimum_largest_first_among_equal_age(self):
+        inv = self.inv(95)
+        inv["checkouts"] += [co("OCW-worktree-agent-new59", gb=70, idle_h=59 / 60),
+                             co("OCW-worktree-agent-twin-a", gb=1, idle_h=300.2),
+                             co("OCW-worktree-agent-twin-b", gb=2, idle_h=300.5)]
+        facts = rules.make_facts(["main", "worktree-agent-open", "worktree-agent-older", "worktree-agent-old",
+                                  "worktree-agent-young", "worktree-agent-busy", "bisect-1", "worktree-agent-new59",
+                                  "worktree-agent-twin-a", "worktree-agent-twin-b"], merged=["main"], worktrees=["main"])
+        p = j.plan_machine(inv, facts, NOW, LIM)
+        names = [a["path"].split("/")[0] for a in p["actions"]]
+        self.assertEqual(names[:4], ["OCW-worktree-agent-gone", "OCW-bisect-1", "OCW-worktree-agent-twin-b",
+                                     "OCW-worktree-agent-twin-a"])
+        self.assertNotIn("OCW-worktree-agent-new59", names)
+
+    def test_above_90_lru_oldest_first_until_below_85(self):
+        # 91 % of 1000 GB: the gone branch frees 20 GB (89 %), not enough:
+        # then the oldest idle >= 1 h (the open branch bisect-1, 500 h, 3 GB),
+        # then the next (100 h, 50 GB) – and then it is below 85 %.
+        p = j.plan_machine(self.inv(91), FACTS, NOW, LIM)
         self.assertEqual([a["path"].split("/")[0] for a in p["actions"]],
                          ["OCW-worktree-agent-gone", "OCW-bisect-1", "OCW-worktree-agent-older"])
-        self.assertEqual(p["actions"][2]["level"], 85)
+        self.assertEqual(p["actions"][2]["level"], 90)
         self.assertIn("least recently used, idle for 4d 4h (branch open)", p["actions"][2]["reason"])
         p = j.plan_machine(self.inv(93), FACTS, NOW, LIM)
         self.assertEqual([a["path"].split("/")[0] for a in p["actions"]],
@@ -87,11 +105,12 @@ class DecisionTest(unittest.TestCase):
                                  worktrees=["main"])
         inv = {"now": NOW, "disk": dict(disk(50), free=2 * GB),
                "checkouts": [co("OCW", 30, 0.1), co("OCW-merge-hud", 20, 1), co("OCW-fix-open", 20, 1)]}
-        p = j.plan_machine(inv, facts, NOW, LIM)
+        day = rules.limits({"OCW_GC_TARGET_IDLE_H": "24"})
+        p = j.plan_machine(inv, facts, NOW, day)
         self.assertEqual([a["path"] for a in p["actions"]], ["OCW-merge-hud/target"])
         self.assertIn("low disk", p["actions"][0]["reason"])
         inv["disk"] = disk(50)  # plenty free: the recent build stays
-        self.assertEqual(j.plan_machine(inv, facts, NOW, LIM)["actions"], [])
+        self.assertEqual(j.plan_machine(inv, facts, NOW, day)["actions"], [])
 
     def test_busy_main_checkout_is_not_swept(self):
         p = j.plan_machine(self.inv(80, busy_main=True), FACTS, NOW, LIM, {"bytes": 5 * GB, "units": 12})

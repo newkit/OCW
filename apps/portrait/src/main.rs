@@ -439,7 +439,10 @@ fn drive(
                 }
             }
             if current.is_none()
-                && let Ok(job) = jobs.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv()
+                && let Some(job) = next_job(
+                    jobs.get_mut().unwrap_or_else(|e| e.into_inner()),
+                    portraits.pending() == 0,
+                )
             {
                 *next_id += 1;
                 portraits.request(PortraitRequest {
@@ -450,6 +453,23 @@ fn drive(
                 *current = Some((job, Instant::now()));
             }
         }
+    }
+}
+
+/// How long an idle serving app waits for a job between two frames: with
+/// no job nothing is rendered, so the loop runs at about 4 frames a second
+/// instead of 60 (the render world on software Vulkan took 35 % of a core
+/// for nothing), and a job that arrives ends the wait at once.
+const IDLE_WAIT: Duration = Duration::from_millis(250);
+
+/// The next job, if one is there. When the app is `idle` (no job under way
+/// or waiting) this blocks up to [`IDLE_WAIT`] on the channel, which slows
+/// the frame loop; while a job renders it only looks.
+fn next_job(rx: &mut Receiver<PortraitJob>, idle: bool) -> Option<PortraitJob> {
+    if idle {
+        rx.recv_timeout(IDLE_WAIT).ok()
+    } else {
+        rx.try_recv().ok()
     }
 }
 
@@ -568,5 +588,60 @@ mod tests {
         let mut v = serde_json::to_value(&r).unwrap();
         v["a_newer_key"] = serde_json::json!(1);
         assert_eq!(look_of(&v), r.look());
+    }
+
+    fn test_job(id: &str) -> PortraitJob {
+        PortraitJob {
+            job: id.into(),
+            hash: "0123456789abcdef".into(),
+            rider: serde_json::json!({"name": "Ada Rider"}),
+            kit: vec![],
+        }
+    }
+
+    /// An idle serving app runs few frames (no busy 60 Hz loop), and a job
+    /// that arrives is taken up at once and runs at full speed.
+    #[test]
+    fn an_idle_serve_app_runs_few_frames_and_takes_a_job() {
+        #[derive(Resource, Default)]
+        struct Frames(u32);
+        let (job_tx, job_rx) = channel();
+        let (done_tx, _done_rx) = channel();
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Portraits>()
+            .init_resource::<Frames>()
+            .insert_resource(Mode::Serve {
+                jobs: Mutex::new(job_rx),
+                done: done_tx,
+                current: None,
+                next_id: 0,
+            })
+            .add_systems(Update, (drive, |mut f: ResMut<Frames>| f.0 += 1));
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(1) {
+            app.update();
+        }
+        let idle_frames = app.world().resource::<Frames>().0;
+        assert!(
+            idle_frames <= 6,
+            "{idle_frames} frames in an idle second (60 before the fix)"
+        );
+        // A job arriving wakes the wait and is queued by the next frame.
+        job_tx.send(test_job("p1")).unwrap();
+        let t = Instant::now();
+        app.update();
+        assert!(t.elapsed() < Duration::from_millis(100));
+        assert_eq!(app.world().resource::<Portraits>().pending(), 1);
+        // With a job under way the frames are not slowed.
+        let t = Instant::now();
+        for _ in 0..20 {
+            app.update();
+        }
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
     }
 }

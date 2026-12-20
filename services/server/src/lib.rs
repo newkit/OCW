@@ -1821,6 +1821,10 @@ impl GameServer {
         };
         let had_rider = self.riders.contains_key(&conn);
         let reply = match (msg, self.riders.get(&conn).copied()) {
+            // Only "still here" (spec 6.2 *Silent riders*): the transport
+            // noted that the connection spoke; never answered, also not
+            // before the Hello (a refused Hello's client may send one).
+            (C::Heartbeat(_), _) => None,
             (C::Hello(hello), None) => Some(self.hello(conn, hello)),
             (C::Hello(_), Some(_)) => None,
             (C::Sample(sample), Some(rider)) => {

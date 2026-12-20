@@ -900,6 +900,57 @@ class DescribeTest(unittest.TestCase):
         self.assertEqual(d._shell_steps("(a > l 2>&1; b) & (c)"), ["a > l 2>&1", "b", "c"])
 
 
+class TaskLabelTest(unittest.TestCase):
+    """Task labels (OCW_REMOTE_LABEL, v1.26.0): what a job is, not its command's start."""
+    SWEEP = ("ocw_rc=0; { command -v python3 >/dev/null 2>&1 && python3 scripts/sweep_target.py stamp target; } || true; "
+             "ocw_s=$(date +%s); ( cargo nextest run -p ocw-core -p ocw-sim ); ocw_x=$?; "
+             "echo \"@@step tests-a/nextest $ocw_x $(($(date +%s) - ocw_s))\"; [ $ocw_x = 0 ] || ocw_rc=1; "
+             "ocw_s=$(date +%s); ( cargo test --doc -p ocw-core ); ocw_x=$?; echo \"@@step tests-b/doc")
+
+    def test_remote_sh_writes_the_label_into_the_marker_json(self):
+        import subprocess
+        remote = Path(__file__).resolve().parents[2] / "scripts" / "remote.sh"
+        snippet = ('source <(sed -n "/^task_label()/,/^}/p;/^json_str()/p" "$R"); l=$(task_label); '
+                   'printf \'{"command":"x",%s"kind":"merge"}\' "$([ -n "$l" ] && printf \'"label":%s,\' "$(json_str "$l")")"')
+        env = dict(__import__("os").environ, R=str(remote))
+        out = subprocess.run(["bash", "-c", snippet], capture_output=True, text=True,
+                             env=dict(env, OCW_REMOTE_LABEL='merge check a/b: "x" \\ y\n' + "z" * 200)).stdout
+        lab = json.loads(out)["label"]
+        self.assertTrue(lab.startswith('merge check a/b: "x" \\ y '))
+        self.assertLessEqual(len(lab), 120)
+        none = subprocess.run(["bash", "-c", snippet], capture_output=True, text=True,
+                              env=dict(env, OCW_REMOTE_LABEL="")).stdout
+        self.assertNotIn("label", json.loads(none))
+
+    def test_parse_marker_keeps_the_label_and_the_queue_carries_it(self):
+        m = d.parse_marker(json.dumps({"pid": 1, "start": 5, "state": "waiting", "command": "x", "kind": "merge",
+                                       "label": "merge check b: tests-a + tests-b"}))
+        self.assertEqual(m["task_label"], "merge check b: tests-a + tests-b")
+        self.assertIsNone(d.parse_marker('{"pid": 1, "start": 5}')["task_label"])
+        m.update(label="fix-x", elapsed=3)
+        q = d.queue_from_markers([m], 2)
+        self.assertEqual(q["queued"][0]["label"], "merge check b: tests-a + tests-b")
+
+    def test_label_is_the_description(self):
+        out = d.describe_job(self.SWEEP, "marge", "linux", label="merge check merge/ocwbuild-machine: tests-a + tests-b")
+        self.assertEqual(out["description"], "merge check merge/ocwbuild-machine: tests-a + tests-b on marge")
+        self.assertIn("Command: ocw_rc=0;", out["description_detail"])
+
+    def test_fallback_skips_the_boilerplate(self):
+        out = d.describe_job(self.SWEEP, "marge", "linux")["description"]
+        self.assertNotIn("sweep_target", out)
+        self.assertNotIn("the run tests", out)
+        self.assertTrue(out.startswith("Check, parts tests-a + tests-b (Checking"), out)
+        self.assertEqual(d.describe_job("cargo test --workspace", "marge", "linux")["description"],
+                         "Checking all tests on marge")
+        step = ("OCW_TP_NAME=blackforest-north-cb-20261220 OCW_TP_DATA=$HOME/x scripts/two-pass/step.sh "
+                "scripts/two-pass/blackforest-north.conf roads")
+        self.assertEqual(d.describe_job(step, "leela", "linux")["description"],
+                         "Building the blackforest-north-cb-20261220 world, step roads on leela")
+        self.assertIn("scenes", d.describe_job("scripts/render-scenes.sh --scenes scripts/scenes-x.toml",
+                                               "marge", "linux")["description"])
+
+
 class DescribeJobTest(unittest.TestCase):
     """The sentence: purpose (agent task or commit) – what – machine."""
 

@@ -40,7 +40,10 @@ pub mod webtransport;
 
 pub use client::{ClientOptions, LinkStatus, NetClient};
 pub use join_http::{JoinBoard, JoinFront, JoinInfo, JoinRoom, JoinStart, NoticeState, RoomNotice};
-pub use server::{EndpointCounters, Games, NetServer, Transport, WebCertChange};
+pub use server::{
+    EndpointCounters, Games, NetServer, SILENCE_TIMEOUT, Transport, WebCertChange, is_silent,
+    silence_reason,
+};
 pub use tls::{ServerIdentity, ServerTrust, WebIdentity};
 
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -63,6 +66,9 @@ pub mod close_code {
     /// A connection check (`net check`): the client only tested the
     /// handshake and never said hello.
     pub const CHECK: u32 = 3;
+    /// The connection sent no message for the server's silence timeout
+    /// (spec 6.2 *Silent riders*).
+    pub const SILENT: u32 = 4;
 }
 
 /// The close reason of a connection check (spec 6.2 *Connection check*):

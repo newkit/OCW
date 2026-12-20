@@ -50,6 +50,31 @@ impl Peer {
     }
 }
 
+/// How long a rider's connection may send no message before the server
+/// drops the rider and closes the connection (spec 6.2 *Silent riders*;
+/// `ocw-server --silence-timeout`): the transport's idle timeout, so a
+/// network drop is ridden out exactly as long as before (spec 6.2
+/// *Liveness*), while a page that died but whose browser keeps its
+/// session alive with keep-alives no longer stays in the room. Live
+/// clients send at least a heartbeat every
+/// [`crate::wire::HEARTBEAT_EVERY_S`].
+pub const SILENCE_TIMEOUT: Duration = super::tls::IDLE_TIMEOUT;
+
+/// Whether a connection last heard at `heard` is silent at `now` under
+/// `timeout` (`None`: the rule is off).
+pub fn is_silent(
+    heard: std::time::Instant,
+    now: std::time::Instant,
+    timeout: Option<Duration>,
+) -> bool {
+    timeout.is_some_and(|t| now.saturating_duration_since(heard) >= t)
+}
+
+/// The close reason of a connection dropped for silence.
+pub fn silence_reason(timeout: Duration) -> String {
+    format!("no messages for {} s", timeout.as_secs_f64().round())
+}
+
 /// Reliable messages waiting for one client: a client this far behind is
 /// disconnected. (Snapshots do not wait here: [`SnapshotSlot`].)
 const OUTBOUND_QUEUE: usize = 256;
@@ -221,6 +246,8 @@ struct Peer {
     conn: PeerConn,
     outbound: tmpsc::Sender<Vec<u8>>,
     snapshots: Arc<SnapshotSlot>,
+    /// When its last message came (or it connected): the silence rule.
+    heard: std::time::Instant,
 }
 
 /// Traffic of one endpoint since the start.
@@ -235,6 +262,9 @@ pub struct EndpointCounters {
     /// Connection checks (`net check`, spec 6.2 *Connection check*):
     /// handshakes that closed without a hello, not in `connections`.
     pub checks: u64,
+    /// Riders dropped because their connection went silent (spec 6.2
+    /// *Silent riders*).
+    pub silent: u64,
 }
 
 /// The WebTransport endpoint (spec §14 Phase 10 B3).
@@ -275,6 +305,8 @@ pub struct NetServer {
     /// The accept path's health (see [`NetServer::health`]): when it was
     /// last reported and checked, and the self-check under way.
     health: Health,
+    /// The silence rule's timeout ([`SILENCE_TIMEOUT`]; `None`: off).
+    silence: Option<Duration>,
 }
 
 /// The accept path's health report (spec 6.2 *Connection check*; the
@@ -336,6 +368,7 @@ impl NetServer {
             quic_counters: EndpointCounters::default(),
             web_counters: EndpointCounters::default(),
             health: Health::default(),
+            silence: Some(SILENCE_TIMEOUT),
         })
     }
 
@@ -402,6 +435,17 @@ impl NetServer {
             self.health.checked = Some(now);
             self.health.check = Some(self.self_check());
         }
+    }
+
+    /// Sets the silence rule's timeout (spec 6.2 *Silent riders*; `None`:
+    /// off – riders then stay as long as their transport lives).
+    pub fn set_silence_timeout(&mut self, timeout: Option<Duration>) {
+        self.silence = timeout.filter(|t| !t.is_zero());
+    }
+
+    /// The silence rule's timeout (`None`: off).
+    pub fn silence_timeout(&self) -> Option<Duration> {
+        self.silence
     }
 
     /// [`NetServer::self_check`] now, waiting for its answer (tests, tools).
@@ -634,6 +678,7 @@ impl NetServer {
                             conn,
                             outbound,
                             snapshots,
+                            heard: std::time::Instant::now(),
                         },
                     );
                 }
@@ -645,6 +690,7 @@ impl NetServer {
                     let Some(peer) = self.peers.get_mut(&token) else {
                         continue;
                     };
+                    peer.heard = std::time::Instant::now();
                     let c = match peer.conn.transport() {
                         Transport::Quic => &mut self.quic_counters,
                         Transport::WebTransport => &mut self.web_counters,
@@ -719,6 +765,48 @@ impl NetServer {
                         }
                     }
                 }
+            }
+        }
+        self.drop_silent(games);
+    }
+
+    /// The silence rule (spec 6.2 *Silent riders*): a rider whose
+    /// connection sent no message (input, ack, heartbeat – anything on its
+    /// stream or as a datagram) for the silence timeout leaves the room and
+    /// its connection is closed, whatever the transport's keep-alives do –
+    /// a browser keeps a dead page's WebTransport session alive (an iPhone
+    /// page that crashed in a ride stayed 8 minutes, 2026-12-20). Runs
+    /// after the queued messages were delivered, so a game loop that
+    /// stalled does not drop riders whose messages wait in the queue.
+    fn drop_silent<G: Games + ?Sized>(&mut self, games: &mut G) {
+        let Some(timeout) = self.silence else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let silent: Vec<u64> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| p.bound.is_some() && is_silent(p.heard, now, Some(timeout)))
+            .map(|(t, _)| *t)
+            .collect();
+        let reason = silence_reason(timeout);
+        // In the runtime: a WebTransport session sends its close capsule.
+        let handle = self.runtime.as_ref().map(|r| r.handle().clone());
+        let _rt = handle.as_ref().map(|h| h.enter());
+        for token in silent {
+            let Some(peer) = self.peers.remove(&token) else {
+                continue;
+            };
+            match peer.conn.transport() {
+                Transport::Quic => self.quic_counters.silent += 1,
+                Transport::WebTransport => self.web_counters.silent += 1,
+            }
+            tracing::warn!(remote = %peer.conn.remote_address(), transport = peer.conn.transport().name(), silent_s = now.duration_since(peer.heard).as_secs_f64(), "client silent: dropping its rider and closing the connection");
+            peer.conn.close(close_code::SILENT, reason.as_bytes());
+            if let Some((room, id)) = &peer.bound
+                && let Some(game) = games.game(room)
+            {
+                game.disconnect(*id);
             }
         }
     }
@@ -1116,5 +1204,35 @@ where
         r = datagrams => r,
         r = writer => r,
         r = snapshot_writer => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn a_connection_is_silent_after_the_timeout_and_never_with_the_rule_off() {
+        let heard = Instant::now();
+        let t = Some(Duration::from_secs(30));
+        assert!(!is_silent(heard, heard, t));
+        assert!(!is_silent(heard, heard + Duration::from_millis(29_999), t));
+        assert!(is_silent(heard, heard + Duration::from_secs(30), t));
+        assert!(is_silent(heard, heard + Duration::from_secs(480), t));
+        // Off: the 8 minutes of the ghost rider stay (the old behaviour).
+        assert!(!is_silent(heard, heard + Duration::from_secs(480), None));
+        // A clock that went back (a message stamped after `now`): heard.
+        assert!(!is_silent(heard + Duration::from_secs(5), heard, t));
+    }
+
+    #[test]
+    fn the_default_rides_out_what_the_transport_rides_out() {
+        // Not shorter than the QUIC idle timeout: a network drop the
+        // transport survives (spec 6.2 *Liveness*) keeps the rider.
+        assert!(SILENCE_TIMEOUT >= super::super::tls::IDLE_TIMEOUT);
+        // Live clients say "still here" well inside it.
+        assert!(crate::wire::HEARTBEAT_EVERY_S * 3.0 <= SILENCE_TIMEOUT.as_secs_f64());
+        assert_eq!(silence_reason(SILENCE_TIMEOUT), "no messages for 30 s");
     }
 }

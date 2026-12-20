@@ -9,3 +9,14 @@ artwork/3dmodels/**/*.png filter=lfs diff=lfs merge=lfs -text
 artwork/3dmodels/**/*.jpg filter=lfs diff=lfs merge=lfs -text
 artwork/3dmodels/**/*.ktx2 filter=lfs diff=lfs merge=lfs -text
 artwork/3dmodels/**/*.blend filter=lfs diff=lfs merge=lfs -text
+
+# Spec version numbers given at landing (spec 11.2 *The merge queue*): the
+# version table of SPECIFICATION.md merges as a union of both sides' rows,
+# so two branches' `| next |` rows never conflict. The driver lives in the
+# repository's git config: `scripts/spec_version.py install-driver` (once
+# per clone; without it git merges the file as before).
+SPECIFICATION.md merge=ocw-spec
+# The textures shipped in the binary (the workshop's oak floor, spec 14
+# Phase 4, 4O): LFS objects like the models.
+artwork/textures/**/*.jpg filter=lfs diff=lfs merge=lfs -text
+artwork/textures/**/*.png filter=lfs diff=lfs merge=lfs -text
