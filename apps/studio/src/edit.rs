@@ -498,6 +498,15 @@ pub enum StudioCommand {
     /// Flies the camera above a package point (x, z), at its height above
     /// the ground or this one.
     FlyTo([f64; 2], Option<f64>),
+    /// Glides the camera in a straight line between two package points
+    /// (x, z) at a height above the ground and a speed (m/s; defaults: the
+    /// camera's height, [`crate::flight::GLIDE_SPEED_MPS`]).
+    Glide {
+        from: [f64; 2],
+        to: [f64; 2],
+        height: Option<f64>,
+        speed: Option<f64>,
+    },
     /// Centre the 2D map on a package point at a zoom (metres per point;
     /// screenshots of the map labels).
     MapView([f64; 2], f64),
@@ -654,6 +663,28 @@ pub fn apply(world: &mut World, cmd: StudioCommand) -> Result<String, String> {
             let (yaw, pitch) = (f.flight.view_yaw(), f.flight.view_pitch());
             f.jump([p[0], ground + above, p[1]], yaw, pitch);
             Ok(format!("flying at {:.0}, {:.0}", p[0], p[1]))
+        }
+        StudioCommand::Glide {
+            from,
+            to,
+            height,
+            speed,
+        } => {
+            let mut f = world.resource_mut::<StudioFlight>();
+            let height = height.unwrap_or(f.height_m.max(20.0));
+            let speed = speed.unwrap_or(crate::flight::GLIDE_SPEED_MPS);
+            let g = crate::flight::Glide::new(from, to, height, speed)?;
+            let msg = format!(
+                "gliding from {:.0}, {:.0} to {:.0}, {:.0} ({:.1} km) at {height:.0} m above the ground, {speed:.0} m/s ({:.0} s)",
+                from[0],
+                from[1],
+                to[0],
+                to[1],
+                g.length_m() / 1000.0,
+                g.duration_s()
+            );
+            f.start_glide(g);
+            Ok(msg)
         }
         StudioCommand::MapView(p, m_per_px) => {
             let mut w = world
@@ -941,6 +972,7 @@ pub fn edit(
         }
         StudioCommand::Open(_)
         | StudioCommand::FlyTo(..)
+        | StudioCommand::Glide { .. }
         | StudioCommand::MapView(..)
         | StudioCommand::MapLayer(..)
         | StudioCommand::MapFit(_)
@@ -1616,6 +1648,32 @@ fn shortcut_keys(
     }
 }
 
+/// `studio glide` / `glide-geo`: four coordinates, then the optional
+/// height and speed.
+fn glide_command(name: &'static str, about: &'static str, coords: [&'static str; 4]) -> Command {
+    let mut c = Command::new(name).about(about);
+    for n in coords {
+        c = c.arg(
+            Arg::new(n)
+                .required(true)
+                .allow_hyphen_values(true)
+                .value_parser(value_parser!(f64)),
+        );
+    }
+    c.arg(Arg::new("height").value_parser(value_parser!(f64)))
+        .arg(Arg::new("speed").value_parser(value_parser!(f64)))
+}
+
+/// The glide of parsed `studio glide` arguments between `from` and `to`.
+fn glide_args(a: &clap::ArgMatches, from: [f64; 2], to: [f64; 2]) -> StudioCommand {
+    StudioCommand::Glide {
+        from,
+        to,
+        height: a.get_one::<f64>("height").copied(),
+        speed: a.get_one::<f64>("speed").copied(),
+    }
+}
+
 pub struct EditPlugin;
 
 impl Plugin for EditPlugin {
@@ -1689,6 +1747,16 @@ impl Plugin for EditPlugin {
                         )
                         .arg(Arg::new("height").value_parser(value_parser!(f64))),
                 )
+                .subcommand(glide_command(
+                    "glide",
+                    "Glide the camera in a straight line between two package points at a height above the ground (m) and a speed (m/s; default 100); the arrow keys take over",
+                    ["x1", "z1", "x2", "z2"],
+                ))
+                .subcommand(glide_command(
+                    "glide-geo",
+                    "Glide the camera in a straight line between two places (latitude, longitude) at a height above the ground (m) and a speed (m/s; default 100)",
+                    ["lat1", "lon1", "lat2", "lon2"],
+                ))
                 .subcommand(
                     Command::new("fly")
                         .about("Fly the camera above a package point")
@@ -2168,6 +2236,24 @@ fn studio_command(world: &mut World, m: &clap::ArgMatches) -> Result<String, Str
                 .ok_or("no world is open")?;
             StudioCommand::FlyTo(p, a.get_one::<f64>("height").copied())
         }
+        Some(("glide", a)) => {
+            let v = |n: &str| *a.get_one::<f64>(n).expect("required");
+            glide_args(a, [v("x1"), v("z1")], [v("x2"), v("z2")])
+        }
+        Some(("glide-geo", a)) => {
+            let v = |n: &str| *a.get_one::<f64>(n).expect("required");
+            let p = world
+                .resource::<Studio>()
+                .package
+                .as_ref()
+                .map(|p| p.projection())
+                .ok_or("no world is open")?;
+            glide_args(
+                a,
+                p.project(v("lat1"), v("lon1")),
+                p.project(v("lat2"), v("lon2")),
+            )
+        }
         Some(("fly", a)) => StudioCommand::FlyTo(
             [
                 *a.get_one::<f64>("x").expect("required"),
@@ -2260,6 +2346,56 @@ pub fn shown_path(p: &std::path::Path) -> String {
 mod tests {
     use super::*;
     use ocw_edit::MemoryStore;
+
+    /// `studio glide` from the console: the camera glides along the line
+    /// at the given height and speed; bad values and a `glide-geo` without
+    /// a world are refused.
+    #[test]
+    fn the_glide_command_glides_the_camera() {
+        use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
+            .insert_resource(ocw_render::RideView::new(ocw_world::Route::test_loop()))
+            .insert_resource(Studio::new(None, None))
+            .init_resource::<StudioFlight>()
+            .init_resource::<crate::flight::UiFocus>()
+            .add_plugins(EditPlugin);
+        let run = |app: &mut App, line: &str| {
+            let mut c = app.world_mut().resource_mut::<ConsoleState>();
+            c.permission = Permission::Dev;
+            c.queue(line);
+            app.update();
+            app.update();
+            app.world()
+                .resource::<ConsoleState>()
+                .log()
+                .last()
+                .cloned()
+                .unwrap_or_default()
+        };
+        let out = run(&mut app, "studio glide 4000 -500 -4000 -500 250 150");
+        assert!(
+            out.contains("gliding from 4000, -500 to -4000, -500 (8.0 km) at 250 m above the ground, 150 m/s (53 s)"),
+            "{out}"
+        );
+        let f = app.world().resource::<StudioFlight>();
+        let g = f.glide.expect("gliding");
+        assert_eq!((g.from, g.to), ([4000.0, -500.0], [-4000.0, -500.0]));
+        assert_eq!((g.height_m, g.speed_mps), (250.0, 150.0));
+        assert_eq!([f.flight.pos[0], f.flight.pos[2]], [4000.0, -500.0]);
+        // Defaults: the camera's height, 100 m/s.
+        let out = run(&mut app, "studio glide 0 0 1000 0");
+        assert!(out.contains("100 m/s (10 s)"), "{out}");
+        let out = run(&mut app, "studio glide 0 0 1000 0 200 0");
+        assert!(out.contains("not positive"), "{out}");
+        let out = run(&mut app, "studio glide-geo 48.6 8.2 48.6 8.1 250 150");
+        assert!(out.contains("no world is open"), "{out}");
+        // A jump (`studio fly`) ends the glide.
+        run(&mut app, "studio glide 0 0 1000 0");
+        assert!(app.world().resource::<StudioFlight>().glide.is_some());
+        run(&mut app, "studio fly 10 10 300");
+        assert!(app.world().resource::<StudioFlight>().glide.is_none());
+    }
 
     #[test]
     fn paths_on_screen_hide_the_home_directory() {

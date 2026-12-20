@@ -70,8 +70,9 @@ APP_ENV=(WGPU_BACKEND=vulkan "RUST_LOG=${RUST_LOG:-info,wgpu=warn,naga=warn}")
 X11_ENV=()
 x11_adapter=${WGPU_ADAPTER_NAME:-${OCW_X11_ADAPTER-llvmpipe}}
 [ -n "$x11_adapter" ] && X11_ENV=("WGPU_ADAPTER_NAME=$x11_adapter")
-# The app: ocw-desktop, or OCW_PACKAGE=ocw-studio for OCW Studio (shot
-# and shot-wayland; spec §14 Phase 16, 16G).
+# The app: ocw-desktop, or OCW_PACKAGE=ocw-studio for OCW Studio (shot,
+# shot-wayland, video and video-wayland: the studio has the same
+# --capture; spec §14 Phase 16, 16G).
 PKG=${OCW_PACKAGE:-ocw-desktop}
 # Test runs never play on a real speaker or open a real microphone (spec
 # 11.4): the app's null audio backend (OCW_AUDIO=off, as --no-audio) and no

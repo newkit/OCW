@@ -55,8 +55,13 @@ run `source ~/.cargo/env` first (`drive.sh` does this itself).
 .claude/skills/run-ocw/drive.sh video-wayland /tmp/ride-wl.mp4 4 -- --cmd "camera.mode side" --cmd "teleport 2.2"
 
 # OCW Studio (spec §14 Phase 16) instead of the game: OCW_PACKAGE=ocw-studio
-# (shot / shot-wayland; studio options after --, e.g. --cmd "studio view add Pass"):
+# (shot / shot-wayland / video / video-wayland; studio options after --, e.g.
+# --cmd "studio view add Pass"):
 OCW_PACKAGE=ocw-studio .claude/skills/run-ocw/drive.sh shot-wayland /tmp/studio.jpg 12 -- --world data/pilot/liechtenstein.ocwpkg
+# A studio video: the camera glides LAT1 LON1 -> LAT2 LON2 at 250 m above the
+# ground and 150 m/s while the grid streams (the glide starts at once; the
+# capture after --capture-warmup seconds, default 3):
+OCW_PACKAGE=ocw-studio .claude/skills/run-ocw/drive.sh video-wayland /tmp/glide.mp4 40 -- --world https://…/grid/latest --cmd "studio glide-geo 48.75 8.45 48.75 8.35 250 150"
 
 # Show the console overlay in the screenshot:
 .claude/skills/run-ocw/drive.sh shot /tmp/ocw.jpg 6 -- --cmd "help" --cmd "console open"
