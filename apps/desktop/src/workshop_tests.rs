@@ -1669,8 +1669,8 @@ fn open_slot(app: &mut App, slot: &str) {
 }
 
 /// The feminine bodies and the kit's cut in the dressing room (spec 14
-/// Phase 4, 4S F2, 4R): the base body's five tiles show pictures only (no
-/// words, 4N Q7); hovering a tile only previews it, a press applies it
+/// Phase 4, 4S F2, 4R): the base body's five tiles show a picture and a
+/// name (Body A …); hovering a tile only previews it, a press applies it
 /// (and keeps it in the rider); the jersey designer's *Cut* row, selected
 /// by a click, steps auto → standard → women's with → and Confirm applies
 /// it – on any body.
@@ -1683,8 +1683,8 @@ fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
     let p = view(&app).picker.expect("the base bodies");
     assert_eq!(p.rows.len(), BaseBody::ALL.len());
     assert!(
-        p.rows.iter().all(|r| r.left.is_empty()),
-        "pictures only: {:?}",
+        p.rows.iter().all(|r| r.left.starts_with("Body ")),
+        "named: {:?}",
         p.rows.iter().map(|r| &r.left).collect::<Vec<_>>()
     );
     let curvy = BaseBody::ALL

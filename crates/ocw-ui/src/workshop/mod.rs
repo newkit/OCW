@@ -2480,7 +2480,10 @@ fn write_view(
                         || {
                             stand
                                 .and_then(|b| b.paint())
-                                .map_or("rider's colour".into(), |c| c.to_string())
+                                .map_or("rider's colour".into(), |c| {
+                                    ocw_core::bike::paint_name(c)
+                                        .map_or_else(|| c.to_string(), str::to_string)
+                                })
                         },
                         |p| p.name.clone()
                     )

@@ -236,11 +236,11 @@ impl Free {
         }
     }
 
-    /// What the row or tile shows as its text: its name, but nothing
-    /// for the base bodies (4N Q7, 4S: pictures only, no words).
+    /// What the row or tile shows as its text: its name (the base bodies
+    /// too: "Body A" …, every tile has a name).
     pub fn caption(self) -> String {
         match self {
-            Self::Base(_) => String::new(),
+            Self::Base(b) => b.name().to_string(),
             f => f.name(),
         }
     }
@@ -979,7 +979,8 @@ pub fn colour_name(c: Option<Rgb>) -> String {
         None => "Rider's frame colour".into(),
         Some(ocw_core::bike::BARE_CARBON) => "Bare carbon (clear coat)".into(),
         Some(ocw_core::bike::NEWKIT_LIVERY) => "\"newk it\" livery (flake, unicorn)".into(),
-        Some(c) => format!("Paint {c}"),
+        Some(c) => ocw_core::bike::paint_name(c)
+            .map_or_else(|| format!("Custom paint {c}"), str::to_string),
     }
 }
 
