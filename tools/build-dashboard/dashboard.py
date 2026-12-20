@@ -59,7 +59,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1910,9 +1910,9 @@ def janitor_line(r: dict, now=None) -> str:
 
 
 def janitor_text(j: dict) -> list:
-    out = ["Janitor: %s (cleanup rules every %g h per enabled machine and at once > %.0f %%, idle checkouts > %.0f %%, "
-           "alert > %.0f %%)" % (j.get("mode", "off"), j.get("routine_h", janitor.ROUTINE_H), janitor.LEVEL_MERGED,
-                                 janitor.LEVEL_LRU, janitor.LEVEL_ALERT)]
+    out = ["Janitor: %s (cleanup rules every %g h per enabled machine and at once > %.0f %%, finished checkouts' target/ idle >= %g h, least recently used ones > %.0f %% until "
+           "< %.0f %%, alert > %.0f %%)" % (j.get("mode", "off"), j.get("routine_h", janitor.ROUTINE_H), janitor.LEVEL_MERGED,
+                                 j.get("target_idle_h", 1.0), janitor.LEVEL_LRU, janitor.LEVEL_LRU_STOP, janitor.LEVEL_ALERT)]
     if j.get("test_output_bytes") is not None:
         out.append("  test-output on this machine: %s (kept: the art project)" % fmt_bytes(j["test_output_bytes"]))
     for e in (j.get("recent") or [])[-5:]:
