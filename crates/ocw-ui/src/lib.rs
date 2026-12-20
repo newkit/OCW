@@ -103,7 +103,7 @@ pub mod start_pick;
 pub mod status;
 pub mod steering;
 pub mod steering_log;
-// Typing into the menu's text fields: never stuck, the letter grid, the
+// Typing into the menu's text fields: never stuck, in-place letters, the
 // phone keyboard's rows (spec 3.2.1 *Text fields*).
 pub mod text_entry;
 pub mod timemachine;

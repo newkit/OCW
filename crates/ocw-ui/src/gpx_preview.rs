@@ -45,7 +45,7 @@ pub struct GpxPreviewMenu {
     pub state: GpxPreviewState,
     /// The name the rider gave it (kept when it is imported again).
     edited_name: Option<String>,
-    field: TextField,
+    pub(crate) field: TextField,
     typing: bool,
     requests: Vec<GpxRequest>,
 }
@@ -493,7 +493,7 @@ mod tests {
                 .state
                 .typing
                 .as_deref(),
-            Some("Bea's hill ride|")
+            Some("Bea's hill ride_")
         );
         key(&mut app, Key::Enter, None);
         let m = app.world().resource::<GpxPreviewMenu>();

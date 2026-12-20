@@ -206,6 +206,7 @@ impl RiderListInfo {
             unicorn: r.flying,
             echo: r.echo,
             dot: r.dot.map(|s| (s.icon().to_owned(), s.rgb())),
+            cursor: None,
         })
     }
 

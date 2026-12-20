@@ -207,8 +207,8 @@ fn update_results(world: &mut World) {
 }
 
 /// While the search row is typed into: this frame's keys are its; each
-/// key searches again. `true`: the input was taken (`false`: a tap or ↑ /
-/// ↓ left the field and the menu takes them, `crate::text_entry`).
+/// key searches again. `true`: the input was taken (`false`: a tap left
+/// the field and the menu takes it, `crate::text_entry`).
 pub fn capture(world: &mut World) -> bool {
     #[derive(Resource, Default)]
     struct Cursor(bevy::ecs::message::MessageCursor<KeyboardInput>);
@@ -534,7 +534,7 @@ mod tests {
         }
         assert_eq!(app.world().resource::<PlacesMenu>().query, "kar");
         let r = where_rows(app.world());
-        assert_eq!(r[0].value.as_deref(), Some("kar|"));
+        assert_eq!(r[0].value.as_deref(), Some("kar_"));
         // No name files here (the test has no fetcher): nothing found.
         assert_eq!(r[1].label, "No place found");
         app.world_mut().write_message(KeyboardInput {

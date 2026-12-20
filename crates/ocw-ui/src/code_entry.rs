@@ -2,7 +2,7 @@
 //! → *Sign in with a code* (spec 9.2 *Sign-in from the account page*: a
 //! kiosk or another device), in both apps. While typing, this frame's keys
 //! are the field's (as Ride → Join's fields: [`crate::text_entry`]; a
-//! gamepad types with the letter grid); the row shows the code as typed.
+//! gamepad chooses its letters in place); the row shows the code as typed.
 //! Enter or Esc ends; the app reads how ([`CodeEntry::take_end`]) and
 //! exchanges the code or drops it.
 
@@ -132,7 +132,7 @@ mod tests {
         key(&mut app, Key::Backspace, None);
         let e = app.world().resource::<CodeEntry>();
         assert_eq!(e.text(), "bcdf-ghjk");
-        assert_eq!(e.shown().as_deref(), Some("bcdf-ghjk|"));
+        assert_eq!(e.shown().as_deref(), Some("bcdf-ghjk_"));
         key(&mut app, Key::Enter, None);
         let mut e = app.world_mut().resource_mut::<CodeEntry>();
         assert!(!e.typing && e.shown().is_none());

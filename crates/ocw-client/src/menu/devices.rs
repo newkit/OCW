@@ -1809,9 +1809,9 @@ mod tests {
         assert_eq!(labels, ["Stick", "Enter the network key", "Kept in"]);
         assert_eq!(a[1].confirm, Some(Activate::Command("ant.key.edit".into())));
         // Typing: the masked field, save, paste, cancel; the hint above.
-        info.ant.as_mut().unwrap().typing = Some("******|  6 of 16".into());
+        info.ant.as_mut().unwrap().typing = Some("******_  6 of 16".into());
         let a = rows(Page::Ant, &info);
-        assert_eq!(a[1].value.as_deref(), Some("******|  6 of 16"));
+        assert_eq!(a[1].value.as_deref(), Some("******_  6 of 16"));
         assert_eq!(a[2].confirm, Some(Activate::Command("ant.key.save".into())));
         assert_eq!(status(Page::Ant, &info), ANT_TYPING);
         // Set: change or remove; the list shows the stick.

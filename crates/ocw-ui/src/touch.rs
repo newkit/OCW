@@ -734,7 +734,7 @@ pub fn state_json(world: &World) -> String {
         // on-screen keyboard bar on a touch device).
         ("typing", typing(world).to_string()),
         // The field's label and kind (the text bar's placeholder and the
-        // phone keyboard's layout), and whether the letter grid shows
+        // phone keyboard's layout), and whether the on-screen arrows show
         // instead (then no bar).
         (
             "typing_label",
@@ -746,10 +746,10 @@ pub fn state_json(world: &World) -> String {
                 .map_or("null".into(), |a| format!("\"{}\"", a.kind.as_str())),
         ),
         (
-            "letter_grid",
+            "touch_arrows",
             world
                 .get_resource::<crate::text_entry::TextEntry>()
-                .is_some_and(|e| e.grid.is_some())
+                .is_some_and(|e| e.touch_arrows)
                 .to_string(),
         ),
         (
