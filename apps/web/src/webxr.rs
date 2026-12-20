@@ -1396,6 +1396,141 @@ mod tests {
         q.single(app.world()).unwrap().is_active
     }
 
+    /// Spec 14I (decided 2026-12-20; regression: on the Quest the Change
+    /// world globe could not be turned or zoomed): with the start-point
+    /// globe open in the headset, the Quest's right stick turns it, the
+    /// right trigger zooms in and the left out, A picks at the crosshair –
+    /// through the WebXR glue (the page's pads → `PadReader` → the VR
+    /// session → the globe's pad seam), not the pure core – and none of it
+    /// reaches the controllers' gamepad, so the ride does not steer.
+    #[test]
+    fn the_globe_turns_zooms_and_picks_from_quest_pads() {
+        use ocw_ui::globe::{GlobePurpose, GlobeView};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(50),
+            ))
+            .init_resource::<WebXr>()
+            .init_resource::<VrSession>()
+            .insert_resource(MenuView {
+                open: true,
+                ..default()
+            })
+            .add_systems(Update, vr_session);
+        ocw_render::vr::controllers::plugin(&mut app);
+        ocw_ui::globe::input_plugin(&mut app);
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        {
+            let mut v = app.world_mut().resource_mut::<GlobeView>();
+            v.shown = true;
+            v.rect = Some([0.0, 0.0, 853.0, 720.0]);
+            v.purpose = GlobePurpose::StartPoint;
+            let c = v.globe.take_over();
+            c.lat = 47.0;
+            c.lon = 8.0;
+            c.altitude_km = 3000.0;
+        }
+        app.world_mut().resource_mut::<WebXr>().state = XrState::Running;
+        // `oculus-touch-v2`: buttons (trigger, squeeze, –, stick press,
+        // X / A, Y / B, thumbrest), axes (–, –, x, y; WebXR's y + toward
+        // the rider).
+        let quest = |app: &mut App, left: [f32; 7], right: [f32; 7], right_axes: [f32; 4]| {
+            let mut d = vec![xr::PADS_LAYOUT, 2.0];
+            d.extend_from_slice(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+            d.extend_from_slice(&left);
+            d.extend_from_slice(&[0.0; 4]);
+            d.extend_from_slice(&[2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+            d.extend_from_slice(&right);
+            d.extend_from_slice(&right_axes);
+            app.world_mut().resource_mut::<WebXr>().pads = xr::parse_pads(&d).unwrap();
+            app.update();
+        };
+        let cam = |app: &App| app.world().resource::<GlobeView>().globe.camera;
+        for _ in 0..3 {
+            quest(&mut app, [0.0; 7], [0.0; 7], [0.0; 4]);
+        }
+        assert!(app.world().resource::<GlobeView>().stick);
+        assert!(app.world().resource::<VrSession>().globe_open);
+        assert!(
+            app.world()
+                .resource::<VrSession>()
+                .page_hint
+                .contains("R stick: turn")
+        );
+        let before = cam(&app);
+        // The right stick to the right: the globe spins.
+        for _ in 0..10 {
+            quest(&mut app, [0.0; 7], [0.0; 7], [0.0, 0.0, 1.0, 0.0]);
+        }
+        let turned = cam(&app);
+        assert!(
+            (turned.lon - before.lon).abs() > 0.5,
+            "{before:?} {turned:?}"
+        );
+        // … and the ride's stick (the gamepad's left stick) rests.
+        let mut pads = app
+            .world_mut()
+            .query_filtered::<&Gamepad, With<ocw_render::vr::controllers::VrPad>>();
+        let steer = pads
+            .single(app.world())
+            .unwrap()
+            .get(GamepadAxis::LeftStickX)
+            .unwrap_or(0.0);
+        assert_eq!(steer, 0.0, "no steering while the globe is open");
+        // The right trigger zooms in, the left one out.
+        let at = cam(&app).altitude_km;
+        for _ in 0..10 {
+            quest(
+                &mut app,
+                [0.0; 7],
+                [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0; 4],
+            );
+        }
+        let closer = cam(&app).altitude_km;
+        assert!(closer < at * 0.8, "{at} → {closer}");
+        for _ in 0..10 {
+            quest(
+                &mut app,
+                [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0; 7],
+                [0.0; 4],
+            );
+        }
+        assert!(cam(&app).altitude_km > closer * 1.2);
+        // A picks a start at the crosshair (once per press).
+        quest(
+            &mut app,
+            [0.0; 7],
+            [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0; 4],
+        );
+        quest(
+            &mut app,
+            [0.0; 7],
+            [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            [0.0; 4],
+        );
+        quest(&mut app, [0.0; 7], [0.0; 7], [0.0; 4]);
+        let v = app.world().resource::<GlobeView>();
+        assert_eq!(v.picks.len(), 1, "{:?}", v.picks);
+        assert!(v.pad_pointer, "the crosshair shows");
+        // The menu closed: the globe lets go, the right stick rides again.
+        app.world_mut().resource_mut::<MenuView>().open = false;
+        for _ in 0..3 {
+            quest(&mut app, [0.0; 7], [0.0; 7], [0.0, 0.0, 1.0, 0.0]);
+        }
+        assert!(!app.world().resource::<VrSession>().globe_open);
+        assert!(app.world().resource::<VrSession>().page_hint.is_empty());
+        let steer = pads
+            .single(app.world())
+            .unwrap()
+            .get(GamepadAxis::LeftStickX)
+            .unwrap_or(0.0);
+        assert!(steer > 0.8, "{steer}");
+    }
+
     /// The page's session in the app: entering spawns the eyes at the
     /// views (the chase camera resting), ending brings the flat view back.
     /// One test: the page's inbox is one static, shared by the tests.

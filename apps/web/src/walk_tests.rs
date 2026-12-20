@@ -115,6 +115,13 @@ fn menu_walk_browser_by_touch() {
     walk(Via::Touch);
 }
 
+/// Spec 14I (v-next): every page by the VR controllers alone (WebXR's
+/// controller state through the shared controller gamepad).
+#[test]
+fn menu_walk_browser_by_vr() {
+    walk(Via::Vr);
+}
+
 /// The commands not run without arguments in the walk, and why (the
 /// browser's glue has no network natively, so only hardware is left).
 const SKIP: &[(&str, &str)] = &[];

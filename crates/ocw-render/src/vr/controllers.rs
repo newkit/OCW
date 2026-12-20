@@ -15,7 +15,7 @@ use bevy::input::gamepad::{
     RawGamepadButtonChangedEvent, RawGamepadEvent,
 };
 use bevy::prelude::*;
-use ocw_xr::controllers::{ControllerState, PadAxis, PadButton, PadMapper};
+use ocw_xr::controllers::{ControllerState, PadAxis, PadButton, PadMapper, PadMode};
 
 use super::VrSession;
 
@@ -74,9 +74,16 @@ fn feed(
     mut pad: ResMut<PadFeed>,
     mut raw: MessageWriter<RawGamepadEvent>,
     menu: Option<Res<crate::menu::MenuView>>,
+    context: Option<Res<crate::menu::InputContext>>,
 ) {
-    // The left stick moves through the menu only while it is open (Q10).
-    pad.mapper.menu_open = menu.is_some_and(|m| m.open);
+    // The left stick moves through the menu only while it is open (Q10);
+    // a globe page takes the right stick, the triggers and A (14I); the
+    // workshop gets the sticks as on a gamepad.
+    pad.mapper.mode = pad_mode(
+        menu.is_some_and(|m| m.open),
+        state.globe_open,
+        context.is_some_and(|c| *c == crate::menu::InputContext::Workshop),
+    );
     pad.mapper.exits_on_left_stick = state.exits_on_left_stick;
     let Some(c) = state.controllers else {
         // No controllers this frame: release what is held.
@@ -108,6 +115,17 @@ fn feed(
     if send(&mut pad, &c, time.delta_secs(), &mut raw) {
         state.recentre_now = true;
         info!("VR controllers: both grips held – recentred");
+    }
+}
+
+/// What the controllers drive: the menu (with the globe beside it, or
+/// not), the workshop's scene, or the ride.
+pub fn pad_mode(menu_open: bool, globe_open: bool, workshop: bool) -> PadMode {
+    match (menu_open, globe_open, workshop) {
+        (true, true, _) => PadMode::Globe,
+        (true, false, _) => PadMode::Menu,
+        (false, _, true) => PadMode::Scene,
+        _ => PadMode::Ride,
     }
 }
 
@@ -216,6 +234,43 @@ mod tests {
             assert!(p.just_pressed(GamepadButton::Start));
             assert!(p.just_pressed(GamepadButton::DPadDown));
         });
+    }
+
+    /// 14I (2026-12-20): with a globe page open the right stick and the
+    /// triggers no longer reach the gamepad (the ride's steering rests),
+    /// A is not the menu's confirm; the left stick still flicks the D-pad.
+    /// Closed again, the right stick rides.
+    #[test]
+    fn a_globe_page_keeps_the_right_stick_from_the_ride() {
+        let mut app = app();
+        app.insert_resource(crate::menu::MenuView {
+            open: true,
+            ..default()
+        });
+        app.world_mut().resource_mut::<VrSession>().globe_open = true;
+        set(&mut app, |_| {});
+        app.update();
+        set(&mut app, |s| {
+            s.set(Input::RightStick, InputValue::Stick([0.9, 0.0]));
+            s.set(Input::RightTrigger, InputValue::Value(1.0));
+            s.set(Input::A, InputValue::Button(true));
+            s.set(Input::LeftStick, InputValue::Stick([0.0, -0.95]));
+        });
+        app.update();
+        pad(&mut app, |p| {
+            assert_eq!(p.get(GamepadAxis::LeftStickX).unwrap_or(0.0), 0.0);
+            assert_eq!(p.get(GamepadButton::RightTrigger2).unwrap_or(0.0), 0.0);
+            assert!(!p.pressed(GamepadButton::South));
+            assert!(p.just_pressed(GamepadButton::DPadDown));
+        });
+        app.world_mut().resource_mut::<VrSession>().globe_open = false;
+        app.update();
+        pad(&mut app, |p| {
+            assert!(p.get(GamepadAxis::LeftStickX).unwrap_or(0.0) > 0.8);
+            assert!(p.pressed(GamepadButton::South));
+        });
+        assert_eq!(pad_mode(false, false, true), PadMode::Scene);
+        assert_eq!(pad_mode(false, true, false), PadMode::Ride);
     }
 
     /// Losing the controllers (no focus, headset off) releases everything.

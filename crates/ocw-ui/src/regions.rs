@@ -300,6 +300,12 @@ pub fn capture(world: &mut World) -> bool {
     if !shown || !on_page {
         return false;
     }
+    // In VR the controllers drive the globe and the list at once (the
+    // right stick, the triggers and A the globe; spec 14I): no focus to
+    // hand over, the menu reads its input.
+    if world.get_resource::<GlobeView>().is_some_and(|v| v.stick) {
+        return false;
+    }
     let keys = world.get_resource::<ButtonInput<KeyCode>>();
     let key = |k: KeyCode| keys.is_some_and(|i| i.just_pressed(k));
     let (tab, esc) = (key(KeyCode::Tab), key(KeyCode::Escape));
@@ -325,6 +331,9 @@ pub fn capture(world: &mut World) -> bool {
 /// The hint while the globe has the keys.
 pub fn globe_hint(world: &World) -> Option<String> {
     let v = world.get_resource::<GlobeView>()?;
+    if v.shown && v.stick {
+        return Some(crate::globe::vr_hint(v.purpose).to_string());
+    }
     (v.shown && v.keys).then(|| match v.purpose {
         crate::globe::GlobePurpose::StartPoint => {
             "Globe: arrows turn  +/- zoom  Enter/A pick a start  Tab/Y list".to_string()

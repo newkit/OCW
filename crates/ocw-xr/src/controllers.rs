@@ -27,6 +27,20 @@
 //! | left / right grip | LB / RB | – | previous / next tab |
 //! | **both grips held 0.6 s** | – | **recentre the view** | – |
 //!
+//!
+//! **Sticks everywhere** (spec 14I, decided 2026-12-20, v-next): every VR
+//! page works with the sticks and buttons alone ([`PadMode`]). In the menu
+//! the left stick moves the focus and changes a value (left / right), its
+//! click or A confirms, B goes back, the grips switch tabs. **On a page
+//! with the globe** (Change world, Regions, Download for offline) the
+//! right stick turns the globe (x spins, y tilts), the right trigger zooms
+//! in and the left one out (analog, the desktop pad's rate), A picks at
+//! the crosshair ([`globe_sticks`]) – none of it reaches the gamepad, so
+//! the ride's steering rests while the page is open (the ride goes on, the
+//! exits follow the road) –, while the left stick, its click and B still
+//! work the list beside it. **In the workshop** the sticks are as on a
+//! gamepad: the left stick chooses, the right stick turns the view.
+//!
 //! The riding stick has a radial dead zone ([`STICK_DEAD_ZONE`]): a
 //! resting thumb neither steers nor changes the power. Faster and stop work
 //! like the keyboard's ↑ / ↓ (the game's pad rule: beyond half way; held
@@ -448,6 +462,31 @@ impl PadFrame {
     }
 }
 
+/// What the controllers drive this frame (spec 14 Phase 14, 14I *Sticks
+/// everywhere*, v-next): the renderer sets it every frame from the menu,
+/// the globe and the workshop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PadMode {
+    /// Riding: the right stick rides, the left stick is free (or the
+    /// exits, [`PadMapper::exits_on_left_stick`]).
+    #[default]
+    Ride,
+    /// The menu is open: the left stick moves (D-pad flicks), its click and
+    /// A confirm, B goes back; the right stick still rides.
+    Menu,
+    /// A menu page with the globe beside it (Change world, Regions,
+    /// Download for offline; decided 2026-12-20): as [`PadMode::Menu`] for
+    /// the list (left stick, its click, B), but the right stick, the
+    /// triggers and A belong to the globe ([`globe_sticks`]) – nothing of
+    /// them reaches the gamepad, so the ride's steering rests (the exits
+    /// follow the road) and the right stick does not move the list.
+    Globe,
+    /// A scene with its own pad controls (the workshop, the dressing room):
+    /// the sticks as on a gamepad – the left stick chooses, the right stick
+    /// turns the view.
+    Scene,
+}
+
 /// Turns controller states into gamepad frames (Q10's map, see the module
 /// docs): the right stick to the riding stick, the left stick's flicks as
 /// D-pad presses (with hysteresis) while the menu is open, and the
@@ -458,8 +497,8 @@ pub struct PadMapper {
     flick: [bool; 4],
     grips_s: f32,
     recentred: bool,
-    /// The in-game menu is open (the renderer sets it every frame).
-    pub menu_open: bool,
+    /// What the controllers drive (the renderer sets it every frame).
+    pub mode: PadMode,
     /// While the menu is closed, the left stick's sideways flicks are the
     /// D-pad's left / right – the junction exits (the keyboard's Delete /
     /// Page Down) – and only its Y stays the free stick (WebXR, spec §14
@@ -468,20 +507,60 @@ pub struct PadMapper {
     pub exits_on_left_stick: bool,
 }
 
+/// The globe's share of the controllers in [`PadMode::Globe`]: the right
+/// stick turns (x spins, y tilts; dead zone as the riding stick's), the
+/// right trigger zooms in and the left one out (analog: `zoom` −1 … 1),
+/// A picks at the crosshair (`pick`: held now; the caller takes the
+/// press).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct GlobeSticks {
+    pub turn: [f32; 2],
+    pub zoom: f32,
+    pub pick: bool,
+}
+
+/// The globe's input from one frame's controllers (rest when inactive).
+pub fn globe_sticks(s: &ControllerState) -> GlobeSticks {
+    if !s.active {
+        return GlobeSticks::default();
+    }
+    GlobeSticks {
+        turn: dead_zone(s.stick(Input::RightStick)),
+        zoom: (s.value(Input::RightTrigger) - s.value(Input::LeftTrigger)).clamp(-1.0, 1.0),
+        pick: s.button(Input::A),
+    }
+}
+
 impl PadMapper {
     pub fn map(&mut self, s: &ControllerState, dt_s: f32) -> PadFrame {
         // Inactive (no focus, controllers off): everything at rest.
         let rest = ControllerState::default();
         let s = if s.active { s } else { &rest };
-        let menu = self.menu_open;
+        let globe = self.mode == PadMode::Globe;
+        let menu = matches!(self.mode, PadMode::Menu | PadMode::Globe);
+        let scene = self.mode == PadMode::Scene;
+        // On a globe page the triggers, A and Y are the globe's (Y would
+        // hand the globe the pad as on the desktop: in VR it has the right
+        // stick all the time).
+        let globes = |i: Input| {
+            globe
+                && matches!(
+                    i,
+                    Input::A | Input::Y | Input::LeftTrigger | Input::RightTrigger
+                )
+        };
         let mut buttons: Vec<(PadButton, f32)> = PAD_BUTTONS
             .iter()
             // In the menu the left stick's click confirms (South, below).
             .filter(|(i, _)| !(menu && *i == Input::LeftStickClick))
-            .map(|(i, b)| (*b, s.value(*i).clamp(0.0, 1.0)))
+            .map(|(i, b)| {
+                let v = if globes(*i) { 0.0 } else { s.value(*i) };
+                (*b, v.clamp(0.0, 1.0))
+            })
             .collect();
         if menu {
-            let confirm = s.value(Input::A).max(s.value(Input::LeftStickClick));
+            let a = if globe { 0.0 } else { s.value(Input::A) };
+            let confirm = a.max(s.value(Input::LeftStickClick));
             if let Some(south) = buttons.iter_mut().find(|(b, _)| *b == PadButton::South) {
                 south.1 = confirm.clamp(0.0, 1.0);
             }
@@ -489,12 +568,22 @@ impl PadMapper {
         }
         // The right stick rides (the gamepad's left stick); the left stick
         // moves through the menu, or is the free right stick.
-        let [rx, ry] = dead_zone(s.stick(Input::RightStick));
         let [lx, ly] = s.stick(Input::LeftStick);
+        // A scene: the sticks as on a gamepad (left chooses, right turns).
+        let [rx, ry] = if globe {
+            [0.0; 2]
+        } else if scene {
+            dead_zone([lx, ly])
+        } else {
+            dead_zone(s.stick(Input::RightStick))
+        };
         let (fx, fy) = if menu { (lx, ly) } else { (0.0, 0.0) };
-        let exits = !menu && self.exits_on_left_stick;
+        let exits = self.mode == PadMode::Ride && self.exits_on_left_stick;
         let (free_x, free_y) = if menu {
             (0.0, 0.0)
+        } else if scene {
+            let [x, y] = dead_zone(s.stick(Input::RightStick));
+            (x, y)
         } else {
             let [x, y] = dead_zone([lx, ly]);
             (if exits { 0.0 } else { x }, y)
@@ -748,7 +837,7 @@ mod tests {
     #[test]
     fn in_the_menu_the_left_stick_moves_and_its_click_confirms() {
         let mut m = PadMapper {
-            menu_open: true,
+            mode: PadMode::Menu,
             ..Default::default()
         };
         let click = state(|s| s.set(Input::LeftStickClick, InputValue::Button(true)));
@@ -760,7 +849,7 @@ mod tests {
         assert_eq!(f.button(PadButton::DPadDown), 1.0);
         assert_eq!(f.axis(PadAxis::RightStickY), 0.0);
         // Closed again: the click is L3 (the Strava recording).
-        m.menu_open = false;
+        m.mode = PadMode::Ride;
         let f = m.map(&click, 0.01);
         assert_eq!(f.button(PadButton::LeftThumb), 1.0);
         assert_eq!(f.button(PadButton::South), 0.0);
@@ -771,7 +860,7 @@ mod tests {
     #[test]
     fn the_left_stick_flicks_the_dpad() {
         let mut m = PadMapper {
-            menu_open: true,
+            mode: PadMode::Menu,
             ..Default::default()
         };
         let up = |y: f32| state(|s| s.set(Input::LeftStick, InputValue::Stick([0.0, y])));
@@ -851,8 +940,80 @@ mod tests {
         assert_eq!(f.button(PadButton::DPadLeft), 0.0);
         assert!(f.axis(PadAxis::RightStickX) < -0.8);
         // The menu open: the D-pad in every direction, as before.
-        m.menu_open = true;
+        m.mode = PadMode::Menu;
         assert_eq!(m.map(&up, 0.014).button(PadButton::DPadUp), 1.0);
+    }
+
+    /// 14I (2026-12-20): on a globe page the right stick, the triggers
+    /// and A are the globe's – the gamepad gets none of them (no steering,
+    /// no list move, no confirm) – while the left stick, its click and B
+    /// work the list.
+    #[test]
+    fn a_globe_page_gives_the_right_stick_triggers_and_a_to_the_globe() {
+        let mut m = PadMapper {
+            mode: PadMode::Globe,
+            ..Default::default()
+        };
+        let s = state(|s| {
+            s.set(Input::RightStick, InputValue::Stick([0.9, -0.6]));
+            s.set(Input::RightTrigger, InputValue::Value(0.8));
+            s.set(Input::LeftTrigger, InputValue::Value(0.3));
+            s.set(Input::A, InputValue::Button(true));
+            s.set(Input::Y, InputValue::Button(true));
+        });
+        let f = m.map(&s, 0.014);
+        assert_eq!(f.axis(PadAxis::LeftStickX), 0.0, "no steering");
+        assert_eq!(f.axis(PadAxis::LeftStickY), 0.0, "no power, no list move");
+        assert_eq!(f.button(PadButton::RightTrigger2), 0.0);
+        assert_eq!(f.button(PadButton::LeftTrigger2), 0.0);
+        assert_eq!(f.button(PadButton::South), 0.0, "A picks on the globe");
+        assert_eq!(f.button(PadButton::North), 0.0);
+        let g = globe_sticks(&s);
+        assert!(g.turn[0] > 0.7 && g.turn[1] < -0.4, "{g:?}");
+        assert!((g.zoom - 0.5).abs() < 1e-6);
+        assert!(g.pick);
+        // The list: the left stick flicks, its click confirms, B is back.
+        let list = state(|s| {
+            s.set(Input::LeftStick, InputValue::Stick([0.0, -0.9]));
+            s.set(Input::LeftStickClick, InputValue::Button(true));
+            s.set(Input::B, InputValue::Button(true));
+        });
+        let f = m.map(&list, 0.014);
+        assert_eq!(f.button(PadButton::DPadDown), 1.0);
+        assert_eq!(f.button(PadButton::South), 1.0);
+        assert_eq!(f.button(PadButton::East), 1.0);
+        // A resting thumb does not turn; inactive controllers give nothing.
+        let rest = state(|s| s.set(Input::RightStick, InputValue::Stick([0.1, 0.05])));
+        assert_eq!(globe_sticks(&rest).turn, [0.0, 0.0]);
+        let mut off = s;
+        off.active = false;
+        assert_eq!(globe_sticks(&off), GlobeSticks::default());
+        // Back in the menu the right stick rides again and A confirms.
+        m.mode = PadMode::Menu;
+        let f = m.map(&s, 0.014);
+        assert!(f.axis(PadAxis::LeftStickX) > 0.8);
+        assert_eq!(f.button(PadButton::South), 1.0);
+    }
+
+    /// 14I: in the workshop the sticks are as on a gamepad – the left
+    /// stick chooses (the pad's left stick), the right stick turns the view
+    /// (the pad's right stick); no D-pad flicks, no exits.
+    #[test]
+    fn a_scene_gets_the_sticks_as_on_a_gamepad() {
+        let mut m = PadMapper {
+            mode: PadMode::Scene,
+            exits_on_left_stick: true,
+            ..Default::default()
+        };
+        let s = state(|s| {
+            s.set(Input::LeftStick, InputValue::Stick([-0.9, 0.0]));
+            s.set(Input::RightStick, InputValue::Stick([0.0, 0.9]));
+        });
+        let f = m.map(&s, 0.014);
+        assert!(f.axis(PadAxis::LeftStickX) < -0.8);
+        assert_eq!(f.axis(PadAxis::LeftStickY), 0.0);
+        assert!(f.axis(PadAxis::RightStickY) > 0.8);
+        assert_eq!(f.button(PadButton::DPadLeft), 0.0);
     }
 
     #[test]

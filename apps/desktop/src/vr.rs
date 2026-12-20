@@ -222,10 +222,18 @@ pub(crate) fn register_console(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("vr")
-            .about("VR (spec §14 Phase 11): status, recentre (key C, both grips), mirror [eye|both|chase] (what the monitor shows), reconnect, computer size PERCENT | tilt DEG (the bike computer), look-down DEG (screenshots)")
+            .about("VR (spec §14 Phase 11): status, recentre (key C, both grips), mirror [eye|both|chase] (what the monitor shows), reconnect, computer size PERCENT | tilt DEG (the bike computer), look-down DEG (screenshots), pads on|off (--vr-sim: controllers at rest, for the VR pages' controls)")
             .arg(
                 Arg::new("action")
-                    .value_parser(["status", "recentre", "mirror", "reconnect", "computer", "look-down"])
+                    .value_parser([
+                        "status",
+                        "recentre",
+                        "mirror",
+                        "reconnect",
+                        "computer",
+                        "look-down",
+                        "pads",
+                    ])
                     .default_value("status"),
             )
             .arg(Arg::new("value"))
@@ -294,6 +302,20 @@ fn vr_command(world: &mut World, action: &str, value: Option<&str>) -> Result<St
                 .resource::<VrState>()
                 .status(&cfg, mirror, pads.as_ref()))
         }
+        // --vr-sim: controllers at rest (no headset writes them), so the
+        // VR pages show their controller hints (screenshots, spec 14I).
+        "pads" => {
+            if world.resource::<VrConfig>().mode != ocw_render::vr::VrMode::Sim {
+                return Err("only with --vr-sim (a headset has its own)".into());
+            }
+            let on = !matches!(value, Some("off"));
+            world.resource_mut::<VrSession>().controllers =
+                on.then(|| ocw_xr::controllers::ControllerState::at_rest(true));
+            Ok(format!(
+                "simulated controllers {}",
+                if on { "on (at rest)" } else { "off" }
+            ))
+        }
         "recentre" => {
             world.resource_mut::<VrSession>().recentre_now = true;
             Ok("recentred: the head is the rider's eye on the bike now".into())
@@ -321,7 +343,7 @@ fn vr_command(world: &mut World, action: &str, value: Option<&str>) -> Result<St
                 Ok("the session reconnects by itself (every 2 s while lost)".into())
             }
         }
-        _ => Err("status, recentre, mirror or reconnect".into()),
+        _ => Err("status, recentre, mirror, reconnect or pads".into()),
     }
 }
 
@@ -562,6 +584,12 @@ mod tests {
         assert_eq!(app.world().resource::<VrState>().look_down_deg, 40.0);
         let s = run(&mut app, "vr look-down 0");
         assert!(s.contains(" 0°"), "{s}");
+        // 14I: simulated controllers at rest for the VR pages' hints.
+        run(&mut app, "vr pads on");
+        let c = app.world().resource::<VrSession>().controllers;
+        assert!(c.is_some_and(|c| c.active));
+        run(&mut app, "vr pads off");
+        assert!(app.world().resource::<VrSession>().controllers.is_none());
     }
 
     /// A warning and a `prof` line the app logs are on the headset's

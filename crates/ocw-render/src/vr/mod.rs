@@ -81,6 +81,15 @@ pub struct VrSession {
     /// menu is closed (WebXR, 14I W2; `PadMapper::exits_on_left_stick`).
     /// Off for the desktop's OpenXR (Q10: the left stick is the menu's).
     pub exits_on_left_stick: bool,
+    /// A menu page with the globe is open (written by `ocw_ui::globe`):
+    /// the right stick, the triggers and A turn, zoom and pick on the
+    /// globe and do not reach the gamepad (`ocw_xr::controllers::PadMode::
+    /// Globe`, spec 14I, v-next).
+    pub globe_open: bool,
+    /// The open page's controls in one line (the globe's: "R stick: turn ·
+    /// triggers: zoom · A: ride from here · B: back"), on the bike
+    /// computer's banner while it is set; empty: none.
+    pub page_hint: String,
 }
 
 /// How VR runs.

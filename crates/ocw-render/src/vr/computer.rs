@@ -798,7 +798,14 @@ fn screen_text(
         (None, _) => screen_view(&view, &view.route, units),
     };
     let hint_active = hint.until_s.is_some_and(|t| time.elapsed_secs() < t);
-    s.toast = toast_text(hint_active.then_some(hint.text.as_str()), s.toast.take());
+    // The open page's controls (the globe's, 14I) while it is open, else
+    // the start's controls hint while it lasts.
+    let shown_hint = if vr.page_hint.is_empty() {
+        hint_active.then_some(hint.text.as_str())
+    } else {
+        Some(vr.page_hint.as_str())
+    };
+    s.toast = toast_text(shown_hint, s.toast.take());
     s.link = fit(&vr.link, 11);
     s.frame = fit(&vr.frame, 16);
     s.voice = voice_line(
