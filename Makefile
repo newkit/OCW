@@ -95,9 +95,9 @@ VIDEO ?= /tmp/ocw.mp4
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-web-workshop-forward
+.PHONY: help workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-web-riders-memory test-web-workshop-forward
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-pointer test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
 	test-perf test-perf-scripts perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
@@ -365,6 +365,9 @@ workshop-web-preview: ## The workshop app's public build into target/web-preview
 test-ride-phone-memory: web ## The full ride app's phone memory (spec 14 Phase 10, 10G *Phone memory budget*): headless WebKit as an iPhone (430 x 932 at 3, WebGL 2) on a short Hills ride - fails above 80 MB of GPU memory (the peak included) or 240 MB of wasm memory; pictures and samples into test-output/ride-memory/ (WebKit: a Debian machine, marge)
 	scripts/test-ride-phone-memory.py --out test-output/ride-memory --check
 
+test-web-riders-memory: web ## The browser ride's memory per other rider on a phone (spec 14 Phase 10, 10G *Other riders' memory*): headless WebKit as an iPhone 15 (390 x 844 at 3, WebGL 2, Low) with 0, 10, 20, 40 and again 0 in-page bots - fails above 0.6 MB of heap or 0.5 MB of GPU memory per rider at 40, more than 9 full avatars, or memory not given back when they left; samples into test-output/riders-memory/ (WebKit: a Debian machine, marge)
+	scripts/test-web-riders-memory.py --out test-output/riders-memory --check
+
 test-web-workshop-forward: ## The ride app's workshop deep link (open=workshop|mirror|dressing-room) goes to /ride/workshop/ with its query and #signin= fragment; a plain /ride/ stays (spec 4Q, D1 (a); the page only, no build needed)
 	scripts/test-web-workshop-forward.py
 
@@ -440,6 +443,9 @@ test-web-start: web ## The browser app's start (spec 14 Phase 10, 10G *Start cov
 
 test-web-touch: web ## The on-screen touch controls (spec 3.2.3 *The on-screen controls*; Playwright, make deps-webkit): WebKit as an iPhone / iPad and Chromium as an Android phone / tablet (430 x 932, 932 x 430, 820 x 1180, 1180 x 820, touch emulation) ride the Hills on the virtual trainer – the menu button and the hide button (the eye), no stop / − / + buttons, a tap at the top of the screen is faster and at the bottom slower (held: the ramp; no step for drags, pinches, the notch), hidden controls are not drawn and still work (remembered over a reload), the menu by touch (Settings → Controls → Touch and unicorn mode, the ‹ › arrows, Back, a text field through the page's text bar), the page log's panel switches the zones off; screenshots and a screen video of the phone's touch session into test-output/web-touch/
 	scripts/test-web-touch.py --out test-output/web-touch
+
+test-web-text-entry: web ## The menu's text fields on a phone (spec 3.2.1 *Text fields*; Playwright, make deps-webkit): WebKit as an iPhone in portrait (390 x 844) – a tap on Where to ride's search row focuses the page's input at once (the on-screen keyboard; a search keyboard), typed text reaches the field, a tap on Back leaves it, a place typed in place with the arrow keys (↑ ↓ turn the cursor letter, → next) and searched with Enter; screenshots into test-output/web-text-entry/
+	scripts/test-web-text-entry.py --out test-output/web-text-entry
 
 test-web-pointer: web ## The mouse at fractional pixel ratios (10G *Pixel ratio*; Playwright, make deps-webkit + `playwright install firefox` in its venv, xvfb-run): Firefox at 1.25 / 1.5 / 1.75 (layout.css.devPixelsPerPx) and Chromium at 1.25, Medium (uncapped) and Low (capped at 1x) – no "could not set cursor position", every menu row lit under the mouse, Settings and a value row's arrows by click, the camera turned by a drag and zoomed by the wheel, also while a page field has the keyboard focus; into test-output/web-pointer/
 	xvfb-run -a -s "-screen 0 2560x1440x24" scripts/test-web-pointer.py --out test-output/web-pointer --engines firefox --ratios 1.25,1.5,1.75
@@ -624,7 +630,7 @@ test-two-pass-scripts: ## Unit tests of the world build driver's helpers (script
 test-kiosk-macos: ## Unit tests of the macOS kiosk (scripts/ocw-kiosk-macos.sh: the LaunchAgent's plist, the atomic build swap, the muted command line; spec 11.3)
 	python3 scripts/test_ocw_kiosk_macos.py
 
-test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py and check_trace.py (the test halves, the plan, the skip rule, the crate fingerprints, the traced run, the skip-bug alarm)
+test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py and check_trace.py, merge_queue.py (the test halves, the plan, the skip rule, the crate fingerprints, the traced run, the skip-bug alarm, the merge queue)
 	python3 scripts/test_merge_check.py
 	python3 scripts/test_find_clang.py
 	python3 scripts/test_check_fingerprints.py
@@ -632,6 +638,9 @@ test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py
 	python3 scripts/test_sweep_target.py
 	python3 scripts/test_build_trends.py
 	python3 scripts/test_cargo_timing.py
+	python3 scripts/test_spec_version.py
+	python3 scripts/test_merge_queue.py
+	python3 tools/build-dashboard/test_merge_queue_runner.py
 
 # Stage 2 of "merge checks run only what changed" (spec 11.2 *Only what
 # changed*): no timer – the coordinator starts them (nightly / weekly).

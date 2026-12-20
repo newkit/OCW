@@ -15,6 +15,7 @@
 //! ocw-assets materials fetch [--manifest assets/materials.toml] [--out assets/materials]
 //! ocw-assets materials validate [--manifest assets/materials.toml] [DIR]
 //! ocw-assets materials credits [--manifest assets/materials.toml]
+//! ocw-assets materials workshop-floor [--manifest assets/materials.toml] [--out artwork/textures]
 //! ocw-assets parts validate [--file assets/parts.toml] [--sources assets/parts-sources.toml]
 //! ocw-assets parts reprice [--file assets/parts.toml] [--sources assets/parts-sources.toml]
 //! ```
@@ -709,6 +710,19 @@ enum MaterialsCmd {
         #[arg(long, default_value = "assets/materials.toml")]
         manifest: PathBuf,
     },
+    /// Write the workshop's oak floor textures shipped in the binary
+    /// (`ocw_assets::oak_floor`, spec 14 Phase 4, 4O) from their pins:
+    /// 1024² JPEGs into OUT/workshop/; prints their SHA-256 for
+    /// `oak_floor::FILES`.
+    WorkshopFloor {
+        #[arg(long, default_value = "assets/materials.toml")]
+        manifest: PathBuf,
+        #[arg(long, default_value = "artwork/textures")]
+        out: PathBuf,
+        /// Download cache (default: $OCW_MATERIAL_CACHE or the user cache).
+        #[arg(long)]
+        cache: Option<PathBuf>,
+    },
 }
 
 fn read_manifest(
@@ -799,6 +813,29 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
                 }
             }
             ExitCode::SUCCESS
+        }
+        MaterialsCmd::WorkshopFloor {
+            manifest,
+            out,
+            cache,
+        } => {
+            let m = match read_manifest(&manifest) {
+                Ok(m) => m,
+                Err(c) => return c,
+            };
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            match ocw_assets::oak_floor::export(&m, &cache, &out) {
+                Ok(files) => {
+                    for (f, sha) in files {
+                        println!("{sha}  {f}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         MaterialsCmd::Credits { manifest } => match read_manifest(&manifest) {
             Ok(m) => {

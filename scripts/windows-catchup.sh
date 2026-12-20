@@ -129,7 +129,7 @@ case "$cmd" in
     log "START Windows cargo test --workspace on main $main for: $(printf '%s, ' "${todo[@]}")"
     echo "windows-catchup: cargo test --workspace on $machine at $main for ${#todo[@]} merge(s); log $D/run-$main.log"
     t0=$(date +%s)
-    (cd "$WT" && OCW_REMOTE_DIR= OCW_REMOTE_CHECKOUT= OCW_REMOTE_JOBS=1 OCW_SCCACHE=0 OCW_AUDIO=off \
+    (cd "$WT" && OCW_REMOTE_DIR= OCW_REMOTE_CHECKOUT= OCW_REMOTE_JOBS=1 OCW_SCCACHE=0 OCW_AUDIO=off OCW_REMOTE_LABEL="Windows catch-up ${main:0:8}" \
       timeout 8h scripts/remote.sh "$machine" run 'cargo test --workspace') >"$D/run-$main.log" 2>&1
     rc=$?
     secs=$(($(date +%s) - t0))

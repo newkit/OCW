@@ -114,6 +114,62 @@ pub fn client_unreliable(bytes: &[u8]) -> bool {
     oneof_field(bytes) == Some(CLIENT_SAMPLE_FIELD)
 }
 
+/// How long a client stays quiet before it says "still here" (s; spec 6.2
+/// *Silent riders*): a [`heartbeat_message`] goes out when nothing else
+/// was sent for this long – well inside the server's silence timeout
+/// (`net::SILENCE_TIMEOUT`, 30 s), so a few lost or late ones never drop
+/// a rider.
+pub const HEARTBEAT_EVERY_S: f64 = 5.0;
+
+/// The encoded `ClientMessage.heartbeat` (it carries nothing).
+pub fn heartbeat_message() -> Vec<u8> {
+    use ocw_protocol::v1::{self, client_message::Msg as C};
+    ocw_protocol::encode(&ocw_protocol::client_message(C::Heartbeat(
+        v1::Heartbeat {},
+    )))
+}
+
+/// The heartbeat as a stream frame (it always goes on the reliable
+/// stream, after the Hello).
+pub fn heartbeat_frame() -> Vec<u8> {
+    encode_frame(&heartbeat_message()).expect("a tiny frame")
+}
+
+/// When a client's heartbeat is due (spec 6.2 *Silent riders*): after
+/// [`HEARTBEAT_EVERY_S`] without anything sent, and never before the
+/// first message (the Hello) went out – a heartbeat must not come first
+/// on the stream. Clock: any seconds, as long as it is one clock.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Heartbeat {
+    every_s: f64,
+    last_sent_s: Option<f64>,
+}
+
+impl Default for Heartbeat {
+    fn default() -> Self {
+        Self::every(HEARTBEAT_EVERY_S)
+    }
+}
+
+impl Heartbeat {
+    pub fn every(every_s: f64) -> Self {
+        Self {
+            every_s,
+            last_sent_s: None,
+        }
+    }
+
+    /// Something (any message, a heartbeat too) was sent at `now_s`.
+    pub fn sent(&mut self, now_s: f64) {
+        self.last_sent_s = Some(now_s);
+    }
+
+    /// Whether a heartbeat should go out at `now_s`.
+    pub fn due(&self, now_s: f64) -> bool {
+        self.last_sent_s.is_some_and(|t| now_s - t >= self.every_s)
+    }
+}
+
 /// State of the link, for the HUD and `net.stats`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkStatus {
@@ -379,6 +435,35 @@ mod tests {
         for m in reliable {
             assert!(!client_unreliable(&encode(&client_message(m))));
         }
+    }
+
+    #[test]
+    fn the_heartbeat_waits_for_the_first_message_and_a_quiet_spell() {
+        let mut h = Heartbeat::every(5.0);
+        // Nothing sent yet (no Hello): never, however long.
+        assert!(!h.due(0.0));
+        assert!(!h.due(1000.0));
+        h.sent(10.0);
+        assert!(!h.due(10.0));
+        assert!(!h.due(14.9));
+        assert!(h.due(15.0));
+        // Every message moves it on: a rider sending samples never beats.
+        h.sent(14.0);
+        assert!(!h.due(18.9));
+        assert!(h.due(19.0));
+        assert_eq!(Heartbeat::default(), Heartbeat::every(HEARTBEAT_EVERY_S));
+    }
+
+    #[test]
+    fn the_heartbeat_is_a_reliable_message_the_server_reads() {
+        let m = heartbeat_message();
+        assert!(!client_unreliable(&m), "on the stream");
+        assert!(matches!(
+            ocw_protocol::decode_client(&m).unwrap(),
+            C::Heartbeat(_)
+        ));
+        let mut d = FrameDecoder::default();
+        assert_eq!(d.push(&heartbeat_frame()).unwrap(), vec![m]);
     }
 
     #[test]

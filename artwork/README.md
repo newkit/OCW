@@ -57,3 +57,15 @@ macOS bundles (`scripts/build-macos-app.sh`; `OCW_APP=studio` for
 The 3D models of the app as glTF 2.0 files (Git LFS), with their manifest
 and the model contract: see [`3dmodels/README.md`](3dmodels/README.md)
 (spec §14 Phase 15).
+
+## textures/
+
+- `workshop/oak-floor-{albedo,normal,roughness}.jpg` – the workshop's oak
+  floor (spec 14 Phase 4, 4A *The oak floor*): 1024² copies of the colour,
+  normal (OpenGL convention) and roughness maps of **Oak Wood Planks** by
+  Dimitrios Savva, Poly Haven (<https://polyhaven.com/a/oak_wood_planks>),
+  **CC0 1.0** – not original OCW artwork. The sources are pinned by URL and
+  SHA-256 in `assets/materials.toml` (`workshop_oak`); `cargo run -p
+  ocw-assets --features tools -- materials workshop-floor` writes these files
+  from them and prints their SHA-256 for `ocw_assets::oak_floor::FILES` (a
+  test checks them). Git LFS objects like the models.

@@ -27,6 +27,38 @@ static IMAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 static IMAGE_COUNT: AtomicU64 = AtomicU64::new(0);
 static CPU_IMAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 static CPU_MESH_BYTES: AtomicU64 = AtomicU64::new(0);
+/// The main world's counts (`window.ocw.heap().ecs`; 10G *Other riders'
+/// memory*: what grows per rider).
+static ECS: std::sync::Mutex<EcsCounts> = std::sync::Mutex::new(EcsCounts::ZERO);
+
+/// Entities and assets of the main world, counted with the CPU sums.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub struct EcsCounts {
+    pub entities: u64,
+    pub meshes: u64,
+    pub images: u64,
+    pub materials: u64,
+    pub gear_materials: u64,
+    pub avatars: u64,
+    pub avatars_full: u64,
+}
+
+impl EcsCounts {
+    const ZERO: Self = Self {
+        entities: 0,
+        meshes: 0,
+        images: 0,
+        materials: 0,
+        gear_materials: 0,
+        avatars: 0,
+        avatars_full: 0,
+    };
+}
+
+/// The last counts of the main world.
+pub fn ecs() -> EcsCounts {
+    ECS.lock().map(|c| *c).unwrap_or_default()
+}
 /// The meshes' bytes by kind (`ocw_render::mesh_kind`), biggest first.
 static KINDS: std::sync::Mutex<Vec<KindSum>> = std::sync::Mutex::new(Vec::new());
 
@@ -288,10 +320,15 @@ pub fn cpu_mesh_bytes(m: &Mesh) -> usize {
 
 /// The main world's image data and mesh arrays (what stays on the wasm
 /// heap after the upload).
+#[allow(clippy::too_many_arguments)]
 fn sum_cpu_memory(
     mut frame: Local<u32>,
     images: Option<Res<Assets<Image>>>,
     meshes: Option<Res<Assets<Mesh>>>,
+    materials: Option<Res<Assets<StandardMaterial>>>,
+    gear: Option<Res<Assets<ocw_render::gear::GearMaterial>>>,
+    entities: Query<()>,
+    avatars: Query<&ocw_render::riders::AvatarTier, With<ocw_render::riders::Avatar>>,
 ) {
     *frame += 1;
     let (Some(images), Some(meshes)) = (images, meshes) else {
@@ -327,6 +364,21 @@ fn sum_cpu_memory(
     let mesh: usize = meshes.iter().map(|(_, m)| cpu_mesh_bytes(m)).sum();
     CPU_IMAGE_BYTES.store(img as u64, Relaxed);
     CPU_MESH_BYTES.store(mesh as u64, Relaxed);
+    let counts = EcsCounts {
+        entities: entities.iter().count() as u64,
+        meshes: meshes.len() as u64,
+        images: images.len() as u64,
+        materials: materials.map_or(0, |m| m.len() as u64),
+        gear_materials: gear.map_or(0, |m| m.len() as u64),
+        avatars: avatars.iter().count() as u64,
+        avatars_full: avatars
+            .iter()
+            .filter(|t| matches!(t, ocw_render::riders::AvatarTier::Full { .. }))
+            .count() as u64,
+    };
+    if let Ok(mut c) = ECS.lock() {
+        *c = counts;
+    }
 }
 
 /// The page log's line of the renderer's allocations whenever their total

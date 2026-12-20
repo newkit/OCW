@@ -181,6 +181,9 @@ pub enum WorkerMsg {
         id: u32,
         event: NetEvent,
     },
+    /// The worker's timer (`{op: "tick"}`): the page's heartbeats are
+    /// checked (spec 6.2 *Silent riders*).
+    Tick,
 }
 
 /// Reads one worker message (see `web/ocw-net-worker.js`).
@@ -189,6 +192,9 @@ pub fn decode(r: Raw) -> Result<WorkerMsg, String> {
         return Ok(WorkerMsg::Hello {
             wt: r.wt.unwrap_or(false),
         });
+    }
+    if r.k == "tick" {
+        return Ok(WorkerMsg::Tick);
     }
     let id = r
         .id
@@ -295,6 +301,55 @@ impl Arrivals {
     /// A connection ended: its stamps are forgotten.
     pub fn forget(&mut self, id: u32) {
         self.last_at.remove(&id);
+    }
+}
+
+/// How often the page checks whether a game connection's heartbeat is due
+/// (ms; spec 6.2 *Silent riders*).
+pub const BEAT_CHECK_MS: i32 = 1000;
+
+/// The game connections' heartbeats (spec 6.2 *Silent riders*): the server
+/// drops a rider whose connection sends nothing for its silence timeout,
+/// and a page in a background tab draws no frames, so it sends no samples
+/// – a timer that keeps running there (the network worker's, which the
+/// browsers do not throttle like the page's own) asks [`Beats::due`]
+/// once a second, and a connection that sent nothing for
+/// [`ocw_server::wire::HEARTBEAT_EVERY_S`] sends a heartbeat. A page that
+/// died takes its worker with it: its heartbeats stop and the server
+/// drops its rider, even when the browser keeps the session alive.
+#[derive(Debug, Clone, Default)]
+pub struct Beats {
+    conns: HashMap<u32, ocw_server::wire::Heartbeat>,
+}
+
+impl Beats {
+    /// Connection `id` beats (the game server's; not the sensor bridge's).
+    pub fn add(&mut self, id: u32) {
+        self.conns.entry(id).or_default();
+    }
+
+    /// Connection `id` sent something at `now_s` (s, one clock).
+    pub fn sent(&mut self, id: u32, now_s: f64) {
+        if let Some(b) = self.conns.get_mut(&id) {
+            b.sent(now_s);
+        }
+    }
+
+    /// The connections whose heartbeat is due at `now_s`, in id order.
+    pub fn due(&self, now_s: f64) -> Vec<u32> {
+        let mut ids: Vec<u32> = self
+            .conns
+            .iter()
+            .filter(|(_, b)| b.due(now_s))
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Connection `id` ended.
+    pub fn forget(&mut self, id: u32) {
+        self.conns.remove(&id);
     }
 }
 
@@ -496,6 +551,11 @@ mod web {
         arrivals: Arrivals,
         /// Why the last connection went to the page's thread.
         fallback: String,
+        /// The game connections' heartbeats (spec 6.2 *Silent riders*).
+        beats: Beats,
+        /// The heartbeat timers run (started with the first game
+        /// connection).
+        ticking: bool,
     }
 
     thread_local! {
@@ -506,6 +566,8 @@ mod web {
             next: 1,
             arrivals: Arrivals::default(),
             fallback: String::new(),
+            beats: Beats::default(),
+            ticking: false,
         });
     }
 
@@ -555,8 +617,14 @@ mod web {
                     early: Vec::new(),
                 },
             );
+            if game {
+                n.beats.add(id);
+            }
             (id, n.mode)
         });
+        if game {
+            start_ticking();
+        }
         if let Err(why) = mode.worker_for(game) {
             to_main(id, why);
             return id;
@@ -567,6 +635,54 @@ mod web {
             None => to_main(id, "no network worker"),
         }
         id
+    }
+
+    /// Starts the heartbeat timers once (spec 6.2 *Silent riders*): the
+    /// network worker's tick – a worker's timers keep their rate in a
+    /// background tab, where the page's own are slowed down to once a
+    /// minute after a few minutes (Chrome's intensive throttling) – and
+    /// the page's own interval as well, for a browser without the worker.
+    /// Both only check [`Beats::due`]; a page that has frames sends
+    /// samples ten times a second and never beats.
+    fn start_ticking() {
+        if NET.with(|n| std::mem::replace(&mut n.borrow_mut().ticking, true)) {
+            return;
+        }
+        if let Some(w) = web_sys::window() {
+            let tick = Closure::<dyn FnMut()>::new(beat);
+            let _ = w.set_interval_with_callback_and_timeout_and_arguments_0(
+                tick.as_ref().unchecked_ref(),
+                BEAT_CHECK_MS,
+            );
+            tick.forget();
+        }
+        // The worker reads the sensor bridge (and, where asked, the game
+        // link); started here for its timer too.
+        let _ = ensure_worker();
+        let worker = NET.with(|n| match &n.borrow().worker {
+            WorkerState::Starting(w) | WorkerState::Ready(w) => {
+                Some(JsValue::from(w).unchecked_into::<Worker>())
+            }
+            _ => None,
+        });
+        if let Some(w) = worker {
+            let msg = js_sys::Object::new();
+            set(&msg, "op", &"tick".into());
+            set(&msg, "ms", &BEAT_CHECK_MS.into());
+            if w.post(&msg, &Array::new()).is_err() {
+                warn!("network worker: cannot start its heartbeat timer; the page's own runs");
+            }
+        }
+    }
+
+    /// Sends a heartbeat on every game connection that sent nothing for
+    /// a while (spec 6.2 *Silent riders*).
+    fn beat() {
+        let now_s = wall_ms() / 1000.0;
+        let due = NET.with(|n| n.borrow().beats.due(now_s));
+        for id in due {
+            send(id, vec![ocw_server::wire::heartbeat_frame()], Vec::new());
+        }
     }
 
     /// Starts the worker once: `Some(true)` ready, `Some(false)` starting,
@@ -641,6 +757,7 @@ mod web {
             }
             for (id, _) in &lost {
                 n.conns.remove(id);
+                n.beats.forget(*id);
             }
             (waiting, lost)
         });
@@ -758,6 +875,10 @@ mod web {
                     to_worker(id);
                 }
             }
+            WorkerMsg::Tick => {
+                NET.with(|n| n.borrow_mut().arrivals.accept(seq, None, None, now));
+                beat();
+            }
             WorkerMsg::Unsupported { id } => {
                 NET.with(|n| n.borrow_mut().arrivals.accept(seq, Some(id), None, now));
                 to_main(id, "the worker has no WebTransport");
@@ -777,6 +898,7 @@ mod web {
                     NET.with(|n| {
                         let mut n = n.borrow_mut();
                         n.conns.remove(&id);
+                        n.beats.forget(id);
                         n.arrivals.forget(id);
                     });
                 }
@@ -812,6 +934,9 @@ mod web {
             let Some(c) = n.conns.get_mut(&id) else {
                 return;
             };
+            if !(stream.is_empty() && datagrams.is_empty()) {
+                n.beats.sent(id, wall_ms() / 1000.0);
+            }
             match &c.backend {
                 Backend::Worker => {
                     if let WorkerState::Ready(w) = &n.worker {
@@ -839,6 +964,7 @@ mod web {
         let (conn, worker) = NET.with(|n| {
             let mut n = n.borrow_mut();
             n.arrivals.forget(id);
+            n.beats.forget(id);
             let c = n.conns.remove(&id);
             let w = match &n.worker {
                 WorkerState::Ready(w) => Some(JsValue::from(w).unchecked_into::<Worker>()),
@@ -897,7 +1023,11 @@ mod web {
         let ends = matches!(ev, NetEvent::Closed { .. } | NetEvent::Failed { .. });
         deliver(&h, ev);
         if ends {
-            NET.with(|n| n.borrow_mut().conns.remove(&id));
+            NET.with(|n| {
+                let mut n = n.borrow_mut();
+                n.conns.remove(&id);
+                n.beats.forget(id);
+            });
         }
         true
     }
@@ -1100,6 +1230,50 @@ mod tests {
             b: Some(vec![seq as u8]),
             ..Default::default()
         }
+    }
+
+    /// Spec 6.2 *Silent riders*: a game connection that sent nothing for
+    /// the heartbeat interval beats – never before its Hello went out,
+    /// never the sensor bridge's, and a page sending samples never.
+    #[test]
+    fn a_quiet_game_connection_beats_and_a_busy_one_does_not() {
+        let every = ocw_server::wire::HEARTBEAT_EVERY_S;
+        let mut b = Beats::default();
+        b.add(1);
+        b.add(2);
+        // Nothing sent yet: no heartbeat ahead of the Hello.
+        assert!(b.due(100.0).is_empty());
+        b.sent(1, 0.0);
+        b.sent(2, 0.0);
+        // A bridge connection (never added) is not tracked.
+        b.sent(3, 0.0);
+        // Connection 1 rides (samples at 10 Hz), 2 is in a hidden tab.
+        let mut t = 0.0;
+        while t < every * 3.0 {
+            t += 0.1;
+            b.sent(1, t);
+            let due = b.due(t);
+            assert!(!due.contains(&1), "a riding page never beats");
+            assert!(!due.contains(&3));
+            if due.contains(&2) {
+                assert!(t >= every, "beat at {t}");
+                b.sent(2, t);
+            }
+        }
+        assert!(b.due(t).is_empty());
+        assert_eq!(b.due(t + every), vec![1, 2]);
+        b.forget(2);
+        assert_eq!(b.due(t + every), vec![1]);
+    }
+
+    #[test]
+    fn the_workers_tick_decodes_without_a_connection() {
+        let tick = Raw {
+            seq: 4.0,
+            k: "tick".into(),
+            ..Default::default()
+        };
+        assert_eq!(decode(tick).unwrap(), WorkerMsg::Tick);
     }
 
     #[test]

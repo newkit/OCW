@@ -5117,7 +5117,7 @@ make janitor-plan                               # the janitor's view: the routin
 |---|---|
 | main checkout, `<repo>-HEAD` (release / deploy builds), a directory with its own `.git` | never |
 | any checkout a live task marker names (running or waiting) | never |
-| any checkout synced within the last 24 h (`OCW_GC_RECENT_H`) | never – except an agent checkout whose branch is gone |
+| any checkout used or synced within the last hour (`OCW_GC_TARGET_IDLE_H`, default 1; was 24 h) | never – except an agent checkout whose branch is gone |
 | agent (`worktree-agent-*`) | branch gone → at once; merged into main and the local worktree removed; merged into main **with commits of its own** and not synced for 2 days (`OCW_GC_AGENT_DAYS`), even while the worktree exists; a branch without commits of its own (a new agent: it also looks merged) only after 14 days without a sync |
 | merge (`merge-*`, branch `merge/…`) | branch gone or merged into main; or not synced for 3 days (`OCW_GC_MERGE_DAYS`) |
 | release (`release-X.Y.Z`) | older than the newest release (highest version among the tags, Cargo.toml and the checkouts there; 0.2.10 > 0.2.9) and not synced for 7 days (`OCW_GC_RELEASE_DAYS`) |
