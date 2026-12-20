@@ -59,6 +59,10 @@ pub enum GuardStep {
     Over,
 }
 
+/// New content is admitted up to this share of the budget
+/// ([`MemoryGuard::headroom`]; the guard's first step is at 85 %).
+pub const ADMIT_SHARE: f64 = 0.85;
+
 /// The guard reports again when the memory passed its last report by this
 /// share of the budget (5 %: 20 MB of the saver mode's 400).
 pub const OVER_STEP_SHARE: f64 = 0.05;
@@ -77,6 +81,17 @@ impl MemoryGuard {
             stage: 0,
             over_mark: 0,
         })
+    }
+
+    /// The bytes new content may still take (`projected`: what is used
+    /// and on its way): up to [`ADMIT_SHARE`] of the budget – the point
+    /// where the guard starts to cut – so what a crossing admits never
+    /// passes it, also after the guard's steps (measured in WebKit as the
+    /// iPhone: with room up to the whole budget after the first step a
+    /// neighbour tile's build still took the live heap from 302 to 326 MB
+    /// and the wasm memory, which never shrinks, from 355 to 366 MB).
+    pub fn headroom(&self, projected: u64) -> u64 {
+        ((self.budget as f64 * ADMIT_SHARE) as u64).saturating_sub(projected)
     }
 
     /// The step for `used` bytes (live heap + GPU), if one is due now.
@@ -150,6 +165,15 @@ impl MemoryGuard {
         Some(now.map_or(cap, |n| n.min(cap)))
     }
 
+    /// The plant caps after `step` (never more than before): the minimal
+    /// mode's ([`ocw_render::vegetation::PlantCap::MINIMAL`]).
+    pub fn plant_cap(
+        _step: GuardStep,
+        now: ocw_render::vegetation::PlantCap,
+    ) -> ocw_render::vegetation::PlantCap {
+        now.min(ocw_render::vegetation::PlantCap::MINIMAL)
+    }
+
     /// The renderer's cuts after `step`: from [`GuardStep::Least`] on no
     /// far plants (their meshes go at once: on the iPhone of 2026-12-19
     /// they grew from 5.6 to 15.1 MB after that step), from
@@ -175,8 +199,10 @@ impl MemoryGuard {
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AheadCap(pub Option<usize>);
 
-/// How often the guard looks (s).
-const GUARD_INTERVAL_S: f64 = 2.0;
+/// How often the guard looks (s): a tile crossing brings its content
+/// within a second (the iPhone of 2026-12-20: +40 MB, the page dead 2 s
+/// later; every 2 s before), and a look only reads counters.
+const GUARD_INTERVAL_S: f64 = 0.25;
 
 /// The least tile budget the guard sets (bytes; the fetch ring stays
 /// over it anyway).
@@ -188,8 +214,42 @@ pub const SAVER_REACH_M: f64 = 300.0;
 /// … of the minimal mode and after the guard's last step (m).
 pub const MINIMAL_REACH_M: f64 = 200.0;
 
+/// What the guard counts now ([`MemoryGuard::used`]) and the tile builds
+/// running will add (`ocw_render::package::tile_build_bytes`): the
+/// projected total (spec 14 Phase 10 B7 *A tile crossing on a phone*).
+fn projected_now() -> Option<u64> {
+    let g = crate::gpu_memory::GpuMemory::now();
+    // The GPU as the phone counts it: everything the renderer allocated
+    // (render targets and shadow maps too), at least the meshes and
+    // textures summed (75 of 79 MB on the iPhone of 2026-12-19).
+    let gpu = (g.slab_bytes.max(g.mesh_bytes) + g.image_bytes)
+        .max(bevy::render::render_resource::gpu_allocated().total_bytes());
+    MemoryGuard::used(crate::heap::live(), crate::wasm_memory_bytes(), gpu)
+        .map(|u| u + ocw_render::package::tile_build_bytes())
+}
+
+/// The room the guard leaves for new world content, every frame
+/// (`ocw_render::package::MemoryHeadroom`; spec 14 Phase 10 B7 *A tile
+/// crossing on a phone*): new tiles beyond the rider's own and the far
+/// plants built ahead are admitted only while the projected total stays
+/// under the budget ([`MemoryGuard::headroom`]).
+pub fn headroom(world: &mut World) {
+    let Some(guard) = world.get_resource::<MemoryGuard>().copied() else {
+        return;
+    };
+    let Some(projected) = projected_now() else {
+        return;
+    };
+    let room = ocw_render::package::MemoryHeadroom(Some(guard.headroom(projected)));
+    if world.get_resource::<ocw_render::package::MemoryHeadroom>() != Some(&room) {
+        world.insert_resource(room);
+    }
+}
+
 /// The guard's system: every [`GUARD_INTERVAL_S`] the live heap and the
-/// GPU sums against the budget ([`MemoryGuard::used`]).
+/// GPU sums with the tile builds running against the budget
+/// ([`projected_now`]) – so it steps down before what a crossing builds
+/// has landed, not after.
 pub fn guard_memory(world: &mut World) {
     let now = world.resource::<Time>().elapsed_secs_f64();
     let Some(mut guard) = world.get_resource::<MemoryGuard>().copied() else {
@@ -200,13 +260,7 @@ pub fn guard_memory(world: &mut World) {
         return;
     }
     world.insert_resource(GuardClock(now));
-    let g = crate::gpu_memory::GpuMemory::now();
-    // The GPU as the phone counts it: everything the renderer allocated
-    // (render targets and shadow maps too), at least the meshes and
-    // textures summed (75 of 79 MB on the iPhone of 2026-12-19).
-    let gpu = (g.slab_bytes.max(g.mesh_bytes) + g.image_bytes)
-        .max(bevy::render::render_resource::gpu_allocated().total_bytes());
-    let Some(used) = MemoryGuard::used(crate::heap::live(), crate::wasm_memory_bytes(), gpu) else {
+    let Some(used) = projected_now() else {
         return;
     };
     report(&guard, used);
@@ -221,6 +275,13 @@ pub fn guard_memory(world: &mut World) {
     world.insert_resource(ocw_render::quality::ShadowMapCap(Some(512)));
     let cap = world.get_resource::<AheadCap>().and_then(|c| c.0);
     world.insert_resource(AheadCap(MemoryGuard::ahead_cap(step, cap)));
+    // Fewer plant meshes from the first step on (B7 *A tile crossing on a
+    // phone*).
+    let caps = world
+        .get_resource::<ocw_render::vegetation::PlantCap>()
+        .copied()
+        .unwrap_or_default();
+    world.insert_resource(MemoryGuard::plant_cap(step, caps));
     let cut = MemoryGuard::cut(step);
     if cut != ocw_render::quality::MemoryCut::default() {
         world.insert_resource(cut);
@@ -405,6 +466,18 @@ impl MemoryMode {
             Self::Normal => RiderBudget::default(),
             Self::Phone | Self::Saver => RiderBudget::LOW,
             Self::Minimal => RiderBudget::MINIMAL,
+        }
+    }
+
+    /// The most plant meshes at a time, nearest first (spec 14 Phase 10
+    /// B7 *A tile crossing on a phone*; desktops none): a crossing swaps
+    /// the farthest for the new ones instead of adding them.
+    pub fn plant_cap(self) -> ocw_render::vegetation::PlantCap {
+        use ocw_render::vegetation::PlantCap;
+        match self {
+            Self::Normal => PlantCap::default(),
+            Self::Phone | Self::Saver => PlantCap::PHONE,
+            Self::Minimal => PlantCap::MINIMAL,
         }
     }
 
@@ -896,5 +969,35 @@ mod tests {
         ] {
             assert_eq!(MemoryMode::parse(m.name()), Some(Some(m)));
         }
+    }
+
+    /// B7 *A tile crossing on a phone* (the iPhone of 2026-12-20): new
+    /// content is admitted up to the guard's first step, then up to its
+    /// budget; the projected total counts, and the guard looks four times
+    /// a second; phones cap the plant meshes, the guard lowers the caps.
+    #[test]
+    fn the_guard_leaves_room_up_to_its_first_step_and_caps_the_plants() {
+        use ocw_render::vegetation::PlantCap;
+        let mut g = MemoryGuard::for_mode(MemoryMode::Saver).expect("a phone");
+        let mb = |m: u64| m << 20;
+        // 400 MB: room up to 340 MB before the first step.
+        assert_eq!(g.headroom(mb(300)), mb(340) - mb(300));
+        assert_eq!(g.headroom(mb(345)), 0, "at 86 % nothing new");
+        assert_eq!(g.check(mb(345)), Some(GuardStep::Shrink));
+        assert_eq!(g.headroom(mb(345)), 0, "after the step still up to 85 %");
+        assert_eq!(g.headroom(mb(330)), mb(10));
+        assert_eq!(g.headroom(mb(420)), 0);
+        const { assert!(GUARD_INTERVAL_S <= 0.25) };
+        assert_eq!(MemoryMode::Normal.plant_cap(), PlantCap::default());
+        assert_eq!(MemoryMode::Saver.plant_cap(), PlantCap::PHONE);
+        assert_eq!(MemoryMode::Minimal.plant_cap(), PlantCap::MINIMAL);
+        assert_eq!(
+            MemoryGuard::plant_cap(GuardStep::Shrink, PlantCap::PHONE),
+            PlantCap::MINIMAL
+        );
+        assert_eq!(
+            MemoryGuard::plant_cap(GuardStep::Shrink, PlantCap::default()),
+            PlantCap::MINIMAL
+        );
     }
 }

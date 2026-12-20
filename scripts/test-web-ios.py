@@ -329,6 +329,24 @@ def main():
                    help="the memory guard's budget (MB; saver 400): what the guard counts (the live heap + "
                         "the app's GPU memory) stays under it, and the log names every time it would not "
                         "(0: no check)")
+    p.add_argument("--bots", type=int, default=None,
+                   help="with --grid: this many in-page bots ride along (the page option bots=N; the iPhone of "
+                        "2026-12-20 rode with 41 others)")
+    p.add_argument("--sample-every", type=float, default=5.0,
+                   help="seconds between two memory samples (1 to see a tile crossing's burst)")
+    p.add_argument("--tile-m", type=float, default=1000.0, help="the grid's tile size (m), for the crossings")
+    p.add_argument("--crossing-window", type=float, default=6.0,
+                   help="seconds after a tile crossing in which its added memory is counted")
+    p.add_argument("--crossing-budget-mb", type=float, default=0.0,
+                   help="the most memory (live heap + the app's GPU memory) one tile crossing may add within "
+                        "--crossing-window over the value before it (MB; 0: no check; the biggest burst of any "
+                        "window is reported: the rider's own tile is always built) – the iPhone of 2026-12-20 died ~2 s after a crossing "
+                        "added 40 MB at once (spec 14 Phase 10 B7 *A tile crossing on a phone*)")
+    p.add_argument("--far-plants-max", type=int, default=0,
+                   help="the far plants' meshes never exceed this many (0: no check; the iPhone of 2026-12-20: "
+                        "50 -> 93 at one crossing; a phone's cap is 40)")
+    p.add_argument("--crossing-shots", type=int, default=0,
+                   help="screenshots this many seconds after each of the first three crossings (0: none)")
     p.add_argument("--python", default=None)
     a = p.parse_args()
     if not in_venv():
@@ -400,6 +418,8 @@ def main():
                 "safe-insets=" + ("0,59,21,59" if a.landscape else "59,0,34,0")]
         if a.start:
             opts.append(f"near={a.start}")
+        if a.bots is not None:
+            opts.append(f"bots={a.bots}")
     elif a.world:
         opts.insert(0, f"world={a.world}")
         if a.free:
@@ -490,6 +510,23 @@ def main():
             m = re.search(r"world streaming: (\d+) of \d+ tiles resident \(([0-9.]+) MB", tiles[-1]) if tiles else None
             s["tiles_resident"] = int(m.group(1)) if m else None
             s["guard"] = h.get("guard")
+            # The tile crossings (spec 14 Phase 10 B7 *A tile crossing on a
+            # phone*): the rider's tile, the meshed tiles and what the
+            # crossing brings – far and near plants, ground detail, entities.
+            s["rider"] = h.get("rider")
+            s["tile"] = ([int(s["rider"][0] // a.tile_m), int(s["rider"][1] // a.tile_m)]
+                         if s["rider"] else None)
+            s["tiles_meshed"] = h.get("tiles_meshed")
+            s["tiles_in_flight"] = h.get("tiles_in_flight")
+            kinds = {k["kind"]: k for k in (h.get("gpu_kinds") or [])}
+            for name, key in (("plants far", "far"), ("plants near", "near"), ("ground detail", "ground"),
+                              ("terrain", "terrain"), ("roads", "roads")):
+                k = kinds.get(name) or {}
+                s[f"{key}_mb"] = round(((k.get("vertex_bytes") or 0) + (k.get("index_bytes") or 0)) / 1048576, 2)
+                s[f"{key}_meshes"] = k.get("meshes") or 0
+            ecs = h.get("ecs") or {}
+            s["entities"] = ecs.get("entities")
+            s["avatars"] = ecs.get("avatars")
             s["net_by_stage"] = h.get("net_by_stage")
             s["probes"] = h.get("probes")
             gl = st.get("gl") or {}
@@ -700,8 +737,9 @@ def main():
             next_shot = ready_t + 60
             next_jump = ready_t + a.teleport_every if a.teleport_every > 0 else float("inf")
             jumps = 0
+            crossing_shots = 0
             while time.time() < end and not crashes:
-                pg.wait_for_timeout(5000)
+                pg.wait_for_timeout(int(a.sample_every * 1000))
                 now = time.time()
                 tag = ""
                 if now >= next_bg:
@@ -716,6 +754,12 @@ def main():
                     next_jump = now + a.teleport_every
                     tag = f"teleport {3 * jumps}"
                 sample(tag)
+                if (a.crossing_shots > 0 and crossing_shots < 3 and len(timeline) > 1
+                        and timeline[-1].get("tile") and timeline[-2].get("tile")
+                        and timeline[-1]["tile"] != timeline[-2]["tile"]):
+                    crossing_shots += 1
+                    pg.wait_for_timeout(a.crossing_shots * 1000)
+                    pg.screenshot(path=f"{base}-crossing{crossing_shots}.png")
                 if now >= next_shot:
                     pg.screenshot(path=f"{base}-{int((now - ready_t) / 60)}min.png")
                     next_shot += 60
@@ -808,6 +852,68 @@ def main():
                       f"{a.growth_mb:g} MB", g and g["heap_end_mb"] - g["heap_30s_mb"] <= a.growth_mb, g)
                 tiles = [s.get("tiles_resident") for s in after30 if s.get("tiles_resident") is not None]
                 summary["growth"]["tiles_resident_max"] = max(tiles) if tiles else None
+            # What each tile crossing added (spec 14 Phase 10 B7 *A tile
+            # crossing on a phone*) and the biggest burst of the ride.
+            ride_t0 = ready_t - t0 + 10
+            rows = [s for s in ride if s["t"] >= ride_t0 and s.get("tile")]
+            used = lambda s: s["heap_mb"] + s["app_gpu_mb"]  # noqa: E731
+            crossings = []
+            # A crossing: the rider's tile changes, or the renderer meshes
+            # one more tile (the next one comes within the near reach of
+            # 300 m or on the road 600 m ahead – that is when the memory
+            # comes; one event per window).
+            last_event = -1e9
+            for i in range(1, len(rows)):
+                moved = rows[i]["tile"] != rows[i - 1]["tile"]
+                more = (rows[i]["tiles_meshed"] or 0) > (rows[i - 1]["tiles_meshed"] or 0)
+                if not (moved or more) or rows[i]["t"] - last_event < a.crossing_window:
+                    continue
+                last_event = rows[i]["t"]
+                b = rows[i - 1]
+                win = [s for s in rows[i:] if s["t"] <= rows[i]["t"] + a.crossing_window]
+                before = [s for s in rows[:i] if s["t"] >= b["t"] - 10]
+                c = {"t": rows[i]["t"], "from": b["tile"], "to": rows[i]["tile"],
+                     "used_mb": round(max(used(s) for s in win) - used(b), 1),
+                     "wasm_mb": round(max(s["wasm_mb"] for s in win) - b["wasm_mb"], 1),
+                     "heap_mb": round(max(s["heap_mb"] for s in win) - b["heap_mb"], 1),
+                     "heap_peak_mb": round(max(s["heap_peak_mb"] for s in win) - b["heap_peak_mb"], 1),
+                     "gpu_mb": round(max(s["app_gpu_mb"] for s in win) - b["app_gpu_mb"], 1),
+                     "far_meshes": [max(s["far_meshes"] for s in before), max(s["far_meshes"] for s in win)],
+                     "far_mb": [b["far_mb"], max(s["far_mb"] for s in win)],
+                     "near_mb": [b["near_mb"], max(s["near_mb"] for s in win)],
+                     "ground_mb": [b["ground_mb"], max(s["ground_mb"] for s in win)],
+                     "entities": [b["entities"], max((s["entities"] or 0) for s in win)],
+                     "tiles_meshed": [b["tiles_meshed"], max((s["tiles_meshed"] or 0) for s in win)]}
+                crossings.append(c)
+            burst = 0.0
+            for i, s0 in enumerate(rows):
+                for s1 in rows[i + 1:]:
+                    if s1["t"] - s0["t"] > a.crossing_window:
+                        break
+                    burst = max(burst, used(s1) - used(s0))
+            summary["crossings"] = crossings
+            summary["burst_mb"] = round(burst, 1)
+            print(f"  tile crossings ({len(crossings)}), added within {a.crossing_window:g} s "
+                  "(used = live heap + app GPU, MB; far plants meshes before -> after):", flush=True)
+            for c in crossings:
+                print(f"    {c['t']:7.1f} s  {c['from']} -> {c['to']}  used {c['used_mb']:+6.1f}  wasm {c['wasm_mb']:+6.1f}  "
+                      f"heap {c['heap_mb']:+6.1f} (peak {c['heap_peak_mb']:+6.1f})  gpu {c['gpu_mb']:+6.1f}  "
+                      f"far {c['far_meshes'][0]} -> {c['far_meshes'][1]} ({c['far_mb'][0]} -> {c['far_mb'][1]} MB)  "
+                      f"near {c['near_mb'][0]} -> {c['near_mb'][1]}  ground {c['ground_mb'][0]} -> {c['ground_mb'][1]}  "
+                      f"entities {c['entities'][0]} -> {c['entities'][1]}  meshed tiles {c['tiles_meshed'][0]} -> "
+                      f"{c['tiles_meshed'][1]}", flush=True)
+            print(f"  the biggest burst within {a.crossing_window:g} s: {burst:+.1f} MB", flush=True)
+            if a.crossing_budget_mb > 0:
+                check("the ride crossed tile borders (else the crossing checks say nothing)", len(crossings) >= 2,
+                      len(crossings))
+                worst = max((c["used_mb"] for c in crossings), default=0)
+                check(f"no tile crossing adds more than {a.crossing_budget_mb:g} MB (live heap + GPU) within "
+                      f"{a.crossing_window:g} s", worst <= a.crossing_budget_mb,
+                      [(c["t"], c["used_mb"]) for c in crossings][:12])
+            if a.far_plants_max > 0:
+                most = max((s["far_meshes"] for s in rows), default=0)
+                check(f"the far plants never pass {a.far_plants_max} meshes (a crossing swaps, never adds)",
+                      most <= a.far_plants_max, [(c["t"], c["far_meshes"]) for c in crossings][:12])
             if a.guard_budget_mb > 0:
                 over = [s for s in ride if s["heap_mb"] + s["app_gpu_mb"] > a.guard_budget_mb]
                 said = [x for x in lines if "memory guard:" in x]

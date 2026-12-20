@@ -599,6 +599,10 @@ pub struct TileLook {
     /// ([`crate::vegetation::LANE_CLEAR_M`]; 2.7, the rider rides on the
     /// ground, not through a cereal canopy).
     pub lanes: Arc<Vec<Vec<[f64; 2]>>>,
+    /// The far plant meshes are built near the camera from the recipes
+    /// (a limited tree range, [`crate::vegetation::LazyPlants::far`]): the
+    /// tile's build leaves them out.
+    pub lazy_far_plants: bool,
 }
 
 /// The renderer's [`TileLook::plant_thinning`] (the app sets it; 0 by
@@ -625,6 +629,12 @@ impl TileLook {
         self
     }
 
+    /// With [`TileLook::lazy_far_plants`] set.
+    pub fn with_lazy_far_plants(mut self, lazy: bool) -> Self {
+        self.lazy_far_plants = lazy;
+        self
+    }
+
     pub fn textured(&self) -> bool {
         self.palette.is_some()
     }
@@ -646,6 +656,7 @@ impl TileLook {
             snow: ocw_sky::season::Ramp::default(),
             plant_thinning: 0,
             lanes: Arc::default(),
+            lazy_far_plants: false,
         }
     }
 
@@ -1882,6 +1893,7 @@ pub fn build_tile_meshes_with(
         look.season.as_deref(),
         &ground,
         &look.lanes,
+        !look.lazy_far_plants,
     );
     plants.crowns.shrink_to_fit();
     let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
@@ -2005,6 +2017,100 @@ pub(crate) struct TileStreamer {
     /// The ride's off-road lines the loaded tiles' stands keep free
     /// ([`ride_lanes`]; world metres x, z).
     lanes: Arc<Vec<Vec<[f64; 2]>>>,
+    /// What a tile's build was measured to take (bytes, an exponential
+    /// average of [`tile_bytes`]; admitted at least as
+    /// [`DEFAULT_TILE_COST`]).
+    tile_cost: u64,
+}
+
+/// What a phone's memory guard leaves for new world content (bytes the
+/// app may still add before the guard's budget; `None`: no limit, the
+/// desktop; spec 14 Phase 10 B7 *A tile crossing on a phone*). The
+/// browser app sets it every frame from the live heap and the GPU
+/// (`memory::headroom`). A tile beyond the rider's own is started only
+/// while it covers the tile's estimated build ([`admit_tiles`]); when it
+/// does not, the meshed tiles no longer wanted – kept only by the drop
+/// margin – go first, so the old ring is freed before the new one is
+/// built. Before, on the iPhone of 2026-12-20, a crossing built and
+/// meshed the next tiles while the old ones stayed, the guard looked
+/// every 2 s and cut after the page had already taken 40 MB more.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MemoryHeadroom(pub Option<u64>);
+
+/// A tile build's cost before one was measured (bytes; spec 14 Phase 10
+/// B7: a tile's meshes take 14 – 28 MB of heap until they are uploaded).
+pub const DEFAULT_TILE_COST: u64 = 20 << 20;
+
+/// The bytes a built tile holds until it is uploaded: its mesh arrays,
+/// plants (far meshes and near recipes), houses, lamps and obstacles.
+pub fn tile_bytes(t: &TileMeshes) -> u64 {
+    let houses: usize = t
+        .houses
+        .near
+        .iter()
+        .chain(t.houses.mid.iter())
+        .chain(t.houses.far.iter())
+        .map(|p| p.mesh.bytes())
+        .sum();
+    let lamps = t.lamps.poles.bytes()
+        + t.lamps.heads.bytes()
+        + t.lamps
+            .lod
+            .iter()
+            .map(|c| {
+                c.near
+                    .iter()
+                    .chain(c.far.iter())
+                    .map(MeshArrays::bytes)
+                    .sum::<usize>()
+            })
+            .sum::<usize>();
+    let obstacles: usize = t.obstacles.chunks.iter().map(|c| c.mesh.bytes()).sum();
+    (t.terrain.bytes()
+        + t.roads.bytes()
+        + t.overlays.bytes()
+        + t.roads_far.bytes()
+        + t.water.bytes()
+        + t.bridges.bytes()
+        + crate::vegetation::plant_bytes(&t.plants)
+        + houses
+        + lamps
+        + obstacles) as u64
+}
+
+/// Of the tiles to start (`ids`, nearest first, with their ring), those
+/// admitted under `headroom` ([`MemoryHeadroom`]): the rider's own tile
+/// (ring 0) always, the others while what is left covers `cost` each
+/// (taken off as they are admitted). Also whether one was refused.
+pub fn admit_tiles(ids: &[(i32, TileId)], headroom: Option<u64>, cost: u64) -> (Vec<TileId>, bool) {
+    let mut left = headroom;
+    let mut out = Vec::new();
+    let mut refused = false;
+    for &(ring, id) in ids {
+        match left {
+            _ if ring <= 0 => {
+                left = left.map(|l| l.saturating_sub(cost));
+            }
+            Some(l) if l < cost => {
+                refused = true;
+                continue;
+            }
+            Some(l) => left = Some(l - cost),
+            None => {}
+        }
+        out.push(id);
+    }
+    (out, refused)
+}
+
+/// The bytes of the tile builds running (their estimated cost each; the
+/// browser's memory guard counts them before they land, spec 14 Phase 10
+/// B7 *A tile crossing on a phone*).
+static TILE_BUILD_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`TILE_BUILD_BYTES`]: what the tile builds running will add.
+pub fn tile_build_bytes() -> u64 {
+    TILE_BUILD_BYTES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The drawn world rebased by `f` (spec 4.7.5 E3 part 2): the loaded
@@ -2355,12 +2461,21 @@ fn stream_tiles(
     mut seasons: Option<ResMut<crate::season::SeasonCache>>,
     radius: Option<Res<StreamRadius>>,
     pace: Option<Res<TileBuildPace>>,
-    (thinning, reach, flight_max): (
+    (thinning, reach, flight_max, headroom, quality): (
         Option<Res<PlantThinning>>,
         Option<Res<NearTileReach>>,
         Option<Res<FlightRadiusMax>>,
+        Option<Res<MemoryHeadroom>>,
+        Option<Res<crate::quality::RenderQuality>>,
     ),
 ) {
+    // A limited tree range: the far plant meshes come from the recipes
+    // near the camera, the tiles are built without them (as `upload_tile`
+    // decides).
+    let lazy_far = quality
+        .as_deref()
+        .and_then(|q| q.0.tree_view_m)
+        .is_some_and(|m| m.is_finite() && m > 0.0);
     let pace = pace.as_deref().copied().unwrap_or_default();
     let thinning = thinning.as_deref().copied().unwrap_or_default().0;
     let set = &world.set;
@@ -2434,6 +2549,7 @@ fn stream_tiles(
             }
             .with_season(season_day.clone(), snow)
             .with_plant_thinning(thinning)
+            .with_lazy_far_plants(lazy_far)
             .with_lanes(
                 lanes
                     .iter()
@@ -2492,13 +2608,37 @@ fn stream_tiles(
         .copied()
         .chain(streamer.ready.iter().map(|(id, _)| *id))
         .collect();
-    for id in tiles_to_build(
+    let start = tiles_to_build(
         &rings,
         |id| streamer.loaded.contains_key(&id),
         &streamer.stale,
         &pending,
         pace,
-    ) {
+    );
+    // A phone's memory (B7 *A tile crossing on a phone*): beyond the
+    // rider's own tile only what the guard's budget leaves room for.
+    // (At least the default: a build's heap peaks above what the built
+    // tile holds.)
+    let cost = streamer.tile_cost.max(DEFAULT_TILE_COST);
+    let with_rings: Vec<(i32, TileId)> = start
+        .iter()
+        .map(|id| {
+            let ring = rings
+                .iter()
+                .find(|(_, w)| w == id)
+                .map_or(i32::MAX, |r| r.0);
+            (ring, *id)
+        })
+        .collect();
+    let headroom = headroom.and_then(|h| h.0);
+    // The builds running are on their way into the heap.
+    let in_flight = cost * streamer.building.len() as u64;
+    let (start, refused) = admit_tiles(
+        &with_rings,
+        headroom.map(|h| h.saturating_sub(in_flight)),
+        cost,
+    );
+    for id in start {
         streamer.stale.remove(&id);
         streamer
             .building
@@ -2536,11 +2676,33 @@ fn stream_tiles(
         if let Some(result) = check_ready(task) {
             streamer.building.remove(&id);
             if let Some(meshes) = result {
+                let b = tile_bytes(&meshes);
+                streamer.tile_cost = match streamer.tile_cost {
+                    0 => b,
+                    c => (c * 3 + b) / 4,
+                };
                 streamer.ready.push_back((id, meshes));
             }
         }
     }
+    TILE_BUILD_BYTES.store(
+        cost * streamer.building.len() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let mut far = far_tiles_for(set, &focus, streamer.loaded.keys(), pace.keep_margin);
+    if refused {
+        // No room for the next tile: the meshed ones no longer wanted
+        // (kept only by the drop margin) go now, not when the rider is
+        // past the margin.
+        far.extend(
+            streamer
+                .loaded
+                .keys()
+                .filter(|id| !wanted.contains(id) && !far.contains(id))
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+    }
     if let Some(r) = reach {
         let beyond: Vec<TileId> = beyond_reach(set, streamer.loaded.keys(), p, &ahead, r)
             .filter(|id| !far.contains(id))
@@ -2650,6 +2812,15 @@ pub fn tiles_in_flight() -> usize {
     TILES_IN_FLIGHT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Tiles with their meshes in the world (as of the last frame).
+static TILES_MESHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many tiles have their meshes in the world (`window.ocw.heap()`:
+/// the browser test of a tile crossing, spec 14 Phase 10 B7).
+pub fn tiles_meshed() -> usize {
+    TILES_MESHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[allow(clippy::too_many_arguments)] // a Bevy system
 pub(crate) fn upload_tiles(
     mut commands: Commands,
@@ -2676,6 +2847,7 @@ pub(crate) fn upload_tiles(
         streamer.building.len() + streamer.ready.len(),
         std::sync::atomic::Ordering::Relaxed,
     );
+    TILES_MESHED.store(streamer.loaded.len(), std::sync::atomic::Ordering::Relaxed);
     let scene = crate::late::current(scene.as_deref());
     // A level without far plants (the standalone headsets'; their meshes
     // were most of the Quest 3's): the tiles make none.
@@ -2713,6 +2885,7 @@ pub(crate) fn upload_tiles(
         if no_far_plants {
             for chunk in &mut t.plants.chunks {
                 chunk.far = MeshArrays::default();
+                chunk.far_plants = 0;
             }
         }
         let started = bevy::platform::time::Instant::now();
@@ -3025,16 +3198,18 @@ fn upload_tile(
                     ));
                 }
                 // A limited tree range: the far mesh only near the camera,
-                // built from the recipes (spec 14 Phase 10, 10G).
-                if let Some(tree_m) = lazy_far_trees
-                    && !chunk.far.indices.is_empty()
+                // built from the recipes (spec 14 Phase 10, 10G) – also when
+                // the tile was built for one and the range is unlimited now
+                // (its far mesh left out, B7).
+                if (lazy_far_trees.is_some() || chunk.far.indices.is_empty())
+                    && chunk.far_plants > 0
                     && !near.plants.is_empty()
                 {
                     c.spawn((
                         crate::vegetation::LazyPlants::far(
                             near.clone(),
                             materials.trees.clone(),
-                            tree_m,
+                            lazy_far_trees.unwrap_or(f32::INFINITY),
                         ),
                         at,
                         Visibility::default(),
@@ -4593,6 +4768,233 @@ mod tests {
         camera_at(&mut near, 1_500.0);
         until(&mut near, "far plants dropped", |app| {
             far_plants(app).0 == 0
+        });
+    }
+
+    /// A row of `n` 100 m tiles, each half forest (the far plants' test
+    /// package).
+    fn forest_row(n: i32) -> WorldPackage {
+        let mut pkg = landuse_package();
+        let key0 = TileKey { x: 0, z: 0 };
+        let tile = pkg.tiles[&key0].clone();
+        let lu = pkg.landuse.as_ref().unwrap().tiles[&key0].clone();
+        let keys: Vec<TileKey> = (0..n).map(|x| TileKey { x, z: 0 }).collect();
+        pkg.tiles = keys
+            .iter()
+            .map(|&key| {
+                (
+                    key,
+                    Tile {
+                        key,
+                        ..tile.clone()
+                    },
+                )
+            })
+            .collect();
+        pkg.landuse.as_mut().unwrap().tiles = keys.iter().map(|&k| (k, lu.clone())).collect();
+        pkg
+    }
+
+    /// The rider and the camera at `x` m along the test route.
+    fn ride_to(app: &mut App, x: f32) {
+        app.world_mut().resource_mut::<RideView>().riders[0]
+            .state
+            .distance = f64::from(x);
+        let w = app.world_mut();
+        let mut cams = w.query_filtered::<&mut GlobalTransform, With<Camera3d>>();
+        for mut g in cams.iter_mut(w) {
+            *g = GlobalTransform::from_translation(Vec3::new(x, 7.0, 50.0));
+        }
+    }
+
+    /// The plant chunks with a built mesh: (far, near).
+    fn plant_meshes(app: &mut App) -> (usize, usize) {
+        let w = app.world_mut();
+        let mut q = w.query_filtered::<&crate::vegetation::LazyPlants, With<Mesh3d>>();
+        q.iter(w).fold(
+            (0, 0),
+            |(f, n), l| if l.far { (f + 1, n) } else { (f, n + 1) },
+        )
+    }
+
+    /// The iPhone of 2026-12-20 (Firefox on iOS, WebGL 2, Low, saver, 41
+    /// others; spec 14 Phase 10 B7 *A tile crossing on a phone*): one tile
+    /// crossing took the far plants from 50 to 93 meshes and the near ones
+    /// up by 3 MB within a second – every chunk within its build distance
+    /// of the newly meshed tiles got its mesh while the old tiles' stayed –
+    /// and the page died. With a phone's [`crate::vegetation::PlantCap`]
+    /// the plant meshes never pass the cap, during the crossing too, and
+    /// the nearest chunks have theirs; without one (the desktop, and the
+    /// phone before) the crossing adds them.
+    #[test]
+    fn a_tile_crossing_on_a_phone_keeps_the_plant_meshes_under_the_cap() {
+        use crate::vegetation::PlantCap;
+        let pkg = forest_row(6);
+        let cross = |cap: Option<PlantCap>| {
+            let mut app = stream_app(pkg.clone());
+            app.add_plugins(TransformPlugin);
+            app.insert_resource(crate::quality::RenderQuality(
+                crate::quality::QualityPreset {
+                    tree_view_m: Some(150.0),
+                    ..Default::default()
+                },
+            ));
+            app.insert_resource(StreamRadius(1));
+            if let Some(c) = cap {
+                app.insert_resource(c);
+            }
+            ride_to(&mut app, 50.0);
+            let settle = |app: &mut App, what: &str| {
+                until(app, what, |app| {
+                    let busy = count::<crate::vegetation::LazyBuild>(app);
+                    plant_meshes(app).0 > 0 && busy == 0
+                });
+                for _ in 0..30 {
+                    app.update();
+                }
+            };
+            until(&mut app, "the first tiles", |app| tiles(app).1 >= 2);
+            settle(&mut app, "the first plants");
+            let before = plant_meshes(&mut app);
+            // Across two tile borders, the most at any frame.
+            let mut most = before;
+            for x in [120.0, 190.0, 260.0] {
+                ride_to(&mut app, x);
+                let start = std::time::Instant::now();
+                while start.elapsed() < std::time::Duration::from_millis(400) {
+                    app.update();
+                    let (f, n) = plant_meshes(&mut app);
+                    most = (most.0.max(f), most.1.max(n));
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            until(&mut app, "the tiles after the crossing", |app| {
+                app.world()
+                    .resource::<TileStreamer>()
+                    .loaded
+                    .contains_key(&(0, TileKey { x: 3, z: 0 }))
+            });
+            settle(&mut app, "the plants after the crossing");
+            let (f, n) = plant_meshes(&mut app);
+            most = (most.0.max(f), most.1.max(n));
+            // The nearest far chunk to the camera has its mesh.
+            let nearest_built = {
+                let w = app.world_mut();
+                let mut q = w.query::<(
+                    &crate::vegetation::LazyPlants,
+                    &GlobalTransform,
+                    Has<Mesh3d>,
+                )>();
+                q.iter(w)
+                    .filter(|(l, _, _)| l.far)
+                    .map(|(l, g, built)| {
+                        (
+                            g.transform_point(l.centre)
+                                .distance(Vec3::new(260.0, 7.0, 50.0)),
+                            built,
+                        )
+                    })
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .is_some_and(|(_, built)| built)
+            };
+            (before, most, nearest_built)
+        };
+        let (before, most, _) = cross(None);
+        assert!(
+            most.0 > before.0 + 4,
+            "uncapped, the crossing adds far meshes: {before:?} → {most:?}"
+        );
+        let cap = PlantCap {
+            far: Some(8),
+            near: Some(6),
+        };
+        let (before, most, nearest) = cross(Some(cap));
+        assert!(before.0 > 0 && before.0 <= 8, "{before:?}");
+        assert!(
+            most.0 <= 8 && most.1 <= 6,
+            "a crossing never passes the cap: {before:?} → {most:?}"
+        );
+        assert!(nearest, "the nearest far chunk keeps its mesh");
+    }
+
+    /// With a limited tree range the tile's build leaves the far plant
+    /// meshes out (they come from the recipes near the camera; built with
+    /// the tile they only raised the build's heap peak, B7 *A tile
+    /// crossing on a phone*); the chunks still count their far plants.
+    #[test]
+    fn a_lazy_tree_range_builds_tiles_without_far_meshes() {
+        let pkg = landuse_package();
+        let key = TileKey { x: 0, z: 0 };
+        let full = build_tile_meshes_look(&pkg, key, None, &TileLook::default()).unwrap();
+        let lazy = build_tile_meshes_look(
+            &pkg,
+            key,
+            None,
+            &TileLook::default().with_lazy_far_plants(true),
+        )
+        .unwrap();
+        let far = |t: &TileMeshes| t.plants.chunks.iter().map(|c| c.far.bytes()).sum::<usize>();
+        let counted = |t: &TileMeshes| t.plants.chunks.iter().map(|c| c.far_plants).sum::<usize>();
+        assert!(far(&full) > 0 && counted(&full) > 0);
+        assert_eq!(far(&lazy), 0);
+        assert_eq!(counted(&lazy), counted(&full));
+        assert_eq!(lazy.plants.chunks.len(), full.plants.chunks.len());
+        assert!(tile_bytes(&lazy) + far(&full) as u64 <= tile_bytes(&full) + 1);
+    }
+
+    /// The admission of a phone's tiles (B7 *A tile crossing on a phone*):
+    /// the rider's own tile always, the others while the guard's room
+    /// covers each one's estimated build.
+    #[test]
+    fn tiles_are_admitted_while_the_memory_guard_leaves_room() {
+        let id = |x| (0usize, TileKey { x, z: 0 });
+        let ids = [(0, id(0)), (1, id(1)), (1, id(2)), (2, id(3))];
+        assert_eq!(
+            admit_tiles(&ids, None, 10),
+            (vec![id(0), id(1), id(2), id(3)], false)
+        );
+        assert_eq!(admit_tiles(&ids, Some(25), 10), (vec![id(0), id(1)], true));
+        assert_eq!(admit_tiles(&ids, Some(0), 10), (vec![id(0)], true));
+        assert_eq!(
+            admit_tiles(&ids[1..], Some(30), 10),
+            (vec![id(1), id(2), id(3)], false)
+        );
+    }
+
+    /// The same in the app: without room only the rider's own tile is
+    /// built when it crosses into the next one, and the meshed tile no
+    /// longer wanted (kept by the drop margin) goes at once – the old ring
+    /// is freed before the new one is built; with room again the next tile
+    /// comes.
+    #[test]
+    fn without_room_a_crossing_builds_only_the_riders_tile_and_frees_the_old_ring() {
+        let mut app = stream_app(forest_row(6));
+        app.insert_resource(StreamRadius(1));
+        ride_to(&mut app, 50.0);
+        until(&mut app, "the first tiles", |app| tiles(app).1 >= 2);
+        let loaded = |app: &App| {
+            let mut v: Vec<i32> = app
+                .world()
+                .resource::<TileStreamer>()
+                .loaded
+                .keys()
+                .map(|(_, k)| k.x)
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(loaded(&app), vec![0, 1]);
+        app.insert_resource(MemoryHeadroom(Some(0)));
+        ride_to(&mut app, 250.0);
+        until(&mut app, "the rider's tile", |app| loaded(app).contains(&2));
+        for _ in 0..60 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(loaded(&app), vec![1, 2], "tile 0 freed, tile 3 not built");
+        app.insert_resource(MemoryHeadroom(None));
+        until(&mut app, "the next tile with room", |app| {
+            loaded(app).contains(&3)
         });
     }
 
