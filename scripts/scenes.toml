@@ -11519,19 +11519,19 @@ shot = 16
 name = "socks-dressing-back-a-tall"
 description = "Socks closed all round (bug 2026-12-19): body A standing in the dressing room, the tall socks, the legs seen from behind"
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
-at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.tall.entry", "1.2=character --body a --shape fat --hair 3 --hair-colour #212121 --skin 6", "1.3=kit.design --pattern band --jersey #C62828 --second #212121 --shorts #212121 --socks #FFEB3B", "2=workshop open", "2.6=workshop.dress feet socks", "7=workshop orbit 180"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.tall.entry", "1.2=character --body a --shape fat --hair 3 --hair-colour #212121 --skin 6", "1.3=kit.design --pattern band --jersey #C62828 --second #212121 --shorts #212121 --socks #FFEB3B", "2=workshop open", "2.6=workshop.dress feet socks"]
 shot = 26
 
 [[scene]]
 name = "socks-dressing-back-b-standard"
 description = "Socks closed all round (bug 2026-12-19): body B standing in the dressing room, the standard socks, the legs seen from behind"
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
-at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.2=character --body b --hair bun --hair-colour #C49A6C --skin 2", "1.3=kit.design --pattern sash --jersey #6A1B9A --second #F8BBD0 --shorts #263238 --socks #80DEEA", "2=workshop open", "2.6=workshop.dress feet socks", "7=workshop orbit 180"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.2=character --body b --hair bun --hair-colour #C49A6C --skin 2", "1.3=kit.design --pattern sash --jersey #6A1B9A --second #F8BBD0 --shorts #263238 --socks #80DEEA", "2=workshop open", "2.6=workshop.dress feet socks"]
 shot = 26
 
 [[scene]]
 name = "socks-dressing-back-b-aero"
 description = "Socks closed all round (bug 2026-12-19): body B standing in the dressing room, the aero socks, the legs seen from behind"
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
-at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.aero.upper", "1.2=character --body b --hair long --hair-colour #212121 --skin 4", "1.3=kit.design --pattern plain --jersey #00897B --shorts #004D40 --socks standard", "2=workshop open", "2.6=workshop.dress feet socks", "7=workshop orbit 180"]
+at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.aero.upper", "1.2=character --body b --hair long --hair-colour #212121 --skin 4", "1.3=kit.design --pattern plain --jersey #00897B --shorts #004D40 --socks standard", "2=workshop open", "2.6=workshop.dress feet socks"]
 shot = 26
