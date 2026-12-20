@@ -546,6 +546,15 @@ def _drop(q: Queue, branches: list):
         q.save(d)
 
 
+def _safe(batch: dict, what: str, fn, *args):
+    """A step after the push: its failure is noted, never fatal."""
+    try:
+        return fn(*args)
+    except Exception as e:  # noqa: BLE001
+        batch.setdefault("warnings", []).append("%s: %s: %s" % (what, type(e).__name__, e))
+        return None
+
+
 def _remove_worktree(ctx: Ctx, wt: Path, branch: str):
     git(ctx.repo, "worktree", "remove", "--force", str(wt), check=False)
     if wt.exists():
@@ -580,6 +589,8 @@ def run_batch(ctx: Ctx) -> dict:
         try:
             _run(ctx, batch, wt)
         except Exception as e:  # noqa: BLE001 – the branches go back, the dashboard backs off
+            if batch.get("landed"):
+                _drop(q, batch["landed"])
             _set_state(q, [b for b in names if b not in batch.get("landed", []) and b not in
                            [r["branch"] for r in batch["rejected"]]], "waiting")
             batch["state"], batch["error"] = "error", "%s: %s" % (type(e).__name__, e)
@@ -659,16 +670,17 @@ def _run(ctx: Ctx, batch: dict, wt: Path):
     batch["state"] = "landing"
     q.write_batch(batch)
     sha = batch["sha"]
-    ctx.hooks.windows_catchup(wt, sha)
+    # main has the batch now: nothing below may send its branches back to the queue
+    batch["landed"] = list(batch["merged"])
+    _safe(batch, "windows-catchup", ctx.hooks.windows_catchup, wt, sha)
     landed_text = (wt / "SPECIFICATION.md").read_text(encoding="utf-8") if (wt / "SPECIFICATION.md").is_file() else ""
-    batch["landed"] = []
     for (br, msha), rows in zip(merged, groups):
         nums = spec_version.numbers_of(landed_text, rows) if rows else []
         q.event("landed", branch=br, batch=n, sha=msha, main=sha, spec=nums)
-        batch["landed"].append(br)
     _drop(q, batch["landed"])
     gclog = q.logs / ("batch-%d-gc.log" % n)
-    batch["gc"] = {b: ctx.hooks.remote_gc(b, gclog) for b in batch["landed"] + [batch["branch"]]}
+    batch["gc"] = {b: _safe(batch, "remote-gc " + b, ctx.hooks.remote_gc, b, gclog)
+                   for b in batch["landed"] + [batch["branch"]]}
     batch["state"] = "landed"
     _remove_worktree(ctx, wt, batch["branch"])
 

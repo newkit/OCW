@@ -389,6 +389,20 @@ class Batches(Scratch):
         mq.resolve_bisect(self.ctx.queue, b["id"], [])
         self.assertEqual(self.ctx.queue.load()["entries"][0]["state"], "waiting")
 
+    def test_a_failing_step_after_the_push_never_sends_landed_branches_back(self):
+        self.branch("a", files={"a.txt": "a"})
+        self.queue("a")
+
+        def boom(*a):
+            raise OSError("no ssh")
+
+        self.hooks.remote_gc = boom
+        self.hooks.windows_catchup = boom
+        b = mq.run_batch(self.ctx)
+        self.assertEqual(b["state"], "landed")
+        self.assertEqual(self.ctx.queue.load()["entries"], [])
+        self.assertEqual(len(b["warnings"]), 3)
+
     def test_a_running_batch_blocks_a_second(self):
         self.branch("a", files={"a.txt": "a"})
         self.queue("a")
