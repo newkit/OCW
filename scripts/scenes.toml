@@ -11606,3 +11606,26 @@ kit = "stripes"
 """
 at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "3=ride.turn +", "3=sim.power 0", "4=ride.junction"]
 shot = 14
+
+# Changeable until the last moment (spec 2.2.1, v-next): standing 16 m
+# before the Äulestrasse / Postgass junction, Delete (left) is pressed.
+[[scene]]
+name = "freeride-junction-late-change"
+description = "Free ride junction in Vaduz, the rider standing 16 m before it, then exit left (Delete) pressed: since the late lock (spec 2.2.1) the choice is still open and turns to Postgass; before it was locked at 20 m"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2424.6,2284.8", "--bots", "0", "--power", "0"]
+riders = """
+active = "Cleo Sprint"
+
+[[rider]]
+name = "Cleo Sprint"
+weight_kg = 72.0
+ftp_w = 280
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#1E88E5"
+helmet_color = "#FAFAFA"
+kit = "band"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-02 16:00", "2=ride.junction", "3=ride.turn left", "3.5=ride.junction"]
+shot = 10
