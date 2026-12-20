@@ -10,6 +10,7 @@
 //   {op: "connect", id, url, hashes: [Uint8Array(32)…], datagrams, rtt, refuse}
 //   {op: "send", id, s: [Uint8Array…] (the stream), d: [Uint8Array…] (datagrams)}
 //   {op: "close", id, code, reason}
+//   {op: "tick", ms}                      post a tick every `ms` (once)
 // To the page (each with `seq`, 1, 2, … over the worker's life):
 //   {k: "hello", wt}                      started; wt: WebTransport here
 //   {id, k: "unsupported"}                no WebTransport in this worker:
@@ -22,6 +23,10 @@
 //   {id, k: "failed", stage, error}       stage: "new", "ready", "stream"
 //   {id, k: "closed", reason, error}      the connection ended
 //   {id, k: "rtt", ms}                    getStats().smoothedRtt, 1 Hz
+//   {k: "tick"}                           the heartbeat timer (spec 6.2
+//                                         *Silent riders*): a worker's
+//                                         timers keep their rate in a
+//                                         background tab, the page's do not
 "use strict";
 
 const conns = new Map();
@@ -166,12 +171,19 @@ function close(m) {
   }
 }
 
+let ticker = null;
+function tick(m) {
+  if (ticker !== null) return;
+  ticker = setInterval(() => post({ k: "tick" }), Math.max(100, m.ms || 1000));
+}
+
 self.onmessage = (e) => {
   const m = e.data;
   if (!m) return;
   if (m.op === "connect") connect(m);
   else if (m.op === "send") send(m);
   else if (m.op === "close") close(m);
+  else if (m.op === "tick") tick(m);
 };
 
 post({ k: "hello", wt: typeof WebTransport === "function" });
