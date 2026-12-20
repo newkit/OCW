@@ -3575,6 +3575,7 @@ mod tests {
                 abutment_foot_y: [3.0, 3.0],
                 piers: vec![],
                 arches: vec![],
+                rails: None,
             }],
         )]));
         let t = build_tile_meshes(&p, key).unwrap();

@@ -316,7 +316,8 @@ fn the_index_keeps_numbers_and_a_tile_gets_every_segment_that_reaches_it() {
         let want: Vec<[[f64; 2]; 2]> = g
             .edges
             .iter()
-            .flat_map(|e| edge_segs(e, pkg.look.tunnels.as_ref()))
+            .enumerate()
+            .flat_map(|(i, e)| edge_segs(e, i as u32, pkg.look.tunnels.as_ref()))
             .filter(|s| {
                 let (lo, hi) = seg_box(s);
                 let (a, b) = reach_tiles(lo, hi, f64::from(pkg.tile_size_m));

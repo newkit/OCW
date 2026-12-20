@@ -3931,7 +3931,7 @@ fn package(args: PackageArgs) {
             ocw_worldgen::bridges::make_bridges(&mut pkg, &spans, &tags)
         });
         area_report.push(format!(
-            "bridges (BRDG): {} tagged, {} in outlines, {} over water and {} over gaps detected; {} beam, {} arch, {} truss, {} suspension, {} covered; {} piers, {} arches, {:.1} km",
+            "bridges (BRDG): {} tagged, {} in outlines, {} over water and {} over gaps detected; {} beam, {} arch, {} truss, {} suspension, {} covered; {} piers, {} arches, {:.1} km; {}",
             bs.by_source[0],
             bs.by_source[1],
             bs.by_source[2],
@@ -3943,7 +3943,8 @@ fn package(args: PackageArgs) {
             bs.by_structure[4],
             bs.piers,
             bs.arches,
-            bs.length_m / 1000.0
+            bs.length_m / 1000.0,
+            bs.clip.summary()
         ));
     }
     if !no_areas {

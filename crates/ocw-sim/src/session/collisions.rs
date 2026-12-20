@@ -1953,6 +1953,7 @@ mod world_tests {
             abutment_foot_y: [y - 8.0; 2],
             piers: Vec::new(),
             arches: Vec::new(),
+            rails: None,
         };
         let tunnel = |y: f64| RoadGraph {
             vertices: vec![[600.0, 0.0], [800.0, 0.0]],
