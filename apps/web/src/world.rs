@@ -1439,7 +1439,11 @@ pub fn stream_world(world: &mut World) {
 fn ecs_line(world: &World) -> String {
     let n = |len: Option<usize>| len.map_or("-".to_string(), |l| l.to_string());
     format!(
-        "world ecs: {} entities, {} archetypes, {} meshes, {} materials, {} images",
+        "world ecs: {} entities ({} slots), {} archetypes, {} meshes, {} materials, {} images",
+        // Spawned ones: `len()` is the entity table's slots, which grow
+        // to the vector's capacity (4346 → 8692 at once in the iPhone's
+        // log of 2026-12-19 – no entity was kept twice).
+        world.entities().count_spawned(),
         world.entities().len(),
         world.archetypes().len(),
         n(world.get_resource::<Assets<Mesh>>().map(|a| a.len())),
