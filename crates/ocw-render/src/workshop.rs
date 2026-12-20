@@ -1009,6 +1009,23 @@ fn open_close(
             ..default()
         }));
     }
+    // The oak floor (4O *The oak floor*) in place of the concrete slab:
+    // a phone (WebGL 2, Low) takes only the colour map, from 512².
+    let small = on_gl
+        || quality
+            .as_deref()
+            .is_some_and(|q| q.0.level == crate::quality::QualityLevel::Low);
+    crate::workshop_floor::spawn(
+        &mut commands,
+        root,
+        &layout,
+        small,
+        on_gl,
+        &mut meshes,
+        &mut materials,
+        &mut images,
+        layer(),
+    );
     let mut nodes: Vec<Entity> = Vec::new();
     for n in &room.nodes {
         let parent = n.parent.map_or(root, |p| nodes[p]);
@@ -1024,7 +1041,11 @@ fn open_close(
                 layer(),
             ))
             .id();
-        for p in &n.primitives {
+        for p in n
+            .primitives
+            .iter()
+            .filter(|p| !crate::workshop_floor::replaced(&n.name, &room.materials[p.material].name))
+        {
             commands.spawn((
                 Mesh3d(meshes.add(mesh_of(p))),
                 MeshMaterial3d(mats[p.material].clone()),

@@ -65,6 +65,7 @@ paths = [
 ocw-assets = [
     "artwork/3dmodels/**",
     "artwork/logos/**",
+    "artwork/textures/**",
     "assets/materials.toml",
     "assets/parts.toml",
     "assets/parts-sources.toml",
@@ -74,6 +75,7 @@ ocw-sim = ["assets/parts.toml"]
 ocw-world = ["assets/area-levels.toml"]
 ocw-render = [
     "artwork/3dmodels/**",
+    "artwork/textures/**",
     "assets/building-styles.toml",
     "assets/road-styles.toml",
     "assets/materials.toml",

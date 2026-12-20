@@ -59,6 +59,7 @@ pub mod mesh;
 pub mod model;
 pub mod mouth;
 pub mod neck;
+pub mod oak_floor;
 pub mod parts;
 pub mod pose;
 pub mod posters;

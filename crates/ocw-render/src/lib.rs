@@ -117,6 +117,7 @@ mod wheel_contact;
 pub mod workout;
 pub mod workshop;
 pub mod workshop_decor;
+pub mod workshop_floor;
 pub mod workshop_strip;
 pub mod world;
 
