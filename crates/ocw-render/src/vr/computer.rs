@@ -706,7 +706,8 @@ fn mount(
 /// The controls, shown on the screen for [`HINT_S`] when the headset
 /// starts showing the ride (Q10, 2026-11-17; the desktop's OpenXR map –
 /// a backend with another map sets [`super::VrSession::controls_hint`]).
-pub const CONTROLS_HINT: &str = "Right stick: ride · Left stick: menu · ☰ menu · hold R: log";
+pub const CONTROLS_HINT: &str =
+    "Right stick: ride · Left stick: menu · ☰ menu · trigger: select · hold R: log";
 /// How long the hint stays (s).
 pub const HINT_S: f32 = 5.0;
 

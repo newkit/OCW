@@ -893,6 +893,234 @@ pub fn vr_menu_button(app: &mut App) -> Vec<String> {
     out
 }
 
+/// The laser pointer's panel in a walk's app: 1.1 m ahead of an eye point
+/// at (0, 1.5, 0), facing it (no layout in the walk's apps: the rows are
+/// put on the panel's picture by [`laser_boxes`]).
+fn laser_panel() -> ocw_xr::Pose {
+    ocw_xr::pointer::menu_panel_pose(Vec3::new(0.0, 1.5, 0.0), 0.0)
+}
+
+/// Each shown item a row 44 px high down the panel's right half, the value
+/// rows with their ‹ › arrows at the right end.
+fn laser_boxes(app: &mut App) {
+    let items = app.world().resource::<MenuView>().items.clone();
+    let pitch = row_pitch(items.len());
+    let row = |k: usize| [560.0, 20.0 + pitch * k as f32, 680.0, pitch - 4.0];
+    let mut boxes = ocw_render::menu::MenuPanelBoxes {
+        rows: (0..items.len()).map(|k| Some(row(k))).collect(),
+        arrows: Vec::new(),
+    };
+    for (k, label) in items.iter().enumerate() {
+        if ocw_render::menu::split_value(label).is_some() {
+            let r = row(k);
+            boxes.arrows.push((k, -1, [1060.0, r[1], 40.0, r[3]]));
+            boxes.arrows.push((k, 1, [1180.0, r[1], 40.0, r[3]]));
+        }
+    }
+    app.insert_resource(boxes);
+}
+
+/// The rows' pitch on the panel's picture for `n` items (px).
+fn row_pitch(n: usize) -> f32 {
+    (690.0 / n.max(1) as f32).min(48.0)
+}
+
+/// Item `k`'s row centre's height on the panel's picture (px).
+fn row_y(app: &App, k: usize) -> f32 {
+    let pitch = row_pitch(app.world().resource::<MenuView>().items.len());
+    20.0 + pitch * k as f32 + (pitch - 4.0) / 2.0
+}
+
+/// One frame of the right hand aiming at the panel's picture point `at`
+/// (px) with its trigger at `trigger` (and `f` for the rest), then the
+/// frame the menu reads it in.
+fn laser(app: &mut App, at: [f32; 2], trigger: f32, f: impl Fn(&mut ControllerState)) {
+    use ocw_render::vr::pointer::VrPanel;
+    use ocw_xr::pointer::Ray;
+    laser_boxes(app);
+    let p = VrPanel::menu();
+    let to = laser_panel().transform_point(Vec3::new(
+        (at[0] / p.px.x - 0.5) * p.size_m.x,
+        (0.5 - at[1] / p.px.y) * p.size_m.y,
+        0.0,
+    ));
+    let mut s = ControllerState::at_rest(true);
+    s.set(Input::RightTrigger, InputValue::Value(trigger));
+    f(&mut s);
+    {
+        let mut vr = app.world_mut().resource_mut::<VrSession>();
+        vr.controllers = Some(s);
+        vr.aim = [None, Some(Ray::towards(Vec3::new(0.2, 1.0, -0.3), to))];
+    }
+    app.update();
+    app.update();
+}
+
+/// A pull of the trigger on item `k`'s row (aimed, pulled, let go).
+fn laser_click(app: &mut App, k: usize) {
+    let at = [700.0, row_y(app, k)];
+    laser(app, at, 0.0, |_| {});
+    laser(app, at, 1.0, |_| {});
+    laser(app, at, 0.0, |_| {});
+}
+
+/// The VR laser pointer in an app's menu (spec 14I *Sticks everywhere*,
+/// stage 2), through the app's glue: the shared pointer
+/// (`ocw_render::vr::pointer`) on a panel, the renderer's controller
+/// gamepad and the app's menu. The dot moves the focus, a pull on a row
+/// opens its page, a drag along a value row steps its value, and with the
+/// menu open the right stick neither rides nor moves the focus. Returns
+/// the problems.
+pub fn vr_laser(app: &mut App) -> Vec<String> {
+    use bevy::input::gamepad::GamepadAxis;
+    use ocw_render::vr::pointer::{VrPanel, VrPointer};
+    add_vr_controllers(app);
+    if !app.world().contains_resource::<VrPointer>() {
+        ocw_render::vr::pointer::plugin(app);
+    }
+    let pose = laser_panel();
+    let t = Transform::from_translation(pose.position).with_rotation(pose.orientation);
+    app.world_mut().spawn((
+        VrPanel::menu(),
+        t,
+        GlobalTransform::from(t),
+        Visibility::Visible,
+    ));
+    let mut out = Vec::new();
+    vr_press(app, |s| s.set(Input::Menu, InputValue::Button(true)));
+    if menu(app).page() != Some(Page::Top) {
+        return vec![format!("the menu did not open: {:?}", menu(app).page())];
+    }
+    // The dot on row 2: the focus follows.
+    laser(app, [700.0, row_y(app, 2)], 0.0, |_| {});
+    let focused = app.world().resource::<MenuView>().focused;
+    if focused != 2 {
+        out.push(format!("the dot on row 2 focused row {focused}"));
+    }
+    // The right stick in the menu: no ride, no focus move (stage 1 rode
+    // and moved the focus with it).
+    let at = [700.0, row_y(app, 2)];
+    for _ in 0..4 {
+        laser(app, at, 0.0, |s| {
+            s.set(Input::RightStick, InputValue::Stick([0.9, -0.95]))
+        });
+    }
+    let focused = app.world().resource::<MenuView>().focused;
+    if focused != 2 {
+        out.push(format!("the right stick moved the focus to {focused}"));
+    }
+    let mut pads = app
+        .world_mut()
+        .query_filtered::<&Gamepad, With<ocw_render::vr::controllers::VrPad>>();
+    let ride = pads.iter(app.world()).next().map_or(0.0, |p| {
+        p.get(GamepadAxis::LeftStickX)
+            .unwrap_or(0.0)
+            .abs()
+            .max(p.get(GamepadAxis::LeftStickY).unwrap_or(0.0).abs())
+    });
+    if ride != 0.0 {
+        out.push(format!("the right stick rode in the menu ({ride})"));
+    }
+    // A pull on each row that opens a page opens it; on the first page
+    // with a value row, a drag along it steps the value.
+    let (top_steps, _) = steps(app);
+    let mut opened = 0;
+    let mut dragged = false;
+    for (k, step) in top_steps.iter().enumerate() {
+        let Step::Open(want) = step else { continue };
+        let want = *want;
+        if menu(app).page() != Some(Page::Top) {
+            break;
+        }
+        laser_click(app, k);
+        let now = menu(app).page();
+        if now.is_some_and(|p| same_kind(p, want)) {
+            opened += 1;
+        } else {
+            out.push(format!("a pull on row {k} opened {now:?}, not {want:?}"));
+            continue;
+        }
+        if !dragged {
+            dragged = laser_drag_somewhere(app, &mut out, 1);
+        }
+        vr_press(app, |s| s.set(Input::B, InputValue::Button(true)));
+    }
+    if opened == 0 {
+        out.push("no row opened its page by the pointer".into());
+    }
+    if !dragged {
+        out.push("no page with a value row was reached by the pointer".into());
+    }
+    let clicks = app.world().resource::<VrPointer>().clicks;
+    if clicks < opened {
+        out.push(format!("{clicks} clicks for {opened} pages"));
+    }
+    out
+}
+
+/// On the page shown, or one opened from it by the pointer (`depth`
+/// levels down), a drag along the first value row: it must step the
+/// value and stay on its page. `true` when a value row was found.
+fn laser_drag_somewhere(app: &mut App, out: &mut Vec<String>, depth: usize) -> bool {
+    let now = menu(app).page();
+    let value_row = app
+        .world()
+        .resource::<MenuView>()
+        .items
+        .iter()
+        .position(|l| ocw_render::menu::split_value(l).is_some());
+    if let (Some(Page::Sub(p)), Some(k)) = (now, value_row) {
+        let before = app.world().resource::<MenuView>().items[k].clone();
+        let row = menu(app).shown_rows().get(k).copied().flatten();
+        let lines: Vec<String> = row
+            .and_then(|i| sub_rows(app.world(), p).get(i).cloned())
+            .map(|r| r.left.into_iter().chain(r.right).collect())
+            .unwrap_or_default();
+        let y = row_y(app, k);
+        let step = ocw_xr::pointer::DRAG_STEP_PX;
+        laser(app, [700.0, y], 0.0, |_| {});
+        laser(app, [700.0, y], 1.0, |_| {});
+        laser(app, [700.0 + 1.5 * step, y], 1.0, |_| {});
+        laser(app, [700.0 - 1.5 * step, y], 1.0, |_| {});
+        laser(app, [700.0 - 1.5 * step, y], 0.0, |_| {});
+        let after = app.world().resource::<MenuView>().items.get(k).cloned();
+        let log = app.world().resource::<ConsoleState>().log().join("\n");
+        let ran = lines.iter().any(|l| log.contains(l.as_str()));
+        if after.as_ref() == Some(&before) && !ran {
+            out.push(format!(
+                "a drag along {before:?} on {p:?} changed nothing (lines {lines:?})"
+            ));
+        }
+        if menu(app).page() != now {
+            out.push(format!("the drag left {now:?} for {:?}", menu(app).page()));
+        }
+        return true;
+    }
+    if depth == 0 {
+        return false;
+    }
+    let (here, _) = steps(app);
+    for (k, step) in here.iter().enumerate().take(12) {
+        let Step::Open(want) = step else { continue };
+        let want = *want;
+        if menu(app).page() != now {
+            break;
+        }
+        laser_click(app, k);
+        let opened = menu(app).page();
+        if opened.is_some_and(|p| same_kind(p, want)) {
+            let found = laser_drag_somewhere(app, out, depth - 1);
+            vr_press(app, |s| s.set(Input::B, InputValue::Button(true)));
+            if found {
+                return true;
+            }
+        } else if opened != now {
+            vr_press(app, |s| s.set(Input::B, InputValue::Button(true)));
+        }
+    }
+    false
+}
+
 /// The deepest page stack a walk follows (the deepest page is six down).
 const MAX_DEPTH: usize = 12;
 

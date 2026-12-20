@@ -222,7 +222,7 @@ pub(crate) fn register_console(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("vr")
-            .about("VR (spec §14 Phase 11): status, recentre (key C, both grips), mirror [eye|both|chase] (what the monitor shows), reconnect, computer size PERCENT | tilt DEG (the bike computer), look-down DEG (screenshots), pads on|off (--vr-sim: controllers at rest, for the VR pages' controls)")
+            .about("VR (spec §14 Phase 11): status, recentre (key C, both grips), mirror [eye|both|chase] (what the monitor shows), reconnect, computer size PERCENT | tilt DEG (the bike computer), look-down DEG (screenshots), pads on|off (--vr-sim: controllers at rest, for the VR pages' controls), aim U V|off (--vr-sim: the laser pointer of a simulated right hand at the menu panel's U V, 0–1 from the top left), trigger VALUE (--vr-sim: the right trigger, 0–1)")
             .arg(
                 Arg::new("action")
                     .value_parser([
@@ -233,6 +233,8 @@ pub(crate) fn register_console(app: &mut App) {
                         "computer",
                         "look-down",
                         "pads",
+                        "aim",
+                        "trigger",
                     ])
                     .default_value("status"),
             )
@@ -246,10 +248,66 @@ pub(crate) fn register_console(app: &mut App) {
                 // Shared with the browser's `vr computer` (WebXR).
                 "computer" => ocw_render::vr::computer::command(world, value, amount),
                 "look-down" => look_down_command(world, value),
+                "aim" | "trigger" => pointer_command(world, action, value, amount),
                 _ => vr_command(world, action, value),
             }
         },
     ));
+}
+
+/// `vr aim U V | off`, `vr trigger VALUE` (`--vr-sim`): the laser pointer
+/// of a simulated right hand (spec 14I stage 2) – aimed at a point of the
+/// menu's panel, its trigger pulled – for screenshots and tests.
+fn pointer_command(
+    world: &mut World,
+    action: &str,
+    value: Option<&str>,
+    amount: Option<&str>,
+) -> Result<String, String> {
+    let sim = world
+        .get_resource::<VrConfig>()
+        .is_some_and(|c| c.mode == ocw_render::vr::VrMode::Sim);
+    if !sim {
+        return Err("only with --vr-sim (a headset has its own hands)".into());
+    }
+    use ocw_xr::controllers::{ControllerState, Input, InputValue};
+    world.init_resource::<ocw_render::vr::pointer::VrPointer>();
+    let mut c = world
+        .resource::<VrSession>()
+        .controllers
+        .unwrap_or_else(|| ControllerState::at_rest(true));
+    let said = if action == "aim" {
+        let uv = match (value, amount) {
+            (Some("off"), _) => None,
+            (Some(u), Some(v)) => {
+                let f = |x: &str| {
+                    x.parse::<f32>()
+                        .ok()
+                        .filter(|x| (0.0..=1.0).contains(x))
+                        .ok_or("U and V: 0 to 1 (from the panel's top left)")
+                };
+                Some([f(u)?, f(v)?])
+            }
+            _ => return Err("vr aim U V (0 to 1) or vr aim off".into()),
+        };
+        world
+            .resource_mut::<ocw_render::vr::pointer::VrPointer>()
+            .sim_uv = uv;
+        match uv {
+            Some([u, v]) => format!("the right hand aims at the menu panel's ({u:.2}, {v:.2})"),
+            None => "the simulated hand rests".into(),
+        }
+    } else {
+        let v: f32 = value
+            .unwrap_or("1")
+            .parse()
+            .map_err(|_| "the trigger: 0 to 1")?;
+        let v = v.clamp(0.0, 1.0);
+        c.set(Input::RightTrigger, InputValue::Value(v));
+        format!("right trigger {v:.2}")
+    };
+    world.resource_mut::<VrSession>().controllers = Some(c);
+    Ok(said)
 }
 
 /// `vr look-down DEG`: the view turned down (screenshots of the bike
@@ -298,9 +356,14 @@ fn vr_command(world: &mut World, action: &str, value: Option<&str>) -> Result<St
             let pads = world
                 .get_resource::<VrSession>()
                 .and_then(|s| s.controllers);
+            let pointer = world
+                .get_resource::<ocw_render::vr::pointer::VrPointer>()
+                .map(|p| format!("\n  laser pointer: {}", p.line()))
+                .unwrap_or_default();
             Ok(world
                 .resource::<VrState>()
-                .status(&cfg, mirror, pads.as_ref()))
+                .status(&cfg, mirror, pads.as_ref())
+                + &pointer)
         }
         // --vr-sim: controllers at rest (no headset writes them), so the
         // VR pages show their controller hints (screenshots, spec 14I).
@@ -590,6 +653,30 @@ mod tests {
         assert!(c.is_some_and(|c| c.active));
         run(&mut app, "vr pads off");
         assert!(app.world().resource::<VrSession>().controllers.is_none());
+        // 14I stage 2: the simulated hand's laser pointer and trigger.
+        let s = run(&mut app, "vr aim 0.7 0.3");
+        assert!(s.contains("(0.70, 0.30)"), "{s}");
+        assert_eq!(
+            app.world()
+                .resource::<ocw_render::vr::pointer::VrPointer>()
+                .sim_uv,
+            Some([0.7, 0.3])
+        );
+        assert!(app.world().resource::<VrSession>().controllers.is_some());
+        let s = run(&mut app, "vr trigger 0.8");
+        assert!(s.contains("0.80"), "{s}");
+        let c = app.world().resource::<VrSession>().controllers.unwrap();
+        assert!((c.value(ocw_xr::controllers::Input::RightTrigger) - 0.8).abs() < 1e-6);
+        let s = run(&mut app, "vr aim 2 0");
+        assert!(s.contains("0 to 1"), "{s}");
+        run(&mut app, "vr aim off");
+        assert_eq!(
+            app.world()
+                .resource::<ocw_render::vr::pointer::VrPointer>()
+                .sim_uv,
+            None
+        );
+        assert!(run(&mut app, "vr status").contains("laser pointer:"));
     }
 
     /// A warning and a `prof` line the app logs are on the headset's
