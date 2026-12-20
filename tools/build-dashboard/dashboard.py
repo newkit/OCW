@@ -47,6 +47,7 @@ import coordinator
 import deploy_servers
 import fix_tests
 import smoothness
+import build_times
 import checks
 import world_quality
 import janitor
@@ -60,7 +61,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.27.0"
+VERSION = "1.28.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1554,6 +1555,9 @@ class Dashboard:
         # The frame-rate results and the gate of 11.4.2 Q3 (S10).
         if getattr(self, "smoothness", None) is not None:
             status["smoothness"] = self.smoothness.status()
+        # The 7-day build-time trend and the top growers (11.2 *Every run records its profile*).
+        if getattr(self, "build_times", None) is not None:
+            status["build_times"] = self.build_times.status()
         # The merge check's full runs and the skip-bug alarm (11.2 *Only what changed*).
         if getattr(self, "checks", None) is not None:
             status["checks"] = self.checks.status()
@@ -1883,6 +1887,7 @@ def format_text(status: dict) -> str:
     lines += deploy_servers.text_lines(status.get("deploy_servers") or [])
     lines += fix_tests.text(status.get("fix_tests"))
     lines += smoothness.text(status.get("smoothness"))
+    lines += build_times.text(status.get("build_times"))
     lines += checks.text(status.get("checks"))
     lines += merge_queue_runner.text(status.get("merge_queue"))
     lines += world_quality.text(status.get("world_quality"))
@@ -3453,6 +3458,8 @@ def main(argv=None) -> int:
     dash.smoothness = smoothness.Smoothness(main_repo)
     # The nightly / traced full runs and the skip bugs in test-output/checks (11.2).
     dash.checks = checks.Checks(main_repo)
+    # The build times of the runs and merge checks, their trend (11.2 *Every run records its profile*).
+    dash.build_times = build_times.BuildTimes(main_repo)
     # The worlds' findings and quality levels (spec 4.8.10 W1).
     dash.world_quality = world_quality.WorldQuality(main_repo)
     # The merge queue (11.2 *Batched merges*): the dashboard starts the batches.
@@ -3517,6 +3524,7 @@ def main(argv=None) -> int:
     threading.Thread(target=dash.fix_tests.loop, args=(dash.stop,), daemon=True, name="fix-tests").start()
     threading.Thread(target=dash.smoothness.loop, args=(dash.stop,), daemon=True, name="smoothness").start()
     threading.Thread(target=dash.checks.loop, args=(dash.stop,), daemon=True, name="checks").start()
+    threading.Thread(target=dash.build_times.loop, args=(dash.stop,), daemon=True, name="build-times").start()
     threading.Thread(target=dash.merge_queue.loop, args=(dash.stop,), daemon=True, name="merge-queue").start()
     # Also with --janitor off: the thread then only measures test-output/.
     threading.Thread(target=janitor_loop, args=(dash, dash.janitor, repo / "test-output"), daemon=True,

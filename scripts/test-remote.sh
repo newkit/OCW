@@ -931,6 +931,9 @@ fi
 
 python3 scripts/test_build_profile.py >/dev/null 2>&1 && echo "ok   build_profile.py unit tests" ||
   { echo "FAIL build_profile.py unit tests (python3 scripts/test_build_profile.py)"; fail=1; }
+python3 scripts/test_build_trends.py >/dev/null 2>&1 && python3 scripts/test_cargo_timing.py >/dev/null 2>&1 &&
+  python3 tools/build-dashboard/test_build_times.py >/dev/null 2>&1 && echo "ok   build_trends.py, cargo-timing shim, Build times card unit tests" ||
+  { echo "FAIL build time profile unit tests (scripts/test_build_trends.py, test_cargo_timing.py, tools/build-dashboard/test_build_times.py)"; fail=1; }
 python3 scripts/test_web_scripts.py >/dev/null 2>&1 && echo "ok   web-serve.py, web_browser.py, test-web-readme.py unit tests" ||
   { echo "FAIL web script unit tests (python3 scripts/test_web_scripts.py)"; fail=1; }
 exit $fail

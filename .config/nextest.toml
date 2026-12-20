@@ -8,3 +8,9 @@ bridge-ports = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'test(/^bridge::tests::/) | binary(loopback) & package(ocw-bridge)'
 test-group = 'bridge-ports'
+
+# JUnit for the per-test times of every run (spec 11.2 *Every run records its
+# profile*): target/nextest/default/junit.xml; scripts/cargo-timing/cargo
+# copies it after each run, scripts/build_profile.py profile reads the copies.
+[profile.default.junit]
+path = "junit.xml"

@@ -298,6 +298,29 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
 
+class ProfileTest(unittest.TestCase):
+    """The per-step profile lines (spec 11.2 *Every run records its profile*)."""
+
+    def test_a_step_prints_a_profile_line_and_the_exit_codes_stay(self):
+        s = mc.script([("p/one", "exit 3"), ("p/two", "true")])
+        self.assertIn("build_profile.py profile", s)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
+            r = subprocess.run(["bash", "-c", s], capture_output=True, text=True, cwd=d)  # no scripts/: profiling fails quietly
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual([(x["step"], x["exit"]) for x in mc.parse_steps(r.stdout)], [("p/one", 3), ("p/two", 0)])
+        self.assertNotIn("@@profile", r.stdout)
+        r = subprocess.run(["bash", "-c", s], capture_output=True, text=True, cwd=ROOT_DIR)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(sorted(mc.parse_profiles(r.stdout)), ["p/one", "p/two"])
+
+    def test_parse_profiles_and_texts(self):
+        text = ('output a\n@@step p/one 0 5\n@@profile p/one {"timings":null,"tests":{"count":2}}\nout b\n'
+                '@@step p/two 1 7\n@@profile p/two {broken\n')
+        self.assertEqual(mc.parse_profiles(text), {"p/one": {"timings": None, "tests": {"count": 2}}})
+        # the profile lines never become part of a step's output (the skip-bug scan reads it)
+        self.assertEqual(mc.step_texts(text), {"p/one": "output a", "p/two": "out b"})
+
+
 class LabelTest(unittest.TestCase):
     def test_task_label_and_waiting_marker(self):
         self.assertEqual(mc.task_label(["tests-a", "tests-b"], "merge check merge/x"), "merge check merge/x: tests-a + tests-b")
