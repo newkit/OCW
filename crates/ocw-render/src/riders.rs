@@ -757,21 +757,36 @@ impl Default for RiderBudget {
 
 impl RiderBudget {
     /// Phones (the browser's `memory` modes but `normal`, the memory
-    /// guard): the 6 nearest in full, the 3 nearest with signs, 2 built a
-    /// frame, none beyond 1.5 km.
+    /// guard): the 4 nearest in full (within 80 m), the 2 nearest with
+    /// signs, one built a frame (a room's riders joining in a burst – a
+    /// rejoin after the page was in the background – come over as many
+    /// frames), none beyond 1.5 km. A full avatar costs about 1 MB of
+    /// heap and GPU memory, a cheap one about 0.1 MB (10G *Other riders'
+    /// memory*, v10.89: the iPhone 15 killed in a room of 43 riders).
     pub const LOW: Self = Self {
-        full: Some(6),
+        full: Some(4),
         full_m: 80.0,
-        signs: Some(3),
-        per_frame: 2,
+        signs: Some(2),
+        per_frame: 1,
         drop_m: Some(1500.0),
+    };
+
+    /// The `minimal` memory mode (and the memory guard's later steps):
+    /// the 2 nearest in full, one with signs, one built a frame, none
+    /// beyond 800 m.
+    pub const MINIMAL: Self = Self {
+        full: Some(2),
+        full_m: 80.0,
+        signs: Some(1),
+        per_frame: 1,
+        drop_m: Some(800.0),
     };
 }
 
 /// Ranks a rider keeps its tier beyond the budget's edge, and the share of
 /// the distances it keeps it beyond them (no rebuilds back and forth at
 /// the edge).
-const RANK_MARGIN: usize = 3;
+const RANK_MARGIN: usize = 2;
 const RANGE_MARGIN: f32 = 1.25;
 
 /// The tier rider at `rank` (0: the nearest other) at `distance` m gets
@@ -1189,11 +1204,22 @@ type NodeParts = Vec<Vec<Part>>;
 /// rest pose and body regions), the far LOD with positions and normals
 /// only.
 fn node_parts(model: &Model, i: usize, rider: bool, meshes: &mut Assets<Mesh>) -> Vec<Part> {
+    node_parts_of(model, i, &model.nodes[i].primitives, rider, meshes)
+}
+
+/// [`node_parts`] with node `i`'s primitives `prims` (a figure's moved
+/// torso and pelvis meshes on the rider model's node, 4S F2).
+fn node_parts_of(
+    model: &Model,
+    i: usize,
+    prims: &[ocw_assets::model::Primitive],
+    rider: bool,
+    meshes: &mut Assets<Mesh>,
+) -> Vec<Part> {
     let far = model.node(bike_nodes::LOD1);
     let is_far = far.is_some_and(|f| model.is_below(i, f));
     let (rest, region) = gear::rest_frame(model, i, rider);
-    model.nodes[i]
-        .primitives
+    prims
         .iter()
         .map(|p| {
             let m = if is_far {
@@ -1474,14 +1500,39 @@ impl Library {
         meshes: &mut Assets<Mesh>,
     ) -> NodeParts {
         let figure = look.map(ocw_assets::figure::Figure::of).unwrap_or_default();
-        let model = ocw_assets::shipped::rider_model_for(figure);
-        let mut list = self.parts(ModelKey::Rider(figure), model, true, &wanted, meshes);
+        let rider = ocw_assets::shipped::rider_model();
+        // Every figure shares the rider model's nodes it does not change
+        // (hair, face, helmets, limbs: uploaded once for all figures);
+        // only its torso and pelvis meshes are its own – no whole rider
+        // model per figure on the heap or the GPU (10G *Other riders'
+        // memory*, the iPhone in a room of 40 riders).
+        let changed = ocw_assets::shipped::figure_nodes(figure);
+        let own = |i: usize| changed.iter().any(|(n, _)| *n == i);
+        let mut list = self.parts(
+            ModelKey::Rider(ocw_assets::figure::Figure::default()),
+            rider,
+            true,
+            |i| wanted(i) && !own(i),
+            meshes,
+        );
+        if !changed.is_empty() {
+            let shaped = self
+                .uploaded
+                .entry(ModelKey::Rider(figure))
+                .or_insert_with(|| vec![None; rider.nodes.len()]);
+            for (i, prims) in changed {
+                if wanted(*i) {
+                    list[*i] = shaped[*i]
+                        .get_or_insert_with(|| node_parts_of(rider, *i, prims, true, meshes))
+                        .clone();
+                }
+            }
+        }
         let c = look.map(|l| l.character.validated()).unwrap_or_default();
         let (w, shape) = face_weight(c.face, c.face_slider);
         if w == 0.0 {
             return list;
         }
-        let rider = ocw_assets::shipped::rider_model();
         let baked = self
             .uploaded
             .entry(ModelKey::Face(c.face, c.face_slider))
@@ -3183,6 +3234,67 @@ mod tests {
         assert_eq!(after.entities, one.entities, "no entity left behind");
     }
 
+    /// Riders of every figure share the rider model's meshes: a figure
+    /// uploads only its own torso and pelvis meshes (4S F2), not the
+    /// rider model's every shown node again, and the heap keeps no whole
+    /// rider model per figure (`shipped::figure_nodes`; the iPhone in a
+    /// room of 43 riders, 10G *Other riders' memory*, v10.89). And a
+    /// burst of 40 joining on a phone is built one a frame, at most the
+    /// low budget's full avatars.
+    #[test]
+    fn riders_of_every_figure_share_the_rider_models_meshes() {
+        use ocw_assets::figure::Figure;
+        let figures: Vec<Figure> = Figure::all().collect();
+        let field = |varied: bool| {
+            let mut view = RideView::new(Route::test_loop());
+            view.riders.push(rider(1, ProfileId::Road, true));
+            for (k, f) in figures.iter().enumerate() {
+                let mut r = bot(2 + k as u32);
+                if varied && let Some(l) = r.look.as_mut() {
+                    l.character.base = f.base;
+                    l.design.cut = if f.women_cut {
+                        ocw_core::KitCut::Women
+                    } else {
+                        ocw_core::KitCut::Standard
+                    };
+                }
+                view.riders.push(r);
+            }
+            view
+        };
+        let mut plain = app(field(false));
+        settle(&mut plain, 40);
+        let plain = held(&mut plain);
+        let mut varied = app(field(true));
+        settle(&mut varied, 40);
+        let varied = held(&mut varied);
+        eprintln!("12 riders of one figure {plain:?}, of all 12 figures {varied:?}");
+        assert!(
+            varied.mesh_kb < plain.mesh_kb * 2,
+            "every figure uploads the whole rider again: {varied:?} vs {plain:?}"
+        );
+        // A burst: 40 join at once on a phone.
+        let mut phone = app(crowd(0));
+        phone.insert_resource(RiderBudget::LOW);
+        settle(&mut phone, 5);
+        phone.world_mut().insert_resource(crowd(40));
+        phone.update();
+        let built = phone.world().resource::<RiderEntities>().0.len();
+        assert!(
+            built <= 1 + RiderBudget::LOW.per_frame,
+            "{built} built in one frame"
+        );
+        settle(&mut phone, 120);
+        let (full, cheap, _) = tiers(&mut phone);
+        assert_eq!(
+            (full, cheap),
+            (
+                RiderBudget::LOW.full.unwrap(),
+                40 - RiderBudget::LOW.full.unwrap()
+            )
+        );
+    }
+
     /// On a phone ([`RiderBudget::LOW`]) only the nearest are full, fewer
     /// of them with the signs; the rest share the bike's far model. A
     /// rider coming near is rebuilt in full, one going away cheap.
@@ -3277,17 +3389,18 @@ mod tests {
             rider_tier(&b, 0, Some(5.0), None, false),
             Some(AvatarTier::Full { signs: true })
         );
+        let n = b.full.unwrap();
         assert_eq!(
-            rider_tier(&b, 6, Some(5.0), None, false),
+            rider_tier(&b, n, Some(5.0), None, false),
             Some(AvatarTier::Cheap)
         );
         assert_eq!(
-            rider_tier(&b, 6, Some(5.0), full, false),
+            rider_tier(&b, n, Some(5.0), full, false),
             full,
             "kept within the margin"
         );
         assert_eq!(
-            rider_tier(&b, 6 + RANK_MARGIN, Some(5.0), full, false),
+            rider_tier(&b, n + RANK_MARGIN, Some(5.0), full, false),
             Some(AvatarTier::Cheap)
         );
         assert_eq!(

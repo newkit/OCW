@@ -338,7 +338,10 @@ fn spawn_person(
 ) -> Person {
     let (look, kit) = look_of(seed);
     // The figure's meshes (4S F2; the shipped model's nodes).
-    let model: &Model = ocw_assets::shipped::rider_model_of(&look);
+    // The rider model with the figure's own torso and pelvis meshes
+    // (`rider_primitives`: no whole model per figure, 10G).
+    let figure = ocw_assets::figure::Figure::of(&look);
+    let model: &Model = ocw_assets::shipped::rider_model();
     let c = look.character.validated();
     let colours = crate::riders::avatar_colours(ocw_core::RiderId(0), false, Some(&look));
     let hands = ocw_assets::rider::hand::others(ocw_assets::rider::hand::HandShape::Relaxed);
@@ -383,7 +386,7 @@ fn spawn_person(
         let (girth, shift) = ocw_assets::rider::girth_transform(model, i, &c);
         // The face at its place of the female-to-male slider (4S F3).
         let w = c.face_female();
-        for p in &node.primitives {
+        for p in ocw_assets::shipped::rider_primitives(figure, i) {
             let baked;
             let p = if w > 0.0 && !p.targets.is_empty() {
                 baked = p.morphed(&[w]);
