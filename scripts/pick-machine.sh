@@ -5,7 +5,7 @@
 # running and queued ones (the build dashboard's /api/status queue: used +
 # waiting), ties broken by the order given. Falls back to the first candidate
 # when the dashboard cannot be reached.
-#   scripts/pick-machine.sh            -> marge or leela
+#   scripts/pick-machine.sh            -> marge, leela or ocw-ibg-build
 #   scripts/pick-machine.sh -v         -> also the jobs of each candidate (stderr)
 #   scripts/pick-machine.sh leela marge
 #   scripts/pick-machine.sh --long     -> for a long job (perf, video, bisect,
@@ -13,17 +13,44 @@
 #                                         check runs, if there is one (spec
 #                                         11.2 *Faster merges*; remote.sh holds
 #                                         a long job back there anyway)
+#   scripts/pick-machine.sh --heavy    -> for CPU-heavy work (world builds, the
+#                                         nightly check, traced runs, large
+#                                         regions; --long counts as heavy): on
+#                                         equal jobs a machine with `heavy =
+#                                         true` in machines.toml wins (the big
+#                                         32-core builder, ocw-ibg-build)
+#   scripts/pick-machine.sh --no-slow-link -> leave out machines with `slow_link
+#                                         = true` (ocw-ibg-build: ~20 MB/s up
+#                                         to deb): for runs whose pictures,
+#                                         videos or large test-output/ must
+#                                         come back to deb in bulk
+# `slow_link` and `heavy` are read from machines.toml (remote.sh MACHINE
+# field KEY), never from the machine's name.
 # A running merge check counts as a job (it holds the machine's merge slot).
 # OCW_DASHBOARD_URL overrides the dashboard (default http://127.0.0.1:8765).
-verbose=0; long=0
+verbose=0; long=0; heavy=0; noslow=0
 while :; do
   case "${1:-}" in
     -v) verbose=1; shift ;;
-    --long) long=1; shift ;;
+    --long) long=1; heavy=1; shift ;;
+    --heavy) heavy=1; shift ;;
+    --no-slow-link) noslow=1; shift ;;
     *) break ;;
   esac
 done
-[ $# -eq 0 ] && set -- marge leela
+[ $# -eq 0 ] && set -- marge leela ocw-ibg-build
+here=$(cd "$(dirname "$0")" && pwd)
+cands=""; heavyset=""
+for n in "$@"; do
+  if [ $noslow = 1 ] && [ "$("$here/remote.sh" "$n" field slow_link 2>/dev/null)" = true ]; then
+    [ $verbose = 1 ] && echo "$n: left out (slow link)" >&2
+    continue
+  fi
+  cands="$cands $n"
+  [ "$("$here/remote.sh" "$n" field heavy 2>/dev/null)" = true ] && heavyset="$heavyset $n"
+done
+[ -z "$cands" ] && { echo "pick-machine: every candidate has a slow link" >&2; exit 1; }
+set -- $cands
 url=${OCW_DASHBOARD_URL:-http://127.0.0.1:8765}
 status=$(curl -s --max-time 5 "$url/api/status" 2>/dev/null)
 if [ -z "$status" ]; then
@@ -31,9 +58,10 @@ if [ -z "$status" ]; then
   echo "$1"
   exit 0
 fi
-printf '%s' "$status" | python3 -c '
-import json, sys
-verbose, long, names = sys.argv[1] == "1", sys.argv[2] == "1", sys.argv[3:]
+printf '%s' "$status" | OCW_PICK_HEAVY="$heavyset" python3 -c '
+import json, os, sys
+verbose, long, heavy, names = sys.argv[1] == "1", sys.argv[2] == "1", sys.argv[3] == "1", sys.argv[4:]
+big = set(os.environ.get("OCW_PICK_HEAVY", "").split())
 d = json.load(sys.stdin)
 by = {m["name"]: m for m in d.get("machines", [])}
 best = None
@@ -49,8 +77,9 @@ for i, n in enumerate(names):
     if verbose:
         print("%s: %s running, %s queued, %s slots%s" % (n, q.get("used", 0), q.get("waiting", 0), q.get("total", m.get("slots")),
               ", merge check running" if merge else ""), file=sys.stderr)
-    key = (1 if long and merge else 0, jobs)  # a long job avoids a merge check first
+    # a long job avoids a merge check first; equal jobs: heavy work goes to a heavy machine
+    key = (1 if long and merge else 0, jobs, 0 if heavy and n in big else 1)
     if best is None or key < best[0]:
         best = (key, n)
 print(best[1] if best else names[0])
-' "$verbose" "$long" "$@"
+' "$verbose" "$long" "$heavy" "$@"

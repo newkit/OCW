@@ -17,7 +17,9 @@ Machines: the Mac takes lint and wasm when it is online, enabled and its
 build slot is free (CLAUDE.md: platform-independent checks on the Mac).
 The Linux machines are not chosen at the start (decision 2026-12-18): a
 merge check (--merge) waits for a free merge slot and takes the Linux
-machine (marge or leela, enabled and online; leela's battery guard applies)
+machine (marge, leela or ocw-ibg-build, enabled and online; leela's battery guard
+applies; ocw-ibg-build has a slow link to deb, but only the tree delta goes
+there and a small summary comes back)
 whose slot frees first for BOTH test halves; lint and wasm, when the Mac is
 not free, take the next free merge slot of another machine (a single Linux
 machine runs them after the tests). The check polls the dashboard's queue
@@ -57,8 +59,8 @@ Before running, the script looks there:
 Exit 0 only if every part passed (or the tree was already checked).
 
 --nightly (stage 2, P2 (c); scripts/check-nightly.sh runs it at origin/main):
-the full check without skipping, on the least busy of marge and leela (both
-test halves there) plus the Mac's parts (lint, wasm) when it is online, in
+the full check without skipping, on the least busy of marge, leela and
+ocw-ibg-build (on equal load the `heavy = true` machine; both test halves there) plus the Mac's parts (lint, wasm) when it is online, in
 the warm checkouts REPO-nightly; passes are recorded as usual. The skip-bug
 alarm (every run): a unit that fails while a pass of the same fingerprint,
 kind and platform is recorded – a skipping run would have reused that pass –
@@ -116,9 +118,13 @@ EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 # in it).
 DOC_PATHS = re.compile(r"^(?:[^/]+\.md|docs/.+)$")
 
-LINUX = ("marge", "leela")
+# The Linux build machines, in the fixed order that breaks ties (ocw-ibg-build, the
+# big 32-core builder with a slow link to deb, comes last: a merge check only
+# ever sends it the tree delta and gets a small summary back; its warm
+# OCW-merge checkout starts cold once, so it is the third choice).
+LINUX = ("marge", "leela", "ocw-ibg-build")
 MAC = "macos"
-PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux"}
+PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux", "ocw-ibg-build": "linux"}
 
 
 def platform(machine: str) -> str:
@@ -462,24 +468,36 @@ def load(m: dict) -> int:
     return int(q.get("used", 0)) + int(q.get("waiting", 0)) + len(q.get("merge") or [])
 
 
-def available(status, enabled=remote_enabled):
-    """(Mac usable or not, Linux machines least busy first). Without the
-    dashboard: the enabled machines, the Mac only if it answers."""
+def config_flag(machine: str, key: str) -> bool:
+    """`key = true` of the machine in machines.toml (remote.sh MACHINE field KEY)."""
+    r = subprocess.run([str(ROOT / "scripts" / "remote.sh"), machine, "field", key], capture_output=True, text=True)
+    return r.stdout.strip() == "true"
+
+
+def heavy_machines(names=LINUX, flag=config_flag) -> tuple:
+    """The machines with `heavy = true` (the big builder for CPU-heavy runs)."""
+    return tuple(n for n in names if flag(n, "heavy"))
+
+
+def available(status, enabled=remote_enabled, heavy=()):
+    """(Mac usable or not, Linux machines least busy first; on equal load a
+    `heavy` machine first, else the fixed order). Without the dashboard: the
+    enabled machines, the Mac only if it answers."""
     lin = []
     for n in LINUX:
         m = (status or {}).get(n)
         if status is not None and (not m or not m.get("online") or m.get("enabled") is False):
             continue
         if enabled(n):
-            lin.append((load(m) if m else 0, LINUX.index(n), n))
+            lin.append((load(m) if m else 0, 0 if n in heavy else 1, LINUX.index(n), n))
     mac = False
     m = (status or {}).get(MAC)
     if status is not None and m and m.get("online") and m.get("enabled") is not False and enabled(MAC):
         mac = load(m) == 0  # its slot is free (the Mac takes one build at a time)
-    return mac, [n for _, _, n in sorted(lin)]
+    return mac, [n for *_, n in sorted(lin)]
 
 
-VOICE_HOSTS = ["marge"]  # the machine with the voice toolchain (clang-21); the Mac cannot build voice yet
+VOICE_HOSTS = ["marge", "ocw-ibg-build"]  # machines with the voice toolchain (clang-21; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
 
 
 def plan(mac: bool, linux: list) -> dict:
@@ -497,7 +515,7 @@ def plan(mac: bool, linux: list) -> dict:
 
 def plan_base(mac: bool, linux: list) -> dict:
     if not linux and not mac:
-        raise RuntimeError("no build machine available (marge, leela, macos)")
+        raise RuntimeError("no build machine available (marge, leela, ocw-ibg-build, macos)")
     if not linux:
         return {MAC: ["lint", "wasm", "tests-a", "tests-b"]}
     # One Linux machine (the least busy, linux[0]) takes both test halves;
@@ -709,13 +727,14 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
     def linux_group(i, parts):
         try:
             only = None
-            if i > 0 and voice and "marge" in cands and "marge" not in claims.taken.values():
-                only = ["marge"]  # the voice clippy needs marge
+            hosts = [h for h in VOICE_HOSTS if h in cands]
+            if i > 0 and voice and hosts and not any(h in claims.taken.values() for h in VOICE_HOSTS):
+                only = hosts  # the voice clippy needs a voice host
             m = claims.take("part group %d" % (i + 1), only=only)
         finally:
             if i == 0:
                 first_done.set()
-        names = parts + (["voice"] if voice and (m == "marge" or i == 0 and "marge" not in cands) else [])
+        names = parts + (["voice"] if voice and (m in VOICE_HOSTS or i == 0 and not any(h in cands for h in VOICE_HOSTS)) else [])
         print("merge-check: %s takes %s (first free merge slot)" % (m, " + ".join(names)), flush=True)
         run_machine(m, names, all_parts, True, logdir, tag, results)
 
@@ -727,13 +746,13 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
         # one Linux group only (the Mac took lint and wasm) and it did not land on
         # marge: the voice clippy runs as its own group on marge's merge slot
         first_done.wait()
-        if "marge" in claims.taken.values():
+        if any(h in claims.taken.values() for h in VOICE_HOSTS):
             return
-        m = claims.take("voice group", only=["marge"])
+        m = claims.take("voice group", only=[h for h in VOICE_HOSTS if h in cands])
         print("merge-check: %s takes voice (first free merge slot)" % m, flush=True)
         run_machine(m, ["voice"], all_parts, True, logdir, tag, results)
 
-    if voice and len(lin_groups) == 1 and "marge" in cands:
+    if voice and len(lin_groups) == 1 and any(h in cands for h in VOICE_HOSTS):
         threads.append(threading.Thread(target=voice_group))
     for i, parts in enumerate(lin_groups):
         threads.append(threading.Thread(target=linux_group if i == 0 else after_first, args=(i, parts)))
@@ -956,7 +975,7 @@ def check(a) -> int:
         mac = MAC in names
         linux = [n for n in names if n != MAC]
     else:
-        mac, linux = available(status)
+        mac, linux = available(status, heavy=heavy_machines() if a.nightly else ())
         if a.merge and not a.nightly and status is not None:
             # one merge lane: the test halves, the voice clippy and (when the Mac
             # is not free) lint and wasm all go to the lane's machine

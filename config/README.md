@@ -66,6 +66,10 @@ scripts/remote.sh marge fetch test-output ./from-marge  # copy results back
 machines and the tasks running or waiting on them (read-only, see
 `tools/build-dashboard/README.md`).
 
+A machine with a slow link to deb (`slow_link = true`) or the big builder for
+heavy work (`heavy = true`) says so in `machines.toml`; `scripts/pick-machine.sh
+--no-slow-link` / `--heavy` read it (see `machines.example.toml`).
+
 `run` copies tracked and untracked files (never `config/` or git-ignored
 files such as `target/`) to `repo_path` and runs the command with
 `~/.cargo/env` loaded.
