@@ -387,7 +387,8 @@ fn same_bits_everywhere() {
     );
 }
 
-const SAME_BITS_HASH: u64 = 0xa89a_29a0_fdaf_48a3;
+/// Since v10.91 in the checkerboard block order (before: `0xa89a_29a0_fdaf_48a3`).
+const SAME_BITS_HASH: u64 = 0x0654_4f5c_cecf_f91a;
 
 /// A `--bbox` part: a road the context copy did not reach meets copied
 /// roads at a vertex 0.8 m apart (Black Forest north's test build, 2
