@@ -630,13 +630,15 @@ test-two-pass-scripts: ## Unit tests of the world build driver's helpers (script
 test-kiosk-macos: ## Unit tests of the macOS kiosk (scripts/ocw-kiosk-macos.sh: the LaunchAgent's plist, the atomic build swap, the muted command line; spec 11.3)
 	python3 scripts/test_ocw_kiosk_macos.py
 
-test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py and check_trace.py (the test halves, the plan, the skip rule, the crate fingerprints, the traced run, the skip-bug alarm)
+test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py and check_trace.py, merge_queue.py (the test halves, the plan, the skip rule, the crate fingerprints, the traced run, the skip-bug alarm, the merge queue)
 	python3 scripts/test_merge_check.py
 	python3 scripts/test_find_clang.py
 	python3 scripts/test_check_fingerprints.py
 	python3 scripts/test_check_trace.py
 	python3 scripts/test_sweep_target.py
 	python3 scripts/test_spec_version.py
+	python3 scripts/test_merge_queue.py
+	python3 tools/build-dashboard/test_merge_queue_runner.py
 
 # Stage 2 of "merge checks run only what changed" (spec 11.2 *Only what
 # changed*): no timer – the coordinator starts them (nightly / weekly).

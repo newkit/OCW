@@ -50,6 +50,7 @@ import smoothness
 import checks
 import world_quality
 import janitor
+import merge_queue_runner
 import priority_apply
 import spec_questions
 
@@ -59,7 +60,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.26.0"
+VERSION = "1.27.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -1556,6 +1557,11 @@ class Dashboard:
         # The merge check's full runs and the skip-bug alarm (11.2 *Only what changed*).
         if getattr(self, "checks", None) is not None:
             status["checks"] = self.checks.status()
+        # The merge queue: waiting branches, the batch, landings, rejections (11.2 *Batched merges*).
+        if getattr(self, "merge_queue", None) is not None:
+            mq = self.merge_queue.status()
+            if mq is not None:
+                status["merge_queue"] = mq
         # The worlds' findings and quality levels (spec 4.8.10 W1).
         wqs = world_quality_status(self)
         if wqs is not None:
@@ -1578,6 +1584,14 @@ class Dashboard:
         """The build machines' states (the janitor's input): never a deploy server."""
         with self.lock:
             return [dict(self.state[m.name]) for m in self.machines if not m.deploy]
+
+
+def queue_machines(dash) -> dict:
+    """The build machines' states with their enabled flags (the merge queue
+    runner's view: online, enabled, queue.merge_slot), by name."""
+    states = dash.states()
+    apply_settings(states, [m for m in dash.machines if not m.deploy], getattr(dash, "build_machines", None))
+    return {st["name"]: st for st in states}
 
 
 def add_coordinator(status: dict, coord, mask=None) -> dict:
@@ -1870,6 +1884,7 @@ def format_text(status: dict) -> str:
     lines += fix_tests.text(status.get("fix_tests"))
     lines += smoothness.text(status.get("smoothness"))
     lines += checks.text(status.get("checks"))
+    lines += merge_queue_runner.text(status.get("merge_queue"))
     lines += world_quality.text(status.get("world_quality"))
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
@@ -3398,6 +3413,10 @@ def main(argv=None) -> int:
                     help="no coordinator (deb) card and no Claude tasks (this machine's memory, disks, agents)")
     ap.add_argument("--no-battery", action="store_true",
                     help="don't poll the machines' batteries (laptops) and a Meta Quest on Link")
+    ap.add_argument("--merge-queue", choices=merge_queue_runner.MODES, default=merge_queue_runner.default_mode(),
+                    help="the merge queue's runner (spec 11.2 *Batched merges*): on (default) starts a batch when "
+                         "the merge lane's slot is free and a branch waits, dry-run only shows what it would do, off; "
+                         "the default comes from the environment's OCW_MERGE_QUEUE (the kill switch)")
     ap.add_argument("--spec", type=Path, default=None,
                     help="spec with the open questions (default: SPECIFICATION.md of the main checkout)")
     a = ap.parse_args(argv)
@@ -3436,6 +3455,8 @@ def main(argv=None) -> int:
     dash.checks = checks.Checks(main_repo)
     # The worlds' findings and quality levels (spec 4.8.10 W1).
     dash.world_quality = world_quality.WorldQuality(main_repo)
+    # The merge queue (11.2 *Batched merges*): the dashboard starts the batches.
+    dash.merge_queue = merge_queue_runner.MergeQueueRunner(main_repo, a.merge_queue, lambda: queue_machines(dash))
     if a.janitor_plan:
         print(janitor_plan_text(dash.janitor, builders))
         return 0
@@ -3460,6 +3481,10 @@ def main(argv=None) -> int:
         status["smoothness"] = dash.smoothness.status()
         dash.checks.refresh()
         status["checks"] = dash.checks.status()
+        dash.merge_queue.mode = "dry-run" if dash.merge_queue.mode == "on" else dash.merge_queue.mode  # --once never starts a batch
+        dash.merge_queue.machines_fn = lambda: {st["name"]: st for st in states}
+        dash.merge_queue.safe_tick()
+        status["merge_queue"] = dash.merge_queue.status()
         status["world_quality"] = world_quality_status(dash)
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
@@ -3492,6 +3517,7 @@ def main(argv=None) -> int:
     threading.Thread(target=dash.fix_tests.loop, args=(dash.stop,), daemon=True, name="fix-tests").start()
     threading.Thread(target=dash.smoothness.loop, args=(dash.stop,), daemon=True, name="smoothness").start()
     threading.Thread(target=dash.checks.loop, args=(dash.stop,), daemon=True, name="checks").start()
+    threading.Thread(target=dash.merge_queue.loop, args=(dash.stop,), daemon=True, name="merge-queue").start()
     # Also with --janitor off: the thread then only measures test-output/.
     threading.Thread(target=janitor_loop, args=(dash, dash.janitor, repo / "test-output"), daemon=True,
                      name="janitor").start()
