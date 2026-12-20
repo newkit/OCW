@@ -1001,7 +1001,15 @@ pub(crate) mod tests {
             crate::world::Prepared::Loaded(l) => {
                 let msg = l.message();
                 l.show(w, 0.0, false).unwrap();
-                w.resource_mut::<GridStream>().intervals_s = [0.0; 3];
+                // Tiles every frame; graph blocks only once a test lets
+                // them stream: a block asked in reach (the east one, 2 km
+                // from the middle's line) arrives on its own thread, and a
+                // fast machine joined it in the same frame (CI, 10.97).
+                // (`last_blocks_s` from −∞: −∞ would still pass an
+                // infinite interval.)
+                let mut s = w.resource_mut::<GridStream>();
+                s.intervals_s = [0.0, 0.0, f64::INFINITY];
+                s.last_blocks_s = 0.0;
                 msg
             }
             crate::world::Prepared::Asked(m) => panic!("asked: {m}"),
@@ -1124,6 +1132,18 @@ pub(crate) mod tests {
                 .length_m();
             assert!((len - 2000.0).abs() < 5.0, "{len}");
         }
+        // The graph blocks stream: at the middle the east block comes
+        // with the middle's reach (4 km, 2 km from the 12 km line on 8 km
+        // blocks).
+        app.world_mut().resource_mut::<GridStream>().intervals_s[2] = 0.0;
+        for _ in 0..2000 {
+            app.update();
+            if app.world().resource::<GridStream>().area.loaded == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.world().resource::<GridStream>().area.loaded, 2);
         // Fly west, low over tile 0.
         {
             let mut view = app.world_mut().resource_mut::<RideView>();
@@ -1135,9 +1155,7 @@ pub(crate) mod tests {
         for _ in 0..2000 {
             app.update();
             let s = app.world().resource::<GridStream>();
-            // The west block for the camera; the east one came with the
-            // middle's reach (4 km, 2 km from the 12 km line on 8 km
-            // blocks).
+            // The west block for the camera.
             if s.area.loaded == 3 && drawn_has(&app, TileKey { x: 0, z: 0 }) {
                 done = true;
                 break;

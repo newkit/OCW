@@ -4381,16 +4381,15 @@ mod tests {
             log.contains("importing ada-bow.gpx in the background"),
             "{log}"
         );
-        let start = Instant::now();
-        let mut frames = 0;
-        while start.elapsed() < Duration::from_millis(400) {
+        // 20 frames while the import is held, none of them waiting for
+        // it (a count, not frames per wall time: a loaded merge machine
+        // made 19 in 400 ms, 2026-12-20).
+        for _ in 0..20 {
             let t = Instant::now();
             app.update();
             assert!(t.elapsed() < Duration::from_secs(1), "a frame waited");
-            frames += 1;
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(frames >= 20, "{frames} frames");
         assert!(matches!(
             app.world().resource::<ocw_ui::gpx_host::GpxHostMenu>().0,
             GpxHostState::Importing { .. }
