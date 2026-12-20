@@ -232,6 +232,13 @@ def parts(members: dict) -> dict:
 
 
 SWEEP = "scripts/sweep_target.py"
+# What the dashboard shows for this check's jobs (OCW_REMOTE_LABEL): "merge check BRANCH" etc., set by main().
+LABEL = {"prefix": "check"}
+
+
+def task_label(parts: list, prefix=None) -> str:
+    """"merge check BRANCH: tests-a + tests-b" – the label of one machine's run."""
+    return "%s: %s" % (prefix or LABEL["prefix"], " + ".join(parts))
 
 
 def script(steps: list, sweep: bool = False) -> str:
@@ -560,7 +567,7 @@ WAIT_MARKER_SH = (
     "d=/tmp/ocw-tasks; mkdir -p $d; t=$(date +%s); f=$d/$$-$t.json; trap 'rm -f $f $f.tmp' EXIT HUP TERM INT; "
     "printf '{\"v\":1,\"pid\":%s,\"state\":\"waiting\",\"slot\":null,\"start\":%s,\"since\":%s,\"hold\":\"\","
     "\"slots\":0,\"checkout\":\"merge-check-wait\",\"branch\":\"BRANCH\",\"command\":\"merge-check: waits for the first free "
-    "merge slot of CANDS\",\"kind\":\"merge\",\"q\":\"merge\",\"os\":\"linux\"}\n' $$ $t $t >$f; "
+    "merge slot of CANDS\",\"label\":\"merge check BRANCH: waiting for the merge lane\",\"kind\":\"merge\",\"q\":\"merge\",\"os\":\"linux\"}\n' $$ $t $t >$f; "
     "cat >/dev/null")  # ends (and the trap removes the marker) when the local ssh closes its stdin
 
 
@@ -647,6 +654,7 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
     steps = [("%s/%s" % (p, n), c) for p in names for n, c in all_parts[p]]
     env = dict(os.environ)
     env.pop("OCW_REMOTE_DIR", None)
+    env["OCW_REMOTE_LABEL"] = task_label(names)
     if checkout:
         env["OCW_REMOTE_CHECKOUT"] = checkout
     if merge:
@@ -979,6 +987,7 @@ def check(a) -> int:
     results: dict = {}
     t0 = time.time()
     checkout = "nightly" if a.nightly else None
+    LABEL["prefix"] = "nightly check" if a.nightly else "%s %s" % ("merge check" if merge else "check", branch)
     dynamic = merge and not (a.nightly or a.only or a.machines) and status is not None and bool(linux)
     if dynamic:
         threads, claims = dynamic_threads(pl, linux, branch, status, all_parts, logdir, tag, results)

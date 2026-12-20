@@ -228,6 +228,15 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
 
+class LabelTest(unittest.TestCase):
+    def test_task_label_and_waiting_marker(self):
+        self.assertEqual(mc.task_label(["tests-a", "tests-b"], "merge check merge/x"), "merge check merge/x: tests-a + tests-b")
+        mc.LABEL["prefix"] = "nightly check"
+        self.assertEqual(mc.task_label(["lint", "wasm"]), "nightly check: lint + wasm")
+        sh = mc.WAIT_MARKER_SH.replace("BRANCH", "merge/x").replace("CANDS", "marge or leela")
+        self.assertIn('"label":"merge check merge/x: waiting for the merge lane"', sh)
+
+
 class RecordTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ocw-mc-test-", dir=os.environ.get("TMPDIR")))
