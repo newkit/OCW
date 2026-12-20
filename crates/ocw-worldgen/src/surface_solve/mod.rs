@@ -309,8 +309,16 @@ pub struct Options {
     pub qp: qp::Settings,
     /// Threads for the blocks (1, the default: one block after the other in
     /// the fixed order; 0: all cores). The result is the same bits for every
-    /// count; more threads hold 1 - 4 GB more while blocks overlap.
+    /// count; at most [`Options::mem_budget`] of blocks run at once.
     pub threads: usize,
+    /// The blocks' fixed order (spec 4.7 *Checkerboard height solve*):
+    /// it defines the result, the threads only run it faster.
+    pub order: SolveOrder,
+    /// The memory the blocks running at once may take together (bytes;
+    /// each block estimated at [`BLOCK_BYTES_PER_UNKNOWN`] per unknown); 0:
+    /// half of the memory available when the solve starts. A block larger
+    /// than the budget runs alone.
+    pub mem_budget: u64,
     /// Each block's solve a stage of the build profile (time and peak
     /// memory; one thread only): the block-by-block modes (4.7.5 E1).
     pub stage_blocks: bool,
@@ -331,10 +339,37 @@ impl Default for Options {
             anchor: None,
             qp: qp::Settings::default(),
             threads: 1,
+            order: SolveOrder::Checkerboard,
+            mem_budget: 0,
             stage_blocks: false,
         }
     }
 }
+
+/// The fixed order of the height solve's blocks (spec 4.7 *Checkerboard
+/// height solve*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SolveOrder {
+    /// By rows of growing z, west to east inside a row (before v10.91):
+    /// each block sees its southern and western neighbours solved, so the
+    /// blocks form a chain and hardly run together.
+    Sequential,
+    /// Four colours by the parity of the block's row and column – (even,
+    /// even), (even, odd), (odd, even), (odd, odd) – each colour's blocks
+    /// in the row order: blocks of one colour are two blocks apart and
+    /// never read or write each other's roads, so a colour runs at once
+    /// and a region is four rounds long.
+    #[default]
+    Checkerboard,
+}
+
+/// A block's estimated memory per free height (bytes; its heights,
+/// profile samples and surface unknowns with nothing committed, before
+/// the slacks and caps of its problem): the biggest block of the quarter
+/// of Black Forest north (about 0.7 million free heights, 2.5 million
+/// unknowns with the slacks) took about 1.9 GB above the stage's floor;
+/// 3 KB gives it 2.1 GB.
+pub const BLOCK_BYTES_PER_UNKNOWN: u64 = 3_000;
 
 /// One block's solve.
 #[derive(Debug, Clone, PartialEq)]
