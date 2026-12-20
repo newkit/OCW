@@ -106,6 +106,65 @@ def renumber(text: str, today: datetime.date = None):
     return out, [_fmt(g) for g in given]
 
 
+def next_rows(text: str) -> list:
+    """The `| next |` rows of the version table, top first."""
+    lines = text.split("\n")
+    span = table_span(lines)
+    return [r for r in lines[span[0]:span[1]] if NEXT_ROW.match(r)] if span else []
+
+
+def order_next(text: str, groups: list) -> str:
+    """The `| next |` rows put in queue order before a batch is numbered
+    (spec 11.2 *Batched merges*): `groups` holds each branch's next rows in
+    queue order (the first branch queued first); the last branch's rows go on
+    top, so `renumber` gives the first branch the lowest numbers. Each
+    branch's rows keep their order; next rows of no group stay below them
+    in their order. The rest of the table is untouched."""
+    lines = text.split("\n")
+    span = table_span(lines)
+    if not span:
+        return text
+    a, b = span
+    rows = lines[a:b]
+    nxt = [r for r in rows if NEXT_ROW.match(r)]
+    if not nxt:
+        return text
+    left = list(nxt)
+    ordered = []
+    for g in reversed(groups):
+        for r in g:
+            if r in left:
+                left.remove(r)
+                ordered.append(r)
+    ordered += left
+    rest = [r for r in rows if not NEXT_ROW.match(r)]
+    lines[a:b] = ordered + rest
+    return "\n".join(lines)
+
+
+def numbers_of(text: str, rows: list) -> list:
+    """The numbers the `| next |` rows `rows` got in the landed text (rows
+    not found are left out)."""
+    lines = text.split("\n")
+    span = table_span(lines)
+    if not span:
+        return []
+    out = []
+    numbered = {}
+    for r in lines[span[0]:span[1]]:
+        m = NUM_ROW.match(r)
+        if m:
+            numbered.setdefault(r[m.end():], _fmt(_key(m)))
+    for r in rows:
+        rest = NEXT_ROW.sub("", r, count=1)
+        hit = numbered.get(rest)
+        if hit is None:  # v-next inside the row became the number: compare without it
+            hit = next((v for k, v in numbered.items() if _sub_vnext(rest, "v" + v) == k), None)
+        if hit:
+            out.append(hit)
+    return out
+
+
 def lint(text: str, strict: bool = False) -> list:
     """Problems as (line number, message)."""
     lines = text.split("\n")
