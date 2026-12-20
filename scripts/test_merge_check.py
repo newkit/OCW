@@ -150,6 +150,29 @@ class FirstFreeSlotTest(unittest.TestCase):
         st["marge"]["online"] = False
         self.assertEqual(mc.linux_candidates(st, lambda n: True), ["leela"])
 
+    def test_one_merge_lane_marge_first_leela_only_without_marge(self):
+        # decision 2026-12-20: every merge check uses one machine's merge slot
+        st = _st(marge=(True, []), leela=(False, []))
+        self.assertEqual(mc.merge_lane(st, lambda n: True), ["marge"])  # busy marge still the lane
+        st = _st(marge=(False, [], False), leela=(False, []))
+        self.assertEqual(mc.merge_lane(st, lambda n: True), ["leela"])
+        st = _st(marge=(False, [], False), leela=(False, [], False))
+        self.assertEqual(mc.merge_lane(st, lambda n: True), [])
+
+    def test_in_one_lane_a_second_merge_waits_for_marge_and_never_takes_leela(self):
+        busy = _st(marge=(True, []), leela=(False, []))
+        free = _st(marge=(False, []), leela=(False, []))
+        calls = []
+        sts = iter([busy, busy, free, free])
+        orig = mc.merge_lane
+        mc.merge_lane = lambda status, enabled=None: orig(status, lambda n: True)
+        try:
+            c = mc.Claims("me", ["marge"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30)
+            self.assertEqual(c.take("tests"), "marge")
+        finally:
+            mc.merge_lane = orig
+        self.assertEqual(calls, [30, 30])
+
     def test_claims_wait_until_a_slot_frees_and_pick_the_first(self):
         seq = [_st(marge=(True, []), leela=(True, [])), _st(marge=(True, []), leela=(True, [])),
                _st(marge=(True, []), leela=(False, []))]

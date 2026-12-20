@@ -528,6 +528,15 @@ def linux_candidates(status, enabled=remote_enabled) -> list:
     return out
 
 
+def merge_lane(status, enabled=remote_enabled) -> list:
+    """The one machine whose merge slot every merge check uses (decision
+    2026-12-20, "yes" to one merge at a time; spec 11.2 *One merge lane*):
+    marge, or leela while marge is disabled or offline. One lane means one
+    merge checks at a time: parallel merge checks made each other merge main
+    again and check again (31 checks for 5 landings on 2026-12-20)."""
+    return linux_candidates(status, enabled)[:1]
+
+
 def merge_slot_free(status, candidates, me: str, exclude=()) -> list:
     """The candidates whose merge slot this merge check (branch `me`) may
     take now, best first: not busy, not claimed (exclude), and fair to older
@@ -617,7 +626,7 @@ class Claims:
         while True:
             with self.lock:
                 status = self.status_fn()
-                cands = [c for c in (linux_candidates(status) if status is not None else self.candidates)
+                cands = [c for c in (merge_lane(status) if status is not None else self.candidates)
                          if (not only or c in only)]
                 if status is None:
                     free = [c for c in cands if c not in self.taken.values()]
@@ -672,7 +681,7 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
     group that lands on marge (so the second group
     waits for marge when the first one took leela). pl is the provisional
     plan (machine -> parts, Linux names are placeholders)."""
-    cands = linux_candidates(status)
+    cands = merge_lane(status)
     waiting = Waiting(branch, cands) if cands else None
     branch = waiting.branch if waiting else branch
     claims = claims or Claims(branch, cands, dashboard_status, waiting)
@@ -896,6 +905,11 @@ def main(argv=None) -> int:
         linux = [n for n in names if n != MAC]
     else:
         mac, linux = available(status)
+        if a.merge and not a.nightly and status is not None:
+            # one merge lane: the test halves, the voice clippy and (when the Mac
+            # is not free) lint and wasm all go to the lane's machine
+            lane = merge_lane(status)
+            linux = [n for n in linux if n in lane] or linux[:1]
     all_parts = parts(members)
     if kind == "spec-lint":
         machine = MAC if mac else (linux[0] if linux else None)
