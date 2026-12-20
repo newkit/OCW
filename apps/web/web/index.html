@@ -382,7 +382,7 @@
   <button id="ocw-devices-show" hidden>Devices</button>
   <div id="ocw-type-bar" hidden>
     <input id="ocw-type-input" type="text" placeholder="Tap here to type" aria-label="Text for the menu's field"
-      autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
+      autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done">
     <button id="ocw-type-done">Done</button>
   </div>
   <div id="ocw-sound-hint" hidden></div>
@@ -404,6 +404,7 @@
       <div class="rides" id="ocw-start-rides"></div>
       <div class="opts">
         <label><input type="checkbox" id="ocw-start-webgl2"> WebGL 2 with low graphics (phones, Safari, older GPUs)</label>
+        <label><input type="checkbox" id="ocw-start-console"> Open console (the log panel from the first moment of the ride, to read a crash's last lines)</label>
       </div>
       <h2>Riding</h2>
       <ul>
@@ -787,16 +788,23 @@
       const hideTip = () => { if (!tip.hidden && tipKind === "turn") mark("ocw.tip.turn"); tip.hidden = true; tipKind = ""; };
       const touchFirst = () => !!(window.matchMedia && matchMedia("(pointer: coarse)").matches) && navigator.maxTouchPoints > 0;
       const portrait = () => innerHeight > innerWidth;
-      // The text bar (spec 3.2.3): a phone raises its on-screen keyboard
-      // only for a real text field that the rider taps. While the app
-      // types into a field of its menu (window.ocw.steer().typing) the bar
-      // shows; what is typed there goes to the app as key events on the
-      // canvas (the field keeps one invisible character, so Backspace on
-      // an "empty" field is still an input event).
+      // The text bar (spec 3.2.3, 3.2.1 *Text fields*): a phone raises its
+      // on-screen keyboard only for a real text field focused in a touch's
+      // own handler. While the app types into a field of its menu
+      // (window.ocw.steer().typing) the bar shows; what is typed there goes
+      // to the app as key events on the canvas (the field keeps one
+      // invisible character, so Backspace on an "empty" field is still an
+      // input event). A touch on a text field's row (window.ocw.menu()'s
+      // text_rows) shows and focuses the bar at once, so the keyboard comes
+      // with the first tap; Enter submits, the keyboard's Done (a blur)
+      // leaves the field. No bar while the app's on-screen arrows show.
       const typeBar = document.getElementById("ocw-type-bar");
       const typeField = document.getElementById("ocw-type-input");
       const KEEP = "\u200b";
       let typed = 0;
+      // A blur the page makes itself (the bar going, Enter, Done) does not
+      // also send Enter.
+      let typeEnding = false;
       const sendKey = (key) => {
         typed++;
         for (const t of ["keydown", "keyup"]) {
@@ -806,6 +814,13 @@
       const resetField = () => {
         typeField.value = KEEP;
         try { typeField.setSelectionRange(1, 1); } catch (e) { /* not focused */ }
+      };
+      const endTyping = (key) => {
+        typeEnding = true;
+        if (key) sendKey(key);
+        typeField.blur();
+        canvas.focus();
+        typeEnding = false;
       };
       typeField.addEventListener("focus", resetField);
       typeField.addEventListener("input", () => {
@@ -818,21 +833,84 @@
         e.stopPropagation();
         if (e.key === "Enter" || e.key === "Escape") {
           e.preventDefault();
+          endTyping(e.key);
+        } else if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab", "Home", "End", "Delete"].includes(e.key)) {
+          // An attached keyboard's keys go to the app's field (↑ / ↓
+          // leave it).
+          e.preventDefault();
           sendKey(e.key);
-          typeField.blur();
         }
       });
       typeField.addEventListener("keyup", (e) => e.stopPropagation());
-      document.getElementById("ocw-type-done").onclick = () => { sendKey("Enter"); typeField.blur(); canvas.focus(); };
+      // The keyboard's Done blurs the field: the app leaves it, the text
+      // kept. A press on the canvas blurs it too – then the app leaves the
+      // field on that tap itself and takes the tap (a row, Back), so no
+      // Enter here (it would end the field under the finger and the menu
+      // would redraw before the tap's release).
+      let canvasPressAt = -1e9;
+      document.addEventListener("pointerdown", (e) => { if (e.target === canvas) canvasPressAt = performance.now(); }, true);
+      typeField.addEventListener("blur", () => {
+        if (!typeEnding && !typeBar.hidden && performance.now() - canvasPressAt > 150) { sendKey("Enter"); canvas.focus(); }
+      });
+      const typeDone = document.getElementById("ocw-type-done");
+      // Done keeps the focus until its click (no blur first).
+      typeDone.addEventListener("pointerdown", (e) => e.preventDefault());
+      typeDone.onclick = () => endTyping("Enter");
       const touchDevice = () => (navigator.maxTouchPoints > 0 || "ontouchstart" in window)
         && (!!(window.matchMedia && matchMedia("(pointer: coarse)").matches)
           || /iPhone|iPad|iPod|Android|Mobile/.test(navigator.userAgent)
           || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+      // The phone keyboard's layout and the placeholder for the field.
+      const typeKind = (kind, label) => {
+        const k = kind || "text";
+        typeField.setAttribute("inputmode", k === "search" ? "search" : k === "url" ? "url" : "text");
+        typeField.setAttribute("enterkeyhint", k === "search" ? "search" : "done");
+        typeField.placeholder = label ? `${label}: type here` : "Tap here to type";
+      };
       const showTypeBar = (on) => {
         if (typeBar.hidden !== on) return;
         typeBar.hidden = !on;
-        if (on) resetField(); else { typeField.blur(); canvas.focus(); }
+        if (on) resetField(); else endTyping("");
       };
+      const parse = (f) => { try { return JSON.parse((window.ocw && window.ocw[f] && window.ocw[f]()) || "{}"); } catch (e) { return {}; } };
+      // A moment for the app to start typing from the tap that showed the bar.
+      let typeGrace = 0;
+      // A touch on a text field's row: the bar and its focus now, inside
+      // the touch's handler (iOS raises the keyboard only then); the app
+      // starts typing from the same tap.
+      // The touch's end, or its pointer's lift (whichever comes first;
+      // both count as the rider's gesture).
+      const focusOnTextRow = (t) => {
+        if (!t || !touchDevice()) return;
+        const m = parse("menu");
+        if (!m.open || !Array.isArray(m.text_rows) || !Array.isArray(m.rows)) return;
+        const hit = m.text_rows.find((i) => {
+          const r = m.rows[i];
+          return r && t.clientX >= r[0] && t.clientX <= r[0] + r[2] && t.clientY >= r[1] && t.clientY <= r[1] + r[3];
+        });
+        if (hit === undefined) return;
+        const label = String((m.items || [])[hit] || "").split(":")[0].trim();
+        typeKind(/search/i.test(label) ? "search" : /link/i.test(label) ? "url" : "text", label);
+        typeGrace = performance.now() + 1000;
+        showTypeBar(true);
+        typeField.focus();
+        // The focus can take the canvas's own tap from the app (the field
+        // then never starts): the tap once more through the console.
+        setTimeout(() => {
+          if (!parse("steer").typing && window.ocw && window.ocw.console) window.ocw.console(`menu tap ${hit + 1}`);
+        }, 300);
+      };
+      // On the way back up (the canvas has had the event: the app sees the
+      // whole tap before the focus moves to the bar).
+      addEventListener("touchend", (e) => focusOnTextRow(e.changedTouches && e.changedTouches[0]), {passive: true});
+      addEventListener("pointerup", (e) => { if (e.pointerType === "touch") focusOnTextRow(e); }, {passive: true});
+      // The bar follows the app's typing (also before a ride starts).
+      setInterval(() => {
+        const steer = parse("steer");
+        const on = !!steer.typing && !steer.touch_arrows && touchDevice();
+        if (on) typeKind(steer.typing_kind, steer.typing_label);
+        if (on || performance.now() > typeGrace) showTypeBar(on);
+      }, 250);
       // What the page shows over the ride that takes the rider's touches
       // or attention: the page log's panel, a focused text field (the
       // on-screen keyboard). The app's faster / slower zones are off
@@ -852,7 +930,6 @@
         try { steer = JSON.parse((window.ocw && window.ocw.steer && window.ocw.steer()) || "{}"); } catch (e) { steer = {}; }
         let menu = {};
         try { menu = JSON.parse((window.ocw && window.ocw.menu && window.ocw.menu()) || "{}"); } catch (e) { menu = {}; }
-        showTypeBar(!!steer.typing && touchDevice());
         // The controls hidden (the eye button): no page button drawn, no
         // tips.
         if (controlsHidden !== !!steer.controls_hidden) {
@@ -1356,12 +1433,21 @@
       document.getElementById("ocw-start-phone").hidden = !gpuFacts.phone;
       // The sensor bridge's ?bridge=CODE goes along to the ride (10D.2).
       const keep = query.has("bridge") ? "&bridge=" + encodeURIComponent(query.get("bridge")) : "";
-      const href = (q) => "?" + q + choice.query(webgl2.checked) + keep;
+      // "Open console" (10G *The console button*): the ride opens with the
+      // page log panel (?log=1, ocw-log.js); remembered like the GPU choice.
+      const consoleBox = document.getElementById("ocw-start-console");
+      const CONSOLE_KEY = "ocw.start.console";
+      try { consoleBox.checked = !!pageStorage && pageStorage.getItem(CONSOLE_KEY) === "1"; } catch (e) { consoleBox.checked = false; }
+      const href = (q) => "?" + q + choice.query(webgl2.checked) + keep + (consoleBox.checked ? "&log=1" : "");
       const render = () => {
         box.innerHTML = config.start.map((r) =>
           `<a class="ride" href="${esc(href(r.query))}"><b>${esc(r.title)}</b><span>${esc(r.text || "")}</span>${r.size ? `<span class="size">${esc(r.size)}</span>` : ""}</a>`).join("");
       };
       webgl2.onchange = render;
+      consoleBox.onchange = () => {
+        try { if (pageStorage) { if (consoleBox.checked) pageStorage.setItem(CONSOLE_KEY, "1"); else pageStorage.removeItem(CONSOLE_KEY); } } catch (e) { /* none */ }
+        render();
+      };
       render();
       const caps = [
         [choice.webgpuLabel, !!navigator.gpu],

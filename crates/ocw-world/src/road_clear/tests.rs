@@ -339,3 +339,53 @@ fn the_index_keeps_numbers_and_a_tile_gets_every_segment_that_reaches_it() {
     // The same index for the next space (made once per graph).
     assert!(Arc::ptr_eq(&ix, &graph_index(&pkg).unwrap()));
 }
+
+/// The browser's heap grew with every tile a ride passed (the iPhone of
+/// 2026-12-18, Black Forest north: 330 → 432 MB of wasm memory in 85 s,
+/// the page killed): each arrived tile gives the streamed package new
+/// junction data (its strip edges), the index was cached by the junction
+/// data, so every tile built a new index of the whole graph and the cache
+/// kept them all as long as the graph lived. Versions that share the
+/// graph and the stored junction index share one index now, and an index
+/// goes with its junction index.
+#[test]
+fn a_streamed_packages_versions_share_one_index_and_keep_no_old_ones() {
+    let pkg = world();
+    let g = pkg.graph.clone().unwrap();
+    let j = pkg.junctions.clone().expect("the fixture's junctions");
+    assert!(j.index.is_some(), "a stored junction index");
+    let first = graph_index(&pkg).unwrap();
+    // Forty versions as tiles arrive: the same graph and junction index,
+    // new junction data each time (the strip edges of one more tile).
+    for i in 0..40 {
+        let mut data = (*j).clone();
+        data.strip_edges = Some(crate::junction::section::StripEdges {
+            fingerprint: i,
+            tiles: BTreeMap::new(),
+        });
+        let version = WorldPackage {
+            junctions: Some(Arc::new(data)),
+            ..pkg.clone()
+        };
+        let ix = graph_index(&version).unwrap();
+        assert!(Arc::ptr_eq(&ix, &first), "version {i}: one index");
+        assert_eq!(cached_indices(&g), 1, "version {i}");
+    }
+    // Another junction index (another graph's rules): its own entry, gone
+    // with it.
+    let mut other = (*j).clone();
+    other.index = other.index.as_deref().map(|i| Arc::new(i.clone()));
+    let version = WorldPackage {
+        junctions: Some(Arc::new(other)),
+        ..pkg.clone()
+    };
+    let ix = graph_index(&version).unwrap();
+    assert!(!Arc::ptr_eq(&ix, &first));
+    assert_eq!(cached_indices(&g), 2);
+    drop(version);
+    assert_eq!(
+        cached_indices(&g),
+        1,
+        "the index went with its junction index"
+    );
+}

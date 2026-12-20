@@ -22,7 +22,7 @@ use ocw_client::menu::pages as sub;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_world::gpx_import::GapChoice;
 
-use crate::join::{FieldEnd, ctrl_held, edit_field, pads_pressed};
+use crate::join::FieldEnd;
 
 /// What the app is asked to do.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +45,7 @@ pub struct GpxPreviewMenu {
     pub state: GpxPreviewState,
     /// The name the rider gave it (kept when it is imported again).
     edited_name: Option<String>,
-    field: TextField,
+    pub(crate) field: TextField,
     typing: bool,
     requests: Vec<GpxRequest>,
 }
@@ -218,11 +218,10 @@ pub fn capture(world: &mut World) -> bool {
     {
         return false;
     }
-    let pads = pads_pressed(world);
-    let ctrl = ctrl_held(world);
+    let mut frame = crate::text_entry::frame(world, typed);
     let mut m = world.resource_mut::<GpxPreviewMenu>();
     let m = m.as_mut();
-    let (_, end) = edit_field(&mut m.field, &typed, &pads, ctrl);
+    let (_, end) = frame.edit(&mut m.field);
     m.state.typing = Some(m.field.shown(true, ""));
     match end {
         Some(FieldEnd::Enter) => {
@@ -239,7 +238,7 @@ pub fn capture(world: &mut World) -> bool {
         }
         None => {}
     }
-    true
+    crate::text_entry::finish(world, frame)
 }
 
 /// The rows' commands.
@@ -494,7 +493,7 @@ mod tests {
                 .state
                 .typing
                 .as_deref(),
-            Some("Bea's hill ride|")
+            Some("Bea's hill ride_")
         );
         key(&mut app, Key::Enter, None);
         let m = app.world().resource::<GpxPreviewMenu>();

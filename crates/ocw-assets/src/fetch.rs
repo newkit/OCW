@@ -101,7 +101,7 @@ pub fn zip_member(archive: &[u8], name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The bytes of every source file of `m`, checked against their pins.
-fn sources(
+pub fn sources(
     m: &Material,
     cache: &Path,
     report: &mut Report,

@@ -1650,3 +1650,134 @@ fn junctions_without_a_surface_are_measured_as_drawn() {
     let (_, none) = seams_all(&package(&t), &t);
     assert!(none.is_empty());
 }
+
+/// A small town for the block-by-block passes: a jittered 7 × 7 street
+/// lattice (45 m) of mixed classes on a sloping plane, with a short link
+/// beside some crossings so their junctions form clusters.
+fn town() -> RoadGraph {
+    let h = |p: [f64; 2]| 0.03 * p[0] - 0.02 * p[1] + 2.0 * (p[0] * 0.013).sin();
+    let mut v = Vec::new();
+    let n = 7usize;
+    for j in 0..n {
+        for i in 0..n {
+            let k = (i * 31 + j * 17) as f64;
+            v.push([
+                i as f64 * 45.0 + 3.0 * (k * 0.7).sin(),
+                j as f64 * 45.0 + 3.0 * (k * 1.3).cos(),
+            ]);
+        }
+    }
+    let at = |i: usize, j: usize| (j * n + i) as u32;
+    let class = |k: usize| match k % 5 {
+        0 => RoadClass::Secondary,
+        1 | 2 => RoadClass::Residential,
+        3 => RoadClass::Tertiary,
+        _ => RoadClass::Service,
+    };
+    let mut pairs: Vec<(u32, u32, RoadClass, f64)> = Vec::new();
+    for j in 0..n {
+        for i in 0..n {
+            if i + 1 < n {
+                pairs.push((at(i, j), at(i + 1, j), class(j), 6.0));
+            }
+            if j + 1 < n {
+                pairs.push((at(i, j), at(i, j + 1), class(i + 2), 5.0));
+            }
+        }
+    }
+    // Short links beside every third crossing: a vertex 9 m off the
+    // diagonal, joined to the crossing and to the next one east.
+    for j in 1..n - 1 {
+        for i in 1..n - 1 {
+            if (i + 2 * j) % 3 != 0 {
+                continue;
+            }
+            let c = v[at(i, j) as usize];
+            let e = v.len() as u32;
+            v.push([c[0] + 6.4, c[1] + 6.4]);
+            pairs.push((at(i, j), e, RoadClass::Residential, 4.0));
+            pairs.push((e, at(i + 1, j), RoadClass::Residential, 4.0));
+        }
+    }
+    let roads = pairs
+        .into_iter()
+        .map(|(a, b, class, w)| {
+            let (pa, pb) = (v[a as usize], v[b as usize]);
+            let len = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
+            let (ha, hb) = (h(pa), h(pb));
+            Road::straight(&v, a, b, class, w, move |s| ha + (hb - ha) * s / len)
+        })
+        .collect();
+    fixtures::graph(&v, roads)
+}
+
+/// The roads pass's junction passes block by block (spec 4.7 *The roads
+/// pass keeps no junction meshes*) give exactly what keeping every patch
+/// gave: the same junction section bytes, the same road surface plans and
+/// the same places, with blocks so small that clusters lie across their
+/// borders.
+#[test]
+fn junction_passes_by_blocks_give_the_same_bytes() {
+    use ocw_world::junction::section::{JunctionIndex, StoredRule, write_junctions};
+    let g = town();
+    let block = 70.0;
+    let blocks = ocw_world::junction::vertex_blocks(&g, block);
+    assert!(blocks.len() >= 9, "{} blocks", blocks.len());
+    let mut all: Vec<usize> = blocks.concat();
+    all.sort_unstable();
+    assert_eq!(all, (0..g.vertices.len()).collect::<Vec<_>>());
+
+    // JNCT.
+    let kept = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_PLAN);
+    let by_blocks =
+        JunctionIndex::of_set_by_blocks(&g, &mut JunctionSet::new(&g), FLAG_PLAN, block);
+    assert!(kept.patches() > 20, "{} patches", kept.patches());
+    let clusters = kept
+        .rules
+        .iter()
+        .filter(|r| matches!(&r.1, StoredRule::Patch(p) if !p.members.is_empty()))
+        .count();
+    assert!(clusters > 0, "the town has clusters");
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    write_junctions(&kept, &mut a);
+    write_junctions(&by_blocks, &mut b);
+    assert!(a == b, "JNCT bytes differ");
+
+    // The road surface plans (the height solve's and the places').
+    assert_eq!(
+        crate::surface_plan::from_junction_set(&g, &JunctionSet::new(&g)),
+        crate::surface_plan::from_junction_set_by_blocks(&g, &mut JunctionSet::new(&g), block)
+    );
+    assert_eq!(
+        ocw_world::junction::plan::SurfacePlan::of(&g, &JunctionSet::new(&g)),
+        ocw_world::junction::plan::SurfacePlan::of_by_blocks(&g, &mut JunctionSet::new(&g), block)
+    );
+
+    // The places (JNCT layout 6).
+    let index = Arc::new(kept);
+    let dress = crate::road_places::side_dress(&g, &vec![None; g.edges.len()]);
+    let (p_kept, _) =
+        crate::road_places::places_of_graph_in_blocks(&g, index.clone(), &dress, None);
+    let (p_blocks, _) =
+        crate::road_places::places_of_graph_in_blocks(&g, index, &dress, Some(block));
+    assert!(!p_kept.is_empty());
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    ocw_world::junction::place::write_places(&p_kept, &mut a);
+    ocw_world::junction::place::write_places(&p_blocks, &mut b);
+    assert!(a == b, "places bytes differ");
+}
+
+/// A set that forgets its caches answers the same afterwards.
+#[test]
+fn a_set_answers_the_same_after_forgetting() {
+    let g = town();
+    let mut js = JunctionSet::new(&g);
+    let before: Vec<_> = (0..g.vertices.len())
+        .map(|v| js.rule(&g, v).cloned())
+        .collect();
+    js.forget();
+    let after: Vec<_> = (0..g.vertices.len())
+        .map(|v| js.rule(&g, v).cloned())
+        .collect();
+    assert_eq!(before, after);
+}

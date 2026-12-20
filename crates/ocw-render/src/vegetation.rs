@@ -62,6 +62,76 @@ pub const FAR_MARGIN_M: f32 = 300.0;
 pub const PREBUILD_PER_FRAME: usize = 2;
 /// Near meshes being built at a time (beyond those already in view).
 pub const MAX_LAZY_TASKS: usize = 4;
+
+/// What a phone's memory guard must leave free for far plant meshes to
+/// be built ahead (bytes; [`crate::package::MemoryHeadroom`]).
+pub const FAR_HEADROOM_BYTES: u64 = 8 << 20;
+
+/// The most plant chunks with a built mesh at a time, nearest first
+/// (`None`: no cap; spec 14 Phase 10 B7 *A tile crossing on a phone*).
+/// Without a cap every chunk within its build distance gets its mesh, so
+/// the plants on the GPU follow the meshed tiles: on the iPhone of
+/// 2026-12-20 one tile crossing took the far plants from 50 to 93 meshes
+/// (8.3 → 20.6 MB) and the near ones from 13.9 to 16.8 MB within a
+/// second, and the page died. With a cap the nearest `far` far meshes and
+/// `near` near meshes (detail chunks included) are kept: a crossing
+/// swaps the farthest for the nearest new ones (the farthest dropped in
+/// the same frame the nearer one is started) instead of adding them.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlantCap {
+    pub far: Option<usize>,
+    pub near: Option<usize>,
+}
+
+impl PlantCap {
+    /// A phone's (the browser's saver and phone modes).
+    /// (Measured in WebKit as the iPhone, saver, on the Black Forest
+    /// north grid: two meshed tiles had 50 far meshes of 8 MB and 15 – 19
+    /// near ones of 10 – 22 MB – a near mesh takes ~1 MB.)
+    pub const PHONE: Self = Self {
+        far: Some(40),
+        near: Some(12),
+    };
+    /// The least (the minimal mode, the memory guard's steps).
+    pub const MINIMAL: Self = Self {
+        far: Some(24),
+        near: Some(8),
+    };
+
+    /// The smaller of two caps, kind by kind.
+    pub fn min(self, other: Self) -> Self {
+        let m = |a: Option<usize>, b: Option<usize>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        Self {
+            far: m(self.far, other.far),
+            near: m(self.near, other.near),
+        }
+    }
+
+    fn of(&self, far: bool) -> Option<usize> {
+        if far { self.far } else { self.near }
+    }
+}
+
+/// Which chunks may have a mesh under `cap`: of `chunks` (distance, far,
+/// wants or has a mesh), per kind the nearest `cap` of those that want or
+/// have one (`true`); the others not. Without a cap for a kind, all.
+pub fn capped_chunks(chunks: &[(f32, bool, bool)], cap: PlantCap) -> Vec<bool> {
+    let mut out = vec![false; chunks.len()];
+    for far in [false, true] {
+        let mut idx: Vec<usize> = (0..chunks.len())
+            .filter(|&i| chunks[i].1 == far && chunks[i].2)
+            .collect();
+        idx.sort_by(|&a, &b| chunks[a].0.total_cmp(&chunks[b].0));
+        let n = cap.of(far).unwrap_or(usize::MAX);
+        for i in idx.into_iter().take(n) {
+            out[i] = true;
+        }
+    }
+    out
+}
 /// Stands lower than this (m: potatoes, beet, cereals) come down to the
 /// ground at their edges instead of ending in a side.
 pub const TAPER_BELOW_M: f32 = 1.0;
@@ -380,7 +450,14 @@ pub fn lazy_plants(
         Option<&mut LazyBuild>,
     )>,
     quality: Option<Res<crate::quality::RenderQuality>>,
+    cap: Option<Res<PlantCap>>,
+    headroom: Option<Res<crate::package::MemoryHeadroom>>,
 ) {
+    // Near a phone's memory budget no far mesh is built ahead (B7 *A tile
+    // crossing on a phone*): the near ones in view still are.
+    let far_room = headroom
+        .and_then(|h| h.0)
+        .is_none_or(|left| left >= FAR_HEADROOM_BYTES);
     // The far meshes follow the tree range that runs (the render
     // distance's dynamic mode changes it).
     let tree_m = quality
@@ -392,6 +469,36 @@ pub fn lazy_plants(
         .filter(|(c, _)| c.is_active)
         .map(|(_, g)| g.translation())
         .collect();
+    let distance = |g: &GlobalTransform, lazy: &LazyPlants| {
+        let at = g.transform_point(lazy.centre);
+        eyes.iter()
+            .map(|p| p.distance(at))
+            .fold(f32::INFINITY, f32::min)
+    };
+    // A phone's cap (spec 14 Phase 10 B7 *A tile crossing on a phone*):
+    // only the nearest chunks of each kind that want or have a mesh may
+    // keep or get one.
+    let cap = cap.as_deref().copied().unwrap_or_default();
+    let allowed: Option<std::collections::HashSet<Entity>> =
+        (cap != PlantCap::default()).then(|| {
+            let mut list: Vec<(Entity, (f32, bool, bool))> = Vec::new();
+            for (e, g, lazy, built, task) in &chunks {
+                if g.is_added() {
+                    continue;
+                }
+                let d = distance(&g, lazy);
+                let wants = (built || task.is_some()) && d <= lazy.drop_m
+                    || !built && d <= lazy.build_m.max(lazy.show_m);
+                list.push((e, (d, lazy.far, wants)));
+            }
+            let keys: Vec<(f32, bool, bool)> = list.iter().map(|(_, k)| *k).collect();
+            capped_chunks(&keys, cap)
+                .into_iter()
+                .zip(list)
+                .filter(|(ok, _)| *ok)
+                .map(|(_, (e, _))| e)
+                .collect()
+        });
     let mut ahead: Vec<(f32, Entity)> = Vec::new();
     let mut now = Vec::new();
     let mut busy = 0;
@@ -403,13 +510,10 @@ pub fn lazy_plants(
         if g.is_added() {
             continue;
         }
-        let at = g.transform_point(lazy.centre);
-        let d = eyes
-            .iter()
-            .map(|p| p.distance(at))
-            .fold(f32::INFINITY, f32::min);
+        let d = distance(&g, &lazy);
+        let capped = allowed.as_ref().is_some_and(|a| !a.contains(&e));
         if let Some(mut task) = task {
-            if d > lazy.drop_m {
+            if d > lazy.drop_m || capped {
                 commands.entity(e).try_remove::<LazyBuild>();
             } else if let Some(m) = check_ready(&mut task.0) {
                 // Dropped if a world switch despawns the chunk first (`late`).
@@ -422,6 +526,17 @@ pub fn lazy_plants(
                 );
             } else {
                 busy += 1;
+            }
+            continue;
+        }
+        if capped {
+            // Beyond the cap: its mesh goes (the nearer chunks take its
+            // place), none is built.
+            if built {
+                commands.entity(e).try_remove::<(
+                    Mesh3d,
+                    MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
+                )>();
             }
             continue;
         }
@@ -464,7 +579,9 @@ pub fn lazy_plants(
     ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
     let room = MAX_LAZY_TASKS.saturating_sub(busy).min(PREBUILD_PER_FRAME);
     for &(_, e) in ahead.iter().take(room) {
-        if let Ok((_, _, lazy, _, _)) = chunks.get(e) {
+        if let Ok((_, _, lazy, _, _)) = chunks.get(e)
+            && (far_room || !lazy.far)
+        {
             start_lazy(&mut commands, e, lazy);
         }
     }
@@ -489,8 +606,12 @@ pub struct TreeChunk {
     pub origin: [f32; 3],
     /// The near plants (their mesh built when a camera comes close).
     pub near: NearPlants,
-    /// The far models (built with the tile).
+    /// The far models (built with the tile; left empty when the far
+    /// meshes are built near the camera from the recipes,
+    /// [`LazyPlants::far`]).
     pub far: MeshArrays,
+    /// The plants with a far model (in `far`, or to be built from `near`).
+    pub far_plants: usize,
     /// Trees (grid, mapped and orchard trees) in the chunk.
     pub trees: usize,
 }
@@ -561,7 +682,7 @@ pub fn tile_plants(
     season: Option<&SeasonDay>,
     ground: &TileGround,
 ) -> TilePlants {
-    tile_plants_with(pkg, key, classed, keep, season, ground, &[])
+    tile_plants_with(pkg, key, classed, keep, season, ground, &[], true)
 }
 
 /// Half the lane the fields' stands leave free along a ride's off-road
@@ -572,7 +693,13 @@ pub fn tile_plants(
 pub const LANE_CLEAR_M: f64 = 2.0;
 
 /// [`tile_plants`] with the `lanes` (package metres x, z) of the ride's
-/// off-road parts kept free of the fields' stands ([`LANE_CLEAR_M`]).
+/// off-road parts kept free of the fields' stands ([`LANE_CLEAR_M`]);
+/// the far meshes built only with `build_far` (without, the chunks count
+/// their far plants and [`LazyPlants::far`] builds them near the camera:
+/// built with the tile they were thrown away at its upload and only
+/// raised the build's heap peak – the wasm memory never shrinks; spec 14
+/// Phase 10 B7 *A tile crossing on a phone*).
+#[allow(clippy::too_many_arguments)]
 pub fn tile_plants_with(
     pkg: &WorldPackage,
     key: TileKey,
@@ -581,6 +708,7 @@ pub fn tile_plants_with(
     season: Option<&SeasonDay>,
     ground: &TileGround,
     lanes: &[Vec<[f64; 2]>],
+    build_far: bool,
 ) -> TilePlants {
     let size = pkg.tile_size_m;
     let o = key.origin(f64::from(size));
@@ -668,7 +796,10 @@ pub fn tile_plants_with(
         };
         ch.near.plants.push(NearPlant { sp, at, look });
         if !near_only {
-            crate::flora::plant(&mut ch.far, sp, &at, &look, Detail::Far);
+            if build_far {
+                crate::flora::plant(&mut ch.far, sp, &at, &look, Detail::Far);
+            }
+            ch.far_plants += 1;
         }
         ch.trees += 1;
         if sp.solid() {
@@ -771,7 +902,7 @@ pub fn tile_plants_with(
         ground,
         lanes,
     );
-    chunks.retain(|c| !c.near.is_empty() || !c.far.indices.is_empty());
+    chunks.retain(|c| !c.near.is_empty() || c.far_plants > 0);
     details.retain(|c| !c.near.is_empty());
     for c in chunks.iter_mut().chain(details.iter_mut()) {
         c.near.shrink_to_fit();
@@ -1692,6 +1823,37 @@ mod tests {
         // Between building and dropping a chunk keeps what it has.
         const { assert!(NEAR_FADE_M.end < NEAR_BUILD_M && NEAR_BUILD_M < NEAR_DROP_M) };
         const { assert!(DETAIL_FADE_M.end < DETAIL_BUILD_M && DETAIL_BUILD_M < DETAIL_DROP_M) };
+    }
+
+    /// A phone's plant cap (B7 *A tile crossing on a phone*): of the
+    /// chunks that want or have a mesh, the nearest of each kind.
+    #[test]
+    fn the_cap_keeps_the_nearest_chunks_of_each_kind() {
+        // (distance, far, wants a mesh)
+        let chunks = [
+            (300.0, true, true),
+            (100.0, true, true),
+            (200.0, true, true),
+            (50.0, true, false),
+            (10.0, false, true),
+            (20.0, false, true),
+        ];
+        let cap = PlantCap {
+            far: Some(2),
+            near: None,
+        };
+        assert_eq!(
+            capped_chunks(&chunks, cap),
+            vec![false, true, true, false, true, true]
+        );
+        let none = capped_chunks(&chunks, PlantCap::default());
+        assert_eq!(none, vec![true, true, true, false, true, true]);
+        assert_eq!(
+            PlantCap::PHONE.min(PlantCap::MINIMAL),
+            PlantCap::MINIMAL,
+            "the least wins"
+        );
+        assert_eq!(PlantCap::default().min(PlantCap::PHONE), PlantCap::PHONE);
     }
 
     /// The chunks' near meshes are built near the camera only (the nearest

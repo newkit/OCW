@@ -79,6 +79,10 @@ pub struct PageOptions {
     /// `return=` as given (percent-decoded), not yet checked: the account
     /// page's address, see [`resolve_return`].
     pub return_to: Option<String>,
+    /// `noshadow=1` / `noshadow=0`: no shadow maps anywhere / shadow maps
+    /// also on iOS WebKit with WebGL 2 ([`shadows_off`]); `None`: the
+    /// platform's default.
+    pub noshadow: Option<bool>,
 }
 
 /// The address the page goes back to (`return=`, accepted: this page's
@@ -109,7 +113,8 @@ pub fn resolve_return(options: &PageOptions, page_origin: &str, issuer: Option<&
     }
 }
 
-/// Reads the page's query: `open=workshop|mirror|dressing-room`; the
+/// Reads the page's query: `open=workshop|mirror|dressing-room`,
+/// `noshadow=0|1`; the
 /// accounts server's `auth=` is read by the sign-in
 /// ([`ocw_ui::browser::account::page_issuer`]). Unknown values are
 /// reported, never fatal.
@@ -123,6 +128,13 @@ pub fn parse_query(query: &str) -> (PageOptions, Vec<String>) {
     {
         if k == "return" && !v.trim().is_empty() {
             o.return_to = Some(ocw_ui::browser::return_url::percent_decode(v.trim()));
+        }
+        if k == "noshadow" {
+            match v.trim() {
+                "1" => o.noshadow = Some(true),
+                "0" => o.noshadow = Some(false),
+                other => warnings.push(format!("noshadow={other}: unknown (0 or 1)")),
+            }
         }
         if k == "open" {
             match v.trim().to_ascii_lowercase().as_str() {
@@ -435,6 +447,46 @@ pub fn phone_memory(device: &DeviceInfo) -> PhoneMemory {
     }
 }
 
+/// Why the page draws no shadow maps (`None`: it draws them): on iOS /
+/// iPadOS WebKit with the WebGL 2 build by default, as the browser app
+/// (spec 14 Phase 10, 10G), unless `noshadow=0`; anywhere with
+/// `noshadow=1`. The user's iPhone, 2026-12-19: with the stand's spot
+/// casting its shadow, dark blocks with straight, jumping edges flickered
+/// over the floor below and right of the stand (the last tiles of the
+/// picture: iOS WebKit's WebGL 2 shadow pass, the same that closed the
+/// browser app's page in 10G). The workshop had opened in the browser
+/// app before (v10.77), whose iOS default had kept its shadows off.
+pub fn shadows_off(
+    device: &DeviceInfo,
+    api: GpuApi,
+    noshadow: Option<bool>,
+) -> Option<ocw_render::switches::ShadowsOffWhy> {
+    use ocw_render::switches::ShadowsOffWhy;
+    match noshadow {
+        Some(true) => Some(ShadowsOffWhy::Switch),
+        Some(false) => None,
+        None => (device.ios && api == GpuApi::WebGl2).then_some(ShadowsOffWhy::IosWebKit),
+    }
+}
+
+/// The renderer's switches of the page ([`shadows_off`]): the browser
+/// app's `ocw_render::switches`, which keep every light's shadow maps off
+/// frame after frame (the room's spot is spawned when the scene opens).
+pub fn add_render_switches(app: &mut App, off: Option<ocw_render::switches::ShadowsOffWhy>) {
+    use ocw_render::switches::{IOS_SHADOWS_WHY, RenderSwitches, ShadowsOffWhy, SwitchesPlugin};
+    app.insert_resource(RenderSwitches {
+        no_shadow: off.is_some(),
+        shadows_off_why: off.unwrap_or_default(),
+        ..default()
+    })
+    .add_plugins(SwitchesPlugin);
+    if off == Some(ShadowsOffWhy::IosWebKit) {
+        app.add_systems(Startup, || {
+            info!("shadows off on {IOS_SHADOWS_WHY} (the stand's shadow flickered on an iPhone); noshadow=0 turns them on")
+        });
+    }
+}
+
 /// The page's log filter: Bevy's, without Bevy's full-clusters warning of
 /// every frame (`ocw_render::webgl` tells it once, with the numbers).
 pub fn log_filter() -> String {
@@ -490,6 +542,7 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
     let mut app = App::new();
     let device = ocw_ui::browser::page::device_info();
     let memory = phone_memory(&device);
+    let no_shadows = shadows_off(&device, gpu_api(), options.noshadow);
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
@@ -552,6 +605,7 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
         storage: PageStorage::local(),
         back,
     });
+    add_render_switches(&mut app, no_shadows);
     if let Some(size) = memory.point_shadow_px {
         app.insert_resource(bevy::light::PointLightShadowMap { size });
     }

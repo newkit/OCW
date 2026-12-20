@@ -31,6 +31,13 @@ pub struct ClientOptions {
     /// read it (bytes; quinn's default otherwise): a small window stalls
     /// the server's stream soon when the client stops reading.
     pub stream_window: Option<u32>,
+    /// "Still here" after this long without anything sent (spec 6.2
+    /// *Silent riders*; default [`crate::wire::HEARTBEAT_EVERY_S`]): the
+    /// server drops a connection that sends nothing for its silence
+    /// timeout, so a client whose frames stall (a long load, a hidden
+    /// window) keeps its rider. `None`: never (tests: a page that died
+    /// while its transport lives on).
+    pub heartbeat: Option<Duration>,
 }
 
 impl Default for ClientOptions {
@@ -39,6 +46,7 @@ impl Default for ClientOptions {
             datagrams: true,
             stall: None,
             stream_window: None,
+            heartbeat: Some(Duration::from_secs_f64(crate::wire::HEARTBEAT_EVERY_S)),
         }
     }
 }
@@ -104,18 +112,12 @@ impl NetClient {
             .connect_with(config, addr, &name)
             .map_err(|e| format!("cannot connect to {addr}: {e}"))?;
         drop(_rt);
-        Ok(Self::start(
-            endpoint,
-            runtime,
-            options.datagrams,
-            options.stall,
-            async move {
-                connecting
-                    .await
-                    .map(PeerConn::Quic)
-                    .map_err(|e| describe(&e, true))
-            },
-        ))
+        Ok(Self::start(endpoint, runtime, options, async move {
+            connecting
+                .await
+                .map(PeerConn::Quic)
+                .map_err(|e| describe(&e, true))
+        }))
     }
 
     /// Connects over WebTransport, as the browser app does (spec §14
@@ -134,26 +136,19 @@ impl NetClient {
         let endpoint = client_endpoint(addr)?;
         drop(_rt);
         let wt = web_transport_quinn::Client::new(endpoint.clone(), config);
-        Ok(Self::start(
-            endpoint,
-            runtime,
-            options.datagrams,
-            options.stall,
-            async move {
-                wt.connect(url)
-                    .await
-                    .map(|s| PeerConn::Web(Box::new(s)))
-                    .map_err(|e| format!("cannot connect: {e}"))
-            },
-        ))
+        Ok(Self::start(endpoint, runtime, options, async move {
+            wt.connect(url)
+                .await
+                .map(|s| PeerConn::Web(Box::new(s)))
+                .map_err(|e| format!("cannot connect: {e}"))
+        }))
     }
 
     /// The link task: waits for `connected`, then runs the connection.
     fn start(
         endpoint: Endpoint,
         runtime: tokio::runtime::Runtime,
-        datagrams: bool,
-        stall: Option<Arc<std::sync::atomic::AtomicBool>>,
+        options: ClientOptions,
         connected: impl Future<Output = Result<PeerConn, String>> + Send + 'static,
     ) -> Self {
         let (to_server, out_rx) = tmpsc::unbounded_channel();
@@ -165,7 +160,7 @@ impl NetClient {
         let s = shared.clone();
         runtime.spawn(async move {
             let reason = match connected.await {
-                Ok(conn) => run(conn, datagrams, stall, out_rx, in_tx, &s).await,
+                Ok(conn) => run(conn, options, out_rx, in_tx, &s).await,
                 Err(e) => e,
             };
             tracing::warn!(%reason, "game server: disconnected");
@@ -290,8 +285,7 @@ fn lost(conn: &PeerConn, fallback: String) -> String {
 
 async fn run(
     conn: PeerConn,
-    accept_datagrams: bool,
-    stall: Option<Arc<std::sync::atomic::AtomicBool>>,
+    options: ClientOptions,
     out_rx: tmpsc::UnboundedReceiver<Vec<u8>>,
     in_tx: mpsc::Sender<Vec<u8>>,
     shared: &Mutex<Shared>,
@@ -299,18 +293,18 @@ async fn run(
     {
         let mut s = shared.lock().expect("not poisoned");
         s.status = LinkStatus::Connected {
-            datagrams: accept_datagrams && conn.max_datagram().is_some(),
+            datagrams: options.datagrams && conn.max_datagram().is_some(),
         };
         s.conn = Some(conn.clone());
     }
     tracing::info!(remote = %conn.remote_address(), transport = conn.transport().name(), "game server: connected");
     match &conn {
         PeerConn::Quic(c) => match c.open_bi().await {
-            Ok((send, recv)) => pump(&conn, send, recv, stall, out_rx, in_tx).await,
+            Ok((send, recv)) => pump(&conn, send, recv, &options, out_rx, in_tx).await,
             Err(e) => describe(&e, false),
         },
         PeerConn::Web(s) => match s.open_bi().await {
-            Ok((send, recv)) => pump(&conn, send, recv, stall, out_rx, in_tx).await,
+            Ok((send, recv)) => pump(&conn, send, recv, &options, out_rx, in_tx).await,
             Err(e) => lost(&conn, format!("cannot open the stream: {e}")),
         },
     }
@@ -320,7 +314,7 @@ async fn pump<S, R>(
     conn: &PeerConn,
     mut send: S,
     mut recv: R,
-    stall: Option<Arc<std::sync::atomic::AtomicBool>>,
+    options: &ClientOptions,
     mut out_rx: tmpsc::UnboundedReceiver<Vec<u8>>,
     in_tx: mpsc::Sender<Vec<u8>>,
 ) -> String
@@ -331,6 +325,7 @@ where
     // Until the server has answered on the stream (Welcome or Reject),
     // everything goes on the stream, so no sample overtakes the Hello.
     let answered = std::sync::atomic::AtomicBool::new(false);
+    let stall = &options.stall;
     let reader = async {
         loop {
             while stall
@@ -364,7 +359,21 @@ where
         }
     };
     let writer = async {
-        while let Some(bytes) = out_rx.recv().await {
+        // Nothing went out yet: no heartbeat before the Hello.
+        let mut sent_any = false;
+        loop {
+            let next = match options.heartbeat.filter(|_| sent_any) {
+                Some(every) => tokio::time::timeout(every, out_rx.recv()).await.ok(),
+                None => Some(out_rx.recv().await),
+            };
+            let bytes = match next {
+                Some(Some(bytes)) => bytes,
+                // The NetClient was dropped.
+                Some(None) => break,
+                // Quiet for `every`: "still here" (spec 6.2 *Silent riders*).
+                None => crate::wire::heartbeat_message(),
+            };
+            sent_any = true;
             if answered.load(std::sync::atomic::Ordering::Relaxed)
                 && client_unreliable(&bytes)
                 && conn.try_datagram(&bytes)

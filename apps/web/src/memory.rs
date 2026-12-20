@@ -26,26 +26,46 @@ use ocw_worldstore::stream::resident::Residency;
 /// use – the wasm memory (it never shrinks) and what the app holds on the
 /// GPU – before iOS kills it (an iPhone 15 kills a tab well below its RAM;
 /// ~450 MB is taken as safe). Near the budget the guard steps down instead
-/// of letting the tab die: first the world keeps only the tiles around
-/// the rider (the minimal mode's residency) and the smallest shadow map,
-/// then it fetches no ring beyond the rider's own tiles. Each step once,
-/// logged and printed to the console; never back up within a ride.
+/// of letting the tab die: first the world keeps fewer tiles, a shorter
+/// road ahead and the smallest shadow map, then only the tiles around the
+/// rider, then (at the budget) no tiles ahead at all, no far plants and no
+/// ground detail. Each step once, logged and printed to the console; never
+/// back up within a ride. Past the budget after its last step it says so
+/// (every [`OVER_STEP_SHARE`] of the budget more), never silently (the
+/// iPhone of 2026-12-18 passed it by 30 MB with nothing in the log).
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryGuard {
     /// The budget (bytes).
     pub budget: u64,
-    /// Steps taken (0 – 2).
+    /// Steps taken (0 – 3).
     pub stage: u8,
+    /// The most bytes it reported over the budget (0: none yet).
+    pub over_mark: u64,
 }
 
 /// What the guard does at a step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardStep {
-    /// 85 % of the budget: the minimal mode's residency and shadow map.
+    /// 85 % of the budget: fewer tiles kept, a shorter road ahead, the
+    /// minimal mode's shadow map.
     Shrink,
-    /// 95 %: no tiles beyond the rider's ring are fetched or kept.
+    /// 95 %: only the tiles around the rider and a few ahead.
     Least,
+    /// 100 %: no tiles ahead, the least residency, no far plants and no
+    /// ground detail.
+    Bare,
+    /// Still over the budget after every step: said again each
+    /// [`OVER_STEP_SHARE`] of the budget more.
+    Over,
 }
+
+/// New content is admitted up to this share of the budget
+/// ([`MemoryGuard::headroom`]; the guard's first step is at 85 %).
+pub const ADMIT_SHARE: f64 = 0.85;
+
+/// The guard reports again when the memory passed its last report by this
+/// share of the budget (5 %: 20 MB of the saver mode's 400).
+pub const OVER_STEP_SHARE: f64 = 0.05;
 
 impl MemoryGuard {
     /// Phones and their saver modes get a guard; desktops none.
@@ -59,21 +79,45 @@ impl MemoryGuard {
         Some(Self {
             budget: mb << 20,
             stage: 0,
+            over_mark: 0,
         })
     }
 
-    /// The step for `used` bytes (wasm memory + GPU), if one is due now.
+    /// The bytes new content may still take (`projected`: what is used
+    /// and on its way): up to [`ADMIT_SHARE`] of the budget – the point
+    /// where the guard starts to cut – so what a crossing admits never
+    /// passes it, also after the guard's steps (measured in WebKit as the
+    /// iPhone: with room up to the whole budget after the first step a
+    /// neighbour tile's build still took the live heap from 302 to 326 MB
+    /// and the wasm memory, which never shrinks, from 355 to 366 MB).
+    pub fn headroom(&self, projected: u64) -> u64 {
+        ((self.budget as f64 * ADMIT_SHARE) as u64).saturating_sub(projected)
+    }
+
+    /// The step for `used` bytes (live heap + GPU), if one is due now.
     pub fn check(&mut self, used: u64) -> Option<GuardStep> {
         let share = used as f64 / self.budget.max(1) as f64;
         let step = match self.stage {
+            0..=2 if share >= 1.0 => GuardStep::Bare,
             0 | 1 if share >= 0.95 => GuardStep::Least,
             0 if share >= 0.85 => GuardStep::Shrink,
+            3 if share >= 1.0
+                && used
+                    >= self.over_mark.max(self.budget)
+                        + (self.budget as f64 * OVER_STEP_SHARE) as u64 =>
+            {
+                GuardStep::Over
+            }
             _ => return None,
         };
         self.stage = match step {
             GuardStep::Shrink => 1,
             GuardStep::Least => 2,
+            GuardStep::Bare | GuardStep::Over => 3,
         };
+        if share >= 1.0 {
+            self.over_mark = self.over_mark.max(used);
+        }
         Some(step)
     }
 
@@ -82,12 +126,14 @@ impl MemoryGuard {
     /// loaded, 41 dropped" after the last step): the tiles under and
     /// around the rider (the fetch ring) always stay
     /// ([`Residency::plan_ahead`] never drops them, whatever the budget),
-    /// and one ring beyond them is kept, so a tile that arrives just
-    /// after the rider crossed into the next one is not dropped at once.
+    /// and up to its last step one ring beyond them is kept, so a tile
+    /// that arrives just after the rider crossed into the next one is not
+    /// dropped at once.
     pub fn residency(step: GuardStep, now: Residency) -> Residency {
         let (fetch, keep, budget) = match step {
             GuardStep::Shrink => (1, 2, 24 << 20),
             GuardStep::Least => (1, 2, GUARD_FLOOR_BYTES),
+            GuardStep::Bare | GuardStep::Over => (1, 1, GUARD_FLOOR_BYTES),
         };
         let fetch = now.fetch_radius.min(fetch);
         Residency {
@@ -107,10 +153,56 @@ impl MemoryGuard {
         let held = if live_heap > 0 { Some(live_heap) } else { wasm };
         held.map(|h| h + gpu)
     }
+
+    /// The most tiles of the road ahead streamed after `step`
+    /// ([`AheadCap`]; never more than before).
+    pub fn ahead_cap(step: GuardStep, now: Option<usize>) -> Option<usize> {
+        let cap = match step {
+            GuardStep::Shrink => 12,
+            GuardStep::Least => 4,
+            GuardStep::Bare | GuardStep::Over => 0,
+        };
+        Some(now.map_or(cap, |n| n.min(cap)))
+    }
+
+    /// The plant caps after `step` (never more than before): the minimal
+    /// mode's ([`ocw_render::vegetation::PlantCap::MINIMAL`]).
+    pub fn plant_cap(
+        _step: GuardStep,
+        now: ocw_render::vegetation::PlantCap,
+    ) -> ocw_render::vegetation::PlantCap {
+        now.min(ocw_render::vegetation::PlantCap::MINIMAL)
+    }
+
+    /// The renderer's cuts after `step`: from [`GuardStep::Least`] on no
+    /// far plants (their meshes go at once: on the iPhone of 2026-12-19
+    /// they grew from 5.6 to 15.1 MB after that step), from
+    /// [`GuardStep::Bare`] on no ground detail either.
+    pub fn cut(step: GuardStep) -> ocw_render::quality::MemoryCut {
+        let bare = matches!(step, GuardStep::Bare | GuardStep::Over);
+        ocw_render::quality::MemoryCut {
+            no_far_plants: step != GuardStep::Shrink,
+            no_ground_detail: bare,
+        }
+    }
 }
 
-/// How often the guard looks (s).
-const GUARD_INTERVAL_S: f64 = 2.0;
+/// The most tiles of the road ahead (spec 4.7.4 *Prefetch*) the browser
+/// streams beyond the tiles around the rider (`None`: all of them). A
+/// free ride's road ahead is every exit of the junctions within 5 km –
+/// on the Black Forest north grid 100 – 200 tiles, each decoded with its
+/// details (buildings, land use, plants, obstacles) – and the residency's
+/// budget counts only a tile's heights and roads (~70 KB), so on the
+/// iPhone of 2026-12-18 the tiles kept grew from 110 to 220 after the
+/// guard's last step and the wasm memory with them. Phones cap it
+/// ([`MemoryMode::ahead_cap`]), the guard lowers it.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AheadCap(pub Option<usize>);
+
+/// How often the guard looks (s): a tile crossing brings its content
+/// within a second (the iPhone of 2026-12-20: +40 MB, the page dead 2 s
+/// later; every 2 s before), and a look only reads counters.
+const GUARD_INTERVAL_S: f64 = 0.25;
 
 /// The least tile budget the guard sets (bytes; the fetch ring stays
 /// over it anyway).
@@ -122,8 +214,42 @@ pub const SAVER_REACH_M: f64 = 300.0;
 /// … of the minimal mode and after the guard's last step (m).
 pub const MINIMAL_REACH_M: f64 = 200.0;
 
+/// What the guard counts now ([`MemoryGuard::used`]) and the tile builds
+/// running will add (`ocw_render::package::tile_build_bytes`): the
+/// projected total (spec 14 Phase 10 B7 *A tile crossing on a phone*).
+fn projected_now() -> Option<u64> {
+    let g = crate::gpu_memory::GpuMemory::now();
+    // The GPU as the phone counts it: everything the renderer allocated
+    // (render targets and shadow maps too), at least the meshes and
+    // textures summed (75 of 79 MB on the iPhone of 2026-12-19).
+    let gpu = (g.slab_bytes.max(g.mesh_bytes) + g.image_bytes)
+        .max(bevy::render::render_resource::gpu_allocated().total_bytes());
+    MemoryGuard::used(crate::heap::live(), crate::wasm_memory_bytes(), gpu)
+        .map(|u| u + ocw_render::package::tile_build_bytes())
+}
+
+/// The room the guard leaves for new world content, every frame
+/// (`ocw_render::package::MemoryHeadroom`; spec 14 Phase 10 B7 *A tile
+/// crossing on a phone*): new tiles beyond the rider's own and the far
+/// plants built ahead are admitted only while the projected total stays
+/// under the budget ([`MemoryGuard::headroom`]).
+pub fn headroom(world: &mut World) {
+    let Some(guard) = world.get_resource::<MemoryGuard>().copied() else {
+        return;
+    };
+    let Some(projected) = projected_now() else {
+        return;
+    };
+    let room = ocw_render::package::MemoryHeadroom(Some(guard.headroom(projected)));
+    if world.get_resource::<ocw_render::package::MemoryHeadroom>() != Some(&room) {
+        world.insert_resource(room);
+    }
+}
+
 /// The guard's system: every [`GUARD_INTERVAL_S`] the live heap and the
-/// GPU sums against the budget ([`MemoryGuard::used`]).
+/// GPU sums with the tile builds running against the budget
+/// ([`projected_now`]) – so it steps down before what a crossing builds
+/// has landed, not after.
 pub fn guard_memory(world: &mut World) {
     let now = world.resource::<Time>().elapsed_secs_f64();
     let Some(mut guard) = world.get_resource::<MemoryGuard>().copied() else {
@@ -134,23 +260,33 @@ pub fn guard_memory(world: &mut World) {
         return;
     }
     world.insert_resource(GuardClock(now));
-    let g = crate::gpu_memory::GpuMemory::now();
-    let Some(used) = MemoryGuard::used(
-        crate::heap::live(),
-        crate::wasm_memory_bytes(),
-        g.slab_bytes.max(g.mesh_bytes) + g.image_bytes,
-    ) else {
+    let Some(used) = projected_now() else {
         return;
     };
+    report(&guard, used);
     let Some(step) = guard.check(used) else {
         return;
     };
+    report(&guard, used);
     world.insert_resource(guard);
     if let Some(mut stream) = world.get_resource_mut::<crate::world::WorldStream>() {
         stream.options.residency = MemoryGuard::residency(step, stream.options.residency);
     }
     world.insert_resource(ocw_render::quality::ShadowMapCap(Some(512)));
-    if step == GuardStep::Least {
+    let cap = world.get_resource::<AheadCap>().and_then(|c| c.0);
+    world.insert_resource(AheadCap(MemoryGuard::ahead_cap(step, cap)));
+    // Fewer plant meshes from the first step on (B7 *A tile crossing on a
+    // phone*).
+    let caps = world
+        .get_resource::<ocw_render::vegetation::PlantCap>()
+        .copied()
+        .unwrap_or_default();
+    world.insert_resource(MemoryGuard::plant_cap(step, caps));
+    let cut = MemoryGuard::cut(step);
+    if cut != ocw_render::quality::MemoryCut::default() {
+        world.insert_resource(cut);
+    }
+    if step != GuardStep::Shrink {
         // New tiles with a third of the trees, only the nearest meshed.
         world.insert_resource(ocw_render::package::PlantThinning(3));
         let reach = world
@@ -170,8 +306,10 @@ pub fn guard_memory(world: &mut World) {
         used as f64 / 1048576.0,
         guard.budget as f64 / 1048576.0,
         match step {
-            GuardStep::Shrink => "fewer world tiles kept, smaller shadows",
-            GuardStep::Least => "only the tiles around the rider",
+            GuardStep::Shrink => "fewer world tiles kept, a shorter road ahead, smaller shadows",
+            GuardStep::Least => "only the tiles around the rider and a few ahead",
+            GuardStep::Bare => "no tiles ahead, no far plants, no ground detail",
+            GuardStep::Over => "over its budget after every step",
         }
     );
     warn!("{line}");
@@ -180,13 +318,49 @@ pub fn guard_memory(world: &mut World) {
     }
 }
 
-/// The other riders' budget after the guard's last step: at most the
-/// three nearest in full, one with signs, one built a frame.
+/// What the guard saw last (`window.ocw.heap().guard`: the browser test
+/// of the phone's ride checks the guard's budget with it).
+static LAST_LOOK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_STAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn report(guard: &MemoryGuard, used: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    LAST_LOOK.store(used, Relaxed);
+    LAST_STAGE.store(guard.stage, Relaxed);
+    BUDGET.store(guard.budget, Relaxed);
+}
+
+/// The guard's last look as JSON (`null` without a guard):
+/// `{"budget":…,"used":…,"stage":…}` (bytes).
+pub fn guard_json() -> serde_json::Value {
+    use std::sync::atomic::Ordering::Relaxed;
+    let budget = BUDGET.load(Relaxed);
+    if budget == 0 {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({
+        "budget": budget,
+        "used": LAST_LOOK.load(Relaxed),
+        "stage": LAST_STAGE.load(Relaxed),
+    })
+}
+
+/// The other riders' budget after the guard's second step on: at most
+/// the minimal mode's ([`ocw_render::riders::RiderBudget::MINIMAL`]: the
+/// two nearest in full, one with signs, one built a frame, none beyond
+/// 800 m).
 pub fn guard_riders(now: ocw_render::riders::RiderBudget) -> ocw_render::riders::RiderBudget {
+    let min = ocw_render::riders::RiderBudget::MINIMAL;
     ocw_render::riders::RiderBudget {
-        full: Some(now.full.unwrap_or(3).min(3)),
-        signs: Some(now.signs.unwrap_or(1).min(1)),
-        per_frame: now.per_frame.min(1),
+        full: Some(now.full.unwrap_or(usize::MAX).min(min.full.unwrap_or(2))),
+        signs: Some(now.signs.unwrap_or(usize::MAX).min(min.signs.unwrap_or(1))),
+        per_frame: now.per_frame.min(min.per_frame),
+        drop_m: Some(
+            now.drop_m
+                .unwrap_or(f32::INFINITY)
+                .min(min.drop_m.unwrap_or(800.0)),
+        ),
         ..now
     }
 }
@@ -291,11 +465,19 @@ impl MemoryMode {
         match self {
             Self::Normal => RiderBudget::default(),
             Self::Phone | Self::Saver => RiderBudget::LOW,
-            Self::Minimal => RiderBudget {
-                full: Some(4),
-                signs: Some(2),
-                ..RiderBudget::LOW
-            },
+            Self::Minimal => RiderBudget::MINIMAL,
+        }
+    }
+
+    /// The most plant meshes at a time, nearest first (spec 14 Phase 10
+    /// B7 *A tile crossing on a phone*; desktops none): a crossing swaps
+    /// the farthest for the new ones instead of adding them.
+    pub fn plant_cap(self) -> ocw_render::vegetation::PlantCap {
+        use ocw_render::vegetation::PlantCap;
+        match self {
+            Self::Normal => PlantCap::default(),
+            Self::Phone | Self::Saver => PlantCap::PHONE,
+            Self::Minimal => PlantCap::MINIMAL,
         }
     }
 
@@ -314,6 +496,19 @@ impl MemoryMode {
         match self {
             Self::Normal => None,
             _ => Some(ocw_render::quality::PHONE_POINT_SHADOW_PX),
+        }
+    }
+
+    /// The most tiles of the road ahead streamed ([`AheadCap`]; `None`:
+    /// the desktop's, all of them): a phone 24, the saver mode 12, the
+    /// minimal one 4 – a few kilometres along one road, not every exit of
+    /// every junction 5 km ahead.
+    pub fn ahead_cap(self) -> Option<usize> {
+        match self {
+            Self::Normal => None,
+            Self::Phone => Some(24),
+            Self::Saver => Some(12),
+            Self::Minimal => Some(4),
         }
     }
 
@@ -444,12 +639,13 @@ mod tests {
             MemoryMode::Normal.rider_budget(),
             ocw_render::riders::RiderBudget::default()
         );
-        assert_eq!(MemoryMode::Saver.rider_budget().full, Some(6));
-        assert_eq!(MemoryMode::Minimal.rider_budget().full, Some(4));
+        assert_eq!(MemoryMode::Saver.rider_budget().full, Some(4));
+        assert_eq!(MemoryMode::Saver.rider_budget().per_frame, 1);
+        assert_eq!(MemoryMode::Minimal.rider_budget().full, Some(2));
         let last = guard_riders(MemoryMode::Saver.rider_budget());
         assert_eq!(
-            (last.full, last.signs, last.per_frame),
-            (Some(3), Some(1), 1)
+            (last.full, last.signs, last.per_frame, last.drop_m),
+            (Some(2), Some(1), 1, Some(800.0))
         );
         assert_eq!(MemoryMode::Normal.tile_pace(), TileBuildPace::default());
         assert_eq!(MemoryMode::Phone.tile_pace(), TileBuildPace::PHONE);
@@ -484,11 +680,13 @@ mod tests {
         assert_eq!(g.check(mb(390)), Some(GuardStep::Shrink));
         assert_eq!(g.check(mb(395)), None, "each step once");
         assert_eq!(g.check(mb(430)), Some(GuardStep::Least));
-        assert_eq!(g.check(mb(900)), None);
+        assert_eq!(g.check(mb(440)), None);
         assert_eq!(g.check(mb(100)), None, "never back up");
-        // Straight to the last step when the memory jumps.
+        // Straight to the step that is due when the memory jumps.
         let mut g = MemoryGuard::for_mode(MemoryMode::Saver).expect("saver");
         assert_eq!(g.check(mb(399)), Some(GuardStep::Least));
+        let mut g = MemoryGuard::for_mode(MemoryMode::Saver).expect("saver");
+        assert_eq!(g.check(mb(420)), Some(GuardStep::Bare));
         // The residency only shrinks.
         let page = MemoryMode::Phone.residency(Residency::default());
         let r = MemoryGuard::residency(GuardStep::Shrink, page);
@@ -581,6 +779,181 @@ mod tests {
         assert_eq!(resident.len() - plan.drop.len(), 9);
     }
 
+    /// The iPhone of 2026-12-18 (`memory=saver`, Black Forest north):
+    /// after "only the tiles around the rider" at 383 of 400 MB the
+    /// memory went on to 432 MB of wasm memory with nothing more in the
+    /// log, and the tiles kept grew from 110 to 220 (the free ride's road
+    /// ahead). The guard now takes a step at its budget – no tiles ahead,
+    /// the least residency, no far plants and no ground detail – and past
+    /// it says so every 5 % of the budget more, never silently.
+    #[test]
+    fn the_guard_holds_its_budget_and_never_passes_it_silently() {
+        let mb = |m: u64| m << 20;
+        let mut g = MemoryGuard::for_mode(MemoryMode::Saver).expect("saver");
+        assert_eq!(g.check(mb(350)), Some(GuardStep::Shrink));
+        assert_eq!(g.check(mb(383)), Some(GuardStep::Least));
+        assert_eq!(g.check(mb(390)), None);
+        // At the budget: the last step.
+        assert_eq!(g.check(mb(401)), Some(GuardStep::Bare));
+        assert_eq!(g.check(mb(405)), None, "within 5 % of the last report");
+        assert_eq!(g.check(mb(421)), Some(GuardStep::Over));
+        assert_eq!(g.check(mb(430)), None);
+        assert_eq!(g.check(mb(441)), Some(GuardStep::Over));
+        // Back under the budget and over it again: said again once it
+        // passes the highest report by 5 %.
+        assert_eq!(g.check(mb(380)), None);
+        assert_eq!(g.check(mb(445)), None);
+        assert_eq!(g.check(mb(462)), Some(GuardStep::Over));
+        // What the steps do: the road ahead shorter, then none.
+        let cap = MemoryMode::Saver.ahead_cap();
+        assert_eq!(cap, Some(12));
+        assert_eq!(MemoryMode::Normal.ahead_cap(), None);
+        assert_eq!(
+            MemoryGuard::ahead_cap(GuardStep::Shrink, MemoryMode::Phone.ahead_cap()),
+            Some(12)
+        );
+        assert_eq!(MemoryGuard::ahead_cap(GuardStep::Least, cap), Some(4));
+        assert_eq!(MemoryGuard::ahead_cap(GuardStep::Bare, cap), Some(0));
+        assert_eq!(MemoryGuard::ahead_cap(GuardStep::Shrink, Some(2)), Some(2));
+        assert_eq!(MemoryGuard::ahead_cap(GuardStep::Shrink, None), Some(12));
+        // … the residency to the rider's ring and one beyond, the least
+        // budget.
+        let page = MemoryMode::Saver.residency(Residency::default());
+        let bare = MemoryGuard::residency(GuardStep::Bare, page);
+        assert_eq!(
+            (bare.fetch_radius, bare.keep_radius, bare.budget_bytes),
+            (1, 1, GUARD_FLOOR_BYTES)
+        );
+        // … no far plants from the second step on, no ground detail from
+        // the last.
+        use ocw_render::quality::{MemoryCut, QualityLevel, QualityPreset, draws_no_far_plants};
+        assert_eq!(MemoryGuard::cut(GuardStep::Shrink), MemoryCut::default());
+        assert_eq!(
+            MemoryGuard::cut(GuardStep::Least),
+            MemoryCut {
+                no_far_plants: true,
+                no_ground_detail: false
+            }
+        );
+        let cut = MemoryGuard::cut(GuardStep::Bare);
+        let low = QualityPreset::of(QualityLevel::Low);
+        assert!(!draws_no_far_plants(&low));
+        let after = cut.apply(low);
+        assert!(draws_no_far_plants(&after));
+        assert_eq!(after.ground_detail, 0.0);
+        assert_eq!(MemoryCut::default().apply(low), low);
+    }
+
+    /// The road ahead a phone streams is cut to its nearest tiles (the
+    /// free ride's every exit of every junction within 5 km was 100 – 200
+    /// tiles on the Black Forest north grid): what stays resident is the
+    /// ring around the rider and those few, whatever the residency's
+    /// byte budget lets in.
+    #[test]
+    fn a_phone_keeps_only_the_nearest_tiles_ahead() {
+        use ocw_world::package::TileKey;
+        use std::collections::{BTreeMap, BTreeSet};
+        let available: BTreeMap<TileKey, ()> = (-20..=20)
+            .flat_map(|x| (-20..=20).map(move |z| (TileKey { x, z }, ())))
+            .collect();
+        // Two hundred tiles ahead, nearest first (a fan of exits).
+        let mut ahead: Vec<TileKey> = (2..=20)
+            .flat_map(|d| (-5..=5).map(move |z| TileKey { x: d, z }))
+            .collect();
+        assert!(ahead.len() > 200);
+        let cap = MemoryMode::Saver.ahead_cap().expect("a phone's cap");
+        ahead.truncate(cap);
+        let page = MemoryMode::Saver.residency(Residency::default());
+        // The decoded tiles are small: the byte budget alone would let
+        // every one of them in.
+        let plan = page.plan_ahead(
+            &available,
+            &BTreeMap::new(),
+            &BTreeSet::new(),
+            TileKey { x: 0, z: 0 },
+            &ahead,
+            70 << 10,
+        );
+        assert_eq!(plan.fetch.len(), 9 + cap);
+    }
+
+    /// A long ride with the guard at its steps (the iPhone of
+    /// 2026-12-18 in the minimal mode: after "only the tiles around the
+    /// rider" the resident tiles still grew from 122 to 218, the loaded
+    /// ones from 125 to 318): 300 tiles ridden with a fan of every exit
+    /// ahead, the tiles fetched arriving at once. Without the road ahead's
+    /// cap the decoded tiles' byte budget lets 100 and more stay; with
+    /// the guard's caps the resident tiles stay within the rider's ring,
+    /// the keep ring and the few ahead, all ride long.
+    #[test]
+    fn a_long_ride_keeps_the_resident_tiles_bounded_under_the_guard() {
+        use ocw_world::package::TileKey;
+        use std::collections::{BTreeMap, BTreeSet};
+        let available: BTreeMap<TileKey, ()> = (-10..=330)
+            .flat_map(|x| (-12..=12).map(move |z| (TileKey { x, z }, ())))
+            .collect();
+        // Every exit of every junction 5 km ahead: a fan of tiles.
+        let fan = |c: i32| -> Vec<TileKey> {
+            (1..=6)
+                .flat_map(|d| (-d..=d).map(move |z| TileKey { x: c + d, z }))
+                .collect()
+        };
+        let ride = |step: Option<GuardStep>, cap: Option<usize>| -> (usize, u64) {
+            let mut policy = MemoryMode::Saver.residency(Residency::default());
+            if let Some(step) = step {
+                policy = MemoryGuard::residency(step, policy);
+            }
+            let mut resident: BTreeMap<TileKey, u64> = BTreeMap::new();
+            let (mut most, mut loaded) = (0, 0u64);
+            for x in 0..300 {
+                let mut ahead = fan(x);
+                if let Some(c) = cap {
+                    ahead.truncate(c);
+                }
+                let plan = policy.plan_ahead(
+                    &available,
+                    &resident,
+                    &BTreeSet::new(),
+                    TileKey { x, z: 0 },
+                    &ahead,
+                    70 << 10,
+                );
+                for k in &plan.drop {
+                    resident.remove(k);
+                }
+                for k in plan.fetch {
+                    resident.insert(k, 70 << 10);
+                    loaded += 1;
+                }
+                most = most.max(resident.len());
+            }
+            (most, loaded)
+        };
+        // Before: the guard's last step and every tile ahead.
+        let (before, before_loaded) = ride(Some(GuardStep::Least), None);
+        assert!(before > 40, "{before} tiles resident");
+        // Now: the saver mode's cap, then each of the guard's steps.
+        let saver = MemoryMode::Saver.ahead_cap();
+        let (most, _) = ride(None, saver);
+        assert!(most <= 25 + 12, "{most}");
+        for step in [GuardStep::Shrink, GuardStep::Least, GuardStep::Bare] {
+            let cap = MemoryGuard::ahead_cap(step, saver);
+            let (most, loaded) = ride(Some(step), cap);
+            let keep =
+                MemoryGuard::residency(step, MemoryMode::Saver.residency(Residency::default()))
+                    .keep_radius;
+            let ring = ((2 * keep + 1) * (2 * keep + 1)) as usize;
+            assert!(
+                most <= ring + cap.unwrap_or(0),
+                "{step:?}: {most} tiles resident"
+            );
+            assert!(loaded < before_loaded, "{step:?}: {loaded} loaded");
+        }
+        // The last step: the rider's ring and the next one only.
+        let (most, _) = ride(Some(GuardStep::Bare), Some(0));
+        assert!(most <= 9, "{most}");
+    }
+
     #[test]
     fn the_page_option_parses() {
         assert_eq!(MemoryMode::parse("auto"), Some(None));
@@ -596,5 +969,35 @@ mod tests {
         ] {
             assert_eq!(MemoryMode::parse(m.name()), Some(Some(m)));
         }
+    }
+
+    /// B7 *A tile crossing on a phone* (the iPhone of 2026-12-20): new
+    /// content is admitted up to the guard's first step, then up to its
+    /// budget; the projected total counts, and the guard looks four times
+    /// a second; phones cap the plant meshes, the guard lowers the caps.
+    #[test]
+    fn the_guard_leaves_room_up_to_its_first_step_and_caps_the_plants() {
+        use ocw_render::vegetation::PlantCap;
+        let mut g = MemoryGuard::for_mode(MemoryMode::Saver).expect("a phone");
+        let mb = |m: u64| m << 20;
+        // 400 MB: room up to 340 MB before the first step.
+        assert_eq!(g.headroom(mb(300)), mb(340) - mb(300));
+        assert_eq!(g.headroom(mb(345)), 0, "at 86 % nothing new");
+        assert_eq!(g.check(mb(345)), Some(GuardStep::Shrink));
+        assert_eq!(g.headroom(mb(345)), 0, "after the step still up to 85 %");
+        assert_eq!(g.headroom(mb(330)), mb(10));
+        assert_eq!(g.headroom(mb(420)), 0);
+        const { assert!(GUARD_INTERVAL_S <= 0.25) };
+        assert_eq!(MemoryMode::Normal.plant_cap(), PlantCap::default());
+        assert_eq!(MemoryMode::Saver.plant_cap(), PlantCap::PHONE);
+        assert_eq!(MemoryMode::Minimal.plant_cap(), PlantCap::MINIMAL);
+        assert_eq!(
+            MemoryGuard::plant_cap(GuardStep::Shrink, PlantCap::PHONE),
+            PlantCap::MINIMAL
+        );
+        assert_eq!(
+            MemoryGuard::plant_cap(GuardStep::Shrink, PlantCap::default()),
+            PlantCap::MINIMAL
+        );
     }
 }

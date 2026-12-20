@@ -15,9 +15,11 @@ fills up:
   artefacts: fingerprint, deps files, build-script output) unused for 3 days
   that a newer unit of the same crate has replaced, plus incremental session
   directories unused for 3 days (like cargo-sweep);
-* above 85 %: also the `target/` of the least recently used agent, merge and
-  other checkouts idle for more than 24 h (sources kept), oldest first,
-  until the disk is estimated below 85 % again;
+* above 90 %: also the `target/` of the least recently used agent, merge and
+  other checkouts idle for at least `OCW_GC_TARGET_IDLE_H` (default 1 h;
+  sources kept), oldest first (by whole hours, the largest first among equal
+  age), until the disk is estimated below 85 % again (user 2026-12-19; before:
+  above 85 %, idle more than 24 h); the routine rules use the same 1 h minimum;
 * above 92 %: an alert (red banner in the dashboard, a log line).
 
 Never touched: the main checkout's sources, `<repo>-HEAD`, `<repo>-merge`, `<repo>-nightly`,
@@ -51,9 +53,9 @@ import cleanup_rules as rules
 import deploy_servers
 
 LEVEL_MERGED = 75.0   # % used: a pass at once, with the main checkout's sweep
-LEVEL_LRU = 85.0      # % used: also least recently used idle checkouts
+LEVEL_LRU = 90.0      # % used: also least recently used idle checkouts (until below LEVEL_LRU_STOP)
+LEVEL_LRU_STOP = 85.0 # % used: the least-recently-used pass stops when the estimate is at or below this
 LEVEL_ALERT = 92.0    # % used: red banner
-IDLE_LRU_S = 24 * 3600
 SWEEP_AGE_S = 3 * 86400
 PASS_INTERVAL_S = 600.0
 PRESSURE_INTERVAL_S = 3600.0   # a full disk: at most one pass an hour per machine
@@ -100,7 +102,7 @@ def disk_pct(d: dict):
 
 
 def level_for(pct, free=None, free_min=None) -> int:
-    """0, 75, 85 or 92: the highest threshold the disk is above; a disk
+    """0, 75, 90 or 92: the highest threshold the disk is above; a disk
     with less than `free_min` bytes free counts as above 75 %."""
     lv = 0
     if pct is not None:
@@ -119,7 +121,7 @@ def plan_machine(inv: dict, facts: dict, now: float | None = None, lim: dict | N
     [{"kind", "op", "path", "bytes", "reason", "cls", "level"}], "alert",
     "plan"}: everything the cleanup rules allow (level 0); above 75 % the
     main checkout's sweep (`sweep`: its dry run {"bytes", "units"} or None);
-    above 85 % the least recently used idle checkouts until below."""
+    above 90 % the least recently used idle checkouts until below 85 %."""
     disk = inv.get("disk") or {}
     pct = disk_pct(disk)
     level = level_for(pct, disk.get("free"), free_min)
@@ -135,11 +137,11 @@ def plan_machine(inv: dict, facts: dict, now: float | None = None, lim: dict | N
                             "reason": "build units unused for 3 days and replaced by newer ones",
                             "level": int(LEVEL_MERGED)})
     size = disk_size(disk)
-    lru = rules.lru_candidates(p, IDLE_LRU_S)
+    lru = rules.lru_candidates(p, lim["target_idle_h"])
     if level >= LEVEL_LRU and size:
         used = (disk.get("used") or 0) - sum(a["bytes"] for a in actions)
         for i in lru:
-            if 100.0 * used / size <= LEVEL_LRU:
+            if 100.0 * used / size <= LEVEL_LRU_STOP:
                 break
             actions.append(dict(_action(i), level=int(LEVEL_LRU),
                                 reason="least recently used, idle for %s (%s)" % (fmt_age(i["idle"]), i["reason"])))
@@ -610,7 +612,9 @@ class Janitor:
             recent = list(self.recent)
         nxt = None if self.last_pass is None else self.last_pass + self.interval
         routine = {n: (self.visited.get(n) or 0) + self.routine_s for n in self.machines} if self.routine_s > 0 else {}
-        return {"mode": self.mode, "levels": {"merged": LEVEL_MERGED, "lru": LEVEL_LRU, "alert": LEVEL_ALERT},
+        return {"mode": self.mode, "levels": {"merged": LEVEL_MERGED, "lru": LEVEL_LRU, "lru_stop": LEVEL_LRU_STOP,
+                           "alert": LEVEL_ALERT},
+                "target_idle_h": self.limits["target_idle_h"] / 3600.0,
                 "routine_h": self.routine_s / 3600.0, "free_min_gb": self.free_min / 1e9, "next_routine": routine,
                 "last_pass": self.last_pass, "next_pass": nxt, "machines": dict(self.results),
                 "recent": recent[-12:], "alerts": disk_alerts(machines),

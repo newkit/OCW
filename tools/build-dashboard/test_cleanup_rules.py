@@ -167,10 +167,13 @@ class NeverTest(unittest.TestCase):
 
     def test_recently_synced_is_kept(self):
         for s in ("worktree-agent-done", "merge-hud", "merge-gone", "fix-saddle"):
-            a, why = decide(co(s, idle=23 * H))
+            a, why = decide(co(s, idle=23 * 60))
             self.assertEqual(a, "keep", s)
-            self.assertIn("but synced 23h 00m ago", why)
+            self.assertIn("but synced 23m ago", why)
         self.assertEqual(decide(co("merge-hud", idle=25 * H))[0], "target")
+        # the old window of 24 h is one setting away
+        day = r.limits({"OCW_GC_TARGET_IDLE_H": "24"})
+        self.assertEqual(decide(co("merge-hud", idle=23 * H), day)[0], "keep")
 
     def test_a_clone_is_foreign(self):
         # A directory with a .git next to the main checkout (a clone of another
@@ -188,7 +191,7 @@ class NeverTest(unittest.TestCase):
         self.assertEqual(decide(c), ("keep", "last sync unknown"))
 
     def test_last_sync_is_the_newest_of_sync_and_use(self):
-        c = dict(co("merge-hud", idle=9 * D), used=NOW - 2 * H)
+        c = dict(co("merge-hud", idle=9 * D), used=NOW - 20 * 60)
         self.assertEqual(decide(c)[0], "keep")
 
 
@@ -299,17 +302,17 @@ class WholeCheckoutTest(unittest.TestCase):
 
 class ThresholdTest(unittest.TestCase):
     def test_defaults_and_env(self):
-        self.assertEqual((LIM["recent_h"], LIM["agent_days"], LIM["merge_days"], LIM["release_days"], LIM["other_days"],
-                          LIM["checkout_days"]), (24 * H, 2 * D, 3 * D, 7 * D, 14 * D, 30 * D))
-        lim = r.limits({"OCW_GC_RECENT_H": "48", "OCW_GC_MERGE_DAYS": "0.5", "OCW_GC_OTHER_DAYS": "x",
+        self.assertEqual((LIM["target_idle_h"], LIM["agent_days"], LIM["merge_days"], LIM["release_days"], LIM["other_days"],
+                          LIM["checkout_days"]), (1 * H, 2 * D, 3 * D, 7 * D, 14 * D, 30 * D))
+        lim = r.limits({"OCW_GC_TARGET_IDLE_H": "48", "OCW_GC_MERGE_DAYS": "0.5", "OCW_GC_OTHER_DAYS": "x",
                         "OCW_GC_CHECKOUT_DAYS": "-1"})
-        self.assertEqual((lim["recent_h"], lim["merge_days"], lim["other_days"], lim["checkout_days"]),
+        self.assertEqual((lim["target_idle_h"], lim["merge_days"], lim["other_days"], lim["checkout_days"]),
                          (48 * H, 12 * H, 14 * D, 30 * D))
 
     def test_thresholds_move_the_decisions(self):
         c = co("merge-hud", idle=30 * H)
         self.assertEqual(decide(c)[0], "target")
-        self.assertEqual(decide(c, r.limits({"OCW_GC_RECENT_H": "48"}))[0], "keep")
+        self.assertEqual(decide(c, r.limits({"OCW_GC_TARGET_IDLE_H": "48"}))[0], "keep")
         c = co("release-0.2.1", idle=3 * D)
         self.assertEqual(decide(c)[0], "keep")
         self.assertEqual(decide(c, r.limits({"OCW_GC_RELEASE_DAYS": "2"}))[0], "target")
@@ -370,6 +373,34 @@ class LeftoverTest(unittest.TestCase):
         self.assertEqual([i["name"] for i in c], ["OCW-fix-open", "OCW-worktree-agent-open"])
 
 
+class TargetIdleTest(unittest.TestCase):
+    def test_one_hour_minimum(self):
+        for suffix in ("worktree-agent-done", "merge-hud", "fix-saddle"):
+            self.assertEqual(decide(co(suffix, idle=59 * 60))[0], "keep", suffix)
+            self.assertEqual(decide(co(suffix, idle=61 * 60))[0], "target", suffix)
+
+    def test_busy_and_warm_and_fixed_kept(self):
+        self.assertEqual(decide(co("merge-hud", idle=5 * D, busy=True))[0], "keep")
+        for s in ("", "HEAD", "merge", "nightly", "trace"):
+            self.assertEqual(decide(co(s, idle=5 * D, gb=10))[0], "keep", s)
+
+    def test_old_env_name_still_read(self):
+        self.assertEqual(r.limits({"OCW_GC_RECENT_H": "6"})["target_idle_h"], 6 * H)
+        self.assertEqual(r.limits({"OCW_GC_RECENT_H": "6", "OCW_GC_TARGET_IDLE_H": "2"})["target_idle_h"], 2 * H)
+
+    def test_lru_order_oldest_then_largest(self):
+        inv = {"now": NOW, "checkouts": [co("worktree-agent-open", idle=5 * H + 60, gb=10),
+                                         co("fix-open", idle=5 * H + 1800, gb=40),
+                                         co("merge-open", idle=9 * H, gb=5),
+                                         co("bisect-x", idle=30 * 60, gb=90)]}
+        c = r.lru_candidates(r.plan(inv, FACTS, LIM), LIM["target_idle_h"])
+        self.assertEqual([i["name"] for i in c], ["OCW-merge-open", "OCW-fix-open", "OCW-worktree-agent-open"])
+
+
+# the former 24 h window: low-disk mode matters for checkouts synced within it
+DAY = r.limits({"OCW_GC_TARGET_IDLE_H": "24"})
+
+
 class LowDiskTest(unittest.TestCase):
     def inv(self):
         return {"now": NOW, "checkouts": [
@@ -382,9 +413,9 @@ class LowDiskTest(unittest.TestCase):
             co("worktree-agent-donelive", idle=1 * H, gb=9, busy=True)]}
 
     def planned(self, free_gb):
-        p = r.plan(self.inv(), FACTS, LIM)
+        p = r.plan(self.inv(), FACTS, DAY)
         disk = {"free": free_gb * GB}
-        return p, r.apply_low_disk(p, disk, LIM)
+        return p, r.apply_low_disk(p, disk, DAY)
 
     def test_default_threshold_is_documented(self):
         self.assertEqual(LIM["low_free_gb"], 15 * GB)
@@ -407,8 +438,8 @@ class LowDiskTest(unittest.TestCase):
         self.assertEqual(deleted, {"OCW-fix-saddle", "OCW-merge-hud"})
 
     def test_everything_merged_when_far_below(self):
-        p = r.plan(self.inv(), FACTS, LIM)
-        got = r.apply_low_disk(p, {"free": 0}, r.limits({"OCW_GC_LOW_FREE_GB": "100"}))
+        p = r.plan(self.inv(), FACTS, DAY)
+        got = r.apply_low_disk(p, {"free": 0}, r.limits({"OCW_GC_LOW_FREE_GB": "100", "OCW_GC_TARGET_IDLE_H": "24"}))
         self.assertEqual([i["name"] for i in got], ["OCW-fix-saddle", "OCW-merge-hud", "OCW-worktree-agent-done"])
 
     def test_open_main_head_release_and_busy_are_kept(self):

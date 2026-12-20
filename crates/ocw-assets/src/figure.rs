@@ -507,6 +507,19 @@ pub fn follows_outline(name: &str) -> bool {
 /// transform as before. The plain figure returns `m` unchanged.
 pub fn shaped(m: &Model, f: Figure) -> Model {
     let mut out = m.clone();
+    for (i, prims) in shaped_nodes(m, f) {
+        out.nodes[i].primitives = prims;
+    }
+    out
+}
+
+/// Only the nodes [`shaped`] changes for figure `f`: (node index, its
+/// moved primitives), in node order; empty for the plain figure. Every
+/// other node is `m`'s as it is – a figure costs these few meshes, not a
+/// whole copy of the rider model (3.8 MB each; the iPhone in a room of 40
+/// riders of every figure, spec 14 Phase 10, 10G *Other riders' memory*).
+pub fn shaped_nodes(m: &Model, f: Figure) -> Vec<(usize, Vec<crate::model::Primitive>)> {
+    let mut out = Vec::new();
     if f.is_plain() {
         return out;
     }
@@ -520,7 +533,8 @@ pub fn shaped(m: &Model, f: Figure) -> Model {
         let w = m.world(i);
         let inv = w.inverse();
         let pivot = Vec3::from(crate::rider::body::TORSO_PIVOT);
-        for p in &mut out.nodes[i].primitives {
+        let mut prims = m.nodes[i].primitives.clone();
+        for p in &mut prims {
             let mut pushed = false;
             for (v, n) in p.positions.iter_mut().zip(p.normals.iter_mut()) {
                 let at = w.transform_point3(Vec3::from(*v));
@@ -542,6 +556,7 @@ pub fn shaped(m: &Model, f: Figure) -> Model {
                 smooth_normals(p);
             }
         }
+        out.push((i, prims));
     }
     out
 }
@@ -652,6 +667,38 @@ mod tests {
             .filter(|p| (p.y - y).abs() < 0.01)
             .map(|p| p.x.abs())
             .fold(0.0, f32::max)
+    }
+
+    /// A figure's rider for the others' avatars and the photographers is
+    /// the rider model with only the figure's changed nodes
+    /// (`shipped::rider_primitives`): the same meshes as its whole model,
+    /// and the changed nodes a small share of it – a phone in a room of
+    /// every figure keeps those, not a 3.8 MB copy per figure (10G
+    /// *Other riders' memory*).
+    #[test]
+    fn a_figure_costs_its_changed_nodes_not_a_model() {
+        let bytes = |ps: &[crate::model::Primitive]| -> usize {
+            ps.iter()
+                .map(|p| p.positions.len() * 24 + p.indices.len() * 4 + p.uvs.len() * 8)
+                .sum()
+        };
+        let plain = crate::shipped::rider_model();
+        let whole: usize = plain.nodes.iter().map(|n| bytes(&n.primitives)).sum();
+        assert!(crate::shipped::figure_nodes(Figure::default()).is_empty());
+        for f in Figure::all().filter(|f| !f.is_plain()) {
+            let nodes = crate::shipped::figure_nodes(f);
+            assert!(!nodes.is_empty(), "{f:?}");
+            let changed: usize = nodes.iter().map(|(_, p)| bytes(p)).sum();
+            assert!(changed * 4 < whole, "{f:?}: {changed} of {whole} bytes");
+            let m = crate::shipped::rider_model_for(f);
+            for i in 0..plain.nodes.len() {
+                assert_eq!(
+                    crate::shipped::rider_primitives(f, i),
+                    &m.nodes[i].primitives[..],
+                    "{f:?} node {i}"
+                );
+            }
+        }
     }
 
     /// Every figure keeps the rider model's nodes, names, transforms and

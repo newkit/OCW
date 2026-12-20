@@ -45,9 +45,78 @@ const TRACE_STEP: u64 = 4 << 20;
 /// The frame the main world is in (set in `First`).
 pub static FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Marks `stage` of the current frame in the trace.
+/// Marks `stage` of the current frame in the trace, and adds what the
+/// heap moved since the last mark (of any stage) to `stage`'s sum
+/// ([`net_by_stage`]): over a ride, where the heap that stays was taken –
+/// stage 1 holds what came between two frames (the tasks the page runs
+/// there: fetches, the tile builds).
 pub fn mark(stage: u32) {
     trace(FRAME.load(std::sync::atomic::Ordering::Relaxed) * 10 + stage);
+    let live = live() as i64;
+    if let Ok(mut n) = NET.lock() {
+        let last = std::mem::replace(&mut n.0, live);
+        if last != 0
+            && let Some(sum) = n.1.get_mut(stage as usize)
+        {
+            *sum += live - last;
+        }
+    }
+}
+
+/// The heap at the last mark and the moves summed per stage (0 – 9).
+static NET: std::sync::Mutex<(i64, [i64; 10])> = std::sync::Mutex::new((0, [0; 10]));
+
+/// What the heap moved per stage since the start (bytes; index = stage of
+/// [`mark`]).
+pub fn net_by_stage() -> [i64; 10] {
+    NET.lock().map(|n| n.1).unwrap_or_default()
+}
+
+/// What the heap moved in labelled steps, summed (bytes): the world
+/// stream's steps ([`probe`]).
+static PROBES: std::sync::Mutex<Vec<(&'static str, i64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Runs `f` and adds what it left on the heap to `label`'s sum
+/// ([`probes`]).
+pub fn probe<T>(label: &'static str, f: impl FnOnce() -> T) -> T {
+    let before = live() as i64;
+    let v = f();
+    let moved = live() as i64 - before;
+    if let Ok(mut p) = PROBES.lock() {
+        match p.iter_mut().find(|e| e.0 == label) {
+            Some(e) => {
+                e.1 += moved;
+                e.2 += 1;
+            }
+            None => p.push((label, moved, 1)),
+        }
+    }
+    v
+}
+
+static OPENED: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// A system that opens a probe ([`close`] adds what came since to its
+/// label): for chained systems that cannot be wrapped in [`probe`].
+pub fn open() {
+    OPENED.store(live() as i64, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Closes the probe [`open`] opened under `label`.
+pub fn close(label: &'static str) {
+    let before = OPENED.load(std::sync::atomic::Ordering::Relaxed);
+    probe(label, || ());
+    let moved = live() as i64 - before;
+    if let Ok(mut p) = PROBES.lock()
+        && let Some(e) = p.iter_mut().find(|e| e.0 == label)
+    {
+        e.1 += moved;
+    }
+}
+
+/// The probes' sums: (label, bytes left on the heap, calls).
+pub fn probes() -> Vec<(&'static str, i64, u64)> {
+    PROBES.lock().map(|p| p.clone()).unwrap_or_default()
 }
 
 /// Marks point `frame` in the trace if the heap moved enough.

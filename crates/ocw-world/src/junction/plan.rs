@@ -826,14 +826,41 @@ impl SurfacePlan {
     pub fn of(g: &RoadGraph, set: &super::JunctionSet) -> Self {
         let mut plan = SurfacePlan::default();
         for v in 0..g.vertices.len() {
-            if let Some(p) = set.own_patch(g, v) {
-                plan.surfaces.push(planned(g, p, set.is_plan(g, v)));
-            } else if set.rule(g, v).is_none() && needs_surface(g, set.edges_at(v), v) {
-                plan.without
-                    .push((v as u32, set.fallback_reason(g, v).unwrap_or("no surface")));
-            }
+            plan.add(g, set, v);
         }
         plan
+    }
+
+    /// [`SurfacePlan::of`] block by block
+    /// ([`super::JunctionSet::for_each_block`]): the set forgets its
+    /// patches after each block (spec 4.7 *The roads pass keeps no junction
+    /// meshes*). The same plan.
+    pub fn of_by_blocks(g: &RoadGraph, set: &mut super::JunctionSet, block_m: f64) -> Self {
+        let mut found: Vec<(usize, SurfacePlan)> = Vec::new();
+        set.for_each_block(g, block_m, |set, v| {
+            let mut one = SurfacePlan::default();
+            one.add(g, set, v);
+            if !one.surfaces.is_empty() || !one.without.is_empty() {
+                found.push((v, one));
+            }
+        });
+        found.sort_by_key(|f| f.0);
+        let mut plan = SurfacePlan::default();
+        for (_, one) in found {
+            plan.surfaces.extend(one.surfaces);
+            plan.without.extend(one.without);
+        }
+        plan
+    }
+
+    /// Vertex `v`'s surface, or why it has none.
+    fn add(&mut self, g: &RoadGraph, set: &super::JunctionSet, v: usize) {
+        if let Some(p) = set.own_patch(g, v) {
+            self.surfaces.push(planned(g, p, set.is_plan(g, v)));
+        } else if set.rule(g, v).is_none() && needs_surface(g, set.edges_at(v), v) {
+            self.without
+                .push((v as u32, set.fallback_reason(g, v).unwrap_or("no surface")));
+        }
     }
 }
 

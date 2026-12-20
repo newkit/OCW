@@ -50,7 +50,7 @@ use ocw_render::RideView;
 use ocw_render::camera::CameraOrbit;
 use ocw_render::menu::InputContext;
 use ocw_render::safe_area::SafeArea;
-use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, corner_buttons};
+use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, console_button, corner_buttons};
 
 use crate::settings::UserSettings;
 
@@ -63,6 +63,7 @@ impl Plugin for TouchSteerPlugin {
             .init_resource::<TouchHud>()
             .init_resource::<TouchPower>()
             .init_resource::<TouchBlocked>()
+            .init_resource::<ConsoleButton>()
             .init_resource::<CameraOrbit>()
             .init_resource::<ocw_render::camera::CameraInput>()
             .add_message::<HapticPulse>()
@@ -100,6 +101,23 @@ pub struct HapticPulse {
 /// meanwhile. Set by the app.
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TouchBlocked(pub bool);
+
+/// The console button (third in the top-left row, right of the eye): the
+/// browser app's page log panel (`window.ocwLog`, spec 14 Phase 10, 10G
+/// *The console button*). The desktop never sets [`Self::available`], so
+/// it has no such button. The browser app keeps `open` in step with the
+/// panel and carries out `request` (a tap since its last look).
+#[derive(Resource, Debug, Default, Clone, PartialEq, Eq)]
+pub struct ConsoleButton {
+    /// The app has a log panel to open (the browser app).
+    pub available: bool,
+    /// The panel is open now (the app writes it).
+    pub open: bool,
+    /// A tap asks the app to toggle the panel (the app clears it).
+    pub request: bool,
+    /// The taps so far (tests, `touch` state).
+    pub taps: u32,
+}
 
 /// The ride's touch state (shared by both apps).
 #[derive(Resource, Default)]
@@ -188,13 +206,19 @@ fn button_rects(
     ui_scale: f32,
     boxes: Option<&ocw_render::hud::HudBoxes>,
     left_handed: bool,
+    console: bool,
 ) -> Vec<(CornerButton, Rect)> {
     let k = ui_scale.max(0.1);
     let avoid = boxes
         .map(|b| ocw_render::touch_hud::top_boxes(b, ui_off, k))
         .unwrap_or_default();
-    corner_buttons(ui_size / k, k, &avoid, left_handed)
-        .into_iter()
+    let two = corner_buttons(ui_size / k, k, &avoid, left_handed);
+    let mut all = two.to_vec();
+    if console {
+        let r = console_button(two[1].1, ui_size / k, k, left_handed);
+        all.push((CornerButton::Console, r));
+    }
+    all.into_iter()
         .map(|(b, r)| {
             let (min, max) = (r.min * k + ui_off, r.max * k + ui_off);
             (b, Rect::new(min.x, min.y, max.x, max.y))
@@ -390,6 +414,7 @@ fn touch_steer(world: &mut World) {
     // The menu and hide buttons are tap targets, not steering: where
     // they were drawn in the last frame.
     let buttons_on = world.resource::<RideTouch>().buttons;
+    let console_on = world.resource::<ConsoleButton>().available;
     // (Below the HUD's boxes as they were before the menu opened, as the
     // renderer draws them: `ButtonAnchor`.)
     let boxes = match world.get_resource::<ocw_render::touch_hud::ButtonAnchor>() {
@@ -397,7 +422,14 @@ fn touch_steer(world: &mut World) {
         None => world.get_resource::<ocw_render::hud::HudBoxes>().cloned(),
     };
     let buttons_at = if buttons_on {
-        button_rects(ui_off, ui_size, ui_scale, boxes.as_ref(), left_handed)
+        button_rects(
+            ui_off,
+            ui_size,
+            ui_scale,
+            boxes.as_ref(),
+            left_handed,
+            console_on,
+        )
     } else {
         Vec::new()
     };
@@ -464,6 +496,12 @@ fn touch_steer(world: &mut World) {
             CornerButton::Menu => {
                 toggle_menu(world);
                 touch.menu_taps += 1;
+            }
+            CornerButton::Console => {
+                if let Some(mut c) = world.get_resource_mut::<ConsoleButton>() {
+                    c.request = true;
+                    c.taps += 1;
+                }
             }
             CornerButton::Hide => {
                 hidden = !hidden;
@@ -664,6 +702,10 @@ fn touch_steer(world: &mut World) {
         zone_bottom: share(zones.bottom()),
         buttons,
         menu_open,
+        console: {
+            let c = world.resource::<ConsoleButton>();
+            c.available.then_some(c.open)
+        },
         button_held: touch.button_fingers.last().map(|(_, b)| *b),
         power: power_band.map(|(a, b)| (share(a), share(b))),
         power_held: power.held.map(edge),
@@ -675,7 +717,14 @@ fn touch_steer(world: &mut World) {
     touch.power_band = power_band;
     touch.buttons = buttons;
     touch.buttons_at = if buttons {
-        button_rects(ui_off, ui_size, ui_scale, boxes.as_ref(), left_handed)
+        button_rects(
+            ui_off,
+            ui_size,
+            ui_scale,
+            boxes.as_ref(),
+            left_handed,
+            console_on,
+        )
     } else {
         Vec::new()
     };
@@ -692,22 +741,14 @@ fn touch_steer(world: &mut World) {
     *world.resource_mut::<RideTouch>() = touch;
 }
 
-/// A text field of the menu is being typed into (Ride → Join's fields,
-/// the ANT+ network key): on a touch device the browser's page shows a
-/// text bar that raises the on-screen keyboard and sends its keys here.
+/// A text field of the menu is being typed into (any of them: the place
+/// search, Ride → Join's fields, the GPX name, the ANT+ network key, the
+/// sign-in code; [`crate::text_entry`]): on a touch device the browser's
+/// page shows a text bar that raises the on-screen keyboard and sends its
+/// keys here. (The place search was missing here, so a phone never got
+/// its keyboard on *Where to ride*.)
 pub fn typing(world: &World) -> bool {
-    world
-        .get_resource::<crate::join::JoinUi>()
-        .is_some_and(|u| u.info.typing.is_some())
-        || world
-            .get_resource::<crate::key_entry::KeyEntry>()
-            .is_some_and(|k| k.typing)
-        || world
-            .get_resource::<crate::code_entry::CodeEntry>()
-            .is_some_and(|k| k.typing)
-        || world
-            .get_resource::<crate::gpx_preview::GpxPreviewMenu>()
-            .is_some_and(crate::gpx_preview::GpxPreviewMenu::typing)
+    crate::text_entry::typing(world)
 }
 
 /// The tip is shown once per device: the first touch steer ends it.
@@ -741,6 +782,25 @@ pub fn state_json(world: &World) -> String {
         // A text field of the menu is typed into (the page offers its
         // on-screen keyboard bar on a touch device).
         ("typing", typing(world).to_string()),
+        // The field's label and kind (the text bar's placeholder and the
+        // phone keyboard's layout), and whether the on-screen arrows show
+        // instead (then no bar).
+        (
+            "typing_label",
+            crate::text_entry::active(world).map_or("null".into(), |a| format!("{:?}", a.label)),
+        ),
+        (
+            "typing_kind",
+            crate::text_entry::active(world)
+                .map_or("null".into(), |a| format!("\"{}\"", a.kind.as_str())),
+        ),
+        (
+            "touch_arrows",
+            world
+                .get_resource::<crate::text_entry::TextEntry>()
+                .is_some_and(|e| e.touch_arrows)
+                .to_string(),
+        ),
         (
             "line_m",
             c.and_then(|c| c.line_target())
@@ -832,6 +892,15 @@ pub fn state_json(world: &World) -> String {
             "hide_button",
             t.and_then(|t| t.buttons_at.get(1))
                 .map_or("null".into(), |(_, r)| rect(r)),
+        ),
+        (
+            "console_button",
+            t.and_then(|t| {
+                t.buttons_at
+                    .iter()
+                    .find(|(b, _)| *b == CornerButton::Console)
+            })
+            .map_or("null".into(), |(_, r)| rect(r)),
         ),
         ("controls_hidden", hidden.to_string()),
         // `controls.touch_hand`: "left" puts the buttons at the top right.
@@ -1296,6 +1365,74 @@ mod tests {
             .find(|(k, _)| *k == b)
             .expect("the button shows");
         ((r.min.x + r.max.x) / 2.0, (r.min.y + r.max.y) / 2.0)
+    }
+
+    /// The console button (the browser app's page log): only where the app
+    /// offers it; third in the row (right of the eye, mirrored for the left
+    /// hand), 44 px or more; a tap asks the app to toggle the panel, never
+    /// steers or changes the power; the HUD says whether the panel is open.
+    #[test]
+    fn the_console_button_asks_the_app_and_never_steers() {
+        let mut app = virtual_app();
+        assert!(app.world().resource::<TouchHud>().console.is_none());
+        assert!(
+            !app.world()
+                .resource::<RideTouch>()
+                .buttons_at
+                .iter()
+                .any(|(b, _)| *b == CornerButton::Console),
+            "the desktop has no console button"
+        );
+        assert!(state_json(app.world()).contains("\"console_button\": null"));
+        app.world_mut().resource_mut::<ConsoleButton>().available = true;
+        app.update();
+        assert_eq!(app.world().resource::<TouchHud>().console, Some(false));
+        let (mx, my) = button(&app, CornerButton::Menu);
+        let (hx, hy) = button(&app, CornerButton::Hide);
+        let (x, y) = button(&app, CornerButton::Console);
+        assert!(
+            x > hx && hx > mx && y == hy && y == my,
+            "☰, eye, console: {mx} {hx} {x}"
+        );
+        let r = app
+            .world()
+            .resource::<RideTouch>()
+            .buttons_at
+            .iter()
+            .find(|(b, _)| *b == CornerButton::Console)
+            .map(|(_, r)| *r)
+            .unwrap();
+        assert!(
+            r.max.x - r.min.x >= 44.0 && r.max.y - r.min.y >= 44.0,
+            "{r:?}"
+        );
+        let l0 = line(&app);
+        take(&mut app);
+        hold(&mut app, 1, x, y, 2);
+        app.update();
+        let c = app.world().resource::<ConsoleButton>().clone();
+        assert!(c.request && c.taps == 1, "{c:?}");
+        assert_eq!(line(&app), l0, "the button never steers");
+        assert_eq!(take(&mut app), ThrottleKeys::default(), "… nor the power");
+        assert!(
+            !app.world().resource::<TouchHud>().hidden,
+            "the eye is not hit"
+        );
+        // The app carried it out: the panel is open, the button shows it.
+        {
+            let mut c = app.world_mut().resource_mut::<ConsoleButton>();
+            c.request = false;
+            c.open = true;
+        }
+        app.update();
+        assert_eq!(app.world().resource::<TouchHud>().console, Some(true));
+        // Left-handed: console, eye, ☰ from the left.
+        crate::settings::save_setting(app.world_mut(), "controls.touch_hand", "left");
+        app.update();
+        let (mx, _) = button(&app, CornerButton::Menu);
+        let (hx, _) = button(&app, CornerButton::Hide);
+        let (x, _) = button(&app, CornerButton::Console);
+        assert!(x < hx && hx < mx, "mirrored: {x} {hx} {mx}");
     }
 
     /// The hide button: the controls are not drawn (no chevrons, zone

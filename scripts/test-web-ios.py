@@ -310,14 +310,60 @@ def main():
                    help="a console command to run once the ride runs (repeatable; e.g. 'time 13:00')")
     p.add_argument("--gpu-budget-mb", type=float, default=0.0,
                    help="the mesh buffers a world may hold on the GPU at the ride's end (MB; 0: no check)")
+    p.add_argument("--local-server", default=None, metavar="GRID_DIR",
+                   help="ride together on a game server of this checkout on the grid version GRID_DIR (its "
+                        "root.json, zone --zone), the page and the grid served over https:// on 127.0.0.1 as "
+                        "the test server's site serves them (scripts/web-lean-grid.py's local server)")
+    p.add_argument("--grid", default=None, metavar="GRID_DIR",
+                   help="a free ride alone on the grid version GRID_DIR (the page's own server; WebKit on "
+                        "Linux has no WebTransport, so --local-server cannot connect there): the grid served "
+                        "under worlds/grid/VERSION/, starting near --start")
+    p.add_argument("--server-bin", default="target/release/ocw-server")
+    p.add_argument("--zone", default="32N")
+    p.add_argument("--start", default=None, metavar="X,Z",
+                   help="with --local-server: the free ride's start (the server's --start, package metres)")
+    p.add_argument("--growth-mb", type=float, default=0.0,
+                   help="the wasm memory at the end may exceed the value 30 s after the ride's start by at "
+                        "most this much (MB; 0: no check) – a ride's memory is flat after its start")
+    p.add_argument("--guard-budget-mb", type=float, default=0.0,
+                   help="the memory guard's budget (MB; saver 400): what the guard counts (the live heap + "
+                        "the app's GPU memory) stays under it, and the log names every time it would not "
+                        "(0: no check)")
+    p.add_argument("--bots", type=int, default=None,
+                   help="with --grid: this many in-page bots ride along (the page option bots=N; the iPhone of "
+                        "2026-12-20 rode with 41 others)")
+    p.add_argument("--sample-every", type=float, default=5.0,
+                   help="seconds between two memory samples (1 to see a tile crossing's burst)")
+    p.add_argument("--tile-m", type=float, default=1000.0, help="the grid's tile size (m), for the crossings")
+    p.add_argument("--crossing-window", type=float, default=6.0,
+                   help="seconds after a tile crossing in which its added memory is counted")
+    p.add_argument("--crossing-budget-mb", type=float, default=0.0,
+                   help="the most memory (live heap + the app's GPU memory) one tile crossing may add within "
+                        "--crossing-window over the value before it (MB; 0: no check; the biggest burst of any "
+                        "window is reported: the rider's own tile is always built) – the iPhone of 2026-12-20 died ~2 s after a crossing "
+                        "added 40 MB at once (spec 14 Phase 10 B7 *A tile crossing on a phone*)")
+    p.add_argument("--far-plants-max", type=int, default=0,
+                   help="the far plants' meshes never exceed this many (0: no check; the iPhone of 2026-12-20: "
+                        "50 -> 93 at one crossing; a phone's cap is 40)")
+    p.add_argument("--crossing-shots", type=int, default=0,
+                   help="screenshots this many seconds after each of the first three crossings (0: none)")
     p.add_argument("--python", default=None)
     a = p.parse_args()
     if not in_venv():
         py = a.python or os.path.join(VENV, "bin", "python")
+        # Started again by itself and still no Playwright (the venv's Python
+        # was upgraded under it: leela's 3.14 venv on 3.15, 2026-12-19 – the
+        # script started itself without end until the machine ran out of
+        # memory): stop instead.
+        if os.environ.get("OCW_PLAYWRIGHT_REEXEC"):
+            print(f"test-web-ios: the Playwright venv is broken ({py} cannot import playwright) – "
+                  "rebuild it with `make deps-webkit`", file=sys.stderr)
+            sys.exit(2)
         if not os.path.exists(py):
             print("test-web-ios: no Playwright here – run `make deps-webkit` first", file=sys.stderr)
             sys.exit(2)
-        sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]]))
+        env = dict(os.environ, OCW_PLAYWRIGHT_REEXEC="1")
+        sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]], env=env))
     from playwright.sync_api import sync_playwright
 
     ws = web_serve()
@@ -330,14 +376,51 @@ def main():
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     base = os.path.join(a.out, f"{label}-{stamp}")
     httpd = None
-    if a.site:
+    server = None
+    if a.local_server:
+        # The local game server and its https:// site (web-lean-grid.py).
+        import importlib.util
+        import types
+        spec = importlib.util.spec_from_file_location("web_lean_grid", os.path.join(HERE, "web-lean-grid.py"))
+        lean = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(lean)
+        ns = types.SimpleNamespace(local_server=a.local_server, dir=a.dir, label=label,
+                                   seconds=a.minutes * 60 + 900, server_bin=a.server_bin, zone=a.zone,
+                                   query="", start=a.start)
+        root, httpd, server, _flags = lean.local_server(ns, types.SimpleNamespace(web_serve=web_serve), a.out)
+        root = root.split("?")[0]
+    elif a.grid:
+        import shutil
+        import tempfile
+        grid = os.path.abspath(os.path.expanduser(a.grid))
+        version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
+        site = tempfile.mkdtemp(prefix="ocw-ios-grid-")
+        site_dir = os.path.join(site, "web")
+        shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
+        os.makedirs(os.path.join(site_dir, "worlds", "grid"))
+        os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
+        grid_world = f"/worlds/grid/{version}/root.json%23{a.zone}"
+        httpd = ws.server(site_dir, stats={})
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        root = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    elif a.site:
         root = a.site.rstrip("/") + "/"
     else:
         httpd = ws.server(a.dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         root = f"http://127.0.0.1:{httpd.server_address[1]}/"
     opts = [f"power={a.power}", "touch=on", "bots=2", "safe-insets=" + ("0,59,21,59" if a.landscape else "59,0,34,0")]
-    if a.world:
+    if a.local_server:
+        opts = [f"power={a.power}", "touch=on", "name=Ada%20Rider", "together=1",
+                "safe-insets=" + ("0,59,21,59" if a.landscape else "59,0,34,0")]
+    elif a.grid:
+        opts = [f"world={grid_world}", "free=1", f"power={a.power}", "touch=on", "name=Ada%20Rider",
+                "safe-insets=" + ("0,59,21,59" if a.landscape else "59,0,34,0")]
+        if a.start:
+            opts.append(f"near={a.start}")
+        if a.bots is not None:
+            opts.append(f"bots={a.bots}")
+    elif a.world:
         opts.insert(0, f"world={a.world}")
         if a.free:
             opts.append("free=1")
@@ -371,7 +454,7 @@ def main():
             w, h = (int(v) for v in a.viewport.lower().split("x"))
             dev["viewport"] = {"width": w, "height": h} if not a.landscape else {"width": h, "height": w}
             dev["screen"] = dict(dev["viewport"])
-        ctx = browser.new_context(**dev)
+        ctx = browser.new_context(**dev, ignore_https_errors=bool(a.local_server))
         ctx.add_init_script(FAKE_GPU)
         ctx.add_init_script(GL_TRACK)
         pg = ctx.new_page()
@@ -419,6 +502,33 @@ def main():
                  "rss_web_mb": round(rss["web"], 1), "rss_gpu_mb": round(rss["gpu"], 1),
                  "loads": st.get("loads"), "status": (st.get("status") or "")[:160],
                  "context": st.get("context")}
+            try:
+                s["distance_m"] = round(float(json.loads(pg.evaluate("window.ocw && window.ocw.netStats ? window.ocw.netStats() : '{}'") or "{}").get("distance_m") or 0))
+            except Exception:  # noqa: BLE001
+                s["distance_m"] = None
+            tiles = [x for x in lines if "world streaming:" in x]
+            m = re.search(r"world streaming: (\d+) of \d+ tiles resident \(([0-9.]+) MB", tiles[-1]) if tiles else None
+            s["tiles_resident"] = int(m.group(1)) if m else None
+            s["guard"] = h.get("guard")
+            # The tile crossings (spec 14 Phase 10 B7 *A tile crossing on a
+            # phone*): the rider's tile, the meshed tiles and what the
+            # crossing brings – far and near plants, ground detail, entities.
+            s["rider"] = h.get("rider")
+            s["tile"] = ([int(s["rider"][0] // a.tile_m), int(s["rider"][1] // a.tile_m)]
+                         if s["rider"] else None)
+            s["tiles_meshed"] = h.get("tiles_meshed")
+            s["tiles_in_flight"] = h.get("tiles_in_flight")
+            kinds = {k["kind"]: k for k in (h.get("gpu_kinds") or [])}
+            for name, key in (("plants far", "far"), ("plants near", "near"), ("ground detail", "ground"),
+                              ("terrain", "terrain"), ("roads", "roads")):
+                k = kinds.get(name) or {}
+                s[f"{key}_mb"] = round(((k.get("vertex_bytes") or 0) + (k.get("index_bytes") or 0)) / 1048576, 2)
+                s[f"{key}_meshes"] = k.get("meshes") or 0
+            ecs = h.get("ecs") or {}
+            s["entities"] = ecs.get("entities")
+            s["avatars"] = ecs.get("avatars")
+            s["net_by_stage"] = h.get("net_by_stage")
+            s["probes"] = h.get("probes")
             gl = st.get("gl") or {}
             glm = lambda k: round((gl.get(k) or 0) / 1048576, 1)  # noqa: E731
             s.update({"gl_mb": glm("total"), "gl_peak_mb": glm("peak"), "gl_textures_mb": glm("textures"),
@@ -435,7 +545,8 @@ def main():
             timeline.append(s)
             print(f"  {s['t']:7.1f} s {tag:10s} wasm {s['wasm_mb']:7.1f}  heap {s['heap_mb']:7.1f}  "
                   f"gpu {s['gpu_buffers_mb']:6.1f}+{s['gpu_textures_mb']:6.1f}  gl {s['gl_mb']:6.1f} (rt {s['gl_renderbuffers_mb']:.0f} tex {s['gl_textures_mb']:.0f} buf {s['gl_buffers_mb']:.0f})  phone {s['phone_mb']:7.1f}  rss web {s['rss_web_mb']:7.1f} "
-                  f"gpu {s['rss_gpu_mb']:6.1f}  frames {s['frames']}  loads {s['loads']}  {s['status'][:60]}",
+                  f"gpu {s['rss_gpu_mb']:6.1f}  frames {s['frames']}  loads {s['loads']}  {s.get('distance_m')} m  "
+                  f"tiles {s.get('tiles_resident')}  {s['status'][:60]}",
                   flush=True)
             return st
 
@@ -626,8 +737,9 @@ def main():
             next_shot = ready_t + 60
             next_jump = ready_t + a.teleport_every if a.teleport_every > 0 else float("inf")
             jumps = 0
+            crossing_shots = 0
             while time.time() < end and not crashes:
-                pg.wait_for_timeout(5000)
+                pg.wait_for_timeout(int(a.sample_every * 1000))
                 now = time.time()
                 tag = ""
                 if now >= next_bg:
@@ -642,11 +754,25 @@ def main():
                     next_jump = now + a.teleport_every
                     tag = f"teleport {3 * jumps}"
                 sample(tag)
+                if (a.crossing_shots > 0 and crossing_shots < 3 and len(timeline) > 1
+                        and timeline[-1].get("tile") and timeline[-2].get("tile")
+                        and timeline[-1]["tile"] != timeline[-2]["tile"]):
+                    crossing_shots += 1
+                    pg.wait_for_timeout(a.crossing_shots * 1000)
+                    pg.screenshot(path=f"{base}-crossing{crossing_shots}.png")
                 if now >= next_shot:
                     pg.screenshot(path=f"{base}-{int((now - ready_t) / 60)}min.png")
                     next_shot += 60
             st = sample("end")
             summary["heap_end"] = st.get("heap")
+            # Where the heap that stayed was taken: per frame stage (1:
+            # between frames – the page's tasks) and per probed step.
+            he = st.get("heap") or {}
+            if he.get("net_by_stage"):
+                print("  heap moved per stage since the start (MB): " + ", ".join(
+                    f"{i}: {v / 1048576:+.1f}" for i, v in enumerate(he["net_by_stage"])), flush=True)
+            for label, moved, calls in he.get("probes") or []:
+                print(f"  heap probe {label:<28} {moved / 1048576:+8.1f} MB in {calls} calls", flush=True)
             # The meshes on the GPU by kind (10G *The first tiles' GPU
             # memory*: terrain, roads, houses, plants, …).
             kinds = (st.get("heap") or {}).get("gpu_kinds") or []
@@ -698,6 +824,104 @@ def main():
                 check(f"the steady state (end of the ride) stays under the phone budget of {budget:g} MB",
                       steady["phone_mb"] <= budget,
                       f"{steady['phone_mb']} MB (wasm {steady['wasm_mb']}, GL {steady['gl_mb']} MB)")
+            # The ride's memory is flat after its start (the iPhone of
+            # 2026-12-18: 330 → 432 MB of wasm memory in 85 s of riding on
+            # the Black Forest north grid, the tab killed at ~100 s).
+            ride = [s for s in timeline if s["tag"] not in ("lost-hidden", "reloaded", "lost-again")]
+            after30 = [s for s in ride if s["t"] >= ready_t - t0 + 30]
+            if after30:
+                base30, last = after30[0], ride[-1]
+                summary["growth"] = {"wasm_30s_mb": base30["wasm_mb"], "wasm_end_mb": last["wasm_mb"],
+                                     "heap_30s_mb": base30["heap_mb"], "heap_end_mb": last["heap_mb"],
+                                     "distance_30s_m": base30.get("distance_m"), "distance_end_m": last.get("distance_m")}
+                n0, n1 = base30.get("net_by_stage"), last.get("net_by_stage")
+                if n0 and n1:
+                    summary["growth"]["heap_by_stage_mb"] = [round((b - c) / 1048576, 1) for b, c in zip(n1, n0)]
+                    print("  heap moved per stage while riding (MB): " + ", ".join(
+                        f"{i}: {v:+.1f}" for i, v in enumerate(summary["growth"]["heap_by_stage_mb"])), flush=True)
+            if a.growth_mb > 0:
+                g = summary.get("growth") or {}
+                check("the rider rode on after the first 30 s (else the memory checks say nothing)",
+                      g and (g.get("distance_end_m") or 0) - (g.get("distance_30s_m") or 0) > 200, g)
+                check(f"the wasm memory after {a.minutes:g} min exceeds the value 30 s into the ride by at most "
+                      f"{a.growth_mb:g} MB", g and g["wasm_end_mb"] - g["wasm_30s_mb"] <= a.growth_mb, g)
+                # The live heap too: what the tiles' derived data (details,
+                # obstacles, ground, plants, meshes kept on the CPU) holds,
+                # also over a fast ride with many tiles coming and going.
+                check(f"the live heap after {a.minutes:g} min exceeds the value 30 s into the ride by at most "
+                      f"{a.growth_mb:g} MB", g and g["heap_end_mb"] - g["heap_30s_mb"] <= a.growth_mb, g)
+                tiles = [s.get("tiles_resident") for s in after30 if s.get("tiles_resident") is not None]
+                summary["growth"]["tiles_resident_max"] = max(tiles) if tiles else None
+            # What each tile crossing added (spec 14 Phase 10 B7 *A tile
+            # crossing on a phone*) and the biggest burst of the ride.
+            ride_t0 = ready_t - t0 + 10
+            rows = [s for s in ride if s["t"] >= ride_t0 and s.get("tile")]
+            used = lambda s: s["heap_mb"] + s["app_gpu_mb"]  # noqa: E731
+            crossings = []
+            # A crossing: the rider's tile changes, or the renderer meshes
+            # one more tile (the next one comes within the near reach of
+            # 300 m or on the road 600 m ahead – that is when the memory
+            # comes; one event per window).
+            last_event = -1e9
+            for i in range(1, len(rows)):
+                moved = rows[i]["tile"] != rows[i - 1]["tile"]
+                more = (rows[i]["tiles_meshed"] or 0) > (rows[i - 1]["tiles_meshed"] or 0)
+                if not (moved or more) or rows[i]["t"] - last_event < a.crossing_window:
+                    continue
+                last_event = rows[i]["t"]
+                b = rows[i - 1]
+                win = [s for s in rows[i:] if s["t"] <= rows[i]["t"] + a.crossing_window]
+                before = [s for s in rows[:i] if s["t"] >= b["t"] - 10]
+                c = {"t": rows[i]["t"], "from": b["tile"], "to": rows[i]["tile"],
+                     "used_mb": round(max(used(s) for s in win) - used(b), 1),
+                     "wasm_mb": round(max(s["wasm_mb"] for s in win) - b["wasm_mb"], 1),
+                     "heap_mb": round(max(s["heap_mb"] for s in win) - b["heap_mb"], 1),
+                     "heap_peak_mb": round(max(s["heap_peak_mb"] for s in win) - b["heap_peak_mb"], 1),
+                     "gpu_mb": round(max(s["app_gpu_mb"] for s in win) - b["app_gpu_mb"], 1),
+                     "far_meshes": [max(s["far_meshes"] for s in before), max(s["far_meshes"] for s in win)],
+                     "far_mb": [b["far_mb"], max(s["far_mb"] for s in win)],
+                     "near_mb": [b["near_mb"], max(s["near_mb"] for s in win)],
+                     "ground_mb": [b["ground_mb"], max(s["ground_mb"] for s in win)],
+                     "entities": [b["entities"], max((s["entities"] or 0) for s in win)],
+                     "tiles_meshed": [b["tiles_meshed"], max((s["tiles_meshed"] or 0) for s in win)]}
+                crossings.append(c)
+            burst = 0.0
+            for i, s0 in enumerate(rows):
+                for s1 in rows[i + 1:]:
+                    if s1["t"] - s0["t"] > a.crossing_window:
+                        break
+                    burst = max(burst, used(s1) - used(s0))
+            summary["crossings"] = crossings
+            summary["burst_mb"] = round(burst, 1)
+            print(f"  tile crossings ({len(crossings)}), added within {a.crossing_window:g} s "
+                  "(used = live heap + app GPU, MB; far plants meshes before -> after):", flush=True)
+            for c in crossings:
+                print(f"    {c['t']:7.1f} s  {c['from']} -> {c['to']}  used {c['used_mb']:+6.1f}  wasm {c['wasm_mb']:+6.1f}  "
+                      f"heap {c['heap_mb']:+6.1f} (peak {c['heap_peak_mb']:+6.1f})  gpu {c['gpu_mb']:+6.1f}  "
+                      f"far {c['far_meshes'][0]} -> {c['far_meshes'][1]} ({c['far_mb'][0]} -> {c['far_mb'][1]} MB)  "
+                      f"near {c['near_mb'][0]} -> {c['near_mb'][1]}  ground {c['ground_mb'][0]} -> {c['ground_mb'][1]}  "
+                      f"entities {c['entities'][0]} -> {c['entities'][1]}  meshed tiles {c['tiles_meshed'][0]} -> "
+                      f"{c['tiles_meshed'][1]}", flush=True)
+            print(f"  the biggest burst within {a.crossing_window:g} s: {burst:+.1f} MB", flush=True)
+            if a.crossing_budget_mb > 0:
+                check("the ride crossed tile borders (else the crossing checks say nothing)", len(crossings) >= 2,
+                      len(crossings))
+                worst = max((c["used_mb"] for c in crossings), default=0)
+                check(f"no tile crossing adds more than {a.crossing_budget_mb:g} MB (live heap + GPU) within "
+                      f"{a.crossing_window:g} s", worst <= a.crossing_budget_mb,
+                      [(c["t"], c["used_mb"]) for c in crossings][:12])
+            if a.far_plants_max > 0:
+                most = max((s["far_meshes"] for s in rows), default=0)
+                check(f"the far plants never pass {a.far_plants_max} meshes (a crossing swaps, never adds)",
+                      most <= a.far_plants_max, [(c["t"], c["far_meshes"]) for c in crossings][:12])
+            if a.guard_budget_mb > 0:
+                over = [s for s in ride if s["heap_mb"] + s["app_gpu_mb"] > a.guard_budget_mb]
+                said = [x for x in lines if "memory guard:" in x]
+                check(f"the memory guard holds its budget of {a.guard_budget_mb:g} MB (live heap + GPU), "
+                      "and says so whenever it would not",
+                      not over or any("over its budget" in x or "no tiles ahead" in x for x in said),
+                      {"over": [(s["t"], s["heap_mb"], s["app_gpu_mb"]) for s in over][:10], "guard": said[-6:]})
+                summary["guard_lines"] = said
             summary["ok"] = all(c["ok"] for c in checks)
         except Exception as e:  # noqa: BLE001
             summary["error"] = repr(e)
@@ -709,6 +933,8 @@ def main():
                 pass
             if httpd:
                 httpd.shutdown()
+            if server:
+                server.kill()
     summary.update({"checks": checks, "timeline": timeline, "navigations": navigations, "crashes": crashes})
     with open(base + ".log", "w") as f:
         f.write("\n".join(lines) + "\n")

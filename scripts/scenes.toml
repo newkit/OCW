@@ -2896,6 +2896,33 @@ at = ["2=workshop open", "3.5=workshop right", "4.5=workshop right", "5.5=worksh
 warmup = 2
 video = 14
 
+# --- Phase 4 4O: the workshop's oak floor (before / after pairs) -----------
+# Same camera, rider and kit per scene; the rider varies between scenes.
+
+[[scene]]
+name = "workshop-oak-stand"
+description = "The workshop's oak floor (spec 14 Phase 4, 4O): the stand view, the road bike on the repair stand over the oak planks, the stand spot's light on them"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body b --hair ponytail --hair-colour #A0522D --skin 3", "0.7=kit.design --pattern chevrons --jersey #1E88E5 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #1E88E5", "2=workshop open", "2.6=workshop select"]
+shot = 12
+
+[[scene]]
+name = "workshop-oak-overview"
+description = "The workshop's oak floor (spec 14 Phase 4, 4O): the room's overview, the planks from the stand to the bike wall, no repeat showing"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 72.0\nheight_cm = 181.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 11 --beard 1", "0.7=kit.design --pattern band --jersey #C62828 --second #FFFFFF --shorts #FFFFFF --socks #C62828 --helmet #C62828", "2=workshop open"]
+shot = 10
+
+[[scene]]
+name = "workshop-oak-dressing"
+description = "The workshop's oak floor (spec 14 Phase 4, 4O): the dressing room, the rider in front of the mirror on the oak planks, the floor in the mirror too"
+args = ["--route", "hills", "--bots", "0", "--power", "250"]
+riders = "active = \"Cleo Sprinter\"\n[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 58.0\nheight_cm = 165.0\n"
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body b --hair bun --hair-colour #2B1B10 --skin 5", "0.7=kit.design --pattern band --jersey #2E7D32 --second #FFEB3B --shorts #1E1E22 --helmet #FFEB3B", "2=workshop open", "2.6=workshop mirror"]
+shot = 14
+
 # --- Phase 4 4P: the workshop decorated (made-up riders, a demo history) ----
 
 [[scene]]

@@ -44,7 +44,8 @@
 //   loading screen stays for 45 s.
 // Its buttons: Copy (the clipboard, else the text selected for the
 // phone's own Copy), Share (the share sheet: a .txt file, else the text),
-// Download (.txt), Clear, the size, Hide.
+// Download (.txt), Clear, the size (▾ / ▴: the normal panel or only this
+// button row, so the ride shows again; kept for the page session), Hide.
 //
 //   window.ocwLog.lines()        this page load's lines (strings)
 //   window.ocwLog.tail(n, back)  JSON: the n lines ending `back` before the
@@ -70,6 +71,7 @@
   var KEY_RUN = "ocw.log.run";
   var KEY_PREV = "ocw.log.prev";
   var KEY_SHOW = "ocw.log.show";
+  var KEY_SIZE = "ocw.log.size";
   var KEY_PULSE = "ocw.log.pulse";
   var KEY_STAGES = "ocw.log.stages";
   var STAGES_MAX = 150;
@@ -558,13 +560,14 @@
   }
 
   // The panel: built when it is first shown.
-  var panel = null, body = null, note = null, offerBtn = null, shown = false, offered = "", full = false, pending = [];
+  var panel = null, body = null, note = null, offerBtn = null, shown = false, offered = "", barOnly = false, pending = [];
   var CSS = "#ocw-log{position:fixed;z-index:60;left:calc(6px + var(--safe-left,0px));right:calc(6px + var(--safe-right,0px));"
-    + "top:calc(6px + var(--safe-top,0px));height:min(58vh,calc(100% - 12px - var(--safe-top,0px) - var(--safe-bottom,0px)));"
+    + "--log-top:max(calc(6px + var(--safe-top,0px)),var(--ocw-log-top,0px));"
+    + "top:var(--log-top);height:min(58vh,calc(100% - 6px - var(--log-top) - var(--safe-bottom,0px)));"
     + "display:flex;flex-direction:column;box-sizing:border-box;background:rgba(10,13,18,.93);color:#e5e9f0;"
     + "border:1px solid rgba(136,192,208,.55);border-radius:8px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
     + "-webkit-user-select:text;user-select:text;touch-action:auto;-webkit-text-size-adjust:100%}"
-    + "#ocw-log.full{height:calc(100% - 12px - var(--safe-top,0px) - var(--safe-bottom,0px))}"
+    + "#ocw-log.baronly{height:auto}#ocw-log.baronly .bar{border-bottom:0}#ocw-log.baronly .body,#ocw-log.baronly .note{display:none}"
     + "#ocw-log[hidden],#ocw-log-offer[hidden]{display:none}"
     + "#ocw-log .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-bottom:1px solid rgba(136,192,208,.3)}"
     + "#ocw-log .bar b{font:600 14px system-ui,sans-serif;margin-right:auto;padding-left:4px}"
@@ -701,6 +704,20 @@
     var h = headerEl;
     header().then(function (t) { if (h.textContent !== t) h.textContent = t; });
   }, 3000);
+  // The size: the normal panel, or only the button row (the ride shows
+  // again; the log keeps being collected, Copy / Share / Download still
+  // take all of it). Kept for the page session (KEY_SIZE).
+  var sizeBtn = null;
+  function setBarOnly(on) {
+    barOnly = !!on;
+    if (on) sset(KEY_SIZE, "bar"); else sdel(KEY_SIZE);
+    if (panel) panel.className = barOnly ? "baronly" : "";
+    if (sizeBtn) {
+      sizeBtn.textContent = barOnly ? "▴" : "▾";
+      sizeBtn.setAttribute("aria-label", barOnly ? "Show the log text" : "Hide the log text, keep the buttons");
+      sizeBtn.setAttribute("aria-pressed", barOnly ? "true" : "false");
+    }
+  }
   function build() {
     style();
     panel = el("section");
@@ -710,17 +727,19 @@
     bar.appendChild(el("b", "", "Log"));
     var buttons = [["Copy", copy, ""], ["Share", share, ""], ["Download", download, "plain"],
       ["Clear", function () { clear(); say("Cleared."); }, "plain"],
-      ["↕", function () { full = !full; panel.className = full ? "full" : ""; }, "plain"],
+      ["▾", function () { setBarOnly(!barOnly); }, "plain"],
       ["Hide", hide, "plain"]];
     for (var i = 0; i < buttons.length; i++) {
       var b = el("button", buttons[i][2], buttons[i][0]);
       b.type = "button";
-      b.setAttribute("data-log", buttons[i][0] === "↕" ? "size" : buttons[i][0].toLowerCase());
+      b.setAttribute("data-log", buttons[i][0] === "▾" ? "size" : buttons[i][0].toLowerCase());
       if (buttons[i][0] === "Share" && !navigator.share) b.hidden = true;
+      if (buttons[i][0] === "▾") sizeBtn = b;
       b.onclick = buttons[i][1];
       bar.appendChild(b);
     }
     panel.appendChild(bar);
+    setBarOnly(sget(KEY_SIZE) === "bar");
     note = el("div", "note");
     panel.appendChild(note);
     body = el("div", "body");
@@ -981,6 +1000,13 @@
     header: header,
     show: show,
     hide: hide,
+    isShown: function () { return shown; },
+    // The app's console button row ends `px` CSS px from the top: the panel
+    // starts below it, so the button that opened it can close it (10G).
+    reserve: function (px) {
+      var v = Math.max(0, Math.round(Number(px) || 0));
+      if (document.documentElement) document.documentElement.style.setProperty("--ocw-log-top", v ? v + "px" : "0px");
+    },
     offer: offer,
     clear: clear,
     scrub: scrub,
@@ -994,7 +1020,7 @@
     crashDetails: function () { return crashNow ? crashDetails(crashNow) : Promise.resolve(""); },
     simulateKill: function () { writeStep(""); killTest = true; },
     state: function () {
-      return JSON.stringify({lines: lines.length, dropped: dropped, shown: shown, built: !!panel, offered: offered,
+      return JSON.stringify({lines: lines.length, dropped: dropped, shown: shown, built: !!panel, size: barOnly ? "bar" : "normal", offered: offered,
         previous: previous ? previous.lines.length : 0, previous_ended: previous ? previous.ended : null,
         previous_pulse: previous && previous.pulse ? previous.pulse : null, early_ms: EARLY_MS,
         rendered: body ? body.childNodes.length : 0, share: !!navigator.share, clipboard: !!(navigator.clipboard && navigator.clipboard.writeText)});

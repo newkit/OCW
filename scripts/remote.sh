@@ -87,7 +87,7 @@
 # Each `run` leaves a task marker on the machine while it runs (read by
 # tools/build-dashboard): a JSON file PID-START.json in /tmp/ocw-tasks/
 # (Windows: %TEMP%\ocw-tasks\) with the checkout, branch, command (shortened),
-# start time, the remote shell's PID, its state (waiting for a build slot,
+# start time, the remote shell's PID, an optional label (OCW_REMOTE_LABEL), its state (waiting for a build slot,
 # running in slot N) and since when, and the machine's slot count. The run removes it when it ends; markers whose PID is gone
 # (killed runs) are ignored by the dashboard and swept by the next run.
 #
@@ -956,6 +956,14 @@ short_cmd() {
   [ ${#c} -gt 200 ] && c="${c:0:197}..."
   printf '%s' "$c"
 }
+# The task label (OCW_REMOTE_LABEL: what the job is, shown by the build
+# dashboard instead of the command's start): one line, at most 120 characters.
+task_label() {
+  local c
+  c=$(printf '%s' "${OCW_REMOTE_LABEL:-}" | tr '\000-\037' ' ')
+  [ ${#c} -gt 120 ] && c="${c:0:117}..."
+  printf '%s' "$c"
+}
 # A JSON string literal (input without control characters).
 # (Replacements are quoted: bash 5.2's patsub_replacement treats & and \.)
 json_str() { local b='\' q='"' s; s=${1//"$b"/"$b$b"}; printf '"%s"' "${s//"$q"/"$b$q"}"; }
@@ -982,7 +990,7 @@ read -r -d '' marker_ps <<'EOF' || true
 $ocwD = Join-Path $env:TEMP 'ocw-tasks'; [void](New-Item -ItemType Directory -Force -Path $ocwD);
 $ocwT0 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); $ocwF = Join-Path $ocwD ('' + $PID + '-' + $ocwT0 + '.json');
 Get-ChildItem -LiteralPath $ocwD -Filter '*.json' | ForEach-Object { if (-not (Get-Process -Id ($_.BaseName -split '-')[0] -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } };
-function ocwMark($st, $sl) { $m = [ordered]@{ v = 1; pid = $PID; state = $st; slot = $sl; start = $ocwT0; since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); slots = @SLOTS@; checkout = @CHECKOUT@; branch = @BRANCH@; command = @CMD@; kind = @KIND@; os = 'windows' }; [IO.File]::WriteAllText($ocwF + '.tmp', ($m | ConvertTo-Json -Compress)); Move-Item -Force -LiteralPath ($ocwF + '.tmp') -Destination $ocwF };
+function ocwMark($st, $sl) { $m = [ordered]@{ v = 1; pid = $PID; state = $st; slot = $sl; start = $ocwT0; since = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); slots = @SLOTS@; checkout = @CHECKOUT@; branch = @BRANCH@; command = @CMD@; label = @LABEL@; kind = @KIND@; os = 'windows' }; [IO.File]::WriteAllText($ocwF + '.tmp', ($m | ConvertTo-Json -Compress)); Move-Item -Force -LiteralPath ($ocwF + '.tmp') -Destination $ocwF };
 $ocwRc = 0; $ocwLock = $null; $ocwSlot = $null; $ocwWarn = $false;
 try {
 if (@SLOTS@ -gt 0) { while (-not $ocwLock) { foreach ($s in 1..@SLOTS@) { try { $ocwLock = [IO.File]::Open((Join-Path $ocwD ('slot-' + $s + '.lock')), 'OpenOrCreate', 'ReadWrite', 'None'); $ocwSlot = $s; break } catch {} }; if (-not $ocwLock) { if (-not $ocwWarn) { ocwMark 'waiting' $null; [Console]::Error.WriteLine('remote.sh: waiting for a free build slot'); $ocwWarn = $true }; Start-Sleep -Milliseconds 1000 } }; if ($ocwWarn) { [Console]::Error.WriteLine('remote.sh: got build slot ' + $ocwSlot + ' after ' + ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $ocwT0) + ' s') } };
@@ -1062,6 +1070,7 @@ run_windows() {
   ps=${ps//@BRANCH@/"$(psq "$branch")"}
   ps=${ps//@CMD@/"$(psq "$(short_cmd "$@")")"}
   ps=${ps//@KIND@/"$(psq "$run_class")"}
+  ps=${ps//@LABEL@/"$(psq "$(task_label)")"}
   ps=${ps//@SLOTS@/"$slots"}
   ps=${ps//@SYNC@/"${win_sync_ps:-\$ocwGo = 'go';}"}
   ps=${ps//@RUN@/"$run"}
@@ -1200,7 +1209,8 @@ case "$action" in
       [ "$slots" -gt 0 ] || [ -n "$slot_q" ] || slot_take_sh="return 0; "
       slot_guard="$take ${slot_fifo//$'\n'/ } ocw_q=$slot_q; ${long_sh}ocw_slot() { ocw_w=; ocw_h=; ocw_pp=\$PPID; while :; do if [ -n \"\${ocw_long:-}\" ] && ocw_mbusy; then if [ -z \"\$ocw_h\" ]; then ocw_h=1; ocw_w=1; ocw_hold=merge; ocw_mark waiting; echo 'remote.sh: a merge check runs on this machine: this long job waits until it is over' >&2; fi; else if [ -n \"\$ocw_h\" ]; then ocw_h=; ocw_hold=; ocw_mark waiting; echo \"remote.sh: the merge check is over after \$((\$(date +%s) - ocw_t0)) s\" >&2; fi; if [ -z \"\$ocw_w\" ] || ! ocw_older; then $slot_take_sh fi; if [ -z \"\$ocw_w\" ]; then ocw_w=1; ocw_mark waiting; echo 'remote.sh: waiting for a free build slot' >&2; fi; fi; sleep 1; ps -p \$ocw_pp >/dev/null 2>&1 || exit 129; done; }; ocw_slot; [ \"\$ocw_n\" = merge ] && ocw_n=null; "
     fi
-    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),\"kind\":\"$run_class\",\"q\":\"$slot_q\",\"os\":\"$os\""
+    label_json=""; [ -n "$(task_label)" ] && label_json="\"label\":$(json_str "$(task_label)"),"
+    meta="\"slots\":$slots,\"checkout\":$(json_str "$checkout_dir"),\"branch\":$(json_str "$branch"),\"command\":$(json_str "$(short_cmd "$@")"),${label_json}\"kind\":\"$run_class\",\"q\":\"$slot_q\",\"os\":\"$os\""
     marker="ocw_meta=$(shq "$meta"); ${marker_sh//$'\n'/ } "
     # After the slot: the handshake (@@ocw-sync, see with_sync), then the
     # command; .ocw-last-run tells the janitor when the checkout was used.

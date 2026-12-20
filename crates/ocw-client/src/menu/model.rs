@@ -1090,6 +1090,29 @@ impl Menu {
         }
     }
 
+    /// The items of the current page that are text fields (their row
+    /// starts typing: [`super::inplace::starts_typing`]) – a touch
+    /// there raises the browser's on-screen keyboard (spec 3.2.1 *Text
+    /// fields*).
+    pub fn text_rows(&self) -> Vec<usize> {
+        match self.page() {
+            Some(Page::Sub(_)) => self
+                .slots()
+                .into_iter()
+                .enumerate()
+                .filter_map(|(k, s)| match s {
+                    Slot::Row(i) => self.rows[i]
+                        .confirm
+                        .as_ref()
+                        .is_some_and(super::inplace::starts_typing)
+                        .then_some(k),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The item labels of the current page, as the menu shows them: value
     /// rows as "Label:  < value >".
     pub fn labels(&self) -> Vec<String> {

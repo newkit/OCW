@@ -71,6 +71,7 @@ mod browser_devices;
 mod browser_echo;
 #[cfg(target_arch = "wasm32")]
 mod browser_voice;
+pub mod console_button;
 pub mod crash_step;
 pub mod deep_link;
 pub mod devices;
@@ -876,9 +877,15 @@ pub fn app_with_settings(
     .insert_resource(ocw_render::package::NearTileReach(near_reach))
     // Near the phone's budget the world steps down (`memory::MemoryGuard`).
     .add_systems(Update, memory::guard_memory)
+    // … and leaves room for new world content only up to it (B7 *A tile
+    // crossing on a phone*): a crossing's tiles and plants are admitted
+    // against the projected total, before they are built.
+    .add_systems(First, memory::headroom)
+    .insert_resource(memory.plant_cap())
     // The GPU memory for the status line and the browser test (B2).
     .add_plugins(gpu_memory::GpuMemoryPlugin)
-    .add_plugins(crash_step::CrashStepPlugin);
+    .add_plugins(crash_step::CrashStepPlugin)
+    .add_plugins(console_button::ConsoleButtonPlugin);
     // The browser's WebTransport for a remote server (B3).
     #[cfg(target_arch = "wasm32")]
     app.insert_resource(plugin::MakeTransport(std::sync::Arc::new(|r| {
@@ -909,6 +916,7 @@ pub fn app_with_settings(
     if let Some(guard) = memory::MemoryGuard::for_mode(memory) {
         app.insert_resource(guard);
     }
+    app.insert_resource(memory::AheadCap(memory.ahead_cap()));
     if let Some(size) = memory.photo_size() {
         app.insert_resource(size);
     }
@@ -1558,7 +1566,14 @@ pub fn page_heap() -> String {
         "cpu_meshes": g.cpu_mesh_bytes,
         "cpu_images_top": gpu_memory::cpu_images_top(),
         "gpu_kinds": gpu_memory::kinds(),
+        "ecs": gpu_memory::ecs(),
         "trace": heap::trace_marks(),
+        "guard": memory::guard_json(),
+        "net_by_stage": heap::net_by_stage(),
+        "probes": heap::probes(),
+        "rider": world::rider_at(),
+        "tiles_meshed": ocw_render::package::tiles_meshed(),
+        "tiles_in_flight": ocw_render::package::tiles_in_flight(),
     })
     .to_string()
 }
