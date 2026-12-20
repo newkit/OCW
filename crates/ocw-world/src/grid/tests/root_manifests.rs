@@ -328,3 +328,250 @@ fn the_name_index_is_listed_beside_unchanged_square_manifests() {
     let o = open_root(old.as_bytes(), &trust, NOW, UnsignedPolicy::Refuse).unwrap();
     assert!(o.root.names.is_empty());
 }
+
+/// `v` (a JSON object) with the field `key` set to `extra`, as a newer
+/// builder would write it.
+fn with_field(v: &mut serde_json::Value, key: &str, extra: serde_json::Value) {
+    v.as_object_mut()
+        .expect("an object")
+        .insert(key.into(), extra);
+}
+
+/// The root, its square manifests and their entries re-hashed after
+/// fields were added: (root JSON value, files).
+fn newer_builder_files(
+    built: &root::BuiltRoot,
+    field: (&str, serde_json::Value),
+    manifest_min_app: Option<&str>,
+) -> (serde_json::Value, BTreeMap<String, Vec<u8>>) {
+    let mut root = serde_json::to_value(&built.root).unwrap();
+    with_field(&mut root, field.0, field.1.clone());
+    let mut files = BTreeMap::new();
+    let refs = root["manifests"].as_array_mut().unwrap();
+    for r in refs.iter_mut() {
+        let path = r["path"].as_str().unwrap().to_string();
+        let old = &manifests(built)[&path];
+        let mut m: serde_json::Value = serde_json::from_slice(old).unwrap();
+        with_field(&mut m, field.0, field.1.clone());
+        for list in ["blocks", "tiles", "lod"] {
+            if let Some(a) = m.get_mut(list).and_then(|a| a.as_array_mut()) {
+                for e in a {
+                    with_field(e, field.0, field.1.clone());
+                }
+            }
+        }
+        if let Some(v) = manifest_min_app {
+            with_field(&mut m, "min_app", v.into());
+        }
+        let bytes = serde_json::to_vec(&m).unwrap();
+        let sha = sha256(&bytes);
+        let new_path = format!("manifests/{sha}.json");
+        with_field(r, field.0, field.1.clone());
+        with_field(r, "path", new_path.clone().into());
+        with_field(r, "size", bytes.len().into());
+        with_field(r, "sha256", sha.to_string().into());
+        files.insert(new_path, bytes);
+    }
+    with_field(
+        root["zones"].as_array_mut().unwrap().first_mut().unwrap(),
+        field.0,
+        field.1.clone(),
+    );
+    if let Some(lod) = root.get_mut("lod").filter(|l| l.is_object()) {
+        with_field(lod, field.0, field.1.clone());
+        for l in lod["licences"].as_array_mut().unwrap() {
+            with_field(l, field.0, field.1.clone());
+        }
+    }
+    (root, files)
+}
+
+/// Spec 4.7.5 E4a: a root, square manifests and their entries with fields
+/// this app does not know (a newer builder's) load and verify – the
+/// signature and the hashes over the exact bytes – and a changed byte in
+/// such a field still breaks the signature or the hash.
+#[test]
+fn unknown_fields_of_a_newer_builder_load_and_stay_verified() {
+    let (root_key, key) = keys(3);
+    let trust = TrustStore::new([root_key.public()]);
+    let built = build(Some(&grid()), Some(&pyramid()), "v1", NOW).unwrap();
+    let field = ("border_vertices", serde_json::json!({"made_up": [1, 2, 3]}));
+    let (root, files) = newer_builder_files(&built, field, None);
+    let doc = key.sign_document(root::ROOT_CONTEXT, &root);
+    let json = serde_json::to_string_pretty(&doc).unwrap();
+    assert!(json.contains("border_vertices"));
+    let ix = open_all(json.as_bytes(), &files, &trust, UnsignedPolicy::Refuse).unwrap();
+    let plain = open_all(
+        to_signed_json(&built.root, &key).as_bytes(),
+        &manifests(&built),
+        &trust,
+        UnsignedPolicy::Refuse,
+    )
+    .unwrap();
+    assert_eq!(ix, plain, "the same grid and pyramid as without the fields");
+    // A changed byte inside the unknown field: a bad signature.
+    // (The signed JSON is pretty: the first `3` of the made-up list.)
+    let tampered = json.replacen("      3\n", "      4\n", 1);
+    assert_ne!(tampered, json);
+    let e = open_root(tampered.as_bytes(), &trust, NOW, UnsignedPolicy::Warn).unwrap_err();
+    assert!(
+        matches!(e, RootError::Verify(VerifyError::BadSignature(_))),
+        "{e}"
+    );
+    // … and in a square manifest's unknown field: not the root's hash.
+    let o = open_root(json.as_bytes(), &trust, NOW, UnsignedPolicy::Refuse).unwrap();
+    let r = &o.root.manifests[0];
+    let m = String::from_utf8(files[&r.path].clone()).unwrap();
+    let changed = m.replacen("[1,2,3]", "[1,2,4]", 1);
+    assert_ne!(changed, m);
+    assert!(
+        o.manifest(r, changed.as_bytes())
+            .unwrap_err()
+            .contains("SHA-256")
+    );
+    // The unsigned indexes take unknown fields too.
+    let mut g = serde_json::to_value(grid()).unwrap();
+    with_field(&mut g, "coverage", "made-up".into());
+    with_field(
+        g["zones"][0]["tiles"]
+            .as_array_mut()
+            .unwrap()
+            .first_mut()
+            .unwrap(),
+        "built",
+        "2026-12-20".into(),
+    );
+    assert_eq!(GridIndex::parse(&g.to_string()).unwrap(), grid());
+    let mut l = serde_json::to_value(pyramid()).unwrap();
+    with_field(&mut l, "coverage", "made-up".into());
+    with_field(&mut l["tiles"][0], "level3", true.into());
+    with_field(&mut l["licences"][0], "terms", "made-up".into());
+    assert_eq!(LodIndex::from_json(&l.to_string()).unwrap(), pyramid());
+}
+
+/// Spec 4.7.5 E4a: `min_app` above this app refuses the root, a square
+/// manifest, `grid.json` and `lod.json` with "This world needs Open
+/// Cycling World X.Y or newer – please update"; absent, or not above this
+/// app, it loads.
+#[test]
+fn min_app_above_this_app_asks_for_an_update_and_absent_loads() {
+    use crate::grid::format::{self, AppVersion};
+    let (root_key, key) = keys(3);
+    let trust = TrustStore::new([root_key.public()]);
+    let built = build(Some(&grid()), Some(&pyramid()), "v1", NOW).unwrap();
+    let want = "This world needs Open Cycling World 999.1 or newer – please update";
+    // The root (signed; checked before its signature and its other fields:
+    // a field of a newer type would not parse).
+    let mut newer = built.clone();
+    newer.root.min_app = Some("999.1".into());
+    let e = open_root(
+        to_signed_json(&newer.root, &key).as_bytes(),
+        &trust,
+        NOW,
+        UnsignedPolicy::Refuse,
+    )
+    .unwrap_err();
+    assert!(matches!(e, RootError::NeedsUpdate(_)), "{e}");
+    assert_eq!(format::update_notice(&e.to_string()).as_deref(), Some(want));
+    let mut odd = serde_json::to_value(&newer.root).unwrap();
+    with_field(&mut odd, "zones", "a newer shape".into());
+    let doc = key.sign_document(root::ROOT_CONTEXT, &odd);
+    let e = open_root(
+        serde_json::to_string(&doc).unwrap().as_bytes(),
+        &trust,
+        NOW,
+        UnsignedPolicy::Refuse,
+    )
+    .unwrap_err();
+    assert_eq!(format::update_notice(&e.to_string()).as_deref(), Some(want));
+    // This app's own release (or an older one): loads.
+    let mut same = built.clone();
+    same.root.min_app = Some(AppVersion::this_build().to_string());
+    let json = to_signed_json(&same.root, &key);
+    assert!(
+        open_all(
+            json.as_bytes(),
+            &manifests(&built),
+            &trust,
+            UnsignedPolicy::Refuse
+        )
+        .is_ok()
+    );
+    // A newer root format without min_app: the same notice, no version.
+    let mut fmt = built.root.clone();
+    fmt.format = ROOT_FORMAT + 1;
+    let e = open_root(
+        to_signed_json(&fmt, &key).as_bytes(),
+        &trust,
+        NOW,
+        UnsignedPolicy::Warn,
+    )
+    .unwrap_err();
+    assert_eq!(
+        format::update_notice(&e.to_string()).as_deref(),
+        Some("This world needs a newer version of Open Cycling World – please update")
+    );
+    // A square manifest (under a root that names its hash).
+    let (root, files) = newer_builder_files(&built, ("x", 1.into()), Some("999.1"));
+    let doc = key.sign_document(root::ROOT_CONTEXT, &root);
+    let json = serde_json::to_string(&doc).unwrap();
+    let e = open_all(json.as_bytes(), &files, &trust, UnsignedPolicy::Refuse).unwrap_err();
+    assert_eq!(format::update_notice(&e).as_deref(), Some(want), "{e}");
+    // The unsigned indexes honour it too.
+    let mut g = serde_json::to_value(grid()).unwrap();
+    with_field(&mut g, "min_app", "999.1".into());
+    let e = GridIndex::parse(&g.to_string()).unwrap_err();
+    assert_eq!(format::update_notice(&e).as_deref(), Some(want));
+    let mut l = serde_json::to_value(pyramid()).unwrap();
+    with_field(&mut l, "min_app", "999.1".into());
+    let e = LodIndex::from_json(&l.to_string()).unwrap_err();
+    assert_eq!(format::update_notice(&e).as_deref(), Some(want));
+}
+
+/// Spec 4.7.5 E4a: the builder writes `min_app` only when a revision of
+/// the table needs an app newer than 0.2.14 – a root with routes and
+/// names and 8 km blocks (all read by 0.2.14) gets none, so its bytes and
+/// its square manifests' hashes stay as before and 0.2.14 apps (strict
+/// square manifests) still read them; a revision after 0.2.14 writes it.
+#[test]
+fn the_builder_writes_min_app_only_when_needed() {
+    use crate::grid::format::{self, KEYED_BLOCKS, LENIENT_INDEXES, ROOT_NAMES, ROOT_ROUTES};
+    let (g, l) = (grid(), pyramid());
+    let mut built = build(Some(&g), Some(&l), "v1", NOW).unwrap();
+    let pkg = WorldPackage::from_bytes(&package().to_bytes()).unwrap();
+    let frame = super::cut::grid_frame(&pkg).unwrap();
+    built.add_names(&crate::grid::names::build(
+        &frame,
+        pkg.graph.as_deref(),
+        pkg.places.as_ref(),
+    ));
+    let revs = root::root_revisions(&built.root);
+    assert!(revs.contains(&&ROOT_NAMES), "{revs:?}");
+    assert_eq!(built.root.min_app, None);
+    assert!(
+        !serde_json::to_string(&built.root)
+            .unwrap()
+            .contains("min_app")
+    );
+    for (_, bytes) in built
+        .files
+        .iter()
+        .filter(|(p, _)| p.starts_with("manifests/"))
+    {
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert!(!text.contains("min_app"), "{text}");
+    }
+    // The table's revisions of 0.2.14 and before need no min_app; one
+    // after it does, on the root as on a square manifest.
+    assert_eq!(
+        format::min_app_for([&ROOT_ROUTES, &ROOT_NAMES, &KEYED_BLOCKS]),
+        None
+    );
+    assert_eq!(
+        format::min_app_for([&LENIENT_INDEXES]).as_deref(),
+        Some("0.2.15")
+    );
+    let m: BlockManifest = serde_json::from_slice(&built.files[0].1).unwrap();
+    let revs = root::manifest_revisions(&m);
+    assert!(format::min_app_for(revs.iter().copied().chain([&LENIENT_INDEXES])).is_some());
+}

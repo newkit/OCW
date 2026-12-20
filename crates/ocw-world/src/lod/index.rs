@@ -18,7 +18,6 @@ pub const LOD_INDEX_FORMAT: u32 = 1;
 
 /// One source's licence (every third-party asset has its entry, 13).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LodLicence {
     /// What it is ("ESA WorldCover 10 m 2021 v200").
     pub name: String,
@@ -33,7 +32,6 @@ pub struct LodLicence {
 
 /// One tile of the index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LodEntry {
     /// "L1/32N/456/5424".
     pub name: String,
@@ -47,9 +45,12 @@ pub struct LodEntry {
     pub sea: bool,
 }
 
-/// `lod.json`.
+/// `lod.json` (and, by its entries, the far view's part of the square
+/// manifests). Unknown fields are ignored here, in [`LodEntry`] and in
+/// [`LodLicence`] since spec 4.7.5 E4a: a tile is checked by its size and
+/// SHA-256, and a field an older app must not ignore (a licence term it
+/// has to show) comes with `min_app` ([`crate::grid::format`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct LodIndex {
     pub format: u32,
     /// The world version (or the build's name).
@@ -78,12 +79,15 @@ impl LodIndex {
     }
 
     pub fn from_json(s: &str) -> Result<Self, String> {
+        // A newer app's index says so first (spec 4.7.5 E4a).
+        crate::grid::format::check_json_min_app(s, LOD_INDEX_FILE).map_err(String::from)?;
         let ix: LodIndex = serde_json::from_str(s).map_err(|e| format!("lod.json: {e}"))?;
         if ix.format != LOD_INDEX_FORMAT {
-            return Err(format!(
+            return Err(crate::grid::format::NeedsUpdate::newer(format!(
                 "lod.json: format {} (this app reads {LOD_INDEX_FORMAT})",
                 ix.format
-            ));
+            ))
+            .into());
         }
         for t in &ix.tiles {
             let n = LodName::parse(&t.name)

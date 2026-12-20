@@ -469,9 +469,7 @@ pub fn read_cut(bytes: &[u8]) -> Result<CutInfo, String> {
         return super::keyed::read_keyed(&mut r);
     }
     if v != CUT_VERSION {
-        return Err(format!(
-            "graph block layout {v} is not supported; please update"
-        ));
+        return Err(super::format::NeedsUpdate::newer(format!("graph block layout {v}")).into());
     }
     let len = usize::from(u16::from_le_bytes(r.arr()?));
     let name = String::from_utf8(r.take(len)?.to_vec()).map_err(|e| e.to_string())?;

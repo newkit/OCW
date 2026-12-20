@@ -116,7 +116,9 @@ impl JoinFailure {
             Self::Refused { reason, .. } => format!("the server refused: {reason}"),
             Self::WorldMissing(e) | Self::WorldMismatch(e) | Self::Unsupported(e) => e.clone(),
             Self::Closed(e) => format!("the connection ended: {e}"),
-            Self::Load(e) => format!("cannot load the server's ride: {e}"),
+            // A world for a newer app (spec 4.7.5 E4a): "please update".
+            Self::Load(e) => ocw_world::grid::format::update_notice(e)
+                .unwrap_or_else(|| format!("cannot load the server's ride: {e}")),
             Self::Cancelled => "cancelled".into(),
         }
     }

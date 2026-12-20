@@ -328,7 +328,11 @@ pub fn read_tile_head(bytes: &[u8]) -> Result<TileHead, String> {
     let mut r = Bytes::new(bytes);
     if r.take(8)? != TILE_MAGIC {
         return Err(if bytes.starts_with(b"OCWTILE") {
-            "tile file version is not supported; please update".into()
+            super::format::NeedsUpdate::newer(format!(
+                "tile file {}",
+                String::from_utf8_lossy(&bytes[..8])
+            ))
+            .into()
         } else {
             "not an OCW tile file (OCWTILE1)".into()
         });
@@ -479,8 +483,12 @@ pub fn read_block(bytes: &[u8]) -> Result<BlockFile<'_>, String> {
     } else if magic == BLOCK_MAGIC_V1 {
         (true, false)
     } else {
-        return Err(if bytes.starts_with(b"OCWBLK") {
-            "graph block version is not supported; please update".into()
+        return Err(if bytes.starts_with(b"OCWBLK") && bytes.len() >= 8 {
+            super::format::NeedsUpdate::newer(format!(
+                "graph block {}",
+                String::from_utf8_lossy(&bytes[..8])
+            ))
+            .into()
         } else {
             "not an OCW graph block (OCWBLK03)".into()
         });
@@ -642,7 +650,12 @@ impl ZoneEntry {
 }
 
 /// The version index `grid.json` (spec 4.7.4 S-3a; S-3c replaces it with
-/// the signed root and block manifests).
+/// the signed root and block manifests). Unknown fields are ignored here
+/// and in its entries ([`ZoneEntry`], [`BlockEntry`], [`TileEntry`],
+/// [`Part`] – the last three are the square manifests' entries too): each
+/// file is checked by the size and SHA-256 its entry names, and a field
+/// that changes what an entry means comes with `min_app` (spec 4.7.5 E4a,
+/// [`super::format`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GridIndex {
     pub format: u32,
@@ -658,12 +671,16 @@ impl GridIndex {
         if text.len() > 64 << 20 {
             return Err("grid index too large".into());
         }
+        // A newer app's index says so first (spec 4.7.5 E4a: `min_app`,
+        // honoured here though local builds do not write it).
+        super::format::check_json_min_app(text, INDEX_FILE).map_err(String::from)?;
         let i: Self = serde_json::from_str(text).map_err(|e| format!("grid index: {e}"))?;
         if i.format != INDEX_FORMAT {
-            return Err(format!(
-                "grid index format {} is not supported; please update",
+            return Err(super::format::NeedsUpdate::newer(format!(
+                "{INDEX_FILE}: format {}",
                 i.format
-            ));
+            ))
+            .into());
         }
         Ok(i)
     }

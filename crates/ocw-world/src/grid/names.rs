@@ -584,7 +584,11 @@ pub fn read(bytes: &[u8]) -> Result<NameIndex, String> {
     let magic = r.take(8).map_err(|_| "not an OCW name index")?;
     if magic != NAMES_MAGIC {
         return Err(if magic.starts_with(b"OCWNAME") {
-            "name index version is not supported; please update".into()
+            super::format::NeedsUpdate::newer(format!(
+                "name index {}",
+                String::from_utf8_lossy(magic)
+            ))
+            .into()
         } else {
             "not an OCW name index (OCWNAME1)".into()
         });

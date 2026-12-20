@@ -1088,7 +1088,7 @@ fn finish_switch(world: &mut World) {
                 .resource_mut::<ConsoleState>()
                 .print(format!("ride switch failed: {e}"));
             if let Some(mut v) = world.get_resource_mut::<RideView>() {
-                v.app_message = Some(format!("Could not load the ride: {}", first_line(&e)));
+                v.app_message = Some(load_failed_notice(&e));
             }
         }
     }
@@ -1096,6 +1096,14 @@ fn finish_switch(world: &mut World) {
 
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or(s)
+}
+
+/// The notice of a ride that did not load: a world for a newer app says
+/// "This world needs Open Cycling World X.Y or newer – please update"
+/// (spec 4.7.5 E4a), anything else "Could not load the ride: …".
+pub(crate) fn load_failed_notice(e: &str) -> String {
+    ocw_world::grid::format::update_notice(e)
+        .unwrap_or_else(|| format!("Could not load the ride: {}", first_line(e)))
 }
 
 impl Args {
@@ -3275,6 +3283,48 @@ mod tests {
             "{why}"
         );
         let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// Spec 4.7.5 E4a, as the rider sees it: a switch to a grid world
+    /// whose root needs a newer app keeps the ride and shows "This world
+    /// needs Open Cycling World X.Y or newer – please update" as the
+    /// app's notice; the same root without `min_app` is not refused for
+    /// its version.
+    #[test]
+    fn a_world_for_a_newer_app_asks_for_an_update() {
+        let (mut app, _) = app("newer");
+        let dir = std::env::temp_dir().join(format!("ocw-newer-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join(ocw_world::grid::root::ROOT_FILE);
+        std::fs::write(
+            &root,
+            r#"{"signed":{"format":1,"min_app":"999.1","version":"v1","created_unix_s":1,"source":"made up","zones":[],"manifests":[],"a_newer_field":{"made_up":true}}}"#,
+        )
+        .unwrap();
+        let log = run(
+            &mut app,
+            &format!("ride.switch --world \"{}\"", root.display()),
+        );
+        assert!(log.contains("loading"), "{log}");
+        assert!(update_until(&mut app, |w| w
+            .resource::<Loading>()
+            .0
+            .is_none()));
+        let w = app.world();
+        assert_eq!(
+            w.resource::<RideView>().app_message.as_deref(),
+            Some("This world needs Open Cycling World 999.1 or newer – please update")
+        );
+        assert_eq!(client(w).route().name(), Route::test_loop().name());
+        assert!(!w.resource::<CurrentRide>().switched);
+        // Without min_app the version is no reason (it fails later: the
+        // made-up root has no zones).
+        let e = load_failed_notice("root.json: the grid has no zones");
+        assert_eq!(
+            e,
+            "Could not load the ride: root.json: the grid has no zones"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
