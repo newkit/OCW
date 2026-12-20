@@ -14,6 +14,7 @@ pub mod building_material;
 pub mod camera;
 pub mod camera_smooth;
 pub mod camera_stick;
+pub mod capture;
 pub mod carriageways;
 pub mod completion;
 pub mod console;

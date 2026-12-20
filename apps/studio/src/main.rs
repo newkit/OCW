@@ -119,6 +119,22 @@ pub struct Args {
     pub screenshot: Option<PathBuf>,
     #[arg(long, default_value_t = 5.0)]
     pub screenshot_delay: f64,
+    /// Frame capture (`drive.sh video`, as the game's): save every frame as
+    /// DIR/frame_NNNNN.png with time advancing exactly 1/--capture-fps per
+    /// frame however slowly it renders (the flight, `studio glide`, the
+    /// grid's streaming), then quit. Also writes DIR/metadata.txt and
+    /// DIR/still.jpg (the last frame).
+    #[arg(long, value_name = "DIR", conflicts_with = "screenshot")]
+    pub capture: Option<PathBuf>,
+    /// Frames per second of the capture.
+    #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..=120))]
+    pub capture_fps: u32,
+    /// Seconds to capture.
+    #[arg(long, default_value_t = 6.0)]
+    pub capture_seconds: f64,
+    /// Seconds before capturing starts (the `--cmd` lines run at once).
+    #[arg(long, default_value_t = 3.0)]
+    pub capture_warmup: f64,
     /// Log the render rate every this many seconds.
     #[arg(long, value_name = "SECONDS")]
     pub log_fps: Option<f64>,
@@ -198,7 +214,7 @@ fn main() -> AppExit {
     // Desktop entry and icons for menus, docks and file managers (not for
     // the headless screenshot runs).
     #[cfg(target_os = "linux")]
-    if args.screenshot.is_none() {
+    if args.screenshot.is_none() && args.capture.is_none() {
         match icon::ICON.install_desktop_integration() {
             Ok(0) => {}
             Ok(n) => info!("desktop integration: {n} files written"),
@@ -278,6 +294,16 @@ fn main() -> AppExit {
         })
         .add_plugins(ocw_render::autoshot::AutoScreenshotPlugin);
     }
+    if let Some(dir) = args.capture.clone() {
+        app.add_plugins(ocw_render::capture::FrameCapturePlugin(
+            ocw_render::capture::FrameCapture {
+                dir,
+                fps: args.capture_fps,
+                warmup_s: args.capture_warmup,
+                seconds: args.capture_seconds,
+            },
+        ));
+    }
     if let Some(l) = loaded {
         let spec = args.world.clone().unwrap_or_default();
         if let Err(e) = l.show(app.world_mut(), 0.0, false) {
@@ -347,5 +373,36 @@ mod tests {
             assert_eq!(Args::parse_from(["ocw-studio", "--patch", w]).patch, c);
         }
         assert!(Args::try_parse_from(["ocw-studio", "--patch", "maybe"]).is_err());
+    }
+
+    /// `drive.sh video` passes the game's capture arguments.
+    #[test]
+    fn the_capture_arguments_are_the_games() {
+        let a = Args::parse_from([
+            "ocw-studio",
+            "--capture",
+            "frames",
+            "--capture-fps",
+            "25",
+            "--capture-seconds",
+            "40",
+            "--cmd",
+            "fps on",
+            "--log-fps",
+            "5",
+            "--window",
+            "1280x720",
+        ]);
+        assert_eq!(a.capture, Some(PathBuf::from("frames")));
+        assert_eq!((a.capture_fps, a.capture_seconds), (25, 40.0));
+        assert_eq!(a.capture_warmup, 3.0);
+        let a = Args::parse_from(["ocw-studio"]);
+        assert_eq!(a.capture, None);
+        assert_eq!((a.capture_fps, a.capture_seconds), (25, 6.0));
+        assert!(
+            Args::try_parse_from(["ocw-studio", "--capture", "d", "--screenshot", "s.jpg"])
+                .is_err()
+        );
+        assert!(Args::try_parse_from(["ocw-studio", "--capture-fps", "0"]).is_err());
     }
 }
