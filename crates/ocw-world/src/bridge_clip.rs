@@ -20,9 +20,10 @@
 //! - a **railing** (parapet, rail and posts) keeps [`RAIL_CLEAR_M`]
 //!   beyond its own thickness from every carriageway and junction surface
 //!   lying from [`BELOW_M`] under its foot to its top – except its own
-//!   road's and that of the bridge edge continuing it at a vertex (the
+//!   road's and that of the edge continuing its road at a vertex (the
 //!   next segment of a bridge split into several ways or of a bridged
-//!   ring: the one with the smallest turn, at most [`CONTINUE_TURN_DEG`]);
+//!   ring, the road going on past the abutment: the one with the smallest
+//!   turn, at most [`CONTINUE_TURN_DEG`]);
 //!   where it would come nearer, it is cut, and runs shorter than
 //!   [`MIN_RUN_M`] are left out. A railing where no road meets the deck
 //!   stays full length;
@@ -31,7 +32,7 @@
 //!   under the deck): it is left out where it would not (the deck spans
 //!   on). Its own road is above it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::bridges::{
     Bridge, DECK_TOP_BELOW_M, FOUNDATION_M, KERB_M, PARAPET_H_M, PARAPET_T_M, RAIL_H_M, RailRuns,
@@ -54,8 +55,9 @@ pub const CHECK_SLACK_M: f64 = 0.05;
 pub const STEP_M: f32 = 0.1;
 /// Railing runs shorter than this are left out (m).
 pub const MIN_RUN_M: f32 = 0.5;
-/// The bridge edge at a vertex that continues a bridge (its railings
-/// join) turns at most this much from it (degrees).
+/// The edge at a vertex that continues a bridge's road (its railings
+/// join the next deck's, or end at the abutment) turns at most this much
+/// from it (degrees).
 pub const CONTINUE_TURN_DEG: f64 = 60.0;
 
 /// What a structure is.
@@ -133,33 +135,20 @@ impl<'a> Spaces<'a> {
 }
 
 /// The graph edges a bridge's railings may meet without a conflict: its
-/// own and the bridge edges continuing it at its ends.
+/// own and the edges continuing its road at its ends.
 struct Skips {
     by_id: HashMap<u64, usize>,
-    /// (edge index, vertex) of every bridge end at a vertex.
-    ends: HashSet<(usize, u32)>,
 }
 
 impl Skips {
-    fn new(g: &RoadGraph, pkg: &WorldPackage) -> Self {
+    fn new(g: &RoadGraph) -> Self {
         let by_id: HashMap<u64, usize> = g
             .edges
             .iter()
             .enumerate()
             .map(|(i, e)| (e.id.0, i))
             .collect();
-        let mut ends = HashSet::new();
-        for b in pkg.bridges.iter().flat_map(|t| t.values().flatten()) {
-            let Some(&ei) = by_id.get(&b.edge.0) else {
-                continue;
-            };
-            for (_, v) in end_vertices(g, ei, b) {
-                if let Some(v) = v {
-                    ends.insert((ei, v));
-                }
-            }
-        }
-        Self { by_id, ends }
+        Self { by_id }
     }
 
     /// The own edge's index and the continuing edges of bridge `b`.
@@ -178,7 +167,7 @@ impl Skips {
             let arrive = [f64::from(c[0] - a[0]), f64::from(c[2] - a[2])];
             let mut best: Option<(f64, usize)> = None;
             for &o in adj.get(v as usize).into_iter().flatten() {
-                if o == ei || !self.ends.contains(&(o, v)) {
+                if o == ei {
                     continue;
                 }
                 let e = &g.edges[o];
@@ -378,7 +367,7 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
         return st;
     }
     let adj = g.adjacency();
-    let skips = Skips::new(&g, pkg);
+    let skips = Skips::new(&g);
     // Decide on the package as it is, then apply.
     type Change = (
         TileKey,
@@ -489,7 +478,7 @@ pub fn structure_conflicts(pkg: &WorldPackage) -> Vec<StructureConflict> {
         return out;
     };
     let adj = g.adjacency();
-    let skips = Skips::new(g, pkg);
+    let skips = Skips::new(g);
     let mut spaces = Spaces::new(pkg);
     for (key, list) in bridges {
         for (i, b) in list.iter().enumerate() {

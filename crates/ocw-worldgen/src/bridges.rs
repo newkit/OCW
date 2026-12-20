@@ -1150,22 +1150,46 @@ mod tests {
     }
 
     /// (c) A straight bridge with no junction keeps both railings full
-    /// length (no `BRRL` record).
+    /// length (no `BRRL` record) – also where its road goes on, wider,
+    /// past both abutments (the continuing edge is not in its way).
     #[test]
     fn a_bridge_without_junctions_keeps_full_railings() {
-        let mut e = edge(1, 0, 1, vec![[200.0, 500.0], [260.0, 500.0]], 6.0, 110.0);
-        e.bridge = true;
-        let pkg = built(graph(e), 100.0, &|_| Some(100.0));
-        let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
-        assert_eq!(b.rails, None);
-        let drawn = assert_off_carriageways(&pkg, &|_, _| false);
-        assert!((drawn - 120.0).abs() < 0.01, "{drawn}");
-        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
-        let mut bytes = Vec::new();
-        assert!(!ocw_world::bridges::write_bridge_rails(
-            pkg.bridges.as_ref().unwrap(),
-            &mut bytes
-        ));
+        for road_on in [false, true] {
+            let mut e = edge(1, 0, 1, vec![[200.0, 500.0], [260.0, 500.0]], 6.0, 110.0);
+            e.bridge = true;
+            let mut g = graph(e);
+            if road_on {
+                g.vertices.extend([[150.0, 500.0], [310.0, 500.0]]);
+                g.edges.push(edge(
+                    2,
+                    2,
+                    0,
+                    vec![[150.0, 500.0], [200.0, 500.0]],
+                    8.0,
+                    110.0,
+                ));
+                g.edges.push(edge(
+                    3,
+                    1,
+                    3,
+                    vec![[260.0, 500.0], [310.0, 500.0]],
+                    8.0,
+                    110.0,
+                ));
+            }
+            let pkg = built(g, 100.0, &|_| Some(109.0));
+            let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
+            assert_eq!(b.rails, None, "{road_on}");
+            let joins = |x: usize, y: usize| x == 0 || y == 0;
+            let drawn = assert_off_carriageways(&pkg, &joins);
+            assert!((drawn - 120.0).abs() < 0.01, "{drawn}");
+            assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+            let mut bytes = Vec::new();
+            assert!(!ocw_world::bridges::write_bridge_rails(
+                pkg.bridges.as_ref().unwrap(),
+                &mut bytes
+            ));
+        }
     }
 
     /// (d) A T-junction on a bridge deck: the deck's two edges continue
