@@ -562,7 +562,8 @@
   // The panel: built when it is first shown.
   var panel = null, body = null, note = null, offerBtn = null, shown = false, offered = "", barOnly = false, pending = [];
   var CSS = "#ocw-log{position:fixed;z-index:60;left:calc(6px + var(--safe-left,0px));right:calc(6px + var(--safe-right,0px));"
-    + "top:calc(6px + var(--safe-top,0px));height:min(58vh,calc(100% - 12px - var(--safe-top,0px) - var(--safe-bottom,0px)));"
+    + "--log-top:max(calc(6px + var(--safe-top,0px)),var(--ocw-log-top,0px));"
+    + "top:var(--log-top);height:min(58vh,calc(100% - 6px - var(--log-top) - var(--safe-bottom,0px)));"
     + "display:flex;flex-direction:column;box-sizing:border-box;background:rgba(10,13,18,.93);color:#e5e9f0;"
     + "border:1px solid rgba(136,192,208,.55);border-radius:8px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
     + "-webkit-user-select:text;user-select:text;touch-action:auto;-webkit-text-size-adjust:100%}"
@@ -999,6 +1000,13 @@
     header: header,
     show: show,
     hide: hide,
+    isShown: function () { return shown; },
+    // The app's console button row ends `px` CSS px from the top: the panel
+    // starts below it, so the button that opened it can close it (10G).
+    reserve: function (px) {
+      var v = Math.max(0, Math.round(Number(px) || 0));
+      if (document.documentElement) document.documentElement.style.setProperty("--ocw-log-top", v ? v + "px" : "0px");
+    },
     offer: offer,
     clear: clear,
     scrub: scrub,

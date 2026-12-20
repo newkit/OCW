@@ -404,6 +404,7 @@
       <div class="rides" id="ocw-start-rides"></div>
       <div class="opts">
         <label><input type="checkbox" id="ocw-start-webgl2"> WebGL 2 with low graphics (phones, Safari, older GPUs)</label>
+        <label><input type="checkbox" id="ocw-start-console"> Open console (the log panel from the first moment of the ride, to read a crash's last lines)</label>
       </div>
       <h2>Riding</h2>
       <ul>
@@ -1432,12 +1433,21 @@
       document.getElementById("ocw-start-phone").hidden = !gpuFacts.phone;
       // The sensor bridge's ?bridge=CODE goes along to the ride (10D.2).
       const keep = query.has("bridge") ? "&bridge=" + encodeURIComponent(query.get("bridge")) : "";
-      const href = (q) => "?" + q + choice.query(webgl2.checked) + keep;
+      // "Open console" (10G *The console button*): the ride opens with the
+      // page log panel (?log=1, ocw-log.js); remembered like the GPU choice.
+      const consoleBox = document.getElementById("ocw-start-console");
+      const CONSOLE_KEY = "ocw.start.console";
+      try { consoleBox.checked = !!pageStorage && pageStorage.getItem(CONSOLE_KEY) === "1"; } catch (e) { consoleBox.checked = false; }
+      const href = (q) => "?" + q + choice.query(webgl2.checked) + keep + (consoleBox.checked ? "&log=1" : "");
       const render = () => {
         box.innerHTML = config.start.map((r) =>
           `<a class="ride" href="${esc(href(r.query))}"><b>${esc(r.title)}</b><span>${esc(r.text || "")}</span>${r.size ? `<span class="size">${esc(r.size)}</span>` : ""}</a>`).join("");
       };
       webgl2.onchange = render;
+      consoleBox.onchange = () => {
+        try { if (pageStorage) { if (consoleBox.checked) pageStorage.setItem(CONSOLE_KEY, "1"); else pageStorage.removeItem(CONSOLE_KEY); } } catch (e) { /* none */ }
+        render();
+      };
       render();
       const caps = [
         [choice.webgpuLabel, !!navigator.gpu],
