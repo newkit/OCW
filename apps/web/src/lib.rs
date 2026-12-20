@@ -71,6 +71,7 @@ mod browser_devices;
 mod browser_echo;
 #[cfg(target_arch = "wasm32")]
 mod browser_voice;
+pub mod console_button;
 pub mod crash_step;
 pub mod deep_link;
 pub mod devices;
@@ -878,7 +879,8 @@ pub fn app_with_settings(
     .add_systems(Update, memory::guard_memory)
     // The GPU memory for the status line and the browser test (B2).
     .add_plugins(gpu_memory::GpuMemoryPlugin)
-    .add_plugins(crash_step::CrashStepPlugin);
+    .add_plugins(crash_step::CrashStepPlugin)
+    .add_plugins(console_button::ConsoleButtonPlugin);
     // The browser's WebTransport for a remote server (B3).
     #[cfg(target_arch = "wasm32")]
     app.insert_resource(plugin::MakeTransport(std::sync::Arc::new(|r| {

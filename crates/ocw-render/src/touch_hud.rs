@@ -64,6 +64,9 @@ pub struct TouchHud {
     pub buttons: bool,
     /// The menu is open: only the menu button stays, above the veil.
     pub menu_open: bool,
+    /// The console button (the page's log panel): `None` where the app
+    /// has none (the desktop), else whether the panel is open now.
+    pub console: Option<bool>,
     /// The button a finger is on (drawn darker).
     pub button_held: Option<CornerButton>,
     /// The faster / slower zones are on (the power is the virtual
@@ -137,9 +140,15 @@ pub enum CornerButton {
     Menu,
     /// The eye: hides / shows the other on-screen controls.
     Hide,
+    /// The console (a terminal box, right of the eye): opens / closes the
+    /// browser page's log panel. Only where the app offers it
+    /// ([`TouchHud::console`], the browser app); [`console_button`] places it.
+    Console,
 }
 
 impl CornerButton {
+    /// The two buttons every touch device draws ([`corner_buttons`]); the
+    /// console button comes on top where the app has a page log.
     pub const ALL: [CornerButton; 2] = [CornerButton::Menu, CornerButton::Hide];
 }
 
@@ -211,6 +220,22 @@ pub fn corner_buttons(
             Rect::new(left + side + gap, top, left + w, top + side),
         ),
     ]
+}
+
+/// The console button's rectangle: the next square in the row after the
+/// eye `hide` (right of it; left of it when `left_handed`), same size
+/// and gap, so the row reads ☰, eye, console (mirrored: console, eye, ☰).
+/// Never off the UI area `ui` (UI px).
+pub fn console_button(hide: Rect, ui: Vec2, ui_scale: f32, left_handed: bool) -> Rect {
+    let k = ui_scale.max(0.1);
+    let (side, gap) = (CORNER_BUTTON_PX / k, CORNER_GAP_PX / k);
+    let x = if left_handed {
+        hide.min.x - gap - side
+    } else {
+        hide.max.x + gap
+    };
+    let x = x.clamp(0.0, (ui.x - side).max(0.0));
+    Rect::new(x, hide.min.y, x + side, hide.max.y)
 }
 
 /// The rectangles the corner buttons and the first-ride tip keep below
@@ -739,6 +764,47 @@ fn spawn(mut commands: Commands) {
                         Pickable::IGNORE,
                     ));
                 });
+            // The console: a terminal box with three log lines (the
+            // page's log panel, browser app only; shown by
+            // [`TouchHud::console`]). Named for assistive tools.
+            r.spawn((
+                button(0.3),
+                CornerKey(CornerButton::Console),
+                Name::new("Console"),
+                Pickable::IGNORE,
+            ))
+            .with_children(|b| {
+                b.spawn((
+                    Node {
+                        width: px(28),
+                        height: px(20),
+                        border: UiRect::all(px(2.5)),
+                        border_radius: BorderRadius::all(px(4)),
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::FlexStart,
+                        row_gap: px(2.5),
+                        padding: UiRect::left(px(3)),
+                        ..default()
+                    },
+                    BorderColor::all(Color::WHITE.with_alpha(0.8)),
+                    Pickable::IGNORE,
+                ))
+                .with_children(|l| {
+                    for w in [10.0, 15.0, 7.0] {
+                        l.spawn((
+                            Node {
+                                width: px(w),
+                                height: px(2),
+                                border_radius: BorderRadius::all(px(1)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::WHITE.with_alpha(0.8)),
+                            Pickable::IGNORE,
+                        ));
+                    }
+                });
+            });
             // The note beside the buttons.
             r.spawn((
                 Node {
@@ -840,7 +906,7 @@ fn place_buttons(
     if !hud.buttons {
         return;
     }
-    let (rects, _, _, k) = buttons_now(
+    let (two, _, _, k) = buttons_now(
         hud.left_handed,
         &layout,
         scale.as_deref(),
@@ -848,8 +914,17 @@ fn place_buttons(
         windows.single().ok(),
         safe.as_deref(),
     );
+    let mut rects = two.to_vec();
+    let console = console_button(two[1].1, layout.ui_px, k, hud.left_handed);
+    if hud.console.is_some() {
+        rects.push((CornerButton::Console, console));
+    }
     for (mut n, mut bg, key) in &mut keys {
         let Some((_, r)) = rects.iter().find(|(b, _)| *b == key.0) else {
+            // The console button of an app without one.
+            if n.display != Display::None {
+                n.display = Display::None;
+            }
             continue;
         };
         // Over the open menu only ☰ stays.
@@ -863,7 +938,8 @@ fn place_buttons(
             n.display = display;
         }
         let held = hud.button_held == Some(key.0);
-        let open = key.0 == CornerButton::Menu && hud.menu_open;
+        let open = (key.0 == CornerButton::Menu && hud.menu_open)
+            || (key.0 == CornerButton::Console && hud.console == Some(true));
         let want = Color::srgba(0.0, 0.0, 0.0, if held || open { 0.75 } else { 0.45 });
         if bg.0 != want {
             bg.0 = want;
@@ -874,7 +950,8 @@ fn place_buttons(
             n.display = show(hud.hidden);
         }
     }
-    let hide = rects[1].1;
+    // The note sits beyond the last button of the row.
+    let hide = rects.last().map_or(two[1].1, |(_, r)| *r);
     for mut n in &mut toast {
         let display = show(hud.toast.is_some() && !hud.menu_open);
         let (left, right, top, max) = toast_place(layout.ui_px, hide, k, hud.left_handed);
@@ -1236,6 +1313,28 @@ mod tests {
         }
     }
 
+    /// The console button follows the eye in the row at every size (left
+    /// of it for the left hand), the same size and gap, inside the UI area.
+    #[test]
+    fn the_console_button_is_third_in_the_row() {
+        for (ui, scale) in sizes() {
+            for left in [false, true] {
+                let r = corner_buttons(ui, scale, &[], left);
+                let c = console_button(r[1].1, ui, scale, left);
+                assert!((c.width() * scale - CORNER_BUTTON_PX).abs() < 0.01, "{ui}");
+                assert!(c.width() * scale >= 44.0 && c.height() * scale >= 44.0);
+                assert_eq!((c.min.y, c.max.y), (r[1].1.min.y, r[1].1.max.y));
+                let gap = if left {
+                    (r[1].1.min.x - c.max.x) * scale
+                } else {
+                    (c.min.x - r[1].1.max.x) * scale
+                };
+                assert!((gap - CORNER_GAP_PX).abs() < 0.01, "{ui} {left}: {gap}");
+                assert!(c.min.x >= 0.0 && c.max.x <= ui.x + 0.01, "{ui}: {c:?}");
+            }
+        }
+    }
+
     /// The menu and hide buttons: a row ☰, eye at the top left, 48 CSS px
     /// at any HUD scale (above the 44 pt touch target), 12 px inside the
     /// UI area (the safe area), below the top panel and clear of the
@@ -1458,6 +1557,14 @@ mod tests {
         }
     }
 
+    /// How many corner buttons are drawn and hidden (the query's order is
+    /// not the spawn order).
+    fn shown_keys(app: &mut App) -> (usize, usize) {
+        let d = display::<CornerKey>(app);
+        let on = d.iter().filter(|x| **x == Display::Flex).count();
+        (on, d.len() - on)
+    }
+
     fn display<C: Component>(app: &mut App) -> Vec<Display> {
         let mut q = app.world_mut().query_filtered::<&Node, With<C>>();
         q.iter(app.world()).map(|n| n.display).collect()
@@ -1569,7 +1676,8 @@ mod tests {
         assert_eq!(display::<Chevron>(&mut app), [Display::Flex; 2]);
         assert_eq!(display::<TipBox>(&mut app), [Display::Flex]);
         assert_eq!(display::<ButtonsRoot>(&mut app), [Display::Flex]);
-        assert_eq!(display::<CornerKey>(&mut app), [Display::Flex; 2]);
+        // ☰ and the eye; the console button only where the app has one.
+        assert_eq!(shown_keys(&mut app), (2, 1));
         assert_eq!(display::<EyeStroke>(&mut app), [Display::None]);
         assert_eq!(display::<Toast>(&mut app), [Display::None]);
         // The bands of the zones' marks and feedback, for the page.
@@ -1580,6 +1688,9 @@ mod tests {
         // The buttons are 48 px (scale 1) at the top left.
         let mut q = app.world_mut().query::<(&Node, &CornerKey)>();
         for (n, k) in q.iter(app.world()) {
+            if k.0 == CornerButton::Console {
+                continue;
+            }
             assert_eq!((n.width, n.height), (px(48), px(48)));
             let left = if k.0 == CornerButton::Menu {
                 12.0
@@ -1598,7 +1709,7 @@ mod tests {
         assert_eq!(display::<ZoneTick>(&mut app), [Display::None; 4]);
         assert_eq!(display::<ZoneLabel>(&mut app), [Display::None; 2]);
         assert_eq!(display::<ButtonsRoot>(&mut app), [Display::Flex]);
-        assert_eq!(display::<CornerKey>(&mut app), [Display::Flex; 2]);
+        assert_eq!(shown_keys(&mut app), (2, 1));
         assert_eq!(display::<EyeStroke>(&mut app), [Display::Flex]);
         assert_eq!(display::<Toast>(&mut app), [Display::Flex]);
         let layout = app.world().resource::<TouchLayout>().clone();
@@ -1664,7 +1775,10 @@ mod tests {
         app.update();
         let top = |app: &mut App| {
             let mut q = app.world_mut().query::<(&Node, &CornerKey)>();
-            q.iter(app.world()).map(|(n, _)| n.top).collect::<Vec<_>>()
+            q.iter(app.world())
+                .filter(|(_, k)| k.0 != CornerButton::Console)
+                .map(|(n, _)| n.top)
+                .collect::<Vec<_>>()
         };
         assert_eq!(top(&mut app), [px(138), px(138)], "below the panel");
         // The menu opens and the panel shrinks: the buttons stay.
