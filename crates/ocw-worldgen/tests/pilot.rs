@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use ocw_worldgen::build::{Polygon, Region, build_road_graph};
 use ocw_worldgen::dem::{Dem, HgtTile};
 use ocw_worldgen::osm::OsmData;
-use ocw_worldgen::profile::{add_profiles, limits, steepest};
+use ocw_worldgen::profile::{add_profiles, grade_or_inf, steepest};
 
 fn pilot(file: &str) -> Option<PathBuf> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -97,7 +97,7 @@ fn pilot_region_elevation_profiles() {
     for (i, e) in g.edges.iter().enumerate() {
         let s = steepest(&e.profile, 1);
         assert!(
-            s <= limits(e.class).0 + 0.01,
+            s <= grade_or_inf(e.class) + 0.01,
             "edge {i} ({:?}, {:.1} m): {:.1} %",
             e.class,
             e.length_m(),

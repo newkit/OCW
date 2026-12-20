@@ -266,7 +266,7 @@ pub fn run(world: &Path, before: Option<&PathBuf>, pbfs: &[PathBuf], list: usize
         }
         grades.push(added * 100.0);
         worst_grade.push((added, e));
-        let (limit, _) = ocw_worldgen::profile::limits(a.class);
+        let limit = ocw_worldgen::profile::grade_or_inf(a.class);
         if ga > limit + 0.01 + 1e-3 && gbm <= limit + 0.01 + 1e-3 {
             over_limit += 1;
         }

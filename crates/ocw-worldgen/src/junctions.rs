@@ -38,7 +38,7 @@ use ocw_world::junction::{EndRule, JunctionSet, Patch, VertexRule, frame_at};
 use ocw_world::package::WorldPackage;
 
 use crate::clean::round_kinks_at;
-use crate::profile::limits;
+use crate::profile::{change_limit, grade_limit, junction_grade};
 
 /// The through pairs are smoothed within this distance of the vertex (m).
 pub const THROUGH_WINDOW_M: f64 = 40.0;
@@ -308,7 +308,7 @@ pub fn smooth_through_kinks(graph: &mut RoadGraph) -> usize {
             if d.windows(2).any(|w| w[1] - w[0] < 1e-6) {
                 continue;
             }
-            let max_change = limits(a.class).1.max(limits(b.class).1);
+            let max_change = change_limit(a.class).max(change_limit(b.class));
             let before = h.clone();
             let window = |i: usize| d[i].abs() <= THROUGH_WINDOW_M;
             round_kinks_at(&mut h, &d, max_change, &window);
@@ -754,7 +754,7 @@ fn junction_plane(g: &RoadGraph, p: &Patch) -> Option<(f64, f64, f64)> {
             let q = frame_at(&e.points, &cum, s).0;
             pts.push((q, e.height_at(s)?));
         }
-        lim = lim.max(limits(a.class).0);
+        lim = lim.max(junction_grade(a.class));
     }
     if pts.len() < 3 {
         return None;
@@ -929,7 +929,7 @@ fn blended_planes(
                     ((e.profile[w[1].0] - e.profile[w[0].0]) / (m_of(w[1].0) - m_of(w[0].0))).abs()
                 })
                 .fold(0.0f64, f64::max);
-            if new_steep > limits(a.class).0.max(old_steep) + 1e-6 {
+            if new_steep > junction_grade(a.class).max(old_steep) + 1e-6 {
                 return Vec::new();
             }
             arm.pop();
@@ -1758,7 +1758,16 @@ pub fn relimit_grades(
         }
         let len = e.length_m();
         let d: Vec<f64> = (0..n).map(|i| sample_m(i, len)).collect();
-        let (max_grade, max_change) = limits(e.class);
+        // Paths and tracks have no grade limit: they keep what they have
+        // (never flatter than the junction grade, as before).
+        let max_grade = grade_limit(e.class).unwrap_or_else(|| {
+            let own = (0..n - 1)
+                .filter(|&i| d[i + 1] - d[i] >= 0.5)
+                .map(|i| ((e.profile[i + 1] - e.profile[i]) / (d[i + 1] - d[i])).abs())
+                .fold(0.0f64, f64::max);
+            junction_grade(e.class).max(own + 2e-3)
+        });
+        let max_change = change_limit(e.class);
         // The cheap test first (no junction lookups for the good roads),
         // except at a side road's crease (rounded always, Q7 (b)).
         let creased = js
@@ -1869,7 +1878,10 @@ pub fn steep_intervals(
         }
         let len = e.length_m();
         let d: Vec<f64> = (0..n).map(|i| sample_m(i, len)).collect();
-        let max_grade = limits(e.class).0;
+        // Paths and tracks have no grade limit: never steeper than it.
+        let Some(max_grade) = grade_limit(e.class) else {
+            return out;
+        };
         let steep: Vec<(usize, f64)> = (0..n - 1)
             .filter(|&i| d[i + 1] - d[i] >= 1.0)
             .map(|i| (i, (e.profile[i + 1] - e.profile[i]) / (d[i + 1] - d[i])))

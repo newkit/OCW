@@ -644,7 +644,11 @@ pub fn solve(
         if a.bridge || a.tunnel {
             continue;
         }
-        let lim = crate::profile::limits(a.class).0 + crate::surface_solve::GRADE_ALLOWANCE + 1e-3;
+        // Paths and tracks have no grade limit: never steeper than it.
+        let Some(grade) = crate::profile::grade_limit(a.class) else {
+            continue;
+        };
+        let lim = grade + crate::surface_solve::GRADE_ALLOWANCE + 1e-3;
         if max_grade(a, &a.profile) > lim && max_grade(&graph.edges[e], b) <= lim {
             out.steeper += 1;
         }

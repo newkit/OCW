@@ -90,7 +90,7 @@ fn t_junction_side_road_leaves_the_main_road_smoothly() {
     for w in gs.windows(2) {
         assert!((w[1] - w[0]).abs() <= 0.05 + 1e-3, "{:?}", &gs[..8]);
     }
-    assert!(gs.iter().all(|g| g.abs() <= 0.21 + 1e-3));
+    assert!(gs.iter().all(|g| g.abs() <= 0.31 + 1e-3));
     // It still reaches its own height at the far end within a metre.
     let end = *side.last().unwrap();
     assert!((end - 18.0).abs() < 1.0, "{end}");
@@ -296,10 +296,16 @@ fn height_point_is_reached() {
 
 #[test]
 fn source_steeper_than_the_class_is_listed() {
-    let mut g = line(100.0, RoadClass::Primary, |s| 10.0 + 0.22 * s);
+    let mut g = line(100.0, RoadClass::Primary, |s| 10.0 + 0.34 * s);
     let st = surface_solve(&mut g, &Inputs::default(), &Options::default());
     assert!(!st.source_steep.is_empty());
-    assert!(st.source_steep.iter().all(|s| s.grade > 0.21));
+    assert!(st.source_steep.iter().all(|s| s.grade > 0.31));
+    // Paths and tracks have no limit: never listed.
+    for class in [RoadClass::Path, RoadClass::Track] {
+        let mut g = line(100.0, class, |s| 10.0 + 0.6 * s);
+        let st = surface_solve(&mut g, &Inputs::default(), &Options::default());
+        assert!(st.source_steep.is_empty(), "{class:?}");
+    }
 }
 
 #[test]
@@ -387,8 +393,10 @@ fn same_bits_everywhere() {
     );
 }
 
-/// Since v10.91 in the checkerboard block order (before: `0xa89a_29a0_fdaf_48a3`).
-const SAME_BITS_HASH: u64 = 0x0654_4f5c_cecf_f91a;
+/// Since v10.91 in the checkerboard block order (before: `0xa89a_29a0_fdaf_48a3`);
+/// since the grade limits of 4.3 *Grade limits* (30 %, none on paths and
+/// tracks; before: `0x0654_4f5c_cecf_f91a`).
+const SAME_BITS_HASH: u64 = 0x1eac_853c_d86f_ceb6;
 
 /// A `--bbox` part: a road the context copy did not reach meets copied
 /// roads at a vertex 0.8 m apart (Black Forest north's test build, 2
@@ -525,7 +533,7 @@ fn a_bridge_3_m_over_a_street_gets_its_clearance() {
     assert!(up - low >= need - 0.011, "{up} over {low}, needs {need}");
     assert!(shortfalls(&g, &cs, &headroom).is_empty());
     // The deck stays straight and the approaches within their grade.
-    let lim = crate::profile::limits(RoadClass::Secondary).0 + GRADE_ALLOWANCE;
+    let lim = crate::profile::grade_or_inf(RoadClass::Secondary) + GRADE_ALLOWANCE;
     for e in 0..3 {
         for gr in grades(&g.edges[e]) {
             assert!(gr.abs() <= lim + 1e-3, "edge {e}: grade {gr}");

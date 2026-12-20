@@ -347,7 +347,12 @@ fn the_block_by_block_solve_of_a_network_is_the_whole_solve() {
     assert!(r1.block_solves >= 16, "{}", r1.summary());
     assert!(cut.keys.len() > 20, "{}", cut.keys.len());
     let (d, at) = max_diff(&reference, &g1);
-    assert!(d < 0.03, "{d:.4} m off the whole solve at {at:?}");
+    // Within 3 cm while the grade limits (20 % on the synthetic network's
+    // residential roads) held most roads; with 30 % and no limit on paths
+    // and tracks (spec 4.3 *Grade limits*) the softer rows carry a block's
+    // order further: 10.6 cm on one residential road (the cut itself
+    // without a step, below).
+    assert!(d < 0.12, "{d:.4} m off the whole solve at {at:?}");
     assert_no_step(&g1, &cut);
     let bytes = |g: &RoadGraph, r: &LocalReport| {
         let mut b = Vec::new();
@@ -798,6 +803,7 @@ fn a_road_changed_rebuilds_only_its_block() {
     // The order of the blocks defines the heights, and a rebuild's dirty
     // blocks see their neighbours in another state than a first build:
     // 4.3 cm in the checkerboard order (v10.91; under 3 cm in the row
-    // order before).
-    assert!(worst < 0.05, "the rebuild {worst:.4} m off a first build");
+    // order before), 10.6 cm since the grade limits of 4.3 *Grade limits*
+    // (30 %, none on paths and tracks) bind fewer roads.
+    assert!(worst < 0.12, "the rebuild {worst:.4} m off a first build");
 }

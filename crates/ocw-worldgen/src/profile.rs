@@ -8,13 +8,47 @@ use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph};
 use crate::dem::Dem;
 use crate::projection::Projection;
 
-/// Gradient limits of a road class: (max gradient, max gradient change per metre).
-pub fn limits(class: RoadClass) -> (f64, f64) {
+/// The grade limit of a road class (rise over run): `None` for paths and
+/// tracks – they follow their own terrain profile however steep it is –
+/// and 30 % for every other class (spec 4.3 *Grade limits*, decided
+/// 2026-12-20 after the Liechtenstein test build: real paths fall 1100 m
+/// over 4 km, and the old limits – 15 % on main roads, 20 % on minor
+/// roads, 25 % on service roads, tracks and paths – spread their climb up
+/// to 74 m off the terrain and dragged the roads they meet along). The
+/// smoothing (median, Gaussian) and the limit on the change of grade stay.
+pub fn grade_limit(class: RoadClass) -> Option<f64> {
     match class {
-        RoadClass::Trunk | RoadClass::Primary | RoadClass::Secondary => (0.15, 0.005),
-        RoadClass::Tertiary | RoadClass::Unclassified | RoadClass::Residential => (0.20, 0.01),
-        RoadClass::Cycleway => (0.20, 0.01),
-        RoadClass::Service | RoadClass::Track | RoadClass::Path => (0.25, 0.01),
+        RoadClass::Track | RoadClass::Path => None,
+        _ => Some(MAX_GRADE),
+    }
+}
+
+/// The grade limit of every class that has one (30 %).
+pub const MAX_GRADE: f64 = 0.30;
+
+/// [`grade_limit`] as a number: infinite for the classes without a limit
+/// (for the filters whose arithmetic holds with it: [`constrain`],
+/// [`limit_grade_locally`]).
+pub fn grade_or_inf(class: RoadClass) -> f64 {
+    grade_limit(class).unwrap_or(f64::INFINITY)
+}
+
+/// The grade a junction surface allows along an arm of this class: the
+/// class limit, on paths and tracks the one of the other classes (their
+/// own grade still widens it where they are steeper at the mouth).
+pub fn junction_grade(class: RoadClass) -> f64 {
+    grade_limit(class).unwrap_or(UNLIMITED_JUNCTION_GRADE)
+}
+
+/// [`junction_grade`] of the classes without a grade limit.
+pub const UNLIMITED_JUNCTION_GRADE: f64 = MAX_GRADE;
+
+/// The largest change of grade per metre of a road class (vertical
+/// curvature; every class has one).
+pub fn change_limit(class: RoadClass) -> f64 {
+    match class {
+        RoadClass::Trunk | RoadClass::Primary | RoadClass::Secondary => 0.005,
+        _ => 0.01,
     }
 }
 
@@ -168,7 +202,8 @@ pub fn constrain(
         })
         .collect();
     let total: f64 = room.iter().zip(&ds).map(|(r, ds)| r * ds).sum();
-    if total > 1e-12 {
+    // No grade limit (paths, tracks): the linear rest below meets the end.
+    if max_grade.is_finite() && total > 1e-12 {
         let frac = (miss.abs() / total).min(1.0) * miss.signum();
         for (gi, r) in g.iter_mut().zip(&room) {
             *gi += r * frac;
@@ -235,7 +270,10 @@ pub fn relax_junction_heights(graph: &RoadGraph, vertex_h: &mut [f64]) {
                 continue;
             }
             let (a, b) = (e.from.0 as usize, e.to.0 as usize);
-            let allowed = limits(e.class).0 * e.length_m();
+            let Some(grade) = grade_limit(e.class) else {
+                continue;
+            };
+            let allowed = grade * e.length_m();
             let dh = vertex_h[b] - vertex_h[a];
             let excess = dh.abs() - allowed;
             if excess <= 1e-6 {
@@ -364,7 +402,7 @@ fn filter_run(
             structures.push((total, total + e.length_m()));
         }
         total += e.length_m();
-        max_grade = max_grade.min(limits(e.class).0);
+        max_grade = max_grade.min(grade_or_inf(e.class));
         sigma = sigma.min(smoothing_sigma_m(e.class));
     }
     let samples = sample_along(&poly, PROFILE_STEP_M, false);
@@ -540,9 +578,12 @@ pub fn limit_grades_across_junctions(graph: &mut RoadGraph, vertex_h: &mut [f64]
     for _ in 0..1000 {
         let mut changed = false;
         for e in &graph.edges {
+            let Some(grade) = grade_limit(e.class) else {
+                continue;
+            };
             let (a, b) = (e.from.0 as usize, e.to.0 as usize);
             let dh = vertex_h[b] - vertex_h[a];
-            let excess = dh.abs() - limits(e.class).0 * e.length_m();
+            let excess = dh.abs() - grade * e.length_m();
             if a == b || excess <= 1e-6 {
                 continue;
             }
@@ -562,7 +603,7 @@ pub fn limit_grades_across_junctions(graph: &mut RoadGraph, vertex_h: &mut [f64]
             continue;
         }
         let (a, b) = (e.from.0 as usize, e.to.0 as usize);
-        let max_grade = limits(e.class).0;
+        let max_grade = grade_or_inf(e.class);
         let moved =
             (vertex_h[a] - before[a]).abs() > 1e-9 || (vertex_h[b] - before[b]).abs() > 1e-9;
         if !moved && steepest(&e.profile, 1) <= max_grade + 1e-6 {
@@ -585,7 +626,7 @@ pub fn limit_grades_across_junctions(graph: &mut RoadGraph, vertex_h: &mut [f64]
         .map(|e| {
             let d = distances(e.profile.len(), e.length_m());
             let runs = d.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect();
-            (runs, limits(e.class).0)
+            (runs, grade_or_inf(e.class))
         })
         .collect();
     relax_samples(graph, vertex_h, &runs, true);
@@ -632,6 +673,8 @@ fn relax_samples(
             let mut changed = p[0] != vertex_h[a] || p[n - 1] != vertex_h[b];
             p[0] = vertex_h[a];
             p[n - 1] = vertex_h[b];
+            // No grade limit (paths, tracks): only the ends follow.
+            let run: &[f64] = if max_grade.is_finite() { run } else { &[] };
             for (k, &r) in run.iter().enumerate() {
                 let dh = p[k + 1] - p[k];
                 let excess = dh.abs() - max_grade * r;
@@ -739,7 +782,7 @@ pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &Projection) -> Prof
         let len = e.length_m();
         let smooth = &smooths[i];
         let (start, end) = (vertex_h[e.from.0 as usize], vertex_h[e.to.0 as usize]);
-        let (max_grade, max_change) = limits(e.class);
+        let (max_grade, max_change) = (grade_or_inf(e.class), change_limit(e.class));
         if e.bridge || e.tunnel {
             stats.bridges_tunnels += 1;
         }
@@ -767,7 +810,7 @@ pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &Projection) -> Prof
     for (i, e) in graph.edges.iter().enumerate() {
         let len = e.length_m();
         let raw = &raws[i];
-        let max_grade = limits(e.class).0;
+        let max_grade = grade_or_inf(e.class);
         let profile = &e.profile;
         let raw_grade = steepest(raw, 5);
         let smoothed_grade = steepest(profile, 5);
@@ -1218,7 +1261,7 @@ mod tests {
     #[test]
     fn junction_heights_are_relaxed_on_short_steep_edges() {
         use ocw_world::graph::{Edge, EdgeId, VertexId};
-        // 0 —(100 m)— 1 —(13 m)— 2 —(100 m)— 3, residential (20 %); the DEM
+        // 0 —(100 m)— 1 —(13 m)— 2 —(100 m)— 3, residential (30 %); the DEM
         // puts junction 2 6 m above junction 1 (46 % on 13 m).
         let pts = [[0.0, 0.0], [100.0, 0.0], [113.0, 0.0], [213.0, 0.0]];
         let edge = |i: u64, a: u32, b: u32| Edge {
@@ -1247,10 +1290,10 @@ mod tests {
         relax_junction_heights(&g, &mut h);
         for e in &g.edges {
             let (a, b) = (e.from.0 as usize, e.to.0 as usize);
-            assert!((h[b] - h[a]).abs() <= 0.2 * e.length_m() + 1e-6, "{h:?}");
+            assert!((h[b] - h[a]).abs() <= 0.3 * e.length_m() + 1e-6, "{h:?}");
         }
-        // The short edge got at most 20 %; the neighbours took over the rest.
-        assert!((h[2] - h[1] - 2.6).abs() < 1e-6, "{h:?}");
+        // The short edge got at most 30 %; the neighbours took over the rest.
+        assert!((h[2] - h[1] - 3.9).abs() < 1e-6, "{h:?}");
     }
 
     /// Regression (pilot region): a short connector between two roads
@@ -1293,7 +1336,7 @@ mod tests {
         assert!(steepest(&g.edges[1].profile, 1) > 0.7);
         limit_grades_across_junctions(&mut g, &mut h);
         for e in &g.edges {
-            let limit = limits(e.class).0;
+            let limit = grade_or_inf(e.class);
             assert!(steepest(&e.profile, 1) <= limit + 1e-3, "{:?}", e.profile);
             // Continuous at the junctions.
             assert_eq!(e.profile[0], h[e.from.0 as usize]);
@@ -1368,7 +1411,7 @@ mod tests {
                 let d = distances(e.profile.len(), e.length_m());
                 (
                     d.windows(2).map(|w| (w[1] - w[0]).max(0.0)).collect(),
-                    limits(e.class).0,
+                    grade_or_inf(e.class),
                 )
             })
             .collect();
@@ -1387,8 +1430,13 @@ mod tests {
 
     #[test]
     fn class_limits() {
-        assert_eq!(limits(RoadClass::Primary).0, 0.15);
-        assert_eq!(limits(RoadClass::Path).0, 0.25);
-        assert!(limits(RoadClass::Residential).1 > limits(RoadClass::Primary).1);
+        assert_eq!(grade_limit(RoadClass::Primary), Some(0.30));
+        assert_eq!(grade_limit(RoadClass::Residential), Some(0.30));
+        assert_eq!(grade_limit(RoadClass::Service), Some(0.30));
+        // Paths and tracks follow their terrain (2026-12-20).
+        assert_eq!(grade_limit(RoadClass::Path), None);
+        assert_eq!(grade_limit(RoadClass::Track), None);
+        assert_eq!(junction_grade(RoadClass::Track), MAX_GRADE);
+        assert!(change_limit(RoadClass::Residential) > change_limit(RoadClass::Primary));
     }
 }

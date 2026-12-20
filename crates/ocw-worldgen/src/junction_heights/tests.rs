@@ -478,8 +478,8 @@ fn a_ramp_never_gets_steeper_than_its_class_allows() {
     let p = ps.iter().find(|p| p.minor == 2).expect("the pair");
     assert_eq!(p.major, 0);
     assert_eq!(p.verdict(), Verdict::Level);
-    let lim =
-        crate::profile::limits(RoadClass::Residential).0 + crate::surface_solve::GRADE_ALLOWANCE;
+    let lim = crate::profile::grade_or_inf(RoadClass::Residential)
+        + crate::surface_solve::GRADE_ALLOWANCE;
 
     // Unbounded, the rows pull the primary the residential road continues
     // (and the ramp would be over 30 % on 6 m if it held).
