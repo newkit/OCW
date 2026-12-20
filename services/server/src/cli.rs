@@ -98,6 +98,20 @@ fn parse_bot_spread(s: &str) -> Result<ocw_server::botpower::BotSpread, String> 
         .ok_or_else(|| format!("'{s}': expected random or even"))
 }
 
+/// `--silence-timeout`: seconds (fractions allowed, `0`: off).
+fn parse_silence_timeout(s: &str) -> Result<f64, String> {
+    s.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0 && *v <= 86_400.0)
+        .ok_or_else(|| format!("not a number of seconds from 0 to 86400: {s:?}"))
+}
+
+/// The silence rule's timeout of `--silence-timeout` (`None`: off).
+pub fn silence_timeout(secs: f64) -> Option<Duration> {
+    (secs > 0.0).then(|| Duration::from_secs_f64(secs))
+}
+
 fn parse_time_control(s: &str) -> Result<ocw_server::ClockAccess, String> {
     match s {
         "host" => Ok(ocw_server::ClockAccess::Host),
@@ -319,6 +333,15 @@ pub struct Args {
     /// Default: a new certificate at every start.
     #[arg(long, value_name = "DIR", requires = "listen")]
     pub tls_dir: Option<PathBuf>,
+    /// Drop a rider whose connection sent no message – no sensor input,
+    /// no steering, no heartbeat – for this many seconds, and close the
+    /// connection, whatever the transport's keep-alives do (spec 6.2
+    /// *Silent riders*: a browser keeps a dead page's session alive).
+    /// Default 30 (the QUIC idle timeout, so a network drop is ridden out
+    /// as long as before); 0: off. Live clients send a heartbeat every
+    /// 5 s when they have nothing else to send.
+    #[arg(long, value_name = "SECONDS", default_value = "30", value_parser = parse_silence_timeout)]
+    pub silence_timeout: f64,
     /// Also accept the browser app over WebTransport (HTTP/3) on this UDP
     /// address (default 0.0.0.0:47801 when given without a value), in the
     /// same session (spec §14 Phase 10 B3). Its certificate is valid for
@@ -1680,10 +1703,20 @@ fn listen(
         ocw_server::net::tls::set_mtu_discovery(false);
         tracing::info!("QUIC path MTU discovery off (--no-mtu-discovery): 1200-byte packets");
     }
-    let net = NetServer::bind(addr, &identity).unwrap_or_else(|e| {
+    let mut net = NetServer::bind(addr, &identity).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
     });
+    net.set_silence_timeout(silence_timeout(args.silence_timeout));
+    match net.silence_timeout() {
+        Some(t) => tracing::info!(
+            seconds = t.as_secs_f64(),
+            "silent riders: dropped after this long without a message"
+        ),
+        None => tracing::info!(
+            "silent riders: kept as long as their connection lives (--silence-timeout 0)"
+        ),
+    }
     let local = net.local_addr();
     tracing::info!(addr = %local, cert_sha256 = net.fingerprint(), "listening (QUIC, UDP)");
     let host = if local.ip().is_unspecified() {
@@ -2292,6 +2325,30 @@ mod tests {
                 .world_manifest_url
                 .is_none()
         );
+    }
+
+    /// --silence-timeout (spec 6.2 *Silent riders*): 30 s by default (the
+    /// QUIC idle timeout), fractions allowed, 0 turns the rule off.
+    #[test]
+    fn the_silence_timeout_defaults_to_the_idle_timeout_and_0_is_off() {
+        let secs = |extra: &[&str]| {
+            let mut a = vec!["ocw-server", "--listen"];
+            a.extend_from_slice(extra);
+            Args::try_parse_from(a).map(|a| silence_timeout(a.silence_timeout))
+        };
+        assert_eq!(
+            secs(&[]).unwrap(),
+            Some(ocw_server::net::SILENCE_TIMEOUT),
+            "the default"
+        );
+        assert_eq!(
+            secs(&["--silence-timeout", "12.5"]).unwrap(),
+            Some(Duration::from_millis(12_500))
+        );
+        assert_eq!(secs(&["--silence-timeout", "0"]).unwrap(), None);
+        for bad in ["-1", "soon", "NaN", "inf"] {
+            assert!(secs(&["--silence-timeout", bad]).is_err(), "{bad}");
+        }
     }
 
     /// --join-http (spec 11.5 *Join info*) needs WebTransport; its
