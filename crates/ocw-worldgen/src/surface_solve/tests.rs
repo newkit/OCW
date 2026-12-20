@@ -395,8 +395,10 @@ fn same_bits_everywhere() {
 
 /// Since v10.91 in the checkerboard block order (before: `0xa89a_29a0_fdaf_48a3`);
 /// since the grade limits of 4.3 *Grade limits* (30 %, none on paths and
-/// tracks; before: `0x0654_4f5c_cecf_f91a`).
-const SAME_BITS_HASH: u64 = 0x1eac_853c_d86f_ceb6;
+/// tracks; before: `0x0654_4f5c_cecf_f91a`); since paths and tracks keep
+/// their own grade and change of grade as rows and get no detected gap
+/// decks (before: `0x1eac_853c_d86f_ceb6`).
+const SAME_BITS_HASH: u64 = 0xba18_239c_4eb6_647d;
 
 /// A `--bbox` part: a road the context copy did not reach meets copied
 /// roads at a vertex 0.8 m apart (Black Forest north's test build, 2

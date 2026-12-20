@@ -18,11 +18,12 @@
 //!   ([`Target`]), and the main road's deviation beyond its cap (Q2 (b):
 //!   0.3 m, [`MAIN_CAP_M`]; a bound with a penalty above it, so a cap two
 //!   main roads cannot both hold is listed, not infeasible).
-//! - **Constraints** (all linear): the class grade + 1 % (30 %, none on
-//!   paths and tracks: they follow their own terrain, spec 4.3 *Grade
-//!   limits*; where the source is steeper – listed as `source_steep` – the
-//!   climb is spread), the vertical
-//!   curvature inside roads, through every way split, across every
+//! - **Constraints** (all linear): the class grade + 1 % (30 %; paths and
+//!   tracks follow their own terrain, spec 4.3 *Grade limits*: their own
+//!   grade, at least 30 %, + 1 %; where the source is steeper – listed as
+//!   `source_steep` – the climb is spread), the vertical
+//!   curvature inside roads (on paths and tracks never less than their own
+//!   profile's change), through every way split, across every
 //!   junction for its through road and from every side road into the
 //!   junction's surface – the roads' own limits on trunk to residential
 //!   roads, 8 points per 5 m on minor ways (Q3 (c), [`junction_change`]);
@@ -128,6 +129,10 @@ pub const CONNECTOR_YIELD: f64 = 1e-4;
 pub const MAX_ON_ROAD_M: f64 = 15.0;
 /// … in steps this long (m).
 pub const ON_ROAD_STEP_M: f64 = 0.25;
+/// How much more change of grade than its own profile makes a path or
+/// track may take at a sample (spec 4.3 *Grade limits*: they follow their
+/// terrain; the class's change limit holds where the terrain is gentler).
+pub const OWN_CHANGE_ALLOWANCE: f64 = 0.01;
 /// Minor ways' change of grade at a junction: 8 points per 5 m (Q3 (c)).
 pub const MINOR_CHANGE_PER_M: f64 = 0.08 / 5.0;
 /// The smoothness weight of the deviation (relative to the class weight).
@@ -916,11 +921,8 @@ impl Model<'_> {
         let decks = self.decks_of.get(&e);
         let in_deck =
             |s: f64| decks.is_some_and(|d| d.iter().any(|&(a, b)| s > a + 1e-6 && s < b - 1e-6));
-        // Grades (none on paths and tracks: they follow their own terrain).
+        // Grades (on paths and tracks their own: they follow their terrain).
         for i in 0..n - 1 {
-            let Some(max_grade) = max_grade else {
-                break;
-            };
             let d = self.interval(e, i);
             if d < 1e-3 {
                 continue;
@@ -929,8 +931,20 @@ impl Model<'_> {
             // the source is steeper (listed) the solve spreads the climb
             // over the neighbouring samples, as `relimit_grades` did; where
             // fixed heights leave no room the elastic row gives way and is
-            // listed.
-            let g = max_grade + GRADE_ALLOWANCE - GRADE_MARGIN;
+            // listed. Paths and tracks have no limit: their row allows
+            // their own grade (at least the junction grade), so it never
+            // pulls them off their terrain or drags a road they meet, but
+            // still ties every sample to the next – also across the short
+            // last interval before a vertex, which carries no curvature row
+            // (without it a tunnel's straight line ran on from its portal
+            // and ended 117 m above its own end: Teno, 2026-12-20).
+            let g = match max_grade {
+                Some(g) => g + GRADE_ALLOWANCE - GRADE_MARGIN,
+                None => {
+                    let own = ((r[i + 1] - r[i]) / d).abs();
+                    own.max(junction_grade(edge.class)) + GRADE_ALLOWANCE
+                }
+            };
             let mut lin = Lin::default();
             lin.add(self.node(e, i + 1), 1.0).add(self.node(e, i), -1.0);
             rows.push(RowDef {
@@ -979,7 +993,14 @@ impl Model<'_> {
                     owner,
                 });
             } else {
-                let b = CHANGE_SCALE * max_change * 0.5 * (d0 + d1);
+                // Paths and tracks (no grade limit) follow their terrain:
+                // their own profile's change of grade is always allowed,
+                // the class limit only where the terrain is gentler.
+                let mut b = max_change * 0.5 * (d0 + d1);
+                if max_grade.is_none() {
+                    b = b.max(change_ref.abs() + OWN_CHANGE_ALLOWANCE);
+                }
+                let b = CHANGE_SCALE * b;
                 rows.push(RowDef {
                     lin,
                     lo: -b,
@@ -1033,11 +1054,17 @@ impl Model<'_> {
             if a == b || !self.usable(a) || !self.usable(b) {
                 return;
             }
-            if let Some((lin, _, dbar)) = self.through_lin(v, a, b) {
+            if let Some((lin, change_ref, dbar)) = self.through_lin(v, a, b) {
                 let ca = self.g.edges[a].class;
                 let cb = self.g.edges[b].class;
                 let k = change_limit(ca).max(change_limit(cb));
-                let bnd = CHANGE_SCALE * k * dbar;
+                // A split between two paths or tracks: their own change of
+                // grade is allowed (they follow their terrain).
+                let mut bnd = k * dbar;
+                if grade_limit(ca).is_none() && grade_limit(cb).is_none() {
+                    bnd = bnd.max(change_ref.abs() + OWN_CHANGE_ALLOWANCE);
+                }
+                let bnd = CHANGE_SCALE * bnd;
                 rows.push(RowDef {
                     lin,
                     lo: -bnd,
