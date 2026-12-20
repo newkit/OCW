@@ -20,6 +20,8 @@ use ocw_render::console::{ConsoleState, Permission};
 use ocw_render::menu::{MenuFit, MenuPointer, MenuPointerEvent, MenuTouch, MenuView};
 
 use crate::menu::{MenuState, sub_rows};
+use ocw_render::vr::VrSession;
+use ocw_xr::controllers::{ControllerState, Input, InputValue};
 
 /// The one input device of a walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,10 +33,17 @@ pub enum Via {
     /// The menu button, taps on the rows, the back gesture; the lists
     /// paged by the room of finger-sized rows ([`PHONE_HEIGHT_PX`]).
     Touch,
+    /// The VR controllers (spec 14I *Sticks everywhere*, v-next): a
+    /// headset's [`ControllerState`] each frame through the renderer's
+    /// controller gamepad (`ocw_render::vr::controllers`, the path of both
+    /// the desktop's OpenXR and WebXR) – the menu button, left-stick
+    /// flicks, A (the left stick's click on a globe page, where A picks on
+    /// the globe), B, the grips for the tabs.
+    Vr,
 }
 
 impl Via {
-    pub const ALL: [Via; 3] = [Via::Keys, Via::Pad, Via::Touch];
+    pub const ALL: [Via; 4] = [Via::Keys, Via::Pad, Via::Touch, Via::Vr];
 }
 
 /// The window height (logical px) of the touch walk: a phone held
@@ -453,6 +462,9 @@ impl Driver {
         if via == Via::Touch {
             app.insert_resource(MenuTouch(true));
         }
+        if via == Via::Vr {
+            add_vr_controllers(app);
+        }
         Self {
             via,
             pad,
@@ -487,6 +499,28 @@ impl Driver {
         app.update();
     }
 
+    /// One VR input: the controllers as `f` sets them for a frame, then at
+    /// rest for a frame.
+    fn vr(&mut self, app: &mut App, f: impl FnOnce(&mut ControllerState)) {
+        self.inputs += 1;
+        vr_press(app, f);
+    }
+
+    /// Confirm in VR: A, or the left stick's click on a globe page (A picks
+    /// on the globe there).
+    fn vr_confirm(&mut self, app: &mut App) {
+        let globe = app
+            .world()
+            .get_resource::<VrSession>()
+            .is_some_and(|v| v.globe_open);
+        let input = if globe {
+            Input::LeftStickClick
+        } else {
+            Input::A
+        };
+        self.vr(app, |s| s.set(input, InputValue::Button(true)));
+    }
+
     fn pointer(&mut self, app: &mut App, e: MenuPointerEvent) {
         self.inputs += 1;
         app.world_mut().resource_mut::<MenuPointer>().0.push(e);
@@ -516,6 +550,7 @@ impl Driver {
         match self.via {
             Via::Keys => self.key(app, KeyCode::Escape),
             Via::Pad => self.button(app, GamepadButton::Start),
+            Via::Vr => self.vr(app, |s| s.set(Input::Menu, InputValue::Button(true))),
             Via::Touch => {
                 // The menu button (☰, `crate::touch`): it queues Open.
                 self.inputs += 1;
@@ -534,6 +569,14 @@ impl Driver {
         match (self.via, next) {
             (Via::Keys, true) => self.key(app, KeyCode::KeyE),
             (Via::Keys, false) => self.key(app, KeyCode::KeyQ),
+            (Via::Vr, next) => {
+                let grip = if next {
+                    Input::RightGrip
+                } else {
+                    Input::LeftGrip
+                };
+                self.vr(app, |s| s.set(grip, InputValue::Value(1.0)));
+            }
             (_, true) => self.button(app, GamepadButton::RightTrigger),
             (_, false) => self.button(app, GamepadButton::LeftTrigger),
         }
@@ -543,6 +586,7 @@ impl Driver {
         match self.via {
             Via::Keys => self.key(app, KeyCode::Backspace),
             Via::Pad => self.button(app, GamepadButton::East),
+            Via::Vr => self.vr(app, |s| s.set(Input::B, InputValue::Button(true))),
             Via::Touch => self.pointer(app, MenuPointerEvent::Back),
         }
     }
@@ -554,8 +598,14 @@ impl Driver {
             Dir::Up => (KeyCode::ArrowUp, GamepadButton::DPadUp),
             Dir::Right => (KeyCode::ArrowRight, GamepadButton::DPadRight),
         };
+        let flick = match dir {
+            Dir::Down => [0.0, -0.95],
+            Dir::Up => [0.0, 0.95],
+            Dir::Right => [0.95, 0.0],
+        };
         match self.via {
             Via::Keys => self.key(app, k),
+            Via::Vr => self.vr(app, |s| s.set(Input::LeftStick, InputValue::Stick(flick))),
             _ => self.button(app, b),
         }
     }
@@ -607,6 +657,7 @@ impl Driver {
         }
         match self.via {
             Via::Keys => self.key(app, KeyCode::Enter),
+            Via::Vr => self.vr_confirm(app),
             _ => self.button(app, GamepadButton::South),
         }
         true
@@ -772,6 +823,74 @@ pub fn walk(app: &mut App, via: Via) -> Walk {
     w.lines.sort();
     w.lines.dedup();
     w
+}
+
+/// Adds the VR controllers' gamepad to a walk's app: the renderer's
+/// controller feed (`ocw_render::vr::controllers`) and the gamepad part of
+/// Bevy's input plugin (the walk's apps have no input plugin, which would
+/// clear the keys before the menu reads them).
+pub fn add_vr_controllers(app: &mut App) {
+    use bevy::input::gamepad::*;
+    if app.world().contains_resource::<VrWalkFeed>() {
+        return;
+    }
+    app.init_resource::<VrSession>()
+        .init_resource::<VrWalkFeed>()
+        .add_message::<GamepadEvent>()
+        .add_message::<GamepadConnectionEvent>()
+        .add_message::<GamepadButtonChangedEvent>()
+        .add_message::<GamepadButtonStateChangedEvent>()
+        .add_message::<GamepadAxisChangedEvent>()
+        .add_message::<RawGamepadEvent>()
+        .add_message::<RawGamepadAxisChangedEvent>()
+        .add_message::<RawGamepadButtonChangedEvent>()
+        .add_message::<GamepadRumbleRequest>()
+        .add_systems(
+            PreUpdate,
+            (
+                gamepad_connection_system,
+                gamepad_event_processing_system.after(gamepad_connection_system),
+            )
+                .in_set(bevy::input::InputSystems),
+        );
+    ocw_render::vr::controllers::plugin(app);
+    // The feed makes its gamepad on the first frame with controllers.
+    app.world_mut().resource_mut::<VrSession>().controllers = Some(ControllerState::at_rest(true));
+    app.update();
+    app.update();
+}
+
+/// Marks an app whose VR controllers' gamepad [`add_vr_controllers`] added.
+#[derive(Resource, Default)]
+pub struct VrWalkFeed;
+
+/// The controllers as `f` sets them for one frame, then at rest for one.
+pub fn vr_press(app: &mut App, f: impl FnOnce(&mut ControllerState)) {
+    let mut s = ControllerState::at_rest(true);
+    f(&mut s);
+    app.world_mut().resource_mut::<VrSession>().controllers = Some(s);
+    app.update();
+    app.world_mut().resource_mut::<VrSession>().controllers = Some(ControllerState::at_rest(true));
+    app.update();
+}
+
+/// The left menu button (☰: `/user/hand/left/input/menu/click` in the
+/// desktop's OpenXR mode; WebXR's left stick press while the menu is
+/// closed, `PadReader`) opens the menu at the top page and closes it again
+/// (spec 14I, v-next). Returns the problems.
+pub fn vr_menu_button(app: &mut App) -> Vec<String> {
+    add_vr_controllers(app);
+    let mut out = Vec::new();
+    let menu_btn = |s: &mut ControllerState| s.set(Input::Menu, InputValue::Button(true));
+    vr_press(app, menu_btn);
+    if menu(app).page() != Some(Page::Top) {
+        out.push(format!("the menu button opened {:?}", menu(app).page()));
+    }
+    vr_press(app, menu_btn);
+    if menu(app).is_open() {
+        out.push(format!("the menu button left {:?} open", menu(app).page()));
+    }
+    out
 }
 
 /// The deepest page stack a walk follows (the deepest page is six down).

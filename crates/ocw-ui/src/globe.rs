@@ -199,6 +199,11 @@ pub struct GlobeView {
     pub globe: Globe,
     /// The pad points with the crosshair (the last input was the pad).
     pub pad_pointer: bool,
+    /// The VR controllers drive the globe beside the page (a globe page
+    /// open in VR, spec 14I, v-next): the right stick turns, the triggers
+    /// zoom, A picks, while the left stick works the list – no focus to
+    /// hand over (`keys` stays off).
+    pub stick: bool,
     /// The area under the last pick and what it said.
     pub last_pick: Option<String>,
     /// What a pick does (the page sets it).
@@ -355,11 +360,11 @@ impl Plugin for GlobePlugin {
             .init_resource::<Tour>()
             .init_resource::<Scene>()
             .init_resource::<Pointer>()
+            .init_resource::<GlobePad>()
             .add_systems(
                 Update,
                 (
                     open_close,
-                    input,
                     follow_selection,
                     tour,
                     fly,
@@ -373,9 +378,144 @@ impl Plugin for GlobePlugin {
                     .chain()
                     // Not in headless tests without rendering.
                     .run_if(resource_exists::<Assets<Mesh>>),
+            )
+            // The input runs headless too (the menu walks, the VR glue's
+            // tests): it draws nothing.
+            .add_systems(
+                Update,
+                (vr_globe, globe_pad, input)
+                    .chain()
+                    .after(open_close)
+                    .before(follow_selection),
             );
         add_command(app);
     }
+}
+
+/// The pads' input for the globe this frame: the one seam that the
+/// gamepads (while the globe has the keys, [`GlobeView::keys`]: the left
+/// stick turns, the triggers zoom, South picks) and the VR controllers
+/// (while a globe page is open in VR, [`GlobeView::stick`]: the right
+/// stick turns, the right trigger zooms in and the left out, A picks;
+/// `ocw_xr::controllers::globe_sticks`) both fill; [`input`] reads only
+/// this, at the same rates for both.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct GlobePad {
+    /// −1 … 1 each: x spins, y tilts.
+    pub turn: [f32; 2],
+    /// −1 … 1: in (+) or out (−), [`KEY_ZOOM_PER_S`] at full pull.
+    pub zoom: f32,
+    /// Pick at the crosshair (pressed this frame).
+    pub pick: bool,
+}
+
+/// The globe's controls in VR, one line for the menu's hint and the bike
+/// computer (spec 14I).
+pub fn vr_hint(purpose: GlobePurpose) -> &'static str {
+    match purpose {
+        GlobePurpose::StartPoint => {
+            "R stick: turn · triggers: zoom · A: ride from here · L stick: list · B: back"
+        }
+        GlobePurpose::Regions => {
+            "R stick: turn · triggers: zoom · A: pick · L stick: list · B: back"
+        }
+        GlobePurpose::Area => "R stick: turn · triggers: zoom · A: block · L stick: list · B: back",
+    }
+}
+
+/// A globe page open in VR (the menu open, the globe beside it, the
+/// headset's controllers there): the controllers drive the globe
+/// ([`GlobeView::stick`]) and the renderer keeps their right stick,
+/// triggers and A from the ride and the menu (`VrSession::globe_open`);
+/// the page's hint goes to the bike computer.
+fn vr_globe(
+    mut view: ResMut<GlobeView>,
+    vr: Option<ResMut<ocw_render::vr::VrSession>>,
+    menu: Option<Res<ocw_render::menu::MenuView>>,
+) {
+    let Some(mut vr) = vr else {
+        if view.stick {
+            view.stick = false;
+        }
+        return;
+    };
+    let stick = view.shown && vr.controllers.is_some() && menu.is_some_and(|m| m.open);
+    if view.stick != stick {
+        view.stick = stick;
+    }
+    if stick && view.keys {
+        view.keys = false;
+    }
+    if vr.globe_open != stick {
+        vr.globe_open = stick;
+    }
+    let hint = if stick { vr_hint(view.purpose) } else { "" };
+    if vr.page_hint != hint {
+        vr.page_hint = hint.to_string();
+    }
+}
+
+/// Fills [`GlobePad`] from the gamepads and the VR controllers.
+fn globe_pad(
+    mut view: ResMut<GlobeView>,
+    mut pointer: ResMut<Pointer>,
+    mut out: ResMut<GlobePad>,
+    pads: Query<&Gamepad>,
+    vr: Option<Res<ocw_render::vr::VrSession>>,
+    mut a_was: Local<bool>,
+) {
+    *out = GlobePad::default();
+    if view.keys {
+        let mut rest = pointer.trigger_rest;
+        for p in &pads {
+            let axis = |a| p.get(a).unwrap_or(0.0);
+            let (sx, sy) = (axis(GamepadAxis::LeftStickX), axis(GamepadAxis::LeftStickY));
+            if sx.hypot(sy) > 0.15 {
+                out.turn[0] += sx;
+                out.turn[1] += sy;
+            }
+            let rt = ocw_client::input::trigger_pull(
+                p.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
+                &mut rest[0],
+            );
+            let lt = ocw_client::input::trigger_pull(
+                p.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
+                &mut rest[1],
+            );
+            out.zoom += rt - lt;
+            out.pick |= p.just_pressed(GamepadButton::South);
+        }
+        pointer.trigger_rest = rest;
+    }
+    let sticks = vr
+        .as_deref()
+        .and_then(|v| v.controllers)
+        .filter(|_| view.stick)
+        .map(|c| ocw_xr::controllers::globe_sticks(&c))
+        .unwrap_or_default();
+    if view.stick {
+        out.turn[0] += sticks.turn[0];
+        out.turn[1] += sticks.turn[1];
+        out.zoom += sticks.zoom;
+        out.pick |= sticks.pick && !*a_was;
+    }
+    *a_was = sticks.pick;
+    out.turn = out.turn.map(|v| v.clamp(-1.0, 1.0));
+    out.zoom = out.zoom.clamp(-1.0, 1.0);
+    if out.pick && view.stick {
+        view.pad_pointer = true;
+    }
+}
+
+/// The pads' and the VR controllers' globe input and the input itself,
+/// without the drawing (both apps' [`GlobePlugin`]; the tests of the VR
+/// glue add only this).
+pub fn input_plugin(app: &mut App) {
+    crate::region_select::init(app);
+    app.init_resource::<GlobeView>()
+        .init_resource::<Pointer>()
+        .init_resource::<GlobePad>()
+        .add_systems(Update, (vr_globe, globe_pad, input).chain());
 }
 
 /// The globe's place on the window (logical px) and its pixel size.
@@ -926,7 +1066,7 @@ fn input(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     scroll: Option<Res<AccumulatedMouseScroll>>,
     touches: Option<Res<Touches>>,
-    pads: Query<&Gamepad>,
+    pad_in: Res<GlobePad>,
     console: Option<Res<ConsoleState>>,
     time: Res<Time>,
 ) {
@@ -1031,7 +1171,7 @@ fn input(
     }
     // Keys and the pad, while the globe has the focus.
     let console_open = console.is_some_and(|c| c.is_open());
-    if view.keys && !console_open {
+    if (view.keys || view.stick) && !console_open {
         let (mut x, mut y, mut zoom) = (0.0f64, 0.0f64, 0.0f64);
         let mut pick_centre = false;
         if let Some(k) = keys.as_deref() {
@@ -1046,30 +1186,18 @@ fn input(
                 );
             pick_centre |= k.just_pressed(KeyCode::Enter) || k.just_pressed(KeyCode::NumpadEnter);
         }
-        let mut rest = pointer.trigger_rest;
-        for p in &pads {
-            let axis = |a| f64::from(p.get(a).unwrap_or(0.0));
-            let (sx, sy) = (axis(GamepadAxis::LeftStickX), axis(GamepadAxis::LeftStickY));
-            if sx.hypot(sy) > 0.15 {
-                x += sx;
-                y += sy;
-                view.pad_pointer = true;
-            }
-            let rt = ocw_client::input::trigger_pull(
-                p.get(GamepadButton::RightTrigger2).unwrap_or(0.0),
-                &mut rest[0],
-            );
-            let lt = ocw_client::input::trigger_pull(
-                p.get(GamepadButton::LeftTrigger2).unwrap_or(0.0),
-                &mut rest[1],
-            );
-            zoom += f64::from(rt) - f64::from(lt);
-            if p.just_pressed(GamepadButton::South) {
-                pick_centre = true;
-                view.pad_pointer = true;
-            }
+        // The pads: the gamepads or the VR controllers, through one seam.
+        let p = *pad_in;
+        if p.turn != [0.0; 2] {
+            x += f64::from(p.turn[0]);
+            y += f64::from(p.turn[1]);
+            view.pad_pointer = true;
         }
-        pointer.trigger_rest = rest;
+        zoom += f64::from(p.zoom);
+        if p.pick {
+            pick_centre = true;
+            view.pad_pointer = true;
+        }
         if x != 0.0 || y != 0.0 {
             view.globe
                 .take_over()
@@ -1603,7 +1731,7 @@ fn labels(
     if let Some(c) = scene.cross
         && let Ok(mut n) = nodes.get_mut(c)
     {
-        let want = if view.pad_pointer && view.keys {
+        let want = if view.pad_pointer && (view.keys || view.stick) {
             Display::Flex
         } else {
             Display::None

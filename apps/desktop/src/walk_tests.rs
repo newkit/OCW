@@ -199,6 +199,27 @@ fn menu_walk_desktop_by_touch() {
     walk(Via::Touch);
 }
 
+/// Spec 14I (v-next): every page by the VR controllers alone (the
+/// desktop's OpenXR mode: the menu button, the left stick's flicks, A or
+/// its click, B, the grips).
+#[test]
+fn menu_walk_desktop_by_vr() {
+    walk(Via::Vr);
+}
+
+/// Spec 14I: the left menu button (`/user/hand/left/input/menu/click` →
+/// `Input::Menu`) opens the menu and closes it again.
+#[test]
+fn the_left_menu_button_opens_and_closes_the_menu_in_vr() {
+    let dir = temp("vr-menu");
+    let mut app = app(&dir);
+    let problems = menu_walk::vr_menu_button(&mut app);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(ocw_xr::controllers::BINDINGS.iter().any(|b| {
+        b.input == ocw_xr::controllers::Input::Menu && b.path == "/user/hand/left/input/menu/click"
+    }));
+}
+
 /// The commands not run without arguments in the walk, and why.
 const SKIP: &[(&str, &str)] = &[
     ("signin", "opens the browser for the accounts server"),
