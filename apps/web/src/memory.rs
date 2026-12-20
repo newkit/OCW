@@ -150,12 +150,14 @@ impl MemoryGuard {
         Some(now.map_or(cap, |n| n.min(cap)))
     }
 
-    /// The renderer's cuts after `step`: from [`GuardStep::Bare`] on no far
-    /// plants and no ground detail.
+    /// The renderer's cuts after `step`: from [`GuardStep::Least`] on no
+    /// far plants (their meshes go at once: on the iPhone of 2026-12-19
+    /// they grew from 5.6 to 15.1 MB after that step), from
+    /// [`GuardStep::Bare`] on no ground detail either.
     pub fn cut(step: GuardStep) -> ocw_render::quality::MemoryCut {
         let bare = matches!(step, GuardStep::Bare | GuardStep::Over);
         ocw_render::quality::MemoryCut {
-            no_far_plants: bare,
+            no_far_plants: step != GuardStep::Shrink,
             no_ground_detail: bare,
         }
     }
@@ -199,11 +201,12 @@ pub fn guard_memory(world: &mut World) {
     }
     world.insert_resource(GuardClock(now));
     let g = crate::gpu_memory::GpuMemory::now();
-    let Some(used) = MemoryGuard::used(
-        crate::heap::live(),
-        crate::wasm_memory_bytes(),
-        g.slab_bytes.max(g.mesh_bytes) + g.image_bytes,
-    ) else {
+    // The GPU as the phone counts it: everything the renderer allocated
+    // (render targets and shadow maps too), at least the meshes and
+    // textures summed (75 of 79 MB on the iPhone of 2026-12-19).
+    let gpu = (g.slab_bytes.max(g.mesh_bytes) + g.image_bytes)
+        .max(bevy::render::render_resource::gpu_allocated().total_bytes());
+    let Some(used) = MemoryGuard::used(crate::heap::live(), crate::wasm_memory_bytes(), gpu) else {
         return;
     };
     report(&guard, used);
@@ -282,13 +285,21 @@ pub fn guard_json() -> serde_json::Value {
     })
 }
 
-/// The other riders' budget after the guard's last step: at most the
-/// three nearest in full, one with signs, one built a frame.
+/// The other riders' budget after the guard's second step on: at most
+/// the minimal mode's ([`ocw_render::riders::RiderBudget::MINIMAL`]: the
+/// two nearest in full, one with signs, one built a frame, none beyond
+/// 800 m).
 pub fn guard_riders(now: ocw_render::riders::RiderBudget) -> ocw_render::riders::RiderBudget {
+    let min = ocw_render::riders::RiderBudget::MINIMAL;
     ocw_render::riders::RiderBudget {
-        full: Some(now.full.unwrap_or(3).min(3)),
-        signs: Some(now.signs.unwrap_or(1).min(1)),
-        per_frame: now.per_frame.min(1),
+        full: Some(now.full.unwrap_or(usize::MAX).min(min.full.unwrap_or(2))),
+        signs: Some(now.signs.unwrap_or(usize::MAX).min(min.signs.unwrap_or(1))),
+        per_frame: now.per_frame.min(min.per_frame),
+        drop_m: Some(
+            now.drop_m
+                .unwrap_or(f32::INFINITY)
+                .min(min.drop_m.unwrap_or(800.0)),
+        ),
         ..now
     }
 }
@@ -393,11 +404,7 @@ impl MemoryMode {
         match self {
             Self::Normal => RiderBudget::default(),
             Self::Phone | Self::Saver => RiderBudget::LOW,
-            Self::Minimal => RiderBudget {
-                full: Some(4),
-                signs: Some(2),
-                ..RiderBudget::LOW
-            },
+            Self::Minimal => RiderBudget::MINIMAL,
         }
     }
 
@@ -559,12 +566,13 @@ mod tests {
             MemoryMode::Normal.rider_budget(),
             ocw_render::riders::RiderBudget::default()
         );
-        assert_eq!(MemoryMode::Saver.rider_budget().full, Some(6));
-        assert_eq!(MemoryMode::Minimal.rider_budget().full, Some(4));
+        assert_eq!(MemoryMode::Saver.rider_budget().full, Some(4));
+        assert_eq!(MemoryMode::Saver.rider_budget().per_frame, 1);
+        assert_eq!(MemoryMode::Minimal.rider_budget().full, Some(2));
         let last = guard_riders(MemoryMode::Saver.rider_budget());
         assert_eq!(
-            (last.full, last.signs, last.per_frame),
-            (Some(3), Some(1), 1)
+            (last.full, last.signs, last.per_frame, last.drop_m),
+            (Some(2), Some(1), 1, Some(800.0))
         );
         assert_eq!(MemoryMode::Normal.tile_pace(), TileBuildPace::default());
         assert_eq!(MemoryMode::Phone.tile_pace(), TileBuildPace::PHONE);
@@ -743,9 +751,17 @@ mod tests {
             (bare.fetch_radius, bare.keep_radius, bare.budget_bytes),
             (1, 1, GUARD_FLOOR_BYTES)
         );
-        // … no far plants and no ground detail from the last step on.
+        // … no far plants from the second step on, no ground detail from
+        // the last.
         use ocw_render::quality::{MemoryCut, QualityLevel, QualityPreset, draws_no_far_plants};
-        assert_eq!(MemoryGuard::cut(GuardStep::Least), MemoryCut::default());
+        assert_eq!(MemoryGuard::cut(GuardStep::Shrink), MemoryCut::default());
+        assert_eq!(
+            MemoryGuard::cut(GuardStep::Least),
+            MemoryCut {
+                no_far_plants: true,
+                no_ground_detail: false
+            }
+        );
         let cut = MemoryGuard::cut(GuardStep::Bare);
         let low = QualityPreset::of(QualityLevel::Low);
         assert!(!draws_no_far_plants(&low));
