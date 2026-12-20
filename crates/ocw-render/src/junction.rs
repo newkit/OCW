@@ -21,14 +21,16 @@ impl Plugin for JunctionPlugin {
 }
 
 /// Overlay size and the arrows' pivot in UI px (spec 2.2.1 *The junction
-/// way picker*, 2026-12-20: larger for touch – 300 × 216 with arms of
-/// 100 px, was 300 × 160 with 82 px; the street line moved to the top so
-/// the lower arms – sharp turns, a way back – have room under the pivot).
+/// way picker*, 2026-12-20: larger for touch – 300 × 182 with arms of
+/// 92 px, was 300 × 160 with 82 px; the street line moved to the top so
+/// the lower arms – sharp turns, a way back – have room under the pivot;
+/// not taller, so the photo preview keeps its room on small windows).
 const WIDTH: f32 = 300.0;
-const HEIGHT: f32 = 216.0;
-const PIVOT_Y: f32 = 136.0;
-const ARROW_LEN: f32 = 100.0;
-/// The arm pointing straight down (a way back) is this much of an arm.
+const HEIGHT: f32 = 182.0;
+const PIVOT_Y: f32 = 116.0;
+const ARROW_LEN: f32 = 92.0;
+/// The arms pointing down (sharp turns, a way back) are this much of an
+/// arm.
 const DOWN_ARM: f32 = 0.7;
 
 /// The overlay's distance from the window's bottom (px).
@@ -613,8 +615,9 @@ fn update_overlay(
         for (i, slot) in slots.iter().enumerate() {
             let (colour, w) = arrow_style(j, i);
             let l = ARROW_LEN;
-            // The way back is shorter (the room under the pivot).
-            let tip = if back == Some(i) {
+            // The arms pointing down are shorter (the room under the
+            // pivot).
+            let tip = if slot.abs() > 120.0 {
                 l - l * DOWN_ARM
             } else {
                 0.0

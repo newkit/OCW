@@ -2164,8 +2164,10 @@ mod tests {
             }
             let t = c.t;
             crate::controls::free_ride_keys(&b, &keys, [&pad], &mut c.client, t);
+            // -1 left, 0 straight, 1 right (`signum` of 0.0 is 1).
             let j = c.client.junction_view().unwrap();
-            j.exits[j.selected].angle_deg.signum() as i32
+            let a = j.exits[j.selected].angle_deg;
+            if a.abs() < 30.0 { 0 } else { a.signum() as i32 }
         };
         let right = (Some(KeyCode::PageDown), None);
         let left = (None, Some(GamepadButton::DPadLeft));

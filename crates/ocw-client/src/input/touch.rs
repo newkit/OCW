@@ -1358,12 +1358,12 @@ mod tests {
     }
 
     fn fan() -> Fan {
-        // The overlay of `ocw_render::junction` at 1280 × 720 (300 × 216,
-        // 100 px arms; `ocw_ui::touch` tests it against the drawn one).
+        // The overlay of `ocw_render::junction` at 1280 × 720 (300 × 182,
+        // 92 px arms).
         Fan {
-            rect: Rect::new(490.0, 498.0, 790.0, 714.0),
-            pivot: Pos::new(640.0, 634.0),
-            arrow_len: 100.0,
+            rect: Rect::new(490.0, 532.0, 790.0, 714.0),
+            pivot: Pos::new(640.0, 648.0),
+            arrow_len: 92.0,
         }
     }
 
