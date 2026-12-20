@@ -25,7 +25,7 @@ use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph, VertexId};
 use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::lint::{DUPLICATE_M, SPIKE_LEG_M, SPIKE_TURN_DEG};
-use crate::profile::{limit_grade_locally, limits};
+use crate::profile::{change_limit, grade_or_inf, limit_grade_locally};
 use crate::spatial::SegmentIndex;
 
 /// A road end within this distance of another road is snapped onto it.
@@ -234,7 +234,7 @@ pub fn tie_snapped_heights(graph: &mut RoadGraph, snaps: &[Snap]) -> usize {
         } else {
             (e.profile[0], target)
         };
-        e.profile = limit_grade_locally(&e.profile, len, start, end, limits(e.class).0);
+        e.profile = limit_grade_locally(&e.profile, len, start, end, grade_or_inf(e.class));
         tied += 1;
     }
     tied
@@ -312,7 +312,7 @@ pub fn ease_junction_mouths_except(graph: &mut RoadGraph, skip: &[bool]) -> usiz
                 p.reverse();
             }
             // Never so flat that the far end is out of the class gradient.
-            let need = (p[n - 1] - p[0]).abs() - limits(e.class).0 * (len - PROFILE_STEP_M);
+            let need = (p[n - 1] - p[0]).abs() - grade_or_inf(e.class) * (len - PROFILE_STEP_M);
             let allowed = (MOUTH_STEP_M / mouth.max(0.5) * PROFILE_STEP_M).max(need);
             let dh = p[1] - p[0];
             if dh.abs() <= allowed + 1e-9 {
@@ -325,12 +325,12 @@ pub fn ease_junction_mouths_except(graph: &mut RoadGraph, skip: &[bool]) -> usiz
                 len - PROFILE_STEP_M,
                 p[1],
                 p[n - 1],
-                limits(e.class).0,
+                grade_or_inf(e.class),
             );
             p[1..].copy_from_slice(&rest);
             // Both ends eased on a short steep road: no room left for the
             // class gradient – keep the road as it was.
-            let limit = limits(e.class).0 + 1e-3 / PROFILE_STEP_M;
+            let limit = grade_or_inf(e.class) + 1e-3 / PROFILE_STEP_M;
             if crate::profile::steepest(&p, 1) > limit.max(crate::profile::steepest(&e.profile, 1))
             {
                 continue;
@@ -357,7 +357,7 @@ pub fn limit_vertical_curvature(graph: &mut RoadGraph) -> usize {
         if e.bridge || e.tunnel || e.profile.len() < 3 {
             continue;
         }
-        let max_change = limits(e.class).1;
+        let max_change = change_limit(e.class);
         let len = e.length_m();
         moved += round_kinks(&mut e.profile, len, max_change);
     }
@@ -839,7 +839,8 @@ mod tests {
         // Still within its class gradient.
         assert!(
             // `limit_grade_locally` stops at 1 mm of excess per interval.
-            crate::profile::steepest(&g.edges[1].profile, 1) <= 0.20 + 1e-3 / PROFILE_STEP_M,
+            crate::profile::steepest(&g.edges[1].profile, 1)
+                <= crate::profile::MAX_GRADE + 1e-3 / PROFILE_STEP_M,
             "{:?}",
             g.edges[1].profile
         );
@@ -874,13 +875,13 @@ mod tests {
         assert!(at_edge - 400.0 <= MOUTH_STEP_M + 1e-6, "{p:?}");
         assert_eq!(p[0], 400.0);
         assert_eq!(*p.last().unwrap(), 410.0, "the far end keeps its height");
-        assert!(crate::profile::steepest(p, 1) <= 0.20 + 1e-6);
-        // At the class limit all the way there is no room: unchanged.
+        assert!(crate::profile::steepest(p, 1) <= 0.30 + 1e-6);
+        // At the class limit (30 %) all the way there is no room: unchanged.
         let mut steep = g.clone();
-        steep.edges[1].profile = (0..21).map(|i| 400.0 + i as f64).collect();
+        steep.edges[1].profile = (0..21).map(|i| 400.0 + i as f64 * 1.5).collect();
         assert_eq!(ease_junction_mouths(&mut steep), 0);
-        // A short track at 22 % between two primaries: easing both ends
-        // would break its limit, so it stays within it.
+        // A short service road at 27 % between two primaries: easing both
+        // ends would break its limit (30 %), so it stays within it.
         let mut two = g.clone();
         two.vertices.push([0.0, 40.0]);
         let mut top = two.edges[0].clone();
@@ -890,11 +891,11 @@ mod tests {
         top.profile = vec![410.0; 41];
         two.vertices.push([100.0, 40.0]);
         two.edges.push(top);
-        let mut track = edge(vec![[0.0, 0.0], [0.0, 40.0]], 1, 3, RoadClass::Track);
-        track.profile = (0..9).map(|i| 400.0 + i as f64 * 1.1).collect();
+        let mut track = edge(vec![[0.0, 0.0], [0.0, 40.0]], 1, 3, RoadClass::Service);
+        track.profile = (0..9).map(|i| 400.0 + i as f64 * 1.35).collect();
         two.edges[1] = track;
         ease_junction_mouths(&mut two);
-        assert!(crate::profile::steepest(&two.edges[1].profile, 1) <= 0.25 + 1e-3 / PROFILE_STEP_M);
+        assert!(crate::profile::steepest(&two.edges[1].profile, 1) <= 0.30 + 1e-3 / PROFILE_STEP_M);
         // The main road is not touched.
         assert!(g.edges[0].profile.iter().all(|&h| h == 400.0));
     }

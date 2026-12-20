@@ -7479,8 +7479,9 @@ fn main() {
                     .edges
                     .iter()
                     .filter(|e| {
-                        ocw_worldgen::profile::steepest(&e.profile, 1)
-                            > ocw_worldgen::profile::limits(e.class).0 + 0.01
+                        ocw_worldgen::profile::grade_limit(e.class).is_some_and(|lim| {
+                            ocw_worldgen::profile::steepest(&e.profile, 1) > lim + 0.01
+                        })
                     })
                     .count();
                 println!(

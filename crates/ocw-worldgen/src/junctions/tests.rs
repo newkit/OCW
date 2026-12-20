@@ -134,7 +134,7 @@ fn reconciled_profiles_are_the_drawn_surface() {
         // road (the least grade possible).
         for (k, (a, b)) in g.edges.iter().zip(&g0.edges).enumerate() {
             let at_limit = (b.profile[b.profile.len() - 1] - b.profile[0]).abs() / b.length_m()
-                >= crate::profile::limits(b.class).0 - 1e-9;
+                >= crate::profile::grade_or_inf(b.class) - 1e-9;
             if at_limit {
                 assert!(k == 2 && g0.edges.len() == 3, "edge {k}");
                 continue;
@@ -157,13 +157,13 @@ fn reconciled_profiles_are_the_drawn_surface() {
 }
 
 /// The T junction of the plan: the main road at 8 % keeps its own
-/// surface, the side road at 20 % starts on it (no step at the main
+/// surface, the side road at 30 % (its class limit) starts on it (no step at the main
 /// road's edge) and its profile now follows the blend: the package's
 /// heights are the drawn heights, so the renderer's re-heighting changes
 /// nothing (within a millimetre at the strip points).
 #[test]
 fn the_side_road_starts_on_the_main_road() {
-    let mut g = t_junction(RoadClass::Secondary, 0.08, 0.20);
+    let mut g = t_junction(RoadClass::Secondary, 0.08, 0.30);
     let g0 = g.clone();
     reconcile_profiles(&mut g, &|_, _| true);
     // The main road is a plane along its grade: unchanged.
@@ -174,11 +174,11 @@ fn the_side_road_starts_on_the_main_road() {
     }
     // The side road starts on the main road (flat across along +z: the
     // main road's height at x = 0 is 0) and leaves its edge (3.75 m out)
-    // at its own grade (§4.8.8 Q6 (d)): 20 % × 1.25 m at its 5 m sample.
+    // at its own grade (§4.8.8 Q6 (d)): 30 % × 1.25 m at its 5 m sample.
     let side = &g.edges[2];
     assert!(side.profile[0].abs() < 1e-6);
     assert!(
-        (side.profile[1] - 0.25).abs() < 0.03,
+        (side.profile[1] - 0.375).abs() < 0.03,
         "{:?}",
         &side.profile[..4]
     );
@@ -249,7 +249,10 @@ fn through_roads_have_no_kink_at_a_junction() {
         d.push(sample_m(i, b.length_m()));
         h.push(y);
     }
-    let (limit, change) = limits(RoadClass::Track);
+    let (limit, change) = (
+        junction_grade(RoadClass::Track),
+        change_limit(RoadClass::Track),
+    );
     for i in 1..h.len() - 1 {
         let (d1, d2) = (d[i] - d[i - 1], d[i + 1] - d[i]);
         let (g1, g2) = ((h[i] - h[i - 1]) / d1, (h[i + 1] - h[i]) / d2);
@@ -587,13 +590,13 @@ fn relimiting_spreads_what_the_source_makes_too_steep() {
     let worst = g.iter().fold(0.0f64, |a, b| a.max(b.abs()));
     assert!(worst <= 0.30 + 1e-6, "{g:?}");
     assert_eq!((p[0], p[8]), (0.0, 12.0));
-    // In a graph: a 40 m residential road between two dead ends 12 m
-    // apart.
+    // In a graph: a 40 m residential road between two dead ends 16 m
+    // apart (40 % for a 30 % road).
     let v = [[0.0, 0.0], [40.0, 0.0]];
     let g = fixtures::graph(
         &v,
         vec![Road::straight(&v, 0, 1, RoadClass::Residential, 5.0, |s| {
-            if s < 18.0 { 0.0 } else { 12.0 }
+            if s < 18.0 { 0.0 } else { 16.0 }
         })],
     );
     let js = JunctionSet::new(&g);
@@ -605,8 +608,8 @@ fn relimiting_spreads_what_the_source_makes_too_steep() {
     );
 }
 
-/// J2b on a T junction whose side road climbs at 18 % (residential,
-/// limit 20 %): the J2 blend alone leaves it steeper than the limit +
+/// J2b on a T junction whose side road climbs at 28 % (residential,
+/// limit 30 %): the J2 blend alone leaves it steeper than the limit +
 /// 1 % beyond the main road's edge; re-limiting with the junction
 /// surface fixed brings every interval within the limit, the junction
 /// stays level with the main road (the side road's vertex sample and the
@@ -614,7 +617,7 @@ fn relimiting_spreads_what_the_source_makes_too_steep() {
 /// are still the drawn surface, and the lint finds no steep interval.
 #[test]
 fn side_roads_keep_their_class_grade_after_the_blend() {
-    let g0 = t_junction(RoadClass::Secondary, 0.06, 0.18);
+    let g0 = t_junction(RoadClass::Secondary, 0.06, 0.28);
     // The blend alone (J2): steeper than the limit near the junction.
     let mut blended = g0.clone();
     reconcile_rounds(
@@ -643,15 +646,15 @@ fn side_roads_keep_their_class_grade_after_the_blend() {
     let len = side.length_m();
     let d: Vec<f64> = (0..side.profile.len()).map(|i| sample_m(i, len)).collect();
     let gr = grades(&side.profile, &d);
-    assert!(gr.iter().all(|x| x.abs() <= 0.20 + 0.01), "{gr:?}");
+    assert!(gr.iter().all(|x| x.abs() <= 0.30 + 0.01), "{gr:?}");
     // The junction stays on the main road: the vertex at its height; the
     // side road leaves the main road's edge (3.75 m out, §4.8.8 Q6 (d));
     // at its class limit right after the junction the crease has no room
     // to be rounded (Q7 (b) would make it steeper): its own grade from the
-    // edge, 18 % × 1.25 m = 0.225 m at its 5 m sample.
+    // edge, 28 % × 1.25 m = 0.35 m at its 5 m sample.
     assert_eq!(side.profile[0], g.edges[1].profile[0]);
     assert!(
-        side.profile[1] - side.profile[0] < 0.25,
+        side.profile[1] - side.profile[0] < 0.375,
         "{:?}",
         &side.profile[..4]
     );
@@ -670,7 +673,7 @@ fn side_roads_keep_their_class_grade_after_the_blend() {
     assert_eq!(r.count("road.vertical.grade_over_limit"), 0);
 }
 
-/// J2b: a 25 m residential road at 20 % between two level main roads –
+/// J2b: a 25 m residential road at 30 % between two level main roads –
 /// its source heights hold the limit, but with both junction surfaces
 /// level with their main roads the rest has too little room:
 /// `junction_room`, not a fault of the re-limiting (J3's clusters).
@@ -689,9 +692,9 @@ fn short_roads_between_junctions_have_too_little_room() {
         vec![
             Road::straight(&v, 1, 0, RoadClass::Secondary, 7.5, |_| 0.0),
             Road::straight(&v, 0, 2, RoadClass::Secondary, 7.5, |_| 0.0),
-            Road::straight(&v, 4, 3, RoadClass::Secondary, 7.5, |_| 5.0),
-            Road::straight(&v, 3, 5, RoadClass::Secondary, 7.5, |_| 5.0),
-            Road::straight(&v, 0, 3, RoadClass::Residential, 5.0, |s| s * 0.20),
+            Road::straight(&v, 4, 3, RoadClass::Secondary, 7.5, |_| 7.5),
+            Road::straight(&v, 3, 5, RoadClass::Secondary, 7.5, |_| 7.5),
+            Road::straight(&v, 0, 3, RoadClass::Residential, 5.0, |s| s * 0.30),
         ],
     );
     let st = reconcile_profiles(&mut g, &|_, _| true);
@@ -761,7 +764,14 @@ fn narrow_side_roads_leave_steep_roads_at_their_edge() {
         .map(|i| sample_m(i, t.length_m()))
         .collect();
     let gr = grades(&t.profile, &d);
-    assert!(gr.iter().all(|x| x.abs() <= 0.25 + 0.01), "{gr:?}");
+    // A track has no grade limit of its own (spec 4.3 *Grade limits*): the
+    // blend leaves it at most a few points over the junction grade (30 %)
+    // where it leaves the main roads' edges.
+    assert!(
+        gr.iter()
+            .all(|x| x.abs() <= crate::profile::junction_grade(RoadClass::Track) + 0.05),
+        "{gr:?}"
+    );
     for e in 0..4 {
         for (x, y) in g.edges[e].profile.iter().zip(&g0.edges[e].profile) {
             assert!((x - y).abs() < 0.005, "main road {e}");

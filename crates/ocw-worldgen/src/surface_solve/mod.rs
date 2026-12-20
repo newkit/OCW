@@ -18,8 +18,10 @@
 //!   ([`Target`]), and the main road's deviation beyond its cap (Q2 (b):
 //!   0.3 m, [`MAIN_CAP_M`]; a bound with a penalty above it, so a cap two
 //!   main roads cannot both hold is listed, not infeasible).
-//! - **Constraints** (all linear): the class grade + 1 % (where the source
-//!   is steeper – listed as `source_steep` – the climb is spread), the vertical
+//! - **Constraints** (all linear): the class grade + 1 % (30 %, none on
+//!   paths and tracks: they follow their own terrain, spec 4.3 *Grade
+//!   limits*; where the source is steeper – listed as `source_steep` – the
+//!   climb is spread), the vertical
 //!   curvature inside roads, through every way split, across every
 //!   junction for its through road and from every side road into the
 //!   junction's surface – the roads' own limits on trunk to residential
@@ -66,7 +68,7 @@ use std::collections::BTreeMap;
 
 use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph};
 
-use crate::profile::limits;
+use crate::profile::{change_limit, grade_limit, junction_grade};
 use crate::surface_plan::{SurfaceKind, SurfacePlan};
 use blocks::{Solved, solve_blocks};
 
@@ -212,7 +214,7 @@ fn rank(c: RoadClass) -> u8 {
 /// trunk / primary / secondary), 8 points per 5 m on minor ways.
 pub fn junction_change(c: RoadClass, dbar: f64) -> f64 {
     if is_major(c) {
-        limits(c).1 * dbar
+        change_limit(c) * dbar
     } else {
         MINOR_CHANGE_PER_M * dbar
     }
@@ -908,14 +910,17 @@ impl Model<'_> {
             }
             return;
         }
-        let (max_grade, max_change) = limits(edge.class);
+        let (max_grade, max_change) = (grade_limit(edge.class), change_limit(edge.class));
         let structure = edge.bridge || edge.tunnel;
         let w = class_weight(edge.class);
         let decks = self.decks_of.get(&e);
         let in_deck =
             |s: f64| decks.is_some_and(|d| d.iter().any(|&(a, b)| s > a + 1e-6 && s < b - 1e-6));
-        // Grades.
+        // Grades (none on paths and tracks: they follow their own terrain).
         for i in 0..n - 1 {
+            let Some(max_grade) = max_grade else {
+                break;
+            };
             let d = self.interval(e, i);
             if d < 1e-3 {
                 continue;
@@ -1031,7 +1036,7 @@ impl Model<'_> {
             if let Some((lin, _, dbar)) = self.through_lin(v, a, b) {
                 let ca = self.g.edges[a].class;
                 let cb = self.g.edges[b].class;
-                let k = limits(ca).1.max(limits(cb).1);
+                let k = change_limit(ca).max(change_limit(cb));
                 let bnd = CHANGE_SCALE * k * dbar;
                 rows.push(RowDef {
                     lin,
@@ -1302,7 +1307,7 @@ impl Model<'_> {
             for arm in &jp.arms {
                 let e = arm.edge;
                 let r = &self.refs[e];
-                let mut g = limits(self.g.edges[e].class).0 + GRADE_ALLOWANCE;
+                let mut g = junction_grade(self.g.edges[e].class) + GRADE_ALLOWANCE;
                 for k in 0..2.min(self.n(e).saturating_sub(1)) {
                     let (i0, i1) = (self.idx(e, arm.at_from, k), self.idx(e, arm.at_from, k + 1));
                     let d = (self.samples[e].arcs[i1] - self.samples[e].arcs[i0]).abs();
@@ -1611,12 +1616,15 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
         junction_surfaces: plan.junctions.len(),
         ..Default::default()
     };
-    // Source steeper than the class allows.
+    // Source steeper than the class allows (paths and tracks have no limit).
     for (e, edge) in g.edges.iter().enumerate() {
+        let Some(grade) = grade_limit(edge.class) else {
+            continue;
+        };
         if edge.bridge || edge.tunnel {
             continue;
         }
-        let lim = limits(edge.class).0 + GRADE_ALLOWANCE;
+        let lim = grade + GRADE_ALLOWANCE;
         for i in 0..model.n(e).saturating_sub(1) {
             let d = model.interval(e, i);
             if d < 1.0 {

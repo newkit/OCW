@@ -12,7 +12,7 @@ use ocw_world::graph::{PROFILE_STEP_M, RoadGraph};
 use ocw_world::landuse::LandClass;
 use ocw_world::package::{TileKey, WorldPackage};
 
-use crate::profile::limits;
+use crate::profile::grade_limit;
 use crate::spatial::SegmentIndex;
 use crate::water::WaterBodies;
 
@@ -1297,7 +1297,8 @@ fn lint_roads(pkg: &WorldPackage, g: &RoadGraph, r: &mut LintReport) {
             to_m: b.min(len),
         };
         if p.len() >= 2 {
-            let (max_grade, _) = limits(e.class);
+            // Paths and tracks have no grade limit (never over it).
+            let max_grade = grade_limit(e.class).unwrap_or(f64::INFINITY);
             let d: Vec<f64> = (0..p.len())
                 .map(|i| (i as f64 * PROFILE_STEP_M).min(len))
                 .collect();
