@@ -16,13 +16,16 @@ pub mod touch;
 pub enum JunctionKey {
     /// Not a junction key: steer as usual.
     None,
-    /// Move the exit selection by this many exits (negative = left).
+    /// Turn the exit selection this many exits clockwise (negative:
+    /// counterclockwise).
     Select(i32),
 }
 
-/// The junction keys of one frame: the exit to the left (default Delete
-/// or Q, the D-pad left) and to the right (Page Down or E, the D-pad
-/// right), at any time and in every steering mode. ← / → are never
+/// The junction keys of one frame: exit left (default Delete or Q, the
+/// D-pad left) turns the choice counterclockwise around the junction,
+/// exit right (Page Down or E, the D-pad right) clockwise, wrapping
+/// around (`ClientCore::turn`, spec 2.2.1, 2026-12-20), at any time and
+/// in every steering mode. ← / → are never
 /// junction keys: they only steer (spec 3.2.5, 2026-11-21: "the cursor
 /// keys are double used").
 pub fn junction_key(left: bool, right: bool) -> JunctionKey {

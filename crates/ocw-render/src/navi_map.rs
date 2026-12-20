@@ -231,11 +231,11 @@ pub fn fit_map(
     None
 }
 
-/// The junction fan's box in UI px (`crate::junction::fan_geometry` at
-/// HUD scale 1).
-pub fn fan_rect(window: Vec2) -> Rect {
-    let g = crate::junction::fan_geometry(window, 1.0);
-    Rect::from_corners(g.min, g.max)
+/// The junction fan's box in UI px (`crate::junction::fan_box`: right of
+/// the elevation profile's box `left` where the bottom centre would
+/// cover it).
+pub fn fan_rect(window: Vec2, left: Option<Rect>) -> Rect {
+    crate::junction::fan_box(window, left)
 }
 
 // ---------------------------------------------------------------------
@@ -660,7 +660,7 @@ fn fit_device(
         .map(|(c, t, _)| ui_rect(c, t));
     let want = show.0 && hud.is_none_or(|h| h.0) && view.as_deref().is_some_and(map_wanted);
     let fit = want
-        .then(|| fit_map(win, fan_rect(win), left, &above))
+        .then(|| fit_map(win, fan_rect(win, left), left, &above))
         .flatten();
     let Ok(mut d) = device.single_mut() else {
         return;
@@ -1634,8 +1634,8 @@ mod tests {
         for (pw, ph) in SIZES {
             for scale in [1.0f32, 1.25, 1.5] {
                 let win = Vec2::new(pw, ph) / scale;
-                let fan = fan_rect(win);
                 let (profile, voice, above) = hud_boxes(win.x, win.y);
+                let fan = fan_rect(win, Some(profile));
                 let what = format!("{pw}×{ph} at {scale}");
                 let fit = fit_map(win, fan, Some(profile), &above)
                     .unwrap_or_else(|| panic!("{what}: room for the map"));
@@ -1664,7 +1664,7 @@ mod tests {
         }
         // No room: hidden rather than overlapping.
         let win = Vec2::new(400.0, 300.0);
-        assert!(fit_map(win, fan_rect(win), None, &[]).is_none());
+        assert!(fit_map(win, fan_rect(win, None), None, &[]).is_none());
     }
 
     fn local_rider(distance: f64) -> crate::RiderView {
