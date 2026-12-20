@@ -765,7 +765,7 @@ def parse_marker(text):
     hold = "merge" if m.get("hold") == "merge" else None
     return {"pid": m["pid"], "start": int(m["start"]), "since": since, "state": state, "slot": slot, "slots": slots,
             "dir": s("checkout"), "branch": s("branch"), "command": s("command"), "kind": kind, "hold": hold,
-            "label": (" ".join(s("label").split())[:160] or None) if s("label") else None}
+            "task_label": (" ".join(s("label").split())[:160] or None) if s("label") else None}
 
 
 def parse_marker_lines(lines: list) -> list:
@@ -838,7 +838,7 @@ def merge_tasks(markers: list, groups: list) -> list:
     for m in markers:
         t = {"checkout": m["label"], "command": m["command"], "state": m["state"], "slot": m["slot"],
              "elapsed": m["elapsed"], "started": m["start"], "rss": None, "cpu": None, "kinds": [],
-             "source": "marker", "kind": m.get("kind"), "hold": m.get("hold"), "label": m.get("label")}
+             "source": "marker", "kind": m.get("kind"), "hold": m.get("hold"), "label": m.get("task_label")}
         if m["state"] == "running":
             g = by_label.get(m["label"]) if m["label"] not in used else None
             if g is not None:
@@ -869,7 +869,8 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
             holders[sl] = lab
     total = max([total] + [m["slots"] for m in markers if m.get("slots") is not None] + list(holders))
     queued = [dict({"checkout": m["label"], "command": m.get("command"), "since": m["start"],
-                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold", "label") if m.get(k)})
+                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold") if m.get(k)},
+                    **({"label": m["task_label"]} if m.get("task_label") else {}))
               for m in markers if m["state"] == "waiting"]
     for w in extra_waiting:
         w = w if isinstance(w, dict) else {"label": w}

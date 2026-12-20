@@ -925,9 +925,9 @@ class TaskLabelTest(unittest.TestCase):
     def test_parse_marker_keeps_the_label_and_the_queue_carries_it(self):
         m = d.parse_marker(json.dumps({"pid": 1, "start": 5, "state": "waiting", "command": "x", "kind": "merge",
                                        "label": "merge check b: tests-a + tests-b"}))
-        self.assertEqual(m["label"], "merge check b: tests-a + tests-b")
-        self.assertIsNone(d.parse_marker('{"pid": 1, "start": 5}')["label"])
-        m.update(label="merge check b: tests-a + tests-b", elapsed=3)
+        self.assertEqual(m["task_label"], "merge check b: tests-a + tests-b")
+        self.assertIsNone(d.parse_marker('{"pid": 1, "start": 5}')["task_label"])
+        m.update(label="fix-x", elapsed=3)
         q = d.queue_from_markers([m], 2)
         self.assertEqual(q["queued"][0]["label"], "merge check b: tests-a + tests-b")
 
