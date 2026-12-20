@@ -106,7 +106,8 @@ TESTS_B = [
 # crate, so no fingerprint skips them).
 EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py"),
            ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
-           ("spec-version", "python3 scripts/test_spec_version.py")]
+           ("spec-version", "python3 scripts/test_spec_version.py"),
+           ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 
 # A tree that differs from a checked one only here needs only the spec lint:
