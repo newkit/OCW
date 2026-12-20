@@ -96,14 +96,36 @@ struct Cli {
     /// points last), kept only to measure test builds before / after.
     #[arg(long, global = true, default_value = "solve")]
     heights: Heights,
-    /// Threads for the road height solve's 16 km blocks (spec 4.8.10 B3):
-    /// `1` (default) - the fixed south-to-north order, one block in memory
-    /// at a time; `0` - all cores; `N` - N threads. The heights are the same
-    /// bits for every count; more threads hold 1 - 4 GB more while blocks
-    /// overlap, so switch it on only where memory is plentiful.
-    #[arg(long, global = true, default_value_t = 1)]
+    /// Threads for the road height solve's 16 km blocks (spec 4.8.10 B3,
+    /// 4.7 *Checkerboard height solve*): `0` (default) - all cores; `N` - N
+    /// threads; `1` - one block after the other, one block in memory at a
+    /// time. The heights are the same bits for every count; the blocks
+    /// running at once stay within `--solve-mem-gb`.
+    #[arg(long, global = true, default_value_t = 0)]
     solve_threads: usize,
+    /// The road height solve's block order (spec 4.7 *Checkerboard height
+    /// solve*): `checkerboard` (default; four colours, each colour's blocks
+    /// at once) or `sequential` (rows south to north, the order before
+    /// v10.91; for comparisons). The order defines the heights.
+    #[arg(long, global = true, value_enum, default_value_t = SolveOrderArg::Checkerboard)]
+    solve_order: SolveOrderArg,
+    /// Memory the road height solve's blocks running at once may take
+    /// together (GB; each block estimated from its unknowns, about 2.5 GB
+    /// for the biggest of Black Forest north); `0` (default) - half of the
+    /// memory available when the solve starts.
+    #[arg(long, global = true, default_value_t = 0.0)]
+    solve_mem_gb: f64,
 }
+
+/// The height solve's block order (`--solve-order`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SolveOrderArg {
+    Checkerboard,
+    Sequential,
+}
+
+static SOLVE_ORDER: std::sync::OnceLock<SolveOrderArg> = std::sync::OnceLock::new();
+static SOLVE_MEM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How the road heights are made (`--heights`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -2269,8 +2291,20 @@ fn dem_files(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// The elevation sources (spec §4.3): the `--dem` grids near the region
 /// (read in parallel), SRTM as the fallback.
 fn load_dem(src: &SourceArgs, near: &Region) -> Dem {
+    load_dem_parked(src, near, None)
+}
+
+/// [`load_dem`] with the grid heights parked in a scratch file in `park`
+/// while they are read (spec 4.7 *Build memory*): only a few files' tiles
+/// are in memory at a time, never the whole box. [`park_dem`] then keeps
+/// them parked with its cache, or takes them back when they fit.
+fn load_dem_parked(src: &SourceArgs, near: &Region, park: Option<&std::path::Path>) -> Dem {
     let t = Instant::now();
     let mut dem = Dem::default();
+    if let Some(dir) = park {
+        let _ = std::fs::create_dir_all(dir);
+        dem.park_while_reading(dir);
+    }
     stage("SRTM tiles", || {
         for path in &src.hgt {
             match HgtTile::read(path) {
@@ -2288,27 +2322,37 @@ fn load_dem(src: &SourceArgs, near: &Region) -> Dem {
     let cell = src.dem_cell;
     // Files outside the region cost only their header: each thread takes
     // the next file (one sorted chunk per thread left most threads idle).
+    // The files a few at a time when parking (each batch's tiles added in
+    // the files' order before the next is read: the same layers as all at
+    // once), else all at once.
+    let batch = if park.is_some() {
+        threads * 4
+    } else {
+        files.len().max(1)
+    };
     stage_start("DTM GeoTIFF read + resample");
-    let results: Vec<Result<Option<GridTile>, String>> =
-        ocw_worldgen::par::map(&files, threads, |f| read_dem_tile(f, bounds, cell));
-    stage_end();
-    stage_start("DTM layers");
     let (mut outside, mut bad) = (0, 0);
-    for r in results {
-        match r {
-            Ok(Some(tile)) => {
-                if let Err(e) = dem.add_grid(tile) {
-                    eprintln!("dem: {e}");
+    for part in files.chunks(batch) {
+        let results: Vec<Result<Option<GridTile>, String>> =
+            ocw_worldgen::par::map(part, threads, |f| read_dem_tile(f, bounds, cell));
+        for r in results {
+            match r {
+                Ok(Some(tile)) => {
+                    if let Err(e) = dem.add_grid(tile) {
+                        eprintln!("dem: {e}");
+                        bad += 1;
+                    }
+                }
+                Ok(None) => outside += 1,
+                Err(e) => {
+                    eprintln!("{e}");
                     bad += 1;
                 }
             }
-            Ok(None) => outside += 1,
-            Err(e) => {
-                eprintln!("{e}");
-                bad += 1;
-            }
         }
     }
+    stage_end();
+    stage_start("DTM layers");
     dem.finish();
     stage_end();
     for (i, l) in dem.grids.iter().enumerate() {
@@ -2462,6 +2506,11 @@ fn solve_options(proj: &ocw_world::geo::Projection) -> ocw_worldgen::surface_sol
             ocw_world::geo::Projection::Local(_) => None,
         },
         threads: SOLVE_THREADS.load(std::sync::atomic::Ordering::Relaxed),
+        order: match SOLVE_ORDER.get() {
+            Some(SolveOrderArg::Sequential) => ss::SolveOrder::Sequential,
+            _ => ss::SolveOrder::Checkerboard,
+        },
+        mem_budget: SOLVE_MEM.load(std::sync::atomic::Ordering::Relaxed),
         ..ss::Options::default()
     }
 }
@@ -3202,14 +3251,20 @@ fn junctions_of(
     std::sync::Arc::new(i)
 }
 
+/// The folder of the DTM's scratch files: `dir`, default the folder of
+/// `out`.
+fn park_dir(dir: Option<PathBuf>, out: &std::path::Path) -> PathBuf {
+    dir.unwrap_or_else(|| match out.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    })
+}
+
 /// Parks a DTM larger than `cache_mb` in a scratch file in `dir` (default:
 /// the folder of `out`), its recently used tiles in memory (spec 4.7
 /// *Build memory*; every height stays the same).
 fn park_dem(dem: &mut Dem, cache_mb: u64, dir: Option<PathBuf>, out: &std::path::Path) {
-    let dir = dir.unwrap_or_else(|| match out.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    });
+    let dir = park_dir(dir, out);
     let cache = usize::try_from(cache_mb.saturating_mul(1 << 20)).unwrap_or(usize::MAX);
     let _ = std::fs::create_dir_all(&dir);
     match stage("park the DTM", || dem.spill_grids(&dir, cache)) {
@@ -3264,7 +3319,11 @@ fn solved_roads(
     let (region, _) = cut_region(&src.poly, bbox, origin, projection);
     let proj = region.projection();
     let osm = stage("read OSM roads", || read_osm(&src.pbf, &region));
-    let mut dem = stage("elevation (DEM)", || load_dem(&src, &region));
+    // Parked while read: the whole box's heights never sit in memory.
+    let parked = park_dir(dem_spill_dir.clone(), out);
+    let mut dem = stage("elevation (DEM)", || {
+        load_dem_parked(&src, &region, Some(&parked))
+    });
     park_dem(&mut dem, dem_cache_mb, dem_spill_dir, out);
     // The water test of the bridge detection; the areas go after it (the
     // raw OSM areas at once, spec 4.7 *Build memory*).
@@ -3478,7 +3537,10 @@ fn package(args: PackageArgs) {
     if !patches.is_empty() {
         stage("patch: OSM ways", || patching.on_osm(&mut osm));
     }
-    let mut dem = stage("elevation (DEM)", || load_dem(&src, &near));
+    let parked = park_dir(dem_spill_dir.clone(), &out);
+    let mut dem = stage("elevation (DEM)", || {
+        load_dem_parked(&src, &near, Some(&parked))
+    });
     park_dem(&mut dem, dem_cache_mb, dem_spill_dir, &out);
     let clean = !no_clean;
     let ta = Instant::now();
@@ -6319,6 +6381,11 @@ fn main() {
     quality_cmd::set_mode(cli.invariants);
     let _ = HEIGHTS.set(cli.heights);
     SOLVE_THREADS.store(cli.solve_threads, std::sync::atomic::Ordering::Relaxed);
+    let _ = SOLVE_ORDER.set(cli.solve_order);
+    SOLVE_MEM.store(
+        (cli.solve_mem_gb.max(0.0) * f64::from(1u32 << 30)) as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     match cli.command {
         Cmd::Areas { pbf, at, radius } => areas_at(&pbf, at, radius),
         Cmd::AreasIndex {

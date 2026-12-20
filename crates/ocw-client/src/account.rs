@@ -279,8 +279,8 @@ mod tests {
         }
         assert!(i.status().contains("anonymously"));
         // While the code is typed the row shows it.
-        i.code_typing = Some("BCDF-GH|".into());
-        assert_eq!(rows(&i, false)[1].value.as_deref(), Some("BCDF-GH|"));
+        i.code_typing = Some("BCDF-GH_".into());
+        assert_eq!(rows(&i, false)[1].value.as_deref(), Some("BCDF-GH_"));
         i.code_typing = None;
         // A server that offers no way to sign in says so.
         i.providers = Some(vec![]);

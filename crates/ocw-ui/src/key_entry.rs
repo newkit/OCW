@@ -1,15 +1,16 @@
 //! A secret typed into a menu row: the ANT+ network key on Devices → ANT+
 //! (spec 3.4.1, 14 Phase 17 Q1 (b)). While typing, this frame's keys are
-//! the field's (as for Ride → Join's fields: [`crate::join::edit_field`]);
-//! the row shows the field masked – one `*` per character, the cursor and
-//! the count of hex digits – never the key. Enter or Esc ends; the app
-//! reads how ([`KeyEntry::take_end`]) and saves or drops the text.
+//! the field's (as for Ride → Join's fields: [`crate::text_entry`]);
+//! the row shows the field masked – one `*` per character, the cursor
+//! letter in clear and the count of hex digits – never the whole key.
+//! Enter or Esc ends; the app reads how ([`KeyEntry::take_end`]) and saves
+//! or drops the text.
 
 use bevy::input::keyboard::KeyboardInput;
 use bevy::prelude::*;
 use ocw_client::menu::join::TextField;
 
-use crate::join::{FieldEnd, ctrl_held, edit_field, pads_pressed};
+use crate::join::FieldEnd;
 
 /// The field and whether it is being typed into.
 #[derive(Resource, Default)]
@@ -51,20 +52,29 @@ impl KeyEntry {
         &self.field.text
     }
 
-    /// The row's value: `********|  8 of 16`.
+    /// The row's value: `********_  8 of 16` – one `*` per character, the
+    /// cursor letter in clear (in-place entry needs to show the digit
+    /// being chosen, spec 3.2.1 *Text fields*; `_` after the text), and the
+    /// count of hex digits.
     pub fn shown(&self, digits_wanted: usize) -> String {
-        let n = self.field.text.chars().count();
+        self.shown_at(digits_wanted).0
+    }
+
+    /// [`Self::shown`] and the cursor letter's place in it (characters).
+    pub fn shown_at(&self, digits_wanted: usize) -> (String, usize) {
+        let chars: Vec<char> = self.field.text.chars().collect();
+        let n = chars.len();
         let cursor = self.field.cursor.min(n);
         let mut s = "*".repeat(cursor);
-        s.push('|');
-        s.push_str(&"*".repeat(n - cursor));
+        s.push(chars.get(cursor).copied().unwrap_or('_'));
+        s.push_str(&"*".repeat(n.saturating_sub(cursor + 1)));
         let digits = self
             .field
             .text
             .chars()
             .filter(char::is_ascii_hexdigit)
             .count();
-        format!("{s}  {digits} of {digits_wanted}")
+        (format!("{s}  {digits} of {digits_wanted}"), cursor)
     }
 }
 
@@ -85,18 +95,19 @@ pub fn capture(world: &mut World) -> bool {
     if !world.get_resource::<KeyEntry>().is_some_and(|k| k.typing) {
         return false;
     }
-    let pads = pads_pressed(world);
-    let ctrl = ctrl_held(world);
-    let mut entry = world.resource_mut::<KeyEntry>();
-    let (paste, end) = edit_field(&mut entry.field, &typed, &pads, ctrl);
-    if paste {
-        entry.paste = true;
+    let mut frame = crate::text_entry::frame(world, typed);
+    {
+        let mut entry = world.resource_mut::<KeyEntry>();
+        let (paste, end) = frame.edit(&mut entry.field);
+        if paste {
+            entry.paste = true;
+        }
+        if let Some(e) = end {
+            entry.typing = false;
+            entry.end = Some(e);
+        }
     }
-    if let Some(e) = end {
-        entry.typing = false;
-        entry.end = Some(e);
-    }
-    true
+    crate::text_entry::finish(world, frame)
 }
 
 #[cfg(test)]
@@ -139,12 +150,14 @@ mod tests {
         key(&mut app, Key::Backspace, None);
         let e = app.world().resource::<KeyEntry>();
         assert_eq!(e.text(), "0a1");
-        assert_eq!(e.shown(16), "***|  3 of 16");
+        assert_eq!(e.shown(16), "***_  3 of 16");
         assert!(e.typing);
+        // ← moves back onto a digit, shown in clear while it is the cursor
+        // letter.
         key(&mut app, Key::ArrowLeft, None);
         assert_eq!(
-            app.world().resource::<KeyEntry>().shown(16),
-            "**|*  3 of 16"
+            app.world().resource::<KeyEntry>().shown_at(16),
+            ("**1  3 of 16".to_string(), 2)
         );
         key(&mut app, Key::Enter, None);
         let mut e = app.world_mut().resource_mut::<KeyEntry>();

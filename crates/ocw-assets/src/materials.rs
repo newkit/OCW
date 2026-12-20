@@ -78,6 +78,11 @@ pub const BUILDING_IDS: [&str; 8] = [
 /// (metals, rubber, lycra, plastics, the patterns) is procedural.
 pub const GEAR_IDS: [&str; 3] = ["jersey_knit", "carbon_weave", "saddle_leather"];
 
+/// Interior materials (spec 14 Phase 4, 4O): the workshop's oak floor. The
+/// renderer draws it from the copy shipped in the binary
+/// ([`crate::oak_floor`]), made from this entry's pinned sources.
+pub const INTERIOR_IDS: [&str; 1] = ["workshop_oak"];
+
 /// What a material is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -87,6 +92,8 @@ pub enum Group {
     Building,
     /// Riders and bikes (Phase 8 T6).
     Gear,
+    /// Rooms (spec 14 Phase 4, 4O: the workshop's floor).
+    Interior,
 }
 
 /// One pinned source file.
@@ -792,7 +799,11 @@ mod tests {
     fn the_shipped_manifest_is_complete() {
         let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
         assert!(m.missing_layers().is_empty(), "{:?}", m.missing_layers());
-        for id in BUILDING_IDS.iter().chain(GEAR_IDS.iter()) {
+        for id in BUILDING_IDS
+            .iter()
+            .chain(GEAR_IDS.iter())
+            .chain(INTERIOR_IDS.iter())
+        {
             assert!(m.get(id).is_some(), "{id}");
         }
         for x in &m.materials {
@@ -802,6 +813,8 @@ mod tests {
                 Group::Building
             } else if GEAR_IDS.contains(&x.id.as_str()) {
                 Group::Gear
+            } else if INTERIOR_IDS.contains(&x.id.as_str()) {
+                Group::Interior
             } else {
                 Group::Ground
             };

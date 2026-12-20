@@ -1585,6 +1585,7 @@ pub fn page_heap() -> String {
         "cpu_meshes": g.cpu_mesh_bytes,
         "cpu_images_top": gpu_memory::cpu_images_top(),
         "gpu_kinds": gpu_memory::kinds(),
+        "ecs": gpu_memory::ecs(),
         "trace": heap::trace_marks(),
         "guard": memory::guard_json(),
         "net_by_stage": heap::net_by_stage(),

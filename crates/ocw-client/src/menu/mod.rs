@@ -29,6 +29,8 @@ pub mod files;
 pub mod gpx_preview;
 pub mod heart_rate;
 pub mod history;
+// In-place letter selection in the text fields (spec 3.2.1 *Text fields*).
+pub mod inplace;
 pub mod join;
 pub mod model;
 pub mod pages;

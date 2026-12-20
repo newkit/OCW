@@ -96,43 +96,67 @@ impl SurfacePlan {
 /// Today's junction surfaces (`ocw_world::junction`) as a plan: every
 /// patch once, at its first member.
 pub fn from_junction_set(g: &RoadGraph, js: &JunctionSet) -> SurfacePlan {
-    let mut junctions = Vec::new();
-    for v in 0..g.vertices.len() {
-        let Some(p) = js.own_patch(g, v) else {
-            continue;
-        };
-        let mut members = vec![p.vertex];
-        members.extend(p.members.iter().copied().filter(|&m| m != p.vertex));
-        let arms = p
-            .arms
-            .iter()
-            .map(|a| ArmPlan {
-                edge: a.edge,
-                at_from: a.at_from,
-                mouth_m: a.mouth_m,
-                dir: a.dir,
-            })
-            .collect();
-        junctions.push(JunctionPlan {
-            vertex: p.vertex,
-            members,
-            inner: p.inner.clone(),
-            arms,
-            through: p.through,
-            kind: if p.follows() {
-                SurfaceKind::Quadratic
-            } else {
-                SurfaceKind::Plane
-            },
-        });
-    }
+    let junctions = (0..g.vertices.len())
+        .filter_map(|v| js.own_patch(g, v).map(junction_plan))
+        .collect();
     SurfacePlan { junctions }
+}
+
+/// [`from_junction_set`] block by block ([`JunctionSet::for_each_block`]):
+/// the set forgets its patches after each block (spec 4.7 *The roads pass
+/// keeps no junction meshes*). The same plan.
+pub fn from_junction_set_by_blocks(
+    g: &RoadGraph,
+    js: &mut JunctionSet,
+    block_m: f64,
+) -> SurfacePlan {
+    let mut found = Vec::new();
+    js.for_each_block(g, block_m, |js, v| {
+        if let Some(p) = js.own_patch(g, v) {
+            found.push((v, junction_plan(p)));
+        }
+    });
+    found.sort_by_key(|f| f.0);
+    SurfacePlan {
+        junctions: found.into_iter().map(|f| f.1).collect(),
+    }
+}
+
+fn junction_plan(p: &ocw_world::junction::Patch) -> JunctionPlan {
+    let mut members = vec![p.vertex];
+    members.extend(p.members.iter().copied().filter(|&m| m != p.vertex));
+    let arms = p
+        .arms
+        .iter()
+        .map(|a| ArmPlan {
+            edge: a.edge,
+            at_from: a.at_from,
+            mouth_m: a.mouth_m,
+            dir: a.dir,
+        })
+        .collect();
+    JunctionPlan {
+        vertex: p.vertex,
+        members,
+        inner: p.inner.clone(),
+        arms,
+        through: p.through,
+        kind: if p.follows() {
+            SurfaceKind::Quadratic
+        } else {
+            SurfaceKind::Plane
+        },
+    }
 }
 
 /// The plan of `g` from its junctions as the world builder makes them
 /// ([`crate::junctions::junction_set`]).
 pub fn of_graph(g: &RoadGraph) -> SurfacePlan {
-    from_junction_set(g, &crate::junctions::junction_set(g))
+    from_junction_set_by_blocks(
+        g,
+        &mut crate::junctions::junction_set(g),
+        ocw_world::junction::PASS_BLOCK_M,
+    )
 }
 
 #[cfg(test)]

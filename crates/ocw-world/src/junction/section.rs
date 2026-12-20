@@ -175,68 +175,28 @@ impl JunctionIndex {
     /// The rules of every vertex of `g` as `set` makes them (`set` made for
     /// `g`), with `flags`.
     pub fn of_set(g: &RoadGraph, set: &JunctionSet, flags: u8) -> Self {
+        let rules = (0..g.vertices.len())
+            .filter_map(|v| Some((v as u32, stored_rule(v, set.rule(g, v)?))))
+            .collect();
+        Self::with_rules(g, flags, rules)
+    }
+
+    /// [`JunctionIndex::of_set`] block by block
+    /// ([`JunctionSet::for_each_block`]): the set forgets its patches after
+    /// each block, so the region's junctions never sit in memory at once
+    /// (spec 4.7 *The roads pass keeps no junction meshes*). The same index.
+    pub fn of_set_by_blocks(g: &RoadGraph, set: &mut JunctionSet, flags: u8, block_m: f64) -> Self {
         let mut rules = Vec::new();
-        for v in 0..g.vertices.len() {
-            let Some(rule) = set.rule(g, v) else {
-                continue;
-            };
-            let stored = match rule {
-                VertexRule::Mitre(_) => StoredRule::Mitre,
-                VertexRule::Patch(p) if !p.is_at(v) => StoredRule::Member(p.vertex),
-                VertexRule::Patch(p) => {
-                    // Offsets from the patch's centre (a cluster's centroid).
-                    let c = [p.centre[0], p.centre[2]];
-                    let cluster = p.members.len() > 1;
-                    StoredRule::Patch(StoredPatch {
-                        members: if cluster {
-                            p.members.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        inner: p.inner.iter().map(|&e| e as u32).collect(),
-                        run_on: p.run_on.clone(),
-                        arms: p
-                            .arms
-                            .iter()
-                            .map(|a| StoredArm {
-                                edge: a.edge as u32,
-                                at_from: a.at_from,
-                                mouth_m: a.mouth_m,
-                                along: a.along,
-                            })
-                            .collect(),
-                        outline: p
-                            .outline
-                            .iter()
-                            .map(|o| StoredPoint {
-                                d: [(o.p[0] - c[0]) as f32, (o.p[2] - c[1]) as f32],
-                                mouth: o.mouth.map(|m| m as u8),
-                            })
-                            .collect(),
-                        by_plan: p.by_plan,
-                        holes: p
-                            .holes
-                            .iter()
-                            .map(|h| {
-                                h.iter()
-                                    .map(|q| [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32])
-                                    .collect()
-                            })
-                            .collect(),
-                        painted: p
-                            .painted
-                            .iter()
-                            .map(|h| {
-                                h.iter()
-                                    .map(|q| [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32])
-                                    .collect()
-                            })
-                            .collect(),
-                    })
-                }
-            };
-            rules.push((v as u32, stored));
-        }
+        set.for_each_block(g, block_m, |set, v| {
+            if let Some(rule) = set.rule(g, v) {
+                rules.push((v as u32, stored_rule(v, rule)));
+            }
+        });
+        rules.sort_by_key(|r| r.0);
+        Self::with_rules(g, flags, rules)
+    }
+
+    fn with_rules(g: &RoadGraph, flags: u8, rules: Vec<(u32, StoredRule)>) -> Self {
         Self {
             flags,
             fingerprint: g.fingerprint(),
@@ -274,6 +234,65 @@ impl JunctionIndex {
             .iter()
             .filter(|r| matches!(r.1, StoredRule::Patch(_)))
             .count()
+    }
+}
+
+/// The stored form of vertex `v`'s rule.
+fn stored_rule(v: usize, rule: &VertexRule) -> StoredRule {
+    match rule {
+        VertexRule::Mitre(_) => StoredRule::Mitre,
+        VertexRule::Patch(p) if !p.is_at(v) => StoredRule::Member(p.vertex),
+        VertexRule::Patch(p) => {
+            // Offsets from the patch's centre (a cluster's centroid).
+            let c = [p.centre[0], p.centre[2]];
+            let cluster = p.members.len() > 1;
+            StoredRule::Patch(StoredPatch {
+                members: if cluster {
+                    p.members.clone()
+                } else {
+                    Vec::new()
+                },
+                inner: p.inner.iter().map(|&e| e as u32).collect(),
+                run_on: p.run_on.clone(),
+                arms: p
+                    .arms
+                    .iter()
+                    .map(|a| StoredArm {
+                        edge: a.edge as u32,
+                        at_from: a.at_from,
+                        mouth_m: a.mouth_m,
+                        along: a.along,
+                    })
+                    .collect(),
+                outline: p
+                    .outline
+                    .iter()
+                    .map(|o| StoredPoint {
+                        d: [(o.p[0] - c[0]) as f32, (o.p[2] - c[1]) as f32],
+                        mouth: o.mouth.map(|m| m as u8),
+                    })
+                    .collect(),
+                by_plan: p.by_plan,
+                holes: p
+                    .holes
+                    .iter()
+                    .map(|h| {
+                        h.iter()
+                            .map(|q| [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32])
+                            .collect()
+                    })
+                    .collect(),
+                painted: p
+                    .painted
+                    .iter()
+                    .map(|h| {
+                        h.iter()
+                            .map(|q| [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32])
+                            .collect()
+                    })
+                    .collect(),
+            })
+        }
     }
 }
 

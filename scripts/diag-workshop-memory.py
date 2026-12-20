@@ -17,7 +17,11 @@ samples.json and the console logs go to DIR.
 
 `--check` (`make test-workshop-phone-memory`): exits 1 unless the iPhone
 session stays within the budget – GPU peak <= 60 MB, wasm memory <= 150 MB
-(MB = 2^20 bytes) – with no cluster warning.
+(MB = 2^20 bytes) – with no cluster warning, and the still workshop's
+lower half stays steady over consecutive frames (the user's iPhone,
+2026-12-19: dark blocks flickered over the floor when the scene's camera
+kept Bevy's light clusters on WebGL 2; `--frames N` pictures, 0: no
+check).
 
 Needs Playwright (`make deps-webkit` makes its venv) with its WebKit (a
 Debian machine: marge; Fedora's WebKit does not start) and, for the
@@ -44,6 +48,11 @@ REEXEC = "OCW_DIAG_WORKSHOP_MEMORY_REEXEC"
 FXIOS_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 "
             "(KHTML, like Gecko) FxiOS/145.0 Mobile/15E148 Safari/605.1.15")
 MB = 1 << 20
+# The steadiness check: the still workshop's lower half in a grid of
+# cells; a cell whose mean brightness changes by more than this share
+# from one picture to the next flickers.
+FLICKER_GRID = 12
+FLICKER_SHARE = 0.3
 # The phone budget (spec 4Q *The phone's memory*).
 GPU_MAX_MB = 60
 WASM_MAX_MB = 150
@@ -97,7 +106,83 @@ def start_issuer(log):
     return p, line
 
 
-def verdict(samples, lines):
+def png_gray(data):
+    """(width, height, rows of brightness 0..255) of an 8-bit RGB / RGBA
+    PNG, non-interlaced (Playwright's screenshots; no PIL needed)."""
+    import struct
+    import zlib
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+    pos, idat, w = 8, b"", 0
+    while pos < len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype = struct.unpack(">IIBB", body[:10])
+            assert depth == 8 and ctype in (2, 6), f"PNG depth {depth} type {ctype}"
+            bpp = 3 if ctype == 2 else 4
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    stride = w * bpp
+    prev = bytearray(stride)
+    rows = []
+    for y in range(h):
+        f = raw[y * (stride + 1)]
+        line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        if f == 1:
+            for i in range(bpp, stride):
+                line[i] = (line[i] + line[i - bpp]) & 255
+        elif f == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                left = line[i - bpp] if i >= bpp else 0
+                line[i] = (line[i] + ((left + prev[i]) >> 1)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = line[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append([(line[i] * 3 + line[i + 1] * 6 + line[i + 2]) // 10 for i in range(0, stride, bpp)])
+        prev = line
+    return w, h, rows
+
+
+def cell_means(w, h, rows, grid=FLICKER_GRID):
+    """Mean brightness of each cell of a grid × grid split."""
+    out = []
+    for cy in range(grid):
+        for cx in range(grid):
+            y0, y1 = cy * h // grid, (cy + 1) * h // grid
+            x0, x1 = cx * w // grid, (cx + 1) * w // grid
+            tot = sum(sum(r[x0:x1]) for r in rows[y0:y1])
+            out.append(tot / max(1, (y1 - y0) * (x1 - x0)))
+    return out
+
+
+def flicker(frames, share=FLICKER_SHARE):
+    """(flickering changes, worst share) over consecutive pictures' cell
+    means: a change counts when a cell's brightness moves by more than
+    `share` of the brighter of the two (cells darker than 24 are left
+    out: black stays black)."""
+    count, worst = 0, 0.0
+    for a, b in zip(frames, frames[1:]):
+        for x, y in zip(a, b):
+            top = max(x, y)
+            if top < 24:
+                continue
+            d = abs(x - y) / top
+            worst = max(worst, d)
+            count += d > share
+    return count, worst
+
+
+def verdict(samples, lines, steady=None):
     """(ok, text) of the phone budget for one session's samples and log."""
     gpu_peak = max((((s.get("gpu") or {}).get("peak") or 0) if isinstance(s.get("gpu"), dict) else 0)
                    for s in samples) if samples else 0
@@ -116,6 +201,11 @@ def verdict(samples, lines):
         problems.append(f"{warns} cluster warnings")
     text = (f"GPU peak {max(gpu_peak, gpu_now) / MB:.1f} MB (<= {GPU_MAX_MB}), wasm {wasm / MB:.1f} MB "
             f"(<= {WASM_MAX_MB}), cluster warnings {warns}")
+    if steady is not None:
+        n, worst = steady
+        text += f", floor flicker {n} (worst {worst * 100:.0f} %)"
+        if n:
+            problems.append(f"the still workshop's lower half flickers ({n} cell changes > {FLICKER_SHARE * 100:.0f} %)")
     return not problems, text + ("" if not problems else " – " + "; ".join(problems))
 
 
@@ -128,6 +218,8 @@ def main():
     ap.add_argument("--hold", type=float, default=20)
     ap.add_argument("--check", action="store_true", help="exit 1 unless the iPhone stays within the budget")
     ap.add_argument("--label", default="", help="a word in the pictures' names (before / after)")
+    ap.add_argument("--frames", type=int, default=16,
+                    help="consecutive pictures of the still workshop for the steadiness check (0: none)")
     a = ap.parse_args()
     if not playwright_importable():
         # Once into the venv's Python; never again from there.
@@ -237,6 +329,43 @@ def main():
         pg.wait_for_timeout(3000)
         sample("workshop +5 s")
         what = "WebKit as an iPhone (430 x 932 at 3, WebGL 2)" if device == "iphone" else "Chromium desktop (1280 x 800, WebGPU)"
+        steady = None
+        if a.frames > 1:
+            # At the stand (the bike close up, the floor below and right of
+            # the stand in the lower half), as in the user's recording.
+            console("workshop station 3", 3000)
+            shot("stand", f"The workshop's stand: {d['rider']}'s {d['bike']} bike in {d['paint']}: {what}"
+                 f"{' – ' + a.label if a.label else ''}")
+            # The still workshop (no drag): its lower half – the floor
+            # below and right of the stand – picture after picture.
+            frames, clip = [], {"x": 0, "y": vh / 2, "width": vw, "height": vh / 2}
+            for i in range(a.frames):
+                try:
+                    png = pg.screenshot(type="png", clip=clip, scale="css")
+                except Exception as e:  # noqa: BLE001
+                    lines.append(f"steady {i}: {e!r}")
+                    break
+                frames.append(cell_means(*png_gray(png)))
+                pg.wait_for_timeout(40)
+            if len(frames) > 1:
+                steady = flicker(frames)
+                print(f"[{device}] floor flicker over {len(frames)} pictures: {steady[0]} cell changes, "
+                      f"worst {steady[1] * 100:.0f} %", flush=True)
+            # Turned by a slow drag, as the user does (the clusters change
+            # with the view): a few pictures on the way, then back.
+            try:
+                pg.mouse.move(vw * 0.7, vh * 0.55)
+                pg.mouse.down()
+                for i in range(1, 25):
+                    pg.mouse.move(vw * (0.7 - 0.4 * i / 24), vh * 0.55)
+                    pg.wait_for_timeout(50)
+                    if i % 8 == 0:
+                        shot(f"turn-{i // 8}", f"The workshop turned by a drag, step {i // 8} of 3 ({d['rider']}'s "
+                             f"{d['bike']} bike): {what}{' – ' + a.label if a.label else ''}")
+                pg.mouse.up()
+                pg.wait_for_timeout(500)
+            except Exception as e:  # noqa: BLE001
+                lines.append(f"drag: {e!r}")
         shot("workshop", f"The workshop app's workshop, {d['rider']}'s {d['bike']} bike in {d['paint']}: {what}{' – ' + a.label if a.label else ''}")
         console("workshop mirror")
         pg.wait_for_timeout(4000)
@@ -249,7 +378,7 @@ def main():
         pg.wait_for_timeout(8000)
         sample("jersey picker +8 s")
         shot("picker", f"The dressing room's jersey picker ({d['rider']}): {what}{' – ' + a.label if a.label else ''}")
-        ok, text = verdict(samples, lines)
+        ok, text = verdict(samples, lines, steady)
         verdicts[device] = (ok, text)
         print(f"[{device}] {'ok  ' if ok else 'OVER'} {text}", flush=True)
         results.append({"device": device, "engine": d["engine"], "samples": samples, "verdict": text, "ok": ok,
