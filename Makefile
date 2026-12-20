@@ -636,6 +636,7 @@ test-merge-check: ## Unit tests of scripts/merge_check.py, check_fingerprints.py
 	python3 scripts/test_check_fingerprints.py
 	python3 scripts/test_check_trace.py
 	python3 scripts/test_sweep_target.py
+	python3 scripts/test_spec_version.py
 
 # Stage 2 of "merge checks run only what changed" (spec 11.2 *Only what
 # changed*): no timer – the coordinator starts them (nightly / weekly).
