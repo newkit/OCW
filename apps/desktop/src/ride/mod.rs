@@ -767,9 +767,7 @@ fn follow_world_change(world: &mut World) {
         );
         warn!("{msg}");
         world.resource_mut::<ConsoleState>().print(msg.clone());
-        if let Some(mut v) = world.get_resource_mut::<RideView>() {
-            v.app_message = Some(msg);
-        }
+        show_app_message(world, msg);
         return;
     };
     // A route the host sent as an edge list (spec 2.7 Q2 (a)): ridden
@@ -946,9 +944,7 @@ fn leave_with(world: &mut World, why: String) -> String {
     let msg = format!("{why} Riding alone on the built-in loop.");
     warn!("{msg}");
     world.resource_mut::<ConsoleState>().print(msg.clone());
-    if let Some(mut v) = world.get_resource_mut::<RideView>() {
-        v.app_message = Some(msg.clone());
-    }
+    show_app_message(world, msg.clone());
     if let Err(e) = start_load(world, RideChoice::TestRoute("loop".into()), None) {
         warn!("cannot start the solo ride: {e}");
     }
@@ -1087,15 +1083,29 @@ fn finish_switch(world: &mut World) {
             world
                 .resource_mut::<ConsoleState>()
                 .print(format!("ride switch failed: {e}"));
-            if let Some(mut v) = world.get_resource_mut::<RideView>() {
-                v.app_message = Some(load_failed_notice(&e));
-            }
+            show_app_message(world, load_failed_notice(&e));
         }
     }
 }
 
 fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or(s)
+}
+
+/// Shows `msg` as the app's notice. Through the ride notices (shown for
+/// a while by the HUD's message system, which writes
+/// `RideView::app_message` every frame from the video and ride notices)
+/// and in the view at once – a bare `app_message` was overwritten in the
+/// next frame, so a failed switch never showed (seen with E4a's
+/// "please update", spec 4.7.5).
+fn show_app_message(world: &mut World, msg: impl Into<String>) {
+    let msg = msg.into();
+    world
+        .get_resource_or_insert_with(crate::ride_file::RideNotice::default)
+        .say(msg.clone());
+    if let Some(mut v) = world.get_resource_mut::<RideView>() {
+        v.app_message = Some(msg);
+    }
 }
 
 /// The notice of a ride that did not load: a world for a newer app says
@@ -1192,9 +1202,7 @@ pub fn restart_shared(world: &mut World) -> Result<String, String> {
         }
         Err(e) => {
             warn!("restart: {e}");
-            if let Some(mut v) = world.get_resource_mut::<RideView>() {
-                v.app_message = Some(format!("Restart: {e}"));
-            }
+            show_app_message(world, format!("Restart: {e}"));
             Err(e)
         }
     }
@@ -3317,6 +3325,14 @@ mod tests {
         );
         assert_eq!(client(w).route().name(), Route::test_loop().name());
         assert!(!w.resource::<CurrentRide>().switched);
+        // It stays on the screen: the HUD's message system (which writes
+        // `app_message` every frame) shows it from the ride notices.
+        assert_eq!(
+            app.world_mut()
+                .resource_mut::<crate::ride_file::RideNotice>()
+                .message(0.0),
+            Some("This world needs Open Cycling World 999.1 or newer – please update")
+        );
         // Without min_app the version is no reason (it fails later: the
         // made-up root has no zones).
         let e = load_failed_notice("root.json: the grid has no zones");
