@@ -1311,8 +1311,9 @@ pub fn stream_world(world: &mut World) {
             .map_or(ocw_render::package::STREAM_RADIUS, |r| r.0);
         let policy = residency_for(stream.options.residency, ring);
         let centre = focus.as_ref().map(|f| f.centre);
-        if centre.is_some() {
+        if let Some(c) = centre {
             stream.last_centre = centre;
+            *RIDER_AT.lock().expect("not poisoned") = Some(c);
         }
         let ahead_cap = world
             .get_resource::<crate::memory::AheadCap>()
@@ -1431,6 +1432,16 @@ pub fn stream_world(world: &mut World) {
         info!("{}", ocw_render::mesh_kind::entities_line(world, 16));
     }
     world.insert_resource(stream);
+}
+
+/// The rider's place as the streaming saw it last (home metres;
+/// `window.ocw.heap().rider`: the browser test finds the tile crossings
+/// with it, spec 14 Phase 10 B7).
+static RIDER_AT: std::sync::Mutex<Option<[f64; 2]>> = std::sync::Mutex::new(None);
+
+/// [`RIDER_AT`].
+pub fn rider_at() -> Option<[f64; 2]> {
+    RIDER_AT.lock().ok().and_then(|r| *r)
 }
 
 /// What the main world holds (entities, meshes, materials, images): the

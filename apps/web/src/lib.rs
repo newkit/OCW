@@ -876,6 +876,11 @@ pub fn app_with_settings(
     .insert_resource(ocw_render::package::NearTileReach(near_reach))
     // Near the phone's budget the world steps down (`memory::MemoryGuard`).
     .add_systems(Update, memory::guard_memory)
+    // … and leaves room for new world content only up to it (B7 *A tile
+    // crossing on a phone*): a crossing's tiles and plants are admitted
+    // against the projected total, before they are built.
+    .add_systems(First, memory::headroom)
+    .insert_resource(memory.plant_cap())
     // The GPU memory for the status line and the browser test (B2).
     .add_plugins(gpu_memory::GpuMemoryPlugin)
     .add_plugins(crash_step::CrashStepPlugin);
@@ -1564,6 +1569,9 @@ pub fn page_heap() -> String {
         "guard": memory::guard_json(),
         "net_by_stage": heap::net_by_stage(),
         "probes": heap::probes(),
+        "rider": world::rider_at(),
+        "tiles_meshed": ocw_render::package::tiles_meshed(),
+        "tiles_in_flight": ocw_render::package::tiles_in_flight(),
     })
     .to_string()
 }
