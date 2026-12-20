@@ -116,6 +116,11 @@ def _st(**kw):
     return out
 
 
+# The former two-machine choice (marge, leela) for the Claims mechanics; the
+# merge lane itself (one machine) is tested on its own.
+TWO = lambda st: mc.linux_candidates(st, lambda n: True)  # noqa: E731
+
+
 class FirstFreeSlotTest(unittest.TestCase):
     """The Linux machine is taken when its merge slot frees (decision 2026-12-18)."""
 
@@ -164,13 +169,9 @@ class FirstFreeSlotTest(unittest.TestCase):
         free = _st(marge=(False, []), leela=(False, []))
         calls = []
         sts = iter([busy, busy, free, free])
-        orig = mc.merge_lane
-        mc.merge_lane = lambda status, enabled=None: orig(status, lambda n: True)
-        try:
-            c = mc.Claims("me", ["marge"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30)
-            self.assertEqual(c.take("tests"), "marge")
-        finally:
-            mc.merge_lane = orig
+        c = mc.Claims("me", ["marge"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30,
+                      lane=lambda st: mc.merge_lane(st, lambda n: True))
+        self.assertEqual(c.take("tests"), "marge")  # leela was free all the time
         self.assertEqual(calls, [30, 30])
 
     def test_claims_wait_until_a_slot_frees_and_pick_the_first(self):
@@ -178,20 +179,20 @@ class FirstFreeSlotTest(unittest.TestCase):
                _st(marge=(True, []), leela=(False, []))]
         calls = []
         sts = iter(seq + [seq[-1]] * 5)
-        c = mc.Claims("me", ["marge", "leela"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30)
+        c = mc.Claims("me", ["marge", "leela"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30, lane=TWO)
         self.assertEqual(c.take("tests"), "leela")  # marge frees later: leela was first
         self.assertEqual(len(calls), 2)  # it waited twice, every 30 s
         self.assertEqual(calls, [30, 30])
 
     def test_the_second_part_group_avoids_the_first_ones_machine(self):
         st = _st(marge=(False, []), leela=(False, []))
-        c = mc.Claims("me", ["marge", "leela"], lambda: st, sleep=lambda s: None, poll=1)
+        c = mc.Claims("me", ["marge", "leela"], lambda: st, sleep=lambda s: None, poll=1, lane=TWO)
         self.assertEqual(c.take("tests"), "marge")
         self.assertEqual(c.take("lint"), "leela")
         # only the same machine left: the second group waits (never takes the claimed one)
         st2 = _st(marge=(False, []), leela=(True, []))
         c2 = mc.Claims("me", ["marge", "leela"], iter([st2, st2, _st(marge=(False, []), leela=(False, []))]).__next__,
-                       sleep=lambda s: None, poll=1)
+                       sleep=lambda s: None, poll=1, lane=TWO)
         self.assertEqual(c2.take("tests"), "marge")
         self.assertEqual(c2.take("lint"), "leela")
 
@@ -214,7 +215,7 @@ class FirstFreeSlotTest(unittest.TestCase):
         self.assertIn("my-branch", sh)
         self.assertIn("marge or leela", sh)  # says on which machines it waits
         st = _st(marge=(False, []), leela=(False, []))
-        c = mc.Claims("my-branch", ["marge", "leela"], lambda: st, waiting=w, sleep=lambda s: None, poll=1)
+        c = mc.Claims("my-branch", ["marge", "leela"], lambda: st, waiting=w, sleep=lambda s: None, poll=1, lane=TWO)
         c.expected = 2
         c.take("tests")
         self.assertTrue(spawned["marge"][0].dead)

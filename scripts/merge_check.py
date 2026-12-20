@@ -611,7 +611,8 @@ class Claims:
     merge slot frees first (a lock: the test halves choose first, then lint
     and wasm choose another one; spec 11.2 *Faster merges*, 2026-12-18)."""
 
-    def __init__(self, branch, candidates, status_fn, waiting=None, sleep=time.sleep, poll=None):
+    def __init__(self, branch, candidates, status_fn, waiting=None, sleep=time.sleep, poll=None, lane=None):
+        self.lane = lane or merge_lane  # status -> the machines a merge check may take (tests: without remote.sh)
         self.branch, self.candidates = branch, list(candidates)
         self.status_fn, self.waiting, self.sleep = status_fn, waiting, sleep
         self.poll = POLL_S if poll is None else poll
@@ -631,7 +632,7 @@ class Claims:
         while True:
             with self.lock:
                 status = self.status_fn()
-                cands = [c for c in (merge_lane(status) if status is not None else self.candidates)
+                cands = [c for c in (self.lane(status) if status is not None else self.candidates)
                          if (not only or c in only)]
                 if status is None:
                     free = [c for c in cands if c not in self.taken.values()]
