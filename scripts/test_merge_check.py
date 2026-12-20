@@ -162,6 +162,11 @@ def _st(**kw):
     return out
 
 
+# The former two-machine choice (marge, leela) for the Claims mechanics; the
+# merge lane itself (one machine) is tested on its own.
+TWO = lambda st: mc.linux_candidates(st, lambda n: True)  # noqa: E731
+
+
 class FirstFreeSlotTest(unittest.TestCase):
     """The Linux machine is taken when its merge slot frees (decision 2026-12-18)."""
 
@@ -196,25 +201,44 @@ class FirstFreeSlotTest(unittest.TestCase):
         st["marge"]["online"] = False
         self.assertEqual(mc.linux_candidates(st, lambda n: True), ["leela"])
 
+    def test_one_merge_lane_marge_first_leela_only_without_marge(self):
+        # decision 2026-12-20: every merge check uses one machine's merge slot
+        st = _st(marge=(True, []), leela=(False, []))
+        self.assertEqual(mc.merge_lane(st, lambda n: True), ["marge"])  # busy marge still the lane
+        st = _st(marge=(False, [], False), leela=(False, []))
+        self.assertEqual(mc.merge_lane(st, lambda n: True), ["leela"])
+        st = _st(marge=(False, [], False), leela=(False, [], False))
+        self.assertEqual(mc.merge_lane(st, lambda n: True), [])
+
+    def test_in_one_lane_a_second_merge_waits_for_marge_and_never_takes_leela(self):
+        busy = _st(marge=(True, []), leela=(False, []))
+        free = _st(marge=(False, []), leela=(False, []))
+        calls = []
+        sts = iter([busy, busy, free, free])
+        c = mc.Claims("me", ["marge"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30,
+                      lane=lambda st: mc.merge_lane(st, lambda n: True))
+        self.assertEqual(c.take("tests"), "marge")  # leela was free all the time
+        self.assertEqual(calls, [30, 30])
+
     def test_claims_wait_until_a_slot_frees_and_pick_the_first(self):
         seq = [_st(marge=(True, []), leela=(True, [])), _st(marge=(True, []), leela=(True, [])),
                _st(marge=(True, []), leela=(False, []))]
         calls = []
         sts = iter(seq + [seq[-1]] * 5)
-        c = mc.Claims("me", ["marge", "leela"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30)
+        c = mc.Claims("me", ["marge", "leela"], lambda: next(sts), sleep=lambda s: calls.append(s), poll=30, lane=TWO)
         self.assertEqual(c.take("tests"), "leela")  # marge frees later: leela was first
         self.assertEqual(len(calls), 2)  # it waited twice, every 30 s
         self.assertEqual(calls, [30, 30])
 
     def test_the_second_part_group_avoids_the_first_ones_machine(self):
         st = _st(marge=(False, []), leela=(False, []))
-        c = mc.Claims("me", ["marge", "leela"], lambda: st, sleep=lambda s: None, poll=1)
+        c = mc.Claims("me", ["marge", "leela"], lambda: st, sleep=lambda s: None, poll=1, lane=TWO)
         self.assertEqual(c.take("tests"), "marge")
         self.assertEqual(c.take("lint"), "leela")
         # only the same machine left: the second group waits (never takes the claimed one)
         st2 = _st(marge=(False, []), leela=(True, []))
         c2 = mc.Claims("me", ["marge", "leela"], iter([st2, st2, _st(marge=(False, []), leela=(False, []))]).__next__,
-                       sleep=lambda s: None, poll=1)
+                       sleep=lambda s: None, poll=1, lane=TWO)
         self.assertEqual(c2.take("tests"), "marge")
         self.assertEqual(c2.take("lint"), "leela")
 
@@ -237,7 +261,7 @@ class FirstFreeSlotTest(unittest.TestCase):
         self.assertIn("my-branch", sh)
         self.assertIn("marge or leela", sh)  # says on which machines it waits
         st = _st(marge=(False, []), leela=(False, []))
-        c = mc.Claims("my-branch", ["marge", "leela"], lambda: st, waiting=w, sleep=lambda s: None, poll=1)
+        c = mc.Claims("my-branch", ["marge", "leela"], lambda: st, waiting=w, sleep=lambda s: None, poll=1, lane=TWO)
         c.expected = 2
         c.take("tests")
         self.assertTrue(spawned["marge"][0].dead)
@@ -272,6 +296,15 @@ class ScriptTest(unittest.TestCase):
         self.assertEqual([(x["step"], x["exit"]) for x in mc.parse_steps(r.stdout)], [("p/one", 3), ("p/two", 0)])
         r = subprocess.run(["bash", "-c", mc.script([("a/b", "true")], sweep=True)], capture_output=True, cwd=ROOT_DIR)
         self.assertEqual(r.returncode, 0)
+
+
+class LabelTest(unittest.TestCase):
+    def test_task_label_and_waiting_marker(self):
+        self.assertEqual(mc.task_label(["tests-a", "tests-b"], "merge check merge/x"), "merge check merge/x: tests-a + tests-b")
+        mc.LABEL["prefix"] = "nightly check"
+        self.assertEqual(mc.task_label(["lint", "wasm"]), "nightly check: lint + wasm")
+        sh = mc.WAIT_MARKER_SH.replace("BRANCH", "merge/x").replace("CANDS", "marge or leela")
+        self.assertIn('"label":"merge check merge/x: waiting for the merge lane"', sh)
 
 
 class RecordTest(unittest.TestCase):

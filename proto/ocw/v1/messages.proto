@@ -43,8 +43,19 @@ message ClientMessage {
     // *Restart on a server*). Only to servers whose Welcome says
     // ride_restart; older servers drop the unknown message.
     RideRestart restart = 25;
+    // "Still here" when nothing else went out for a while (spec 6.2
+    // *Silent riders*): the server drops a rider whose connection sent no
+    // message for its silence timeout, whatever the transport's
+    // keep-alives do. Older servers drop the unknown message.
+    Heartbeat heartbeat = 26;
   }
 }
+
+// The client's "still here" (spec 6.2 *Silent riders*): sent on the stream
+// when the client sent nothing else for a few seconds (the desktop's
+// network thread every 5 s; the browser page from a timer that runs in a
+// background tab too). It carries nothing and gets no answer. Reliable.
+message Heartbeat {}
 
 // The rider's Restart (key R, Ride -> Restart; spec 6.1 *Restart on a
 // server*): the server puts the rider back at the session's start place,

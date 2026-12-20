@@ -50,6 +50,7 @@ import smoothness
 import checks
 import world_quality
 import janitor
+import merge_queue_runner
 import priority_apply
 import spec_questions
 
@@ -59,7 +60,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.24.0"
+VERSION = "1.27.0"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -764,7 +765,8 @@ def parse_marker(text):
     kind = m.get("kind") if m.get("kind") in ("merge", "long", "normal") else None
     hold = "merge" if m.get("hold") == "merge" else None
     return {"pid": m["pid"], "start": int(m["start"]), "since": since, "state": state, "slot": slot, "slots": slots,
-            "dir": s("checkout"), "branch": s("branch"), "command": s("command"), "kind": kind, "hold": hold}
+            "dir": s("checkout"), "branch": s("branch"), "command": s("command"), "kind": kind, "hold": hold,
+            "task_label": (" ".join(s("label").split())[:160] or None) if s("label") else None}
 
 
 def parse_marker_lines(lines: list) -> list:
@@ -837,7 +839,7 @@ def merge_tasks(markers: list, groups: list) -> list:
     for m in markers:
         t = {"checkout": m["label"], "command": m["command"], "state": m["state"], "slot": m["slot"],
              "elapsed": m["elapsed"], "started": m["start"], "rss": None, "cpu": None, "kinds": [],
-             "source": "marker", "kind": m.get("kind"), "hold": m.get("hold")}
+             "source": "marker", "kind": m.get("kind"), "hold": m.get("hold"), "label": m.get("task_label")}
         if m["state"] == "running":
             g = by_label.get(m["label"]) if m["label"] not in used else None
             if g is not None:
@@ -868,7 +870,8 @@ def queue_from_markers(markers: list, total: int = DEFAULT_SLOTS, held=None, ext
             holders[sl] = lab
     total = max([total] + [m["slots"] for m in markers if m.get("slots") is not None] + list(holders))
     queued = [dict({"checkout": m["label"], "command": m.get("command"), "since": m["start"],
-                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold") if m.get(k)})
+                    "elapsed": m.get("elapsed")}, **{k: m[k] for k in ("kind", "hold") if m.get(k)},
+                    **({"label": m["task_label"]} if m.get("task_label") else {}))
               for m in markers if m["state"] == "waiting"]
     for w in extra_waiting:
         w = w if isinstance(w, dict) else {"label": w}
@@ -1554,6 +1557,11 @@ class Dashboard:
         # The merge check's full runs and the skip-bug alarm (11.2 *Only what changed*).
         if getattr(self, "checks", None) is not None:
             status["checks"] = self.checks.status()
+        # The merge queue: waiting branches, the batch, landings, rejections (11.2 *Batched merges*).
+        if getattr(self, "merge_queue", None) is not None:
+            mq = self.merge_queue.status()
+            if mq is not None:
+                status["merge_queue"] = mq
         # The worlds' findings and quality levels (spec 4.8.10 W1).
         wqs = world_quality_status(self)
         if wqs is not None:
@@ -1576,6 +1584,14 @@ class Dashboard:
         """The build machines' states (the janitor's input): never a deploy server."""
         with self.lock:
             return [dict(self.state[m.name]) for m in self.machines if not m.deploy]
+
+
+def queue_machines(dash) -> dict:
+    """The build machines' states with their enabled flags (the merge queue
+    runner's view: online, enabled, queue.merge_slot), by name."""
+    states = dash.states()
+    apply_settings(states, [m for m in dash.machines if not m.deploy], getattr(dash, "build_machines", None))
+    return {st["name"]: st for st in states}
 
 
 def add_coordinator(status: dict, coord, mask=None) -> dict:
@@ -1868,6 +1884,7 @@ def format_text(status: dict) -> str:
     lines += fix_tests.text(status.get("fix_tests"))
     lines += smoothness.text(status.get("smoothness"))
     lines += checks.text(status.get("checks"))
+    lines += merge_queue_runner.text(status.get("merge_queue"))
     lines += world_quality.text(status.get("world_quality"))
     lines += janitor_text(status.get("janitor") or {})
     if "art" in status:
@@ -1910,9 +1927,9 @@ def janitor_line(r: dict, now=None) -> str:
 
 
 def janitor_text(j: dict) -> list:
-    out = ["Janitor: %s (cleanup rules every %g h per enabled machine and at once > %.0f %%, idle checkouts > %.0f %%, "
-           "alert > %.0f %%)" % (j.get("mode", "off"), j.get("routine_h", janitor.ROUTINE_H), janitor.LEVEL_MERGED,
-                                 janitor.LEVEL_LRU, janitor.LEVEL_ALERT)]
+    out = ["Janitor: %s (cleanup rules every %g h per enabled machine and at once > %.0f %%, finished checkouts' target/ idle >= %g h, least recently used ones > %.0f %% until "
+           "< %.0f %%, alert > %.0f %%)" % (j.get("mode", "off"), j.get("routine_h", janitor.ROUTINE_H), janitor.LEVEL_MERGED,
+                                 j.get("target_idle_h", 1.0), janitor.LEVEL_LRU, janitor.LEVEL_LRU_STOP, janitor.LEVEL_ALERT)]
     if j.get("test_output_bytes") is not None:
         out.append("  test-output on this machine: %s (kept: the art project)" % fmt_bytes(j["test_output_bytes"]))
     for e in (j.get("recent") or [])[-5:]:
@@ -2706,6 +2723,8 @@ def _act(kind, text, detail, check=False, prep=False, region=None) -> dict:
 def _classify_cargo(words, env, regions) -> dict | None:
     info = _cargo(words)
     sub = info["sub"] or ""
+    if sub == "nextest" and info["filters"] and info["filters"][0] in ("run", "list"):
+        info = dict(info, filters=info["filters"][1:])   # `cargo nextest run`: the word is its subcommand
     crates = info["crates"]
     scope = "workspace" if info["workspace"] or not crates else ", ".join(crates)
     voice = " with voice" if _voice(info, env) else ""
@@ -2854,6 +2873,14 @@ def _classify_script(name, words, env, regions, cmd) -> list:
     """Repository scripts (scripts/*.sh, the run-ocw skill, OCW-ART's diary.py)."""
     args = words[1:]
     base = re.sub(r"\.(sh?|py?)$", "", name)
+    if base == "sweep_target":   # the warm checkouts' target/ sweep around a merge check's steps
+        return [_act("sweep", "Sweeping target/", name + " " + " ".join(args), prep=True)]
+    if base == "step" and args and args[0].endswith(".conf"):
+        conf = Path(args[0]).stem
+        name_ = env.get("OCW_TP_NAME") or conf
+        stage = " ".join(args[1:3]) if len(args) > 1 and args[1] == "piece" else (args[1] if len(args) > 1 else "")
+        return [_act("world", "Building the %s world, step %s" % (name_, stage) if stage else
+                     "Building the %s world" % name_, name + " " + " ".join(args), region=[region_name(conf) or conf])]
     if base.startswith("build-") and base not in ("build-appimage", "build-macos-app", "build-id", "build-profile"):
         r = region_name(base[6:]) or base[6:].replace("-", " ").title()
         return [_act("world", "Building the %s world package" % r, name + " " + " ".join(args), region=[r])]
@@ -3129,7 +3156,12 @@ def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1].rstrip() + "…"
 
 
-def describe_job(command, machine: str = "", os_name: str = "", agent=None, commit=None) -> dict:
+def check_parts(cmd: str) -> list:
+    """Parts of a merge-check script (`@@step PART/NAME` markers), in order."""
+    return list(dict.fromkeys(re.findall(r"@@step ([\w-]+)/", cmd or "")))
+
+
+def describe_job(command, machine: str = "", os_name: str = "", agent=None, commit=None, label=None) -> dict:
     """{"description": short sentence, "description_detail": tooltip} for a
     job. agent: the agent's task description (its checkout); commit: the
     subject of the commit or merge being checked (coordinator's checkout,
@@ -3137,6 +3169,19 @@ def describe_job(command, machine: str = "", os_name: str = "", agent=None, comm
     cmd = command or ""
     acts = classify_command(cmd) if cmd else []
     what, _ = describe_activities(acts, cmd)
+    parts = check_parts(cmd)
+    if label:
+        # The job's own label (OCW_REMOTE_LABEL, task marker): what it is.
+        where = machine_name(machine, os_name)
+        detail = ["Label: " + label] + ["• " + a["detail"] for a in acts]
+        if where:
+            detail.append("Machine: %s (%s)" % (machine, OS_NAMES.get((os_name or "").lower(), os_name or "?")))
+        if cmd:
+            detail.append("Command: " + cmd)
+        return {"description": _clip(label + ((" on " + where) if where else ""), DESC_MAX),
+                "description_detail": "\n".join(detail)}
+    if parts:
+        what = "Check, parts " + " + ".join(parts) + (" (" + what + ")" if what else "")
     code_job = any(a["check"] or a["kind"] in ("deploy", "app") for a in acts if not a["prep"])
     purpose = agent or (commit if code_job else None)
     where = machine_name(machine, os_name)
@@ -3216,8 +3261,8 @@ def annotate_jobs(status: dict, index=None, commits=None, mask=None, show_prompt
             if commits is not None and not _CHECKOUT_AGENT.search(checkout) and checkout == "main":
                 commit = commits.at(started)
             # A process group without a command (no marker) has nothing to describe.
-            info = describe_job(t.get("command"), m.get("name", ""), m.get("os", ""), agent, commit) \
-                if t.get("command") else {}
+            info = describe_job(t.get("command"), m.get("name", ""), m.get("os", ""), agent, commit,
+                                t.get("label")) if t.get("command") or t.get("label") else {}
             if show_prompts and index is not None:
                 info.update(index.for_job(checkout, started))
             for k, v in info.items():
@@ -3368,6 +3413,10 @@ def main(argv=None) -> int:
                     help="no coordinator (deb) card and no Claude tasks (this machine's memory, disks, agents)")
     ap.add_argument("--no-battery", action="store_true",
                     help="don't poll the machines' batteries (laptops) and a Meta Quest on Link")
+    ap.add_argument("--merge-queue", choices=merge_queue_runner.MODES, default=merge_queue_runner.default_mode(),
+                    help="the merge queue's runner (spec 11.2 *Batched merges*): on (default) starts a batch when "
+                         "the merge lane's slot is free and a branch waits, dry-run only shows what it would do, off; "
+                         "the default comes from the environment's OCW_MERGE_QUEUE (the kill switch)")
     ap.add_argument("--spec", type=Path, default=None,
                     help="spec with the open questions (default: SPECIFICATION.md of the main checkout)")
     a = ap.parse_args(argv)
@@ -3406,6 +3455,8 @@ def main(argv=None) -> int:
     dash.checks = checks.Checks(main_repo)
     # The worlds' findings and quality levels (spec 4.8.10 W1).
     dash.world_quality = world_quality.WorldQuality(main_repo)
+    # The merge queue (11.2 *Batched merges*): the dashboard starts the batches.
+    dash.merge_queue = merge_queue_runner.MergeQueueRunner(main_repo, a.merge_queue, lambda: queue_machines(dash))
     if a.janitor_plan:
         print(janitor_plan_text(dash.janitor, builders))
         return 0
@@ -3430,6 +3481,10 @@ def main(argv=None) -> int:
         status["smoothness"] = dash.smoothness.status()
         dash.checks.refresh()
         status["checks"] = dash.checks.status()
+        dash.merge_queue.mode = "dry-run" if dash.merge_queue.mode == "on" else dash.merge_queue.mode  # --once never starts a batch
+        dash.merge_queue.machines_fn = lambda: {st["name"]: st for st in states}
+        dash.merge_queue.safe_tick()
+        status["merge_queue"] = dash.merge_queue.status()
         status["world_quality"] = world_quality_status(dash)
         if dash.coordinator is not None:
             dash.coordinator.tick(block=True)
@@ -3462,6 +3517,7 @@ def main(argv=None) -> int:
     threading.Thread(target=dash.fix_tests.loop, args=(dash.stop,), daemon=True, name="fix-tests").start()
     threading.Thread(target=dash.smoothness.loop, args=(dash.stop,), daemon=True, name="smoothness").start()
     threading.Thread(target=dash.checks.loop, args=(dash.stop,), daemon=True, name="checks").start()
+    threading.Thread(target=dash.merge_queue.loop, args=(dash.stop,), daemon=True, name="merge-queue").start()
     # Also with --janitor off: the thread then only measures test-output/.
     threading.Thread(target=janitor_loop, args=(dash, dash.janitor, repo / "test-output"), daemon=True,
                      name="janitor").start()

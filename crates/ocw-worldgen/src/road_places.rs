@@ -993,7 +993,7 @@ mod solve;
 mod stretch;
 
 pub use outline::{Mouth, OutlineChecks, PlaceOutline, Ring, SideDress, Tag, outline, outline_all};
-pub use solve::{SolveStats, solve, solve_all, solve_summary};
+pub use solve::{SolveStats, solve, solve_all, solve_all_by_blocks, solve_summary};
 
 /// Every edge's dress from the package's strips (the first strip of each
 /// edge; the class default where it has none).
@@ -1071,9 +1071,25 @@ pub fn places_of_graph(
     index: std::sync::Arc<ocw_world::junction::section::JunctionIndex>,
     dress: &[SideDress],
 ) -> (Vec<ocw_world::junction::place::StoredPlace>, Vec<String>) {
+    places_of_graph_in_blocks(g, index, dress, Some(ocw_world::junction::PASS_BLOCK_M))
+}
+
+/// [`places_of_graph`] block by block (`block_m` metres a side): the
+/// junction set forgets its patches after each block (spec 4.7 *The roads
+/// pass keeps no junction meshes*); `None` keeps every patch (the way
+/// before; the same places).
+pub fn places_of_graph_in_blocks(
+    g: &RoadGraph,
+    index: std::sync::Arc<ocw_world::junction::section::JunctionIndex>,
+    dress: &[SideDress],
+    block_m: Option<f64>,
+) -> (Vec<ocw_world::junction::place::StoredPlace>, Vec<String>) {
     let t = std::time::Instant::now();
-    let js = ocw_world::junction::JunctionSet::with_index(g, Some(index));
-    let plan = ocw_world::junction::plan::SurfacePlan::of(g, &js);
+    let mut js = ocw_world::junction::JunctionSet::with_index(g, Some(index));
+    let plan = match block_m {
+        Some(b) => ocw_world::junction::plan::SurfacePlan::of_by_blocks(g, &mut js, b),
+        None => ocw_world::junction::plan::SurfacePlan::of(g, &js),
+    };
     let t_plan = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
     let p = group(g, &plan.surfaces, |_| 0);
@@ -1082,7 +1098,10 @@ pub fn places_of_graph(
     let outlines = outline_all(g, &plan.surfaces, &p.places, &|e| dress[e]);
     let t_outline = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
-    let solved = solve_all(g, &js, &plan.surfaces, &p.places, &outlines);
+    let solved = match block_m {
+        Some(b) => solve_all_by_blocks(g, &mut js, &plan.surfaces, &p.places, &outlines, b),
+        None => solve_all(g, &js, &plan.surfaces, &p.places, &outlines),
+    };
     let t_solve = t.elapsed().as_secs_f64();
     let mut lines = vec![format!(
         "places (4.8.10 W2c (2b-3)): {} places; plan {t_plan:.1} s, grouping {t_group:.1} s, outlines {t_outline:.1} s",

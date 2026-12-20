@@ -233,6 +233,9 @@ pub struct RowMark {
     /// A dot after the label: its icon (the status shapes of the UI font,
     /// never colour alone) and colour (sRGB 0–1).
     pub dot: Option<(String, [f32; 3])>,
+    /// A text field typed into in place: the cursor letter's place in the
+    /// label (characters), drawn highlighted (spec 3.2.1 *Text fields*).
+    pub cursor: Option<usize>,
 }
 
 /// A page drawn as a grid (spec §14 Phase 9, S5: the weather presets).
@@ -1037,6 +1040,10 @@ const CHART_BAR: Color = Color::srgb(0.45, 0.68, 0.95);
 
 #[derive(Component)]
 struct MenuRoot;
+/// The highlighted cursor letter of a text field typed into in place
+/// (tests).
+#[derive(Component)]
+pub struct MenuCursorLetter;
 #[derive(Component)]
 struct MenuTitle;
 #[derive(Component)]
@@ -1186,6 +1193,20 @@ pub fn split_value(label: &str) -> Option<(&str, &str)> {
     Some((&label[..at + 3], value))
 }
 
+/// A label cut around its cursor letter at character `at`: before, the
+/// letter, after – spaces as no-break spaces, so the parts keep them at
+/// their ends (`None`: no character there).
+pub fn cursor_parts(label: &str, at: usize) -> Option<(String, String, String)> {
+    let nb = |s: String| s.replace(' ', "\u{a0}");
+    let chars: Vec<char> = label.chars().collect();
+    let letter = *chars.get(at)?;
+    Some((
+        nb(chars[..at].iter().collect()),
+        nb(letter.to_string()),
+        nb(chars[at + 1..].iter().collect()),
+    ))
+}
+
 fn hover_and_click(row: &mut EntityCommands, i: usize) {
     row.observe(
         move |_: On<PointerOver>, mut pointer: ResMut<MenuPointer>| {
@@ -1285,9 +1306,24 @@ fn spawn_rows(
                         r.spawn((Text::new(format!(" {value} ")), font(ITEM_VH), color));
                         spawn_arrow(r, i, 1);
                     }
-                    None => {
-                        r.spawn((Text::new(label.clone()), font(ITEM_VH), color));
-                    }
+                    None => match mark.cursor.and_then(|at| cursor_parts(label, at)) {
+                        // A text field typed into in place: the cursor
+                        // letter on the focus colour.
+                        Some((before, letter, after)) => {
+                            r.spawn((Text::new(before), font(ITEM_VH), color));
+                            r.spawn((
+                                Text::new(letter),
+                                font(ITEM_VH),
+                                TextColor(PANEL.with_alpha(1.0)),
+                                BackgroundColor(FOCUS),
+                                MenuCursorLetter,
+                            ));
+                            r.spawn((Text::new(after), font(ITEM_VH), color));
+                        }
+                        None => {
+                            r.spawn((Text::new(label.clone()), font(ITEM_VH), color));
+                        }
+                    },
                 }
                 if let Some((icon, rgb)) = &mark.dot {
                     r.spawn((
@@ -2773,11 +2809,13 @@ mod tests {
                     unicorn: true,
                     dot: None,
                     echo: false,
+                    cursor: None,
                 },
                 RowMark {
                     unicorn: false,
                     dot: Some(("■".into(), [0.92, 0.22, 0.2])),
                     echo: false,
+                    cursor: Some(2),
                 },
             ],
             ..Default::default()
@@ -2797,6 +2835,34 @@ mod tests {
             .collect();
         assert_eq!(dots, [("  ■".to_string(), Color::srgb(0.92, 0.22, 0.2))]);
         assert!(crate::font::covers("■▲"));
+        // A text field's cursor letter is its own highlighted part.
+        let letters: Vec<String> = w
+            .query_filtered::<&Text, With<MenuCursorLetter>>()
+            .iter(w)
+            .map(|t| t.0.clone())
+            .collect();
+        assert_eq!(letters, ["t"]);
+    }
+
+    /// A label cut around its cursor letter keeps its spaces (no-break);
+    /// past the end there is nothing to cut.
+    #[test]
+    fn a_label_is_cut_around_its_cursor_letter() {
+        let nb = '\u{a0}';
+        assert_eq!(
+            cursor_parts("Search places:  Bad _", 20),
+            Some((
+                format!("Search{nb}places:{nb}{nb}Bad{nb}"),
+                "_".into(),
+                String::new()
+            ))
+        );
+        assert_eq!(
+            cursor_parts("ab c", 2),
+            Some(("ab".into(), nb.to_string(), "c".into()))
+        );
+        assert_eq!(cursor_parts("ab", 2), None);
+        assert!(crate::font::covers(&nb.to_string()));
     }
 
     /// The drawing systems run headless (regression guard: their `Node`

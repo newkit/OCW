@@ -59,6 +59,7 @@ pub mod mesh;
 pub mod model;
 pub mod mouth;
 pub mod neck;
+pub mod oak_floor;
 pub mod parts;
 pub mod pose;
 pub mod posters;
@@ -96,7 +97,7 @@ pub mod shipped {
 
     use ocw_core::ProfileId;
 
-    use crate::model::Model;
+    use crate::model::{Model, Primitive};
     use crate::pose::{BikeRig, BikeSizing, RiderRig};
 
     /// The manifest (licence entries) of the shipped models.
@@ -187,8 +188,10 @@ pub mod shipped {
         if f.is_plain() {
             return rider_model();
         }
-        // Each figure built when first drawn, not all at once (a whole
-        // rider model each; the phones' memory, spec 14 Phase 10, 10G).
+        // Each figure built when first asked for, not all at once (a
+        // whole rider model each: the own rider in the workshop and the
+        // tests; the others' avatars and the photographers take only the
+        // figure's nodes, [`rider_primitives`]).
         let all = M.get_or_init(|| {
             Figure::all()
                 .filter(|f| !f.is_plain())
@@ -198,8 +201,48 @@ pub mod shipped {
         all.iter()
             .find(|(g, _)| *g == f)
             .map_or_else(rider_model, |(_, m)| {
-                m.get_or_init(|| crate::figure::shaped(rider_model(), f))
+                m.get_or_init(|| {
+                    let mut out = rider_model().clone();
+                    for (i, prims) in figure_nodes(f) {
+                        out.nodes[*i].primitives = prims.clone();
+                    }
+                    out
+                })
             })
+    }
+
+    /// The nodes figure `f` changes on [`rider_model`] (the torso's and
+    /// pelvis's meshes, [`crate::figure::shaped_nodes`]), built once per
+    /// figure; empty for body A in the standard cut. A figure costs these
+    /// meshes on the heap, not a whole rider model (3.8 MB; spec 14
+    /// Phase 10, 10G *Other riders' memory*).
+    pub fn figure_nodes(f: crate::figure::Figure) -> &'static [(usize, Vec<Primitive>)] {
+        use crate::figure::Figure;
+        type Nodes = Vec<(usize, Vec<Primitive>)>;
+        static M: OnceLock<Vec<(Figure, OnceLock<Nodes>)>> = OnceLock::new();
+        if f.is_plain() {
+            return &[];
+        }
+        let all = M.get_or_init(|| {
+            Figure::all()
+                .filter(|f| !f.is_plain())
+                .map(|f| (f, OnceLock::new()))
+                .collect()
+        });
+        all.iter().find(|(g, _)| *g == f).map_or(&[][..], |(_, m)| {
+            m.get_or_init(|| crate::figure::shaped_nodes(rider_model(), f))
+        })
+    }
+
+    /// Node `i`'s primitives of figure `f`'s rider: the figure's where it
+    /// changes the node ([`figure_nodes`]), else [`rider_model`]'s – the
+    /// same meshes as [`rider_model_for`]`(f).nodes[i]`, without the
+    /// figure's whole model.
+    pub fn rider_primitives(f: crate::figure::Figure, i: usize) -> &'static [Primitive] {
+        figure_nodes(f)
+            .iter()
+            .find(|(n, _)| *n == i)
+            .map_or_else(|| &rider_model().nodes[i].primitives[..], |(_, p)| &p[..])
     }
 
     /// The rider model drawn for `look` ([`rider_model_for`] of its

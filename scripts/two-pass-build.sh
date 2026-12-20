@@ -167,7 +167,7 @@ data_of() {
 TP_PIECES='' TP_PARTIAL=
 run_step() {
   local m=$1 log=$2; shift 2
-  scripts/remote.sh "$m" run "OCW_TP_NAME=$NAME ${OCW_TP_VERSION:+OCW_TP_VERSION=$OCW_TP_VERSION }${OCW_TP_SAMPLES:+OCW_TP_SAMPLES=$OCW_TP_SAMPLES }${OCW_ROAD_CLEARANCE_M:+OCW_ROAD_CLEARANCE_M=$OCW_ROAD_CLEARANCE_M }${TP_PIECES:+OCW_TP_PIECES='$TP_PIECES' }${TP_PARTIAL:+OCW_TP_PARTIAL=1 }OCW_TP_DATA=\$HOME/$(data_of "$m") scripts/two-pass/step.sh $CONF_REL $*" \
+  OCW_REMOTE_LABEL="world build $NAME: $*" scripts/remote.sh "$m" run "OCW_TP_NAME=$NAME ${OCW_TP_VERSION:+OCW_TP_VERSION=$OCW_TP_VERSION }${OCW_TP_SAMPLES:+OCW_TP_SAMPLES=$OCW_TP_SAMPLES }${OCW_ROAD_CLEARANCE_M:+OCW_ROAD_CLEARANCE_M=$OCW_ROAD_CLEARANCE_M }${TP_PIECES:+OCW_TP_PIECES='$TP_PIECES' }${TP_PARTIAL:+OCW_TP_PARTIAL=1 }OCW_TP_DATA=\$HOME/$(data_of "$m") scripts/two-pass/step.sh $CONF_REL $*" \
     </dev/null >"$log" 2>&1
 }
 # xfer FROM TO DIR FILE... : FILEs (relative to ~/DIR) from FROM to the same

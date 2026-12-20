@@ -107,7 +107,9 @@ TESTS_B = [
 # The script tests of `make test-unit` run in every check (they are in no
 # crate, so no fingerprint skips them).
 EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py"),
-           ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py")]
+           ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
+           ("spec-version", "python3 scripts/test_spec_version.py"),
+           ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
 
 # A tree that differs from a checked one only here needs only the spec lint:
@@ -129,7 +131,11 @@ def platform(machine: str) -> str:
     return PLATFORMS.get(machine, "linux")
 DASHBOARD = os.environ.get("OCW_DASHBOARD_URL", "http://127.0.0.1:8765")
 
-SPEC_LINT = "python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
+SPEC_LINT = ("python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
+             " && python3 scripts/spec_version.py lint SPECIFICATION.md")
+# The landed tree of a merge and main (the nightly run): no `| next |` row left
+# (spec 11.2 *The merge queue*, stage 1).
+SPEC_LINT_STRICT = SPEC_LINT + " --strict"
 VOICE_CARGO = "cargo clippy --workspace --all-targets --features ocw-desktop/voice -- -D warnings"
 # scripts/find-clang.sh finds clang / clang++ >= 21 (or Apple clang) and checks it compiles <algorithm>;
 # without one it exits 1 with what to install.
@@ -233,6 +239,13 @@ def parts(members: dict) -> dict:
 
 
 SWEEP = "scripts/sweep_target.py"
+# What the dashboard shows for this check's jobs (OCW_REMOTE_LABEL): "merge check BRANCH" etc., set by main().
+LABEL = {"prefix": "check"}
+
+
+def task_label(parts: list, prefix=None) -> str:
+    """"merge check BRANCH: tests-a + tests-b" – the label of one machine's run."""
+    return "%s: %s" % (prefix or LABEL["prefix"], " + ".join(parts))
 
 
 def script(steps: list, sweep: bool = False) -> str:
@@ -546,6 +559,15 @@ def linux_candidates(status, enabled=remote_enabled) -> list:
     return out
 
 
+def merge_lane(status, enabled=remote_enabled) -> list:
+    """The one machine whose merge slot every merge check uses (decision
+    2026-12-20, "yes" to one merge at a time; spec 11.2 *One merge lane*):
+    marge, or leela while marge is disabled or offline. One lane means one
+    merge checks at a time: parallel merge checks made each other merge main
+    again and check again (31 checks for 5 landings on 2026-12-20)."""
+    return linux_candidates(status, enabled)[:1]
+
+
 def merge_slot_free(status, candidates, me: str, exclude=()) -> list:
     """The candidates whose merge slot this merge check (branch `me`) may
     take now, best first: not busy, not claimed (exclude), and fair to older
@@ -573,7 +595,7 @@ WAIT_MARKER_SH = (
     "d=/tmp/ocw-tasks; mkdir -p $d; t=$(date +%s); f=$d/$$-$t.json; trap 'rm -f $f $f.tmp' EXIT HUP TERM INT; "
     "printf '{\"v\":1,\"pid\":%s,\"state\":\"waiting\",\"slot\":null,\"start\":%s,\"since\":%s,\"hold\":\"\","
     "\"slots\":0,\"checkout\":\"merge-check-wait\",\"branch\":\"BRANCH\",\"command\":\"merge-check: waits for the first free "
-    "merge slot of CANDS\",\"kind\":\"merge\",\"q\":\"merge\",\"os\":\"linux\"}\n' $$ $t $t >$f; "
+    "merge slot of CANDS\",\"label\":\"merge check BRANCH: waiting for the merge lane\",\"kind\":\"merge\",\"q\":\"merge\",\"os\":\"linux\"}\n' $$ $t $t >$f; "
     "cat >/dev/null")  # ends (and the trap removes the marker) when the local ssh closes its stdin
 
 
@@ -615,7 +637,8 @@ class Claims:
     merge slot frees first (a lock: the test halves choose first, then lint
     and wasm choose another one; spec 11.2 *Faster merges*, 2026-12-18)."""
 
-    def __init__(self, branch, candidates, status_fn, waiting=None, sleep=time.sleep, poll=None):
+    def __init__(self, branch, candidates, status_fn, waiting=None, sleep=time.sleep, poll=None, lane=None):
+        self.lane = lane or merge_lane  # status -> the machines a merge check may take (tests: without remote.sh)
         self.branch, self.candidates = branch, list(candidates)
         self.status_fn, self.waiting, self.sleep = status_fn, waiting, sleep
         self.poll = POLL_S if poll is None else poll
@@ -635,7 +658,7 @@ class Claims:
         while True:
             with self.lock:
                 status = self.status_fn()
-                cands = [c for c in (linux_candidates(status) if status is not None else self.candidates)
+                cands = [c for c in (self.lane(status) if status is not None else self.candidates)
                          if (not only or c in only)]
                 if status is None:
                     free = [c for c in cands if c not in self.taken.values()]
@@ -660,6 +683,7 @@ def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir:
     steps = [("%s/%s" % (p, n), c) for p in names for n, c in all_parts[p]]
     env = dict(os.environ)
     env.pop("OCW_REMOTE_DIR", None)
+    env["OCW_REMOTE_LABEL"] = task_label(names)
     if checkout:
         env["OCW_REMOTE_CHECKOUT"] = checkout
     if merge:
@@ -690,7 +714,7 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
     group that lands on marge (so the second group
     waits for marge when the first one took leela). pl is the provisional
     plan (machine -> parts, Linux names are placeholders)."""
-    cands = linux_candidates(status)
+    cands = merge_lane(status)
     waiting = Waiting(branch, cands) if cands else None
     branch = waiting.branch if waiting else branch
     claims = claims or Claims(branch, cands, dashboard_status, waiting)
@@ -883,12 +907,49 @@ def main(argv=None) -> int:
     ap.add_argument("--machines", help="use these machines (comma-separated) instead of asking the dashboard")
     ap.add_argument("--nightly", action="store_true",
                     help="the nightly full run (implies --force): one Linux machine + the Mac, warm REPO-nightly checkouts")
+    ap.add_argument("--landed", action="store_true", help=argparse.SUPPRESS)  # the check after land_spec()
     a = ap.parse_args(argv)
     if a.nightly:
         a.force = True
         if a.merge:
             ap.error("--nightly and --merge do not go together")
+    rc = check(a)
+    if rc == 0 and a.merge and not (a.only or a.plan or a.landed):
+        checked = tree_hash()  # the tree just checked (with uncommitted files, if any)
+        given = land_spec()
+        if given:
+            # the landing commit changes only SPECIFICATION.md: by the skip rule spec lint only, strict
+            print("merge-check: version numbers given at landing (%s), committed; the landed tree:" % ", ".join(given),
+                  flush=True)
+            again = ["--merge", "--landed", "--base", checked] + (["--machines", a.machines] if a.machines else [])
+            return main(again)
+    return rc
 
+
+def land_spec(root: Path = ROOT) -> list:
+    """Spec numbers given at landing (spec 11.2 *The merge queue*): the
+    `| next |` rows of SPECIFICATION.md get their numbers and are committed
+    (only that file). The numbers given, or [] when there was nothing to do."""
+    sys.path.insert(0, str(root / "scripts"))
+    import spec_version
+    spec = root / "SPECIFICATION.md"
+    text = spec.read_text(encoding="utf-8")
+    out, given = spec_version.renumber(text)
+    if not given:
+        return []
+    spec.write_text(out, encoding="utf-8")
+    git("commit", "-q", "-m", "Spec: version numbers at landing (%s)" % ", ".join(given), "--", "SPECIFICATION.md",
+        cwd=root)
+    return given
+
+
+def with_spec_lint(all_parts: dict, strict: bool) -> dict:
+    if not strict:
+        return all_parts
+    return {p: [(n, SPEC_LINT_STRICT if c == SPEC_LINT else c) for n, c in steps] for p, steps in all_parts.items()}
+
+
+def check(a) -> int:
     members = workspace_members()
     _, _, new = halves(members)
     if new:
@@ -915,6 +976,11 @@ def main(argv=None) -> int:
         linux = [n for n in names if n != MAC]
     else:
         mac, linux = available(status, heavy=heavy_machines() if a.nightly else ())
+        if a.merge and not a.nightly and status is not None:
+            # one merge lane: the test halves, the voice clippy and (when the Mac
+            # is not free) lint and wasm all go to the lane's machine
+            lane = merge_lane(status)
+            linux = [n for n in linux if n in lane] or linux[:1]
     all_parts = parts(members)
     if kind == "spec-lint":
         machine = MAC if mac else (linux[0] if linux else None)
@@ -944,6 +1010,7 @@ def main(argv=None) -> int:
             pl = {m: [p for p in ps if p in want] for m, ps in pl.items()}
             pl = {m: ps for m, ps in pl.items() if ps}
         merge = a.merge
+    all_parts = with_spec_lint(all_parts, a.nightly or a.landed)
     for m, ps in pl.items():
         print("merge-check:   %-12s %s" % (m, " + ".join(ps)))
     if a.plan:
@@ -955,6 +1022,7 @@ def main(argv=None) -> int:
     results: dict = {}
     t0 = time.time()
     checkout = "nightly" if a.nightly else None
+    LABEL["prefix"] = "nightly check" if a.nightly else "%s %s" % ("merge check" if merge else "check", branch)
     dynamic = merge and not (a.nightly or a.only or a.machines) and status is not None and bool(linux)
     if dynamic:
         threads, claims = dynamic_threads(pl, linux, branch, status, all_parts, logdir, tag, results)

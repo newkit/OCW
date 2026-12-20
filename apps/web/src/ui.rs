@@ -371,6 +371,12 @@ impl Plugin for WebUiPlugin {
             // Touch steering (spec §3.2.3), as on the desktop.
             ocw_ui::touch::TouchSteerPlugin,
         ));
+        // The page's text bar raises the phone's keyboard for the menu's
+        // text fields (spec 3.2.1 *Text fields*): a touch opens no letter
+        // grid here.
+        app.world_mut()
+            .resource_mut::<ocw_ui::text_entry::TextEntry>()
+            .phone_keyboard = true;
         // The ride photographer (spec §2.11): as on the desktop – its own
         // photos go to the photos folder or downloads (Q3, v4.73); the
         // other riders' photographers, drones and flashes are drawn and
@@ -982,6 +988,13 @@ pub fn view_json_with_boxes(
     j.to_string()
 }
 
+/// The menu's JSON with `text_rows`: the items that are text fields.
+pub fn with_text_rows(json: &str, rows: &[usize]) -> String {
+    let mut j: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    j["text_rows"] = serde_json::json!(rows);
+    j.to_string()
+}
+
 /// `boxes` × `s` (logical px → CSS px).
 pub fn scaled_boxes(boxes: &ocw_render::menu::MenuBoxes, s: f32) -> ocw_render::menu::MenuBoxes {
     let r = |b: [f32; 4]| b.map(|v| v * s);
@@ -999,9 +1012,11 @@ fn publish(
     settings: Option<Res<crate::settings::WebSettings>>,
     css: Option<Res<crate::pointer_scale::CanvasCss>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    text_rows: Option<Res<ocw_ui::text_entry::TextRows>>,
 ) {
     let boxes_changed = boxes.as_ref().is_some_and(|b| b.is_changed())
-        || css.as_ref().is_some_and(|c| c.is_changed());
+        || css.as_ref().is_some_and(|c| c.is_changed())
+        || text_rows.as_ref().is_some_and(|t| t.is_changed());
     if view.is_changed() || boxes_changed || MENU_JSON.lock().expect("not poisoned").is_empty() {
         let none = ocw_render::menu::MenuBoxes::default();
         let boxes = boxes.as_deref().unwrap_or(&none);
@@ -1011,11 +1026,16 @@ fn publish(
             windows.single().ok(),
             css.as_deref().and_then(|c| c.0),
         );
-        *MENU_JSON.lock().expect("not poisoned") = if s == 1.0 {
+        let json = if s == 1.0 {
             view_json_with_boxes(&view, boxes)
         } else {
             view_json_with_boxes(&view, &scaled_boxes(boxes, s))
         };
+        // The text fields' items: a touch there focuses the page's text
+        // input in the touch's own handler, so the phone raises its
+        // keyboard (spec 3.2.1 *Text fields*).
+        *MENU_JSON.lock().expect("not poisoned") =
+            with_text_rows(&json, text_rows.as_deref().map_or(&[], |t| &t.0));
     }
     if let Some(s) = settings
         && s.is_changed()

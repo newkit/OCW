@@ -795,5 +795,9 @@ fn a_road_changed_rebuilds_only_its_block() {
             worst = worst.max((x - y).abs());
         }
     }
-    assert!(worst < 0.03, "the rebuild {worst:.4} m off a first build");
+    // The order of the blocks defines the heights, and a rebuild's dirty
+    // blocks see their neighbours in another state than a first build:
+    // 4.3 cm in the checkerboard order (v10.91; under 3 cm in the row
+    // order before).
+    assert!(worst < 0.05, "the rebuild {worst:.4} m off a first build");
 }
