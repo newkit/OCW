@@ -14,7 +14,11 @@
 //! 3. [`make_bridges`] chooses the structure from the OSM tags
 //!    (`bridge=covered|viaduct|…`, `bridge:structure`, `bridge:material`,
 //!    else by road class and span) and builds deck, railings, piers,
-//!    abutments and arches on the finished terrain (section `BRDG`).
+//!    abutments and arches on the finished terrain (section `BRDG`), then
+//!    cuts the railings back where they would enter another road's
+//!    carriageway or a junction surface and leaves out abutments and piers
+//!    on a road ([`ocw_world::bridge_clip`], section `BRRL`; decision
+//!    2026-12-20).
 
 use std::collections::HashMap;
 
@@ -461,6 +465,9 @@ pub struct BridgeStats {
     pub piers: usize,
     pub arches: usize,
     pub length_m: f64,
+    /// Railings cut back at junctions, abutments and piers on a road left
+    /// out (decision 2026-12-20, [`ocw_world::bridge_clip`]).
+    pub clip: ocw_world::bridge_clip::ClipStats,
 }
 
 /// Builds the bridge structures of `spans` on the finished terrain of
@@ -596,9 +603,13 @@ pub fn make_bridges(
                 abutment_foot_y,
                 piers,
                 arches,
+                rails: None,
             });
     }
     pkg.bridges = Some(out);
+    // No wall, railing or pillar on a road surface (decision 2026-12-20):
+    // the railings stop at the junctions' carriageways.
+    stats.clip = ocw_world::bridge_clip::clip_bridges(pkg);
     stats
 }
 
@@ -841,5 +852,421 @@ mod tests {
         assert_eq!(b.abutment_foot_y, [100.0, 100.0]);
         assert!(b.points.iter().all(|p| p[1] == 110.0));
         assert!((b.length_m() - 60.0).abs() < 1e-3);
+    }
+
+    // --- No railing, abutment or pier on a road surface (decision
+    // 2026-12-20): the junction layouts of the Andorra finding, checked on
+    // the built mesh and the collision walls the rider meets.
+
+    /// An edge `id` from vertex `from` to `to` at height `y` (flat profile).
+    fn edge(id: u64, from: u32, to: u32, points: Vec<[f64; 2]>, width: f64, y: f64) -> Edge {
+        let mut e = road(points, Vec::new());
+        e.id = EdgeId(id);
+        e.from = VertexId(from);
+        e.to = VertexId(to);
+        e.width_m = width;
+        e.osm_way = id as i64;
+        let n = (e.length_m() / PROFILE_STEP_M).ceil() as usize + 1;
+        e.profile = vec![y; n];
+        e
+    }
+
+    /// A package of one 1 km tile whose ground lies at `ground`.
+    fn package(g: RoadGraph, ground: f32) -> WorldPackage {
+        use ocw_world::package::Tile;
+        let n = 101usize;
+        let key = TileKey { x: 0, z: 0 };
+        let tiles = std::collections::BTreeMap::from([(
+            key,
+            Tile {
+                key,
+                heights: vec![ground; n * n],
+                roads: vec![],
+            },
+        )]);
+        WorldPackage {
+            name: "t".into(),
+            origin: (42.5, 1.5),
+            tile_size_m: 1000.0,
+            samples: n as u32,
+            tiles,
+            graph: Some(g.into()),
+            landuse: None,
+            buildings: None,
+            bridges: None,
+            time_zone: None,
+            routes: vec![],
+            region: None,
+            look: Default::default(),
+            obstacles: None,
+            places: None,
+            junctions: None,
+            traffic: None,
+            aero: None,
+            projection: None,
+        }
+    }
+
+    const CENTRE: [f64; 2] = [500.0, 500.0];
+    const RING_R: f64 = 16.0;
+
+    /// A roundabout at 110 m: a ring of eight short edges (7 m wide; each
+    /// an arc of four pieces, 12.5 m) and four 60 m arms (6 m wide) at
+    /// every second ring vertex – the Andorra CG3 roundabout's shape.
+    /// `tagged`: the ring edges are OSM bridges (Escaldes). Ring edges are
+    /// 0–7, the arms 8–11.
+    fn roundabout(tagged: bool) -> RoadGraph {
+        let at = |a: f64, r: f64| [CENTRE[0] + r * a.cos(), CENTRE[1] + r * a.sin()];
+        let step = std::f64::consts::TAU / 8.0;
+        let mut vertices: Vec<[f64; 2]> = (0..8).map(|k| at(k as f64 * step, RING_R)).collect();
+        let mut edges = Vec::new();
+        for k in 0..8u32 {
+            let pts = (0..=4)
+                .map(|j| at((f64::from(k) + f64::from(j) / 4.0) * step, RING_R))
+                .collect();
+            let mut e = edge(u64::from(k), k, (k + 1) % 8, pts, 7.0, 110.0);
+            e.bridge = tagged;
+            edges.push(e);
+        }
+        for (i, k) in [0u32, 2, 4, 6].into_iter().enumerate() {
+            let a = f64::from(k) * step;
+            let v = 8 + i as u32;
+            vertices.push(at(a, RING_R + 60.0));
+            edges.push(edge(
+                u64::from(v),
+                k,
+                v,
+                vec![at(a, RING_R), at(a, RING_R + 60.0)],
+                6.0,
+                110.0,
+            ));
+        }
+        RoadGraph {
+            vertices,
+            edges,
+            boundary_vertices: Default::default(),
+        }
+    }
+
+    /// The bridges of `g` built on ground at `ground` (detected over
+    /// `natural`), as the world builder makes them.
+    fn built(
+        g: RoadGraph,
+        ground: f32,
+        natural: &(impl Fn([f64; 2]) -> Option<f64> + Sync),
+    ) -> WorldPackage {
+        let spans = detect_spans(&g, &WaterTest::new(&[], &[], &[]), natural);
+        let spans = all_spans(&g, &spans);
+        let mut pkg = package(g, ground);
+        make_bridges(&mut pkg, &spans, &|_| None);
+        pkg
+    }
+
+    fn polyline_dist(p: [f64; 2], pts: &[[f64; 2]]) -> f64 {
+        pts.windows(2)
+            .map(|w| {
+                let (a, b) = (w[0], w[1]);
+                let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = dx * dx + dz * dz;
+                let t = if l2 > 0.0 {
+                    (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / l2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dz * t)
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Asserts that no railing, abutment or pier of the built package –
+    /// its mesh as drawn and its collision walls – lies on the carriageway
+    /// of a road other than its own and the ones `joins(own, other)` names
+    /// (the bridge edge continuing it); returns the railing length drawn.
+    fn assert_off_carriageways(pkg: &WorldPackage, joins: &dyn Fn(usize, usize) -> bool) -> f64 {
+        use ocw_world::bridges::{BridgePart, bridge_mesh};
+        let g = pkg.graph.as_deref().unwrap();
+        let index = |b: &Bridge| g.edges.iter().position(|e| e.id == b.edge).unwrap();
+        // A foreign carriageway at (x, z), at a height from `lo` to `hi`.
+        let on_road = |own: usize, p: [f64; 2], lo: f64, hi: f64, margin: f64| {
+            g.edges.iter().enumerate().find(|(o, e)| {
+                *o != own
+                    && !joins(own, *o)
+                    && polyline_dist(p, &e.points) < e.width_m / 2.0 + margin
+                    && (lo..=hi).contains(&e.profile[0])
+            })
+        };
+        let mut drawn = 0.0;
+        for b in pkg.bridges.as_ref().unwrap().values().flatten() {
+            let own = index(b);
+            let m = bridge_mesh(b);
+            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+            for (p, part) in m.positions.iter().zip(&m.parts) {
+                if matches!(part, BridgePart::Abutment | BridgePart::Pier) {
+                    lo = lo.min(p[1]);
+                    hi = hi.max(p[1]);
+                }
+            }
+            for (p, part) in m.positions.iter().zip(&m.parts) {
+                let xz = [f64::from(p[0]), f64::from(p[2])];
+                let hit = match part {
+                    // A railing standing on a road at its level.
+                    BridgePart::Railing => {
+                        on_road(own, xz, f64::from(p[1]) - 2.0, f64::from(p[1]) + 0.5, 0.15)
+                    }
+                    // A block reaching up through a road surface.
+                    BridgePart::Abutment | BridgePart::Pier => {
+                        on_road(own, xz, f64::from(lo) - 0.5, f64::from(hi), 0.15)
+                    }
+                    _ => None,
+                };
+                assert!(
+                    hit.is_none(),
+                    "{part:?} of the bridge on edge {own} at {p:?} lies on edge {:?}",
+                    hit.map(|h| h.0)
+                );
+            }
+            for side in 0..2 {
+                drawn += b
+                    .rail_runs(side)
+                    .iter()
+                    .map(|r| f64::from(r[1] - r[0]))
+                    .sum::<f64>();
+            }
+        }
+        // The rider's walls: the collision railings follow the same runs.
+        let w = ocw_world::obstacles::WorldObstacles::from_package(pkg).unwrap();
+        let idx = w.tile_index(TileKey { x: 0, z: 0 }).unwrap();
+        for s in idx.solids() {
+            if s.kind != ocw_world::obstacles::ObstacleKind::Railing {
+                continue;
+            }
+            let ocw_world::obstacles::Shape::Segment { a, b, half } = s.shape else {
+                continue;
+            };
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                let hit = g.edges.iter().enumerate().find(|(o, e)| {
+                    let own_like = pkg.bridges.as_ref().unwrap().values().flatten().any(|br| {
+                        let i = index(br);
+                        (i == *o || joins(i, *o))
+                            && br.points.iter().any(|q| {
+                                (f64::from(q[0]) - p[0]).hypot(f64::from(q[2]) - p[1])
+                                    < br.width_m as f64
+                            })
+                    });
+                    // A rider on that road would meet it (a road below the
+                    // deck passes under the railing).
+                    !own_like
+                        && s.reaches(e.profile[0])
+                        && polyline_dist(p, &e.points) < e.width_m / 2.0 + half + 0.15
+                });
+                assert!(
+                    hit.is_none(),
+                    "collision railing at {p:?} on edge {:?}",
+                    hit.map(|h| h.0)
+                );
+            }
+        }
+        drawn
+    }
+
+    /// Ring edges `a` and `b` (0–7) follow each other.
+    fn ring_neighbours(a: usize, b: usize) -> bool {
+        a < 8 && b < 8 && ((a + 1) % 8 == b || (b + 1) % 8 == a)
+    }
+
+    /// (a) A level ring of short edges 10 m above the valley floor with
+    /// four arms: every ring edge and the arms' inner stretches become
+    /// detected bridges; their railings stop at the arms' and the ring's
+    /// carriageways, and the ring's railings between the arms stay.
+    #[test]
+    fn detected_ring_bridges_keep_their_railings_off_the_arms() {
+        let natural = |p: [f64; 2]| {
+            Some(if (p[0] - CENTRE[0]).hypot(p[1] - CENTRE[1]) < 45.0 {
+                99.0
+            } else {
+                109.7
+            })
+        };
+        let pkg = built(roundabout(false), 99.0, &natural);
+        let bridges: Vec<&Bridge> = pkg.bridges.as_ref().unwrap().values().flatten().collect();
+        assert_eq!(bridges.len(), 12, "{bridges:?}");
+        assert!(bridges.iter().all(|b| b.source == BridgeSource::Gap));
+        // The ring edges at an arm and every arm are cut; the ring edges
+        // keep their inner railing whole.
+        let cut = bridges.iter().filter(|b| b.rails.is_some()).count();
+        assert_eq!(cut, 12, "{bridges:?}");
+        let drawn = assert_off_carriageways(&pkg, &ring_neighbours);
+        assert!(drawn > 8.0 * 2.0 * 9.0, "{drawn}");
+        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+        // Without the cut the mesh would cross the arms (the finding).
+        let mut raw = pkg.clone();
+        for b in raw.bridges.as_mut().unwrap().values_mut().flatten() {
+            b.rails = None;
+        }
+        assert!(!ocw_world::bridge_clip::structure_conflicts(&raw).is_empty());
+    }
+
+    /// (b) A roundabout whose ring edges are all tagged bridges (Escaldes,
+    /// Andorra): the outer railings stop at the four arms' mouths, the
+    /// inner ones run round whole, no abutment between ring edges.
+    #[test]
+    fn tagged_ring_railings_stop_at_the_arms() {
+        let pkg = built(roundabout(true), 99.0, &|_| Some(109.7));
+        let bridges: Vec<&Bridge> = pkg.bridges.as_ref().unwrap().values().flatten().collect();
+        assert_eq!(bridges.len(), 8);
+        assert!(bridges.iter().all(|b| b.source == BridgeSource::Tagged));
+        let drawn = assert_off_carriageways(&pkg, &ring_neighbours);
+        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+        // The ring runs with the growing angle (atan2(z, x)): its right
+        // railing (frame right: (−dz, dx)) is the inner one. The inner
+        // railings stay whole; each outer one is cut at the one arm at its
+        // start or end, by half the arm's width plus the railing's half
+        // thickness and the clearance (3.475 m at the railing's radius).
+        for b in &bridges {
+            let len = b.length_m();
+            let inner: f32 = b.rail_runs(1).iter().map(|r| r[1] - r[0]).sum();
+            let outer: f32 = b.rail_runs(0).iter().map(|r| r[1] - r[0]).sum();
+            assert!((inner - len).abs() < 0.01, "{inner} of {len}");
+            assert!(
+                outer < len - 2.0 && outer > len - 4.5,
+                "{outer} of {len}: {:?}",
+                b.rails
+            );
+        }
+        assert!(drawn > 8.0 * 12.0);
+        // Abutments only where no bridge edge continues: none on the ring.
+        let m: usize = bridges
+            .iter()
+            .map(|b| {
+                ocw_world::bridges::bridge_mesh(b)
+                    .parts
+                    .iter()
+                    .filter(|p| **p == ocw_world::bridges::BridgePart::Abutment)
+                    .count()
+            })
+            .sum();
+        assert_eq!(m, 0);
+    }
+
+    /// (c) A straight bridge with no junction keeps both railings full
+    /// length (no `BRRL` record) – also where its road goes on, wider,
+    /// past both abutments (the continuing edge is not in its way).
+    #[test]
+    fn a_bridge_without_junctions_keeps_full_railings() {
+        for road_on in [false, true] {
+            let mut e = edge(1, 0, 1, vec![[200.0, 500.0], [260.0, 500.0]], 6.0, 110.0);
+            e.bridge = true;
+            let mut g = graph(e);
+            if road_on {
+                g.vertices.extend([[150.0, 500.0], [310.0, 500.0]]);
+                g.edges.push(edge(
+                    2,
+                    2,
+                    0,
+                    vec![[150.0, 500.0], [200.0, 500.0]],
+                    8.0,
+                    110.0,
+                ));
+                g.edges.push(edge(
+                    3,
+                    1,
+                    3,
+                    vec![[260.0, 500.0], [310.0, 500.0]],
+                    8.0,
+                    110.0,
+                ));
+            }
+            let pkg = built(g, 100.0, &|_| Some(109.0));
+            let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
+            assert_eq!(b.rails, None, "{road_on}");
+            let joins = |x: usize, y: usize| x == 0 || y == 0;
+            let drawn = assert_off_carriageways(&pkg, &joins);
+            assert!((drawn - 120.0).abs() < 0.01, "{drawn}");
+            assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+            let mut bytes = Vec::new();
+            assert!(!ocw_world::bridges::write_bridge_rails(
+                pkg.bridges.as_ref().unwrap(),
+                &mut bytes
+            ));
+        }
+    }
+
+    /// (d) A T-junction on a bridge deck: the deck's two edges continue
+    /// each other (their railings join), the side road's mouth cuts the
+    /// railing on its side; a side road that is a bridge too has its
+    /// railings stop at the deck's carriageway.
+    #[test]
+    fn a_t_junction_on_a_deck_cuts_the_railing_at_its_mouth() {
+        for side_bridge in [false, true] {
+            let mut a = edge(0, 0, 1, vec![[200.0, 500.0], [240.0, 500.0]], 7.0, 110.0);
+            let mut b = edge(1, 1, 2, vec![[240.0, 500.0], [280.0, 500.0]], 7.0, 110.0);
+            let mut c = edge(2, 1, 3, vec![[240.0, 500.0], [240.0, 540.0]], 6.0, 110.0);
+            a.bridge = true;
+            b.bridge = true;
+            c.bridge = side_bridge;
+            let g = RoadGraph {
+                vertices: vec![
+                    [200.0, 500.0],
+                    [240.0, 500.0],
+                    [280.0, 500.0],
+                    [240.0, 540.0],
+                ],
+                edges: vec![a, b, c],
+                boundary_vertices: Default::default(),
+            };
+            let pkg = built(g, 100.0, &|_| Some(109.7));
+            let joins = |x: usize, y: usize| x < 2 && y < 2;
+            let drawn = assert_off_carriageways(&pkg, &joins);
+            assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+            let list = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }];
+            // +x deck: the side road leaves to +z, the deck's right.
+            for br in list.iter().filter(|br| br.edge.0 < 2) {
+                let left: f32 = br.rail_runs(0).iter().map(|r| r[1] - r[0]).sum();
+                let right: f32 = br.rail_runs(1).iter().map(|r| r[1] - r[0]).sum();
+                assert!((left - 40.0).abs() < 0.01, "{left}");
+                assert!(
+                    right < 40.0 - 3.0 && right > 40.0 - 4.5,
+                    "{right}: {:?}",
+                    br.rails
+                );
+            }
+            if side_bridge {
+                let br = list.iter().find(|br| br.edge.0 == 2).unwrap();
+                for side in 0..2 {
+                    let runs = br.rail_runs(side);
+                    assert_eq!(runs.len(), 1);
+                    // Off the deck's carriageway (3.5 m) by the clearance.
+                    assert!(runs[0][0] > 3.5 + 0.3 && runs[0][0] < 4.5, "{runs:?}");
+                }
+            }
+            assert!(drawn > 100.0, "{drawn}");
+        }
+    }
+
+    /// A pier that would stand on a road passing under the bridge is left
+    /// out (the deck spans on).
+    #[test]
+    fn no_pier_on_the_road_below() {
+        let mut deck = edge(0, 0, 1, vec![[200.0, 500.0], [260.0, 500.0]], 6.0, 110.0);
+        deck.bridge = true;
+        let under = edge(1, 2, 3, vec![[230.0, 450.0], [230.0, 550.0]], 6.0, 100.0);
+        let g = RoadGraph {
+            vertices: vec![
+                [200.0, 500.0],
+                [260.0, 500.0],
+                [230.0, 450.0],
+                [230.0, 550.0],
+            ],
+            edges: vec![deck, under],
+            boundary_vertices: Default::default(),
+        };
+        // The same bridge alone gets its pier at 30 m (above).
+        let pkg = built(g, 100.0, &|_| Some(100.0));
+        let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
+        assert!(b.piers.is_empty(), "{:?}", b.piers);
+        assert_eq!(b.rails, None);
+        assert_off_carriageways(&pkg, &|_, _| false);
+        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
     }
 }
