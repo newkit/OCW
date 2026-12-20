@@ -13,19 +13,145 @@ pub struct JunctionPlugin;
 
 impl Plugin for JunctionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_overlay)
-            .add_systems(Update, (update_overlay, update_notice, place_notice));
+        app.add_systems(Startup, spawn_overlay).add_systems(
+            Update,
+            (update_overlay, update_notice, place_notice, place_fan),
+        );
     }
 }
 
-/// Overlay size and the arrows' pivot (bottom centre) in pixels.
+/// Overlay size and the arrows' pivot in UI px (spec 2.2.1 *The junction
+/// way picker*, 2026-12-20: larger for touch – 300 × 216 with arms of
+/// 100 px, was 300 × 160 with 82 px; the street line moved to the top so
+/// the lower arms – sharp turns, a way back – have room under the pivot).
 const WIDTH: f32 = 300.0;
-const HEIGHT: f32 = 160.0;
-const PIVOT_Y: f32 = 108.0;
-const ARROW_LEN: f32 = 82.0;
+const HEIGHT: f32 = 216.0;
+const PIVOT_Y: f32 = 136.0;
+const ARROW_LEN: f32 = 100.0;
+/// The arm pointing straight down (a way back) is this much of an arm.
+const DOWN_ARM: f32 = 0.7;
 
 /// The overlay's distance from the window's bottom (px).
 const BOTTOM: f32 = 6.0;
+/// Room kept to the bottom-left column (the elevation profile) and to the
+/// window's right edge when the fan moves aside (UI px).
+const SIDE_GAP: f32 = 8.0;
+const RIGHT_EDGE: f32 = 4.0;
+
+/// The symbolic directions the arms are drawn in (degrees, clockwise from
+/// straight up): sharp left, left, half left, straight, half right, right,
+/// sharp right, and straight down for a way back (spec 2.2.1, user
+/// 2026-12-20: "they don't have to use the exact angle, just be
+/// symbolically correct").
+pub const SLOT_DEG: f64 = 45.0;
+/// A slot this close to ±180° is the way back (the U-turn arm).
+const BACK_DEG: f64 = 179.0;
+
+/// Where each exit's arm is drawn (degrees, clockwise from straight up;
+/// `angles_deg` are the real turn angles, leftmost first, as in
+/// [`JunctionView::exits`]): each exit snaps to one of the eight 45°
+/// directions ([`SLOT_DEG`]) – left ones to the left, straight on up,
+/// right ones to the right, a way back down –, no two on the same one,
+/// the order around the junction kept, the real angles as near as that
+/// allows (least squares). So arms 10° apart in reality are 45° apart on
+/// screen. More than eight exits (never seen) spread evenly.
+pub fn fan_slots(angles_deg: &[f64]) -> Vec<f64> {
+    let n = angles_deg.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n > 8 {
+        let step = 300.0 / (n - 1) as f64;
+        return (0..n).map(|i| -150.0 + step * i as f64).collect();
+    }
+    // The circular difference of slot k (k × 45°) to angle a.
+    let cost = |k: i32, a: f64| {
+        let d = (f64::from(k) * SLOT_DEG - a + 540.0).rem_euclid(360.0) - 180.0;
+        d * d
+    };
+    // Strictly increasing slots in lo..=hi (±4 is the same place, down,
+    // so one range holds -4, the other 4): a small dynamic programme.
+    let best = |lo: i32, hi: i32| -> Option<(f64, Vec<i32>)> {
+        let m = (hi - lo + 1) as usize;
+        if n > m {
+            return None;
+        }
+        // table[i][s]: least cost of exits 0..=i with exit i at slot lo + s.
+        let mut table = vec![vec![f64::INFINITY; m]; n];
+        let mut from = vec![vec![0usize; m]; n];
+        for (s, c) in table[0].iter_mut().enumerate() {
+            *c = cost(lo + s as i32, angles_deg[0]);
+        }
+        for i in 1..n {
+            let mut run = (f64::INFINITY, 0usize);
+            for s in 1..m {
+                if table[i - 1][s - 1] < run.0 {
+                    run = (table[i - 1][s - 1], s - 1);
+                }
+                table[i][s] = run.0 + cost(lo + s as i32, angles_deg[i]);
+                from[i][s] = run.1;
+            }
+        }
+        let (mut s, total) = table[n - 1]
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(s, c)| (s, *c))?;
+        let mut out = vec![0; n];
+        for i in (0..n).rev() {
+            out[i] = lo + s as i32;
+            s = from[i][s];
+        }
+        Some((total, out))
+    };
+    let pick = match (best(-3, 4), best(-4, 3)) {
+        (Some(a), Some(b)) => {
+            if b.0 < a.0 {
+                b.1
+            } else {
+                a.1
+            }
+        }
+        (Some(a), None) | (None, Some(a)) => a.1,
+        (None, None) => return Vec::new(),
+    };
+    pick.into_iter().map(|k| f64::from(k) * SLOT_DEG).collect()
+}
+
+/// The exit drawn straight down (the way back), if any.
+pub fn back_exit(slots: &[f64]) -> Option<usize> {
+    slots.iter().position(|s| s.abs() >= BACK_DEG)
+}
+
+/// The exit `steps` exits clockwise (negative: counterclockwise) around
+/// the junction from `current`, on the symbolic fan `slots` (spec 2.2.1,
+/// 2026-12-20: the left key / button turns the choice counterclockwise,
+/// the right one clockwise). It wraps around: clockwise past the
+/// rightmost exit comes the leftmost, counterclockwise past the leftmost
+/// the rightmost. The way back (the arm drawn down) is left out of the
+/// turn – a key never sends the rider back by passing through it – unless
+/// it is the only other way; a tap still chooses it.
+pub fn rotate_exit(slots: &[f64], current: usize, steps: i32) -> usize {
+    let n = slots.len();
+    if n == 0 {
+        return 0;
+    }
+    let back = back_exit(slots).filter(|_| n > 2);
+    let mut i = current.min(n - 1);
+    for _ in 0..steps.unsigned_abs() {
+        loop {
+            i = if steps > 0 {
+                (i + 1) % n
+            } else {
+                (i + n - 1) % n
+            };
+            if Some(i) != back || i == current {
+                break;
+            }
+        }
+    }
+    i
+}
 
 /// Where the fan is on a window of `window` logical px with the HUD scale
 /// `ui_scale` (Bevy's `UiScale`): its rectangle, the arrows' pivot (all
@@ -39,14 +165,49 @@ pub struct FanGeometry {
     pub arrow_len: f32,
 }
 
+/// The fan's box in UI px on a UI area of `window` UI px: bottom centre,
+/// or – where it would cover the elevation profile's box (`left`, UI px;
+/// a phone in portrait) – right of it, as far as the window allows. It
+/// moves only when the navigation map, right of it, keeps room
+/// (`crate::navi_map::fit_map`'s least map), or has none anyway: on a
+/// small desktop window with a large HUD the fan stays in the centre (the
+/// map keeps its corner; the fan shows only near a junction).
+pub fn fan_box(window: Vec2, left: Option<Rect>) -> Rect {
+    let (w, h) = (window.x, window.y);
+    let mut min = Vec2::new(w / 2.0 - WIDTH / 2.0, h - BOTTOM - HEIGHT);
+    if let Some(l) = left
+        && l.max.y > min.y
+        && l.min.y < h - BOTTOM
+        && l.max.x + SIDE_GAP > min.x
+        && l.min.x < min.x + WIDTH
+    {
+        let moved = (l.max.x + SIDE_GAP).min(w - RIGHT_EDGE - WIDTH).max(min.x);
+        // The room a map right of a fan ending at `x` has.
+        let map_room = |x: f32| {
+            use crate::navi_map::{GAP_PX, MAP_MIN_W, RIGHT_PX, bezel_extra};
+            w - RIGHT_PX - (x + GAP_PX) - bezel_extra().x >= MAP_MIN_W
+        };
+        if map_room(moved + WIDTH) || !map_room(min.x + WIDTH) {
+            min.x = moved;
+        }
+    }
+    Rect::from_corners(min, min + Vec2::new(WIDTH, HEIGHT))
+}
+
 pub fn fan_geometry(window: Vec2, ui_scale: f32) -> FanGeometry {
+    fan_geometry_beside(window, ui_scale, None)
+}
+
+/// [`fan_geometry`] with the elevation profile's box (`left`, logical px
+/// in the same space as `window`) kept clear ([`fan_box`]).
+pub fn fan_geometry_beside(window: Vec2, ui_scale: f32, left: Option<Rect>) -> FanGeometry {
     let s = ui_scale.max(0.1);
-    let (w, h) = (window.x / s, window.y / s);
-    let min = Vec2::new(w / 2.0 - WIDTH / 2.0, h - BOTTOM - HEIGHT);
+    let left = left.map(|l| Rect::from_corners(l.min / s, l.max / s));
+    let b = fan_box(window / s, left);
     FanGeometry {
-        min: min * s,
-        max: Vec2::new(w / 2.0 + WIDTH / 2.0, h - BOTTOM) * s,
-        pivot: Vec2::new(w / 2.0, min.y + PIVOT_Y) * s,
+        min: b.min * s,
+        max: b.max * s,
+        pivot: Vec2::new(b.min.x + WIDTH / 2.0, b.min.y + PIVOT_Y) * s,
         arrow_len: ARROW_LEN * s,
     }
 }
@@ -123,12 +284,13 @@ fn spawn_overlay(mut commands: Commands) {
                 },
                 Fan,
             ));
+            // The street line at the top (the lower arms take the bottom).
             o.spawn((
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(0),
                     width: px(WIDTH),
-                    bottom: px(4),
+                    top: px(4),
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
@@ -250,20 +412,28 @@ pub fn arrow_style(j: &JunctionView, i: usize) -> (Color, f32) {
         } else {
             Color::srgb(1.0, 0.9, 0.25)
         };
-        (c, 14.0)
-    } else if on_route {
-        (ROUTE_COLOUR.with_alpha(0.85), 11.0)
-    } else if e.not_built {
-        // Out of the built world: dimmed (spec 4.7.5 W3 (a)).
-        (Color::srgba(0.6, 0.6, 0.62, 0.55), 7.0)
-    } else if e.dead_end {
-        (Color::srgba(0.95, 0.4, 0.35, 0.8), 9.0)
+        (c, 16.0)
     } else {
-        (Color::srgba(0.85, 0.85, 0.85, 0.7), 9.0)
+        let (c, w) = if on_route {
+            (ROUTE_COLOUR.with_alpha(0.85), 13.0)
+        } else if e.not_built {
+            // Out of the built world: dimmed (spec 4.7.5 W3 (a)).
+            (Color::srgba(0.6, 0.6, 0.62, 0.55), 9.0)
+        } else if e.dead_end {
+            (Color::srgba(0.95, 0.4, 0.35, 0.8), 11.0)
+        } else {
+            (Color::srgba(0.85, 0.85, 0.85, 0.7), 11.0)
+        };
+        // Locked: the choice is fixed, the other arms fade back.
+        if j.locked {
+            (c.with_alpha(c.alpha() * 0.4), w * 0.8)
+        } else {
+            (c, w)
+        }
     }
 }
 
-/// One arrow of the fan: (angle in degrees, selected, locked, dead end or
+/// One arrow of the fan: (drawn direction in degrees, selected, locked, dead end or
 /// out of the built world, the route's).
 type FanArrow = (i32, bool, bool, (bool, bool), bool);
 
@@ -272,9 +442,12 @@ fn fan_key(j: &JunctionView) -> Vec<FanArrow> {
     j.exits
         .iter()
         .enumerate()
-        .map(|(i, e)| {
+        .zip(fan_slots(
+            &j.exits.iter().map(|e| e.angle_deg).collect::<Vec<_>>(),
+        ))
+        .map(|((i, e), slot)| {
             (
-                e.angle_deg.round() as i32,
+                slot.round() as i32,
                 i == j.selected,
                 j.locked,
                 (e.dead_end, e.not_built),
@@ -301,6 +474,41 @@ fn place_notice(
         if n.top != want {
             n.top = want;
         }
+    }
+}
+
+/// Moves the fan right of the elevation profile where the bottom centre
+/// would cover it ([`fan_box`]: a phone in portrait, a large HUD).
+#[allow(clippy::type_complexity)] // a Bevy system: disjoint UI queries
+fn place_fan(
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    safe: Option<Res<crate::safe_area::SafeArea>>,
+    scale: Option<Res<UiScale>>,
+    profile: Query<
+        (&ComputedNode, &UiGlobalTransform, &InheritedVisibility),
+        (With<crate::hud::ProfilePanel>, Without<Overlay>),
+    >,
+    mut overlay: Query<&mut Node, With<Overlay>>,
+) {
+    let (Ok(window), Ok(mut node)) = (windows.single(), overlay.single_mut()) else {
+        return;
+    };
+    let k = scale.map_or(1.0, |s| s.0).max(0.1);
+    let win = crate::safe_area::ui_area(window, safe.as_deref()).1 / k;
+    let left = profile
+        .iter()
+        .find(|(c, _, v)| v.get() && c.size().x > 0.0)
+        .map(|(c, t, _)| {
+            let inv = c.inverse_scale_factor();
+            let centre = t.translation * inv;
+            let half = c.size() * inv * 0.5;
+            Rect::from_corners(centre - half, centre + half)
+        });
+    let b = fan_box(win, left);
+    let (l, m) = (px(b.min.x), UiRect::ZERO);
+    if node.left != l || node.margin != m {
+        node.left = l;
+        node.margin = m;
     }
 }
 
@@ -384,22 +592,33 @@ fn update_overlay(
     *shown = Some(key);
     commands.entity(fan).despawn_children();
     let centre = WIDTH / 2.0;
+    let slots = fan_slots(&j.exits.iter().map(|e| e.angle_deg).collect::<Vec<_>>());
+    let back = back_exit(&slots);
     commands.entity(fan).with_children(|f| {
-        // The rider's own way in: a short stub below the pivot.
-        f.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(centre - 5.0),
-                top: px(PIVOT_Y),
-                width: px(10),
-                height: px(20),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.85, 0.85, 0.85, 0.7)),
-        ));
-        for (i, e) in j.exits.iter().enumerate() {
+        // The rider's own way in: a short stub below the pivot (not under
+        // an arm drawn down, a way back).
+        if back.is_none() {
+            f.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(centre - 5.0),
+                    top: px(PIVOT_Y),
+                    width: px(10),
+                    height: px(20),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.85, 0.85, 0.85, 0.7)),
+            ));
+        }
+        for (i, slot) in slots.iter().enumerate() {
             let (colour, w) = arrow_style(j, i);
             let l = ARROW_LEN;
+            // The way back is shorter (the room under the pivot).
+            let tip = if back == Some(i) {
+                l - l * DOWN_ARM
+            } else {
+                0.0
+            };
             f.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -409,8 +628,9 @@ fn update_overlay(
                     height: px(2.0 * l),
                     ..default()
                 },
-                // Clockwise = to the right, like the turn angle.
-                UiTransform::from_rotation(Rot2::degrees(e.angle_deg as f32)),
+                // Clockwise = to the right, like the turn angle; the
+                // symbolic direction, not the real angle.
+                UiTransform::from_rotation(Rot2::degrees(*slot as f32)),
                 // The selected arrow on top.
                 ZIndex(i32::from(i == j.selected)),
             ))
@@ -419,9 +639,9 @@ fn update_overlay(
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(l - w / 2.0),
-                        top: px(22),
+                        top: px(tip + 22.0),
                         width: px(w),
-                        height: px(l - 22.0),
+                        height: px(l - tip - 22.0),
                         ..default()
                     },
                     BackgroundColor(colour),
@@ -430,7 +650,7 @@ fn update_overlay(
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(l - w * 1.2),
-                        top: px(12),
+                        top: px(tip + 12.0),
                         width: px(w * 2.4),
                         height: px(w * 2.4),
                         ..default()
@@ -613,15 +833,181 @@ mod tests {
     #[test]
     fn the_fan_geometry_follows_the_window_and_the_hud_scale() {
         let g = fan_geometry(Vec2::new(1280.0, 720.0), 1.0);
-        assert_eq!(g.min, Vec2::new(490.0, 554.0));
+        assert_eq!(g.min, Vec2::new(490.0, 720.0 - BOTTOM - HEIGHT));
         assert_eq!(g.max, Vec2::new(790.0, 714.0));
-        assert_eq!(g.pivot, Vec2::new(640.0, 662.0));
+        assert_eq!(g.pivot, Vec2::new(640.0, 720.0 - BOTTOM - HEIGHT + PIVOT_Y));
         assert_eq!(g.arrow_len, ARROW_LEN);
         let big = fan_geometry(Vec2::new(1280.0, 720.0), 1.5);
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         assert!(near(big.max.y, 720.0 - 1.5 * BOTTOM), "{big:?}");
         assert!(near(big.max.x - big.min.x, 1.5 * WIDTH), "{big:?}");
         assert!(near(big.pivot.x, 640.0), "{big:?}");
+    }
+
+    /// Spec 2.2.1 (2026-12-20, "just be symbolically correct"): the arms
+    /// snap to the 45° directions in their order around the junction –
+    /// left ones left, straight on up, right ones right, a way back down –
+    /// never two on one direction, so real roads 10° apart are drawn 45°
+    /// apart.
+    #[test]
+    fn the_fan_lays_the_exits_out_symbolically_and_spread() {
+        assert_eq!(fan_slots(&[-90.0, 0.0, 90.0]), vec![-90.0, 0.0, 90.0]);
+        assert_eq!(fan_slots(&[-80.0, 5.0, 100.0]), vec![-90.0, 0.0, 90.0]);
+        // Three ways within 20°: half left, straight, half right.
+        assert_eq!(fan_slots(&[-10.0, 0.0, 10.0]), vec![-45.0, 0.0, 45.0]);
+        // Two close ways: the straighter one keeps straight on.
+        assert_eq!(fan_slots(&[-5.0, 15.0]), vec![0.0, 45.0]);
+        assert_eq!(fan_slots(&[-15.0, 5.0]), vec![-45.0, 0.0]);
+        // A way back is drawn straight down, on either side.
+        assert_eq!(
+            fan_slots(&[-90.0, 0.0, 90.0, 170.0]),
+            vec![-90.0, 0.0, 90.0, 180.0]
+        );
+        assert_eq!(
+            fan_slots(&[-170.0, -90.0, 0.0, 90.0]),
+            vec![-180.0, -90.0, 0.0, 90.0]
+        );
+        assert_eq!(back_exit(&fan_slots(&[-170.0, -90.0, 0.0])), Some(0));
+        assert_eq!(back_exit(&fan_slots(&[-150.0, -90.0, 0.0])), None);
+        // Every case: order kept, at least 45° apart, never two down.
+        let cases: [&[f64]; 7] = [
+            &[-100.0, -95.0, -90.0, 0.0],
+            &[-20.0, -10.0, 0.0, 10.0, 20.0],
+            &[-175.0, 175.0],
+            &[-178.0, -175.0, 0.0, 175.0, 178.0],
+            &[
+                -130.0, -125.0, -120.0, -115.0, -110.0, -105.0, -100.0, -95.0,
+            ],
+            &[30.0],
+            &[],
+        ];
+        for angles in cases {
+            let slots = fan_slots(angles);
+            assert_eq!(slots.len(), angles.len(), "{angles:?}");
+            for w in slots.windows(2) {
+                assert!(w[1] - w[0] >= SLOT_DEG - 1e-9, "{angles:?}: {slots:?}");
+            }
+            assert!(
+                slots.iter().filter(|s| s.abs() >= 179.0).count() <= 1,
+                "{angles:?}: {slots:?}"
+            );
+            assert!(slots.iter().all(|s| s.abs() <= 180.0), "{slots:?}");
+        }
+        // One exit keeps its class: a slight right is drawn straight on.
+        assert_eq!(fan_slots(&[30.0]), vec![45.0]);
+        assert_eq!(fan_slots(&[20.0]), vec![0.0]);
+    }
+
+    /// Spec 2.2.1 (2026-12-20): the left key / button turns the choice
+    /// counterclockwise, the right one clockwise, wrapping around; the
+    /// way back is left out of the turn unless it is the only other way.
+    #[test]
+    fn the_keys_turn_around_the_exits_and_wrap() {
+        let cw = |slots: &[f64], from: usize, n: usize| {
+            let mut i = from;
+            let mut out = vec![];
+            for _ in 0..n {
+                i = rotate_exit(slots, i, 1);
+                out.push(i);
+            }
+            out
+        };
+        let ccw = |slots: &[f64], from: usize, n: usize| {
+            let mut i = from;
+            let mut out = vec![];
+            for _ in 0..n {
+                i = rotate_exit(slots, i, -1);
+                out.push(i);
+            }
+            out
+        };
+        // Two exits: straight and right.
+        let two = [0.0, 90.0];
+        assert_eq!(cw(&two, 0, 3), vec![1, 0, 1]);
+        assert_eq!(ccw(&two, 0, 3), vec![1, 0, 1]);
+        // Two, the other a way back: it is the only other way.
+        let back2 = [0.0, 180.0];
+        assert_eq!(cw(&back2, 0, 2), vec![1, 0]);
+        // Three: left, straight, right.
+        let three = [-90.0, 0.0, 90.0];
+        assert_eq!(cw(&three, 1, 4), vec![2, 0, 1, 2]);
+        assert_eq!(ccw(&three, 1, 4), vec![0, 2, 1, 0]);
+        // Four.
+        let four = [-90.0, -45.0, 0.0, 90.0];
+        assert_eq!(cw(&four, 2, 4), vec![3, 0, 1, 2]);
+        assert_eq!(ccw(&four, 2, 4), vec![1, 0, 3, 2]);
+        // Five with a way back (right side): skipped in both directions.
+        let five = [-90.0, -45.0, 0.0, 90.0, 180.0];
+        assert_eq!(cw(&five, 2, 4), vec![3, 0, 1, 2]);
+        assert_eq!(ccw(&five, 0, 2), vec![3, 2]);
+        // … and on the left side.
+        let five_l = [-180.0, -90.0, 0.0, 45.0, 90.0];
+        assert_eq!(cw(&five_l, 4, 2), vec![1, 2]);
+        assert_eq!(ccw(&five_l, 1, 2), vec![4, 3]);
+        // From the way back (chosen by a tap) the keys move on.
+        assert_eq!(rotate_exit(&five, 4, 1), 0);
+        assert_eq!(rotate_exit(&five, 4, -1), 3);
+        // Several steps at once; nothing to turn.
+        assert_eq!(rotate_exit(&three, 1, 2), 0);
+        assert_eq!(rotate_exit(&three, 1, 0), 1);
+        assert_eq!(rotate_exit(&[0.0], 0, 1), 0);
+        assert_eq!(rotate_exit(&[], 0, 1), 0);
+    }
+
+    /// Spec 2.2.1 (2026-12-20, touch friendly): on a phone in portrait
+    /// (430 × 932 CSS px, `UiScale` 0.75 as `hud_fit` makes it) the fan
+    /// moves right of the elevation profile instead of covering it, stays
+    /// on screen, and neighbouring arm tips are at least 44 CSS px apart.
+    #[test]
+    fn the_fan_fits_a_phone_beside_the_profile_with_big_targets() {
+        let (window, k) = (Vec2::new(430.0, 932.0), 0.75);
+        let ui = window / k;
+        // The compact profile: 40 % of the width, bottom left (UI px),
+        // with its caption and the GPS line.
+        let profile = Rect::new(
+            12.0,
+            ui.y - 12.0 - 110.0,
+            12.0 + (ui.x * 0.4).floor() + 16.0,
+            ui.y - 12.0,
+        );
+        let b = fan_box(ui, Some(profile));
+        assert!(b.intersect(profile).is_empty(), "{b:?} {profile:?}");
+        assert!(
+            b.min.x >= 0.0 && b.max.x <= ui.x && b.max.y <= ui.y,
+            "{b:?} in {ui:?}"
+        );
+        // The same through the logical-px geometry the touch glue uses.
+        let lp = Rect::from_corners(profile.min * k, profile.max * k);
+        let g = fan_geometry_beside(window, k, Some(lp));
+        assert!((g.min - b.min * k).length() < 1e-3, "{g:?}");
+        assert!(g.max.x <= window.x, "{g:?}");
+        // Arm tips 45° apart at the arm's length, in CSS px.
+        let chord = 2.0 * g.arrow_len * (SLOT_DEG as f32 / 2.0).to_radians().sin();
+        assert!(chord >= 44.0, "{chord}");
+        // Larger than before (82 px arms on a 300 × 160 box).
+        const { assert!(ARROW_LEN > 82.0 && HEIGHT > 160.0) };
+        // A desktop window keeps the fan at the bottom centre.
+        let wide = fan_box(
+            Vec2::new(1280.0, 720.0),
+            Some(Rect::new(12.0, 560.0, 328.0, 708.0)),
+        );
+        assert_eq!(wide.min.x, 640.0 - WIDTH / 2.0);
+        // Room under the pivot for the arms drawn down.
+        const { assert!(HEIGHT - PIVOT_Y >= ARROW_LEN * DOWN_ARM) };
+    }
+
+    /// The picker shows the state: until the lock every arm keeps its
+    /// colour; locked, the choice turns green and the others fade back.
+    #[test]
+    fn the_locked_choice_stands_out_and_the_others_fade() {
+        let mut j = view();
+        let (open, open_w) = arrow_style(&j, 0);
+        j.locked = true;
+        let (faded, faded_w) = arrow_style(&j, 0);
+        assert!(faded.alpha() < open.alpha() * 0.5, "{faded:?}");
+        assert!(faded_w < open_w);
+        let (chosen, _) = arrow_style(&j, j.selected);
+        assert_eq!(chosen, Color::srgb(0.2, 0.95, 0.35));
     }
 
     #[test]

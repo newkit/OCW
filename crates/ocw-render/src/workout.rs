@@ -479,8 +479,9 @@ fn place_panel(
     );
     // The junction fan only while it is shown (a junction ahead): on a
     // small window with a large HUD its corner is the only room left.
+    // (Right of the profile's column where it would cover it.)
     if view.junction.is_some() {
-        boxes.push(crate::navi_map::fan_rect(win));
+        boxes.push(crate::navi_map::fan_rect(win, *column_rect));
     }
     if let Some(r) = map.and_then(|m| m.rect) {
         let [x, y, w, h] = r.map(|v| v / scale);
@@ -634,7 +635,7 @@ mod tests {
             ("profile", profile),
         ];
         if fan {
-            boxes.push(("fan", fan_rect(win)));
+            boxes.push(("fan", fan_rect(win, Some(profile))));
         }
         if voice {
             let v = Rect::new(
@@ -645,7 +646,12 @@ mod tests {
             );
             boxes.push(("voice", v));
         }
-        if let Some(m) = fit_map(win, fan_rect(win), Some(profile), &[top_panel, column]) {
+        if let Some(m) = fit_map(
+            win,
+            fan_rect(win, Some(profile)),
+            Some(profile),
+            &[top_panel, column],
+        ) {
             boxes.push(("map", m.rect));
         }
         boxes

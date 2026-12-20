@@ -276,9 +276,12 @@ pub struct Fan {
 }
 
 /// The exit whose arrow a touch at `p` hits: inside the fan, at least a
-/// fifth of an arrow from the pivot, the arrow nearest in direction (each
-/// exit's turn angle in degrees, clockwise = right, 0 = straight up) and
-/// within half the gap to its neighbours (at most 45°).
+/// fifth of an arrow from the pivot, in the arrow's sector – up to half
+/// way to the neighbouring arrow on each side, 45° on a side without one
+/// (`angles_deg`: each arrow's drawn direction in degrees, clockwise =
+/// right, 0 = straight up; the symbolic fan of
+/// `ocw_render::junction::fan_slots`, at least 45° apart, so every sector
+/// is at least 45° wide – spec 2.2.1, 2026-12-20: touch friendly).
 pub fn fan_hit(fan: &Fan, angles_deg: &[f64], p: Pos) -> Option<usize> {
     if !fan.rect.contains(p) || angles_deg.is_empty() {
         return None;
@@ -287,20 +290,24 @@ pub fn fan_hit(fan: &Fan, angles_deg: &[f64], p: Pos) -> Option<usize> {
     if (dx * dx + dy * dy).sqrt() < fan.arrow_len * 0.2 {
         return None;
     }
-    // Clockwise from straight up.
+    // Clockwise from straight up; the circular difference to each arrow.
     let at = f64::from(dx).atan2(f64::from(-dy)).to_degrees();
-    let (i, diff) = angles_deg
+    let diff = |a: f64| (at - a + 540.0).rem_euclid(360.0) - 180.0;
+    let (i, d) = angles_deg
         .iter()
         .enumerate()
-        .map(|(i, a)| (i, (at - a).abs()))
-        .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    let mut reach: f64 = 45.0;
-    for j in [i.wrapping_sub(1), i + 1] {
-        if let Some(n) = angles_deg.get(j) {
-            reach = reach.min((angles_deg[i] - n).abs() / 2.0);
-        }
-    }
-    (diff < reach.max(8.0)).then_some(i)
+        .map(|(i, a)| (i, diff(*a)))
+        .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+    // The neighbour on the side of the touch.
+    let side = if d < 0.0 {
+        i.checked_sub(1)
+    } else {
+        Some(i + 1)
+    };
+    let reach = side
+        .and_then(|j| angles_deg.get(j))
+        .map_or(45.0, |n| ((angles_deg[i] - n).abs() / 2.0).min(45.0));
+    (d.abs() < reach.max(8.0)).then_some(i)
 }
 
 /// What a finger is.
@@ -1351,34 +1358,69 @@ mod tests {
     }
 
     fn fan() -> Fan {
-        // The overlay of `ocw_render::junction` at 1280 × 720.
+        // The overlay of `ocw_render::junction` at 1280 × 720 (300 × 216,
+        // 100 px arms; `ocw_ui::touch` tests it against the drawn one).
         Fan {
-            rect: Rect::new(490.0, 554.0, 790.0, 714.0),
-            pivot: Pos::new(640.0, 662.0),
-            arrow_len: 82.0,
+            rect: Rect::new(490.0, 498.0, 790.0, 714.0),
+            pivot: Pos::new(640.0, 634.0),
+            arrow_len: 100.0,
         }
     }
 
     fn arrow_at(angle_deg: f32, r: f32) -> Pos {
         let a = angle_deg.to_radians();
-        Pos::new(640.0 + r * a.sin(), 662.0 - r * a.cos())
+        let p = fan().pivot;
+        Pos::new(p.x + r * a.sin(), p.y - r * a.cos())
     }
 
     #[test]
     fn the_fan_arrows_are_tap_targets() {
-        let angles = [-90.0, 0.0, 60.0];
+        let angles = [-90.0, 0.0, 45.0];
         let f = fan();
         assert_eq!(fan_hit(&f, &angles, arrow_at(-88.0, 60.0)), Some(0));
         assert_eq!(fan_hit(&f, &angles, arrow_at(5.0, 60.0)), Some(1));
         assert_eq!(fan_hit(&f, &angles, arrow_at(55.0, 50.0)), Some(2));
-        // Between two arrows (far from both), at the pivot, outside: none.
-        assert_eq!(fan_hit(&f, &angles, arrow_at(-45.0, 60.0)), None);
-        assert_eq!(fan_hit(&f, &angles, Pos::new(641.0, 660.0)), None);
+        // The sector reaches half way to the neighbour: -44° is still the
+        // straight arrow's, -46° the left one's.
+        assert_eq!(fan_hit(&f, &angles, arrow_at(-44.0, 60.0)), Some(1));
+        assert_eq!(fan_hit(&f, &angles, arrow_at(-46.0, 60.0)), Some(0));
+        // Beyond the outermost arrow up to 45°, not more.
+        assert_eq!(fan_hit(&f, &angles, arrow_at(85.0, 60.0)), Some(2));
+        assert_eq!(fan_hit(&f, &angles, arrow_at(-140.0, 40.0)), None);
+        // At the pivot, outside: none.
+        assert_eq!(
+            fan_hit(&f, &angles, Pos::new(f.pivot.x + 1.0, f.pivot.y - 2.0)),
+            None
+        );
         assert_eq!(fan_hit(&f, &angles, Pos::new(300.0, 600.0)), None);
-        // Close arrows split the gap.
-        let close = [-10.0, 10.0];
-        assert_eq!(fan_hit(&f, &close, arrow_at(-3.0, 60.0)), Some(0));
-        assert_eq!(fan_hit(&f, &close, arrow_at(4.0, 60.0)), Some(1));
+    }
+
+    /// Spec 2.2.1 (2026-12-20, touch friendly): roads only 10° apart in
+    /// reality are drawn on the symbolic fan 45° apart, and a tap in each
+    /// arm's sector – near its tip, or anywhere in a 45° wedge – picks it.
+    #[test]
+    fn close_roads_get_wide_tap_sectors() {
+        let real = [-12.0, -2.0, 8.0];
+        let slots = ocw_render::junction::fan_slots(&real);
+        assert_eq!(slots, vec![-45.0, 0.0, 45.0]);
+        let f = fan();
+        for (i, s) in slots.iter().enumerate() {
+            for off in [-20.0f32, 0.0, 20.0] {
+                for r in [0.4, 0.8, 1.1] {
+                    let p = arrow_at(*s as f32 + off, f.arrow_len * r);
+                    assert_eq!(fan_hit(&f, &slots, p), Some(i), "{s} {off} {r}");
+                }
+            }
+        }
+        // A 44 px finger at the tip of each arm stays in its sector.
+        let tip = f.arrow_len * 0.9;
+        for (i, s) in slots.iter().enumerate() {
+            let c = arrow_at(*s as f32, tip);
+            for (dx, dy) in [(-22.0, 0.0), (22.0, 0.0), (0.0, -22.0), (0.0, 22.0)] {
+                let p = Pos::new(c.x + dx, c.y + dy);
+                assert_eq!(fan_hit(&f, &slots, p), Some(i), "{s}: {dx},{dy}");
+            }
+        }
     }
 
     #[test]

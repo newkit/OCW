@@ -1428,24 +1428,24 @@ pub const SETTINGS: &[SettingDef] = &[
     keys_binding!(
         "keys.exit_left",
         "Delete,Q",
-        "Key: Junction: the exit to the left"
+        "Key: Junction: exit left – turns the exit choice counterclockwise around the junction (wraps around)"
     ),
     binding!(
         "pad.exit_left",
         "DPadLeft",
         PAD_CHOICES,
-        "Gamepad button: Junction: the exit to the left"
+        "Gamepad button: Junction: exit left – turns the exit choice counterclockwise around the junction (wraps around)"
     ),
     keys_binding!(
         "keys.exit_right",
         "PageDown,E",
-        "Key: Junction: the exit to the right"
+        "Key: Junction: exit right – turns the exit choice clockwise around the junction (wraps around)"
     ),
     binding!(
         "pad.exit_right",
         "DPadRight",
         PAD_CHOICES,
-        "Gamepad button: Junction: the exit to the right"
+        "Gamepad button: Junction: exit right – turns the exit choice clockwise around the junction (wraps around)"
     ),
     keys_binding!(
         "keys.camera",
