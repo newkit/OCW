@@ -65,7 +65,12 @@ pub struct Seams {
     pub gaps: Vec<f32>,
 }
 
-fn key(p: [f32; 3]) -> [u32; 3] {
+/// A position by its bits.
+type PosKey = [u32; 3];
+/// An edge by its ends' positions (the smaller first).
+type EdgeKey = (PosKey, PosKey);
+
+fn key(p: [f32; 3]) -> PosKey {
     // -0.0 and 0.0 are the same place.
     p.map(|c| (c + 0.0).to_bits())
 }
@@ -92,7 +97,7 @@ pub fn surface_triangles(m: &MeshArrays) -> Vec<[[f32; 3]; 3]> {
 /// Signed distance of `p` inside triangle `t` in the plane (negative:
 /// outside), and the triangle's height there.
 fn inside(t: &[[f32; 3]; 3], p: Vec2) -> (f32, f32) {
-    let v = t.map(|q| Vec3::from(q));
+    let v = t.map(Vec3::from);
     let (a, b, c) = (v[0].xz(), v[1].xz(), v[2].xz());
     let d = (b - a).perp_dot(c - a);
     let s = d.signum();
@@ -106,7 +111,7 @@ fn inside(t: &[[f32; 3]; 3], p: Vec2) -> (f32, f32) {
 
 /// The open seams among the carriageway triangles `tris` (see the module).
 pub fn open_seams(tris: &[[[f32; 3]; 3]]) -> Seams {
-    let mut edges: HashMap<([u32; 3], [u32; 3]), (u32, usize)> = HashMap::new();
+    let mut edges: HashMap<EdgeKey, (u32, usize)> = HashMap::new();
     let mut cells: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
     let cell = |x: f32| (x / CELL_M).floor() as i32;
     for (ti, t) in tris.iter().enumerate() {
@@ -206,7 +211,7 @@ pub struct Stitched {
 /// The carriageway triangles' boundary edges: (index of the triangle's
 /// first index in `m.indices`, the edge 0–2), by their positions.
 fn boundary_edges(m: &MeshArrays, surface: &[usize]) -> Vec<(usize, usize)> {
-    let mut count: HashMap<([u32; 3], [u32; 3]), (u32, usize, usize)> = HashMap::new();
+    let mut count: HashMap<EdgeKey, (u32, usize, usize)> = HashMap::new();
     for &t in surface {
         for k in 0..3 {
             let a = key(m.positions[m.indices[t + k] as usize]);
@@ -268,9 +273,7 @@ fn stitch_once(m: &mut MeshArrays) -> Stitched {
     let edges = boundary_edges(m, &surface);
     let mut verts: Vec<[u32; 3]> = edges
         .iter()
-        .flat_map(|&(t, k)| {
-            [k, (k + 1) % 3].map(|j| key(m.positions[m.indices[t + j] as usize]))
-        })
+        .flat_map(|&(t, k)| [k, (k + 1) % 3].map(|j| key(m.positions[m.indices[t + j] as usize])))
         .collect();
     verts.sort_unstable();
     verts.dedup();
@@ -332,9 +335,7 @@ fn stitch_once(m: &mut MeshArrays) -> Stitched {
     };
     let mut verts: Vec<[u32; 3]> = edges
         .iter()
-        .flat_map(|&(t, k)| {
-            [k, (k + 1) % 3].map(|j| key(m.positions[m.indices[t + j] as usize]))
-        })
+        .flat_map(|&(t, k)| [k, (k + 1) % 3].map(|j| key(m.positions[m.indices[t + j] as usize])))
         .collect();
     verts.sort_unstable();
     verts.dedup();
@@ -345,7 +346,7 @@ fn stitch_once(m: &mut MeshArrays) -> Stitched {
         grid.entry((cell(p.x), cell(p.z))).or_default().push(i);
     }
     // Per triangle (its first index) and edge: the cuts (t along, key).
-    let mut cuts: HashMap<usize, [Vec<(f32, [u32; 3])>; 3]> = HashMap::new();
+    let mut cuts: HashMap<usize, [Vec<(f32, PosKey)>; 3]> = HashMap::new();
     for &(t, k) in &edges {
         let (ka, kb) = (
             key(m.positions[m.indices[t + k] as usize]),
@@ -402,7 +403,12 @@ fn stitch_once(m: &mut MeshArrays) -> Stitched {
             let mix2 = |a: &[[f32; 2]]| -> [f32; 2] {
                 std::array::from_fn(|i| (0..3).map(|k| w[k] * a[corner[k] as usize][i]).sum())
             };
-            let (nrm, col, uv, uvb) = (mix3(&m.normals), mix4(&m.colors), mix2(&m.uvs), mix2(&m.uvs_b));
+            let (nrm, col, uv, uvb) = (
+                mix3(&m.normals),
+                mix4(&m.colors),
+                mix2(&m.uvs),
+                mix2(&m.uvs_b),
+            );
             m.positions.push(p);
             m.normals.push(nrm);
             m.colors.push(col);
@@ -603,5 +609,4 @@ mod tests {
         // A second pass has nothing left to do.
         assert_eq!(stitch(&mut m), Stitched::default());
     }
-
 }

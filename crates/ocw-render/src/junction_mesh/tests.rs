@@ -1134,7 +1134,11 @@ fn junction_mouths_share_their_vertices_with_the_strips() {
             }
             open.extend(s.open);
         }
-        println!("{label}: {} open seam edges {:?}", open.len(), &open[..open.len().min(6)]);
+        println!(
+            "{label}: {} open seam edges {:?}",
+            open.len(),
+            &open[..open.len().min(6)]
+        );
         total += open.len();
     }
     assert_eq!(total, 0, "open seams at the junction mouths");
