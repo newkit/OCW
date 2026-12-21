@@ -11,9 +11,10 @@ use std::collections::BTreeMap;
 
 use ocw_core::RiderId;
 use ocw_protocol::v1;
-use ocw_render::damage_hud::{DamageWidgetView, MeterView};
+use ocw_render::damage_hud::{DamageWidgetView, MeterView, PartGroupView};
 use ocw_sim::damage::{
-    self, BikeLevel, Damage, Effects, Injury, PARTS, Part, Status, Visible, part_status,
+    self, BENT_BAR_BELOW, BEYOND_REPAIR, BUCKLED_BELOW, BikeLevel, Damage, Effects, Injury,
+    LIMITED_POWER, PARTS, Part, Status, StopKind, Visible, part_status,
 };
 
 /// The loss of a hit shows this long (s, 12F).
@@ -30,6 +31,20 @@ struct SeenHit {
     at_s: f64,
     rider: f64,
     bike: f64,
+    /// The parts it damaged ([`Part::bit`]).
+    parts: u32,
+}
+
+/// The own rider's last hit as the widget animates it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RecentHit {
+    /// Seconds since the client saw it.
+    pub age_s: f64,
+    /// What it took off (0–1).
+    pub rider: f64,
+    pub bike: f64,
+    /// The parts it damaged ([`Part::bit`]).
+    pub parts: u32,
 }
 
 /// Damage state of the client.
@@ -72,6 +87,7 @@ impl DamageClient {
                             at_s: now_s,
                             rider: h.rider,
                             bike: h.bike,
+                            parts: h.parts,
                         });
                     } else {
                         self.hit = Some(SeenHit {
@@ -79,6 +95,7 @@ impl DamageClient {
                             at_s: f64::NEG_INFINITY,
                             rider: 0.0,
                             bike: 0.0,
+                            parts: 0,
                         });
                     }
                 }
@@ -136,7 +153,12 @@ impl DamageClient {
         let d = self.riders.get(&own?).unwrap_or(&fresh);
         Some(widget(
             d,
-            self.hit.map(|h| (now_s - h.at_s, h.rider, h.bike)),
+            self.hit.map(|h| RecentHit {
+                age_s: now_s - h.at_s,
+                rider: h.rider,
+                bike: h.bike,
+                parts: h.parts,
+            }),
         ))
     }
 
@@ -213,20 +235,127 @@ fn ease_out(t: f64) -> f64 {
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
-/// The widget of damage `d`; `hit`: seconds since the last hit was seen and
-/// what it took off (rider, bike).
-pub fn widget(d: &Damage, hit: Option<(f64, f64, f64)>) -> DamageWidgetView {
-    let recent = hit.filter(|(age, _, _)| (0.0..LOSS_S).contains(age));
+/// The part groups of the HUD's status line (spec 12F, 2026-12-21): the
+/// frame, the wheels, the tyres, the chain (the drivetrain) and the bars
+/// (handlebar, stem and brakes).
+pub const GROUPS: [(&str, &[Part]); 5] = [
+    ("Frame", &[Part::Frame]),
+    ("Wheels", &[Part::FrontWheel, Part::RearWheel]),
+    ("Tyres", &[Part::FrontTyre, Part::RearTyre]),
+    ("Chain", &[Part::Drivetrain]),
+    ("Bars", &[Part::Cockpit]),
+];
+
+/// A part group's state: its word and status – "flat" (a puncture) and
+/// "broken" (a broken chain, a broken bike, a wheel beyond repair) are
+/// critical; "damaged" where a part's damage has an effect or a label
+/// (12E: a buckled wheel, a damaged drivetrain, a bent bar, a frame below
+/// 80 %), in the part's status colour; "worn" for a scratch without an
+/// effect; else "ok".
+pub fn group_state(d: &Damage, parts: &[Part]) -> (&'static str, Status) {
+    let affected = d.affected();
+    let worst = parts.iter().map(|p| d.part(*p)).fold(1.0, f64::min);
+    let flat = parts.iter().any(|p| match p {
+        Part::FrontTyre => d.flat[0],
+        Part::RearTyre => d.flat[1],
+        _ => false,
+    });
+    let broken = parts.iter().any(|p| match p {
+        Part::Drivetrain => d.chain_broken,
+        Part::Frame => d.broken(),
+        Part::FrontWheel | Part::RearWheel => d.part(*p) < BEYOND_REPAIR,
+        _ => false,
+    });
+    if flat {
+        ("flat", Status::Critical)
+    } else if broken {
+        ("broken", Status::Critical)
+    } else if parts.iter().any(|p| affected & p.bit() != 0) {
+        ("damaged", part_status(worst).max(Status::Warning))
+    } else if worst < 0.995 {
+        ("worn", Status::Good)
+    } else {
+        ("ok", Status::Good)
+    }
+}
+
+/// The rider's effect on the ride (12E): "−6 % power" when hurt or
+/// injured, "at most 50 % power" after a medical stop; `None` when the
+/// injury has no effect.
+pub fn rider_effect(d: &Damage) -> Option<String> {
+    if d.limited {
+        return Some(format!("at most {:.0} % power", LIMITED_POWER * 100.0));
+    }
+    let loss = (damage::injury_power_loss(d.rider) * 100.0).round();
+    (loss >= 1.0).then(|| format!("−{loss:.0} % power"))
+}
+
+/// The damaged parts with their effects on the ride (12E, the HUD's lines,
+/// 2026-12-21): "rear wheel buckled: +25 % rolling resistance", "front
+/// puncture: max 15 km/h, stop to repair", "drivetrain damaged: −4 %
+/// power", "handlebar bent: steering −20 %"; a part without an effect is
+/// named alone ("frame damaged").
+pub fn effect_labels(d: &Damage) -> Vec<String> {
+    let mut out = Vec::new();
+    let pct = |v: f64| (v * 100.0).round();
+    let mending = matches!(d.stop, Some(s) if s.kind == StopKind::Puncture);
+    for (i, wheel) in [Part::FrontWheel, Part::RearWheel].into_iter().enumerate() {
+        let side = if i == 0 { "front" } else { "rear" };
+        if d.flat[i] {
+            out.push(if mending {
+                format!("{side} puncture: mending")
+            } else {
+                format!(
+                    "{side} puncture: max {:.0} km/h, stop to repair",
+                    damage::FLAT_MAX_MPS * 3.6
+                )
+            });
+        }
+        let c = d.part(wheel);
+        if c < BUCKLED_BELOW {
+            out.push(format!(
+                "{} buckled: +{:.0} % rolling resistance",
+                wheel.label(),
+                pct(damage::buckle_crr(c))
+            ));
+        }
+    }
+    if d.chain_broken {
+        out.push("chain broken: no drive until fixed".into());
+    } else if d.part(Part::Drivetrain) < 0.95 {
+        out.push(format!(
+            "drivetrain damaged: −{:.0} % power",
+            pct(damage::drivetrain_loss(d.part(Part::Drivetrain)))
+        ));
+    }
+    if d.part(Part::Cockpit) < BENT_BAR_BELOW {
+        out.push("handlebar bent: steering −20 %".into());
+    }
+    if d.broken() {
+        out.push("bike broken: waiting for a spare".into());
+    } else if d.part(Part::Frame) < BUCKLED_BELOW {
+        out.push("frame damaged".into());
+    }
+    out
+}
+
+/// The widget of damage `d`; `hit`: the last hit, how long ago it was seen
+/// and what it took off.
+pub fn widget(d: &Damage, hit: Option<RecentHit>) -> DamageWidgetView {
+    let recent = hit.filter(|h| (0.0..LOSS_S).contains(&h.age_s));
+    let flash_at = |age: f64| {
+        if age < FLASH_S {
+            // Two flashes.
+            (1.0 - age / FLASH_S) * (0.5 + 0.5 * (age * 14.0).cos())
+        } else {
+            0.0
+        }
+    };
     let meter = |value: f64, word: &str, status: Status, lost: f64| {
         let (shown, flash) = match recent {
-            Some((age, _, _)) if lost > 0.0 => (
-                value + lost * (1.0 - ease_out(age / DROP_S)),
-                if age < FLASH_S {
-                    // Two flashes.
-                    (1.0 - age / FLASH_S) * (0.5 + 0.5 * (age * 14.0).cos())
-                } else {
-                    0.0
-                },
+            Some(h) if lost > 0.0 => (
+                value + lost * (1.0 - ease_out(h.age_s / DROP_S)),
+                flash_at(h.age_s),
             ),
             _ => (value, 0.0),
         };
@@ -238,7 +367,7 @@ pub fn widget(d: &Damage, hit: Option<(f64, f64, f64)>) -> DamageWidgetView {
             flash: flash.clamp(0.0, 1.0) as f32,
         }
     };
-    let (rider_lost, bike_lost) = recent.map_or((0.0, 0.0), |(_, r, b)| (r, b));
+    let (rider_lost, bike_lost) = recent.map_or((0.0, 0.0), |h| (h.rider, h.bike));
     let injury: Injury = d.injury();
     let level: BikeLevel = d.bike_level();
     let mut parts = [None; PARTS];
@@ -258,12 +387,27 @@ pub fn widget(d: &Damage, hit: Option<(f64, f64, f64)>) -> DamageWidgetView {
             parts[p.index()] = Some(s);
         }
     }
+    let groups = GROUPS
+        .iter()
+        .map(|(name, members)| {
+            let (word, status) = group_state(d, members);
+            let hit = recent.filter(|h| members.iter().any(|p| h.parts & p.bit() != 0));
+            PartGroupView {
+                name,
+                word,
+                status,
+                flash: hit.map_or(0.0, |h| flash_at(h.age_s).clamp(0.0, 1.0) as f32),
+            }
+        })
+        .collect();
     DamageWidgetView {
         rider: meter(d.rider, injury.label(), injury.status(), rider_lost),
         bike: meter(d.bike(), level.label(), level.status(), bike_lost),
+        rider_effect: rider_effect(d),
         parts,
-        labels: d.labels(),
-        loss: recent.and_then(|(_, r, b)| loss_text(r, b)),
+        groups,
+        labels: effect_labels(d),
+        loss: recent.and_then(|h| loss_text(h.rider, h.bike)),
         stop: d.stop_line(),
     }
 }
@@ -395,7 +539,32 @@ mod tests {
         );
         assert!(w.bike.flash > 0.5);
         assert_eq!(w.parts[Part::RearWheel.index()], Some(Status::Serious));
-        assert!(w.labels.contains(&"rear wheel buckled".to_string()));
+        assert_eq!(
+            w.labels,
+            ["rear wheel buckled: +29 % rolling resistance"],
+            "the part with its effect"
+        );
+        assert_eq!(w.rider_effect.as_deref(), Some("−4 % power"));
+        // The parts line: the wheels damaged and flashing, the rest ok.
+        let g: Vec<_> = w.groups.iter().map(|g| (g.name, g.word)).collect();
+        assert_eq!(
+            g,
+            [
+                ("Frame", "ok"),
+                ("Wheels", "damaged"),
+                ("Tyres", "ok"),
+                ("Chain", "ok"),
+                ("Bars", "ok")
+            ]
+        );
+        assert_eq!(w.groups[1].status, Status::Serious);
+        assert!(w.groups[1].flash > 0.5, "the hit group flashes");
+        assert!(
+            w.groups
+                .iter()
+                .filter(|g| g.name != "Wheels")
+                .all(|g| g.flash == 0.0)
+        );
         let later = c.widget(Some(me), 11.0 + DROP_S + 0.1).unwrap();
         assert!((later.rider.shown - 0.62).abs() < 1e-6, "dropped");
         let calm = c.widget(Some(me), 11.0 + FLASH_S + 0.05).unwrap();
@@ -442,6 +611,13 @@ mod tests {
         );
         assert!(w.parts.iter().all(|p| p.is_none()) && w.labels.is_empty());
         assert!(w.loss.is_none() && w.stop.is_none());
+        assert!(w.rider_effect.is_none());
+        assert!(
+            w.groups
+                .iter()
+                .all(|g| g.word == "ok" && g.status == Status::Good)
+        );
+        assert_eq!(w.groups.len(), 5);
         assert!(c.widget(None, 0.1).is_none(), "no own rider");
         c.on_snapshot(
             &snapshot(25, true, vec![(1, Some(&Damage::fresh()))]),
@@ -534,6 +710,66 @@ mod tests {
         d.spare = true;
         assert_eq!(Carried::keep(&d, Some(&c), false, 5).unwrap().parts, parts);
         assert!(Carried::keep(&d, Some(&c), true, 5).is_none());
+    }
+
+    /// Every part group's word and status (2026-12-21: ok / worn /
+    /// damaged / flat / broken) and the effects on the ride.
+    #[test]
+    fn part_groups_and_effects() {
+        let state = |d: &Damage, name: &str| {
+            let (_, parts) = GROUPS.iter().find(|(n, _)| *n == name).unwrap();
+            group_state(d, parts)
+        };
+        let mut d = Damage::fresh();
+        assert_eq!(state(&d, "Frame"), ("ok", Status::Good));
+        d.parts[Part::Frame.index()] = 0.9;
+        assert_eq!(state(&d, "Frame"), ("worn", Status::Good), "no effect yet");
+        d.parts[Part::Frame.index()] = 0.6;
+        assert_eq!(state(&d, "Frame"), ("damaged", Status::Warning));
+        d.parts[Part::FrontWheel.index()] = 0.2;
+        assert_eq!(state(&d, "Wheels"), ("damaged", Status::Serious));
+        d.parts[Part::RearWheel.index()] = 0.05;
+        assert_eq!(state(&d, "Wheels"), ("broken", Status::Critical));
+        d.flat[1] = true;
+        assert_eq!(state(&d, "Tyres"), ("flat", Status::Critical));
+        d.parts[Part::Drivetrain.index()] = 0.9;
+        assert_eq!(state(&d, "Chain"), ("damaged", Status::Warning));
+        d.chain_broken = true;
+        assert_eq!(state(&d, "Chain"), ("broken", Status::Critical));
+        d.parts[Part::Cockpit.index()] = 0.7;
+        assert_eq!(state(&d, "Bars"), ("damaged", Status::Warning));
+        let l = effect_labels(&d);
+        assert!(
+            l.contains(&"rear puncture: max 15 km/h, stop to repair".into()),
+            "{l:?}"
+        );
+        assert!(
+            l.iter()
+                .any(|x| x.starts_with("front wheel buckled: +")
+                    && x.ends_with(" % rolling resistance")),
+            "{l:?}"
+        );
+        assert!(
+            l.contains(&"chain broken: no drive until fixed".into()),
+            "{l:?}"
+        );
+        assert!(
+            l.contains(&"handlebar bent: steering −20 %".into()),
+            "{l:?}"
+        );
+        assert!(l.contains(&"frame damaged".into()), "{l:?}");
+        let mut dt = Damage::fresh();
+        dt.parts[Part::Drivetrain.index()] = 0.5;
+        assert_eq!(effect_labels(&dt), ["drivetrain damaged: −6 % power"]);
+        // The rider: no effect when bruised, the power loss when hurt or
+        // injured, the limit after a medical stop.
+        let mut r = Damage::fresh();
+        r.rider = 0.8;
+        assert_eq!(rider_effect(&r), None);
+        r.rider = 0.3;
+        assert_eq!(rider_effect(&r).as_deref(), Some("−14 % power"));
+        r.limited = true;
+        assert_eq!(rider_effect(&r).as_deref(), Some("at most 50 % power"));
     }
 
     #[test]

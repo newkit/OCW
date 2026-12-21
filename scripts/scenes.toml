@@ -2714,6 +2714,71 @@ shot = 12.5
 # `ride.damage on` (off by default, Q1); fresh data folders, so the garage
 # starts as new (`workshop.damage` stages a part's condition in it).
 
+# The HUD's bike and rider status (decided in chat 2026-12-21): with
+# collisions and damage on, a compact status of the bike's parts and the
+# rider beside the bike computer; the same scene renders the before (main)
+# and the after (the branch).
+
+[[scene]]
+name = "hud-damage-status"
+description = "The HUD with collisions and damage on (decided in chat 2026-12-21): the bike's parts and the rider's condition in the compact status, fresh (all fine); Loop test route, chase camera"
+args = ["--route", "loop", "--bots", "4", "--power", "220", "--window", "1600x900"]
+riders = """
+active = "Ines Brook"
+
+[[rider]]
+name = "Ines Brook"
+weight_kg = 61.0
+ftp_w = 225
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "dots"
+"""
+at = ["1=ride.damage on", "7=camera.orbit 70 18 9"]
+shot = 10
+
+[[scene]]
+name = "hud-damage-status-hit"
+description = "The HUD's bike and rider status just after a crash with damage on (decided in chat 2026-12-21): a bot cuts in (dev.crash), the rear wheel buckled and a front puncture staged, the rider hurt; the hit's highlight on the status"
+args = ["--route", "loop", "--bots", "8", "--power", "230", "--window", "1600x900"]
+riders = """
+active = "Ines Brook"
+
+[[rider]]
+name = "Ines Brook"
+weight_kg = 61.0
+ftp_w = 225
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "dots"
+"""
+at = ["1=ride.damage on", "7=camera.orbit 70 18 9", "8=dev.crash", "13=dev.damage rear_wheel 45", "13.1=dev.damage puncture_front", "13.2=dev.damage rider 52"]
+shot = 13.8
+
+[[scene]]
+name = "hud-damage-status-phone"
+description = "The HUD's bike and rider status on a phone in portrait (430 x 932, decided in chat 2026-12-21): damaged rear wheel, puncture, rider hurt; clear of the bike computer, the profile and the junction picker"
+args = ["--route", "loop", "--bots", "4", "--power", "220", "--window", "430x932"]
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 270
+bike = "road-aero"
+frame_color = "#D32F2F"
+jersey_color = "#263238"
+helmet_color = "#D32F2F"
+kit = "chevrons"
+"""
+at = ["1=ride.damage on", "7=camera.orbit 70 18 9", "8=dev.damage rear_wheel 45", "8.1=dev.damage puncture_front", "8.2=dev.damage rider 52", "8.3=dev.damage drivetrain 70"]
+shot = 11
+
 [[scene]]
 name = "k4-damage-crash"
 description = "The damage widget just after a crash (spec §14 Phase 12 K4 / K5, 12F): ride.damage on, a bot cuts in (dev.crash) – rider and bike silhouettes with bars, the level words with their icons, the damaged parts lit on the bike icon, \"−N % rider, −N % bike\" for 2 s and the flash"

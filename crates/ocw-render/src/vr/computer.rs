@@ -122,6 +122,19 @@ fn fit(s: &str, n: usize) -> String {
     }
 }
 
+/// The rider's and the bike's status in at most 11 characters (the top
+/// row's right): "R●100 B◆62" – the status icon (never colour alone) and
+/// the condition; the stop and the punctures come as the banner (notices).
+pub fn damage_short(d: &crate::damage_hud::DamageWidgetView) -> String {
+    format!(
+        "R{}{} B{}{}",
+        d.rider.status.icon(),
+        d.rider.pct,
+        d.bike.status.icon(),
+        d.bike.pct
+    )
+}
+
 /// The screen's text from the ride (the same numbers as the desktop HUD).
 pub fn screen_view(view: &RideView, track: &dyn ocw_world::Track, units: Units) -> ScreenView {
     let mut out = ScreenView {
@@ -133,6 +146,12 @@ pub fn screen_view(view: &RideView, track: &dyn ocw_world::Track, units: Units) 
             .unwrap_or_default(),
         ..Default::default()
     };
+    // With collisions and damage on, the rider's and the bike's status
+    // take the weather's place in the top row (the HUD's status, spec 14
+    // Phase 12F, 2026-12-21; the weather is all around in VR).
+    if let Some(d) = &view.damage {
+        out.weather = damage_short(d);
+    }
     let time = ride_time(view.elapsed_s);
     let Some(l) = view.local() else {
         out.power = "–".into();
@@ -1053,6 +1072,31 @@ mod tests {
         let s = screen_view(&v, &v.route, Units::Imperial);
         assert_eq!(s.fields[0].1, "mph");
         assert_eq!(s.fields[4].1, "mi");
+    }
+
+    /// With damage in force the top row shows the rider's and the bike's
+    /// status instead of the weather (2026-12-21), in its 11 characters.
+    #[test]
+    fn the_screen_shows_the_damage_status() {
+        use ocw_sim::damage::Status;
+        let mut v = view();
+        v.riders.push(rider());
+        let mut d = crate::damage_hud::tests::fresh();
+        v.damage = Some(d.clone());
+        assert_eq!(
+            screen_view(&v, &v.route, Units::Metric).weather,
+            "R●100 B●100"
+        );
+        d.rider.pct = 52;
+        d.rider.status = Status::Warning;
+        d.bike.pct = 8;
+        d.bike.status = Status::Critical;
+        v.damage = Some(d);
+        let s = screen_view(&v, &v.route, Units::Metric).weather;
+        assert_eq!(s, "R▲52 B■8");
+        assert!(s.chars().count() <= 11);
+        v.damage = None;
+        assert_eq!(screen_view(&v, &v.route, Units::Metric).weather, "");
     }
 
     /// Every field fits its width: five characters of the 76 px font.
