@@ -38,7 +38,6 @@ pub const CHUNKS: u32 = 5;
 /// diagonal and a margin for the crowns.
 pub const CHUNK_REACH_M: f32 = 150.0;
 
-
 /// The stress factor of the tree grid (spec 11.4.2 *Render counters*, the
 /// forest test's knee): every grid tree stands this many times, the copies
 /// jittered within its 8 m cell. 1 (the default) draws the world as built.
