@@ -149,7 +149,7 @@ pub enum Notice {
     Voice(v1::VoiceGrant),
     /// The session rides another world now (spec §3.2.1, the host's
     /// World → Change world): load it and join again.
-    WorldChange(v1::WorldChange),
+    WorldChange(Box<v1::WorldChange>),
     /// God mode (spec §14 Phase 13): the server's answer, and what changed.
     God {
         event: Option<crate::god_state::GodEvent>,
@@ -884,6 +884,7 @@ impl ClientCore {
             room: self.room.clone(),
             route_tracks: true,
             takes_route_edges: true,
+            rides_earth: true,
         })))
     }
 
@@ -1396,7 +1397,7 @@ impl ClientCore {
                 self.live_air.clear();
                 self.live_road.on_welcome();
                 self.sync_closure_gates();
-                Some(Notice::WorldChange(c))
+                Some(Notice::WorldChange(Box::new(c)))
             }
             S::Event(e) => {
                 let info = ocw_protocol::event_info(&e);
@@ -6118,6 +6119,7 @@ mod tests {
             root_sha256: vec![b; 32],
             zone: "32N".into(),
             blocks: Vec::new(),
+            earth: false,
         };
         let join = |server_grid: Option<v1::WorldGridId>, ours: Option<v1::WorldGridId>| {
             let mut server = GameServer::new(

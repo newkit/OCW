@@ -619,6 +619,17 @@ pub const ROUTE_TEXT_MAX_BYTES: usize = 600_000;
 
 /// Why an app without `Hello.route_tracks` may not join a session whose
 /// route has off-road parts (spec 2.2.1 *Off-road parts of a route*).
+/// Why a client that does not ride the earth root (apps up to 0.2.14) is
+/// refused by a session on it (spec 4.7.5 *E4d – built*): the apps' "please
+/// update" wording (E4a), so they show it as such.
+pub fn earth_refused() -> String {
+    format!(
+        "This world needs Open Cycling World {} or newer{}",
+        ocw_world::grid::format::EARTH_ROOT.since_app,
+        ocw_world::grid::format::NEEDS_SUFFIX
+    )
+}
+
 pub const ROUTE_TRACKS_REFUSED: &str = "this ride's route has off-road parts, which this version of the app cannot ride: please update the app to join it";
 
 /// The room a client's first message asks for (spec 6.2 *Rooms*): a
@@ -2172,6 +2183,17 @@ impl GameServer {
                     "this shared ride follows the route \"{}\", which the host chose from the route library; this app is too old to ride it: update the app and join again",
                     r.name
                 ),
+                auth: false,
+                name_taken: false,
+            });
+        }
+        // A session on the earth root (spec 4.7.5 *E4d – built*): apps up
+        // to 0.2.14 cannot read it (E4a: they refuse its manifests) and
+        // are told to update instead of failing on the world.
+        if !hello.rides_earth && self.world_grid.as_ref().is_some_and(|g| g.earth) {
+            tracing::info!(?conn, "hello refused: the app does not ride the earth root");
+            return S::Reject(v1::Reject {
+                reason: earth_refused(),
                 auth: false,
                 name_taken: false,
             });
@@ -3883,6 +3905,7 @@ mod tests {
             room: None,
             route_tracks: true,
             takes_route_edges: false,
+            rides_earth: false,
         })))
     }
 
@@ -3907,6 +3930,7 @@ mod tests {
                 room: None,
                 route_tracks: true,
                 takes_route_edges: false,
+                rides_earth: false,
             }))),
         );
         match decode_server(&reply[0]).unwrap() {
@@ -6029,6 +6053,7 @@ mod tests {
                 name: "32N/752/5216/16".into(),
                 sha256: vec![b ^ 0x55; 32],
             }],
+            earth: false,
         };
         let mut server = world_server(ClockAccess::Host);
         assert!(join(&mut server).1.world_grid.is_none(), "a package");
@@ -6507,6 +6532,7 @@ mod tests {
                 room: None,
                 route_tracks: true,
                 takes_route_edges: false,
+                rides_earth: false,
             };
             let conn = server.connect();
             let reply = server.handle(conn, &encode(&client_message(C::Hello(hello))));

@@ -727,7 +727,7 @@ fn poll_server(
                     change.version
                 ));
                 if let Some(i) = inbox.as_mut() {
-                    i.0 = Some(change);
+                    i.0 = Some(*change);
                 }
             }
             None => {}
