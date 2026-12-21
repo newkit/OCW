@@ -8,7 +8,7 @@
 #
 # CASE is PLACE-INPUT (andorra | blackforest) - (mouse | keys): the globe is
 # turned to the place (console), then
-#   mouse  a click on the globe, Enter, Enter
+#   mouse  a click on the globe, a click on Ride from here, Enter
 #   keys   Tab, Enter (pick), Tab, Enter, Enter
 # Writes OUT/LABEL-CASE-{globe,pick,ask,after}.png (the virtual display,
 # which shows nothing but the app) and .log; prints what the app opened.
@@ -67,6 +67,10 @@ for c in "$@"; do
     rc=1
   fi
   sleep 14
+  # No window manager here: the app's window gets the keys only when told.
+  w=$(xdotool search --onlyvisible --name '.*' | tail -1)
+  xdotool windowfocus "$w"
+  sleep 1
   shot globe
   n=$(wc -l <"$log")
   if [ "$how" = keys ]; then
@@ -77,7 +81,12 @@ for c in "$@"; do
   fi
   shot pick
   tail -n "+$((n + 1))" "$log" | sed 's/\x1b\[[0-9;]*m//g' | grep "start point picked" | tail -1 || true
-  xdotool key --delay 200 Return; sleep 3
+  if [ "$how" = mouse ]; then
+    xdotool mousemove 870 310; sleep 1
+    xdotool mousedown 1; sleep 0.3; xdotool mouseup 1; sleep 3
+  else
+    xdotool key --delay 200 Return; sleep 3
+  fi
   shot ask
   xdotool key --delay 200 Return; sleep 4
   shot after
