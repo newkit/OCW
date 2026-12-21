@@ -56,7 +56,7 @@ use super::root::{
     check_path,
 };
 use super::{GridBlock, GridTile};
-use crate::coverage::{Coverage, RootCoverage};
+use crate::coverage::{Coverage, CoverageState, RootCoverage};
 use crate::geo::UtmZone;
 use crate::lod::index::LodLicence;
 use crate::manifest::{
@@ -677,6 +677,130 @@ impl OpenedEarth {
             CoverageBitmap::from_hex(c).map_err(|e| format!("{}: {e}", r.path))?;
         }
         Ok(m)
+    }
+}
+
+// --- reading around a ride (E4c) ---------------------------------------------------
+
+/// How far around a ride's start the apps read the earth's square
+/// manifests (spec 4.7.5 *E4c – built*): the squares this reach touches,
+/// across zone seams and band edges.
+pub const AROUND_REACH_M: f64 = 48_000.0;
+
+/// The 64 km squares within `reach_m` of latitude / longitude: the squares
+/// of the zones that own the points around it and of their neighbours
+/// (a region may be built in a zone's grid past the seam), so a ride near a zone seam or a band edge
+/// reads both sides (spec 4.7.5 *E4c – built*). Sampled every 8 km.
+pub fn squares_around(lat: f64, lon: f64, reach_m: f64) -> BTreeSet<Square> {
+    let own = UtmZone::of(lat, lon);
+    let (e0, n0) = own.forward(lat, lon);
+    let step = f64::from(super::BLOCK_TILES) * super::TILE_M;
+    let n = (reach_m / step).ceil() as i32;
+    let mut out = BTreeSet::new();
+    for i in -n..=n {
+        for j in -n..=n {
+            let (dx, dy) = (f64::from(i) * step, f64::from(j) * step);
+            if dx.hypot(dy) > reach_m + 1.0 {
+                continue;
+            }
+            let (plat, plon) = own.inverse(e0 + dx, n0 + dy);
+            if !(-80.0..=84.0).contains(&plat) {
+                continue;
+            }
+            // The zone there and both neighbours: a region may be built
+            // in a zone's grid past the seam, beyond its overlap band
+            // (squares the earth does not list cost nothing).
+            let here = UtmZone::of(plat, plon);
+            let mut zs = vec![here];
+            for step in [-1i32, 1] {
+                let n = (i32::from(here.number) - 1 + step).rem_euclid(60) as u8 + 1;
+                if let Some(z) = UtmZone::new(n, here.south) {
+                    zs.push(z);
+                }
+            }
+            for z in zs {
+                let t = crate::coverage::tile_at(z, plat, plon);
+                out.insert(Square::of_tile(&t));
+            }
+        }
+    }
+    out
+}
+
+/// The coverage of the squares a ride read from the earth (spec 4.7.5
+/// *Coverage (E5)*): each square manifest's bitmap ([`CoverageBitmap`];
+/// a manifest without one – a region's square referenced unchanged – by
+/// its tiles, as the merge computes it). Tiles of squares not read are
+/// unknown.
+#[derive(Debug, Clone, Default)]
+pub struct EarthCoverage {
+    squares: BTreeMap<Square, CoverageBitmap>,
+}
+
+impl EarthCoverage {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a checked square manifest's coverage.
+    pub fn add(&mut self, m: &BlockManifest) -> Result<(), String> {
+        let sq = Square::parse(&m.square).ok_or("not a square")?;
+        let bits = match &m.coverage {
+            Some(c) => CoverageBitmap::from_hex(c)?,
+            None => CoverageBitmap::of_manifest(m)?,
+        };
+        self.squares.insert(sq, bits);
+        Ok(())
+    }
+
+    /// The squares read.
+    pub fn squares(&self) -> impl Iterator<Item = &Square> {
+        self.squares.keys()
+    }
+
+    /// Whether the tile named `name` ("32N/448/5424") is built: what a
+    /// ride requests as a level-0 tile (sea, far-only and unknown tiles
+    /// are not requested).
+    pub fn tile_built(&self, name: &str) -> bool {
+        GridTile::parse(name).is_some_and(|t| self.state(t) == CoverageState::Built)
+    }
+}
+
+impl Coverage for EarthCoverage {
+    fn state(&self, tile: GridTile) -> CoverageState {
+        let sq = Square::of_tile(&tile);
+        match self.squares.get(&sq) {
+            Some(b) => CoverageState::from_bits(b.get(tile.e_km - sq.e_km, tile.n_km - sq.n_km)),
+            None => CoverageState::Unknown,
+        }
+    }
+}
+
+/// The frame and package head of a graph block (`.ocwblock` bytes,
+/// checked by the caller): what the earth root does not list per zone –
+/// the region's UTM frame its metres are in (its `PROJ` section) and its
+/// tiles' size and samples. An earth ride takes its zone's frame from the
+/// block at its start (spec 4.7.5 *E4c – built*).
+pub fn block_frame(
+    bytes: &[u8],
+) -> Result<(crate::package::PackageHead, crate::geo::UtmFrame), String> {
+    let f = super::files::read_block(bytes)?;
+    let name = f.block.name();
+    let head = crate::package::read_package_head(f.header)?;
+    let at = 8 + 2 + name.len();
+    let pkg = bytes.get(at..).ok_or("a block cut short")?;
+    let spans = crate::package::section_list(pkg)?;
+    let (_, r) = spans
+        .iter()
+        .find(|(t, _)| t == crate::geo::PROJECTION_TAG)
+        .ok_or_else(|| format!("block {name}: no projection (PROJ)"))?;
+    let proj = crate::geo::read_projection(
+        pkg.get(r.clone())
+            .ok_or_else(|| format!("block {name}: its projection is cut short"))?,
+    )?;
+    match proj {
+        crate::geo::Projection::Utm(u) if u.zone == f.block.zone => Ok((head, u)),
+        _ => Err(format!("block {name}: not in a UTM frame of its zone")),
     }
 }
 

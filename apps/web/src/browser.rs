@@ -609,7 +609,7 @@ pub fn start_world(app: &mut App, world: Option<WorldOptions>) {
         .world()
         .get_resource::<WorldStream>()
         .is_some_and(|s| s.session.remote.is_some());
-    let lean = opts.lean_focus(remote);
+    let lean = opts.lean_open(remote);
     // Change world's globe: the roads of the graph blocks under its view
     // close in (spec 3.2.1), checked as this ride's and kept in its store.
     app.insert_resource(ocw_ui::globe_roads::GlobeBlockFetch(Box::new(
@@ -667,7 +667,7 @@ async fn drive(
     shared: Arc<Mutex<StreamShared>>,
     config: ocw_worldstore::stream::driver::StreamConfig,
     use_cache: bool,
-    lean: Option<[f64; 2]>,
+    lean: Option<Option<[f64; 2]>>,
 ) {
     let store = if use_cache {
         match OpfsStore::open().await {
@@ -717,7 +717,7 @@ async fn drive(
                 &params,
                 store.as_ref(),
                 None,
-                Some(near),
+                near,
                 &mut on_block,
             )
             .await
