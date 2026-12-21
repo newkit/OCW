@@ -675,8 +675,18 @@ type RideUiRoots<'w, 's> = Query<
     'w,
     's,
     (Entity, &'static Visibility),
-    (With<Node>, Without<ChildOf>, Without<WorkshopUi>),
+    (
+        With<Node>,
+        Without<ChildOf>,
+        Without<WorkshopUi>,
+        Without<KeepInWorkshop>,
+    ),
 >;
+
+/// A UI root that stays visible while the workshop is open (the workshop
+/// app's version line); every other root of the ride hides.
+#[derive(Component)]
+pub struct KeepInWorkshop;
 
 #[derive(Component)]
 struct WorkshopUi;

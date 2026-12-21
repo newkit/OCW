@@ -490,6 +490,52 @@ class PreviewBuildId(unittest.TestCase):
         self.assertEqual(cfg["build"], "abc1234 2026-12-16")
 
 
+class PreviewVersionFooter(unittest.TestCase):
+    """Every page the site script generates shows the version and commit
+    (a footer, the commit linking to GitHub); site.txt and version.json say
+    them too."""
+
+    def test_release_info_takes_version_and_commit(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        info = site.release_info(sha, "1.2.3")
+        self.assertEqual((info["version"], info["commit"], info["commit_full"]), ("1.2.3", sha[:8], sha))
+        self.assertEqual(info["url"], f"https://github.com/newkit/OCW/commit/{sha}")
+        # The workspace version by default; the short build id without a checkout sha.
+        cargo = (HERE.parent / "Cargo.toml").read_text()
+        self.assertIn(f'version = "{site.release_info(sha)["version"]}"', cargo)
+        self.assertEqual(site.release_info("abc1234-dirty", "1.0.0")["commit"], "abc1234-dirty")
+
+    def test_footer_text(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        f = site.footer_html(site.release_info(sha, "1.2.3"))
+        self.assertIn("Open Cycling World 1.2.3 (commit ", f)
+        self.assertIn(f'<a href="https://github.com/newkit/OCW/commit/{sha}">01234567</a>', f)
+
+    def test_every_generated_page_has_it(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        x = PreviewXrSite()
+        with tempfile.TemporaryDirectory() as root:
+            x.build(os.path.join(root, "web"), ["index.html", "ocw_web.js", "ocw_web_bg.wasm",
+                                                "ocw_web_webgl2.js", "ocw_web_webgl2_bg.wasm"])
+            x.build(os.path.join(root, "xr"), ["index.html", "ocw_web_webxr.js", "ocw_web_webxr_bg.wasm"])
+            x.build(os.path.join(root, "ws"), ["index.html", "ocw_workshop.js", "ocw_workshop_bg.wasm"])
+            x.release(os.path.join(root, "rel"))
+            out, _ = x.run_site(root, "--xr-build", os.path.join(root, "xr"),
+                                "--workshop-build", os.path.join(root, "ws"),
+                                "--commit", sha, "--version", "9.8.7")
+            for page in ("credits.html", "xr/credits.html", "workshop/credits.html"):
+                t = Path(out, page).read_text()
+                self.assertIn("Open Cycling World 9.8.7 (commit ", t, page)
+                self.assertIn(f"https://github.com/newkit/OCW/commit/{sha}", t, page)
+            txt = Path(out, "site.txt").read_text().splitlines()
+            self.assertEqual(txt[:2], ["version 9.8.7", f"commit {sha}"])
+            self.assertIn("total", txt[-1])
+            v = json.loads(Path(out, "version.json").read_text())
+            self.assertEqual((v["version"], v["commit_full"]), ("9.8.7", sha))
+            cfg = json.loads(Path(out, "config.json").read_text())
+            self.assertEqual(cfg["version"], "9.8.7")
+
+
 class PreviewXrSite(unittest.TestCase):
     """14I Q6 (a): the WebXR build is published under xr/ next to the normal
     preview, which stays byte for byte as it was."""
