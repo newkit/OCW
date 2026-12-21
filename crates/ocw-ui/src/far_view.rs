@@ -5,6 +5,7 @@
 //! [`FarView`]; tiles left behind are dropped. The app gives the fetcher
 //! (files and HTTP on the desktop, `fetch()` in the browser).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
@@ -53,6 +54,8 @@ const INDEX_KEY: &str = "lod.json";
 const ROOT_KEY: &str = "root.json";
 /// The keys of the block manifests' fetches: `manifest:<n>`.
 const MANIFEST_KEY: &str = "manifest:";
+/// The keys of an earth root's super-squares and square manifests.
+const EARTH_KEY: &str = "earth:";
 /// Files asked for at once.
 pub const IN_FLIGHT: usize = 12;
 
@@ -81,6 +84,9 @@ pub struct FarViewLoader {
     /// A signed root being read: it, its URL and the block manifests come
     /// so far.
     root: Option<RootRead>,
+    /// The earth root the far view is read from (spec 4.7.5 *E4e –
+    /// built*).
+    earth: Option<EarthRead>,
     /// The root a grid's `latest` named, while it is fetched.
     latest_root: Option<String>,
     /// The index is signed by a trusted key (`far.status`).
@@ -92,6 +98,101 @@ struct RootRead {
     url: String,
     opened: ocw_world::grid::root::OpenedRoot,
     got: std::collections::BTreeMap<usize, ocw_world::grid::root::BlockManifest>,
+}
+
+/// The far view of an earth root (spec 4.7.5 *E4e – built*): the earth
+/// lists its far tiles in the square manifests, so the super-squares and
+/// the squares within the far view's reach are read around the rider, and
+/// further ones as the rider moves ([`EARTH_REPLAN_M`]).
+struct EarthRead {
+    dir: String,
+    opened: ocw_world::grid::earth::OpenedEarth,
+    /// Read: the squares of each super-square, the far tiles of each square.
+    supers: BTreeMap<String, Vec<ocw_world::grid::root::ManifestRef>>,
+    squares: BTreeMap<String, Vec<ocw_world::lod::index::LodEntry>>,
+    /// Asked for, not answered yet, by its path; the checks need the entry.
+    asked: BTreeMap<String, EarthAsk>,
+    /// Damaged files (not asked for again).
+    bad: BTreeSet<String>,
+    /// Where the lists were worked out last (lat, lon).
+    at: Option<(f64, f64)>,
+    /// Lists came that the plan does not have yet.
+    fresh: bool,
+    /// Steps to wait before asking again after a failed fetch.
+    wait: u32,
+}
+
+enum EarthAsk {
+    Super(ocw_world::grid::earth::SuperRef),
+    Square(ocw_world::grid::root::ManifestRef),
+}
+
+/// The distance the rider moves before the earth's lists around are looked
+/// at again (m; they are read this much further than the far view's reach).
+pub const EARTH_REPLAN_M: f64 = 16_000.0;
+
+/// Steps (frames) before a list the network failed is asked for again.
+const EARTH_RETRY_STEPS: u32 = 600;
+
+impl EarthRead {
+    /// The files to ask for around (lat, lon) for a far view of `reach_m`:
+    /// the super-squares first, then the squares they list.
+    fn wanted(&mut self, lat: f64, lon: f64, reach_m: f64) -> Vec<(String, EarthAsk)> {
+        use ocw_world::grid::earth::square_within;
+        use ocw_world::grid::root::Square;
+        let reach = reach_m + EARTH_REPLAN_M;
+        let mut out = Vec::new();
+        for r in self.opened.root.far_supers(lat, lon, reach) {
+            let Some(list) = self.supers.get(&r.key) else {
+                out.push((r.path.clone(), EarthAsk::Super(r.clone())));
+                continue;
+            };
+            for m in list.iter().filter(|m| m.lod > 0) {
+                if !self.squares.contains_key(&m.square)
+                    && Square::parse(&m.square).is_some_and(|q| square_within(&q, lat, lon, reach))
+                {
+                    out.push((m.path.clone(), EarthAsk::Square(m.clone())));
+                }
+            }
+        }
+        out.retain(|(p, _)| !self.asked.contains_key(p) && !self.bad.contains(p));
+        out
+    }
+
+    /// A file came: checked against its entry in the level above.
+    fn came(&mut self, ask: EarthAsk, bytes: &[u8]) -> Result<(), String> {
+        match ask {
+            EarthAsk::Super(r) => {
+                let s = self.opened.super_square(&r, bytes)?;
+                self.supers.insert(r.key, s.squares);
+            }
+            EarthAsk::Square(r) => {
+                let m = self.opened.manifest(&r, bytes)?;
+                let tiles = m
+                    .lod
+                    .into_iter()
+                    .map(|l| ocw_world::lod::index::LodEntry {
+                        path: ocw_world::grid::earth::object_path(&l.sha256),
+                        ..l
+                    })
+                    .collect();
+                self.squares.insert(r.square, tiles);
+                self.fresh = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// The far tiles of every square read, as a version's index.
+    fn index(&self) -> LodIndex {
+        LodIndex {
+            version: self.opened.root.version.clone(),
+            source: "earth".into(),
+            licences: self.opened.root.licences.clone(),
+            tiles: self.squares.values().flatten().cloned().collect(),
+            ..LodIndex::default()
+        }
+    }
 }
 
 /// A lookup of kept files by their SHA-256 (hex).
@@ -116,6 +217,7 @@ impl FarViewLoader {
                 policy: ocw_world::manifest::UnsignedPolicy::Warn,
             },
             root: None,
+            earth: None,
             latest_root: None,
             signed: false,
         }
@@ -159,6 +261,9 @@ impl FarViewLoader {
         let r = ocw_world::lod::index::fetch_radii(view_m);
         if self.radii != Some(r) {
             self.radii = Some(r);
+            if let Some(e) = self.earth.as_mut() {
+                e.at = None;
+            }
             if let Some(p) = self.plan.as_mut() {
                 p.set_radii(r);
             }
@@ -174,6 +279,35 @@ impl FarViewLoader {
     /// for.
     fn root_came(&mut self, url: String, bytes: &[u8]) {
         let p = &self.params;
+        if ocw_worldstore::stream::grid::earth::is_earth_root(bytes) {
+            let opened =
+                ocw_world::grid::earth::open_earth(bytes, &p.trust, p.now_unix_s, p.policy);
+            let src = ocw_worldstore::stream::grid::source_of(&url);
+            let (Ok(opened), Some(src)) = (&opened, src) else {
+                return self.failed(
+                    opened
+                        .err()
+                        .map_or("not an earth root".into(), |e| e.to_string()),
+                );
+            };
+            self.signed = opened.trust.is_trusted();
+            if !self.signed {
+                warn!("far view: {url}: {}", opened.trust);
+            }
+            self.status = "far view: reading the earth's lists".into();
+            self.earth = Some(EarthRead {
+                dir: ocw_worldstore::stream::grid::earth::earth_dir(&src),
+                opened: opened.clone(),
+                supers: BTreeMap::new(),
+                squares: BTreeMap::new(),
+                asked: BTreeMap::new(),
+                bad: BTreeSet::new(),
+                at: None,
+                fresh: false,
+                wait: 0,
+            });
+            return;
+        }
         match ocw_world::grid::root::open_root(bytes, &p.trust, p.now_unix_s, p.policy) {
             Ok(opened) => {
                 self.signed = opened.trust.is_trusted();
@@ -214,6 +348,75 @@ impl FarViewLoader {
                 None => self.failed("the root lists no far view".into()),
             },
             Err(e) => self.failed(e),
+        }
+    }
+
+    /// A super-square or square manifest of the earth came (by its path).
+    /// One that does not match its hash is left out (its tiles are not
+    /// drawn); one the network failed is asked for again later.
+    fn earth_came(&mut self, path: &str, r: Result<Vec<u8>, String>) {
+        let Some(e) = self.earth.as_mut() else {
+            return;
+        };
+        let Some(ask) = e.asked.remove(path) else {
+            return;
+        };
+        match r {
+            Ok(b) => {
+                if let Err(why) = e.came(ask, &b) {
+                    warn!("far view: {why}");
+                    e.bad.insert(path.to_string());
+                }
+            }
+            Err(why) => {
+                debug!("far view: {path}: {why}");
+                e.at = None;
+                e.wait = EARTH_RETRY_STEPS;
+            }
+        }
+    }
+
+    /// Reads the earth's lists around `at` and hands them to the plan once
+    /// everything asked for came.
+    fn earth_step(&mut self, at: (f64, f64)) {
+        let reach = self
+            .radii
+            .unwrap_or_else(|| ocw_world::lod::index::fetch_radii(None))
+            .into_iter()
+            .fold(0.0, f64::max);
+        let Some(e) = self.earth.as_mut() else {
+            return;
+        };
+        if !e.asked.is_empty() {
+            return;
+        }
+        let far = |a: (f64, f64)| {
+            let k = 111_000.0;
+            ((a.0 - at.0) * k).hypot((a.1 - at.1) * k * at.0.to_radians().cos()) > EARTH_REPLAN_M
+        };
+        e.wait = e.wait.saturating_sub(1);
+        if e.wait == 0 && e.at.is_none_or(far) {
+            let ask = e.wanted(at.0, at.1, reach);
+            // Super-squares bring squares: looked at again when they came.
+            if !ask.iter().any(|(_, a)| matches!(a, EarthAsk::Super(_))) {
+                e.at = Some(at);
+            }
+            for (path, a) in ask {
+                self.fetch.request(
+                    format!("{EARTH_KEY}{path}"),
+                    ocw_worldstore::farview::join(&e.dir, &path),
+                    self.inbox.clone(),
+                );
+                e.asked.insert(path, a);
+            }
+        }
+        if e.asked.is_empty() && e.fresh {
+            e.fresh = false;
+            let (ix, dir) = (e.index(), e.dir.clone());
+            match self.plan.as_mut() {
+                Some(p) => p.set_index(ix),
+                None => self.planned(ix, dir),
+            }
         }
     }
 
@@ -272,7 +475,7 @@ impl FarViewLoader {
                 }
                 Err(e) => self.failed(e),
             }
-        } else if name == ocw_world::grid::root::ROOT_FILE {
+        } else if name == ocw_world::grid::root::ROOT_FILE || is_earth_version(&url) {
             self.root_came(url, &bytes);
         } else {
             // An unsigned `lod.json` (local builds): only with the switch.
@@ -313,6 +516,10 @@ impl FarViewLoader {
                 .request(INDEX_KEY.into(), self.index_url.clone(), self.inbox.clone());
         }
         for (key, r) in self.inbox.take() {
+            if let Some(path) = key.strip_prefix(EARTH_KEY) {
+                self.earth_came(path, r);
+                continue;
+            }
             if key == INDEX_KEY || key == ROOT_KEY || key.starts_with(MANIFEST_KEY) {
                 self.index_came(&key, r);
                 continue;
@@ -334,6 +541,9 @@ impl FarViewLoader {
                     plan.fetch_failed(name);
                 }
             }
+        }
+        if let Some(at) = at {
+            self.earth_step(at);
         }
         let (Some(plan), Some((lat, lon))) = (self.plan.as_mut(), at) else {
             return;
@@ -517,8 +727,16 @@ fn plugin(app: &mut App) {
     ));
 }
 
+/// Whether `w` names one version of the earth root
+/// (`…/earth/versions/<version>.json`).
+fn is_earth_version(w: &str) -> bool {
+    use ocw_worldstore::stream::grid::{IndexKind, source_of};
+    source_of(w).is_some_and(|s| s.kind == IndexKind::EarthVersion)
+}
+
 /// Where a world's far view index is looked for (spec 4.7.4 S-3b, S-3c):
-/// a signed grid's own `root.json` or `grid/latest`; beside an unsigned
+/// a signed grid's own `root.json` or `grid/latest`, an earth root's own
+/// file (4.7.5 *E4e – built*); beside an unsigned
 /// grid's `grid.json` (a `grid.json#ZONE` URL or path, or a grid folder) or
 /// a local package file its `lod.json`; beside a package on a files site
 /// (`https://…/manifest.json`) its signed `root.json` (never an unsigned
@@ -528,6 +746,7 @@ pub fn index_beside(world: &str) -> String {
     let w = w.trim_end_matches(['/', '\\']);
     let name = w.rsplit(['/', '\\']).next().unwrap_or_default();
     if name == ocw_world::grid::root::ROOT_FILE
+        || is_earth_version(w)
         || (name == ocw_world::grid::root::LATEST_FILE
             && ocw_worldstore::stream::grid::source_of(w).is_some())
     {
@@ -622,6 +841,133 @@ mod tests {
             index_beside("https://h.invalid/worlds/grid/latest"),
             "https://h.invalid/worlds/grid/latest"
         );
+    }
+
+    /// Spec 4.7.5 *E4e – built*: an earth ride has its far view. The index
+    /// is the earth root the ride opens (`root.json` or a pinned
+    /// `versions/<v>.json`, with its start), the tiles come from the square
+    /// manifests around the rider by content; a second region 300 km away
+    /// is read when the rider comes near, and a damaged square leaves only
+    /// its own tiles out.
+    #[test]
+    fn an_earth_ride_has_the_far_view_of_the_land_around_it() {
+        use ocw_world::grid::earth::{self, RegionSquares, object_path};
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair, TrustStore, UnsignedPolicy};
+        const NOW: i64 = 1_800_000_000;
+        let zone = UtmZone::new(32, false).unwrap();
+        let root_key = RootKeyPair::from_seed("Fictional root", [21; 32]);
+        let cert = root_key.certify(
+            "fictional signing",
+            SigningKeyPair::public_key_of([22; 32]),
+            NOW - 10,
+            NOW + 100,
+        );
+        let key = SigningKeyPair::new([22; 32], cert).unwrap();
+        let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut prev = None;
+        let places = [(47.1, 9.5), (49.8, 9.5)];
+        for (i, (lat, lon)) in places.into_iter().enumerate() {
+            let (e, n) = zone.forward(lat, lon);
+            let mut tiles = Vec::new();
+            for (level, r) in [(Level::L1, 9_000.0), (Level::L2, 40_000.0)] {
+                for name in ocw_world::lod::tiles_within(level, zone, e, n, r) {
+                    let bytes = LodTile::empty(name).encode();
+                    let sha256 = ocw_world::manifest::sha256(&bytes);
+                    tiles.push(LodEntry {
+                        name: name.name(),
+                        path: name.path(),
+                        size: bytes.len() as u64,
+                        sha256,
+                        from: "dem".into(),
+                        sea: false,
+                    });
+                    files.insert(format!("site/earth/{}", object_path(&sha256)), bytes);
+                }
+            }
+            let ix = LodIndex {
+                tiles,
+                ..LodIndex::default()
+            };
+            let built = ocw_world::grid::root::build(None, Some(&ix), "v1", NOW).unwrap();
+            let region = RegionSquares {
+                name: format!("made-up-{i}"),
+                title: String::new(),
+                routes: Vec::new(),
+                version: "v1".into(),
+                root_sha256: ocw_world::manifest::sha256(b"made up"),
+                source: String::new(),
+                manifests: (built.files.iter())
+                    .map(|(_, b)| (serde_json::from_slice(b).unwrap(), b.clone()))
+                    .collect(),
+                names: Vec::new(),
+                licences: ix.licences.clone(),
+                border: Vec::new(),
+                built: None,
+                enrich: true,
+            };
+            let have = files.clone();
+            let mut read = |p: &str| {
+                have.get(&format!("site/earth/{p}"))
+                    .cloned()
+                    .ok_or("?".into())
+            };
+            let out =
+                earth::merge(prev.as_ref().map(|(r, s)| (r, *s)), &mut read, &region, NOW).unwrap();
+            for (p, b) in out.files {
+                files.insert(format!("site/earth/{p}"), b);
+            }
+            let json = earth::to_signed_json(&out.root, &key).into_bytes();
+            files.insert("site/earth/root.json".into(), json.clone());
+            files.insert(
+                format!("site/earth/versions/{}.json", out.root.version),
+                json.clone(),
+            );
+            prev = Some((out.root, ocw_world::manifest::sha256(&json)));
+        }
+        let version = prev.unwrap().0.version;
+        let params = ocw_worldstore::stream::grid::IndexParams {
+            trust: TrustStore::new([root_key.public()]),
+            now_unix_s: NOW,
+            policy: UnsignedPolicy::Refuse,
+        };
+        let run = |spec: &str, files: &HashMap<String, Vec<u8>>, to: (f64, f64)| {
+            let mut loader = FarViewLoader::new(index_beside(spec), Box::new(Mem(files.clone())))
+                .with_params(params.clone());
+            loader.set_reach(Some(60_000.0));
+            let mut view = FarView::default();
+            for at in [places[0], to] {
+                for _ in 0..100 {
+                    loader.step(Some(at), &mut view);
+                }
+            }
+            (loader, view)
+        };
+        for file in ["root.json".to_string(), format!("versions/{version}.json")] {
+            let spec = format!("site/earth/{file}#47.100000,9.500000");
+            let (loader, view) = run(&spec, &files, places[0]);
+            assert!(loader.signed, "{}", loader.status);
+            let (w, h, _, f) = loader.plan().expect(&file).counts();
+            assert!(w > 4 && h == w && f == 0, "{file}: {w} {h} {f}");
+            assert_eq!(view.len(), w);
+            let near = loader.index().unwrap().tiles.len();
+            // The rider at the other region: its tiles too.
+            let (loader, _) = run(&spec, &files, places[1]);
+            assert!(loader.index().unwrap().tiles.len() > near);
+            let (w, h, _, f) = loader.plan().unwrap().counts();
+            assert!(w > 4 && h == w && f == 0, "{w} {h} {f}");
+        }
+        // One square manifest changed on the site: only its tiles missing.
+        let mut bad = files.clone();
+        let (loader, _) = run("site/earth/root.json", &files, places[0]);
+        let e = loader.earth.as_ref().unwrap();
+        let m =
+            (e.supers.values().flatten()).find(|m| m.lod > 0 && e.squares.contains_key(&m.square));
+        bad.get_mut(&format!("site/earth/{}", m.unwrap().path))
+            .unwrap()
+            .push(b' ');
+        let (l2, _) = run("site/earth/root.json", &bad, places[0]);
+        assert!(l2.index().unwrap().tiles.len() < loader.index().unwrap().tiles.len());
+        assert!(!l2.index().unwrap().tiles.is_empty());
     }
 
     /// Spec 4.7.4 S-3c: the far view's index from a signed root (directly

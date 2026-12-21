@@ -274,6 +274,7 @@ pub mod earth {
             source: pkg.name.clone(),
             zones: vec![zone],
         };
+        let routes = index.zones[0].routes.clone();
         let built = root::build(Some(&index), None, &v, at).expect("a root");
         let manifests = built
             .files
@@ -287,6 +288,8 @@ pub mod earth {
             .collect();
         let region = RegionSquares {
             name: name.into(),
+            title: pkg.name.clone(),
+            routes,
             version: v.clone(),
             root_sha256: sha256(root::to_unsigned_json(&built.root).as_bytes()),
             source: pkg.name.clone(),

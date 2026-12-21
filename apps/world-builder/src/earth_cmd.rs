@@ -37,6 +37,15 @@ fn now_unix() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// The process's peak memory so far, for the merge's report (MB, Linux;
+/// `None` elsewhere).
+fn peak_memory_mb() -> Option<f64> {
+    let t = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb = t.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+    let kb: f64 = kb.trim().trim_end_matches("kB").trim().parse().ok()?;
+    Some(kb / 1024.0)
+}
+
 /// The merge's lock: held while the value lives.
 #[derive(Debug)]
 pub struct EarthLock {
@@ -238,6 +247,8 @@ fn read_region(dir: &Path, name: &str) -> Result<RegionSquares, String> {
     let r = &opened.root;
     Ok(RegionSquares {
         name: name.to_string(),
+        title: r.zones.first().map(|z| z.name.clone()).unwrap_or_default(),
+        routes: r.zones.iter().flat_map(|z| z.routes.clone()).collect(),
         version: r.version.clone(),
         root_sha256: opened.sha256,
         source: r.source.clone(),
@@ -290,7 +301,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Stores the files the region's manifests list in `earth/objects/` by
+/// Stores the files the region's manifests list, and its name files (its
+/// root lists them; the merge moves them into the square manifests), in `earth/objects/` by
 /// content (a hard link where the file system allows, else a copy), each
 /// checked by its size and SHA-256 first. Returns (stored, already there,
 /// bytes stored).
@@ -298,40 +310,45 @@ fn store_objects(
     earth_dir: &Path,
     region_dir: &Path,
     manifests: &[BlockManifest],
+    names: &[root::NamesRef],
 ) -> Result<(usize, usize, u64), String> {
     let (mut stored, mut had, mut bytes) = (0, 0, 0u64);
     let mut seen = std::collections::BTreeSet::new();
-    for m in manifests {
-        for (path, size, sha) in m.files() {
-            if !seen.insert(sha) {
-                continue;
-            }
-            let dest = earth_dir.join(earth::object_path(&sha));
-            if dest.is_file() {
-                had += 1;
-                continue;
-            }
-            let src = region_dir.join(path);
-            let data = std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?;
-            if data.len() as u64 != size || sha256(&data) != sha {
-                return Err(format!(
-                    "{}: does not match its size and SHA-256 in square {}",
-                    src.display(),
-                    m.square
-                ));
-            }
-            if let Some(d) = dest.parent() {
-                std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-            }
-            let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
-            let _ = std::fs::remove_file(&tmp);
-            if std::fs::hard_link(&src, &tmp).is_err() {
-                std::fs::write(&tmp, &data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-            }
-            std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-            stored += 1;
-            bytes += size;
+    let named = names
+        .iter()
+        .map(|n| ((n.path.as_str(), n.size, n.sha256), n.square.as_str()));
+    let listed = manifests
+        .iter()
+        .flat_map(|m| m.files().map(|f| (f, m.square.as_str())));
+    for ((path, size, sha), square) in listed.chain(named) {
+        if !seen.insert(sha) {
+            continue;
         }
+        let dest = earth_dir.join(earth::object_path(&sha));
+        if dest.is_file() {
+            had += 1;
+            continue;
+        }
+        let src = region_dir.join(path);
+        let data = std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+        if data.len() as u64 != size || sha256(&data) != sha {
+            return Err(format!(
+                "{}: does not match its size and SHA-256 in square {}",
+                src.display(),
+                square
+            ));
+        }
+        if let Some(d) = dest.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        let tmp = dest.with_extension(format!("tmp.{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        if std::fs::hard_link(&src, &tmp).is_err() {
+            std::fs::write(&tmp, &data).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        }
+        std::fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        stored += 1;
+        bytes += size;
     }
     Ok((stored, had, bytes))
 }
@@ -400,7 +417,7 @@ pub fn merge(o: &MergeOpts) -> Result<(), String> {
     }
     let manifests: Vec<BlockManifest> = region.manifests.iter().map(|(m, _)| m.clone()).collect();
     let (stored, had, stored_bytes) = if o.objects {
-        store_objects(o.earth, o.region, &manifests)?
+        store_objects(o.earth, o.region, &manifests, &region.names)?
     } else {
         (0, 0, 0)
     };
@@ -430,7 +447,7 @@ pub fn merge(o: &MergeOpts) -> Result<(), String> {
         format!("{v}\n").as_bytes(),
     )?;
     println!(
-        "earth: region {} version {} merged into earth version {v}{}: {} square manifest(s) written, {} unchanged; super-square(s) written: {} ({} kept); {} border vertices{}; {:.1} kB of manifests; objects: {stored} stored ({:.1} MB), {had} already there; root.json {:.1} kB, {}, SHA-256 {}; {:.0} ms",
+        "earth: region {} version {} merged into earth version {v}{}: {} square manifest(s) written, {} unchanged; super-square(s) written: {} ({} kept); {} border vertices{}; {:.1} kB of manifests; objects: {stored} stored ({:.1} MB), {had} already there; root.json {:.1} kB, {}, SHA-256 {}; {:.0} ms{}",
         region.name,
         region.version,
         prev.as_ref()
@@ -461,7 +478,8 @@ pub fn merge(o: &MergeOpts) -> Result<(), String> {
             "UNSIGNED"
         },
         sha256(json.as_bytes()),
-        t0.elapsed().as_secs_f64() * 1000.0
+        t0.elapsed().as_secs_f64() * 1000.0,
+        peak_memory_mb().map_or(String::new(), |m| format!(", {m:.0} MB of memory at most"))
     );
     Ok(())
 }
@@ -544,6 +562,223 @@ pub fn verify(
         }
     );
     Ok(rep)
+}
+
+/// A region's files compared with the earth's (`earth verify --against`).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RegionCheck {
+    pub region: String,
+    pub version: String,
+    pub blocks: usize,
+    pub tiles: usize,
+    pub names: usize,
+    pub routes: usize,
+    pub far_tiles: usize,
+    /// Far tiles the earth has from another region (the same place from
+    /// that region's land, or its build of the elevation model).
+    pub far_from_others: usize,
+    /// Bytes of the region's files.
+    pub bytes: u64,
+}
+
+/// The earth against the region versions it was merged from (spec 4.7.5
+/// *E4e – built*): every graph block, level-0 tile, name file and route of
+/// each region is in the earth, the same file (size and SHA-256), once; the
+/// earth has none of its own; every far tile is there, one of a region that
+/// drew it from its land never as another's from the elevation model alone.
+/// Every difference is listed in the error.
+pub fn verify_against(
+    dir: &Path,
+    trust: &TrustStore,
+    allow_unsigned: bool,
+    regions: &[PathBuf],
+) -> Result<Vec<RegionCheck>, String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let policy = if allow_unsigned {
+        UnsignedPolicy::Warn
+    } else {
+        UnsignedPolicy::Refuse
+    };
+    let read = |p: &str| {
+        let f = dir.join(p);
+        std::fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))
+    };
+    let opened = earth::open_earth(&read(EARTH_ROOT_FILE)?, trust, now_unix(), policy)
+        .map_err(|e| e.to_string())?;
+    let mut wrong: Vec<String> = Vec::new();
+    // The earth's files by name: "block NAME", "tile NAME", "names SQ LEVEL".
+    let mut have: BTreeMap<String, (u64, ocw_world::manifest::Sha256Hash)> = BTreeMap::new();
+    let mut far = BTreeMap::new();
+    let mut objects: BTreeMap<ocw_world::manifest::Sha256Hash, u64> = BTreeMap::new();
+    for s in &opened.root.supers {
+        for r in &opened.super_square(s, &read(&s.path)?)?.squares {
+            let m = opened.manifest(r, &read(&r.path)?)?;
+            for (_, size, sha) in m.files() {
+                objects.insert(sha, size);
+            }
+            let files = (m.blocks.iter())
+                .map(|b| (format!("block {}", b.name), (b.size, b.sha256)))
+                .chain((m.tiles.iter()).map(|t| (format!("tile {}", t.name), (t.size, t.sha256))))
+                .chain((m.names.iter()).map(|n| {
+                    (
+                        format!("names {} {}", n.square, n.level),
+                        (n.size, n.sha256),
+                    )
+                }));
+            for (k, v) in files {
+                if have.insert(k.clone(), v).is_some() {
+                    wrong.push(format!("{k}: twice in the earth"));
+                }
+            }
+            for l in m.lod {
+                if let Some(old) = far.insert(l.name.clone(), l) {
+                    wrong.push(format!("far tile {}: twice in the earth", old.name));
+                }
+            }
+        }
+    }
+    let mut known = BTreeSet::new();
+    let mut known_far = BTreeMap::<String, Vec<_>>::new();
+    let mut out = Vec::new();
+    let mut read_regions = Vec::new();
+    for p in regions {
+        let r = read_region(p, "region")?;
+        for (m, _) in &r.manifests {
+            for l in &m.lod {
+                known_far
+                    .entry(l.name.clone())
+                    .or_default()
+                    .push((l.sha256, l.from.starts_with("level0")));
+            }
+        }
+        read_regions.push(r);
+    }
+    for r in &read_regions {
+        let Some(entry) = (opened.root.regions.iter())
+            .find(|e| e.root_sha256 == r.root_sha256 && e.version == r.version)
+        else {
+            wrong.push(format!(
+                "region version {}: not in the earth root",
+                r.version
+            ));
+            continue;
+        };
+        let mut c = RegionCheck {
+            region: entry.name.clone(),
+            version: r.version.clone(),
+            routes: r.routes.len(),
+            names: r.names.len(),
+            ..RegionCheck::default()
+        };
+        let mut want = Vec::new();
+        for (m, _) in &r.manifests {
+            c.blocks += m.blocks.len();
+            c.tiles += m.tiles.len();
+            c.far_tiles += m.lod.len();
+            c.bytes += m.files().map(|(_, size, _)| size).sum::<u64>();
+            for b in &m.blocks {
+                want.push((format!("block {}", b.name), (b.size, b.sha256)));
+            }
+            for t in &m.tiles {
+                want.push((format!("tile {}", t.name), (t.size, t.sha256)));
+            }
+            for l in &m.lod {
+                match far.get(&l.name) {
+                    None => wrong.push(format!("far tile {} of {}: missing", l.name, c.region)),
+                    Some(e) if e.sha256 == l.sha256 => {}
+                    Some(e) => {
+                        c.far_from_others += 1;
+                        let of = &known_far[&l.name];
+                        if !of.iter().any(|(sha, _)| *sha == e.sha256) {
+                            wrong.push(format!("far tile {}: of none of the regions", l.name));
+                        }
+                        if l.from.starts_with("level0") && !e.from.starts_with("level0") {
+                            wrong.push(format!(
+                                "far tile {} of {}: drawn from its land, the earth has one from the elevation model",
+                                l.name, c.region
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for n in &r.names {
+            c.bytes += n.size;
+            want.push((
+                format!("names {} {}", n.square, n.level),
+                (n.size, n.sha256),
+            ));
+        }
+        for (k, v) in want {
+            match have.get(&k) {
+                None => wrong.push(format!("{k} of {}: missing", c.region)),
+                Some(e) if *e != v => wrong.push(format!("{k} of {}: another file", c.region)),
+                Some(_) => {}
+            }
+            known.insert(k);
+        }
+        if entry.routes != r.routes {
+            wrong.push(format!("the routes of {} differ", c.region));
+        }
+        for x in &entry.routes {
+            if !have.contains_key(&format!("block {}", x.start_block)) {
+                wrong.push(format!("route {:?}: its block is missing", x.name));
+            }
+        }
+        out.push(c);
+    }
+    wrong.extend(
+        (have.keys())
+            .filter(|k| !known.contains(*k))
+            .map(|k| format!("{k}: in none of the regions")),
+    );
+    wrong.extend(
+        (far.keys())
+            .filter(|k| !known_far.contains_key(*k))
+            .map(|k| format!("far tile {k}: in none of the regions")),
+    );
+    for c in &out {
+        println!(
+            "  {} ({}): {} blocks, {} tiles, {} name files, {} route(s), {} far tiles ({} from another region), {:.1} MB",
+            c.region,
+            c.version,
+            c.blocks,
+            c.tiles,
+            c.names,
+            c.routes,
+            c.far_tiles,
+            c.far_from_others,
+            c.bytes as f64 / 1e6
+        );
+    }
+    let (all, once) = (
+        out.iter().map(|c| c.bytes).sum::<u64>(),
+        objects.values().sum::<u64>(),
+    );
+    println!(
+        "  the regions together {:.1} MB, the earth's {} files {:.1} MB ({:.1} MB the same file more than once or taken from another region)",
+        all as f64 / 1e6,
+        objects.len(),
+        once as f64 / 1e6,
+        (all as f64 - once as f64) / 1e6
+    );
+    if !wrong.is_empty() {
+        return Err(format!(
+            "{} difference(s) between the earth and its regions:\n  {}",
+            wrong.len(),
+            wrong
+                .iter()
+                .take(40)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n  ")
+        ));
+    }
+    println!(
+        "earth against {} region(s): nothing lost, nothing doubled",
+        out.len()
+    );
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -691,6 +926,99 @@ mod tests {
         // replaced, not written through): A's block reads as before.
         let blk = std::fs::read(a.join("blocks/32N/448_5376_8.ocwblock")).unwrap();
         assert!(blk.starts_with(b"made-up block"));
+    }
+
+    /// Spec 4.7.5 *E4e – built*: four made-up regions, two of them in one
+    /// zone whose far views reach into each other, in one earth: every
+    /// file of each – its name files too, which only its root lists – is
+    /// stored, and the comparison with the regions finds nothing lost and
+    /// nothing doubled; a region merged from elsewhere, or a block the
+    /// earth lost, is found.
+    #[test]
+    fn four_regions_in_one_earth_lose_and_double_nothing() {
+        use ocw_world::lod::index::LodEntry;
+        let tmp = tempfile::tempdir().unwrap();
+        let e = tmp.path().join("earth");
+        let (rk, k) = key();
+        let trust = TrustStore::new([rk.public()]);
+        let file = |dir: &Path, path: &str, text: String| {
+            let p = dir.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, &text).unwrap();
+            (text.len() as u64, sha256(text.as_bytes()))
+        };
+        // Adds a far tile at 32N 448, 5312 and a name file to a region.
+        let add = |dir: &Path, tag: &str, from: &str, blocks_sq: &str| {
+            let p = dir.join(root::ROOT_FILE);
+            let o = root::open_root(
+                &std::fs::read(&p).unwrap(),
+                &TrustStore::default(),
+                now_unix(),
+                UnsignedPolicy::Warn,
+            )
+            .unwrap();
+            let mut r = o.root;
+            let sq = Square::parse("32N/448/5312/64").unwrap();
+            let mut m = (r.manifests.iter())
+                .find(|x| x.square == sq.name())
+                .map(|x| {
+                    serde_json::from_slice(&std::fs::read(dir.join(&x.path)).unwrap()).unwrap()
+                })
+                .unwrap_or_else(|| BlockManifest::empty(&sq));
+            let (size, sha) = file(dir, "lod/L2/far.ocwlod", format!("far {tag}"));
+            m.lod.push(LodEntry {
+                name: "L2/32N/448/5312".into(),
+                path: "lod/L2/far.ocwlod".into(),
+                size,
+                sha256: sha,
+                from: from.into(),
+                sea: false,
+            });
+            let b = m.to_bytes();
+            let mp = format!("manifests/{}.json", sha256(&b));
+            std::fs::write(dir.join(&mp), &b).unwrap();
+            r.manifests.retain(|x| x.square != sq.name());
+            r.manifests.push(m.reference(mp, &b));
+            let np = "names/a.0.ocwnames";
+            let (size, sha) = file(dir, np, format!("names {tag}"));
+            r.names.push(root::NamesRef {
+                square: blocks_sq.into(),
+                level: 0,
+                path: np.into(),
+                size,
+                sha256: sha,
+                places: 1,
+                roads: 0,
+            });
+            std::fs::write(&p, root::to_unsigned_json(&r)).unwrap();
+        };
+        let dirs: Vec<PathBuf> = ["north", "south", "west", "island"]
+            .iter()
+            .map(|n| tmp.path().join(n))
+            .collect();
+        region_dir(&dirs[0], "32N", 448, 5312, &[(448, 5312)], "north");
+        region_dir(&dirs[1], "32N", 512, 5184, &[(536, 5216)], "south");
+        region_dir(&dirs[2], "31N", 320, 4672, &[(376, 4704)], "west");
+        region_dir(&dirs[3], "28N", 320, 3136, &[(344, 3136)], "island");
+        add(&dirs[0], "north", "level0+dem", "32N/448/5312/64");
+        add(&dirs[1], "south", "dem", "32N/512/5184/64");
+        for (d, n) in dirs.iter().zip(["north", "south", "west", "island"]) {
+            merge(&opts(&e, d, n, &k)).unwrap();
+        }
+        let v = verify(&e, &trust, false, true).unwrap();
+        // Four blocks, two name files, one far tile.
+        assert_eq!((v.supers, v.squares, v.objects_checked), (3, 4, 7));
+        let c = verify_against(&e, &trust, false, &dirs).unwrap();
+        assert_eq!(c.iter().map(|c| c.blocks).sum::<usize>(), 4);
+        assert_eq!((c[0].far_from_others, c[1].far_from_others), (0, 1));
+        // A region left out: its files are nobody's.
+        let err = verify_against(&e, &trust, false, &dirs[..3]).unwrap_err();
+        assert!(err.contains("block 28N/344/3136/8: in none"), "{err}");
+        // Another build of a region than the one merged.
+        let other = tmp.path().join("other");
+        region_dir(&other, "28N", 320, 3136, &[(344, 3136)], "other");
+        let err = verify_against(&e, &trust, false, &[other]).unwrap_err();
+        assert!(err.contains("not in the earth root"), "{err}");
     }
 
     #[test]
