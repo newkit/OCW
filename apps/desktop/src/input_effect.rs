@@ -306,6 +306,86 @@ impl Rig {
     }
 }
 
+/// The Stop row: the soft lock at 0 W (spec 3.2 *Soft lock at 0 W*,
+/// decided 2026-12-21) through the app's glue by `via` (the key, the
+/// pad's left trigger, a finger on the bottom zone): held from the ride's
+/// power ↓ ends at 0 W and the rider coasts (the HUD's hint says how to
+/// brake) – never the brake, never the reverse; let go and put down
+/// again it brakes on the server to a stop; held on it stays standing
+/// (the hint says how to reverse); let go and put down again at the
+/// standstill it reverses on the server at walking pace; Faster rides
+/// forward again at once.
+macro_rules! soft_lock_row {
+    ($r:expr, $via:expr) => {{
+        use ocw_client::input::{HINT_BRAKE, HINT_REVERSE};
+        use ocw_sim::physics::REVERSE_MAX_MPS;
+        let (r, via) = (&mut $r, $via);
+        r.frames(300);
+        assert!(r.on_server().state.speed > 2.0, "{:?}", r.on_server().state);
+        // Held: down to 0 W and it stays there.
+        ie::stop_down(&mut r.app, via);
+        for _ in 0..100 {
+            ie::held_frame(&mut r.app);
+            assert!(r.client().power_w() >= 0.0, "never below 0 W");
+            assert!(!r.client().braking(), "never the brake while held");
+        }
+        assert_eq!(r.client().power_w(), 0.0, "0 W");
+        assert_eq!(r.client().key_hint(), Some(HINT_BRAKE));
+        assert!(r.client().power_status(false).contains(HINT_BRAKE));
+        assert!(r.on_server().power_w == 0.0, "the server rides 0 W");
+        assert!(r.on_server().state.speed > 0.5, "coasting");
+        ie::stop_up(&mut r.app, via);
+        r.frames(2);
+        assert_eq!(r.client().key_hint(), None);
+        // Put down again: the brake, to a stop, and standing while held.
+        ie::stop_down(&mut r.app, via);
+        let mut braked = false;
+        for _ in 0..800 {
+            ie::held_frame(&mut r.app);
+            braked |= r.client().braking();
+            assert!(r.on_server().state.speed >= 0.0, "never backing while held");
+            if braked && r.on_server().state.speed == 0.0 && r.client().state().speed < 0.05 {
+                break;
+            }
+        }
+        assert!(braked, "the brake");
+        assert_eq!(r.on_server().state.speed, 0.0, "stopped on the server");
+        for _ in 0..50 {
+            ie::held_frame(&mut r.app);
+            assert_eq!(r.on_server().state.speed, 0.0, "standing, no reverse");
+        }
+        assert!(r.client().braking());
+        assert_eq!(r.client().key_hint(), Some(HINT_REVERSE));
+        assert_eq!(r.client().power_w(), 0.0);
+        ie::stop_up(&mut r.app, via);
+        r.frames(2);
+        assert!(!r.client().braking(), "let go: no brake");
+        // Put down again at the standstill: the reverse.
+        ie::stop_down(&mut r.app, via);
+        for _ in 0..40 {
+            ie::held_frame(&mut r.app);
+        }
+        ie::stop_up(&mut r.app, via);
+        r.frames(2);
+        assert!(r.client().power_w() < 0.0, "{}", r.client().power_w());
+        let mut backed = false;
+        for _ in 0..300 {
+            r.frames(1);
+            let v = r.on_server().state.speed;
+            assert!(v >= -REVERSE_MAX_MPS - 1e-9, "walking pace at most: {v}");
+            backed |= v < -0.3;
+        }
+        assert!(backed, "backing on the server");
+        // Faster: forward at once.
+        r.press(Action::Faster, via, 1);
+        r.frames(2);
+        assert!(r.client().power_w() > 0.0, "{}", r.client().power_w());
+        r.frames(400);
+        // Riding forward (one step's watts: slowly).
+        assert!(r.on_server().state.speed > 0.1, "{:?}", r.on_server().state);
+    }};
+}
+
 /// One row: `a` pressed by `via` in the desktop's glue does what it does.
 fn row(a: Action, via: Via) {
     let mut r = Rig::new(fixture(a), &format!("{}-{via:?}", a.def().id));
@@ -325,34 +405,7 @@ fn row(a: Action, via: Via) {
             r.client_mut().set_virtual_device(true);
             r.frames(30);
             assert!(r.on_server().power_w > 0.0);
-            let before = r.on_server().power_w;
-            r.press(a, via, 1);
-            r.frames(30);
-            // A step down (spec 3.2 *Power source and the power keys*,
-            // 2026-12-12): never the brake.
-            assert!(!r.client().braking(), "no brake");
-            let after = r.on_server().power_w;
-            assert!(after < before - 5.0, "server power {before} → {after}");
-            // More steps reach 0 W and on below it to −100 W, the reverse
-            // (spec 3.2 *Negative watts reverse*, v9.77), and no lower –
-            // still without a brake.
-            let floor = ocw_sim::physics::MIN_POWER_W;
-            for _ in 0..200 {
-                if r.client().power_w() == floor {
-                    break;
-                }
-                r.frames(8);
-                r.press(a, via, 1);
-            }
-            r.frames(8);
-            r.press(a, via, 1);
-            assert_eq!(r.client().power_w(), floor, "-100 W and no lower");
-            assert_eq!(r.client().clone_power(), (floor, false), "no brake");
-            assert!(
-                r.until_wall(5.0, |r| r.on_server().power_w == floor),
-                "the server's power: {}",
-                r.on_server().power_w
-            );
+            soft_lock_row!(r, via);
         }
         Action::SteerLeft | Action::SteerRight => {
             let sign = if a == Action::SteerLeft { -1.0 } else { 1.0 };
@@ -970,8 +1023,9 @@ fn up_survives_a_trainer_reconnect() {
 }
 
 /// Negative watts reverse (spec 3.2, v9.77) through the desktop's keys:
-/// Down takes the virtual trainer's power to 0 W, then the keys' part to
-/// -100 W; the rider backs on the server at walking pace, the client's
+/// Down held takes the virtual trainer's power to 0 W (the soft lock),
+/// pressed again it brakes to a stop, pressed again the keys' part goes
+/// to -100 W; the rider backs on the server at walking pace, the client's
 /// view with it.
 #[test]
 fn down_below_zero_reverses_on_the_server() {
@@ -981,6 +1035,19 @@ fn down_below_zero_reverses_on_the_server() {
     // Far enough from the start that backing never reaches it.
     r.frames(1500);
     assert!(r.on_server().state.speed > 2.0);
+    // The soft lock first (spec 3.2 *Soft lock at 0 W*): ↓ held to 0 W,
+    // pressed again to brake to a stop, then presses at the standstill.
+    ie::stop_down(&mut r.app, Via::Key);
+    for _ in 0..200 {
+        ie::held_frame(&mut r.app);
+    }
+    ie::stop_up(&mut r.app, Via::Key);
+    ie::stop_down(&mut r.app, Via::Key);
+    for _ in 0..600 {
+        ie::held_frame(&mut r.app);
+    }
+    ie::stop_up(&mut r.app, Via::Key);
+    assert_eq!(r.on_server().state.speed, 0.0, "braked to a stop");
     for _ in 0..40 {
         r.press(Action::Stop, Via::Key, 1);
         r.frames(3);

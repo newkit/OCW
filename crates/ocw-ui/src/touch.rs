@@ -188,6 +188,14 @@ impl TouchPower {
         }
     }
 
+    /// A finger began to hold the bottom zone: a new press for the soft
+    /// lock at 0 W (spec 3.2 *Soft lock at 0 W*), no step.
+    pub fn hold_start(&mut self, dir: PowerDir) {
+        if dir == PowerDir::Slower {
+            self.pending.slower_hold_start = true;
+        }
+    }
+
     /// The keys of this frame: the steps since the last call, and the
     /// ramp of the zone a finger stays on.
     pub fn take(&mut self) -> ThrottleKeys {
@@ -540,6 +548,12 @@ fn touch_steer(world: &mut World) {
     let hold_step = power_frame.hold_start.filter(|d| *d == PowerDir::Faster);
     for dir in [power_frame.tap, hold_step].into_iter().flatten() {
         power.step(dir);
+    }
+    // A hold at the bottom is a new press for the soft lock at 0 W (spec
+    // 3.2 *Soft lock at 0 W*): at 0 W it brakes, at a standstill it
+    // reverses.
+    if let Some(dir) = power_frame.hold_start {
+        power.hold_start(dir);
     }
     power.held = power_frame.held;
     let edge = |d: PowerDir| match d {
@@ -1270,7 +1284,7 @@ mod tests {
         }
         let k = take(&mut app);
         assert!(
-            k.slower_held && !k.slower_pressed && !k.down_pressed,
+            k.slower_held && k.slower_hold_start && !k.slower_pressed && !k.down_pressed,
             "{k:?}"
         );
         touch(&mut app, 4, TouchPhase::Ended, 640.0, 650.0);

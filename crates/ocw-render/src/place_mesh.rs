@@ -915,12 +915,18 @@ fn ring_dress(
             along[j] = along[j - 1] + (edge[j] - edge[j - 1]).length();
         }
         // Per point: the kerb along the outline ([`ring_kerbs`]).
-        let kerbs: Vec<(f32, f32)> = kerbs.iter().map(|x| x.kerb).collect();
-        let sidewalk = kerbs.iter().any(|k| k.0 > 0.0);
+        // On a bridge deck no verge, skirt or sidewalk into the air: the
+        // deck has its own sides (a place over a bridge, 2026-12-21).
         let decks: Vec<bool> = edge
             .iter()
             .map(|t| (ctx.deck)([t.x, t.y - lift, t.z]))
             .collect();
+        let kerbs: Vec<(f32, f32)> = kerbs
+            .iter()
+            .zip(&decks)
+            .map(|(x, &d)| if d { (0.0, 0.0) } else { x.kerb })
+            .collect();
+        let sidewalk = kerbs.iter().any(|k| k.0 > 0.0);
         let narrow = vec![0.0f32; pn];
         side_dress(
             m,

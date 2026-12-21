@@ -754,6 +754,45 @@ impl RidePath {
         Some((self.first_index + i as u64 + 1, self.end_m()))
     }
 
+    /// The junctions the kept path rides through with an exit locked
+    /// after them (oldest first): each one as the rider meets it (its
+    /// default without a route), the path distance where the step
+    /// arriving there ends (before the rounded corner, so it differs
+    /// with the exit), the exit the path takes there and the edge (and
+    /// direction) it arrives on. Used to tell which junction's exit a path change at
+    /// the rider changed, and which exit a server took at a junction a
+    /// late choice was meant for (spec 6.2.1 P2, *A refused choice is
+    /// logged*).
+    pub fn junctions_locked(&self) -> Vec<(Junction, f64, usize, (usize, bool))> {
+        let mut out = Vec::new();
+        for w in self.steps.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            let Some(v) = self.step_end_vertex(a) else {
+                continue;
+            };
+            let (Segment::Edge { edge, .. }, Segment::Edge { edge: next, .. }) = (a.seg, b.seg)
+            else {
+                continue;
+            };
+            let (forward, next_forward) = (a.forward(), b.forward());
+            let heading = self
+                .net
+                .arriving_direction(edge, forward, ARRIVAL_HEADING_M);
+            let Some(j) = self.net.junction(v, Some((edge, forward)), heading) else {
+                continue;
+            };
+            let Some(i) = j
+                .exits
+                .iter()
+                .position(|e| e.edge == next && e.forward == next_forward)
+            else {
+                continue;
+            };
+            out.push((j, a.end_m(), i, (edge, forward)));
+        }
+        out
+    }
+
     /// The vertex a step ends at, if it ends at one.
     fn step_end_vertex(&self, s: &Step) -> Option<VertexId> {
         let Segment::Edge { edge, to_m, .. } = s.seg else {

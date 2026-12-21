@@ -17,6 +17,10 @@ pub struct Controls {
     pub wild: bool,
     /// Brake key held.
     pub braking: bool,
+    /// How long the brake has been on before this tick (s): the brake
+    /// starts gently and gets harder the longer it is held
+    /// ([`physics::brake_deceleration`]; spec 3.2 *Soft lock at 0 W*).
+    pub brake_s: f64,
 }
 
 impl Default for Controls {
@@ -25,6 +29,7 @@ impl Default for Controls {
             steering: Steering::Auto(0.0),
             wild: false,
             braking: false,
+            brake_s: 0.0,
         }
     }
 }
@@ -146,7 +151,7 @@ pub fn tick_in(
     };
     let mut env = Environment::with_grade(grade)
         .with_drag_factor(drag_factor)
-        .with_brake(controls.braking)
+        .with_brake_held(controls.braking, controls.brake_s)
         .with_surface(surface(track, state))
         .with_extra_deceleration(scrub + slow_down);
     if let Some(h) = &here {

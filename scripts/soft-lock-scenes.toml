@@ -1,0 +1,95 @@
+# Scenes of the soft lock at 0 W (spec 3.2 *Soft lock at 0 W*, decided
+# 2026-12-21): the HUD's hint at the lock, the hint at the standstill, the
+# reverse posture (standing on the pedals, pedalling backwards) and a short
+# video of the whole stop-then-reverse sequence. Rendered with
+#   scripts/render-scenes.sh --scenes scripts/soft-lock-scenes.toml --remote MACHINE
+# Keys: scripts/scenes.toml. `key.hold Down on|off` holds ↓ as the keyboard
+# would; `key.tap Up` rides forward.
+
+[defaults]
+args = ["--virtual", "--window", "2560x1440"]
+
+[[scene]]
+name = "soft-lock-hint"
+description = "Down held from 150 W on the Hills test route: the power stops at 0 W and the rider coasts; the status line says \"release and press again to brake\" (spec 3.2 *Soft lock at 0 W*)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = """
+active = "Mila Freilauf"
+
+[[rider]]
+name = "Mila Freilauf"
+weight_kg = 61.0
+height_cm = 166.0
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#212121"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "1=camera.orbit 150 14 8", "9=key.hold Down on", "12=rider.state"]
+shot = 13
+pick = false
+
+[[scene]]
+name = "soft-lock-standing-hint"
+description = "Down held to 0 W, let go, pressed again and held: the brake stops the rider and it stays standing; the status line says \"release and press again to reverse\" (spec 3.2 *Soft lock at 0 W*)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = """
+active = "Theo Bremsweg"
+
+[[rider]]
+name = "Theo Bremsweg"
+weight_kg = 82.0
+height_cm = 186.0
+bike = "gravel"
+frame_color = "#5D4037"
+jersey_color = "#1565C0"
+helmet_color = "#F5F5F5"
+kit = "plain"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "1=camera.orbit 200 12 7", "9=key.hold Down on", "11=key.hold Down off", "11.5=key.hold Down on", "17=rider.state"]
+shot = 18
+pick = false
+
+[[scene]]
+name = "soft-lock-reverse-posture"
+description = "Reversing after the soft lock: the rider balances out of the saddle, standing on the pedals, and pedals backwards slowly at walking pace; the HUD reads REVERSE (side view; spec 3.2 *Soft lock at 0 W*)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = """
+active = "Ines Rueckwaerts"
+
+[[rider]]
+name = "Ines Rueckwaerts"
+weight_kg = 57.0
+height_cm = 160.0
+bike = "mtb"
+frame_color = "#D81B60"
+jersey_color = "#7CB342"
+helmet_color = "#D81B60"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "1=camera.orbit 90 6 4.5", "9=key.hold Down on", "11=key.hold Down off", "11.5=key.hold Down on", "17=key.hold Down off", "17.5=key.hold Down on", "18.5=key.hold Down off", "21=rider.state"]
+shot = 22
+pick = false
+
+[[scene]]
+name = "soft-lock-sequence"
+description = "Video: Down held from 150 W stops at 0 W (coasting, the hint to brake), pressed again it brakes to a stop (the hint to reverse), pressed again at the standstill it reverses at walking pace standing on the pedals, Up rides forward at once (spec 3.2 *Soft lock at 0 W*)"
+args = ["--route", "hills", "--bots", "0", "--power", "150"]
+riders = """
+active = "Ruben Sanft"
+
+[[rider]]
+name = "Ruben Sanft"
+weight_kg = 74.0
+height_cm = 178.0
+bike = "road"
+frame_color = "#F4511E"
+jersey_color = "#263238"
+helmet_color = "#F4511E"
+kit = "plain"
+"""
+at = ["0.5=time pause", "0.5=time 2026-06-21 11:00", "0.5=weather clear", "1=camera.orbit 120 8 6", "5=key.hold Down on", "8=key.hold Down off", "8.5=key.hold Down on", "13=key.hold Down off", "13.5=key.hold Down on", "14.5=key.hold Down off", "19=key.tap Up", "19.3=key.tap Up", "19.6=key.tap Up"]
+warmup = 3
+video = 22
+pick = false

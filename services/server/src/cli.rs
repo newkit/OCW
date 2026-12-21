@@ -1504,6 +1504,7 @@ pub fn run(args: &Args, extras: Extras) {
         over_budget = stats.over_budget(),
         late_ticks = stats.late_ticks(),
         max_late_ms = format!("{:.1}", stats.max_late_ms()),
+        turns_refused = server.turns_refused().total(),
         "session finished"
     );
     let web = net
@@ -1536,6 +1537,7 @@ pub fn run(args: &Args, extras: Extras) {
             web_sessions: web.connections,
             web_messages_in: web.messages_in,
             web_datagrams_in: web.datagrams_in,
+            turns_refused: server.turns_refused().by_reason(),
             ..Default::default()
         }
         .with_timing(&stats, !args.fast);

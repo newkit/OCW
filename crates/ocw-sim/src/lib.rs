@@ -41,6 +41,7 @@ pub use interpolation::SnapshotBuffer;
 pub use physics::{Environment, RiderState, Steering};
 pub use prediction::Predictor;
 pub use session::{
-    BikeApplied, FreeRideStart, GodLeave, GodRider, PathChange, RiderInput, RiderSnapshot, Session,
+    BikeApplied, FreeRideStart, GodLeave, GodRider, LateTurn, PathChange, RefuseReason, RiderInput,
+    RiderSnapshot, Session, TurnRefusal,
 };
 pub use trainer::{ErgController, ErgSettings, SimController, SimSettings, SimTarget};

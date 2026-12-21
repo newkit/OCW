@@ -27,6 +27,83 @@ pub const RELOCK_MARGIN_M: f64 = 10.5;
 /// How far after its own lock point (as the server reckons it at the
 /// rider's speed) the client's choice may have been made (m).
 pub const RELOCK_TOLERANCE_M: f64 = 2.0;
+
+/// What became of a junction choice the server got (spec 6.2.1 P2,
+/// [`Session::late_turn`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LateTurn {
+    /// Kept: the junction is not locked yet (taken at its lock point).
+    Pending,
+    /// The junction was taken back and locked again with the choice.
+    Relocked,
+    /// The path already takes the chosen exit there.
+    Unchanged,
+    /// The server keeps the exit it took: the rider rides it.
+    Refused(TurnRefusal),
+}
+
+/// Why the server did not take a rider's junction choice (spec 6.2.1
+/// P2, *A refused choice is logged*).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RefuseReason {
+    /// Locked, and the rider within [`RELOCK_MARGIN_M`] of the junction
+    /// (the rounded corner may have begun).
+    TooClose,
+    /// Locked, and the rider farther before the junction than a lock at
+    /// its speed now allows (it slowed down since the lock).
+    BeforeLockWindow,
+    /// The client chose after the new exit's own lock point.
+    ChosenAfterLockPoint,
+    /// The choice says no place where it was made (an older client).
+    NoChosenAt,
+    /// The choice came after the rider rode through the junction.
+    JunctionPassed,
+    /// The junction key names no junction of the server's road network.
+    UnknownJunction,
+}
+
+impl RefuseReason {
+    /// All of them, in the counters' order.
+    pub const ALL: [RefuseReason; 6] = [
+        Self::TooClose,
+        Self::BeforeLockWindow,
+        Self::ChosenAfterLockPoint,
+        Self::NoChosenAt,
+        Self::JunctionPassed,
+        Self::UnknownJunction,
+    ];
+
+    /// The name in the log lines and the counters.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::TooClose => "too_close",
+            Self::BeforeLockWindow => "before_lock_window",
+            Self::ChosenAfterLockPoint => "chosen_after_lock_point",
+            Self::NoChosenAt => "no_chosen_at",
+            Self::JunctionPassed => "junction_passed",
+            Self::UnknownJunction => "unknown_junction",
+        }
+    }
+}
+
+/// A refused junction choice with what the server's log line says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurnRefusal {
+    pub reason: RefuseReason,
+    pub junction: ocw_world::graph::VertexId,
+    /// The exit chosen and the exit taken (edge index, forward).
+    pub chosen: (usize, bool),
+    pub taken: (usize, bool),
+    /// The junction's path distance, the rider's when the choice came,
+    /// and its speed (m, m, m/s).
+    pub junction_m: f64,
+    pub rider_m: f64,
+    pub speed: f64,
+    /// The server's lock point for the chosen exit (path distance, m).
+    pub lock_m: Option<f64>,
+    /// Where the client made the choice (path distance, m).
+    pub chosen_at_m: Option<f64>,
+}
 use crate::physics::{self, Environment, RiderState, Steering};
 use crate::ride::{self, Controls};
 
@@ -170,6 +247,10 @@ struct Rider {
     wild: bool,
     /// Scraped along the road edge in the last tick.
     scraping: bool,
+    /// How long the brake has been on (s; 0 while off): it starts gently
+    /// and gets harder the longer it is held (spec 3.2 *Soft lock at 0 W*,
+    /// `physics::brake_deceleration`), as in the client's prediction.
+    brake_s: f64,
     last_steer_seq: u32,
     /// Free ride: the rider's own path, the exit chosen for the next
     /// junction, and when the last manual U-turn was.
@@ -1041,6 +1122,7 @@ impl Session {
                 line_m: line,
                 wild: false,
                 scraping: false,
+                brake_s: 0.0,
                 last_steer_seq: 0,
                 path_reset: path.is_some(),
                 path,
@@ -1567,47 +1649,139 @@ impl Session {
         choice: Option<TurnChoice>,
         chosen_at_m: f64,
     ) -> bool {
+        matches!(
+            self.late_turn(id, junction, choice, Some(chosen_at_m)),
+            LateTurn::Relocked
+        )
+    }
+
+    /// [`Self::relock_turn`] saying what became of the choice (spec
+    /// 6.2.1 P2, *A refused choice is logged*): still pending (its
+    /// junction not locked yet, or beyond the server's path), re-locked,
+    /// already the exit taken, or refused – with why and the numbers the
+    /// server's log line gives. `chosen_at_m` `None`: the client did not
+    /// say where it chose (an older client), so a locked junction is
+    /// never re-locked.
+    pub fn late_turn(
+        &mut self,
+        id: RiderId,
+        junction: ocw_world::graph::VertexId,
+        choice: Option<TurnChoice>,
+        chosen_at_m: Option<f64>,
+    ) -> LateTurn {
         let Some(r) = self.riders.get_mut(&id) else {
-            return false;
+            return LateTurn::Pending;
         };
         if r.control != Control::Client {
-            return false;
+            return LateTurn::Pending;
         }
         let (d, v) = (r.state.distance, r.state.speed);
         let Some(path) = &mut r.path else {
-            return false;
+            return LateTurn::Pending;
+        };
+        if path.end_vertex() == Some(junction) {
+            return LateTurn::Pending;
+        }
+        let refusal = |reason: RefuseReason,
+                       j: &ocw_world::network::Junction,
+                       at: f64,
+                       taken: usize,
+                       lock_m: Option<f64>| {
+            let chosen = freeride::exit_index(j, choice.as_ref());
+            if chosen == taken {
+                return LateTurn::Unchanged;
+            }
+            LateTurn::Refused(TurnRefusal {
+                reason,
+                junction,
+                chosen: (j.exits[chosen].edge, j.exits[chosen].forward),
+                taken: (j.exits[taken].edge, j.exits[taken].forward),
+                junction_m: at,
+                rider_m: d,
+                speed: v,
+                lock_m,
+                chosen_at_m,
+            })
         };
         let mut trial = path.clone();
         let Some((first, at)) = trial.unlock_junction(junction, d) else {
-            return false;
+            // Not locked ahead: passed already (the choice came after the
+            // rider rode through the junction), or not on the server's
+            // path yet (it is kept and taken at its lock point).
+            return match path
+                .junctions_locked()
+                .into_iter()
+                .rev()
+                .find(|(j, at, ..)| j.vertex == junction && *at <= d + 0.5)
+            {
+                // A "no choice" for a junction passed is not judged: the
+                // route's default is not known here.
+                Some((j, at, taken, _)) if choice.is_some() => {
+                    refusal(RefuseReason::JunctionPassed, &j, at, taken, None)
+                }
+                Some(_) => LateTurn::Unchanged,
+                None => LateTurn::Pending,
+            };
         };
         // Locked at its lock point: the rider is past the earliest one
         // (with a margin for a slower rider now), not yet within the
         // margin of the junction, and the client chose before the new
         // exit's lock point.
         let Some((j, _)) = trial.next_junction().filter(|(j, _)| j.vertex == junction) else {
-            return false;
+            return LateTurn::Pending;
         };
         let new = freeride::exit_index(&j, choice.as_ref());
+        // The exit locked there: the same junction met the same way, the
+        // nearest one (its step ends before the rounded corner).
+        let arrival = trial.arrival();
+        let taken = path
+            .junctions_locked()
+            .into_iter()
+            .filter(|(lj, _, _, a)| lj.vertex == junction && Some(*a) == arrival)
+            .min_by(|x, y| (x.1 - at).abs().total_cmp(&(y.1 - at).abs()))
+            .and_then(|(lj, _, i, _)| {
+                let e = &lj.exits[i];
+                j.exits
+                    .iter()
+                    .position(|x| x.edge == e.edge && x.forward == e.forward)
+            });
+        if taken == Some(new) {
+            return LateTurn::Unchanged;
+        }
         let lock_new = ocw_world::path::exit_lock_distance(v, j.exits[new].angle_deg);
-        if at - d <= RELOCK_MARGIN_M
-            || at - d > ocw_world::path::lock_distance(v) + RELOCK_TOLERANCE_M
-            || chosen_at_m > at - lock_new + RELOCK_TOLERANCE_M
-        {
-            return false;
+        let reason = if at - d <= RELOCK_MARGIN_M {
+            Some(RefuseReason::TooClose)
+        } else if at - d > ocw_world::path::lock_distance(v) + RELOCK_TOLERANCE_M {
+            Some(RefuseReason::BeforeLockWindow)
+        } else {
+            match chosen_at_m {
+                None => Some(RefuseReason::NoChosenAt),
+                Some(c) if c > at - lock_new + RELOCK_TOLERANCE_M => {
+                    Some(RefuseReason::ChosenAfterLockPoint)
+                }
+                Some(_) => None,
+            }
+        };
+        if let Some(reason) = reason {
+            // (A path that leaves the junction off the graph – a
+            // turnaround, a route's off-road part – has no exit to name.)
+            return match taken {
+                Some(taken) => refusal(reason, &j, at, taken, Some(at - lock_new)),
+                None => LateTurn::Pending,
+            };
         }
         let mut pending = vec![];
         freeride::set_pending(&mut pending, junction, choice);
         freeride::advance_pending(&mut trial, d, v, &mut pending);
         if trial.segments_from(first) == path.segments_from(first) {
-            return false;
+            return LateTurn::Unchanged;
         }
         // Used up here – or kept for the new exit's lock point.
         r.turns.retain(|c| c.junction != junction);
         r.turns.extend(pending);
         *path = trial;
         r.path_changed = Some(r.path_changed.map_or(first, |c| c.min(first)));
-        true
+        LateTurn::Relocked
     }
 
     /// Manual U-turn of a free-ride rider (spec §2.2.2), at most every
@@ -2021,11 +2195,14 @@ impl Session {
                     Steering::Lean(l) => Steering::Lean(l * fx.lean_factor),
                     s => s,
                 };
+                let braking = rider.input.brake || fx.held;
                 let controls = Controls {
                     steering,
                     wild: true,
-                    braking: rider.input.brake || fx.held,
+                    braking,
+                    brake_s: rider.brake_s,
                 };
+                rider.brake_s = crate::prediction::next_brake_s(braking, rider.brake_s);
                 let (next, rise) = crate::offroad::tick(
                     &mut rider.state,
                     &t,
@@ -2239,11 +2416,14 @@ impl Session {
             if let Steering::Lean(l) = steering {
                 steering = Steering::Lean(l * fx.lean_factor);
             }
+            let braking = rider.input.brake || fx.held;
             let controls = Controls {
                 steering,
                 wild: rider.wild,
-                braking: rider.input.brake || fx.held,
+                braking,
+                brake_s: rider.brake_s,
             };
+            rider.brake_s = crate::prediction::next_brake_s(braking, rider.brake_s);
             let (speed_before, heading_before) = (rider.state.speed, rider.state.heading);
             let slick =
                 crate::leaves::slick(leaves.as_ref(), weather.as_ref(), track, &rider.state);

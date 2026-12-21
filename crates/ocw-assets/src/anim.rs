@@ -31,6 +31,10 @@ pub enum Riding {
     Standing,
     /// Out of the saddle, hands on the drops, rocking hard.
     Sprinting,
+    /// Rolling backwards (spec 3.2 *Negative watts reverse*, *Soft lock at
+    /// 0 W*): balancing out of the saddle, standing on the pedals, and
+    /// pedalling slowly backwards ([`BACKING_RPM`]).
+    Backing,
 }
 
 /// What the state is chosen from.
@@ -259,9 +263,25 @@ pub fn is_sprint(i: &AnimInput, staying: bool) -> bool {
 /// threshold. Stopping and coasting change at once.
 pub const MIN_DWELL_S: f64 = 0.8;
 
+/// Rolling backwards faster than this (m/s; enter, leave) is
+/// [`Riding::Backing`]: the reverse's walking pace is 0.7 – 1.4 m/s.
+pub const BACKING_MPS: (f64, f64) = (0.15, 0.05);
+/// The cranks' cadence while backing (rpm, negative: backwards): a slow
+/// walk of the pedals.
+pub const BACKING_RPM: f64 = -30.0;
+
 /// The state for `input`, given the one before (hysteresis, no timing).
 pub fn select(prev: Riding, i: &AnimInput) -> Riding {
     use Riding::*;
+    // Backing (the reverse): standing on the pedals, pedalling backwards.
+    let backing = if prev == Backing {
+        i.speed_mps <= -BACKING_MPS.1
+    } else {
+        i.speed_mps <= -BACKING_MPS.0
+    };
+    if backing {
+        return Backing;
+    }
     let moving = if prev == Stopped {
         i.speed_mps > STOP_MPS.1
     } else {
@@ -319,7 +339,8 @@ impl Selector {
     pub fn update(&mut self, input: &AnimInput, dt: f64) -> Riding {
         self.held_s += dt;
         let next = select(self.state, input);
-        let pedalling = |r: Riding| !matches!(r, Riding::Stopped | Riding::Coasting);
+        let pedalling =
+            |r: Riding| !matches!(r, Riding::Stopped | Riding::Coasting | Riding::Backing);
         let switch = next != self.state
             && (!pedalling(next) || !pedalling(self.state) || self.held_s >= MIN_DWELL_S);
         if switch {
@@ -339,6 +360,8 @@ pub fn cadence(state: Riding, measured: Option<f64>) -> f64 {
         Riding::Climbing => 80.0,
         Riding::Standing => 66.0,
         Riding::Sprinting => 108.0,
+        // Backwards whatever a sensor says (the keys' reverse).
+        Riding::Backing => return BACKING_RPM,
     };
     match measured {
         Some(c) if typical > 0.0 => c.clamp(0.0, 200.0),
@@ -372,6 +395,12 @@ pub fn targets(state: Riding, speed_mps: f64, grade: f64, aero_bars: bool) -> Po
         Riding::Standing => {
             p.stand = 1.0;
             p.rock = 0.1;
+        }
+        // Backing: balancing on the pedals out of the saddle, the bike
+        // barely rocking.
+        Riding::Backing => {
+            p.stand = 1.0;
+            p.rock = 0.04;
         }
         // The sprint (v5.84): out of the saddle, the hands low in the
         // hooks, the hips over the cranks, the torso low, the bike rocked
@@ -436,11 +465,12 @@ pub const BLEND_CUE_S: [f32; 8] = [0.3, 0.25, 0.25, 0.22, 0.4, 0.22, 0.45, 0.08]
 /// Time constant of pose changes (s).
 pub const BLEND_S: f32 = 0.35;
 
-/// The crank angle after `dt`: turning at `cadence_rpm`; with no cadence
-/// it eases to the nearest level position (pedals at 3 and 9 o'clock).
+/// The crank angle after `dt`: turning at `cadence_rpm` (negative:
+/// backwards, the reverse); with no cadence it eases to the nearest level
+/// position (pedals at 3 and 9 o'clock).
 pub fn advance_crank(theta: f32, cadence_rpm: f64, dt: f32) -> f32 {
     use std::f32::consts::{FRAC_PI_2, PI};
-    if cadence_rpm > 0.0 {
+    if cadence_rpm != 0.0 {
         return (theta + cadence_rpm as f32 / 60.0 * TAU * dt).rem_euclid(TAU);
     }
     let theta = theta.rem_euclid(TAU);
@@ -805,7 +835,7 @@ impl Animator {
             cadence(state, input.cadence_rpm)
         };
         self.params.crank = match aim.crank {
-            Some(h) if cadence <= 0.0 => hold_crank(self.params.crank, h, dt),
+            Some(h) if cadence == 0.0 => hold_crank(self.params.crank, h, dt),
             _ => advance_crank(self.params.crank, cadence, dt),
         };
         // The status signs (spec §2.6): the phone overrides the hands.
@@ -838,6 +868,34 @@ mod tests {
             grade,
             ..Default::default()
         }
+    }
+
+    /// Spec 3.2 *Soft lock at 0 W* (2026-12-21): a rider rolling backwards
+    /// stands on the pedals out of the saddle and pedals slowly backwards.
+    #[test]
+    fn backing_stands_on_the_pedals_and_pedals_backwards() {
+        let back = input(-1.2, None, -100.0, 0.0);
+        assert_eq!(select(Seated, &back), Backing);
+        assert_eq!(select(Stopped, &back), Backing);
+        // Hysteresis: a creep backwards enters only past 0.15 m/s.
+        assert_eq!(select(Stopped, &input(-0.1, None, -20.0, 0.0)), Stopped);
+        assert_eq!(select(Backing, &input(-0.1, None, -20.0, 0.0)), Backing);
+        assert_eq!(select(Backing, &input(0.0, None, 0.0, 0.0)), Stopped);
+        let t = targets(Backing, -1.2, 0.0, false);
+        assert_eq!(t.stand, 1.0, "out of the saddle");
+        assert!(cadence(Backing, Some(90.0)) < 0.0, "backwards");
+        let mut a = Animator::default();
+        let mut cranks = Vec::new();
+        for _ in 0..50 {
+            a.update(&back, false, 0.02);
+            cranks.push(a.params.crank);
+        }
+        assert_eq!(a.state(), Backing);
+        assert!(a.params.stand > 0.9, "stands: {}", a.params.stand);
+        // The cranks turn backwards (the angle goes down, mod 2π).
+        let d = (cranks[30] - cranks[29] + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        assert!(d < 0.0, "backwards: {d}");
     }
 
     #[test]

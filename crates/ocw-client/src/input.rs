@@ -163,8 +163,12 @@ pub struct ThrottleKeys {
     /// zones*): [`SLOWER_STEP_W`] less keyboard power, down to 0 W.
     pub slower_pressed: bool,
     /// A finger held on the bottom zone: the keyboard power ramps down
-    /// (to 0, never the brake).
+    /// (to 0 W; spec 3.2 *Soft lock at 0 W*).
     pub slower_held: bool,
+    /// A finger began to hold the bottom zone this frame: no step, but a
+    /// new press for the soft lock at 0 W (held at 0 W it brakes, at a
+    /// standstill it reverses – as a new ↓ press).
+    pub slower_hold_start: bool,
 }
 
 impl ThrottleKeys {
@@ -179,30 +183,88 @@ impl ThrottleKeys {
             minus_10: self.minus_10 || o.minus_10,
             slower_pressed: self.slower_pressed || o.slower_pressed,
             slower_held: self.slower_held || o.slower_held,
+            slower_hold_start: self.slower_hold_start || o.slower_hold_start,
+        }
+    }
+}
+
+/// Below this speed (m/s) the rider counts as standing still for the soft
+/// lock at 0 W (spec 3.2 *Soft lock at 0 W*): 0.5 km/h. A new press of ↓
+/// there reverses; braking stops here and holds.
+pub const STANDSTILL_MPS: f64 = 0.5 / 3.6;
+
+/// The HUD's hint at the soft lock: ↓ held to 0 W.
+pub const HINT_BRAKE: &str = "release and press again to brake";
+/// The HUD's hint when the brake has stopped the rider and ↓ is still
+/// held.
+pub const HINT_REVERSE: &str = "release and press again to reverse";
+
+/// Where the power keys stand on the way down (spec 3.2 *Soft lock at
+/// 0 W*, decided 2026-12-21): ↓ ends at 0 W however long it is held, a new
+/// press brakes, a new press at a standstill reverses – never in reverse
+/// by accident when the rider only wants to stop.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeyPhase {
+    /// Riding with the keys: ↓ takes power off down to 0 W.
+    #[default]
+    Ride,
+    /// ↓ held reached 0 W: it stays there (the soft lock; [`HINT_BRAKE`]).
+    Locked,
+    /// At 0 W with ↓ released: the next press brakes (moving) or reverses
+    /// (standing still, below [`STANDSTILL_MPS`]).
+    Zero,
+    /// ↓ pressed again at 0 W while moving and held: the brake.
+    Brake,
+    /// The brake stopped the rider and ↓ is still held: standing, never
+    /// reversing ([`HINT_REVERSE`]).
+    Standing,
+    /// ↓ pressed again at a standstill: the power goes below 0 W in steps
+    /// and the rider backs at walking pace; ↑ rides forward at once.
+    Reverse,
+}
+
+impl KeyPhase {
+    /// The HUD's hint in this phase, if any.
+    pub fn hint(self) -> Option<&'static str> {
+        match self {
+            KeyPhase::Locked => Some(HINT_BRAKE),
+            KeyPhase::Standing => Some(HINT_REVERSE),
+            _ => None,
         }
     }
 }
 
 /// Keyboard power (↑ / ↓; the touch zones' steps; the gamepad's triggers),
-/// up to [`MAX_KEY_POWER_W`] and down below 0 W to a total of
-/// `ocw_sim::physics::MIN_POWER_W` (−100 W: the rider reverses, spec 3.2
-/// *Negative watts reverse*, v9.77), always **added** to the device's power: a
+/// up to [`MAX_KEY_POWER_W`], always **added** to the device's power: a
 /// trainer's or power meter's (100 W pedalled + 100 W of keys = 200 W in
 /// the physics; the trainer's SIM / ERG control never sees the keys), or
 /// alone without one. ↑ adds [`POWER_STEP_W`] per press and ramps while
-/// held; ↓ takes the same steps and ramp off – it never brakes (spec 3.2
-/// *Power source and the power keys*, 2026-12-12). With no keyboard power
-/// left, ↓ lowers the virtual trainer's power first (e.g. the show mode's
-/// 500 W; [`ClientCore::lower_virtual_power`]) to 0 W, then the keys' part
-/// goes negative until the total is −100 W ([`ClientCore::key_power_floor_w`];
-/// on a trainer the keys' part makes the total negative). The same rules
-/// in the desktop and the browser app.
+/// held; ↓ takes the same steps and ramp off (spec 3.2 *Power source and
+/// the power keys*). With no keyboard power left, ↓ lowers the virtual
+/// trainer's power first (e.g. the show mode's 500 W;
+/// [`ClientCore::lower_virtual_power`]) to 0 W.
+///
+/// **The soft lock at 0 W** (spec 3.2 *Soft lock at 0 W*, 2026-12-21; the
+/// phases are [`KeyPhase`]): held, ↓ stops at 0 W of keys (and 0 W of the
+/// virtual trainer) however long it is held; released and pressed again
+/// while moving it brakes ([`ClientCore::set_brake`]; the brake starts
+/// gently and gets harder while held, `ocw_sim::physics::brake_deceleration`);
+/// the brake stops the rider below [`STANDSTILL_MPS`] and holds while ↓ is
+/// held; released and pressed again at a standstill the keys' part goes
+/// below 0 W in steps to a total of `ocw_sim::physics::MIN_POWER_W`
+/// (−100 W: walking pace backwards at most, spec 3.2 *Negative watts
+/// reverse*); ↑ from the reverse rides forward at once. A real trainer's
+/// power is never changed: only the keys' part. The same rules for the
+/// keyboard, the gamepad, the touch zones, in the desktop, the browser and
+/// VR (all feed [`ThrottleKeys`] into this).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct KeyThrottle {
     pub watts: f64,
     pub last_sent_s: f64,
     /// The client's [`ClientCore::key_power_epoch`] last seen.
     pub epoch: u32,
+    /// Where the soft lock stands.
+    pub phase: KeyPhase,
 }
 
 impl KeyThrottle {
@@ -216,59 +278,146 @@ impl KeyThrottle {
         dt: f64,
         now: f64,
     ) -> (Vec<Vec<u8>>, Option<f64>) {
+        let speed = client.state().speed;
+        self.update_at(client, keys, dt, now, speed)
+    }
+
+    /// [`Self::update`] with the rider's speed given (m/s; the predicted
+    /// one in a ride): the pure state machine's tests set it.
+    pub fn update_at(
+        &mut self,
+        client: &mut ClientCore,
+        keys: ThrottleKeys,
+        dt: f64,
+        now: f64,
+        speed: f64,
+    ) -> (Vec<Vec<u8>>, Option<f64>) {
         let mut out = Vec::new();
-        // The keys never brake (any brake left from before ends with ↑).
-        client.hold_brake(false);
         if self.epoch != client.key_power_epoch() {
             self.epoch = client.key_power_epoch();
             self.watts = client.key_power_w();
         }
-        if keys.up_pressed && client.braking() {
-            out.extend(client.set_brake(false));
+        // The keys' part set from outside (the console's `sim.power`).
+        if self.watts < 0.0 {
+            self.phase = KeyPhase::Reverse;
+        } else if self.phase == KeyPhase::Reverse {
+            self.phase = KeyPhase::Zero;
         }
-        self.watts = ramp(self.watts, keys.up_pressed, keys.up_held, dt);
-        let step_down = if keys.down_pressed { POWER_STEP_W } else { 0.0 }
-            + if keys.slower_pressed {
-                SLOWER_STEP_W
-            } else {
-                0.0
-            };
-        let ramp_down = if (keys.down_held || keys.slower_held) && !keys.up_held {
-            POWER_RAMP_W_PER_S * dt
-        } else {
-            0.0
-        };
-        let before = self.watts;
-        let mut wanted = before - step_down - ramp_down + power_delta(keys.plus_10, keys.minus_10);
-        // A press that crosses 0 W of keys stops there (the legs' or the
-        // virtual trainer's own power, exactly); the next one goes on.
-        if step_down > 0.0 && before > 0.0 && wanted < 0.0 {
-            wanted = 0.0;
-        }
-        // What ↓ takes below 0 W of keys comes off the virtual trainer's
-        // power first (to 0 W), then the keys' part goes negative (spec 3.2
-        // *Negative watts reverse*, v9.77): down to a total of
-        // `physics::MIN_POWER_W`, which backs the rider.
+        let press = keys.down_pressed || keys.slower_pressed || keys.slower_hold_start;
+        let held = keys.down_held || keys.slower_held;
+        let up = keys.up_pressed || keys.up_held || keys.plus_10;
         let mut virtual_w = None;
-        let below = before.min(0.0) - wanted;
-        if below > 0.0 {
-            let device = client.device_power_w();
-            if let Some((w, sample)) = client.lower_virtual_power(below) {
-                out.push(sample);
-                virtual_w = Some(w);
-                wanted += device - w;
+        let mut wanted = self.watts;
+        if up {
+            // ↑ ends any brake and rides forward; from the reverse at once
+            // (no lock on the way up).
+            if self.phase == KeyPhase::Reverse && keys.up_pressed {
+                wanted = 0.0;
+            }
+            self.phase = KeyPhase::Ride;
+            wanted =
+                ramp(wanted, keys.up_pressed, keys.up_held, dt) + power_delta(keys.plus_10, false);
+        } else {
+            let step_down = if keys.down_pressed { POWER_STEP_W } else { 0.0 }
+                + if keys.slower_pressed {
+                    SLOWER_STEP_W
+                } else {
+                    0.0
+                }
+                + if keys.minus_10 { 10.0 } else { 0.0 };
+            let ramp_down = if held { POWER_RAMP_W_PER_S * dt } else { 0.0 };
+            match self.phase {
+                KeyPhase::Ride => {
+                    let at_zero = self.watts <= 0.0 && !self.virtual_left(client);
+                    if at_zero && press {
+                        // The first press at 0 W: the lock, nothing more.
+                        self.phase = if held {
+                            KeyPhase::Locked
+                        } else {
+                            KeyPhase::Zero
+                        };
+                    } else if step_down + ramp_down > 0.0 {
+                        let before = self.watts;
+                        let mut w = before - step_down - ramp_down;
+                        // A press that crosses 0 W of keys stops there (the
+                        // virtual trainer's own power, exactly); the next
+                        // one goes on into it; a hold goes on through.
+                        if step_down > 0.0 && before > 0.0 && w < 0.0 {
+                            w = 0.0;
+                        }
+                        let below = before.min(0.0) - w;
+                        if below > 0.0
+                            && let Some((v, sample)) = client.lower_virtual_power(below)
+                        {
+                            out.push(sample);
+                            virtual_w = Some(v);
+                        }
+                        // Never below 0 W of keys on the way down.
+                        wanted = w.max(0.0);
+                        let reached = wanted <= 0.0 && !self.virtual_left(client);
+                        if reached {
+                            self.phase = if held {
+                                KeyPhase::Locked
+                            } else {
+                                KeyPhase::Zero
+                            };
+                        }
+                    }
+                }
+                KeyPhase::Locked => {
+                    if !held {
+                        self.phase = KeyPhase::Zero;
+                    }
+                }
+                KeyPhase::Zero => {
+                    if press {
+                        if speed >= STANDSTILL_MPS {
+                            self.phase = KeyPhase::Brake;
+                            out.extend(client.set_brake(true));
+                        } else {
+                            self.phase = KeyPhase::Reverse;
+                            // A press's step below 0 W (a hold on the
+                            // touch zone, which takes none: a tap's).
+                            wanted = -step_down.max(SLOWER_STEP_W);
+                        }
+                    }
+                }
+                KeyPhase::Brake | KeyPhase::Standing => {
+                    if !held {
+                        self.phase = KeyPhase::Zero;
+                    } else if speed < STANDSTILL_MPS {
+                        self.phase = KeyPhase::Standing;
+                    }
+                }
+                KeyPhase::Reverse => {
+                    wanted = self.watts - step_down - ramp_down;
+                }
             }
         }
+        let braking = matches!(self.phase, KeyPhase::Brake | KeyPhase::Standing);
+        // With a trainer the brake holds while ↓ is, whatever the legs do.
+        client.hold_brake(braking);
+        if !braking && client.braking() {
+            out.extend(client.set_brake(false));
+        }
+        client.set_key_hint(self.phase.hint());
         self.watts = wanted.clamp(client.key_power_floor_w(), MAX_KEY_POWER_W);
         // Send the rider's new power at most every KEY_SEND_INTERVAL_S
-        // while it changes, and at once when it reached 0 or the floor.
+        // while it ramps, and at once for a step (a press) or when it
+        // reached 0 or the floor.
         let changed = (self.watts - client.key_power_w()).abs() > 1e-9;
         let edge = self.watts == 0.0 || self.watts == client.key_power_floor_w();
-        if changed && (now - self.last_sent_s >= KEY_SEND_INTERVAL_S || edge) {
+        let step = keys.up_pressed || press;
+        if changed && (now - self.last_sent_s >= KEY_SEND_INTERVAL_S || edge || step) {
             self.last_sent_s = now;
             out.extend(client.set_key_power(self.watts));
         }
         (out, virtual_w)
+    }
+
+    /// Whether the virtual trainer still gives power ↓ can take off.
+    fn virtual_left(&self, client: &ClientCore) -> bool {
+        client.virtual_device() && !client.measured_power() && client.device_power_w() > 0.0
     }
 }
 
@@ -425,6 +574,7 @@ mod tests {
         minus_10: false,
         slower_pressed: false,
         slower_held: false,
+        slower_hold_start: false,
     };
     const DOWN: ThrottleKeys = ThrottleKeys {
         up_pressed: false,
@@ -435,54 +585,204 @@ mod tests {
         minus_10: false,
         slower_pressed: false,
         slower_held: false,
+        slower_hold_start: false,
+    };
+
+    const NONE: ThrottleKeys = ThrottleKeys {
+        up_pressed: false,
+        up_held: false,
+        down_pressed: false,
+        down_held: false,
+        plus_10: false,
+        minus_10: false,
+        slower_pressed: false,
+        slower_held: false,
+        slower_hold_start: false,
+    };
+    const HELD: ThrottleKeys = ThrottleKeys {
+        down_held: true,
+        ..NONE
     };
 
     #[test]
-    fn throttle_keys_add_power_and_down_steps_down_without_braking() {
+    fn throttle_keys_add_power_and_down_steps_down_to_zero() {
         let mut client = client();
         let mut t = KeyThrottle::default();
         // A tap: a step, sent at once.
-        let (msgs, virtual_w) = t.update(&mut client, UP, 0.0, 1.0);
+        let (msgs, virtual_w) = t.update_at(&mut client, UP, 0.0, 1.0, 5.0);
         assert_eq!(virtual_w, None);
         assert_eq!(msgs.len(), 1);
         assert_eq!(client.key_power_w(), POWER_STEP_W);
         // Held: ramps, but sends at most every KEY_SEND_INTERVAL_S.
         let held = ThrottleKeys {
             up_held: true,
-            ..ThrottleKeys::default()
+            ..NONE
         };
-        let (msgs, _) = t.update(&mut client, held, 0.02, 1.02);
+        let (msgs, _) = t.update_at(&mut client, held, 0.02, 1.02, 5.0);
         assert!(msgs.is_empty());
         assert!(t.watts > POWER_STEP_W);
-        let (msgs, _) = t.update(&mut client, held, 0.1, 1.2);
+        let (msgs, _) = t.update_at(&mut client, held, 0.1, 1.2, 5.0);
         assert_eq!(msgs.len(), 1);
-        // ↓: the same step off, never the brake (2026-12-12).
+        // ↓: the same step off, no brake.
         t.watts = 100.0;
         client.set_key_power(100.0);
-        t.update(&mut client, DOWN, 0.0, 2.0);
+        t.update_at(&mut client, DOWN, 0.0, 2.0, 5.0);
+        t.update_at(&mut client, NONE, 0.02, 2.02, 5.0);
         assert_eq!(client.key_power_w(), 100.0 - POWER_STEP_W);
         assert!(!client.braking());
-        // Held: 250 W/s off, down to 0 W and no lower – still no brake.
-        let down_held = ThrottleKeys {
-            down_held: true,
-            ..ThrottleKeys::default()
-        };
-        t.update(&mut client, down_held, 0.2, 3.0);
+        // Held: 250 W/s off …
+        t.update_at(&mut client, HELD, 0.2, 3.0, 5.0);
         assert_eq!(client.key_power_w(), 100.0 - POWER_STEP_W - 50.0);
-        t.update(&mut client, down_held, 2.0, 4.0);
-        // No device: below 0 W to −100 W, the reverse (v9.77), no lower.
-        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W);
-        let (msgs, _) = t.update(&mut client, DOWN, 0.0, 5.0);
-        assert!(msgs.is_empty(), "nothing below −100 W");
-        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W);
-        assert!(!client.braking());
+        // … down to 0 W and no lower however long (the soft lock).
+        for i in 0..100 {
+            t.update_at(&mut client, HELD, 0.1, 4.0 + f64::from(i) * 0.1, 5.0);
+            assert!(client.key_power_w() >= 0.0);
+            assert!(!client.braking());
+        }
+        assert_eq!(client.key_power_w(), 0.0);
+        assert_eq!(t.phase, KeyPhase::Locked);
         // The touch +10 W adds 10 W.
         let page = ThrottleKeys {
             plus_10: true,
-            ..ThrottleKeys::default()
+            ..NONE
         };
-        t.update(&mut client, page, 0.01, 6.0);
-        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W + 10.0);
+        t.update_at(&mut client, page, 0.01, 20.0, 5.0);
+        assert_eq!(client.key_power_w(), 10.0);
+        assert_eq!(t.phase, KeyPhase::Ride);
+    }
+
+    /// Spec 3.2 *Soft lock at 0 W* (decided 2026-12-21), row by row: ↓
+    /// held from 150 W ends at 0 W and stays (the hint says how to
+    /// brake); released and pressed again while moving it brakes, held
+    /// to a stop it stays standing (the hint says how to reverse) –
+    /// never reversing; released and pressed again at a standstill
+    /// (below 0.5 km/h) the power goes below 0 W in steps to −100 W
+    /// (walking pace at most); ↑ rides forward at once.
+    #[test]
+    fn the_soft_lock_at_zero_watts_row_by_row() {
+        use ocw_sim::physics::MIN_POWER_W;
+        let mut client = client();
+        let mut t = KeyThrottle::default();
+        client.set_key_power(150.0);
+        t.watts = 150.0;
+        let mut now = 0.0;
+        let mut frame = |t: &mut KeyThrottle, c: &mut ClientCore, k: ThrottleKeys, v: f64| {
+            now += 0.02;
+            t.update_at(c, k, 0.02, now, v);
+        };
+        // Row 1: riding, ↓ held: steps down to 0 W and stops there.
+        frame(&mut t, &mut client, DOWN, 8.0);
+        for _ in 0..500 {
+            frame(&mut t, &mut client, HELD, 8.0);
+            assert!(client.key_power_w() >= 0.0, "never below 0 W");
+            assert!(!client.braking(), "never the brake");
+        }
+        assert_eq!(client.key_power_w(), 0.0);
+        assert_eq!(t.phase, KeyPhase::Locked);
+        assert_eq!(client.key_hint(), Some(HINT_BRAKE));
+        assert!(client.power_status(false).contains(HINT_BRAKE));
+        // Released: armed, no hint.
+        frame(&mut t, &mut client, NONE, 7.5);
+        assert_eq!(t.phase, KeyPhase::Zero);
+        assert_eq!(client.key_hint(), None);
+        // Row 2: pressed again while moving: the brake, held.
+        frame(&mut t, &mut client, DOWN, 7.0);
+        assert!(client.braking(), "the brake");
+        assert_eq!(t.phase, KeyPhase::Brake);
+        assert_eq!(client.key_power_w(), 0.0);
+        frame(&mut t, &mut client, HELD, 3.0);
+        assert!(client.braking());
+        // Just above the threshold it still brakes.
+        frame(&mut t, &mut client, HELD, STANDSTILL_MPS + 0.01);
+        assert_eq!(t.phase, KeyPhase::Brake);
+        // Row 3: stopped (below 0.5 km/h) with ↓ still held: standing,
+        // the brake holds, no reverse.
+        for _ in 0..200 {
+            frame(&mut t, &mut client, HELD, 0.0);
+            assert_eq!(client.key_power_w(), 0.0, "no reverse while held");
+        }
+        assert_eq!(t.phase, KeyPhase::Standing);
+        assert!(client.braking(), "it holds");
+        assert_eq!(client.key_hint(), Some(HINT_REVERSE));
+        assert!(client.power_status(false).contains(HINT_REVERSE));
+        // Released: the brake ends.
+        frame(&mut t, &mut client, NONE, 0.0);
+        assert!(!client.braking());
+        assert_eq!(t.phase, KeyPhase::Zero);
+        // Row 4: pressed again at a standstill: the reverse, in steps.
+        frame(&mut t, &mut client, DOWN, 0.1);
+        assert_eq!(t.phase, KeyPhase::Reverse);
+        assert_eq!(client.key_power_w(), -POWER_STEP_W);
+        assert!(!client.braking());
+        frame(&mut t, &mut client, NONE, -0.2);
+        let tap = ThrottleKeys {
+            down_pressed: true,
+            ..NONE
+        };
+        frame(&mut t, &mut client, tap, -0.3);
+        frame(&mut t, &mut client, NONE, -0.4);
+        assert_eq!(client.key_power_w(), -2.0 * POWER_STEP_W);
+        // Held: on to −100 W (walking pace, 5 km/h) and no lower.
+        for _ in 0..100 {
+            frame(&mut t, &mut client, HELD, -1.0);
+        }
+        assert_eq!(client.key_power_w(), MIN_POWER_W);
+        assert!(client.reversing());
+        // Row 5: ↑ from the reverse rides forward at once, no lock.
+        frame(&mut t, &mut client, UP, -1.3);
+        // One step (and one frame of the ramp) above 0 W.
+        let w = client.key_power_w();
+        assert!(w > 0.0 && w <= POWER_STEP_W + 5.0 + 1e-9, "{w}");
+        assert_eq!(t.phase, KeyPhase::Ride);
+        assert!(!client.reversing());
+    }
+
+    /// The pressed-again rule: a new press at 0 W while still rolling
+    /// brakes – but a press that only reaches 0 W never does, and a ↓
+    /// held through the stop never reverses; a press at a standstill that
+    /// only reaches 0 W locks first (one more press reverses).
+    #[test]
+    fn held_versus_pressed_again_and_the_threshold() {
+        let mut client = client();
+        let mut t = KeyThrottle::default();
+        client.set_key_power(25.0);
+        t.watts = 25.0;
+        // A tap from 25 W reaches 0 W: no brake, armed.
+        t.update_at(&mut client, DOWN, 0.0, 0.02, 0.0);
+        t.update_at(&mut client, NONE, 0.0, 0.04, 0.0);
+        assert_eq!((client.key_power_w(), client.braking()), (0.0, false));
+        assert_eq!(t.phase, KeyPhase::Zero);
+        // Standing (0.49 km/h): the next press reverses.
+        t.update_at(&mut client, DOWN, 0.0, 0.06, 0.49 / 3.6);
+        assert_eq!(t.phase, KeyPhase::Reverse);
+        assert!(client.key_power_w() < 0.0);
+        // ↑ forward, then ↓ to 0 W again, released.
+        t.update_at(&mut client, UP, 0.0, 0.08, 0.0);
+        t.update_at(&mut client, NONE, 0.0, 0.10, 0.0);
+        t.update_at(&mut client, DOWN, 0.0, 0.12, 0.0);
+        t.update_at(&mut client, NONE, 0.0, 0.14, 0.0);
+        assert_eq!(t.phase, KeyPhase::Zero);
+        // Rolling at 0.51 km/h: the next press brakes.
+        t.update_at(&mut client, DOWN, 0.0, 0.16, 0.51 / 3.6);
+        assert_eq!(t.phase, KeyPhase::Brake);
+        assert!(client.braking());
+        // Released before the stop: rolls on, armed again.
+        t.update_at(&mut client, NONE, 0.0, 0.18, 0.4);
+        assert!(!client.braking());
+        assert_eq!(t.phase, KeyPhase::Zero);
+        // ↑ during the brake ends it at once.
+        t.update_at(&mut client, DOWN, 0.0, 0.20, 3.0);
+        assert!(client.braking());
+        t.update_at(&mut client, UP, 0.0, 0.22, 3.0);
+        assert!(!client.braking());
+        assert_eq!(client.key_power_w(), POWER_STEP_W);
+        // At 0 W from the start (no power yet): the first press only
+        // locks, it never brakes.
+        let mut client = self::client();
+        let mut t = KeyThrottle::default();
+        t.update_at(&mut client, DOWN, 0.0, 1.0, 6.0);
+        assert_eq!(t.phase, KeyPhase::Locked);
+        assert!(!client.braking());
     }
 
     #[test]
@@ -499,34 +799,60 @@ mod tests {
     }
 
     /// The screen's bottom zone (spec 3.2.3): a tap takes 10 W of the
-    /// keyboard power, below 0 W to −100 W (the reverse, v9.77); held it
-    /// ramps down; never a brake.
+    /// keyboard power down to 0 W; held it ramps down to 0 W and stops
+    /// there (the soft lock); a hold started at 0 W while rolling brakes
+    /// while held, a tap at a standstill reverses in 10 W steps.
     #[test]
-    fn slower_steps_down_to_the_floor_and_a_hold_ramps_down() {
+    fn slower_steps_down_to_zero_and_a_new_hold_brakes() {
         let mut client = client();
         let mut t = KeyThrottle::default();
         client.set_key_power(25.0);
         t.watts = 25.0;
         let slower = ThrottleKeys {
             slower_pressed: true,
-            ..ThrottleKeys::default()
+            ..NONE
         };
         // The press that would cross 0 W stops there.
-        for (i, want) in [15.0, 5.0, 0.0, -10.0].into_iter().enumerate() {
-            t.update(&mut client, slower, 0.01, 1.0 + i as f64);
+        for (i, want) in [15.0, 5.0, 0.0].into_iter().enumerate() {
+            t.update_at(&mut client, slower, 0.01, 1.0 + i as f64, 6.0);
             assert!(!client.braking());
             assert_eq!(t.watts, want);
         }
+        // The next tap at 0 W while rolling: a new press – the brake for
+        // as long as it lasts (a tap: one frame).
+        t.update_at(&mut client, slower, 0.01, 4.0, 6.0);
+        assert!(client.braking());
+        assert_eq!(t.watts, 0.0);
+        t.update_at(&mut client, NONE, 0.01, 4.1, 6.0);
+        assert!(!client.braking());
         t.watts = 300.0;
+        client.set_key_power(300.0);
+        t.phase = KeyPhase::Ride;
         let held = ThrottleKeys {
             slower_held: true,
-            ..ThrottleKeys::default()
+            ..NONE
         };
-        t.update(&mut client, held, 0.4, 8.0);
+        t.update_at(&mut client, held, 0.4, 8.0, 6.0);
         assert_eq!(t.watts, 200.0);
-        t.update(&mut client, held, 2.0, 9.0);
+        t.update_at(&mut client, held, 2.0, 9.0, 6.0);
         assert!(!client.braking());
-        assert_eq!(t.watts, ocw_sim::physics::MIN_POWER_W);
-        assert_eq!(client.key_power_w(), ocw_sim::physics::MIN_POWER_W);
+        assert_eq!(t.watts, 0.0);
+        assert_eq!(t.phase, KeyPhase::Locked);
+        t.update_at(&mut client, NONE, 0.02, 9.1, 6.0);
+        // A new hold (no step) while rolling: the brake while held.
+        let start = ThrottleKeys {
+            slower_held: true,
+            slower_hold_start: true,
+            ..NONE
+        };
+        t.update_at(&mut client, start, 0.02, 9.2, 6.0);
+        assert!(client.braking());
+        t.update_at(&mut client, held, 0.02, 9.3, 0.0);
+        assert_eq!(t.phase, KeyPhase::Standing);
+        t.update_at(&mut client, NONE, 0.02, 9.4, 0.0);
+        assert!(!client.braking());
+        // A tap at a standstill: the reverse, 10 W.
+        t.update_at(&mut client, slower, 0.02, 9.5, 0.0);
+        assert_eq!(client.key_power_w(), -SLOWER_STEP_W);
     }
 }

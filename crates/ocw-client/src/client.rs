@@ -310,6 +310,9 @@ pub struct ClientCore {
     /// Hearts the server credited the own rider in this session.
     hearts: u32,
     braking: bool,
+    /// The power keys' hint at the soft lock at 0 W (spec 3.2 *Soft lock
+    /// at 0 W*): set by `input::KeyThrottle`, shown in the status line.
+    key_hint: Option<&'static str>,
     /// The power source and the brake's release by pedalling
     /// ([`crate::power_source`]).
     power_gate: crate::power_source::PowerGate,
@@ -539,6 +542,7 @@ impl ClientCore {
             virtual_device: false,
             hearts: 0,
             braking: false,
+            key_hint: None,
             power_gate: Default::default(),
             paused: false,
             last_sample_us: 0,
@@ -1069,6 +1073,17 @@ impl ClientCore {
         self.braking
     }
 
+    /// The power keys' hint at the soft lock at 0 W (spec 3.2 *Soft lock
+    /// at 0 W*): "release and press again to brake" / "… to reverse", or
+    /// none; shown in the status line ([`Self::power_status`]).
+    pub fn set_key_hint(&mut self, hint: Option<&'static str>) {
+        self.key_hint = hint;
+    }
+
+    pub fn key_hint(&self) -> Option<&'static str> {
+        self.key_hint
+    }
+
     /// ↓ is held this frame (`input::KeyThrottle`): with a trainer the
     /// brake holds while it is, whatever the power; let go, pedalling
     /// rides on (spec 3.2 *Power source and the power keys*).
@@ -1113,6 +1128,10 @@ impl ClientCore {
         if self.braking {
             s.push_str(" | ");
             s.push_str(source.brake_note(compact));
+        }
+        if let Some(hint) = self.key_hint {
+            s.push_str(" | ");
+            s.push_str(hint);
         }
         s
     }
@@ -1694,6 +1713,9 @@ impl ClientCore {
             self.own_path_swapped(&old, &new, now);
         }
         if let Some((old, new)) = turned {
+            // A new path (wild mode's turn round, a road joined from the
+            // terrain, a restart, a teleport): never a "choice not taken".
+            self.sync.stats.path_resets += 1;
             self.own_path_turned(&old, &new);
         }
         // A new path that came after the snapshot of the jump: the places
@@ -2911,6 +2933,8 @@ impl ClientCore {
         );
         // Repeated in every sample until the junction is passed (P1).
         self.note_turn(intent, at);
+        // Kept to judge a later path change (P3: a choice not taken).
+        self.note_sent_turn(j.vertex, choice);
         Some(encode(&client_message(C::Turn(intent))))
     }
 
@@ -3190,7 +3214,8 @@ impl ClientCore {
             }
             return Some("Off the route - press J (ride.rejoin) to return".into());
         }
-        // The server put the own rider on the other road (spec 6.2.1 P3).
+        // The server did not take the rider's junction choice (spec 6.2.1
+        // P3).
         if let Some(n) = self.missed_turn_notice(self.clock_s) {
             return Some(n);
         }
@@ -7210,69 +7235,144 @@ mod tests {
         assert!(h.client.state().speed > 1.0);
     }
 
-    /// Negative watts reverse (spec 3.2, v9.77): ↓ takes the power below
-    /// 0 W to −100 W, the rider stops and backs at walking pace on the
-    /// server, and the prediction backs with it (the snapshot's speed and
-    /// power carry their sign); ↑ rides forward again.
+    /// The soft lock at 0 W (spec 3.2 *Soft lock at 0 W*, decided
+    /// 2026-12-21) against the in-memory server, tick by tick: ↓ held from
+    /// 150 W ends at 0 W and the rider coasts – never the brake, never the
+    /// reverse; pressed again it brakes (gently at first, harder while
+    /// held) to a stop on the server and in the prediction; held on it
+    /// stays standing, never backing; pressed again at the standstill the
+    /// power goes below 0 W and the rider backs at walking pace (≤ 5 km/h,
+    /// the prediction agrees, the snapshot's power is negative); ↑ rides
+    /// forward at once.
     #[test]
-    fn negative_watts_reverse_and_the_prediction_agrees() {
-        use crate::input::{KeyThrottle, ThrottleKeys};
+    fn the_soft_lock_stops_brakes_and_then_reverses() {
+        use crate::input::{HINT_BRAKE, HINT_REVERSE, KeyPhase, KeyThrottle, ThrottleKeys};
         use ocw_sim::physics::{MIN_POWER_W, REVERSE_MAX_MPS};
         let mut h = Harness::new(0, false);
-        h.ride(200.0, 8.0);
         let own = h.client.rider_id().unwrap();
-        assert!(h.client.state().speed > 3.0);
-        h.ride(0.0, 0.5);
         let mut t = KeyThrottle::default();
-        let down = ThrottleKeys {
-            down_pressed: true,
-            down_held: true,
-            ..ThrottleKeys::default()
-        };
-        for i in 0..12 {
-            let (msgs, _) = t.update(&mut h.client, down, 0.1, h.time_s + f64::from(i) * 0.1);
-            for m in msgs {
-                h.send(&m);
-            }
-        }
-        assert_eq!(h.client.power_w(), MIN_POWER_W);
-        assert!(h.client.reversing());
-        h.ride(0.0, 10.0);
-        let at = h.server.session().rider_state(own).unwrap();
-        assert!(at.speed < 0.0, "backing: {at:?}");
-        h.ride(0.0, 5.0);
-        let server = h.server.session().rider_state(own).unwrap();
-        let client = h.client.state();
-        assert!((server.speed + REVERSE_MAX_MPS).abs() < 1e-6, "{server:?}");
-        assert!(server.distance < at.distance - 6.0, "{at:?} -> {server:?}");
-        assert!(
-            (client.speed - server.speed).abs() < 0.05,
-            "{client:?} vs {server:?}"
-        );
-        assert!(
-            (client.distance - server.distance).abs() < 0.3,
-            "{client:?} vs {server:?}"
-        );
-        assert!(h.client.prediction_error().abs() < 0.3);
-        // The snapshot says the power is negative too.
-        let snap = h.server.session().snapshot();
-        assert!(snap.iter().any(|r| r.id == own && r.power_w == MIN_POWER_W));
-        // ↑ back to 0 W and more: stops, then rides forward.
+        let none = ThrottleKeys::default();
         let up = ThrottleKeys {
             up_pressed: true,
             up_held: true,
-            ..ThrottleKeys::default()
+            ..none
         };
-        for i in 0..10 {
-            let (msgs, _) = t.update(&mut h.client, up, 0.1, h.time_s + 20.0 + f64::from(i) * 0.1);
+        let down = ThrottleKeys {
+            down_pressed: true,
+            down_held: true,
+            ..none
+        };
+        let held = ThrottleKeys {
+            down_held: true,
+            ..none
+        };
+        // One frame (one tick) with these keys.
+        let tick = |h: &mut Harness, t: &mut KeyThrottle, k: ThrottleKeys| {
+            let (msgs, _) = t.update(&mut h.client, k, ocw_core::SIM_DT, h.time_s);
             for m in msgs {
                 h.send(&m);
             }
+            h.ride(0.0, ocw_core::SIM_DT);
+        };
+        let server = |h: &Harness| h.server.session().rider_state(own).unwrap();
+        // 150 W of keys: six steps (each a press and one frame of the
+        // ramp).
+        for _ in 0..6 {
+            tick(&mut h, &mut t, up);
+            tick(&mut h, &mut t, none);
         }
-        assert!(h.client.power_w() > 50.0, "{}", h.client.power_w());
-        h.ride(0.0, 6.0);
-        assert!(h.client.state().speed > 1.0, "{:?}", h.client.state());
-        assert!(h.server.session().rider_state(own).unwrap().speed > 1.0);
+        let start_w = h.client.power_w();
+        assert!((150.0..=180.0).contains(&start_w), "{start_w}");
+        for _ in 0..750 {
+            tick(&mut h, &mut t, none);
+        }
+        assert!(server(&h).speed > 4.0, "{:?}", server(&h));
+        // ↓ held for 3 s: down to 0 W and it stays there – coasting.
+        tick(&mut h, &mut t, down);
+        for _ in 0..150 {
+            tick(&mut h, &mut t, held);
+            assert!(h.client.power_w() >= 0.0, "never below 0 W");
+            assert!(!h.client.braking(), "never the brake");
+            assert!(server(&h).speed > 0.0);
+        }
+        assert_eq!(h.client.power_w(), 0.0);
+        assert_eq!(t.phase, KeyPhase::Locked);
+        assert!(h.client.power_status(false).contains(HINT_BRAKE));
+        let coasting = server(&h).speed;
+        assert!(coasting > 2.0, "still rolling: {coasting}");
+        // Released, pressed again: the brake – gentle at first, harder
+        // while held.
+        tick(&mut h, &mut t, none);
+        let v0 = server(&h).speed;
+        tick(&mut h, &mut t, down);
+        for _ in 0..12 {
+            tick(&mut h, &mut t, held);
+        }
+        let v1 = server(&h).speed;
+        for _ in 0..25 {
+            tick(&mut h, &mut t, held);
+        }
+        let v2 = server(&h).speed;
+        for _ in 0..13 {
+            tick(&mut h, &mut t, held);
+        }
+        let v3 = server(&h).speed;
+        assert!(h.client.braking());
+        let (early, later) = ((v0 - v1) / 0.26, (v2 - v3) / 0.26);
+        assert!(early > 1.2 && early < 3.0, "a gentle start: {early} m/s²");
+        assert!(later > early + 0.5, "harder while held: {early} → {later}");
+        // Held on: to a stop, and it stays standing – never backing.
+        for _ in 0..300 {
+            tick(&mut h, &mut t, held);
+            assert!(server(&h).speed >= 0.0, "no reverse while held");
+            assert!(h.client.state().speed >= 0.0);
+        }
+        assert_eq!(server(&h).speed, 0.0);
+        assert_eq!(t.phase, KeyPhase::Standing);
+        assert!(h.client.power_status(false).contains(HINT_REVERSE));
+        assert_eq!(h.client.power_w(), 0.0);
+        // Released, pressed again at the standstill: the reverse.
+        tick(&mut h, &mut t, none);
+        assert!(!h.client.braking());
+        tick(&mut h, &mut t, down);
+        for _ in 0..50 {
+            tick(&mut h, &mut t, held);
+        }
+        assert_eq!(h.client.power_w(), MIN_POWER_W);
+        assert!(h.client.reversing());
+        for _ in 0..500 {
+            tick(&mut h, &mut t, none);
+            assert!(
+                server(&h).speed >= -REVERSE_MAX_MPS - 1e-9,
+                "walking pace at most"
+            );
+        }
+        let at = server(&h);
+        assert!((at.speed + REVERSE_MAX_MPS).abs() < 1e-6, "{at:?}");
+        let client = h.client.state();
+        assert!(
+            (client.speed - at.speed).abs() < 0.05,
+            "{client:?} vs {at:?}"
+        );
+        assert!(
+            (client.distance - at.distance).abs() < 0.3,
+            "{client:?} vs {at:?}"
+        );
+        let snap = h.server.session().snapshot();
+        assert!(snap.iter().any(|r| r.id == own && r.power_w == MIN_POWER_W));
+        // ↑: straight to riding forward.
+        tick(&mut h, &mut t, up);
+        assert!(h.client.power_w() > 0.0, "{}", h.client.power_w());
+        tick(&mut h, &mut t, none);
+        for _ in 0..5 {
+            tick(&mut h, &mut t, up);
+            tick(&mut h, &mut t, none);
+        }
+        for _ in 0..400 {
+            tick(&mut h, &mut t, none);
+        }
+        assert!(server(&h).speed > 1.0, "{:?}", server(&h));
+        assert!(h.client.state().speed > 1.0);
     }
 
     /// The Sharing screen (spec 14 Phase 10, 10D.2): while the desktop
@@ -7417,22 +7517,26 @@ mod tests {
         h.ride(150.0, 1.0);
         assert_eq!(h.client.power_w(), 150.0);
         assert_eq!(h.client.key_power_on_trainer_w(), 0.0);
-        // On below: the keys' part makes the total negative, to −100 W
-        // (spec 3.2 *Negative watts reverse*, v9.77), and no lower.
+        // Held on: the keys' part stays at 0 W (the soft lock, spec 3.2
+        // *Soft lock at 0 W*) – the trainer's own power is never changed.
+        let held = crate::input::ThrottleKeys {
+            down_held: true,
+            ..Default::default()
+        };
         for i in 0..14 {
-            press(&mut h, &mut keys, down(), 20.0 + f64::from(i));
+            press(&mut h, &mut keys, held, 20.0 + f64::from(i));
             assert!(!h.client.braking());
         }
-        assert_eq!(h.client.key_power_w(), -250.0);
-        assert_eq!(h.client.power_w(), ocw_sim::physics::MIN_POWER_W);
-        assert_eq!(h.client.key_power_on_trainer_w(), -250.0);
-        assert!(h.client.reversing() && h.client.virtual_power());
+        assert_eq!(h.client.key_power_w(), 0.0);
+        h.ride(150.0, 1.0);
+        assert_eq!(h.client.power_w(), 150.0);
     }
 
-    /// ↓ never brakes (2026-12-12): with the trainer at 0 W and no keys
-    /// the rider rolls on, nothing holds it at a stop.
+    /// A first ↓ at 0 W of keys never brakes (spec 3.2 *Soft lock at 0
+    /// W*): with the trainer pedalled and no keys the press is only the
+    /// lock – the rider rolls on and the HUD says how to brake.
     #[test]
-    fn down_never_brakes() {
+    fn a_first_down_at_zero_watts_never_brakes() {
         let mut h = Harness::new(0, false);
         let mut keys = crate::input::KeyThrottle::default();
         h.ride(250.0, 10.0);
@@ -7446,6 +7550,11 @@ mod tests {
         h.ride(250.0, 2.0);
         assert!(!h.client.braking());
         assert!(!h.client.power_status(false).contains("BRAKE"));
+        assert!(
+            h.client
+                .power_status(false)
+                .contains(crate::input::HINT_BRAKE)
+        );
         assert!(h.server.session().rider_state(own).unwrap().speed > 5.0);
     }
 
@@ -7490,7 +7599,7 @@ mod tests {
 
     /// Without a trainer ↑ adds to the virtual trainer's power (the show
     /// mode's 500 W) and ↓ takes the keys' part off, then the virtual
-    /// trainer's, down to 0 W; never a brake; the keys' part stops at
+    /// trainer's, down to 0 W (the soft lock); the keys' part stops at
     /// 1000 W.
     #[test]
     fn down_reaches_0_w_through_the_virtual_trainers_power() {
@@ -7518,11 +7627,12 @@ mod tests {
             }
         }
         assert_eq!(virtual_w, 0.0);
-        // The virtual trainer now sends 0 W; the presses past 0 W took the
-        // keys' part down to the floor (v9.77: reverse).
+        // The presses past 0 W while rolling only brake for as long as
+        // each lasts (spec 3.2 *Soft lock at 0 W*): never below 0 W.
+        press(&mut h, &mut keys, Default::default(), 36.0);
         h.ride(0.0, 1.0);
-        assert_eq!(h.client.power_w(), ocw_sim::physics::MIN_POWER_W);
-        assert!(h.client.reversing());
+        assert_eq!(h.client.power_w(), 0.0);
+        assert!(!h.client.reversing());
         assert!(!h.client.braking());
         for i in 0..50 {
             press(&mut h, &mut keys, up(), 40.0 + f64::from(i));
@@ -8794,6 +8904,37 @@ mod tests {
         assert!(straight, "turned round");
         assert!(worst_m < 0.05, "largest extra step {worst_m:.3} m");
         assert!(worst_deg < 3.0, "largest turn in a step {worst_deg:.2} deg");
+    }
+
+    /// The decision of 2026-12-21 (the user rode in wild mode and was told
+    /// "missed the turn: the server took the other road"): wild mode's
+    /// turn round – the server's new path – never tells a missed turn;
+    /// it is counted as a new path.
+    #[test]
+    fn the_wild_turn_round_tells_no_missed_turn() {
+        let mut h = Harness::route_ride(0);
+        h.ride(250.0, 4.0);
+        h.client.set_wild(true);
+        h.client.set_lean(0.5);
+        let msg = h.client.steer_message(h.time_s).expect("wild lean intent");
+        h.send(&msg);
+        let mut straight = false;
+        for _ in 0..(12.0 / ocw_core::SIM_DT) as usize {
+            h.ride(250.0, ocw_core::SIM_DT);
+            assert_eq!(h.client.missed_turn_notice(h.time_s), None);
+            let dir = travel(h.client.track(), &h.client.state());
+            if !straight && dir[0] < -0.95 {
+                straight = true;
+                h.client.set_lean(0.0);
+                let msg = h.client.steer_message(h.time_s + 1.0).expect("upright");
+                h.send(&msg);
+            }
+        }
+        assert!(straight, "turned round");
+        let s = h.client.sync_stats();
+        assert_eq!(s.turns_not_taken, 0, "{s:?}");
+        assert!(s.path_resets >= 1, "the server's new path: {s:?}");
+        assert_eq!(h.server.turns_refused().total(), 0);
     }
 
     /// Without wild mode the route keeps its direction: the same lean

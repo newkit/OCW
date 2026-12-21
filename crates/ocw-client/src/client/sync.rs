@@ -52,8 +52,30 @@ pub const ACK_HYSTERESIS_STEPS: i64 = 2;
 /// A path mismatch farther than this between the two roads at the own
 /// rider (m) is a snap, else a swerve onto the server's road (P3).
 pub const PATH_SWAP_SNAP_M: f64 = 15.0;
-/// How long the "missed the turn" notice shows (s).
+/// How long the "your turn reached the server too late" notice shows (s).
 pub const MISSED_TURN_NOTICE_S: f64 = 4.0;
+/// A path change at the own rider is put down to a junction at most this
+/// far before or behind the rider (m; the rounded corner starts at most
+/// 10 m before a junction, the path may reach the client a second late).
+pub const SWAP_JUNCTION_M: f64 = 60.0;
+/// The junctions whose last sent choice is kept (to tell a refused
+/// choice from a default exit, spec 6.2.1 P3).
+pub const SENT_TURNS_KEPT: usize = 4;
+
+/// What an own path change at the rider was (spec 6.2.1 P3, decision of
+/// 2026-12-21): only a choice the server did not take is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PathSwap {
+    /// The client sent a choice for the junction and the server's path
+    /// takes another exit there: the notice says which.
+    ChoiceNotTaken { took: String },
+    /// No choice sent for the junction: the server took its exit (the
+    /// default), nothing to tell.
+    DefaultExit,
+    /// No junction's exit changed (the server locked first with the same
+    /// exit, a route's way back, a path the server built otherwise).
+    Other,
+}
 
 /// The client's state of spec 6.2.1 N6 – N11.
 #[derive(Debug, Default)]
@@ -91,8 +113,11 @@ pub(crate) struct NetSync {
     pub turn_copy: Option<(v1::TurnIntent, f64)>,
     /// The own rider's visual offset (O4, P3).
     pub own_offset: VisualOffset,
-    /// When the own rider was put on the server's road (P3).
-    pub missed_turn_at: Option<f64>,
+    /// The notice of a choice the server did not take and when (P3).
+    pub missed_turn: Option<(String, f64)>,
+    /// The last choice sent for each of the last junctions (`None`: "no
+    /// choice", taking one back), newest last.
+    pub sent_turns: VecDeque<(ocw_world::graph::VertexId, Option<ocw_sim::TurnChoice>)>,
     /// Restarted riders waiting for their new path (P4): drawn standing
     /// where they were.
     pub held: BTreeMap<RiderId, RiderState>,
@@ -132,6 +157,15 @@ pub struct SyncStats {
     /// Own path swaps blended in the plane, and snapped (P3).
     pub swerves: u64,
     pub path_snaps: u64,
+    /// Own path changes at the rider by what they were (P3, 2026-12-21):
+    /// a choice the server did not take (told), a junction without a
+    /// choice (the default exit), neither; and new paths (wild mode's
+    /// turn round, joining a road from the terrain, a restart, a
+    /// teleport).
+    pub turns_not_taken: u64,
+    pub default_exits: u64,
+    pub other_swaps: u64,
+    pub path_resets: u64,
     /// Prediction steps run to catch up time the frame clock dropped (a
     /// long frame), and steps only counted beyond [`MAX_CATCH_UP_STEPS`].
     pub caught_up: u64,
@@ -150,6 +184,7 @@ impl ClientCore {
         s.held.clear();
         s.own_offset.clear();
         s.turn_copy = None;
+        s.sent_turns.clear();
         s.steer_copy = None;
         s.own_placed = false;
         s.ack_offset = None;
@@ -509,6 +544,72 @@ impl ClientCore {
         self.sync.turn_copy = Some((turn, at_m));
     }
 
+    /// A choice sent for `junction` (kept to judge a later path change).
+    pub(super) fn note_sent_turn(
+        &mut self,
+        junction: ocw_world::graph::VertexId,
+        choice: Option<ocw_sim::TurnChoice>,
+    ) {
+        let sent = &mut self.sync.sent_turns;
+        sent.retain(|(v, _)| *v != junction);
+        sent.push_back((junction, choice));
+        while sent.len() > SENT_TURNS_KEPT {
+            sent.pop_front();
+        }
+    }
+
+    /// What the change from `old` to `new` at the rider (path distance
+    /// `d`) was: the junction near the rider, met the same way on both
+    /// paths, whose exit differs (or that only `new` locked) – with a
+    /// choice sent for it that `new` does not take, a choice not taken.
+    pub(super) fn path_swap(
+        &self,
+        old: &ocw_world::RidePath,
+        new: &ocw_world::RidePath,
+        d: f64,
+    ) -> PathSwap {
+        let old_locked = old.junctions_locked();
+        let exit_of =
+            |j: &ocw_world::network::Junction, i: usize| (j.exits[i].edge, j.exits[i].forward);
+        for (j, at, taken, arrival) in new.junctions_locked() {
+            if (at - d).abs() > SWAP_JUNCTION_M {
+                continue;
+            }
+            let took = exit_of(&j, taken);
+            // The old path at the same junction met the same way (a
+            // turned-round path meets it otherwise): the exit it locked,
+            // or none (it ended there: the server locked first).
+            let before = match old_locked
+                .iter()
+                .filter(|(oj, _, _, a)| oj.vertex == j.vertex && *a == arrival)
+                .min_by(|x, y| (x.1 - at).abs().total_cmp(&(y.1 - at).abs()))
+            {
+                Some((oj, _, i, _)) => Some(exit_of(oj, *i)),
+                None if old.end_vertex() == Some(j.vertex) && old.arrival() == Some(arrival) => {
+                    None
+                }
+                None => continue,
+            };
+            if before == Some(took) {
+                continue;
+            }
+            let sent = self
+                .sync
+                .sent_turns
+                .iter()
+                .find(|(v, _)| *v == j.vertex)
+                .and_then(|(_, c)| *c);
+            return match sent {
+                Some(c) if (c.edge, c.forward) == took => PathSwap::Other,
+                Some(_) => PathSwap::ChoiceNotTaken {
+                    took: took_name(new.network(), &j, taken),
+                },
+                None => PathSwap::DefaultExit,
+            };
+        }
+        PathSwap::Other
+    }
+
     /// Reconciles the own rider on the road with the server's `state`
     /// (O2 – O4): replayed from the acknowledged step when the server says
     /// it (`input_tick`), else extrapolated by `age_s`; the physics takes
@@ -651,7 +752,23 @@ impl ClientCore {
         if dx.hypot(dz) < 0.05 {
             return;
         }
-        self.sync.missed_turn_at = Some(now_s);
+        // Told only when the server did not take the rider's choice (the
+        // decision of 2026-12-21); the swerve or snap is the same for all.
+        match self.path_swap(old, new, st.distance) {
+            PathSwap::ChoiceNotTaken { took } => {
+                self.sync.stats.turns_not_taken += 1;
+                self.steer_log.event(
+                    "junction",
+                    format!("choice not taken: the server's path took {took}"),
+                );
+                self.sync.missed_turn = Some((
+                    format!("Your turn reached the server too late \u{2013} it took {took}"),
+                    now_s,
+                ));
+            }
+            PathSwap::DefaultExit => self.sync.stats.default_exits += 1,
+            PathSwap::Other => self.sync.stats.other_swaps += 1,
+        }
         if dx.hypot(dz) > PATH_SWAP_SNAP_M {
             self.sync.stats.path_snaps += 1;
             self.sync.own_offset.clear();
@@ -677,12 +794,14 @@ impl ClientCore {
             .add(now_s, lateral, 0.5 / 3.0, cap.max(1.0));
     }
 
-    /// The "missed the turn" notice while it shows (P3).
+    /// The notice of a choice the server did not take while it shows
+    /// (P3).
     pub(super) fn missed_turn_notice(&self, now_s: f64) -> Option<String> {
         self.sync
-            .missed_turn_at
-            .filter(|t| now_s - t < MISSED_TURN_NOTICE_S)
-            .map(|_| "missed the turn: the server took the other road".to_owned())
+            .missed_turn
+            .as_ref()
+            .filter(|(_, t)| now_s - t < MISSED_TURN_NOTICE_S)
+            .map(|(n, _)| n.clone())
     }
 
     /// What spec 6.2.1's protocol half did (`net.stats`).
@@ -726,6 +845,10 @@ impl ClientCore {
             "retaken": s.retaken,
             "swerves": s.swerves,
             "path_snaps": s.path_snaps,
+            "turns_not_taken": s.turns_not_taken,
+            "default_exits": s.default_exits,
+            "other_swaps": s.other_swaps,
+            "path_resets": s.path_resets,
         })
     }
 
@@ -735,7 +858,7 @@ impl ClientCore {
         let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
         let u = |k: &str| v[k].as_u64().unwrap_or(0);
         format!(
-            "others: delay {:.0} ms (target {:.0} ms), data ahead {} ms, guessed {:.2} s; {} reordered, {} stale, {} blended, {} snapped\nown: last correction {:.3} m, offset {:+.3} m along {:+.3} m across, {} replayed from the input ack ({} steps ago), {} by age, {} snaps, {} swerves onto the server's road\nprotocol: compact snapshots {}, input ack {}, {} RiderInfo, {} split snapshots merged ({} incomplete)",
+            "others: delay {:.0} ms (target {:.0} ms), data ahead {} ms, guessed {:.2} s; {} reordered, {} stale, {} blended, {} snapped\nown: last correction {:.3} m, offset {:+.3} m along {:+.3} m across, {} replayed from the input ack ({} steps ago), {} by age, {} snaps, {} swerves onto the server's road\npath changes: {} choices not taken, {} default exits, {} others, {} new paths\nprotocol: compact snapshots {}, input ack {}, {} RiderInfo, {} split snapshots merged ({} incomplete)",
             f("delay_ms"),
             f("target_ms"),
             v["ahead_ms"]
@@ -756,6 +879,10 @@ impl ClientCore {
             u("by_age"),
             u("own_snapped"),
             u("swerves"),
+            u("turns_not_taken"),
+            u("default_exits"),
+            u("other_swaps"),
+            u("path_resets"),
             if self.sync.compact {
                 "on"
             } else {
@@ -784,6 +911,22 @@ impl ClientCore {
 
     pub fn input_ack(&self) -> bool {
         self.sync.input_ack
+    }
+}
+
+/// The exit `i` of junction `j` for the notice: the road's name, else
+/// "straight on" or the road to the left / right.
+fn took_name(net: &ocw_world::RoadNetwork, j: &ocw_world::network::Junction, i: usize) -> String {
+    let e = &j.exits[i];
+    if let Some(name) = net.edge(e.edge).name.as_ref().filter(|n| !n.is_empty()) {
+        return name.clone();
+    }
+    if e.angle_deg.abs() <= ocw_world::network::STRAIGHT_DEG {
+        "straight on".to_owned()
+    } else if e.angle_deg > 0.0 {
+        "the road to the right".to_owned()
+    } else {
+        "the road to the left".to_owned()
     }
 }
 

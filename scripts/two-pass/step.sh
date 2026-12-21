@@ -26,6 +26,13 @@
 # links to it; lod and sign write there too), grid-run/, seams/.
 #
 # What a config may set beyond the box, sources and caps (all optional):
+#   CAP_PACKAGE / CAP_TUNNELS memory caps (GB) of the package step and of the
+#                             tunnels step, default CAP_PIECE; the other
+#                             steps (grid, checks, far view) keep CAP_PIECE,
+#                             so a grid step never waits for a package's
+#                             memory on a small machine (Black Forest north
+#                             with the solved roads: package 27 - 28.5 GB,
+#                             tunnels 19.8 GB)
 #   ROADS_ARGS / PIECE_ARGS   arrays (set in sources()): more arguments of
 #                             `roads` (e.g. --origin) and of every piece's
 #                             `package` (e.g. --id); COVER_ARGS: of both
@@ -169,7 +176,7 @@ case $ACTION in
     # A package step that failed, or whose package is gone, runs again (and
     # so do the post steps on its new package).
     if ! grep -q '^package 0$' "$D/state" 2>/dev/null || [ ! -s "$pkg" ]; then rm -f "$D/state" "$D/done"; fi
-    step "$D" package "$CAP_PIECE" "$WB" --invariants report package "${SRC[@]}" "${ATTR[@]}" \
+    step "$D" package "${CAP_PACKAGE:-$CAP_PIECE}" "$WB" --invariants report package "${SRC[@]}" "${ATTR[@]}" \
       --roads "$ROADS" --bbox "$B" --name "$TITLE" ${ID:+--id "$ID"} "${COVER_ARGS[@]}" "${PIECE_ARGS[@]}" \
       --profile "$D/package.profile.json" --out "$pkg" || exit 1
     grep -h " tiles (\|^piece:\|solved roads:" "$D/package.log" || true
@@ -223,7 +230,7 @@ case $ACTION in
             step "$D" forest "$CAP_PIECE" "$WB" forest --world "$pkg" "${forest[@]}" || true
           fi ;;
         # Exit 2: a bored stretch still stands out of the terrain.
-        tunnels) step "$D" tunnels "$CAP_PIECE" "$WB" tunnels --world "$pkg" --in-place "${PBF[@]}" || true ;;
+        tunnels) step "$D" tunnels "${CAP_TUNNELS:-$CAP_PIECE}" "$WB" tunnels --world "$pkg" --in-place "${PBF[@]}" || true ;;
         vegetation) step "$D" vegetation "$CAP_PIECE" "$WB" vegetation --world "$pkg" "${PBF[@]}" \
           "${crops[@]}" || true ;;
         plants-check) step "$D" plants-check "$CAP_PIECE" "$WB" plants-check --world "$pkg" --list 10 || true ;;
