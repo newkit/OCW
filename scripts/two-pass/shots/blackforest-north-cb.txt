@@ -1,0 +1,12 @@
+# BF north after the checkerboard height solve (run blackforest-north-cb-20261220, p13): ten places at noon, the unicorn (god mode) 25 m up looking along the road.
+# MODE:NAME:SECONDS:RIDER:ARGS  (far.goto LAT LON HEIGHT YAW PITCH)
+shot:cb-karlsruhe:45:ada:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+49.0069+8.4037+30+0+-15
+shot:cb-bad-herrenalb:45:bea:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.7878+8.4286+30+90+-15
+shot:cb-dobel-hairpins:45:cy:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.7935+8.4290+40+200+-25
+shot:cb-baden-baden:45:dee:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.7606+8.2398+30+45+-15
+shot:cb-block-line-16km:45:ada:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.8000+8.2900+30+0+-20
+shot:cb-cut-lat-48.67936:45:bea:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.6794+8.3000+30+0+-20
+shot:cb-cut-lon-8.07266:45:cy:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.5500+8.0727+30+90+-20
+shot:cb-cut-corner-r1c1:45:dee:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.6794+8.5090+35+315+-20
+shot:cb-pforzheim:45:ada:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.8922+8.6946+30+270+-15
+shot:cb-freudenstadt:45:bea:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.4622+8.4113+30+180+-15
