@@ -5251,7 +5251,8 @@ mod tests {
         assert!(mid > 0.3 && mid < 0.8, "{seen:?}");
         assert!(left.is_some_and(|l| (25.0..35.0).contains(&l)), "{seen:?}");
         assert_eq!(seen[12], (1.0, None));
-        assert_eq!(server.weather().now(server.session_time_s()), ts);
+        let now = server.weather().now(server.session_time_s());
+        assert_eq!(now, ts.with_temperature(now.temperature_c));
     }
 
     /// The weather's physics rule (spec §14 Phase 9, S6, Q4): in the

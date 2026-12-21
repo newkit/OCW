@@ -1568,21 +1568,27 @@ mod tests {
         assert!((4.5..7.0).contains(&k_per_km), "{k_per_km}");
     }
 
-    /// Air and snow agree: wherever the climatology keeps snow lying
-    /// (cover ≥ 0.5), the day's mean air is cool (below 8 °C: the last of
-    /// a spring snowpack melting, Malbun in early May at about 6 °C) – the
-    /// snow never lies under a warm climatological day.
+    /// Air and snow agree: the climatology's snow comes where the air is
+    /// cold – a place turns white (cover rising through 0.5) only on a day
+    /// whose mean air is below +3 °C –, and it only lingers on melting
+    /// into the warm season (a deep high snowpack into June at up to about
+    /// 10 °C), never under a warm summer day.
     #[test]
     fn lying_snow_only_where_the_air_is_cool() {
         for (lat, lon) in [(47.14, 9.52), (42.54, 1.73), (47.9, 8.0), (28.27, -16.64)] {
             let m = SeasonModel::for_place(lat, lon);
             let c = Climate::for_place(lat, lon);
-            for day in (1..=365).step_by(4) {
-                for alt in (0..4000).step_by(100) {
-                    let (d, a) = (f64::from(day), f64::from(alt));
-                    if m.state_at(d, a).snow >= 0.5 {
-                        let t = c.temp_c(d, a);
-                        assert!(t < 8.0, "{lat} {lon} day {day} {alt} m: {t} °C");
+            for alt in (0..4000).step_by(100) {
+                let a = f64::from(alt);
+                for day in 2..=365 {
+                    let d = f64::from(day);
+                    let (before, now) = (m.state_at(d - 1.0, a).snow, m.state_at(d, a).snow);
+                    let t = c.temp_c(d, a);
+                    if before < 0.5 && now >= 0.5 {
+                        assert!(t < 3.0, "{lat} {lon} day {day} {alt} m: white at {t} °C");
+                    }
+                    if now >= 0.5 {
+                        assert!(t < 10.0, "{lat} {lon} day {day} {alt} m: snow at {t} °C");
                     }
                 }
             }
