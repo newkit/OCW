@@ -152,6 +152,14 @@ def main():
         pg.goto(f"{base}?route=hills&gpu=webgl2&quality=low&name={RIDERS[place]}")
         rides()
         pg.wait_for_timeout(1500)
+        # What the menu shows over time, and the pointer events the page got.
+        pg.evaluate("""() => { const t0 = performance.now(), tr = window.wtrTrace = []; let last = "";
+          const at = () => Math.round(performance.now() - t0);
+          setInterval(() => { let m = {}; try { m = JSON.parse(window.ocw.menu() || "{}"); } catch (e) { return; }
+            const s = JSON.stringify([m.title, m.focused, (m.items || []).slice(0, 3)]);
+            if (s !== last) { last = s; tr.push([at(), window.ocwFrames, s]); } }, 30);
+          for (const k of ["pointerdown", "pointerup", "pointercancel", "keydown"])
+            addEventListener(k, e => tr.push([at(), window.ocwFrames, k, e.key || [e.clientX, e.clientY]]), true); }""")
         console("menu worlds")
         wait_menu(lambda m: m.get("title", "").startswith("Where"))
         pg.wait_for_timeout(8000)
@@ -175,6 +183,7 @@ def main():
         m = wait_menu(lambda m: row(m, "Ride from here") is not None, 6)
         out["rows"] = m.get("items")
         shot("pick")
+        out["trace"] = pg.evaluate("window.wtrTrace")
         i = row(m, "Ride from here")
         check(f"{case}: a pick offers Ride from here", i is not None, m.get("items"))
         if i is None:
@@ -202,6 +211,10 @@ def main():
                 pg.keyboard.press("Enter")
             elif row(m, "Ride now") is not None:
                 press_row(m, row(m, "Ride now"))
+        try:
+            out["trace"] = pg.evaluate("window.wtrTrace") or out["trace"]
+        except Exception:  # noqa: BLE001 - the page is going
+            pass
         for _ in range(40):
             if pg.url != url:
                 break
