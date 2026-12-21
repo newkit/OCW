@@ -689,6 +689,12 @@ message Hello {
   // which a server riding such a route refuses with a reason (it would
   // look the route up in its package and not find it).
   bool takes_route_edges = 16;
+  // The client rides the earth root (spec 4.7.5 *E4c – built*: it opens
+  // `earth/versions/<version>.json` and finds the session's version by
+  // WorldGridId.earth). Absent (apps up to 0.2.14): a server whose world
+  // is an earth version refuses it with a Reject that says to update
+  // (spec 4.7.5 *E4d – built*); every other world joins as before.
+  bool rides_earth = 17;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1414,6 +1420,11 @@ message WorldGridId {
   bytes root_sha256 = 2;
   string zone = 3;
   repeated GridBlockRef blocks = 4;
+  // The world is a version of the earth root (spec 4.7.5 *E4d – built*):
+  // `version` is the earth version, `root_sha256` the SHA-256 of its
+  // `earth/versions/<version>.json`, `zone` the start's zone. Absent: a
+  // per-region grid.
+  bool earth = 5;
 }
 
 message GridBlockRef {

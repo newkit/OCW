@@ -884,6 +884,7 @@ impl ClientCore {
             room: self.room.clone(),
             route_tracks: true,
             takes_route_edges: true,
+            rides_earth: true,
         })))
     }
 
@@ -6087,6 +6088,7 @@ mod tests {
             root_sha256: vec![b; 32],
             zone: "32N".into(),
             blocks: Vec::new(),
+            earth: false,
         };
         let join = |server_grid: Option<v1::WorldGridId>, ours: Option<v1::WorldGridId>| {
             let mut server = GameServer::new(

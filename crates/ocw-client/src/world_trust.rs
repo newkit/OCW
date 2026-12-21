@@ -69,6 +69,7 @@ pub fn grid_id(g: &ocw_worldstore::stream::grid::GridWorldId) -> v1::WorldGridId
                 sha256: sha.0.to_vec(),
             })
             .collect(),
+        earth: g.earth,
     }
 }
 

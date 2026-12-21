@@ -11,14 +11,25 @@
 //! same world (`world_key`) that has the zone is chosen, never another
 //! world's; a later one without the zone is ignored.
 //!
+//! The earth root is followed the same way (spec 4.7.5 *E4d – built*): a
+//! server started on an earth folder (`…/earth`, `…/earth/latest` or
+//! `…/earth/root.json`, each with an optional `#LAT,LON`) reads the
+//! version `earth/latest` names from `versions/<version>.json`, checks its
+//! signature, and each room opens on it and pins it (version and root
+//! SHA-256) for its session; a newer version published meanwhile is taken
+//! by the rooms opened after it.
+//!
 //! Reads the server's own files (the files site's grid folder on the
 //! server's disk); native only.
 
 use std::path::{Path, PathBuf};
 
+use ocw_world::grid::earth;
 use ocw_world::grid::root;
 use ocw_world::manifest::{Sha256Hash, TrustStore, UnsignedPolicy};
-use ocw_worldstore::stream::grid::{IndexKind, source_of, version_spec};
+use ocw_worldstore::stream::grid::{
+    IndexKind, source_of, split_suffix, start_suffix, version_spec,
+};
 
 /// A version of the followed grid whose root was read and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +64,51 @@ pub struct LatestGrid {
     /// The folder of the file that remembers the last good version
     /// ([`Self::with_state_dir`]); none: nothing is remembered.
     state_dir: Option<PathBuf>,
+    /// An earth folder's `latest` (spec 4.7.5 *E4d – built*): its versions
+    /// are `versions/<version>.json`, signed earth roots.
+    earth: bool,
+}
+
+/// The `latest` of the earth folder `path` names (the folder, its `latest`
+/// or its `root.json`, an earth root by content); `None` for anything
+/// else.
+pub fn earth_latest_of(path: &str) -> Option<PathBuf> {
+    if path.contains("://") {
+        return None;
+    }
+    let p = Path::new(path);
+    let dir = if p.is_dir() {
+        p.to_path_buf()
+    } else {
+        let name = p.file_name()?.to_str()?;
+        if name != earth::EARTH_LATEST_FILE && name != earth::EARTH_ROOT_FILE {
+            return None;
+        }
+        p.parent()?.to_path_buf()
+    };
+    let latest = dir.join(earth::EARTH_LATEST_FILE);
+    let root = std::fs::read(dir.join(earth::EARTH_ROOT_FILE)).ok()?;
+    (latest.is_file()
+        && dir.join(earth::VERSIONS_DIR).is_dir()
+        && ocw_worldstore::stream::grid::earth::is_earth_root(&root))
+    .then_some(latest)
+}
+
+/// Whether `spec` names an earth root on this computer (an earth folder,
+/// its `latest`, `root.json` or a `versions/<version>.json`), with an
+/// optional `#LAT,LON`.
+pub fn is_earth_spec(spec: &str) -> bool {
+    let (path, zone, _) = split_suffix(spec);
+    zone.is_none()
+        && (earth_latest_of(path).is_some()
+            || source_of(path).is_some_and(|s| s.kind == IndexKind::EarthVersion))
+}
+
+/// `spec` (an earth spec, [`is_earth_spec`]) starting at `(lat, lon)`: its
+/// `#LAT,LON` replaced (each room of one earth at its own place).
+pub fn earth_spec_at(spec: &str, lat: f64, lon: f64) -> String {
+    let (path, _, _) = split_suffix(spec);
+    format!("{path}{}", start_suffix(lat, lon))
 }
 
 impl LatestGrid {
@@ -60,6 +116,20 @@ impl LatestGrid {
     /// (`…/grid/latest`, with an optional `#ZONE`); `None` for anything
     /// else (a fixed version's root, a package, a URL).
     pub fn of(spec: &str) -> Option<Self> {
+        let (path, zone, _) = split_suffix(spec);
+        if zone.is_none()
+            && let Some(latest) = earth_latest_of(path)
+        {
+            return Some(Self {
+                latest,
+                spec: spec.to_owned(),
+                good: None,
+                refused: None,
+                seen: Vec::new(),
+                state_dir: None,
+                earth: true,
+            });
+        }
         let src = source_of(spec)?;
         if src.kind != IndexKind::Latest || src.dir.contains("://") {
             return None;
@@ -72,7 +142,13 @@ impl LatestGrid {
             refused: None,
             seen: Vec::new(),
             state_dir: None,
+            earth: false,
         })
+    }
+
+    /// Whether this follows an earth folder's `latest`.
+    pub fn is_earth(&self) -> bool {
+        self.earth
     }
 
     /// Remembers the last good version in `dir` (one small file per
@@ -152,7 +228,7 @@ impl LatestGrid {
         now_unix_s: i64,
     ) -> Result<Resolved, String> {
         let spec = spec.unwrap_or(&self.spec).to_owned();
-        let zone = zone_of(&spec);
+        let zone = if self.earth { None } else { zone_of(&spec) };
         let first = self.good.is_none();
         let mut read = self.read(trust, now_unix_s, zone);
         if first && let Err((what, e)) = &read {
@@ -207,8 +283,12 @@ impl LatestGrid {
                     .unwrap_or_default()
             )
         })?;
-        let spec = version_spec(&spec, &known.version)
-            .ok_or_else(|| format!("{spec}: not a grid's latest"))?;
+        let spec = if self.earth {
+            self.earth_version_spec(&spec, &known.version)
+        } else {
+            version_spec(&spec, &known.version)
+                .ok_or_else(|| format!("{spec}: not a grid's latest"))?
+        };
         if !self.seen.contains(&known) {
             self.seen.push(known.clone());
         }
@@ -228,6 +308,12 @@ impl LatestGrid {
             .map_err(|e| unread("?", format!("{}: {e}", self.latest.display())))?;
         let version = root::read_latest(&text).map_err(|e| unread("?", e))?;
         let dir = self.latest.parent().unwrap_or(Path::new(""));
+        if self.earth {
+            return self
+                .open_earth_version(&version, trust, now_unix_s)
+                .map(|(_, k)| k)
+                .map_err(|(sha, e)| ((version.clone(), sha), e));
+        }
         let path = dir.join(&version).join(root::ROOT_FILE);
         let bytes = std::fs::read(&path)
             .map_err(|e| unread(&version, format!("{}: {e}", path.display())))?;
@@ -279,6 +365,9 @@ impl LatestGrid {
         zone: Option<&str>,
     ) -> Result<KnownVersion, String> {
         let dir = self.latest.parent().ok_or("no grid folder")?;
+        if self.earth {
+            return self.earth_fallback(trust, now_unix_s);
+        }
         let check = |version: &str| -> Option<(i64, KnownVersion)> {
             let bytes = std::fs::read(dir.join(version).join(root::ROOT_FILE)).ok()?;
             let o = root::open_root(&bytes, trust, now_unix_s, UnsignedPolicy::Refuse).ok()?;
@@ -331,6 +420,103 @@ impl LatestGrid {
     }
 }
 
+impl LatestGrid {
+    /// The earth folder.
+    fn earth_dir(&self) -> &Path {
+        self.latest.parent().unwrap_or(Path::new(""))
+    }
+
+    /// `versions/<version>.json` of the earth folder with `spec`'s start.
+    fn earth_version_spec(&self, spec: &str, version: &str) -> String {
+        let start = split_suffix(spec)
+            .2
+            .map(|(lat, lon)| start_suffix(lat, lon))
+            .unwrap_or_default();
+        format!(
+            "{}{start}",
+            self.earth_dir()
+                .join(earth::VERSIONS_DIR)
+                .join(format!("{version}.json"))
+                .display()
+        )
+    }
+
+    /// The earth version `version` read from `versions/` and checked (a
+    /// trusted signature, the version it names): when it was signed and
+    /// what it is; on failure the file's SHA-256 (zero when unread) and
+    /// why.
+    fn open_earth_version(
+        &self,
+        version: &str,
+        trust: &TrustStore,
+        now_unix_s: i64,
+    ) -> Result<(i64, KnownVersion), (Sha256Hash, String)> {
+        let path = self
+            .earth_dir()
+            .join(earth::VERSIONS_DIR)
+            .join(format!("{version}.json"));
+        let bytes = std::fs::read(&path).map_err(|e| {
+            (
+                ocw_world::manifest::Hex([0; 32]),
+                format!("{}: {e}", path.display()),
+            )
+        })?;
+        let sha = ocw_world::manifest::sha256(&bytes);
+        let o = earth::open_earth(&bytes, trust, now_unix_s, UnsignedPolicy::Refuse)
+            .map_err(|e| (sha, format!("{}: {e}", path.display())))?;
+        if o.root.version != version {
+            return Err((
+                sha,
+                format!(
+                    "{}: the earth root names version {}",
+                    path.display(),
+                    o.root.version
+                ),
+            ));
+        }
+        Ok((
+            o.root.created_unix_s,
+            KnownVersion {
+                version: version.to_owned(),
+                root_sha256: o.sha256,
+            },
+        ))
+    }
+
+    /// An earth whose `latest` is unusable at the start: the remembered
+    /// version when it passes, else the newest version in `versions/`
+    /// that does.
+    fn earth_fallback(&self, trust: &TrustStore, now_unix_s: i64) -> Result<KnownVersion, String> {
+        if let Some(r) = self.remembered()
+            && let Ok((_, k)) = self.open_earth_version(&r, trust, now_unix_s)
+        {
+            return Ok(k);
+        }
+        let dir = self.earth_dir().join(earth::VERSIONS_DIR);
+        let mut best: Option<(earth::EarthVersion, KnownVersion)> = None;
+        for e in std::fs::read_dir(&dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .flatten()
+        {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some(v) = name
+                .strip_suffix(".json")
+                .and_then(earth::EarthVersion::parse)
+            else {
+                continue;
+            };
+            if best.as_ref().is_some_and(|(b, _)| *b >= v) {
+                continue;
+            }
+            if let Ok((_, k)) = self.open_earth_version(&v.to_string(), trust, now_unix_s) {
+                best = Some((v, k));
+            }
+        }
+        best.map(|(_, k)| k)
+            .ok_or_else(|| "no earth version in versions/ passes the check".to_string())
+    }
+}
+
 /// The world a version name belongs to: the name before its date
 /// (`bf-north-20261219-p00` and `bf-north-20261220` -> `bf-north`); a
 /// name without an 8-digit date stays whole (`blackforest-north-2pass`).
@@ -350,11 +536,11 @@ pub fn world_key(version: &str) -> &str {
     version
 }
 
-/// The `#ZONE` of a world spec.
+/// The `#ZONE` of a world spec (none for an earth start `#LAT,LON`).
 fn zone_of(spec: &str) -> Option<&str> {
     spec.rsplit_once('#')
         .map(|(_, z)| z)
-        .filter(|z| !z.is_empty())
+        .filter(|z| !z.is_empty() && ocw_worldstore::stream::grid::parse_lat_lon(z).is_none())
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -617,5 +803,84 @@ mod tests {
         let mut f = LatestGrid::of(&format!("{}/latest#32N", grid.display())).unwrap();
         let e = f.resolve(None, &trust, now()).unwrap_err();
         assert!(e.contains("same world") && e.contains("bf-north"), "{e}");
+    }
+
+    /// Spec 4.7.5 *E4d – built*: an earth folder is followed like a
+    /// grid's `latest` – named as the folder, its `latest` or its
+    /// `root.json`, with the start kept – each version read from
+    /// `versions/` with its signature checked; a newer version is taken,
+    /// one whose signature fails is ignored (the last good one kept, and
+    /// chosen at a fresh start). Made-up earth and keys.
+    #[test]
+    fn an_earth_folder_is_followed_and_a_bad_version_ignored() {
+        use ocw_worldstore::stream::made_up::earth as made_up;
+        let tmp = tempfile::tempdir().unwrap();
+        let earth = tmp.path().join("worlds").join("earth");
+        let t = crate::unix_now_ms() / 1000;
+        let (v1, sha1) = made_up::merge(&earth, "vaduz", &made_up::vaduz(), t);
+        let trust = made_up::trust();
+        let (lat, lon) = made_up::on_road(&made_up::vaduz(), 2000.0);
+        let at = start_suffix(lat, lon);
+        for spec in [
+            format!("{}{at}", earth.display()),
+            format!("{}/latest{at}", earth.display()),
+            format!("{}/root.json{at}", earth.display()),
+        ] {
+            assert!(is_earth_spec(&spec), "{spec}");
+            let mut f = LatestGrid::of(&spec).unwrap_or_else(|| panic!("{spec} is followed"));
+            assert!(f.is_earth());
+            let r = f.resolve(None, &trust, t).unwrap();
+            assert_eq!(
+                r.known,
+                KnownVersion {
+                    version: v1.clone(),
+                    root_sha256: sha1
+                }
+            );
+            assert_eq!(
+                r.spec,
+                format!("{}/versions/{v1}.json{at}", earth.display()),
+                "the version's file, the start kept"
+            );
+        }
+        // A fixed version is an earth spec, but not followed.
+        let fixed = format!("{}/versions/{v1}.json{at}", earth.display());
+        assert!(is_earth_spec(&fixed));
+        assert!(LatestGrid::of(&fixed).is_none());
+        // Another start: the spec's start replaced.
+        assert_eq!(
+            earth_spec_at(&fixed, 42.5, 1.5),
+            format!("{}/versions/{v1}.json#42.500000,1.500000", earth.display())
+        );
+        let spec = format!("{}/latest{at}", earth.display());
+        let mut f = LatestGrid::of(&spec).unwrap();
+        f.resolve(None, &trust, t).unwrap();
+        // A newer version: taken.
+        let (v2, sha2) = made_up::merge(&earth, "andorra", &made_up::andorra(), t + 60);
+        let r = f.resolve(None, &trust, t).unwrap();
+        assert_eq!(
+            (r.known.version.as_str(), r.known.root_sha256),
+            (v2.as_str(), sha2)
+        );
+        assert!(f.opened(&v1, &sha1.to_string()) && f.opened(&v2, &sha2.to_string()));
+        // A version whose signature fails: ignored, v2 kept.
+        let v3 = earth::EarthVersion::next(earth::EarthVersion::parse(&v2), t + 120).to_string();
+        let text = std::fs::read_to_string(earth.join(format!("versions/{v2}.json"))).unwrap();
+        let forged = text.replace(
+            &format!("\"version\": \"{v2}\""),
+            &format!("\"version\": \"{v3}\""),
+        );
+        assert_ne!(forged, text);
+        std::fs::write(earth.join(format!("versions/{v3}.json")), forged).unwrap();
+        std::fs::write(earth.join("latest"), format!("{v3}\n")).unwrap();
+        assert_eq!(f.resolve(None, &trust, t).unwrap().known.version, v2);
+        // A fresh start on it: the newest good version.
+        let mut fresh = LatestGrid::of(&spec).unwrap();
+        assert_eq!(fresh.resolve(None, &trust, t).unwrap().known.version, v2);
+        // A grid's `latest` is not an earth.
+        assert!(!is_earth_spec(&format!(
+            "{}/grid/latest",
+            tmp.path().display()
+        )));
     }
 }

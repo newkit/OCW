@@ -97,6 +97,7 @@ pub fn grid_id(g: &ocw_worldstore::stream::grid::GridWorldId) -> v1::WorldGridId
                 sha256: sha.0.to_vec(),
             })
             .collect(),
+        earth: g.earth,
     }
 }
 
@@ -214,7 +215,11 @@ pub fn load_course_from(
     lean: bool,
     start: Option<StartPlace>,
 ) -> Result<(Course, v1::WorldChange, ocw_world::geo::Projection), String> {
-    let start = start.filter(|_| matches!(route, CourseRoute::Free));
+    // An earth spec's start (`…/earth/root.json#LAT,LON`, spec 4.7.5 *E4d
+    // – built*): the ride starts there unless a start is given.
+    let start = start
+        .or_else(|| spec_start(spec))
+        .filter(|_| matches!(route, CourseRoute::Free));
     // A sent edge list's form first (nothing is loaded for a bad one).
     let sent = match route {
         CourseRoute::Edges(e) => Some((ocw_protocol::route_edges_from_wire(e)?, e)),
@@ -310,6 +315,14 @@ pub fn load_course_from(
     bind_room(&course);
     prime_tiles(&course);
     Ok((course, change, origin))
+}
+
+/// The start an earth spec names (`#LAT,LON`, spec 4.7.5 *E4c – built*);
+/// none for a zone (`#32N`) or no suffix.
+pub fn spec_start(spec: &str) -> Option<StartPlace> {
+    ocw_worldstore::stream::grid::split_suffix(spec)
+        .2
+        .map(|(lat, lon)| StartPlace::LatLon(lat, lon))
 }
 
 /// How far the course's riders may spread on a lean grid zone (spec 4.7.5
