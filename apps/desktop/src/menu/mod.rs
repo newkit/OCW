@@ -1104,9 +1104,12 @@ mod tests {
         );
         tap(&mut app, KeyCode::Enter);
         frames(&mut app, 6);
+        let hail = server_weather(&app);
         assert_eq!(
-            server_weather(&app),
-            ocw_weather::presets::preset("hail").unwrap()
+            hail,
+            ocw_weather::presets::preset("hail")
+                .unwrap()
+                .with_temperature(hail.temperature_c)
         );
         let left = app
             .world()

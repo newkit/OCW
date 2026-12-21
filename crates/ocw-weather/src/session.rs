@@ -197,7 +197,7 @@ impl SessionWeather {
         if self.climate.is_some() {
             let a = self.temperature_of(&self.from, self.from_temp);
             let b = self.temperature_of(&self.to, self.to_temp);
-            w.temperature_c = a + (b - a) * p;
+            w.temperature_c = if p >= 1.0 { b } else { a + (b - a) * p };
         }
         w
     }
