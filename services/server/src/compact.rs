@@ -168,14 +168,25 @@ impl Compact {
             c.world_unix_ms = 0;
             c.encode_to_vec()
         });
-        let weather_key = weather.map(|w| {
-            let mut w = w.clone();
+        fn steady(w: &mut v1::SessionWeather) {
             w.now = None;
             w.session_s = 0.0;
             w.transition_left_s = 0.0;
             w.wetness = 0.0;
             w.puddles = 0.0;
             w.snow_cover = 0.0;
+        }
+        let weather_key = weather.map(|w| {
+            let mut w = w.clone();
+            steady(&mut w);
+            // The host's place moves on by itself; the regional cells'
+            // weathers too (spec 4.7.5 W6 (b)).
+            w.temperature_at = None;
+            for c in &mut w.cells {
+                if let Some(cw) = c.weather.as_mut() {
+                    steady(cw);
+                }
+            }
             w.encode_to_vec()
         });
         let second = tick.is_multiple_of(SESSION_STATE_TICKS);

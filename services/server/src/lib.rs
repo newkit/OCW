@@ -41,6 +41,11 @@ pub mod netsim;
 // Real weather (spec §14 Phase 9, S7): the session's feed (pure) and the
 // HTTP requests (native only, `realweather::http`).
 pub mod realweather;
+// Regional weather (spec 4.7.5 E6, W6 (b)): 25 km cells, each rider's own.
+mod regional_weather;
+#[doc(hidden)]
+pub use regional_weather::fixtures as regional_weather_fixtures;
+pub use regional_weather::{RegionCell, Regional};
 // A room's scheduled event: started at its time, locked, its results
 // (spec 6.2 *Rooms*); pure, shared with the room code.
 pub mod scheduled;
@@ -489,8 +494,17 @@ pub struct GameServer {
     /// The road vehicles while the road traffic is on, and what each
     /// connection has of them (spec 14 Phase 18, 18E T5).
     vehicles: vehicles::ServerVehicles,
-    /// Real weather (spec §14 Phase 9, S7), while it is on.
+    /// Real weather (spec §14 Phase 9, S7), while it is on: the data
+    /// source and the host's cell's state (each cell has its own feed,
+    /// [`regional_weather`]).
     real: Option<realweather::RealSession>,
+    /// The regional weather (spec 4.7.5 W6 (b)): the 25 km cells near the
+    /// riders and where each rider is.
+    regional: regional_weather::Regional,
+    /// The connections whose apps blend the regional weather's cells
+    /// themselves (`Hello.weather_cells`); the others get their own
+    /// rider's weather in the snapshot.
+    cell_clients: BTreeSet<ConnectionId>,
     /// Performs real weather's requests (`None`: this server has no
     /// weather service – the browser's local server, most tests).
     /// (In a mutex only so the server stays `Sync`; it is never contended.)
@@ -833,6 +847,8 @@ impl GameServer {
             send_route_text: false,
             event_weather: None,
             real,
+            regional: Default::default(),
+            cell_clients: BTreeSet::new(),
             fetcher: None,
             live_air: live_air::LiveAirFeed::new(
                 Box::new(live_air::AdsbLol::from_env()),
@@ -1249,6 +1265,10 @@ impl GameServer {
             self.real_weather(),
         );
         m.physics = Some(ocw_protocol::physics_rule_to_wire(&self.physics_rule()));
+        // Regional weather (spec 4.7.5 W6 (b)): where the temperature
+        // holds, and the cells near the riders.
+        m.temperature_at = Some(self.room_temperature_at());
+        m.cells = self.weather_cells(self.session_time_s());
         m
     }
 
@@ -1305,45 +1325,6 @@ impl GameServer {
         }));
     }
 
-    /// Real weather's step (spec §14 Phase 9, S7): answers, requests, and
-    /// the session weather from the data.
-    fn real_weather_tick(&mut self, t: f64) {
-        if self.real.is_none() || self.fetcher.is_none() {
-            return;
-        }
-        let place = self.weather_place();
-        let at_ms = self.clock.now(t);
-        let now_ms = self.clock.real(t);
-        let (Some(real), Some(Ok(fetcher))) = (
-            self.real.as_mut(),
-            self.fetcher.as_mut().map(std::sync::Mutex::get_mut),
-        ) else {
-            return;
-        };
-        match real.step(t, at_ms, now_ms, Some(place), fetcher.as_mut()) {
-            realweather::Apply::Keep => {}
-            realweather::Apply::Set {
-                state,
-                transition_s,
-                settle,
-            } => {
-                self.weather.set_real(t, state, transition_s, settle);
-                // The data holds at the place's height (S6: its pressure).
-                let offset = if self.geo_origin.is_some() {
-                    0.0
-                } else {
-                    455.0
-                };
-                self.real_pressure_y_m = Some(f64::from(place.alt_m) - offset);
-            }
-            realweather::Apply::Simulate => {
-                let seed = self.weather.seed().rotate_left(29);
-                self.weather.simulate(t, seed);
-                tracing::warn!("real weather unavailable: simulated weather meanwhile");
-            }
-        }
-    }
-
     /// Turns real weather on (spec §14 Phase 9, S7) from `choice`.
     fn start_real_weather(
         &mut self,
@@ -1354,11 +1335,16 @@ impl GameServer {
             Some(r) => r.set_choice(choice, transition_s),
             None => self.real = Some(realweather::RealSession::new(choice, transition_s)),
         }
+        // Every 25 km cell its own (spec 4.7.5 W6 (b)): new cells.
+        self.regional.real_started();
         let p = self.weather_place();
-        let cell = ocw_weather::real::Cell::of(&p);
-        let (lat, lon) = cell.centre();
+        let zone = self.weather_zone();
+        let (lat, lon) = ocw_protocol::grid_pos(zone, p.lat, p.lon)
+            .and_then(|g| ocw_protocol::cell_middle(ocw_weather::region::CellKey::of(g)))
+            .unwrap_or((p.lat, p.lon));
+        let cell = ocw_weather::real::Cell::of(&ocw_weather::real::Place { lat, lon, ..p });
         format!(
-            "real weather ({}) for {:.2}° {}, {:.2}° {}, {:.0} m: fetching ...",
+            "real weather ({}) at each rider's place (25 km cells; the host's {:.2}° {}, {:.2}° {}, {:.0} m): fetching ...",
             choice.name(),
             lat.abs(),
             if lat >= 0.0 { "N" } else { "S" },
@@ -1656,6 +1642,7 @@ impl GameServer {
     pub fn disconnect(&mut self, conn: ConnectionId) {
         self.credit_ride(conn);
         self.forget_connection(conn);
+        self.cell_clients.remove(&conn);
         if let Some(rider) = self.riders.remove(&conn) {
             self.compact.forget_rider(rider);
             self.statuses.remove(&rider);
@@ -2352,6 +2339,11 @@ impl GameServer {
         let rejoin_token = self.new_rejoin_token();
         self.rejoin_tokens.insert(conn, rejoin_token.clone());
         self.compact.set(conn, hello.compact_snapshots);
+        if hello.weather_cells {
+            self.cell_clients.insert(conn);
+        } else {
+            self.cell_clients.remove(&conn);
+        }
         let clock = Some(self.clock_message());
         // The air at the place the rider (the host) joined (9E): the
         // welcome's weather already shows it.
@@ -3287,6 +3279,9 @@ impl GameServer {
         let t0 = self.session_time_s();
         let physics = self.weather_physics_at(t0);
         self.session.set_weather(Some(physics));
+        // Each rider in the weather of its own place (spec 4.7.5 W6 (b)).
+        let own = self.rider_weather_physics(t0);
+        self.session.set_rider_weather(own);
         // A lean world (spec 4.7.4 *The server's lean world load*): the
         // tiles near every rider are there before anyone moves.
         self.feed_tiles();
@@ -3310,7 +3305,7 @@ impl GameServer {
             self.update_climate(t);
         }
         self.weather.tick(t);
-        self.real_weather_tick(t);
+        self.regional_tick(t);
         self.live_air_tick(t);
         self.live_road_tick(t);
         let mut out = Vec::new();
@@ -3427,11 +3422,14 @@ impl GameServer {
             part: 0,
             parts: 0,
         };
+        // Older apps riding in another cell than the host's get their own
+        // rider's weather (spec 4.7.5 W6 (b)).
+        let own_weather = self.own_weather_messages(snapshot.weather.as_ref());
         if self.compact.any() {
-            self.compact_snapshots(&snapshot, &echoes, &mut out);
+            self.compact_snapshots(&snapshot, &echoes, &own_weather, &mut out);
             return out;
         }
-        if echoes.is_empty() {
+        if echoes.is_empty() && own_weather.is_empty() {
             out.push(encode(&server_message(S::Snapshot(snapshot))));
             return out;
         }
@@ -3453,11 +3451,15 @@ impl GameServer {
                     ..ocw_protocol::quantize(r)
                 })
                 .collect();
-            if mine.is_empty() {
+            let weather = own_weather.get(conn);
+            if mine.is_empty() && weather.is_none() {
                 directed.push((*conn, base.clone()));
             } else {
                 let mut own = snapshot.clone();
                 own.riders.extend(mine);
+                if let Some(w) = weather {
+                    own.weather = Some(w.clone());
+                }
                 directed.push((*conn, encode(&server_message(S::Snapshot(own)))));
             }
         }
@@ -3474,6 +3476,7 @@ impl GameServer {
         &mut self,
         snapshot: &v1::Snapshot,
         echoes: &[(RiderId, RiderId)],
+        own_weather: &BTreeMap<ConnectionId, v1::SessionWeather>,
         out: &mut Vec<Vec<u8>>,
     ) {
         let tick = snapshot.server_tick;
@@ -3502,7 +3505,10 @@ impl GameServer {
             .collect();
         // Only compact clients, no Echo rider and one piece: the same
         // snapshot for everyone, broadcast (one encoding).
-        if echoes.is_empty() && self.riders.keys().all(|c| self.compact.is_compact(*c)) {
+        if echoes.is_empty()
+            && own_weather.is_empty()
+            && self.riders.keys().all(|c| self.compact.is_compact(*c))
+        {
             let whole = v1::Snapshot {
                 riders: compact_riders.clone(),
                 ..compact_base.clone()
@@ -3535,12 +3541,18 @@ impl GameServer {
                     ..ocw_protocol::quantize(r)
                 })
                 .collect();
+            let weather = own_weather.get(conn);
             if !self.compact.is_compact(*conn) {
                 match &full {
-                    Some(bytes) if mine.is_empty() => directed.push((*conn, bytes.clone())),
+                    Some(bytes) if mine.is_empty() && weather.is_none() => {
+                        directed.push((*conn, bytes.clone()))
+                    }
                     _ => {
                         let mut own = snapshot.clone();
                         own.riders.extend(mine);
+                        if let Some(w) = weather {
+                            own.weather = Some(w.clone());
+                        }
                         directed.push((*conn, encode(&server_message(S::Snapshot(own)))));
                     }
                 }
@@ -3560,7 +3572,19 @@ impl GameServer {
                     _ => f64::MAX,
                 }
             };
-            for part in compact::split(&compact_base, riders, dist) {
+            // An older app's own weather, when the weather is due.
+            let own_base;
+            let base = match weather {
+                Some(w) if compact_base.weather.is_some() => {
+                    own_base = v1::Snapshot {
+                        weather: Some(w.clone()),
+                        ..compact_base.clone()
+                    };
+                    &own_base
+                }
+                _ => &compact_base,
+            };
+            for part in compact::split(base, riders, dist) {
                 directed.push((*conn, encode(&server_message(S::Snapshot(part)))));
             }
         }
@@ -3905,6 +3929,7 @@ mod tests {
             room: None,
             route_tracks: true,
             takes_route_edges: false,
+            weather_cells: false,
             rides_earth: false,
         })))
     }
@@ -3930,6 +3955,7 @@ mod tests {
                 room: None,
                 route_tracks: true,
                 takes_route_edges: false,
+                weather_cells: false,
                 rides_earth: false,
             }))),
         );
@@ -5827,8 +5853,10 @@ mod tests {
         assert!(!ok && msg.contains("only the host"), "{msg}");
         let (ok, msg) = ask_weather(&mut server, host, real(Choice::Automatic, 0.0));
         assert!(ok, "{msg}");
+        // Each rider's own 25 km cell (spec 4.7.5 W6 (b)): the host's
+        // cell's middle, not the rider.
         assert!(
-            msg.contains("47.15° N, 9.55° E"),
+            msg.contains("at each rider's place") && msg.contains("47.") && msg.contains("° N"),
             "the cell, not the rider: {msg}"
         );
         let snap = next_snapshot(&mut server);
@@ -5838,16 +5866,22 @@ mod tests {
         assert_eq!(r.status, Status::Live);
         assert_eq!(r.providers, [Provider::MeteoSwiss, Provider::MetNorway]);
         assert_eq!(r.attribution, "Weather: MeteoSwiss, MET Norway, CC BY 4.0");
-        assert_eq!(r.station.as_deref(), Some("Vaduz (VAD)"));
-        // The measured 7.3 °C at Vaduz (the test loop lies at Vaduz' height).
+        // The station nearest the middle of the host's 25 km cell (spec
+        // 4.7.5 W6 (b)), 8 km south of Vaduz.
+        assert_eq!(r.station.as_deref(), Some("Bad Ragaz (RAG)"));
+        // Bad Ragaz's measurement at the cell's height (the test loop lies
+        // at Vaduz' height).
         assert!(
-            (info.now.temperature_c - 7.3).abs() < 0.3,
+            (info.now.temperature_c - 7.9).abs() < 0.3,
             "{}",
             info.now.temperature_c
         );
         assert!(info.immediate, "set at once");
         let asked = log.lock().unwrap().len();
-        assert_eq!(asked, 2);
+        // The station and MET Norway once per cell near the riders.
+        let cells = server.regional_weather().cells.len();
+        assert!((1..=4).contains(&cells), "{cells}");
+        assert_eq!(asked, 2 * cells);
         // A minute later: re-evaluated, nothing asked again.
         for _ in 0..50 * 60 {
             server.tick();
@@ -6532,6 +6566,7 @@ mod tests {
                 room: None,
                 route_tracks: true,
                 takes_route_edges: false,
+                weather_cells: false,
                 rides_earth: false,
             };
             let conn = server.connect();

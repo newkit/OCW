@@ -145,7 +145,7 @@ impl LocalServer {
         let (to_server, server_rx) = mpsc::channel::<Vec<u8>>();
         let (server_tx, from_server) = mpsc::channel::<Vec<u8>>();
         let mut server = GameServer::new(course, config)
-            .with_weather_fetcher(Box::new(crate::realweather::http::HttpFetcher::default()))
+            .with_weather_fetcher(crate::realweather::default_fetcher())
             .with_air_fetcher(crate::live_air::http::default_fetcher())
             .with_road_fetcher(crate::live_road::http::default_fetcher());
         let thread = thread::Builder::new()
@@ -225,7 +225,7 @@ impl LocalServer {
         let counts = std::sync::Arc::new(HostCounts::default());
         let shared = counts.clone();
         let mut server = GameServer::new(course, config)
-            .with_weather_fetcher(Box::new(crate::realweather::http::HttpFetcher::default()))
+            .with_weather_fetcher(crate::realweather::default_fetcher())
             .with_air_fetcher(crate::live_air::http::default_fetcher())
             .with_road_fetcher(crate::live_road::http::default_fetcher());
         let mut net = net;
@@ -316,7 +316,7 @@ impl SteppedServer {
     pub fn with_config(course: impl Into<Course>, config: ServerConfig) -> Self {
         let mut server = GameServer::new(course, config);
         #[cfg(not(target_arch = "wasm32"))]
-        server.set_weather_fetcher(Box::new(crate::realweather::http::HttpFetcher::default()));
+        server.set_weather_fetcher(crate::realweather::default_fetcher());
         // Live aircraft (spec 18E T10): the desktop's single player.
         #[cfg(not(target_arch = "wasm32"))]
         server.set_air_fetcher(crate::live_air::http::default_fetcher());
@@ -458,6 +458,7 @@ mod tests {
                 room: None,
                 route_tracks: true,
                 takes_route_edges: false,
+                weather_cells: false,
                 rides_earth: false,
             }))))
             .unwrap();
@@ -500,6 +501,7 @@ mod tests {
             room: None,
             route_tracks: true,
             takes_route_edges: false,
+            weather_cells: false,
             rides_earth: false,
         }))));
         let welcome = s.drain();
@@ -547,6 +549,7 @@ mod tests {
             room: None,
             route_tracks: true,
             takes_route_edges: false,
+            weather_cells: false,
             rides_earth: false,
         })))
     }

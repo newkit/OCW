@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 
 use ocw_protocol::{WeatherInfo, v1};
 use ocw_render::weather::{StrikeView, WeatherView};
+use ocw_weather::region::{CellKey, Sample, adjusted_temperature, blend, weights};
 use ocw_weather::{Ground, Strike, WeatherFollower, WeatherPhysics, WeatherState};
 
 use crate::client::ClientCore;
@@ -17,11 +18,119 @@ use crate::client::ClientCore;
 /// thunder of a strike 15 km away arrives 44 s later.
 pub const STRIKE_MEMORY_S: f64 = 60.0;
 
+/// Where the own rider is, for the regional weather (spec 4.7.5 W6 (b))
+/// and the temperature by place and altitude (9E): on the globe, its
+/// height and the world clock's moment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RiderPlace {
+    pub lat: f64,
+    pub lon: f64,
+    pub alt_m: f32,
+    pub unix_ms: i64,
+}
+
+fn air_at(lat: f64, lon: f64, alt_m: f32, unix_ms: i64) -> ocw_weather::ClimateAir {
+    let a = ocw_sky::season::ClimateAir::at(lat, lon, f64::from(alt_m), unix_ms);
+    ocw_weather::ClimateAir {
+        mean_c: a.mean_c as f32,
+        swing: a.swing as f32,
+    }
+}
+
+/// The weather at the own rider's place from the server's message (spec
+/// 4.7.5 W6 (b)): the regional cells around it blended over 5 km at each
+/// border, the temperature moved to its place and altitude – what the
+/// server rides it in. Without cells the room's weather, its temperature
+/// moved the same way; without a place the message as it is.
+pub fn own_weather(info: &WeatherInfo, place: Option<RiderPlace>) -> WeatherInfo {
+    let Some(p) = place else {
+        return info.clone();
+    };
+    let here = air_at(p.lat, p.lon, p.alt_m, p.unix_ms);
+    let adjust = |w: &WeatherInfo, state: &mut WeatherState| {
+        let reference = w
+            .temperature_at
+            .and_then(|r| r.reference_for(p.lat, p.lon))
+            .map(|(lat, lon, alt)| air_at(lat, lon, alt, p.unix_ms));
+        state.temperature_c = adjusted_temperature(state, reference, here);
+    };
+    let room = || {
+        let mut own = info.clone();
+        adjust(info, &mut own.now);
+        if let Some((t, _)) = own.target.as_mut() {
+            adjust(info, t);
+        }
+        own.cells.clear();
+        own
+    };
+    let Some(zone) = info.cells.first().map(|(k, _)| k.zone) else {
+        return room();
+    };
+    let Some(pos) = ocw_protocol::grid_pos(zone, p.lat, p.lon) else {
+        return room();
+    };
+    let cell = |k: &CellKey| info.cells.iter().find(|(c, _)| c == k).map(|(_, w)| w);
+    let w = weights(pos);
+    let parts: Vec<(Sample, f32)> = w
+        .iter()
+        .map(|(k, wt)| {
+            let c = cell(k).unwrap_or(info);
+            let mut state = c.now;
+            adjust(c, &mut state);
+            (
+                Sample {
+                    state,
+                    ground: c.ground,
+                    pressure_y_m: c.physics.pressure_y_m,
+                },
+                *wt,
+            )
+        })
+        .collect();
+    let Some(s) = blend(&parts) else {
+        return room();
+    };
+    let main = w.first().and_then(|(k, _)| cell(k)).unwrap_or(info);
+    let mut target = main.target;
+    if w.len() > 1 {
+        target = None;
+    } else if let Some((t, _)) = target.as_mut() {
+        adjust(main, t);
+    }
+    WeatherInfo {
+        now: s.state,
+        target,
+        ground: s.ground,
+        revision: main.revision,
+        immediate: main.immediate,
+        mode: main.mode,
+        access: info.access,
+        seed: info.seed,
+        session_s: info.session_s,
+        strikes: main.strikes.clone(),
+        // The room's seed (each cell's own comes from it).
+        sim_seed: info.sim_seed,
+        real: main.real.clone().or_else(|| info.real.clone()),
+        physics: ocw_protocol::PhysicsRule {
+            pressure_y_m: s.pressure_y_m,
+            ..info.physics
+        },
+        temperature_at: None,
+        cells: Vec::new(),
+    }
+}
+
 /// See the module docs.
 #[derive(Debug, Clone, Default)]
 pub struct WeatherClient {
     follower: WeatherFollower,
+    /// The weather at the own rider's place ([`own_weather`]).
     info: Option<WeatherInfo>,
+    /// The server's message as it came (the room's weather and the
+    /// regional cells).
+    room: Option<WeatherInfo>,
+    /// The cell the own rider saw most of at the last message.
+    main_cell: Option<CellKey>,
     /// Client time minus session time (s), smoothed.
     offset: Option<f64>,
     strikes: Vec<StrikeView>,
@@ -32,9 +141,29 @@ pub struct WeatherClient {
 }
 
 impl WeatherClient {
-    /// A weather message received at client time `now_s`, `age_s` old.
-    pub fn on_message(&mut self, w: &v1::SessionWeather, now_s: f64, age_s: f64) {
-        let info = ocw_protocol::weather_info(w);
+    /// A weather message received at client time `now_s`, `age_s` old,
+    /// for a rider at `place` (spec 4.7.5 W6 (b); `None`: unknown).
+    pub fn on_message(
+        &mut self,
+        w: &v1::SessionWeather,
+        now_s: f64,
+        age_s: f64,
+        place: Option<RiderPlace>,
+    ) {
+        let room = ocw_protocol::weather_info(w);
+        let mut info = own_weather(&room, place);
+        // Into another cell: its own revision is no change to snap to
+        // (the blend is continuous).
+        let main = place.and_then(|p| {
+            let zone = room.cells.first()?.0.zone;
+            let pos = ocw_protocol::grid_pos(zone, p.lat, p.lon)?;
+            weights(pos).first().map(|(k, _)| *k)
+        });
+        if main != self.main_cell {
+            info.immediate = false;
+            self.main_cell = main;
+        }
+        self.room = Some(room);
         self.follower
             .on_server(info.now, info.ground, info.revision, info.immediate, now_s);
         let measured = now_s - age_s - info.session_s;
@@ -92,9 +221,21 @@ impl WeatherClient {
         self.info.as_ref().is_some_and(|i| i.physics.on)
     }
 
-    /// The server's last weather message.
+    /// The server's last weather message at the own rider's place.
     pub fn info(&self) -> Option<&WeatherInfo> {
         self.info.as_ref()
+    }
+
+    /// The server's last weather message as it came: the room's weather
+    /// and the regional cells (spec 4.7.5 W6 (b)).
+    pub fn room(&self) -> Option<&WeatherInfo> {
+        self.room.as_ref()
+    }
+
+    /// Whether the weather differs by region now (each rider the weather
+    /// of its own place).
+    pub fn regional(&self) -> bool {
+        self.room.as_ref().is_some_and(|r| !r.cells.is_empty())
     }
 
     /// The weather and the ground at client time `now_s`.
@@ -864,5 +1005,160 @@ mod tests {
         pump(&mut client, &mut server, 0.5, &mut t);
         assert!(client.may_change_weather());
         assert!(run(&mut client, &["clear"], t).unwrap().1.is_some());
+    }
+
+    /// Two clients on one in-memory server with real weather from the
+    /// recorded answers (dry around Baden-Baden, rain 20 km east and
+    /// beyond), driven tick by tick (spec 4.7.5 W6 (b)).
+    struct Two {
+        server: ocw_server::GameServer,
+        conns: [ocw_server::ConnectionId; 2],
+        clients: [ClientCore; 2],
+        t: f64,
+    }
+
+    impl Two {
+        fn new() -> Self {
+            use ocw_server::regional_weather_fixtures as fx;
+            let route = fx::east_route();
+            let mut server = ocw_server::GameServer::new(
+                route.clone(),
+                ocw_server::ServerConfig {
+                    real_epoch_ms: Some(fx::RECORDED_MS),
+                    weather_seed: Some(5),
+                    weather_physics: true,
+                    weather_access: ocw_server::ClockAccess::Host,
+                    ..Default::default()
+                },
+            )
+            .with_weather_fetcher(Box::new(fx::fetcher()));
+            let clients = [
+                ClientCore::new(route.clone(), "Ada Rider", RiderProfile::default()),
+                ClientCore::new(route, "Bea Climber", RiderProfile::default()),
+            ];
+            let conns = [server.connect(), server.connect()];
+            let mut s = Self {
+                server,
+                conns,
+                clients,
+                t: 0.0,
+            };
+            for i in 0..2 {
+                let hello = s.clients[i].hello();
+                s.send(i, &hello);
+            }
+            s
+        }
+
+        fn send(&mut self, i: usize, bytes: &[u8]) {
+            for reply in self.server.handle(self.conns[i], bytes) {
+                self.clients[i].on_server_message(&reply, self.t);
+            }
+        }
+
+        fn run(&mut self, seconds: f64) {
+            for _ in 0..(seconds * 50.0) as usize {
+                for msg in self.server.tick() {
+                    for c in &mut self.clients {
+                        c.on_server_message(&msg, self.t);
+                    }
+                }
+                for (conn, msg) in self.server.take_directed() {
+                    if let Some(i) = self.conns.iter().position(|c| *c == conn) {
+                        self.clients[i].on_server_message(&msg, self.t);
+                    }
+                }
+                for c in &mut self.clients {
+                    c.predict_step();
+                }
+                self.t += ocw_core::SIM_DT;
+            }
+        }
+
+        /// Ada at 1 km, Bea 40 km further east; the host turns real
+        /// weather on.
+        fn apart() -> Self {
+            let mut s = Self::new();
+            s.run(0.2);
+            for (i, d) in [(0, 1_000.0), (1, 41_000.0)] {
+                let id = s.clients[i].rider_id().unwrap();
+                s.server.session_mut_for_tests().teleport(id, d);
+            }
+            let on = ClientCore::weather_message(&ocw_protocol::WeatherChange {
+                real: Some(ocw_weather::real::Choice::Only(
+                    ocw_weather::real::Provider::OpenMeteo,
+                )),
+                ..Default::default()
+            });
+            s.send(0, &on);
+            s.run(6.0);
+            s
+        }
+    }
+
+    /// Through the app glue (spec 4.7.5 W6 (b), the decision of
+    /// 2026-12-21: "every rider should get the weather from its
+    /// location"): two riders 40 km apart on one in-memory server see
+    /// different weather in their HUDs – dry at Ada's place, rain at
+    /// Bea's – with wet roads only where it rains, and the menu says real
+    /// weather is at each rider's place.
+    #[test]
+    fn two_riders_in_different_cells_see_their_own_weather_in_the_hud() {
+        let mut s = Two::apart();
+        let t = s.t;
+        let ada = weather_view(&mut s.clients[0], t).expect("Ada's weather");
+        let bea = weather_view(&mut s.clients[1], t).expect("Bea's weather");
+        let (la, lb) = (
+            ocw_render::hud::weather_hud("", &ada),
+            ocw_render::hud::weather_hud("", &bea),
+        );
+        assert_ne!(la, lb);
+        assert!(!la.contains("rain"), "{la}");
+        assert!(lb.contains("rain"), "{lb}");
+        assert_eq!(ada.state.precip_mm_h, 0.0);
+        assert!(bea.state.precip_mm_h > 2.0, "{:?}", bea.state);
+        assert!(bea.ground.wetness() > 0.5 && ada.ground.wetness() < 0.1);
+        // Both apps blend the cells themselves (Hello.weather_cells).
+        assert!(s.clients[1].weather().regional());
+    }
+
+    /// The client's prediction rides each rider's own cell as the server
+    /// does: wind, wet road, temperature and air of the prediction agree
+    /// with the server's for both riders, 40 km apart.
+    #[test]
+    fn the_prediction_matches_the_server_in_each_cell() {
+        let mut s = Two::apart();
+        for i in 0..2 {
+            let id = s.clients[i].rider_id().unwrap();
+            let server = *s
+                .server
+                .session()
+                .rider_active_weather(id)
+                .expect("the server's");
+            let mine = s.clients[i]
+                .weather_mut()
+                .physics_tick()
+                .expect("the prediction's");
+            assert!(
+                (mine.wetness - server.wetness).abs() < 0.05,
+                "{i}: {mine:?} / {server:?}"
+            );
+            assert!((mine.grip - server.grip).abs() < 0.02, "{i}");
+            assert!(
+                (mine.rolling_factor - server.rolling_factor).abs() < 0.02,
+                "{i}"
+            );
+            assert!(
+                (mine.temperature_c - server.temperature_c).abs() < 0.5,
+                "{i}"
+            );
+            assert!((mine.pressure_hpa - server.pressure_hpa).abs() < 1.0, "{i}");
+            let dw = (mine.wind[0] - server.wind[0]).hypot(mine.wind[1] - server.wind[1]);
+            assert!(dw < 1.0, "{i}: wind {:?} / {:?}", mine.wind, server.wind);
+        }
+        let ids: Vec<_> = s.clients.iter().map(|c| c.rider_id().unwrap()).collect();
+        let a = s.server.session().rider_active_weather(ids[0]).unwrap();
+        let b = s.server.session().rider_active_weather(ids[1]).unwrap();
+        assert!(b.wetness > a.wetness + 0.5, "{a:?} / {b:?}");
     }
 }
