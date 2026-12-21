@@ -656,6 +656,90 @@ fn a_late_choice_within_the_grace_relocks_the_junction() {
     assert_eq!(l.server_exit(), Some(l.wanted));
     assert_eq!(l.client_exit(), Some(l.wanted));
     assert_eq!(l.h.client.sync_stats().swerves, 0);
+    // Taken late: nothing told, nothing logged (decision of 2026-12-21).
+    assert_eq!(l.h.client.sync_stats().turns_not_taken, 0);
+    assert_eq!(l.h.client.missed_turn_notice(l.h.time_s), None);
+    assert_eq!(l.h.server.turns_refused().total(), 0);
+}
+
+/// Runs the server and the client `ticks` ticks without sending anything
+/// up, the held paths given to the client at tick `release` (the stream
+/// stalled); returns the notices the client showed meanwhile.
+fn run_held(l: &mut Late, ticks: usize, release: usize) -> Vec<String> {
+    let mut notices = Vec::new();
+    for k in 0..ticks {
+        l.h.time_s += ocw_core::SIM_DT;
+        let out = l.h.server.tick();
+        let conn = l.h.conn;
+        let mine: Vec<Vec<u8>> =
+            l.h.server
+                .take_directed()
+                .into_iter()
+                .filter(|(c, _)| *c == conn)
+                .map(|(_, m)| m)
+                .collect();
+        for m in out.into_iter().chain(mine) {
+            l.deliver(m);
+        }
+        if k == release {
+            l.hold_paths = false;
+            for m in std::mem::take(&mut l.held) {
+                l.h.receive(&m);
+            }
+        }
+        l.h.client.predict_step();
+        if let Some(n) = l.h.client.missed_turn_notice(l.h.time_s)
+            && !notices.contains(&n)
+        {
+            notices.push(n);
+        }
+    }
+    notices
+}
+
+/// P3, the decision of 2026-12-21: a choice made but never sent (the
+/// prediction rides it, the server never hears of it) – the server takes
+/// the default and the client swerves onto it when its path comes, but
+/// no "too late" notice shows: there was no choice the server refused.
+#[test]
+fn a_default_exit_swap_tells_nothing() {
+    let mut l = Late::new();
+    // No turn message: the choice stays on the client.
+    l.hold_paths = true;
+    l.hold_up_until(8.0);
+    assert_ne!(l.server_exit(), Some(l.wanted), "the server's default");
+    let notices = run_held(&mut l, 200, 80);
+    let s = l.h.client.sync_stats();
+    assert_eq!(l.client_exit(), l.server_exit(), "the server's road");
+    assert!(s.swerves + s.path_snaps >= 1, "a path change: {s:?}");
+    assert_eq!(s.default_exits, 1, "{s:?}");
+    assert_eq!(s.turns_not_taken, 0, "{s:?}");
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(l.h.server.turns_refused().total(), 0);
+}
+
+/// The server logs a choice that came after the rider passed its
+/// junction (spec 6.2.1 P2, *A refused choice is logged*): the reason
+/// `junction_passed`, the exits chosen and taken, the distance (past the
+/// junction) – and the client, whose path the server's replaces, is told.
+#[test]
+fn a_choice_after_the_junction_is_logged_as_passed() {
+    let mut l = Late::new();
+    let msg = l.h.client.turn_message().expect("an intent");
+    l.hold_paths = true;
+    l.hold_up_until(-3.0);
+    l.h.send(&msg);
+    let refused = l.h.server.turns_refused();
+    assert_eq!(refused.total(), 1);
+    assert_eq!(refused.of(ocw_sim::RefuseReason::JunctionPassed), 1);
+    let r = refused.recent().last().unwrap().clone();
+    assert_eq!(r.rider, l.h.client.rider_id().unwrap());
+    assert!(r.to_junction_m.unwrap() <= -3.0, "{r:?}");
+    assert_ne!(r.chosen_exit, r.taken_exit, "{r:?}");
+    assert!(r.chosen_at_m.is_some() && r.speed.unwrap() > 1.0, "{r:?}");
+    // The samples' copies of the same intent are not counted again.
+    l.h.ride(250.0, 1.0);
+    assert_eq!(l.h.server.turns_refused().total(), 1);
 }
 
 /// P3: the choice comes too late even for the grace (the rider within 12
@@ -717,12 +801,25 @@ fn a_forced_path_mismatch_is_blended_not_snapped() {
         // tick (the lateral part at 1 m/s and the turn of the road).
         assert!(worst < 0.5, "a step of {worst:.2} m");
     }
+    // Told which road the server took (decision of 2026-12-21), counted.
+    let notice = l.h.client.notice().unwrap_or_default();
     assert!(
-        l.h.client
-            .notice()
-            .is_some_and(|n| n.contains("missed the turn"))
-            || s.path_snaps > 0,
-        "{:?}",
-        l.h.client.notice()
+        notice.starts_with("Your turn reached the server too late \u{2013} it took "),
+        "{notice}"
+    );
+    assert_eq!(s.turns_not_taken, 1, "{s:?}");
+    assert_eq!(l.h.client.sync_json()["turns_not_taken"], 1);
+    // And the server logged and counted the refusal: too close.
+    let refused = l.h.server.turns_refused();
+    assert_eq!(refused.of(ocw_sim::RefuseReason::TooClose), 1);
+    assert_eq!(refused.total(), 1);
+    let r = refused.recent().last().unwrap();
+    assert_eq!(r.rider, l.h.client.rider_id().unwrap());
+    let to = r.to_junction_m.unwrap();
+    assert!(to > 0.0 && to <= ocw_sim::session::RELOCK_MARGIN_M, "{r:?}");
+    assert!(r.lock_m.is_some() && r.junction_m.is_some(), "{r:?}");
+    assert!(
+        r.chosen_exit.is_some() && r.chosen_exit != r.taken_exit,
+        "{r:?}"
     );
 }
