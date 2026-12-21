@@ -864,6 +864,7 @@ pub(super) fn prepare_sel<'b>(
                 | Kind::Clearance
                 | Kind::Level
                 | Kind::Bound
+                | Kind::Incline
         );
         let w = match r.owner {
             // R2 (W2c (1)): a connecting road's grade and curvature are
