@@ -464,7 +464,7 @@ pub fn groups_line(view: &DamageWidgetView, per_line: usize) -> String {
 fn group_sep(i: usize, per_line: usize) -> &'static str {
     if i == 0 {
         ""
-    } else if i % per_line.max(1) == 0 {
+    } else if i.is_multiple_of(per_line.max(1)) {
         "\n"
     } else {
         GROUP_SEP
