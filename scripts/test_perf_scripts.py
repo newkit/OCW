@@ -198,6 +198,15 @@ class Scenes(unittest.TestCase):
         runs[0]["meta"]["kiosk"] = True
         self.assertIn("kiosk running", pb.index_line("marge", "forest-dense", runs, pb.evaluate(runs)))
 
+    def test_a_build_beside_a_run_is_seen(self):
+        looks = iter([False, True, True, False])
+        w = self.tp.Watch(lambda: next(looks))
+        self.assertEqual(w.share(), 0.0)
+        for _ in range(4):
+            w.look()
+        self.assertEqual(w.share(), 0.5)
+        self.assertGreater(w.share(), self.tp.DISTURBED_SHARE)
+
     def test_density_and_uncapped_runs(self):
         self.assertEqual(self.tp.result_name("forest-dense", 1), "forest-dense")
         self.assertEqual(self.tp.result_name("forest-dense", 4), "forest-dense-x4")

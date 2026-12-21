@@ -8,13 +8,13 @@
 #     60 fps and uncapped (no vsync, weston's repaint at 1000 Hz);
 #   - the hills and town scenes uncapped for reference;
 #   - the stress step: forest-dense uncapped with the trees x2 … x24;
-#   - the draw call stress: the same trees in 4 and 16 times the meshes.
+#   - the draw call stress: the same trees in 4, 16 and 64 times the meshes.
 #
 # Writes test-output/perf/forest-DATE-MACHINE/{SIZE}-{capped,uncapped}/ (the
 # runs, SCENE.txt with the counters' medians, index.md); never baselines.
 #
 #   scripts/forest-perf-matrix.sh [--runs 2] [--seconds 80] [--sizes "1280x720 1920x1080"]
-#                                 [--densities "2 4 8 16 24"] [--splits "2 4"]
+#                                 [--densities "2 4 8 16 24"] [--splits "2 4 8"]
 #                                 [--only-step capped|uncapped|density|split] [--machine NAME]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,7 +22,7 @@ RUNS=2
 SECONDS_RUN=80
 SIZES="1280x720 1920x1080"
 DENSITIES="2 4 8 16 24"
-SPLITS="2 4"
+SPLITS="2 4 8"
 ONLY=""
 EXTRA=()
 MACHINE=${OCW_MACHINE:-$(hostname -s)}

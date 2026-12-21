@@ -50,6 +50,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 
@@ -91,6 +92,46 @@ def others_running(allow_kiosk=False):
 def kiosk_running():
     """Another user's app is drawing on this machine's screen."""
     return others_running() == "ocw-desktop" and others_running(True) is None
+
+
+class Watch:
+    """Looks for a build while a run goes on: one that starts after
+    [`wait_quiet`] is in the numbers too. `share()` is the share of the
+    looks (every 2 s) that found one."""
+
+    def __init__(self, probe, every=2.0):
+        self.probe, self.every = probe, every
+        self.looks = self.hits = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def look(self):
+        self.looks += 1
+        self.hits += bool(self.probe())
+
+    def loop(self):
+        while not self.stop.wait(self.every):
+            self.look()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+
+    def share(self):
+        return self.hits / self.looks if self.looks else 0.0
+
+
+def building():
+    """A cargo or rustc runs."""
+    return any(subprocess.run(["pgrep", "-x", n], capture_output=True).returncode == 0 for n in ("cargo", "rustc"))
+
+
+# A run with a build beside it for more than this share is taken again.
+DISTURBED_SHARE = 0.05
 
 
 def wait_quiet(busy_max, max_wait_s, log=print, allow_kiosk=False):
@@ -294,6 +335,7 @@ def main(argv=None):
     p.add_argument("--max-wait", type=float, default=1800.0, help="give up waiting for a quiet machine after (s)")
     p.add_argument("--allow-kiosk", action="store_true",
                    help="another user's app (the kiosk) does not hold the runs; it shares the GPU, so they are marked `kiosk` and give lower bounds")
+    p.add_argument("--retries", type=int, default=6, help="a scene's runs taken again because a build started beside them")
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (runs count as busy if it is not)")
     p.add_argument("--no-pictures", action="store_true", help="no extra run with the graph on for the screenshot")
     p.add_argument("--soak", action="store_true", help="the soak: the scene's timed events, screenshots, a video")
@@ -333,7 +375,8 @@ def main(argv=None):
             v0 = min(120.0, a.seconds / 3)
             extra += [(v0, "video start"), (v0 + 20.0, "video stop")]
         runs = []
-        for r in range(1, a.runs + 1):
+        r, retries = 1, a.retries
+        while r <= a.runs:
             quiet = True if a.no_wait else wait_quiet(a.busy_max, a.max_wait, allow_kiosk=a.allow_kiosk)
             if a.no_wait:
                 quiet = others_running(a.allow_kiosk) is None
@@ -344,11 +387,20 @@ def main(argv=None):
                 args += ["--video-dir", a.out]
             kiosk = a.allow_kiosk and kiosk_running()
             t0 = time.time()
-            code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
-                           riders=scene_riders(scene["name"]))
+            with Watch(building) as watch:
+                code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
+                               riders=scene_riders(scene["name"]))
+            if watch.share() > DISTURBED_SHARE and not a.no_wait:
+                if retries > 0:
+                    retries -= 1
+                    print(f"{name} run {r}: a build ran beside it ({watch.share():.0%} of the time): again")
+                    continue
+                quiet = False
+            r += 1
+            n_run = r - 1
             perf_path = os.path.join(run_dir, "perf.json")
             if not os.path.exists(perf_path):
-                print(f"{name} run {r}: no perf.json (exit {code}), see {run_dir}/app.log")
+                print(f"{name} run {n_run}: no perf.json (exit {code}), see {run_dir}/app.log")
                 continue
             run = pb.load(perf_path)
             run["meta"].update({"machine": a.machine, "scene": name, "busy": not quiet, "kiosk": kiosk, "exit": code,
@@ -356,7 +408,7 @@ def main(argv=None):
             with open(perf_path, "w") as f:
                 json.dump(run, f, indent=1)
             s = run["summary"]
-            print(f"{name} run {r}: p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
+            print(f"{name} run {n_run}: p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
                   f"{s['hitches_per_min']:.1f} hitches/min, {run['verdict']}{' (busy)' if not quiet else ''}")
             runs.append(run)
         if not runs:
