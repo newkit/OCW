@@ -1162,7 +1162,7 @@ fn a_way_ending_on_a_road_meets_it_and_does_not_dip() {
     }
 }
 
-/// Two paths that share a vertex and cross again 12 m from it (Andorra,
+/// Two paths that share a vertex and cross again 11 – 15 m from it (Andorra,
 /// 42.5223,1.5752, 2026-12-21): ramps of 6 % from the shared vertex give
 /// them 1.5 m at most, not the 3 m they need – no dip rows (the solve is
 /// not pulled at for nothing), and the crossing is listed short.
@@ -1183,7 +1183,7 @@ fn a_dip_its_ramps_cannot_reach_gets_no_rows_and_is_listed() {
         &v,
         vec![
             road(1, vec![[0.0, 0.0], [10.0, 0.0], [10.0, -25.0]]),
-            road(2, vec![[0.0, 0.0], [5.0, 2.5], [15.0, -7.5]]),
+            road(2, vec![[0.0, 0.0], [5.0, -2.5], [15.0, -7.5]]),
         ],
     );
     let cs = ocw_world::junction::plan::crossings(&g, |_| 0);
