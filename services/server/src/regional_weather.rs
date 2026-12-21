@@ -85,6 +85,9 @@ pub fn adjust_of(w: &SessionWeather) -> Adjust {
     }
 }
 
+/// The cell a rider left and when (session time, s).
+type Left = Option<(CellKey, f64)>;
+
 /// Where a rider is and the air there (refreshed once a second).
 #[derive(Debug, Clone)]
 pub struct RiderSpot {
@@ -288,7 +291,7 @@ impl GameServer {
             alt_m: host.alt_m,
             adjust: adjust_of(&self.weather),
         };
-        let before: BTreeMap<RiderId, (Option<CellKey>, Option<(CellKey, f64)>)> = self
+        let before: BTreeMap<RiderId, (Option<CellKey>, Left)> = self
             .regional
             .riders
             .iter()
@@ -544,6 +547,22 @@ impl GameServer {
         })
     }
 
+    /// Into its cell since the last messages: the strikes of the cell the
+    /// rider left, up to then, each once (their ids agree).
+    fn add_left_strikes(&self, m: &mut v1::SessionWeather, rider: RiderId, t: f64) {
+        let left = self.regional.riders.get(&rider).and_then(|s| s.left);
+        let Some((k, at)) = left else { return };
+        let Some(c) = self.regional.cells.get(&k) else {
+            return;
+        };
+        let old = ocw_protocol::session_weather(&c.weather, t, self.weather_access());
+        for s in old.strikes {
+            if s.at_s <= at && m.strikes.iter().all(|o| o.id != s.id) {
+                m.strikes.push(s);
+            }
+        }
+    }
+
     /// Rider `rider`'s own weather message for a client that does not
     /// blend the cells itself (an older app): the room's message with the
     /// rider's weather, ground and its cell's strikes.
@@ -554,6 +573,12 @@ impl GameServer {
             temperature_at: None,
             ..base.clone()
         };
+        // In the host's cell: the room's weather is that cell's.
+        let host_cell = self.host().and_then(|h| self.regional.main_cell(h));
+        if host_cell.is_some() && self.regional.main_cell(rider) == host_cell {
+            self.add_left_strikes(&mut m, rider, t);
+            return m;
+        }
         let Some(s) = self.rider_weather_sample(rider, t) else {
             return m;
         };
@@ -566,19 +591,7 @@ impl GameServer {
             m.revision = own.revision;
             m.immediate = own.immediate;
             m.strikes = own.strikes;
-            // Into this cell since the last messages: the other cell's
-            // strikes up to then, each once (their ids agree).
-            let left = self.regional.riders.get(&rider).and_then(|s| s.left);
-            if let Some((k, at)) = left
-                && let Some(c) = self.regional.cells.get(&k)
-            {
-                let old = ocw_protocol::session_weather(&c.weather, t, self.weather_access());
-                for s in old.strikes {
-                    if s.at_s <= at && m.strikes.iter().all(|o| o.id != s.id) {
-                        m.strikes.push(s);
-                    }
-                }
-            }
+            self.add_left_strikes(&mut m, rider, t);
             m.target = None;
             m.transition_left_s = 0.0;
         }

@@ -4669,9 +4669,17 @@ mod tests {
         }
     }
 
+    /// The next snapshot, broadcast or (the weather by region: each
+    /// connection its own) directed.
     fn next_snapshot(server: &mut GameServer) -> v1::Snapshot {
+        // Not the directed ones of earlier ticks.
+        server.take_directed();
         (0..TICKS_PER_BROADCAST)
-            .flat_map(|_| server.tick())
+            .flat_map(|_| {
+                let mut out = server.tick();
+                out.extend(server.take_directed().into_iter().map(|(_, b)| b));
+                out
+            })
             .find_map(|b| match decode_server(&b) {
                 Ok(S::Snapshot(s)) => Some(s),
                 _ => None,
