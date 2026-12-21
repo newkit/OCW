@@ -996,7 +996,7 @@ pub(super) fn finish(
     st: &State,
     prep: Prepared<'_>,
     sol: &qp::Solution,
-    tb: std::time::Instant,
+    tb: (std::time::Instant, f64, f64),
 ) -> BlockOut {
     let Prepared {
         sel,
@@ -1133,7 +1133,9 @@ pub(super) fn finish(
         factorisations: sol.factorisations,
         solved: sol.status == qp::Status::Solved,
         prim_res: sol.prim_res,
-        seconds: tb.elapsed().as_secs_f64(),
+        seconds: tb.0.elapsed().as_secs_f64(),
+        prepare_s: tb.1,
+        qp_s: tb.2,
     });
     BlockOut {
         v_values,
@@ -1168,8 +1170,16 @@ fn run_block(
 ) -> BlockOut {
     let tb = std::time::Instant::now();
     let prep = prepare(m, lay, opt, &st.read().expect("state"), key);
+    let prepare_s = tb.elapsed().as_secs_f64();
     let sol = qp::solve(&prep.prob, &opt.qp);
-    finish(m, &st.read().expect("state"), prep, &sol, tb)
+    let qp_s = tb.elapsed().as_secs_f64() - prepare_s;
+    finish(
+        m,
+        &st.read().expect("state"),
+        prep,
+        &sol,
+        (tb, prepare_s, qp_s),
+    )
 }
 
 /// Adds a block's report to the solve's (in the blocks' fixed order).
@@ -1500,7 +1510,9 @@ mod tests {
             let mut g = g0.clone();
             let mut st = surface_solve(&mut g, &inputs, &options(threads));
             st.seconds = 0.0;
-            st.blocks.iter_mut().for_each(|b| b.seconds = 0.0);
+            st.blocks.iter_mut().for_each(|b| {
+                (b.seconds, b.prepare_s, b.qp_s) = (0.0, 0.0, 0.0);
+            });
             (synthetic::profile_hash(&g), g, st)
         };
         let (h1, g1, s1) = run(1);
@@ -1614,7 +1626,9 @@ mod tests {
         let mut stats = Stats::default();
         let start = State::new(g.vertices.len(), plan.junctions.len(), g.edges.len());
         let (solved, trace) = solve_traced(&m, opt, start, &mut stats);
-        stats.blocks.iter_mut().for_each(|b| b.seconds = 0.0);
+        stats.blocks.iter_mut().for_each(|b| {
+            (b.seconds, b.prepare_s, b.qp_s) = (0.0, 0.0, 0.0);
+        });
         (solved, stats, trace)
     }
 

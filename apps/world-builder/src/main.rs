@@ -68,7 +68,9 @@ use ocw_worldgen::dem::{Dem, GridTile, HgtTile};
 use ocw_worldgen::osm::OsmData;
 use ocw_worldgen::patch::Patching;
 use ocw_worldgen::profile::add_profiles;
-use ocw_worldgen::stages::{end as stage_end, start as stage_start, time as stage};
+use ocw_worldgen::stages::{
+    end as stage_end, note as stage_note, start as stage_start, time as stage,
+};
 
 /// jemalloc on Linux (spec 4.7 *Build memory*): the stages free large
 /// inputs (the raw OSM areas, the DEM) and glibc's malloc kept much of it
@@ -2554,11 +2556,14 @@ fn prepared_graph(
 ) {
     use ocw_worldgen::clean;
     let (mut graph, stats) = stage("build graph", || {
-        build_road_graph_with(osm, region, |g| {
+        let out = build_road_graph_with(osm, region, |g| {
             if let Some(p) = patching.as_deref_mut() {
                 p.on_raw_graph(g);
             }
-        })
+        });
+        stage_note("edges", out.0.edges.len());
+        stage_note("vertices", out.0.vertices.len());
+        out
     });
     let mut snaps = Vec::new();
     if clean.is_some() {
@@ -2572,7 +2577,11 @@ fn prepared_graph(
             );
         }
     }
-    stage("profiles", || add_profiles(&mut graph, dem, proj));
+    stage("profiles", || {
+        add_profiles(&mut graph, dem, proj);
+        // The DEM samples taken: one per profile sample.
+        stage_note("samples", graph.edges.iter().map(|e| e.profile.len()).sum());
+    });
     // The block-local roads (spec 4.7.5 E1): the cut at the 8 km block
     // lines planned here and made after the height solve, which sees the
     // roads uncut (Q3 (b)).
@@ -2583,9 +2592,12 @@ fn prepared_graph(
     };
     // The invariants after each road-height stage (spec 4.8.10 W1): I5
     // with the stage that wrote a profile last; the build's own graph only.
-    let check = |stage: &'static str, g: &ocw_world::graph::RoadGraph| {
+    let check = |what: &'static str, g: &ocw_world::graph::RoadGraph| {
         if log {
-            quality_cmd::graph_stage(stage, g);
+            // Timed on its own: the invariant checks are part of the pass.
+            stage(&format!("check after {what}"), || {
+                quality_cmd::graph_stage(what, g)
+            });
         }
     };
     check("profiles", &graph);
@@ -2616,7 +2628,9 @@ fn prepared_graph(
             None => Vec::new(),
         };
         let plan = stage("junction surfaces (plan)", || {
-            ocw_worldgen::surface_plan::of_graph(&graph)
+            let plan = ocw_worldgen::surface_plan::of_graph(&graph);
+            stage_note("junction surfaces", plan.junctions.len());
+            plan
         });
         // The junction sections after the solve keep the plan's surfaces
         // where the solve laid their arms (spec 4.8.10 W2 → W3).
@@ -2748,11 +2762,13 @@ fn prepared_graph(
         // The solved roads cut at the block lines: part of the solve's
         // output (the pieces take its heights).
         if let Some(l) = &local {
-            road_blocks_cmd::finish(l, &mut graph, &st, &mut spans);
+            stage("block cut (local roads)", || {
+                road_blocks_cmd::finish(l, &mut graph, &st, &mut spans)
+            });
         }
         check(ss::STAGE, &graph);
         if log {
-            quality_cmd::heights_solved();
+            stage("check: heights solved", quality_cmd::heights_solved);
         }
         return (graph, stats, spans);
     }
@@ -3103,7 +3119,7 @@ fn print_solve(
     println!("{}", st.summary());
     for b in &st.blocks {
         println!(
-            "  block {:?}: {} own + {} context roads, {} unknowns, {} rows, L {} non-zeros, {} iterations ({} factorisations){}, residual {:.1e} m, {:.2} s",
+            "  block {:?}: {} own + {} context roads, {} unknowns, {} rows, L {} non-zeros, {} iterations ({} factorisations){}, residual {:.1e} m, {:.2} s (rows {:.2} s, QP {:.2} s)",
             b.block,
             b.own_edges,
             b.context_edges,
@@ -3114,7 +3130,9 @@ fn print_solve(
             b.factorisations,
             if b.solved { "" } else { " – iteration limit" },
             b.prim_res,
-            b.seconds
+            b.seconds,
+            b.prepare_s,
+            b.qp_s
         );
     }
     for r in &st.relaxed {
@@ -3355,7 +3373,12 @@ fn solved_roads(
     // not built: the box is the whole region.
     let (region, _) = cut_region(&src.poly, bbox, origin, projection);
     let proj = region.projection();
-    let osm = stage("read OSM roads", || read_osm(&src.pbf, &region));
+    let osm = stage("read OSM roads", || {
+        let osm = read_osm(&src.pbf, &region);
+        stage_note("ways", osm.ways.len());
+        stage_note("nodes", osm.nodes.len());
+        osm
+    });
     // Parked while read: the whole box's heights never sit in memory.
     let parked = park_dir(dem_spill_dir.clone(), out);
     let mut dem = stage("elevation (DEM)", || {
@@ -3471,7 +3494,7 @@ fn solved_roads(
                 )
             })
             .collect();
-        let data = read_traffic_osm(&src.pbf, &whole);
+        let data = stage("traffic OSM read", || read_traffic_osm(&src.pbf, &whole));
         let st = stage("traffic (TRFC stops and lines, AERO)", || {
             ocw_worldgen::traffic::add_traffic(&mut whole, &osm, &data, &proj)
         });

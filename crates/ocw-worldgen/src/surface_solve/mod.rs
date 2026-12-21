@@ -387,6 +387,9 @@ pub struct BlockStats {
     pub solved: bool,
     pub prim_res: f64,
     pub seconds: f64,
+    /// Of `seconds`: building the block's rows, then the QP solve.
+    pub prepare_s: f64,
+    pub qp_s: f64,
 }
 
 /// An interval steeper than its class grade + 1 % in the reference (the
@@ -1606,7 +1609,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
 pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) -> Stats {
     let t0 = std::time::Instant::now();
     let g: &RoadGraph = graph;
-    let Some(model) = model(g, inputs) else {
+    let Some(model) = crate::stages::time("solve: model and rows", || model(g, inputs)) else {
         // A graph without profiles: nothing to solve.
         return Stats::default();
     };
@@ -1641,12 +1644,26 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
             }
         }
     }
-    let solved = match inputs.local {
-        Some(li) => local::solve_local(&model, opt, li, &mut stats),
-        None => solve_blocks(&model, opt, &mut stats),
-    };
+    let solved = crate::stages::time("solve: blocks", || {
+        let solved = match inputs.local {
+            Some(li) => local::solve_local(&model, opt, li, &mut stats),
+            None => solve_blocks(&model, opt, &mut stats),
+        };
+        crate::stages::note("blocks", stats.blocks.len());
+        crate::stages::note("own edges", stats.blocks.iter().map(|b| b.own_edges).sum());
+        crate::stages::note("unknowns", stats.unknowns());
+        crate::stages::note("rows", stats.blocks.iter().map(|b| b.rows).sum());
+        crate::stages::note("L nonzeros", stats.blocks.iter().map(|b| b.nnz_l).sum());
+        crate::stages::note("iterations", stats.iterations());
+        crate::stages::note(
+            "factorisations",
+            stats.blocks.iter().map(|b| b.factorisations).sum(),
+        );
+        solved
+    });
     drop(model);
     // Write the profiles.
+    crate::stages::start("solve: write profiles");
     let Solved { vertex, interior } = solved;
     for (e, edge) in graph.edges.iter_mut().enumerate() {
         let n = edge.profile.len();
@@ -1674,6 +1691,7 @@ pub fn surface_solve(graph: &mut RoadGraph, inputs: &Inputs<'_>, opt: &Options) 
         .relaxed
         .sort_by(|a, b| b.over.total_cmp(&a.over).then(a.kind.cmp(b.kind)));
     stats.relaxed.truncate(20);
+    crate::stages::end();
     stats.seconds = t0.elapsed().as_secs_f64();
     stats
 }

@@ -31,6 +31,9 @@ pub struct Stage {
     pub peak_bytes: Option<u64>,
     /// Resident set at the end of the stage, bytes.
     pub end_bytes: Option<u64>,
+    /// Counts the stage noted with [`note`] (edges, vertices, rows, …), in
+    /// the order noted.
+    pub counts: Vec<(String, u64)>,
 }
 
 impl Stage {
@@ -49,6 +52,7 @@ struct Frame {
     /// The highest resident set seen inside this stage so far (before the
     /// restarts by nested stages).
     peak: Option<u64>,
+    counts: Vec<(String, u64)>,
 }
 
 struct Profiler {
@@ -177,6 +181,22 @@ fn start_on(p: &mut Profiler, name: &str) {
         t0: Instant::now(),
         cpu0: cpu_now(),
         peak: None,
+        counts: Vec::new(),
+    });
+}
+
+/// Notes a count (`edges`, `vertices`, `rows`, …) on the innermost running
+/// stage; the report shows it in the stage's last column. A repeated key
+/// adds to the earlier value. Without a running stage it is dropped.
+pub fn note(key: &str, value: usize) {
+    PROFILER.with_borrow_mut(|p| {
+        if let Some(f) = p.stack.last_mut() {
+            let v = value as u64;
+            match f.counts.iter_mut().find(|(k, _)| k == key) {
+                Some((_, n)) => *n += v,
+                None => f.counts.push((key.to_owned(), v)),
+            }
+        }
     });
 }
 
@@ -208,6 +228,7 @@ fn end_on(p: &mut Profiler) {
         cpu_s,
         peak_bytes: peak,
         end_bytes: rss,
+        counts: frame.counts,
     });
 }
 
@@ -268,7 +289,10 @@ pub fn report(stages: &[Stage], threads: usize) -> String {
     let mut out = format!(
         "{:<width$}  {:>8}  {:>5}  {:>8}  {:>5}  {:>5}  {:>7}  {:>6}\n",
         "stage", "wall s", "%", "cpu s", "cores", "util", "peak GB", "end GB"
-    );
+    )
+    .trim_end()
+    .to_owned()
+        + "  counts\n";
     for s in stages {
         let name = format!("{}{}", "  ".repeat(s.depth), s.name);
         let share = if total > 0.0 {
@@ -288,12 +312,15 @@ pub fn report(stages: &[Stage], threads: usize) -> String {
                 )
             },
         );
-        out += &format!(
-            "{name:<width$}  {:>8.2}  {share:>5}  {cpu:>8}  {cores:>5}  {util:>5}  {:>7}  {:>6}\n",
+        out += format!(
+            "{name:<width$}  {:>8.2}  {share:>5}  {cpu:>8}  {cores:>5}  {util:>5}  {:>7}  {:>6}  {}",
             s.wall_s,
             gb(s.peak_bytes),
-            gb(s.end_bytes)
-        );
+            gb(s.end_bytes),
+            counts_text(&s.counts)
+        )
+        .trim_end();
+        out.push('\n');
     }
     let peak = stages.iter().filter_map(|s| s.peak_bytes).max();
     // The CPU time of the top-level stages that have one (None if none).
@@ -319,6 +346,15 @@ pub fn report(stages: &[Stage], threads: usize) -> String {
     out
 }
 
+/// `edges 1234, vertices 99` (empty without counts).
+pub fn counts_text(counts: &[(String, u64)]) -> String {
+    counts
+        .iter()
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn json_num(v: Option<f64>) -> String {
     v.map_or_else(|| "null".to_owned(), |v| format!("{v:.3}"))
 }
@@ -338,19 +374,24 @@ fn json_str(s: &str) -> String {
 }
 
 /// The stages as JSON: `{"threads":N,"stages":[{"name","depth","wall_s",
-/// "cpu_s","peak_bytes","end_bytes"}...]}` (absent values are null).
+/// "cpu_s","peak_bytes","end_bytes","counts":{key:n}}...]}` (absent values are null).
 pub fn json(stages: &[Stage], threads: usize) -> String {
     let rows: Vec<String> = stages
         .iter()
         .map(|s| {
             format!(
-                "{{\"name\":{},\"depth\":{},\"wall_s\":{:.3},\"cpu_s\":{},\"peak_bytes\":{},\"end_bytes\":{}}}",
+                "{{\"name\":{},\"depth\":{},\"wall_s\":{:.3},\"cpu_s\":{},\"peak_bytes\":{},\"end_bytes\":{},\"counts\":{{{}}}}}",
                 json_str(&s.name),
                 s.depth,
                 s.wall_s,
                 json_num(s.cpu_s),
                 s.peak_bytes.map_or_else(|| "null".to_owned(), |b| b.to_string()),
                 s.end_bytes.map_or_else(|| "null".to_owned(), |b| b.to_string()),
+                s.counts
+                    .iter()
+                    .map(|(k, n)| format!("{}:{n}", json_str(k)))
+                    .collect::<Vec<_>>()
+                    .join(","),
             )
         })
         .collect();
@@ -372,6 +413,7 @@ mod tests {
             cpu_s: cpu,
             peak_bytes: peak,
             end_bytes: peak.map(|p| p / 2),
+            counts: Vec::new(),
         }
     }
 
@@ -430,8 +472,31 @@ mod tests {
         let s = vec![stage("a \"b\"", 1, 1.5, None, Some(10))];
         assert_eq!(
             json(&s, 4),
-            "{\"threads\":4,\"stages\":[{\"name\":\"a \\\"b\\\"\",\"depth\":1,\"wall_s\":1.500,\"cpu_s\":null,\"peak_bytes\":10,\"end_bytes\":5}]}\n"
+            "{\"threads\":4,\"stages\":[{\"name\":\"a \\\"b\\\"\",\"depth\":1,\"wall_s\":1.500,\"cpu_s\":null,\"peak_bytes\":10,\"end_bytes\":5,\"counts\":{}}]}\n"
         );
+    }
+
+    #[test]
+    fn counts_are_noted_on_the_running_stage_and_reported() {
+        clear();
+        note("dropped", 1);
+        time("graph", || {
+            note("edges", 10);
+            note("edges", 5);
+            time("inner", || note("rows", 7));
+            note("vertices", 3);
+        });
+        let all = stages();
+        assert_eq!(
+            all[0].counts,
+            [("edges".to_owned(), 15), ("vertices".to_owned(), 3)]
+        );
+        assert_eq!(all[1].counts, [("rows".to_owned(), 7)]);
+        let r = report(&all, 4);
+        assert!(r.lines().next().unwrap().ends_with("counts"), "{r}");
+        assert!(r.contains("edges 15, vertices 3"), "{r}");
+        assert!(json(&all, 4).contains("\"counts\":{\"edges\":15,\"vertices\":3}"));
+        clear();
     }
 
     #[test]
