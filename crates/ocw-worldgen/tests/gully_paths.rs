@@ -256,10 +256,7 @@ fn paths_across_a_barranco_stay_on_their_terrain() {
         }
         let mid = edge.profile.len() / 2;
         let below = ground(at(edge, mid)) - edge.profile[mid];
-        assert!(
-            below > 20.0,
-            "tunnel {e} only {below:.1} m under the ridge"
-        );
+        assert!(below > 20.0, "tunnel {e} only {below:.1} m under the ridge");
     }
     // The tertiary's tagged bridge still crosses the gully high up: a
     // grade-limited road keeps its bridge.
