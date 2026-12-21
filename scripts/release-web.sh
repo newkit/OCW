@@ -2,15 +2,17 @@
 # Builds the browser app's release zip of a GitHub release (spec §11.3,
 # §14 Phase 10) on the Linux build machine (marge):
 #
-#   scripts/release-web.sh [OUT_DIR]     (default: ~/ocw-release-<version>)
+#   scripts/release-web.sh [--with-worlds] [OUT_DIR]   (default: ~/ocw-release-<version>)
 #
 # run through `scripts/remote.sh marge run 'scripts/release-web.sh'` from a
 # checkout of the "Release X.Y.Z" commit. `make web` (the WebGPU and the
-# WebGL 2 build) and `make web-worlds` (WEB_WORLD_PKGS, signed by the
-# checkout's development root in target/web-keys/), then
+# WebGL 2 build), then
 #   OUT_DIR/OpenCyclingWorld-<version>-<sha>-web.zip
-# with the page, worlds/, serve.py (scripts/web-serve.py), the licences and a
-# README.md (how to serve it, the trust-root of the included worlds).
+# with the page, serve.py (scripts/web-serve.py), the licences and a README.md.
+# No world is bundled (world packages are deprecated, worlds stream from the
+# server, spec 4.7.4). --with-worlds (or OCW_RELEASE_WEB_WORLDS=1) also runs
+# `make web-worlds` (WEB_WORLD_PKGS, signed by the checkout's development root
+# in target/web-keys/) and adds worlds/ and its trust-root to the zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
@@ -18,6 +20,8 @@ export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
 sha=${OCW_SHA:-${OCW_BUILD_ID:-$(git rev-parse --short HEAD 2>/dev/null || echo nogit)}}
 case $sha in *-dirty) echo "refusing a release from a dirty tree ($sha)" >&2; exit 1 ;; esac
+with_worlds=${OCW_RELEASE_WEB_WORLDS:-0}
+if [ "${1:-}" = "--with-worlds" ]; then with_worlds=1; shift; fi
 out=${1:-$HOME/ocw-release-$version}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -25,8 +29,11 @@ base=OpenCyclingWorld-$version-$sha-web
 
 rm -rf target/web/worlds
 make web
-make web-worlds
-root=$(cat target/web-keys/root.hex)
+root=
+if [ "$with_worlds" = 1 ]; then
+  make web-worlds
+  root=$(cat target/web-keys/root.hex)
+fi
 
 dir=$out/$base
 rm -rf "$dir"
@@ -34,7 +41,8 @@ mkdir -p "$dir"
 cp -r target/web/. "$dir/"
 install -m 755 scripts/web-serve.py "$dir/serve.py"
 install -m 644 LICENSE-MIT LICENSE-APACHE "$dir/"
-worlds=$(cd "$dir/worlds" && find . -name latest -printf '%h\n' | sed 's|^\./||' | sort)
+worlds=
+[ "$with_worlds" = 1 ] && worlds=$(cd "$dir/worlds" && find . -name latest -printf '%h\n' | sed 's|^\./||' | sort)
 {
   cat <<EOF
 # Open Cycling World $version – browser app (development build)
@@ -66,32 +74,43 @@ ride uses virtual power.
 
 ## Worlds
 
+EOF
+  if [ "$with_worlds" = 1 ]; then
+    cat <<EOF
 Included in \`worlds/\` (the \`world-builder publish\` layout):
 
 EOF
-  for w in $worlds; do echo "- \`$w\`"; done
-  cat <<EOF
+    for w in $worlds; do echo "- \`$w\`"; done
+    cat <<EOF
 
 They are signed by a development key of this build, which the page trusts
 only on localhost when the URL names its root:
 
 EOF
-  for w in $worlds; do
-    echo "    http://localhost:8080/?world=${w%%/*}&trust-root=$root"
-  done
-  cat <<EOF
+    for w in $worlds; do
+      echo "    http://localhost:8080/?world=${w%%/*}&trust-root=$root"
+    done
+    cat <<EOF
 
 Add \`&route=ROUTE\` for a route of the package (e.g. \`vaduz-malbun\`) or
 \`&free=1\` for a free ride.
 
-**More worlds:** unpack a world zip of the release and publish its package
-into \`worlds/\` with \`world-builder\` (in the Linux and Windows downloads):
+EOF
+  else
+    cat <<EOF
+No world is bundled: the worlds stream from the server (spec 4.7.4), and the
+page loads them from the public server. To use your own worlds, publish a
+package into \`worlds/\` with \`world-builder\` (in the Linux and Windows
+downloads) and open the page with \`?world=NAME\`.
+
+EOF
+  fi
+  cat <<EOF
+**More worlds:** publish a package into \`worlds/\` with \`world-builder\`:
 
     world-builder publish path/to/<world>.ocwpkg --out worlds
 
-The release's world packages are not signed; on localhost the page loads
-them with \`&allow-unsigned=1\`, e.g.
-\`http://localhost:8080/?world=blackforest-north&allow-unsigned=1\`.
+Packages that are not signed load on localhost with \`&allow-unsigned=1\`.
 
 ## Licences
 

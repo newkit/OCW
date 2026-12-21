@@ -356,8 +356,11 @@ class Hooks:
         r = git(wt, "push", "origin", "%s:refs/heads/main" % sha, check=False)
         return r.returncode, (r.stdout + r.stderr).strip()
 
-    def windows_catchup(self, wt: Path, sha: str) -> None:
-        subprocess.run([str(wt / "scripts" / "windows-catchup.sh"), "add", sha], cwd=str(wt), capture_output=True)
+    def windows_catchup(self, wt: Path, sha: str, name: str = "") -> tuple:
+        """Note one landed merge commit for the daily Windows run: (exit code, output)."""
+        cmd = [str(wt / "scripts" / "windows-catchup.sh"), "add", sha] + ([name] if name else [])
+        r = subprocess.run(cmd, cwd=str(wt), capture_output=True, text=True)
+        return r.returncode, (r.stdout + r.stderr).strip()
 
     def remote_gc(self, branch: str, log: Path) -> int:
         with open(log, "a") as f:
@@ -555,6 +558,24 @@ def _safe(batch: dict, what: str, fn, *args):
         return None
 
 
+def note_windows_catchup(ctx: Ctx, batch: dict, wt: Path, merged: list) -> None:
+    """Note every landed branch's merge commit with windows-catchup.sh.
+
+    The merge commit, not the batch's tip: the tip is the spec-only landing
+    commit, whose diff against its first parent holds no Rust, so `add` skipped
+    it ("changes no Rust code") and pending.txt stayed empty (2026-12-21). A
+    failing `add` (exit code, exception) is an event `catchup-failed`.
+    """
+    for br, msha in merged:
+        try:
+            rc, out = ctx.hooks.windows_catchup(wt, msha, br)
+        except Exception as e:  # noqa: BLE001
+            rc, out = 1, "%s: %s" % (type(e).__name__, e)
+            batch.setdefault("warnings", []).append("windows-catchup %s: %s" % (br, out))
+        if rc:
+            ctx.queue.event("catchup-failed", branch=br, batch=batch["id"], sha=msha, rc=rc, output=out[-1000:])
+
+
 def _remove_worktree(ctx: Ctx, wt: Path, branch: str):
     git(ctx.repo, "worktree", "remove", "--force", str(wt), check=False)
     if wt.exists():
@@ -672,7 +693,7 @@ def _run(ctx: Ctx, batch: dict, wt: Path):
     sha = batch["sha"]
     # main has the batch now: nothing below may send its branches back to the queue
     batch["landed"] = list(batch["merged"])
-    _safe(batch, "windows-catchup", ctx.hooks.windows_catchup, wt, sha)
+    note_windows_catchup(ctx, batch, wt, merged)
     landed_text = (wt / "SPECIFICATION.md").read_text(encoding="utf-8") if (wt / "SPECIFICATION.md").is_file() else ""
     for (br, msha), rows in zip(merged, groups):
         nums = spec_version.numbers_of(landed_text, rows) if rows else []
