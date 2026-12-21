@@ -1845,21 +1845,7 @@ pub fn build_tile_meshes_with(
     };
     let satellite = SatelliteMap::of_tile(pkg, key, &look.season_weights);
     let near = crate::bridges::bridges_near(pkg, key);
-    let size = f64::from(pkg.tile_size_m);
-    let own: Vec<&ocw_world::bridges::Bridge> = pkg
-        .bridges
-        .as_ref()
-        .and_then(|t| t.get(&key))
-        .map(|v| {
-            v.iter()
-                .filter(|b| {
-                    let (mid, _) = b.at(b.length_m() / 2.0);
-                    let mid = [f64::from(mid[0]), f64::from(mid[2])];
-                    TileKey::containing(mid, size) == key && keep.is_none_or(|f| f(mid))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let own = crate::bridges::own_bridges(pkg, key, keep);
     let roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
     let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
     // The plants, the fields' stands, the lamps and the obstacles stand
@@ -1938,7 +1924,9 @@ pub fn build_tile_meshes_with(
         crowns: crate::flight_world::TreeCrowns::from_crowns(plants.crowns.clone()),
         plants,
         houses,
-        bridges: crate::bridges::bridge_arrays(&own),
+        // Each deck settled under the road surfaces drawn on it (no
+        // concrete on a road, 2026-12-21).
+        bridges: crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own),
         solid,
         near_tint: look.near_tint,
         lamps,

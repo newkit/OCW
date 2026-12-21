@@ -197,6 +197,24 @@ pub fn classify(key: &str) -> Option<Class> {
             "road dress (ocw-render road_rules::walls)",
             Pending("4.8.6 Q1"),
         ),
+        // No concrete on a road surface (decision 2026-12-21): what is
+        // left of the bridge decks as drawn and the road dress's verges,
+        // walls, kerbs and sidewalks on a road lies on roads overlapping
+        // at different heights – pending with the walls until 4.8.6 Q1.
+        "concrete.on_road" => safety(
+            "I25",
+            "deck_on_road",
+            "m²",
+            "bridge decks (ocw-render bridges::settled_deck)",
+            Pending("4.8.6 Q1"),
+        ),
+        "concrete.on_road.dress" => safety(
+            "I25",
+            "dress_on_road",
+            "m²",
+            "road dress (ocw-render road_rules::concrete)",
+            Pending("4.8.6 Q1"),
+        ),
         _ if k.starts_with("occupancy.on_road.") || k.starts_with("lamp.foot.in_") => safety(
             "I2",
             "object_on_road",
@@ -773,10 +791,12 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 52] = [
+const KEYS: [&str; 54] = [
     "plants.on_road",
     "walls.on_road",
     "walls.on_road.dress",
+    "concrete.on_road",
+    "concrete.on_road.dress",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
     "junction.no_surface.x",

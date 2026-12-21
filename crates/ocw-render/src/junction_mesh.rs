@@ -139,6 +139,12 @@ impl PackageJunctions {
         }
     }
 
+    /// The stored places whose outline reaches into tile `key` (their
+    /// indices).
+    pub fn places_reaching(&self, key: TileKey) -> &[u32] {
+        self.place_tiles.get(&key).map_or(&[], Vec::as_slice)
+    }
+
     /// The drawn places whose surface may reach into tile `key`.
     pub fn place_surfaces_near(
         &self,
@@ -1089,9 +1095,20 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
         } else {
             (li.dress.sidewalk_m[si], lj.dress.sidewalk_m[sj])
         };
+        // On a bridge deck no verge, skirt or sidewalk into the air: the
+        // deck has its own sides (as a strip's points there; a junction
+        // surface over a bridged ring, 2026-12-21).
+        let flags: Vec<bool> = edge
+            .iter()
+            .map(|t| (ctx.deck)([t.x, t.y - lift.y, t.z]))
+            .collect();
         let kerbs: Vec<(f32, f32)> = along
             .iter()
-            .map(|a| {
+            .zip(&flags)
+            .map(|(a, &on_deck)| {
+                if on_deck {
+                    return (0.0, 0.0);
+                }
                 let f = a / total;
                 let w = wi + (wj - wi) * f;
                 let used = ocw_world::road_dress::kerb_used;
@@ -1113,7 +1130,6 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
             condition: li.condition,
         };
         let dress_look = DressLook::of(&strip, ctx);
-        let flags = vec![false; n];
         // The verge round the corner as wide as the ground's drop asks,
         // as the arms' strips have it at their mouths (§4.8.8 Rule, J5):
         // it meets their verges there without a step or a hole; along the
@@ -1126,7 +1142,7 @@ pub fn patch_mesh(m: &mut MeshArrays, p: &Patch, looks: &[ArmLook], ctx: &RoadCo
             &SideDress {
                 side: -1.0,
                 half,
-                sidewalk: wi > 0.0 || wj > 0.0,
+                sidewalk: kerbs.iter().any(|k| k.0 > 0.0),
                 edge: &edge,
                 out: &out,
                 along: &along,
