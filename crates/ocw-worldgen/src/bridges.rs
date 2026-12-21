@@ -4,9 +4,11 @@
 //! 1. [`detect_spans`] finds the bridges OSM does not tag: an untagged road
 //!    crossing water (a water area or a river / canal line at least
 //!    [`MIN_BRIDGE_WATER_M`] wide, with water on both sides of the road), a
-//!    road inside a `man_made=bridge` outline, or a road running more than
-//!    [`GAP_M`] above the natural ground for [`GAP_MIN_M`]–[`GAP_MAX_M`]
-//!    (a gap or a narrow valley the elevation filter bridged). Each span
+//!    road inside a `man_made=bridge` outline, or a road of a class with a
+//!    grade limit running more than [`GAP_M`] above the natural ground for
+//!    [`GAP_MIN_M`]–[`GAP_MAX_M`] (a gap or a narrow valley the elevation
+//!    filter bridged; paths and tracks follow their terrain, spec 4.3
+//!    *Grade limits*, so they get no such span). Each span
 //!    reaches [`ABUTMENT_M`] beyond the obstacle on both sides.
 //! 2. [`plan_span_profiles`] makes the deck of each detected span a straight
 //!    line between its abutments (tagged bridges are planned so by the
@@ -277,7 +279,16 @@ pub fn detect_spans(
                 found.push((a, b, BridgeSource::Water));
             }
         }
-        // Deep gaps under the road.
+        // Deep gaps under the road – only on the classes with a grade
+        // limit: there the limit bridges a narrow valley. A path or track
+        // follows its terrain (spec 4.3 *Grade limits*); a gap under its
+        // own profile is the Gaussian's lift at a gully floor, and a
+        // straight deck there (no pull to the terrain) carried paths 50 m
+        // over Tenerife's barrancos (test build of 2026-12-20). Tagged
+        // bridges, water and bridge outlines still count.
+        if crate::profile::grade_limit(e.class).is_none() {
+            return finish_spans(graph, &adj, ei, len, found);
+        }
         let gstep = 2.0;
         let gn = (len / gstep).floor() as usize + 1;
         let gaps: Vec<f64> = (0..gn)
@@ -301,36 +312,49 @@ pub fn detect_spans(
                 found.push((a, b, BridgeSource::Gap));
             }
         }
-        // Abutments; skip ends where a tagged bridge already starts (OSM
-        // bridges are often drawn a little short).
-        let bridge_at = |v: u32| {
-            adj[v as usize]
-                .iter()
-                .any(|&o| o != ei && graph.edges[o].bridge)
-        };
-        found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut spans: Vec<Span> = Vec::new();
-        for (a, b, source) in found {
-            let (from, to) = ((a - ABUTMENT_M).max(0.0), (b + ABUTMENT_M).min(len));
-            if (from <= 0.5 && bridge_at(e.from.0)) || (to >= len - 0.5 && bridge_at(e.to.0)) {
-                continue;
-            }
-            if to - from < 2.0 {
-                continue;
-            }
-            match spans.last_mut() {
-                Some(last) if from - last.to_m < 8.0 => last.to_m = last.to_m.max(to),
-                _ => spans.push(Span {
-                    edge: ei,
-                    from_m: from,
-                    to_m: to,
-                    source,
-                }),
-            }
-        }
-        spans
+        finish_spans(graph, &adj, ei, len, found)
     });
     per_edge.into_iter().flatten().collect()
+}
+
+/// The spans of edge `ei` from its obstacles `found` (from, to, source):
+/// with their abutments, merged where they nearly touch.
+fn finish_spans(
+    graph: &RoadGraph,
+    adj: &[Vec<usize>],
+    ei: usize,
+    len: f64,
+    mut found: Vec<(f64, f64, BridgeSource)>,
+) -> Vec<Span> {
+    let e = &graph.edges[ei];
+    // Abutments; skip ends where a tagged bridge already starts (OSM
+    // bridges are often drawn a little short).
+    let bridge_at = |v: u32| {
+        adj[v as usize]
+            .iter()
+            .any(|&o| o != ei && graph.edges[o].bridge)
+    };
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut spans: Vec<Span> = Vec::new();
+    for (a, b, source) in found {
+        let (from, to) = ((a - ABUTMENT_M).max(0.0), (b + ABUTMENT_M).min(len));
+        if (from <= 0.5 && bridge_at(e.from.0)) || (to >= len - 0.5 && bridge_at(e.to.0)) {
+            continue;
+        }
+        if to - from < 2.0 {
+            continue;
+        }
+        match spans.last_mut() {
+            Some(last) if from - last.to_m < 8.0 => last.to_m = last.to_m.max(to),
+            _ => spans.push(Span {
+                edge: ei,
+                from_m: from,
+                to_m: to,
+                source,
+            }),
+        }
+    }
+    spans
 }
 
 /// Makes the deck of each detected span straight between its abutments
