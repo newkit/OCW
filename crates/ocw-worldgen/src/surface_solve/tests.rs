@@ -1102,9 +1102,11 @@ fn unreachable_headroom_is_listed_not_faked() {
         "no steep ramp to fake it: {steepest}"
     );
     for e in [0, 2, 3, 4, 5] {
-        for h in &g.edges[e].profile {
-            assert!(h.abs() <= MAIN_CAP_M + 0.15, "primary {e} moved {h}");
-        }
+        let most = g.edges[e]
+            .profile
+            .iter()
+            .fold(0.0f64, |m, h| m.max(h.abs()));
+        assert!(most <= MAIN_CAP_M + 0.15, "primary {e} moved up to {most}");
     }
 }
 

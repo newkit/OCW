@@ -284,8 +284,10 @@ pub const DIP_CAP_M: f64 = 60.0;
 /// exact penalty; a path's own profile costs 1 per m² and sample): far
 /// above what lowering a way costs, below the upper road's cap (its
 /// excess costs [`CAP_WEIGHT`] × 2 × the class weight per m² and sample)
-/// and the ramp grade ([`DIP_RAMP_WEIGHT`]).
-pub const DIP_COST: f64 = 4_000.0;
+/// and the ramp grade ([`DIP_RAMP_WEIGHT`]). Where the headroom cannot be
+/// reached, a crossing's three rows push the upper road beyond its cap: a
+/// primary by 0.13 m at this price, by 0.41 m at 5,000.
+pub const DIP_COST: f64 = 1_000.0;
 /// The weight of a dip row's slack (relative, as [`SOFT_WEIGHT`] times
 /// it): a small square beside [`DIP_COST`], for the solver's
 /// conditioning.
