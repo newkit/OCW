@@ -196,6 +196,10 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
         on("display.gps")
     );
     assert_eq!(
+        w.resource::<ocw_render::hud::HudDetails>().0,
+        on("display.hud_details")
+    );
+    assert_eq!(
         w.resource::<ocw_render::navi_map::ShowMap>().0,
         on("display.map")
     );

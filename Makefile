@@ -318,6 +318,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	scripts/test-world-patches.sh
 	python3 scripts/test_two_pass.py
 	python3 scripts/test_ocw_kiosk_macos.py
+	python3 scripts/test_flash_detect.py
 
 fmt: ## Format all code
 	$(CARGO) fmt --all

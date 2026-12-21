@@ -437,6 +437,27 @@ impl RoomSpec {
             .split_once('=')
             .ok_or("expected ID=WORLD or ID=WORLD#ROUTE")?;
         check_id(id)?;
+        // A start on the earth (spec 4.7.5 *E4d – built*): `ID=WORLD#LAT,LON`,
+        // or `ID=#LAT,LON` on the server's own world.
+        if let Some((w, at)) = rest.rsplit_once('#')
+            && let Some((lat, lon)) = ocw_worldstore::stream::grid::parse_lat_lon(at)
+        {
+            return Ok(Self {
+                id: id.to_owned(),
+                title: id.to_owned(),
+                world: if w.is_empty() {
+                    String::new()
+                } else {
+                    rest.to_owned()
+                },
+                start: Some(RoomStart {
+                    lat,
+                    lon,
+                    name: None,
+                }),
+                ..Default::default()
+            });
+        }
         let (world, route) = match rest.rsplit_once('#') {
             Some((w, r)) if !r.is_empty() => (w, Some(r.to_owned())),
             _ => (rest.trim_end_matches('#'), None),
@@ -660,6 +681,19 @@ mod tests {
         }
         assert!(check_id(&"a".repeat(MAX_ID_LEN)).is_ok());
         assert!(check_id(&"a".repeat(MAX_ID_LEN + 1)).is_err());
+        // A start on the earth (spec 4.7.5 *E4d – built*): the spec kept
+        // whole, the start the room's; `ID=#LAT,LON` on the server's world.
+        let r = RoomSpec::parse_option("vaduz=/srv/earth/latest#47.141,9.521").unwrap();
+        assert_eq!(r.world, "/srv/earth/latest#47.141,9.521");
+        assert_eq!(r.route, None);
+        let at = r.start.unwrap();
+        assert_eq!((at.lat, at.lon), (47.141, 9.521));
+        let r = RoomSpec::parse_option("andorra=#42.5078,1.5218").unwrap();
+        assert_eq!(
+            (r.world.as_str(), r.start.as_ref().map(|s| s.lat)),
+            ("", Some(42.5078))
+        );
+        assert!(r.checked().is_ok());
     }
 
     /// A room with every key, as the hosting service writes it.

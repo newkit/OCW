@@ -130,6 +130,9 @@ pub struct TerrainShadowMap {
     lines_task: Option<(Vec3, Task<(ShadowLines, f32)>)>,
     /// The light the texture shows, and its lines (the proxy casters).
     towards: Option<Vec3>,
+    /// A new grid came: its lines are to be made, while the lines of the
+    /// grid before keep serving (the texture and the proxy casters).
+    relight: bool,
     lines: Option<Arc<ShadowLines>>,
     image: Option<Handle<Image>>,
     /// What the materials get.
@@ -193,6 +196,26 @@ impl TerrainShadowMap {
         u.grid = frame_vec4(&self.shown_frame);
         u.pattern = frame_vec4(&self.pattern);
         u
+    }
+
+    /// A grid was built for `key` (none: no terrain). Its lines are made
+    /// next; until they come, the lines, the light and the texture of the
+    /// grid before stay – a streamed world builds a new grid each time
+    /// its tiles change (about once a second on a ride), and before
+    /// (v-next) the light was dropped with the old grid, the proxy casters
+    /// went with it until the new lines came one or two frames later, and
+    /// the riders and the ground detail flashed into the sun. A line
+    /// computation in flight is from the grid before: it is dropped.
+    pub fn grid_built(&mut self, key: (u64, u64), grid: Option<HeightGrid>) {
+        self.grid_key = Some(key);
+        self.grid_frame = ocw_world::world_set::Frame::IDENTITY;
+        self.lines_task = None;
+        if grid.is_none() {
+            self.towards = None;
+            self.lines = None;
+        }
+        self.relight = grid.is_some();
+        self.grid = grid.map(Arc::new);
     }
 
     /// The grid now (tests, the console).
@@ -352,10 +375,7 @@ fn update_map(
         let k = *k;
         map.grid_task = None;
         map.grid_ms = ms;
-        map.grid_key = Some(k);
-        map.grid = grid.map(Arc::new);
-        map.grid_frame = ocw_world::world_set::Frame::IDENTITY;
-        map.towards = None;
+        map.grid_built(k, grid);
     }
     let Some(grid) = map.grid.clone() else {
         return;
@@ -364,11 +384,15 @@ fn update_map(
         return;
     };
     let now = time.elapsed_secs();
-    let stale = map
-        .towards
-        .is_none_or(|t| t.angle_between(towards).to_degrees() > RECOMPUTE_DEG);
+    let stale = map.relight
+        || map
+            .towards
+            .is_none_or(|t| t.angle_between(towards).to_degrees() > RECOMPUTE_DEG);
     // At most four recomputations a second (the time machine scrubbing).
-    if stale && map.lines_task.is_none() && (map.towards.is_none() || now - *last > 0.25) {
+    if stale
+        && map.lines_task.is_none()
+        && (map.towards.is_none() || map.relight || now - *last > 0.25)
+    {
         *last = now;
         let g = grid.clone();
         // The light in the grid's metres (turned while the grid is from
@@ -395,6 +419,7 @@ fn update_map(
         map.lines_ms = ms;
         map.lines = Some(Arc::new(lines.clone()));
         map.towards = Some(t);
+        map.relight = false;
         let base = grid.min;
         let image = lines_image(&lines, base);
         let handle = match map.image.clone() {
@@ -507,7 +532,19 @@ pub const PROXY_CAP_M: f32 = 12.0;
 /// At most this many proxy cells per side.
 pub const PROXY_CELLS: f32 = 120.0;
 
-/// The proxy casters' mesh (one entity, rebuilt as the camera moves).
+/// Frames a replaced proxy keeps casting beside its successor. The
+/// riders, bikes and the ground detail take the mountains' shadow only
+/// from these casters, so no frame may be without them (2026-12-21: "the
+/// plants are flashing again" – they went for two frames each time a
+/// streamed world's grid was built again, [`TerrainShadowMap::grid_built`]).
+/// A rebuild as the camera moves is a new entity, and the one before
+/// stays until the new mesh has surely reached the GPU, instead of a new
+/// mesh put into the one casting entity; both cast the same shadow where
+/// they overlap.
+pub const PROXY_OVERLAP_FRAMES: u8 = 4;
+
+/// The proxy casters' mesh (one entity per build as the camera moves;
+/// the one before stays [`PROXY_OVERLAP_FRAMES`] frames longer).
 #[derive(Component)]
 pub struct ShadowProxy;
 
@@ -516,6 +553,35 @@ pub struct ShadowProxy;
 pub(crate) struct ProxyState {
     at: Option<(Vec2, u64, f32)>,
     entity: Option<Entity>,
+    /// Replaced proxies still casting, with the frames they have left.
+    retiring: Vec<(Entity, u8)>,
+}
+
+impl ProxyState {
+    /// A frame passed: the replaced proxies whose time is up go.
+    fn age_retiring(&mut self, commands: &mut Commands) {
+        self.retiring.retain_mut(|(e, left)| {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                commands.entity(*e).try_despawn();
+            }
+            *left > 0
+        });
+    }
+
+    /// No proxies at all (terrain shadow off, no sun maps, no world): all
+    /// go at once.
+    fn clear(&mut self, commands: &mut Commands) {
+        for e in self
+            .entity
+            .take()
+            .into_iter()
+            .chain(self.retiring.drain(..).map(|r| r.0))
+        {
+            commands.entity(e).try_despawn();
+        }
+        self.at = None;
+    }
 }
 
 /// Objects with Bevy's standard materials (riders' bikes and bodies far
@@ -609,12 +675,10 @@ fn update_proxy(
         cameras.iter().next(),
         on,
     ) else {
-        if let Some(e) = state.entity.take() {
-            commands.entity(e).try_despawn();
-            state.at = None;
-        }
+        state.clear(&mut commands);
         return;
     };
+    state.age_retiring(&mut commands);
     let radius = sun
         .and_then(|(_, c)| c.bounds.last().copied())
         .unwrap_or(100.0)
@@ -646,27 +710,25 @@ fn update_proxy(
             })
         })
         .clone();
-    match state.entity {
-        Some(e) => {
-            commands.entity(e).try_insert(Mesh3d(handle));
-        }
-        None => {
-            state.entity = Some(
-                commands
-                    .spawn((
-                        ShadowProxy,
-                        Mesh3d(handle),
-                        MeshMaterial3d(mat),
-                        Transform::default(),
-                        Visibility::Visible,
-                        bevy::light::NotShadowReceiver,
-                        bevy::camera::visibility::RenderLayers::layer(PROXY_LAYER),
-                        Name::new("terrain shadow proxies"),
-                    ))
-                    .id(),
-            );
-        }
+    // Never a new mesh in place on the casting entity (see
+    // [`PROXY_OVERLAP_FRAMES`]): a new entity, the old one retires.
+    if let Some(old) = state.entity.take() {
+        state.retiring.push((old, PROXY_OVERLAP_FRAMES));
     }
+    state.entity = Some(
+        commands
+            .spawn((
+                ShadowProxy,
+                Mesh3d(handle),
+                MeshMaterial3d(mat),
+                Transform::default(),
+                Visibility::Visible,
+                bevy::light::NotShadowReceiver,
+                bevy::camera::visibility::RenderLayers::layer(PROXY_LAYER),
+                Name::new("terrain shadow proxies"),
+            ))
+            .id(),
+    );
 }
 
 #[cfg(test)]
@@ -908,5 +970,163 @@ mod tests {
         assert!(proxy_quads(&grid, &lines, Vec2::new(5600.0, 1000.0), 250.0, sun).is_empty());
         // A sun overhead or below the horizon: nothing either.
         assert!(proxy_quads(&grid, &lines, Vec2::new(4000.0, 1000.0), 250.0, Vec3::Y).is_empty());
+    }
+
+    /// Frames a caster must have been there unchanged: a new mesh is
+    /// uploaded to the GPU after the frame that made it.
+    const UPLOAD_FRAMES: u32 = 2;
+
+    /// An app with the proxy system, a sun with shadow maps, a camera in
+    /// the ridge's evening shadow and the map's lines made.
+    fn proxy_app() -> App {
+        use bevy::light::CascadeShadowConfigBuilder;
+        let pkg = ridge_package();
+        let grid = HeightGrid::of_package(&pkg, MIN_CELL_M, MAX_SIDE).unwrap();
+        let sun = west_sun(10.0);
+        let lines = shadow_lines(&grid, sun.to_array());
+        let mut map = TerrainShadowMap {
+            uniform: uniform_for(&lines, grid.min, true),
+            towards: Some(sun),
+            ..default()
+        };
+        map.grid = Some(Arc::new(grid));
+        map.lines = Some(Arc::new(lines));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(map)
+            .add_systems(Update, update_proxy);
+        app.world_mut().spawn((
+            crate::sky::Sun,
+            DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            },
+            CascadeShadowConfigBuilder {
+                maximum_distance: 250.0,
+                ..default()
+            }
+            .build(),
+        ));
+        app.world_mut().spawn((
+            crate::camera::FollowCamera,
+            GlobalTransform::from_translation(Vec3::new(4000.0, 2.0, 400.0)),
+        ));
+        app
+    }
+
+    /// The proxies as the renderer finds them: entity and mesh.
+    fn proxies(app: &mut App) -> Vec<(Entity, AssetId<Mesh>)> {
+        app.world_mut()
+            .query_filtered::<(Entity, &Mesh3d), With<ShadowProxy>>()
+            .iter(app.world())
+            .map(|(e, m)| (e, m.id()))
+            .collect()
+    }
+
+    /// Regression (2026-12-21, "the plants are flashing again", Andorra's
+    /// Carretera de la Comella at 11:39, reproduced on main's per-region
+    /// grid): every second, for two frames, the rider and the ground
+    /// detail beside the road (fallen leaves, stones, tufts) stood in the
+    /// sun in a valley in the mountains' shadow. A streamed world builds
+    /// the height grid again each time its tiles change; the new grid
+    /// dropped the light, the proxy casters were despawned with it and
+    /// came back only when the new grid's lines were made one or two
+    /// frames later. Now a new grid keeps the lines and the light of the
+    /// one before until its own lines come: the casters stay in every
+    /// frame, and the lines are made again.
+    #[test]
+    fn a_new_grid_keeps_the_casters_until_its_lines_come() {
+        let mut app = proxy_app();
+        for _ in 0..5 {
+            app.update();
+        }
+        assert!(!proxies(&mut app).is_empty());
+        let grid = HeightGrid::of_package(&ridge_package(), MIN_CELL_M, MAX_SIDE).unwrap();
+        app.world_mut()
+            .resource_mut::<TerrainShadowMap>()
+            .grid_built((1, 2), Some(grid));
+        {
+            let map = app.world().resource::<TerrainShadowMap>();
+            assert!(map.relight, "the new grid's lines are made");
+            assert!(map.lines.is_some() && map.towards.is_some());
+        }
+        // The new lines take a few frames on the task pool: the casters
+        // stay in every one of them (the camera moving on).
+        for frame in 0..10u32 {
+            *app.world_mut()
+                .query_filtered::<&mut GlobalTransform, With<crate::camera::FollowCamera>>()
+                .single_mut(app.world_mut())
+                .unwrap() = GlobalTransform::from_translation(Vec3::new(
+                4000.0,
+                2.0,
+                400.0 + 3.0 * frame as f32,
+            ));
+            app.update();
+            assert!(
+                !proxies(&mut app).is_empty(),
+                "frame {frame} after the new grid: no casters – the rider in the sun"
+            );
+        }
+        // No terrain any more: the casters go.
+        app.world_mut()
+            .resource_mut::<TerrainShadowMap>()
+            .grid_built((2, 3), None);
+        app.update();
+        assert!(proxies(&mut app).is_empty());
+    }
+
+    /// The casters while they are rebuilt as the camera moves (with the
+    /// flash of 2026-12-21, [`PROXY_OVERLAP_FRAMES`]): riding 2 m a frame
+    /// along the shaded valley for 300 frames (a dozen rebuilds), in every
+    /// frame some caster has been there unchanged for [`UPLOAD_FRAMES`]
+    /// frames, a caster's mesh is never swapped in place, and the replaced
+    /// ones go after [`PROXY_OVERLAP_FRAMES`] (no pile-up).
+    #[test]
+    fn the_mountains_shadow_never_drops_out_while_the_proxies_are_rebuilt() {
+        let mut app = proxy_app();
+        // Since when each (entity, mesh) has been there.
+        let mut since: std::collections::HashMap<(Entity, AssetId<Mesh>), u32> = default();
+        let mut meshes_of: std::collections::HashMap<Entity, AssetId<Mesh>> = default();
+        let mut builds = std::collections::HashSet::new();
+        for frame in 0..300u32 {
+            let z = 400.0 + 2.0 * frame as f32;
+            *app.world_mut()
+                .query_filtered::<&mut GlobalTransform, With<crate::camera::FollowCamera>>()
+                .single_mut(app.world_mut())
+                .unwrap() = GlobalTransform::from_translation(Vec3::new(4000.0, 2.0, z));
+            app.update();
+            let now = proxies(&mut app);
+            assert!(
+                !now.is_empty(),
+                "frame {frame}: no casters – the rider in the sun"
+            );
+            assert!(
+                now.len() <= 1 + usize::from(PROXY_OVERLAP_FRAMES),
+                "frame {frame}: {} proxies pile up",
+                now.len()
+            );
+            for &(e, m) in &now {
+                since.entry((e, m)).or_insert(frame);
+                builds.insert(m);
+                if let Some(before) = meshes_of.insert(e, m) {
+                    assert_eq!(before, m, "frame {frame}: a caster's mesh swapped in place");
+                }
+            }
+            if frame >= UPLOAD_FRAMES {
+                let oldest = now.iter().map(|k| frame - since[k]).max().unwrap();
+                assert!(
+                    oldest >= UPLOAD_FRAMES,
+                    "frame {frame}: the newest caster alone ({oldest} frames old)"
+                );
+            }
+        }
+        assert!(builds.len() >= 10, "only {} builds", builds.len());
+        // Terrain shadow off: every proxy goes at once.
+        app.world_mut().resource_mut::<TerrainShadowMap>().off = true;
+        app.update();
+        app.update();
+        assert!(proxies(&mut app).is_empty());
     }
 }

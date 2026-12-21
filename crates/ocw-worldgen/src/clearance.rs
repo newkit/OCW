@@ -132,16 +132,127 @@ pub fn required_m(g: &RoadGraph, upper: usize, headroom_m: f64) -> f64 {
 }
 
 /// The crossing's (upper, lower) ends, each (edge, metres along it).
-fn upper_lower(c: &PlannedCrossing) -> Option<((usize, f64), (usize, f64))> {
+/// Two bridges (or two tunnels) on one OSM layer have no upper road in
+/// the plan ([`PlannedCrossing::upper`] `None`), yet one of them passes
+/// over the other: the one whose surface is higher there on `g`'s heights
+/// (the reference profiles before the solve, the solved ones after it;
+/// on a tie the heavier class, then the lower edge index) – so the solve
+/// keeps them the clearance apart instead of letting them meet, and the
+/// measurement asks the same of the finished graph.
+fn upper_lower(g: &RoadGraph, c: &PlannedCrossing) -> Option<((usize, f64), (usize, f64))> {
     if c.separation == Separation::Untagged {
         return None;
     }
-    let u = c.upper?;
+    let u = c.upper.or_else(|| Some(higher_of(g, c)))?;
     Some(if c.edges[0].0 == u {
         (c.edges[0], c.edges[1])
     } else {
         (c.edges[1], c.edges[0])
     })
+}
+
+/// The edge of crossing `c` whose surface is higher there (ties: the
+/// heavier class, then the first edge).
+fn higher_of(g: &RoadGraph, c: &PlannedCrossing) -> usize {
+    let [(a, sa), (b, sb)] = c.edges;
+    let ha = g.edges[a].height_at(sa).unwrap_or(0.0);
+    let hb = g.edges[b].height_at(sb).unwrap_or(0.0);
+    let wa = crate::surface_solve::class_weight(g.edges[a].class);
+    let wb = crate::surface_solve::class_weight(g.edges[b].class);
+    if hb > ha + TOLERANCE_M || ((hb - ha).abs() <= TOLERANCE_M && wb > wa) {
+        b
+    } else {
+        a
+    }
+}
+
+/// How a crossing closer than its clearance is kept apart in the plan
+/// ([`close_crossings`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CloseKind {
+    /// Separated by a bridge, a tunnel or the layer with an upper road:
+    /// the solve's clearance row could not be met.
+    Separated,
+    /// Two bridges (or two tunnels) on one layer: the upper one is the
+    /// higher ([`upper_lower`]); before 2026-12-21 the solve had no row
+    /// for them.
+    SameLayer,
+    /// Neither bridge, tunnel nor layer (`crossing.untagged`, a data
+    /// error): drawn at whatever height the roads have.
+    Untagged,
+}
+
+impl CloseKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            CloseKind::Separated => "separated (bridge, tunnel or layer)",
+            CloseKind::SameLayer => "two bridges or tunnels on one layer",
+            CloseKind::Untagged => "untagged (no bridge, tunnel or layer)",
+        }
+    }
+}
+
+/// A crossing without a shared vertex whose surfaces are closer than the
+/// lower way's headroom and the upper structure ([`close_crossings`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloseCrossing {
+    pub at: [f64; 2],
+    /// The upper and the lower edge (untagged: the higher one is upper).
+    pub upper: usize,
+    pub lower: usize,
+    /// The surfaces' separation there (m; negative: the upper road lies
+    /// under the lower one).
+    pub gap_m: f64,
+    /// What it needs (m).
+    pub required_m: f64,
+    pub kind: CloseKind,
+}
+
+/// Every crossing of `crossings` (two edges without a shared vertex)
+/// whose surfaces on `g`'s heights are closer than the clearance – the
+/// lower way's headroom (`headroom` by edge index) and the upper road's
+/// structure – by more than [`TOLERANCE_M`], whatever keeps them apart
+/// in the plan: the whole class of roads meeting at one height where
+/// OSM does not join them (`world-builder walls-check`).
+pub fn close_crossings(
+    g: &RoadGraph,
+    crossings: &[PlannedCrossing],
+    headroom: &[f64],
+) -> Vec<CloseCrossing> {
+    let mut out = Vec::new();
+    for c in crossings {
+        let kind = match (c.separation, c.upper) {
+            (Separation::Untagged, _) => CloseKind::Untagged,
+            (_, None) => CloseKind::SameLayer,
+            _ => CloseKind::Separated,
+        };
+        let ((up, su), (low, sl)) = match upper_lower(g, c) {
+            Some(x) => x,
+            None => {
+                let u = higher_of(g, c);
+                if c.edges[0].0 == u {
+                    (c.edges[0], c.edges[1])
+                } else {
+                    (c.edges[1], c.edges[0])
+                }
+            }
+        };
+        let (Some(hu), Some(hl)) = (g.edges[up].height_at(su), g.edges[low].height_at(sl)) else {
+            continue;
+        };
+        let need = required_m(g, up, headroom[low]);
+        if hu - hl < need - TOLERANCE_M {
+            out.push(CloseCrossing {
+                at: c.at,
+                upper: up,
+                lower: low,
+                gap_m: hu - hl,
+                required_m: need,
+                kind,
+            });
+        }
+    }
+    out
 }
 
 /// One clearance row per separated crossing with an upper road; `headroom`
@@ -154,7 +265,7 @@ pub fn of_crossings(
     crossings
         .iter()
         .filter_map(|c| {
-            let (upper, lower) = upper_lower(c)?;
+            let (upper, lower) = upper_lower(g, c)?;
             Some(Clearance {
                 upper,
                 lower,
@@ -197,7 +308,7 @@ pub fn shortfalls(
 ) -> Vec<Shortfall> {
     let mut out = Vec::new();
     for c in crossings {
-        let Some((up, low)) = upper_lower(c) else {
+        let Some((up, low)) = upper_lower(g, c) else {
             continue;
         };
         let (Some(hu), Some(hl)) = (

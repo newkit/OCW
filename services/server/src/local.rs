@@ -459,6 +459,7 @@ mod tests {
                 route_tracks: true,
                 takes_route_edges: false,
                 weather_cells: false,
+                rides_earth: false,
             }))))
             .unwrap();
         let mut welcomed = false;
@@ -501,6 +502,7 @@ mod tests {
             route_tracks: true,
             takes_route_edges: false,
             weather_cells: false,
+            rides_earth: false,
         }))));
         let welcome = s.drain();
         // The welcome, then the bot's look (its kit design, spec §14
@@ -548,6 +550,7 @@ mod tests {
             route_tracks: true,
             takes_route_edges: false,
             weather_cells: false,
+            rides_earth: false,
         })))
     }
 

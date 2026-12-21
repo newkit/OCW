@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+# The desktop's build script: OCW_COMMIT for the build id (as ocw-web).
+build = "../desktop/build.rs"
 
 [lib]
 # cdylib: the .wasm for wasm-bindgen (`make workshop-web`); rlib: the
@@ -44,3 +46,8 @@ web-sys = { version = "0.3", features = ["Window", "Location"] }
 
 [lints]
 workspace = true
+
+[build-dependencies]
+# Named by the shared build script; it embeds Windows resources only for
+# ocw-desktop.
+ocw-winres.workspace = true

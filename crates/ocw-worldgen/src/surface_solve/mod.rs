@@ -260,6 +260,18 @@ pub struct Clearance {
     pub min_m: f64,
 }
 
+/// A way that OSM tags as rising or falling (`incline=up|down|±N%`) along
+/// edge `edge` ([`crate::inclines`]): every sample no lower (`rising`) or
+/// no higher than the one before it, from the edge's `from` vertex to its
+/// `to` vertex – elastic like a grade, so a ramp mapped as descending from
+/// a bridge deck to the dyke is never drawn climbing to it (the deck held
+/// under the ramps' feet: Haag – Bendern, 2026-12-21).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Incline {
+    pub edge: usize,
+    pub rising: bool,
+}
+
 /// A clearance row asks this much more than its crossing needs (m), so
 /// the solve's tolerance never leaves it short.
 pub const CLEARANCE_MARGIN_M: f64 = 0.02;
@@ -273,6 +285,8 @@ pub struct Inputs<'a> {
     pub targets: &'a [Target],
     /// The clearances at grade-separated crossings (spec 4.8.10 W2b (4)).
     pub clearances: &'a [Clearance],
+    /// The ways tagged as rising or falling ([`Incline`]).
+    pub inclines: &'a [Incline],
     /// Touching roads held at one height (W2c junction heights,
     /// [`crate::junction_heights`]).
     pub levels: &'a [crate::junction_heights::Level],
@@ -639,6 +653,7 @@ enum Kind {
     Bound,
     ZeroLength,
     OnRoad,
+    Incline,
 }
 
 impl Kind {
@@ -656,6 +671,7 @@ impl Kind {
             Kind::Bound => "bound",
             Kind::ZeroLength => "zero_length",
             Kind::OnRoad => "on_road",
+            Kind::Incline => "incline",
         }
     }
 }
@@ -696,6 +712,8 @@ struct Model<'a> {
     /// roads, at most [`CONNECTOR_MAX_M`] long.
     connector: Vec<bool>,
     decks_of: BTreeMap<usize, Vec<(f64, f64)>>,
+    /// Per edge tagged with an incline: whether it rises from `from`.
+    inclines_of: BTreeMap<usize, bool>,
     ties: &'a [Tie],
     targets: &'a [Target],
     clearances: &'a [Clearance],
@@ -957,6 +975,26 @@ impl Model<'_> {
                 kind: Kind::Grade,
                 owner,
             });
+        }
+        // OSM's incline: no sample above (falling) or below (rising) the
+        // one before it.
+        if let Some(&rising) = self.inclines_of.get(&e) {
+            for i in 0..n - 1 {
+                let mut lin = Lin::default();
+                lin.add(self.node(e, i + 1), 1.0).add(self.node(e, i), -1.0);
+                let (lo, hi) = if rising {
+                    (0.0, f64::INFINITY)
+                } else {
+                    (f64::NEG_INFINITY, 0.0)
+                };
+                rows.push(RowDef {
+                    lin,
+                    lo,
+                    hi,
+                    kind: Kind::Incline,
+                    owner,
+                });
+            }
         }
         // Curvature, decks, smoothness, data.
         for i in 1..n - 1 {
@@ -1375,8 +1413,18 @@ impl Model<'_> {
     }
 
     /// Whether sample `i` of edge `e` is held within the main road's cap.
+    /// Never on a bridge or in a tunnel: their own profile is no data (the
+    /// line between the structure's ends, at a vertex touched only by
+    /// structures the inverse-length mean of its anchored ends – the feet
+    /// of two 12 m ramps held the Haag – Bendern deck 3 m under the dyke
+    /// its ramps fall to, 2026-12-21), so a deck follows its approaches,
+    /// its clearances and the ramps' inclines, as its missing data term
+    /// says.
     fn capped(&self, e: usize, i: usize) -> bool {
         let edge = &self.g.edges[e];
+        if edge.bridge || edge.tunnel {
+            return false;
+        }
         let s = &self.samples[e];
         let (near_from, near_to) = (s.arcs[i] <= SIDE_FREE_M, s.len - s.arcs[i] <= SIDE_FREE_M);
         let main = (near_from && self.main_at[e][0] && s.arcs[i] <= THROUGH_CAP_M)
@@ -1538,7 +1586,10 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
             };
             s += h;
             k += 1.0;
-            if !edge.tunnel {
+            // A bridge's or tunnel's end height is no data (the deck's
+            // line, or the inverse-length mean along the structure): a
+            // vertex touched only by structures keeps the least weight.
+            if !edge.tunnel && !edge.bridge {
                 weight_v[v] = f64::max(weight_v[v], class_weight(edge.class));
             }
         }
@@ -1551,6 +1602,8 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
     for d in inputs.decks {
         decks_of.entry(d.edge).or_default().push((d.from_m, d.to_m));
     }
+    let inclines_of: BTreeMap<usize, bool> =
+        inputs.inclines.iter().map(|i| (i.edge, i.rising)).collect();
     let mut model = Model {
         g,
         refs,
@@ -1565,6 +1618,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
         side_at: vec![[false; 2]; g.edges.len()],
         connector: vec![false; g.edges.len()],
         decks_of,
+        inclines_of,
         ties: inputs.ties,
         targets: inputs.targets,
         clearances: inputs.clearances,

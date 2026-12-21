@@ -432,9 +432,19 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.gps",
         kind: Kind::Bool,
         default: "on",
-        description: "Show the GPS line in the HUD (bottom left: latitude, longitude, altitude; world packages and route files)",
+        description: "Show the GPS line in the HUD with the HUD details (bottom left: latitude, longitude, altitude; world packages and route files)",
         scope: Scope::Live,
         apply: Apply::Command("hud.gps {}"),
+    },
+    // Spec 3.2 *The status line* (H1): the debug lines that left the top
+    // of the HUD.
+    SettingDef {
+        key: "display.hud_details",
+        kind: Kind::Bool,
+        default: "off",
+        description: "Debug: show the HUD details - the devices' and the trainer's line with the difficulty (and a grid ride's road blocks) under the status line, the GPS line (with display.gps) and the timestamp at the top right (spec 3.2; console hud.details on|off)",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.details {}"),
     },
     SettingDef {
         key: "display.photo_preview",
@@ -448,7 +458,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.voice_hud",
         kind: Kind::Choice(&["off", "compact", "full"]),
         default: "compact",
-        description: "Voice status in the HUD (top right, under the printed lines): the call, my microphone, whom I hear, who speaks - compact (folds to icons when nothing changes), full (always the rows) or off",
+        description: "Voice status in the HUD (top right): compact (a row of icons - my microphone, I hear, the riders - only while in a call), full (the rows: the call, my microphone, whom I hear, who speaks) or off",
         scope: Scope::Live,
         apply: Apply::Command("hud.voice {}"),
     },

@@ -555,6 +555,121 @@ pub fn lettering(size: f32, outline: f32) -> (Flat, Flat) {
     (fill, line)
 }
 
+// --- The logo ----------------------------------------------------------------
+
+/// The "newk it" logo's artwork (`artwork/logos/newkit-logo-outline.svg`:
+/// the user's own design, used with permission – the italic magenta
+/// lettering, a thin gap in the dark wall colour and a white outline).
+const LOGO_SVG: &str = include_str!("../../../artwork/logos/newkit-logo-outline.svg");
+
+/// The logo's layers as flat triangles, bottom first: (sRGB fill, the
+/// layer), `width` m wide, centred on the origin, y up; its curves
+/// flattened and simplified to `tol` m. `white` keeps the white outline
+/// (left out on a white ground, where it does not show).
+pub fn logo_layers(width: f32, tol: f32, white: bool) -> Vec<(u32, Flat)> {
+    let vb: Vec<f32> = LOGO_SVG
+        .split("viewBox=\"")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .unwrap_or("0 0 1 1")
+        .split_whitespace()
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let (x0, y0, w, h) = (vb[0], vb[1], vb[2], vb[3]);
+    let k = width / w;
+    let at = |x: f32, y: f32| Vec2::new((x - x0 - 0.5 * w) * k, (y0 + 0.5 * h - y) * k);
+    let mut out = Vec::new();
+    for tag in LOGO_SVG.split("<path").skip(1) {
+        let tag = tag.split("/>").next().unwrap_or("");
+        let attr = |key: &str| {
+            tag.split(&format!(" {key}=\""))
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+                .unwrap_or("")
+                .to_string()
+        };
+        let fill = u32::from_str_radix(attr("fill").trim_start_matches('#'), 16).unwrap_or(0);
+        if fill == 0xFFFFFF && !white {
+            continue;
+        }
+        let d = attr("d");
+        let mut contours: Vec<Vec<Vec2>> = Vec::new();
+        let mut cur: Vec<Vec2> = Vec::new();
+        let mut last = Vec2::ZERO;
+        // Absolute `M L C Z` commands with spaced numbers.
+        let mut it = d.split_whitespace();
+        let n = |it: &mut std::str::SplitWhitespace<'_>| {
+            it.next().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0)
+        };
+        while let Some(cmd) = it.next() {
+            match cmd {
+                "M" => {
+                    if cur.len() > 2 {
+                        contours.push(std::mem::take(&mut cur));
+                    }
+                    cur.clear();
+                    last = at(n(&mut it), n(&mut it));
+                    cur.push(last);
+                }
+                "L" => {
+                    last = at(n(&mut it), n(&mut it));
+                    cur.push(last);
+                }
+                "C" => {
+                    let c1 = at(n(&mut it), n(&mut it));
+                    let c2 = at(n(&mut it), n(&mut it));
+                    let e = at(n(&mut it), n(&mut it));
+                    for i in 1..=6 {
+                        let u = i as f32 / 6.0;
+                        let v = 1.0 - u;
+                        cur.push(
+                            last * (v * v * v)
+                                + c1 * (3.0 * v * v * u)
+                                + c2 * (3.0 * v * u * u)
+                                + e * (u * u * u),
+                        );
+                    }
+                    last = e;
+                }
+                "Z" => {
+                    if cur.len() > 2 {
+                        contours.push(std::mem::take(&mut cur));
+                    }
+                    cur.clear();
+                }
+                _ => {}
+            }
+        }
+        if cur.len() > 2 {
+            contours.push(cur);
+        }
+        let contours: Vec<Vec<Vec2>> = contours
+            .iter()
+            .map(|c| simplified(c, tol))
+            .filter(|c| c.len() > 2)
+            .collect();
+        out.push((fill, fill_contours(&contours)));
+    }
+    out
+}
+
+/// A logo layer's fill colour → the livery's paint slot: the magenta
+/// letters pink, the gap in the dark ink, the outline white.
+pub fn logo_slot(fill: u32) -> &'static str {
+    match fill {
+        0xFFFFFF => WHITE,
+        0x1F2A39 => INK,
+        _ => PINK,
+    }
+}
+
+/// Lays `flat` on a surface through `map` (decal point → surface point
+/// and its normal), `lift` above it (a decal on any surface: the
+/// Christmas hat's band).
+pub fn emit_mapped(shape: &mut Shape, flat: &Flat, lift: f32, map: impl Fn(Vec2) -> (Vec3, Vec3)) {
+    emit_with(shape, flat, lift, map);
+}
+
 // --- Surfaces ----------------------------------------------------------------
 
 /// The drawn cross-section of a frame tube: a polygon of `n` corners on

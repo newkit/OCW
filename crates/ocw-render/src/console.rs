@@ -139,6 +139,7 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<crate::perf_graph::PerfGraph>()
             .init_resource::<ShowProfile>()
             .init_resource::<ShowGps>()
+            .init_resource::<crate::hud::HudDetails>()
             .init_resource::<crate::navi_map::ShowMap>()
             .init_resource::<crate::navi_map::MapZoom>()
             .init_resource::<crate::navi_map::NaviMapInfo>()
@@ -840,6 +841,21 @@ fn register_builtin_commands(app: &mut App) {
                 None => !show.0,
             };
             Ok(format!("GPS line {}", if show.0 { "on" } else { "off" }))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
+        Command::new("hud.details")
+            .about("Show or hide the HUD details: the devices' and trainer's line, the GPS line, the timestamp (debug; setting display.hud_details)")
+            .arg(Arg::new("on").value_parser(["on", "off"])),
+        |world, m| {
+            let mut show = world.resource_mut::<crate::hud::HudDetails>();
+            show.0 = match m.get_one::<String>("on").map(String::as_str) {
+                Some("on") => true,
+                Some(_) => false,
+                None => !show.0,
+            };
+            Ok(format!("HUD details {}", if show.0 { "on" } else { "off" }))
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -1595,6 +1611,7 @@ mod tests {
             s.candidates().0,
             [
                 "hud",
+                "hud.details",
                 "hud.gps",
                 "hud.map",
                 "hud.map.zoom",

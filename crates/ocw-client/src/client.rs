@@ -149,7 +149,7 @@ pub enum Notice {
     Voice(v1::VoiceGrant),
     /// The session rides another world now (spec §3.2.1, the host's
     /// World → Change world): load it and join again.
-    WorldChange(v1::WorldChange),
+    WorldChange(Box<v1::WorldChange>),
     /// God mode (spec §14 Phase 13): the server's answer, and what changed.
     God {
         event: Option<crate::god_state::GodEvent>,
@@ -886,6 +886,7 @@ impl ClientCore {
             takes_route_edges: true,
             // It blends the regional weather's cells (spec 4.7.5 W6 (b)).
             weather_cells: true,
+            rides_earth: true,
         })))
     }
 
@@ -1400,7 +1401,7 @@ impl ClientCore {
                 self.live_air.clear();
                 self.live_road.on_welcome();
                 self.sync_closure_gates();
-                Some(Notice::WorldChange(c))
+                Some(Notice::WorldChange(Box::new(c)))
             }
             S::Event(e) => {
                 let info = ocw_protocol::event_info(&e);
@@ -3226,6 +3227,37 @@ impl ClientCore {
                 p.done_m / 1000.0,
                 p.length_m / 1000.0
             )
+        })
+    }
+
+    /// What is left of the route (m) for the HUD's status line (spec 3.2
+    /// *The status line*): a route on the road graph to its finish (on a
+    /// loop to the end of the lap; 0 once finished, `None` off the route);
+    /// a plain route ride the same along the route; `None` in a free ride
+    /// without a route and before the own rider is there.
+    pub fn route_to_go_m(&self) -> Option<f64> {
+        self.rider_id()?;
+        if let Some(fr) = self.free.as_ref() {
+            fr.plan.as_ref()?;
+            let own = fr.own.as_ref()?;
+            if self.predictor.off_road().is_some() {
+                return matches!(fr.route_left, Some(RouteState::Finished)).then_some(0.0);
+            }
+            let p = own.route_progress(self.predictor.state().distance)?;
+            if p.finished {
+                return Some(0.0);
+            }
+            return p.on_route.then(|| (p.length_m - p.done_m).max(0.0));
+        }
+        let len = self.route.length();
+        if len <= 0.0 {
+            return None;
+        }
+        let d = self.predictor.state().distance;
+        Some(if self.route.is_loop() {
+            len - d.rem_euclid(len)
+        } else {
+            (len - d).max(0.0)
         })
     }
 
@@ -6121,6 +6153,7 @@ mod tests {
             root_sha256: vec![b; 32],
             zone: "32N".into(),
             blocks: Vec::new(),
+            earth: false,
         };
         let join = |server_grid: Option<v1::WorldGridId>, ours: Option<v1::WorldGridId>| {
             let mut server = GameServer::new(
