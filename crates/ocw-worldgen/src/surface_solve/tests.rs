@@ -1161,3 +1161,45 @@ fn a_way_ending_on_a_road_meets_it_and_does_not_dip() {
         assert!(crossings(&g, |_| 0).is_empty(), "ends at {end}");
     }
 }
+
+/// Two paths that share a vertex and cross again 12 m from it (Andorra,
+/// 42.5223,1.5752, 2026-12-21): ramps of 6 % from the shared vertex give
+/// them 1.5 m at most, not the 3 m they need – no dip rows (the solve is
+/// not pulled at for nothing), and the crossing is listed short.
+#[test]
+fn a_dip_its_ramps_cannot_reach_gets_no_rows_and_is_listed() {
+    use crate::clearance::{by_class, dip_reach_m, of_crossings, shortfalls, upper_lower};
+    use ocw_world::junction::fixtures::{Road, graph};
+    let v = [[0.0, 0.0], [10.0, -25.0], [15.0, -7.5]];
+    let road = |to: u32, points: Vec<[f64; 2]>| Road {
+        from: 0,
+        to,
+        points,
+        class: RoadClass::Path,
+        width_m: 1.8,
+        height: Box::new(|_| 0.0),
+    };
+    let mut g = graph(
+        &v,
+        vec![
+            road(1, vec![[0.0, 0.0], [10.0, 0.0], [10.0, -25.0]]),
+            road(2, vec![[0.0, 0.0], [5.0, 2.5], [15.0, -7.5]]),
+        ],
+    );
+    let cs = ocw_world::junction::plan::crossings(&g, |_| 0);
+    assert_eq!(cs.len(), 1, "{cs:?}");
+    let (up, low) = upper_lower(&g, &cs[0]).expect("an order");
+    let reach = dip_reach_m(&g, up, low);
+    assert!(reach < 2.0, "reach {reach}");
+    let headroom = by_class(&g);
+    assert!(of_crossings(&g, &cs, &headroom).is_empty());
+    let (_, rows, _) = solve_crossings(&mut g, |_| 0);
+    assert!(rows.is_empty());
+    assert_eq!(shortfalls(&g, &cs, &headroom).len(), 1);
+    // Ways that share no vertex keep their dip rows.
+    let far = unjoined(RoadClass::Primary, RoadClass::Cycleway, 2.5);
+    let cf = ocw_world::junction::plan::crossings(&far, |_| 0);
+    let (u, l) = upper_lower(&far, &cf[0]).expect("an order");
+    assert!(dip_reach_m(&far, u, l).is_infinite());
+    assert_eq!(of_crossings(&far, &cf, &by_class(&far)).len(), 3);
+}
