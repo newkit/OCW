@@ -125,6 +125,15 @@ pub struct Arch {
     pub crown_y: f32,
 }
 
+impl Arch {
+    /// The underside's height at `u` (0: `from_m`, 1: `to_m`): a half
+    /// ellipse from the springing to the crown, as drawn.
+    pub fn underside_y(&self, u: f32) -> f32 {
+        self.spring_y
+            + (self.crown_y - self.spring_y) * (1.0 - (2.0 * u - 1.0).powi(2)).max(0.0).sqrt()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bridge {
     /// The (first) road edge the bridge carries.
@@ -656,7 +665,28 @@ pub(crate) fn frame(points: &[[f32; 3]], i: usize) -> (V3, V3) {
 }
 
 /// Deck heights of the bottom of the deck along the bridge.
-fn deck_bottom(b: &Bridge, along: f32) -> f32 {
+/// The truss sides and a covered bridge's posts and walls stand this far
+/// inside the deck's edge (their centre line; m).
+pub const TRUSS_INSET_M: f32 = 0.15;
+/// A covered bridge's walls (posts to the eaves; m).
+pub const COVERED_WALL_M: f32 = 2.6;
+
+/// A suspension bridge's towers stand at these fractions of its length,
+/// 0.2 m outside the deck's edge, 0.6 m square.
+pub const SUSPENSION_TOWERS_AT: [f32; 2] = [0.08, 0.92];
+
+/// The height of a suspension bridge's towers above the deck (m).
+pub fn suspension_tower_m(len: f32) -> f32 {
+    (len / 6.0).clamp(6.0, 30.0)
+}
+
+/// The height of a truss of a deck `len` metres long (m).
+pub fn truss_height(len: f32) -> f32 {
+    (len / 8.0).clamp(2.5, 7.0)
+}
+
+/// The deck's bottom at `along` metres (m).
+pub fn deck_bottom(b: &Bridge, along: f32) -> f32 {
     b.at(along).0[1] - DECK_TOP_BELOW_M - b.deck_m
 }
 
@@ -835,9 +865,7 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
     for a in &b.arches {
         let span = (a.to_m - a.from_m).max(0.1);
         let steps = ((span / 1.0).ceil() as usize).clamp(8, 48);
-        let curve = |u: f32| {
-            a.spring_y + (a.crown_y - a.spring_y) * (1.0 - (2.0 * u - 1.0).powi(2)).max(0.0).sqrt()
-        };
+        let curve = |u: f32| a.underside_y(u);
         for j in 0..steps {
             let (u0, u1) = (j as f32 / steps as f32, (j + 1) as f32 / steps as f32);
             let (s0, s1) = (a.from_m + span * u0, a.from_m + span * u1);
@@ -883,52 +911,60 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
     // Structure above the deck.
     match b.structure {
         BridgeStructure::Truss => {
-            let h = (len / 8.0).clamp(2.5, 7.0);
-            let bays = (len / h).round().max(1.0) as usize;
-            for side in [-1.0f32, 1.0] {
-                let node = |k: usize, top: bool| {
-                    let (c, d) = b.at(len * k as f32 / bays as f32);
-                    let r = [-d[1], 0.0, d[0]];
-                    add(
-                        add(c, scale(r, side * (half - 0.15))),
-                        [0.0, if top { h } else { 0.0 }, 0.0],
-                    )
-                };
-                for k in 0..bays {
-                    m.beam(
-                        node(k, true),
-                        node(k + 1, true),
-                        0.3,
-                        0.3,
-                        BridgePart::Frame,
-                    );
-                    m.beam(
-                        node(k, false),
-                        node(k + 1, false),
-                        0.3,
-                        0.3,
-                        BridgePart::Frame,
-                    );
-                    m.beam(node(k, false), node(k, true), 0.25, 0.25, BridgePart::Frame);
-                    let (a, c) = if k % 2 == 0 {
-                        (node(k, false), node(k + 1, true))
-                    } else {
-                        (node(k, true), node(k + 1, false))
+            // The truss sides stand on the railings' line and follow their
+            // runs: cut back at junctions with them (decision 2026-12-20:
+            // no wall on a road surface, [`crate::bridge_clip`]).
+            let h = truss_height(len);
+            for (si, side) in [(0usize, -1.0f32), (1, 1.0)] {
+                for [from, to] in b.rail_runs(si) {
+                    let run = to - from;
+                    if run < 1e-3 {
+                        continue;
+                    }
+                    let bays = (run / h).round().max(1.0) as usize;
+                    let node = |k: usize, top: bool| {
+                        let p = b.side_point(
+                            from + run * k as f32 / bays as f32,
+                            side * (half - TRUSS_INSET_M),
+                        );
+                        add(p, [0.0, if top { h } else { 0.0 }, 0.0])
                     };
-                    m.beam(a, c, 0.2, 0.2, BridgePart::Frame);
+                    for k in 0..bays {
+                        m.beam(
+                            node(k, true),
+                            node(k + 1, true),
+                            0.3,
+                            0.3,
+                            BridgePart::Frame,
+                        );
+                        m.beam(
+                            node(k, false),
+                            node(k + 1, false),
+                            0.3,
+                            0.3,
+                            BridgePart::Frame,
+                        );
+                        m.beam(node(k, false), node(k, true), 0.25, 0.25, BridgePart::Frame);
+                        let (a, c) = if k % 2 == 0 {
+                            (node(k, false), node(k + 1, true))
+                        } else {
+                            (node(k, true), node(k + 1, false))
+                        };
+                        m.beam(a, c, 0.2, 0.2, BridgePart::Frame);
+                    }
+                    m.beam(
+                        node(bays, false),
+                        node(bays, true),
+                        0.25,
+                        0.25,
+                        BridgePart::Frame,
+                    );
                 }
-                m.beam(
-                    node(bays, false),
-                    node(bays, true),
-                    0.25,
-                    0.25,
-                    BridgePart::Frame,
-                );
             }
         }
         BridgeStructure::Suspension => {
-            let tower = (len / 6.0).clamp(6.0, 30.0);
-            let ends = [len * 0.08, len * 0.92];
+            let tower = suspension_tower_m(len);
+            let ends = SUSPENSION_TOWERS_AT.map(|f| len * f);
             for side in [-1.0f32, 1.0] {
                 let top_at = |s: f32| {
                     let (c, d) = b.at(s);
@@ -969,36 +1005,41 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
             }
         }
         BridgeStructure::Covered => {
-            let wall = 2.6f32;
-            let roof = 1.4f32;
-            let posts = (len / 3.0).ceil().max(1.0) as usize;
-            for side in [-1.0f32, 1.0] {
-                for k in 0..=posts {
-                    let (c, d) = b.at(len * k as f32 / posts as f32);
-                    let r = [-d[1], 0.0, d[0]];
-                    let foot = add(c, scale(r, side * (half - 0.15)));
-                    m.beam(
-                        foot,
-                        add(foot, [0.0, wall, 0.0]),
-                        0.2,
-                        0.2,
-                        BridgePart::Frame,
-                    );
+            let (wall, roof) = (COVERED_WALL_M, 1.4f32);
+            // Posts and board walls along the railings' runs (cut back at
+            // junctions with them, [`crate::bridge_clip`]).
+            for (si, side) in [(0usize, -1.0f32), (1, 1.0)] {
+                for [from, to] in b.rail_runs(si) {
+                    let run = to - from;
+                    if run < 1e-3 {
+                        continue;
+                    }
+                    let posts = (run / 3.0).ceil().max(1.0) as usize;
+                    for k in 0..=posts {
+                        let foot = b.side_point(
+                            from + run * k as f32 / posts as f32,
+                            side * (half - TRUSS_INSET_M),
+                        );
+                        m.beam(
+                            foot,
+                            add(foot, [0.0, wall, 0.0]),
+                            0.2,
+                            0.2,
+                            BridgePart::Frame,
+                        );
+                    }
                 }
                 // Board walls from the deck to 1.2 m (open above).
-                for i in 0..n - 1 {
-                    let at = |i: usize| {
-                        let (c, r) = frame(&b.points, i);
-                        add(c, scale(r, side * (half - 0.15)))
-                    };
-                    let (p, q) = (at(i), at(i + 1));
-                    m.beam(
-                        add(p, [0.0, 0.6, 0.0]),
-                        add(q, [0.0, 0.6, 0.0]),
-                        0.08,
-                        1.2,
-                        BridgePart::Railing,
-                    );
+                for line in b.rail_lines(si, TRUSS_INSET_M) {
+                    for w in line.windows(2) {
+                        m.beam(
+                            add(w[0], [0.0, 0.6, 0.0]),
+                            add(w[1], [0.0, 0.6, 0.0]),
+                            0.08,
+                            1.2,
+                            BridgePart::Railing,
+                        );
+                    }
                 }
             }
             // Gable roof.

@@ -1991,6 +1991,106 @@ pub fn barriers(
     }
 }
 
+/// A road dress's wall stands on a road from this height above its
+/// surface (m; lower: the lip of a road meeting another a little higher,
+/// a step, I19) …
+pub const WALL_MIN_UP_M: f32 = 0.15;
+/// … up to this height (m; higher: over the rider's head).
+pub const WALL_MAX_UP_M: f32 = 2.0;
+/// … at least this far inside the surface, all round (m).
+pub const WALL_INSIDE_M: f32 = 0.3;
+/// Another road's surface at most this far under a wall point (and above
+/// the surface the wall stands on) covers it: the wall is hidden between
+/// two road surfaces, the upper one is ridden (m).
+pub const WALL_COVER_M: f32 = 0.05;
+
+/// The decision of 2026-12-20 (no wall, railing or pillar on a rideable
+/// road surface; `world-builder walls-check`): the road dress's walls –
+/// lips, skirts and retaining walls (`Kind::Wall`) of the strips, the
+/// junction surfaces and the places – standing on another piece's drawn
+/// carriageway (a road, a junction surface it is no arm of, a place it is
+/// no member of): a wall point [`WALL_MIN_UP_M`] to [`WALL_MAX_UP_M`]
+/// above the surface, [`WALL_INSIDE_M`] inside it all round, and not
+/// covered by another road's surface (one lying from [`WALL_COVER_M`]
+/// under the wall point up to [`WALL_MAX_UP_M`] above the surface it
+/// stands on: then the wall is hidden under the upper road). Value: the
+/// wall's length on the road, m (0.25 m grid cells in plan).
+pub fn walls(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
+    let mut hits = Vec::new();
+    let mut ups: Vec<f32> = Vec::new();
+    let mut seen: std::collections::HashSet<(i32, i32)> = Default::default();
+    let dirs = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y];
+    for t in c.own.index.of_kind(Kind::Wall) {
+        tri_samples(&t.v, |p, y| {
+            let q = Vec3::new(p.x, y, p.y);
+            if !(c.keep)(q) {
+                return;
+            }
+            let g = ((p.x / STEP_M).round() as i32, (p.y / STEP_M).round() as i32);
+            if seen.contains(&g) {
+                return;
+            }
+            // The surface the wall point stands on.
+            let mut floor: Option<(Who, f32)> = None;
+            c.near.each_at(p, |r, h| {
+                let up = y - h;
+                if floor.is_none()
+                    && r.kind == Kind::Surface as u8
+                    && (WALL_MIN_UP_M..=WALL_MAX_UP_M).contains(&up)
+                    && c.foreign(t.who, r.who, p, 8.0)
+                {
+                    let mut inside = true;
+                    for d in dirs {
+                        let mut on = false;
+                        c.near.each_at(p + d * WALL_INSIDE_M, |r2, h2| {
+                            on |= r2.kind == Kind::Surface as u8 && (h2 - h).abs() < 0.5;
+                        });
+                        inside &= on;
+                    }
+                    if inside {
+                        floor = Some((r.who, h));
+                    }
+                }
+            });
+            let Some((other, h)) = floor else { return };
+            // Covered by another road's surface: hidden.
+            let mut covered = false;
+            c.near.each_at(p, |r, h2| {
+                covered |= r.kind == Kind::Surface as u8
+                    && r.who != t.who
+                    && h2 >= y - WALL_COVER_M
+                    && h2 <= h + WALL_MAX_UP_M;
+            });
+            if covered {
+                return;
+            }
+            seen.insert(g);
+            ups.push(y - h);
+            hits.push(Hit {
+                at: q,
+                who: t.who,
+                other: Some(other),
+            });
+        });
+    }
+    for (h, n) in group(&hits) {
+        out.push(c.finding(
+            "wall.on_road",
+            h,
+            n,
+            n as f32 * STEP_M,
+            format!(
+                "wall of {:?} on {:?}, {:.2} m above it",
+                h.who,
+                h.other.unwrap_or(Who::Joint),
+                hits.iter()
+                    .position(|x| x.at == h.at)
+                    .map_or(0.0, |i| ups[i])
+            ),
+        ));
+    }
+}
+
 /// The road rules measured on a package ([`measure_package`]).
 #[derive(Debug, Default)]
 pub struct RuleReport {
@@ -2052,15 +2152,56 @@ pub fn measure_package(
     tiles: Option<&BTreeSet<TileKey>>,
     across: &[&WorldPackage],
 ) -> RuleReport {
-    use std::collections::BTreeMap;
-
-    let size = f64::from(pkg.tile_size_m);
-    let pj = PackageJunctions::new(pkg);
     let style = crate::road_style::style_for(pkg.time_zone.as_deref());
     let ground = |x: f32, z: f32| {
         pkg.surface_height(f64::from(x), f64::from(z))
             .map(|h| h as f32)
     };
+    let size = f64::from(pkg.tile_size_m);
+    let mut out = measure_with(pkg, tiles, &|c: &Ctx<'_>, f: &mut Vec<RuleFinding>| {
+        let k = &c.key;
+        let o = k.origin(size);
+        overlaps(c, f);
+        end_steps(c, f);
+        kerbs(c, f);
+        kerb_ends(c, f);
+        outlines(c, f);
+        markings(c, style, f);
+        place_crossings_cut(c, style, f);
+        twin_zebras(c, f);
+        slivers(c, Vec2::new(o[0] as f32, o[1] as f32), size as f32, f);
+        if let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(k)) {
+            barriers(c, &t.lines, &ground, f);
+        }
+    });
+    for b in across {
+        out.findings.extend(zone_border(pkg, b, tiles));
+    }
+    out
+}
+
+/// The road dress's walls on a road surface ([`walls`], `wall.on_road`;
+/// decision 2026-12-20, `world-builder walls-check`) measured on `pkg` as
+/// both apps draw it (all tiles, or `tiles`).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn measure_walls(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> RuleReport {
+    measure_with(pkg, tiles, &|c: &Ctx<'_>, f: &mut Vec<RuleFinding>| {
+        walls(c, f)
+    })
+}
+
+/// Meshes `pkg`'s tiles (all, or `tiles`) as both apps draw them, row by
+/// row on all cores, and runs `detect` on each tile with its neighbours.
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_with(
+    pkg: &WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+    detect: &(dyn Fn(&Ctx<'_>, &mut Vec<RuleFinding>) + Sync),
+) -> RuleReport {
+    use std::collections::BTreeMap;
+
+    let size = f64::from(pkg.tile_size_m);
+    let pj = PackageJunctions::new(pkg);
     let mut rows: BTreeMap<i32, Vec<TileKey>> = BTreeMap::new();
     for k in pkg.tiles.keys() {
         if tiles.is_none_or(|t| t.contains(k)) {
@@ -2104,18 +2245,7 @@ pub fn measure_package(
                 key: *k,
             };
             let mut f = Vec::new();
-            overlaps(&c, &mut f);
-            end_steps(&c, &mut f);
-            kerbs(&c, &mut f);
-            kerb_ends(&c, &mut f);
-            outlines(&c, &mut f);
-            markings(&c, style, &mut f);
-            place_crossings_cut(&c, style, &mut f);
-            twin_zebras(&c, &mut f);
-            slivers(&c, Vec2::new(o[0] as f32, o[1] as f32), size as f32, &mut f);
-            if let Some(t) = pkg.obstacles.as_ref().and_then(|o| o.tiles.get(k)) {
-                barriers(&c, &t.lines, &ground, &mut f);
-            }
+            detect(&c, &mut f);
             let km = own
                 .strips
                 .iter()
@@ -2135,9 +2265,6 @@ pub fn measure_package(
             out.findings.extend(f);
         }
         out.tiles += keys.len();
-    }
-    for b in across {
-        out.findings.extend(zone_border(pkg, b, tiles));
     }
     out
 }
@@ -2539,6 +2666,90 @@ mod tests {
             "{pairs:?}"
         );
         assert!((f[0].value - 4.03).abs() < 0.05, "{}", f[0].value);
+    }
+
+    /// A flat square surface `who` from (0, 0) to (`size`, `size`) at `y`.
+    fn surface(t: &mut Tagged, who: Who, size: f32, y: f32) {
+        let v = |x: f32, z: f32| Vec3::new(x, y, z);
+        // Up-facing (counter-clockwise seen from above: +y).
+        for tri in [
+            [v(0.0, 0.0), v(0.0, size), v(size, size)],
+            [v(0.0, 0.0), v(size, size), v(size, 0.0)],
+        ] {
+            t.push(Tri {
+                v: tri,
+                who,
+                kind: Kind::Surface as u8,
+            });
+        }
+    }
+
+    /// The walls of `t` on a road (`wall.on_road`).
+    fn walls_of(t: &Tagged) -> Vec<RuleFinding> {
+        let mut index = Tagged::default();
+        for tri in &t.tris {
+            index.push(*tri);
+        }
+        let roads = TileRoads {
+            index,
+            ..Default::default()
+        };
+        let joints = Joints::new(std::iter::empty());
+        let c = Ctx {
+            own: &roads,
+            near: Near(vec![&roads.index]),
+            joints: &joints,
+            keep: &|_| true,
+            key: TileKey { x: 0, z: 0 },
+        };
+        let mut f = Vec::new();
+        walls(&c, &mut f);
+        f
+    }
+
+    /// Decision 2026-12-20 (no wall on a road surface, `walls-check`): a
+    /// road's retaining wall standing 0.2 – 1.2 m high across another
+    /// road's carriageway is a wall on the road; the same wall under a
+    /// third road's surface (hidden between the two, the upper one ridden)
+    /// is not; nor one lower than 0.15 m (a step) or on its own road's
+    /// surface.
+    #[test]
+    fn a_wall_on_a_road_counts_unless_another_road_covers_it() {
+        let wall = |t: &mut Tagged, who: Who, lo: f32, hi: f32| {
+            let (a, b) = (Vec3::new(5.0, lo, 2.0), Vec3::new(5.0, lo, 8.0));
+            let (c, d) = (Vec3::new(5.0, hi, 8.0), Vec3::new(5.0, hi, 2.0));
+            for tri in [[a, b, c], [a, c, d]] {
+                t.push(Tri {
+                    v: tri,
+                    who,
+                    kind: Kind::Wall as u8,
+                });
+            }
+        };
+        let mut t = Tagged::default();
+        surface(&mut t, Who::Edge(1), 10.0, 0.0);
+        wall(&mut t, Who::Edge(0), 0.2, 1.2);
+        let f = walls_of(&t);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].key, "wall.on_road");
+        assert_eq!((f[0].who, f[0].other), (Who::Edge(0), Some(Who::Edge(1))));
+        assert!((f[0].value - 6.0).abs() < 0.6, "{}", f[0].value);
+        // Covered by a third road's surface at the wall's top.
+        let mut covered = Tagged::default();
+        surface(&mut covered, Who::Edge(1), 10.0, 0.0);
+        wall(&mut covered, Who::Edge(0), 0.2, 1.2);
+        surface(&mut covered, Who::Edge(2), 10.0, 1.2);
+        assert!(walls_of(&covered).is_empty());
+        // A step, not a wall: 0.1 m high.
+        let mut step = Tagged::default();
+        surface(&mut step, Who::Edge(1), 10.0, 0.0);
+        wall(&mut step, Who::Edge(0), 0.0, 0.1);
+        assert!(walls_of(&step).is_empty());
+        // Its own road's surface.
+        let mut own = Tagged::default();
+        surface(&mut own, Who::Edge(0), 10.0, 0.0);
+        wall(&mut own, Who::Edge(0), 0.2, 1.2);
+        assert!(walls_of(&own).is_empty());
     }
 
     #[test]

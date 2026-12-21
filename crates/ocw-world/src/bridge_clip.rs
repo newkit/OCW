@@ -30,13 +30,29 @@
 //! - an **abutment** or a **pier** keeps [`RAIL_CLEAR_M`] from every
 //!   carriageway lying from [`BELOW_M`] under its foot to its top (a road
 //!   under the deck): it is left out where it would not (the deck spans
-//!   on). Its own road is above it.
+//!   on). Its own road is above it;
+//! - a **truss's sides** and a **covered bridge's posts and board walls**
+//!   stand on the railing's line and follow its runs: the railing's test
+//!   takes the envelope of both ([`side_shape`]);
+//! - an **arch** (its body from the underside up to the deck) keeps
+//!   [`RAIL_CLEAR_M`] from every carriageway from [`BELOW_M`] under its
+//!   underside up to the deck: the two arches springing from a pier left
+//!   out are joined into one, and an arch still standing on a road is left
+//!   out (the deck spans on);
+//! - a **suspension tower** keeps [`RAIL_CLEAR_M`] from every carriageway
+//!   beside the deck: a suspension bridge with a tower on a road is drawn
+//!   as a beam bridge (the towers are not stored apart).
+//!
+//! Since the build check (`world-builder walls-check`, decision
+//! 2026-12-20) the road surface of the structures also has the stored
+//! places (squares drawn as one surface, [`RoadSpace::for_structures`]).
 
 use std::collections::HashMap;
 
 use crate::bridges::{
-    Bridge, DECK_TOP_BELOW_M, FOUNDATION_M, KERB_M, PARAPET_H_M, PARAPET_T_M, RAIL_H_M, RailRuns,
-    Railing,
+    Arch, Bridge, BridgeStructure, COVERED_WALL_M, DECK_TOP_BELOW_M, FOUNDATION_M, KERB_M,
+    PARAPET_H_M, PARAPET_T_M, RAIL_H_M, RailRuns, Railing, SUSPENSION_TOWERS_AT, TRUSS_INSET_M,
+    deck_bottom, suspension_tower_m, truss_height,
 };
 use crate::graph::RoadGraph;
 use crate::package::{TileKey, WorldPackage};
@@ -69,6 +85,27 @@ pub enum StructurePart {
     Abutment(usize),
     /// The pier of this index.
     Pier(usize),
+    /// The arch of this index (its spandrels and underside, from the
+    /// underside up to the deck).
+    Arch(usize),
+    /// A suspension bridge's tower: side * 2 + end.
+    Tower(usize),
+}
+
+impl StructurePart {
+    /// What it is, for reports (a railing of a truss or a covered bridge
+    /// is its side's structure too: one envelope, [`side_shape`]).
+    pub fn label(self, structure: BridgeStructure) -> &'static str {
+        match (self, structure) {
+            (Self::Railing(_), BridgeStructure::Truss) => "truss side",
+            (Self::Railing(_), BridgeStructure::Covered) => "covered-bridge wall",
+            (Self::Railing(_), _) => "railing",
+            (Self::Abutment(_), _) => "abutment",
+            (Self::Pier(_), _) => "pier",
+            (Self::Arch(_), _) => "arch",
+            (Self::Tower(_), _) => "tower",
+        }
+    }
 }
 
 /// A structure of a bridge on a road surface.
@@ -92,13 +129,25 @@ pub struct ClipStats {
     pub railing_cut_m: f64,
     pub abutments_dropped: usize,
     pub piers_dropped: usize,
+    /// Arches joined over a pier left out, and arches left out (standing
+    /// on a road: the deck spans on).
+    pub arches_merged: usize,
+    pub arches_dropped: usize,
+    /// Suspension bridges with a tower on a road, drawn as beam bridges.
+    pub suspensions_as_beams: usize,
 }
 
 impl ClipStats {
     pub fn summary(&self) -> String {
         format!(
-            "{} bridge(s) with railings cut back at junctions ({:.1} m of railing), {} abutment(s) and {} pier(s) on a road left out",
-            self.bridges_cut, self.railing_cut_m, self.abutments_dropped, self.piers_dropped
+            "{} bridge(s) with railings cut back at junctions ({:.1} m of railing), {} abutment(s) and {} pier(s) on a road left out, {} arch(es) joined over a pier left out, {} on a road left out, {} suspension bridge(s) with a tower on a road drawn as beam bridges",
+            self.bridges_cut,
+            self.railing_cut_m,
+            self.abutments_dropped,
+            self.piers_dropped,
+            self.arches_merged,
+            self.arches_dropped,
+            self.suspensions_as_beams
         )
     }
 }
@@ -129,7 +178,7 @@ impl<'a> Spaces<'a> {
         let pkg = self.pkg;
         self.map
             .entry(key)
-            .or_insert_with(|| RoadSpace::for_tile(pkg, key))
+            .or_insert_with(|| RoadSpace::for_structures(pkg, key))
             .carriageway_hit(p, r, lo, hi, skip)
     }
 }
@@ -229,17 +278,39 @@ fn end_vertices(g: &RoadGraph, ei: usize, b: &Bridge) -> [(usize, Option<u32>); 
     ]
 }
 
-/// A railing's footprint radius and height above the deck.
-fn rail_shape(r: Railing) -> (f32, f64, f64) {
-    match r {
-        // Inset of the centre line, half thickness, height.
-        Railing::Parapet => (
-            PARAPET_T_M / 2.0,
-            f64::from(PARAPET_T_M) / 2.0,
-            f64::from(PARAPET_H_M),
+/// What stands on a deck's side, as drawn: the railing (parapet, or rail
+/// and posts) and the structure on its line – a truss's side, a covered
+/// bridge's posts and board walls – one envelope: the inset of its centre
+/// line from the deck's edge, its half thickness and its height above the
+/// deck (m). Railing and structure follow the same runs
+/// ([`Bridge::rails`], [`crate::bridges::bridge_mesh`]).
+fn side_shape(b: &Bridge) -> (f32, f64, f64) {
+    // (outer face, inner face) from the deck's edge, and the top.
+    let (mut outer, mut inner, mut top) = match b.railing {
+        Railing::Parapet => (0.0f32, PARAPET_T_M, PARAPET_H_M),
+        Railing::Rail => (0.05, 0.15, RAIL_H_M),
+    };
+    let mut with = |o: f32, i: f32, t: f32| {
+        outer = outer.min(o);
+        inner = inner.max(i);
+        top = top.max(t);
+    };
+    match b.structure {
+        // Chords 0.3 m wide on the line TRUSS_INSET_M inside the edge.
+        BridgeStructure::Truss => with(
+            TRUSS_INSET_M - 0.15,
+            TRUSS_INSET_M + 0.15,
+            truss_height(b.length_m()),
         ),
-        Railing::Rail => (0.1, 0.05, f64::from(RAIL_H_M)),
+        // Posts 0.2 m square to the eaves.
+        BridgeStructure::Covered => with(TRUSS_INSET_M - 0.1, TRUSS_INSET_M + 0.1, COVERED_WALL_M),
+        _ => {}
     }
+    (
+        (outer + inner) / 2.0,
+        f64::from(inner - outer) / 2.0,
+        f64::from(top),
+    )
 }
 
 /// The surface the railing of `side` meets `along` metres along the deck.
@@ -251,7 +322,7 @@ fn rail_hit(
     clear: f64,
     skip: &dyn Fn(u32) -> bool,
 ) -> Option<([f64; 3], SurfaceHit)> {
-    let (inset, half_t, top) = rail_shape(b.railing);
+    let (inset, half_t, top) = side_shape(b);
     let sign = if side == 0 { -1.0 } else { 1.0 };
     let p = b.side_point(along, sign * (b.width_m / 2.0 + KERB_M - inset));
     let foot = f64::from(p[1] - DECK_TOP_BELOW_M);
@@ -346,6 +417,101 @@ fn block_hit(
     None
 }
 
+/// The surface arch `a` of `b` stands on: its body – across the deck's
+/// width, from the underside up to the deck's bottom – sampled every
+/// 0.5 m, against the carriageways from [`BELOW_M`] under the underside
+/// up to the deck's bottom (a road through the arch's opening passes
+/// under it).
+fn arch_hit(
+    spaces: &mut Spaces<'_>,
+    b: &Bridge,
+    a: &Arch,
+    clear: f64,
+    skip: &dyn Fn(u32) -> bool,
+) -> Option<([f64; 3], SurfaceHit)> {
+    let span = (a.to_m - a.from_m).max(0.1);
+    let half = b.width_m / 2.0 + KERB_M;
+    let n = (span / 0.5).ceil().max(1.0) as usize;
+    let across = (2.0 * half / 0.5).ceil().max(1.0) as usize;
+    for j in 0..=n {
+        let u = j as f32 / n as f32;
+        let s = a.from_m + span * u;
+        let (y, top) = (a.underside_y(u), deck_bottom(b, s));
+        if top - y < 0.01 {
+            continue;
+        }
+        let (c, d) = b.at(s);
+        for k in 0..=across {
+            let w = -half + 2.0 * half * k as f32 / across as f32;
+            let p = [f64::from(c[0] - d[1] * w), f64::from(c[2] + d[0] * w)];
+            if let Some(h) = spaces.hit(p, clear, f64::from(y) - BELOW_M, f64::from(top), skip) {
+                return Some(([p[0], f64::from(y), p[1]], h));
+            }
+        }
+    }
+    None
+}
+
+/// The footprint and heights of a suspension bridge's tower `i` (side * 2
+/// + end), as drawn (`None`: not a suspension bridge).
+fn tower_block(b: &Bridge, i: usize) -> Option<([[f32; 2]; 4], f32, f32)> {
+    if b.structure != BridgeStructure::Suspension || i > 3 {
+        return None;
+    }
+    let len = b.length_m();
+    let side = if i / 2 == 0 { -1.0 } else { 1.0 };
+    let s = len * SUSPENSION_TOWERS_AT[i % 2];
+    let half = b.width_m / 2.0 + KERB_M;
+    let (c, d) = b.at(s);
+    let r = [-d[1], d[0]];
+    let m = [
+        c[0] + r[0] * side * (half + 0.2),
+        c[2] + r[1] * side * (half + 0.2),
+    ];
+    let h = 0.3f32;
+    let p = |a: f32, w: f32| [m[0] + d[0] * a + r[0] * w, m[1] + d[1] * a + r[1] * w];
+    Some((
+        [p(-h, -h), p(h, -h), p(h, h), p(-h, h)],
+        c[1] - b.deck_m,
+        c[1] + suspension_tower_m(len),
+    ))
+}
+
+/// The arches of `b` once the piers `dropped` are left out: the two
+/// arches springing from a dropped pier joined into one (from the first's
+/// start to the second's end, the lower springing, the higher crown), then
+/// every arch still standing on a road left out. (arches, joined, left out).
+fn arches_after(
+    spaces: &mut Spaces<'_>,
+    b: &Bridge,
+    dropped: &[usize],
+    skip: &dyn Fn(u32) -> bool,
+) -> (Vec<Arch>, usize, usize) {
+    let mut arches = b.arches.clone();
+    arches.sort_by(|x, y| x.from_m.total_cmp(&y.from_m));
+    let mut merged = 0;
+    for &p in dropped {
+        let Some(at) = b.piers.get(p).map(|q| q.along_m) else {
+            continue;
+        };
+        let Some(i) = arches.iter().position(|a| (a.to_m - at).abs() < 0.5) else {
+            continue;
+        };
+        if i + 1 < arches.len() && (arches[i + 1].from_m - at).abs() < 0.5 {
+            let r = arches.remove(i + 1);
+            let l = &mut arches[i];
+            l.to_m = r.to_m;
+            l.spring_y = l.spring_y.min(r.spring_y);
+            l.crown_y = l.crown_y.max(r.crown_y);
+            merged += 1;
+        }
+    }
+    let before = arches.len();
+    arches.retain(|a| arch_hit(spaces, b, a, RAIL_CLEAR_M, skip).is_none());
+    let dropped_n = before - arches.len();
+    (arches, merged, dropped_n)
+}
+
 /// The along positions a railing is tested at: every [`STEP_M`] and the
 /// end.
 fn samples(len: f32) -> Vec<f32> {
@@ -375,6 +541,8 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
         Option<[Vec<[f32; 2]>; 2]>,
         [bool; 2],
         Vec<usize>,
+        Option<(Vec<Arch>, usize, usize)>,
+        bool,
     );
     let mut changes: Vec<Change> = Vec::new();
     {
@@ -435,14 +603,41 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
                         })
                     })
                     .collect();
-                if cut || drop_abut.iter().any(|d| *d) || !drop_piers.is_empty() {
-                    changes.push((*key, i, cut.then_some(rails), drop_abut, drop_piers));
+                let arches = if b.arches.is_empty() {
+                    None
+                } else {
+                    let a = arches_after(&mut spaces, b, &drop_piers, &own_skip);
+                    (a.1 > 0 || a.2 > 0).then_some(a)
+                };
+                // A suspension tower on a road: the bridge is drawn as a
+                // beam bridge (its towers are not stored, so they cannot be
+                // left out alone).
+                let beam = (0..4).any(|t| {
+                    tower_block(b, t).is_some_and(|bl| {
+                        block_hit(&mut spaces, bl, RAIL_CLEAR_M, &own_skip).is_some()
+                    })
+                });
+                if cut
+                    || drop_abut.iter().any(|d| *d)
+                    || !drop_piers.is_empty()
+                    || arches.is_some()
+                    || beam
+                {
+                    changes.push((
+                        *key,
+                        i,
+                        cut.then_some(rails),
+                        drop_abut,
+                        drop_piers,
+                        arches,
+                        beam,
+                    ));
                 }
             }
         }
     }
     let bridges = pkg.bridges.as_mut().expect("checked");
-    for (key, i, rails, drop_abut, drop_piers) in changes {
+    for (key, i, rails, drop_abut, drop_piers, arches, beam) in changes {
         let Some(b) = bridges.get_mut(&key).and_then(|l| l.get_mut(i)) else {
             continue;
         };
@@ -460,6 +655,15 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
             }
         }
         st.piers_dropped += drop_piers.len();
+        if beam {
+            b.structure = BridgeStructure::Beam;
+            st.suspensions_as_beams += 1;
+        }
+        if let Some((a, merged, dropped)) = arches {
+            b.arches = a;
+            st.arches_merged += merged;
+            st.arches_dropped += dropped;
+        }
         let mut p = 0;
         b.piers.retain(|_| {
             p += 1;
@@ -523,6 +727,18 @@ pub fn structure_conflicts(pkg: &WorldPackage) -> Vec<StructureConflict> {
                     pier_block(b, p).and_then(|bl| block_hit(&mut spaces, bl, clear, &own_skip))
                 {
                     push(StructurePart::Pier(p), h);
+                }
+            }
+            for (k, a) in b.arches.iter().enumerate() {
+                if let Some(h) = arch_hit(&mut spaces, b, a, clear, &own_skip) {
+                    push(StructurePart::Arch(k), h);
+                }
+            }
+            for t in 0..4 {
+                if let Some(h) =
+                    tower_block(b, t).and_then(|bl| block_hit(&mut spaces, bl, clear, &own_skip))
+                {
+                    push(StructurePart::Tower(t), h);
                 }
             }
         }

@@ -59,6 +59,7 @@ for p in "${pkgs[@]}"; do
   # No plant on a road (the world-building rule of 2026-11-28): fails the
   # build with the first cases.
   "$WB" plants-check --world "$OUT/$p.ocwpkg" --list 10
+  "$WB" walls-check --world "$OUT/$p.ocwpkg" --list 10
   end=$(date +%s.%N)
   echo "build $(echo "$end - $start" | bc) s"
   ls -l "$D/$p.ocwpkg" "$OUT/$p.ocwpkg" | awk '{print $5, $9}'

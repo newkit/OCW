@@ -146,6 +146,11 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     // No plant on a road (I1, spec 4.6.1; decision 2026-12-11: `package`
     // fails on one, OSM-mapped trees excepted), after the final plants.
     stage("plants (I1)", || plants(pkg, &mut r));
+    // No wall, railing or pillar on a road (I25, decision 2026-12-20):
+    // the bridges' structures and the road dress's walls as drawn.
+    stage("walls on roads (I25)", || {
+        crate::walls_cmd::check(pkg, &mut r)
+    });
     let (c, records, level) = stage("findings, quality level", || {
         (
             findings::check_report("package", pkg, &r, mode()),

@@ -299,6 +299,83 @@ struct Patch {
     vertex: u32,
 }
 
+/// A stored place's surface (a square, a roundabout drawn as one surface;
+/// section `JNCT`, spec 4.8.10 W2c (2b-3)), for the structures' test
+/// ([`RoadSpace::carriageway_hit`]) only.
+#[derive(Debug, Clone)]
+struct PlaceSurf {
+    /// Its index in the section's places.
+    index: u32,
+    outer: Vec<Vec<[f64; 2]>>,
+    holes: Vec<Vec<[f64; 2]>>,
+    /// Every mesh point with its solved height (`NAN`: not solved).
+    points: Vec<([f64; 2], f64)>,
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl PlaceSurf {
+    fn of(index: u32, p: &crate::junction::place::StoredPlace) -> Option<Self> {
+        let ring = |r: &crate::junction::place::PlaceRing| -> Vec<[f64; 2]> {
+            r.pts.iter().map(|q| p.at(*q)).collect()
+        };
+        let outer: Vec<Vec<[f64; 2]>> = p.outer.iter().map(ring).filter(|r| r.len() >= 3).collect();
+        if outer.is_empty() {
+            return None;
+        }
+        let holes = p.holes.iter().map(ring).filter(|r| r.len() >= 3).collect();
+        let pts = p.points();
+        let points = pts
+            .iter()
+            .enumerate()
+            .map(|(i, q)| (*q, p.heights.get(i).map_or(f64::NAN, |h| f64::from(*h))))
+            .collect();
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for q in outer.iter().flatten() {
+            lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+            hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+        }
+        Some(Self {
+            index,
+            outer,
+            holes,
+            points,
+            lo,
+            hi,
+        })
+    }
+
+    /// The height of the surface near `p`: its nearest mesh point's.
+    fn height(&self, p: [f64; 2]) -> f64 {
+        let mut best = (f64::MAX, f64::NAN);
+        for (q, y) in &self.points {
+            let d = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+            if d < best.0 {
+                best = (d, *y);
+            }
+        }
+        best.1
+    }
+
+    /// The signed distance of `p` from the surface's edge (negative:
+    /// inside, out of the holes) and the nearest outline point.
+    fn edge(&self, p: [f64; 2]) -> (f64, [f64; 2]) {
+        let (mut d, mut at) = (f64::MAX, p);
+        for r in self.outer.iter().chain(&self.holes) {
+            let n = r.len();
+            for k in 0..n {
+                let (dk, _, ck) = seg_dist(p, r[k], r[(k + 1) % n]);
+                if dk < d {
+                    (d, at) = (dk, ck);
+                }
+            }
+        }
+        let on = self.outer.iter().filter(|r| inside(r, p)).count() % 2 == 1
+            && !self.holes.iter().any(|r| inside(r, p));
+        (if on { -d } else { d }, at)
+    }
+}
+
 /// The graph's edges and junction surfaces by tile (made once per graph
 /// and junction section, shared by every space of the package): only
 /// their numbers – a tile's space takes the segments and surfaces from the
@@ -619,6 +696,9 @@ pub struct RoadSpace {
     segs: Vec<Seg>,
     /// The junction surfaces within reach of the tile.
     patches: Vec<Patch>,
+    /// The stored places within reach of the tile (structures only; the
+    /// plants' test leaves them to the strips and junction surfaces).
+    places: Vec<PlaceSurf>,
 }
 
 impl RoadSpace {
@@ -636,6 +716,7 @@ impl RoadSpace {
             cells: vec![Vec::new(); n * n],
             segs: Vec::new(),
             patches: Vec::new(),
+            places: Vec::new(),
         };
         if let Some(tile) = pkg.tiles.get(&key) {
             for strip in &tile.roads {
@@ -698,6 +779,41 @@ impl RoadSpace {
         for i in 0..s.segs.len() {
             let sg = s.segs[i];
             s.enter_seg(sg.a, sg.b, sg.half + MAX_REACH_M, i as u32);
+        }
+        s
+    }
+
+    /// The space for the structures of tile `key` (a bridge's railings,
+    /// abutments, piers, arches; [`crate::bridge_clip`]): [`Self::for_tile`]
+    /// and the stored places within reach (a square drawn as one surface).
+    pub fn for_structures(pkg: &WorldPackage, key: TileKey) -> Self {
+        let mut s = Self::for_tile(pkg, key);
+        let Some(index) = pkg
+            .graph
+            .as_deref()
+            .and_then(|g| junction_index(g, pkg.junctions.as_deref()))
+        else {
+            return s;
+        };
+        let size = f64::from(pkg.tile_size_m);
+        let o = key.origin(size);
+        let reach = 20.0 + MAX_REACH_M;
+        let (lo, hi) = (
+            [o[0] - reach, o[1] - reach],
+            [o[0] + size + reach, o[1] + size + reach],
+        );
+        for (i, p) in index.places.iter().enumerate() {
+            // The outline's box first (no allocation).
+            let (mut plo, mut phi) = ([f64::MAX; 2], [f64::MIN; 2]);
+            for q in p.outer.iter().flat_map(|r| r.pts.iter()) {
+                let q = p.at(*q);
+                plo = [plo[0].min(q[0]), plo[1].min(q[1])];
+                phi = [phi[0].max(q[0]), phi[1].max(q[1])];
+            }
+            if phi[0] < lo[0] || plo[0] > hi[0] || phi[1] < lo[1] || plo[1] > hi[1] {
+                continue;
+            }
+            s.places.extend(PlaceSurf::of(i as u32, p));
         }
         s
     }
@@ -850,8 +966,10 @@ pub struct SurfaceHit {
     /// The graph edge whose carriageway it is (`None`: a junction
     /// surface) …
     pub edge: Option<u32>,
-    /// … or the vertex of the junction surface.
+    /// … or the vertex of the junction surface …
     pub vertex: Option<u32>,
+    /// … or the stored place (its index in the section `JNCT`'s places).
+    pub place: Option<u32>,
     /// The nearest point of the edge's centre line or the surface's
     /// outline (x, z).
     pub at: [f64; 2],
@@ -863,7 +981,8 @@ pub struct SurfaceHit {
 
 impl RoadSpace {
     /// The nearest carriageway (a graph edge's width, without the kerb's
-    /// lip [`EDGE_M`]) or junction surface whose edge lies less than `r`
+    /// lip [`EDGE_M`]), junction surface or stored place (a square drawn
+    /// as one surface) whose edge lies less than `r`
     /// from (x, z) `p` at a height from `lo` to `hi` (unknown heights
     /// count), leaving out the edges `skip` names. A tile's own strips are
     /// left out: they are the graph's edges drawn, and the graph is whole
@@ -890,6 +1009,7 @@ impl RoadSpace {
                 best = Some(SurfaceHit {
                     edge: Some(s.edge),
                     vertex: None,
+                    place: None,
                     at: c,
                     edge_m: edge,
                     y,
@@ -918,9 +1038,34 @@ impl RoadSpace {
                 best = Some(SurfaceHit {
                     edge: None,
                     vertex: Some(pa.vertex),
+                    place: None,
                     at,
                     edge_m: edge,
                     y: pa.y,
+                });
+            }
+        }
+        for pl in &self.places {
+            if p[0] < pl.lo[0] - r
+                || p[0] > pl.hi[0] + r
+                || p[1] < pl.lo[1] - r
+                || p[1] > pl.hi[1] + r
+            {
+                continue;
+            }
+            let (edge, at) = pl.edge(p);
+            if edge >= r || best.is_some_and(|b| edge >= b.edge_m) {
+                continue;
+            }
+            let y = pl.height(p);
+            if height_ok(y) {
+                best = Some(SurfaceHit {
+                    edge: None,
+                    vertex: None,
+                    place: Some(pl.index),
+                    at,
+                    edge_m: edge,
+                    y,
                 });
             }
         }

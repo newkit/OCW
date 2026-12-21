@@ -227,6 +227,8 @@ case $ACTION in
         vegetation) step "$D" vegetation "$CAP_PIECE" "$WB" vegetation --world "$pkg" "${PBF[@]}" \
           "${crops[@]}" || true ;;
         plants-check) step "$D" plants-check "$CAP_PIECE" "$WB" plants-check --world "$pkg" --list 10 || true ;;
+        # No wall, railing or pillar on a road (decision 2026-12-20).
+        walls-check) step "$D" walls-check "$CAP_PIECE" "$WB" walls-check --world "$pkg" --list 10 || true ;;
         buildings-check) step "$D" buildings-check "$CAP_PIECE" "$WB" buildings-check --world "$pkg" || true ;;
         check) step "$D" check "$CAP_PIECE" "$WB" check --world "$pkg" "${peak[@]}" || true ;;
         verify) step "$D" verify "$CAP_PIECE" "$WB" verify "$pkg" --allow-unsigned || true ;;

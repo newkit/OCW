@@ -63,10 +63,11 @@ set +e
 checks=0
 : >"$O/checks.txt"
 for p in whole south north; do
-  for c in verify plants-check buildings-check; do
+  for c in verify plants-check walls-check buildings-check; do
     case $c in
       verify) "$T/release/world-builder" verify --allow-unsigned "$O/$p.ocwpkg" >"$O/$p.$c.log" 2>&1 ;;
       plants-check) "$T/release/world-builder" plants-check --world "$O/$p.ocwpkg" --list 10 >"$O/$p.$c.log" 2>&1 ;;
+      walls-check) "$T/release/world-builder" walls-check --world "$O/$p.ocwpkg" --list 10 >"$O/$p.$c.log" 2>&1 ;;
       buildings-check) "$T/release/world-builder" buildings-check --world "$O/$p.ocwpkg" >"$O/$p.$c.log" 2>&1 ;;
     esac
     rc=$?

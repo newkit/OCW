@@ -185,6 +185,18 @@ pub fn classify(key: &str) -> Option<Class> {
     let k = key;
     Some(match k {
         "plants.on_road" => safety("I1", "plant_on_road", "m", "vegetation (road_clear)", Fail),
+        // No wall, railing or pillar on a road surface (decision
+        // 2026-12-20, `world-builder walls-check`).
+        "walls.on_road" => safety("I25", "wall_on_road", "m", "bridges (bridge_clip)", Fail),
+        // The road dress's walls on another road: roads lying on each
+        // other at different heights (I18), pending until 4.8.6 Q1.
+        "walls.on_road.dress" => safety(
+            "I25",
+            "dress_wall_on_road",
+            "m",
+            "road dress (ocw-render road_rules::walls)",
+            Pending("4.8.6 Q1"),
+        ),
         _ if k.starts_with("occupancy.on_road.") || k.starts_with("lamp.foot.in_") => safety(
             "I2",
             "object_on_road",
@@ -761,8 +773,10 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 50] = [
+const KEYS: [&str; 52] = [
     "plants.on_road",
+    "walls.on_road",
+    "walls.on_road.dress",
     "occupancy.on_road.lamp",
     "occupancy.building_on_road",
     "junction.no_surface.x",

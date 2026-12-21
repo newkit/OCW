@@ -1118,6 +1118,14 @@ mod tests {
         assert!(bridges.iter().all(|b| b.source == BridgeSource::Tagged));
         let drawn = assert_off_carriageways(&pkg, &ring_neighbours);
         assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+        // Without the cut (a package built before it: no runs) the build
+        // check finds the outer railings on the arms (walls-check).
+        let mut raw = pkg.clone();
+        for b in raw.bridges.as_mut().unwrap().values_mut().flatten() {
+            b.rails = None;
+        }
+        let found = ocw_world::bridge_clip::structure_conflicts(&raw);
+        assert!(found.len() >= 4, "{found:?}");
         // The ring runs with the growing angle (atan2(z, x)): its right
         // railing (frame right: (−dz, dx)) is the inner one. The inner
         // railings stay whole; each outer one is cut at the one arm at its
@@ -1268,5 +1276,200 @@ mod tests {
         assert_eq!(b.rails, None);
         assert_off_carriageways(&pkg, &|_, _| false);
         assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+    }
+
+    /// The OSM tags `k=v` of every way.
+    fn tagged(kv: &[(&str, &str)]) -> impl Fn(i64) -> Option<Tags> {
+        let t: Tags = kv
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |_| Some(t.clone())
+    }
+
+    /// A truss or a covered bridge's sides stand on the railing's line:
+    /// on a tagged ring they stop at the arms with the railings (decision
+    /// 2026-12-20: no wall on a road surface) – the drawn frame and board
+    /// walls too, not only the railing.
+    #[test]
+    fn truss_and_covered_sides_stop_at_the_arms() {
+        use ocw_world::bridges::{BridgePart, BridgeStructure, bridge_mesh};
+        for kind in ["truss", "covered"] {
+            let tags = if kind == "truss" {
+                tagged(&[("bridge", "yes"), ("bridge:structure", "truss")])
+            } else {
+                tagged(&[("bridge", "covered")])
+            };
+            let g = roundabout(true);
+            let spans = detect_spans(&g, &WaterTest::new(&[], &[], &[]), &|_| Some(109.7));
+            let spans = all_spans(&g, &spans);
+            let mut pkg = package(g, 99.0);
+            make_bridges(&mut pkg, &spans, &tags);
+            let list: Vec<&Bridge> = pkg.bridges.as_ref().unwrap().values().flatten().collect();
+            assert!(
+                list.iter().all(|b| matches!(
+                    b.structure,
+                    BridgeStructure::Truss | BridgeStructure::Covered
+                )),
+                "{kind}"
+            );
+            let found = ocw_world::bridge_clip::structure_conflicts(&pkg);
+            assert!(found.is_empty(), "{kind}: {found:?}");
+            // The drawn frame and walls: nothing on an arm's carriageway.
+            let g = pkg.graph.as_deref().unwrap();
+            for b in &list {
+                let m = bridge_mesh(b);
+                for (p, part) in m.positions.iter().zip(&m.parts) {
+                    if !matches!(part, BridgePart::Frame | BridgePart::Railing) {
+                        continue;
+                    }
+                    let xz = [f64::from(p[0]), f64::from(p[2])];
+                    for (o, e) in g.edges.iter().enumerate().skip(8) {
+                        assert!(
+                            polyline_dist(xz, &e.points) >= e.width_m / 2.0 + 0.05,
+                            "{kind}: {part:?} of ring edge {:?} at {p:?} on arm {o}",
+                            b.edge
+                        );
+                    }
+                }
+            }
+            // Without the cut the sides stand on the arms.
+            let mut raw = pkg.clone();
+            for b in raw.bridges.as_mut().unwrap().values_mut().flatten() {
+                b.rails = None;
+            }
+            assert!(
+                !ocw_world::bridge_clip::structure_conflicts(&raw).is_empty(),
+                "{kind}"
+            );
+        }
+    }
+
+    /// An arch bridge over a road: the pier that would stand on the road
+    /// is left out, and the two arches springing from it are joined (or
+    /// left out) – no arch is left standing on the dropped pier, on the
+    /// road. An arch springing on the road is what the check finds.
+    #[test]
+    fn no_arch_springs_on_the_road_below() {
+        use ocw_world::bridge_clip::{StructurePart, structure_conflicts};
+        let mut deck = edge(0, 0, 1, vec![[200.0, 500.0], [260.0, 500.0]], 6.0, 110.0);
+        deck.bridge = true;
+        let under = edge(1, 2, 3, vec![[230.0, 450.0], [230.0, 550.0]], 6.0, 100.0);
+        let g = RoadGraph {
+            vertices: vec![
+                [200.0, 500.0],
+                [260.0, 500.0],
+                [230.0, 450.0],
+                [230.0, 550.0],
+            ],
+            edges: vec![deck, under],
+            boundary_vertices: Default::default(),
+        };
+        let spans = detect_spans(&g, &WaterTest::new(&[], &[], &[]), &|_| Some(100.0));
+        let spans = all_spans(&g, &spans);
+        let mut pkg = package(g, 100.0);
+        let st = make_bridges(
+            &mut pkg,
+            &spans,
+            &tagged(&[("bridge", "yes"), ("bridge:structure", "arch")]),
+        );
+        let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
+        assert!(
+            b.piers.iter().all(|p| (p.along_m - 30.0).abs() > 4.0),
+            "{b:?}"
+        );
+        assert!(
+            st.clip.piers_dropped > 0 && st.clip.arches_merged + st.clip.arches_dropped > 0,
+            "{:?}",
+            st.clip
+        );
+        for a in &b.arches {
+            assert!(
+                (a.from_m - 30.0).abs() > 4.0 && (a.to_m - 30.0).abs() > 4.0,
+                "{:?}",
+                b.arches
+            );
+        }
+        assert!(structure_conflicts(&pkg).is_empty());
+        // An arch springing at the road (as before the fix) is found.
+        let mut raw = pkg.clone();
+        let rb = &mut raw
+            .bridges
+            .as_mut()
+            .unwrap()
+            .get_mut(&TileKey { x: 0, z: 0 })
+            .unwrap()[0];
+        rb.arches = vec![ocw_world::bridges::Arch {
+            from_m: 0.0,
+            to_m: 30.0,
+            spring_y: 100.0,
+            crown_y: 108.5,
+        }];
+        let found = structure_conflicts(&raw);
+        assert!(
+            found.iter().any(|c| c.part == StructurePart::Arch(0)),
+            "{found:?}"
+        );
+    }
+
+    /// A railing on a square: a place (a square drawn as one surface,
+    /// section `JNCT`) beside a bridge's end, level with its deck, takes in
+    /// the railing's line – the build check finds the railing on it, and
+    /// the clip cuts the railing back where the square's surface is.
+    #[test]
+    fn a_railing_on_a_square_is_caught_and_cut() {
+        use ocw_world::junction::place::{PlaceRing, StoredPlace};
+        use ocw_world::junction::section::{JunctionData, JunctionIndex};
+        let mut e = edge(1, 0, 1, vec![[200.0, 500.0], [260.0, 500.0]], 6.0, 110.0);
+        e.bridge = true;
+        let g = graph(e);
+        // The left railing's line (+x deck: left is −z) at z 496.6; the
+        // square from x 240 to 270, z 480 to 497.5, at the deck's height.
+        let ring = vec![[-15.0f32, -10.0], [15.0, -10.0], [15.0, 7.5], [-15.0, 7.5]];
+        let place = StoredPlace {
+            centre: [255.0, 490.0],
+            outer: vec![PlaceRing {
+                pts: ring,
+                tags: Vec::new(),
+            }],
+            heights: vec![110.0; 4],
+            ..Default::default()
+        };
+        let junctions = JunctionData {
+            index: Some(std::sync::Arc::new(JunctionIndex {
+                flags: 0,
+                fingerprint: 0,
+                vertex_count: g.vertices.len() as u32,
+                rules: Vec::new(),
+                places: vec![place],
+            })),
+            ..Default::default()
+        };
+        // Built without the square: full railings; the square added later
+        // is caught by the check.
+        let mut pkg = built(g.clone(), 100.0, &|_| Some(109.0));
+        let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
+        assert_eq!(b.rails, None);
+        pkg.junctions = Some(std::sync::Arc::new(junctions.clone()));
+        let found = ocw_world::bridge_clip::structure_conflicts(&pkg);
+        assert!(
+            found.iter().any(
+                |c| c.part == ocw_world::bridge_clip::StructurePart::Railing(0)
+                    && c.hit.place == Some(0)
+            ),
+            "{found:?}"
+        );
+        // Built with it: the left railing stops before the square.
+        let spans = detect_spans(&g, &WaterTest::new(&[], &[], &[]), &|_| Some(109.0));
+        let spans = all_spans(&g, &spans);
+        let mut pkg = package(g, 100.0);
+        pkg.junctions = Some(std::sync::Arc::new(junctions));
+        make_bridges(&mut pkg, &spans, &|_| None);
+        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+        let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
+        let left = b.rail_runs(0);
+        assert!(left.iter().all(|r| r[1] < 40.0 - 0.3 + 0.01), "{left:?}");
+        let right: f32 = b.rail_runs(1).iter().map(|r| r[1] - r[0]).sum();
+        assert!((right - 60.0).abs() < 0.01, "{right}");
     }
 }
