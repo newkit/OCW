@@ -39,8 +39,13 @@ use crate::route::{Route, RoutePoint};
 use crate::surface::Surface;
 use crate::track::Track;
 
-/// The exit choice locks this far before a junction (spec §2.2.1).
-pub const LOCK_M: f64 = 20.0;
+/// The exit choice locks at the latest this far before a junction (spec
+/// 2.2.1, *Changeable until the last moment*, v-next: was 20 m for every
+/// exit): just before the rounded corner, which starts at most
+/// [`MAX_FILLET_TRIM_M`] before the junction, so the corner is never under
+/// the rider when the exit locks. Exits that need a slow-down lock
+/// earlier ([`exit_lock_distance`]).
+pub const LOCK_M: f64 = 12.0;
 /// The path is extended through plain road continuations this far ahead.
 pub const HORIZON_M: f64 = 2000.0;
 /// Most junctions [`RidePath::preview`] decides ahead of the rider.
@@ -102,12 +107,30 @@ pub const CORNER_DEG: f64 = 60.0;
 /// Sideways acceleration through junction corners (m/s², ~22 km/h at 8 m).
 pub const CORNER_LATERAL_MPS2: f64 = 4.5;
 
-/// How far before a junction its exit locks for a rider at `speed`:
-/// [`LOCK_M`], or earlier when the slow-down for the sharpest turn needs
-/// more room (the turn must be known before the rider brakes for it).
+/// How far before a junction its exit locks at the earliest for a rider
+/// at `speed`: [`LOCK_M`], plus the room to slow down for the sharpest
+/// turn (the turn must be known before the rider brakes for it) – the
+/// lock of an exit that needs a slow-down ([`exit_lock_distance`]).
 pub fn lock_distance(speed: f64) -> f64 {
     let v0 = SHARP_TURN_SPEED_MPS;
     LOCK_M + ((speed * speed - v0 * v0) / (2.0 * SLOW_DOWN_MPS2)).max(0.0)
+}
+
+/// How far before a junction the exit with turn angle `angle_deg` locks
+/// for a rider at `speed` (spec 2.2.1, *Changeable until the last moment*,
+/// v-next): an exit that needs no slow-down (at most [`CORNER_DEG`] off
+/// straight: no corner speed limit) at [`LOCK_M`]; a turn that slows the
+/// rider down at [`lock_distance`] (its braking room, counted to the
+/// sharp-turn speed, the lowest a junction corner asks for). The junction
+/// locks when the rider reaches the lock point of the exit chosen then;
+/// until that point any exit whose own lock point is still ahead may be
+/// chosen.
+pub fn exit_lock_distance(speed: f64, angle_deg: f64) -> f64 {
+    if angle_deg.abs() > CORNER_DEG {
+        lock_distance(speed)
+    } else {
+        LOCK_M
+    }
 }
 
 /// Why a U-turn loop is in the path.
@@ -1025,7 +1048,23 @@ impl RidePath {
         speed: f64,
         choose: &mut dyn FnMut(&Junction) -> usize,
     ) -> Option<u64> {
-        let lock = lock_distance(speed);
+        self.extend_locking(rider_m, speed, 0.0, choose).0
+    }
+
+    /// [`Self::extend_at_speed`], locking `lead_m` earlier (a client's
+    /// prediction locks a little before the server, so its choice reaches
+    /// the server in time), and returning the junctions locked. `choose`
+    /// is asked for the exit chosen now – also before the lock point, to
+    /// find that exit's lock point ([`exit_lock_distance`]) – so it must
+    /// not change anything.
+    pub fn extend_locking(
+        &mut self,
+        rider_m: f64,
+        speed: f64,
+        lead_m: f64,
+        choose: &mut dyn FnMut(&Junction) -> usize,
+    ) -> (Option<u64>, Vec<VertexId>) {
+        let mut locked = Vec::new();
         let mut changed: Option<u64> = None;
         fn mark(i: u64, c: &mut Option<u64>) {
             *c = Some(c.map_or(i, |c| c.min(i)));
@@ -1101,32 +1140,37 @@ impl RidePath {
                     _ => break,
                 }
             }
-            // The lock point of the next junction.
-            match self.next_junction() {
-                Some((j, at)) if rider_m >= at - lock => {
-                    let i = choose(&j).min(j.exits.len() - 1);
-                    mark(self.next_index(), &mut changed);
-                    let e = &j.exits[i];
-                    // The route's step (it may end part-way along the edge).
-                    let seg = match self.planned() {
-                        Some(p @ Segment::Edge { edge, from_m, to_m })
-                            if Some(i) == j.route
-                                && edge == e.edge
-                                && (to_m >= from_m) == e.forward =>
-                        {
-                            p
-                        }
-                        _ => Segment::whole(&self.net, e.edge, e.forward),
-                    };
-                    self.push(seg).expect("valid edge");
-                }
-                _ => break,
+            // The lock point of the next junction: that of the exit
+            // chosen now.
+            let Some((j, at)) = self.next_junction() else {
+                break;
+            };
+            // Not asked before the earliest lock point (that of a turn).
+            if rider_m + lead_m < at - lock_distance(speed) {
+                break;
             }
+            let i = choose(&j).min(j.exits.len() - 1);
+            if rider_m + lead_m < at - exit_lock_distance(speed, j.exits[i].angle_deg) {
+                break;
+            }
+            locked.push(j.vertex);
+            mark(self.next_index(), &mut changed);
+            let e = &j.exits[i];
+            // The route's step (it may end part-way along the edge).
+            let seg = match self.planned() {
+                Some(p @ Segment::Edge { edge, from_m, to_m })
+                    if Some(i) == j.route && edge == e.edge && (to_m >= from_m) == e.forward =>
+                {
+                    p
+                }
+                _ => Segment::whole(&self.net, e.edge, e.forward),
+            };
+            self.push(seg).expect("valid edge");
         }
         if changed.is_some() {
             self.rebuild_route();
         }
-        changed
+        (changed, locked)
     }
 
     /// The most likely path ahead of a rider at `rider_m`, reaching at
@@ -1267,8 +1311,13 @@ impl RidePath {
     /// Whether [`Self::extend`] would change anything for a rider at
     /// `rider_m` (so a shared path is only copied when it must change).
     pub fn needs_extend(&self, rider_m: f64, speed: f64) -> bool {
+        self.needs_extend_lead(rider_m, speed, 0.0)
+    }
+
+    /// [`Self::needs_extend`] for [`Self::extend_locking`] with `lead_m`.
+    pub fn needs_extend_lead(&self, rider_m: f64, speed: f64, lead_m: f64) -> bool {
         if let Some((_, at)) = self.next_junction() {
-            return rider_m >= at - lock_distance(speed);
+            return rider_m + lead_m >= at - lock_distance(speed);
         }
         (self.end_vertex().is_some() || self.planned().is_some() || self.ends_in_field())
             && self.end_m() - rider_m < HORIZON_M
@@ -2202,10 +2251,10 @@ mod tests {
         assert!((s.position[0] + 40.0).abs() < 1e-9);
         assert_eq!(s.direction, [1.0, 0.0]);
         // Before the lock point nothing is decided.
-        assert_eq!(p.extend(29.0, &mut |_| panic!("not yet")), None);
-        // At the lock point (20 m before) the choice is taken.
+        assert_eq!(p.extend(37.0, &mut |_| panic!("not yet")), None);
+        // At the lock point (12 m before) the choice is taken.
         let mut asked = 0;
-        let changed = p.extend(30.0, &mut |j| {
+        let changed = p.extend(38.0, &mut |j| {
             asked += 1;
             j.exits.iter().position(|e| e.edge == 3).unwrap() // right, south
         });
@@ -2280,7 +2329,7 @@ mod tests {
     fn corners_are_rounded_and_continuous() {
         let n = net(crossroads());
         let mut p = RidePath::start(n, 0, 100.0, false, 0.0, 0);
-        p.extend(85.0, &mut |j| {
+        p.extend(89.0, &mut |j| {
             j.exits.iter().position(|e| e.edge == 2).unwrap() // left, north
         });
         // The path cuts the corner smoothly.
@@ -2513,8 +2562,8 @@ mod tests {
                 .position(|e| e.class == crate::network::TurnClass::Right)
                 .unwrap()
         };
-        assert_eq!(server.extend(185.0, &mut |j| j.default), Some(1));
-        assert_eq!(client.extend(185.0, &mut |j| right(j)), Some(1));
+        assert_eq!(server.extend(189.0, &mut |j| j.default), Some(1));
+        assert_eq!(client.extend(189.0, &mut |j| right(j)), Some(1));
         assert!((server.sample(300.0).position[2] - client.sample(300.0).position[2]).abs() > 50.0);
         // The correction: the server's steps from index 1.
         client.replace_from(1, &server.segments_from(1)).unwrap();
@@ -2558,7 +2607,7 @@ mod tests {
         // Vertex 1 has edges 0 (west, in), 1 (sharp back-left) and 2 (a
         // parallel road back west): a junction.
         let mut p = RidePath::start(net(g), 0, 0.0, true, 0.0, 0);
-        p.extend(185.0, &mut |j| {
+        p.extend(189.0, &mut |j| {
             j.exits
                 .iter()
                 .position(|e| e.class == crate::network::TurnClass::SharpLeft)
@@ -2733,7 +2782,7 @@ mod tests {
                 .unwrap()
         };
         p.extend(0.0, &mut |j| j.default);
-        p.extend(165.0, &mut |j| straight(j));
+        p.extend(169.0, &mut |j| straight(j));
         assert_eq!(
             p.route_state(),
             Some(RouteState::Off { left_at: 1, lap: 0 })

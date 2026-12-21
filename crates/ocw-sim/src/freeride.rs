@@ -33,7 +33,8 @@ pub fn exit_index(j: &Junction, choice: Option<&TurnChoice>) -> usize {
 }
 
 /// Extends `path` for a rider at `distance` riding at `speed` (spec §5.2), locking the next
-/// junction with `choice` at its lock point. Returns the first changed
+/// junction with `choice` at its lock point (that of the chosen exit,
+/// `ocw_world::path::exit_lock_distance`). Returns the first changed
 /// step index and whether a junction was locked with the choice applying
 /// to it (the choice is then used up).
 pub fn advance(
@@ -42,14 +43,22 @@ pub fn advance(
     speed: f64,
     choice: Option<&TurnChoice>,
 ) -> (Option<u64>, bool) {
-    let mut used = false;
-    let changed = path.extend_at_speed(distance, speed, &mut |j| {
-        if choice.is_some_and(|c| c.junction == j.vertex) {
-            used = true;
-        }
-        exit_index(j, choice)
-    });
+    let (changed, locked) = advance_locking(path, distance, speed, 0.0, choice);
+    let used = choice.is_some_and(|c| locked.contains(&c.junction));
     (changed, used)
+}
+
+/// [`advance`] locking `lead_m` early (the client's prediction: its
+/// choice must reach the server before the server's lock point), with the
+/// junctions locked.
+pub fn advance_locking(
+    path: &mut RidePath,
+    distance: f64,
+    speed: f64,
+    lead_m: f64,
+    choice: Option<&TurnChoice>,
+) -> (Option<u64>, Vec<VertexId>) {
+    path.extend_locking(distance, speed, lead_m, &mut |j| exit_index(j, choice))
 }
 
 /// Most exit choices the server keeps for a rider (spec 6.5): the
@@ -83,9 +92,7 @@ pub fn advance_pending(
     speed: f64,
     pending: &mut Vec<TurnChoice>,
 ) -> Option<u64> {
-    let mut locked: Vec<VertexId> = Vec::new();
-    let changed = path.extend_at_speed(distance, speed, &mut |j| {
-        locked.push(j.vertex);
+    let (changed, locked) = path.extend_locking(distance, speed, 0.0, &mut |j| {
         exit_index(j, pending.iter().find(|c| c.junction == j.vertex))
     });
     if !locked.is_empty() {
@@ -224,7 +231,7 @@ pub(crate) mod tests {
         };
         // Before the lock point: nothing is decided.
         assert_eq!(advance(&mut p, 150.0, 0.0, Some(&choice)), (None, false));
-        let (changed, used) = advance(&mut p, 181.0, 0.0, Some(&choice));
+        let (changed, used) = advance(&mut p, 189.0, 0.0, Some(&choice));
         assert_eq!(changed, Some(1));
         assert!(used);
         // Riding north now.
@@ -285,11 +292,11 @@ pub(crate) mod tests {
             edge: 1,
             forward: j.exits[east].forward,
         };
-        advance(&mut p, 181.0, 0.0, Some(&choice));
+        advance(&mut p, 189.0, 0.0, Some(&choice));
         assert!(p.sample(260.0).direction[0] > 0.99, "steered east");
         // Without a choice: off the closed road.
         let mut q = RidePath::start(net, 0, 200.0, false, 0.0, 0);
-        advance(&mut q, 181.0, 0.0, None);
+        advance(&mut q, 189.0, 0.0, None);
         assert!(q.sample(260.0).direction[0].abs() < 0.01);
     }
 

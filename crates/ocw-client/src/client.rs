@@ -20,7 +20,6 @@ use ocw_protocol::{PROTOCOL_VERSION, client_message, decode_server, dequantize, 
 use ocw_render::{ExitView, JunctionView, RiderView};
 use ocw_sim::freeride::{self, TurnChoice, UTURN_INTERVAL_S};
 use ocw_sim::{Predictor, RiderState, SnapshotBuffer};
-use ocw_world::path::lock_distance;
 use ocw_world::{Junction, RidePath, RoadNetwork, Route, RoutePlan, RouteState, Track, TurnReason};
 
 use crate::event::{EventClient, GhostKey, GhostOutcome};
@@ -41,6 +40,22 @@ pub const REJOIN_WAIT_SNAPSHOTS: u32 = 30;
 /// [`JUNCTION_LOOKAHEAD_S`] of riding, whichever is larger (spec §2.2.1).
 pub const JUNCTION_LOOKAHEAD_M: f64 = 150.0;
 pub const JUNCTION_LOOKAHEAD_S: f64 = 10.0;
+/// The prediction locks a junction this much before the server's lock
+/// point (m, plus [`LOCK_LEAD_S`] of riding), so a choice made at the
+/// last moment still reaches the server before its own lock (spec 2.2.1,
+/// *Changeable until the last moment*: the turn intent leaves at once and
+/// the prediction runs a one-way delay ahead of the server, so it arrives
+/// about when the server's rider is where it was chosen; the lead covers
+/// jitter, the server's re-lock grace the rest).
+pub const LOCK_LEAD_M: f64 = 2.0;
+pub const LOCK_LEAD_S: f64 = 0.25;
+/// How long a refused exit change shows in the notice line (s).
+pub const JUNCTION_NOTE_S: f64 = 2.5;
+
+/// How much earlier than the server the prediction locks at `speed`.
+pub fn lock_lead_m(speed: f64) -> f64 {
+    LOCK_LEAD_M + LOCK_LEAD_S * speed.max(0.0)
+}
 /// The ghost rides this far right of the centre line (m), beside the
 /// rider (who starts a time trial in the middle of the road).
 pub const GHOST_LATERAL_M: f64 = 1.0;
@@ -165,6 +180,9 @@ struct FreeRide {
     /// The junction locked last, until passed: (junction, its path
     /// distance, the exit taken).
     locked: Option<(Junction, f64, usize)>,
+    /// A refused exit change (too late) and when (the client's clock):
+    /// the notice's line for [`JUNCTION_NOTE_S`] (spec 2.2.1).
+    junction_note: Option<(String, f64)>,
     /// The package route the server rides when this client has no plan
     /// for it (joined from a ride of its own, [`ClientCore::follow_server_course`]).
     served: Option<String>,
@@ -629,6 +647,7 @@ impl ClientCore {
                 turn_sent: None,
                 last_u_turn_s: None,
                 locked: None,
+                junction_note: None,
                 served: None,
                 jumps: BTreeMap::new(),
                 awaiting: Default::default(),
@@ -2592,51 +2611,146 @@ impl ClientCore {
         self.free.as_ref()?.own.as_ref()?.next_junction()
     }
 
-    /// Whether a junction is ahead within the overlay's look-ahead and not
-    /// locked yet (the arrow keys then choose the exit, spec §2.2.1).
+    /// The junction whose exit the keys and taps change: the one locked
+    /// last while the rider has not reached it (an exit locked early for
+    /// its slow-down may still change to one whose own lock point is
+    /// ahead, spec 2.2.1), else the next one. With its path distance,
+    /// whether the prediction locked it, and the exit chosen now.
+    fn open_junction(&self) -> Option<(Junction, f64, bool, usize)> {
+        if self.predictor.off_road().is_some() {
+            return None;
+        }
+        let fr = self.free.as_ref()?;
+        let d = self.predictor.state().distance;
+        if let Some((j, at, chosen)) = &fr.locked
+            && d < *at
+        {
+            return Some((j.clone(), *at, true, *chosen));
+        }
+        let (j, at) = self.next_junction()?;
+        let i = freeride::exit_index(&j, fr.choice.as_ref());
+        Some((j, at, false, i))
+    }
+
+    /// Whether exit `i` of the junction at path distance `at` may still be
+    /// chosen: its lock point ([`ocw_world::path::exit_lock_distance`],
+    /// less the prediction's lead) is still ahead of the rider.
+    fn exit_open(&self, j: &Junction, at: f64, i: usize) -> bool {
+        let st = self.predictor.state();
+        st.distance + lock_lead_m(st.speed)
+            < at - ocw_world::path::exit_lock_distance(st.speed, j.exits[i].angle_deg)
+    }
+
+    /// Whether the junction's choice is fixed: no exit other than the one
+    /// chosen may still be chosen (the overlay's green arrow).
+    fn junction_fixed(&self, j: &Junction, at: f64, chosen: usize) -> bool {
+        (0..j.exits.len()).all(|i| i == chosen || !self.exit_open(j, at, i))
+    }
+
+    /// Whether a junction is ahead within the overlay's look-ahead and its
+    /// choice is still open (the keys then change the exit, spec §2.2.1).
     pub fn junction_active(&self) -> bool {
         let st = self.predictor.state();
-        self.next_junction().is_some_and(|(_, at)| {
-            let left = at - st.distance;
-            left >= lock_distance(st.speed)
-                && left <= JUNCTION_LOOKAHEAD_M.max(JUNCTION_LOOKAHEAD_S * st.speed)
+        self.open_junction().is_some_and(|(j, at, _, chosen)| {
+            at - st.distance <= JUNCTION_LOOKAHEAD_M.max(JUNCTION_LOOKAHEAD_S * st.speed)
+                && !self.junction_fixed(&j, at, chosen)
         })
     }
 
-    /// Turns the exit selection of the next junction `steps` exits
+    /// A refused change: noted for the notice line, and said.
+    fn refuse_exit(&mut self, why: String) -> Option<String> {
+        let now = self.clock_s;
+        self.steer_log.event("junction", format!("refused: {why}"));
+        if let Some(fr) = self.free.as_mut() {
+            fr.junction_note = Some((why.clone(), now));
+        }
+        Some(why)
+    }
+
+    /// Why exit `i` may no longer be chosen.
+    fn too_late(&self, j: &Junction, locked: bool, chosen: usize, i: usize) -> String {
+        let fr = self.free.as_ref();
+        let name = |k: usize| fr.map_or_else(String::new, |f| exit_name(&f.net, j.exits[k].edge));
+        if locked && self.junction_fixed_at(j, chosen) {
+            format!(
+                "Too late to change: {} ({}) is locked",
+                j.exits[chosen].class.name(),
+                name(chosen)
+            )
+        } else {
+            format!(
+                "Too late for {} ({}) at this speed",
+                j.exits[i].class.name(),
+                name(i)
+            )
+        }
+    }
+
+    /// [`Self::junction_fixed`] for the open junction `j`.
+    fn junction_fixed_at(&self, j: &Junction, chosen: usize) -> bool {
+        self.open_junction()
+            .filter(|(o, ..)| o.vertex == j.vertex)
+            .is_some_and(|(_, at, ..)| self.junction_fixed(j, at, chosen))
+    }
+
+    /// Turns the exit selection of the open junction `steps` exits
     /// clockwise (the right key / button; negative: counterclockwise, the
     /// left one) around the junction as the picker draws it, wrapping
     /// around and leaving out the way back unless it is the only other
-    /// way (`ocw_render::junction::rotate_exit`, spec 2.2.1, 2026-12-20).
-    /// Back at the default it is "no choice". Returns the chosen exit's
-    /// description.
+    /// way (`ocw_render::junction::rotate_exit`, spec 2.2.1, 2026-12-20),
+    /// and the exits whose lock point is behind the rider (too late at
+    /// this speed). Until the rider reaches the junction an exit locked
+    /// early may still change (spec 2.2.1, *Changeable until the last
+    /// moment*). Back at the default it is "no choice". Returns the chosen
+    /// exit's description, or why nothing changed (also on the notice
+    /// line).
     pub fn turn(&mut self, steps: i32) -> Option<String> {
-        let (j, _) = self.next_junction()?;
-        let fr = self.free.as_mut()?;
-        let current = freeride::exit_index(&j, fr.choice.as_ref());
+        let (j, at, locked, current) = self.open_junction()?;
         let angles: Vec<f64> = j.exits.iter().map(|e| e.angle_deg).collect();
         let slots = ocw_render::junction::fan_slots(&angles);
-        let i = ocw_render::junction::rotate_exit(&slots, current, steps);
-        self.select_exit(&j, i)
+        let n = j.exits.len();
+        let mut i = current;
+        for _ in 0..steps.unsigned_abs() {
+            let from = i;
+            for _ in 0..n {
+                i = ocw_render::junction::rotate_exit(&slots, i, steps.signum());
+                if i == from || self.exit_open(&j, at, i) {
+                    break;
+                }
+            }
+            if !self.exit_open(&j, at, i) {
+                i = from;
+            }
+        }
+        if i == current && n > 1 {
+            // Nothing else open: say why.
+            let other = ocw_render::junction::rotate_exit(&slots, current, steps.signum());
+            if other != current && !self.exit_open(&j, at, other) {
+                let why = self.too_late(&j, locked, current, other);
+                return self.refuse_exit(why);
+            }
+        }
+        self.change_exit(&j, at, locked, current, i)
     }
 
-    /// Selects exit `i` (leftmost = 0) of the next junction.
+    /// Selects exit `i` (leftmost = 0) of the open junction.
     pub fn choose_exit(&mut self, i: usize) -> Option<String> {
-        let (j, _) = self.next_junction()?;
+        let (j, at, locked, current) = self.open_junction()?;
         (i < j.exits.len()).then_some(())?;
-        self.select_exit(&j, i)
+        self.pick_exit(&j, at, locked, current, i)
     }
 
     /// Back to the default exit ("no choice").
     pub fn clear_exit(&mut self) -> Option<String> {
-        let (j, _) = self.next_junction()?;
-        self.select_exit(&j, j.default)
+        let (j, at, locked, current) = self.open_junction()?;
+        let i = j.default;
+        self.pick_exit(&j, at, locked, current, i)
     }
 
     /// Selects the leftmost / straightest / rightmost-like exit by name:
     /// "left", "straight" or "right" (the nearest of that class).
     pub fn choose_direction(&mut self, dir: &str) -> Option<String> {
-        let (j, _) = self.next_junction()?;
+        let (j, at, locked, current) = self.open_junction()?;
         let i = match dir {
             "left" => j
                 .exits
@@ -2654,7 +2768,72 @@ impl ClientCore {
             })?,
             _ => return None,
         };
-        self.select_exit(&j, i)
+        self.pick_exit(&j, at, locked, current, i)
+    }
+
+    /// Exit `i` if it may still be chosen, else why not.
+    fn pick_exit(
+        &mut self,
+        j: &Junction,
+        at: f64,
+        locked: bool,
+        current: usize,
+        i: usize,
+    ) -> Option<String> {
+        if i != current && !self.exit_open(j, at, i) {
+            let why = self.too_late(j, locked, current, i);
+            return self.refuse_exit(why);
+        }
+        self.change_exit(j, at, locked, current, i)
+    }
+
+    /// Makes exit `i` the choice. A junction the prediction locked already
+    /// is taken back first (its path ends at the junction again; the rider
+    /// is before the rounded corner, so nothing drawn moves) and the change
+    /// is sent – also back to the default – so the server locks it again
+    /// with it (`Session::relock_turn`).
+    fn change_exit(
+        &mut self,
+        j: &Junction,
+        at: f64,
+        locked: bool,
+        current: usize,
+        i: usize,
+    ) -> Option<String> {
+        if locked && i != current {
+            let d = self.predictor.state().distance;
+            let fr = self.free.as_mut()?;
+            let own = fr.own.as_mut()?;
+            Arc::make_mut(own).unlock_junction(j.vertex, d)?;
+            let old = &j.exits[current];
+            // The server has the old exit: a "no choice" must be sent too.
+            fr.turn_sent = Some((
+                j.vertex,
+                Some(TurnChoice {
+                    junction: j.vertex,
+                    edge: old.edge,
+                    forward: old.forward,
+                }),
+            ));
+            fr.locked = None;
+            self.steer_log.event(
+                "junction",
+                format!(
+                    "taken back (late change): junction {} at {at:.1} m, exit {current} -> {i}",
+                    j.vertex.0
+                ),
+            );
+        }
+        if let Some(fr) = self.free.as_mut() {
+            fr.junction_note = None;
+        }
+        self.select_exit(j, i)
+    }
+
+    /// The refused change's line while it shows ([`JUNCTION_NOTE_S`]).
+    fn junction_note(&self) -> Option<String> {
+        let (why, t) = self.free.as_ref()?.junction_note.as_ref()?;
+        (self.clock_s - t < JUNCTION_NOTE_S).then(|| why.clone())
     }
 
     fn select_exit(&mut self, j: &Junction, i: usize) -> Option<String> {
@@ -2781,7 +2960,10 @@ impl ClientCore {
         if let Some((j, at, chosen)) = &fr.locked
             && d < at + 8.0
         {
-            return Some(junction_view(&fr.net, j, *chosen, at - d, true));
+            // Shown fixed once no other exit may be chosen (spec 2.2.1:
+            // an exit locked early for its slow-down may still change).
+            let fixed = d >= *at || self.junction_fixed(j, *at, *chosen);
+            return Some(junction_view(&fr.net, j, *chosen, at - d, fixed));
         }
         let (j, at) = fr.own.as_ref()?.next_junction()?;
         if at - d > JUNCTION_LOOKAHEAD_M.max(JUNCTION_LOOKAHEAD_S * st.speed) {
@@ -3012,6 +3194,10 @@ impl ClientCore {
         if let Some(n) = self.missed_turn_notice(self.clock_s) {
             return Some(n);
         }
+        // An exit change refused at a junction: too late (spec 2.2.1).
+        if let Some(n) = self.junction_note() {
+            return Some(n);
+        }
         // Beyond the room's bound (spec 4.7.5 E2 part 2): the roads end
         // ahead (a U-turn) – the server says why.
         if let Some(n) = &self.room_bound {
@@ -3108,12 +3294,22 @@ impl ClientCore {
             && !off_road
         {
             let d = me.distance;
-            if own.needs_extend(d, me.speed) {
+            let lead = lock_lead_m(me.speed);
+            if own.needs_extend_lead(d, me.speed, lead) {
                 let pending = own.next_junction();
-                let (changed, used) =
-                    freeride::advance(Arc::make_mut(own), d, me.speed, fr.choice.as_ref());
-                if let (Some((j, at)), Some(_)) = (pending, changed)
-                    && d >= at - lock_distance(me.speed)
+                let (_, locked) = freeride::advance_locking(
+                    Arc::make_mut(own),
+                    d,
+                    me.speed,
+                    lead,
+                    fr.choice.as_ref(),
+                );
+                let used = fr
+                    .choice
+                    .as_ref()
+                    .is_some_and(|c| locked.contains(&c.junction));
+                if let Some((j, at)) = pending
+                    && locked.contains(&j.vertex)
                 {
                     let chosen = freeride::exit_index(&j, fr.choice.as_ref());
                     self.steer_log.event(
@@ -7431,7 +7627,9 @@ mod tests {
                 assert_ne!(j.selected, j.default);
                 if j.locked {
                     locked = true;
-                    assert!(j.distance_m < lock_distance(12.0));
+                    assert!(
+                        j.distance_m < ocw_world::path::lock_distance(12.0) + lock_lead_m(12.0)
+                    );
                 } else {
                     active = true;
                     assert!(j.distance_m <= 150.0 && j.distance_m >= ocw_world::path::LOCK_M - 1.0);
@@ -7571,9 +7769,9 @@ mod tests {
     }
 
     /// When the next exit is chosen: while that junction's fan is shown,
-    /// or right after the junction before it locked (a pre-selection,
-    /// spec 2.2.1: keys after the lock point apply to the following
-    /// junction).
+    /// or right after the junction before it (a pre-selection, spec 2.2.1;
+    /// keys after the lock point, while the locked junction is still
+    /// ahead, are refused with a notice since the late lock, v-next).
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum ChooseAt {
         Fan,
@@ -7619,12 +7817,24 @@ mod tests {
             "{case}: A locked right: {j:?}"
         );
         if at == ChooseAt::AfterLock {
-            // Delete / Q right away: left at the next junction.
-            let said = h.client.turn(-1).expect("junction B");
-            assert!(said.contains("left"), "{case}: {said}");
+            // Delete / Q while A is fixed and still ahead: refused, with
+            // the reason on the notice line; A keeps its exit.
+            let said = h.client.turn(-1).expect("junction A, locked");
+            assert!(said.starts_with("Too late"), "{case}: {said}");
+            assert_eq!(h.client.notice().as_deref(), Some(said.as_str()), "{case}");
+            let j = h.client.junction_view().unwrap();
+            assert!(
+                j.locked && j.exits[j.selected].angle_deg > 60.0,
+                "{case}: {j:?}"
+            );
         }
         // Past A: heading south on x = 600 m, on both sides.
         assert!(ride(&mut h, 30.0, &mut |h| !locked(h)), "{case}");
+        if at == ChooseAt::AfterLock {
+            // Right after A, Delete / Q: left at the next junction.
+            let said = h.client.turn(-1).expect("junction B");
+            assert!(said.contains("left"), "{case}: {said}");
+        }
         ride(&mut h, 2.0, &mut |_| false);
         let (c, s) = h.positions();
         assert!(
@@ -7676,6 +7886,162 @@ mod tests {
             "{case}: the drawn rider jumped {jump} m in a tick"
         );
         assert_eq!(h.client.stats().malformed, 0, "{case}");
+    }
+
+    /// Spec 2.2.1, *Changeable until the last moment* (v-next): over the
+    /// apps' message loop and a delayed link, a right turn chosen at the
+    /// fan locks early in the prediction (its slow-down) but is changed to
+    /// straight on a few metres before straight's own lock point – well
+    /// inside the old 20 m + braking lock – and the change takes effect:
+    /// the overlay stays open (not green) until straight locks, the server
+    /// takes the junction back and rides straight on too, the paths agree
+    /// and the drawn rider never jumps.
+    fn late_change_takes_effect(wire: &mut Wire) {
+        let mut h = Harness::free(0);
+        h.client
+            .set_snapshot_age((wire.up + wire.down) as f64 / 2.0 * ocw_core::SIM_DT);
+        let own = h.client.rider_id().unwrap();
+        let case = format!("up {} down {} ticks", wire.up, wire.down);
+        let mut jump = 0.0f64;
+        let mut ride = |h: &mut Harness, max_s: f64, done: &mut dyn FnMut(&Harness) -> bool| {
+            let (ok, j) = h.app_ride_until(wire, max_s, done);
+            jump = jump.max(j);
+            ok
+        };
+        let fixed = |h: &Harness| h.client.junction_view().is_some_and(|j| j.locked);
+        let early = |h: &Harness| h.client.free.as_ref().unwrap().locked.is_some();
+        assert!(
+            ride(&mut h, 60.0, &mut |h| h.client.junction_active()),
+            "{case}"
+        );
+        let said = h.client.turn(1).expect("junction A");
+        assert!(said.contains("right"), "{case}: {said}");
+        // The prediction locks the right turn early (room to slow down) …
+        assert!(ride(&mut h, 30.0, &mut |h| early(h)), "{case}");
+        let j = h.client.junction_view().unwrap();
+        assert!(!j.locked, "{case}: still open for straight on: {j:?}");
+        // … and straight on can still be chosen until its own lock point.
+        let speed = |h: &Harness| h.client.state().speed;
+        assert!(
+            ride(&mut h, 30.0, &mut |h| {
+                h.client.junction_view().is_some_and(|j| {
+                    j.distance_m < ocw_world::path::LOCK_M + lock_lead_m(speed(h)) + 1.0
+                })
+            }),
+            "{case}"
+        );
+        let left = h.client.junction_view().unwrap().distance_m;
+        let old_lock = 20.0 + ((speed(&h).powi(2) - 4.2f64.powi(2)) / 4.0).max(0.0);
+        assert!(
+            left < 18.0 && left < old_lock - 5.0,
+            "{case}: {left} m before"
+        );
+        let said = h.client.turn(-1).expect("junction A, late");
+        assert!(said.contains("straight"), "{case}: {said}");
+        assert!(!said.starts_with("Too late"), "{case}: {said}");
+        // Straight on locks, fixed.
+        assert!(ride(&mut h, 10.0, &mut |h| fixed(h)), "{case}");
+        let j = h.client.junction_view().unwrap();
+        assert!(j.exits[j.selected].angle_deg.abs() < 30.0, "{case}: {j:?}");
+        // Past A: still east on z = 0, on both sides.
+        assert!(ride(&mut h, 30.0, &mut |h| !fixed(h)), "{case}");
+        ride(&mut h, 3.0, &mut |_| false);
+        let (c, s) = h.positions();
+        for (side, p) in [("client", &c), ("server", &s)] {
+            assert!(
+                p.position[2].abs() < 4.0 && p.position[0] > 610.0 && p.direction[0] > 0.99,
+                "{case}: straight on at A on the {side}: {p:?}"
+            );
+        }
+        // The prediction runs about a one-way delay ahead of the server.
+        let ahead = h.client.state().speed * wire.up.max(wire.down) as f64 * ocw_core::SIM_DT;
+        assert!(
+            close(c.position, s.position, 1.5 + ahead),
+            "{case}: {c:?} vs {s:?}"
+        );
+        let d = h.client.state().distance;
+        let server_path = h.server.session().path(own).unwrap();
+        for k in [-200.0, -60.0, 0.0] {
+            let a = h.client.track().sample(d + k).position;
+            let b = server_path.sample(d + k).position;
+            assert!(close(a, b, 1e-6), "{case}: {k}: {a:?} vs {b:?}");
+        }
+        assert!(
+            jump < 1.0,
+            "{case}: the drawn rider jumped {jump} m in a tick"
+        );
+    }
+
+    #[test]
+    fn a_late_exit_change_takes_effect_over_delayed_links() {
+        for (up, down) in [(0, 0), (3, 3), (1, 5), (5, 1), (10, 10)] {
+            late_change_takes_effect(&mut Wire {
+                up,
+                down,
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Spec 2.2.1 (v-next): a change that comes too late is refused, says
+    /// why on the notice line, and changes nothing on either side: at
+    /// speed a right turn needs its braking room (refused 20 m before the
+    /// junction, while straight on is still open), and once straight on
+    /// locked nothing can change. The rider rides straight on, client and
+    /// server alike.
+    #[test]
+    fn a_too_late_exit_change_is_refused_with_a_notice() {
+        for (up, down) in [(0, 0), (5, 5)] {
+            let mut wire = Wire {
+                up,
+                down,
+                ..Default::default()
+            };
+            let mut h = Harness::free(0);
+            h.client
+                .set_snapshot_age((up + down) as f64 / 2.0 * ocw_core::SIM_DT);
+            let case = format!("up {up} down {down}");
+            let dist = |h: &Harness| h.client.junction_view().map(|j| j.distance_m);
+            let (ok, _) =
+                h.app_ride_until(&mut wire, 60.0, &mut |h| dist(h).is_some_and(|m| m < 20.0));
+            assert!(ok, "{case}");
+            assert!(
+                h.client.state().speed > 7.0,
+                "{case}: {}",
+                h.client.state().speed
+            );
+            let said = h.client.turn(1).expect("junction A");
+            assert!(said.starts_with("Too late for right"), "{case}: {said}");
+            assert_eq!(h.client.notice().as_deref(), Some(said.as_str()), "{case}");
+            assert!(h.client.turn_message().is_none(), "{case}: nothing sent");
+            let j = h.client.junction_view().unwrap();
+            assert!(!j.locked && j.selected == j.default, "{case}: {j:?}");
+            // A tap on the right arm is refused the same way.
+            assert!(
+                h.client.choose_exit(1).unwrap().starts_with("Too late"),
+                "{case}"
+            );
+            // Straight on locks: then nothing changes any more.
+            let (ok, _) = h.app_ride_until(&mut wire, 10.0, &mut |h| {
+                h.client.junction_view().is_some_and(|j| j.locked)
+            });
+            assert!(ok, "{case}");
+            let said = h.client.turn(1).expect("junction A, fixed");
+            assert!(
+                said.starts_with("Too late to change: straight"),
+                "{case}: {said}"
+            );
+            // The notice goes after a while.
+            let (_, _) = h.app_ride_until(&mut wire, JUNCTION_NOTE_S + 0.5, &mut |_| false);
+            assert_ne!(h.client.notice().as_deref(), Some(said.as_str()), "{case}");
+            let (c, s) = h.positions();
+            for (side, p) in [("client", &c), ("server", &s)] {
+                assert!(
+                    p.position[2].abs() < 4.0 && p.direction[0] > 0.99,
+                    "{case}: straight on at A on the {side}: {p:?}"
+                );
+            }
+        }
     }
 
     /// The grid of [`grid`] in 8 km road blocks by vertex key (spec 4.7.5
