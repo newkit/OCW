@@ -675,8 +675,18 @@ type RideUiRoots<'w, 's> = Query<
     'w,
     's,
     (Entity, &'static Visibility),
-    (With<Node>, Without<ChildOf>, Without<WorkshopUi>),
+    (
+        With<Node>,
+        Without<ChildOf>,
+        Without<WorkshopUi>,
+        Without<KeepInWorkshop>,
+    ),
 >;
+
+/// A UI root that stays visible while the workshop is open (the workshop
+/// app's version line); every other root of the ride hides.
+#[derive(Component)]
+pub struct KeepInWorkshop;
 
 #[derive(Component)]
 struct WorkshopUi;
@@ -3010,7 +3020,12 @@ fn sync_helmet_hook(
         ..default()
     });
     for p in &node.primitives {
-        if model.materials[p.material].name == "helmet" {
+        // (The red fedora's felt crown too, spec 4C *Free kit items*.)
+        let shell = &model.materials[p.material].name;
+        if shell == "helmet"
+            || shell == ocw_assets::helmet::FELT
+            || shell == ocw_assets::helmet::FUR
+        {
             commands.spawn((
                 Mesh3d(meshes.add(plain_mesh(&inner_lining(p)))),
                 MeshMaterial3d(liner.clone()),

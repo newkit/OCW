@@ -13,6 +13,12 @@
 //! on the bike icon; on a hit the icon and the hit group flash, the bar
 //! drops with an animation and the loss shows for 2 s ("−12 % bike").
 //!
+//! Since the status line (spec 3.2 *The status line*, H1) the HUD's top
+//! shows the two conditions as icons there (`crate::status_line`); this
+//! widget stays under it, collapsed ([`DamageDetails`]: open after a hit,
+//! during a stop, on F1 and with the HUD details) until the navi's Status
+//! screen takes it (H2).
+//!
 //! The app computes everything (Bevy-free, `ocw_client::damage`): the
 //! widget only lays out [`DamageWidgetView`]. **Shown exactly while damage
 //! can happen** – the server's damage in force, which needs collisions on
@@ -84,9 +90,43 @@ pub struct DamageWidgetView {
 
 pub struct DamageHudPlugin;
 
+/// Whether the details show (spec 3.2 *The status line*, H1: the status
+/// line has the two damage icons; the details – the meters, the parts,
+/// the damaged parts' effects – stay reachable under it, collapsed, until
+/// the navi's Status screen takes them in H2): open for
+/// [`DamageDetails::AFTER_HIT_S`] after a hit, during a stop, while the
+/// keys are asked for with F1 / "?" and with the HUD details.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct DamageDetails {
+    open_until: f64,
+    /// Open now.
+    pub open: bool,
+}
+
+impl DamageDetails {
+    /// How long the details stay open after a hit (s).
+    pub const AFTER_HIT_S: f64 = 6.0;
+
+    /// The details at `now` (s) for the damage `view`; `asked`: F1 or the
+    /// HUD details.
+    pub fn update(&mut self, now: f64, view: Option<&DamageWidgetView>, asked: bool) -> bool {
+        let Some(v) = view else {
+            self.open_until = 0.0;
+            self.open = false;
+            return false;
+        };
+        if v.loss.is_some() {
+            self.open_until = now + Self::AFTER_HIT_S;
+        }
+        self.open = asked || v.stop.is_some() || now < self.open_until;
+        self.open
+    }
+}
+
 impl Plugin for DamageHudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, make_icons)
+        app.init_resource::<DamageDetails>()
+            .add_systems(Startup, make_icons)
             .add_systems(Update, (show_icons, update_widget));
     }
 }
@@ -645,7 +685,15 @@ fn update_widget(
     mut spans: Query<(&GroupSpan, &mut TextSpan, &mut TextColor), Without<Line>>,
     access: Option<Res<crate::access::Accessibility>>,
     panel: Option<Res<crate::hud::TopPanelWidth>>,
+    (time, help, hud_details, mut details): (
+        Res<Time>,
+        Option<Res<crate::hud::KeyHelp>>,
+        Option<Res<crate::hud::HudDetails>>,
+        ResMut<DamageDetails>,
+    ),
 ) {
+    let asked = help.is_some_and(|h| h.asked()) || hud_details.is_some_and(|d| d.0);
+    let open = details.update(time.elapsed_secs_f64(), view.damage.as_ref(), asked);
     // Reduced motion (spec 3.2.1 M9): no flashing after a hit.
     let still = access.is_some_and(|a| a.reduced_motion);
     let w = view.damage.as_ref();
@@ -661,7 +709,7 @@ fn update_widget(
         }
     };
     for mut n in &mut root {
-        let want = if w.is_some() {
+        let want = if w.is_some() && open {
             Display::Flex
         } else {
             Display::None
@@ -862,6 +910,8 @@ pub(crate) mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .insert_resource(RideView::new(Route::test_loop()))
+            // The details asked for (collapsed by default since H1).
+            .insert_resource(crate::hud::HudDetails(true))
             .add_plugins(DamageHudPlugin)
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Node::default()).with_children(spawn_widget);
@@ -944,6 +994,35 @@ pub(crate) mod tests {
         app.world_mut().resource_mut::<RideView>().damage = None;
         app.update();
         assert_eq!(display(&mut app), Display::None);
+    }
+
+    /// Since the status line (H1) the details are collapsed under its two
+    /// icons: they open for 6 s after a hit, during a stop, and while F1
+    /// or the HUD details ask for them; damage off closes them.
+    #[test]
+    fn the_details_open_after_a_hit_and_on_request() {
+        let mut d = DamageDetails::default();
+        let fine = fresh();
+        assert!(!d.update(0.0, Some(&fine), false), "collapsed");
+        assert!(d.update(0.0, Some(&fine), true), "asked for");
+        let mut hit = fresh();
+        hit.loss = Some("−12 % bike".into());
+        assert!(d.update(10.0, Some(&hit), false), "a hit");
+        assert!(d.update(15.9, Some(&fine), false));
+        assert!(!d.update(16.1, Some(&fine), false), "6 s later");
+        let mut stop = fresh();
+        stop.stop = Some("Medical stop: 42 s".into());
+        assert!(d.update(30.0, Some(&stop), false), "a stop");
+        assert!(!d.update(30.0, None, true), "damage off");
+        // Through the widget: hidden while collapsed.
+        let mut app = app();
+        app.insert_resource(crate::hud::HudDetails(false));
+        app.world_mut().resource_mut::<RideView>().damage = Some(fresh());
+        app.update();
+        assert_eq!(display(&mut app), Display::None);
+        app.world_mut().resource_mut::<RideView>().damage = Some(hit);
+        app.update();
+        assert_eq!(display(&mut app), Display::Flex);
     }
 
     /// The user (2026-11-19): with damage on the widget is always there,

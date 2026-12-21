@@ -1,7 +1,9 @@
 //! The timestamp of every picture and video (spec §3.2, §11.4): an ISO 8601
 //! local time with UTC offset at the very top of the HUD's top-right column
-//! (above REC, the app message and the FPS counter), always shown – also
-//! with `hud off` – because it is part of every capture, not of the
+//! (above REC, the app message and the FPS counter) while frames are
+//! captured (`--capture`), a video records or the HUD details are on (spec
+//! 3.2 *The status line*, H1: the clock left the top of the HUD) – then
+//! also with `hud off`, because it is part of the capture, not of the
 //! optional HUD; and the metadata of the screenshots the app writes
 //! ([`save_shot`]: JPEG with EXIF, or PNG with text chunks).
 //!
@@ -106,11 +108,34 @@ pub(crate) fn stamp_bundle() -> impl Bundle {
     )
 }
 
-fn update_stamp(now: Res<MediaNow>, mut text: Query<&mut Text, With<StampText>>) {
+/// Whether the stamp shows (spec 3.2 *The status line*, H1: the clock
+/// left the top of the HUD): during frame capture (`--capture`, the stepped
+/// clock), while a video records (REC) and with the HUD details; every
+/// screenshot keeps the time in its metadata ([`save_shot`]).
+pub fn stamp_shown(clock: MediaClock, recording: bool, details: bool) -> bool {
+    matches!(clock, MediaClock::Stepped { .. }) || recording || details
+}
+
+fn update_stamp(
+    now: Res<MediaNow>,
+    clock: Res<MediaClockSetting>,
+    view: Option<Res<crate::RideView>>,
+    details: Option<Res<crate::hud::HudDetails>>,
+    mut text: Query<(&mut Text, &mut Node), With<StampText>>,
+) {
     let label = now.0.iso_local();
-    for mut t in &mut text {
+    let shown = stamp_shown(
+        clock.0,
+        view.is_some_and(|v| v.recording_s.is_some()),
+        details.is_some_and(|d| d.0),
+    );
+    let display = if shown { Display::Flex } else { Display::None };
+    for (mut t, mut n) in &mut text {
         if t.0 != label {
             t.0.clone_from(&label);
+        }
+        if n.display != display {
+            n.display = display;
         }
     }
 }
@@ -385,6 +410,20 @@ mod tests {
             let jpg = encode_shot(&rgb, 8, 4, Path::new(p), &META).unwrap();
             assert!(jpg.starts_with(b"\xff\xd8"), "{p}");
         }
+    }
+
+    /// Since the status line (H1) the stamp shows only while capturing,
+    /// recording or with the HUD details.
+    #[test]
+    fn the_stamp_shows_while_capturing_recording_or_with_details() {
+        let stepped = MediaClock::Stepped {
+            start_unix_s: 0.0,
+            start_game_s: 0.0,
+        };
+        assert!(!stamp_shown(MediaClock::Wall, false, false));
+        assert!(stamp_shown(stepped, false, false));
+        assert!(stamp_shown(MediaClock::Wall, true, false));
+        assert!(stamp_shown(MediaClock::Wall, false, true));
     }
 
     /// The stamp is in the HUD column, follows the clock, and stays with

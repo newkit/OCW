@@ -5,7 +5,7 @@
         [--worlds target/web-preview-worlds/release] [--out target/web-preview-site]
         [--crates crates.json] [--build-id TEXT] [--max-mb 1000]
         [--xr-build target/web-preview-xr]
-        [--workshop-build target/web-preview-workshop]
+        [--workshop-build target/web-preview-workshop] [--commit SHA] [--version X.Y.Z]
 
 Inputs:
   --build    the preview build (`scripts/build-web.sh --preview`)
@@ -37,8 +37,8 @@ logo), worlds/ in the `world-builder publish` layout, config.json (the
 page configuration: worlds/, the public server's join info and voice
 (PUBLIC_SERVER, spec 11.5 *Join info*; --no-server: none), no sign-in, the
 start page's rides), credits.html (attribution, licences, the privacy note),
-licenses/ (the font's OFL), .nojekyll, and site.txt (every file with its
-size). Fails when the site is over --max-mb (GitHub Pages: 1 GB).
+licenses/ (the font's OFL), .nojekyll, version.json (version, commit), and site.txt (its first lines
+`version X.Y.Z` and `commit SHA`, then every file with its size). Fails when the site is over --max-mb (GitHub Pages: 1 GB).
 """
 
 import argparse
@@ -47,7 +47,9 @@ import hashlib
 import html
 import json
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tomllib
 
@@ -94,6 +96,52 @@ BUILD_FILES = ("index.html", "ocw_web.js", "ocw_web_bg.wasm", "ocw_web_webgl2.js
                "fonts/Oswald-Bold.ttf",
                # Voice (B5) with the public server: LiveKit's JS SDK and its licence.
                "livekit-client.umd.js", "livekit-client.LICENSE.txt")
+
+
+def release_info(commit="", version="", build_id=""):
+    """The version and commit this site is built from (the same two values
+    the apps show: the workspace version of Cargo.toml and the short commit
+    of the build id, ocw-web's `build_id`), as a dict: version, commit
+    (short, as the apps show it), commit_full (for the link; the short one
+    when no checkout is at hand) and url. `commit` is the full or short sha
+    (else `git rev-parse HEAD`; else the first word of `build_id`)."""
+    if not version:
+        with open(os.path.join(ROOT, "Cargo.toml"), "rb") as f:
+            version = tomllib.load(f)["workspace"]["package"]["version"]
+    if not commit:
+        try:
+            commit = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True,
+                                    text=True, check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            commit = ""
+    if not commit:
+        commit = (build_id.split() or [""])[0]
+    full = commit.removesuffix("-dirty")
+    if not re.fullmatch(r"[0-9a-f]{7,40}", full):
+        full = ""
+    short = full[:8] if len(full) > 8 else full
+    if commit.endswith("-dirty") and short:
+        short += "-dirty"
+    return {"version": version, "commit": short, "commit_full": full,
+            "url": f"{REPO}/commit/{full}" if full else ""}
+
+
+def footer_html(info):
+    """A small footer line for a generated page: "Open Cycling World X.Y.Z
+    (commit abcdef12)", the commit linking to GitHub."""
+    e = html.escape
+    text = f"Open Cycling World {e(info['version'])}"
+    if info["commit"]:
+        c = e(info["commit"])
+        text += (f' (commit <a href="{e(info["url"])}">{c}</a>)' if info["url"] else f" (commit {c})")
+    return ('<footer id="ocw-site-version" style="margin:24px auto 12px;max-width:860px;padding:0 16px;'
+            'font:12px system-ui,sans-serif;color:#8892a0;text-align:center">' + text + "</footer>\n")
+
+
+def with_footer(page, info):
+    """`page` with the footer before </body> (appended when it has none)."""
+    f = footer_html(info)
+    return page.replace("</body>", f + "</body>", 1) if "</body>" in page else page + f
 
 
 def sha256(path):
@@ -200,7 +248,7 @@ def size_line(app, world=0):
             f" (all of it: {load_time(app + world)} at {LINE_MBIT} Mbit/s); cached for the next visit.")
 
 
-def xr_site(xr_build, found, out, build_id=""):
+def xr_site(xr_build, found, out, build_id="", info=None):
     """The WebXR preview under OUT/xr/ (14I Q6 (a)): the XR build's page and
     module, a config.json with the site's worlds (../worlds/) and the rides
     with xr=1, a credits.html that leads to the site's. Returns the number
@@ -231,9 +279,9 @@ def xr_site(xr_build, found, out, build_id=""):
         json.dump(config, f, indent=2, ensure_ascii=False)
         f.write("\n")
     with open(os.path.join(xr, "credits.html"), "w") as f:
-        f.write('<!doctype html><meta charset="utf-8"><title>Credits</title>'
-                '<meta http-equiv="refresh" content="0; url=../credits.html">'
-                '<a href="../credits.html">Credits</a>\n')
+        f.write(with_footer('<!doctype html><meta charset="utf-8"><title>Credits</title>'
+                            '<meta http-equiv="refresh" content="0; url=../credits.html">'
+                            '<a href="../credits.html">Credits</a>\n', info or release_info(build_id=build_id)))
     return n + 2
 
 
@@ -243,7 +291,7 @@ WORKSHOP_FILES = ("index.html", "ocw_workshop.js", "ocw_workshop_bg.wasm", "ocw_
                   "manifest.webmanifest", "sizes.txt")
 
 
-def workshop_site(build, out, build_id=""):
+def workshop_site(build, out, build_id="", info=None):
     """The workshop app under OUT/workshop/ (spec 14 Phase 4, 4Q): its page,
     both modules, a config.json with the public accounts server and a
     credits.html that leads to the site's. Returns the number of files
@@ -270,9 +318,9 @@ def workshop_site(build, out, build_id=""):
         json.dump(config, f, indent=2, ensure_ascii=False)
         f.write("\n")
     with open(os.path.join(dst, "credits.html"), "w") as f:
-        f.write('<!doctype html><meta charset="utf-8"><title>Credits</title>'
-                '<meta http-equiv="refresh" content="0; url=../credits.html">'
-                '<a href="../credits.html">Credits</a>\n')
+        f.write(with_footer('<!doctype html><meta charset="utf-8"><title>Credits</title>'
+                            '<meta http-equiv="refresh" content="0; url=../credits.html">'
+                            '<a href="../credits.html">Credits</a>\n', info or release_info(build_id=build_id)))
     return n + 2
 
 
@@ -361,7 +409,7 @@ def crates_table(path):
     return sorted(rows)
 
 
-def credits(found, crates, out):
+def credits(found, crates, out, info=None):
     e = html.escape
     sec = []
     for w in found:
@@ -496,7 +544,7 @@ log keeps visitors' addresses shortened (the last part of an IPv4 address droppe
 </html>
 """
     with open(os.path.join(out, "credits.html"), "w") as f:
-        f.write(page)
+        f.write(with_footer(page, info or release_info()))
 
 
 def main():
@@ -508,6 +556,9 @@ def main():
                    help="no riding together (config.json without the public server)")
     p.add_argument("--crates", default=None)
     p.add_argument("--build-id", default="")
+    p.add_argument("--commit", default=os.environ.get("OCW_COMMIT_FULL", ""),
+                   help="the full commit sha for the footer's link (default: git rev-parse HEAD)")
+    p.add_argument("--version", default="", help="the version (default: Cargo.toml's workspace version)")
     p.add_argument("--max-mb", type=float, default=1000.0)
     p.add_argument("--xr-build", default=None)
     p.add_argument("--workshop-build", default=None)
@@ -528,14 +579,23 @@ def main():
     if server and not os.path.isfile(os.path.join(a.out, "livekit-client.umd.js")):
         sys.exit(f"{a.build}/livekit-client.umd.js missing: the voice of the public server needs it"
                  " (scripts/build-web.sh --preview fetches it)")
+    info = release_info(a.commit, a.version, a.build_id)
     config = page_config(found, server, a.build_id, start_rides(found, app_bytes(a.build), server))
+    config["version"] = info["version"]
+    config["commit"] = info["commit"]
+    config["commit_full"] = info["commit_full"]
     with open(os.path.join(a.out, "config.json"), "w") as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    credits(found, crates_table(a.crates) if a.crates else [], a.out)
-    xr_files = xr_site(a.xr_build, found, a.out, a.build_id) if a.xr_build else 0
-    workshop_files = workshop_site(a.workshop_build, a.out, a.build_id) if a.workshop_build else 0
+    credits(found, crates_table(a.crates) if a.crates else [], a.out, info)
+    xr_files = xr_site(a.xr_build, found, a.out, a.build_id, info) if a.xr_build else 0
+    workshop_files = workshop_site(a.workshop_build, a.out, a.build_id, info) if a.workshop_build else 0
     open(os.path.join(a.out, ".nojekyll"), "w").close()
+    # version.json: what the site is built from, for pages elsewhere (the
+    # home page of the hosting reads it).
+    with open(os.path.join(a.out, "version.json"), "w") as f:
+        json.dump(info, f, indent=2)
+        f.write("\n")
     total, lines = 0, []
     for d, _, files in os.walk(a.out):
         for f in sorted(files):
@@ -545,6 +605,7 @@ def main():
             lines.append(f"{size:>12}  {os.path.relpath(path, a.out)}")
     lines.append(f"{total:>12}  total ({total / 1e6:.1f} MB)")
     with open(os.path.join(a.out, "site.txt"), "w") as f:
+        f.write(f"version {info['version']}\ncommit {info['commit_full'] or info['commit']}\n")
         f.write("\n".join(sorted(lines[:-1], key=lambda l: l.split()[-1])) + "\n" + lines[-1] + "\n")
     print("\n".join(lines[-1:]))
     print(f"site: {a.out}/ ({len(lines) - 1} files, {len(found)} worlds, {len(config['start'])} rides"

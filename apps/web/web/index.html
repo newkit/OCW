@@ -1486,7 +1486,8 @@
       ];
       document.getElementById("ocw-start-caps").innerHTML = "This browser: " + caps.map(([n, ok]) =>
         `<span class="${ok ? "yes" : "no"}">${ok ? "✓" : "✗"} ${esc(n)}</span>`).join("");
-      if (config.build) document.getElementById("ocw-start-build").textContent = "Build " + config.build;
+      if (config.build) document.getElementById("ocw-start-build").textContent =
+        (config.version ? "Open Cycling World " + config.version + " · " : "") + "Build " + config.build;
       if (joinInfo) {
         document.getElementById("ocw-start-lead").textContent = "An open-source indoor cycling simulation, in your browser: ride solo on a test "
           + "route or in the worlds, or together with everyone on the public server, with virtual power or your smart trainer over Bluetooth (Chrome or Edge). This is a development build – expect rough edges.";

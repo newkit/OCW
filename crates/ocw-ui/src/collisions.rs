@@ -367,6 +367,9 @@ mod tests {
                     20,
                 )))
                 .insert_resource(RideView::new(route))
+                // The details widget opens with the HUD details (H1); the
+                // status line's two damage icons follow `RideView::damage`.
+                .insert_resource(ocw_render::hud::HudDetails(true))
                 .insert_resource(Ride {
                     client: core,
                     server,
@@ -427,7 +430,10 @@ mod tests {
                 .query_filtered::<&Node, With<DamageWidget>>()
                 .single(w)
                 .unwrap();
-            node.display == Display::Flex
+            let widget = node.display == Display::Flex;
+            let icons = w.resource::<RideView>().damage.is_some();
+            assert_eq!(widget, icons, "the widget follows the status line's icons");
+            widget
         }
 
         /// Every text of the widget as drawn (texts and spans).
