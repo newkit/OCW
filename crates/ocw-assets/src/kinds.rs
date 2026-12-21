@@ -295,15 +295,46 @@ pub fn id_of(file: &str) -> &str {
 /// `<kind dir>/[<slot>/]<function>-<shape>[-<detail>][-<variant>].glb`,
 /// lower-case ASCII letters and digits with hyphens, no colours or
 /// versions in it (colours are paint slots).
+/// The folder of the plants' close models (spec 4.6.1 *Close plant
+/// models*, T1): the detailed models for the nearest plants, drawn instead
+/// of the basic model of `flora/` near the camera (its `lod1` and the
+/// basic model are its farther levels, so it has no `lod1` of its own).
+pub const CLOSE_PLANTS: &str = "flora/close/";
+
+/// The triangle budget of a close plant model (Q2: about 1,500 – 2,500
+/// per broadleaf tree, 1,000 – 2,000 per conifer).
+pub const CLOSE_PLANT_BUDGET: usize = 2_500;
+
+/// Whether `file` is a close plant model (`flora/close/<name>.glb`).
+pub fn is_close_plant(file: &str) -> bool {
+    file.starts_with(CLOSE_PLANTS)
+}
+
+/// The triangle budgets (near, `lod1`) of the file `file` of `kind`: the
+/// kind's, or a close plant's (no `lod1`).
+pub fn budget_of(kind: Kind, file: &str) -> (usize, Option<usize>) {
+    if kind == Kind::Plant && is_close_plant(file) {
+        (CLOSE_PLANT_BUDGET, None)
+    } else {
+        kind.budget()
+    }
+}
+
 pub fn check_name(file: &str, kind: Kind) -> Result<(), String> {
     let Some(stem) = file.strip_suffix(".glb") else {
         return Err("a model file ends in `.glb`".into());
     };
     let parts: Vec<&str> = stem.split('/').collect();
-    let depth = if kind == Kind::Part { 3 } else { 2 };
+    let depth = if kind == Kind::Part || is_close_plant(file) {
+        3
+    } else {
+        2
+    };
     if parts.len() != depth || parts[0] != kind.dir() {
         let want = if kind == Kind::Part {
             format!("{}/<slot>/<name>.glb", kind.dir())
+        } else if kind == Kind::Plant {
+            format!("{0}/<name>.glb or {0}/close/<name>.glb", kind.dir())
         } else {
             format!("{}/<name>.glb", kind.dir())
         };
@@ -346,6 +377,9 @@ mod tests {
     fn names_follow_function_then_shape() {
         assert!(check_name("bikes/bike-road-endurance.glb", Kind::Bike).is_ok());
         assert!(check_name("flora/tree-spruce-conical-a.glb", Kind::Plant).is_ok());
+        assert!(check_name("flora/close/tree-spruce-conical-a.glb", Kind::Plant).is_ok());
+        assert!(check_name("flora/far/tree-spruce-conical-a.glb", Kind::Plant).is_err());
+        assert!(check_name("flora/close/tree-spruce-conical-a.glb", Kind::Prop).is_err());
         assert!(check_name("parts/wheel/wheel-carbon-deep-60mm.glb", Kind::Part).is_ok());
         assert!(check_name("bikes/bike.glb", Kind::Bike).is_err());
         assert!(check_name("riders/bike-road.glb", Kind::Bike).is_err());
