@@ -34,7 +34,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ocw_render::road_rules::{RuleReport, Who, measure_walls};
+use ocw_render::road_rules::{RuleReport, Who, measure_concrete, measure_walls};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
 use ocw_world::road_layers::RoadLayers;
@@ -54,6 +54,12 @@ pub const DRESS_PENDING: &str = "4.8.6 Q1";
 pub struct Walls {
     pub structures: Vec<StructureConflict>,
     pub dress: RuleReport,
+    /// The faces that are not road lying on a road surface (decision
+    /// 2026-12-21: no concrete on a road; `concrete.on_road`): bridge
+    /// decks as drawn and the road dress's verges, walls, kerbs and
+    /// sidewalks – what is left lies on roads overlapping at different
+    /// heights, pending with the walls ([`DRESS_PENDING`]).
+    pub concrete: RuleReport,
     /// Bridges in the package, and whether any has stored railing runs
     /// (section `BRRL`: built with the railing clip of 2026-12-20).
     pub bridges: usize,
@@ -68,7 +74,26 @@ impl Walls {
     /// Whether the package fails: a bridge structure on a road always;
     /// a road dress wall only with `strict` (pending, [`DRESS_PENDING`]).
     pub fn fails(&self, strict: bool) -> bool {
-        !self.structures.is_empty() || (strict && !self.dress.findings.is_empty())
+        !self.structures.is_empty()
+            || (strict && (!self.dress.findings.is_empty() || !self.concrete.findings.is_empty()))
+    }
+
+    /// The places where a bridge deck as drawn lies on a road surface.
+    pub fn decks_on_road(&self) -> usize {
+        self.concrete
+            .findings
+            .iter()
+            .filter(|f| matches!(f.who, Who::Bridge(_)))
+            .count()
+    }
+
+    /// The places, and m², of the road dress lying on another road.
+    pub fn dress_on_road(&self) -> (usize, f64) {
+        self.concrete
+            .findings
+            .iter()
+            .filter(|f| !matches!(f.who, Who::Bridge(_)))
+            .fold((0, 0.0), |(n, a), f| (n + 1, a + f64::from(f.value)))
     }
 
     /// Structures on a road in a package without railing runs: built
@@ -94,6 +119,12 @@ impl Walls {
             e.0 += 1;
             e.1 += f64::from(f.value);
         }
+        for f in &self.concrete.findings {
+            let part = f.note.split(" of ").nth(1).unwrap_or("face");
+            let e = out.entry(format!("{part} on a road")).or_default();
+            e.0 += 1;
+            e.1 += f64::from(f.value);
+        }
         out
     }
 }
@@ -113,6 +144,7 @@ fn piece(w: Who) -> &'static str {
         Who::Patch(_) => "junction surface",
         Who::Place(_) => "place",
         Who::Joint => "joint",
+        Who::Bridge(_) => "bridge",
     }
 }
 
@@ -151,6 +183,7 @@ pub fn measure(pkg: &WorldPackage) -> Walls {
     Walls {
         structures: structure_conflicts(pkg),
         dress: measure_walls(pkg, None),
+        concrete: measure_concrete(pkg, None),
         bridges: bridges.map_or(0, |b| b.values().map(Vec::len).sum()),
         clipped: bridges.is_some_and(|b| b.values().flatten().any(|b| b.rails.is_some())),
         ..close_crossings(pkg)
@@ -164,6 +197,7 @@ pub fn close_crossings(pkg: &WorldPackage) -> Walls {
     let mut w = Walls {
         structures: Vec::new(),
         dress: RuleReport::default(),
+        concrete: RuleReport::default(),
         bridges: 0,
         clipped: false,
         close: Vec::new(),
@@ -226,8 +260,16 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             .sum::<f64>(),
         pkg.tiles.len()
     );
+    let (dn, da) = w.dress_on_road();
+    let _ = writeln!(
+        out,
+        "concrete on roads: {} bridge deck place(s), {dn} road dress place(s) ({da:.1} m²) lying on a road surface",
+        w.decks_on_road()
+    );
     for (kind, (n, m)) in w.by_kind(pkg) {
-        if m > 0.0 {
+        if kind.ends_with("on a road") {
+            let _ = writeln!(out, "  {kind:<34} {n} ({m:.1} m²)");
+        } else if m > 0.0 {
             let _ = writeln!(out, "  {kind:<34} {n} ({m:.1} m)");
         } else {
             let _ = writeln!(out, "  {kind:<34} {n}");
@@ -312,7 +354,21 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             );
         }
     }
-    let n = w.structures.len() + w.dress.findings.len() + w.close.len();
+    for f in w.concrete.findings.iter().take(list) {
+        let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
+        let _ = writeln!(
+            out,
+            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {} – {} on {}",
+            f.at[0],
+            f.at[2],
+            f.tile.x,
+            f.tile.z,
+            f.note,
+            describe(pkg, f.who),
+            f.other.map_or_else(String::new, |o| describe(pkg, o))
+        );
+    }
+    let n = w.structures.len() + w.dress.findings.len() + w.concrete.findings.len() + w.close.len();
     if n > 3 * list {
         let _ = writeln!(out, "  …");
     }
@@ -339,7 +395,12 @@ fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
     eprintln!(
         "{}: {} wall(s) stand on a road – no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
         world.display(),
-        w.structures.len() + if strict { w.dress.findings.len() } else { 0 },
+        w.structures.len()
+            + if strict {
+                w.dress.findings.len() + w.concrete.findings.len()
+            } else {
+                0
+            },
         if w.rebuild_needed() {
             "; rebuild needed: the package was built before the railing clip (no section BRRL)"
         } else {
@@ -366,6 +427,11 @@ pub fn enforce(world: &Path) {
                 .sum::<f64>(),
             w.dress.tiles,
             close_line(&w)
+        );
+        let (dn, da) = w.dress_on_road();
+        println!(
+            "  concrete on roads (pending, {DRESS_PENDING}): bridge decks {} places, road dress {dn} places, {da:.1} m²",
+            w.decks_on_road()
         );
         return;
     }
@@ -417,6 +483,37 @@ pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
             },
         });
     }
+    for f in &w.concrete.findings {
+        let bridge = matches!(f.who, Who::Bridge(_));
+        r.found.push(ocw_worldgen::lint::Found {
+            key: if bridge {
+                "concrete.on_road".into()
+            } else {
+                "concrete.on_road.dress".into()
+            },
+            amount: f64::from(f.value),
+            case: Case {
+                value: f64::from(f.value),
+                at: [f.at[0], f.at[2]],
+                osm: match f.who {
+                    Who::Bridge(e) => pkg
+                        .graph
+                        .as_deref()
+                        .and_then(|g| g.edges.get(e as usize))
+                        .map_or(0, |e| e.osm_way),
+                    w => w
+                        .edge()
+                        .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
+                        .map_or(0, |e| e.osm_way),
+                },
+                note: f.note.clone(),
+            },
+            place: match f.who {
+                Who::Patch(v) => Place::Vertex(v),
+                _ => Place::Point,
+            },
+        });
+    }
 }
 
 #[cfg(test)]
@@ -453,6 +550,7 @@ mod tests {
         let mut w = Walls {
             structures: vec![railing_on_road()],
             dress: RuleReport::default(),
+            concrete: RuleReport::default(),
             bridges: 1,
             clipped: false,
             close: Vec::new(),
@@ -477,12 +575,52 @@ mod tests {
         let w = Walls {
             structures: Vec::new(),
             dress,
+            concrete: RuleReport::default(),
             bridges: 0,
             clipped: false,
             close: Vec::new(),
             crossings: 0,
         };
         assert!(!w.rebuild_needed());
+        assert!(!w.fails(false));
+        assert!(w.fails(true));
+    }
+
+    /// Concrete on a road (decision 2026-12-21): a bridge deck or a verge
+    /// lying on a road surface is counted per part and fails only with
+    /// `--strict` (what is left lies on overlapping roads, 4.8.6 Q1).
+    #[test]
+    fn concrete_on_a_road_is_counted_and_fails_only_strict() {
+        let finding = |who, note: &str| ocw_render::road_rules::RuleFinding {
+            key: "concrete.on_road",
+            at: [0.0, 1.0, 0.0],
+            value: 1.5,
+            samples: 24,
+            tile: TileKey { x: 0, z: 0 },
+            who,
+            other: Some(Who::Place(3)),
+            note: note.into(),
+        };
+        let mut concrete = RuleReport::default();
+        concrete.findings.push(finding(
+            Who::Bridge(4),
+            "1.50 m² of bridge deck of Bridge(4) on Place(3)",
+        ));
+        concrete.findings.push(finding(
+            Who::Edge(2),
+            "1.50 m² of verge of Edge(2) on Place(3)",
+        ));
+        let w = Walls {
+            structures: Vec::new(),
+            dress: RuleReport::default(),
+            concrete,
+            bridges: 1,
+            clipped: true,
+            close: Vec::new(),
+            crossings: 0,
+        };
+        assert_eq!(w.decks_on_road(), 1);
+        assert_eq!(w.dress_on_road(), (1, 1.5));
         assert!(!w.fails(false));
         assert!(w.fails(true));
     }

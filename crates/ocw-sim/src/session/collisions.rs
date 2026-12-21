@@ -2231,6 +2231,7 @@ mod grip_tests {
                     steering: Steering::Lean(crate::physics::MAX_STEER_LEAN),
                     wild: true,
                     braking: false,
+                    brake_s: 0.0,
                 },
                 &mut scraping,
                 &s.route,

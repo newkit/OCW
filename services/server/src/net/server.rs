@@ -730,6 +730,7 @@ impl NetServer {
                     let Some(game) = games.game(&room) else {
                         continue;
                     };
+                    game.set_connection_rtt(id, peer.conn.quic().rtt());
                     let replies = game.handle(id, &bytes);
                     deliver_all(peer, replies);
                     // A rejoin took over a lost connection's rider (spec

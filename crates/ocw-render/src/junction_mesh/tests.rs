@@ -1091,3 +1091,55 @@ fn the_grass_band_stays_on_a_curving_track_across_the_junction_surface() {
     let (_, wear) = at(Vec2::new(0.01, 0.0)).expect("the vertex on the surface");
     assert!(wear < 0.05, "wear at the vertex {wear}");
 }
+
+/// The carriageway of the synthetic junctions is closed where the junction
+/// surfaces meet the strips (bug 2026-12-21, Andorra: hairline cracks at
+/// the mouths): every mouth edge of a patch is an edge of its strip with
+/// the same two vertices – no T-vertex, no corner a hair off – so no open
+/// seam is left in a tile's drawn road surface (`road_seams`); boundary
+/// edges only on the carriageway's outer edges and ends.
+#[test]
+fn junction_mouths_share_their_vertices_with_the_strips() {
+    let style = MarkingStyle::default();
+    let ground = |_: f32, _: f32| Some(-50.0f32);
+    let ctx = ctx_with(&style, &ground);
+    let mut total = 0;
+    for (label, g) in [
+        ("T 8 % / 20 %", t_junction(RoadClass::Secondary, 0.08, 0.20)),
+        ("crossing", crossing([0.06, -0.04, 0.10, 0.0])),
+        ("hairpin", split(150.0, 5.0, 5.0, 0.1)),
+        ("width change", split(4.0, 12.0, 5.0, 0.03)),
+        ("plan: T at 10°", fixtures::t_junction_at(0.04, 0.06, 10.0)),
+        (
+            "plan: T at 170°",
+            fixtures::t_junction_at(-0.05, 0.05, 170.0),
+        ),
+        (
+            "short link 13 m at 45°",
+            fixtures::short_link(13.0, 0.3, 45.0),
+        ),
+        (
+            "short link 12.5 m at 60°",
+            fixtures::short_link(12.5, 0.4, 60.0),
+        ),
+    ] {
+        let pj = PackageJunctions::of_graph(&g, SIZE);
+        let mut open = Vec::new();
+        for (key, strips) in tiles(&g) {
+            let t = shape_tile(&g, &pj, key, SIZE, &strips, &style);
+            let m = shaped_meshes(&t, &ctx);
+            let s = crate::road_seams::open_seams(&crate::road_seams::surface_triangles(&m.roads));
+            for e in &s.open_edges {
+                println!("{label}: open {e:?}");
+            }
+            open.extend(s.open);
+        }
+        println!(
+            "{label}: {} open seam edges {:?}",
+            open.len(),
+            &open[..open.len().min(6)]
+        );
+        total += open.len();
+    }
+    assert_eq!(total, 0, "open seams at the junction mouths");
+}

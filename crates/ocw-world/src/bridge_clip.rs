@@ -19,7 +19,7 @@
 //! **The rule:**
 //! - a **railing** (parapet, rail and posts) keeps [`RAIL_CLEAR_M`]
 //!   beyond its own thickness from every carriageway and junction surface
-//!   lying from [`BELOW_M`] under its foot to its top – except its own
+//!   lying from [`RAIL_BELOW_M`] under its foot to its top – except its own
 //!   road's and that of the edge continuing its road at a vertex (the
 //!   next segment of a bridge split into several ways or of a bridged
 //!   ring, the road going on past the abutment: the one with the smallest
@@ -63,6 +63,12 @@ pub const RAIL_CLEAR_M: f64 = 0.3;
 /// A surface lying this far under a railing's foot or more is no conflict
 /// (the deck stands over it; m).
 pub const BELOW_M: f64 = 0.5;
+/// A railing's test reaches this far under its foot (m; 2026-12-21): a
+/// junction surface or a place on the deck is shaped on its own and can
+/// lie up to a metre lower than the deck, which the renderer settles under
+/// it (`ocw_render::bridges::settled_deck`) – a railing there would stand
+/// on the road. A road passing under the bridge lies lower still.
+pub const RAIL_BELOW_M: f64 = 1.5;
 /// The build check ([`structure_conflicts`]) lets a structure come this
 /// much nearer than [`RAIL_CLEAR_M`] (the clip's samples are
 /// [`STEP_M`] apart; m).
@@ -331,7 +337,7 @@ fn rail_hit(
         .hit(
             [at[0], at[2]],
             half_t + clear,
-            foot - BELOW_M,
+            foot - RAIL_BELOW_M,
             foot + top,
             skip,
         )

@@ -1035,6 +1035,17 @@ class RoomImage(unittest.TestCase):
         self.assertTrue(q.startswith("world=/worlds/grid/andorra-cb-20261220/root.json%2331N&free=1&near=10767,12"), q)
         self.assertIn("gpu=webgl2&quality=low&memory=saver", q)
 
+    def test_rooms_come_from_the_start_list(self):
+        cfg = {"start": [{"query": "together=1"}, {"query": "route=hills"},
+                         {"query": "together=1&room=bf-north-new"}, {"query": "together=1&room=tenerife"},
+                         {"query": "together=1&room=tenerife"}]}
+        self.assertEqual(rim.rooms_of_start_list(cfg), ["main", "bf-north-new", "tenerife"])
+        self.assertEqual(rim.rooms_of_start_list({}), [])
+        self.assertIn("tenerife", rim.FALLBACK_ROOMS)
+
+    def test_each_run_rides_under_its_own_name(self):
+        self.assertIn("name=Ada%20Rider%20417", rim.room_query("tenerife", "chromium-webgpu", "", rim.rider_name(417)))
+
     def test_blank(self):
         self.assertTrue(rim.is_blank({"mode_share": 0.995, "std": 14.2}))
         self.assertTrue(rim.is_blank({"mode_share": 0.5, "std": 3.0}))

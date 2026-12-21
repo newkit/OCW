@@ -37,6 +37,7 @@ fn ride(
         steering: Steering::Lean(lean),
         wild: true,
         braking: false,
+        brake_s: 0.0,
     };
     let mut out = Vec::new();
     let mut scraping = false;

@@ -417,8 +417,8 @@ test-web-preview: ## Headless Chromium on the preview: the assembled site (PREVI
 	scripts/test-web-preview.py $(if $(PREVIEW_URL),--url $(PREVIEW_URL),--site $(PREVIEW_SITE)) --out test-output/web-preview
 
 ROOM_IMAGE_URL ?=
-ROOM_IMAGE_ROOMS ?= main,liechtenstein,andorra,bf-north-new
-test-web-room-image: ## Does every room's ride show a picture? (spec 11.4; opt-in: it joins a real server) ROOM_IMAGE_URL=https://ocw-test.newk.it/ride/: each room's join link (ROOM_IMAGE_ROOMS; solo:VERSION:ZONE:X/Z rides a grid world alone) in Chromium WebGL 2 / WebGPU and WebKit as the iPhone – the page's screenshot and the canvas read back judged blank or not 2, 10 and 20 s after the start cover went (at most 90 s), WebKit room joins skipped (no WebTransport), the main loop's gaps, console and failed requests; into test-output/web-room-image/
+ROOM_IMAGE_ROOMS ?= auto
+test-web-room-image: ## Does every room's ride show a picture? (spec 11.4; opt-in: it joins a real server) ROOM_IMAGE_URL=https://ocw-test.newk.it/ride/: each room of the site's start list (ROOM_IMAGE_ROOMS=auto, or a list; solo:VERSION:ZONE:X/Z rides a grid world alone) in Chromium WebGL 2 / WebGPU and WebKit as the iPhone – the page's screenshot and the canvas read back judged blank or not 2, 10 and 20 s after the start cover went (at most 90 s), WebKit room joins skipped (no WebTransport), the main loop's gaps, console and failed requests; into test-output/web-room-image/
 	@test -n "$(ROOM_IMAGE_URL)" || { echo "ROOM_IMAGE_URL=https://…/ride/ is needed (it joins that site's server)"; exit 2; }
 	python3 scripts/test-web-room-image.py --url $(ROOM_IMAGE_URL) --rooms $(ROOM_IMAGE_ROOMS)
 

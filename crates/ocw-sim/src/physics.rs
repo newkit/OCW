@@ -321,7 +321,31 @@ pub struct Environment {
 }
 
 /// Deceleration of the brake key: a firm stop (~3.5 s from 36 km/h).
+/// Since the soft lock at 0 W (spec 3.2 *Soft lock at 0 W*, 2026-12-21)
+/// the brake reaches it after [`BRAKE_SOFT_START_S`] and brakes harder
+/// the longer it is held ([`brake_deceleration`]).
 pub const BRAKE_DECELERATION_MPS2: f64 = 3.0;
+/// The brake's gentle start (s): from half of
+/// [`BRAKE_DECELERATION_MPS2`] to all of it.
+pub const BRAKE_SOFT_START_S: f64 = 0.5;
+/// How much harder the brake gets per second held after its start
+/// (m/s² per s) …
+pub const BRAKE_RAMP_MPS3: f64 = 1.0;
+/// … up to this (m/s²): a hard stop on a dry road.
+pub const BRAKE_MAX_MPS2: f64 = 5.0;
+
+/// The brake key's deceleration (m/s²) after it has been on for `held_s`
+/// seconds (spec 3.2 *Soft lock at 0 W*): a gentle start over the first
+/// half second (1.5 → 3 m/s²), then harder the longer it is held (+1 m/s²
+/// per second, at most [`BRAKE_MAX_MPS2`]).
+pub fn brake_deceleration(held_s: f64) -> f64 {
+    let t = held_s.max(0.0);
+    if t < BRAKE_SOFT_START_S {
+        BRAKE_DECELERATION_MPS2 * (0.5 + 0.5 * t / BRAKE_SOFT_START_S)
+    } else {
+        (BRAKE_DECELERATION_MPS2 + BRAKE_RAMP_MPS3 * (t - BRAKE_SOFT_START_S)).min(BRAKE_MAX_MPS2)
+    }
+}
 
 impl Environment {
     /// Still air at sea level on the given gradient.
@@ -372,7 +396,22 @@ impl Environment {
         }
     }
 
-    /// The same environment, braking (`true`) or not.
+    /// The same environment, braking with the brake key on for `held_s`
+    /// seconds ([`brake_deceleration`]) or not.
+    pub fn with_brake_held(self, braking: bool, held_s: f64) -> Self {
+        Self {
+            brake_mps2: if braking {
+                brake_deceleration(held_s)
+            } else {
+                0.0
+            },
+            brake_holds: braking,
+            ..self
+        }
+    }
+
+    /// The same environment, braking (`true`, at the full
+    /// [`BRAKE_DECELERATION_MPS2`]) or not.
     pub fn with_brake(self, braking: bool) -> Self {
         Self {
             brake_mps2: if braking {
@@ -965,6 +1004,49 @@ mod tests {
         assert_eq!(s.speed, 0.0);
         assert_eq!(
             Environment::with_grade(0.0).with_brake(false).brake_mps2,
+            0.0
+        );
+    }
+
+    /// Spec 3.2 *Soft lock at 0 W* (2026-12-21): the brake key starts
+    /// gently (half of the firm 3 m/s² at first, all of it after half a
+    /// second) and brakes harder the longer it is held, up to 5 m/s².
+    #[test]
+    fn the_brake_starts_gently_and_gets_harder_while_held() {
+        assert_eq!(brake_deceleration(0.0), 1.5);
+        assert!((brake_deceleration(0.25) - 2.25).abs() < 1e-12);
+        assert_eq!(
+            brake_deceleration(BRAKE_SOFT_START_S),
+            BRAKE_DECELERATION_MPS2
+        );
+        assert_eq!(brake_deceleration(1.5), 4.0);
+        assert_eq!(brake_deceleration(10.0), BRAKE_MAX_MPS2);
+        let mut last = 0.0;
+        for i in 0..200 {
+            let d = brake_deceleration(f64::from(i) * SIM_DT);
+            assert!(d >= last, "never softer while held");
+            last = d;
+        }
+        // Held from 36 km/h it stops in about 3 s, and stays stopped.
+        let profile = RiderProfile::default();
+        let mut s = RiderState {
+            speed: 10.0,
+            ..Default::default()
+        };
+        let mut t = 0.0;
+        while s.speed > 0.0 && t < 10.0 {
+            let env = Environment::with_grade(0.0).with_brake_held(true, t);
+            step(&mut s, &profile, 0.0, &env, SIM_DT);
+            t += SIM_DT;
+        }
+        assert!((2.2..3.6).contains(&t), "stopped after {t} s");
+        let env = Environment::with_grade(0.0).with_brake_held(true, t);
+        step(&mut s, &profile, 0.0, &env, SIM_DT);
+        assert_eq!(s.speed, 0.0);
+        assert_eq!(
+            Environment::with_grade(0.0)
+                .with_brake_held(false, 3.0)
+                .brake_mps2,
             0.0
         );
     }

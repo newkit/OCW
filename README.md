@@ -93,10 +93,13 @@ spruce, fir and beech forests, vineyards and orchards around Vaduz and in the
 Black Forest's foothills, Canary pines, laurel forest, palms, banana
 plantations and the Teide's broom on Tenerife, and in Andorra mountain and
 Scots pine below bare high pastures, villages of stone and slate and the high
-passes of the Pyrenees. Download them from the
-[latest release (0.2.14)](https://github.com/newkit/OCW/releases/tag/v0.2.14) and start the app with
-`ocw-desktop --world path/to/<world>.ocwpkg`, or switch worlds in the app
-(menu → **World**). To serve worlds to other riders, see
+passes of the Pyrenees. Download the app from the
+[latest release (0.2.15)](https://github.com/newkit/OCW/releases/tag/v0.2.15) (Linux, Windows,
+macOS, the browser app; also mirrored on https://ocw-files.newk.it/releases/) –
+no package bundles a world: the worlds stream from the public server
+(https://ocw.newk.it) when you join it, and **World → Change world** picks a
+place on the globe or downloads a region for offline rides. Apps of 0.2.14 and
+older can no longer sign in on the public server; please update. To serve worlds to other riders, see
 [Hosting your own world server](#hosting-your-own-world-server).
 
 | | |

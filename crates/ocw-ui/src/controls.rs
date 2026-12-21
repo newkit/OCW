@@ -187,6 +187,7 @@ pub fn throttle_keys(
         minus_10: false,
         slower_pressed: false,
         slower_held: false,
+        slower_hold_start: false,
     }
 }
 

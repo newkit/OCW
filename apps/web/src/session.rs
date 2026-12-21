@@ -241,6 +241,13 @@ pub struct WebSession {
     /// The virtual trainer holds its power (the start cover: the rider
     /// waits until the frames have settled, `ocw_ui::start_cover`).
     pub hold_trainer: bool,
+    /// The remote server refused the join (before a Welcome: the name is
+    /// taken, the server is full, another world): why. The link is closed
+    /// then and the loading screen says it – before, the page kept sending
+    /// and the server answered "send Hello first" four times a second
+    /// under a start cover that never went (2026-12-21, a test rider whose
+    /// name was still held by its last run).
+    pub refused: Option<String>,
 }
 
 impl WebSession {
@@ -343,6 +350,7 @@ impl WebSession {
             step_s: None,
             rejoin: WebRejoin::default(),
             hold_trainer: false,
+            refused: None,
         }
     }
 
@@ -379,7 +387,35 @@ impl WebSession {
             step_s: None,
             rejoin: WebRejoin::default(),
             hold_trainer: false,
+            refused: None,
         }
+    }
+
+    /// A refusal of the join (a `Reject` before the Welcome) ends the
+    /// remote session: kept in `refused`, the link closed without a rejoin
+    /// (joining again would be refused the same way).
+    fn note_refusal(&mut self, notices: &[Notice]) {
+        // The first join only: a rejoin's tries judge their refusals
+        // themselves (a name still held by the lost link: try again).
+        let first_join = matches!(
+            self.rejoin.flow.phase(),
+            ocw_client::reconnect::Phase::Online
+        );
+        if self.refused.is_some()
+            || !self.is_remote()
+            || self.client.rider_id().is_some()
+            || !first_join
+        {
+            return;
+        }
+        let Some(reason) = notices.iter().find_map(|n| match n {
+            Notice::Rejected(r) => Some(r.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.refused = Some(reason);
+        self.close();
     }
 
     pub fn is_remote(&self) -> bool {
@@ -437,6 +473,7 @@ impl WebSession {
             ServerLink::Remote(r) => r.transport.pump(&r.link, now_s),
         }
         let mut notices = self.receive(now_s);
+        self.note_refusal(&notices);
         self.drive_rejoin(now_s, &mut notices);
         notices
     }
@@ -1112,7 +1149,7 @@ pub(crate) mod tests {
 
     /// The keys as on the desktop (2026-12-12): ↑ adds 25 W to the virtual
     /// trainer's 200 W, ↓ steps back in the same steps – the keys' part,
-    /// then the virtual trainer's – to 0 W and never brakes; the keys'
+    /// then the virtual trainer's – to 0 W (the soft lock); the keys'
     /// part stops at 1000 W.
     #[test]
     fn up_and_down_step_the_power_and_never_brake() {
@@ -1143,12 +1180,15 @@ pub(crate) mod tests {
         assert_eq!((s.power_w(), s.client.power_w()), (0.0, 0.0));
         assert!(!s.client.braking());
         assert!(!s.status_line().contains("BRAKE"));
-        // Two more: the keys go below 0 W and the rider reverses (v9.77).
-        for i in 0..2 {
-            s.throttle(&mut key, down, 0.0, now + 10.0 + f64::from(i));
-        }
-        assert_eq!((s.power_w(), s.client.power_w()), (0.0, -50.0));
-        assert!(s.client.reversing());
+        // One more while rolling (spec 3.2 *Soft lock at 0 W*): a new
+        // press at 0 W is the brake for as long as it lasts – never the
+        // reverse.
+        s.throttle(&mut key, down, 0.0, now + 10.0);
+        assert!(s.client.braking());
+        s.throttle(&mut key, ThrottleKeys::default(), 0.0, now + 10.1);
+        assert!(!s.client.braking());
+        assert_eq!((s.power_w(), s.client.power_w()), (0.0, 0.0));
+        assert!(!s.client.reversing());
         for i in 0..50 {
             s.throttle(&mut key, up, 0.0, now + 20.0 + f64::from(i));
         }

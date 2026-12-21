@@ -136,6 +136,7 @@ mod tests {
             steering: Steering::Lean(lean),
             wild: true,
             braking: false,
+            brake_s: 0.0,
         }
     }
 
@@ -295,6 +296,7 @@ mod tests {
             steering: Steering::Lean(0.3),
             wild: false,
             braking: false,
+            brake_s: 0.0,
         };
         for _ in 0..400 {
             path.extend(st.distance, &mut |j| j.default);
