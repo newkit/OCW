@@ -5217,6 +5217,7 @@ mod tests {
         use bevy::input::touch::{TouchInput, TouchPhase};
         use ocw_ui::globe::GlobeView;
         let (mut app, rides) = app("live-pick");
+        ocw_ui::globe::input_plugin(&mut app);
         app.add_message::<TouchInput>()
             .init_resource::<Touches>()
             .init_resource::<ButtonInput<MouseButton>>()

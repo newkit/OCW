@@ -933,7 +933,9 @@ mod tests {
         );
         // A package's pick comes in degrees (its metres are known now):
         // the same road, not a random one; an earth's spec names it.
-        let named = format!("https://files.invalid/worlds/earth/versions/1.json#{lat:.6},{lon:.6}");
+        let named = format!(
+            "https://files.invalid/worlds/earth/versions/2026.12.21.1.json#{lat:.6},{lon:.6}"
+        );
         let degrees = format!("{lat:.6},{lon:.6}");
         for by_place in [
             args(&["--world", "w.ocwpkg", "--free-ride", "--start-at", &degrees]),

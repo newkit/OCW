@@ -2127,7 +2127,7 @@ mod tests {
         focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         assert_eq!(view(&app).title, "Change the ride?");
-        tap(&mut app, KeyCode::ArrowUp);
+        // *Ride now* has the focus.
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 50);
         let opened = &app.world().resource::<OpenedPages>().0;
@@ -2203,7 +2203,7 @@ mod tests {
         focus_at(&mut app, at);
         tap(&mut app, KeyCode::Enter);
         assert_eq!(view(&app).title, "Change the ride?");
-        tap(&mut app, KeyCode::ArrowUp);
+        // *Ride now* has the focus.
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 50);
         assert_eq!(

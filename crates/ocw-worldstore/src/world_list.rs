@@ -968,12 +968,8 @@ pub fn arrange(worlds: Vec<ListedWorld>) -> Vec<ListedWorld> {
                     w.area_km2 = Some(blocks.iter().map(|b| f64::from(b[2] * b[2])).sum());
                 }
             }
-            Some(ListedArea::Bounds(b)) => {
-                if covered_share(&out, *b) > 0.5 {
-                    continue;
-                }
-            }
-            None => {}
+            Some(ListedArea::Bounds(b)) if covered_share(&out, *b) > 0.5 => continue,
+            Some(ListedArea::Bounds(_)) | None => {}
         }
         out.push(w);
     }
