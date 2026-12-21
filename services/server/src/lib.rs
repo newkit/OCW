@@ -1470,6 +1470,10 @@ impl GameServer {
         }
         if let Some((d, b)) = c.strike {
             let s = self.weather.strike(t, d, b);
+            // Near every rider, whichever cell it sees.
+            for c in self.regional.cells.values_mut() {
+                c.weather.add_strike(s);
+            }
             said.push(format!(
                 "lightning {:.0} m away, thunder in {:.1} s",
                 s.distance_m,
@@ -2374,7 +2378,10 @@ impl GameServer {
             collisions: ocw_protocol::collision_mode_to_wire(self.session.collision_mode()),
             collision_access: ocw_protocol::access_to_wire(self.config.collision_access),
             chaotic_bots: self.session.chaotic_bots(),
-            weather: Some(self.weather_message()),
+            weather: Some(Self::with_cells_near(
+                &self.weather_message(),
+                self.rider_grid_pos(rider),
+            )),
             damage: self.session.damage_on(),
             account,
             display_name: hello.display_name.clone(),
@@ -3422,8 +3429,9 @@ impl GameServer {
             part: 0,
             parts: 0,
         };
-        // Older apps riding in another cell than the host's get their own
-        // rider's weather (spec 4.7.5 W6 (b)).
+        // While the weather differs by region every connection gets its
+        // own (spec 4.7.5 W6 (b)): the cells near its rider, an older app
+        // its rider's weather.
         let own_weather = self.own_weather_messages(snapshot.weather.as_ref());
         if self.compact.any() {
             self.compact_snapshots(&snapshot, &echoes, &own_weather, &mut out);
@@ -3491,6 +3499,7 @@ impl GameServer {
             snapshot.clock.as_ref(),
             snapshot.weather.as_ref(),
         );
+        let own_due = self.compact.own_weather_due(own_weather);
         let compact_base = v1::Snapshot {
             riders: Vec::new(),
             clock: snapshot.clock.filter(|_| clock_due),
@@ -3506,7 +3515,7 @@ impl GameServer {
         // Only compact clients, no Echo rider and one piece: the same
         // snapshot for everyone, broadcast (one encoding).
         if echoes.is_empty()
-            && own_weather.is_empty()
+            && (own_weather.is_empty() || (!weather_due && own_due.is_empty()))
             && self.riders.keys().all(|c| self.compact.is_compact(*c))
         {
             let whole = v1::Snapshot {
@@ -3572,10 +3581,10 @@ impl GameServer {
                     _ => f64::MAX,
                 }
             };
-            // An older app's own weather, when the weather is due.
+            // The connection's own weather, when it is due.
             let own_base;
             let base = match weather {
-                Some(w) if compact_base.weather.is_some() => {
+                Some(w) if weather_due || own_due.contains(conn) => {
                     own_base = v1::Snapshot {
                         weather: Some(w.clone()),
                         ..compact_base.clone()

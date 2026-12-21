@@ -95,6 +95,10 @@ pub struct RiderSpot {
     /// The air at each reference the rider's temperature is found from
     /// (the cells it sees; `None`: the room's weather).
     refs: BTreeMap<Option<CellKey>, Option<ocw_weather::ClimateAir>>,
+    /// The cell it saw most of before the one now, and when it left it:
+    /// its strikes until then are still the rider's (older apps; new ones
+    /// do the same themselves).
+    left: Option<(CellKey, f64)>,
 }
 
 /// The regional weather's state (see the module docs).
@@ -284,6 +288,12 @@ impl GameServer {
             alt_m: host.alt_m,
             adjust: adjust_of(&self.weather),
         };
+        let before: BTreeMap<RiderId, (Option<CellKey>, Option<(CellKey, f64)>)> = self
+            .regional
+            .riders
+            .iter()
+            .map(|(id, s)| (*id, (self.regional.main_cell(*id), s.left)))
+            .collect();
         let mut riders = BTreeMap::new();
         for (id, (place, pos)) in spots {
             let here = self.air_at(place.lat, place.lon, place.alt_m, t);
@@ -307,10 +317,20 @@ impl GameServer {
                     pos,
                     here,
                     refs,
+                    left: None,
                 },
             );
         }
         self.regional.riders = riders;
+        for (id, (main, left)) in before {
+            let now = self.regional.main_cell(id);
+            if let Some(s) = self.regional.riders.get_mut(&id) {
+                s.left = match main {
+                    Some(k) if now != main => Some((k, t)),
+                    _ => left.filter(|(_, at)| t - at < ocw_weather::session::STRIKE_KEEP_S),
+                };
+            }
+        }
     }
 
     /// A new cell `key` at session time `t` (its temperature at `alt_m`,
@@ -496,7 +516,6 @@ impl GameServer {
         self.regional
             .cells
             .iter()
-            .take(ocw_protocol::MAX_CELLS)
             .map(|(k, c)| {
                 let mut m = ocw_protocol::session_weather_with(
                     &c.weather,
@@ -547,6 +566,19 @@ impl GameServer {
             m.revision = own.revision;
             m.immediate = own.immediate;
             m.strikes = own.strikes;
+            // Into this cell since the last messages: the other cell's
+            // strikes up to then, each once (their ids agree).
+            let left = self.regional.riders.get(&rider).and_then(|s| s.left);
+            if let Some((k, at)) = left
+                && let Some(c) = self.regional.cells.get(&k)
+            {
+                let old = ocw_protocol::session_weather(&c.weather, t, self.weather_access());
+                for s in old.strikes {
+                    if s.at_s <= at && m.strikes.iter().all(|o| o.id != s.id) {
+                        m.strikes.push(s);
+                    }
+                }
+            }
             m.target = None;
             m.transition_left_s = 0.0;
         }
@@ -560,28 +592,58 @@ impl GameServer {
         m
     }
 
-    /// The connections that get their own rider's weather in the
-    /// snapshot (older apps, while the weather differs by region and
-    /// their rider sees another cell than the host's).
+    /// The room's message with only the cells near the rider at `pos`
+    /// (at most four, [`REACH_M`]): what its app blends and will need
+    /// next. The other riders' cells stay out – the message does not grow
+    /// with the riders scattered over the room.
+    pub(crate) fn with_cells_near(
+        base: &v1::SessionWeather,
+        pos: Option<GridPos>,
+    ) -> v1::SessionWeather {
+        let near = pos.map_or(Vec::new(), |p| region::near(p, REACH_M));
+        v1::SessionWeather {
+            cells: base
+                .cells
+                .iter()
+                .filter(|c| {
+                    near.iter().any(|k| {
+                        (k.east, k.north) == (c.east, c.north) && i32::from(k.zone) == c.zone
+                    })
+                })
+                .cloned()
+                .collect(),
+            strikes: base.strikes.clone(),
+            real: base.real.clone(),
+            ..*base
+        }
+    }
+
+    /// Rider `id`'s place on the regional grid now.
+    pub(crate) fn rider_grid_pos(&self, id: RiderId) -> Option<GridPos> {
+        let p = self.rider_place(id)?;
+        ocw_protocol::grid_pos(self.weather_zone(), p.lat, p.lon)
+    }
+
+    /// Each connection's own weather message while the weather differs by
+    /// region: the cells near its rider, or for an older app its rider's
+    /// weather. Empty when the weather is the same everywhere.
     pub(crate) fn own_weather_messages(
         &self,
         base: Option<&v1::SessionWeather>,
     ) -> BTreeMap<ConnectionId, v1::SessionWeather> {
-        let Some(base) = base else {
+        let Some(base) = base.filter(|_| self.regional.regional()) else {
             return BTreeMap::new();
         };
-        if !self.regional.regional() {
-            return BTreeMap::new();
-        }
-        let host_cell = self.host().and_then(|h| self.regional.main_cell(h));
         self.riders
             .iter()
-            .filter(|(c, _)| !self.cell_clients.contains(c))
-            .filter(|(_, r)| {
-                let mine = self.regional.main_cell(**r);
-                mine.is_some() && mine != host_cell
+            .map(|(c, r)| {
+                let m = if self.cell_clients.contains(c) {
+                    Self::with_cells_near(base, self.rider_grid_pos(*r))
+                } else {
+                    self.own_weather_message(base, *r)
+                };
+                (*c, m)
             })
-            .map(|(c, r)| (*c, self.own_weather_message(base, *r)))
             .collect()
     }
 }
@@ -661,6 +723,44 @@ pub mod fixtures {
         impl FnMut(&ocw_weather::real::feed::Fetch) -> Result<String, String> + Send,
     > {
         split_fetcher(RAIN_EAST_OF, 0)
+    }
+
+    /// The recorded answer with a thunderstorm of WMO code `code`
+    /// every hour (95: 2 strikes a minute, 99 with hail: 5).
+    pub fn stormy(json: &str, code: u32) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(&rainy(json)).expect("json");
+        if let Some(a) = v["hourly"]["weather_code"].as_array_mut() {
+            a.iter_mut().for_each(|e| *e = serde_json::json!(code));
+        }
+        v.to_string()
+    }
+
+    /// A fetcher answering thunderstorms everywhere: a weak one west of
+    /// [`RAIN_EAST_OF`], a strong one east of it.
+    pub fn storm_fetcher() -> crate::realweather::FnFetcher<
+        impl FnMut(&ocw_weather::real::feed::Fetch) -> Result<String, String> + Send,
+    > {
+        let (weak, strong) = (stormy(OM_FORECAST, 95), stormy(OM_FORECAST, 99));
+        crate::realweather::FnFetcher::new(move |f: &ocw_weather::real::feed::Fetch| {
+            Ok(if longitude(&f.url) > RAIN_EAST_OF {
+                strong.clone()
+            } else {
+                weak.clone()
+            })
+        })
+    }
+
+    /// Where [`east_route`] crosses the cell border between the two
+    /// weathers (m): 475 km east on the zone's grid.
+    pub fn border_m() -> f64 {
+        let p = ocw_world::geo::Projection::local(ORIGIN.0, ORIGIN.1);
+        (0..460)
+            .map(|i| f64::from(i) * 100.0)
+            .find(|x| {
+                let (lat, lon) = p.unproject([*x, 0.0]);
+                ocw_protocol::grid_pos(32, lat, lon).is_some_and(|g| g.east_m >= 475_000.0)
+            })
+            .expect("the route crosses 475 km E")
     }
 
     /// The recorded answer moved by `shift_s` (its hours another day).
@@ -958,5 +1058,138 @@ mod tests {
         let info = ocw_protocol::weather_info(mine);
         assert_eq!(info.now.precip_mm_h, 0.0);
         assert!(info.cells.len() >= 2);
+    }
+
+    /// An older app gets every strike of its rider's own cell, each with
+    /// one id, though its rider keeps changing cells.
+    #[test]
+    fn an_older_app_gets_every_strike_across_cells() {
+        let (mut s, _) = server(false);
+        s.set_weather_fetcher(Box::new(storm_fetcher()));
+        let (old, r) = join(&mut s, "Cleo Sprinter", false, true);
+        ask(&mut s, old, real(Choice::Only(Provider::OpenMeteo)));
+        run(&mut s, 5.0);
+        let border = border_m();
+        let mut fell: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut got: BTreeMap<u64, std::collections::BTreeSet<u32>> = BTreeMap::new();
+        for leg in 0..160 {
+            let side = if leg % 2 == 0 { 300.0 } else { -300.0 };
+            s.session_mut_for_tests().teleport(r, border + side);
+            for _ in 0..170 {
+                let t0 = s.session_time_s();
+                let mut out = s.tick();
+                out.extend(s.take_directed().into_iter().map(|(_, b)| b));
+                let t = s.session_time_s();
+                let k = CellKey::of(s.rider_grid_pos(r).unwrap());
+                if let Some(c) = s.regional_weather().cells.get(&k) {
+                    for x in c.weather.strikes() {
+                        if x.at_s > t0 && x.at_s <= t {
+                            fell.insert(x.at_s.to_bits(), x.id);
+                        }
+                    }
+                }
+                for b in out {
+                    let Ok(S::Snapshot(m)) = decode_server(&b) else {
+                        continue;
+                    };
+                    for x in m.weather.iter().flat_map(|w| &w.strikes) {
+                        got.entry(x.at_s.to_bits()).or_default().insert(x.id);
+                    }
+                }
+            }
+        }
+        assert!(fell.len() > 10, "{} strikes", fell.len());
+        run(&mut s, 2.0);
+        // The last second's may still be on the way.
+        let end = s.session_time_s() - 4.0;
+        for (at, id) in &fell {
+            if f64::from_bits(*at) < end {
+                assert_eq!(
+                    got.get(at).map(|i| i.iter().copied().collect::<Vec<_>>()),
+                    Some(vec![*id]),
+                    "the strike at {}",
+                    f64::from_bits(*at)
+                );
+            }
+        }
+    }
+
+    /// The weather a client gets does not grow with the riders scattered
+    /// over the room: only the cells near its own rider. Prints the bytes
+    /// (`--nocapture`) beside the message with every rider's cells.
+    #[test]
+    fn a_clients_weather_does_not_grow_with_scattered_riders() {
+        // Ten cells east, ten south: 225 km each way, every 25 km a rider.
+        let mut points = Vec::new();
+        for row in 0..5 {
+            for i in 0..=450 {
+                let x = f64::from(if row % 2 == 0 { i } else { 450 - i }) * 500.0;
+                points.push([x, 200.0, f64::from(row) * 50_000.0]);
+            }
+        }
+        let route = ocw_world::Route::from_points("grid", "Scattered", points, false, 7.0)
+            .expect("a route")
+            .with_geo_origin(ORIGIN);
+        let length = route.length();
+        let mut per_client = Vec::new();
+        for riders in [1usize, 10, 50] {
+            let config = ServerConfig {
+                real_epoch_ms: Some(RECORDED_MS),
+                weather_seed: Some(5),
+                weather_access: ClockAccess::Host,
+                ..Default::default()
+            };
+            let mut s = GameServer::new(route.clone(), config);
+            s.set_weather_fetcher(Box::new(fetcher()));
+            let joined: Vec<_> = (0..riders)
+                .map(|i| join(&mut s, &format!("Rider {i}"), true, true))
+                .collect();
+            for (i, (_, r)) in joined.iter().enumerate() {
+                let d = 1_000.0 + length * i as f64 / 50.0;
+                s.session_mut_for_tests().teleport(*r, d);
+            }
+            ask(&mut s, joined[0].0, real(Choice::Only(Provider::OpenMeteo)));
+            run(&mut s, 5.0);
+            let cells = s.regional_weather().cells.len();
+            let union = prost::Message::encoded_len(&s.weather_message());
+            let (mut weather, mut all, mut messages, mut most) = (0, 0, 0, 0);
+            const SECONDS: usize = 10;
+            for _ in 0..SECONDS * 50 {
+                let mut mine = s.tick();
+                mine.extend(
+                    s.take_directed()
+                        .into_iter()
+                        .filter(|(c, _)| *c == joined[0].0)
+                        .map(|(_, b)| b),
+                );
+                for b in mine {
+                    all += b.len();
+                    if let Ok(S::Snapshot(m)) = decode_server(&b)
+                        && let Some(w) = &m.weather
+                    {
+                        messages += 1;
+                        weather += prost::Message::encoded_len(w);
+                        most = most.max(w.cells.len());
+                    }
+                }
+            }
+            println!(
+                "{riders} riders, {cells} cells: {} weather bytes/s in {} messages/s \
+                 (at most {most} cells) of {} bytes/s; one message {} bytes, with every \
+                 rider's cells {union} bytes",
+                weather / SECONDS,
+                messages as f64 / SECONDS as f64,
+                all / SECONDS,
+                weather / messages,
+            );
+            assert!(most <= 4, "{most} cells");
+            per_client.push(weather);
+        }
+        for w in &per_client[1..] {
+            assert!(
+                *w as f64 <= per_client[0] as f64 * 1.1,
+                "grows with the riders: {per_client:?}"
+            );
+        }
     }
 }
