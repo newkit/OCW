@@ -144,20 +144,6 @@ fn tiles(
             .collect();
         let t0 = std::time::Instant::now();
         let spots: Vec<_> = cells.iter().map(|c| parked.survey(*c)).collect();
-        if std::env::var_os("PC_DEBUG").is_some() {
-            let first = t0.elapsed();
-            let t1 = std::time::Instant::now();
-            for c in &cells {
-                parked.survey(*c);
-            }
-            let n: usize = spots.iter().map(Vec::len).sum();
-            if first.as_millis() > 200 {
-                println!(
-                    "DBG tile {key:?} spots {n} first {first:?} again {:?}",
-                    t1.elapsed()
-                );
-            }
-        }
         t.place_ms
             .push(t0.elapsed().as_secs_f64() * 1000.0 / cells.len() as f64);
         if spots.iter().all(Vec::is_empty) {
@@ -188,59 +174,6 @@ fn tiles(
                     Ok((_, by)) if by > 0.0 => t.shifted.push(by),
                     Ok(_) => {}
                     Err(why) => *t.dropped.entry(why).or_default() += 1,
-                }
-            }
-            if std::env::var_os("PC_DEBUG").is_some() {
-                for c in parked.cell(*cell).iter() {
-                    let Some(m) = drawn.measure(c, true) else {
-                        continue;
-                    };
-                    if m.high < 0.03 && m.low > -0.03 {
-                        continue;
-                    }
-                    let w = Wheels::of(c.class, c.look);
-                    let site = ocw_sim::traffic::stand::Site::new(
-                        parked.network(),
-                        &mut Default::default(),
-                        [c.pos[0], c.pos[2]],
-                        4.0,
-                        0.0,
-                    );
-                    let mut l = format!(
-                        "DBG {:.1},{:.1} e{:?} hi {:.2} lo {:.2}:",
-                        c.pos[0], c.pos[2], c.edge, m.high, m.low
-                    );
-                    for f in [1.0, -1.0] {
-                        for s in [1.0, -1.0] {
-                            let (a, b) = (f * w.half_base - w.back, s * w.half_track);
-                            let p = [
-                                c.pos[0] + c.heading[0] * a - c.heading[1] * b,
-                                c.pos[2] + c.heading[1] * a + c.heading[0] * b,
-                            ];
-                            let y = c.pos[1] + c.stand.along * a + c.stand.across * b + 0.02;
-                            let g = pkg.surface_height(p[0], p[1]).unwrap_or(0.0);
-                            let mut best = (g, "terrain".to_string());
-                            drawn
-                                .near
-                                .each_at([p[0] as f32, p[1] as f32].into(), |t, h| {
-                                    let h = f64::from(h);
-                                    if h < y + 0.6 && h > best.0 {
-                                        best = (h, format!("{:?}/k{}", t.who, t.kind));
-                                    }
-                                });
-                            let _ = std::fmt::Write::write_fmt(
-                                &mut l,
-                                format_args!(
-                                    " [y0 pred {:+.2} drawn {:+.2} terr {:+.2} {}]",
-                                    site.height(p).unwrap_or(f64::NAN) - y,
-                                    best.0 - y,
-                                    g - y,
-                                    best.1
-                                ),
-                            );
-                        }
-                    }
-                    println!("{l}");
                 }
             }
             t.after.extend(

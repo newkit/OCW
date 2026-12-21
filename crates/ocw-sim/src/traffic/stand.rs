@@ -398,12 +398,26 @@ impl<'a> Site<'a> {
                 r.edge[2] + r.out[1] * r.width,
             ]
         };
+        // Each row against the rows at least a metre before and after it
+        // (a bend's point and a row 10 cm on make no corner of their own);
+        // the rounding moves only the row itself.
+        let outers: Vec<[f64; 2]> = rows.iter().map(outer).collect();
+        let away = |i: usize, j: usize| {
+            let (p, q) = (outers[i], outers[j]);
+            (p[0] - q[0]).hypot(p[1] - q[1]) >= 1.0
+        };
         for i in 1..n.saturating_sub(1) {
-            let (a, b, c) = (outer(&rows[i - 1]), outer(&rows[i]), outer(&rows[i + 1]));
+            let (Some(h), Some(j)) = (
+                (0..i).rev().find(|&h| away(h, i)),
+                (i + 1..n).find(|&j| away(i, j)),
+            ) else {
+                continue;
+            };
+            let (a, b, c) = (outers[h], outers[i], outers[j]);
             let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
             let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
             if turn.abs() > VERGE_TURN {
-                rows[i - 1..=i + 1].iter_mut().for_each(|r| r.bend = true);
+                rows[i].bend = true;
             }
         }
         rows
