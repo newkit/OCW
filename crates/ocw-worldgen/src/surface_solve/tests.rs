@@ -610,6 +610,235 @@ fn a_cycleway_under_a_road_digs_for_its_own_headroom() {
     assert_eq!(shortfalls(&g, &cs, &all).len(), 1);
 }
 
+/// Two ways that cross without a shared node and meet at one height in
+/// the data (Liechtenstein, 2026-12-21: "it should be either above or
+/// under the big road, with enough clearance"): a cycleway bridge over a
+/// primary road, then over a primary that is a bridge too, both on one
+/// OSM layer (before: no upper road, no clearance row, the decks merged).
+/// The solve keeps them the lower way's headroom and the upper deck's
+/// depth apart – the deck's underside, and so its railings, stay the
+/// headroom over the lower road – and the check finds no close crossing.
+#[test]
+fn a_path_bridge_crossing_a_road_at_its_height_gets_its_clearance() {
+    use crate::clearance::{
+        CLEARANCE_M, CloseKind, by_class, close_crossings, of_crossings, structure_depth_m,
+    };
+    use ocw_world::junction::fixtures::{Road, graph};
+    use ocw_world::junction::plan::{Separation, crossings};
+    let v = [
+        [-300.0, 0.0],
+        [-40.0, 0.0],
+        [40.0, 0.0],
+        [300.0, 0.0],
+        [0.0, -200.0],
+        [0.0, -20.0],
+        [0.0, 20.0],
+        [0.0, 200.0],
+    ];
+    for road_bridge in [false, true] {
+        // The primary at 2 m (on a bridge from -40 to 40 or on the
+        // ground); the cycleway's 40 m bridge at the same 2 m (approaches
+        // from 0 m) right over it.
+        let mut g = graph(
+            &v,
+            vec![
+                Road::straight(&v, 0, 1, RoadClass::Primary, 7.5, |_| 2.0),
+                Road::straight(&v, 1, 2, RoadClass::Primary, 7.5, |_| 2.0),
+                Road::straight(&v, 2, 3, RoadClass::Primary, 7.5, |_| 2.0),
+                Road::straight(&v, 4, 5, RoadClass::Cycleway, 2.5, |s| 2.0 * s / 180.0),
+                Road::straight(&v, 5, 6, RoadClass::Cycleway, 2.5, |_| 2.0),
+                Road::straight(&v, 6, 7, RoadClass::Cycleway, 2.5, |s| {
+                    2.0 - 2.0 * s / 180.0
+                }),
+            ],
+        );
+        g.edges[4].bridge = true;
+        g.edges[1].bridge = road_bridge;
+        let cs = crossings(&g, |_| 0);
+        assert_eq!(cs.len(), 1, "{cs:?}");
+        assert_eq!(cs[0].separation, Separation::Bridge);
+        assert_eq!(cs[0].upper.is_none(), road_bridge, "{cs:?}");
+        let headroom = by_class(&g);
+        let before = close_crossings(&g, &cs, &headroom);
+        assert_eq!(before.len(), 1, "they meet at one height: {before:?}");
+        let kind = if road_bridge {
+            CloseKind::SameLayer
+        } else {
+            CloseKind::Separated
+        };
+        assert_eq!(before[0].kind, kind);
+        let rows = of_crossings(&g, &cs, &headroom);
+        assert_eq!(rows.len(), 1, "a clearance row for both: {road_bridge}");
+        let plan = crate::surface_plan::of_graph(&g);
+        let st = surface_solve(
+            &mut g,
+            &Inputs {
+                plan: Some(&plan),
+                clearances: &rows,
+                ..Default::default()
+            },
+            &Options::default(),
+        );
+        assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+        assert!(
+            close_crossings(&g, &cs, &headroom).is_empty(),
+            "{road_bridge}"
+        );
+        // The cycleway's deck passes over the road; over the road's own
+        // bridge on one layer (a tie in the data) the heavier primary
+        // passes over the cycleway's deck. The upper deck's underside
+        // (where its railings stand) stays the lower way's headroom over
+        // it: 4.5 m over the primary, 2.5 m over the cycleway.
+        let (up, low) = (rows[0].upper, rows[0].lower);
+        let want = if road_bridge { (1, 4) } else { (4, 1) };
+        assert_eq!((up.0, low.0), want, "{road_bridge}");
+        let top = g.edges[up.0].height_at(up.1).unwrap();
+        let under = g.edges[low.0].height_at(low.1).unwrap();
+        let underside = top - structure_depth_m(&g, up.0);
+        assert!(
+            underside - under >= headroom[low.0] - 0.011,
+            "{road_bridge}: deck {top:.2}, underside {underside:.2} over {under:.2}"
+        );
+        assert!(!road_bridge || headroom[low.0] < CLEARANCE_M);
+    }
+}
+
+/// OSM's `incline` on a bridge's ramps (Liechtenstein, Haag – Bendern,
+/// 2026-12-21): two short cycleway bridges join a primary's deck at the
+/// vertex between its two bridge ways (a shared node: a real junction)
+/// and run down to the dyke's crest, 3 m above the deck's reference
+/// height, mapped `incline=down` from the deck; the dyke's track passes
+/// under the deck. Before, the deck vertex was held at its reference (a
+/// main road's cap and its class weight, on no data) and the ramps
+/// climbed from the road on both sides. Now every ramp falls from the
+/// deck, the deck rises over the dyke with the track's headroom, and the
+/// track stays on the crest.
+#[test]
+fn ramps_tagged_down_from_a_deck_fall_from_it() {
+    use crate::clearance::{by_class, close_crossings, of_crossings};
+    use ocw_world::junction::fixtures::{Road, graph};
+    use ocw_world::junction::plan::crossings;
+    // The primary: the border cut – bridge 400 m – bridge 300 m – ground,
+    // the deck's reference at 0.5 m (the inverse-length mean of the
+    // ramps' feet). The ramps: 12 m bridges from the deck vertex, then
+    // 32 m on the ground up to the dyke's crest at 3.5 m; the dyke's
+    // track along x = -10 at 3.5 m, under the deck.
+    let v = [
+        [-400.0, 0.0],
+        [-80.0, 0.0],
+        [0.0, 0.0],
+        [300.0, 0.0],
+        [600.0, 0.0],
+        [0.0, 12.0],
+        [-10.0, 42.0],
+        [0.0, -12.0],
+        [-10.0, -42.0],
+        [-10.0, 300.0],
+        [-10.0, -300.0],
+    ];
+    let base = {
+        let mut g = graph(
+            &v,
+            vec![
+                Road::straight(&v, 0, 1, RoadClass::Primary, 7.5, |_| 0.5),
+                Road::straight(&v, 1, 2, RoadClass::Primary, 7.5, |_| 0.5),
+                Road::straight(&v, 2, 3, RoadClass::Primary, 7.5, |_| 0.5),
+                Road::straight(&v, 3, 4, RoadClass::Primary, 7.5, |_| 0.5),
+                Road::straight(&v, 2, 5, RoadClass::Cycleway, 2.0, |s| 0.5 + s / 12.0),
+                Road::straight(&v, 5, 6, RoadClass::Cycleway, 2.0, |s| 1.5 + s / 16.0),
+                Road::straight(&v, 2, 7, RoadClass::Cycleway, 2.0, |s| 0.5 + s / 12.0),
+                Road::straight(&v, 7, 8, RoadClass::Cycleway, 2.0, |s| 1.5 + s / 16.0),
+                Road::straight(&v, 9, 6, RoadClass::Track, 3.0, |_| 3.5),
+                Road::straight(&v, 6, 8, RoadClass::Track, 3.0, |_| 3.5),
+                Road::straight(&v, 8, 10, RoadClass::Track, 3.0, |_| 3.5),
+            ],
+        );
+        // As there: the deck's far west end is the region's border cut
+        // (no road on the ground), its east end the abutment 300 m away.
+        for e in [0, 1, 2, 4, 6] {
+            g.edges[e].bridge = true;
+        }
+        g
+    };
+    let cs = crossings(&base, |_| 0);
+    assert_eq!(cs.len(), 1, "the track under the deck: {cs:?}");
+    let headroom = by_class(&base);
+    let rows = of_crossings(&base, &cs, &headroom);
+    let solve = |inclines: &[Incline], clearances: &[Clearance]| {
+        let mut g = base.clone();
+        let plan = crate::surface_plan::of_graph(&g);
+        let st = surface_solve(
+            &mut g,
+            &Inputs {
+                plan: Some(&plan),
+                inclines,
+                clearances,
+                ..Default::default()
+            },
+            &Options::default(),
+        );
+        assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+        g
+    };
+    let deck = |g: &RoadGraph| g.edges[1].profile.last().copied().unwrap();
+    let crest = |g: &RoadGraph| g.edges[5].profile.last().copied().unwrap();
+    let falls = |g: &RoadGraph| {
+        for e in [4, 5, 6, 7] {
+            for w in g.edges[e].profile.windows(2) {
+                assert!(w[1] <= w[0] + 0.011, "edge {e}: {:?}", g.edges[e].profile);
+            }
+        }
+    };
+    // Neither rows: the ramps climb from the deck to the dyke.
+    let g = solve(&[], &[]);
+    assert!(
+        crest(&g) - deck(&g) > 1.0,
+        "deck {} crest {}",
+        deck(&g),
+        crest(&g)
+    );
+    let inclines: Vec<Incline> = [4, 5, 6, 7]
+        .iter()
+        .map(|&edge| Incline {
+            edge,
+            rising: false,
+        })
+        .collect();
+    // The tags alone: every ramp sample no higher than the one before it.
+    let g = solve(&inclines, &[]);
+    falls(&g);
+    assert!(
+        deck(&g) >= crest(&g) - 0.011,
+        "deck {} crest {}",
+        deck(&g),
+        crest(&g)
+    );
+    // With the track's clearance too (as the build solves it): the deck
+    // rises over the dyke, the track stays on the crest, the ramps fall.
+    let g = solve(&inclines, &rows);
+    falls(&g);
+    assert!(close_crossings(&g, &cs, &headroom).is_empty());
+    let track = g.edges[9].height_at(42.0).unwrap();
+    assert!(
+        (track - 3.5).abs() < 0.5,
+        "the track left its crest: {track}"
+    );
+    assert!(crest(&g) > 3.0, "the dyke dragged down: {}", crest(&g));
+    assert!(
+        deck(&g) > crest(&g) + 3.0,
+        "deck {} crest {}",
+        deck(&g),
+        crest(&g)
+    );
+    // The primary stays within its grade.
+    let lim = crate::profile::grade_or_inf(RoadClass::Primary) + GRADE_ALLOWANCE;
+    for e in 0..4 {
+        for gr in grades(&g.edges[e]) {
+            assert!(gr.abs() <= lim + 1e-3, "edge {e}: grade {gr}");
+        }
+    }
+}
+
 /// Spec 4.7.3 Q7 (C): with the blocks on fixed lines (`Options::anchor`,
 /// the grid's absolute 16 km lines) a road far away – another part of a
 /// larger region – changes neither the blocks nor the heights of the

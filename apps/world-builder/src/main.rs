@@ -2764,6 +2764,17 @@ fn prepared_graph(
                 by(4.5 + 1e-9, f64::INFINITY),
             );
         }
+        // OSM's incline on bridges, tunnels and the ramps joining them: a
+        // ramp mapped as falling from a deck is never solved climbing.
+        let inclines = stage("inclines", || {
+            ocw_worldgen::inclines::of_osm(&graph, osm, |la, lo| proj.project(la, lo))
+        });
+        if log {
+            println!(
+                "inclines: {} edge(s) on or at bridges and tunnels held to their OSM incline",
+                inclines.len()
+            );
+        }
         // Touching roads at one height (W2c junction heights): the solve
         // without them (the base), the touching pairs on its heights and the
         // solve again with their rows, bounded by the base (no road moved
@@ -2774,6 +2785,7 @@ fn prepared_graph(
             ties: &ties,
             targets: &targets,
             clearances: &clearances,
+            inclines: &inclines,
             levels: &[],
             base: None,
             local: local.as_ref().map(|l| &l.input),

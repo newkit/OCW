@@ -15,6 +15,15 @@
 //!   for the holes, I14, and the road rules): a wall standing on another
 //!   piece's carriageway, not hidden under a third road's surface.
 //!
+//! Beside them, a count of the roads that cross without a shared OSM node
+//! yet lie closer than the clearance (the lower way's headroom and the
+//! upper structure, spec 4.8.10 B3, Q8 (c); `ocw_worldgen::clearance::
+//! close_crossings`): by how the plan keeps them apart – separated by a
+//! bridge, tunnel or layer but short, two bridges or tunnels on one layer,
+//! untagged – listed with their places, never failing (the separated ones
+//! are the lint's `crossing.clearance`, the untagged ones its
+//! `crossing.untagged`).
+//!
 //! A package with a bridge structure on a road fails (exit 1); the road
 //! dress's walls are listed and fail only with `--strict` while they are
 //! pending ([`DRESS_PENDING`]). `check`, `verify` and `publish` run the
@@ -28,6 +37,8 @@ use std::path::Path;
 use ocw_render::road_rules::{RuleReport, Who, measure_walls};
 use ocw_world::WorldPackage;
 use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
+use ocw_world::road_layers::RoadLayers;
+use ocw_worldgen::clearance::{CloseCrossing, CloseKind};
 use ocw_worldgen::lint::{Case, LintReport, Place};
 
 /// The road dress's walls on a road are measured and listed but fail a
@@ -47,6 +58,10 @@ pub struct Walls {
     /// (section `BRRL`: built with the railing clip of 2026-12-20).
     pub bridges: usize,
     pub clipped: bool,
+    /// Crossings without a shared vertex closer than their clearance
+    /// (report only), and how many crossings there are.
+    pub close: Vec<CloseCrossing>,
+    pub crossings: usize,
 }
 
 impl Walls {
@@ -138,7 +153,59 @@ pub fn measure(pkg: &WorldPackage) -> Walls {
         dress: measure_walls(pkg, None),
         bridges: bridges.map_or(0, |b| b.values().map(Vec::len).sum()),
         clipped: bridges.is_some_and(|b| b.values().flatten().any(|b| b.rails.is_some())),
+        ..close_crossings(pkg)
     }
+}
+
+/// The crossings of `pkg`'s roads without a shared vertex (separated by
+/// the stored layers, section `RLYR`) and those closer than their
+/// clearance (the lower way's headroom from the traffic rules).
+pub fn close_crossings(pkg: &WorldPackage) -> Walls {
+    let mut w = Walls {
+        structures: Vec::new(),
+        dress: RuleReport::default(),
+        bridges: 0,
+        clipped: false,
+        close: Vec::new(),
+        crossings: 0,
+    };
+    let Some(g) = pkg.graph.as_deref() else {
+        return w;
+    };
+    let layers = pkg.look.road_layers.as_ref();
+    let cs = ocw_world::junction::plan::crossings(g, |e| RoadLayers::of(layers, &g.edges[e]));
+    let headroom = ocw_worldgen::clearance::of_package(g, pkg.traffic.as_deref());
+    w.close = ocw_worldgen::clearance::close_crossings(g, &cs, &headroom);
+    w.crossings = cs.len();
+    w
+}
+
+/// The close crossings' counts by kind.
+fn close_counts(close: &[CloseCrossing]) -> BTreeMap<CloseKind, usize> {
+    let mut n = BTreeMap::new();
+    for c in close {
+        *n.entry(c.kind).or_default() += 1;
+    }
+    n
+}
+
+/// The line of the close crossings (and their counts by kind).
+fn close_line(w: &Walls) -> String {
+    let n = close_counts(&w.close);
+    let by: Vec<String> = [
+        CloseKind::Separated,
+        CloseKind::SameLayer,
+        CloseKind::Untagged,
+    ]
+    .iter()
+    .map(|k| format!("{}: {}", k.label(), n.get(k).copied().unwrap_or(0)))
+    .collect();
+    format!(
+        "crossings closer than their clearance: {} of {} crossings without a shared node ({})",
+        w.close.len(),
+        w.crossings,
+        by.join(", ")
+    )
 }
 
 /// The report of `pkg` (named `name`): the counts by kind, then the first
@@ -172,6 +239,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             "  the road dress walls are pending ({DRESS_PENDING}: roads lying on each other at different heights); they fail only with --strict"
         );
     }
+    let _ = writeln!(out, "  {}", close_line(w));
     if w.rebuild_needed() {
         let _ = writeln!(
             out,
@@ -211,8 +279,41 @@ pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> St
             f.other.map_or_else(String::new, |o| describe(pkg, o))
         );
     }
-    let n = w.structures.len() + w.dress.findings.len();
-    if n > 2 * list {
+    if let Some(g) = pkg.graph.as_deref() {
+        for c in w.close.iter().take(list) {
+            let (lat, lon) = proj.unproject(c.at);
+            let (u, l) = (&g.edges[c.upper], &g.edges[c.lower]);
+            let _ = writeln!(
+                out,
+                "  x {:.1} z {:.1} ({lat:.6},{lon:.6}): way {} {:?}{} over way {} {:?}{}: {:.2} m apart, {:.2} m needed – {}",
+                c.at[0],
+                c.at[1],
+                u.osm_way,
+                u.class,
+                if u.bridge {
+                    " bridge"
+                } else if u.tunnel {
+                    " tunnel"
+                } else {
+                    ""
+                },
+                l.osm_way,
+                l.class,
+                if l.bridge {
+                    " bridge"
+                } else if l.tunnel {
+                    " tunnel"
+                } else {
+                    ""
+                },
+                c.gap_m,
+                c.required_m,
+                c.kind.label()
+            );
+        }
+    }
+    let n = w.structures.len() + w.dress.findings.len() + w.close.len();
+    if n > 3 * list {
         let _ = writeln!(out, "  …");
     }
     out
@@ -255,7 +356,7 @@ pub fn enforce(world: &Path) {
     let w = measure(&pkg);
     if !w.fails(false) {
         println!(
-            "  walls on roads: no bridge structure ({} bridges); road dress walls (pending, {DRESS_PENDING}): {} places, {:.1} m in {} tiles",
+            "  walls on roads: no bridge structure ({} bridges); road dress walls (pending, {DRESS_PENDING}): {} places, {:.1} m in {} tiles; {}",
             w.bridges,
             w.dress.findings.len(),
             w.dress
@@ -263,7 +364,8 @@ pub fn enforce(world: &Path) {
                 .iter()
                 .map(|f| f64::from(f.value))
                 .sum::<f64>(),
-            w.dress.tiles
+            w.dress.tiles,
+            close_line(&w)
         );
         return;
     }
@@ -353,6 +455,8 @@ mod tests {
             dress: RuleReport::default(),
             bridges: 1,
             clipped: false,
+            close: Vec::new(),
+            crossings: 0,
         };
         assert!(w.rebuild_needed());
         assert!(w.fails(false));
@@ -375,6 +479,8 @@ mod tests {
             dress,
             bridges: 0,
             clipped: false,
+            close: Vec::new(),
+            crossings: 0,
         };
         assert!(!w.rebuild_needed());
         assert!(!w.fails(false));

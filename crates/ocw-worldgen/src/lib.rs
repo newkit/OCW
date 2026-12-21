@@ -57,6 +57,7 @@ pub mod findings;
 pub mod forest;
 pub mod golden;
 pub mod imagery;
+pub mod inclines;
 pub mod incremental;
 pub mod junction_heights;
 pub mod junctions;
