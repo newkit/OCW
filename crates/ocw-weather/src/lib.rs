@@ -27,6 +27,7 @@ pub mod particles;
 pub mod physics;
 pub mod presets;
 pub mod real;
+pub mod region;
 pub mod session;
 pub mod state;
 pub mod wind;

@@ -7,6 +7,7 @@ use ocw_weather::command::GroundChange;
 use ocw_weather::machine::EventWeather;
 use ocw_weather::real::feed::{RealInfo, Status};
 use ocw_weather::real::{Choice, Provider};
+use ocw_weather::region::{Adjust, CellKey, TempRef};
 use ocw_weather::{
     CloudType, Ground, Mode, Precip, SessionWeather, Strike, TemperatureRule, WeatherState,
 };
@@ -233,7 +234,105 @@ pub fn session_weather_with(
         },
         real: real.map(real_to_wire),
         physics: None,
+        temperature_at: None,
+        cells: Vec::new(),
     }
+}
+
+/// The regional weather's zone for a room whose place is (`lat`, `lon`)
+/// (spec 4.7.5 W6 (b): the cells lie on the UTM grid of the start's
+/// zone): the zone number, negative on the southern hemisphere.
+pub fn weather_zone(lat: f64, lon: f64) -> i8 {
+    let z = ocw_world::geo::UtmZone::of(lat, lon);
+    let n = z.number as i8;
+    if z.south { -n } else { n }
+}
+
+fn utm_zone(zone: i8) -> Option<ocw_world::geo::UtmZone> {
+    ocw_world::geo::UtmZone::new(zone.unsigned_abs(), zone < 0)
+}
+
+/// (`lat`, `lon`) on the grid of `zone` (also beyond the zone's own
+/// longitudes: a long ride keeps its room's grid).
+pub fn grid_pos(zone: i8, lat: f64, lon: f64) -> Option<ocw_weather::region::GridPos> {
+    let (e, n) = utm_zone(zone)?.forward(lat, lon);
+    (e.is_finite() && n.is_finite()).then_some(ocw_weather::region::GridPos {
+        zone,
+        east_m: e,
+        north_m: n,
+    })
+}
+
+/// A cell's middle as (lat, lon).
+pub fn cell_middle(key: CellKey) -> Option<(f64, f64)> {
+    let (e, n) = key.middle();
+    Some(utm_zone(key.zone)?.inverse(e, n))
+}
+
+/// Regional weather cells in a message are capped at this many (spec
+/// 4.7.5 W6 (b): the cells near the riders).
+pub const MAX_CELLS: usize = 256;
+
+pub fn temperature_at_to_wire(t: &TempRef) -> v1::TemperatureAt {
+    v1::TemperatureAt {
+        lat: t.lat,
+        lon: t.lon,
+        alt_m: t.alt_m,
+        adjust: match t.adjust {
+            Adjust::None => v1::TemperatureAdjust::None,
+            Adjust::Place => v1::TemperatureAdjust::Place,
+            Adjust::Altitude => v1::TemperatureAdjust::Altitude,
+        } as i32,
+    }
+}
+
+pub fn temperature_at_from_wire(t: &v1::TemperatureAt) -> Option<TempRef> {
+    let ok = t.lat.is_finite()
+        && t.lon.is_finite()
+        && t.alt_m.is_finite()
+        && t.lat.abs() <= 90.0
+        && t.lon.abs() <= 360.0;
+    ok.then(|| TempRef {
+        lat: t.lat,
+        lon: t.lon,
+        alt_m: t.alt_m.clamp(-500.0, 9000.0),
+        adjust: match v1::TemperatureAdjust::try_from(t.adjust) {
+            Ok(v1::TemperatureAdjust::Place) => Adjust::Place,
+            Ok(v1::TemperatureAdjust::Altitude) => Adjust::Altitude,
+            _ => Adjust::None,
+        },
+    })
+}
+
+/// A regional weather cell (spec 4.7.5 W6 (b)): its key and its weather
+/// message (its own cells left out).
+pub fn weather_cell_to_wire(key: CellKey, mut w: v1::SessionWeather) -> v1::WeatherCell {
+    w.cells.clear();
+    v1::WeatherCell {
+        zone: i32::from(key.zone),
+        east: key.east,
+        north: key.north,
+        weather: Some(w),
+    }
+}
+
+/// A received cell (`None`: no weather or an impossible zone).
+pub fn weather_cell_from_wire(c: &v1::WeatherCell) -> Option<(CellKey, WeatherInfo)> {
+    let zone = i8::try_from(c.zone)
+        .ok()
+        .filter(|z| (1..=60).contains(&z.abs()))?;
+    let w = c.weather.as_ref()?;
+    Some((
+        CellKey {
+            zone,
+            east: c.east,
+            north: c.north,
+        },
+        weather_info(&v1::SessionWeather {
+            cells: Vec::new(),
+            ..w.clone()
+        }),
+    ))
 }
 
 /// The weather's physics rule as a client sees it (spec §14 Phase 9, S6).
@@ -289,6 +388,12 @@ pub struct WeatherInfo {
     pub real: Option<RealInfo>,
     /// The weather's physics rule (S6; an older server: off).
     pub physics: PhysicsRule,
+    /// Where `now`'s temperature holds (spec 4.7.5 W6 (b), 9E; `None`: an
+    /// older server, as given).
+    pub temperature_at: Option<TempRef>,
+    /// The regional weather's cells near the riders (W6 (b); empty: the
+    /// same weather everywhere).
+    pub cells: Vec<(CellKey, WeatherInfo)>,
 }
 
 impl WeatherInfo {
@@ -342,6 +447,13 @@ pub fn weather_info(w: &v1::SessionWeather) -> WeatherInfo {
             .as_ref()
             .map(physics_rule_from_wire)
             .unwrap_or_default(),
+        temperature_at: w.temperature_at.as_ref().and_then(temperature_at_from_wire),
+        cells: w
+            .cells
+            .iter()
+            .take(MAX_CELLS)
+            .filter_map(weather_cell_from_wire)
+            .collect(),
         access: access_from_wire(w.access),
         seed: w.seed,
         session_s: w.session_s,

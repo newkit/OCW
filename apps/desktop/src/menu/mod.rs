@@ -1209,7 +1209,11 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         frames(&mut app, 10);
         let v = view(&app);
-        assert_eq!(v.items[0], "Real weather:  < on >", "{:?}", v.items);
+        assert_eq!(
+            v.items[0], "Real weather:  < at your place >",
+            "{:?}",
+            v.items
+        );
         assert!(
             v.status.starts_with("Weather: Open-Meteo, CC BY 4.0"),
             "{}",
