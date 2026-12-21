@@ -1,0 +1,26 @@
+{
+  "id": "flora/close/tree-spruce-conical-c",
+  "species": "NorwaySpruce",
+  "variant": "c",
+  "generator": {
+    "package": "threejs-tree-gen",
+    "version": "2.21.0",
+    "source": "https://github.com/SamG-Coder/ProcThreeTree",
+    "commit": "2bb8c3a6348533b3d3d4b739ebeff6338530f264"
+  },
+  "preset": "Norway Spruce",
+  "seed": 2909,
+  "recipe": {},
+  "matches": "flora/tree-spruce-conical-e",
+  "triangles": {
+    "wood": 560,
+    "foliage": 1080
+  },
+  "lumps": {
+    "spread": 2.4,
+    "leaf": 0.45,
+    "flat": 0.45,
+    "upright": true,
+    "envelope": "cone"
+  }
+}
