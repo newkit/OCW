@@ -486,6 +486,10 @@ mod tests {
             .init_resource::<MenuState>()
             .insert_resource(ocw_render::RideView::new(ocw_world::Route::test_loop()))
             .add_plugins(WorldListPlugin);
+        // Steps longer than the 0.25 s a frame may take by default.
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(Duration::from_secs(step_s.max(1)));
         app
     }
 
