@@ -1351,9 +1351,12 @@ mod tests {
             assert!(view(&app).grid.is_some());
             push(&mut app, MenuPointerEvent::Click(5));
             frames(&mut app, 6);
+            let fog = server_weather(&app);
             assert_eq!(
-                server_weather(&app),
-                ocw_weather::presets::preset("fog").unwrap()
+                fog,
+                ocw_weather::presets::preset("fog")
+                    .unwrap()
+                    .with_temperature(fog.temperature_c)
             );
             // Back: the grid's Back cell (touch has no Esc), or a right click.
             if touch {
@@ -1376,7 +1379,11 @@ mod tests {
             let temp = server_weather(&app).temperature_c;
             push(&mut app, MenuPointerEvent::Step(3, -1));
             frames(&mut app, 6);
-            assert_eq!(server_weather(&app).temperature_c, temp - 1.0);
+            // Down to the next whole degree (the place's air need not be one).
+            assert_eq!(
+                server_weather(&app).temperature_c,
+                (temp - 1e-3).ceil() - 1.0
+            );
             // Back with the Back item (after the weather physics row, S6).
             push(&mut app, MenuPointerEvent::Click(5));
             assert_eq!(view(&app).title, "Custom weather: sky");

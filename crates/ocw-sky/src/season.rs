@@ -1016,6 +1016,70 @@ pub fn lying_snow(season: f32, weather: f32) -> f32 {
     season.max(weather).clamp(0.0, 1.0)
 }
 
+// --- Air temperature ------------------------------------------------------------
+
+/// The local solar time's day of the year (fractional, 1.0 = 1 January
+/// 00:00) and hour (0 – 24) of the instant `unix_ms` at longitude `lon`
+/// (° east): the sun's time, not the zone's (the daily cycle of the air
+/// follows the sun).
+pub fn solar_day_and_hour(unix_ms: crate::time::UnixMs, lon: f64) -> (f64, f64) {
+    use crate::time::{MS_PER_DAY, civil_from_days, days_from_civil};
+    let ms = unix_ms as f64 + lon / 15.0 * 3_600_000.0;
+    let days = (ms / MS_PER_DAY as f64).floor();
+    let hour = (ms - days * MS_PER_DAY as f64) / 3_600_000.0;
+    let (y, _, _) = civil_from_days(days as i64);
+    let doy = days as i64 - days_from_civil(y, 1, 1) + 1;
+    (doy as f64 + hour / 24.0, hour)
+}
+
+/// The hour of the day's lowest air temperature (local solar time; about
+/// sunrise) and of its highest (mid-afternoon).
+pub const COLDEST_HOUR: f64 = 6.0;
+pub const WARMEST_HOUR: f64 = 15.0;
+
+/// Where the air stands in its daily cycle at `solar_hour`: −1 at the
+/// coldest hour, +1 at the warmest, rising over the nine hours between and
+/// falling over the fifteen after (half a cosine each, so the day's mean
+/// is the daily mean temperature).
+pub fn day_swing(solar_hour: f64) -> f64 {
+    let h = solar_hour.rem_euclid(24.0);
+    let rise = WARMEST_HOUR - COLDEST_HOUR;
+    let since = (h - COLDEST_HOUR).rem_euclid(24.0);
+    if since <= rise {
+        -(std::f64::consts::PI * since / rise).cos()
+    } else {
+        (std::f64::consts::PI * (since - rise) / (24.0 - rise)).cos()
+    }
+}
+
+/// The climatological air at a place and moment (spec 14 Phase 9, 9C /
+/// 9E): the daily mean temperature of the place's climate at its altitude
+/// on that day ([`Climate::temp_c`], the same numbers the snow line comes
+/// from) and where the day stands in its cycle ([`day_swing`]). The
+/// weather adds the size of the daily swing (clear days swing more) and
+/// its own deviation (`ocw_weather::ClimateAir`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClimateAir {
+    pub mean_c: f64,
+    pub swing: f64,
+}
+
+impl ClimateAir {
+    /// At (`lat`, `lon`, `alt_m`) at the instant `unix_ms`.
+    pub fn at(lat: f64, lon: f64, alt_m: f64, unix_ms: crate::time::UnixMs) -> Self {
+        Self::of(&Climate::for_place(lat, lon), lon, alt_m, unix_ms)
+    }
+
+    /// The same in a given climate.
+    pub fn of(climate: &Climate, lon: f64, alt_m: f64, unix_ms: crate::time::UnixMs) -> Self {
+        let (day, hour) = solar_day_and_hour(unix_ms, lon);
+        Self {
+            mean_c: climate.temp_c(day, alt_m),
+            swing: day_swing(hour),
+        }
+    }
+}
+
 /// The season of one day at a place.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeasonDay {
@@ -1450,6 +1514,80 @@ mod tests {
     use super::*;
 
     const VADUZ: f64 = 455.0;
+
+    fn utc_ms(y: i32, m: u32, d: u32, h: f64) -> crate::time::UnixMs {
+        crate::time::days_from_civil(y, m, d) * crate::time::MS_PER_DAY
+            + (h * 3_600_000.0) as crate::time::UnixMs
+    }
+
+    /// The daily cycle: coldest at sunrise, warmest mid-afternoon, its
+    /// mean over the day 0 (the daily mean stays the climatology's).
+    #[test]
+    fn the_air_swings_through_the_day() {
+        assert!((day_swing(COLDEST_HOUR) + 1.0).abs() < 1e-9);
+        assert!((day_swing(WARMEST_HOUR) - 1.0).abs() < 1e-9);
+        assert!(day_swing(0.0) < 0.0 && day_swing(12.0) > 0.0);
+        let mean: f64 = (0..2400)
+            .map(|i| day_swing(f64::from(i) / 100.0))
+            .sum::<f64>()
+            / 2400.0;
+        assert!(mean.abs() < 1e-3, "{mean}");
+        // Continuous around midnight and at the turning points.
+        for h in [0.0, COLDEST_HOUR, WARMEST_HOUR, 23.999] {
+            assert!((day_swing(h - 1e-4) - day_swing(h + 1e-4)).abs() < 1e-3);
+        }
+        // Solar time: 07:35 UTC (08:35 CET) on 21 December is 07:42 at
+        // 1.73° E.
+        let (day, hour) = solar_day_and_hour(utc_ms(2026, 12, 21, 7.0 + 35.0 / 60.0), 1.73);
+        assert!((hour - 7.699).abs() < 0.01, "{hour}");
+        assert!((day - (355.0 + hour / 24.0)).abs() < 1e-9, "{day}");
+    }
+
+    /// The report of 2026-12-21: the Port d'Envalira climb (42.54 N, 1.73
+    /// E, 2 168 m) at 08:35 on 21 December is below freezing in the
+    /// climatology, and white – the snow and the air from the same
+    /// numbers; Liechtenstein's valley (440 m) at noon in July is about
+    /// 20 – 25 °C and green.
+    #[test]
+    fn the_climatological_air_by_place_date_time_and_altitude() {
+        let envalira = ClimateAir::at(42.5424, 1.7301, 2168.0, utc_ms(2026, 12, 21, 7.583));
+        assert!(envalira.mean_c < 0.0, "{envalira:?}");
+        assert!(envalira.swing < -0.4, "morning: {envalira:?}");
+        let pyrenees = SeasonModel::for_place(42.5424, 1.7301);
+        assert!(pyrenees.state_at(355.0, 2168.0).snow > 0.5);
+        // Noon in July at Vaduz's valley floor (local noon ~ 11:22 UTC).
+        let vaduz = ClimateAir::at(47.14, 9.52, 440.0, utc_ms(2026, 7, 15, 11.4));
+        let noon = vaduz.mean_c + 5.0 * vaduz.swing;
+        assert!((19.0..25.0).contains(&vaduz.mean_c), "{vaduz:?}");
+        assert!((20.0..=25.0).contains(&noon), "{noon}");
+        let rhine = SeasonModel::for_place(47.14, 9.52);
+        assert!(rhine.state_at(196.0, 440.0).snow < 0.01);
+        // Colder going up the climb: 6 – 5 K per km.
+        let low = ClimateAir::at(42.5424, 1.7301, 1200.0, utc_ms(2026, 12, 21, 7.583));
+        let k_per_km = (low.mean_c - envalira.mean_c) / 0.968;
+        assert!((4.5..7.0).contains(&k_per_km), "{k_per_km}");
+    }
+
+    /// Air and snow agree: wherever the climatology keeps snow lying
+    /// (cover ≥ 0.5), the day's mean air is cool (below 8 °C: the last of
+    /// a spring snowpack melting, Malbun in early May at about 6 °C) – the
+    /// snow never lies under a warm climatological day.
+    #[test]
+    fn lying_snow_only_where_the_air_is_cool() {
+        for (lat, lon) in [(47.14, 9.52), (42.54, 1.73), (47.9, 8.0), (28.27, -16.64)] {
+            let m = SeasonModel::for_place(lat, lon);
+            let c = Climate::for_place(lat, lon);
+            for day in (1..=365).step_by(4) {
+                for alt in (0..4000).step_by(100) {
+                    let (d, a) = (f64::from(day), f64::from(alt));
+                    if m.state_at(d, a).snow >= 0.5 {
+                        let t = c.temp_c(d, a);
+                        assert!(t < 8.0, "{lat} {lon} day {day} {alt} m: {t} °C");
+                    }
+                }
+            }
+        }
+    }
 
     /// The high pastures turn brown (spec 4.6.3, v6.72): dry in dry
     /// summers (Las Cañadas in August), dormant after the first frosts

@@ -36,5 +36,5 @@ pub use ground::Ground;
 pub use light::CloudLight;
 pub use lightning::Strike;
 pub use physics::{RelativeWind, WeatherPhysics};
-pub use session::{Mode, SessionWeather};
+pub use session::{ClimateAir, Mode, SessionWeather, Temperature, TemperatureRule};
 pub use state::{CloudType, Condition, Precip, WeatherState};

@@ -354,6 +354,18 @@ message WeatherRequest {
   // The session's weather-physics switch (spec §14 Phase 9, S6, Q4; absent:
   // keep it). The same rule as the weather's: the host / organiser.
   optional bool physics = 13;
+  // How the target's temperature is found (spec 14 Phase 9, 9E): the
+  // place's climate (the default: older clients, presets), as the weather
+  // has it now (field changes without a temperature), or the target's own
+  // (a temperature set on purpose).
+  TemperatureRule temperature = 14;
+}
+
+// How a requested weather's temperature is found (WeatherRequest.temperature).
+enum TemperatureRule {
+  TEMPERATURE_RULE_CLIMATE = 0;
+  TEMPERATURE_RULE_KEEP = 1;
+  TEMPERATURE_RULE_SET = 2;
 }
 
 // The real weather's data source (spec §14 Phase 9, S7, Q6): automatic

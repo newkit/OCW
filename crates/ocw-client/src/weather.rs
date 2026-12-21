@@ -184,13 +184,21 @@ pub fn request_for(
             ..Default::default()
         },
         W::Preset {
+            name,
             state,
             transition_s,
-            ..
         } => WeatherChange {
             target: Some(*state),
             transition_s: *transition_s,
             settle_ground: true,
+            // A preset follows the place's climate; "rain temp=5" sets it.
+            temperature: if ocw_weather::presets::preset(name)
+                .is_some_and(|p| p.temperature_c != state.temperature_c)
+            {
+                ocw_weather::TemperatureRule::Set
+            } else {
+                ocw_weather::TemperatureRule::Climate
+            },
             ..Default::default()
         },
         W::Set {
@@ -201,6 +209,16 @@ pub fn request_for(
             target: (!fields.is_empty()).then(|| ocw_weather::command::apply(fields, base)),
             transition_s: *transition_s,
             ground: *ground,
+            // `temp=` sets the temperature; other fields keep how it is
+            // found (the place's climate, or a temperature set before).
+            temperature: if fields
+                .iter()
+                .any(|f| matches!(f, ocw_weather::command::Field::Temp(_)))
+            {
+                ocw_weather::TemperatureRule::Set
+            } else {
+                ocw_weather::TemperatureRule::Keep
+            },
             ..Default::default()
         },
         W::Simulate { seed } => WeatherChange {
@@ -217,6 +235,7 @@ pub fn request_for(
         // [`command_request`] lets a running transition finish).
         W::Fixed => WeatherChange {
             target: Some(base),
+            temperature: ocw_weather::TemperatureRule::Keep,
             ..Default::default()
         },
         W::Strike {
@@ -537,6 +556,47 @@ mod tests {
     use ocw_weather::presets::preset;
     use ocw_world::Route;
 
+    /// The report of 2026-12-21 at the layer the rider saw it: a free ride
+    /// on the Port d'Envalira (42.5424 N, 1.7301 E, 2 168 m) on 21 December
+    /// at 08:35 local time (07:35 UTC) showed "clear 18 °C" in the HUD over
+    /// the season's snow. Through the in-memory server and the client's
+    /// view the HUD's weather line now shows the place's frost; the same
+    /// morning in Andorra's valley (1 250 m) is warmer, by the lapse rate.
+    #[test]
+    fn the_hud_shows_the_places_temperature_at_the_envalira_in_december() {
+        fn hud_at(alt_m: f64) -> (String, f32) {
+            let points: Vec<[f64; 3]> = (0..30)
+                .map(|i| [f64::from(i) * 40.0, alt_m + f64::from(i) * 0.5, 0.0])
+                .collect();
+            let route = Route::from_points("envalira", "Port d'Envalira", points, false, 7.0)
+                .unwrap()
+                .with_geo_origin((42.5424, 1.7301));
+            let mut config = ocw_server::local::local_config(0, 0.0);
+            config.real_epoch_ms = Some(
+                ocw_sky::time::days_from_civil(2026, 12, 21) * ocw_sky::time::MS_PER_DAY
+                    + (7 * 60 + 35) * ocw_sky::time::MS_PER_MINUTE,
+            );
+            config.weather_seed = Some(3);
+            let mut client = ClientCore::new(route.clone(), "Bea Climber", RiderProfile::default());
+            let mut server = SteppedServer::with_config(route, config);
+            server.send(&client.hello());
+            let mut t = 0.0;
+            pump(&mut client, &mut server, 3.0, &mut t);
+            let v = weather_view(&mut client, t).expect("the server's weather");
+            (ocw_render::hud::weather_hud("", &v), v.state.temperature_c)
+        }
+        let (line, pass) = hud_at(2168.0);
+        assert!(pass < 0.0, "{line}");
+        assert!(line.contains("clear -"), "{line}");
+        assert!(!line.contains("18 °C"), "{line}");
+        let (valley, low) = hud_at(1250.0);
+        let k_per_km = (low - pass) / 0.918;
+        assert!(
+            (4.5..7.0).contains(&k_per_km),
+            "{valley} / {line}: {k_per_km} K/km"
+        );
+    }
+
     /// Weather physics end to end (spec §14 Phase 9, S6): the server's
     /// rule reaches the client, whose prediction rides the same wind (the
     /// error stays small in a storm), the HUD gets the wind at the rider,
@@ -623,7 +683,12 @@ mod tests {
         };
         pump(&mut client, &mut server, 0.2, &mut t);
         let v = weather_view(&mut client, t).expect("known after the welcome");
-        assert_eq!(v.state, preset("clear").unwrap());
+        assert_eq!(
+            v.state,
+            preset("clear")
+                .unwrap()
+                .with_temperature(v.state.temperature_c)
+        );
         assert!(client.may_change_weather(), "solo: the rider is the host");
         let change = ocw_protocol::WeatherChange {
             target: Some(preset("heavy-rain").unwrap()),
@@ -635,7 +700,9 @@ mod tests {
         let v = weather_view(&mut client, t).unwrap();
         assert_eq!(
             v.state,
-            preset("heavy-rain").unwrap(),
+            preset("heavy-rain")
+                .unwrap()
+                .with_temperature(v.state.temperature_c),
             "set at once: no easing"
         );
         assert!(v.ground.puddles() > 0.9);
@@ -743,7 +810,8 @@ mod tests {
         pump(&mut client, &mut server, 0.5, &mut t);
         let info = client.weather().info().unwrap().clone();
         let (target, left) = info.target.expect("a transition");
-        assert_eq!(target, w);
+        // At the place's temperature (9K).
+        assert_eq!(target, w.with_temperature(target.temperature_c));
         assert!(left > 55.0 && left < 60.0, "{left}");
         // The status names it all.
         let s = status(&mut client, t).unwrap();
@@ -784,9 +852,12 @@ mod tests {
         assert!(err.contains("the event's organizer"), "{err}");
         let s = status(&mut client, t).unwrap();
         assert!(s.contains("thunderstorm for the event"), "{s}");
+        let now = client.weather().info().unwrap().now;
         assert_eq!(
-            client.weather().info().unwrap().now,
-            preset("thunderstorm").unwrap()
+            now,
+            preset("thunderstorm")
+                .unwrap()
+                .with_temperature(now.temperature_c)
         );
         // Cancelled: the rider's again.
         server.send(&ClientCore::event_cancel_message());

@@ -11694,3 +11694,24 @@ kit = "band"
 """
 at = ["0.5=time pause", "0.5=time 2026-07-02 16:00", "2=ride.junction", "3=ride.turn left", "3.5=ride.junction"]
 shot = 10
+
+# --- The temperature by place, date, hour and altitude (spec 14 Phase 9, 9K) ---
+# Before 9K the HUD said "clear 18 °C" everywhere; now the place's air.
+
+[[scene]]
+name = "temperature-envalira-december"
+description = "Temperature (9K): the Port d'Envalira road below Grau Roig (2,080 m) at 08:35 on 21 December – the HUD's weather line shows the place's frost over the season's snow (was clear 18 °C)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "2", "--power", "220"]
+riders = "active = \"Dana Spoke\"\n[[rider]]\nname = \"Dana Spoke\"\nweight_kg = 61.0\nheight_cm = 166.0\nbike = \"road\"\nframe_color = \"#2E7D32\"\njersey_color = \"#F9A825\"\nhelmet_color = \"#212121\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-12-21 08:35", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #C49A6C --skin 3 --glasses 1", "2.5=camera.orbit 200 12 14"]
+shot = 14
+
+[[scene]]
+name = "temperature-vaduz-july"
+description = "Temperature (9K): the climb out of Vaduz (about 480 m) at noon on 15 July – the HUD's weather line shows a warm summer noon (was clear 18 °C)"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "200"]
+riders = "active = \"Eli Cadence\"\n[[rider]]\nname = \"Eli Cadence\"\nweight_kg = 88.0\nheight_cm = 191.0\nbike = \"gravel\"\nframe_color = \"#B71C1C\"\njersey_color = \"#0D47A1\"\nhelmet_color = \"#FAFAFA\"\nkit = \"plain\"\n"
+at = ["0.5=time pause", "0.5=time 2026-07-15 12:00", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 8 --beard 1", "2.5=teleport 0.4", "2.5=camera.orbit 160 18 26"]
+shot = 16

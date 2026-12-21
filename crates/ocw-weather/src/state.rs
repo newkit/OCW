@@ -387,6 +387,15 @@ impl WeatherState {
         s
     }
 
+    /// The same weather at temperature `t_c` (a preset's sky at the
+    /// place's temperature, spec 14 Phase 9, 9E).
+    pub fn with_temperature(self, t_c: f32) -> Self {
+        Self {
+            temperature_c: t_c,
+            ..self
+        }
+    }
+
     /// "rain 9 °C" (the HUD line, short).
     pub fn hud(&self) -> String {
         format!("{} {:.0} °C", self.condition().label(), self.temperature_c)

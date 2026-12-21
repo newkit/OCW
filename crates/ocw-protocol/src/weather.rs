@@ -7,7 +7,9 @@ use ocw_weather::command::GroundChange;
 use ocw_weather::machine::EventWeather;
 use ocw_weather::real::feed::{RealInfo, Status};
 use ocw_weather::real::{Choice, Provider};
-use ocw_weather::{CloudType, Ground, Mode, Precip, SessionWeather, Strike, WeatherState};
+use ocw_weather::{
+    CloudType, Ground, Mode, Precip, SessionWeather, Strike, TemperatureRule, WeatherState,
+};
 
 use crate::v1;
 use crate::{ClockAccess, access_from_wire, access_to_wire, client_message};
@@ -224,7 +226,7 @@ pub fn session_weather_with(
         seed: w.seed(),
         session_s: t,
         strikes: w.strikes().iter().map(strike_to_wire).collect(),
-        target: (left > 0.0).then(|| weather_to_wire(w.target())),
+        target: (left > 0.0).then(|| weather_to_wire(&w.target())),
         sim_seed: match w.mode() {
             Mode::Simulated => w.sim_seed(),
             Mode::Fixed | Mode::Real => 0,
@@ -377,6 +379,25 @@ pub struct WeatherChange {
     pub real: Option<Choice>,
     /// The session's weather-physics switch (S6, Q4).
     pub physics: Option<bool>,
+    /// How the target's temperature is found (9E: the place's climate by
+    /// default).
+    pub temperature: TemperatureRule,
+}
+
+fn temperature_rule_to_wire(r: TemperatureRule) -> i32 {
+    match r {
+        TemperatureRule::Climate => v1::TemperatureRule::Climate as i32,
+        TemperatureRule::Keep => v1::TemperatureRule::Keep as i32,
+        TemperatureRule::Set => v1::TemperatureRule::Set as i32,
+    }
+}
+
+fn temperature_rule_from_wire(v: i32) -> TemperatureRule {
+    match v1::TemperatureRule::try_from(v) {
+        Ok(v1::TemperatureRule::Keep) => TemperatureRule::Keep,
+        Ok(v1::TemperatureRule::Set) => TemperatureRule::Set,
+        _ => TemperatureRule::Climate,
+    }
 }
 
 /// A weather request (spec §14 Phase 9, S4).
@@ -395,6 +416,7 @@ pub fn weather_request(c: &WeatherChange) -> v1::ClientMessage {
         real: c.real.is_some(),
         provider: c.real.map_or(0, choice_to_wire),
         physics: c.physics,
+        temperature: temperature_rule_to_wire(c.temperature),
     }))
 }
 
@@ -457,6 +479,7 @@ pub fn weather_change(r: &v1::WeatherRequest) -> WeatherChange {
         }),
         real: r.real.then(|| choice_from_wire(r.provider)),
         physics: r.physics,
+        temperature: temperature_rule_from_wire(r.temperature),
     }
 }
 
@@ -699,11 +722,33 @@ mod tests {
             strike: Some((800.0, 270.0)),
             real: None,
             physics: Some(true),
+            temperature: TemperatureRule::Set,
         };
         let Msg::Weather(r) = decode_client(&encode(&weather_request(&c))).unwrap() else {
             panic!("a weather request")
         };
         assert_eq!(weather_change(&r), c);
+        // The temperature rule (9E): each round trips; an older client's
+        // request (no field) follows the climate.
+        for rule in [
+            TemperatureRule::Climate,
+            TemperatureRule::Keep,
+            TemperatureRule::Set,
+        ] {
+            let k = WeatherChange {
+                target: Some(preset("fair").unwrap()),
+                temperature: rule,
+                ..Default::default()
+            };
+            let Msg::Weather(r) = decode_client(&encode(&weather_request(&k))).unwrap() else {
+                panic!()
+            };
+            assert_eq!(weather_change(&r).temperature, rule);
+        }
+        assert_eq!(
+            weather_change(&v1::WeatherRequest::default()).temperature,
+            TemperatureRule::Climate
+        );
         // Real weather with a data source (S7).
         for choice in Choice::ALL {
             let real = WeatherChange {
