@@ -78,19 +78,26 @@ def busy_cores(seconds=5.0):
     return (sample() - a) / hz / seconds
 
 
-def others_running():
-    """A build or another app (their CPU and GPU would be in the numbers)."""
+def others_running(allow_kiosk=False):
+    """A build or another app (their CPU and GPU would be in the numbers);
+    `allow_kiosk`: another user's app (the machine's kiosk) does not count."""
     for name in ("cargo", "rustc", "ocw-desktop"):
-        if subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0:
+        own = ["-u", str(os.getuid())] if allow_kiosk and name == "ocw-desktop" else []
+        if subprocess.run(["pgrep", "-x", *own, name], capture_output=True).returncode == 0:
             return name
     return None
 
 
-def wait_quiet(busy_max, max_wait_s, log=print):
+def kiosk_running():
+    """Another user's app is drawing on this machine's screen."""
+    return others_running() == "ocw-desktop" and others_running(True) is None
+
+
+def wait_quiet(busy_max, max_wait_s, log=print, allow_kiosk=False):
     """Waits for a quiet machine; False if still busy after `max_wait_s`."""
     t0 = time.time()
     while True:
-        other = others_running()
+        other = others_running(allow_kiosk)
         busy = busy_cores()
         if not other and busy <= busy_max:
             return True
@@ -285,6 +292,8 @@ def main(argv=None):
     p.add_argument("--write-baseline", metavar="REASON", help="write the runs as the scenes' new baselines")
     p.add_argument("--busy-max", type=float, default=float(os.environ.get("OCW_PERF_BUSY", "1.0")))
     p.add_argument("--max-wait", type=float, default=1800.0, help="give up waiting for a quiet machine after (s)")
+    p.add_argument("--allow-kiosk", action="store_true",
+                   help="another user's app (the kiosk) does not hold the runs; it shares the GPU, so they are marked `kiosk` and give lower bounds")
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (runs count as busy if it is not)")
     p.add_argument("--no-pictures", action="store_true", help="no extra run with the graph on for the screenshot")
     p.add_argument("--soak", action="store_true", help="the soak: the scene's timed events, screenshots, a video")
@@ -325,14 +334,15 @@ def main(argv=None):
             extra += [(v0, "video start"), (v0 + 20.0, "video stop")]
         runs = []
         for r in range(1, a.runs + 1):
-            quiet = True if a.no_wait else wait_quiet(a.busy_max, a.max_wait)
+            quiet = True if a.no_wait else wait_quiet(a.busy_max, a.max_wait, allow_kiosk=a.allow_kiosk)
             if a.no_wait:
-                quiet = others_running() is None
+                quiet = others_running(a.allow_kiosk) is None
             run_dir = os.path.join(a.out, f"{name}-r{r}")
             os.makedirs(run_dir, exist_ok=True)
             args = app_args(scene, a.data, a, run_dir, a.seconds, extra)
             if a.soak:
                 args += ["--video-dir", a.out]
+            kiosk = a.allow_kiosk and kiosk_running()
             t0 = time.time()
             code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
                            riders=scene_riders(scene["name"]))
@@ -341,7 +351,7 @@ def main(argv=None):
                 print(f"{name} run {r}: no perf.json (exit {code}), see {run_dir}/app.log")
                 continue
             run = pb.load(perf_path)
-            run["meta"].update({"machine": a.machine, "scene": name, "busy": not quiet, "exit": code,
+            run["meta"].update({"machine": a.machine, "scene": name, "busy": not quiet, "kiosk": kiosk, "exit": code,
                                 "wall_s": round(time.time() - t0, 1), "capped": a.gpu_kind == "real" and not a.uncapped})
             with open(perf_path, "w") as f:
                 json.dump(run, f, indent=1)

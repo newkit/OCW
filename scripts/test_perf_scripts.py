@@ -181,6 +181,23 @@ class Scenes(unittest.TestCase):
         # The same start in both (only the season differs).
         self.assertEqual(dense["args"], winter["args"])
 
+    def test_the_kiosk_may_be_let_through_but_is_named(self):
+        # Only another user's app runs: allowed when asked, and marked.
+        class Done:
+            def __init__(self, rc):
+                self.returncode = rc
+        real = self.tp.subprocess.run
+        self.tp.subprocess.run = lambda cmd, **_: Done(0 if cmd[-1] == "ocw-desktop" and "-u" not in cmd else 1)
+        try:
+            self.assertEqual(self.tp.others_running(), "ocw-desktop")
+            self.assertIsNone(self.tp.others_running(True))
+            self.assertTrue(self.tp.kiosk_running())
+        finally:
+            self.tp.subprocess.run = real
+        runs = [run()]
+        runs[0]["meta"]["kiosk"] = True
+        self.assertIn("kiosk running", pb.index_line("marge", "forest-dense", runs, pb.evaluate(runs)))
+
     def test_density_and_uncapped_runs(self):
         self.assertEqual(self.tp.result_name("forest-dense", 1), "forest-dense")
         self.assertEqual(self.tp.result_name("forest-dense", 4), "forest-dense-x4")

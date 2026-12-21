@@ -225,7 +225,7 @@ def index_line(machine, scene, runs, result):
         )
     return (
         f"- {machine} {meta.get('app', '?')} {meta.get('preset', '?')} {scene} {meta.get('window', '')} "
-        f"({meta.get('gpu', '?')} GPU{', uncapped' if meta.get('capped') is False else ''}, {result['measured']} runs): "
+        f"({meta.get('gpu', '?')} GPU{', uncapped' if meta.get('capped') is False else ''}{', kiosk running' if any(x.get('meta', {}).get('kiosk') for x in runs) else ''}, {result['measured']} runs): "
         f"p50 {s.get('p50_ms', 0):.1f} ms, {s.get('mean_fps', 0):.0f} fps, "
         f"p99 {s.get('p99_ms', 0):.1f} ms, 1 % low {s.get('low1_fps', 0):.0f} fps, "
         f"{s.get('hitches_per_min', 0):.1f} hitches/min{counters}: **{result['status']}**"

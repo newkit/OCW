@@ -24,6 +24,7 @@ SIZES="1280x720 1920x1080"
 DENSITIES="2 4 8 16 24"
 SPLITS="2 4"
 ONLY=""
+EXTRA=()
 MACHINE=${OCW_MACHINE:-$(hostname -s)}
 while [ $# -gt 0 ]; do
   case $1 in
@@ -33,6 +34,7 @@ while [ $# -gt 0 ]; do
     --densities) DENSITIES=$2; shift 2 ;;
     --splits) SPLITS=$2; shift 2 ;;
     --only-step) ONLY=$2; shift 2 ;;
+    --allow-kiosk) EXTRA+=(--allow-kiosk --busy-max 3); shift ;;
     --machine) MACHINE=$2; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -40,7 +42,7 @@ done
 OUT=test-output/perf/forest-$(date +%F)-$MACHINE
 mkdir -p "$OUT"
 [ -x target/release/ocw-desktop ] || cargo build --release -p ocw-desktop
-tp() { python3 scripts/test-perf.py --machine "$MACHINE" --runs "$RUNS" --seconds "$SECONDS_RUN" --max-wait 3600 "$@"; }
+tp() { python3 scripts/test-perf.py --machine "$MACHINE" --runs "$RUNS" --seconds "$SECONDS_RUN" --max-wait 3600 "${EXTRA[@]}" "$@"; }
 step() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 for size in $SIZES; do
   if step capped; then
