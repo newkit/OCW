@@ -37,6 +37,13 @@ pub struct Moved {
     pub speed: f64,
 }
 
+/// The brake's time on after one more tick (s): counting while it is on,
+/// 0 when off (spec 3.2 *Soft lock at 0 W*; the server's and the
+/// prediction's alike).
+pub fn next_brake_s(braking: bool, brake_s: f64) -> f64 {
+    if braking { brake_s + SIM_DT } else { 0.0 }
+}
+
 /// One prediction step's inputs (spec 6.2.1 O3): the power and the
 /// controls the step rode with, for the replay from an acknowledged tick.
 pub type StepInput = (f64, Controls);
@@ -666,6 +673,13 @@ impl Predictor {
     /// Advances the prediction by one physics tick with the current power
     /// (off the road on the terrain's track instead of `route`).
     pub fn step(&mut self, route: &dyn Track, power_w: f64) {
+        self.step_once(route, power_w);
+        // The brake's time on, as the server counts it.
+        let braking = self.controls.braking || self.damage.held;
+        self.controls.brake_s = next_brake_s(braking, self.controls.brake_s);
+    }
+
+    fn step_once(&mut self, route: &dyn Track, power_w: f64) {
         if let Some(track) = self.off_road.clone() {
             let (mut state, mut scraping) = (self.state, self.scraping);
             let mut next = self.off_road_tick(&mut state, &track, power_w, &mut scraping);

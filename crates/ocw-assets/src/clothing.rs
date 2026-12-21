@@ -113,6 +113,8 @@ pub fn poses(rider_rig: &RiderRig) -> Vec<NamedPose> {
         (Riding::Standing, 3.5, 0.11),
         (Riding::Sprinting, 15.0, 0.0),
         (Riding::Coasting, 16.0, -0.06),
+        // Backing: standing on the pedals (spec 3.2 *Soft lock at 0 W*).
+        (Riding::Backing, -1.2, 0.0),
     ];
     type Motion = (&'static str, fn(&mut PoseParams));
     let motions: [Motion; 11] = [
