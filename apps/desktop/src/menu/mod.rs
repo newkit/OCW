@@ -1104,9 +1104,12 @@ mod tests {
         );
         tap(&mut app, KeyCode::Enter);
         frames(&mut app, 6);
+        let hail = server_weather(&app);
         assert_eq!(
-            server_weather(&app),
-            ocw_weather::presets::preset("hail").unwrap()
+            hail,
+            ocw_weather::presets::preset("hail")
+                .unwrap()
+                .with_temperature(hail.temperature_c)
         );
         let left = app
             .world()
@@ -1292,7 +1295,13 @@ mod tests {
         assert_eq!(machine(&app).seed, 2);
         press(&mut app, GamepadButton::South);
         frames(&mut app, 6);
-        assert_eq!(server_weather(&app), ocw_weather::machine::random(2).1);
+        let w = server_weather(&app);
+        assert_eq!(
+            w,
+            ocw_weather::machine::random(2)
+                .1
+                .with_temperature(w.temperature_c)
+        );
         // Presets with the D-pad: ← from the first cell wraps to Back.
         press(&mut app, GamepadButton::DPadUp);
         press(&mut app, GamepadButton::DPadUp);
@@ -1351,9 +1360,12 @@ mod tests {
             assert!(view(&app).grid.is_some());
             push(&mut app, MenuPointerEvent::Click(5));
             frames(&mut app, 6);
+            let fog = server_weather(&app);
             assert_eq!(
-                server_weather(&app),
-                ocw_weather::presets::preset("fog").unwrap()
+                fog,
+                ocw_weather::presets::preset("fog")
+                    .unwrap()
+                    .with_temperature(fog.temperature_c)
             );
             // Back: the grid's Back cell (touch has no Esc), or a right click.
             if touch {
@@ -1376,7 +1388,11 @@ mod tests {
             let temp = server_weather(&app).temperature_c;
             push(&mut app, MenuPointerEvent::Step(3, -1));
             frames(&mut app, 6);
-            assert_eq!(server_weather(&app).temperature_c, temp - 1.0);
+            // Down to the next whole degree (the place's air need not be one).
+            assert_eq!(
+                server_weather(&app).temperature_c,
+                (temp - 1e-3).ceil() - 1.0
+            );
             // Back with the Back item (after the weather physics row, S6).
             push(&mut app, MenuPointerEvent::Click(5));
             assert_eq!(view(&app).title, "Custom weather: sky");
@@ -1438,9 +1454,12 @@ mod tests {
                 .may_change
         );
         run(&mut app, "weather clear");
+        let w = server_weather(&app);
         assert_eq!(
-            server_weather(&app),
-            ocw_weather::presets::preset("clear").unwrap()
+            w,
+            ocw_weather::presets::preset("clear")
+                .unwrap()
+                .with_temperature(w.temperature_c)
         );
     }
 

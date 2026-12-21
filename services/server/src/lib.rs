@@ -1279,6 +1279,21 @@ impl GameServer {
         )
     }
 
+    /// The climatological air at the weather's place (the host's position
+    /// and height, [`GameServer::weather_place`]) at the world clock's
+    /// moment (spec 14 Phase 9, 9E / 9C): the temperature of every weather
+    /// that follows the climate – the start, presets, the simulation – so
+    /// it agrees with the season's snow line and changes along the climb.
+    pub fn update_climate(&mut self, t: f64) {
+        let p = self.weather_place();
+        let air =
+            ocw_sky::season::ClimateAir::at(p.lat, p.lon, f64::from(p.alt_m), self.clock.now(t));
+        self.weather.set_climate(Some(ocw_weather::ClimateAir {
+            mean_c: air.mean_c as f32,
+            swing: air.swing as f32,
+        }));
+    }
+
     /// Real weather's step (spec §14 Phase 9, S7): answers, requests, and
     /// the session weather from the data.
     fn real_weather_tick(&mut self, t: f64) {
@@ -1434,7 +1449,8 @@ impl GameServer {
             said.push(format!("weather simulation (seed {seed})"));
         }
         if let Some(target) = c.target {
-            self.weather.set(t, target, c.transition_s, c.settle_ground);
+            self.weather
+                .set_with(t, target, c.transition_s, c.settle_ground, c.temperature);
             said.push(if c.transition_s > 0.0 {
                 format!(
                     "weather -> {} in {:.0} s",
@@ -2315,6 +2331,9 @@ impl GameServer {
         self.rejoin_tokens.insert(conn, rejoin_token.clone());
         self.compact.set(conn, hello.compact_snapshots);
         let clock = Some(self.clock_message());
+        // The air at the place the rider (the host) joined (9E): the
+        // welcome's weather already shows it.
+        self.update_climate(self.session_time_s());
         tracing::info!(%rider, name = %hello.display_name, weight_kg = profile.rider_mass_kg, bike = profile.bike.id(), resumed, "rider joined");
         S::Welcome(v1::Welcome {
             protocol_version: PROTOCOL_VERSION,
@@ -3170,9 +3189,10 @@ impl GameServer {
         use ocw_weather::machine::EventWeather;
         let t = self.session_time_s();
         match &w {
-            Some(EventWeather::Fixed { state, .. }) => {
+            Some(ew @ EventWeather::Fixed { state, .. }) => {
                 self.real = None;
-                self.weather.set(t, *state, 0.0, true);
+                self.weather
+                    .set_with(t, *state, 0.0, true, ew.temperature_rule());
             }
             Some(EventWeather::Simulated { seed }) => {
                 self.real = None;
@@ -3260,6 +3280,13 @@ impl GameServer {
         // road traffic is on; their updates go to each rider directed.
         self.vehicles_tick();
         let t = self.session_time_s();
+        // The place's climatological air, once a second (spec 14 Phase 9,
+        // 9E: the temperature by place, date, hour and altitude).
+        if self.session.tick().is_multiple_of(u64::from(SIM_TICK_HZ))
+            || self.weather.climate().is_none()
+        {
+            self.update_climate(t);
+        }
         self.weather.tick(t);
         self.real_weather_tick(t);
         self.live_air_tick(t);
@@ -5146,7 +5173,13 @@ mod tests {
         let (host, hw) = join(&mut server);
         let (guest, _) = join(&mut server);
         let w = ocw_protocol::weather_info(&hw.weather.unwrap());
-        assert_eq!(w.now, preset("clear").unwrap(), "clear until S7");
+        assert_eq!(
+            w.now,
+            preset("clear")
+                .unwrap()
+                .with_temperature(w.now.temperature_c),
+            "clear, at the place's temperature"
+        );
         assert_eq!((w.seed, w.access), (5, ClockAccess::Host));
         // The guest may not; the host may: a thunderstorm over 2 s.
         let storm = ocw_protocol::WeatherChange {
@@ -5170,7 +5203,12 @@ mod tests {
         }
         let snap = next_snapshot(&mut server);
         let w = ocw_protocol::weather_info(&snap.weather.unwrap());
-        assert_eq!(w.now, preset("thunderstorm").unwrap());
+        assert_eq!(
+            w.now,
+            preset("thunderstorm")
+                .unwrap()
+                .with_temperature(w.now.temperature_c)
+        );
         assert!(w.target.is_none());
         assert!(w.ground.wetness() > 0.0, "the rain wets the road");
         // A test strike reaches everyone's snapshots with its time.
@@ -5277,7 +5315,7 @@ mod tests {
             ..Default::default()
         };
         assert!(ask_weather(&mut server, me, req).0);
-        let t = *server.weather().target();
+        let t = server.weather().target();
         assert_eq!((t.wind_mps, t.gust_mps), (90.0, 90.0));
         assert_eq!(t.cloud_cover, 1.0);
         assert_eq!(t.precip_mm_h, 400.0);
@@ -5322,7 +5360,8 @@ mod tests {
         assert!(mid > 0.3 && mid < 0.8, "{seen:?}");
         assert!(left.is_some_and(|l| (25.0..35.0).contains(&l)), "{seen:?}");
         assert_eq!(seen[12], (1.0, None));
-        assert_eq!(server.weather().now(server.session_time_s()), ts);
+        let now = server.weather().now(server.session_time_s());
+        assert_eq!(now, ts.with_temperature(now.temperature_c));
     }
 
     /// The weather's physics rule (spec §14 Phase 9, S6, Q4): in the
@@ -5554,7 +5593,13 @@ mod tests {
         };
         assert!(r.ok && r.message.contains("weather: thunderstorm"), "{r:?}");
         let t = server.session_time_s();
-        assert_eq!(server.weather().now(t), preset("thunderstorm").unwrap());
+        let now = server.weather().now(t);
+        assert_eq!(
+            now,
+            preset("thunderstorm")
+                .unwrap()
+                .with_temperature(now.temperature_c)
+        );
         assert!(
             server.weather().ground().wetness() > 0.9,
             "settled: wet roads"

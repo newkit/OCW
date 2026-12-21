@@ -2012,9 +2012,12 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         run_for(&mut app, 300);
         let w = app.world().resource::<ocw_ui::weather::WeatherMenu>();
+        // At the place's temperature (spec 14 Phase 9, 9K).
         assert_eq!(
             w.target.map(|t| t.0),
-            ocw_weather::presets::preset("hail"),
+            ocw_weather::presets::preset("hail")
+                .zip(w.target)
+                .map(|(p, t)| p.with_temperature(t.0.temperature_c)),
             "{w:?}"
         );
         // Close; the rider list (Navi) knows the bots.

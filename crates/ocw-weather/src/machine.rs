@@ -435,6 +435,23 @@ impl EventWeather {
             Self::Simulated { seed } => format!("simulated (seed {seed})"),
         }
     }
+
+    /// How the event's temperature is found (9E): a preset's, a random
+    /// one's and a custom state's without `temp=` follow the place's
+    /// climate; a temperature the organiser set (`temp=`) stays.
+    pub fn temperature_rule(&self) -> crate::TemperatureRule {
+        match self {
+            Self::Fixed { name, state } if !name.starts_with("random") => {
+                let base = preset(name.trim_end_matches(", changed")).unwrap_or_default();
+                if base.temperature_c == state.temperature_c {
+                    crate::TemperatureRule::Climate
+                } else {
+                    crate::TemperatureRule::Set
+                }
+            }
+            _ => crate::TemperatureRule::Climate,
+        }
+    }
 }
 
 /// Usage of the event's `--weather`.
@@ -497,6 +514,21 @@ pub fn parse_event_weather(args: &[&str]) -> Result<EventWeather, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An event's weather follows the place's climate unless the
+    /// organiser set its temperature (`temp=`).
+    #[test]
+    fn an_events_temperature_rule() {
+        use crate::TemperatureRule::{Climate, Set};
+        let rule = |args: &[&str]| parse_event_weather(args).unwrap().temperature_rule();
+        assert_eq!(rule(&["heavy-snow"]), Climate);
+        assert_eq!(rule(&["heavy-snow", "temp=-8"]), Set);
+        assert_eq!(rule(&["rain", "wind=9"]), Climate);
+        assert_eq!(rule(&["custom", "clouds=0.5"]), Climate);
+        assert_eq!(rule(&["custom", "temp=3"]), Set);
+        assert_eq!(rule(&["random", "4"]), Climate);
+        assert_eq!(rule(&["auto", "4"]), Climate);
+    }
 
     #[test]
     fn transitions_step_through_the_menus_times() {
