@@ -122,12 +122,13 @@ fn every_pixel_shows_exactly_one_level() {
     for k in 0..400 {
         let d = k as f32 * 0.25;
         let share = basic_share(d, r, band);
-        for t in 0..16 {
-            let t = (t as f32 + 0.5) / 16.0;
-            let basic = share >= t;
-            let close = !(share >= t);
-            assert!(basic ^ close);
-        }
+        // Over the 16 thresholds of the 4 × 4 dither: the basic model
+        // takes `share` of the pixels, the close one the rest.
+        let ts: Vec<f32> = (0..16).map(|t| (t as f32 + 0.5) / 16.0).collect();
+        let basic = ts.iter().filter(|t| share >= **t).count();
+        let close = ts.iter().filter(|t| share < **t).count();
+        assert_eq!(basic + close, 16);
+        assert!((basic as f32 / 16.0 - share).abs() <= 1.0 / 16.0, "{d}");
         if d <= r - band {
             assert_eq!(share, 0.0, "{d}");
         }
