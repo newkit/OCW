@@ -165,6 +165,10 @@ impl SessionWeather {
     /// Starts with `w` (fixed), the ground settled for it.
     pub fn with(w: WeatherState, seed: u64) -> Self {
         let w = w.clamped();
+        // A preset's offset against the place's air (Q15 (c)).
+        let start_temp = Temperature::Climate {
+            deviation_c: crate::presets::climate_offset_of(&w),
+        };
         Self {
             from: w,
             to: w,
@@ -174,8 +178,8 @@ impl SessionWeather {
             sim_seed: seed,
             sim_step: 0,
             sim_base_c: w.temperature_c,
-            from_temp: Temperature::default(),
-            to_temp: Temperature::default(),
+            from_temp: start_temp,
+            to_temp: start_temp,
             climate: None,
             next_change_t: 0.0,
             ground: Ground::settled(&w),
@@ -314,7 +318,10 @@ impl SessionWeather {
         rule: TemperatureRule,
     ) {
         let temp = match rule {
-            TemperatureRule::Climate => Temperature::default(),
+            // The preset's offset against the place's air (Q15 (c)).
+            TemperatureRule::Climate => Temperature::Climate {
+                deviation_c: crate::presets::climate_offset_of(&target),
+            },
             TemperatureRule::Keep => self.to_temp,
             TemperatureRule::Set => Temperature::Set,
         };
@@ -444,13 +451,15 @@ impl SessionWeather {
         let next = pick(next_of(from), r(1));
         let mut w = preset(next).unwrap_or_default();
         // Around the session's temperature, not the presets' own: with the
-        // place's climate its air and a deviation of up to ±2 °C.
-        let deviation_c = (r(2) - 0.5) * 4.0;
+        // place's climate its air, the preset's offset (Q15 (c)) and a
+        // deviation of up to ±2 °C.
+        let spread_c = (r(2) - 0.5) * 4.0;
+        let deviation_c = spread_c + crate::presets::climate_offset_c(next);
         match self.climate {
             Some(c) => w.temperature_c = c.temperature_c(w.cloud_cover) + deviation_c,
             None => {
                 let shift = self.sim_base_c - preset("clear").unwrap_or_default().temperature_c;
-                w.temperature_c += shift + deviation_c;
+                w.temperature_c += shift + spread_c;
             }
         }
         if w.precipitating() && matches!(w.precip, Precip::Rain | Precip::Drizzle) {
@@ -637,6 +646,48 @@ mod tests {
         assert!((20.0..=25.0).contains(&noon), "{noon}");
         // The target the snapshots carry shows the same.
         assert_eq!(w.target().temperature_c, noon);
+    }
+
+    /// Each preset is the place's air plus its own offset (Q15 (c)), with
+    /// what falls holding the air near freezing on top: at the Envalira on
+    /// a December morning snow is colder than the grey sky and rain stays
+    /// at +1 °C; at Vaduz on a July noon rain is cooler than the clear sky
+    /// and a thunderstorm warm.
+    #[test]
+    fn presets_are_the_places_air_with_their_offsets() {
+        let at = |climate: ClimateAir, name: &str| {
+            let mut w = SessionWeather::new(1);
+            w.set_climate(Some(climate));
+            w.set(1.0, preset(name).unwrap(), 0.0, true);
+            w.now(1.0).temperature_c
+        };
+        let air = |climate: ClimateAir, name: &str| {
+            let p = preset(name).unwrap();
+            climate.temperature_c(p.cloud_cover) + crate::presets::climate_offset_c(name)
+        };
+        let e = ENVALIRA_MORNING;
+        for name in ["clear", "overcast", "fog", "windy", "storm"] {
+            assert!((at(e, name) - air(e, name)).abs() < 1e-5, "{name}");
+        }
+        assert_eq!(at(e, "rain"), 1.0, "rain holds +1 °C");
+        assert!(at(e, "snow") < at(e, "overcast") - 1.5);
+        assert!(at(e, "heavy-snow") < at(e, "snow"));
+        assert!(at(e, "heavy-snow") < -7.0, "{}", at(e, "heavy-snow"));
+        let july = ClimateAir {
+            mean_c: 19.8,
+            swing: 0.5,
+        };
+        let (clear, rain, storm) = (
+            at(july, "clear"),
+            at(july, "rain"),
+            at(july, "thunderstorm"),
+        );
+        assert!((20.0..=25.0).contains(&clear), "{clear}");
+        assert!(rain < clear - 3.0, "{rain} vs {clear}");
+        assert!((rain - air(july, "rain")).abs() < 1e-5);
+        assert!(storm > rain + 3.0 && storm > 21.0, "{storm}");
+        assert_eq!(at(july, "snow"), 0.5, "snow at +0.5 °C at most");
+        assert!(at(july, "windy") > clear);
     }
 
     /// Going up the climb: a colder climate (the server's next second) is
