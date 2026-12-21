@@ -781,6 +781,10 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
+    // The seams between the strips, the junction surfaces and the places
+    // closed: the same vertices on both sides (no hairline cracks, bug
+    // 2026-12-21, `road_seams`).
+    crate::road_seams::stitch(&mut out.roads);
     out
 }
 
