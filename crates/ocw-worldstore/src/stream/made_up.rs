@@ -172,3 +172,162 @@ pub fn network(edge_m: f64, first_id: u64) -> ocw_world::RoadNetwork {
     let base = served(edge_m, first_id);
     ocw_world::RoadNetwork::new(base.graph.clone().expect("roads")).with_package_junctions(&base)
 }
+
+/// A made-up earth folder for tests (spec 4.7.5 *E4d – built*): the strip
+/// and copies of it moved elsewhere merged into one signed earth root on
+/// disk, as `world-builder earth merge` writes it (`root.json`, `latest`,
+/// `versions/`, `supers/`, `manifests/`, `objects/`). Made-up land and
+/// keys only.
+pub mod earth {
+    use std::path::Path;
+
+    use ocw_world::WorldPackage;
+    use ocw_world::geo::{Projection, UtmFrame, UtmZone};
+    use ocw_world::grid::earth::{
+        self, BuiltStamp, EARTH_LATEST_FILE, EARTH_ROOT_FILE, EarthRoot, RegionSquares,
+        VERSIONS_DIR, object_path,
+    };
+    use ocw_world::grid::files::{GridIndex, INDEX_FORMAT, grid_files};
+    use ocw_world::grid::root::{self, BlockManifest};
+    use ocw_world::manifest::{RootKeyPair, Sha256Hash, SigningKeyPair, TrustStore, sha256};
+
+    /// The made-up root key of the test earth.
+    pub fn root_key() -> RootKeyPair {
+        RootKeyPair::from_seed("Fictional earth test root", [81; 32])
+    }
+
+    /// The made-up signing key, valid 400 days around `now_unix_s`.
+    pub fn signing_key(now_unix_s: i64) -> SigningKeyPair {
+        let s = [82; 32];
+        let cert = root_key().certify(
+            "fictional earth test signing",
+            SigningKeyPair::public_key_of(s),
+            now_unix_s - 400 * 86_400,
+            now_unix_s + 400 * 86_400,
+        );
+        SigningKeyPair::new(s, cert).expect("a signing key")
+    }
+
+    /// A trust store with the made-up root key.
+    pub fn trust() -> TrustStore {
+        TrustStore::new([root_key().public()])
+    }
+
+    /// The strip moved to `frame` (another place on the globe), named
+    /// `name`.
+    pub fn strip_at(name: &str, frame: UtmFrame, time_zone: &str) -> WorldPackage {
+        let mut pkg = super::package(500.0, 1);
+        pkg.name = name.into();
+        pkg.time_zone = Some(time_zone.into());
+        pkg.set_projection(Projection::Utm(frame));
+        WorldPackage::from_bytes(&pkg.to_bytes()).expect("a package")
+    }
+
+    /// The strip near Vaduz (32N, as [`super::package`]).
+    pub fn vaduz() -> WorldPackage {
+        strip_at("Made-up Vaduz strip", super::frame(), "Europe/Vaduz")
+    }
+
+    /// The strip moved near Andorra la Vella (31N), about 700 km from
+    /// [`vaduz`].
+    pub fn andorra() -> WorldPackage {
+        strip_at(
+            "Made-up Andorra strip",
+            UtmFrame {
+                zone: UtmZone::new(31, false).expect("31N"),
+                easting0: 360_000.0,
+                northing0: 4_706_000.0,
+            },
+            "Europe/Andorra",
+        )
+    }
+
+    /// Latitude and longitude of the strip's road at `x` m from its west
+    /// end (on the road's line).
+    pub fn on_road(pkg: &WorldPackage, x: f64) -> (f64, f64) {
+        pkg.projection().unproject([x, super::ROAD_Z])
+    }
+
+    /// The signed root in `earth` (none before the first merge).
+    pub fn read_root(earth: &Path) -> Option<(EarthRoot, Sha256Hash)> {
+        let bytes = std::fs::read(earth.join(EARTH_ROOT_FILE)).ok()?;
+        let o = earth::open_earth(
+            &bytes,
+            &trust(),
+            i64::MAX / 4,
+            ocw_world::manifest::UnsignedPolicy::Warn,
+        )
+        .ok()?;
+        Some((o.root, o.sha256))
+    }
+
+    /// Merges region `name` built from `pkg` into the earth folder
+    /// `earth` at `at` (Unix s) and signs the new version with
+    /// [`signing_key`]: the version and its root file's SHA-256. The new
+    /// files first, the root last (as the merge does).
+    pub fn merge(earth: &Path, name: &str, pkg: &WorldPackage, at: i64) -> (String, Sha256Hash) {
+        let (zone, files) = grid_files(pkg).expect("grid files");
+        let v = format!("{name}-v{at}");
+        let index = GridIndex {
+            format: INDEX_FORMAT,
+            version: v.clone(),
+            source: pkg.name.clone(),
+            zones: vec![zone],
+        };
+        let built = root::build(Some(&index), None, &v, at).expect("a root");
+        let manifests = built
+            .files
+            .iter()
+            .map(|(_, b)| {
+                (
+                    serde_json::from_slice::<BlockManifest>(b).expect("a manifest"),
+                    b.clone(),
+                )
+            })
+            .collect();
+        let region = RegionSquares {
+            name: name.into(),
+            version: v.clone(),
+            root_sha256: sha256(root::to_unsigned_json(&built.root).as_bytes()),
+            source: pkg.name.clone(),
+            manifests,
+            names: Vec::new(),
+            licences: Vec::new(),
+            border: Vec::new(),
+            built: Some(BuiltStamp {
+                osm: "2026-12-14".into(),
+                dem: "Made-up DEM".into(),
+                builder: "0.2.15".into(),
+                region: name.into(),
+                region_version: v,
+            }),
+            enrich: true,
+        };
+        let prev = read_root(earth);
+        let mut read = |p: &str| std::fs::read(earth.join(p)).map_err(|e| format!("{p}: {e}"));
+        let out = earth::merge(prev.as_ref().map(|(r, s)| (r, *s)), &mut read, &region, at)
+            .expect("merged");
+        let write = |p: &Path, b: &[u8]| {
+            std::fs::create_dir_all(p.parent().expect("a folder")).expect("folder");
+            std::fs::write(p, b).expect("file");
+        };
+        for (_, b) in files {
+            write(&earth.join(object_path(&sha256(&b))), &b);
+        }
+        for (p, b) in &out.files {
+            write(&earth.join(p), b);
+        }
+        let json = earth::to_signed_json(&out.root, &signing_key(at));
+        let version = out.root.version.clone();
+        write(
+            &earth.join(VERSIONS_DIR).join(format!("{version}.json")),
+            json.as_bytes(),
+        );
+        write(&earth.join(EARTH_ROOT_FILE), json.as_bytes());
+        write(
+            &earth.join(EARTH_LATEST_FILE),
+            format!("{version}\n").as_bytes(),
+        );
+        (version, sha256(json.as_bytes()))
+    }
+}

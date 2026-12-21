@@ -460,6 +460,9 @@ pub struct GridWorldId {
     pub zone: String,
     /// Block name and the block file's SHA-256, in the order joined.
     pub blocks: Vec<(String, ocw_world::manifest::Sha256Hash)>,
+    /// A version of the earth root (spec 4.7.5 *E4d – built*): `version`
+    /// is the earth version, `root_sha256` its root file's.
+    pub earth: bool,
 }
 
 impl GridWorldId {
@@ -473,6 +476,7 @@ impl GridWorldId {
                 .iter()
                 .map(|b| (b.name.clone(), b.sha256))
                 .collect(),
+            earth: v.earth.is_some(),
         }
     }
 }
