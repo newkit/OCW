@@ -34,6 +34,9 @@ use crate::package::{Keep, MeshArrays, TileGround, TreeSite};
 
 /// Chunks per tile side (200 m chunks for 1 km tiles).
 pub const CHUNKS: u32 = 5;
+/// A chunk's plants lie within this distance of its centre (m): half its
+/// diagonal and a margin for the crowns.
+pub const CHUNK_REACH_M: f32 = 150.0;
 /// Detail chunks per tile side (100 m): the plants drawn only up close –
 /// banana plants, vine rows – in their own smaller chunks with a shorter
 /// range ([`DETAIL_FADE_M`]); beyond, the colour map shows the plantation.
@@ -207,11 +210,24 @@ impl NearPlants {
         m
     }
 
-    /// The near mesh (its arrays no longer than needed).
+    /// The near mesh (its arrays no longer than needed). Where a plant
+    /// has a close model (spec 4.6.1 T2, the desktop), every vertex carries
+    /// its plant's foot in the second texture coordinates
+    /// ([`crate::close_plants::add_feet`]), so the shader can hand the
+    /// plant to its close model near the camera.
     pub fn build(&self) -> MeshArrays {
         let mut m = MeshArrays::default();
+        let feet = self.has_close();
         for p in &self.plants {
+            let from = m.positions.len();
             crate::flora::plant(&mut m, p.sp, &p.at, &p.look, Detail::Near);
+            if feet {
+                if crate::close_plants::has_close(p.sp) {
+                    crate::close_plants::add_feet(&mut m, from, p.at.base);
+                } else {
+                    crate::close_plants::no_feet(&mut m, from);
+                }
+            }
         }
         for v in &self.vines {
             crate::flora::vine_row(&mut m, v.a, v.b, v.height, &v.look, v.colour);
@@ -221,8 +237,19 @@ impl NearPlants {
                 &mut m, c.centre, c.size, c.ys, c.tops, c.shades, c.open, c.colour,
             );
         }
+        if feet {
+            let n = m.uvs_b.len();
+            crate::close_plants::no_feet(&mut m, n);
+        }
         m.shrink_to_fit();
         m
+    }
+
+    /// Whether a plant of the chunk has a close model in this build.
+    pub fn has_close(&self) -> bool {
+        self.plants
+            .iter()
+            .any(|p| crate::close_plants::has_close(p.sp))
     }
 
     /// The bytes the recipes take.

@@ -74,6 +74,16 @@ pub struct SeeThroughFade {
     /// x, y the climatological snow ramp over the altitude, z on.
     #[uniform(100)]
     pub season: Vec4,
+    /// The close level of the plants (spec 4.6.1 T2,
+    /// [`crate::close_plants`]): x, y the camera across the ground (x, z),
+    /// z the close radius, w the shadow radius (m; 0: off).
+    #[uniform(100)]
+    pub close: Vec4,
+    /// x: which level this material draws (0 the basic models, 1 the close
+    /// ones), y / z the cross-fade bands at the close and the shadow
+    /// radius (m).
+    #[uniform(100)]
+    pub close_side: Vec4,
     /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
     #[uniform(120)]
     pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
@@ -95,6 +105,13 @@ impl Default for SeeThroughFade {
             wind: Vec4::new(1.0, 0.0, 0.0, 0.0),
             sway: Vec4::new(1.0, 0.0, 0.0, 0.0),
             season: Vec4::ZERO,
+            close: Vec4::ZERO,
+            close_side: Vec4::new(
+                0.0,
+                crate::close_plants::BAND_M,
+                crate::close_plants::SHADOW_BAND_M,
+                0.0,
+            ),
             terrain_shadow: Default::default(),
             terrain_shadow_map: None,
         }

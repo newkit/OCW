@@ -298,6 +298,7 @@ impl Plugin for PackagePlugin {
                     crate::far_view::update_far_view,
                     crate::far_view::far_view_visibility,
                     crate::vegetation::lazy_plants,
+                    crate::close_plants::close_plants,
                     crate::ground_detail::lazy_ground,
                 )
                     .chain()
@@ -319,6 +320,8 @@ impl Plugin for PackagePlugin {
         crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
+        app.init_resource::<crate::close_plants::ClosePlants>();
+        crate::close_plants::register_commands(app);
     }
 }
 

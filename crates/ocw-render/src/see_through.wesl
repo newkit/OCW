@@ -28,6 +28,11 @@ struct SeeThroughFade {
     // The season (spec §14 Phase 9, S8): x, y the climatological snow
     // ramp over the altitude; z on.
     season: vec4<f32>,
+    // The close level of the plants (spec 4.6.1 T2): x, y the camera
+    // across the ground, z the close radius, w the shadow radius.
+    close: vec4<f32>,
+    // x: 0 the basic models, 1 the close ones; y / z the bands.
+    close_side: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -89,6 +94,11 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_NORMALS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    // The tree's foot across the ground (the close level): the vertex's
+    // place before the sway plus its offset to the foot.
+    var foot = vec2<f32>(1.0e6, 1.0e6);
+@if(VERTEX_UVS_B)
+    foot = wp.xz + vertex.uv_b;
     var height = vertex.position.y + see_through.sway.y;
 @if(VERTEX_UVS_A) {
     if see_through.sway.x < 0.5 {
@@ -108,7 +118,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)
-    out.uv_b = vertex.uv_b;
+    out.uv_b = foot;
 @if(VERTEX_TANGENTS)
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
 @if(VERTEX_COLORS)
@@ -125,6 +135,11 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+@if(VERTEX_UVS_B) {
+    if close_hidden(in.uv_b, in.position.xy, see_through.close.z, see_through.close_side.y) {
+        discard;
+    }
+}
     var keep = see_through_keep(in.world_position.xyz, view.world_position, see_through);
     // A vertex alpha below 1 is the share of the pixels a part covers: the
     // see-through crown of twigs of a bare tree and thinning autumn crowns
