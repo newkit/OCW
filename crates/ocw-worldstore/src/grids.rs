@@ -86,9 +86,9 @@ impl GridWorld {
         let src = source_of(spec)?;
         let pinned = match src.kind {
             IndexKind::Latest => version_spec(spec, version)?,
-            IndexKind::Root | IndexKind::Unsigned => spec.to_owned(),
+            IndexKind::Root | IndexKind::Unsigned | IndexKind::EarthVersion => spec.to_owned(),
         };
-        let pinned = if src.zone.is_none() && !zone.is_empty() {
+        let pinned = if src.zone.is_none() && src.start.is_none() && !zone.is_empty() {
             format!("{pinned}#{}", zone.to_ascii_uppercase())
         } else {
             pinned

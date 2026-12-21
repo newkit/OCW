@@ -540,3 +540,46 @@ fn border_contract_files_parse_and_go_to_the_setter_block_s_square() {
     assert_eq!(out.border_unplaced, 1);
     assert_eq!(f.manifests()["32N/448/5376/64"].1.border.len(), 1);
 }
+
+/// E4c: the squares a ride reads around its start reach across a zone
+/// seam and a band edge; the coverage of the squares read answers each
+/// tile's state (a square not read: unknown).
+#[test]
+fn squares_around_a_start_cross_seams_and_bands_and_coverage_reads_them() {
+    use crate::coverage::{Coverage, CoverageState};
+    use crate::grid::earth::{AROUND_REACH_M, EarthCoverage, squares_around};
+    // Near 12° E: both zones' squares.
+    let s = squares_around(47.2, 11.9, AROUND_REACH_M);
+    let zones: std::collections::BTreeSet<String> = s.iter().map(|q| q.zone.label()).collect();
+    assert!(zones.contains("32N") && zones.contains("33N"), "{zones:?}");
+    // Near 48° N: the squares of two super-squares (bands 40 and 48).
+    let bands: std::collections::BTreeSet<i32> = squares_around(48.05, 9.0, AROUND_REACH_M)
+        .iter()
+        .map(|q| SuperKey::of_square(q).band)
+        .collect();
+    assert_eq!(bands.into_iter().collect::<Vec<_>>(), [40, 48]);
+    // A small reach: the start's square, one in each neighbouring zone.
+    let one = squares_around(47.0, 9.0, 1.0);
+    assert_eq!(one.len(), 3);
+    assert_eq!(one.iter().filter(|q| q.zone == zone("32N")).count(), 1);
+    let m = square("32N", 448, 5376, &[(448, 5376)], "a");
+    let mut cov = EarthCoverage::new();
+    cov.add(&m).unwrap();
+    let t = |e, n| crate::grid::GridTile {
+        zone: zone("32N"),
+        e_km: e,
+        n_km: n,
+    };
+    assert_eq!(cov.state(t(448, 5376)), CoverageState::Built);
+    assert!(cov.tile_built("32N/449/5376"));
+    assert!(!cov.tile_built("32N/450/5380"));
+    assert_eq!(cov.state(t(1000, 5376)), CoverageState::Unknown);
+    // A bitmap in the manifest wins over its tiles.
+    let mut bits = CoverageBitmap::of_manifest(&m).unwrap();
+    bits.set(0, 0, 1);
+    let mut m2 = m.clone();
+    m2.coverage = Some(bits.to_hex());
+    let mut cov2 = EarthCoverage::new();
+    cov2.add(&m2).unwrap();
+    assert_eq!(cov2.state(t(448, 5376)), CoverageState::Sea);
+}

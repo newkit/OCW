@@ -1275,7 +1275,22 @@
         const gridVersion = /^[A-Za-z0-9._-]{1,64}$/.test(info.world_grid_version || "")
           && ![".", ".."].includes(info.world_grid_version) ? info.world_grid_version : "";
         const gridZone = /^grid\/(\d{1,2}[ns])$/.exec(info.world || "");
-        if (info.world && gridVersion) {
+        // The earth root the session pins (spec 4.7.5 *E4c – built*, W7;
+        // ocw_client::public::JoinInfo::earth_root_url, the same rule): its
+        // version's file in versions/, else the folder's root.json, from
+        // the start place.
+        const earthVersion = /^\d{4}\.\d{2}\.\d{2}\.\d{1,6}$/.test(info.earth_version || "") ? info.earth_version : "";
+        const earthSha = /^[0-9a-f]{64}$/.test(info.earth_root_sha256 || "") ? info.earth_root_sha256 : "";
+        const earthStart = info.start && Number.isFinite(info.start.lat) && Number.isFinite(info.start.lon)
+          && Math.abs(info.start.lat) <= 90 && Math.abs(info.start.lon) <= 180 ? info.start : null;
+        if (earthVersion || earthSha) {
+          for (const k of ["world", "route", "route-from-server", "free", "near"]) p.delete(k);
+          const root = typeof info.earth_root === "string" && /^https:\/\/[^ "#?]+\/root\.json$/.test(info.earth_root)
+            ? info.earth_root : new URL(url).origin + "/worlds/earth/root.json";
+          const file = earthVersion ? root.replace(/root\.json$/, "versions/" + earthVersion + ".json") : root;
+          p.set("world", file + (earthStart ? "#" + earthStart.lat.toFixed(6) + "," + earthStart.lon.toFixed(6) : ""));
+          setRoute(p, info);
+        } else if (info.world && gridVersion) {
           for (const k of ["world", "route", "route-from-server", "free"]) p.delete(k);
           const named = typeof info.world_manifest === "string"
             && /^https:\/\/[^ "#?]+$/.test(info.world_manifest)

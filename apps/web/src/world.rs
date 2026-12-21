@@ -236,6 +236,20 @@ impl WorldOptions {
         }
     }
 
+    /// [`Self::lean_focus`] as the opener takes it: `Some(None)` – an earth
+    /// ride from the start its spec names (`#LAT,LON`, spec 4.7.5 *E4c –
+    /// built*): the graph blocks around that start, unless `near=` names
+    /// another place.
+    pub fn lean_open(&self, remote: bool) -> Option<Option<[f64; 2]>> {
+        let free = self.free_ride || self.route.is_none();
+        let earth_start =
+            ocw_worldstore::stream::grid::source_of(&self.spec).is_some_and(|s| s.start.is_some());
+        if self.lean && free && self.near.is_none() && earth_start {
+            return Some(None);
+        }
+        self.lean_focus(remote).map(Some)
+    }
+
     /// The far view's `lod.json` URL (spec 4.7.4 S-3b): `?farview=`, else
     /// beside a grid world's `grid.json`.
     pub fn far_view_index(&self) -> Option<String> {
@@ -1870,14 +1884,14 @@ impl NativeGridDriver {
         let mut seen = |b: &grid::BlockProgress| {
             shared.lock().expect("not poisoned").progress.set_blocks(b);
         };
-        let (g, lean) = match opts.lean_focus(remote) {
+        let (g, lean) = match opts.lean_open(remote) {
             Some(near) => bevy::tasks::block_on(grid::open_lean(
                 &fetch,
                 &opts.spec,
                 &params,
                 Some(&store),
                 None,
-                Some(near),
+                near,
                 &mut seen,
             ))
             .map(|(g, z, p)| (g, Some((z, p))))?,
