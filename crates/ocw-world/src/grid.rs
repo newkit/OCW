@@ -31,6 +31,7 @@ pub mod assemble;
 pub mod cut;
 pub mod feed;
 pub mod files;
+pub mod format;
 pub mod keyed;
 pub mod names;
 pub mod part;

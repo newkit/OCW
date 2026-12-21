@@ -771,6 +771,10 @@ fn main() -> AppExit {
             build.free_ride = false;
         }
         ride::setup::build(&build).unwrap_or_else(|e| {
+            // A world for a newer app (spec 4.7.5 E4a): the notice first.
+            if let Some(n) = ocw_world::grid::format::update_notice(&e) {
+                eprintln!("{n}");
+            }
             eprintln!("{e}");
             std::process::exit(1);
         })

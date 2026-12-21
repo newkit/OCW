@@ -1770,6 +1770,82 @@ mod tests {
         assert!(why.contains("not kept on this page"), "{why}");
     }
 
+    /// Spec 4.7.5 E4a, as the rider sees it in the browser: a signed grid
+    /// whose root needs a newer app fails to load, and the page's loading
+    /// screen says "This world needs Open Cycling World X.Y or newer –
+    /// please update" right under its heading (the details below).
+    #[test]
+    fn a_grid_for_a_newer_app_asks_for_an_update_on_the_loading_screen() {
+        use crate::world::{NativeGridDriver, WorldStream};
+        use ocw_world::grid::root;
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        use ocw_worldstore::stream::progress::Stage;
+        let now = ocw_server::unix_now_ms() / 1000;
+        let rk = RootKeyPair::from_seed("Newer app test root", [75; 32]);
+        let cert = rk.certify(
+            "newer app",
+            SigningKeyPair::public_key_of([76; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([76; 32], cert).unwrap();
+        let version = "2026.12.20";
+        let site_url = format!("https://grid.invalid/worlds/grid/{version}/");
+        let mut built = root::build(None, None, version, now).unwrap();
+        built.root.min_app = Some("999.1".into());
+        let site_files = vec![(
+            format!("{site_url}{}", root::ROOT_FILE),
+            root::to_signed_json(&built.root, &key).into_bytes(),
+        )];
+        let site = || ocw_worldstore::stream::MemoryFetch::with(site_files.clone());
+        let opts = crate::world::WorldOptions {
+            trust_roots: vec![rk.public().public_key.0],
+            free_ride: true,
+            route: None,
+            ..crate::world::WorldOptions::new(&format!("{site_url}root.json#32N"))
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig {
+                    world: Some(opts.clone()),
+                    bots: 0,
+                    power_w: 200.0,
+                    ..SessionConfig::default()
+                },
+            });
+        let shared = app.world().resource::<WorldStream>().shared.clone();
+        let store = std::sync::Arc::new(ocw_worldstore::stream::MemoryStore::default());
+        let e = NativeGridDriver::open(site, store, &opts, false, &shared)
+            .err()
+            .expect("refused for its min_app");
+        // The page's failure path (`crate::browser::drive`).
+        {
+            let mut s = shared.lock().expect("not poisoned");
+            s.progress.stage = Stage::Failed;
+            s.progress.error = Some(e);
+        }
+        for _ in 0..3 {
+            app.update();
+        }
+        let notice = "This world needs Open Cycling World 999.1 or newer – please update";
+        let screen = app
+            .world()
+            .resource::<crate::loading::Loading>()
+            .screen
+            .text();
+        let lines: Vec<&str> = screen.lines().collect();
+        assert_eq!(lines.get(1).copied(), Some(notice), "{screen}");
+        assert!(
+            app.world()
+                .resource::<WorldStream>()
+                .failed_to_load()
+                .is_some_and(|w| w.contains(notice))
+        );
+    }
+
     /// The browser's route choice on a grid (spec 4.7.4 *The route list in
     /// the root*), at the app layer: a made-up signed grid whose files
     /// site serves the root and the block manifests but no graph block –

@@ -368,6 +368,7 @@ mod tests {
         let mut built = BuiltRoot {
             root: RootManifest {
                 format: 1,
+                min_app: None,
                 version: "v1".into(),
                 created_unix_s: 1,
                 source: "t".into(),

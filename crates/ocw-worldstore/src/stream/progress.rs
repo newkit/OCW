@@ -236,6 +236,11 @@ impl LoadProgress {
             out.push(storage_line(st));
         }
         if let Some(e) = &self.error {
+            // A world for a newer app (spec 4.7.5 E4a): the rider's notice
+            // right under the heading, the details at the end.
+            if let Some(n) = ocw_world::grid::format::update_notice(e) {
+                out.insert(1, n);
+            }
             out.push(format!("Error: {e}"));
         }
         out

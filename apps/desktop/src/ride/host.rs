@@ -441,7 +441,10 @@ pub(super) fn load_failed(world: &mut World, e: &str) {
     if let Some(mut s) = world.remove_resource::<Starting>() {
         release(s.services.take());
     }
-    let msg = format!("not hosting: cannot load the ride: {e}");
+    let msg = match ocw_world::grid::format::update_notice(e) {
+        Some(n) => format!("not hosting: {n}"),
+        None => format!("not hosting: cannot load the ride: {e}"),
+    };
     warn!("{msg}");
     world.resource_mut::<ConsoleState>().print(msg);
 }

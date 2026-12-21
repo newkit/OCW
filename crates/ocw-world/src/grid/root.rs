@@ -138,9 +138,10 @@ pub struct RootZone {
     pub routes: Vec<super::routes::ZoneRoute>,
 }
 
-/// A block manifest in the root.
+/// A block manifest in the root. Unknown fields are ignored (spec 4.7.5
+/// E4a): the entry is checked by what it names – the manifest's size and
+/// SHA-256 – and the root's signature covers any field it does not know.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ManifestRef {
     /// "32N/448/5376/64".
     pub square: String,
@@ -162,18 +163,26 @@ pub struct ManifestRef {
 
 /// The far view's pyramid of the version: where it came from and the
 /// licences of its sources (the tiles are in the block manifests).
+/// Unknown fields are ignored (E4a; signed with the root). A licence term
+/// an older app must show would come with the root's `min_app`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RootLod {
     pub source: String,
     pub licences: Vec<LodLicence>,
 }
 
 /// The root manifest (the signed JSON of `root.json`). Unknown fields are
-/// ignored since v9.97 (fields are only added; the signature covers them).
+/// ignored since v9.97 (fields are only added; the signature covers them,
+/// checked over the raw signed bytes, never a re-serialised copy).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RootManifest {
     pub format: u32,
+    /// The oldest app that reads this root (spec 4.7.5 E4a; absent: any):
+    /// written by [`BuiltRoot::set_min_app`] only when a revision of
+    /// [`super::format::REVISIONS`] needs it, checked before the rest of
+    /// the root is parsed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app: Option<String>,
     /// The world version ("2026.12.06", plus a build number when rebuilt
     /// the same day; a test build's label).
     pub version: String,
@@ -194,7 +203,8 @@ pub struct RootManifest {
     pub names: Vec<NamesRef>,
 }
 
-/// A name file of the root ([`RootManifest::names`]).
+/// A name file of the root ([`RootManifest::names`]). Unknown fields are
+/// ignored (checked by size and SHA-256; signed with the root).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NamesRef {
     /// "32N/448/5376/64".
@@ -233,15 +243,57 @@ impl BuiltRoot {
         self.root
             .names
             .sort_by(|a, b| a.square.cmp(&b.square).then(a.level.cmp(&b.level)));
+        self.set_min_app();
+    }
+
+    /// Writes the root's `min_app` from the revisions it uses (spec 4.7.5
+    /// E4a; none when every app that checks it reads them: see
+    /// [`super::format`]). [`build`] and [`Self::add_names`] call it; a
+    /// caller that adds a revision's content by hand calls it again.
+    pub fn set_min_app(&mut self) {
+        self.root.min_app = super::format::min_app_for(root_revisions(&self.root));
+    }
+}
+
+/// The revisions of [`super::format::REVISIONS`] a root uses.
+pub fn root_revisions(r: &RootManifest) -> Vec<&'static super::format::Revision> {
+    use super::format::{ROOT_NAMES, ROOT_ROUTES};
+    let mut out = Vec::new();
+    if r.zones.iter().any(|z| !z.routes.is_empty()) {
+        out.push(&ROOT_ROUTES);
+    }
+    if !r.names.is_empty() {
+        out.push(&ROOT_NAMES);
+    }
+    out
+}
+
+/// The revisions a square manifest uses (its blocks' format: the 8 km
+/// blocks are `OCWBLK03`).
+pub fn manifest_revisions(m: &BlockManifest) -> Vec<&'static super::format::Revision> {
+    let keyed = m
+        .blocks
+        .iter()
+        .any(|b| GridBlock::parse(&b.name).is_some_and(|n| n.size == super::BLOCK_TILES));
+    if keyed {
+        vec![&super::format::KEYED_BLOCKS]
+    } else {
+        Vec::new()
     }
 }
 
 /// A block manifest: the files of one square (no version: see the module
-/// docs).
+/// docs). Unknown fields are ignored since E4a (spec 4.7.5): the manifest
+/// is checked by its size and SHA-256 in the signed root before it is
+/// parsed, so a field this app does not know is covered all the same;
+/// apps up to 0.2.14 still refuse one ([`super::format::LENIENT_INDEXES`]).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct BlockManifest {
     pub format: u32,
+    /// The oldest app that reads this square's files (spec 4.7.5 E4a;
+    /// absent: any) – e.g. a newer graph block format it lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_app: Option<String>,
     pub square: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockEntry>,
@@ -287,6 +339,7 @@ pub fn build(
     fn of(squares: &mut BTreeMap<Square, BlockManifest>, sq: Square) -> &mut BlockManifest {
         squares.entry(sq).or_insert_with(|| BlockManifest {
             format: ROOT_FORMAT,
+            min_app: None,
             square: sq.name(),
             blocks: Vec::new(),
             tiles: Vec::new(),
@@ -351,6 +404,7 @@ pub fn build(
     let mut manifests = Vec::new();
     for (sq, mut m) in squares {
         m.lod.sort_by(|a, b| a.name.cmp(&b.name));
+        m.min_app = super::format::min_app_for(manifest_revisions(&m));
         let bytes = m.to_bytes();
         let sha = sha256(&bytes);
         let path = format!("{MANIFESTS_DIR}/{sha}.json");
@@ -367,9 +421,10 @@ pub fn build(
         files.push((path, bytes));
     }
     sources.dedup();
-    Ok(BuiltRoot {
+    let mut built = BuiltRoot {
         root: RootManifest {
             format: ROOT_FORMAT,
+            min_app: None,
             version: version.into(),
             created_unix_s,
             source: sources.join(" + "),
@@ -379,7 +434,9 @@ pub fn build(
             names: Vec::new(),
         },
         files,
-    })
+    };
+    built.set_min_app();
+    Ok(built)
 }
 
 /// A version's name is a folder name: letters, digits, `.`, `-`, `_`.
@@ -442,6 +499,9 @@ pub struct OpenedRoot {
 pub enum RootError {
     /// Not a root manifest, or one this app cannot read.
     Malformed(String),
+    /// A root for a newer app (its `min_app`, or a newer format): "please
+    /// update" (spec 4.7.5 E4a).
+    NeedsUpdate(super::format::NeedsUpdate),
     /// The signature check (or the policy) refused it.
     Verify(VerifyError),
 }
@@ -450,6 +510,7 @@ impl std::fmt::Display for RootError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Malformed(e) => write!(f, "root manifest: {e}"),
+            Self::NeedsUpdate(e) => write!(f, "{e}"),
             Self::Verify(e) => write!(f, "root manifest: {e}"),
         }
     }
@@ -477,20 +538,26 @@ pub fn open_root(
     }
     let text = std::str::from_utf8(bytes).map_err(|_| bad("not UTF-8".into()))?;
     let probe: Probe = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
-    let root: RootManifest = serde_json::from_str(probe.signed.get())
-        .map_err(|e| {
-            // A newer format is "please update", not "damaged".
-            let fmt = serde_json::from_str::<serde_json::Value>(probe.signed.get())
-                .ok()
-                .and_then(|v| v.get("format")?.as_u64());
-            match fmt {
-                Some(f) if f != u64::from(ROOT_FORMAT) => {
-                    format!("format {f} is not supported; please update the app")
-                }
-                _ => e.to_string(),
-            }
-        })
-        .map_err(bad)?;
+    // A root for a newer app says so before anything else of it is read
+    // (spec 4.7.5 E4a): its `min_app`, then a newer format number.
+    super::format::check_json_min_app(probe.signed.get(), ROOT_FILE)
+        .map_err(RootError::NeedsUpdate)?;
+    let newer_format = |fmt: Option<u64>| match fmt {
+        Some(f) if f != u64::from(ROOT_FORMAT) => Some(RootError::NeedsUpdate(
+            super::format::NeedsUpdate::newer(format!("{ROOT_FILE}: format {f}")),
+        )),
+        _ => None,
+    };
+    let root: RootManifest = serde_json::from_str(probe.signed.get()).map_err(|e| {
+        // A newer format is "please update", not "damaged".
+        let fmt = serde_json::from_str::<serde_json::Value>(probe.signed.get())
+            .ok()
+            .and_then(|v| v.get("format")?.as_u64());
+        newer_format(fmt).unwrap_or_else(|| bad(e.to_string()))
+    })?;
+    if let Some(e) = newer_format(Some(u64::from(root.format))) {
+        return Err(e);
+    }
     check_root(&root).map_err(bad)?;
     let checked = match probe.signature {
         None => Err(VerifyError::Unsigned),
@@ -578,13 +645,18 @@ impl OpenedRoot {
                 r.path
             ));
         }
+        // Checked over its exact bytes above; now its `min_app` (spec
+        // 4.7.5 E4a) before the rest of it is parsed.
+        let text = std::str::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", r.path))?;
+        super::format::check_json_min_app(text, &r.path).map_err(String::from)?;
         let m: BlockManifest =
-            serde_json::from_slice(bytes).map_err(|e| format!("{}: {e}", r.path))?;
+            serde_json::from_str(text).map_err(|e| format!("{}: {e}", r.path))?;
         if m.format != ROOT_FORMAT {
-            return Err(format!(
-                "{}: format {} is not supported; please update the app",
+            return Err(super::format::NeedsUpdate::newer(format!(
+                "{}: format {}",
                 r.path, m.format
-            ));
+            ))
+            .into());
         }
         if m.square != r.square {
             return Err(format!(
