@@ -235,8 +235,9 @@ class FakeHooks:
         git(wt, "update-ref", "refs/heads/main", sha)
         return 0, "ok"
 
-    def windows_catchup(self, wt, sha):
+    def windows_catchup(self, wt, sha, name=""):
         self.catchup.append(sha)
+        return getattr(self, "catchup_rc", 0), "out"
 
     def remote_gc(self, branch, log):
         self.gc.append(branch)
@@ -300,7 +301,7 @@ class Batches(Scratch):
         self.assertTrue(rej[0]["log"])
         self.assertEqual(self.ctx.queue.load()["entries"], [])  # landed and rejected leave the queue
         self.assertEqual(self.hooks.gc, ["a", "b", "c", "merge/batch-1"])
-        self.assertEqual(self.hooks.catchup, [b["sha"]])
+        self.assertEqual(self.hooks.catchup, [s for _, s in b["merged_shas"]])
         self.assertFalse((self.ctx.worktrees / "batch-1").exists())
         self.assertTrue(self.main_log()[0].startswith(mq.LANDING_SUBJECT))
         self.assertEqual(self.ctx.queue.batch()["state"], "landed")
@@ -402,6 +403,18 @@ class Batches(Scratch):
         self.assertEqual(b["state"], "landed")
         self.assertEqual(self.ctx.queue.load()["entries"], [])
         self.assertEqual(len(b["warnings"]), 3)
+        self.assertTrue([e for e in self.ctx.queue.events() if e["event"] == "catchup-failed"])
+
+    def test_every_landed_merge_commit_is_noted_for_windows(self):
+        self.branch("a", files={"a.txt": "a"})
+        self.branch("b", files={"b.txt": "b"})
+        self.queue("a")
+        self.queue("b")
+        self.hooks.catchup_rc = 2
+        b = mq.run_batch(self.ctx)
+        self.assertEqual(b["state"], "landed")
+        self.assertEqual(self.hooks.catchup, [s for _, s in b["merged_shas"]])
+        self.assertEqual(len([e for e in self.ctx.queue.events() if e["event"] == "catchup-failed"]), 2)
 
     def test_a_running_batch_blocks_a_second(self):
         self.branch("a", files={"a.txt": "a"})
