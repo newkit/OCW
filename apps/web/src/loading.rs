@@ -65,6 +65,18 @@ pub fn step_loading_screen(
     if failed && let Some(c) = cover.as_mut().filter(|c| c.covered()) {
         c.fail();
     }
+    // The server refused the join: the start failed, the reason is the
+    // screen (the cover goes; nothing more comes).
+    if let Some(reason) = session.as_ref().and_then(|s| s.0.refused.clone()) {
+        if let Some(c) = cover.as_mut().filter(|c| c.covered()) {
+            c.fail();
+        }
+        let next = LoadingScreen::Error(format!("The game server refused the ride: {reason}"));
+        if loading.screen != next {
+            loading.screen = next;
+        }
+        return;
+    }
     let link = session.as_ref().and_then(|s| s.0.link_notice());
     let stage = StartStage {
         world,
@@ -183,5 +195,87 @@ mod tests {
             app.world().resource::<Loading>().screen,
             LoadingScreen::Hidden
         );
+    }
+
+    /// A join the server refuses (here: the name is held by another rider
+    /// – a test's last run) through the app's systems: the reason is the
+    /// screen, the cover goes, the link is closed and nothing more is sent
+    /// – before, the cover stayed for good over "Starting the ride …" while
+    /// the page kept sending and the server answered "send Hello first"
+    /// four times a second (2026-12-21, Tenerife on ocw-test).
+    #[test]
+    fn a_refused_join_says_why_and_stops() {
+        use crate::session::tests::{FakeNet, FakeTransport};
+        let game = std::sync::Arc::new(std::sync::Mutex::new(ocw_server::GameServer::new(
+            ocw_world::Route::test_hills(),
+            ocw_server::ServerConfig::default(),
+        )));
+        // "Ada Rider" rides there already.
+        {
+            let mut g = game.lock().unwrap();
+            let other = g.connect();
+            let first = ocw_client::client::ClientCore::new(
+                ocw_world::Route::test_hills(),
+                "Ada Rider",
+                ocw_core::RiderProfile::new_rider(),
+            );
+            g.handle(other, &first.hello());
+        }
+        let g = game.clone();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                Duration::from_millis(16),
+            ))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .init_resource::<ocw_render::workshop::WorkshopView>()
+            .insert_resource(StartCover::new(CoverFor::Ride))
+            .insert_resource(MakeTransport(std::sync::Arc::new(move |_| {
+                Box::new(FakeTransport::new(g.clone(), FakeNet::Normal))
+            })))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig {
+                    name: "Ada Rider".into(),
+                    remote: Some(RemoteOptions {
+                        url: "https://127.0.0.1:47801/ocw/1".into(),
+                        cert_hashes: Vec::new(),
+                    }),
+                    ..SessionConfig::default()
+                },
+            });
+        for _ in 0..120 {
+            app.update();
+        }
+        let screen = app.world().resource::<Loading>().screen.clone();
+        assert!(
+            matches!(&screen, LoadingScreen::Error(t)
+                if t.starts_with("The game server refused the ride: ") && t.contains("taken")),
+            "{screen:?}"
+        );
+        assert!(
+            !app.world().resource::<StartCover>().covered(),
+            "the cover goes"
+        );
+        assert_eq!(
+            app.world().resource::<StartCover>().opened.map(|o| o.1),
+            Some(Opened::Failed)
+        );
+        let session = app.world().resource::<crate::plugin::Session>();
+        assert!(
+            session
+                .0
+                .refused
+                .as_deref()
+                .is_some_and(|r| r.contains("taken"))
+        );
+        assert!(
+            matches!(
+                session.0.link_status(),
+                Some(ocw_server::wire::LinkStatus::Closed(_))
+            ),
+            "the link is closed: no more inputs, no \"send Hello first\""
+        );
+        assert!(session.0.client.rider_id().is_none(), "never joined");
     }
 }

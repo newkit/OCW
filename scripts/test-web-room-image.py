@@ -204,7 +204,44 @@ async def bounded(coro, seconds):
         return f"error: {e!r}"[:300]
 
 
-def room_query(room, engine, extra):
+FALLBACK_ROOMS = ["main", "liechtenstein", "andorra", "bf-north-new", "tenerife"]
+
+
+def rooms_of_start_list(config):
+    """The rooms of a site's start list (config.json `start[].query`): each
+    ride-together entry's `room=` (`main` without one), in order, once."""
+    import urllib.parse
+    out = []
+    for ride in (config or {}).get("start") or []:
+        q = urllib.parse.parse_qs(str(ride.get("query") or ""))
+        if q.get("together", [""])[0] != "1":
+            continue
+        room = q.get("room", ["main"])[0] or "main"
+        if room not in out:
+            out.append(room)
+    return out
+
+
+def live_rooms(url):
+    """The rooms the site's start list offers now, else FALLBACK_ROOMS."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url.rstrip("/") + "/config.json", timeout=20) as r:
+            rooms = rooms_of_start_list(json.load(r))
+    except Exception as e:  # noqa: BLE001 – reported, the fallback list rides
+        print(f"test-web-room-image: no start list ({e}); the default rooms", file=sys.stderr)
+        rooms = []
+    return rooms or list(FALLBACK_ROOMS)
+
+
+def rider_name(seed):
+    """A made-up rider name per visit (spec 11.4): the server keeps a name
+    for a while after its rider left (the next visit came seconds later
+    and was refused, 2026-12-21), so each visit rides under its own."""
+    return f"Ada%20Rider%20{seed}"
+
+
+def room_query(room, engine, extra, name="Ada%20Rider"):
     if room.startswith("solo:"):
         # A solo ride on a grid world of the site: solo:VERSION:ZONE[:X/Z]
         # (no game server: WebKit on Linux has no WebTransport).
@@ -216,7 +253,7 @@ def room_query(room, engine, extra):
         q = ["together=1"]
         if room != "main":
             q.append(f"room={room}")
-    q.append("name=Ada%20Rider")
+    q.append(f"name={name}")
     if engine == "webkit":
         q += ["gpu=webgl2", "quality=low", "memory=saver", "touch=on"]
     elif engine == "chromium-webgl2":
@@ -229,7 +266,8 @@ def room_query(room, engine, extra):
 
 
 async def one(pw, a, engine, room, outdir, log):
-    url = a.url.rstrip("/") + "/?" + room_query(room, engine, a.query)
+    a.seed += 1
+    url = a.url.rstrip("/") + "/?" + room_query(room, engine, a.query, rider_name(a.seed))
     label = f"{engine}-{room}".replace(":", "-").replace("/", "_")
     rec = {"engine": engine, "room": room, "url": url, "shots": [], "console": [], "errors": [],
            "bad_responses": [], "crashed": False}
@@ -347,10 +385,14 @@ async def one(pw, a, engine, room, outdir, log):
                                       for at, g in last.get("long_gaps", [])))
     rec["stalled"] = stalled
     rec["blank_at_end"] = bool(last.get("page_blank")) or last.get("page_blank") is None
+    refused = next((line.split("reason = ", 1)[1][:200] for line in rec["console"]
+                    if "server rejected us" in line and "reason = " in line), None)
+    if refused:
+        rec["refused"] = refused
     cover_on = a.shots is None and rec.get("cover_off_s") is None
     rec["cover_still_on"] = cover_on
     rec["ok"] = not rec["crashed"] and not stalled and not rec["blank_at_end"] and not rec["bad_responses"] \
-        and not cover_on
+        and not cover_on and not refused
     if "skipped" in rec:
         rec["ok"] = None
     return rec
@@ -379,7 +421,8 @@ async def run(a):
                       f"page blank {[s.get('page_blank') for s in r.get('shots', [])]} "
                       f"canvas blank {[s.get('canvas_blank') for s in r.get('shots', [])]} "
                       f"stalled {r.get('stalled')} crashed {r.get('crashed')} gap {last.get('max_gap_s')} s "
-                      f"bad {r.get('bad_responses', [])[:3]} {r.get('error', '')}", flush=True)
+                      f"bad {r.get('bad_responses', [])[:3]} {r.get('error', '')}"
+                      + (f" refused: {r['refused']}" if r.get("refused") else ""), flush=True)
     with open(os.path.join(outdir, "run.log"), "w") as f:
         f.write("\n".join(log) + "\n")
     summary = {"url": a.url, "results": results,
@@ -393,7 +436,8 @@ async def run(a):
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--url", required=True, help="the site's ride page, e.g. https://ocw-test.newk.it/ride/")
-    p.add_argument("--rooms", default="main,liechtenstein,andorra,bf-north-new")
+    p.add_argument("--rooms", default="auto",
+                   help="comma-separated rooms; auto: the ride-together entries of the site's start list")
     p.add_argument("--engines", default="webkit,chromium-webgl2,chromium-webgpu")
     p.add_argument("--shots", default=None,
                    help="fixed seconds after the navigation (default: adaptive, --after the start cover went)")
@@ -404,7 +448,8 @@ def main():
     p.add_argument("--out", default="test-output/web-room-image")
     p.add_argument("--chromium", default=None)
     a = p.parse_args()
-    a.rooms = [r for r in a.rooms.split(",") if r]
+    a.rooms = live_rooms(a.url) if a.rooms == "auto" else [r for r in a.rooms.split(",") if r]
+    a.seed = (os.getpid() % 90) * 100 + 100
     a.engines = [e for e in a.engines.split(",") if e]
     a.shots = sorted(float(s) for s in a.shots.split(",")) if a.shots else None
     a.after = sorted(float(s) for s in a.after.split(","))
