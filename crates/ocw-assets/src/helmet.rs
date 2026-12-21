@@ -748,9 +748,9 @@ fn fedora_at(t: f32, s: f32, d: f32, y: f32) -> Vec3 {
     )
 }
 
-/// How far the brim rises over the band's edge `f` of the way out (0 –
-/// 1) at angle `t`: turned up at the back and a little at the sides,
-/// snapped down at the front.
+/// How far the brim rises over the band's edge `f` of the way out (from
+/// 0 to 1) at angle `t`: turned up at the back and a little at the
+/// sides, snapped down at the front.
 fn fedora_lift(t: f32, f: f32) -> f32 {
     let c = t.cos();
     let back = smoothstep(0.0, 1.0, -c);
