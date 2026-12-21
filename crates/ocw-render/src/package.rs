@@ -320,7 +320,11 @@ impl Plugin for PackagePlugin {
         crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
-        app.init_resource::<crate::close_plants::ClosePlants>();
+        app.init_resource::<crate::close_plants::ClosePlants>()
+            .add_systems(
+                PostUpdate,
+                crate::close_plants::close_view.after(crate::drone_camera::drone_camera),
+            );
         crate::close_plants::register_commands(app);
     }
 }

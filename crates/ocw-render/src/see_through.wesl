@@ -73,6 +73,27 @@ fn bayer4(frag_xy: vec2<f32>) -> f32 {
     return (m[c.y * 4u + c.x] + 0.5) / 16.0;
 }
 
+// The close level of the plants (spec 4.6.1 T2; `close_plants::basic_share`):
+// how much of the tree with its foot at `foot` (across the ground) the
+// basic model draws at radius `r` over the band `band` (0 all close, 1 all
+// basic).
+fn close_share(foot: vec2<f32>, r: f32, band: f32) -> f32 {
+    let b = max(band, 1e-3);
+    return clamp((distance(foot, see_through.close.xy) - (r - b)) / b, 0.0, 1.0);
+}
+
+// Whether this pixel of a tree belongs to the other level: the basic
+// model shows where the share reaches the pixel's threshold, the close
+// one where it does not: exactly complementary pixels.
+fn close_hidden(foot: vec2<f32>, frag_xy: vec2<f32>, r: f32, band: f32) -> bool {
+    let share = close_share(foot, r, band);
+    let t = bayer4(frag_xy);
+    if see_through.close_side.x > 0.5 {
+        return share >= t;
+    }
+    return share < t;
+}
+
 // The sway (spec §14 Phase 9, S4; `see_through::sway_offset`): a lean
 // downwind and an oscillation growing with the height above the foot; the
 // phase follows the place, so gusts run through a forest as a wave. The
