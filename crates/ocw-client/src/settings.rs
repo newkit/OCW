@@ -825,7 +825,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "ride.damage",
         kind: Kind::Bool,
         default: "off",
-        description: "Damage: hits hurt the rider and damage the bike (only with collisions on; it carries over to the next ride, repairs in the workshop); while on, the HUD always shows the rider's health and the bike's condition",
+        description: "Damage: hits hurt the rider and damage the bike (only with collisions on; it carries over to the next ride, repairs in the workshop); while damage can happen (damage and collisions on), the HUD shows the bike's parts and the rider's condition with their effects",
         scope: Scope::Live,
         apply: Apply::Command("ride.damage {}"),
     },

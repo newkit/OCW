@@ -7,8 +7,9 @@
 //! `dev.crash` (local server only) and `ride.crashes`, the crash state;
 //! damage (spec §14 Phase 12E): `ride.damage` (off by default, Q1),
 //! `ride.repair` (mend a puncture now) and `dev.damage` (staged damage,
-//! local server only); the HUD's damage widget shows while damage is on
-//! (no switch of its own since 2026-11-19).
+//! local server only); the HUD's bike and rider status shows while damage
+//! can happen – damage and collisions on (no switch of its own since
+//! 2026-11-19; the parts and effects since 2026-12-21).
 
 use bevy::prelude::*;
 use clap::{Arg, Command};
@@ -302,6 +303,244 @@ impl Plugin for CollisionsPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The HUD's bike and rider status through the real glue (decided in
+    /// chat 2026-12-21): a ride on the in-memory server, the settings and
+    /// console commands as the menu sends them, the shared view filler and
+    /// the shared HUD widget.
+    mod hud_status {
+        use std::time::Duration;
+
+        use bevy::time::TimeUpdateStrategy;
+        use ocw_client::client::ClientCore;
+        use ocw_render::RideView;
+        use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
+        use ocw_render::damage_hud::{DamageHudPlugin, DamageWidget, spawn_widget};
+        use ocw_server::local::FrameServer;
+        use ocw_world::Route;
+
+        use super::*;
+
+        #[derive(Resource)]
+        struct Ride {
+            client: ClientCore,
+            server: FrameServer,
+        }
+
+        fn step_ride(time: Res<Time>, mut ride: ResMut<Ride>) {
+            let now = time.elapsed_secs_f64();
+            let Ride { client, server } = &mut *ride;
+            server.advance(time.delta_secs_f64());
+            for m in server.drain() {
+                let _ = client.on_server_message(&m, now);
+            }
+            client.predict_step();
+        }
+
+        /// Both apps' view writer: the ride view from the client.
+        fn fill_view(time: Res<Time>, ride: Res<Ride>, mut view: ResMut<RideView>) {
+            let now = time.elapsed_secs_f64();
+            ocw_client::view::fill(
+                &mut view,
+                &ride.client,
+                now,
+                now,
+                0.0,
+                ocw_client::view::Notices {
+                    link: None,
+                    loading: None,
+                },
+                false,
+            );
+        }
+
+        /// A ride with three bots (to crash into) at 50 frames a second,
+        /// joined and past the joining rider's ghost time.
+        fn app() -> App {
+            let route = Route::test_loop();
+            let core = ClientCore::new(route.clone(), "Ada Rider", Default::default());
+            let mut server = FrameServer::new(route.clone(), 3, 0.0);
+            server.send(&core.hello());
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
+                .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                    20,
+                )))
+                .insert_resource(RideView::new(route))
+                .insert_resource(Ride {
+                    client: core,
+                    server,
+                })
+                .insert_resource(crate::RideAccess {
+                    client: |w| w.get_resource::<Ride>().map(|r| &r.client),
+                    client_mut: |w| {
+                        w.get_resource_mut::<Ride>()
+                            .map(|r| r.map_unchanged(|r| &mut r.client))
+                    },
+                    send: |w, bytes| {
+                        if let Some(mut r) = w.get_resource_mut::<Ride>() {
+                            r.server.send(&bytes);
+                        }
+                    },
+                })
+                .add_systems(
+                    Update,
+                    (step_ride, fill_view).chain().in_set(crate::RideViewSet),
+                )
+                .add_plugins((
+                    crate::settings::SettingsPlugin,
+                    CollisionsPlugin,
+                    DamageHudPlugin,
+                ))
+                .add_systems(Startup, |mut commands: Commands| {
+                    commands.spawn(Node::default()).with_children(spawn_widget);
+                });
+            app.world_mut().resource_mut::<ConsoleState>().permission = Permission::Dev;
+            for _ in 0..200 {
+                app.update();
+                if app.world().resource::<Ride>().client.rider_id().is_some() {
+                    break;
+                }
+            }
+            assert!(
+                app.world().resource::<Ride>().client.rider_id().is_some(),
+                "joined"
+            );
+            run(&mut app, 3.0);
+            app
+        }
+
+        fn run(app: &mut App, seconds: f64) {
+            for _ in 0..(seconds * 50.0) as usize {
+                app.update();
+            }
+        }
+
+        fn command(app: &mut App, line: &str) {
+            app.world_mut().resource_mut::<ConsoleState>().queue(line);
+            app.update();
+        }
+
+        fn shown(app: &mut App) -> bool {
+            let w = app.world_mut();
+            let node = w
+                .query_filtered::<&Node, With<DamageWidget>>()
+                .single(w)
+                .unwrap();
+            node.display == Display::Flex
+        }
+
+        /// Every text of the widget as drawn (texts and spans).
+        fn drawn(app: &mut App) -> String {
+            let w = app.world_mut();
+            let mut out: Vec<String> = w.query::<&Text>().iter(w).map(|t| t.0.clone()).collect();
+            out.extend(w.query::<&TextSpan>().iter(w).map(|t| t.0.clone()));
+            out.join("|")
+        }
+
+        fn status(app: &App) -> ocw_render::damage_hud::DamageWidgetView {
+            app.world()
+                .resource::<RideView>()
+                .damage
+                .clone()
+                .expect("the status shows")
+        }
+
+        /// The status shows exactly while damage can happen: `ride.damage`
+        /// on (the setting, as the menu sets it) with collisions on; off
+        /// with `ride.damage` off, and off with collisions off even while
+        /// `ride.damage` stays on.
+        #[test]
+        fn the_status_shows_while_collisions_and_damage_are_on() {
+            let mut app = app();
+            assert!(!shown(&mut app), "damage off by default (Q1)");
+            command(&mut app, "set ride.damage on");
+            run(&mut app, 1.0);
+            assert!(shown(&mut app), "damage on, collisions on");
+            let text = drawn(&mut app);
+            assert!(
+                text.contains("Rider 100 %") && text.contains("Bike 100 %"),
+                "{text}"
+            );
+            assert!(
+                text.contains(" Wheels ok") && text.contains(" Frame ok"),
+                "{text}"
+            );
+            command(&mut app, "ride.collisions off");
+            run(&mut app, 1.0);
+            assert!(!shown(&mut app), "no damage can happen without collisions");
+            command(&mut app, "ride.collisions on");
+            run(&mut app, 1.0);
+            assert!(shown(&mut app), "back with collisions");
+            command(&mut app, "set ride.damage off");
+            run(&mut app, 1.0);
+            assert!(!shown(&mut app), "damage off");
+        }
+
+        /// A crash into a bot (the server's collision model, `dev.crash`)
+        /// damages the bike and hurts the rider: the status changes with
+        /// the hit's highlight; staged part damage and an injury show their
+        /// words and effects.
+        #[test]
+        fn a_collision_and_an_injury_update_the_status() {
+            let mut app = app();
+            command(&mut app, "set ride.damage on");
+            run(&mut app, 1.0);
+            let before = status(&app);
+            assert_eq!((before.rider.pct, before.bike.pct), (100, 100));
+            command(&mut app, "dev.crash");
+            // The hit arrives with the next snapshot: highlighted.
+            let mut flashed = false;
+            for _ in 0..50 {
+                app.update();
+                let s = status(&app);
+                if s.bike.pct < 100 && (s.bike.flash > 0.0 || s.rider.flash > 0.0) {
+                    flashed = true;
+                    assert!(s.loss.is_some(), "the loss shows: {s:?}");
+                    break;
+                }
+            }
+            assert!(
+                flashed,
+                "the crash took off and flashed: {:?}",
+                status(&app)
+            );
+            let s = status(&app);
+            assert!(s.rider.pct < 100 && s.bike.pct < 100, "{s:?}");
+            assert!(
+                s.groups.iter().any(|g| g.word != "ok"),
+                "a part group shows the hit: {:?}",
+                s.groups
+            );
+            // The parts: a buckled rear wheel and a puncture.
+            command(&mut app, "dev.damage rear_wheel 40");
+            command(&mut app, "dev.damage puncture_front");
+            run(&mut app, 1.0);
+            let s = status(&app);
+            let wheels = s.groups.iter().find(|g| g.name == "Wheels").unwrap();
+            assert_eq!(wheels.word, "damaged");
+            assert!(
+                wheels.status >= ocw_sim::damage::Status::Warning,
+                "{wheels:?}"
+            );
+            let tyres = s.groups.iter().find(|g| g.name == "Tyres").unwrap();
+            assert_eq!(tyres.word, "flat");
+            let text = drawn(&mut app);
+            assert!(
+                text.contains("rear wheel buckled: +25 % rolling resistance"),
+                "{text}"
+            );
+            assert!(text.contains("front puncture: max 15 km/h"), "{text}");
+            assert!(text.contains(" Tyres flat"), "{text}");
+            // The rider: hurt, with the effect.
+            command(&mut app, "dev.damage rider 50");
+            run(&mut app, 1.0);
+            let s = status(&app);
+            assert_eq!(s.rider.word, "hurt");
+            let text = drawn(&mut app);
+            assert!(text.contains("▲ hurt · −6 % power"), "{text}");
+        }
+    }
 
     #[test]
     fn only_changed_rules_are_sent_to_a_new_session() {

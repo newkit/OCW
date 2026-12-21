@@ -2661,10 +2661,17 @@ mod tests {
         hurt.rider.status = Status::Critical;
         hurt.bike.word = "badly damaged".into();
         hurt.bike.status = Status::Serious;
+        hurt.rider_effect = Some("at most 50 % power".into());
+        hurt.groups[0].word = "damaged";
+        hurt.groups[1].word = "damaged";
+        hurt.groups[2].word = "flat";
+        hurt.groups[3].word = "broken";
+        hurt.groups[4].word = "damaged";
         hurt.labels = vec![
-            "front puncture: stop to repair".into(),
-            "rear wheel buckled".into(),
-            "chain broken".into(),
+            "front puncture: max 15 km/h, stop to repair".into(),
+            "rear wheel buckled: +38 % rolling resistance".into(),
+            "chain broken: no drive until fixed".into(),
+            "handlebar bent: steering −20 %".into(),
         ];
         hurt.loss = Some("−8 % rider, −12 % bike".into());
         let big = super::main_line(
@@ -2719,6 +2726,125 @@ mod tests {
             let panel = top_panel_max_px(w, stamp, 1.0);
             let one = widget_size(&fresh(), panel - 2.0 * PANEL_PAD);
             assert!(one.y < 100.0, "{w}: {one}");
+        }
+    }
+
+    /// The bike's and the rider's status (2026-12-21) keeps clear of the
+    /// other HUD boxes at desktop sizes and on a phone in portrait (430 ×
+    /// 932 CSS px): the bike computer's panel with the status – fresh and
+    /// after a bad crash – never reaches the elevation profile, the
+    /// junction picker (beside the profile on a phone) or the navigation
+    /// map, and the map keeps its place on the desktop.
+    #[test]
+    fn the_damage_status_keeps_clear_of_the_other_hud_boxes() {
+        use crate::damage_hud::{tests::fresh, widget_size};
+        use crate::hud_fit::HudLayout;
+        use crate::navi_map::fit_map;
+        let mut hurt = fresh();
+        hurt.rider.word = "badly injured".into();
+        hurt.rider_effect = Some("at most 50 % power".into());
+        hurt.bike.word = "badly damaged".into();
+        for (g, w) in hurt
+            .groups
+            .iter_mut()
+            .zip(["damaged", "damaged", "flat", "broken", "damaged"])
+        {
+            g.word = w;
+        }
+        hurt.labels = vec![
+            "front puncture: max 15 km/h, stop to repair".into(),
+            "rear wheel buckled: +38 % rolling resistance".into(),
+            "chain broken: no drive until fixed".into(),
+            "handlebar bent: steering −20 %".into(),
+            "frame damaged".into(),
+        ];
+        hurt.stop = Some("Fixing the chain: 45 s".into());
+        hurt.loss = Some("−18 % rider, −24 % bike".into());
+        let big = super::main_line(
+            312.0,
+            38.4,
+            Some(102.0),
+            -12.5,
+            Some(-11.8),
+            Some(178.0),
+            Units::Metric,
+        );
+        let small = "heavy rain 4 °C   ↓ 24 km/h   ◑ 21:05\nFree ride: Landstrasse | 12.34 km ↑ 4049 ft | 1:02:03 | riders: 12 | autodrive | gravel";
+        let stamp = 25.0 * 14.0 * 0.6 + 16.0;
+        // Desktop windows (CSS = UI px at HUD 100 %) and the phone.
+        for (window, phone) in [
+            (Vec2::new(1280.0, 720.0), false),
+            (Vec2::new(1600.0, 900.0), false),
+            (Vec2::new(1920.0, 1080.0), false),
+            (Vec2::new(430.0, 932.0), true),
+        ] {
+            let l = HudLayout::of(window, 1.0);
+            assert_eq!(l.compact, phone, "{window}");
+            let ui = l.ui_px;
+            let panel = if l.narrow {
+                ui.x - 2.0 * TOP_MARGIN_PX
+            } else {
+                top_panel_max_px(ui.x, stamp, 1.0)
+            }
+            .min(ui.x * 0.94);
+            let inner = panel - 2.0 * PANEL_PAD;
+            let (b, sm) = top_panel_text(panel, &big, small);
+            let ps = profile_size(ui, l.compact);
+            // The profile at the bottom left: its chart, the caption and
+            // the GPS line, its padding.
+            let profile = Rect::new(
+                TOP_MARGIN_PX,
+                ui.y - TOP_MARGIN_PX - (ps.y + 2.0 * 5.0 + 3.0 + 2.0 * 12.0 * 1.2 + 6.0),
+                TOP_MARGIN_PX + ps.x + 16.0,
+                ui.y - TOP_MARGIN_PX,
+            );
+            let fan = crate::junction::fan_box(ui, Some(profile));
+            let column = Rect::new(
+                ui.x - stamp - TOP_MARGIN_PX,
+                TOP_MARGIN_PX,
+                ui.x - TOP_MARGIN_PX,
+                70.0,
+            );
+            let top_of = |status: Option<&crate::damage_hud::DamageWidgetView>| {
+                let extra = status.map_or(0.0, |v| 4.0 + widget_size(v, inner).y);
+                if let Some(v) = status {
+                    let w = widget_size(v, inner).x;
+                    assert!(w <= inner + 0.5, "{window}: {w} in {inner}");
+                }
+                Rect::new(
+                    TOP_MARGIN_PX,
+                    TOP_MARGIN_PX,
+                    TOP_MARGIN_PX + panel,
+                    TOP_MARGIN_PX + top_panel_height(&b, &sm) + extra,
+                )
+            };
+            let map_before = fit_map(ui, fan, Some(profile), &[top_of(None), column]);
+            for (name, v) in [("fresh", fresh()), ("hurt", hurt.clone())] {
+                let what = format!("{window} {name}");
+                let top = top_of(Some(&v));
+                assert!(
+                    top.intersect(profile).is_empty(),
+                    "{what}: {top:?} profile {profile:?}"
+                );
+                assert!(
+                    top.intersect(fan).is_empty(),
+                    "{what}: {top:?} picker {fan:?}"
+                );
+                let map = fit_map(ui, fan, Some(profile), &[top, column]);
+                if let Some(m) = map {
+                    assert!(
+                        top.intersect(m.rect).is_empty(),
+                        "{what}: {top:?} map {m:?}"
+                    );
+                }
+                if !phone {
+                    assert_eq!(map, map_before, "{what}: the map keeps its place");
+                }
+                // A phone: the panel with the status stays in the top half.
+                if phone {
+                    assert!(top.max.y < ui.y * 0.5, "{what}: {top:?} in {ui}");
+                }
+            }
         }
     }
 
