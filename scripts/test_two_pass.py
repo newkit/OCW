@@ -187,6 +187,25 @@ def status(*ms):
     return {"machines": [dict(name=n, os=o, enabled=e, online=on, roles=r) for n, o, e, on, r in ms]}
 
 
+class StepCapsTest(unittest.TestCase):
+    """Per-step memory caps (2026-12-20: the package of Black Forest north
+    with the solved roads peaked at 27 - 28.5 GB and the 14 GB cap killed it;
+    a grid step on marge must not wait for the package's 28 GB)."""
+
+    def test_package_and_tunnels_have_their_own_caps_and_the_grid_keeps_the_small_one(self):
+        step = (CONFS / "step.sh").read_text()
+        self.assertIn('step "$D" package "${CAP_PACKAGE:-$CAP_PIECE}"', step)
+        self.assertIn('step "$D" tunnels "${CAP_TUNNELS:-$CAP_PIECE}"', step)
+        self.assertIn('step "$D" grid "$CAP_PIECE"', step)
+
+    def test_black_forest_north_caps_fit_the_measured_peaks(self):
+        c = conf("blackforest-north")
+        self.assertGreaterEqual(int(c["CAP_PACKAGE"]), 28)
+        self.assertGreaterEqual(int(c["CAP_TUNNELS"]), 20)
+        self.assertLessEqual(int(c["CAP_PIECE"]), 14)
+        self.assertGreaterEqual(int(c["NEED_PIECE"]), int(c["CAP_PACKAGE"]) - 2)
+
+
 class MachinesTest(unittest.TestCase):
     S = status(
         ("leela", "linux", False, True, None),   # disabled in the dashboard
