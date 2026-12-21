@@ -311,6 +311,71 @@ impl GlobeBlocks {
             .collect()
     }
 
+    /// The road nearest (lat, lon) of world `w` within `reach_m`, as far
+    /// as its blocks are read: [`RoadHere::None`] only when every block
+    /// that could hold one is.
+    pub fn road_near(&self, w: &ListedWorld, lat: f64, lon: f64, reach_m: f64) -> RoadHere {
+        let Some(ListedArea::Blocks { frame, blocks }) = &w.area else {
+            return RoadHere::Unknown;
+        };
+        if (lon - frame.zone.central_meridian()).abs() > 9.0 {
+            return RoadHere::Unknown;
+        }
+        let p = frame.project(lat, lon);
+        let mut all = true;
+        let mut best: Option<(f64, [f64; 2])> = None;
+        for &[e_km, n_km, size] in blocks {
+            let block = GridBlock {
+                zone: frame.zone,
+                e_km,
+                n_km,
+                size,
+            };
+            let (lo, hi) = block.rect_in(frame);
+            if to_rect(p, lo, hi) > reach_m {
+                continue;
+            }
+            let key = BlockKey {
+                spec: w.spec.clone(),
+                block,
+            };
+            let Some(Slot::Loaded { lines, .. }) = self.slots.get(&key) else {
+                all = false;
+                continue;
+            };
+            for l in &lines.lines {
+                for s in l.windows(2) {
+                    let a = frame.project(s[0][0], s[0][1]);
+                    let b = frame.project(s[1][0], s[1][1]);
+                    let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
+                    let len2 = dx * dx + dz * dz;
+                    let t = if len2 > 0.0 {
+                        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dz) / len2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let q = [a[0] + dx * t, a[1] + dz * t];
+                    let d = (q[0] - p[0]).hypot(q[1] - p[1]);
+                    if d <= reach_m && best.is_none_or(|(m, _)| d < m) {
+                        best = Some((d, q));
+                    }
+                }
+            }
+        }
+        match (best, all) {
+            (Some((d, q)), _) => {
+                let (la, lo) = frame.unproject(q);
+                RoadHere::At {
+                    lat: la,
+                    lon: lo,
+                    distance_m: d,
+                }
+            }
+            (None, true) => RoadHere::None,
+            (None, false) => RoadHere::Unknown,
+        }
+    }
+
     /// Everything asked for is dropped (the globe closed); read blocks stay.
     pub fn cancel_all(&mut self) -> Vec<BlockKey> {
         let mut gone: Vec<BlockKey> = self
@@ -360,6 +425,20 @@ impl GlobeBlocks {
         v.sort();
         v
     }
+}
+
+/// What the read blocks say about the roads at a place
+/// ([`GlobeBlocks::road_near`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RoadHere {
+    At {
+        lat: f64,
+        lon: f64,
+        distance_m: f64,
+    },
+    /// Every block around is read: no road within reach.
+    None,
+    Unknown,
 }
 
 /// A worker's answer for a block.

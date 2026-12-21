@@ -196,7 +196,10 @@ pub fn rows_with(
                 out.push(ask(
                     "Free ride from here",
                     format!("{:.0}, {:.0}", here.0, here.1),
-                    free(Some(here)).to_line(),
+                    free(Some(ocw_worldstore::world_list::StartAt::Local([
+                        here.0, here.1,
+                    ])))
+                    .to_line(),
                 ));
             }
             if current {

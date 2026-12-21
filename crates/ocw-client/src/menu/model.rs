@@ -1341,7 +1341,17 @@ impl Menu {
     }
 
     fn ask(&mut self, line: String) -> Effect {
-        self.ask_on(Page::ConfirmSwitch, line)
+        // A start point or place the rider chose on the page before: the
+        // answer they came for is focused. (Any other switch focuses
+        // Cancel: a double press does not change the ride by accident.)
+        let chosen = [super::streamed::OPEN_COMMAND, super::places::GO_COMMAND]
+            .iter()
+            .any(|c| line.starts_with(c));
+        let e = self.ask_on(Page::ConfirmSwitch, line);
+        if chosen {
+            self.set_focus(0);
+        }
+        e
     }
 
     fn ask_on(&mut self, page: Page, line: String) -> Effect {
@@ -1524,7 +1534,25 @@ impl Menu {
     pub fn refresh(&mut self, rows: &impl Fn(sub::Page) -> Vec<Row>) {
         match self.page() {
             Some(Page::Sub(p)) => {
+                let ride = |rows: &[Row]| {
+                    rows.iter()
+                        .position(|r| r.label == super::streamed::RIDE_FROM_HERE)
+                };
+                let had = ride(&self.rows);
                 self.rows = rows(p);
+                // A start point picked on the globe: its row is new, above
+                // the page's others. It takes the focus (on the first
+                // page), so Enter / A rides from there and never lands on
+                // a row that only says something.
+                if p == sub::Page::Worlds
+                    && had.is_none()
+                    && let Some(i) = ride(&self.rows)
+                {
+                    if let Some(l) = self.stack.last_mut() {
+                        l.scroll = 0;
+                    }
+                    self.set_focus(i);
+                }
                 if matches!(
                     p,
                     sub::Page::Rider(_)

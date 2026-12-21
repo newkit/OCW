@@ -170,30 +170,35 @@ fn plan(world: &mut World, mut last: Local<Planned>) {
     }
 }
 
+/// The index's (thinned) line of a road is this near its road.
+const SAME_ROAD_M: f64 = 40.0;
+
 /// A pick in a world not ridden now is named from the index (spec 3.2.1
 /// Q1): its square's files are asked for, and once here the nearest named
 /// road within reach becomes the pick's road.
-fn name_the_pick(world: &mut World, mut last: Local<Option<((f64, f64), u64)>>) {
+fn name_the_pick(world: &mut World, mut last: Local<Option<((f64, f64), u64, bool)>>) {
     let Some(p) = world.resource::<StreamedWorldsMenu>().0.pick.clone() else {
         *last = None;
         return;
     };
-    let PickPlace::Built {
-        road: None,
-        xz: Some(_),
-        ..
-    } = &p.place
-    else {
+    let PickPlace::Built { road, .. } = &p.place else {
         return;
+    };
+    // The road read from the graph is where the ride starts: only its name
+    // is missing.
+    let at = match road {
+        Some(r) if r.name.is_some() => return,
+        r => r.as_ref().map(|r| (r.lat, r.lon)),
     };
     if !world.contains_resource::<NameFetch>() {
         return;
     }
     let rev = world.resource::<GlobeNames>().store.revision();
-    if *last == Some(((p.lat, p.lon), rev)) {
+    let key = Some(((p.lat, p.lon), rev, at.is_some()));
+    if *last == key {
         return;
     }
-    *last = Some(((p.lat, p.lon), rev));
+    *last = key;
     let worlds = world
         .resource::<StreamedWorldsMenu>()
         .0
@@ -218,6 +223,11 @@ fn name_the_pick(world: &mut World, mut last: Local<Option<((f64, f64), u64)>>) 
             lat,
             lon,
         } => {
+            if at.is_some_and(|at| {
+                ocw_client::globe::geo::distance_km(at, (lat, lon)) * 1000.0 > SAME_ROAD_M
+            }) {
+                return;
+            }
             let mut named = p.clone();
             if let PickPlace::Built { road, .. } = &mut named.place {
                 *road = Some(RoadNear {
@@ -415,7 +425,11 @@ mod tests {
         None
     }
 
-    fn opened(_: &mut World, spec: &str, start: Option<[f64; 2]>) -> Result<String, String> {
+    fn opened(
+        _: &mut World,
+        spec: &str,
+        start: Option<ocw_worldstore::world_list::StartAt>,
+    ) -> Result<String, String> {
         Ok(format!("{spec} {start:?}"))
     }
 

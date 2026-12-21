@@ -809,7 +809,13 @@ fn open_close(
         );
     }
     let idx = index.get();
-    if let Some(idx) = &idx {
+    // The tiles the download pages offer, from the index the app shipped
+    // with. What can be ridden is the server's list (`GlobeMarks::areas`),
+    // so Where to ride never draws these.
+    if let Some(idx) = idx
+        .as_ref()
+        .filter(|_| view.purpose != GlobePurpose::StartPoint)
+    {
         let built = materials.add(flat(BUILT, AlphaMode::Opaque));
         for w in &idx.worlds {
             let t = mesh::tiles(w, LIFT_TILES, 8);

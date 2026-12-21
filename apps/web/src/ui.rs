@@ -1138,14 +1138,15 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
 #[derive(Resource, Default, Debug)]
 pub struct OpenedPages(pub Vec<String>);
 
-/// `world.open SPEC [--start X,Z]` in the browser: the page of that world
-/// (another world is another page; a free ride, the page's other options
-/// kept), starting on the road nearest X,Z when given (`near=`, a start
-/// point picked on the globe, spec 3.2.1 *Start point on the globe*).
+/// `world.open SPEC [--start X,Z | --at LAT,LON]` in the browser: the page
+/// of that world (another world is another page; a free ride, the page's
+/// other options kept), starting on the road nearest the start when given
+/// (`near=` / `at=`, a start point picked on the globe, spec 3.2.1 *Start
+/// point on the globe*).
 pub fn open_world(
     world: &mut World,
     spec: &str,
-    start: Option<[f64; 2]>,
+    start: Option<ocw_worldstore::world_list::StartAt>,
 ) -> Result<String, String> {
     if spec.is_empty() {
         return Err("world.open needs a world URL".into());
@@ -1163,7 +1164,10 @@ pub fn open_world(
 /// server (`config.json`'s join info, else the public server's files
 /// site) fetched with `fetch()`; natively (tests) a site that does not
 /// answer – no test touches the network.
-pub fn world_list_source(join_info: Option<&str>) -> ocw_ui::world_list::WorldListSource {
+pub fn world_list_source(
+    join_info: Option<&str>,
+    trust: ocw_worldstore::world_list::ListTrust,
+) -> ocw_ui::world_list::WorldListSource {
     let url = ocw_worldstore::world_list::list_url_for(
         join_info,
         ocw_client::public::PUBLIC_JOIN_INFO,
@@ -1172,13 +1176,19 @@ pub fn world_list_source(join_info: Option<&str>) -> ocw_ui::world_list::WorldLi
     #[cfg(target_arch = "wasm32")]
     {
         ocw_ui::world_list::WorldListSource {
+            kept: crate::browser::kept_world_list(&url, &trust),
             url,
-            fetch: std::sync::Arc::new(crate::browser::fetch_world_list),
+            fetch: std::sync::Arc::new(move |url, inbox| {
+                crate::browser::fetch_world_list(url, inbox, trust.clone());
+            }),
             open: open_world,
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    ocw_ui::world_list::offline_source(&url, open_world)
+    {
+        let _ = trust;
+        ocw_ui::world_list::offline_source(&url, open_world)
+    }
 }
 
 /// Navi → Routes in the browser (spec 2.7 Q1 (a)): the package's routes

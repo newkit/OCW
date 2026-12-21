@@ -6,6 +6,7 @@
 //! background thread; errors keep the current ride). No Bevy world is
 //! touched here: the result is plain data that `ride::apply` inserts.
 
+use ocw_worldstore::world_list::{NO_ROAD_NEAR, START_REACH_M};
 use std::sync::Arc;
 
 use ocw_world::{ElevationGrid, RoadNetwork, Route};
@@ -406,6 +407,19 @@ pub fn graph_route_length_m(r: &ocw_world::GraphRoute) -> f64 {
 
 /// Free ride: where to start on the road network (joined with the
 /// neighbours, spec §2.2.2), or the route to follow on it.
+/// Where a free ride starts in the world's metres: `--start X,Z`,
+/// `--start-at LAT,LON`, or the place an earth's spec names (`#LAT,LON`).
+fn start_place(args: &Args, pkg: &ocw_world::WorldPackage) -> Option<[f64; 2]> {
+    let named = || {
+        let spec = args.world.as_deref()?;
+        ocw_worldstore::stream::grid::source_of(spec)?.start
+    };
+    args.start.map(|(x, z)| [x, z]).or_else(|| {
+        let (lat, lon) = args.start_at.or_else(named)?;
+        Some(pkg.projection().project(lat, lon))
+    })
+}
+
 fn free_ride_setup(
     args: &Args,
     pkg: &ocw_world::WorldPackage,
@@ -448,10 +462,16 @@ fn free_ride_setup(
             plan: Some(Arc::new(plan)),
         });
     }
-    let start = match args.start {
-        Some((x, z)) => net
-            .nearest_open([x, z])
-            .map(|(edge, offset)| (edge, offset, net.edge(edge).oneway.allows(true))),
+    let place = start_place(args, pkg);
+    // A start picked in the app is where the ride starts, or it does not
+    // load: never a road far away.
+    if let Some(p) = place.filter(|_| args.start_picked)
+        && net.nearest_within(p, START_REACH_M).is_none()
+    {
+        return Err(NO_ROAD_NEAR.into());
+    }
+    let start = match place {
+        Some(p) => net.start_near(p),
         None => {
             let random = args
                 .random_start
@@ -888,7 +908,7 @@ mod tests {
         let switch = RideChoice::World {
             world: spec.into(),
             mode: WorldMode::FreeRide {
-                start: Some((1380.0, 300.0)),
+                start: Some(ocw_worldstore::world_list::StartAt::Local([1380.0, 300.0])),
             },
         }
         .to_line();
@@ -911,6 +931,27 @@ mod tests {
             "{:?}",
             setup.start
         );
+        // A package's pick comes in degrees (its metres are known now):
+        // the same road, not a random one; an earth's spec names it.
+        let named = format!("https://files.invalid/worlds/earth/versions/1.json#{lat:.6},{lon:.6}");
+        let degrees = format!("{lat:.6},{lon:.6}");
+        for by_place in [
+            args(&["--world", "w.ocwpkg", "--free-ride", "--start-at", &degrees]),
+            args(&["--world", &named, "--free-ride"]),
+        ] {
+            let at = free_ride_setup(&by_place, &pkg, net.clone()).unwrap().start;
+            assert_eq!(at.edge, setup.start.edge);
+            assert!((at.offset_m - setup.start.offset_m).abs() < 1.0, "{at:?}");
+        }
+        // Picked with no road within reach: said, never another place. The
+        // command line's `--start` still takes the nearest road.
+        let mut far = args(&["--world", "w.ocwpkg", "--free-ride", "--start", "9000,9000"]);
+        assert!(free_ride_setup(&far, &pkg, net.clone()).is_ok());
+        far.start_picked = true;
+        let Err(e) = free_ride_setup(&far, &pkg, net.clone()) else {
+            panic!("started far from the pick");
+        };
+        assert_eq!(e, NO_ROAD_NEAR);
         // The local server puts the rider there.
         let mut server = ocw_server::GameServer::new(
             ocw_server::Course::FreeRide {
