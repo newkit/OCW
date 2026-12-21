@@ -1292,7 +1292,13 @@ mod tests {
         assert_eq!(machine(&app).seed, 2);
         press(&mut app, GamepadButton::South);
         frames(&mut app, 6);
-        assert_eq!(server_weather(&app), ocw_weather::machine::random(2).1);
+        let w = server_weather(&app);
+        assert_eq!(
+            w,
+            ocw_weather::machine::random(2)
+                .1
+                .with_temperature(w.temperature_c)
+        );
         // Presets with the D-pad: ← from the first cell wraps to Back.
         press(&mut app, GamepadButton::DPadUp);
         press(&mut app, GamepadButton::DPadUp);
@@ -1445,9 +1451,12 @@ mod tests {
                 .may_change
         );
         run(&mut app, "weather clear");
+        let w = server_weather(&app);
         assert_eq!(
-            server_weather(&app),
-            ocw_weather::presets::preset("clear").unwrap()
+            w,
+            ocw_weather::presets::preset("clear")
+                .unwrap()
+                .with_temperature(w.temperature_c)
         );
     }
 

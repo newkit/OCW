@@ -100,7 +100,9 @@ impl WeatherState {
         PRESETS
             .iter()
             .map(|p| p.0)
-            .find(|n| preset(n) == Some(base))
+            // At the place's temperature (spec 14 Phase 9, 9K): the sky,
+            // wind and what falls name the preset.
+            .find(|n| preset(n).is_some_and(|p| base.with_temperature(p.temperature_c) == p))
     }
 
     fn suffix(&self) -> String {
@@ -736,6 +738,11 @@ mod tests {
         let g = grid(&w);
         assert_eq!((g.columns, g.cells.len()), (GRID_COLUMNS, 19));
         assert!(g.cells[0].marked && g.cells.iter().filter(|c| c.marked).count() == 1);
+        // At the place's temperature (9K: −7 °C in a December morning) it
+        // is still the clear preset.
+        let mut cold = w.clone();
+        cold.now = cold.now.map(|n| n.with_temperature(-7.0));
+        assert!(grid(&cold).cells[0].marked);
         assert!(g.cells[..18].iter().all(|c| c.icon.is_some()));
         assert_eq!(g.cells[18].label, "Back");
         assert!(status(Page::WeatherPresets, &w, 11).starts_with("Thunderstorm: cloudburst"));
