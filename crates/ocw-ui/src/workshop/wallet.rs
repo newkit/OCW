@@ -977,6 +977,38 @@ impl Wallet {
                 part.name, g.name
             ));
         }
+        // A free kit item (spec 4C *Free kit items*, the red fedora):
+        // taken for 0 hearts once – without a ledger line – and worn; a
+        // rider who has it already just wears it.
+        if part.free && part.slot.is_kit() {
+            let have = garage
+                .items
+                .iter()
+                .find(|i| i.part == part.id)
+                .map(|i| i.id);
+            let date = self.stamp()[..10].to_string();
+            let g = self.garages.get_mut(rider).expect("checked");
+            let id = have.unwrap_or_else(|| {
+                let id = g.next_item;
+                g.next_item += 1;
+                g.items.push(Item {
+                    id,
+                    part: part.id.clone(),
+                    paid: 0,
+                    bought: date,
+                    ridden_m: 0.0,
+                    with: None,
+                });
+                id
+            });
+            g.kit.insert(part.slot.id().into(), id);
+            return Ok(Receipt {
+                item: id,
+                paid: 0,
+                balance: self.balance(rider),
+                fitted: Vec::new(),
+            });
+        }
         if part.hearts == 0 {
             return Err(format!(
                 "{} is a base part: it comes with the frame",
@@ -2183,6 +2215,87 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(w3.get("Bo").unwrap().worn(it.item));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The red fedora (spec 4C *Free kit items*): a free item of the
+    /// helmet slot – taken for 0 ♥ without a ledger line, worn at once on
+    /// every bike, taken again without a second item, saved and loaded;
+    /// a workshop saved before it existed loads with the base helmet.
+    #[test]
+    fn the_red_fedora_is_free_worn_and_saved() {
+        let id = "helmet.red-fedora.entry";
+        let p = cat().get(id).expect("the red fedora");
+        assert_eq!(p.slot, Slot::Helmet);
+        assert_eq!(p.hearts, 0);
+        assert!(p.free && !p.is_base());
+        assert_eq!(p.model, "helmet-red-fedora");
+        let dir = std::env::temp_dir().join(format!("ocw-fedora-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut w, _) = Wallet::load(&dir);
+        w.now_unix = Some(1_794_000_000);
+        w.garage("Bea Climber", ProfileId::Road);
+        // A workshop of before (the TT helmet worn) saved and loaded.
+        w.buy(cat(), "Bea Climber", "road", "helmet.tt.top")
+            .unwrap();
+        w.save().unwrap();
+        let (mut w, warnings) = Wallet::load(&dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        w.now_unix = Some(1_794_000_000);
+        let g = w.get("Bea Climber").unwrap();
+        assert_eq!(g.kit_on(cat(), Slot::Helmet).unwrap().id, "helmet.tt.top");
+        let balance = w.balance("Bea Climber");
+        let ledger = w.ledger.len();
+        let r = w.buy(cat(), "Bea Climber", "gravel", id).unwrap();
+        assert_eq!(r.paid, 0);
+        assert_eq!(w.balance("Bea Climber"), balance, "free");
+        assert_eq!(w.ledger.len(), ledger, "no ledger line");
+        let g = w.get("Bea Climber").unwrap();
+        assert_eq!(g.kit_on(cat(), Slot::Helmet).unwrap().id, id);
+        let road = g.bike("road").unwrap();
+        assert!(g.riding_ids(road).contains(&id.to_string()));
+        // Off and on again: the same item.
+        let items = g.items.len();
+        w.unequip("Bea Climber", "road", Slot::Helmet).unwrap();
+        assert!(
+            w.get("Bea Climber")
+                .unwrap()
+                .kit_on(cat(), Slot::Helmet)
+                .unwrap()
+                .is_base()
+        );
+        let again = w.buy(cat(), "Bea Climber", "road", id).unwrap();
+        assert_eq!(again.item, r.item);
+        assert_eq!(w.get("Bea Climber").unwrap().items.len(), items);
+        // Saved and loaded: still worn.
+        w.save().unwrap();
+        let (back, warnings) = Wallet::load(&dir);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let g = back.get("Bea Climber").unwrap();
+        assert_eq!(g.kit_on(cat(), Slot::Helmet).unwrap().id, id);
+        assert!(g.worn(r.item));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Christmas hat (spec 4C *Free kit items*): free like the red
+    /// fedora – taken for 0 ♥, worn in place of the fedora, both kept.
+    #[test]
+    fn the_christmas_hat_is_free_and_worn_in_place_of_the_fedora() {
+        let id = "helmet.christmas-hat.entry";
+        let p = cat().get(id).expect("the Christmas hat");
+        assert_eq!(
+            (p.slot, p.hearts, p.free, p.is_base()),
+            (Slot::Helmet, 0, true, false)
+        );
+        assert_eq!(p.model, "helmet-christmas-hat");
+        let mut w = wallet();
+        let balance = w.balance("Ann");
+        w.buy(cat(), "Ann", "road", "helmet.red-fedora.entry")
+            .unwrap();
+        let r = w.buy(cat(), "Ann", "road", id).unwrap();
+        assert_eq!((r.paid, w.balance("Ann")), (0, balance));
+        let g = w.get("Ann").unwrap();
+        assert_eq!(g.kit_on(cat(), Slot::Helmet).unwrap().id, id);
+        assert_eq!(g.items.len(), 2, "the fedora kept as an owned item");
     }
 
     /// The "newk it" bike (spec 14 Phase 15, 15Q): its frameset is bought

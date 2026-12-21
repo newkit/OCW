@@ -100,7 +100,9 @@ impl WeatherState {
         PRESETS
             .iter()
             .map(|p| p.0)
-            .find(|n| preset(n) == Some(base))
+            // At the place's temperature (spec 14 Phase 9, 9K): the sky,
+            // wind and what falls name the preset.
+            .find(|n| preset(n).is_some_and(|p| base.with_temperature(p.temperature_c) == p))
     }
 
     fn suffix(&self) -> String {
@@ -205,11 +207,8 @@ pub fn rows(page: Page, w: &WeatherState) -> Vec<Row> {
                 mode,
                 // Real weather from the providers (S7).
                 open("Real weather", real_value(w), Page::WeatherReal),
-                open(
-                    "Presets",
-                    w.current_preset().map_or_else(|| "custom".into(), title),
-                    Page::WeatherPresets,
-                ),
+                // A preset holds for the whole room (spec 4.7.5 W6 (b)).
+                open("Presets", presets_value(w), Page::WeatherPresets),
                 open("Custom", base.hud(), Page::WeatherCustom),
                 Row {
                     label: "Transition".into(),
@@ -298,12 +297,28 @@ pub fn rows(page: Page, w: &WeatherState) -> Vec<Row> {
     }
 }
 
-/// The Real weather row's value: "off", "on: MeteoSwiss, MET Norway",
-/// "on: waiting for the data".
+/// The Real weather row's value: "off", or "at your place" – every
+/// rider gets the real weather of its own 25 km cell (spec 4.7.5 W6 (b);
+/// the data source on its page).
 fn real_value(w: &WeatherState) -> String {
     match &w.real {
-        Some(r) => format!("on: {}", r.source_label()),
+        Some(_) => "at your place".into(),
         None => "off".into(),
+    }
+}
+
+/// The Presets row's value: the preset (or custom) the room has, for the
+/// whole room ("Heavy rain, whole room"); "whole room" while the weather
+/// is real or simulated – a preset chosen holds in every cell.
+fn presets_value(w: &WeatherState) -> String {
+    let fixed = w.real.is_none() && w.mode != Some(ocw_weather::Mode::Simulated);
+    if fixed {
+        format!(
+            "{}, whole room",
+            w.current_preset().map_or_else(|| "custom".into(), title)
+        )
+    } else {
+        "whole room".into()
     }
 }
 
@@ -330,7 +345,7 @@ fn real_rows(w: &WeatherState, may: bool) -> Vec<Row> {
         vec![
             Row {
                 label: "Real weather".into(),
-                value: Some(if on { "on" } else { "off" }.into()),
+                value: Some(if on { "at your place" } else { "off" }.into()),
                 left: Some(toggle.clone()),
                 right: Some(toggle.clone()),
                 confirm: Some(Activate::Command(toggle)),
@@ -357,7 +372,10 @@ fn real_rows(w: &WeatherState, may: bool) -> Vec<Row> {
         ]
     } else {
         vec![
-            disabled("Real weather", if on { "on" } else { "off" }.into()),
+            disabled(
+                "Real weather",
+                if on { "at your place" } else { "off" }.into(),
+            ),
             disabled("Data source", choice.name().into()),
             disabled("Ride a day", day_label(w.machine.day)),
         ]
@@ -575,12 +593,11 @@ mod tests {
         let r = rows(Page::Weather, &w);
         assert_eq!(row_label(&r[0]), "Mode:  < real (Automatic) >");
         assert_eq!(r[0].right.as_deref(), Some("weather fixed"));
-        assert_eq!(
-            row_label(&r[1]),
-            "Real weather:  on: MeteoSwiss, MET Norway"
-        );
+        // Each rider's own place (W6 (b)); a preset for the whole room.
+        assert_eq!(row_label(&r[1]), "Real weather:  at your place");
+        assert_eq!(row_label(&r[2]), "Presets:  whole room");
         let real = rows(Page::WeatherReal, &w);
-        assert_eq!(row_label(&real[0]), "Real weather:  < on >");
+        assert_eq!(row_label(&real[0]), "Real weather:  < at your place >");
         assert_eq!(
             real[0].confirm,
             Some(Activate::Command("weather.real off".into()))
@@ -602,7 +619,7 @@ mod tests {
         w.real = Some(waiting);
         assert_eq!(
             row_label(&rows(Page::Weather, &w)[1]),
-            "Real weather:  on: waiting for the data"
+            "Real weather:  at your place"
         );
         assert_eq!(
             status(Page::WeatherReal, &w, 0),
@@ -650,7 +667,7 @@ mod tests {
             [
                 "Mode:  < fixed >",
                 "Real weather:  off",
-                "Presets:  Heavy rain",
+                "Presets:  Heavy rain, whole room",
                 "Custom:  heavy rain 11 °C",
                 "Transition:  < 1 min >",
                 "Random weather:  < seed 1 >",
@@ -686,7 +703,8 @@ mod tests {
         );
         sim.target = Some((preset("thunderstorm").unwrap(), 40.0));
         assert_eq!(r[0].right.as_deref(), Some("weather fixed"));
-        assert_eq!(r[2].value.as_deref(), Some("Thunderstorm"), "heading to");
+        // Simulated: a preset chosen holds for the whole room.
+        assert_eq!(r[2].value.as_deref(), Some("whole room"));
         // Not the rider's: everything that changes it is dimmed.
         let host = state("rain", false);
         let r = rows(Page::Weather, &host);
@@ -736,6 +754,11 @@ mod tests {
         let g = grid(&w);
         assert_eq!((g.columns, g.cells.len()), (GRID_COLUMNS, 19));
         assert!(g.cells[0].marked && g.cells.iter().filter(|c| c.marked).count() == 1);
+        // At the place's temperature (9K: −7 °C in a December morning) it
+        // is still the clear preset.
+        let mut cold = w.clone();
+        cold.now = cold.now.map(|n| n.with_temperature(-7.0));
+        assert!(grid(&cold).cells[0].marked);
         assert!(g.cells[..18].iter().all(|c| c.icon.is_some()));
         assert_eq!(g.cells[18].label, "Back");
         assert!(status(Page::WeatherPresets, &w, 11).starts_with("Thunderstorm: cloudburst"));

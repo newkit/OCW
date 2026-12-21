@@ -1768,6 +1768,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "display.map", "Navigation map"),
             setting_row(settings, "display.map_zoom", "Map zoom"),
             setting_row(settings, "display.gps", "GPS line"),
+            setting_row(settings, "display.hud_details", "HUD details (debug)"),
             // VR (spec 14 Phase 11): in a headset the HUD is the bike
             // computer on the bar.
             open_row("VR headset", Some(vr_summary(settings)), Page::Vr),

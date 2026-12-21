@@ -354,6 +354,18 @@ message WeatherRequest {
   // The session's weather-physics switch (spec §14 Phase 9, S6, Q4; absent:
   // keep it). The same rule as the weather's: the host / organiser.
   optional bool physics = 13;
+  // How the target's temperature is found (spec 14 Phase 9, 9E): the
+  // place's climate (the default: older clients, presets), as the weather
+  // has it now (field changes without a temperature), or the target's own
+  // (a temperature set on purpose).
+  TemperatureRule temperature = 14;
+}
+
+// How a requested weather's temperature is found (WeatherRequest.temperature).
+enum TemperatureRule {
+  TEMPERATURE_RULE_CLIMATE = 0;
+  TEMPERATURE_RULE_KEEP = 1;
+  TEMPERATURE_RULE_SET = 2;
 }
 
 // The real weather's data source (spec §14 Phase 9, S7, Q6): automatic
@@ -689,6 +701,17 @@ message Hello {
   // which a server riding such a route refuses with a reason (it would
   // look the route up in its package and not find it).
   bool takes_route_edges = 16;
+  // The client rides the earth root (spec 4.7.5 *E4c – built*: it opens
+  // `earth/versions/<version>.json` and finds the session's version by
+  // WorldGridId.earth). Absent (apps up to 0.2.14): a server whose world
+  // is an earth version refuses it with a Reject that says to update
+  // (spec 4.7.5 *E4d – built*); every other world joins as before.
+  bool rides_earth = 17;
+  // The client blends the regional weather's cells itself
+  // (SessionWeather.cells; spec 4.7.5 E6, W6 (b)). Absent: an older
+  // client, whose snapshots carry its own rider's weather in
+  // Snapshot.weather while the weather differs by region.
+  bool weather_cells = 18;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1414,6 +1437,11 @@ message WorldGridId {
   bytes root_sha256 = 2;
   string zone = 3;
   repeated GridBlockRef blocks = 4;
+  // The world is a version of the earth root (spec 4.7.5 *E4d – built*):
+  // `version` is the earth version, `root_sha256` the SHA-256 of its
+  // `earth/versions/<version>.json`, `zone` the start's zone. Absent: a
+  // per-region grid.
+  bool earth = 5;
 }
 
 message GridBlockRef {
@@ -1889,6 +1917,50 @@ message SessionWeather {
   // Whether the weather affects the physics (spec §14 Phase 9, S6; absent:
   // an older server, it does not).
   WeatherPhysics physics = 16;
+  // Where the temperature of `now` and `target` holds and how a rider
+  // elsewhere finds its own (spec 4.7.5 E6, W6 (b); 14 Phase 9, 9E: by
+  // place and altitude). Absent: an older server, the temperature as
+  // given.
+  TemperatureAt temperature_at = 17;
+  // The regional weather (spec 4.7.5 E6, W6 (b)): the 25 km cells near
+  // the riders with their own weather – real weather of each cell's
+  // middle or each cell's own simulation –, blended over 5 km at their
+  // borders. Absent: the same weather in every cell (a preset, the room's
+  // custom weather, an older server). The fields above are the host's.
+  repeated WeatherCell cells = 18;
+}
+
+// Where a weather's temperature holds (SessionWeather.temperature_at).
+message TemperatureAt {
+  double lat = 1;
+  double lon = 2;
+  float alt_m = 3;
+  TemperatureAdjust adjust = 4;
+}
+
+// How a rider elsewhere finds its own temperature.
+enum TemperatureAdjust {
+  // As given (a temperature set on purpose).
+  TEMPERATURE_ADJUST_NONE = 0;
+  // It follows the climate: by the difference of the climatological air
+  // between the reference place and altitude and the rider's.
+  TEMPERATURE_ADJUST_PLACE = 1;
+  // A measurement at the reference altitude: by the difference of the air
+  // between that altitude and the rider's (real weather).
+  TEMPERATURE_ADJUST_ALTITUDE = 2;
+}
+
+// One 25 km cell of the regional weather on the UTM grid of the room's
+// zone (spec 4.7.5 E6, W6 (b)).
+message WeatherCell {
+  // The UTM zone (1 - 60; negative: the southern hemisphere).
+  sint32 zone = 1;
+  // floor(easting / 25 km), floor(northing / 25 km).
+  sint32 east = 2;
+  sint32 north = 3;
+  // The cell's weather (without cells of its own; access and physics
+  // are the session's).
+  SessionWeather weather = 4;
 }
 
 // The weather's physics rule (spec §14 Phase 9, S6, Q4): wind, air density

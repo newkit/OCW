@@ -1215,8 +1215,9 @@ mod tests {
         let table = t();
         // 99 + the 20 cranksets, cassettes and chains of the groupsets (v3.15)
         // + the "newk it" frameset (v7.15) + the folding bike's 10 base
-        // parts (v7.17).
-        assert_eq!(table.parts().len(), 130);
+        // parts (v7.17) + the two free hats, the red fedora and the
+        // Christmas hat (v-next).
+        assert_eq!(table.parts().len(), 132);
         for profile in ProfileId::ALL {
             for slot in table.slots() {
                 assert!(table.base(slot, profile).is_some(), "{slot} {profile:?}");
@@ -1657,6 +1658,30 @@ aero = -9
                 assert_eq!(b.crr, stock.crr, "{id}");
                 assert_eq!(b.drivetrain_efficiency, stock.drivetrain_efficiency, "{id}");
             }
+        }
+    }
+
+    /// The red fedora and the Christmas hat (spec 4C *Free kit items*)
+    /// are looks: on every bike
+    /// its build has the base helmet's physics – no aero step, the base
+    /// helmet's weight – and its score over the standard item is nil.
+    #[test]
+    fn the_free_hats_change_nothing_in_the_physics() {
+        for id in ["helmet.red-fedora.entry", "helmet.christmas-hat.entry"] {
+            the_hat_changes_nothing(id);
+        }
+    }
+
+    fn the_hat_changes_nothing(id: &str) {
+        let p = t().get(id).expect("in the catalogue");
+        assert_eq!(p.aero, 0);
+        assert_eq!(p.efficiency, 0);
+        for profile in ProfileId::ALL {
+            let stock = Build::stock(profile);
+            let b = build(t(), profile, &ids(&[id]));
+            assert_eq!(b.params.cda_m2, stock.params.cda_m2, "{profile:?}");
+            assert_eq!(b.params, stock.params, "{profile:?}");
+            assert!(b.flat_gain.abs() < 1e-12 && b.climb_gain.abs() < 1e-12);
         }
     }
 

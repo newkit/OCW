@@ -3308,6 +3308,38 @@ at = ["2=hearts.grant 1000", "2.2=workshop open", "2.8=workshop mirror", "4.5=wo
 shot = 45
 
 [[scene]]
+name = "red-fedora-helmet-picker"
+description = "Dressing room: the helmet picker with the red fedora taken (free, spec 4C *Free kit items*) – the fedora equipped and focused, worn by a made-up rider (Nia Hill: long auburn hair, round glasses, teal kit) in the mirror"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Nia Hill\"\n[[rider]]\nname = \"Nia Hill\"\nweight_kg = 64.0\nheight_cm = 171.0\nbike = \"road-aero\"\njersey_color = \"#00897B\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
+at = ["1=character --body b --hair long --hair-colour auburn --skin 3 --glasses 2", "1.2=kit.design --pattern band --jersey #00897B --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.red-fedora.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
+shot = 12
+
+[[scene]]
+name = "red-fedora-mirror-front"
+description = "Dressing room, front view: a made-up rider (Omar Reed: short dark hair, beard, black and white kit) in the red fedora – red crown with the centre crease and the front pinch, black band with its bow, the brim turned up a little at the back"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Omar Reed\"\n[[rider]]\nname = \"Omar Reed\"\nweight_kg = 82.0\nheight_cm = 186.0\nbike = \"road-aero\"\njersey_color = \"#1E1E22\"\nhelmet_color = \"#F2F2EE\"\nkit = \"stripes\"\n"
+at = ["1=character --body a --hair short --hair-colour #2B1E16 --skin 9 --beard 2", "1.2=kit.design --pattern stripes --jersey #1E1E22 --second #F2F2EE --shorts #1E1E22", "1.5=workshop.buy helmet.red-fedora.entry", "2.2=workshop open", "2.8=workshop.dress face glasses", "7.5=workshop back"]
+shot = 12
+
+[[scene]]
+name = "christmas-hat-helmet-picker"
+description = "Dressing room: the helmet picker with the Christmas hat taken (free, spec 4C *Free kit items*) – the hat equipped and focused, worn by a made-up rider (Lia Frost: blonde bun, red and white kit) in the mirror"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Lia Frost\"\n[[rider]]\nname = \"Lia Frost\"\nweight_kg = 58.0\nheight_cm = 165.0\nbike = \"road-aero\"\njersey_color = \"#C62828\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
+at = ["1=character --body b --hair bun --hair-colour #D8B46A --skin 2", "1.2=kit.design --pattern band --jersey #C62828 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.christmas-hat.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
+shot = 12
+
+[[scene]]
+name = "christmas-hat-mirror-front"
+description = "Dressing room, front view: a made-up rider (Theo Snow: curly dark hair, moustache, green kit) in the Christmas hat – the red cone flopping to one side, the white fur band with the \"newk it\" logo on the front, the white pompom"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Theo Snow\"\n[[rider]]\nname = \"Theo Snow\"\nweight_kg = 76.0\nheight_cm = 180.0\nbike = \"road-aero\"\njersey_color = \"#1B5E20\"\nhelmet_color = \"#F2F2EE\"\nkit = \"stripes\"\n"
+at = ["1=character --body a --hair 11 --hair-colour #1E1410 --skin 6 --moustache 1", "1.2=kit.design --pattern stripes --jersey #1B5E20 --second #F2F2EE --shorts #1E1E22", "1.5=workshop.buy helmet.christmas-hat.entry", "2.2=workshop open", "2.8=workshop.dress face glasses", "7.5=workshop back"]
+shot = 12
+
+[[scene]]
 name = "workshop-try-on"
 description = "Character corner: Try on the bike – the rider (1.92 m, raised saddle) on the road bike on the repair stand, pedalling slowly in the riding animation, in a skinsuit and the aero road helmet"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
@@ -11694,3 +11726,33 @@ kit = "band"
 """
 at = ["0.5=time pause", "0.5=time 2026-07-02 16:00", "2=ride.junction", "3=ride.turn left", "3.5=ride.junction"]
 shot = 10
+
+# --- The temperature by place, date, hour and altitude (spec 14 Phase 9, 9K) ---
+# Before 9K the HUD said "clear 18 °C" everywhere; now the place's air.
+
+[[scene]]
+name = "temperature-envalira-december"
+description = "Temperature (9K): the Port d'Envalira road below Grau Roig (2,080 m) at 08:35 on 21 December – the HUD's weather line shows the place's frost over the season's snow (was clear 18 °C)"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "2", "--power", "220"]
+riders = "active = \"Dana Spoke\"\n[[rider]]\nname = \"Dana Spoke\"\nweight_kg = 61.0\nheight_cm = 166.0\nbike = \"road\"\nframe_color = \"#2E7D32\"\njersey_color = \"#F9A825\"\nhelmet_color = \"#212121\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-12-21 08:35", "0.5=hud.profile off", "0.6=character --body b --hair ponytail --hair-colour #C49A6C --skin 3 --glasses 1", "2.5=camera.orbit 200 12 14"]
+shot = 14
+
+[[scene]]
+name = "temperature-vaduz-july"
+description = "Temperature (9K): the climb out of Vaduz (about 480 m) at noon on 15 July – the HUD's weather line shows a warm summer noon (was clear 18 °C)"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "0", "--power", "200"]
+riders = "active = \"Eli Cadence\"\n[[rider]]\nname = \"Eli Cadence\"\nweight_kg = 88.0\nheight_cm = 191.0\nbike = \"gravel\"\nframe_color = \"#B71C1C\"\njersey_color = \"#0D47A1\"\nhelmet_color = \"#FAFAFA\"\nkit = \"plain\"\n"
+at = ["0.5=time pause", "0.5=time 2026-07-15 12:00", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 8 --beard 1", "2.5=teleport 0.4", "2.5=camera.orbit 160 18 26"]
+shot = 16
+
+[[scene]]
+name = "temperature-envalira-snow"
+description = "Temperature (9K, Q15 (c)): snowfall on the Port d'Envalira road (2,080 m) at 08:35 on 21 December – the snow preset at the place's air minus 3 °C"
+world = "andorra"
+args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "2", "--power", "200"]
+riders = "active = \"Fin Gravel\"\n[[rider]]\nname = \"Fin Gravel\"\nweight_kg = 74.0\nheight_cm = 179.0\nbike = \"gravel\"\nframe_color = \"#6A1B9A\"\njersey_color = \"#E0F7FA\"\nhelmet_color = \"#FF6F00\"\nkit = \"chevron\"\n"
+at = ["0.5=time pause", "0.5=time 2026-12-21 08:35", "0.5=weather snow", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #5D4037 --skin 11 --glasses 2", "2.5=camera.orbit 200 12 14"]
+shot = 14

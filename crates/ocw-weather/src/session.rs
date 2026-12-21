@@ -12,11 +12,91 @@
 //! - Lightning strikes are drawn once per second of session time at the
 //!   weather's rate ([`crate::lightning::slot_strike`]) and kept a few
 //!   seconds, so every snapshot in that time carries them.
+//! - **The temperature comes from the place** (spec 14 Phase 9, 9E, the
+//!   report of 2026-12-21: "clear 18 °C" over snow at 2 168 m in
+//!   December): the server feeds the climatological air of the weather's
+//!   place, date, hour and altitude ([`ClimateAir`], from
+//!   `ocw_sky::season::ClimateAir` – the numbers the snow line comes from)
+//!   once a second, and every weather whose temperature follows the climate
+//!   ([`Temperature::Climate`]: the start, presets, the simulation) shows
+//!   that air: the daily swing by the clouds, the simulation's own
+//!   deviation, snow at most +0.5 °C and rain at least +1 °C. A
+//!   temperature set on purpose (custom `temp=`, [`Temperature::Set`]) and
+//!   real weather's measurement stay as given.
 
 use crate::ground::Ground;
 use crate::lightning::{self, Strike, unit};
 use crate::presets::{nearest, preset};
 use crate::state::{Precip, WeatherState, drift_clear_air, is_clear_air, smooth};
+
+/// The climatological air at the weather's place and moment (fed by the
+/// server, from `ocw_sky::season::ClimateAir`): the day's mean temperature
+/// at the place's altitude and where the day stands in its cycle (−1 at
+/// sunrise … +1 mid-afternoon).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClimateAir {
+    pub mean_c: f32,
+    pub swing: f32,
+}
+
+impl ClimateAir {
+    /// The air's temperature under `cloud_cover` (0–1): clear days swing
+    /// more ([`day_half_range_c`]).
+    pub fn temperature_c(&self, cloud_cover: f32) -> f32 {
+        self.mean_c + self.swing.clamp(-1.0, 1.0) * day_half_range_c(cloud_cover)
+    }
+}
+
+/// Half the difference between a day's warmest and coldest hour (°C): 6
+/// under a clear sky, 1.5 under a closed one.
+pub fn day_half_range_c(cloud_cover: f32) -> f32 {
+    1.5 + 4.5 * (1.0 - cloud_cover.clamp(0.0, 1.0))
+}
+
+/// What falls holds the air near freezing: snow falls at most at +0.5 °C,
+/// rain and drizzle at least at +1 °C, sleet between −0.5 and +2.5 °C.
+pub fn held_by_precip(precip: Precip, precip_mm_h: f32, t_c: f32) -> f32 {
+    if precip_mm_h <= 0.0 {
+        return t_c;
+    }
+    match precip {
+        Precip::Snow => t_c.min(0.5),
+        Precip::Sleet => t_c.clamp(-0.5, 2.5),
+        Precip::Rain | Precip::Drizzle => t_c.max(1.0),
+        _ => t_c,
+    }
+}
+
+/// How a weather's temperature is found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Temperature {
+    /// The place's climatological air ([`ClimateAir`]) plus this deviation
+    /// (°C): the start, presets, the simulation.
+    Climate { deviation_c: f32 },
+    /// The state's own temperature: set on purpose (custom `temp=`), real
+    /// weather's measurement.
+    Set,
+}
+
+impl Default for Temperature {
+    fn default() -> Self {
+        Self::Climate { deviation_c: 0.0 }
+    }
+}
+
+/// What a weather request asks of the temperature (`WeatherRequest.
+/// temperature`, spec 6.2: an added field; older clients send `Climate`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TemperatureRule {
+    /// Follow the place's climate (presets, a random weather).
+    #[default]
+    Climate,
+    /// As the weather has it now (field changes without `temp=`, `weather
+    /// fixed`).
+    Keep,
+    /// The target's own temperature (`temp=`).
+    Set,
+}
 
 /// How the weather is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +138,12 @@ pub struct SessionWeather {
     sim_step: u64,
     /// The simulation's base temperature (the weather when it started).
     sim_base_c: f32,
+    /// How the start's and the target's temperatures are found.
+    from_temp: Temperature,
+    to_temp: Temperature,
+    /// The place's climatological air (the server's; `None`: the states'
+    /// own temperatures).
+    climate: Option<ClimateAir>,
     next_change_t: f64,
     ground: Ground,
     last_t: Option<f64>,
@@ -67,6 +153,10 @@ pub struct SessionWeather {
     strikes: Vec<Strike>,
     next_id: u32,
     next_slot: Option<i64>,
+    /// The weather the simulation started from and when (session time):
+    /// every regional cell's own simulation starts there too
+    /// ([`crate::region::simulated_cell`], spec 4.7.5 W6 (b)).
+    sim_origin: Option<(f64, Box<SessionWeather>)>,
 }
 
 impl SessionWeather {
@@ -79,6 +169,10 @@ impl SessionWeather {
     /// Starts with `w` (fixed), the ground settled for it.
     pub fn with(w: WeatherState, seed: u64) -> Self {
         let w = w.clamped();
+        // A preset's offset against the place's air (Q15 (c)).
+        let start_temp = Temperature::Climate {
+            deviation_c: crate::presets::climate_offset_of(&w),
+        };
         Self {
             from: w,
             to: w,
@@ -88,6 +182,9 @@ impl SessionWeather {
             sim_seed: seed,
             sim_step: 0,
             sim_base_c: w.temperature_c,
+            from_temp: start_temp,
+            to_temp: start_temp,
+            climate: None,
             next_change_t: 0.0,
             ground: Ground::settled(&w),
             last_t: None,
@@ -97,13 +194,51 @@ impl SessionWeather {
             strikes: Vec::new(),
             next_id: 1,
             next_slot: None,
+            sim_origin: None,
         }
     }
 
     /// The weather at session time `t` (during a transition: eased between
     /// the old and the new state).
     pub fn now(&self, t: f64) -> WeatherState {
-        self.from.lerp(&self.to, self.progress(t))
+        let p = self.progress(t);
+        let mut w = self.from.lerp(&self.to, p);
+        if self.climate.is_some() {
+            let a = self.temperature_of(&self.from, self.from_temp);
+            let b = self.temperature_of(&self.to, self.to_temp);
+            w.temperature_c = if p >= 1.0 { b } else { a + (b - a) * p };
+        }
+        w
+    }
+
+    /// The temperature `w` shows under `rule` with the current climate.
+    fn temperature_of(&self, w: &WeatherState, rule: Temperature) -> f32 {
+        match (rule, self.climate) {
+            (Temperature::Climate { deviation_c }, Some(c)) => held_by_precip(
+                w.precip,
+                w.precip_mm_h,
+                c.temperature_c(w.cloud_cover) + deviation_c,
+            )
+            .clamp(-60.0, 60.0),
+            _ => w.temperature_c,
+        }
+    }
+
+    /// The place's climatological air from now on (the server, once a
+    /// second: the weather's place, date, hour and altitude); weathers
+    /// that follow the climate show it at once (no new revision: clients
+    /// ease to it).
+    pub fn set_climate(&mut self, climate: Option<ClimateAir>) {
+        self.climate = climate;
+    }
+
+    pub fn climate(&self) -> Option<ClimateAir> {
+        self.climate
+    }
+
+    /// How the target's temperature is found.
+    pub fn temperature_rule(&self) -> Temperature {
+        self.to_temp
     }
 
     fn progress(&self, t: f64) -> f32 {
@@ -113,9 +248,13 @@ impl SessionWeather {
         smooth(0.0, 1.0, ((t - self.start_t) / self.duration_s) as f32)
     }
 
-    /// Where a transition goes (the current state when there is none).
-    pub fn target(&self) -> &WeatherState {
-        &self.to
+    /// Where a transition goes (the current state when there is none),
+    /// with the temperature it shows.
+    pub fn target(&self) -> WeatherState {
+        WeatherState {
+            temperature_c: self.temperature_of(&self.to, self.to_temp),
+            ..self.to
+        }
     }
 
     /// Seconds until the transition reaches its target (0: reached).
@@ -134,6 +273,15 @@ impl SessionWeather {
     /// The simulation's seed (spec §14 Phase 9, S5: `weather.status`).
     pub fn sim_seed(&self) -> u64 {
         self.sim_seed
+    }
+
+    /// Where and when the running simulation started (`None`: not
+    /// simulated): the weather before it, unchanged.
+    pub fn sim_origin(&self) -> Option<(f64, &SessionWeather)> {
+        match (self.mode, &self.sim_origin) {
+            (Mode::Simulated, Some((t, w))) => Some((*t, w)),
+            _ => None,
+        }
     }
 
     /// The seed of the gusts and the lightning.
@@ -162,8 +310,36 @@ impl SessionWeather {
     /// (`transition_s` ≤ 0) or eased over `transition_s` seconds from the
     /// current state. `settle_ground`: a weather set at once also gets its
     /// ground ([`Ground::settled`]: a rain preset has wet roads at once).
+    /// The temperature follows the place's climate ([`TemperatureRule::
+    /// Climate`]; [`SessionWeather::set_with`] for the others).
     pub fn set(&mut self, t: f64, target: WeatherState, transition_s: f64, settle_ground: bool) {
-        self.change(t, target.clamped(), transition_s);
+        self.set_with(
+            t,
+            target,
+            transition_s,
+            settle_ground,
+            TemperatureRule::Climate,
+        );
+    }
+
+    /// [`SessionWeather::set`] with the request's temperature rule.
+    pub fn set_with(
+        &mut self,
+        t: f64,
+        target: WeatherState,
+        transition_s: f64,
+        settle_ground: bool,
+        rule: TemperatureRule,
+    ) {
+        let temp = match rule {
+            // The preset's offset against the place's air (Q15 (c)).
+            TemperatureRule::Climate => Temperature::Climate {
+                deviation_c: crate::presets::climate_offset_of(&target),
+            },
+            TemperatureRule::Keep => self.to_temp,
+            TemperatureRule::Set => Temperature::Set,
+        };
+        self.change(t, target.clamped(), transition_s, temp);
         self.mode = Mode::Fixed;
         if self.immediate && settle_ground {
             self.ground = Ground::settled(&self.to);
@@ -184,16 +360,25 @@ impl SessionWeather {
         if self.mode == Mode::Real && self.to == target && !settle_ground {
             return;
         }
-        self.change(t, target, transition_s);
+        // The measurement is the temperature (already at the place's height).
+        self.change(t, target, transition_s, Temperature::Set);
         self.mode = Mode::Real;
         if self.immediate && settle_ground {
             self.ground = Ground::settled(&self.to);
         }
     }
 
-    fn change(&mut self, t: f64, target: WeatherState, transition_s: f64) {
+    fn change(&mut self, t: f64, target: WeatherState, transition_s: f64, temp: Temperature) {
+        // A reached climate target goes on following it; a weather caught
+        // in a transition starts from the temperature it shows.
+        self.from_temp = if self.progress(t) >= 1.0 {
+            self.to_temp
+        } else {
+            Temperature::Set
+        };
         self.from = self.now(t);
         self.to = target;
+        self.to_temp = temp;
         self.start_t = t;
         self.duration_s = transition_s.max(0.0);
         self.immediate = self.duration_s == 0.0;
@@ -209,6 +394,9 @@ impl SessionWeather {
 
     /// The simulation evolves the weather from now on, seeded by `seed`.
     pub fn simulate(&mut self, t: f64, seed: u64) {
+        let mut origin = self.clone();
+        origin.sim_origin = None;
+        self.sim_origin = Some((t, Box::new(origin)));
         self.mode = Mode::Simulated;
         self.sim_seed = seed;
         self.sim_step = 0;
@@ -279,9 +467,18 @@ impl SessionWeather {
         let from = nearest(&self.to);
         let next = pick(next_of(from), r(1));
         let mut w = preset(next).unwrap_or_default();
-        // Around the session's temperature, not the presets' own.
-        let shift = self.sim_base_c - preset("clear").unwrap_or_default().temperature_c;
-        w.temperature_c += shift + (r(2) - 0.5) * 4.0;
+        // Around the session's temperature, not the presets' own: with the
+        // place's climate its air, the preset's offset (Q15 (c)) and a
+        // deviation of up to ±2 °C.
+        let spread_c = (r(2) - 0.5) * 4.0;
+        let deviation_c = spread_c + crate::presets::climate_offset_c(next);
+        match self.climate {
+            Some(c) => w.temperature_c = c.temperature_c(w.cloud_cover) + deviation_c,
+            None => {
+                let shift = self.sim_base_c - preset("clear").unwrap_or_default().temperature_c;
+                w.temperature_c += shift + spread_c;
+            }
+        }
         if w.precipitating() && matches!(w.precip, Precip::Rain | Precip::Drizzle) {
             if w.temperature_c < 1.5 {
                 w.precip = Precip::Snow;
@@ -305,7 +502,11 @@ impl SessionWeather {
             w.fog_visibility_m = drift_clear_air(w.fog_visibility_m, dh);
         }
         let transition = 120.0 + 240.0 * f64::from(r(7));
-        self.change(t, w.clamped(), transition);
+        let temp = match self.climate {
+            Some(_) => Temperature::Climate { deviation_c },
+            None => Temperature::Set,
+        };
+        self.change(t, w.clamped(), transition, temp);
         self.next_change_t = t + 480.0 + 1020.0 * f64::from(r(8));
     }
 
@@ -422,6 +623,174 @@ mod tests {
         }
     }
 
+    /// The Port d'Envalira at 08:35 on 21 December (the report of
+    /// 2026-12-21): the climatology's mean at 2 168 m and the morning's
+    /// place in the daily cycle (`ocw_sky::season::ClimateAir`).
+    const ENVALIRA_MORNING: ClimateAir = ClimateAir {
+        mean_c: -2.9,
+        swing: -0.83,
+    };
+
+    /// The start and every preset follow the place's climate: no "clear
+    /// 18 °C" over the snow at 2 168 m in December; clouds damp the daily
+    /// swing; snow falls below +0.5 °C, rain at +1 °C or more.
+    #[test]
+    fn the_temperature_follows_the_places_climate() {
+        let mut w = SessionWeather::new(1);
+        assert_eq!(w.now(0.0).temperature_c, 18.0, "without a climate");
+        w.set_climate(Some(ENVALIRA_MORNING));
+        let clear = w.now(0.0);
+        assert!(clear.temperature_c < -5.0, "{}", clear.hud());
+        assert_eq!(clear.hud(), "clear -8 °C");
+        assert_eq!(w.revision(), 0, "the climate is no change of the weather");
+        w.set(1.0, preset("overcast").unwrap(), 0.0, true);
+        let overcast = w.now(1.0).temperature_c;
+        assert!(
+            overcast > clear.temperature_c && overcast < -3.0,
+            "{overcast}"
+        );
+        w.set(2.0, preset("rain").unwrap(), 0.0, true);
+        assert_eq!(w.now(2.0).temperature_c, 1.0, "rain holds the air at +1 °C");
+        // A warm July noon: snow still falls at +0.5 °C at most.
+        w.set_climate(Some(ClimateAir {
+            mean_c: 19.8,
+            swing: 0.5,
+        }));
+        w.set(3.0, preset("snow").unwrap(), 0.0, true);
+        assert_eq!(w.now(3.0).temperature_c, 0.5);
+        w.set(4.0, preset("clear").unwrap(), 0.0, true);
+        let noon = w.now(4.0).temperature_c;
+        assert!((20.0..=25.0).contains(&noon), "{noon}");
+        // The target the snapshots carry shows the same.
+        assert_eq!(w.target().temperature_c, noon);
+    }
+
+    /// Each preset is the place's air plus its own offset (Q15 (c)), with
+    /// what falls holding the air near freezing on top: at the Envalira on
+    /// a December morning snow is colder than the grey sky and rain stays
+    /// at +1 °C; at Vaduz on a July noon rain is cooler than the clear sky
+    /// and a thunderstorm warm.
+    #[test]
+    fn presets_are_the_places_air_with_their_offsets() {
+        let at = |climate: ClimateAir, name: &str| {
+            let mut w = SessionWeather::new(1);
+            w.set_climate(Some(climate));
+            w.set(1.0, preset(name).unwrap(), 0.0, true);
+            w.now(1.0).temperature_c
+        };
+        let air = |climate: ClimateAir, name: &str| {
+            let p = preset(name).unwrap();
+            climate.temperature_c(p.cloud_cover) + crate::presets::climate_offset_c(name)
+        };
+        let e = ENVALIRA_MORNING;
+        for name in ["clear", "overcast", "fog", "mist", "windy"] {
+            assert!((at(e, name) - air(e, name)).abs() < 1e-5, "{name}");
+        }
+        assert_eq!(at(e, "rain"), 1.0, "rain holds +1 °C");
+        assert!(at(e, "snow") < at(e, "overcast") - 1.5);
+        assert!(at(e, "heavy-snow") < at(e, "snow"));
+        assert!(at(e, "heavy-snow") < -7.0, "{}", at(e, "heavy-snow"));
+        let july = ClimateAir {
+            mean_c: 19.8,
+            swing: 0.5,
+        };
+        let (clear, rain, storm) = (
+            at(july, "clear"),
+            at(july, "rain"),
+            at(july, "thunderstorm"),
+        );
+        assert!((20.0..=25.0).contains(&clear), "{clear}");
+        assert!(rain < clear - 3.0, "{rain} vs {clear}");
+        assert!((rain - air(july, "rain")).abs() < 1e-5);
+        assert!(storm > rain + 3.0 && storm > 21.0, "{storm}");
+        assert_eq!(at(july, "snow"), 0.5, "snow at +0.5 °C at most");
+        assert!(at(july, "windy") > clear);
+    }
+
+    /// Going up the climb: a colder climate (the server's next second) is
+    /// shown at once, without a new revision; a transition eases from the
+    /// temperature shown to the target's climate.
+    #[test]
+    fn the_climate_moves_with_the_place_and_transitions_ease() {
+        let mut w = SessionWeather::new(1);
+        w.set_climate(Some(ClimateAir {
+            mean_c: 2.0,
+            swing: 0.0,
+        }));
+        let low = w.now(0.0).temperature_c;
+        w.set_climate(Some(ClimateAir {
+            mean_c: -3.0,
+            swing: 0.0,
+        }));
+        assert!((low - w.now(0.0).temperature_c - 5.0).abs() < 1e-4);
+        w.set(10.0, preset("rain").unwrap(), 100.0, false);
+        assert_eq!(w.now(10.0).temperature_c, -3.0, "starts where it was");
+        let mid = w.now(60.0).temperature_c;
+        assert!(mid > -3.0 && mid < 1.0, "{mid}");
+        assert_eq!(w.now(110.0).temperature_c, 1.0);
+    }
+
+    /// A temperature set on purpose (`temp=`) stays; a field change
+    /// without it keeps the rule; a preset follows the climate again; real
+    /// weather's measurement is the temperature.
+    #[test]
+    fn a_set_temperature_stays_and_a_preset_follows_the_climate_again() {
+        let mut w = SessionWeather::new(1);
+        w.set_climate(Some(ENVALIRA_MORNING));
+        let custom = WeatherState {
+            temperature_c: 14.0,
+            ..preset("clear").unwrap()
+        };
+        w.set_with(1.0, custom, 0.0, false, TemperatureRule::Set);
+        assert_eq!(w.now(1.0).temperature_c, 14.0);
+        assert_eq!(w.temperature_rule(), Temperature::Set);
+        let windy = WeatherState {
+            wind_mps: 9.0,
+            ..w.now(1.0)
+        };
+        w.set_with(2.0, windy, 0.0, false, TemperatureRule::Keep);
+        assert_eq!(w.now(2.0).temperature_c, 14.0);
+        w.set(3.0, preset("clear").unwrap(), 0.0, false);
+        assert!(w.now(3.0).temperature_c < -5.0);
+        w.set_with(
+            4.0,
+            preset("fair").unwrap(),
+            0.0,
+            false,
+            TemperatureRule::Keep,
+        );
+        assert!(w.now(4.0).temperature_c < -4.0, "kept: the climate");
+        let measured = WeatherState {
+            temperature_c: -9.5,
+            ..preset("clear").unwrap()
+        };
+        w.set_real(5.0, measured, 0.0, true);
+        assert_eq!(w.now(5.0).temperature_c, -9.5);
+    }
+
+    /// The simulation follows the climate with its own small deviation:
+    /// at the Envalira in December it stays cold, and what falls is snow.
+    #[test]
+    fn the_simulation_follows_the_climate() {
+        let mut w = SessionWeather::new(7);
+        w.set_climate(Some(ENVALIRA_MORNING));
+        w.simulate(0.0, 42);
+        let mut t = 0.0;
+        while t < 6.0 * 3600.0 {
+            w.tick(t);
+            let n = w.now(t);
+            assert!(n.temperature_c < 1.0, "{t}: {}", n.summary());
+            if n.precip_mm_h > 0.2 {
+                assert!(
+                    matches!(n.precip, Precip::Snow | Precip::Sleet | Precip::Hail),
+                    "{t}: {}",
+                    n.summary()
+                );
+            }
+            t += 5.0;
+        }
+    }
+
     #[test]
     fn a_transition_eases_from_the_current_state_to_the_target() {
         let mut w = SessionWeather::new(1);
@@ -455,7 +824,7 @@ mod tests {
         let g = w.ground();
         let warmer = WeatherState {
             temperature_c: 20.0,
-            ..*w.target()
+            ..w.target()
         };
         w.set(0.0, warmer, 0.0, false);
         assert_eq!(w.ground(), g);
@@ -567,7 +936,7 @@ mod tests {
             while t < 365.0 * 86_400.0 {
                 w.simulation_step(t);
                 t = w.next_change_t;
-                let s = *w.target();
+                let s = w.target();
                 assert_eq!(s, s.clamped());
                 if s.precipitating() || !is_clear_air(s.fog_visibility_m) {
                     assert!(s.fog_visibility_m <= 20_000.0 || s.precipitating(), "{s:?}");

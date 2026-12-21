@@ -63,6 +63,8 @@ pub fn fill(
     view.position = view
         .local()
         .and_then(|l| crate::gps::position(client.track(), client.geo_frames().as_ref(), &l.state));
+    // The route's distance to go for the status line (spec 3.2).
+    view.route_to_go_m = client.route_to_go_m();
     view.event = client.event_view(now);
     view.ghost = client.ghost_state(now);
     if client.is_free_ride() {

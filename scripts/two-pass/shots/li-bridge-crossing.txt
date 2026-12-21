@@ -1,0 +1,5 @@
+# Liechtenstein, the Haag - Bendern Rhine bridge (spec 4.8.10 B3, inclines; 2026-12-21):
+#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-2pass/site 47892 --list scripts/two-pass/shots/li-bridge-crossing.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:top:16:bea:--free-ride --start -4150,-5600 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-4153+-5611+30+0+-60
+shot:oblique:16:dee:--free-ride --start -4150,-5600 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-4112+-5596+12+305+-18

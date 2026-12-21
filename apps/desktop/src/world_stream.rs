@@ -388,14 +388,23 @@ pub fn open_url(args: &crate::Args, url: &str) -> Result<OpenedPackage, String> 
 /// the load (`--start X,Z`, a globe pick), on the app's own server.
 /// `None`: the zone's whole graph, as before (a route, the seeded start, a
 /// remote server, `--whole-world`, `OCW_DESKTOP_LEAN=0`).
-pub fn lean_start(args: &crate::Args, spec: &str) -> Option<[f64; 2]> {
+pub fn lean_start(args: &crate::Args, spec: &str) -> Option<ocw_worldstore::stream::grid::LeanAt> {
+    use ocw_worldstore::stream::grid::LeanAt;
     let off = std::env::var("OCW_DESKTOP_LEAN").is_ok_and(|v| v == "0");
     let grid = if is_url(spec) {
         ocw_worldstore::stream::grid::is_grid_url(spec)
     } else {
         ocw_worldstore::stream::file::grid_spec(spec).is_some()
     };
-    let (x, z) = args.start?;
+    // An earth ride's start (`#LAT,LON`, spec 4.7.5 *E4c – built*) is a
+    // start place too: the blocks around it.
+    let earth_start =
+        ocw_worldstore::stream::grid::source_of(spec).is_some_and(|s| s.start.is_some());
+    let at = match args.start {
+        Some((x, z)) => LeanAt::Local([x, z]),
+        None if earth_start => LeanAt::Middle,
+        None => return None,
+    };
     (!off
         && grid
         && args.free_ride
@@ -403,7 +412,7 @@ pub fn lean_start(args: &crate::Args, spec: &str) -> Option<[f64; 2]> {
         && args.route_file.is_none()
         && args.server.is_none()
         && !args.whole_world)
-        .then_some([x, z])
+        .then_some(at)
 }
 
 /// Opens grid zone `spec` lean around `at` (spec 4.7.5 E2 part 2): the
@@ -412,7 +421,7 @@ pub fn lean_start(args: &crate::Args, spec: &str) -> Option<[f64; 2]> {
 pub fn open_lean(
     args: &crate::Args,
     spec: &str,
-    at: [f64; 2],
+    at: ocw_worldstore::stream::grid::LeanAt,
 ) -> Result<(OpenedPackage, LeanRide), String> {
     use ocw_worldstore::stream::grid::LeanAt;
     use ocw_worldstore::stream::lean_ride::{DESKTOP_MAX_BLOCKS, source_of};
@@ -452,7 +461,7 @@ pub fn open_lean(
             spec,
             http,
             params,
-            LeanAt::Local(at),
+            at,
             reach,
             &mut on_block,
         )?
@@ -460,15 +469,8 @@ pub fn open_lean(
         let opts = crate::worlds::load_options(args)?;
         let g = ocw_worldstore::stream::file::grid_spec(spec)
             .ok_or_else(|| format!("{spec}: not a grid zone"))?;
-        ocw_worldstore::stream::file::open_grid_lean_at(
-            &g,
-            &opts,
-            params,
-            LeanAt::Local(at),
-            reach,
-            &mut on_block,
-        )
-        .map_err(|e| e.to_string())?
+        ocw_worldstore::stream::file::open_grid_lean_at(&g, &opts, params, at, reach, &mut on_block)
+            .map_err(|e| e.to_string())?
     };
     let ride = LeanRide::new(
         &lean.blocks.zone.clone(),
@@ -477,9 +479,12 @@ pub fn open_lean(
         DESKTOP_MAX_BLOCKS,
     )?;
     let line = format!(
-        "world: a lean ride from {:.0}, {:.0}: {} (blocks within {:.0} km of the riders, at most {DESKTOP_MAX_BLOCKS})",
-        at[0],
-        at[1],
+        "world: a lean ride from {}: {} (blocks within {:.0} km of the riders, at most {DESKTOP_MAX_BLOCKS})",
+        match at {
+            LeanAt::Local([x, z]) => format!("{x:.0}, {z:.0}"),
+            LeanAt::LatLon(lat, lon) => format!("{lat:.5}, {lon:.5}"),
+            LeanAt::Middle => "the start place".into(),
+        },
         ride.blocks_line(),
         reach / 1000.0
     );
