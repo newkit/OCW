@@ -666,7 +666,7 @@ mod tests {
             climate.temperature_c(p.cloud_cover) + crate::presets::climate_offset_c(name)
         };
         let e = ENVALIRA_MORNING;
-        for name in ["clear", "overcast", "fog", "windy", "storm"] {
+        for name in ["clear", "overcast", "fog", "mist", "windy"] {
             assert!((at(e, name) - air(e, name)).abs() < 1e-5, "{name}");
         }
         assert_eq!(at(e, "rain"), 1.0, "rain holds +1 °C");
