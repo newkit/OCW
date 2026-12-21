@@ -349,7 +349,8 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
         .add_systems(
             Update,
             (crate::vegetation::lazy_plants, close_plants).chain(),
-        );
+        )
+        .add_systems(PostUpdate, close_view);
     let material = app
         .world_mut()
         .resource_mut::<Assets<SeeThroughMaterial>>()
@@ -359,6 +360,7 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
         Camera3d::default(),
         Camera::default(),
         crate::camera::FollowCamera,
+        Transform::from_translation(eye),
         GlobalTransform::from_translation(eye),
     ));
     let chunk = app
@@ -409,4 +411,21 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
     assert_eq!(w.resource::<ClosePlants>().r_m, 0.0);
     let mats = w.resource::<Assets<SeeThroughMaterial>>();
     assert_eq!(mats.get(&material).unwrap().extension.close.z, 0.0);
+}
+
+/// The frame of a jump draws the basic models everywhere: the new place
+/// has no close meshes yet, its trees would be holes.
+#[test]
+fn a_jump_draws_the_basic_models_for_its_frame() {
+    let state = ClosePlants {
+        r_m: 70.0,
+        shadow_m: 40.0,
+        ..Default::default()
+    };
+    let at = Vec3::new(100.0, 5.0, 40.0);
+    let near = at + Vec3::X * 2.0;
+    assert_eq!(drawn_radii(&state, Some(at), near), (70.0, 40.0));
+    let far = at + Vec3::X * 500.0;
+    assert_eq!(drawn_radii(&state, Some(at), far), (0.0, 0.0));
+    assert_eq!(drawn_radii(&state, None, at), (0.0, 0.0));
 }

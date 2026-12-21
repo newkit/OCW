@@ -34,11 +34,6 @@ fn bayer4(frag_xy: vec2<f32>) -> f32 {
     return (m[c.y * 4u + c.x] + 0.5) / 16.0;
 }
 
-// The share of a part's shadow that is cast (its vertex alpha). No
-// cross-fade dither of the visibility ranges here: it would be measured
-// from the light's view, not the camera's, and swap the near trees' shadows
-// for the far models' (as the shadow pass without a fragment shader, both
-// levels cast theirs).
 // The close level's shadows (spec 4.6.1 T2): the close model casts within
 // the shadow radius, the basic one beyond, in complementary dither pixels
 // (`see_through.wesl`'s `close_hidden` with the shadow radius). The foot
@@ -60,6 +55,11 @@ fn close_shadow(in: prepass_io::VertexOutput) {
 }
 }
 
+// The share of a part's shadow that is cast (its vertex alpha). No
+// cross-fade dither of the visibility ranges here: it would be measured
+// from the light's view, not the camera's, and swap the near trees' shadows
+// for the far models' (as the shadow pass without a fragment shader, both
+// levels cast theirs).
 fn crown_shadow(in: prepass_io::VertexOutput) {
     close_shadow(in);
 @if(VERTEX_COLORS) {

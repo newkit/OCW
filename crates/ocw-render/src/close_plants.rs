@@ -73,6 +73,8 @@ pub const GROW_M_PER_S: f32 = 25.0;
 pub const BUILD_MARGIN_M: f32 = 14.0;
 /// It is built again when a tree within `R` and this margin is not in it.
 pub const NEED_MARGIN_M: f32 = 4.0;
+/// A camera that moved farther than this in a frame jumped (m).
+pub const JUMP_M: f32 = 20.0;
 /// The close meshes built ahead on the task pool at a time.
 pub const MAX_TASKS: usize = 3;
 
@@ -323,8 +325,9 @@ fn eye_of(
         .map(GlobalTransform::translation)
 }
 
-/// Chooses the close trees, builds the chunks' close meshes and hands the
-/// radii to the tree materials (Update, after `vegetation::lazy_plants`).
+/// Chooses the close trees and builds the chunks' close meshes (Update,
+/// after `vegetation::lazy_plants`); [`close_view`] hands the radii to the
+/// tree materials.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn close_plants(
     mut commands: Commands,
@@ -356,7 +359,6 @@ pub fn close_plants(
         state.meshes = 0;
         state.mesh_trees = 0;
         state.eye = None;
-        sync_uniform(&mut materials, &state, eye.unwrap_or(Vec3::ZERO));
         return;
     };
     // The trees with close models within reach: (distance, chunk, index).
@@ -385,7 +387,7 @@ pub fn close_plants(
     let mut ds: Vec<f32> = trees.iter().map(|t| t.0).collect();
     let target = target_radius(&mut ds, &level);
     // A jump (teleport, a new world) or the start: the radius at once.
-    let jumped = state.eye.is_none_or(|p| p.distance(eye) > 50.0);
+    let jumped = state.eye.is_none_or(|p| p.distance(eye) > JUMP_M);
     state.r_m = if jumped {
         target
     } else {
@@ -538,12 +540,41 @@ pub fn close_plants(
     state.candidates = trees.len();
     state.meshes = n_meshes;
     state.mesh_trees = mesh_trees;
-    sync_uniform(&mut materials, &state, eye);
 }
 
-/// Hands the camera and the radii to every tree material that differs.
-fn sync_uniform(materials: &mut Assets<SeeThroughMaterial>, state: &ClosePlants, eye: Vec3) {
-    let u = uniform(eye, state.r_m, state.shadow_m);
+/// The radii the shader gets for a camera at `eye` when the close meshes
+/// were chosen for one at `chosen`: none (all basic) for the frame of a
+/// jump – the new place has no close meshes yet, and its trees would be
+/// holes.
+pub fn drawn_radii(state: &ClosePlants, chosen: Option<Vec3>, eye: Vec3) -> (f32, f32) {
+    match chosen {
+        Some(p) if p.distance(eye) <= JUMP_M => (state.r_m, state.shadow_m),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Hands this frame's camera and the radii to every tree material that
+/// differs (PostUpdate, after the ride camera has moved).
+pub fn close_view(
+    state: Res<ClosePlants>,
+    drawn: Option<Res<crate::drawn::DrawnFrame>>,
+    mut rebases: Local<u64>,
+    follow: Query<&Transform, With<crate::camera::FollowCamera>>,
+    mut materials: ResMut<Assets<SeeThroughMaterial>>,
+) {
+    // The ride frame rebased at a zone seam (spec 4.7.5 E3 part 2): the
+    // camera and the trees moved together, no jump.
+    let rebased = drawn.is_some_and(|d| d.rebased_since(&mut rebases).is_some());
+    let Some(eye) = follow.iter().next().map(|t| t.translation).or(state.eye) else {
+        return;
+    };
+    let chosen = if rebased {
+        state.eye.map(|_| eye)
+    } else {
+        state.eye
+    };
+    let (r, shadow) = drawn_radii(&state, chosen, eye);
+    let u = uniform(eye, r, shadow);
     let stale: Vec<_> = materials
         .iter()
         .filter(|(_, m)| m.extension.close != u)
@@ -572,6 +603,7 @@ pub fn register_commands(app: &mut App) {
                     "off" => Some(false),
                     _ => None,
                 };
+                return Ok(format!("close plants: {v} from the next frame"));
             }
             Ok(match s.level {
                 Some(l) => format!(
