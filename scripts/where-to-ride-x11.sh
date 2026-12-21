@@ -55,7 +55,7 @@ for c in "$@"; do
   mkdir -p "$T/$c"/{cfg,data,cache}
   printf 'active = "%s"\n\n[[rider]]\nname = "%s"\nweight_kg = 66.0\nheight_cm = 172.0\nbike = "road"\njersey_color = "%s"\n' \
     "$name" "$name" "$jersey" >"$T/$c/cfg/riders.toml"
-  shot() { import -window root "$OUT/$LABEL-$c-$1.png"; }
+  shot() { ffmpeg -nostdin -loglevel error -y -f x11grab -video_size 1280x720 -i "$D" -frames:v 1 "$OUT/$LABEL-$c-$1.png"; }
   OCW_CONFIG_DIR=$T/$c/cfg OCW_DATA_DIR=$T/$c/data OCW_WORLD_CACHE=$T/$c/cache OCW_AUDIO=off \
     PULSE_SERVER=unix:/nonexistent/ocw-no-audio WGPU_BACKEND=vulkan WGPU_ADAPTER_NAME=llvmpipe \
     WAYLAND_DISPLAY='' "$APP" --no-args-file --virtual --bots 0 --no-audio --route hills --record false \

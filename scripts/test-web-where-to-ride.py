@@ -164,6 +164,7 @@ def main():
         left = min((r[0] for r in m.get("rows") or [] if r), default=size["width"] * 2 / 3)
         x, y = (left - 12) / 2, size["height"] / 2
         if how == "keys":
+            pg.evaluate("document.getElementById('ocw-canvas').focus()")
             pg.keyboard.press("Tab")
             pg.wait_for_timeout(500)
             pg.keyboard.press("Enter")

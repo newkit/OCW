@@ -5240,7 +5240,7 @@ mod tests {
             ("bf", "32N", 48.8800, 8.4000, [454_000.0, 5_414_000.0]),
         ];
         let mut rode = 0;
-        for how in ["mouse", "touch", "keys"] {
+        for how in ["mouse", "touch", "tap", "keys"] {
             for (v, zone, lat, lon, [e, n]) in places {
                 run(&mut app, "menu worlds");
                 assert!(update_until(&mut app, list_loaded));
@@ -5286,6 +5286,19 @@ mod tests {
                             });
                             app.update();
                         }
+                    }
+                    // Shorter than a frame (a slow device).
+                    "tap" => {
+                        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                            app.world_mut().write_message(TouchInput {
+                                phase,
+                                position: at,
+                                window,
+                                force: None,
+                                id: 2,
+                            });
+                        }
+                        app.update();
                     }
                     _ => {
                         for k in [KeyCode::Tab, KeyCode::Enter, KeyCode::Tab] {
