@@ -268,18 +268,23 @@ pub fn root_revisions(r: &RootManifest) -> Vec<&'static super::format::Revision>
     out
 }
 
-/// The revisions a square manifest uses (its blocks' format: the 8 km
-/// blocks are `OCWBLK03`).
+/// The revisions a square manifest uses: its blocks' format (the 8 km
+/// blocks are `OCWBLK03`) and the earth root's fields (spec 4.7.5 *E4b –
+/// built*: border vertices, coverage bitmap, `built` stamp, names – fields
+/// 0.2.14 refuses, so [`super::format::LENIENT_INDEXES`]).
 pub fn manifest_revisions(m: &BlockManifest) -> Vec<&'static super::format::Revision> {
+    let mut out = Vec::new();
     let keyed = m
         .blocks
         .iter()
         .any(|b| GridBlock::parse(&b.name).is_some_and(|n| n.size == super::BLOCK_TILES));
     if keyed {
-        vec![&super::format::KEYED_BLOCKS]
-    } else {
-        Vec::new()
+        out.push(&super::format::KEYED_BLOCKS);
     }
+    if m.has_earth_fields() {
+        out.push(&super::format::LENIENT_INDEXES);
+    }
+    out
 }
 
 /// A block manifest: the files of one square (no version: see the module
@@ -301,16 +306,96 @@ pub struct BlockManifest {
     pub tiles: Vec<TileEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lod: Vec<LodEntry>,
+    /// The earth root's fields (spec 4.7.5 *E4b – built*), only in the
+    /// square manifests of `earth/` (a per-region root's stay without, so
+    /// apps up to 0.2.14 keep reading those): the border contracts set by
+    /// the square's blocks, sorted by key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub border: Vec<super::earth::BorderVertex>,
+    /// The coverage bitmap: 2 bits per 1 km tile (4,096 tiles, 1 kB, as
+    /// hex; [`super::earth::CoverageBitmap`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<String>,
+    /// What the square was built from, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub built: Option<super::earth::BuiltStamp>,
+    /// The square's name files (spec 4.7.5 *E4's name index*: in the earth
+    /// they move from the root into the square manifests).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<NamesRef>,
 }
 
 impl BlockManifest {
+    /// An empty manifest of `square`.
+    pub fn empty(square: &Square) -> Self {
+        Self {
+            format: ROOT_FORMAT,
+            min_app: None,
+            square: square.name(),
+            blocks: Vec::new(),
+            tiles: Vec::new(),
+            lod: Vec::new(),
+            border: Vec::new(),
+            coverage: None,
+            built: None,
+            names: Vec::new(),
+        }
+    }
+
+    /// Whether it carries any of the earth root's fields (then it needs
+    /// [`super::format::LENIENT_INDEXES`]).
+    pub fn has_earth_fields(&self) -> bool {
+        !self.border.is_empty()
+            || self.coverage.is_some()
+            || self.built.is_some()
+            || !self.names.is_empty()
+    }
+
+    /// Writes its `min_app` from the revisions it uses (E4a's rule).
+    pub fn set_min_app(&mut self) {
+        self.min_app = super::format::min_app_for(manifest_revisions(self));
+    }
+
+    /// Every file it lists: (path, size, SHA-256).
+    pub fn files(&self) -> impl Iterator<Item = (&str, u64, Sha256Hash)> {
+        self.blocks
+            .iter()
+            .map(|b| (b.path.as_str(), b.size, b.sha256))
+            .chain(
+                self.tiles
+                    .iter()
+                    .map(|t| (t.path.as_str(), t.size, t.sha256)),
+            )
+            .chain(self.lod.iter().map(|l| (l.path.as_str(), l.size, l.sha256)))
+            .chain(
+                self.names
+                    .iter()
+                    .map(|n| (n.path.as_str(), n.size, n.sha256)),
+            )
+    }
+
+    /// Its reference from a root or super-square at `path`.
+    pub fn reference(&self, path: String, bytes: &[u8]) -> ManifestRef {
+        ManifestRef {
+            square: self.square.clone(),
+            path,
+            size: bytes.len() as u64,
+            sha256: sha256(bytes),
+            tiles: self.tiles.len() as u32,
+            blocks: self.blocks.len() as u32,
+            lod: self.lod.len() as u32,
+            bytes: self.bytes_listed(),
+        }
+    }
+
     /// Its bytes as stored (compact JSON: the same content gives the same
     /// bytes and hash in every version).
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("serialisable")
     }
 
-    fn bytes_listed(&self) -> u64 {
+    /// Bytes of the files it lists (blocks, tiles, far view).
+    pub fn bytes_listed(&self) -> u64 {
         self.blocks.iter().map(|b| b.size).sum::<u64>()
             + self.tiles.iter().map(|t| t.size).sum::<u64>()
             + self.lod.iter().map(|l| l.size).sum::<u64>()
@@ -337,14 +422,9 @@ pub fn build(
     check_version(version)?;
     let mut squares: BTreeMap<Square, BlockManifest> = BTreeMap::new();
     fn of(squares: &mut BTreeMap<Square, BlockManifest>, sq: Square) -> &mut BlockManifest {
-        squares.entry(sq).or_insert_with(|| BlockManifest {
-            format: ROOT_FORMAT,
-            min_app: None,
-            square: sq.name(),
-            blocks: Vec::new(),
-            tiles: Vec::new(),
-            lod: Vec::new(),
-        })
+        squares
+            .entry(sq)
+            .or_insert_with(|| BlockManifest::empty(&sq))
     }
     let mut zones = Vec::new();
     let mut sources = Vec::new();
@@ -575,7 +655,7 @@ pub fn open_root(
     })
 }
 
-fn check_path(p: &str) -> Result<(), String> {
+pub(crate) fn check_path(p: &str) -> Result<(), String> {
     if p.is_empty()
         || p.starts_with('/')
         || p.contains(['\\', '?', '#', ':'])
@@ -636,58 +716,7 @@ impl OpenedRoot {
     /// its size and SHA-256 are the root's and every file it lists lies in
     /// its square.
     pub fn manifest(&self, r: &ManifestRef, bytes: &[u8]) -> Result<BlockManifest, String> {
-        if bytes.len() > MAX_MANIFEST_BYTES
-            || bytes.len() as u64 != r.size
-            || sha256(bytes) != r.sha256
-        {
-            return Err(format!(
-                "{}: does not match its SHA-256 in the root manifest",
-                r.path
-            ));
-        }
-        // Checked over its exact bytes above; now its `min_app` (spec
-        // 4.7.5 E4a) before the rest of it is parsed.
-        let text = std::str::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", r.path))?;
-        super::format::check_json_min_app(text, &r.path).map_err(String::from)?;
-        let m: BlockManifest =
-            serde_json::from_str(text).map_err(|e| format!("{}: {e}", r.path))?;
-        if m.format != ROOT_FORMAT {
-            return Err(super::format::NeedsUpdate::newer(format!(
-                "{}: format {}",
-                r.path, m.format
-            ))
-            .into());
-        }
-        if m.square != r.square {
-            return Err(format!(
-                "{}: the manifest of square {}, not {}",
-                r.path, m.square, r.square
-            ));
-        }
-        let sq = Square::parse(&m.square).ok_or("not a square")?;
-        let outside = |what: &str| format!("{}: {what} lies outside square {}", r.path, m.square);
-        for b in &m.blocks {
-            check_path(&b.path)?;
-            match GridBlock::parse(&b.name) {
-                Some(n) if Square::of_block(&n) == sq => {}
-                _ => return Err(outside(&b.name)),
-            }
-        }
-        for t in &m.tiles {
-            check_path(&t.path)?;
-            match GridTile::parse(&t.name) {
-                Some(n) if Square::of_tile(&n) == sq => {}
-                _ => return Err(outside(&t.name)),
-            }
-        }
-        for l in &m.lod {
-            check_path(&l.path)?;
-            match LodName::parse(&l.name) {
-                Some(n) if Square::of_lod(&n) == sq && n.path() == l.path => {}
-                _ => return Err(outside(&l.name)),
-            }
-        }
-        Ok(m)
+        check_manifest(r, bytes)
     }
 
     /// The grid index and the pyramid's index of the version from every one
@@ -779,6 +808,67 @@ impl OpenedRoot {
         };
         Ok(RootIndex { grid, lod })
     }
+}
+
+/// A square manifest `r` from its bytes: refused unless its size and
+/// SHA-256 are the ones `r` names (checked over the exact bytes, before
+/// anything is parsed), its `min_app` is this app's or older and every
+/// file it lists lies in its square. The per-region roots and the earth
+/// root's super-squares both check their manifests with it.
+pub fn check_manifest(r: &ManifestRef, bytes: &[u8]) -> Result<BlockManifest, String> {
+    if bytes.len() > MAX_MANIFEST_BYTES || bytes.len() as u64 != r.size || sha256(bytes) != r.sha256
+    {
+        return Err(format!(
+            "{}: does not match its SHA-256 in the root manifest",
+            r.path
+        ));
+    }
+    // Checked over its exact bytes above; now its `min_app` (spec
+    // 4.7.5 E4a) before the rest of it is parsed.
+    let text = std::str::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", r.path))?;
+    super::format::check_json_min_app(text, &r.path).map_err(String::from)?;
+    let m: BlockManifest = serde_json::from_str(text).map_err(|e| format!("{}: {e}", r.path))?;
+    if m.format != ROOT_FORMAT {
+        return Err(
+            super::format::NeedsUpdate::newer(format!("{}: format {}", r.path, m.format)).into(),
+        );
+    }
+    if m.square != r.square {
+        return Err(format!(
+            "{}: the manifest of square {}, not {}",
+            r.path, m.square, r.square
+        ));
+    }
+    let sq = Square::parse(&m.square).ok_or("not a square")?;
+    let outside = |what: &str| format!("{}: {what} lies outside square {}", r.path, m.square);
+    for b in &m.blocks {
+        check_path(&b.path)?;
+        match GridBlock::parse(&b.name) {
+            Some(n) if Square::of_block(&n) == sq => {}
+            _ => return Err(outside(&b.name)),
+        }
+    }
+    for t in &m.tiles {
+        check_path(&t.path)?;
+        match GridTile::parse(&t.name) {
+            Some(n) if Square::of_tile(&n) == sq => {}
+            _ => return Err(outside(&t.name)),
+        }
+    }
+    for l in &m.lod {
+        check_path(&l.path)?;
+        match LodName::parse(&l.name) {
+            Some(n) if Square::of_lod(&n) == sq && n.path() == l.path => {}
+            _ => return Err(outside(&l.name)),
+        }
+    }
+    for n in &m.names {
+        check_path(&n.path)?;
+        if n.square != m.square {
+            return Err(outside(&format!("the names of {}", n.square)));
+        }
+    }
+    Ok(m)
 }
 
 /// The manifests a set of files needs, for a region download or an

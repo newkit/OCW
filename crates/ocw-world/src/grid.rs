@@ -29,6 +29,7 @@
 
 pub mod assemble;
 pub mod cut;
+pub mod earth;
 pub mod feed;
 pub mod files;
 pub mod format;
