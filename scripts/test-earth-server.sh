@@ -74,7 +74,7 @@ ok=0
 for _ in $(seq 600); do
   if curl -fsS "$join" 2>/dev/null | python3 -I -c 'import json,sys
 j=json.load(sys.stdin); rs=j.get("rooms",[])
-sys.exit(0 if j.get("earth_version") and rs and all(r.get("state")=="open" for r in rs) else 1)'; then ok=1; break; fi
+sys.exit(0 if j.get("earth_version") and rs and all(r.get("state")=="open" for r in rs) else 1)' 2>/dev/null; then ok=1; break; fi
   kill -0 "${pids[-1]}" 2>/dev/null || break
   sleep 0.5
 done
