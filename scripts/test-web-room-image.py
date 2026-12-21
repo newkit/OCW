@@ -6,11 +6,16 @@ I get no image").
     scripts/test-web-room-image.py --url https://ocw-test.newk.it/ride/
         [--rooms main,liechtenstein,andorra,bf-north-new]
         [--engines webkit,chromium-webgl2,chromium-webgpu]
-        [--shots 10,20,40] [--out test-output/web-room-image]
+        [--after 2,10,20] [--cover-wait 90] [--shots 10,20,40]
+        [--out test-output/web-room-image]
 
 Opens each room's join link (`?together=1&room=ID`; `main` is the plain
-`?together=1`) in each engine and, at every `--shots` second after the
-navigation, judges the picture:
+`?together=1`) in each engine, waits until the start cover is off (the
+world loaded, the shaders warm, the frames settled; at most `--cover-wait`
+seconds, a cover still on then is a failure – a heavy world such as
+Tenerife on software WebGL 2 takes 40 s and more) and at `--after` seconds
+after that (`--shots`: fixed seconds after the navigation instead) judges
+the picture:
 
   - the page's screenshot (what the rider sees, HTML on top included) and
     the canvas read back inside an animation frame (drawImage into a 2D
@@ -30,7 +35,9 @@ navigation, judges the picture:
 size (430 x 932 at 3), Safari's `navigator.gpu` present, the start page's
 phone link (`gpu=webgl2&quality=low&memory=saver`); `chromium-webgl2` and
 `chromium-webgpu` the pinned Chromium (scripts/web_browser.py) by
-Playwright. All muted (spec 11.4: MUTE_JS, --mute-audio, a fake capture
+Playwright. A room in a browser without WebTransport (Playwright's WebKit
+on Linux) is skipped, not failed – `solo:VERSION:ZONE:X/Z` rides a grid
+world alone there. All muted (spec 11.4: MUTE_JS, --mute-audio, a fake capture
 device). Writes OUT/<time>/<engine>-<room>-<t>s.png (page) and
 -canvas.png (read back), run.log and summary.json; exits 0 when every
 picture shows the world and no loop stalled.
@@ -134,16 +141,31 @@ STATE_JS = """
   const q = (f) => { try { const v = f(); return typeof v === 'string' && v.length < 4000 ? (()=>{try{return JSON.parse(v)}catch(e){return v}})() : (typeof v === 'string' ? v.slice(0, 400) : v); } catch (e) { return 'error: ' + e; } };
   const o = window.ocw || {};
   const st = document.getElementById('ocw-status');
+  // The start cover's state without its long lists (compiles, samples).
+  const cover = () => { try { const c = JSON.parse(o.startCover()); const out = {};
+    for (const [k, v] of Object.entries(c)) if (v === null || typeof v !== 'object') out[k] = v;
+    return out; } catch (e) { return 'error: ' + e; } };
   return {loop: Object.assign({}, window.__loop || {}),
           now: performance.now(),
           ocw: !!window.ocw,
-          start_cover: o.startCover ? q(() => o.startCover()) : null,
+          start_cover: o.startCover ? cover() : null,
           net: o.netStats ? q(() => o.netStats()) : null,
           wasm_mb: o.wasmMemory ? q(() => o.wasmMemory()) : null,
           gpu: window.ocwGpu || null,
           status: st && !st.hidden ? (st.textContent || '').slice(0, 300) : ''};
 }
 """
+
+
+COVER_JS = """
+() => { try { const o = window.ocw;
+  if (!o || !o.startCover) return {covered: null};
+  return {covered: JSON.parse(o.startCover()).covered}; } catch (e) { return {covered: null, error: String(e)}; } }
+"""
+
+# The console's words when the browser has no WebTransport (Playwright's
+# WebKit on Linux): a room cannot be joined there – skipped, not failed.
+NO_WEBTRANSPORT = ("Can't find variable: WebTransport", "WebTransport is not defined", "no WebTransport")
 
 
 def gray_stats(data):
@@ -248,8 +270,31 @@ async def one(pw, a, engine, room, outdir, log):
                                       say("failed", f"{r.failure} {r.url}")))
     try:
         await bounded(pg.goto(url, wait_until="commit"), 30)
+        times = a.shots
+        if times is None:
+            # Adaptive: the pictures are judged once the start cover is off
+            # (the world loaded, the shaders warm, the frames settled) – a
+            # heavy world on software WebGL 2 takes 40 s and more – at
+            # --after seconds after that; a cover still on after
+            # --cover-wait is a failure of its own.
+            off = None
+            while time.time() - t0 < a.cover_wait:
+                if not room.startswith("solo:") and any(w in line for line in rec["console"] for w in NO_WEBTRANSPORT):
+                    rec["skipped"] = "no WebTransport in this browser: a room cannot be joined here"
+                    break
+                c = await bounded(pg.evaluate(COVER_JS), 5)
+                if isinstance(c, dict) and c.get("covered") is False:
+                    off = round(time.time() - t0, 1)
+                    break
+                await asyncio.sleep(1.0)
+            rec["cover_off_s"] = off
+            if "skipped" in rec:
+                times = []
+            else:
+                base_t = off if off is not None else round(time.time() - t0, 1)
+                times = [round(base_t + d, 1) for d in a.after]
         last_raf = -1
-        for t in a.shots:
+        for t in times:
             wait = t0 + t - time.time()
             if wait > 0:
                 await asyncio.sleep(wait)
@@ -302,7 +347,12 @@ async def one(pw, a, engine, room, outdir, log):
                                       for at, g in last.get("long_gaps", [])))
     rec["stalled"] = stalled
     rec["blank_at_end"] = bool(last.get("page_blank")) or last.get("page_blank") is None
-    rec["ok"] = not rec["crashed"] and not stalled and not rec["blank_at_end"] and not rec["bad_responses"]
+    cover_on = a.shots is None and rec.get("cover_off_s") is None
+    rec["cover_still_on"] = cover_on
+    rec["ok"] = not rec["crashed"] and not stalled and not rec["blank_at_end"] and not rec["bad_responses"] \
+        and not cover_on
+    if "skipped" in rec:
+        rec["ok"] = None
     return rec
 
 
@@ -321,14 +371,19 @@ async def run(a):
                     r = {"engine": engine, "room": room, "ok": False, "error": repr(e)[:400]}
                 results.append(r)
                 last = (r.get("shots") or [{}])[-1]
+                if r.get("skipped"):
+                    print(f"skip {engine:16} {room:14} {r['skipped']}", flush=True)
+                    continue
                 print(f"{'ok  ' if r.get('ok') else 'FAIL'} {engine:16} {room:14} "
+                      f"cover off {r.get('cover_off_s')} s "
                       f"page blank {[s.get('page_blank') for s in r.get('shots', [])]} "
                       f"canvas blank {[s.get('canvas_blank') for s in r.get('shots', [])]} "
                       f"stalled {r.get('stalled')} crashed {r.get('crashed')} gap {last.get('max_gap_s')} s "
                       f"bad {r.get('bad_responses', [])[:3]} {r.get('error', '')}", flush=True)
     with open(os.path.join(outdir, "run.log"), "w") as f:
         f.write("\n".join(log) + "\n")
-    summary = {"url": a.url, "ok": all(r.get("ok") for r in results), "results": results}
+    summary = {"url": a.url, "results": results,
+               "ok": any(r.get("ok") for r in results) and all(r.get("ok") is not False for r in results)}
     with open(os.path.join(outdir, "summary.json"), "w") as f:
         json.dump(summary, f, indent=1)
     print(f"out: {outdir}")
@@ -340,14 +395,19 @@ def main():
     p.add_argument("--url", required=True, help="the site's ride page, e.g. https://ocw-test.newk.it/ride/")
     p.add_argument("--rooms", default="main,liechtenstein,andorra,bf-north-new")
     p.add_argument("--engines", default="webkit,chromium-webgl2,chromium-webgpu")
-    p.add_argument("--shots", default="10,20,40", help="seconds after the navigation")
+    p.add_argument("--shots", default=None,
+                   help="fixed seconds after the navigation (default: adaptive, --after the start cover went)")
+    p.add_argument("--after", default="2,10,20", help="seconds after the start cover went (adaptive)")
+    p.add_argument("--cover-wait", type=float, default=90.0,
+                   help="the longest wait for the start cover to go (s); still on: a failure")
     p.add_argument("--query", default="", help="more page options")
     p.add_argument("--out", default="test-output/web-room-image")
     p.add_argument("--chromium", default=None)
     a = p.parse_args()
     a.rooms = [r for r in a.rooms.split(",") if r]
     a.engines = [e for e in a.engines.split(",") if e]
-    a.shots = sorted(float(s) if "." in s else int(s) for s in a.shots.split(","))
+    a.shots = sorted(float(s) for s in a.shots.split(",")) if a.shots else None
+    a.after = sorted(float(s) for s in a.after.split(","))
     try:
         import playwright  # noqa: F401
     except ImportError:
