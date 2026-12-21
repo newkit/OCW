@@ -82,7 +82,7 @@ pub fn stress_copies(base: [f32; 2], bits: (i64, i64), density: u32) -> Vec<[f32
     let half = (ocw_world::trees::TREE_CELL_M / 2.0) as f32;
     (1..density.max(1))
         .map(|k| {
-            let s = 100 + 2 * k as i64;
+            let s = 100 + 2 * u64::from(k);
             [
                 base[0] + (hash(bits.0, bits.1, s) * 2.0 - 1.0) * half,
                 base[1] + (hash(bits.0, bits.1, s + 1) * 2.0 - 1.0) * half,
@@ -895,8 +895,8 @@ pub fn tile_plants_with(
                 continue;
             }
             let kb = (
-                bits.0 ^ (k as i64 + 1) * 7919,
-                bits.1 ^ (k as i64 + 1) * 104_729,
+                bits.0 ^ ((k as i64 + 1) * 7919),
+                bits.1 ^ ((k as i64 + 1) * 104_729),
             );
             put(&mut chunks, &mut crowns, sp, at, scale, kb, false, false);
         }
