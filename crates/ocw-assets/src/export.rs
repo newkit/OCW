@@ -50,6 +50,8 @@ pub fn helmet_file(h: Helmet) -> &'static str {
         Helmet::Light => "wear/helmet-road-lightweight.glb",
         Helmet::AeroRoad => "wear/helmet-aero-road.glb",
         Helmet::TimeTrial => "wear/helmet-tt-teardrop.glb",
+        Helmet::RedFedora => "wear/hat-fedora.glb",
+        Helmet::ChristmasHat => "wear/hat-christmas.glb",
     }
 }
 
@@ -238,6 +240,14 @@ pub fn models() -> Vec<(Entry, Model)> {
             &format!("ocw_assets::helmet::build(Helmet::{h:?})"),
         );
         e.anchor = Some(HEAD_ANCHOR.into());
+        // The Christmas hat carries the "newk it" logo (as the bike's
+        // livery: the user's own design, used with permission).
+        if h == Helmet::ChristmasHat {
+            e.source = format!(
+                "{SOURCE}; the \"{}\" logo on its band (artwork/logos/newkit-logo-outline.svg) is the user's own design, used with permission",
+                crate::livery::NAME
+            );
+        }
         stamp(
             &mut m,
             &e,
@@ -401,7 +411,12 @@ mod tests {
         // One bike per profile and the "newk it" bike.
         assert_eq!(
             a.len(),
-            ProfileId::ALL.len() + 1 + 2 + crate::rider_split::part_files().len() + 4 + more
+            ProfileId::ALL.len()
+                + 1
+                + 2
+                + crate::rider_split::part_files().len()
+                + Helmet::ALL.len()
+                + more
         );
         for ((ea, ba), (eb, bb)) in a.iter().zip(&b) {
             assert_eq!(ea, eb);
@@ -413,7 +428,11 @@ mod tests {
         let checked = crate::manifest::validate(&text, &files).unwrap_or_else(|e| panic!("{e:#?}"));
         assert_eq!(
             checked.len(),
-            ProfileId::ALL.len() + 7 + crate::rider_split::part_files().len() + more
+            ProfileId::ALL.len()
+                + 3
+                + Helmet::ALL.len()
+                + crate::rider_split::part_files().len()
+                + more
         );
     }
 
@@ -454,7 +473,7 @@ mod tests {
             let lod = m.node(bike_nodes::LOD1).unwrap();
             assert_eq!(m.triangles() - m.triangles_below(Some(lod)), tris, "{h:?}");
             assert!(m.triangles_below(Some(lod)) > 0, "{h:?}");
-            assert!(tris <= crate::helmet::MAX_TRIANGLES, "{h:?}");
+            assert!(tris <= h.max_triangles(), "{h:?}");
         }
     }
 }
