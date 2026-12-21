@@ -2187,10 +2187,18 @@ mod tests {
         assert_eq!(resolve_build_info(None, None), "");
         let a = Args::try_parse_from(["ocw-server", "--build-info", "bundle-7"]).unwrap();
         assert_eq!(a.build_info.as_deref(), Some("bundle-7"));
-        assert!(Args::try_parse_from(["ocw-server"]).unwrap().build_info.is_none());
+        assert!(
+            Args::try_parse_from(["ocw-server"])
+                .unwrap()
+                .build_info
+                .is_none()
+        );
         // The commit comes from the same build source as the apps.
         let c = env!("OCW_COMMIT");
-        assert!(c.is_empty() || c.chars().next().unwrap().is_ascii_alphanumeric(), "{c}");
+        assert!(
+            c.is_empty() || c.chars().next().unwrap().is_ascii_alphanumeric(),
+            "{c}"
+        );
         assert_eq!(Page::default().commit, "");
     }
 

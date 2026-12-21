@@ -658,9 +658,7 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
         xr: None,
         xr_level: None,
     })
-    .add_systems(Startup, || {
-        info!("{TITLE} {} starting", build_id())
-    })
+    .add_systems(Startup, || info!("{TITLE} {} starting", build_id()))
     .insert_resource(start)
     .add_plugins(WorkshopAppPlugin {
         open: options.open,
