@@ -50,10 +50,6 @@ pub struct Walls {
 }
 
 impl Walls {
-    pub fn is_empty(&self) -> bool {
-        self.structures.is_empty() && self.dress.findings.is_empty()
-    }
-
     /// Whether the package fails: a bridge structure on a road always;
     /// a road dress wall only with `strict` (pending, [`DRESS_PENDING`]).
     pub fn fails(&self, strict: bool) -> bool {

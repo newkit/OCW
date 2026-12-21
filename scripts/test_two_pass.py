@@ -106,7 +106,7 @@ class PlanTest(unittest.TestCase):
 class ConfigTest(unittest.TestCase):
     REQUIRED = ["NAME", "TITLE", "BOX", "DATA_HOST", "DATA_REL", "DATA_FILES", "CAP_ROADS", "CAP_PIECE",
                 "NEED_PIECE", "POST_STEPS"]
-    KNOWN_POST = {"calibrate", "tunnels", "vegetation", "plants-check", "buildings-check", "check", "verify"}
+    KNOWN_POST = {"calibrate", "tunnels", "vegetation", "plants-check", "walls-check", "buildings-check", "check", "verify"}
 
     def sourced(self, name):
         """The config sourced by bash as step.sh does, with DATA set."""
