@@ -2608,6 +2608,15 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/hat-christmas.glb"
+kind = "wearable"
+anchor = "head"
+generator = "ocw_assets::helmet::build(Helmet::ChristmasHat)"
+license = "MIT OR Apache-2.0"
+source = """own work, exported from the OCW generators (spec §14 Phase 15, M1); the "newk it" logo on its band (artwork/logos/newkit-logo-outline.svg) is the user's own design, used with permission"""
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/hat-fedora.glb"
 kind = "wearable"
 anchor = "head"

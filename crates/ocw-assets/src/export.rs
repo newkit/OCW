@@ -51,6 +51,7 @@ pub fn helmet_file(h: Helmet) -> &'static str {
         Helmet::AeroRoad => "wear/helmet-aero-road.glb",
         Helmet::TimeTrial => "wear/helmet-tt-teardrop.glb",
         Helmet::RedFedora => "wear/hat-fedora.glb",
+        Helmet::ChristmasHat => "wear/hat-christmas.glb",
     }
 }
 
@@ -239,6 +240,14 @@ pub fn models() -> Vec<(Entry, Model)> {
             &format!("ocw_assets::helmet::build(Helmet::{h:?})"),
         );
         e.anchor = Some(HEAD_ANCHOR.into());
+        // The Christmas hat carries the "newk it" logo (as the bike's
+        // livery: the user's own design, used with permission).
+        if h == Helmet::ChristmasHat {
+            e.source = format!(
+                "{SOURCE}; the \"{}\" logo on its band (artwork/logos/newkit-logo-outline.svg) is the user's own design, used with permission",
+                crate::livery::NAME
+            );
+        }
         stamp(
             &mut m,
             &e,
@@ -464,7 +473,7 @@ mod tests {
             let lod = m.node(bike_nodes::LOD1).unwrap();
             assert_eq!(m.triangles() - m.triangles_below(Some(lod)), tris, "{h:?}");
             assert!(m.triangles_below(Some(lod)) > 0, "{h:?}");
-            assert!(tris <= crate::helmet::MAX_TRIANGLES, "{h:?}");
+            assert!(tris <= h.max_triangles(), "{h:?}");
         }
     }
 }

@@ -2087,8 +2087,20 @@ mod tests {
             .position(|r| r.part.as_deref() == Some(id))
             .expect("the fedora's row");
         assert_eq!(shown[k].kind, Kind::Shop);
-        let first_shop = shown.iter().position(|r| r.kind == Kind::Shop).unwrap();
-        assert_eq!(k, first_shop, "free first");
+        // Free first: every shop row above it is a free item too (the
+        // Christmas hat, v-next).
+        let free = |r: &Row| {
+            r.part
+                .as_deref()
+                .and_then(|p| cat().get(p))
+                .is_some_and(|p| p.free)
+        };
+        let first_paid = shown
+            .iter()
+            .position(|r| r.kind == Kind::Shop && !free(r))
+            .unwrap_or(shown.len());
+        assert!(k < first_paid, "free first");
+        assert!(shown[..k].iter().filter(|r| r.kind == Kind::Shop).all(free));
         let (left, right, locked) = row_text(cat(), &shown[k], 0);
         assert!(left.starts_with("Red fedora"), "{left}");
         assert_eq!(right, "free");

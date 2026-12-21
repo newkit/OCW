@@ -872,6 +872,32 @@ fn the_red_fedora_is_picked_free_and_worn() {
     );
 }
 
+/// The Christmas hat (spec 4C *Free kit items*): taken with the console
+/// line the picker's Wear sends, free, worn; the server rides with it and
+/// the other riders' view draws it.
+#[test]
+fn the_christmas_hat_is_taken_free_and_worn() {
+    let mut app = app();
+    run(&mut app, "workshop.buy helmet.christmas-hat.entry");
+    assert_eq!(balance(&app), START, "free");
+    {
+        let st = app.world().resource::<WorkshopState>();
+        let g = st.wallet.get("Rider").unwrap();
+        assert_eq!(
+            g.kit_on(cat(), Slot::Helmet).unwrap().id,
+            "helmet.christmas-hat.entry"
+        );
+    }
+    frames(&mut app, 10);
+    let c = &app.world().resource::<ClientState>().0;
+    let me = c.rider_id().unwrap();
+    let parts = c.rider_parts(me);
+    assert_eq!(
+        ocw_render::riders::kit_variants(&parts),
+        vec!["helmet-christmas-hat".to_string()]
+    );
+}
+
 /// Shift+Tab: the previous tab of the dressing room.
 fn shift_tab(app: &mut App) {
     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();

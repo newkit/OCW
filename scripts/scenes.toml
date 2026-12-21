@@ -3324,6 +3324,22 @@ at = ["1=character --body a --hair short --hair-colour #2B1E16 --skin 9 --beard 
 shot = 12
 
 [[scene]]
+name = "christmas-hat-helmet-picker"
+description = "Dressing room: the helmet picker with the Christmas hat taken (free, spec 4C *Free kit items*) – the hat equipped and focused, worn by a made-up rider (Lia Frost: blonde bun, red and white kit) in the mirror"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Lia Frost\"\n[[rider]]\nname = \"Lia Frost\"\nweight_kg = 58.0\nheight_cm = 165.0\nbike = \"road-aero\"\njersey_color = \"#C62828\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
+at = ["1=character --body b --hair bun --hair-colour #D8B46A --skin 2", "1.2=kit.design --pattern band --jersey #C62828 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.christmas-hat.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
+shot = 12
+
+[[scene]]
+name = "christmas-hat-mirror-front"
+description = "Dressing room, front view: a made-up rider (Theo Snow: curly dark hair, moustache, green kit) in the Christmas hat – the red cone flopping to one side, the white fur band with the \"newk it\" logo on the front, the white pompom"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Theo Snow\"\n[[rider]]\nname = \"Theo Snow\"\nweight_kg = 76.0\nheight_cm = 180.0\nbike = \"road-aero\"\njersey_color = \"#1B5E20\"\nhelmet_color = \"#F2F2EE\"\nkit = \"stripes\"\n"
+at = ["1=character --body a --hair 11 --hair-colour #1E1410 --skin 6 --moustache 1", "1.2=kit.design --pattern stripes --jersey #1B5E20 --second #F2F2EE --shorts #1E1E22", "1.5=workshop.buy helmet.christmas-hat.entry", "2.2=workshop open", "2.8=workshop.dress face glasses", "7.5=workshop back"]
+shot = 12
+
+[[scene]]
 name = "workshop-try-on"
 description = "Character corner: Try on the bike – the rider (1.92 m, raised saddle) on the road bike on the repair stand, pedalling slowly in the riding animation, in a skinsuit and the aero road helmet"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]

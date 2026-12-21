@@ -19,6 +19,11 @@
 //!   bow, a short brim turned up a little at the back and down a little at
 //!   the front, a dark sweatband inside. No straps, no retention band.
 //!
+//! - The Christmas hat (spec 4C *Free kit items*) is a felt cone over a
+//!   white fur band ([`christmas_grid`]), flopping over to the right with
+//!   a white pompom at its tip; the "newk it" logo on the front of the
+//!   band (`crate::livery::logo_layers`). No straps.
+//!
 //! The shell is the `helmet` slot (the rider's helmet colour, its finish
 //! and the jersey designer's pattern, symmetric about x = 0 so the
 //! pattern's centre stripe runs along the middle lane); vents, rim, band
@@ -44,6 +49,8 @@ pub const LENS: &str = "lens";
 /// The red fedora's felt (a fixed colour: the hat is red whatever the
 /// helmet colour).
 pub const FELT: &str = "felt";
+/// The Christmas hat's white fur band and pompom.
+pub const FUR: &str = "fur";
 
 /// How deep the vents are cut into the shell (m).
 pub const VENT_DEPTH: f32 = 0.009;
@@ -67,21 +74,40 @@ pub enum Helmet {
     /// The red fedora: a felt hat in the helmet slot (spec 4C *Free kit
     /// items*).
     RedFedora,
+    /// The Christmas hat with the "newk it" logo (spec 4C *Free kit
+    /// items*).
+    ChristmasHat,
 }
 
 impl Helmet {
-    pub const ALL: [Helmet; 5] = [
+    pub const ALL: [Helmet; 6] = [
         Helmet::Road,
         Helmet::Light,
         Helmet::AeroRoad,
         Helmet::TimeTrial,
         Helmet::RedFedora,
+        Helmet::ChristmasHat,
     ];
 
     /// Whether it has straps under the chin and a retention band (the
-    /// helmets; not the hat).
+    /// helmets; not the hats).
     pub fn has_straps(self) -> bool {
-        self != Helmet::RedFedora
+        !self.is_hat()
+    }
+
+    /// The hats worn in the helmet slot (spec 4C *Free kit items*).
+    pub fn is_hat(self) -> bool {
+        matches!(self, Helmet::RedFedora | Helmet::ChristmasHat)
+    }
+
+    /// Its triangle budget up close: the Christmas hat carries the logo
+    /// as geometry on top of the helmets' budget.
+    pub fn max_triangles(self) -> usize {
+        if self == Helmet::ChristmasHat {
+            MAX_TRIANGLES + christmas::LOGO_TRIANGLES
+        } else {
+            MAX_TRIANGLES
+        }
     }
 
     /// The model node showing it.
@@ -92,6 +118,7 @@ impl Helmet {
             Helmet::AeroRoad => opt::HELMET_AERO_ROAD,
             Helmet::TimeTrial => HELMET_AERO,
             Helmet::RedFedora => opt::HELMET_RED_FEDORA,
+            Helmet::ChristmasHat => opt::HELMET_CHRISTMAS_HAT,
         }
     }
 }
@@ -903,9 +930,199 @@ fn fedora_bow(skull: Vec3) -> (Vec3, Vec3, Quat) {
     (skull + at, Vec3::new(0.0022, 0.0085, 0.011), rot)
 }
 
+/// The Christmas hat's measures (m, relative to the skull's centre; spec
+/// 4C *Free kit items*).
+pub mod christmas {
+    /// The fur band's ellipse (half width, half depth, centre z), its
+    /// lower edge at the sides and how much higher at the front.
+    pub const BAND_HALF: (f32, f32) = (0.095, 0.116);
+    pub const BAND_Z: f32 = 0.006;
+    pub const BAND_Y: f32 = 0.027;
+    pub const BAND_TILT: f32 = 0.007;
+    /// The fur roll: its height and how far it stands out.
+    pub const FUR_H: f32 = 0.04;
+    pub const FUR_OUT: f32 = 0.014;
+    /// The cone's centre line from the band's top (a cubic Bézier, the
+    /// points relative to the band's centre): up over the head, then
+    /// flopping over to the rider's right (+x) and down.
+    pub const PATH: [[f32; 3]; 4] = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.13, 0.01],
+        [0.07, 0.17, 0.03],
+        [0.15, 0.07, 0.05],
+    ];
+    /// The cone's radius at its tip (m).
+    pub const TIP: f32 = 0.006;
+    /// The pompom's radius.
+    pub const POMPOM: f32 = 0.024;
+    /// The logo's width on the band's front and its tolerance.
+    pub const LOGO_WIDTH: f32 = 0.085;
+    pub const LOGO_TOL: f32 = 0.00035;
+    /// The logo's triangles at most (on top of the hat's budget).
+    pub const LOGO_TRIANGLES: usize = 1600;
+    /// Points round the hat and rings along the cone: up close, far.
+    pub const SIDES: usize = 20;
+    pub const SIDES_FAR: usize = 8;
+    pub const RINGS: usize = 10;
+}
+
+/// The fur band's lower edge at angle `t` (0: the front).
+fn christmas_band_y(t: f32) -> f32 {
+    christmas::BAND_Y + christmas::BAND_TILT * t.cos()
+}
+
+/// The point of the band's ellipse at angle `t`, moved `d` out along its
+/// normal, at height `y`; and that normal.
+fn christmas_at(t: f32, d: f32, y: f32) -> (Vec3, Vec3) {
+    let (a, b) = christmas::BAND_HALF;
+    let (st, ct) = t.sin_cos();
+    let n = Vec2::new(st / a, -ct / b).normalize();
+    (
+        Vec3::new(a * st + n.x * d, y, christmas::BAND_Z - b * ct + n.y * d),
+        Vec3::new(n.x, 0.0, n.y),
+    )
+}
+
+/// The cone's centre line at `s` (0 – 1), relative to the skull.
+fn christmas_path(s: f32) -> Vec3 {
+    let p = christmas::PATH.map(Vec3::from);
+    let v = 1.0 - s;
+    let base = Vec3::new(0.0, christmas::BAND_Y + christmas::FUR_H, christmas::BAND_Z);
+    base + p[0] * (v * v * v)
+        + p[1] * (3.0 * v * v * s)
+        + p[2] * (3.0 * v * s * s)
+        + p[3] * (s * s * s)
+}
+
+/// The rows of the Christmas hat (relative to the skull's centre) and how
+/// many of the first cells are fur: up close the lining inside the band,
+/// the fur roll round and up its face, back in over its top, then the
+/// cone's rings to the tip; far away the roll's face and the cone.
+fn christmas_rows(detail: Detail) -> (Vec<Vec<Vec3>>, usize) {
+    use christmas::*;
+    let hi = detail == Detail::High;
+    let n = if hi { SIDES } else { SIDES_FAR };
+    let ts: Vec<f32> = (0..n).map(|k| TAU * k as f32 / n as f32).collect();
+    let row = |f: &dyn Fn(f32) -> Vec3| ts.iter().map(|&t| f(t)).collect::<Vec<Vec3>>();
+    let band = |d: f32, dy: f32| row(&|t| christmas_at(t, d, christmas_band_y(t) + dy).0);
+    let mut rows = Vec::new();
+    if hi {
+        rows.push(band(-0.003, 0.012));
+        rows.push(band(-0.003, 0.0));
+        rows.push(band(0.006, -0.003));
+        rows.push(band(FUR_OUT, 0.006));
+        rows.push(band(FUR_OUT, FUR_H - 0.006));
+        rows.push(band(0.006, FUR_H + 0.003));
+    }
+    let fur = if hi {
+        let fur = rows.len();
+        rows.push(band(0.0, FUR_H));
+        fur
+    } else {
+        // Far away: the roll's face, then the cone.
+        rows.push(band(FUR_OUT, 0.0));
+        rows.push(band(FUR_OUT, FUR_H));
+        1
+    };
+    // The cone: rings round its centre line, their frame carried along it
+    // (no twist), shrinking to the tip; the band's tilt fades out.
+    let (a0, b0) = BAND_HALF;
+    let count = if hi { RINGS } else { 2 };
+    let mut u = Vec3::X;
+    for i in 1..=count {
+        let s = i as f32 / count as f32;
+        let tan =
+            (christmas_path((s + 0.01).min(1.0)) - christmas_path((s - 0.01).max(0.0))).normalize();
+        u = (u - tan * tan.dot(u)).normalize();
+        let v = u.cross(tan);
+        let k = (1.0 - s).powf(1.1);
+        let (a, b) = (a0 * k + TIP * s, b0 * k + TIP * s);
+        let c = christmas_path(s);
+        rows.push(row(&|t| {
+            let (st, ct) = t.sin_cos();
+            c + u * (a * st) - v * (b * ct) + Vec3::Y * (BAND_TILT * ct * (1.0 - s).powi(2))
+        }));
+    }
+    (rows, fur)
+}
+
+/// The Christmas hat's surface (`skull`: the skull's centre) and how
+/// many of its first rows' cells are fur.
+pub fn christmas_grid(skull: Vec3, detail: Detail) -> (Grid, usize) {
+    let (rows, fur) = christmas_rows(detail);
+    let pts = rows
+        .into_iter()
+        .map(|r| r.into_iter().map(|p| skull + p).collect())
+        .collect();
+    (Grid { pts, wrap: true }, fur)
+}
+
+/// The pompom at the cone's tip: centre and radius.
+pub fn christmas_pompom(skull: Vec3) -> (Vec3, f32) {
+    let tip = christmas_path(1.0);
+    let dir = (christmas_path(1.0) - christmas_path(0.95)).normalize();
+    (
+        skull + tip + dir * 0.6 * christmas::POMPOM,
+        christmas::POMPOM,
+    )
+}
+
+/// The decal point on the fur band's face: `u` m along the band from the
+/// front's middle (to the rider's left, the reader's right seen from the
+/// front), `v` m up from the face's middle; and the face's normal. The
+/// arc length round the band is measured, so the logo is not stretched.
+fn christmas_band_point(u: f32, v: f32) -> (Vec3, Vec3) {
+    use christmas::*;
+    // θ for the arc length |u| from the front (the face is symmetric).
+    let mut t = 0.0f32;
+    let mut walked = 0.0f32;
+    let step = 0.002f32;
+    let at = |t: f32| christmas_at(t, FUR_OUT, 0.0).0;
+    while walked < u.abs() {
+        let d = at(t + step).distance(at(t));
+        if walked + d >= u.abs() {
+            t += step * (u.abs() - walked) / d;
+            break;
+        }
+        walked += d;
+        t += step;
+    }
+    // The reader's right seen from the front is the rider's left (−x).
+    let t = -t * u.signum();
+    let (p, n) = christmas_at(t, FUR_OUT, christmas_band_y(t) + 0.5 * FUR_H + v);
+    (p, n)
+}
+
+/// The "newk it" logo on the band's front (near detail only): the dark
+/// gap and the magenta letters of the artwork (its white outline is the
+/// white fur), a fraction of a millimetre over the fur's face.
+fn christmas_logo(p: &mut Parts, skull: Vec3) {
+    let layers = crate::livery::logo_layers(christmas::LOGO_WIDTH, christmas::LOGO_TOL, false);
+    for (k, (fill, flat)) in layers.iter().enumerate() {
+        let slot = crate::livery::logo_slot(*fill);
+        crate::livery::emit_mapped(p.slot(slot), flat, 0.0006 + 0.0005 * k as f32, |q| {
+            let (at, n) = christmas_band_point(q.x, q.y);
+            (skull + at, n)
+        });
+    }
+}
+
 /// The surface of helmet `h` and its cells (the far LOD: the shell only).
 pub fn surface(h: Helmet, skull: Vec3, detail: Detail) -> (Grid, CellFn) {
     let hi = detail == Detail::High;
+    if h == Helmet::ChristmasHat {
+        let (grid, fur) = christmas_grid(skull, detail);
+        return (
+            grid,
+            Box::new(move |r, _, _| {
+                if r < fur {
+                    Cell::Paint(FUR)
+                } else {
+                    Cell::Paint(FELT)
+                }
+            }),
+        );
+    }
     if h == Helmet::RedFedora {
         let (grid, dark) = fedora_grid(skull, detail);
         return (
@@ -1057,6 +1274,17 @@ pub const BUCKLE_OUT: f32 = 0.0026 + 0.0022;
 pub fn build(p: &mut Parts, h: Helmet, skull: Vec3, detail: Detail) {
     let hi = detail == Detail::High;
     let (grid, cell) = surface(h, skull, detail);
+    if h == Helmet::ChristmasHat {
+        grid.emit(p, skull, 0.0, cell);
+        let (centre, r) = christmas_pompom(skull);
+        let (bands, sides) = if hi { (6, 10) } else { (3, 3) };
+        p.slot(FUR)
+            .ellipsoid(centre, Vec3::splat(r), Quat::IDENTITY, bands, sides);
+        if hi {
+            christmas_logo(p, skull);
+        }
+        return;
+    }
     if h == Helmet::RedFedora {
         grid.emit(p, skull, 0.0, cell);
         if hi {
@@ -1135,7 +1363,7 @@ mod tests {
             let near = hi.triangles_below(hi.node(h.node()));
             let far = lo.triangles_below(lo.node(h.node()));
             eprintln!("{h:?}: {near} triangles, far {far}");
-            assert!((200..=MAX_TRIANGLES).contains(&near), "{h:?}: {near}");
+            assert!((200..=h.max_triangles()).contains(&near), "{h:?}: {near}");
             assert!((8..=MAX_TRIANGLES_FAR).contains(&far), "{h:?}: {far}");
         }
         let base_far = lo.triangles_below(lo.node(HELMET_ROAD));
@@ -1154,7 +1382,11 @@ mod tests {
     fn shells_are_symmetric_and_carry_the_pattern() {
         let m = rider::build(Detail::High);
         let skull = rider::skull_centre();
-        for h in Helmet::ALL {
+        // (The Christmas hat flops to one side: its own test.)
+        for h in Helmet::ALL
+            .into_iter()
+            .filter(|h| *h != Helmet::ChristmasHat)
+        {
             // The fedora's felt is its shell (a fixed red, no pattern).
             let slot = if h == Helmet::RedFedora { FELT } else { SHELL };
             let shell = node_tris(&m, h.node(), Some(slot));
@@ -1209,7 +1441,7 @@ mod tests {
                     continue;
                 }
                 // No cap under the fedora either.
-                if h == Helmet::RedFedora && item == CAP {
+                if h.is_hat() && item == CAP {
                     continue;
                 }
                 let skull = rider::skull_centre();
@@ -1457,6 +1689,7 @@ mod tests {
             vec!["helmet-aero-road", "cap-cotton"],
             vec!["helmet-tt", "shoes-race"],
             vec!["helmet-red-fedora", "cap-cotton"],
+            vec!["helmet-christmas-hat", "cap-cotton"],
         ] {
             let shown = rider::visible(&c, &kit);
             let worn: Vec<Helmet> = Helmet::ALL
@@ -1519,6 +1752,8 @@ mod tests {
             (Helmet::TimeTrial, ProfileId::TimeTrial),
             (Helmet::RedFedora, ProfileId::RoadAero),
             (Helmet::RedFedora, ProfileId::TimeTrial),
+            (Helmet::ChristmasHat, ProfileId::RoadAero),
+            (Helmet::ChristmasHat, ProfileId::TimeTrial),
         ] {
             let bike = crate::bikes::rig(profile);
             let mut m = rest.clone();
@@ -1640,5 +1875,87 @@ mod tests {
         assert!(!shown.contains(&CAP) && !shown.contains(&HELMET_ROAD));
         assert!(shown.contains(&opt::GLASSES_SPORT));
         assert!(!Helmet::RedFedora.has_straps());
+    }
+    /// The Christmas hat (spec 4C *Free kit items*): a red cone over a
+    /// white fur band, flopping over to the right with the pompom at its
+    /// tip beside the head; the "newk it" logo on the band's front –
+    /// centred, upright, its letters magenta over the dark gap, as wide
+    /// and high as the artwork's proportions say (not stretched round the
+    /// band); the fur band round the head above the brows and the ears;
+    /// no cap under it, the glasses stay; the far model in its budget.
+    #[test]
+    fn the_christmas_hat_sits_on_the_head_with_the_logo() {
+        let m = rider::build(Detail::High);
+        let skull = rider::skull_centre();
+        let node = Helmet::ChristmasHat.node();
+        let felt = node_tris(&m, node, Some(FELT));
+        let fur = node_tris(&m, node, Some(FUR));
+        assert!(!felt.is_empty() && !fur.is_empty());
+        // The cone over the head, the tip and pompom down on the right.
+        let (pom, r) = christmas_pompom(skull);
+        let pom = pom - skull;
+        assert!(pom.x > 0.1 && pom.y > 0.06 && pom.y < 0.2, "pompom {pom}");
+        let top = felt
+            .iter()
+            .flatten()
+            .map(|p| p.y - skull.y)
+            .fold(f32::MIN, f32::max);
+        assert!(top > rider::SKULL_RADII[1] + 0.06, "cone {top}");
+        assert!(r > 0.015);
+        // The fur band's lining clear of the skull all round.
+        for k in 0..48 {
+            let t = TAU * k as f32 / 48.0;
+            let (q, _) = christmas_at(t, -0.003, christmas_band_y(t) + 0.006);
+            let rr = rider::SKULL_RADII;
+            let e = (q.x / rr[0]).powi(2) + (q.y / rr[1]).powi(2) + (q.z / rr[2]).powi(2);
+            assert!(e > 1.15, "lining at {t}: {e}");
+        }
+        assert!(christmas_band_y(FRAC_PI_2) > 0.02, "above the ears");
+        // The logo: magenta letters over the dark gap, on the front.
+        let pink = node_tris(&m, node, Some(crate::livery::PINK));
+        let ink = node_tris(&m, node, Some(crate::livery::INK));
+        assert!(!pink.is_empty() && !ink.is_empty());
+        let logo: Vec<Vec3> = pink
+            .iter()
+            .chain(&ink)
+            .flatten()
+            .map(|p| *p - skull)
+            .collect();
+        let lo = logo.iter().fold(Vec3::MAX, |a, b| a.min(*b));
+        let hi = logo.iter().fold(Vec3::MIN, |a, b| a.max(*b));
+        assert!((lo.x + hi.x).abs() < 0.004, "centred: {lo} {hi}");
+        assert!(hi.z < christmas::BAND_Z - 0.06, "on the front: {hi}");
+        let (y0, y1) = (
+            christmas_band_y(0.0),
+            christmas_band_y(0.0) + christmas::FUR_H,
+        );
+        assert!(lo.y > y0 && hi.y < y1, "on the band: {lo} {hi}");
+        // Its arc length across = the artwork's width (not stretched).
+        let mut arc = 0.0;
+        let mut prev = christmas_band_point(-0.5 * christmas::LOGO_WIDTH, 0.0).0;
+        for k in 1..=100 {
+            let u = -0.5 * christmas::LOGO_WIDTH + christmas::LOGO_WIDTH * k as f32 / 100.0;
+            let q = christmas_band_point(u, 0.0).0;
+            arc += q.distance(prev);
+            prev = q;
+        }
+        assert!((arc - christmas::LOGO_WIDTH).abs() < 0.001, "arc {arc}");
+        // Read from the front: the decal's +u runs to the rider's left.
+        assert!(christmas_band_point(0.02, 0.0).0.x < christmas_band_point(-0.02, 0.0).0.x);
+        let height = hi.y - lo.y;
+        assert!((0.015..0.03).contains(&height), "logo height {height}");
+        let logo_tris = node_tris(&m, node, Some(crate::livery::PINK)).len()
+            + node_tris(&m, node, Some(crate::livery::INK)).len();
+        assert!(logo_tris <= christmas::LOGO_TRIANGLES, "{logo_tris}");
+        // No cap under it, the glasses stay, one helmet.
+        let c = ocw_core::Character {
+            glasses: 2,
+            ..Default::default()
+        };
+        let shown = rider::visible(&c, &["helmet-christmas-hat", "cap-cotton"]);
+        assert!(shown.contains(&opt::HELMET_CHRISTMAS_HAT));
+        assert!(!shown.contains(&CAP) && !shown.contains(&HELMET_ROAD));
+        assert!(shown.contains(&opt::GLASSES_ROUND));
+        assert!(!Helmet::ChristmasHat.has_straps());
     }
 }

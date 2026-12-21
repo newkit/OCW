@@ -68,6 +68,9 @@ pub mod opt {
     /// The red fedora (spec 4C *Free kit items*): a felt hat in the helmet
     /// slot.
     pub const HELMET_RED_FEDORA: &str = "helmet_red_fedora";
+    /// The Christmas hat with the "newk it" logo (spec 4C *Free kit
+    /// items*).
+    pub const HELMET_CHRISTMAS_HAT: &str = "helmet_christmas_hat";
     pub const SLEEVE_UPPER: [&str; 2] = ["sleeve_upper_l", "sleeve_upper_r"];
     pub const SLEEVE_LONG: [&str; 2] = ["sleeve_long_l", "sleeve_long_r"];
     pub const SUIT_PELVIS: &str = "suit_pelvis";
@@ -952,6 +955,11 @@ pub const VARIANTS: &[Variant] = &[
     var("helmet-aero-road", "helmet", &[opt::HELMET_AERO_ROAD]),
     var("helmet-tt", "helmet", &[HELMET_AERO]),
     var("helmet-red-fedora", "helmet", &[opt::HELMET_RED_FEDORA]),
+    var(
+        "helmet-christmas-hat",
+        "helmet",
+        &[opt::HELMET_CHRISTMAS_HAT],
+    ),
     var("cap-cotton", "cap", &[CAP]),
     var(
         "jersey-long-sleeve",
@@ -1245,9 +1253,9 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     // The base body's shoulders (N2, 4S F2; the chest is the torso's
     // own shape, `crate::figure::Chest`).
     out.push(shoulders_node(c.base));
-    // No cap under the red fedora either: its brim would stand out under
-    // the hat's brim (spec 4C *Free kit items*).
-    if out.contains(&opt::HELMET_RED_FEDORA) {
+    // No cap under the hats either: its brim would stand out under the
+    // fedora's brim and the Christmas hat's fur (spec 4C *Free kit items*).
+    if out.contains(&opt::HELMET_RED_FEDORA) || out.contains(&opt::HELMET_CHRISTMAS_HAT) {
         out.retain(|n| *n != CAP);
     }
     if out.contains(&HELMET_AERO) {
@@ -3276,8 +3284,10 @@ mod tests {
                 .flat_map(|f| [f.features].into_iter().chain(f.beards).chain(f.moustaches))
                 .map(|n| triangles(&m, &[m.node(n).unwrap()]))
                 .sum::<usize>();
+        // (v-next: the two free hats, about 1 900 more; one helmet is
+        // worn at a time, so a look's own budget is `rider_split`'s.)
         assert!(
-            m.triangles() - hair < 22_500,
+            m.triangles() - hair < 24_000,
             "all variants: {} ({hair} of them hair)",
             m.triangles()
         );

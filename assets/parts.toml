@@ -1606,6 +1606,19 @@ fits = ["road", "tt", "gravel", "mtb", "folding"]
 model = "helmet-red-fedora"
 free = true
 
+# The Christmas hat with the "newk it" logo on its fur band (spec 4C *Free
+# kit items*): free, a look only like the red fedora.
+[[part]]
+id = "helmet.christmas-hat.entry"
+slot = "helmet"
+tier = "entry"
+name = "Christmas hat"
+hearts = 0
+weight_g = 300
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "helmet-christmas-hat"
+free = true
+
 [[part]]
 id = "cap.cotton.entry"
 slot = "cap"

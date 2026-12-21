@@ -69,7 +69,7 @@ const fn slot(name: &'static str, tint: Tint, color: u32, metallic: f32, roughne
 }
 
 /// All slots.
-pub const ALL: [Slot; 125] = [
+pub const ALL: [Slot; 126] = [
     slot("frame", Tint::Frame, 0x1E1E22, 0.1, 0.32),
     slot("tyre", Tint::Fixed, 0x1A1A1A, 0.0, 0.85),
     slot("tyre_wall", Tint::Fixed, 0x8A6A45, 0.0, 0.8),
@@ -88,6 +88,8 @@ pub const ALL: [Slot; 125] = [
     // The red fedora's felt (spec 4C *Free kit items*): red whatever the
     // helmet colour, matte.
     slot("felt", Tint::Fixed, 0xB0141E, 0.0, 0.93),
+    // The Christmas hat's white fur band and pompom.
+    slot("fur", Tint::Fixed, 0xF3F1EC, 0.0, 0.98),
     slot("shoe", Tint::Shoes, 0xEDEDE8, 0.0, 0.5),
     slot("sock", Tint::Socks, 0xF4F4F0, 0.0, 0.8),
     slot("lens", Tint::Fixed, 0x101418, 0.6, 0.15),

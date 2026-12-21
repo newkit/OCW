@@ -3012,7 +3012,10 @@ fn sync_helmet_hook(
     for p in &node.primitives {
         // (The red fedora's felt crown too, spec 4C *Free kit items*.)
         let shell = &model.materials[p.material].name;
-        if shell == "helmet" || shell == ocw_assets::helmet::FELT {
+        if shell == "helmet"
+            || shell == ocw_assets::helmet::FELT
+            || shell == ocw_assets::helmet::FUR
+        {
             commands.spawn((
                 Mesh3d(meshes.add(plain_mesh(&inner_lining(p)))),
                 MeshMaterial3d(liner.clone()),

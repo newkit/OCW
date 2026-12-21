@@ -682,6 +682,7 @@ mod tests {
             (Some("helmet-aero-road"), Helmet::AeroRoad),
             (Some("helmet-tt"), Helmet::TimeTrial),
             (Some("helmet-red-fedora"), Helmet::RedFedora),
+            (Some("helmet-christmas-hat"), Helmet::ChristmasHat),
         ] {
             let kits: Vec<&str> = kit.into_iter().collect();
             let shown = visible(&c, &kits);

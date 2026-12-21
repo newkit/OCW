@@ -2276,6 +2276,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The Christmas hat (spec 4C *Free kit items*): free like the red
+    /// fedora – taken for 0 ♥, worn in place of the fedora, both kept.
+    #[test]
+    fn the_christmas_hat_is_free_and_worn_in_place_of_the_fedora() {
+        let id = "helmet.christmas-hat.entry";
+        let p = cat().get(id).expect("the Christmas hat");
+        assert_eq!(
+            (p.slot, p.hearts, p.free, p.is_base()),
+            (Slot::Helmet, 0, true, false)
+        );
+        assert_eq!(p.model, "helmet-christmas-hat");
+        let mut w = wallet();
+        let balance = w.balance("Ann");
+        w.buy(cat(), "Ann", "road", "helmet.red-fedora.entry")
+            .unwrap();
+        let r = w.buy(cat(), "Ann", "road", id).unwrap();
+        assert_eq!((r.paid, w.balance("Ann")), (0, balance));
+        let g = w.get("Ann").unwrap();
+        assert_eq!(g.kit_on(cat(), Slot::Helmet).unwrap().id, id);
+        assert_eq!(g.items.len(), 2, "the fedora kept as an owned item");
+    }
+
     /// The "newk it" bike (spec 14 Phase 15, 15Q): its frameset is bought
     /// at the bench like any other, hangs as "newk it", comes in its
     /// livery (the reserved frame colour) and rides the road-aero profile;
