@@ -213,7 +213,7 @@ def main():
             t0 = time.time()
             ok = True
             try:
-                pg.wait_for_function("window.ocw && window.ocw.menu", timeout=60000)
+                pg.wait_for_function("!!(window.ocw && window.ocw.menu)", timeout=60000)
                 rides()
                 pg.wait_for_timeout(9000)
             except Exception as e:  # noqa: BLE001
