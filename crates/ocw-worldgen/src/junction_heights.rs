@@ -126,6 +126,9 @@ pub enum Real {
     Tunnel,
     Layer,
     Wall(WallKind),
+    /// They cross without a shared node: the smaller way dips under
+    /// (2026-12-21, [`crate::clearance`]); never levelled.
+    Crossing,
 }
 
 impl Real {
@@ -135,6 +138,7 @@ impl Real {
             Real::Tunnel => "tunnel",
             Real::Layer => "layer",
             Real::Wall(k) => k.name(),
+            Real::Crossing => "crossing without a junction",
         }
     }
 }
@@ -168,6 +172,39 @@ fn seg_dist(p: P2, a: P2, b: P2) -> (f64, f64) {
 
 fn cross(a: P2, b: P2) -> f64 {
     a[0] * b[1] - a[1] * b[0]
+}
+
+/// Whether the centre lines of edges `a` and `b` cross away from a vertex
+/// they share (as [`ocw_world::junction::plan::crossings`] finds them).
+fn cross_unjoined(g: &RoadGraph, a: usize, b: usize) -> bool {
+    let (ea, eb) = (&g.edges[a], &g.edges[b]);
+    let shared: Vec<P2> = [ea.from, ea.to]
+        .iter()
+        .filter(|v| **v == eb.from || **v == eb.to)
+        .map(|v| g.vertices[v.0 as usize])
+        .collect();
+    for w in ea.points.windows(2) {
+        for u in eb.points.windows(2) {
+            let (r, q) = (sub(w[1], w[0]), sub(u[1], u[0]));
+            let den = cross(r, q);
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let d = sub(u[0], w[0]);
+            let (t, v) = (cross(d, q) / den, cross(d, r) / den);
+            if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&v) {
+                continue;
+            }
+            let p = [w[0][0] + r[0] * t, w[0][1] + r[1] * t];
+            if !shared
+                .iter()
+                .any(|s| (s[0] - p[0]).hypot(s[1] - p[1]) < 0.5)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The distance between two segments.
@@ -453,6 +490,8 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
                         Some(Real::Tunnel)
                     } else if layer(a) != layer(b) {
                         Some(Real::Layer)
+                    } else if cross_unjoined(g, a, b) {
+                        Some(Real::Crossing)
                     } else {
                         None
                     };
