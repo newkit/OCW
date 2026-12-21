@@ -2317,13 +2317,11 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
         .unwrap_or_default();
     measure_with(pkg, tiles, &|c: &Ctx<'_>, pj, f: &mut Vec<RuleFinding>| {
         let own = crate::bridges::own_bridges(pkg, c.key, None);
+        let strips = crate::bridges::strips_around(pkg, c.key);
         let surfaces = match (pj, pkg.graph.as_deref()) {
-            (Some(pj), Some(g)) if !own.is_empty() => crate::bridges::deck_surfaces(
-                g,
-                pj,
-                c.key,
-                &crate::bridges::strips_around(pkg, c.key),
-            ),
+            (Some(pj), Some(g)) if !own.is_empty() => {
+                crate::bridges::deck_surfaces(g, pj, c.key, &strips)
+            }
             _ => Default::default(),
         };
         let meshes: Vec<(Who, MeshArrays)> = own
@@ -2334,7 +2332,11 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
                 let s = if raw {
                     None
                 } else {
-                    crate::bridges::settled_deck(b, &surfaces)
+                    crate::bridges::settled_deck(
+                        b,
+                        &surfaces,
+                        &crate::bridges::own_strips(b, &strips),
+                    )
                 };
                 (
                     Who::Bridge(edge_index.get(&b.edge.0).copied().unwrap_or(u32::MAX)),

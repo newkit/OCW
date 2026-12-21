@@ -108,11 +108,11 @@ const SETTLE_STEP_M: f32 = 0.5;
 /// Owners in [`deck_surfaces`]' index from this one up are road strips
 /// (below: junction surfaces by vertex; from `u32::MAX` down: places).
 const STRIP_OWNER: u32 = 1 << 30;
-/// A road strip under a deck counts as lying on it only this far down
-/// (m): the bridge's own road drawn a little lower than the deck where
-/// the two are sampled differently, a road meeting the deck at its end.
-/// A road lower than this passes under the bridge or overlaps it (4.8.6
-/// Q1): the deck stays.
+/// Another road's strip under a deck counts as lying on it only this far
+/// down (m): a road meeting the deck at its end. A road lower than this
+/// passes under the bridge or overlaps it (4.8.6 Q1): the deck stays. The
+/// bridge's own road ([`own_strips`]) counts as far down as the junction
+/// surfaces and places ([`DECK_SURFACE_BELOW_M`]).
 pub const DECK_STRIP_BELOW_M: f32 = 0.3;
 
 /// The drawn road surfaces near tile `key` a deck may carry: the stored
@@ -180,6 +180,47 @@ pub fn deck_surfaces(
     out
 }
 
+/// The owners in [`deck_surfaces`]' index (built from `strips`) of the
+/// strips that are `b`'s own road: at least two of their points on the
+/// deck (within half its width of its axis) running along it. A road
+/// crossing over or under the bridge meets the axis at one place.
+pub fn own_strips(b: &Bridge, strips: &[&ocw_world::package::RoadStrip]) -> Vec<u32> {
+    let axis: Vec<Vec2> = b.points.iter().map(|p| Vec2::new(p[0], p[2])).collect();
+    if axis.len() < 2 {
+        return Vec::new();
+    }
+    let half = b.width_m / 2.0;
+    let along = |q: Vec2, d: Vec2| {
+        axis.windows(2).any(|w| {
+            let (a, c) = (w[0], w[1]);
+            let ac = c - a;
+            let l2 = ac.length_squared();
+            if l2 <= 0.0 {
+                return false;
+            }
+            let t = ((q - a).dot(ac) / l2).clamp(0.0, 1.0);
+            q.distance(a + ac * t) <= half && d.dot(ac / l2.sqrt()).abs() > 0.9
+        })
+    };
+    strips
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            let n = s.points.len();
+            n >= 2
+                && (0..n)
+                    .filter(|&i| {
+                        let (a, c) = (s.points[i.saturating_sub(1)], s.points[(i + 1).min(n - 1)]);
+                        let d = Vec2::new(c[0] - a[0], c[2] - a[2]).normalize_or_zero();
+                        along(Vec2::new(s.points[i][0], s.points[i][2]), d)
+                    })
+                    .count()
+                    >= 2
+        })
+        .map(|(k, _)| STRIP_OWNER + k as u32)
+        .collect()
+}
+
 /// `b` with its deck settled under the road surfaces drawn on it
 /// (decision 2026-12-21: no concrete on a road surface): where a junction
 /// surface or a place – shaped on its own – lies on the deck lower than
@@ -187,9 +228,15 @@ pub fn deck_surfaces(
 /// it (its points every [`SETTLE_STEP_M`], each probed across the deck's
 /// whole width), so its top never shows on or through the road. A road
 /// passing under the bridge (more than [`DECK_SURFACE_BELOW_M`] lower)
-/// and the bridge's own road on it (above the top) leave it as it is.
+/// and the bridge's own road on it (above the top) leave it as it is;
+/// its own road drawn lower than the deck (`own`, the owners of
+/// [`own_strips`]) takes the deck down with it like a place.
 /// `None`: nothing to settle.
-pub fn settled_deck(b: &Bridge, surfaces: &crate::carriageways::Carriageways) -> Option<Bridge> {
+pub fn settled_deck(
+    b: &Bridge,
+    surfaces: &crate::carriageways::Carriageways,
+    own: &[u32],
+) -> Option<Bridge> {
     use ocw_world::bridges::{DECK_TOP_BELOW_M, KERB_M};
     if surfaces.is_empty() || b.points.len() < 2 {
         return None;
@@ -223,7 +270,9 @@ pub fn settled_deck(b: &Bridge, surfaces: &crate::carriageways::Carriageways) ->
         for k in -4..=4 {
             let q = Vec2::new(pts[i][0], pts[i][2]) + right * (half * k as f32 / 4.0);
             for (owner, h) in surfaces.at(q) {
-                let below = if (STRIP_OWNER..u32::MAX / 2 + STRIP_OWNER).contains(&owner) {
+                let below = if (STRIP_OWNER..u32::MAX / 2 + STRIP_OWNER).contains(&owner)
+                    && !own.contains(&owner)
+                {
                     DECK_STRIP_BELOW_M
                 } else {
                     DECK_SURFACE_BELOW_M
@@ -310,13 +359,15 @@ pub fn tile_bridge_arrays(
     key: TileKey,
     own: &[&Bridge],
 ) -> MeshArrays {
+    let strips = strips_around(pkg, key);
     let surfaces = match (pj, pkg.graph.as_deref()) {
-        (Some(pj), Some(g)) if !own.is_empty() => {
-            deck_surfaces(g, pj, key, &strips_around(pkg, key))
-        }
+        (Some(pj), Some(g)) if !own.is_empty() => deck_surfaces(g, pj, key, &strips),
         _ => Default::default(),
     };
-    let settled: Vec<Option<Bridge>> = own.iter().map(|b| settled_deck(b, &surfaces)).collect();
+    let settled: Vec<Option<Bridge>> = own
+        .iter()
+        .map(|b| settled_deck(b, &surfaces, &own_strips(b, &strips)))
+        .collect();
     let refs: Vec<&Bridge> = own
         .iter()
         .zip(&settled)
@@ -388,6 +439,63 @@ mod tests {
             }],
             arches: vec![],
             rails: None,
+        }
+    }
+
+    /// Decision 2026-12-21 (no concrete on a road surface): a deck drawn
+    /// 0.8 m above its own road (the profile reconciled lower than the
+    /// deck) settles 5 cm under the road; another road 0.8 m under it
+    /// passes under the bridge and leaves it.
+    #[test]
+    fn a_deck_settles_onto_its_own_road_not_onto_a_road_under_it() {
+        let b = bridge(BridgeMaterial::Concrete);
+        let strip = |pts: Vec<[f32; 3]>| {
+            use ocw_world::graph::RoadClass;
+            use ocw_world::package::RoadStrip;
+            use ocw_world::{RoadDress, RoadLit, RoadSurface};
+            RoadStrip {
+                class: RoadClass::Secondary,
+                width_m: 6.0,
+                points: pts,
+                surface: RoadSurface::of_class(RoadClass::Secondary),
+                dress: RoadDress::of_class(RoadClass::Secondary, 6.0),
+                lit: RoadLit::Unknown,
+                condition: Default::default(),
+            }
+        };
+        let own_road = strip((0..=8).map(|k| [5.0 * k as f32, 9.2, 0.0]).collect());
+        let under = strip(
+            (0..=8)
+                .map(|k| [20.0, 9.2, -20.0 + 5.0 * k as f32])
+                .collect(),
+        );
+        let strips = [&own_road, &under];
+        let mut surfaces = crate::carriageways::Carriageways::default();
+        for (k, s) in strips.iter().enumerate() {
+            let edges: Vec<[bevy::math::Vec3; 2]> = s
+                .points
+                .windows(2)
+                .flat_map(|w| {
+                    let d = Vec2::new(w[1][0] - w[0][0], w[1][2] - w[0][2]).normalize();
+                    let r = bevy::math::Vec3::new(-d.y, 0.0, d.x) * 3.0;
+                    let lift = bevy::math::Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
+                    [w[0], w[1]].map(|p| {
+                        let p = bevy::math::Vec3::from(p) + lift;
+                        [p - r, p + r]
+                    })
+                })
+                .collect();
+            surfaces.add_edges(&edges, STRIP_OWNER + k as u32);
+        }
+        let own = own_strips(&b, &strips);
+        assert_eq!(own, vec![STRIP_OWNER], "only the road along the deck");
+        // Without knowing its own road the deck stays 0.8 m up.
+        assert!(settled_deck(&b, &surfaces, &[]).is_none());
+        let s = settled_deck(&b, &surfaces, &own).expect("settled");
+        for p in &s.points {
+            let top = p[1] - ocw_world::bridges::DECK_TOP_BELOW_M;
+            let want = 9.2 + crate::ROAD_SURFACE_LIFT_M - DECK_UNDER_SURFACE_M;
+            assert!((top - want).abs() < 1e-3, "{p:?}: top {top}, want {want}");
         }
     }
 

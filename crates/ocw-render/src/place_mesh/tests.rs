@@ -1355,7 +1355,7 @@ fn deck_over_t(up: f32) -> ocw_world::bridges::Bridge {
 /// 4 m under the deck leaves it as it is.
 #[test]
 fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
-    use crate::bridges::{bridge_arrays, deck_surfaces, on_deck, settled_deck};
+    use crate::bridges::{bridge_arrays, deck_surfaces, on_deck, own_strips, settled_deck};
     use crate::road_rules::{Ctx, Joints, Near, Who, concrete, shaped_roads};
     let g = t_graph();
     let pj = t_junctions(&g);
@@ -1425,7 +1425,8 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
     // the main road at the T – the place draws it there).
     let strip_refs: Vec<&RoadStrip> = strips[..2].iter().collect();
     let surfaces = deck_surfaces(&g, &pj, key, &strip_refs);
-    let settled = settled_deck(&bridge, &surfaces).expect("settled");
+    let settled =
+        settled_deck(&bridge, &surfaces, &own_strips(&bridge, &strip_refs)).expect("settled");
     let after = drawn(&|p| on_deck(&near, p));
     let f = found(&after, &settled);
     assert!(f.is_empty(), "{f:#?}");
@@ -1444,7 +1445,7 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
         rails: None,
         ..deck_over_t(0.6)
     };
-    let r = settled_deck(&railed, &surfaces).expect("settled");
+    let r = settled_deck(&railed, &surfaces, &own_strips(&railed, &strip_refs)).expect("settled");
     let left: f32 = r
         .rails
         .as_ref()
@@ -1457,11 +1458,11 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
     // A road 4 m under the deck (passing under the bridge) and the
     // bridge's own road on it leave the deck as it is.
     let high = deck_over_t(4.0);
-    assert!(settled_deck(&high, &surfaces).is_none());
+    assert!(settled_deck(&high, &surfaces, &own_strips(&high, &strip_refs)).is_none());
     // (The bridge's own road: the deck at the edge's profile, 2 cm under
     // the place's field.)
     let level = deck_over_t(-0.02);
-    if let Some(l) = settled_deck(&level, &surfaces) {
+    if let Some(l) = settled_deck(&level, &surfaces, &own_strips(&level, &strip_refs)) {
         let moved: Vec<_> = l
             .points
             .iter()
