@@ -1065,6 +1065,8 @@ mod keyed;
 // Spec 4.7.5 E2: dropping blocks behind the rider.
 mod drop;
 mod root_manifests;
+// Spec 4.7.5 E4b: the earth root.
+mod earth;
 
 /// The fixture with traffic rules on every edge, a signal, two bus stops
 /// and a bus line, as a whole region's package.

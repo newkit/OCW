@@ -165,13 +165,29 @@ pub const LENIENT_INDEXES: Revision = Revision {
     what: "square manifests, lod.json: new fields (0.2.14 refuses unknown fields there)",
 };
 
+/// The earth root (spec 4.7.5 *E4b – built*): `earth/root.json`, its
+/// super-squares and square manifests with the earth's fields. Apps
+/// before 0.2.15 do not read it at all (they ride the per-region roots,
+/// published beside it until 0.2.15); its `min_app` says so to any reader.
+pub const EARTH_ROOT: Revision = Revision {
+    id: "earth-root",
+    since_app: AppVersion::new(0, 2, 15),
+    what: "earth/root.json: the earth root and its super-squares",
+};
+
 /// Every revision, oldest first: the one table the builder and the
 /// readers share. Only changes an older app cannot read belong here: an
 /// optional section older readers skip (e.g. the bridges' cut railings
 /// `BRRL`, drawn full length by an app that does not know it) needs no
 /// revision and no `min_app`. A new revision gets the release it ships in (the next
 /// one while it is being built: [`AppVersion::reads_up_to`]).
-pub const REVISIONS: &[Revision] = &[ROOT_ROUTES, KEYED_BLOCKS, ROOT_NAMES, LENIENT_INDEXES];
+pub const REVISIONS: &[Revision] = &[
+    ROOT_ROUTES,
+    KEYED_BLOCKS,
+    ROOT_NAMES,
+    LENIENT_INDEXES,
+    EARTH_ROOT,
+];
 
 /// The last app release that does not check `min_app`.
 pub const LAST_APP_WITHOUT_MIN_APP: AppVersion = AppVersion::new(0, 2, 14);

@@ -8,6 +8,8 @@
 //! world-builder gpx-routes --world PKG --dir routes/WORLD [--dry-run]   # the routes of routes/WORLD/*.gpx, matched strictly
 //! world-builder route-index [--world ID|grid:ROOT[#ZONE] --gpx-dir DIR]... [--grid ROOT[#ZONE]]... --out DIR [--key KEY]   # a route library tree of several worlds (routes.json, spec 4.7.1, 4.7.4)
 //! world-builder grid-routes DIR --key KEY [--out FILE]   # add the route list to a version's signed root and sign it again (spec 4.7.4)
+//! world-builder earth merge --earth DIR --region VERSION_DIR --name NAME --key KEY [--contracts DIR]   # a region into the signed earth root, on marge (spec 4.7.5 E4b)
+//! world-builder earth verify DIR [--objects]   # the earth root's signature, super-squares and square manifests
 //! world-builder route --world PKG --from LAT,LON --to LAT,LON --name NAME
 //! world-builder route [--pbf ... --poly ... --bbox S,W,N,E --origin LAT,LON] --from ... --to ... --out FILE.route
 //! world-builder areas --pbf FILE --at LAT,LON        # land-use diagnostics
@@ -33,6 +35,7 @@ mod barrier_cut_tests;
 mod buildings_cmd;
 mod catalogue_cmd;
 mod dist;
+mod earth_cmd;
 mod grid_cmd;
 mod holes_cmd;
 mod incremental_cmd;
@@ -422,6 +425,13 @@ enum Cmd {
         key: PathBuf,
         #[command(flatten)]
         manifest: ManifestOpts,
+    },
+    /// The earth root (spec 4.7.5 E4b): one signed `earth/root.json` over
+    /// super-squares and square manifests; `merge` adds a region's signed
+    /// version (on marge only, under a lock), `verify` checks a folder.
+    Earth {
+        #[command(subcommand)]
+        command: EarthCmd,
     },
     /// Check a package against its manifest and the signature chain;
     /// exits 1 unless intact and signed by a trusted root.
@@ -2069,6 +2079,75 @@ struct SourceArgs {
     /// memory (default: as stored).
     #[arg(long, value_name = "M")]
     dem_cell: Option<f64>,
+}
+
+#[derive(Subcommand)]
+enum EarthCmd {
+    /// Merge a region's freshly signed version (a `grid-root` folder) into
+    /// the earth folder: only its squares, their super-squares and the
+    /// root are written (with the next earth version, signed by --key);
+    /// the files its squares list are stored in EARTH/objects/ by content.
+    /// One merge at a time (EARTH/.merge.lock). Runs on marge only
+    /// (`scripts/earth-merge.sh`; `--anywhere` for tests and trials).
+    Merge {
+        /// The earth folder (created by the first merge).
+        #[arg(long)]
+        earth: PathBuf,
+        /// The region's signed version folder (`root.json`, its manifests
+        /// and files).
+        #[arg(long)]
+        region: PathBuf,
+        /// The region's name ("black-forest-north").
+        #[arg(long)]
+        name: String,
+        /// Signing key file (from `keys new-signing`); never printed.
+        #[arg(long, value_name = "KEY")]
+        key: Option<PathBuf>,
+        /// The region's border contracts (the roads build's `--contracts
+        /// DIR`): written into its square manifests.
+        #[arg(long, value_name = "DIR")]
+        contracts: Option<PathBuf>,
+        /// The OSM extract's date for the `built` stamp ("2026-12-14").
+        #[arg(long, default_value = "")]
+        osm: String,
+        /// The elevation sources for the `built` stamp.
+        #[arg(long, default_value = "")]
+        dem: String,
+        /// Reference the region's square manifests byte for byte where no
+        /// other region shares a square (no coverage, border vertices,
+        /// `built` stamp or names: readable by apps up to 0.2.14).
+        #[arg(long)]
+        keep_manifests: bool,
+        /// Do not store the listed files in EARTH/objects/.
+        #[arg(long)]
+        no_objects: bool,
+        /// Wait this long for a merge that holds the lock (s; default 0:
+        /// fail at once).
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+        /// A lock older than this is stale and cleared (s).
+        #[arg(long, default_value_t = 7200)]
+        stale_after: u64,
+        /// Run on another machine than marge (tests, trial folders); also
+        /// allows an unsigned root without --key.
+        #[arg(long)]
+        anywhere: bool,
+    },
+    /// Check an earth folder: the root's signature, every super-square and
+    /// square manifest by size and SHA-256 (with --objects every listed
+    /// file too); exits 1 unless intact.
+    Verify {
+        dir: PathBuf,
+        /// Also trust this root public key file (repeatable).
+        #[arg(long, value_name = "FILE")]
+        trust_root: Vec<PathBuf>,
+        /// Accept an intact but unsigned / untrusted root.
+        #[arg(long)]
+        allow_unsigned: bool,
+        /// Check every listed file in objects/ by size and SHA-256.
+        #[arg(long)]
+        objects: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -7086,6 +7165,58 @@ fn main() {
                 })
             });
             if let Err(e) = grid_cmd::add_names(&dir, key.as_ref(), out.as_deref()) {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        Cmd::Earth { command } => {
+            let r = match command {
+                EarthCmd::Merge {
+                    earth,
+                    region,
+                    name,
+                    key,
+                    contracts,
+                    osm,
+                    dem,
+                    keep_manifests,
+                    no_objects,
+                    wait,
+                    stale_after,
+                    anywhere,
+                } => key
+                    .map(|k| ocw_worldstore::keys::read_signing_key(&k))
+                    .transpose()
+                    .and_then(|key| {
+                        earth_cmd::merge(&earth_cmd::MergeOpts {
+                            earth: &earth,
+                            region: &region,
+                            name: &name,
+                            key: key.as_ref(),
+                            contracts: contracts.as_deref(),
+                            osm,
+                            dem,
+                            keep_manifests,
+                            objects: !no_objects,
+                            wait: std::time::Duration::from_secs(wait),
+                            stale_after: std::time::Duration::from_secs(stale_after),
+                            anywhere,
+                        })
+                    }),
+                EarthCmd::Verify {
+                    dir,
+                    trust_root,
+                    allow_unsigned,
+                    objects,
+                } => ocw_worldstore::trust::TrustConfig {
+                    root_files: trust_root,
+                    ..ocw_worldstore::trust::TrustConfig::for_build()
+                }
+                .trust_store()
+                .and_then(|trust| earth_cmd::verify(&dir, &trust, allow_unsigned, objects))
+                .map(|_| ()),
+            };
+            if let Err(e) = r {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }
