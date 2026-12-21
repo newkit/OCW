@@ -8,6 +8,7 @@ use ocw_world::bridges::{Bridge, BridgeMaterial, BridgePart, bridge_mesh};
 use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::package::MeshArrays;
+use bevy::math::Vec2;
 
 fn lin(r: f32, g: f32, b: f32) -> [f32; 4] {
     let c = bevy::color::Color::srgb(r, g, b).to_linear();
@@ -71,15 +72,296 @@ pub fn bridges_near(pkg: &WorldPackage, key: TileKey) -> Vec<&Bridge> {
     out
 }
 
-/// Whether a road strip point lies on a bridge deck (horizontally within
-/// its half width plus its kerbs and within 0.3 m of its height): such
-/// points get no edge faces into the terrain, the deck has its own sides.
+/// A road surface lying on a deck may lie this far under the deck's own
+/// height (m): a junction surface or a place over the bridge's road is
+/// shaped on its own and can lie up to a metre lower than the deck (the
+/// Escaldes ring and the Pont de Madrid, 2026-12-21); a road passing under
+/// a bridge lies at least the deck's thickness and a clearance lower.
+pub const DECK_SURFACE_BELOW_M: f32 = 1.5;
+/// … or this far above it (m).
+pub const DECK_SURFACE_ABOVE_M: f32 = 0.3;
+
+/// Whether a road edge point lies on a bridge deck (horizontally within
+/// its half width plus its kerbs, from [`DECK_SURFACE_BELOW_M`] under its
+/// height to [`DECK_SURFACE_ABOVE_M`] above): such points get no verge,
+/// no skirt and no sidewalk into the air – the deck has its own sides.
 pub fn on_deck(bridges: &[&Bridge], p: [f32; 3]) -> bool {
     bridges.iter().any(|b| {
         b.deck_near(p[0], p[2]).is_some_and(|(d, y)| {
-            d <= b.width_m / 2.0 + ocw_world::bridges::KERB_M && (y - p[1]).abs() < 0.3
+            d <= b.width_m / 2.0 + ocw_world::bridges::KERB_M
+                && (-DECK_SURFACE_BELOW_M..DECK_SURFACE_ABOVE_M).contains(&(p[1] - y))
         })
     })
+}
+
+/// A deck's top lies at least this far under every road surface drawn on
+/// it (m; decision 2026-12-21: no concrete on a road surface).
+pub const DECK_UNDER_SURFACE_M: f32 = 0.05;
+/// A road surface less than this above a deck's top lies on it as one
+/// plane (it flickers) or under it (m): the deck goes down. The bridge's
+/// own road is drawn 3 cm above the top (`DECK_TOP_BELOW_M` and the road
+/// lift) and stays.
+pub const DECK_COPLANAR_M: f32 = 0.02;
+/// Decks are settled at points at most this far apart (m).
+const SETTLE_STEP_M: f32 = 0.5;
+
+/// Owners in [`deck_surfaces`]' index from this one up are road strips
+/// (below: junction surfaces by vertex; from `u32::MAX` down: places).
+const STRIP_OWNER: u32 = 1 << 30;
+/// A road strip under a deck counts as lying on it only this far down
+/// (m): the bridge's own road drawn a little lower than the deck where
+/// the two are sampled differently, a road meeting the deck at its end.
+/// A road lower than this passes under the bridge or overlaps it (4.8.6
+/// Q1): the deck stays.
+pub const DECK_STRIP_BELOW_M: f32 = 0.3;
+
+/// The drawn road surfaces near tile `key` a deck may carry: the stored
+/// places (as drawn, [`ocw_world::junction::JunctionSet::place_shown`]),
+/// the junction surfaces of the vertices of the edges reaching the tile
+/// and its neighbours (not those a place takes in) and the road strips
+/// `strips` (the package's, of the tile and its neighbours), lifted as
+/// drawn.
+pub fn deck_surfaces(
+    g: &ocw_world::graph::RoadGraph,
+    pj: &crate::junction_mesh::PackageJunctions,
+    key: TileKey,
+    strips: &[&ocw_world::package::RoadStrip],
+) -> crate::carriageways::Carriageways {
+    let lift = crate::ROAD_SURFACE_LIFT_M;
+    let mut out = crate::carriageways::Carriageways::default();
+    for (k, s) in strips.iter().enumerate() {
+        let n = s.points.len();
+        if n < 2 {
+            continue;
+        }
+        let half = s.width_m / 2.0;
+        let edges: Vec<[bevy::math::Vec3; 2]> = (0..n)
+            .map(|i| {
+                let (a, c) = (s.points[i.saturating_sub(1)], s.points[(i + 1).min(n - 1)]);
+                let d = Vec2::new(c[0] - a[0], c[2] - a[2]).normalize_or_zero();
+                let r = bevy::math::Vec3::new(-d.y, 0.0, d.x) * half;
+                let p = bevy::math::Vec3::from(s.points[i]) + bevy::math::Vec3::Y * lift;
+                [p - r, p + r]
+            })
+            .collect();
+        out.add_edges(&edges, STRIP_OWNER + k as u32);
+    }
+    let mut places = std::collections::BTreeSet::new();
+    let mut vertices = std::collections::BTreeSet::new();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            let k = TileKey {
+                x: key.x + dx,
+                z: key.z + dz,
+            };
+            places.extend(pj.places_reaching(k).iter().copied());
+            for &e in pj.tile_edges(k) {
+                if let Some(e) = g.edges.get(e as usize) {
+                    vertices.insert(e.from.0 as usize);
+                    vertices.insert(e.to.0 as usize);
+                }
+            }
+        }
+    }
+    let placed = pj.set.has_places();
+    for v in vertices {
+        if let Some(p) = pj.set.own_patch(g, v) {
+            if placed && pj.set.patch_place(g, p.vertex).is_some() {
+                continue;
+            }
+            out.add_mesh(&p.vertices, &p.triangles, lift, v as u32);
+        }
+    }
+    for i in places {
+        if let Some(sf) = pj.set.place_shown(g, i as usize) {
+            out.add_mesh(&sf.vertices, &sf.triangles, lift, u32::MAX - i);
+        }
+    }
+    out
+}
+
+/// `b` with its deck settled under the road surfaces drawn on it
+/// (decision 2026-12-21: no concrete on a road surface): where a junction
+/// surface or a place – shaped on its own – lies on the deck lower than
+/// the deck's top, the deck goes down to [`DECK_UNDER_SURFACE_M`] under
+/// it (its points every [`SETTLE_STEP_M`], each probed across the deck's
+/// whole width), so its top never shows on or through the road. A road
+/// passing under the bridge (more than [`DECK_SURFACE_BELOW_M`] lower)
+/// and the bridge's own road on it (above the top) leave it as it is.
+/// `None`: nothing to settle.
+pub fn settled_deck(b: &Bridge, surfaces: &crate::carriageways::Carriageways) -> Option<Bridge> {
+    use ocw_world::bridges::{DECK_TOP_BELOW_M, KERB_M};
+    if surfaces.is_empty() || b.points.len() < 2 {
+        return None;
+    }
+    // Points at most SETTLE_STEP_M apart (the along distances, horizontal,
+    // stay as they are: railing runs and piers keep their places).
+    let mut pts: Vec<[f32; 3]> = vec![b.points[0]];
+    for w in b.points.windows(2) {
+        let (a, c) = (w[0], w[1]);
+        let l = (c[0] - a[0]).hypot(c[2] - a[2]);
+        let n = (l / SETTLE_STEP_M).ceil().max(1.0) as usize;
+        for k in 1..=n {
+            let t = k as f32 / n as f32;
+            pts.push([
+                a[0] + (c[0] - a[0]) * t,
+                a[1] + (c[1] - a[1]) * t,
+                a[2] + (c[2] - a[2]) * t,
+            ]);
+        }
+    }
+    let half = b.width_m / 2.0 + KERB_M;
+    let n = pts.len();
+    let mut moved = false;
+    let mut out = pts.clone();
+    for i in 0..n {
+        let (a, c) = (pts[i.saturating_sub(1)], pts[(i + 1).min(n - 1)]);
+        let d = Vec2::new(c[0] - a[0], c[2] - a[2]).normalize_or_zero();
+        let right = Vec2::new(-d.y, d.x);
+        let top = pts[i][1] - DECK_TOP_BELOW_M;
+        let mut low = f32::INFINITY;
+        for k in -4..=4 {
+            let q = Vec2::new(pts[i][0], pts[i][2]) + right * (half * k as f32 / 4.0);
+            for (owner, h) in surfaces.at(q) {
+                let below = if (STRIP_OWNER..u32::MAX / 2 + STRIP_OWNER).contains(&owner) {
+                    DECK_STRIP_BELOW_M
+                } else {
+                    DECK_SURFACE_BELOW_M
+                };
+                if (top - below..top + DECK_COPLANAR_M).contains(&h) {
+                    low = low.min(h);
+                }
+            }
+        }
+        if low.is_finite() {
+            out[i][1] = low - DECK_UNDER_SURFACE_M + DECK_TOP_BELOW_M;
+            moved = true;
+        }
+    }
+    if !moved {
+        return None;
+    }
+    // The railings stop where a junction surface or a place lies on the
+    // deck under them: settled under it, the deck would stand them on
+    // the road (the builder's cut, `ocw_world::bridge_clip`, saw such a
+    // surface only within 0.5 m under the railing's foot).
+    let is_strip = |o: u32| (STRIP_OWNER..u32::MAX / 2 + STRIP_OWNER).contains(&o);
+    let len = b.length_m();
+    let off = half - ocw_world::bridges::PARAPET_T_M / 2.0;
+    let reach = ocw_world::bridges::PARAPET_T_M / 2.0 + RAIL_CLEAR_M;
+    let blocked = |side: usize, along: f32| {
+        let sign = if side == 0 { -1.0 } else { 1.0 };
+        let p = b.side_point(along, sign * off);
+        let q = b.side_point(along, sign * (off + 1.0));
+        let out = Vec2::new(q[0] - p[0], q[2] - p[2]).normalize_or_zero();
+        let foot = p[1] - DECK_TOP_BELOW_M;
+        [-reach, 0.0, reach].iter().any(|&t| {
+            surfaces.at(Vec2::new(p[0], p[2]) + out * t).any(|(o, h)| {
+                !is_strip(o) && (foot - DECK_SURFACE_BELOW_M..foot + 1.0).contains(&h)
+            })
+        })
+    };
+    let mut rails: ocw_world::bridges::RailRuns = [Vec::new(), Vec::new()];
+    let mut cut = false;
+    for (side, runs) in rails.iter_mut().enumerate() {
+        for [from, to] in b.rail_runs(side) {
+            let mut start: Option<f32> = None;
+            let n = ((to - from) / RAIL_STEP_M).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let a = (from + (to - from) * k as f32 / n as f32).min(len);
+                let free = !blocked(side, a);
+                cut |= !free;
+                match (start, free) {
+                    (None, true) => start = Some(a),
+                    (Some(s0), false) => {
+                        if a - s0 >= ocw_world::bridge_clip::MIN_RUN_M {
+                            runs.push([s0, a]);
+                        }
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s0) = start
+                && to - s0 >= ocw_world::bridge_clip::MIN_RUN_M
+            {
+                runs.push([s0, to]);
+            }
+        }
+    }
+    Some(Bridge {
+        points: out,
+        rails: if cut { Some(rails) } else { b.rails.clone() },
+        ..b.clone()
+    })
+}
+
+/// A railing keeps this far from a road surface on the deck beyond its
+/// thickness (m; as the builder's `bridge_clip::RAIL_CLEAR_M`).
+const RAIL_CLEAR_M: f32 = 0.3;
+/// The railings are tested every this many metres along the deck.
+const RAIL_STEP_M: f32 = 0.25;
+
+/// The meshes of tile `key`'s own bridges (`own`) as drawn: each deck
+/// settled under the road surfaces on it ([`settled_deck`]).
+pub fn tile_bridge_arrays(
+    pkg: &WorldPackage,
+    pj: Option<&crate::junction_mesh::PackageJunctions>,
+    key: TileKey,
+    own: &[&Bridge],
+) -> MeshArrays {
+    let surfaces = match (pj, pkg.graph.as_deref()) {
+        (Some(pj), Some(g)) if !own.is_empty() => {
+            deck_surfaces(g, pj, key, &strips_around(pkg, key))
+        }
+        _ => Default::default(),
+    };
+    let settled: Vec<Option<Bridge>> = own.iter().map(|b| settled_deck(b, &surfaces)).collect();
+    let refs: Vec<&Bridge> = own
+        .iter()
+        .zip(&settled)
+        .map(|(b, s)| s.as_ref().unwrap_or(b))
+        .collect();
+    bridge_arrays(&refs)
+}
+
+/// The road strips of tile `key` and its eight neighbours.
+pub fn strips_around(pkg: &WorldPackage, key: TileKey) -> Vec<&ocw_world::package::RoadStrip> {
+    let mut out = Vec::new();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            if let Some(t) = pkg.tiles.get(&TileKey {
+                x: key.x + dx,
+                z: key.z + dz,
+            }) {
+                out.extend(t.roads.iter());
+            }
+        }
+    }
+    out
+}
+
+/// The bridges tile `key` draws: those of its tile whose middle lies in
+/// it (and that `keep` keeps).
+pub fn own_bridges<'a>(
+    pkg: &'a WorldPackage,
+    key: TileKey,
+    keep: crate::package::Keep<'_>,
+) -> Vec<&'a Bridge> {
+    let size = f64::from(pkg.tile_size_m);
+    pkg.bridges
+        .as_ref()
+        .and_then(|t| t.get(&key))
+        .map(|v| {
+            v.iter()
+                .filter(|b| {
+                    let (mid, _) = b.at(b.length_m() / 2.0);
+                    let mid = [f64::from(mid[0]), f64::from(mid[2])];
+                    TileKey::containing(mid, size) == key && keep.is_none_or(|f| f(mid))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

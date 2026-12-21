@@ -145,6 +145,9 @@ pub enum Who {
     /// A stored place's surface and outline dress (spec 4.8.10 W2c (2b-4)),
     /// by its index in the package's places.
     Place(u32),
+    /// A bridge's structure (deck, railings, …), by the graph edge it
+    /// carries (its index).
+    Bridge(u32),
 }
 
 impl Who {
@@ -2091,6 +2094,109 @@ pub fn walls(c: &Ctx<'_>, out: &mut Vec<RuleFinding>) {
     }
 }
 
+/// A face lies on a road surface from this far under it (m; nearer than
+/// this it shows through or flickers – coplanar – and above it it covers
+/// the road) …
+pub const CONCRETE_UNDER_M: f32 = 0.02;
+/// … up to this far above it (m; higher: a bridge over the road).
+pub const CONCRETE_MAX_UP_M: f32 = 2.0;
+
+/// The decision of 2026-12-21 (no concrete on a road surface: "it does
+/// not look right if the concrete of the walls is visible on the road
+/// surface"): the faces seen from above that are not road – the up-facing
+/// triangles of the bridges drawn here (`bridges`, [`Who::Bridge`]: deck
+/// tops, kerbs) and the road dress's verges, walls, kerbs and sidewalks
+/// (of a piece other than the road's own, as [`walls`]) – lying on a
+/// drawn carriageway: from [`CONCRETE_UNDER_M`] under it (coplanar) up to
+/// [`CONCRETE_MAX_UP_M`] above it, and not hidden under another road
+/// surface lying above the face. Key `concrete.on_road` (value: m² on
+/// the road, 0.25 m grid cells in plan); the note names the part.
+pub fn concrete(c: &Ctx<'_>, bridges: &[(Who, &MeshArrays)], out: &mut Vec<RuleFinding>) {
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut parts: Vec<&'static str> = Vec::new();
+    let mut seen: std::collections::HashSet<(i32, i32)> = Default::default();
+    let mut probe = |t: &[Vec3; 3], who: Who, part: &'static str| {
+        // Only faces seen from above.
+        if !tri_at(t, (t[0].xz() + t[1].xz() + t[2].xz()) / 3.0).is_some_and(|(_, up)| up) {
+            return;
+        }
+        tri_samples(t, |p, y| {
+            let q = Vec3::new(p.x, y, p.y);
+            if !(c.keep)(q) {
+                return;
+            }
+            let g = ((p.x / STEP_M).round() as i32, (p.y / STEP_M).round() as i32);
+            if seen.contains(&g) {
+                return;
+            }
+            let mut on: Option<Who> = None;
+            let mut covered = false;
+            c.near.each_at(p, |r, h| {
+                if r.kind != Kind::Surface as u8 {
+                    return;
+                }
+                let up = y - h;
+                if up < -CONCRETE_UNDER_M {
+                    covered = true;
+                } else if up <= CONCRETE_MAX_UP_M
+                    && on.is_none()
+                    && (matches!(who, Who::Bridge(_)) || c.foreign(who, r.who, p, 8.0))
+                {
+                    on = Some(r.who);
+                }
+            });
+            let Some(other) = on else { return };
+            if covered {
+                return;
+            }
+            seen.insert(g);
+            hits.push(Hit {
+                at: q,
+                who,
+                other: Some(other),
+            });
+            parts.push(part);
+        });
+    };
+    for (who, m) in bridges {
+        for t in m.indices.as_chunks::<3>().0 {
+            let v = [0, 1, 2].map(|k| Vec3::from(m.positions[t[k] as usize]));
+            probe(&v, *who, "bridge deck");
+        }
+    }
+    for t in &c.own.index.tris {
+        let part = match t.kind {
+            k if k == Kind::Wall as u8 => "wall",
+            k if k == Kind::Shoulder as u8 => "verge",
+            k if k == Kind::Kerb as u8 => "kerb",
+            k if k == Kind::Sidewalk as u8 => "sidewalk",
+            _ => continue,
+        };
+        probe(&t.v, t.who, part);
+    }
+    for (h, n) in group(&hits) {
+        let area = n as f32 * STEP_M * STEP_M;
+        if area <= AREA_MIN_M2 {
+            continue;
+        }
+        let part = hits
+            .iter()
+            .position(|x| x.at == h.at)
+            .map_or("face", |i| parts[i]);
+        out.push(c.finding(
+            "concrete.on_road",
+            h,
+            n,
+            area,
+            format!(
+                "{area:.2} m² of {part} of {:?} on {:?}",
+                h.who,
+                h.other.unwrap_or(Who::Joint)
+            ),
+        ));
+    }
+}
+
 /// The road rules measured on a package ([`measure_package`]).
 #[derive(Debug, Default)]
 pub struct RuleReport {
@@ -2158,7 +2264,7 @@ pub fn measure_package(
             .map(|h| h as f32)
     };
     let size = f64::from(pkg.tile_size_m);
-    let mut out = measure_with(pkg, tiles, &|c: &Ctx<'_>, f: &mut Vec<RuleFinding>| {
+    let mut out = measure_with(pkg, tiles, &|c: &Ctx<'_>, _, f: &mut Vec<RuleFinding>| {
         let k = &c.key;
         let o = k.origin(size);
         overlaps(c, f);
@@ -2185,10 +2291,66 @@ pub fn measure_package(
 /// both apps draw it (all tiles, or `tiles`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn measure_walls(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> RuleReport {
-    measure_with(pkg, tiles, &|c: &Ctx<'_>, f: &mut Vec<RuleFinding>| {
+    measure_with(pkg, tiles, &|c: &Ctx<'_>, _, f: &mut Vec<RuleFinding>| {
         walls(c, f)
     })
 }
+
+/// The faces that are not road – bridge decks as drawn (settled,
+/// [`crate::bridges::tile_bridge_arrays`]) and the road dress – lying on
+/// a road surface ([`concrete`], `concrete.on_road`; decision 2026-12-21,
+/// `world-builder walls-check`), measured on `pkg` as both apps draw it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> RuleReport {
+    let raw = std::env::var_os("OCW_CONCRETE_RAW_DECKS").is_some();
+    // A bridge's edge (its id) as the graph's index.
+    let edge_index: HashMap<u64, u32> = pkg
+        .graph
+        .as_deref()
+        .map(|g| {
+            g.edges
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.id.0, i as u32))
+                .collect()
+        })
+        .unwrap_or_default();
+    measure_with(pkg, tiles, &|c: &Ctx<'_>, pj, f: &mut Vec<RuleFinding>| {
+        let own = crate::bridges::own_bridges(pkg, c.key, None);
+        let surfaces = match (pj, pkg.graph.as_deref()) {
+            (Some(pj), Some(g)) if !own.is_empty() => crate::bridges::deck_surfaces(
+                g,
+                pj,
+                c.key,
+                &crate::bridges::strips_around(pkg, c.key),
+            ),
+            _ => Default::default(),
+        };
+        let meshes: Vec<(Who, MeshArrays)> = own
+            .iter()
+            .map(|b| {
+                // `OCW_CONCRETE_RAW_DECKS`: the decks as stored, unsettled
+                // (the count before the settling, for comparisons).
+                let s = if raw {
+                    None
+                } else {
+                    crate::bridges::settled_deck(b, &surfaces)
+                };
+                (
+                    Who::Bridge(edge_index.get(&b.edge.0).copied().unwrap_or(u32::MAX)),
+                    crate::bridges::bridge_arrays(&[s.as_ref().unwrap_or(b)]),
+                )
+            })
+            .collect();
+        let refs: Vec<(Who, &MeshArrays)> = meshes.iter().map(|(w, m)| (*w, m)).collect();
+        concrete(c, &refs, f)
+    })
+}
+
+/// A detector run on each tile: its context, the package's junctions, the
+/// findings.
+#[cfg(not(target_arch = "wasm32"))]
+type Detect<'a> = dyn Fn(&Ctx<'_>, Option<&PackageJunctions>, &mut Vec<RuleFinding>) + Sync + 'a;
 
 /// Meshes `pkg`'s tiles (all, or `tiles`) as both apps draw them, row by
 /// row on all cores, and runs `detect` on each tile with its neighbours.
@@ -2196,7 +2358,7 @@ pub fn measure_walls(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> R
 fn measure_with(
     pkg: &WorldPackage,
     tiles: Option<&BTreeSet<TileKey>>,
-    detect: &(dyn Fn(&Ctx<'_>, &mut Vec<RuleFinding>) + Sync),
+    detect: &Detect<'_>,
 ) -> RuleReport {
     use std::collections::BTreeMap;
 
@@ -2245,7 +2407,7 @@ fn measure_with(
                 key: *k,
             };
             let mut f = Vec::new();
-            detect(&c, &mut f);
+            detect(&c, pj.as_ref(), &mut f);
             let km = own
                 .strips
                 .iter()

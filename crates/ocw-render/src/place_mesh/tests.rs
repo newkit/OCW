@@ -1313,3 +1313,168 @@ fn the_wear_on_a_place_follows_each_members_centre_line() {
     let (_, wear) = at([C[0] + 0.01, C[1] + 0.01]).expect("the T's vertex");
     assert!(wear < 0.05, "wear at the vertex {wear}");
 }
+
+/// A beam bridge carrying the T's main road across the place, its deck
+/// `up` metres above the place's surface (the place is shaped on its
+/// own: at the Escaldes ring and the Pont de Madrid it lay up to 0.9 m
+/// under the deck, 2026-12-21).
+fn deck_over_t(up: f32) -> ocw_world::bridges::Bridge {
+    use ocw_world::bridges::{Bridge, BridgeMaterial, BridgeSource, BridgeStructure, Railing};
+    let points = (0..=12)
+        .map(|k| {
+            let x = C[0] - 18.0 + 3.0 * f64::from(k);
+            [x as f32, field([x, C[1]]) as f32 + up, C[1] as f32]
+        })
+        .collect();
+    Bridge {
+        edge: ocw_world::graph::EdgeId(0),
+        osm_way: 1,
+        structure: BridgeStructure::Beam,
+        material: BridgeMaterial::Concrete,
+        source: BridgeSource::Tagged,
+        railing: Railing::Parapet,
+        width_m: 7.5,
+        deck_m: 0.8,
+        points,
+        abutment_foot_y: [-5.0, -5.0],
+        piers: vec![],
+        arches: vec![],
+        rails: Some([vec![], vec![]]),
+    }
+}
+
+/// Decision 2026-12-21 ("it does not look right if the concrete of the
+/// walls is visible on the road surface"), at the layer the rider sees:
+/// the tile's road meshes and its bridge as drawn. A place lying on a
+/// bridge deck 0.6 m under the deck's top: before, the deck's top showed
+/// through the place (`concrete.on_road`, the beige and grey polygons of
+/// the user's pictures) and the place's outline hung a verge and a skirt
+/// off the deck; now the deck is settled 5 cm under the place
+/// ([`crate::bridges::settled_deck`]) and the outline on the deck has no
+/// verge, skirt or sidewalk (the deck has its own sides). A road passing
+/// 4 m under the deck leaves it as it is.
+#[test]
+fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
+    use crate::bridges::{bridge_arrays, deck_surfaces, on_deck, settled_deck};
+    use crate::road_rules::{Ctx, Joints, Near, Who, concrete, shaped_roads};
+    let g = t_graph();
+    let pj = t_junctions(&g);
+    let strips: Vec<_> = ocw_world::junction::fixtures::strips(&g)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    let style = MarkingStyle::default();
+    let key = TileKey { x: 0, z: 0 };
+    let ground = |_: f32, _: f32| Some(-5.0f32);
+    let bridge = deck_over_t(0.6);
+    let near = [&bridge];
+    let drawn = |deck: &dyn Fn([f32; 3]) -> bool| {
+        let c = RoadContext {
+            deck,
+            ..ctx(&style, &ground)
+        };
+        let t = shape_tile(&g, &pj, key, SIZE, &strips, &style);
+        assert_eq!(t.places.len(), 1);
+        shaped_roads(&g, &pj, t, &c, key)
+    };
+    let found = |roads: &crate::road_rules::TileRoads, b: &ocw_world::bridges::Bridge| {
+        let joints = Joints::new(roads.strips.iter());
+        let c = Ctx {
+            own: roads,
+            near: Near(vec![&roads.index]),
+            joints: &joints,
+            keep: &|_| true,
+            key,
+        };
+        let m = bridge_arrays(&[b]);
+        let mut f = Vec::new();
+        concrete(&c, &[(Who::Bridge(0), &m)], &mut f);
+        f
+    };
+    // The verges and skirts of the place hanging off the deck (south of
+    // the main road, where no other road leaves).
+    let off_deck = |roads: &crate::road_rules::TileRoads| {
+        let mut n = 0;
+        roads.index.tris_in(
+            Vec2::new(C[0] as f32 - 15.0, C[1] as f32 - 12.0),
+            Vec2::new(C[0] as f32 + 15.0, C[1] as f32 - 3.8),
+            |t| {
+                let m = (t.v[0] + t.v[1] + t.v[2]) / 3.0;
+                if matches!(t.who, Who::Place(_))
+                    && (t.kind == Kind::Shoulder as u8 || t.kind == Kind::Wall as u8)
+                    && (m.x - C[0] as f32).abs() < 15.0
+                    && m.z < C[1] as f32 - 3.8
+                {
+                    n += 1;
+                }
+            },
+        );
+        n
+    };
+    // Before: the deck as stored, the place's outline not seen on it.
+    let before = drawn(&|_| false);
+    let f = found(&before, &bridge);
+    let area: f32 = f.iter().map(|f| f.value).sum();
+    assert!(
+        area > 100.0,
+        "the deck shows through the place: {area} m² {f:#?}"
+    );
+    assert!(off_deck(&before) > 0, "a verge hung off the deck");
+    // Now: the deck settled under the place, the outline on the deck.
+    // The main road's strips (the side road's raw strip starts flat across
+    // the main road at the T – the place draws it there).
+    let strip_refs: Vec<&RoadStrip> = strips[..2].iter().collect();
+    let surfaces = deck_surfaces(&g, &pj, key, &strip_refs);
+    let settled = settled_deck(&bridge, &surfaces).expect("settled");
+    let after = drawn(&|p| on_deck(&near, p));
+    let f = found(&after, &settled);
+    assert!(f.is_empty(), "{f:#?}");
+    assert_eq!(off_deck(&after), 0, "no verge or skirt off the deck");
+    // Every deck point under the place lies 5 cm under it.
+    for p in &settled.points {
+        let q = [f64::from(p[0]), f64::from(p[2])];
+        let top = p[1] - ocw_world::bridges::DECK_TOP_BELOW_M;
+        let want =
+            field(q) as f32 + crate::ROAD_SURFACE_LIFT_M - crate::bridges::DECK_UNDER_SURFACE_M;
+        assert!(top <= want + 1e-3, "{p:?}: top {top} over {want}");
+    }
+    // Railings standing on the place once the deck is settled under it
+    // are cut (the builder's cut looked only 0.5 m under their foot).
+    let railed = ocw_world::bridges::Bridge {
+        rails: None,
+        ..deck_over_t(0.6)
+    };
+    let r = settled_deck(&railed, &surfaces).expect("settled");
+    let left: f32 = r
+        .rails
+        .as_ref()
+        .expect("runs stored")
+        .iter()
+        .flatten()
+        .map(|[a, b]| b - a)
+        .sum();
+    assert!(left < 1.0, "railings left on the place: {left} m");
+    // A road 4 m under the deck (passing under the bridge) and the
+    // bridge's own road on it leave the deck as it is.
+    let high = deck_over_t(4.0);
+    assert!(settled_deck(&high, &surfaces).is_none());
+    // (The bridge's own road: the deck at the edge's profile, 2 cm under
+    // the place's field.)
+    let level = deck_over_t(-0.02);
+    if let Some(l) = settled_deck(&level, &surfaces) {
+        let moved: Vec<_> = l
+            .points
+            .iter()
+            .filter(|p| {
+                let q = [f64::from(p[0]), f64::from(p[2])];
+                (p[1] - (field(q) as f32 - 0.02)).abs() > 1e-4
+            })
+            .map(|p| {
+                let hs: Vec<_> = surfaces.at(Vec2::new(p[0], p[2])).collect();
+                (*p, field([f64::from(p[0]), f64::from(p[2])]), hs)
+            })
+            .take(3)
+            .collect();
+        panic!("the deck of its own road moved: {moved:?}");
+    }
+}

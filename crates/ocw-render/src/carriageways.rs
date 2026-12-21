@@ -24,6 +24,12 @@ pub const CLEAR_M: f32 = 0.1;
 /// The first centimetres of a verge are its own edge (a surface it starts
 /// on is not one it reaches over: arms at a junction's mouth).
 const START_M: f32 = 0.02;
+/// … if that surface lies level with the verge's top, within this (m): a
+/// junction's mouth, the same road going on. A road lying lower under the
+/// verge's start – two mapped ways overlapping at different heights (4.8.6
+/// Q1) – is one it reaches over: the verge ends at once and the lower
+/// road shows (decision 2026-12-21: no concrete on a road surface).
+pub const START_LEVEL_M: f32 = 0.2;
 
 /// Which surface a triangle belongs to (a strip's index, then the
 /// junction and place surfaces).
@@ -125,7 +131,11 @@ impl Carriageways {
         if d == Vec2::ZERO {
             return width;
         }
-        let start: Vec<Owner> = self.at(o + d * START_M).map(|(w, _)| w).collect();
+        let start: Vec<Owner> = self
+            .at(o + d * START_M)
+            .filter(|&(_, h)| (h - from.y).abs() <= START_LEVEL_M)
+            .map(|(w, _)| w)
+            .collect();
         let over = |t: f32| {
             let y = dress_y(t);
             self.at(o + d * t)
@@ -203,10 +213,17 @@ mod tests {
             c.reach(1, Vec3::new(50.0, 90.0, 9.0), -Vec3::Z, 3.0, &low),
             3.0
         );
-        // A verge starting on the road (a junction's mouth) passes too.
+        // A verge starting on a road level with it (a junction's mouth)
+        // passes too …
+        let level = |t: f32| 100.0 - 0.8 * t / 3.0;
         assert_eq!(
-            c.reach(1, Vec3::new(50.0, 101.3, 6.0), -Vec3::Z, 3.0, &dress),
+            c.reach(1, Vec3::new(50.0, 100.05, 6.0), -Vec3::Z, 3.0, &level),
             3.0
         );
+        // … but one starting over a road 1.3 m lower (two ways lying on
+        // each other, 4.8.6 Q1) ends at once: no verge on that road
+        // (decision 2026-12-21).
+        let w = c.reach(1, Vec3::new(50.0, 101.3, 6.0), -Vec3::Z, 3.0, &dress);
+        assert!(w < 0.05, "{w}");
     }
 }
