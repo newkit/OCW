@@ -285,7 +285,7 @@ pub const DIP_CAP_M: f64 = 60.0;
 /// above what lowering a way costs, below the upper road's cap (its
 /// excess costs [`CAP_WEIGHT`] × 2 × the class weight per m² and sample)
 /// and the ramp grade ([`DIP_RAMP_WEIGHT`]).
-pub const DIP_COST: f64 = 5_000.0;
+pub const DIP_COST: f64 = 4_000.0;
 /// The weight of a dip row's slack (relative, as [`SOFT_WEIGHT`] times
 /// it): a small square beside [`DIP_COST`], for the solver's
 /// conditioning.
