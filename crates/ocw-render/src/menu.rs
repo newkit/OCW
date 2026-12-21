@@ -377,6 +377,47 @@ pub fn target_rect(c: &ComputedNode, t: &UiGlobalTransform) -> [f32; 4] {
     [min.x, min.y, size.x, size.y]
 }
 
+/// A tap whose start and end fall in one frame (a slow phone, a stall):
+/// the picking never sees a finger over a row, so the row under it is
+/// found in [`MenuBoxes`] (an arrow first) – unless the picking clicked.
+fn quick_taps(
+    touches: Option<Res<Touches>>,
+    view: Res<MenuView>,
+    boxes: Res<MenuBoxes>,
+    mut pointer: ResMut<MenuPointer>,
+) {
+    let Some(touches) = touches else { return };
+    if !view.open {
+        return;
+    }
+    let clicked = |p: &MenuPointer| {
+        p.0.iter()
+            .any(|e| matches!(e, MenuPointerEvent::Click(_) | MenuPointerEvent::Step(..)))
+    };
+    for t in touches.iter_just_released() {
+        if !touches.just_pressed(t.id()) || clicked(&pointer) {
+            continue;
+        }
+        if let Some(e) = tap_at(&boxes, t.position()) {
+            pointer.0.push(e);
+        }
+    }
+}
+
+/// What a tap at `p` (window px) meets: a value row's arrow, else a row.
+pub fn tap_at(boxes: &MenuBoxes, p: Vec2) -> Option<MenuPointerEvent> {
+    let inside =
+        |r: &[f32; 4]| p.x >= r[0] && p.y >= r[1] && p.x < r[0] + r[2] && p.y < r[1] + r[3];
+    if let Some((i, d, _)) = boxes.arrows.iter().find(|(_, _, r)| inside(r)) {
+        return Some(MenuPointerEvent::Step(*i, *d));
+    }
+    boxes
+        .rows
+        .iter()
+        .position(|r| r.as_ref().is_some_and(inside))
+        .map(MenuPointerEvent::Click)
+}
+
 /// Measures [`MenuBoxes`] while the menu is open.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // Bevy queries
 fn measure_menu(
@@ -499,6 +540,7 @@ impl Plugin for MenuPlugin {
             .add_systems(
                 Update,
                 (
+                    quick_taps,
                     draw_menu,
                     fit_rows.after(draw_menu),
                     draw_chart,
@@ -2549,6 +2591,37 @@ mod tests {
         app.update();
         assert!(app.world().get_entity(ride).is_err(), "drawn anew after");
         assert_ne!(row(&mut app, 2), ride);
+    }
+
+    /// A tap shorter than a frame meets the row (or arrow) under it.
+    #[test]
+    fn a_tap_within_one_frame_meets_the_row_under_it() {
+        let boxes = MenuBoxes {
+            rows: vec![
+                Some([500.0, 200.0, 700.0, 50.0]),
+                None,
+                Some([500.0, 260.0, 700.0, 50.0]),
+            ],
+            arrows: vec![(2, 1, [1150.0, 260.0, 40.0, 50.0])],
+            scope: None,
+        };
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(800.0, 280.0)),
+            Some(MenuPointerEvent::Click(2))
+        );
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(1160.0, 280.0)),
+            Some(MenuPointerEvent::Step(2, 1))
+        );
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(800.0, 255.0)),
+            None,
+            "between rows"
+        );
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(800.0, 210.0)),
+            Some(MenuPointerEvent::Click(0))
+        );
     }
 
     #[test]
