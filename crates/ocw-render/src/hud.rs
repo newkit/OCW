@@ -49,12 +49,20 @@ impl Plugin for HudPlugin {
             .init_resource::<RideKeys>()
             .init_resource::<TopPanelWidth>()
             .init_resource::<HudBoxes>()
-            .add_systems(Startup, (spawn_hud, spawn_recording))
+            .init_resource::<HudDetails>()
+            .init_resource::<KeyHelp>()
+            .init_resource::<crate::status_line::HudStatus>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .add_systems(
+                Startup,
+                (spawn_hud, spawn_recording, crate::hud_icons::make_icons),
+            )
             .add_systems(
                 Update,
                 (
                     update_look_ahead,
-                    (update_hud, update_profile),
+                    key_help_keys,
+                    (update_hud, crate::status_line::update, update_profile),
                     update_gps,
                     (update_recording, update_strava),
                     show_hud,
@@ -68,6 +76,7 @@ impl Plugin for HudPlugin {
             Update,
             crate::heart_hud::update_heart
                 .after(update_hud)
+                .after(crate::status_line::update)
                 .before(show_hud),
         );
         add_version_label(app);
@@ -372,18 +381,6 @@ impl HudBoxes {
     }
 }
 
-/// The whole big line ("HR" in the heart's place).
-fn big_line(
-    big: &Query<&Text, (With<HudText>, Without<HudSmallText>)>,
-    rest: &Query<&TextSpan, With<HudTextRest>>,
-) -> String {
-    let root = big.single().map(|t| t.0.as_str()).unwrap_or_default();
-    match rest.single() {
-        Ok(r) if !r.0.is_empty() => format!("{root}HR{}", r.0),
-        _ => root.to_string(),
-    }
-}
-
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: disjoint UI queries
 fn measure_hud(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -400,7 +397,7 @@ fn measure_hud(
     )>,
     big: Query<&Text, (With<HudText>, Without<HudSmallText>)>,
     small: Query<&Text, (With<HudSmallText>, Without<HudText>)>,
-    rest: Query<&TextSpan, With<HudTextRest>>,
+    status: Option<Res<crate::status_line::HudStatus>>,
     column: Query<&Children, With<HudTopRight>>,
     column_boxes: Query<(
         &ComputedNode,
@@ -452,10 +449,12 @@ fn measure_hud(
             out.profile = r;
         }
     }
-    let (b, s) = (
-        big_line(&big, &rest),
-        small.single().map(|t| t.0.clone()).unwrap_or_default(),
-    );
+    // The status line's rows (riding), else the flight panel's line.
+    let b = match status.as_deref() {
+        Some(st) if st.line.is_some() => st.text.clone(),
+        _ => big.single().map(|t| t.0.clone()).unwrap_or_default(),
+    };
+    let s = small.single().map(|t| t.0.clone()).unwrap_or_default();
     out.big_lines = b.lines().count();
     out.small_lines = s.lines().count();
     out.text = format!("{b}\n{s}");
@@ -564,10 +563,6 @@ fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead>) {
 
 #[derive(Component)]
 struct HudText;
-
-/// The big line after the heart (empty without one).
-#[derive(Component)]
-struct HudTextRest;
 
 #[derive(Component)]
 struct HudSmallText;
@@ -709,6 +704,8 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
             crate::navi_map::MapAvoid,
         ))
         .with_children(|hud| {
+            // The flight panel's line (unicorn mode) and "Connecting...";
+            // hidden while riding: the status line shows then.
             hud.spawn((
                 Text::new(""),
                 TextFont {
@@ -717,21 +714,9 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
                 },
                 TextColor(Color::WHITE),
                 HudText,
-            ))
-            // The heart beside the heart rate (in the place of "HR",
-            // `crate::heart_hud`) and the line's rest after it.
-            .with_children(|t| {
-                t.spawn(crate::heart_hud::inline_heart());
-                t.spawn((
-                    TextSpan::new(""),
-                    TextFont {
-                        font_size: BIG_FONT.into(),
-                        ..default()
-                    },
-                    TextColor(Color::WHITE),
-                    HudTextRest,
-                ));
-            });
+            ));
+            // The status line (spec 3.2 *The status line*, H1).
+            crate::status_line::spawn(hud);
             hud.spawn((
                 Text::new(""),
                 TextFont {
@@ -741,8 +726,9 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
                 TextColor(Color::srgb(0.8, 0.8, 0.8)),
                 HudSmallText,
             ));
-            // The damage indicator beside the bike computer's lines
-            // (spec §14 Phase 12F), hidden without damage.
+            // The damage details under the status line (spec §14 Phase
+            // 12F; collapsed since H1: open after a hit, during a stop,
+            // with F1 or the HUD details), hidden without damage.
             crate::damage_hud::spawn_widget(hud);
         });
 }
@@ -1267,11 +1253,14 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
     )
 }
 
-/// Shows the GPS line while the position is known (not on test routes)
-/// and the line is on ([`ShowGps`]).
+/// Shows the GPS line while the position is known (not on test routes),
+/// the line is on ([`ShowGps`]) and the HUD details are shown
+/// ([`HudDetails`]: the coordinates are a debug aid since the status line,
+/// spec 3.2).
 fn update_gps(
     view: Res<RideView>,
     show: Res<ShowGps>,
+    details: Option<Res<HudDetails>>,
     mut shown: ResMut<HudGpsLine>,
     mut boxes: Query<&mut Node, With<HudGps>>,
     mut texts: Query<&mut Text, With<HudGpsText>>,
@@ -1281,7 +1270,7 @@ fn update_gps(
     };
     let line = view
         .position
-        .filter(|_| show.0)
+        .filter(|_| show.0 && details.is_some_and(|d| d.0))
         .map(|(lat, lon, alt)| gps_line(lat, lon, alt));
     let display = if line.is_some() {
         Display::Flex
@@ -1508,29 +1497,143 @@ fn format_time(seconds: f64) -> String {
     format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
+/// The key help under the status line (spec 3.2 *The status line*, H1):
+/// shown for the first [`KeyHelp::FIRST_S`] seconds of a ride, then on F1
+/// or "?" (which also hide it again).
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct KeyHelp {
+    started: Option<f64>,
+    last_elapsed: f64,
+    pinned: bool,
+    dismissed: bool,
+    /// Shown now.
+    pub shown: bool,
+}
+
+impl KeyHelp {
+    /// How long the keys show at a ride's start (s).
+    pub const FIRST_S: f64 = 15.0;
+
+    /// The help at `now` (s): `riding` while the own rider rides,
+    /// `elapsed` the ride's time (a restart shows the keys again).
+    pub fn update(&mut self, now: f64, riding: bool, elapsed: f64) -> bool {
+        if !riding {
+            self.started = None;
+            self.dismissed = false;
+        } else if self.started.is_none() || elapsed + 1.0 < self.last_elapsed {
+            self.started = Some(now);
+            self.dismissed = false;
+        }
+        self.last_elapsed = elapsed;
+        self.shown = self.pinned
+            || (!self.dismissed && self.started.is_some_and(|s| now - s < Self::FIRST_S));
+        self.shown
+    }
+
+    /// The keys asked for with F1 / "?" (not only the first seconds).
+    pub fn asked(&self) -> bool {
+        self.pinned && self.shown
+    }
+
+    /// F1 or "?": shows the keys until pressed again, or hides them.
+    pub fn toggle(&mut self) {
+        if self.shown {
+            self.pinned = false;
+            self.dismissed = true;
+        } else {
+            self.pinned = true;
+        }
+        self.shown = !self.shown;
+    }
+}
+
+/// Whether the HUD's details show (console `hud.details`, setting
+/// `display.hud_details`, off; spec 3.2 *The status line*): the devices'
+/// and the trainer's line with the difficulty and, on a lean grid ride,
+/// the road blocks; the GPS line; the capture timestamp – debug aids that
+/// left the top of the HUD with the status line (H1; the trainer line
+/// gets a navi field in H2).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HudDetails(pub bool);
+
+/// F1 and "?" toggle the key help (not while the console or the menu is
+/// open).
+fn key_help_keys(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut typed: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    console: Option<Res<crate::console::ConsoleState>>,
+    menu: Option<Res<crate::menu::MenuView>>,
+    mut help: ResMut<KeyHelp>,
+) {
+    // Every message is read (none left for the next frame).
+    let question = typed
+        .read()
+        .filter(|k| {
+            k.state.is_pressed()
+                && !k.repeat
+                && matches!(&k.logical_key, bevy::input::keyboard::Key::Character(c) if c.as_str() == "?")
+        })
+        .count()
+        > 0;
+    if console.is_some_and(|c| c.is_open()) || menu.is_some_and(|m| m.open) {
+        return;
+    }
+    if question || keys.is_some_and(|k| k.just_pressed(KeyCode::F1)) {
+        help.toggle();
+    }
+}
+
+/// The small lines under the status line: the keys while the help shows,
+/// the devices' and trainer's line with the HUD details, the providers'
+/// credits (always).
+pub fn small_lines(view: &RideView, keys: Option<String>, details: bool, compact: bool) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(k) = keys {
+        lines.push(k);
+    }
+    let status = match (&view.status_compact, compact) {
+        (Some(s), true) => s.as_str(),
+        _ => view.status.as_str(),
+    };
+    if details && !status.is_empty() {
+        lines.push(status.to_string());
+    }
+    let credit = attribution_suffix(view);
+    if let Some(c) = credit.strip_prefix(" | ") {
+        lines.push(c.to_string());
+    }
+    lines.join("\n")
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: one parameter per resource
 fn update_hud(
     view: Res<RideView>,
-    ahead: Res<LookAhead>,
+    time: Res<Time>,
     units: Res<Units>,
     app_keys: Res<AppKeys>,
     ride_keys: Option<Res<RideKeys>>,
     panel: Res<TopPanelWidth>,
     layout: Option<Res<crate::hud_fit::HudLayout>>,
     touch: Option<Res<crate::touch_hud::TouchHud>>,
+    details: Option<Res<HudDetails>>,
+    help: Option<ResMut<KeyHelp>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    mut big: Query<&mut Text, (With<HudText>, Without<HudSmallText>)>,
-    mut small: Query<&mut Text, (With<HudSmallText>, Without<HudText>)>,
-    mut rest: Query<&mut TextSpan, With<HudTextRest>>,
-    slot: Option<ResMut<crate::heart_hud::HeartSlot>>,
+    mut big: Query<(&mut Text, &mut Node), (With<HudText>, Without<HudSmallText>)>,
+    mut small: Query<(&mut Text, &mut Node), (With<HudSmallText>, Without<HudText>)>,
 ) {
     let compact = layout.is_some_and(|l| l.compact);
     // The keys are left out while the touch hints show: the rider steers
     // by touch (a phone has no keys; a key brings them back).
     let touching = touch.is_some_and(|t| t.shown);
-    let (Ok(mut big), Ok(mut small)) = (big.single_mut(), small.single_mut()) else {
+    let details = details.is_some_and(|d| d.0);
+    let (Ok((mut big, mut big_node)), Ok((mut small, mut small_node))) =
+        (big.single_mut(), small.single_mut())
+    else {
         return;
     };
+    let riding = view.flight.is_none() && view.local().is_some();
+    let help_shown =
+        help.is_some_and(|mut h| h.update(time.elapsed_secs_f64(), riding, view.elapsed_s));
     // God mode (spec §14 Phase 13D): a compact flight panel instead of the
     // bike computer.
     if let Some(f) = &view.flight {
@@ -1561,142 +1664,56 @@ fn update_hud(
             attribution_suffix(&view),
             f.keys
         );
-        if !view.status.is_empty() {
+        if details && !view.status.is_empty() {
             lines.push('\n');
             lines.push_str(&view.status);
         }
         let (line, lines) = panel_text(panel_px(&panel, &windows), &line, &lines);
-        set_big(&mut big, rest.single_mut().ok(), slot, &line, false);
-        if small.0 != lines {
-            small.0 = lines;
-        }
+        set_text(&mut big, &mut big_node, &line);
+        set_text(&mut small, &mut small_node, &lines);
         return;
     }
-    let Some(local) = view.local() else {
-        set_big(
-            &mut big,
-            rest.single_mut().ok(),
-            slot,
-            "Connecting...",
-            false,
-        );
+    if view.local().is_none() {
+        set_text(&mut big, &mut big_node, "Connecting...");
+        set_text(&mut small, &mut small_node, "");
         return;
-    };
-    let track = view.track(local.id);
-    let grade = track.sample(local.state.distance).grade * 100.0;
-    let avg = ocw_world::average_grade(
-        ahead.track(&view, local.id),
-        local.state.distance,
-        AVERAGE_AHEAD_M,
-    ) * 100.0;
-    let line = with_key_power(
-        main_line(
-            local.power_w,
-            // The speed's size: reversing shows "REVERSE" instead.
-            mps_to_kmh(local.state.speed.abs()),
-            local.cadence_rpm,
-            grade,
-            Some(avg),
-            local.heart_rate_bpm,
-            *units,
-        ),
-        view.key_power_w,
-    );
-    let line = with_reverse(line, local.power_w);
-    // The weather (spec §14 Phase 9, S4) and the world clock of the
-    // rider's place (spec §14 Phase 9; the ISO timestamp of captures is
-    // separate, top right). Compact (a phone): shortened, in the small
-    // lines, so the big line keeps only the ride's numbers.
-    let conditions = compact_conditions(&view);
-    let line = if compact {
-        line
-    } else {
-        let line = match &view.weather {
-            Some(w) => weather_hud(&line, w),
-            None => line,
-        };
-        match &view.sky {
-            Some(s) => format!("{line}   {}", s.hud),
-            None => line,
-        }
-    };
+    }
+    // Riding: the status line shows (`crate::status_line`).
+    set_text(&mut big, &mut big_node, "");
     let default_keys = RideKeys::default();
     let rk = ride_keys.as_deref().unwrap_or(&default_keys);
-    let (place, keys) = if let Some(route) = &view.route_status {
-        (
-            format!("{route}: {}", track.name_at(local.state.distance)),
-            rk.route.as_str(),
-        )
+    let keys = if view.route_status.is_some() {
+        rk.route.as_str()
     } else if view.free_ride {
-        (
-            format!("Free ride: {}", track.name_at(local.state.distance)),
-            rk.free.as_str(),
-        )
+        rk.free.as_str()
     } else {
-        (view.route.name().to_string(), rk.plain.as_str())
+        rk.plain.as_str()
     };
-    let ridden = ridden_text(local.state.distance, view.climbing_m, *units);
-    let mut lines = format!(
-        "{place} | {ridden} | {} | {}{}",
-        format_time(view.elapsed_s),
-        riders_count(&view),
-        attribution_suffix(&view),
-    );
-    let status = match (&view.status_compact, compact) {
-        (Some(s), true) => s.as_str(),
-        _ => view.status.as_str(),
-    };
-    if compact {
-        // The place line carries the short status; the conditions first.
-        if !status.is_empty() {
-            lines.push_str(" | ");
-            lines.push_str(status);
+    let keys = (help_shown && !touching).then(|| {
+        if rk.pad_active {
+            // A pad is the active device: its camera line (spec 3.2.6 C4).
+            rk.pad.clone()
+        } else {
+            format!("{keys} | {} | F1: keys", app_keys.0)
         }
-        if !conditions.is_empty() {
-            lines = format!("{conditions}\n{lines}");
-        }
-    }
-    if !touching && rk.pad_active {
-        // A pad is the active device: its camera line (spec 3.2.6 C4).
-        lines.push('\n');
-        lines.push_str(&rk.pad);
-    } else if !touching {
-        lines.push('\n');
-        lines.push_str(&format!("{keys} | {}", app_keys.0));
-    }
-    if !compact && !status.is_empty() {
-        lines.push('\n');
-        lines.push_str(status);
-    }
-    let (line, lines) = panel_text(panel_px(&panel, &windows), &line, &lines);
-    let heart = local.heart_rate_bpm.is_some();
-    set_big(&mut big, rest.single_mut().ok(), slot, &line, heart);
-    if small.0 != lines {
-        small.0 = lines;
-    }
+    });
+    let lines = small_lines(&view, keys, details, compact);
+    let (_, lines) = panel_text(panel_px(&panel, &windows), "", &lines);
+    set_text(&mut small, &mut small_node, &lines);
 }
 
-/// Writes the big line: with a heart (`heart` and an "HR 142" in it) the
-/// text before "HR" in the root, the rest after the heart's place.
-fn set_big(
-    big: &mut Text,
-    rest: Option<Mut<TextSpan>>,
-    slot: Option<ResMut<crate::heart_hud::HeartSlot>>,
-    line: &str,
-    heart: bool,
-) {
-    let split = crate::heart_hud::split_heart(line).filter(|_| heart && rest.is_some());
-    let (a, b) = split.unwrap_or((line, ""));
-    if big.0 != a {
-        big.0 = a.to_string();
+/// Writes a text of the top panel, hiding it while empty.
+fn set_text(text: &mut Text, node: &mut Node, line: &str) {
+    if text.0 != line {
+        text.0 = line.to_string();
     }
-    if let Some(mut r) = rest
-        && r.0 != b
-    {
-        r.0 = b.to_string();
-    }
-    if let Some(mut s) = slot {
-        s.set_if_neq(crate::heart_hud::HeartSlot(split.is_some()));
+    let want = if line.is_empty() {
+        Display::None
+    } else {
+        Display::Flex
+    };
+    if node.display != want {
+        node.display = want;
     }
 }
 
@@ -1729,53 +1746,56 @@ fn panel_text(width: Result<f32, f32>, big: &str, small: &str) -> (String, Strin
 pub(crate) mod tests_support {
     use super::*;
 
+    /// The top-right column's width (UI px) the tests use: the FPS
+    /// counter's line (14 px font, padding 8).
+    pub(crate) const COLUMN_PX: f32 = 25.0 * 14.0 * 0.6 + 16.0;
+
     /// The top panel's width and its bottom edge (UI px) in a window `w`
-    /// UI px wide, with the longest lines of the top panel's fit test
-    /// (the long weather line, the route ride's keys, a long status).
+    /// UI px wide with the status line (spec 3.2 *The status line*): the
+    /// longest line, the route ride's keys (the first 15 s) and a long
+    /// device status (the HUD details).
     pub(crate) fn tall_top_panel(w: f32) -> (f32, f32) {
-        let stamp = 25.0 * 14.0 * 0.6 + 16.0;
-        let panel = top_panel_max_px(w, stamp, 1.0).min(w * 0.94);
-        let big = format!(
-            "{}   clear 18 °C   ↗ crosswind from the left 7 km/h   ☼ 09:44",
-            main_line(
-                200.0,
-                20.8,
-                Some(80.0),
-                7.7,
-                Some(8.3),
-                Some(142.0),
-                Units::Metric
-            )
-        );
+        let panel = top_panel_max_px(w, COLUMN_PX, 1.0).min(w * 0.94);
         let small = format!(
-            "Test Hills | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\n{ROUTE_KEYS} | {DESKTOP_KEYS}\nVirtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.9 % (difficulty 50 %) | autodrive | gravel"
+            "{ROUTE_KEYS} | {DESKTOP_KEYS} | F1: keys\nVirtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.9 % (difficulty 50 %) | autodrive | gravel\nWeather: MET Norway, CC BY 4.0"
         );
-        let (b, sm) = top_panel_text(panel, &big, &small);
-        (panel, TOP_MARGIN_PX + top_panel_height(&b, &sm))
+        (
+            panel,
+            TOP_MARGIN_PX + status_panel_height(panel, false, &small, None),
+        )
     }
 
-    /// The same for an everyday ride: the main line with the weather, the
-    /// riding keys without the route's exit keys, a short device status.
+    /// The same for an everyday ride: the status line, no keys, no
+    /// details.
     pub(crate) fn typical_top_panel(w: f32) -> (f32, f32) {
-        let stamp = 25.0 * 14.0 * 0.6 + 16.0;
-        let panel = top_panel_max_px(w, stamp, 1.0).min(w * 0.94);
-        let big = format!(
-            "{}   clear 18 °C   ↗ crosswind 7 km/h",
-            main_line(
-                200.0,
-                20.8,
-                Some(80.0),
-                7.7,
-                Some(8.3),
-                Some(142.0),
-                Units::Metric
-            )
-        );
-        let small = format!(
-            "Vaduz - Malbun | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\n{PLAIN_KEYS} | {DESKTOP_KEYS}\nVirtual trainer 200 W | trainer ERG 250 W"
-        );
-        let (b, sm) = top_panel_text(panel, &big, &small);
-        (panel, TOP_MARGIN_PX + top_panel_height(&b, &sm))
+        let panel = top_panel_max_px(w, COLUMN_PX, 1.0).min(w * 0.94);
+        (
+            panel,
+            TOP_MARGIN_PX + status_panel_height(panel, false, "", None),
+        )
+    }
+
+    /// The panel's height (UI px) `panel` UI px wide with the longest
+    /// status line (`mobile`: the phone's rows), the small lines `small`
+    /// (broken for the panel) and the damage details open (`damage`).
+    pub(crate) fn status_panel_height(
+        panel: f32,
+        mobile: bool,
+        small: &str,
+        damage: Option<&crate::damage_hud::DamageWidgetView>,
+    ) -> f32 {
+        use crate::status_line::{rows, rows_height, tests::longest};
+        let inner = panel - 2.0 * PANEL_PAD;
+        let line = longest(mobile);
+        let r = rows(&line, mobile, inner);
+        let (_, sm) = top_panel_text(panel, "", small);
+        let small_h = if sm.is_empty() {
+            0.0
+        } else {
+            4.0 + sm.lines().count() as f32 * SMALL_FONT * LINE_HEIGHT
+        };
+        let damage_h = damage.map_or(0.0, |v| 4.0 + crate::damage_hud::widget_size(v, inner).y);
+        2.0 * PANEL_PAD + rows_height(&line, &r, inner) + small_h + damage_h
     }
 }
 
@@ -2254,184 +2274,6 @@ mod tests {
         assert_eq!(w(keys, 1000), keys);
     }
 
-    /// Regression (2026-11-17, the browser at 1280×720: the "Virtual
-    /// trainer …" line ran below the top panel's bottom edge): at every
-    /// 16:9 size down to 1280×720 and at 4:3, with the HUD at 100 – 150 %,
-    /// in both apps (their key lines), with the long weather main line and
-    /// a long device status, every broken line fits the panel's width (so
-    /// Bevy never wraps it again and the panel grows with every line), and
-    /// the panel stays in the upper part of the window, clear of the
-    /// top-right column.
-    #[test]
-    fn the_top_panel_fits_every_window() {
-        let big = format!(
-            "{}   clear 18 °C   ↗ crosswind from the left 7 km/h   ☼ 09:44",
-            super::main_line(
-                200.0,
-                20.8,
-                Some(80.0),
-                7.7,
-                Some(8.3),
-                Some(142.0),
-                Units::Metric
-            )
-        );
-        let status = "Virtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.9 % (difficulty 50 %) | autodrive | gravel";
-        let keys = [
-            DESKTOP_KEYS,
-            "mouse: camera, C: camera reset, P: photo | ` or F12: console",
-        ];
-        let route_keys = ROUTE_KEYS;
-        let sizes = [
-            (1280.0f32, 720.0f32),
-            (1366.0, 768.0),
-            (1600.0, 900.0),
-            (1920.0, 1080.0),
-            (2560.0, 1440.0),
-            (3840.0, 2160.0),
-            (1024.0, 768.0),
-            (1280.0, 960.0),
-            (1600.0, 1200.0),
-        ];
-        // The top-right column: the timestamp (14 px font, padding 8).
-        let stamp = 25.0 * 14.0 * 0.6 + 16.0;
-        for (w, h) in sizes {
-            for scale in [1.0f32, 1.25, 1.5] {
-                let panel = top_panel_max_px(w, stamp * scale, 1.0 / scale).min(w / scale * 0.94);
-                for app in keys {
-                    for k in [
-                        "up: faster, down: stop, left/right: steer, A: autodrive, W: wild",
-                        route_keys,
-                    ] {
-                        let small = format!(
-                            "Test Hills | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\n{k} | {app}\n{status}"
-                        );
-                        let (b, sm) = top_panel_text(panel, &big, &small);
-                        let what = format!("{w}×{h} at {scale}: {app}");
-                        let fits = |t: &str, font: f32| {
-                            t.lines().all(|l| {
-                                l.chars().count() as f32 * font * 0.6 <= panel - 2.0 * PANEL_PAD
-                            })
-                        };
-                        assert!(fits(&b, BIG_FONT), "{what}: {b}");
-                        assert!(fits(&sm, SMALL_FONT), "{what}: {sm}");
-                        // Nothing lost or reordered, only broken.
-                        let words = |t: &str| t.split_whitespace().collect::<String>();
-                        assert_eq!(words(&b), words(&big), "{what}");
-                        let bare = |t: &str| words(t).replace(['|', ','], "");
-                        assert_eq!(bare(&sm), bare(&small), "{what}");
-                        assert!(sm.lines().last().unwrap().ends_with("gravel"), "{what}");
-                        // On screen and, at 100 %, in the upper half (a
-                        // larger HUD on a small window takes more).
-                        let height = (TOP_MARGIN_PX + top_panel_height(&b, &sm)) * scale;
-                        let room = if scale < 1.1 {
-                            Some(0.55)
-                        } else if scale < 1.3 {
-                            Some(0.75)
-                        } else {
-                            (w >= 1280.0).then_some(1.0)
-                        };
-                        if let Some(room) = room {
-                            assert!(height < h * room, "{what}: {height} px of {h}");
-                        }
-                    }
-                }
-            }
-        }
-        // The case of the picture: the browser at 1280×720.
-        let panel = top_panel_max_px(1280.0, stamp, 1.0);
-        let small = format!(
-            "Test Hills | 2.01 km ↑ 1234 m | 0:00:24 | riders: 3\nup: faster, down: stop, left/right: steer, A: autodrive, W: wild | {} \n{status}",
-            keys[1]
-        );
-        let (b, sm) = top_panel_text(panel, &big, &small);
-        assert!(
-            b.lines().count() >= 2 && sm.lines().count() >= 4,
-            "{b}\n{sm}"
-        );
-        assert!(top_panel_height(&b, &sm) > 2.0 * PANEL_PAD + 6.0 * 18.0);
-    }
-
-    /// Spec 3.2 *Phone layout*: on an iPhone 15 (portrait and landscape,
-    /// inside its safe areas) the compact top panel – the ride's numbers,
-    /// then the conditions and the place with the short status, no keys
-    /// while the touch hints show – has at most two big lines and four in
-    /// all, every line inside the panel, and stays in the top fifth
-    /// (portrait) or the top third (landscape) of the screen.
-    #[test]
-    fn the_compact_top_panel_fits_a_phone() {
-        use crate::hud_fit::{
-            HudLayout,
-            tests::{PHONE_LANDSCAPE, PHONE_PORTRAIT},
-        };
-        let big = main_line(
-            200.0,
-            15.6,
-            Some(80.0),
-            2.6,
-            Some(-1.4),
-            None,
-            Units::Metric,
-        );
-        let big_hr = main_line(
-            312.0,
-            38.4,
-            Some(102.0),
-            -12.5,
-            Some(-11.8),
-            Some(178.0),
-            Units::Metric,
-        );
-        let small = "clear 18 °C   ↙ 6 km/h   ◐ 16:45\nTest Hills | 0.05 km ↑ 3 m | 0:00:14 | riders: 2 | autodrive";
-        let free = "heavy rain 4 °C   ↓ 24 km/h   ◑ 21:05\nFree ride: Landstrasse | 12.34 km ↑ 4049 ft | 1:02:03 | riders: 12 | autodrive | gravel";
-        for (ui, css_h) in [(PHONE_PORTRAIT, 852.0f32), (PHONE_LANDSCAPE, 393.0)] {
-            let l = HudLayout::of(ui, 1.0);
-            assert!(l.compact);
-            let scale = l.ui_scale(1.0);
-            let stamp = 25.0 * 14.0 * 0.6 + 16.0;
-            let panel = if l.narrow {
-                l.ui_px.x - 2.0 * TOP_MARGIN_PX
-            } else {
-                top_panel_max_px(l.ui_px.x, stamp, 1.0)
-            }
-            .min(l.ui_px.x * 0.94);
-            for (b, sm) in [(&big, small), (&big_hr, free)] {
-                let (bt, st) = top_panel_text(panel, b, sm);
-                let what = format!("{ui}: {bt}\n{st}");
-                // Heart rate (a phone with a Bluetooth strap: Android)
-                // may take a third big line in portrait.
-                let hr = b.contains("HR");
-                assert!(
-                    bt.lines().count() <= if hr && l.narrow { 3 } else { 2 },
-                    "{what}"
-                );
-                assert!(
-                    bt.lines().count() + st.lines().count() <= 5 + usize::from(hr),
-                    "{what}"
-                );
-                let fits = |t: &str, font: f32| {
-                    t.lines()
-                        .all(|x| x.chars().count() as f32 * font * 0.6 <= panel - 2.0 * PANEL_PAD)
-                };
-                assert!(fits(&bt, BIG_FONT) && fits(&st, SMALL_FONT), "{what}");
-                let h = (TOP_MARGIN_PX + top_panel_height(&bt, &st)) * scale;
-                let room = if l.narrow { 0.2 } else { 1.0 / 3.0 };
-                assert!(h < css_h * room, "{what}: {h} CSS px of {css_h}");
-            }
-            // The typical ride: the numbers on two lines (landscape: left
-            // of the timestamp's column).
-            let (bt, st) = top_panel_text(panel, &big, small);
-            assert_eq!(bt.lines().count(), 2, "{bt}");
-            // Portrait breaks the place line before its status.
-            assert_eq!(st.lines().count(), if l.narrow { 3 } else { 2 }, "{st}");
-            // The column (timestamp, REC, FPS) below the narrow panel.
-            if l.narrow {
-                let h = top_panel_height(&bt, &st);
-                assert!(column_top_below(h) > TOP_MARGIN_PX + h);
-            }
-        }
-    }
-
     fn me() -> crate::RiderView {
         crate::RiderView {
             id: RiderId(1),
@@ -2453,168 +2295,6 @@ mod tests {
             cue: Default::default(),
             signs: Default::default(),
         }
-    }
-
-    /// The top panel's text: on a desktop window the big line keeps the
-    /// weather and the clock and the keys and the full status follow
-    /// (unchanged); compact (a phone) the big line has only the numbers,
-    /// the short status joins the place line, and the keys go while the
-    /// touch hints show (they come back with a key).
-    /// With a heart rate the big line keeps its text, with the heart in
-    /// the place of "HR" (root before, span after); without one there is
-    /// no place and no heart.
-    #[test]
-    fn the_heart_takes_the_place_of_hr_in_the_big_line() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(RideView::new(ramp()))
-            .init_resource::<LookAhead>()
-            .init_resource::<Units>()
-            .init_resource::<AppKeys>()
-            .init_resource::<TopPanelWidth>()
-            .init_resource::<crate::heart_hud::HeartSlot>()
-            .init_resource::<crate::heart_hud::HeartState>()
-            .add_systems(Startup, spawn_hud)
-            .add_systems(
-                Update,
-                (
-                    update_look_ahead,
-                    update_hud,
-                    crate::heart_hud::update_heart,
-                )
-                    .chain(),
-            );
-        let mut rider = me();
-        rider.heart_rate_bpm = Some(142.0);
-        app.world_mut()
-            .resource_mut::<RideView>()
-            .riders
-            .push(rider);
-        let parts = |app: &mut App| {
-            let w = app.world_mut();
-            let root = w
-                .query_filtered::<&Text, With<HudText>>()
-                .single(w)
-                .unwrap()
-                .0
-                .clone();
-            let rest = w
-                .query_filtered::<&TextSpan, With<HudTextRest>>()
-                .single(w)
-                .unwrap()
-                .0
-                .clone();
-            let img = w
-                .query_filtered::<&InlineImage, With<crate::heart_hud::HeartIcon>>()
-                .single(w)
-                .unwrap()
-                .clone();
-            (root, rest, img)
-        };
-        app.update();
-        let (root, rest, img) = parts(&mut app);
-        assert!(!root.contains("HR") && root.contains("rpm"), "{root}");
-        assert!(rest.starts_with(" 142"), "{rest}");
-        assert!(app.world().resource::<crate::heart_hud::HeartSlot>().0);
-        assert!(
-            app.world()
-                .resource::<crate::heart_hud::HeartState>()
-                .look
-                .is_some()
-        );
-        // No image assets in this app: the box stays empty.
-        assert_eq!(img.width, Some(0.0));
-        // The strap stops: no place, no heart.
-        app.world_mut().resource_mut::<RideView>().riders[0].heart_rate_bpm = None;
-        app.update();
-        let (root, rest, _) = parts(&mut app);
-        assert!(root.contains("rpm") && !root.contains("HR"), "{root}");
-        assert_eq!(rest, "");
-        assert!(!app.world().resource::<crate::heart_hud::HeartSlot>().0);
-        assert!(
-            app.world()
-                .resource::<crate::heart_hud::HeartState>()
-                .look
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn the_compact_hud_text_on_a_phone() {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .insert_resource(RideView::new(ramp()))
-            .init_resource::<LookAhead>()
-            .init_resource::<Units>()
-            .init_resource::<AppKeys>()
-            .init_resource::<TopPanelWidth>()
-            .init_resource::<crate::hud_fit::HudLayout>()
-            .init_resource::<crate::touch_hud::TouchHud>()
-            .add_systems(Startup, spawn_hud)
-            .add_systems(Update, (update_look_ahead, update_hud).chain());
-        {
-            let mut v = app.world_mut().resource_mut::<RideView>();
-            v.riders.push(me());
-            v.status =
-                "Virtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.2 % | autodrive"
-                    .into();
-            v.status_compact = Some("autodrive".into());
-        }
-        let text = |app: &mut App| {
-            let w = app.world_mut();
-            let b = w
-                .query_filtered::<&Text, With<HudText>>()
-                .single(w)
-                .unwrap()
-                .0
-                .clone();
-            let s = w
-                .query_filtered::<&Text, With<HudSmallText>>()
-                .single(w)
-                .unwrap()
-                .0
-                .clone();
-            (b, s)
-        };
-        app.update();
-        let (b, s) = text(&mut app);
-        assert!(b.trim_start().starts_with("200 W"), "{b}");
-        assert!(
-            s.contains("up: faster") && s.contains(DESKTOP_KEYS.split(',').next().unwrap()),
-            "{s}"
-        );
-        assert!(
-            s.contains("Virtual trainer 200 W"),
-            "the desktop's full status: {s}"
-        );
-        // A phone: compact, touch first.
-        let ui = crate::hud_fit::tests::PHONE_PORTRAIT;
-        app.insert_resource(crate::hud_fit::HudLayout::of(ui, 1.0));
-        app.world_mut()
-            .resource_mut::<crate::touch_hud::TouchHud>()
-            .shown = true;
-        app.update();
-        let (_, s) = text(&mut app);
-        assert!(
-            !s.contains("up: faster") && !s.contains("F12"),
-            "no keys: {s}"
-        );
-        assert!(
-            !s.contains("Virtual trainer"),
-            "the Devices panel has it: {s}"
-        );
-        assert!(
-            s.lines()
-                .any(|l| l.contains("km |") && l.ends_with("autodrive")),
-            "{s}"
-        );
-        // A key: the hints go, the keys come back.
-        app.world_mut()
-            .resource_mut::<crate::touch_hud::TouchHud>()
-            .shown = false;
-        app.update();
-        let (_, s) = text(&mut app);
-        assert!(s.contains("up: faster"), "{s}");
     }
 
     /// The profile keeps its size on desktops and narrows and flattens on
@@ -2729,17 +2409,22 @@ mod tests {
         }
     }
 
-    /// The bike's and the rider's status (2026-12-21) keeps clear of the
-    /// other HUD boxes at desktop sizes and on a phone in portrait (430 ×
-    /// 932 CSS px): the bike computer's panel with the status – fresh and
-    /// after a bad crash – never reaches the elevation profile, the
-    /// junction picker (beside the profile on a phone) or the navigation
-    /// map, and the map keeps its place on the desktop.
+    /// The status line (spec 3.2 *The status line*, H1) keeps clear of
+    /// the other HUD boxes at desktop sizes and on phones in portrait (430
+    /// × 932 and 360 × 740 CSS px): the bike computer's panel with the
+    /// longest line – with the key help of the first 15 s, and with the
+    /// damage details open after a bad crash – never reaches the elevation
+    /// profile, the junction picker or the navigation map, nor the
+    /// top-right column; on the desktop the line is one row at 1920 px
+    /// (two in narrower windows) and the map keeps its place; on a phone each row is one line and
+    /// the panel stays in the top part.
     #[test]
-    fn the_damage_status_keeps_clear_of_the_other_hud_boxes() {
-        use crate::damage_hud::{tests::fresh, widget_size};
+    fn the_status_line_keeps_clear_of_the_other_hud_boxes() {
+        use crate::damage_hud::tests::fresh;
         use crate::hud_fit::HudLayout;
         use crate::navi_map::fit_map;
+        use crate::status_line::{rows, tests::longest, wrapped};
+        use tests_support::{COLUMN_PX, status_panel_height};
         let mut hurt = fresh();
         hurt.rider.word = "badly injured".into();
         hurt.rider_effect = Some("at most 50 % power".into());
@@ -2755,28 +2440,16 @@ mod tests {
             "front puncture: max 15 km/h, stop to repair".into(),
             "rear wheel buckled: +38 % rolling resistance".into(),
             "chain broken: no drive until fixed".into(),
-            "handlebar bent: steering −20 %".into(),
-            "frame damaged".into(),
         ];
         hurt.stop = Some("Fixing the chain: 45 s".into());
         hurt.loss = Some("−18 % rider, −24 % bike".into());
-        let big = super::main_line(
-            312.0,
-            38.4,
-            Some(102.0),
-            -12.5,
-            Some(-11.8),
-            Some(178.0),
-            Units::Metric,
-        );
-        let small = "heavy rain 4 °C   ↓ 24 km/h   ◑ 21:05\nFree ride: Landstrasse | 12.34 km ↑ 4049 ft | 1:02:03 | riders: 12 | autodrive | gravel";
-        let stamp = 25.0 * 14.0 * 0.6 + 16.0;
-        // Desktop windows (CSS = UI px at HUD 100 %) and the phone.
+        let keys = format!("{ROUTE_KEYS} | {DESKTOP_KEYS} | F1: keys");
         for (window, phone) in [
             (Vec2::new(1280.0, 720.0), false),
             (Vec2::new(1600.0, 900.0), false),
             (Vec2::new(1920.0, 1080.0), false),
             (Vec2::new(430.0, 932.0), true),
+            (Vec2::new(360.0, 740.0), true),
         ] {
             let l = HudLayout::of(window, 1.0);
             assert_eq!(l.compact, phone, "{window}");
@@ -2784,14 +2457,22 @@ mod tests {
             let panel = if l.narrow {
                 ui.x - 2.0 * TOP_MARGIN_PX
             } else {
-                top_panel_max_px(ui.x, stamp, 1.0)
+                top_panel_max_px(ui.x, COLUMN_PX, 1.0)
             }
             .min(ui.x * 0.94);
             let inner = panel - 2.0 * PANEL_PAD;
-            let (b, sm) = top_panel_text(panel, &big, small);
+            let line = longest(phone);
+            let r = rows(&line, phone, inner);
+            if phone {
+                for row in &r {
+                    assert_eq!(wrapped(&line, row, inner), 1, "{window}: {row:?}");
+                }
+            } else {
+                let lines = wrapped(&line, &r[0], inner);
+                let most = if ui.x >= 1900.0 { 1 } else { 2 };
+                assert!(lines <= most, "{window}: {lines} lines");
+            }
             let ps = profile_size(ui, l.compact);
-            // The profile at the bottom left: its chart, the caption and
-            // the GPS line, its padding.
             let profile = Rect::new(
                 TOP_MARGIN_PX,
                 ui.y - TOP_MARGIN_PX - (ps.y + 2.0 * 5.0 + 3.0 + 2.0 * 12.0 * 1.2 + 6.0),
@@ -2799,29 +2480,33 @@ mod tests {
                 ui.y - TOP_MARGIN_PX,
             );
             let fan = crate::junction::fan_box(ui, Some(profile));
-            let column = Rect::new(
-                ui.x - stamp - TOP_MARGIN_PX,
-                TOP_MARGIN_PX,
-                ui.x - TOP_MARGIN_PX,
-                70.0,
-            );
-            let top_of = |status: Option<&crate::damage_hud::DamageWidgetView>| {
-                let extra = status.map_or(0.0, |v| 4.0 + widget_size(v, inner).y);
-                if let Some(v) = status {
-                    let w = widget_size(v, inner).x;
-                    assert!(w <= inner + 0.5, "{window}: {w} in {inner}");
-                }
+            let column = if l.narrow {
+                None
+            } else {
+                Some(Rect::new(
+                    ui.x - COLUMN_PX - TOP_MARGIN_PX,
+                    TOP_MARGIN_PX,
+                    ui.x - TOP_MARGIN_PX,
+                    70.0,
+                ))
+            };
+            let top_of = |small: &str, damage| {
                 Rect::new(
                     TOP_MARGIN_PX,
                     TOP_MARGIN_PX,
                     TOP_MARGIN_PX + panel,
-                    TOP_MARGIN_PX + top_panel_height(&b, &sm) + extra,
+                    TOP_MARGIN_PX + status_panel_height(panel, phone, small, damage),
                 )
             };
-            let map_before = fit_map(ui, fan, Some(profile), &[top_of(None), column]);
-            for (name, v) in [("fresh", fresh()), ("hurt", hurt.clone())] {
+            let plain = top_of("", None);
+            let avoid = |top: Rect| -> Vec<Rect> { std::iter::once(top).chain(column).collect() };
+            let map_plain = fit_map(ui, fan, Some(profile), &avoid(plain));
+            for (name, top) in [
+                ("plain", plain),
+                ("keys", top_of(&keys, None)),
+                ("hurt", top_of("", Some(&hurt))),
+            ] {
                 let what = format!("{window} {name}");
-                let top = top_of(Some(&v));
                 assert!(
                     top.intersect(profile).is_empty(),
                     "{what}: {top:?} profile {profile:?}"
@@ -2830,22 +2515,133 @@ mod tests {
                     top.intersect(fan).is_empty(),
                     "{what}: {top:?} picker {fan:?}"
                 );
-                let map = fit_map(ui, fan, Some(profile), &[top, column]);
+                if let Some(c) = column {
+                    assert!(top.intersect(c).is_empty(), "{what}: {top:?} column {c:?}");
+                }
+                let map = fit_map(ui, fan, Some(profile), &avoid(top));
                 if let Some(m) = map {
                     assert!(
                         top.intersect(m.rect).is_empty(),
                         "{what}: {top:?} map {m:?}"
                     );
+                    assert!(m.rect.intersect(profile).is_empty(), "{what}");
                 }
-                if !phone {
-                    assert_eq!(map, map_before, "{what}: the map keeps its place");
-                }
-                // A phone: the panel with the status stays in the top half.
-                if phone {
-                    assert!(top.max.y < ui.y * 0.5, "{what}: {top:?} in {ui}");
+                if !phone && name != "hurt" {
+                    assert_eq!(map, map_plain, "{what}: the map keeps its place");
                 }
             }
+            // The plain line is low: two rows of numbers on a phone, one
+            // or two on the desktop.
+            let room = if phone { 0.2 } else { 0.15 };
+            assert!(plain.max.y < ui.y * room, "{window}: {plain:?}");
+            if phone {
+                assert!(top_of(&keys, None).max.y < ui.y * 0.5, "{window}");
+            }
         }
+    }
+
+    /// The key help shows for the first 15 s of a ride, then F1 (or "?")
+    /// brings it back and hides it again; a new ride (or a restart) shows
+    /// it again. Through the HUD: the small lines have the keys, then not.
+    #[test]
+    fn the_key_help_hides_after_15_s_and_comes_back_on_f1() {
+        let mut h = KeyHelp::default();
+        assert!(!h.update(0.0, false, 0.0), "not riding");
+        assert!(h.update(1.0, true, 0.0));
+        assert!(h.update(15.9, true, 14.9));
+        assert!(!h.update(16.1, true, 15.1), "after 15 s");
+        h.toggle();
+        assert!(h.update(40.0, true, 39.0), "F1: shown");
+        assert!(h.update(400.0, true, 399.0), "until F1 again");
+        h.toggle();
+        assert!(!h.update(401.0, true, 400.0));
+        // F1 early hides it at once.
+        let mut e = KeyHelp::default();
+        assert!(e.update(0.0, true, 0.0));
+        e.toggle();
+        assert!(!e.update(1.0, true, 1.0));
+        // A restart (the ride's time goes back) shows it again.
+        assert!(h.update(402.0, true, 0.5), "restart");
+        assert!(!h.update(418.0, true, 16.0));
+        // Through the HUD, with F1 pressed.
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<bevy::input::keyboard::KeyboardInput>()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(200),
+            ))
+            .insert_resource(RideView::new(ramp()))
+            .init_resource::<Units>()
+            .init_resource::<AppKeys>()
+            .init_resource::<TopPanelWidth>()
+            .init_resource::<KeyHelp>()
+            .add_systems(Startup, spawn_hud)
+            .add_systems(Update, (key_help_keys, update_hud).chain());
+        app.world_mut().resource_mut::<RideView>().riders.push(me());
+        let small = |app: &mut App| {
+            let w = app.world_mut();
+            w.query_filtered::<&Text, With<HudSmallText>>()
+                .single(w)
+                .unwrap()
+                .0
+                .clone()
+        };
+        app.update();
+        app.update();
+        assert!(
+            small(&mut app).contains("up: faster"),
+            "{}",
+            small(&mut app)
+        );
+        assert!(small(&mut app).contains("F1: keys"));
+        // 200 ms a frame (under the virtual clock's 250 ms cap): 16 s.
+        for _ in 0..80 {
+            app.update();
+        }
+        assert!(
+            !small(&mut app).contains("up: faster"),
+            "{}",
+            small(&mut app)
+        );
+        let press = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::F1);
+            app.update();
+            let mut k = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            k.release(KeyCode::F1);
+            k.clear();
+            app.update();
+        };
+        press(&mut app);
+        assert!(small(&mut app).contains("up: faster"), "F1 brings it back");
+        press(&mut app);
+        assert!(!small(&mut app).contains("up: faster"), "F1 hides it");
+    }
+
+    /// The trainer's line, the coordinates and the road blocks are HUD
+    /// details now (debug, `hud.details`); the weather's credit stays.
+    #[test]
+    fn the_trainer_line_shows_only_with_the_hud_details() {
+        let mut v = RideView::new(ramp());
+        v.riders.push(me());
+        v.status = "Virtual trainer 200 W | trainer SIM +1.2 % (difficulty 50 %) | autodrive | road blocks 3 of 9".into();
+        v.status_compact = Some("autodrive".into());
+        assert_eq!(small_lines(&v, None, false, false), "");
+        let d = small_lines(&v, None, true, false);
+        assert!(
+            d.contains("difficulty 50 %") && d.contains("road blocks"),
+            "{d}"
+        );
+        assert_eq!(small_lines(&v, None, true, true), "autodrive");
+        let mut w = crate::weather::tests::view_of("rain");
+        w.attribution = Some("Weather: MET Norway, CC BY 4.0".into());
+        v.weather = Some(w);
+        assert_eq!(
+            small_lines(&v, Some("keys".into()), false, false),
+            "keys\nWeather: MET Norway, CC BY 4.0"
+        );
     }
 
     /// With damage on the widget shows under the bike computer; `hud off`
@@ -2860,6 +2656,8 @@ mod tests {
             .init_resource::<ShowProfile>()
             .init_resource::<ShowGps>()
             .init_resource::<HudGpsLine>()
+            // The details asked for (collapsed by default since H1).
+            .insert_resource(HudDetails(true))
             .add_plugins(DamageHudPlugin)
             .add_systems(Startup, spawn_hud)
             .add_systems(Update, show_hud);
@@ -2939,6 +2737,10 @@ mod tests {
         };
         assert_eq!(state(&mut app).0, Display::None, "no position: hidden");
         app.world_mut().resource_mut::<RideView>().position = Some((47.139961, 9.521512, 455.2));
+        app.update();
+        // A debug aid since the status line (H1): only with the details.
+        assert_eq!(state(&mut app).0, Display::None, "no details: hidden");
+        app.insert_resource(HudDetails(true));
         app.update();
         let line = "47.13996° N  9.52151° E  455 m".to_string();
         assert_eq!(

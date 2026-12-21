@@ -1,0 +1,125 @@
+# The HUD's status line (spec 3.2 *The status line and the navi screens*,
+# H1): before / after pictures. The same scenes render on main (before) and
+# on the branch (after): `scripts/render-scenes.sh --scenes
+# scripts/hud-h1-scenes.toml --remote MACHINE`. Riders vary per scene.
+
+[[scene]]
+name = "hud-h1-route"
+description = "The status line on a route ride (the Loop test route: the distance to go shown), windy weather, 1920 x 1080, after the key help's first 15 s"
+args = ["--route", "loop", "--bots", "4", "--power", "240", "--window", "1920x1080"]
+riders = """
+active = "Mara Hill"
+
+[[rider]]
+name = "Mara Hill"
+weight_kg = 58.0
+ftp_w = 230
+bike = "road-aero"
+frame_color = "#3949AB"
+jersey_color = "#E53935"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+"""
+at = ["1=weather windy", "7=camera.orbit 70 18 9"]
+shot = 21
+
+[[scene]]
+name = "hud-h1-route-keys"
+description = "The status line with the key help of a ride's first 15 s (F1 / ? bring it back later), 1920 x 1080"
+args = ["--route", "loop", "--bots", "4", "--power", "240", "--window", "1920x1080"]
+riders = """
+active = "Mara Hill"
+
+[[rider]]
+name = "Mara Hill"
+weight_kg = 58.0
+ftp_w = 230
+bike = "road-aero"
+frame_color = "#3949AB"
+jersey_color = "#E53935"
+helmet_color = "#FAFAFA"
+kit = "stripes"
+"""
+at = ["1=weather windy", "5=camera.orbit 70 18 9"]
+shot = 7
+
+[[scene]]
+name = "hud-h1-free"
+description = "The status line on a free ride through Vaduz (no route: no distance to go; the road's name), 1920 x 1080"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "2", "--power", "200", "--window", "1920x1080"]
+riders = """
+active = "Theo Brandt"
+
+[[rider]]
+name = "Theo Brandt"
+weight_kg = 84.0
+ftp_w = 290
+bike = "gravel"
+frame_color = "#2E7D32"
+jersey_color = "#212121"
+helmet_color = "#FFB300"
+kit = "chevrons"
+"""
+at = ["1=weather light-rain", "6=camera.orbit 160 14 10"]
+shot = 21
+
+[[scene]]
+name = "hud-h1-crash"
+description = "Damage on, just after a crash: the two damage icons in the status line (the bike critical, the rider hurt, each with its mark) and the details open for 6 s under it, 1920 x 1080"
+args = ["--route", "loop", "--bots", "8", "--power", "230", "--window", "1920x1080"]
+riders = """
+active = "Ines Brook"
+
+[[rider]]
+name = "Ines Brook"
+weight_kg = 61.0
+ftp_w = 225
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "dots"
+"""
+at = ["1=ride.damage on", "7=camera.orbit 70 18 9", "8=dev.crash", "16=dev.damage rear_wheel 45", "16.1=dev.damage puncture_front", "16.2=dev.damage rider 52"]
+shot = 16.8
+
+[[scene]]
+name = "hud-h1-phone"
+description = "The phone's two rows (430 x 932): weather, wind, speed, watts and the damage icons; the road and the compact fields"
+args = ["--route", "loop", "--bots", "4", "--power", "220", "--window", "430x932"]
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 270
+bike = "road-aero"
+frame_color = "#D32F2F"
+jersey_color = "#263238"
+helmet_color = "#D32F2F"
+kit = "chevrons"
+"""
+at = ["1=ride.damage on", "1=weather windy", "7=camera.orbit 70 18 9", "8=dev.damage rear_wheel 45", "8.1=dev.damage rider 52"]
+shot = 21
+
+[[scene]]
+name = "hud-h1-phone-narrow"
+description = "A narrow phone (360 x 740): the compact fields that do not fit drop out of row 2"
+args = ["--route", "loop", "--bots", "4", "--power", "210", "--window", "360x740"]
+riders = """
+active = "Lena Wirth"
+
+[[rider]]
+name = "Lena Wirth"
+weight_kg = 55.0
+ftp_w = 205
+bike = "road"
+frame_color = "#F06292"
+jersey_color = "#00ACC1"
+helmet_color = "#FFFFFF"
+kit = "plain"
+"""
+at = ["1=weather light-rain", "7=camera.orbit 70 18 9"]
+shot = 21

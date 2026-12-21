@@ -1450,6 +1450,60 @@ mod tests {
         assert!(workout_list().contains("--example sweet-spot"));
     }
 
+    /// The HUD's status line (spec 3.2 *The status line*, H1) through the
+    /// browser app's glue: a ride on the in-memory server, the shared view
+    /// filler and the HUD – the speed, the power, the road, the distance
+    /// to go of the route; no flight line over it.
+    #[test]
+    fn the_hud_shows_the_status_line_on_a_ride() {
+        use ocw_render::status_line::{Field, HudStatus};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig::default(),
+            })
+            .add_plugins(crate::ui::WebUiPlugin::default())
+            .add_plugins(ocw_render::hud::HudPlugin);
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(800) {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let status = app.world().resource::<HudStatus>().clone();
+        let line = status.line.expect("a status line while riding");
+        for f in [
+            Field::Speed,
+            Field::Power,
+            Field::Grade,
+            Field::Time,
+            Field::Distance,
+            Field::ToGo,
+            Field::Road,
+        ] {
+            assert!(line.has(f), "{f:?}: {:?}", line.fields());
+        }
+        assert_eq!(status.rows.len(), 1, "one desktop row");
+        assert_eq!(status.rows[0][..2], [Field::Speed, Field::Power]);
+        assert!(
+            status.text.contains("km/h") && status.text.contains("road Test Hills"),
+            "{}",
+            status.text
+        );
+        let boxes = app.world().resource::<ocw_render::hud::HudBoxes>();
+        assert_eq!(boxes.text.lines().next(), status.text.lines().next());
+        // The trainer's line is a HUD detail now.
+        assert!(!boxes.text.contains("Virtual trainer"), "{}", boxes.text);
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("hud.details on");
+        app.update();
+        app.update();
+        let boxes = app.world().resource::<ocw_render::hud::HudBoxes>();
+        assert!(boxes.text.contains("Virtual trainer"), "{}", boxes.text);
+    }
+
     /// A remote session (B3) through the plugin: the transport comes from
     /// [`MakeTransport`] (here the fake over an in-memory server), the HUD
     /// says "Connecting" until the link is up, the view gets the server's

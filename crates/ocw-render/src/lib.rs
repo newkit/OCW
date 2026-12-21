@@ -43,6 +43,7 @@ pub mod house_style;
 pub mod houses;
 pub mod hud;
 pub mod hud_fit;
+pub mod hud_icons;
 pub mod inspect_hud;
 pub mod junction;
 pub mod junction_mesh;
@@ -85,6 +86,7 @@ pub mod shader_ready;
 pub mod sharing;
 pub mod sky;
 pub mod stamp;
+pub mod status_line;
 pub mod status_signs;
 pub mod stream_budget;
 pub mod street_lamps;
@@ -151,6 +153,10 @@ pub struct RideView {
     pub notice: Option<String>,
     /// Route ride: name and progress for the HUD ("Rheintal 3.2 / 12.4 km").
     pub route_status: Option<String>,
+    /// What is left of the route (m; spec 3.2 *The status line*): to its
+    /// finish, or to the end of the lap on a loop; `None` without a route
+    /// (a free ride) or off the route – the status line leaves it out.
+    pub route_to_go_m: Option<f64>,
     pub riders: Vec<RiderView>,
     /// The own Echo rider among [`Self::riders`] (spec 7 *Echo bot*): drawn
     /// with its speaker label ([`echo_tag`]), its dot on the map in cyan.
@@ -410,6 +416,7 @@ impl RideView {
             app_message: None,
             position: None,
             route_status: None,
+            route_to_go_m: None,
             event: None,
             ghost: None,
             workout: None,
