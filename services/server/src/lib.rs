@@ -80,8 +80,9 @@ use ocw_core::name::{self, NameRegistry};
 use ocw_core::{BROADCAST_HZ, RiderId, SIM_TICK_HZ, TICKS_PER_BROADCAST};
 use ocw_protocol::v1::{self, client_message::Msg as C, server_message::Msg as S};
 use ocw_protocol::{PROTOCOL_VERSION, decode_client, encode, server_message};
-use ocw_sim::{EventKind, EventPhase, EventSpec, FreeRideStart, RiderInput, Session};
+use ocw_sim::{EventKind, EventPhase, EventSpec, FreeRideStart, RefuseReason, RiderInput, Session};
 use ocw_world::{RoadNetwork, Route, RoutePlan};
+pub use stats::{RefusedTurn, TurnsRefused};
 
 /// What a session rides: a fixed route, free ride on the road graph, or a
 /// route on the road graph (followed with the free-ride machinery, spec
@@ -407,6 +408,18 @@ pub const DAMAGE_TICKS: u64 = 25;
 pub const ROOM_BOUND_CHECK_S: f64 = 1.0;
 
 /// Authoritative server for one session.
+/// A distance (or speed) for a log line (one decimal; "-" when not
+/// known).
+fn metres(m: Option<f64>) -> String {
+    m.map_or_else(|| "-".to_owned(), |m| format!("{m:.1}"))
+}
+
+/// An exit in the refused choices' log lines: the edge's stable id and
+/// the direction ridden ("+": from its first vertex).
+fn exit_label(edge_id: u64, forward: bool) -> String {
+    format!("{edge_id}{}", if forward { "+" } else { "-" })
+}
+
 pub struct GameServer {
     config: ServerConfig,
     session: Session,
@@ -429,6 +442,12 @@ pub struct GameServer {
     /// client reached, if known, and the client's), for the voice URL the
     /// rider can reach (spec §7.1.1, §7.1.7 Q5).
     peer_addrs: BTreeMap<ConnectionId, (Option<std::net::IpAddr>, std::net::SocketAddr)>,
+    /// Each connection's round trip as its transport measures it (s; for
+    /// the refused junction choices' log lines).
+    rtts: BTreeMap<ConnectionId, f64>,
+    /// Junction choices the server did not take, by reason (spec 6.2.1
+    /// P2, *A refused choice is logged*).
+    turns_refused: TurnsRefused,
     /// Display names of the clients that joined and left, in order (for
     /// the server's statistics, `ocw-server --stats-file`).
     joined: Vec<String>,
@@ -789,6 +808,8 @@ impl GameServer {
             taken: name::NameBook::new(),
             voice_issued: BTreeMap::new(),
             peer_addrs: BTreeMap::new(),
+            rtts: BTreeMap::new(),
+            turns_refused: TurnsRefused::default(),
             joined: Vec::new(),
             left: Vec::new(),
             bot_conns: BTreeSet::new(),
@@ -1591,6 +1612,19 @@ impl GameServer {
         self.peer_addrs.insert(conn, (local, remote));
     }
 
+    /// The connection's round trip as its transport measures it now (the
+    /// QUIC endpoint sets it before each message it delivers).
+    pub fn set_connection_rtt(&mut self, conn: ConnectionId, rtt: std::time::Duration) {
+        self.rtts.insert(conn, rtt.as_secs_f64());
+    }
+
+    /// Junction choices this server did not take so far, by reason (spec
+    /// 6.2.1 P2, *A refused choice is logged*; for the status page and
+    /// `--stats-file`).
+    pub fn turns_refused(&self) -> &TurnsRefused {
+        &self.turns_refused
+    }
+
     /// Removes a connection and its rider.
     pub fn disconnect(&mut self, conn: ConnectionId) {
         self.credit_ride(conn);
@@ -1684,6 +1718,7 @@ impl GameServer {
         self.asked.remove(&conn);
         self.voice_issued.remove(&conn);
         self.peer_addrs.remove(&conn);
+        self.rtts.remove(&conn);
         self.bot_conns.remove(&conn);
         self.voice_blocks.remove(&conn);
         self.voice_apart.remove(&conn);
@@ -3551,17 +3586,91 @@ impl GameServer {
             return;
         };
         let choice = ocw_protocol::turn_choice(turn, net);
+        let key = turn.junction_key.unwrap_or(u64::from(turn.junction_id));
         let Some(junction) = ocw_protocol::turn_junction(turn, net) else {
+            // Counted once per intent (its copies in the samples repeat
+            // the sequence number).
+            if self.turns_refused.last_unknown.get(&rider) != Some(&turn.seq) {
+                self.turns_refused.last_unknown.insert(rider, turn.seq);
+                self.refused_turn(RefusedTurn {
+                    rider,
+                    junction_key: key,
+                    seq: turn.seq,
+                    reason: RefuseReason::UnknownJunction,
+                    chosen_exit: turn.exit_edge_id.map(|e| exit_label(e, turn.exit_forward)),
+                    taken_exit: None,
+                    to_junction_m: None,
+                    chosen_at_m: (turn.chosen_at_cm > 0)
+                        .then(|| f64::from(turn.chosen_at_cm) / 100.0),
+                    junction_m: None,
+                    lock_m: None,
+                    speed: None,
+                    rtt_ms: None,
+                });
+            }
             return;
         };
-        if self.session.set_turn(rider, turn.seq, junction, choice) && turn.chosen_at_cm > 0 {
-            self.session.relock_turn(
-                rider,
-                junction,
-                choice,
-                f64::from(turn.chosen_at_cm) / 100.0,
-            );
+        if !self.session.set_turn(rider, turn.seq, junction, choice) {
+            // An older or repeated intent (the samples' copies): the
+            // newer one counts.
+            return;
         }
+        let chosen_at = (turn.chosen_at_cm > 0).then(|| f64::from(turn.chosen_at_cm) / 100.0);
+        if let ocw_sim::LateTurn::Refused(r) =
+            self.session.late_turn(rider, junction, choice, chosen_at)
+        {
+            let rtt_ms = self
+                .riders
+                .iter()
+                .find(|(_, id)| **id == rider)
+                .and_then(|(c, _)| self.rtts.get(c))
+                .map(|s| s * 1000.0);
+            let exit = |(edge, forward): (usize, bool)| {
+                let id = self
+                    .session
+                    .network()
+                    .map(|n| n.edge(edge).id.0)
+                    .unwrap_or_default();
+                exit_label(id, forward)
+            };
+            let t = RefusedTurn {
+                rider,
+                junction_key: key,
+                seq: turn.seq,
+                reason: r.reason,
+                chosen_exit: Some(exit(r.chosen)),
+                taken_exit: Some(exit(r.taken)),
+                to_junction_m: Some(r.junction_m - r.rider_m),
+                chosen_at_m: r.chosen_at_m,
+                junction_m: Some(r.junction_m),
+                lock_m: r.lock_m,
+                speed: Some(r.speed),
+                rtt_ms,
+            };
+            self.refused_turn(t);
+        }
+    }
+
+    /// A junction choice the server did not take: counted, kept among the
+    /// last ones and logged as one structured line (spec 6.2.1 P2, *A
+    /// refused choice is logged*).
+    fn refused_turn(&mut self, t: RefusedTurn) {
+        tracing::warn!(
+            rider = t.rider.0,
+            junction_key = t.junction_key,
+            seq = t.seq,
+            chosen_exit = t.chosen_exit.as_deref().unwrap_or("-"),
+            taken_exit = t.taken_exit.as_deref().unwrap_or("-"),
+            to_junction_m = %metres(t.to_junction_m),
+            chosen_at_m = %metres(t.chosen_at_m),
+            junction_m = %metres(t.junction_m),
+            lock_m = %metres(t.lock_m),
+            speed_kmh = %metres(t.speed.map(|v| v * 3.6)),
+            rtt_ms = %t.rtt_ms.map_or_else(|| "-".to_owned(), |m| format!("{m:.0}")),
+            reason = t.reason.as_str(),
+            "turn refused"
+        );
+        self.turns_refused.record(t);
     }
 
     pub fn connections(&self) -> impl Iterator<Item = ConnectionId> + '_ {

@@ -2,7 +2,11 @@
 //! JSON by `ocw-server --stats-file` (read by the multiplayer test's
 //! verdict, `ocw-bot verdict`, spec §11.4).
 
+use std::collections::BTreeMap;
 use std::time::Duration;
+
+use ocw_core::RiderId;
+use ocw_sim::RefuseReason;
 
 use ocw_core::SIM_DT;
 use serde::{Deserialize, Serialize};
@@ -72,6 +76,82 @@ impl TickStats {
     }
 }
 
+/// The refused junction choices kept for the status page and the tests.
+pub const RECENT_REFUSED_TURNS: usize = 32;
+
+/// One junction choice the server did not take, as its log line gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefusedTurn {
+    /// The rider (its id, never its name).
+    pub rider: RiderId,
+    /// The junction's stable vertex key (or its vertex index on a
+    /// package's graph), the intent's sequence number.
+    pub junction_key: u64,
+    pub seq: u32,
+    pub reason: RefuseReason,
+    /// The exit chosen and the exit taken: the edge's stable id and the
+    /// direction ("+": from its first vertex).
+    pub chosen_exit: Option<String>,
+    pub taken_exit: Option<String>,
+    /// How far before the junction the rider was when the choice came
+    /// (m; negative: past it).
+    pub to_junction_m: Option<f64>,
+    /// Where the client chose (its path distance, m), the junction's and
+    /// the server's lock point for the chosen exit (m).
+    pub chosen_at_m: Option<f64>,
+    pub junction_m: Option<f64>,
+    pub lock_m: Option<f64>,
+    /// The rider's speed (m/s) and the connection's round trip (ms).
+    pub speed: Option<f64>,
+    pub rtt_ms: Option<f64>,
+}
+
+/// Junction choices the server did not take (spec 6.2.1 P2, *A refused
+/// choice is logged*): counted by reason, the last ones kept; each one is
+/// also a `turn refused` line in the server's log.
+#[derive(Debug, Clone, Default)]
+pub struct TurnsRefused {
+    by_reason: BTreeMap<RefuseReason, u64>,
+    recent: std::collections::VecDeque<RefusedTurn>,
+    /// The last unknown junction's intent per rider (its copies in the
+    /// samples count once).
+    pub(crate) last_unknown: BTreeMap<RiderId, u32>,
+}
+
+impl TurnsRefused {
+    pub(crate) fn record(&mut self, t: RefusedTurn) {
+        *self.by_reason.entry(t.reason).or_default() += 1;
+        self.recent.push_back(t);
+        while self.recent.len() > RECENT_REFUSED_TURNS {
+            self.recent.pop_front();
+        }
+    }
+
+    /// All refused choices.
+    pub fn total(&self) -> u64 {
+        self.by_reason.values().sum()
+    }
+
+    /// The refused choices of one reason.
+    pub fn of(&self, reason: RefuseReason) -> u64 {
+        self.by_reason.get(&reason).copied().unwrap_or(0)
+    }
+
+    /// By reason name (`too_close`, `chosen_after_lock_point`, …; the
+    /// reasons with none left out), for JSON and status pages.
+    pub fn by_reason(&self) -> BTreeMap<String, u64> {
+        self.by_reason
+            .iter()
+            .map(|(r, n)| (r.as_str().to_owned(), *n))
+            .collect()
+    }
+
+    /// The last refused choices, oldest first.
+    pub fn recent(&self) -> impl Iterator<Item = &RefusedTurn> {
+        self.recent.iter()
+    }
+}
+
 /// What `ocw-server --stats-file` writes at the end of a session.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerReport {
@@ -108,6 +188,10 @@ pub struct ServerReport {
     pub web_messages_in: u64,
     #[serde(default)]
     pub web_datagrams_in: u64,
+    /// Junction choices the server did not take, by reason (spec 6.2.1
+    /// P2, *A refused choice is logged*).
+    #[serde(default)]
+    pub turns_refused: BTreeMap<String, u64>,
 }
 
 impl ServerReport {

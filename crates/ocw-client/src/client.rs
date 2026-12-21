@@ -1694,6 +1694,9 @@ impl ClientCore {
             self.own_path_swapped(&old, &new, now);
         }
         if let Some((old, new)) = turned {
+            // A new path (wild mode's turn round, a road joined from the
+            // terrain, a restart, a teleport): never a "choice not taken".
+            self.sync.stats.path_resets += 1;
             self.own_path_turned(&old, &new);
         }
         // A new path that came after the snapshot of the jump: the places
@@ -2911,6 +2914,8 @@ impl ClientCore {
         );
         // Repeated in every sample until the junction is passed (P1).
         self.note_turn(intent, at);
+        // Kept to judge a later path change (P3: a choice not taken).
+        self.note_sent_turn(j.vertex, choice);
         Some(encode(&client_message(C::Turn(intent))))
     }
 
@@ -3190,7 +3195,8 @@ impl ClientCore {
             }
             return Some("Off the route - press J (ride.rejoin) to return".into());
         }
-        // The server put the own rider on the other road (spec 6.2.1 P3).
+        // The server did not take the rider's junction choice (spec 6.2.1
+        // P3).
         if let Some(n) = self.missed_turn_notice(self.clock_s) {
             return Some(n);
         }
@@ -8794,6 +8800,37 @@ mod tests {
         assert!(straight, "turned round");
         assert!(worst_m < 0.05, "largest extra step {worst_m:.3} m");
         assert!(worst_deg < 3.0, "largest turn in a step {worst_deg:.2} deg");
+    }
+
+    /// The decision of 2026-12-21 (the user rode in wild mode and was told
+    /// "missed the turn: the server took the other road"): wild mode's
+    /// turn round – the server's new path – never tells a missed turn;
+    /// it is counted as a new path.
+    #[test]
+    fn the_wild_turn_round_tells_no_missed_turn() {
+        let mut h = Harness::route_ride(0);
+        h.ride(250.0, 4.0);
+        h.client.set_wild(true);
+        h.client.set_lean(0.5);
+        let msg = h.client.steer_message(h.time_s).expect("wild lean intent");
+        h.send(&msg);
+        let mut straight = false;
+        for _ in 0..(12.0 / ocw_core::SIM_DT) as usize {
+            h.ride(250.0, ocw_core::SIM_DT);
+            assert_eq!(h.client.missed_turn_notice(h.time_s), None);
+            let dir = travel(h.client.track(), &h.client.state());
+            if !straight && dir[0] < -0.95 {
+                straight = true;
+                h.client.set_lean(0.0);
+                let msg = h.client.steer_message(h.time_s + 1.0).expect("upright");
+                h.send(&msg);
+            }
+        }
+        assert!(straight, "turned round");
+        let s = h.client.sync_stats();
+        assert_eq!(s.turns_not_taken, 0, "{s:?}");
+        assert!(s.path_resets >= 1, "the server's new path: {s:?}");
+        assert_eq!(h.server.turns_refused().total(), 0);
     }
 
     /// Without wild mode the route keeps its direction: the same lean
