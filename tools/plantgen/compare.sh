@@ -8,7 +8,7 @@
 #
 # Writes OUT_DIR/<species>-<v>-basic.jpg, -close.jpg, the pair side by side
 # (-pair.jpg), the close model in its seasonal scene (-autumn.jpg for the
-# broadleaf trees) and a stats table (stats.md) with triangles, vertices
+# broadleaf trees, -winter.jpg for the conifers: they keep their needles) and a stats table (stats.md) with triangles, vertices
 # and file size of both.
 set -euo pipefail
 out=${1:?usage: compare.sh OUT_DIR}
@@ -73,6 +73,8 @@ for recipe in tools/plantgen/recipes/${2:-*}.json; do
     -filter_complex hstack=inputs=2 -q:v 3 "$out/$name-pair.jpg"
   case "$name" in
     tree-beech-*-a) shot "$out/$name-autumn.jpg" "$id" "$bh" "model try scene autumn" "model orbit 35 10 $(python3 -c "print(round($bh * 3.2, 1))")" ;;
+    # Conifers keep their needles: the winter scene checks the season tint.
+    tree-spruce-*-a | tree-pine-*-a) shot "$out/$name-winter.jpg" "$id" "$bh" "model try scene winter" "model orbit 35 10 $(python3 -c "print(round($bh * 2.4, 1))")" ;;
   esac
 done
 cat "$out/stats.md"
