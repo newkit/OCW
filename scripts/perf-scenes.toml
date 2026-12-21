@@ -76,14 +76,14 @@ args = ["--free-ride", "--start", "4950,8560", "--bots", "0", "--power", "400"]
 # named NAME-xN).
 [[scene]]
 name = "forest-dense"
-description = "A dense forest on the streamed Black Forest north grid: the Schwarzwaldhochstrasse (B500) from 48.560 N 8.214 E north towards Mummelsee, summer noon"
+description = "A dense forest on the streamed Black Forest north grid: the Schwarzwaldhochstrasse (B500) from 48.560 N 8.214 E north towards Mummelsee, summer, 11:00"
 grid = "~/ocw-two-pass/blackforest-north-cb-20261220/grid"
 grid_env = "OCW_BF_FOREST_GRID"
 args = ["--free-ride", "--start", "-11994,35157", "--bots", "0"]
 
 [[scene]]
 name = "forest-winter"
-description = "forest-dense in winter: the same ride on 2026-01-20 at noon in light snow, snow lying"
+description = "forest-dense in winter: the same ride on 2026-01-20 at 12:00 in snow, snow lying"
 grid = "~/ocw-two-pass/blackforest-north-cb-20261220/grid"
 grid_env = "OCW_BF_FOREST_GRID"
 args = ["--free-ride", "--start", "-11994,35157", "--bots", "0"]
