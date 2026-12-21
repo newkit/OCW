@@ -25,6 +25,15 @@ over the first run with the hitch causes marked; matplotlib), a screenshot
 with the performance graph on (`SCENE-graph.jpg`, an extra short run that
 is not measured) and a line per scene in `index.md`.
 
+The render counters (11.4.2 *Render counters*): every run's perf.json has
+the triangles, draw calls (main view / shadow maps), plants in view and the
+GPU memory per frame (`--perf-log` takes them); `SCENE.txt` lists their
+medians. `--uncapped` drops the frame cap (and vsync) to show the
+headroom; `--tree-density N` multiplies the tree grid (OCW_TREE_DENSITY,
+the forest test's stress step) and names the results `SCENE-xN`;
+`--plant-split N` cuts the same trees into N^2 as many meshes
+(OCW_PLANT_SPLIT, the draw call stress), named `SCENE-sN`.
+
 The soak (`--soak`, scene `soak`): one long run (`--seconds`, 1800 nightly
 and 3600 before a release, 11.4.2 Q4 (a)) with the scene's timed weather
 changes and world switch (scaled to the run's length), a screenshot every
@@ -41,6 +50,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 
@@ -69,19 +79,66 @@ def busy_cores(seconds=5.0):
     return (sample() - a) / hz / seconds
 
 
-def others_running():
-    """A build or another app (their CPU and GPU would be in the numbers)."""
+def others_running(allow_kiosk=False):
+    """A build or another app (their CPU and GPU would be in the numbers);
+    `allow_kiosk`: another user's app (the machine's kiosk) does not count."""
     for name in ("cargo", "rustc", "ocw-desktop"):
-        if subprocess.run(["pgrep", "-x", name], capture_output=True).returncode == 0:
+        own = ["-u", str(os.getuid())] if allow_kiosk and name == "ocw-desktop" else []
+        if subprocess.run(["pgrep", "-x", *own, name], capture_output=True).returncode == 0:
             return name
     return None
 
 
-def wait_quiet(busy_max, max_wait_s, log=print):
+def kiosk_running():
+    """Another user's app is drawing on this machine's screen."""
+    return others_running() == "ocw-desktop" and others_running(True) is None
+
+
+class Watch:
+    """Looks for a build while a run goes on: one that starts after
+    [`wait_quiet`] is in the numbers too. `share()` is the share of the
+    looks (every 2 s) that found one."""
+
+    def __init__(self, probe, every=2.0):
+        self.probe, self.every = probe, every
+        self.looks = self.hits = 0
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self.loop, daemon=True)
+
+    def look(self):
+        self.looks += 1
+        self.hits += bool(self.probe())
+
+    def loop(self):
+        while not self.stop.wait(self.every):
+            self.look()
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+
+    def share(self):
+        return self.hits / self.looks if self.looks else 0.0
+
+
+def building():
+    """A cargo or rustc runs."""
+    return any(subprocess.run(["pgrep", "-x", n], capture_output=True).returncode == 0 for n in ("cargo", "rustc"))
+
+
+# A run with a build beside it for more than this share is taken again.
+DISTURBED_SHARE = 0.05
+
+
+def wait_quiet(busy_max, max_wait_s, log=print, allow_kiosk=False):
     """Waits for a quiet machine; False if still busy after `max_wait_s`."""
     t0 = time.time()
     while True:
-        other = others_running()
+        other = others_running(allow_kiosk)
         busy = busy_cores()
         if not other and busy <= busy_max:
             return True
@@ -175,9 +232,34 @@ def grid_dir(scene):
     return os.path.expanduser(path)
 
 
+def result_name(name, density, split=1):
+    """A scene's result name: `NAME`, `NAME-xN` with the trees × N,
+    `NAME-sN` with the plant chunks split N × N."""
+    if density > 1:
+        name += f"-x{density}"
+    if split > 1:
+        name += f"-s{split}"
+    return name
+
+
+def weston_args(a, w, h, socket):
+    """The headless weston for a real-GPU run (uncapped: the repaint
+    clock at `--refresh-mhz` so the compositor does not hold the app at
+    60 Hz)."""
+    args = ["weston", "--backend=headless", "--renderer=gl", f"--socket={socket}",
+            f"--width={w}", f"--height={h}", "--idle-time=0"]
+    if a.uncapped and getattr(a, "refresh_mhz", 0):
+        args.append(f"--refresh-rate={a.refresh_mhz}")
+    return args
+
+
 def run_app(a, args, log_path, timeout, riders=None):
     """Runs the app once on the chosen display; its exit code."""
     env = dict(os.environ)
+    if getattr(a, "tree_density", 1) > 1:
+        env["OCW_TREE_DENSITY"] = str(a.tree_density)
+    if getattr(a, "plant_split", 1) > 1:
+        env["OCW_PLANT_SPLIT"] = str(a.plant_split)
     work = tempfile.mkdtemp(prefix="ocw-perf-")
     env.update({"OCW_CONFIG_DIR": os.path.join(work, "cfg"), "OCW_DATA_DIR": os.path.join(work, "data"),
                 "RUST_LOG": env.get("RUST_LOG", "info,wgpu=warn,naga=warn"), "WGPU_BACKEND": "vulkan"})
@@ -195,7 +277,7 @@ def run_app(a, args, log_path, timeout, riders=None):
                 os.chmod(runtime, 0o700)
                 socket = f"ocw-perf-{os.getpid()}"
                 weston = subprocess.Popen(
-                    ["weston", "--backend=headless", "--renderer=gl", f"--socket={socket}", f"--width={w}", f"--height={h}", "--idle-time=0"],
+                    weston_args(a, w, h, socket),
                     env={**env, "XDG_RUNTIME_DIR": runtime}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 for _ in range(50):
                     if os.path.exists(os.path.join(runtime, socket)):
@@ -236,7 +318,13 @@ def main(argv=None):
     p.add_argument("--size", default="1280x720")
     p.add_argument("--preset", default="high")
     p.add_argument("--gpu", choices=["auto", "real", "software"], default="auto")
-    p.add_argument("--uncapped", action="store_true", help="no frame cap (A/B comparisons)")
+    p.add_argument("--uncapped", action="store_true", help="no frame cap and no vsync (A/B comparisons, the headroom)")
+    p.add_argument("--refresh-mhz", type=int, default=0,
+                   help="uncapped: weston's headless repaint rate (mHz, e.g. 1000000 = 1000 Hz) where weston has --refresh-rate")
+    p.add_argument("--tree-density", type=int, default=1,
+                   help="every grid tree N times (1 - 32; OCW_TREE_DENSITY): the forest test's stress step")
+    p.add_argument("--plant-split", type=int, default=1,
+                   help="the plant chunks split N x N (1 - 8; OCW_PLANT_SPLIT): N^2 as many draws for the same trees")
     p.add_argument("--app", default=os.path.join(ROOT, "target/release/ocw-desktop"))
     p.add_argument("--data", default=os.environ.get("OCW_WORLD_DATA", os.path.expanduser("~/src/OCW/data")))
     p.add_argument("--scenes", default=os.path.join(HERE, "perf-scenes.toml"))
@@ -245,6 +333,9 @@ def main(argv=None):
     p.add_argument("--write-baseline", metavar="REASON", help="write the runs as the scenes' new baselines")
     p.add_argument("--busy-max", type=float, default=float(os.environ.get("OCW_PERF_BUSY", "1.0")))
     p.add_argument("--max-wait", type=float, default=1800.0, help="give up waiting for a quiet machine after (s)")
+    p.add_argument("--allow-kiosk", action="store_true",
+                   help="another user's app (the kiosk) does not hold the runs; it shares the GPU, so they are marked `kiosk` and give lower bounds")
+    p.add_argument("--retries", type=int, default=6, help="a scene's runs taken again because a build started beside them")
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (runs count as busy if it is not)")
     p.add_argument("--no-pictures", action="store_true", help="no extra run with the graph on for the screenshot")
     p.add_argument("--soak", action="store_true", help="the soak: the scene's timed events, screenshots, a video")
@@ -262,10 +353,10 @@ def main(argv=None):
     wanted = [g.strip() for g in a.only.split(",")]
     results = []
     for scene in scenes(a.scenes):
-        name = scene["name"]
-        if not any(fnmatch.fnmatch(name, g) for g in wanted):
+        if not any(fnmatch.fnmatch(scene["name"], g) for g in wanted):
             continue
-        if (name == "soak") != a.soak:
+        name = result_name(scene["name"], a.tree_density, a.plant_split)
+        if (scene["name"] == "soak") != a.soak:
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):
             print(f"{name}: no package {scene['package']} under {a.data}: skipped")
@@ -284,29 +375,40 @@ def main(argv=None):
             v0 = min(120.0, a.seconds / 3)
             extra += [(v0, "video start"), (v0 + 20.0, "video stop")]
         runs = []
-        for r in range(1, a.runs + 1):
-            quiet = True if a.no_wait else wait_quiet(a.busy_max, a.max_wait)
+        r, retries = 1, a.retries
+        while r <= a.runs:
+            quiet = True if a.no_wait else wait_quiet(a.busy_max, a.max_wait, allow_kiosk=a.allow_kiosk)
             if a.no_wait:
-                quiet = others_running() is None
+                quiet = others_running(a.allow_kiosk) is None
             run_dir = os.path.join(a.out, f"{name}-r{r}")
             os.makedirs(run_dir, exist_ok=True)
             args = app_args(scene, a.data, a, run_dir, a.seconds, extra)
             if a.soak:
                 args += ["--video-dir", a.out]
+            kiosk = a.allow_kiosk and kiosk_running()
             t0 = time.time()
-            code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
-                           riders=scene_riders(name))
+            with Watch(building) as watch:
+                code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
+                               riders=scene_riders(scene["name"]))
+            if watch.share() > DISTURBED_SHARE and not a.no_wait:
+                if retries > 0:
+                    retries -= 1
+                    print(f"{name} run {r}: a build ran beside it ({watch.share():.0%} of the time): again")
+                    continue
+                quiet = False
+            r += 1
+            n_run = r - 1
             perf_path = os.path.join(run_dir, "perf.json")
             if not os.path.exists(perf_path):
-                print(f"{name} run {r}: no perf.json (exit {code}), see {run_dir}/app.log")
+                print(f"{name} run {n_run}: no perf.json (exit {code}), see {run_dir}/app.log")
                 continue
             run = pb.load(perf_path)
-            run["meta"].update({"machine": a.machine, "scene": name, "busy": not quiet, "exit": code,
+            run["meta"].update({"machine": a.machine, "scene": name, "busy": not quiet, "kiosk": kiosk, "exit": code,
                                 "wall_s": round(time.time() - t0, 1), "capped": a.gpu_kind == "real" and not a.uncapped})
             with open(perf_path, "w") as f:
                 json.dump(run, f, indent=1)
             s = run["summary"]
-            print(f"{name} run {r}: p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
+            print(f"{name} run {n_run}: p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
                   f"{s['hitches_per_min']:.1f} hitches/min, {run['verdict']}{' (busy)' if not quiet else ''}")
             runs.append(run)
         if not runs:
@@ -351,7 +453,7 @@ def main(argv=None):
             os.makedirs(pic_dir, exist_ok=True)
             secs = 28
             args = app_args(scene, a.data, a, pic_dir, secs, [(secs - 3, f"screenshot {shot}")], graph=True)
-            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(name))
+            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(scene["name"]))
             if os.path.exists(shot):
                 with open(index, "a") as f:
                     f.write(f"  - [{name}-graph.jpg]({name}-graph.jpg): the scene with the performance graph on (not measured)\n")

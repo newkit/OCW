@@ -3168,6 +3168,10 @@ fn upload_tile(
             // Banana plants and vine rows: up close only.
             for chunk in std::mem::take(&mut t.plants.details) {
                 c.spawn((
+                    crate::render_counts::PlantInstances {
+                        count: chunk.near.plants.len() as u32,
+                        level: crate::render_counts::PlantLevel::Near,
+                    },
                     crate::vegetation::LazyPlants::detail(chunk.near, materials.trees.clone()),
                     Transform::from_translation(Vec3::from(chunk.origin)),
                     Visibility::default(),
@@ -3179,8 +3183,19 @@ fn upload_tile(
             for chunk in std::mem::take(&mut t.plants.chunks) {
                 let at = Transform::from_translation(Vec3::from(chunk.origin));
                 let near = std::sync::Arc::new(chunk.near);
+                // Plant instances by level, for the render counters
+                // (spec 11.4.2 *Render counters*).
+                let near_count = crate::render_counts::PlantInstances {
+                    count: near.plants.len() as u32,
+                    level: crate::render_counts::PlantLevel::Near,
+                };
+                let far_count = crate::render_counts::PlantInstances {
+                    count: chunk.far_plants as u32,
+                    level: crate::render_counts::PlantLevel::Far,
+                };
                 if !near.is_empty() {
                     c.spawn((
+                        near_count,
                         crate::vegetation::LazyPlants::near_shared(
                             near.clone(),
                             materials.trees.clone(),
@@ -3201,6 +3216,7 @@ fn upload_tile(
                     && !near.plants.is_empty()
                 {
                     c.spawn((
+                        far_count,
                         crate::vegetation::LazyPlants::far(
                             near.clone(),
                             materials.trees.clone(),
@@ -3215,6 +3231,7 @@ fn upload_tile(
                     ));
                 } else if !chunk.far.indices.is_empty() {
                     c.spawn((
+                        far_count,
                         Mesh3d(crate::mesh_kind::add(
                             meshes,
                             chunk.far.mesh(),

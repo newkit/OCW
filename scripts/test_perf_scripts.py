@@ -103,6 +103,32 @@ class Baselines(unittest.TestCase):
             self.assertEqual(pb.main(["check", "--baseline", out, slow]), 0)
             self.assertEqual(pb.main(["check", "--baseline", out, "--strict", slow]), 1)
 
+    def test_the_render_counters_are_medianed_over_the_runs(self):
+        def counted(tris, draws):
+            r = run()
+            r["summary"]["render"] = {
+                "tris_main": {"p50": tris, "p95": tris * 1.2, "max": tris * 2, "frames": 100},
+                "tris_shadow": {"p50": tris / 2, "p95": tris / 2, "max": tris, "frames": 100},
+                "draws_main": {"p50": draws, "p95": draws, "max": draws + 10, "frames": 100},
+                "draws_shadow": {"p50": draws / 2, "p95": draws / 2, "max": draws, "frames": 100},
+            }
+            return r
+        runs = [counted(1.0e6, 500), counted(3.0e6, 900), counted(2.0e6, 700)]
+        res = pb.evaluate(runs)
+        self.assertEqual(res["render"]["tris_main"]["p50"], 2.0e6)
+        self.assertEqual(res["render"]["tris_main"]["max"], 6.0e6)
+        self.assertEqual(res["render"]["draws_main"]["p50"], 700)
+        line = pb.index_line("marge", "forest-dense", runs, res)
+        self.assertIn("2.00 M / 1.00 M triangles, 700 / 350 draws (main / shadow)", line)
+        text = pb.report_text("marge", "forest-dense", runs, res, None)
+        self.assertIn("render counters", text)
+        self.assertIn("tris_main", text)
+        # Runs of an older app have none: the line as before.
+        res = pb.evaluate([run(), run()])
+        self.assertEqual(res["render"], {})
+        self.assertNotIn("triangles", pb.index_line("marge", "valley", [run()], res))
+        self.assertEqual(pb.short_count(45600), "45.6 k")
+
     def test_the_chart_draws_without_matplotlib(self):
         try:
             import PIL  # noqa: F401
@@ -137,6 +163,72 @@ class Scenes(unittest.TestCase):
             doc = tomllib.loads(text)
             self.assertEqual(doc["active"], "Ada Rider")
             self.assertIn(doc["rider"][0]["bike"], {"road", "road-aero", "road-climbing", "gravel"})
+
+    def test_the_forest_scenes_ride_the_grid_summer_and_winter(self):
+        by = {s["name"]: s for s in self.scenes}
+        dense, winter = by["forest-dense"], by["forest-winter"]
+        for s in (dense, winter):
+            self.assertTrue(s["grid"].endswith("/grid"))
+            self.assertEqual(s["grid_env"], "OCW_BF_FOREST_GRID")
+            self.assertNotIn("package", s)
+            # The defaults first (virtual trainer, no audio), then the scene.
+            self.assertEqual(s["args"][0], "--virtual")
+            self.assertIn("--no-audio", s["args"])
+            i = s["args"].index("--start")
+            self.assertEqual(s["args"][i + 1], "-11994,35157")
+        self.assertEqual(dense["cmds"][-1], "weather clear")
+        self.assertEqual(winter["cmds"][-2:], ["time 2026-01-20 12:00", "weather snow"])
+        # The same start in both (only the season differs).
+        self.assertEqual(dense["args"], winter["args"])
+
+    def test_the_kiosk_may_be_let_through_but_is_named(self):
+        # Only another user's app runs: allowed when asked, and marked.
+        class Done:
+            def __init__(self, rc):
+                self.returncode = rc
+        real = self.tp.subprocess.run
+        self.tp.subprocess.run = lambda cmd, **_: Done(0 if cmd[-1] == "ocw-desktop" and "-u" not in cmd else 1)
+        try:
+            self.assertEqual(self.tp.others_running(), "ocw-desktop")
+            self.assertIsNone(self.tp.others_running(True))
+            self.assertTrue(self.tp.kiosk_running())
+        finally:
+            self.tp.subprocess.run = real
+        runs = [run()]
+        runs[0]["meta"]["kiosk"] = True
+        self.assertIn("kiosk running", pb.index_line("marge", "forest-dense", runs, pb.evaluate(runs)))
+
+    def test_a_build_beside_a_run_is_seen(self):
+        looks = iter([False, True, True, False])
+        w = self.tp.Watch(lambda: next(looks))
+        self.assertEqual(w.share(), 0.0)
+        for _ in range(4):
+            w.look()
+        self.assertEqual(w.share(), 0.5)
+        self.assertGreater(w.share(), self.tp.DISTURBED_SHARE)
+
+    def test_density_and_uncapped_runs(self):
+        self.assertEqual(self.tp.result_name("forest-dense", 1), "forest-dense")
+        self.assertEqual(self.tp.result_name("forest-dense", 4), "forest-dense-x4")
+        self.assertEqual(self.tp.result_name("forest-dense", 1, 2), "forest-dense-s2")
+        import types
+        a = types.SimpleNamespace(uncapped=False, refresh_mhz=1000000, size="1280x720", gpu_kind="real",
+                                  target_fps=60, preset="high")
+        self.assertNotIn("--refresh-rate=1000000", self.tp.weston_args(a, "1280", "720", "s"))
+        a.uncapped = True
+        self.assertIn("--refresh-rate=1000000", self.tp.weston_args(a, "1280", "720", "s"))
+        dense = next(s for s in self.scenes if s["name"] == "forest-dense")
+        os.environ["OCW_BF_FOREST_GRID"] = "/data/grid"
+        try:
+            args = self.tp.app_args(dense, "/data", a, "/out/r1", 60)
+        finally:
+            del os.environ["OCW_BF_FOREST_GRID"]
+        self.assertEqual(args[:2], ["--world", "/data/grid"])
+        self.assertIn("--no-vsync", args)
+        self.assertNotIn("--max-fps", args)
+        a.uncapped = False
+        args = self.tp.app_args(dense, "/data", a, "/out/r1", 60)
+        self.assertEqual(args[args.index("--max-fps") + 1], "60")
 
     def test_the_soak_events_scale_with_the_length(self):
         soak = next(s for s in self.scenes if s["name"] == "soak")
