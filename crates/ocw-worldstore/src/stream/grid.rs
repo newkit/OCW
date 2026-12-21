@@ -282,15 +282,26 @@ pub enum IndexKind {
     Unsigned,
     /// `latest` beside the versions' folders: the version it names.
     Latest,
+    /// `versions/<earth version>.json` of an earth folder: one signed
+    /// earth root by its version (spec 4.7.5 *E4c – built*; the newest is
+    /// the folder's `root.json`, read as [`IndexKind::Root`] and told
+    /// apart by its content).
+    EarthVersion,
 }
 
 /// A grid spec taken apart.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GridSource {
     /// The folder of the named file, ending in `/` (or empty).
     pub dir: String,
     pub kind: IndexKind,
     pub zone: Option<String>,
+    /// Where an earth ride starts (`#LAT,LON`, degrees; spec 4.7.5 *E4c –
+    /// built*): the earth root lists no zones, the ride reads the squares
+    /// around its start.
+    pub start: Option<(f64, f64)>,
+    /// The earth version an [`IndexKind::EarthVersion`] names.
+    pub earth_version: Option<String>,
 }
 
 impl GridSource {
@@ -300,18 +311,51 @@ impl GridSource {
             IndexKind::Root => ocw_world::grid::root::ROOT_FILE,
             IndexKind::Unsigned => ocw_world::grid::files::INDEX_FILE,
             IndexKind::Latest => ocw_world::grid::root::LATEST_FILE,
+            IndexKind::EarthVersion => {
+                return format!(
+                    "{}{}.json",
+                    self.dir,
+                    self.earth_version.as_deref().unwrap_or_default()
+                );
+            }
         };
         format!("{}{name}", self.dir)
     }
 }
 
+/// A spec's suffix after `#`: a zone (`#32N`) or an earth ride's start
+/// (`#47.14,9.52`, latitude and longitude in degrees). The path and what
+/// the suffix named (neither for any other text after a `#`).
+pub fn split_suffix(spec: &str) -> (&str, Option<String>, Option<(f64, f64)>) {
+    match spec.rsplit_once(ZONE_SEP) {
+        Some((p, z)) if ocw_world::geo::UtmZone::parse(z).is_some() => {
+            (p, Some(z.to_string()), None)
+        }
+        Some((p, s)) => match parse_lat_lon(s) {
+            Some(ll) => (p, None, Some(ll)),
+            None => (spec, None, None),
+        },
+        None => (spec, None, None),
+    }
+}
+
+/// `LAT,LON` in degrees (finite, on the globe).
+pub fn parse_lat_lon(s: &str) -> Option<(f64, f64)> {
+    let (a, b) = s.split_once(',')?;
+    let (lat, lon): (f64, f64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+}
+
+/// The suffix of an earth ride's start (`#LAT,LON`, 6 decimals: about
+/// 0.1 m).
+pub fn start_suffix(lat: f64, lon: f64) -> String {
+    format!("{ZONE_SEP}{lat:.6},{lon:.6}")
+}
+
 /// `…/root.json`, `…/grid.json` or `…/grid/latest`, each with an optional
 /// `#ZONE`; `None` for anything else (a package).
 pub fn source_of(spec: &str) -> Option<GridSource> {
-    let (path, zone) = match spec.rsplit_once(ZONE_SEP) {
-        Some((p, z)) if ocw_world::geo::UtmZone::parse(z).is_some() => (p, Some(z.to_string())),
-        _ => (spec, None),
-    };
+    let (path, zone, start) = split_suffix(spec);
     let (dir, name) = match path.rfind(['/', '\\']) {
         Some(i) => (&path[..=i], &path[i + 1..]),
         None => ("", path),
@@ -324,12 +368,25 @@ pub fn source_of(spec: &str) -> Option<GridSource> {
         {
             IndexKind::Latest
         }
+        n if dir
+            .trim_end_matches(['/', '\\'])
+            .ends_with(ocw_world::grid::earth::VERSIONS_DIR)
+            && n.strip_suffix(".json")
+                .and_then(ocw_world::grid::earth::EarthVersion::parse)
+                .is_some() =>
+        {
+            IndexKind::EarthVersion
+        }
         _ => return None,
     };
+    let earth_version =
+        (kind == IndexKind::EarthVersion).then(|| name.trim_end_matches(".json").to_string());
     Some(GridSource {
         dir: dir.to_string(),
         kind,
         zone,
+        start,
+        earth_version,
     })
 }
 
@@ -353,7 +410,7 @@ pub fn version_spec(spec: &str, version: &str) -> Option<String> {
             }
             format!("{parent}/")
         }
-        IndexKind::Unsigned => return None,
+        IndexKind::Unsigned | IndexKind::EarthVersion => return None,
     };
     let zone = src
         .zone
@@ -387,6 +444,9 @@ pub struct GridVersion {
     pub lod: Option<ocw_world::lod::index::LodIndex>,
     /// Opened from the device's kept copy (the site did not answer).
     pub offline: bool,
+    /// An earth root's ride (spec 4.7.5 *E4c – built*): its pin, start and
+    /// coverage; `None` for a per-region grid.
+    pub earth: Option<earth::EarthRide>,
 }
 
 /// What the game server and the join info say about a grid world (spec
@@ -638,6 +698,7 @@ pub async fn open_index_expecting<F: RangeFetch, S: super::ChunkStore>(
             index,
             lod: None,
             offline: false,
+            earth: None,
         });
     }
     let RootRead {
@@ -647,6 +708,21 @@ pub async fn open_index_expecting<F: RangeFetch, S: super::ChunkStore>(
         bytes: root_bytes,
         offline,
     } = read_root(fetch, &src, keep).await?;
+    if src.kind == IndexKind::EarthVersion || earth::is_earth_root(&root_bytes) {
+        return earth::open_earth_index(
+            fetch,
+            &src,
+            earth::RootRead {
+                root_url,
+                bytes: root_bytes,
+                offline,
+            },
+            params,
+            keep,
+            expect,
+        )
+        .await;
+    }
     if let Some(want) = expect
         && sha256(&root_bytes) != want
     {
@@ -693,6 +769,7 @@ pub async fn open_index_expecting<F: RangeFetch, S: super::ChunkStore>(
         index,
         lod: ix.lod,
         offline,
+        earth: None,
     })
 }
 
@@ -1239,6 +1316,11 @@ pub async fn open_lean_at<F: RangeFetch, S: super::ChunkStore>(
     let version = open_index_expecting(fetch, spec, params, keep, expect).await?;
     let base_url = version.base_url.clone();
     let zone = pick_zone(&version.index, src.zone.as_deref())?.clone();
+    // An earth ride without a place: its start (spec 4.7.5 *E4c – built*).
+    let at = match (at, &version.earth) {
+        (LeanAt::Middle, Some(e)) => LeanAt::LatLon(e.start.0, e.start.1),
+        (a, _) => a,
+    };
     let near = at.in_zone(&zone)?;
     let want = blocks_near(&zone, near, reach_m)?;
     let mut done = BlockProgress::of(&zone, want.clone());
@@ -1287,6 +1369,7 @@ pub async fn open_lean_at<F: RangeFetch, S: super::ChunkStore>(
     ))
 }
 
+pub mod earth;
 pub mod gpx;
 
 #[cfg(test)]
