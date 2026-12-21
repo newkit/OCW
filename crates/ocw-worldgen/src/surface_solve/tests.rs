@@ -1143,3 +1143,19 @@ fn a_tunnel_only_under_terrain_cover() {
         DipKind::Underpass
     );
 }
+
+/// A path that ends on the primary (a dead end snapped onto it) meets it
+/// and does not cross it: no dip; one crossing at a point of the path's
+/// polyline is one crossing, not two.
+#[test]
+fn a_way_ending_on_a_road_meets_it_and_does_not_dip() {
+    use ocw_world::junction::plan::crossings;
+    let mut g = unjoined(RoadClass::Primary, RoadClass::Path, 2.0);
+    g.edges[1].points = vec![[0.0, -300.0], [0.0, 0.0], [0.0, 300.0]];
+    assert_eq!(crossings(&g, |_| 0).len(), 1);
+    for end in [0.0, 3.0] {
+        g.edges[1].points = vec![[0.0, -300.0], [0.0, end]];
+        g.vertices[3] = [0.0, end];
+        assert!(crossings(&g, |_| 0).is_empty(), "ends at {end}");
+    }
+}

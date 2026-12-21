@@ -678,9 +678,7 @@ mod tests {
         // The order, not the heights: the street 3 m above the primary
         // still passes under it.
         let mut h2 = g.clone();
-        for p in &mut h2.edges[1].profile {
-            *p = 6.0;
-        }
+        h2.edges[1].profile.fill(6.0);
         let rows = of_crossings(&h2, &c, &h);
         assert_eq!((rows[0].upper.0, rows[0].lower.0), (0, 1));
         // The underpass deck: the street's corridor and the abutments.
