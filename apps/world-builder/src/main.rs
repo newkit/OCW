@@ -55,6 +55,7 @@ mod roads_cmd;
 mod roofs_cmd;
 mod route_index_cmd;
 mod traffic_counts_cmd;
+mod walls_cmd;
 #[cfg(test)]
 mod zone_seam_tests;
 
@@ -1236,6 +1237,26 @@ enum Cmd {
         /// Also report street lamps and buildings on the road surfaces.
         #[arg(long)]
         others: bool,
+    },
+    /// No wall, railing or pillar on a road surface (the world-building
+    /// rule of 2026-12-20): every bridge structure (railings, truss sides,
+    /// covered bridges' walls, abutments, piers, arches, towers) and the
+    /// road dress's walls (lips, skirts, retaining walls) as drawn,
+    /// against the drawn road surfaces (strips, junction surfaces,
+    /// places); lists the cases with their coordinates and exits 1 if there
+    /// is any. `check`, `verify` and `publish` refuse such a package too.
+    WallsCheck {
+        #[arg(long)]
+        world: PathBuf,
+        /// List this many cases (of each source).
+        #[arg(long, default_value_t = 25)]
+        list: usize,
+        /// Only report (exit 0 with cases).
+        #[arg(long)]
+        report_only: bool,
+        /// Also fail on the road dress's walls (pending, 4.8.6 Q1).
+        #[arg(long)]
+        strict: bool,
     },
     /// Roofs (spec 4.8): triangulates every building and part like the
     /// renderer and reports those whose roof area is off by more than 1 %
@@ -3251,6 +3272,22 @@ fn junctions_of(
     std::sync::Arc::new(i)
 }
 
+/// Cuts the bridges' railings back (and leaves out abutments, piers and
+/// arches) at the package's junction surfaces and places once they are
+/// stored (`ocw_world::bridge_clip`; the bridges are made before them, so
+/// their first clip saw only the carriageways): the report line, `None`
+/// without bridges.
+fn clip_bridges_again(pkg: &mut ocw_world::WorldPackage) -> Option<String> {
+    pkg.bridges.as_ref()?;
+    let st = stage("bridges at junction surfaces and places (BRRL)", || {
+        ocw_world::bridge_clip::clip_bridges(pkg)
+    });
+    Some(format!(
+        "bridges at the junction surfaces and places (BRRL): {}",
+        st.summary()
+    ))
+}
+
 /// The folder of the DTM's scratch files: `dir`, default the folder of
 /// `out`.
 fn park_dir(dir: Option<PathBuf>, out: &std::path::Path) -> PathBuf {
@@ -4061,6 +4098,12 @@ fn package(args: PackageArgs) {
     {
         area_report.push(junction_summary(&j));
         pkg.junctions = Some(std::sync::Arc::new(j));
+    }
+    // The bridges' railings, abutments, piers and arches against the
+    // stored junction surfaces and places (decision 2026-12-20: no wall on
+    // a road surface): the bridges were made before them.
+    if let Some(line) = clip_bridges_again(&mut pkg) {
+        area_report.push(line);
     }
     // The roads' OSM layers (section RLYR): the lamp check's levels (spec
     // 4.6 *Street lamps*, v9.10); a piece has the whole region's.
@@ -5066,6 +5109,9 @@ fn junction_plan(
         return;
     }
     pkg.junctions = Some(std::sync::Arc::new(data));
+    if let Some(line) = clip_bridges_again(&mut pkg) {
+        println!("{line}");
+    }
     let path = out.unwrap_or_else(|| world.to_path_buf());
     let bytes = stage("serialise", || pkg.to_bytes());
     if let Some(dir) = path.parent() {
@@ -5258,6 +5304,9 @@ fn junctions(
         }
         println!("{}", junction_summary(&data));
         pkg.junctions = Some(std::sync::Arc::new(data));
+        if let Some(line) = clip_bridges_again(&mut pkg) {
+            println!("{line}");
+        }
     }
     let path = out.unwrap_or_else(|| world.to_path_buf());
     // The post-step's invariants (spec 4.8.10 W1).
@@ -6947,6 +6996,7 @@ fn main() {
                 std::process::exit(1);
             }
             plants_cmd::enforce(&world);
+            walls_cmd::enforce(&world);
             roofs_cmd::report(&world);
         }
         Cmd::Lod {
@@ -7142,6 +7192,12 @@ fn main() {
             }
             plants_cmd::run(&world, list, report_only)
         }
+        Cmd::WallsCheck {
+            world,
+            list,
+            report_only,
+            strict,
+        } => walls_cmd::run(&world, list, report_only, strict),
         Cmd::RoofsCheck { world, list, dump } => roofs_cmd::run(&world, list, dump.as_deref()),
         Cmd::Package {
             src,
@@ -7319,6 +7375,7 @@ fn main() {
         } => {
             dist::verify(&package, trust_root, !no_dev_root, allow_unsigned);
             plants_cmd::enforce(&package);
+            walls_cmd::enforce(&package);
             roofs_cmd::report(&package);
         }
         Cmd::Catalogue {
@@ -7337,6 +7394,7 @@ fn main() {
         Cmd::Serve { dir, bind } => catalogue_cmd::serve(&dir, &bind),
         Cmd::Publish { package, out } => {
             plants_cmd::enforce(&package);
+            walls_cmd::enforce(&package);
             roofs_cmd::report(&package);
             dist::publish(&package, &out)
         }

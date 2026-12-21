@@ -1,0 +1,383 @@
+//! `world-builder walls-check`: no wall, railing or pillar on a rideable
+//! road surface (the world-building rule of 2026-12-20). Two sources of
+//! walls, each tested where it is made:
+//!
+//! - **the bridges' structures** – railings, truss sides, covered bridges'
+//!   board walls and posts, abutments, piers, arches, suspension towers –
+//!   by the test the world builder cuts them back with
+//!   (`ocw_world::bridge_clip::structure_conflicts`, the road surface of
+//!   the plant rule with the stored places): stored geometry, so a package
+//!   built before the clip (no railing runs, section `BRRL`) needs a
+//!   rebuild;
+//! - **the road dress's walls** – the lips, skirts and retaining walls of
+//!   the strips, junction surfaces and places – on the meshes both apps
+//!   draw (`ocw_render::road_rules::walls`, the tiles meshed headless as
+//!   for the holes, I14, and the road rules): a wall standing on another
+//!   piece's carriageway, not hidden under a third road's surface.
+//!
+//! A package with a bridge structure on a road fails (exit 1); the road
+//! dress's walls are listed and fail only with `--strict` while they are
+//! pending ([`DRESS_PENDING`]). `check`, `verify` and `publish` run the
+//! same test, and `package` ends with it (`walls.on_road`, I25, a gate;
+//! `walls.on_road.dress`, pending; [`check`]); the build scripts run
+//! `walls-check` beside `plants-check`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use ocw_render::road_rules::{RuleReport, Who, measure_walls};
+use ocw_world::WorldPackage;
+use ocw_world::bridge_clip::{StructureConflict, structure_conflicts};
+use ocw_worldgen::lint::{Case, LintReport, Place};
+
+/// The road dress's walls on a road are measured and listed but fail a
+/// package only with `--strict` until this is decided: they are roads
+/// lying on each other at different heights (twin carriageways, a path
+/// beside a road; 4.8.10 I18 `road.overlap`), which the one outline of
+/// 4.8.10 Q11 resolves – no wall can be cut there without leaving a step
+/// or a hole (counts on the test builds: spec 4.8.6 *Rule: no wall on a
+/// road*, Q1).
+pub const DRESS_PENDING: &str = "4.8.6 Q1";
+
+/// What the check found in a package.
+pub struct Walls {
+    pub structures: Vec<StructureConflict>,
+    pub dress: RuleReport,
+    /// Bridges in the package, and whether any has stored railing runs
+    /// (section `BRRL`: built with the railing clip of 2026-12-20).
+    pub bridges: usize,
+    pub clipped: bool,
+}
+
+impl Walls {
+    /// Whether the package fails: a bridge structure on a road always;
+    /// a road dress wall only with `strict` (pending, [`DRESS_PENDING`]).
+    pub fn fails(&self, strict: bool) -> bool {
+        !self.structures.is_empty() || (strict && !self.dress.findings.is_empty())
+    }
+
+    /// Structures on a road in a package without railing runs: built
+    /// before the clip, a rebuild cures them.
+    pub fn rebuild_needed(&self) -> bool {
+        !self.structures.is_empty() && !self.clipped
+    }
+
+    /// The counts per kind: the bridges' parts by their label, the road
+    /// dress's walls (places, metres).
+    pub fn by_kind(&self, pkg: &WorldPackage) -> BTreeMap<String, (usize, f64)> {
+        let mut out: BTreeMap<String, (usize, f64)> = BTreeMap::new();
+        for c in &self.structures {
+            let e = out
+                .entry(format!("bridge {}", c.part.label(structure(pkg, c))))
+                .or_default();
+            e.0 += 1;
+        }
+        for f in &self.dress.findings {
+            let e = out
+                .entry(format!("road dress wall ({})", piece(f.who)))
+                .or_default();
+            e.0 += 1;
+            e.1 += f64::from(f.value);
+        }
+        out
+    }
+}
+
+fn structure(pkg: &WorldPackage, c: &StructureConflict) -> ocw_world::bridges::BridgeStructure {
+    pkg.bridges
+        .as_ref()
+        .and_then(|b| b.get(&c.tile))
+        .and_then(|l| l.get(c.index))
+        .map_or(ocw_world::bridges::BridgeStructure::Beam, |b| b.structure)
+}
+
+/// Which piece drew a wall.
+fn piece(w: Who) -> &'static str {
+    match w {
+        Who::Edge(_) | Who::Loose(..) => "strip",
+        Who::Patch(_) => "junction surface",
+        Who::Place(_) => "place",
+        Who::Joint => "joint",
+    }
+}
+
+/// A piece for the report: an edge's OSM way, class, width and height
+/// there.
+fn describe(pkg: &WorldPackage, w: Who) -> String {
+    match w
+        .edge()
+        .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
+    {
+        Some(e) => format!(
+            "way {} {:?} {:.1} m{}{}",
+            e.osm_way,
+            e.class,
+            e.width_m,
+            if e.bridge { " bridge" } else { "" },
+            if e.tunnel { " tunnel" } else { "" }
+        ),
+        None => format!("{w:?}"),
+    }
+}
+
+/// What the surface under a structure is.
+fn surface(c: &StructureConflict) -> String {
+    match (c.hit.edge, c.hit.vertex, c.hit.place) {
+        (Some(e), _, _) => format!("the carriageway of edge {e}"),
+        (_, Some(v), _) => format!("the junction surface of vertex {v}"),
+        (_, _, Some(p)) => format!("place {p}"),
+        _ => "a road".into(),
+    }
+}
+
+/// Measures `pkg`: the bridges' structures, then the road dress's walls.
+pub fn measure(pkg: &WorldPackage) -> Walls {
+    let bridges = pkg.bridges.as_ref();
+    Walls {
+        structures: structure_conflicts(pkg),
+        dress: measure_walls(pkg, None),
+        bridges: bridges.map_or(0, |b| b.values().map(Vec::len).sum()),
+        clipped: bridges.is_some_and(|b| b.values().flatten().any(|b| b.rails.is_some())),
+    }
+}
+
+/// The report of `pkg` (named `name`): the counts by kind, then the first
+/// `list` cases with their coordinates.
+pub fn report_text(name: &str, pkg: &WorldPackage, w: &Walls, list: usize) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "walls on roads: {} bridge structure(s) of {} bridges, {} road dress wall place(s) ({:.1} m) in {name} ({} tiles)",
+        w.structures.len(),
+        w.bridges,
+        w.dress.findings.len(),
+        w.dress
+            .findings
+            .iter()
+            .map(|f| f64::from(f.value))
+            .sum::<f64>(),
+        pkg.tiles.len()
+    );
+    for (kind, (n, m)) in w.by_kind(pkg) {
+        if m > 0.0 {
+            let _ = writeln!(out, "  {kind:<34} {n} ({m:.1} m)");
+        } else {
+            let _ = writeln!(out, "  {kind:<34} {n}");
+        }
+    }
+    if !w.dress.findings.is_empty() {
+        let _ = writeln!(
+            out,
+            "  the road dress walls are pending ({DRESS_PENDING}: roads lying on each other at different heights); they fail only with --strict"
+        );
+    }
+    if w.rebuild_needed() {
+        let _ = writeln!(
+            out,
+            "  the package has no railing runs (section BRRL): built before the railing clip of 2026-12-20 – rebuild it with this world-builder"
+        );
+    }
+    let proj = pkg.projection();
+    for c in w.structures.iter().take(list) {
+        let (lat, lon) = proj.unproject([c.at[0], c.at[2]]);
+        let _ = writeln!(
+            out,
+            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: bridge {} (way {}) {} on {}, {:.2} m from its edge",
+            c.at[0],
+            c.at[2],
+            c.tile.x,
+            c.tile.z,
+            c.index,
+            c.osm_way,
+            c.part.label(structure(pkg, c)),
+            surface(c),
+            c.hit.edge_m,
+        );
+    }
+    for f in w.dress.findings.iter().take(list) {
+        let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
+        let _ = writeln!(
+            out,
+            "  x {:.1} z {:.1} ({lat:.6},{lon:.6}) tile {},{}: {:.2} m of {} wall: {} – {} on {}",
+            f.at[0],
+            f.at[2],
+            f.tile.x,
+            f.tile.z,
+            f.value,
+            piece(f.who),
+            f.note,
+            describe(pkg, f.who),
+            f.other.map_or_else(String::new, |o| describe(pkg, o))
+        );
+    }
+    let n = w.structures.len() + w.dress.findings.len();
+    if n > 2 * list {
+        let _ = writeln!(out, "  …");
+    }
+    out
+}
+
+/// `walls-check`: exits 1 when a bridge structure stands on a road, or
+/// (`strict`) any wall (`report_only`: always 0).
+pub fn run(world: &Path, list: usize, report_only: bool, strict: bool) {
+    let pkg = crate::read_package(world);
+    let t = std::time::Instant::now();
+    let w = measure(&pkg);
+    print!(
+        "{}",
+        report_text(&world.display().to_string(), &pkg, &w, list)
+    );
+    println!("  checked in {:.1} s", t.elapsed().as_secs_f64());
+    if w.fails(strict) && !report_only {
+        refuse(world, &w, strict);
+    }
+}
+
+fn refuse(world: &Path, w: &Walls, strict: bool) -> ! {
+    eprintln!(
+        "{}: {} wall(s) stand on a road – no wall, railing or pillar may stand on a rideable road surface (world-builder walls-check){}",
+        world.display(),
+        w.structures.len() + if strict { w.dress.findings.len() } else { 0 },
+        if w.rebuild_needed() {
+            "; rebuild needed: the package was built before the railing clip (no section BRRL)"
+        } else {
+            ""
+        }
+    );
+    std::process::exit(1);
+}
+
+/// The test of `check`, `verify` and `publish`: a package with a wall on
+/// a road is refused (exit 1) with its first cases.
+pub fn enforce(world: &Path) {
+    let pkg = crate::read_package(world);
+    let w = measure(&pkg);
+    if !w.fails(false) {
+        println!(
+            "  walls on roads: no bridge structure ({} bridges); road dress walls (pending, {DRESS_PENDING}): {} places, {:.1} m in {} tiles",
+            w.bridges,
+            w.dress.findings.len(),
+            w.dress
+                .findings
+                .iter()
+                .map(|f| f64::from(f.value))
+                .sum::<f64>(),
+            w.dress.tiles
+        );
+        return;
+    }
+    // On stderr: the build scripts filter `check`'s output.
+    eprint!(
+        "{}",
+        report_text(&world.display().to_string(), &pkg, &w, 10)
+    );
+    refuse(world, &w, false);
+}
+
+/// The walls on roads (I25) as lint findings, for the build's last check.
+pub fn check(pkg: &WorldPackage, r: &mut LintReport) {
+    let w = measure(pkg);
+    for c in &w.structures {
+        r.found.push(ocw_worldgen::lint::Found {
+            key: "walls.on_road".into(),
+            amount: 1.0,
+            case: Case {
+                value: -c.hit.edge_m,
+                at: [c.at[0], c.at[2]],
+                osm: c.osm_way,
+                note: format!(
+                    "bridge {} on {}",
+                    c.part.label(structure(pkg, c)),
+                    surface(c)
+                ),
+            },
+            place: Place::Point,
+        });
+    }
+    for f in &w.dress.findings {
+        r.found.push(ocw_worldgen::lint::Found {
+            key: "walls.on_road.dress".into(),
+            amount: f64::from(f.value),
+            case: Case {
+                value: f64::from(f.value),
+                at: [f.at[0], f.at[2]],
+                osm: f
+                    .who
+                    .edge()
+                    .and_then(|e| pkg.graph.as_deref().and_then(|g| g.edges.get(e)))
+                    .map_or(0, |e| e.osm_way),
+                note: f.note.clone(),
+            },
+            place: match f.who {
+                Who::Patch(v) => Place::Vertex(v),
+                _ => Place::Point,
+            },
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocw_world::bridge_clip::StructurePart;
+    use ocw_world::package::TileKey;
+    use ocw_world::road_clear::SurfaceHit;
+
+    fn railing_on_road() -> StructureConflict {
+        StructureConflict {
+            tile: TileKey { x: 0, z: 0 },
+            index: 0,
+            osm_way: 7,
+            part: StructurePart::Railing(0),
+            at: [1.0, 110.0, 2.0],
+            hit: SurfaceHit {
+                edge: Some(3),
+                vertex: None,
+                place: None,
+                at: [1.0, 2.0],
+                edge_m: -0.4,
+                y: 110.0,
+            },
+        }
+    }
+
+    /// A package built before the railing clip (no runs stored, section
+    /// `BRRL`) with a railing on a road says "rebuild needed"; one built
+    /// with it fails plainly. A bridge structure always fails; a road
+    /// dress wall only with `--strict` (pending, 4.8.6 Q1).
+    #[test]
+    fn an_old_package_needs_a_rebuild_and_dress_walls_fail_only_strict() {
+        let mut w = Walls {
+            structures: vec![railing_on_road()],
+            dress: RuleReport::default(),
+            bridges: 1,
+            clipped: false,
+        };
+        assert!(w.rebuild_needed());
+        assert!(w.fails(false));
+        w.clipped = true;
+        assert!(!w.rebuild_needed());
+        assert!(w.fails(false));
+        let mut dress = RuleReport::default();
+        dress.findings.push(ocw_render::road_rules::RuleFinding {
+            key: "wall.on_road",
+            at: [0.0, 1.0, 0.0],
+            value: 2.0,
+            samples: 8,
+            tile: TileKey { x: 0, z: 0 },
+            who: Who::Edge(1),
+            other: Some(Who::Edge(2)),
+            note: String::new(),
+        });
+        let w = Walls {
+            structures: Vec::new(),
+            dress,
+            bridges: 0,
+            clipped: false,
+        };
+        assert!(!w.rebuild_needed());
+        assert!(!w.fails(false));
+        assert!(w.fails(true));
+    }
+}
