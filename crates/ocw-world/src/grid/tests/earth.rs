@@ -589,7 +589,7 @@ fn a_far_view_reaching_into_another_region_takes_nothing_from_it() {
         );
         assert_eq!(r.region_in("32N/512/5184/64").unwrap().name, "south");
         assert_eq!(r.region_in("32N/512/5184/64").unwrap().built.len(), 1);
-        assert_eq!(r.regions[0].routes, [route.clone()]);
+        assert_eq!(r.regions[0].routes, std::slice::from_ref(&route));
         // Merged again unchanged: nothing to sign.
         assert!(!f.merge(&n, NOW + 120).changed);
         assert!(!f.merge(&s, NOW + 180).changed);

@@ -965,10 +965,10 @@ mod tests {
                     serde_json::from_slice(&std::fs::read(dir.join(&x.path)).unwrap()).unwrap()
                 })
                 .unwrap_or_else(|| BlockManifest::empty(&sq));
-            let (size, sha) = file(dir, "lod/L2/far.ocwlod", format!("far {tag}"));
+            let (size, sha) = file(dir, "lod/L2/32N/448_5312.ocwlod", format!("far {tag}"));
             m.lod.push(LodEntry {
                 name: "L2/32N/448/5312".into(),
-                path: "lod/L2/far.ocwlod".into(),
+                path: "lod/L2/32N/448_5312.ocwlod".into(),
                 size,
                 sha256: sha,
                 from: from.into(),
@@ -1007,7 +1007,7 @@ mod tests {
         }
         let v = verify(&e, &trust, false, true).unwrap();
         // Four blocks, two name files, one far tile.
-        assert_eq!((v.supers, v.squares, v.objects_checked), (3, 4, 7));
+        assert_eq!((v.supers, v.squares, v.objects_checked), (4, 4, 7));
         let c = verify_against(&e, &trust, false, &dirs).unwrap();
         assert_eq!(c.iter().map(|c| c.blocks).sum::<usize>(), 4);
         assert_eq!((c[0].far_from_others, c[1].far_from_others), (0, 1));
