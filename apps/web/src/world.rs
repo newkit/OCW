@@ -2544,6 +2544,40 @@ pub(crate) mod tests {
         assert!(course_tiles(&pkg, &moon, 2).is_none());
     }
 
+    /// A picked start in the page's address (`at=LAT,LON`, `near=X,Z`): the
+    /// ride starts on the road there, never somewhere else (2026-12-21:
+    /// "when I select a starting point, it should be directly there").
+    #[test]
+    fn a_picked_start_is_where_the_ride_starts() {
+        let pkg = package();
+        let picked = |near, at| {
+            world_ride(
+                &pkg,
+                None,
+                &WorldOptions {
+                    route: None,
+                    free_ride: true,
+                    near,
+                    at,
+                    ..options()
+                },
+                "Ada",
+            )
+        };
+        let p = [2600.0, 540.0];
+        for ride in [
+            picked(Some(p), None),
+            picked(None, Some(pkg.projection().unproject(p).into())),
+        ] {
+            let s = ride.unwrap().start;
+            assert!((s[0] - p[0]).hypot(s[1] - p[1]) < 60.0, "{s:?}");
+        }
+        // No road there: said, not a random start.
+        let far = pkg.projection().unproject([2600.0, 9000.0]);
+        let e = picked(None, Some(far.into())).err().unwrap();
+        assert!(e.contains("No road within 3 km"), "{e}");
+    }
+
     #[test]
     fn route_names_and_rides() {
         assert_eq!(slug("Vaduz–Malbun"), "vaduz-malbun");

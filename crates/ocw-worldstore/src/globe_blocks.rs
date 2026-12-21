@@ -701,6 +701,31 @@ mod tests {
         assert!(again.fetch.iter().all(|a| !step.fetch.contains(a)));
     }
 
+    /// The road nearest a picked point, once every block that could hold
+    /// one is read – and that there is none.
+    #[test]
+    fn the_road_nearest_a_point_comes_from_the_read_blocks() {
+        let (fetch, spec) = site();
+        let worlds = vec![listed(&spec)];
+        let mut g = GlobeBlocks::default();
+        let near = |g: &GlobeBlocks, z: f64, reach: f64| {
+            let (lat, lon) = made_up::frame().unproject([20_000.0, made_up::ROAD_Z + z]);
+            g.road_near(&worlds[0], lat, lon, reach)
+        };
+        assert_eq!(near(&g, 100.0, 500.0), RoadHere::Unknown, "not read yet");
+        let src = BlockSource::default();
+        for ask in GlobeBlocks::wanted(&worlds, &view(20_000.0, 3.0), &no_skip) {
+            g.plan(&worlds, &view(20_000.0, 3.0), &no_skip);
+            let got = ready(src.lines(&fetch, &ask, &params(), None::<&MemoryStore>));
+            g.feed(&ask.key, got).unwrap();
+        }
+        let RoadHere::At(p) = near(&g, 100.0, 500.0) else {
+            panic!("{:?}", near(&g, 100.0, 500.0))
+        };
+        assert!((p[0] - 20_000.0).abs() < 20.0 && (p[1] - made_up::ROAD_Z).abs() < 4.0);
+        assert_eq!(near(&g, 300.0, 100.0), RoadHere::None);
+    }
+
     /// A block's roads become globe lines on the road's latitude and
     /// longitude, with the road's heights.
     #[test]
