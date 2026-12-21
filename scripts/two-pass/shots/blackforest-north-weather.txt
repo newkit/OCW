@@ -1,0 +1,16 @@
+# Regional weather (spec 4.7.5 E6, W6 (b)) on the Black Forest north grid
+# (frame easting0 454000, northing0 5414000; 25 km cells of UTM 32N, the
+# cell border at 475 km E is x = 21000). Real weather from the recorded
+# answers, rain in the cells whose middle lies east of 8.6 E:
+#   OCW_WEATHER_MOCK=rain-east-of:8.6 scripts/grid-world-shots.sh ocw-two-pass/site 47891 \
+#     --trust-root /var/tmp/ocw-grid-pilot/pilot-root.pub.json --list scripts/two-pass/shots/blackforest-north-weather.txt
+# Two riders 43 km apart (dry at x = -19000, rain at x = 24000), then a
+# ride east across the border at x = 21000, blended over 5 km.
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:weather-cells-west-dry:16:ada:--free-ride --start -19000,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+real --at 3=camera.orbit+200+12+14
+shot:weather-cells-east-rain:16:bea:--free-ride --start 24000,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+real --at 3=camera.orbit+200+12+14
+shot:weather-blend-1-x17500:16:cy:--free-ride --start 17500,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+real --at 3=camera.orbit+200+12+14
+shot:weather-blend-2-x20000:16:cy:--free-ride --start 20000,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+real --at 3=camera.orbit+200+12+14
+shot:weather-blend-3-x21000:16:cy:--free-ride --start 21000,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+real --at 3=camera.orbit+200+12+14
+shot:weather-blend-4-x22000:16:cy:--free-ride --start 22000,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+real --at 3=camera.orbit+200+12+14
+shot:weather-blend-5-x24500:16:cy:--free-ride --start 24500,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+real --at 3=camera.orbit+200+12+14

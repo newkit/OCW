@@ -543,6 +543,10 @@ pub struct Session {
     /// 9, S6; set by the game server from its weather every tick) and the
     /// session's *weather affects physics* switch (Q4).
     weather: Option<crate::weather::WeatherPhysics>,
+    /// Each rider's own weather where it differs from the session's
+    /// (spec 4.7.5 W6 (b): the regional weather at the rider's place, its
+    /// temperature by place and altitude); set by the game server.
+    rider_weather: BTreeMap<RiderId, crate::weather::WeatherPhysics>,
     weather_physics: bool,
     /// Where leaves lie on the roads (the network's map) and the season
     /// (set by the game server from its clock): wet leaves in the ride
@@ -568,6 +572,7 @@ impl Session {
             rules: collisions::Rules::default(),
             world: crate::collide::WorldCache::default(),
             weather: None,
+            rider_weather: BTreeMap::new(),
             weather_physics: false,
             leaf_map: None,
             leaf_day: None,
@@ -1988,6 +1993,26 @@ impl Session {
         self.weather = weather;
     }
 
+    /// Each rider's own weather physics (spec 4.7.5 W6 (b): the regional
+    /// weather at its place); riders without one ride the session's
+    /// ([`Session::set_weather`]). Acts only while
+    /// [`Session::weather_physics_on`].
+    pub fn set_rider_weather(
+        &mut self,
+        weather: BTreeMap<RiderId, crate::weather::WeatherPhysics>,
+    ) {
+        self.rider_weather = weather;
+    }
+
+    /// The weather physics rider `id` rides in now (`None`: the weather
+    /// does not affect the physics).
+    pub fn rider_active_weather(&self, id: RiderId) -> Option<&crate::weather::WeatherPhysics> {
+        self.rider_weather
+            .get(&id)
+            .or(self.weather.as_ref())
+            .filter(|_| self.weather_physics_on())
+    }
+
     /// The session's *weather affects physics* switch (spec §14 Phase 9,
     /// Q4: on in solo and free ride; off by default). Off, the physics are
     /// exactly those without weather.
@@ -2096,7 +2121,8 @@ impl Session {
         let overtake_left = self.overtake_left();
         let tick = self.tick;
         let loop_m = (self.free.is_none() && self.route.is_loop()).then(|| self.route.length());
-        let weather = self.active_weather().copied();
+        let session_weather = self.active_weather().copied();
+        let rider_weather = self.rider_weather.clone();
         // Drafting and avoidance use everyone's position at the start of
         // the tick (in free ride also where on the road graph they are).
         // Riders in god mode fly: they draft nobody and nobody drafts them.
@@ -2163,6 +2189,11 @@ impl Session {
         let mut joins: Vec<(RiderId, crate::offroad::Join)> = Vec::new();
         for (id, rider) in &mut self.riders {
             let d = rider.state.distance;
+            // The rider's own weather (W6 (b)), else the session's.
+            let weather = session_weather
+                .is_some()
+                .then(|| rider_weather.get(id).copied().or(session_weather))
+                .flatten();
             if rider.control == Control::Echo {
                 // The Echo rider follows its owner after the loop.
                 continue;

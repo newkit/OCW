@@ -180,6 +180,7 @@ impl BotRider {
             room: None,
             route_tracks: false,
             takes_route_edges: true,
+            weather_cells: false,
         };
         // Exactly the profile the server will use for this hello.
         let profile = ocw_server::physics_profile(&hello);

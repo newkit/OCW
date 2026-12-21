@@ -63,6 +63,7 @@ fn hello(name: &str) -> Vec<u8> {
         room: None,
         route_tracks: true,
         takes_route_edges: false,
+        weather_cells: false,
     })))
 }
 

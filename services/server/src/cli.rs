@@ -2696,6 +2696,7 @@ mod tests {
             display_name: "Ada Rider".into(),
             route_tracks: true,
             takes_route_edges: true,
+            weather_cells: false,
             ..Default::default()
         })));
         let S::Welcome(w) = ocw_protocol::decode_server(&server.handle(conn, &hello)[0]).unwrap()

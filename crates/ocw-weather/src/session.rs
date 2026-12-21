@@ -153,6 +153,10 @@ pub struct SessionWeather {
     strikes: Vec<Strike>,
     next_id: u32,
     next_slot: Option<i64>,
+    /// The weather the simulation started from and when (session time):
+    /// every regional cell's own simulation starts there too
+    /// ([`crate::region::simulated_cell`], spec 4.7.5 W6 (b)).
+    sim_origin: Option<(f64, Box<SessionWeather>)>,
 }
 
 impl SessionWeather {
@@ -190,6 +194,7 @@ impl SessionWeather {
             strikes: Vec::new(),
             next_id: 1,
             next_slot: None,
+            sim_origin: None,
         }
     }
 
@@ -268,6 +273,15 @@ impl SessionWeather {
     /// The simulation's seed (spec §14 Phase 9, S5: `weather.status`).
     pub fn sim_seed(&self) -> u64 {
         self.sim_seed
+    }
+
+    /// Where and when the running simulation started (`None`: not
+    /// simulated): the weather before it, unchanged.
+    pub fn sim_origin(&self) -> Option<(f64, &SessionWeather)> {
+        match (self.mode, &self.sim_origin) {
+            (Mode::Simulated, Some((t, w))) => Some((*t, w)),
+            _ => None,
+        }
     }
 
     /// The seed of the gusts and the lightning.
@@ -380,6 +394,9 @@ impl SessionWeather {
 
     /// The simulation evolves the weather from now on, seeded by `seed`.
     pub fn simulate(&mut self, t: f64, seed: u64) {
+        let mut origin = self.clone();
+        origin.sim_origin = None;
+        self.sim_origin = Some((t, Box::new(origin)));
         self.mode = Mode::Simulated;
         self.sim_seed = seed;
         self.sim_step = 0;

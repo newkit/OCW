@@ -22,10 +22,12 @@ pub mod vehicles;
 pub use photo::{photo_from_wire, photo_message, photo_to_wire};
 mod weather;
 pub use weather::{
-    PhysicsRule, WeatherChange, WeatherInfo, choice_from_wire, choice_to_wire,
-    event_weather_from_wire, event_weather_to_wire, physics_rule_from_wire, physics_rule_to_wire,
-    real_from_wire, real_to_wire, session_weather, session_weather_with, weather_change,
-    weather_from_wire, weather_info, weather_request, weather_to_wire,
+    MAX_CELLS, PhysicsRule, WeatherChange, WeatherInfo, cell_middle, choice_from_wire,
+    choice_to_wire, event_weather_from_wire, event_weather_to_wire, grid_pos,
+    physics_rule_from_wire, physics_rule_to_wire, real_from_wire, real_to_wire, session_weather,
+    session_weather_with, temperature_at_from_wire, temperature_at_to_wire, weather_cell_from_wire,
+    weather_cell_to_wire, weather_change, weather_from_wire, weather_info, weather_request,
+    weather_to_wire, weather_zone,
 };
 
 use ocw_core::RiderId;
