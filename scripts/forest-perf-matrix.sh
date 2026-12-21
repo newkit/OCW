@@ -7,24 +7,25 @@
 #   - forest-dense and forest-winter at 1280x720 and 1920x1080, capped at
 #     60 fps and uncapped (no vsync, weston's repaint at 1000 Hz);
 #   - the hills and town scenes uncapped for reference;
-#   - the stress step: forest-dense uncapped with the trees x2 … x24;
+#   - the stress step: forest-dense uncapped with the trees x2 … x20;
 #   - the draw call stress: the same trees in 4, 16 and 64 times the meshes.
 #
 # Writes test-output/perf/forest-DATE-MACHINE/{SIZE}-{capped,uncapped}/ (the
 # runs, SCENE.txt with the counters' medians, index.md); never baselines.
 #
 #   scripts/forest-perf-matrix.sh [--runs 2] [--seconds 80] [--sizes "1280x720 1920x1080"]
-#                                 [--densities "2 4 8 16 24"] [--splits "2 4 8"]
-#                                 [--only-step capped|uncapped|density|split] [--machine NAME]
+#                                 [--densities "2 4 8 12 16 20"] [--splits "2 4 8"]
+#                                 [--only-step capped|uncapped|density|split] [--machine NAME] [--allow-kiosk] [--out DIR]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RUNS=2
 SECONDS_RUN=80
 SIZES="1280x720 1920x1080"
-DENSITIES="2 4 8 16 24"
+DENSITIES="2 4 8 12 16 20"
 SPLITS="2 4 8"
 ONLY=""
 EXTRA=()
+OUT=""
 MACHINE=${OCW_MACHINE:-$(hostname -s)}
 while [ $# -gt 0 ]; do
   case $1 in
@@ -35,11 +36,12 @@ while [ $# -gt 0 ]; do
     --splits) SPLITS=$2; shift 2 ;;
     --only-step) ONLY=$2; shift 2 ;;
     --allow-kiosk) EXTRA+=(--allow-kiosk --busy-max 3); shift ;;
+    --out) OUT=$2; shift 2 ;;
     --machine) MACHINE=$2; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
-OUT=test-output/perf/forest-$(date +%F)-$MACHINE
+OUT=${OUT:-test-output/perf/forest-$(date +%F)-$MACHINE}
 mkdir -p "$OUT"
 [ -x target/release/ocw-desktop ] || cargo build --release -p ocw-desktop
 tp() { python3 scripts/test-perf.py --machine "$MACHINE" --runs "$RUNS" --seconds "$SECONDS_RUN" --max-wait 3600 "${EXTRA[@]}" "$@"; }
