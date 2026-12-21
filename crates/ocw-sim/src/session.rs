@@ -247,6 +247,10 @@ struct Rider {
     wild: bool,
     /// Scraped along the road edge in the last tick.
     scraping: bool,
+    /// How long the brake has been on (s; 0 while off): it starts gently
+    /// and gets harder the longer it is held (spec 3.2 *Soft lock at 0 W*,
+    /// `physics::brake_deceleration`), as in the client's prediction.
+    brake_s: f64,
     last_steer_seq: u32,
     /// Free ride: the rider's own path, the exit chosen for the next
     /// junction, and when the last manual U-turn was.
@@ -1118,6 +1122,7 @@ impl Session {
                 line_m: line,
                 wild: false,
                 scraping: false,
+                brake_s: 0.0,
                 last_steer_seq: 0,
                 path_reset: path.is_some(),
                 path,
@@ -2190,11 +2195,14 @@ impl Session {
                     Steering::Lean(l) => Steering::Lean(l * fx.lean_factor),
                     s => s,
                 };
+                let braking = rider.input.brake || fx.held;
                 let controls = Controls {
                     steering,
                     wild: true,
-                    braking: rider.input.brake || fx.held,
+                    braking,
+                    brake_s: rider.brake_s,
                 };
+                rider.brake_s = crate::prediction::next_brake_s(braking, rider.brake_s);
                 let (next, rise) = crate::offroad::tick(
                     &mut rider.state,
                     &t,
@@ -2408,11 +2416,14 @@ impl Session {
             if let Steering::Lean(l) = steering {
                 steering = Steering::Lean(l * fx.lean_factor);
             }
+            let braking = rider.input.brake || fx.held;
             let controls = Controls {
                 steering,
                 wild: rider.wild,
-                braking: rider.input.brake || fx.held,
+                braking,
+                brake_s: rider.brake_s,
             };
+            rider.brake_s = crate::prediction::next_brake_s(braking, rider.brake_s);
             let (speed_before, heading_before) = (rider.state.speed, rider.state.heading);
             let slick =
                 crate::leaves::slick(leaves.as_ref(), weather.as_ref(), track, &rider.state);

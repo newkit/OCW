@@ -300,6 +300,78 @@ pub fn hold_stick_x(app: &mut App, x: f32, frames: usize) {
     app.update();
 }
 
+/// Puts Stop (↓) down by `via` and runs one frame: the key pressed, the
+/// left trigger pulled (from rest: a frame learns its resting value
+/// first), a finger on the screen's bottom zone. It stays down through
+/// [`held_frame`] until [`stop_up`] (the soft lock's rows, spec 3.2 *Soft
+/// lock at 0 W*: held versus pressed again).
+pub fn stop_down(app: &mut App, via: Via) {
+    match via {
+        Via::Key => {
+            let keys = binding_keys(app.world(), Action::Stop);
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            for k in &keys {
+                input.press(*k);
+            }
+        }
+        Via::Pad => {
+            with_pad(app, |p| {
+                p.analog_mut().set(GamepadButton::LeftTrigger2, 0.0);
+            });
+            app.update();
+            with_pad(app, |p| {
+                p.analog_mut().set(GamepadButton::LeftTrigger2, 1.0);
+            });
+        }
+        Via::Touch => {
+            touch(
+                app,
+                43,
+                TouchPhase::Started,
+                touch_at(TouchControl::BottomZone),
+            );
+        }
+    }
+    app.update();
+}
+
+/// One more frame with what is down kept down (the keys' and buttons'
+/// "just pressed" cleared, as a real frame does).
+pub fn held_frame(app: &mut App) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    if app.world().get_resource::<TestPad>().is_some() {
+        with_pad(app, |p| p.digital_mut().clear());
+    }
+    app.update();
+}
+
+/// Lets Stop go by `via` (after [`stop_down`]) and runs one frame.
+pub fn stop_up(app: &mut App, via: Via) {
+    match via {
+        Via::Key => {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.release_all();
+            input.clear();
+        }
+        Via::Pad => {
+            with_pad(app, |p| {
+                p.analog_mut().set(GamepadButton::LeftTrigger2, 0.0);
+            });
+        }
+        Via::Touch => {
+            touch(
+                app,
+                43,
+                TouchPhase::Ended,
+                touch_at(TouchControl::BottomZone),
+            );
+        }
+    }
+    app.update();
+}
+
 /// Pulls the left trigger for a few frames (from rest: the first frame
 /// learns its resting value), then lets it go.
 pub fn pull_left_trigger(app: &mut App) {

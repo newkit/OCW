@@ -797,7 +797,45 @@ fn register_commands(app: &mut App) {
             tap_key(world, code);
             Ok(format!("key {name} tapped"))
         },
+    ))
+    // A key held down until released (scripted runs and scenes: the soft
+    // lock at 0 W of spec 3.2 needs ↓ held, `--at "3=key.hold Down on"`).
+    .console_command(ConsoleCommand::new(
+        Permission::Dev,
+        Command::new("key.hold")
+            .about("Hold KEY down (on) or let it go (off), as the keyboard would (scripted runs and scenes): a key name of the input mapping without Shift, e.g. Down")
+            .arg(Arg::new("key").required(true))
+            .arg(Arg::new("state").required(true).value_parser(["on", "off"])),
+        |world, m| {
+            let name = m.get_one::<String>("key").cloned().unwrap_or_default();
+            let on = m.get_one::<String>("state").is_some_and(|s| s == "on");
+            let code = ocw_client::bindings::key_name(&name)
+                .filter(|k| !k.starts_with("Shift+"))
+                .and_then(key_code)
+                .ok_or_else(|| format!("{name:?} is not a key name (bind lists them; no Shift+)"))?;
+            hold_key(world, code, on);
+            Ok(format!("key {name} {}", if on { "held" } else { "released" }))
+        },
     ));
+}
+
+/// Writes a press (`down`) or a release of `code`: the input systems keep
+/// it held until the release.
+pub fn hold_key(world: &mut World, code: KeyCode, down: bool) {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
+    world.write_message(KeyboardInput {
+        key_code: code,
+        logical_key: Key::Unidentified(NativeKey::Unidentified),
+        state: if down {
+            ButtonState::Pressed
+        } else {
+            ButtonState::Released
+        },
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
 }
 
 /// Writes a press and a release of `code` (one frame's tap: the input
@@ -967,6 +1005,18 @@ mod tests {
         assert_eq!(q.iter(game.world()).count(), 1, "the photo key's shot");
         let keys = game.world().resource::<ButtonInput<KeyCode>>();
         assert!(!keys.pressed(KeyCode::KeyP), "released again");
+        // key.hold keeps a key down until it is let go (the soft lock's
+        // scenes, spec 3.2 *Soft lock at 0 W*).
+        assert!(run(&mut game, "key.hold Down on").contains("key Down held"));
+        for _ in 0..3 {
+            game.update();
+        }
+        let keys = game.world().resource::<ButtonInput<KeyCode>>();
+        assert!(keys.pressed(KeyCode::ArrowDown), "held");
+        assert!(run(&mut game, "key.hold Down off").contains("released"));
+        game.update();
+        let keys = game.world().resource::<ButtonInput<KeyCode>>();
+        assert!(!keys.pressed(KeyCode::ArrowDown), "let go");
     }
 
     #[test]

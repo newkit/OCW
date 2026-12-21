@@ -71,6 +71,7 @@ fn wild(lean: f64) -> Controls {
         steering: Steering::Lean(lean),
         wild: true,
         braking: false,
+        brake_s: 0.0,
     }
 }
 
