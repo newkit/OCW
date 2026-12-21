@@ -204,6 +204,63 @@ fn close_plant_models_load_keep_the_contract_and_match_their_basic_model() {
     }
 }
 
+/// The crown's outline seen from the side: in `n` equal bands of height
+/// between `lo` and `top`, the largest distance of the crown's surface from
+/// the stem (along the triangles' edges).
+fn outline(m: &Model, slot: &str, lo: f32, top: f32, n: usize) -> Vec<f32> {
+    let mut out = vec![0.0_f32; n];
+    let plant = m.node("plant").expect("node `plant`");
+    for p in &m.nodes[plant].primitives {
+        if m.materials[p.material].name != slot {
+            continue;
+        }
+        for t in p.indices.chunks(3) {
+            for k in 0..3 {
+                let a = Vec3::from(p.positions[t[k] as usize]);
+                let b = Vec3::from(p.positions[t[(k + 1) % 3] as usize]);
+                for s in 0..=16 {
+                    let q = a.lerp(b, s as f32 / 16.0);
+                    let u = (q.y - lo) / (top - lo) * n as f32;
+                    if (0.0..n as f32).contains(&u) {
+                        let r = &mut out[u as usize];
+                        *r = r.max(q.x.hypot(q.z));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A close spruce reads as the basic model's cone (its crown looked like a
+/// lumpy column in T1): in eight bands from the crown's foot to the tip its
+/// outline stays near the basic model's and gets narrower upwards.
+#[test]
+fn close_spruces_keep_the_basic_models_cone() {
+    let lib = ModelLibrary::embedded();
+    for v in ["a", "b", "c"] {
+        let id = format!("flora/close/tree-spruce-conical-{v}");
+        let m = lib.get(&id).unwrap_or_else(|err| panic!("{id}: {err}"));
+        let basic_id = m.ocw().unwrap()["matches"].as_str().unwrap().to_owned();
+        let basic = lib.get(&basic_id).unwrap();
+        let slot = crown_slot(&basic);
+        let (_, top) = near_bounds(&basic);
+        let foot = 0.1 * top.y;
+        let close = outline(&m, &slot, foot, top.y, 8);
+        let want = outline(&basic, &slot, foot, top.y, 8);
+        for (i, (c, b)) in close.iter().zip(&want).enumerate() {
+            assert!(
+                (0.8..=1.3).contains(&(c / b)),
+                "{id}: band {i}: {c:.2} m from the stem, the basic model {b:.2} m"
+            );
+        }
+        assert!(
+            close.windows(2).all(|w| w[1] < w[0] * 1.02),
+            "{id}: not a cone: {close:?}"
+        );
+    }
+}
+
 #[test]
 fn close_plant_names_and_budget() {
     assert!(kinds::is_close_plant("flora/close/tree-beech-round-a.glb"));

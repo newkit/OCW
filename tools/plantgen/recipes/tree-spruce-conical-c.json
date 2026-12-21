@@ -12,15 +12,36 @@
   "seed": 2909,
   "recipe": {},
   "matches": "flora/tree-spruce-conical-e",
-  "triangles": {
-    "wood": 560,
-    "foliage": 1080
-  },
-  "lumps": {
-    "spread": 2.4,
-    "leaf": 0.45,
-    "flat": 0.45,
-    "upright": true,
-    "envelope": "cone"
+  "crown": {
+    "kind": "whorls",
+    "tiers": 11,
+    "closer": 1.0,
+    "top": 0.82,
+    "jitter": 0.1,
+    "branches": [
+      7,
+      5
+    ],
+    "spin": 0.5,
+    "droop": [
+      1.35,
+      1.4
+    ],
+    "rise": [
+      0.04,
+      0.1
+    ],
+    "hang": [
+      0.3,
+      0.2
+    ],
+    "width": 1.2,
+    "thick": 0.05,
+    "ragged": 0.08,
+    "min_reach": 0.02,
+    "limb": 0.035,
+    "trunk": 0.75,
+    "bend": 0.25,
+    "curve": 1.25
   }
 }
