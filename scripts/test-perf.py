@@ -212,6 +212,8 @@ def app_args(scene, data, a, run_dir, seconds, extra_at=(), graph=False):
     elif a.gpu_kind == "real":
         args += ["--no-vsync"]
     cmds = [f"quality {a.preset}"] + [sub(c) for c in scene["cmds"]]
+    if getattr(a, "close", "auto") != "auto":
+        cmds.append(f"plants.close {a.close}")
     if graph:
         cmds.append("perf graph on")
     for c in cmds:
@@ -232,13 +234,16 @@ def grid_dir(scene):
     return os.path.expanduser(path)
 
 
-def result_name(name, density, split=1):
+def result_name(name, density, split=1, close="auto"):
     """A scene's result name: `NAME`, `NAME-xN` with the trees × N,
-    `NAME-sN` with the plant chunks split N × N."""
+    `NAME-sN` with the plant chunks split N × N, `NAME-close-off` /
+    `-close-on` with the close plant level forced (spec 4.6.1 T2)."""
     if density > 1:
         name += f"-x{density}"
     if split > 1:
         name += f"-s{split}"
+    if close != "auto":
+        name += f"-close-{close}"
     return name
 
 
@@ -325,6 +330,8 @@ def main(argv=None):
                    help="every grid tree N times (1 - 32; OCW_TREE_DENSITY): the forest test's stress step")
     p.add_argument("--plant-split", type=int, default=1,
                    help="the plant chunks split N x N (1 - 8; OCW_PLANT_SPLIT): N^2 as many draws for the same trees")
+    p.add_argument("--close", choices=["auto", "on", "off"], default="auto",
+                   help="the close plant level (`plants.close`, spec 4.6.1 T2): the preset's (auto), or forced on / off (results NAME-close-on / -off)")
     p.add_argument("--app", default=os.path.join(ROOT, "target/release/ocw-desktop"))
     p.add_argument("--data", default=os.environ.get("OCW_WORLD_DATA", os.path.expanduser("~/src/OCW/data")))
     p.add_argument("--scenes", default=os.path.join(HERE, "perf-scenes.toml"))
@@ -355,7 +362,7 @@ def main(argv=None):
     for scene in scenes(a.scenes):
         if not any(fnmatch.fnmatch(scene["name"], g) for g in wanted):
             continue
-        name = result_name(scene["name"], a.tree_density, a.plant_split)
+        name = result_name(scene["name"], a.tree_density, a.plant_split, a.close)
         if (scene["name"] == "soak") != a.soak:
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):

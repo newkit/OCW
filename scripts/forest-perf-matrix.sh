@@ -8,14 +8,16 @@
 #     60 fps and uncapped (no vsync, weston's repaint at 1000 Hz);
 #   - the hills and town scenes uncapped for reference;
 #   - the stress step: forest-dense uncapped with the trees x2 … x20;
-#   - the draw call stress: the same trees in 4, 16 and 64 times the meshes.
+#   - the draw call stress: the same trees in 4, 16 and 64 times the meshes;
+#   - the close plant level (spec 4.6.1 T2): forest-dense and forest-winter
+#     uncapped with it forced off and on (results NAME-close-off / -on).
 #
 # Writes test-output/perf/forest-DATE-MACHINE/{SIZE}-{capped,uncapped}/ (the
 # runs, SCENE.txt with the counters' medians, index.md); never baselines.
 #
 #   scripts/forest-perf-matrix.sh [--runs 2] [--seconds 80] [--sizes "1280x720 1920x1080"]
 #                                 [--densities "2 4 8 12 16 20"] [--splits "2 4 8"]
-#                                 [--only-step capped|uncapped|density|split] [--machine NAME] [--allow-kiosk] [--out DIR]
+#                                 [--only-step capped|uncapped|density|split|close] [--machine NAME] [--allow-kiosk] [--out DIR]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RUNS=2
@@ -63,6 +65,12 @@ for size in $SIZES; do
   if step split; then
     for n in $SPLITS; do
       tp --size "$size" --uncapped --refresh-mhz 1000000 --only forest-dense --plant-split "$n" \
+        --no-pictures --out "$OUT/$size-uncapped"
+    done
+  fi
+  if step close; then
+    for c in off on; do
+      tp --size "$size" --uncapped --refresh-mhz 1000000 --only forest-dense,forest-winter --close "$c" \
         --no-pictures --out "$OUT/$size-uncapped"
     done
   fi

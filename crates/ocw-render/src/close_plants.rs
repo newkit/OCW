@@ -199,6 +199,16 @@ pub fn draw_close(
 
 /// The close mesh of the plants `members` (indices into `plants.plants`)
 /// of a chunk (chunk-relative, as the near mesh).
+/// The render counters' plants of a close mesh (spec 11.4.2 *Render
+/// counters*): the trees it draws within the close radius. The chunk's near
+/// mesh still counts them too (it draws their pixels beyond the radius).
+fn close_count(n: usize) -> crate::render_counts::PlantInstances {
+    crate::render_counts::PlantInstances {
+        count: n as u32,
+        level: crate::render_counts::PlantLevel::Close,
+    }
+}
+
 pub fn build_close(plants: &NearPlants, members: &[u32]) -> MeshArrays {
     let mut m = MeshArrays::default();
     for &i in members {
@@ -493,7 +503,9 @@ pub fn close_plants(
                 }
                 n_meshes += 1;
                 mesh_trees += cm.members.len();
-                drawn += within(&cm.members);
+                let n = within(&cm.members);
+                drawn += n;
+                commands.entity(ce).insert(close_count(n));
             }
             _ => {
                 // A new close mesh (or the chunk's recipes changed): built
@@ -523,8 +535,11 @@ pub fn close_plants(
                         "plants close",
                     )));
                     cm.members = want;
-                    drawn += within(&cm.members);
+                    let n = within(&cm.members);
+                    drawn += n;
+                    bundle.insert(close_count(n));
                 } else {
+                    bundle.insert(close_count(0));
                     started += 1;
                     let task = spawn_build(&lazy.plants, &want);
                     cm.pending = Some((want, task));
