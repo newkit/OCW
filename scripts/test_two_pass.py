@@ -24,6 +24,7 @@ REGIONS = {
     # config: (pieces, borders, UTM zone)
     "blackforest-north": (12, 17, 32),
     "bf-proof": (4, 4, 32),
+    "bf-32km": (4, 4, 32),
     "liechtenstein": (1, 0, 32),
     "andorra": (1, 0, 31),
     "tenerife": (1, 0, 28),
