@@ -292,8 +292,40 @@ pub fn top_panel_max_px(window_px: f32, right_px: f32, inverse_scale: f32) -> f3
     ((window_px - right_px) * inverse_scale - 3.0 * TOP_MARGIN_PX).max(TOP_PANEL_MIN_PX)
 }
 
-/// Keeps the top-left panel clear of the top-right column (regression:
-/// at 150 % HUD size the bike computer ran into the FPS counter). On a
+/// How wide the top panel may be (UI px) so that it can stand centred:
+/// `room` ([`top_panel_max_px`], from the left margin to the top-right
+/// column) less what the column takes on the right, mirrored on the left.
+/// A status line that needs more (`needed`: its row's width with the
+/// padding) gets up to the whole room, so it keeps its one row and moves
+/// left of the centre just enough ([`top_panel_left`]); where the centred
+/// width is less than 80 % of `room` (1280 px with the FPS counter) the
+/// whole room too, so the line wraps into two rows and not three.
+pub fn top_panel_width(ui_w: f32, room: f32, needed: f32) -> f32 {
+    let right = ui_w - TOP_MARGIN_PX - room;
+    let centred = (ui_w - 2.0 * right).min(room).floor();
+    if centred < 0.8 * room {
+        room
+    } else if needed > centred {
+        needed.ceil().min(room)
+    } else {
+        centred
+    }
+}
+
+/// Where the top panel's left edge goes (UI px): centred on the window
+/// (decided 2026-12-21, H1), but never further right than its room left
+/// of the top-right column (`room`: [`top_panel_max_px`] from the left
+/// margin) and never left of the margin. `ui_w` is the UI's width,
+/// `panel_w` the panel's own width.
+pub fn top_panel_left(ui_w: f32, panel_w: f32, room: f32) -> f32 {
+    let centred = (ui_w - panel_w) / 2.0;
+    let most = (TOP_MARGIN_PX + room - panel_w).max(TOP_MARGIN_PX);
+    centred.clamp(TOP_MARGIN_PX, most)
+}
+
+/// Keeps the top panel clear of the top-right column (regression:
+/// at 150 % HUD size the bike computer ran into the FPS counter) and
+/// centres it as far as that leaves room ([`top_panel_left`]). On a
 /// narrow compact HUD (a phone in portrait, [`crate::hud_fit`]) the panel
 /// takes the whole width and the column moves below it, on the right.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: disjoint UI queries
@@ -306,7 +338,19 @@ fn fit_top_panel(
     mut panel: Query<&mut Node, (With<HudTopPanel>, Without<HudTopRight>)>,
     mut column: Query<&mut Node, (With<HudTopRight>, Without<HudTopPanel>)>,
     mut width: ResMut<TopPanelWidth>,
+    status: Option<Res<crate::status_line::HudStatus>>,
 ) {
+    /// The status line's widest row with the panel's padding (UI px).
+    fn needed(status: Option<&crate::status_line::HudStatus>) -> f32 {
+        status
+            .and_then(|s| s.line.as_ref().map(|l| (l, &s.rows)))
+            .map_or(0.0, |(line, rows)| {
+                rows.iter()
+                    .map(|r| crate::status_line::row_width(line, r))
+                    .fold(0.0, f32::max)
+                    + 2.0 * PANEL_PAD
+            })
+    }
     let (Ok(w), Ok(r)) = (windows.single(), right.single()) else {
         return;
     };
@@ -319,12 +363,27 @@ fn fit_top_panel(
         top_panel_max_px(ui_w, r.size().x, r.inverse_scale_factor())
     };
     // Not wider than the window either (the panel's 94 vw).
-    let max = max.min(ui_w * r.inverse_scale_factor() * 0.94);
-    width.set_if_neq(TopPanelWidth(max.floor()));
+    let room = max.min(ui_w * r.inverse_scale_factor() * 0.94).floor();
+    // Centred at the top, as far as the column leaves room (H1).
+    let ui_px = ui_w * r.inverse_scale_factor();
+    let max = if narrow {
+        room
+    } else {
+        top_panel_width(ui_px, room, needed(status.as_deref()))
+    };
+    width.set_if_neq(TopPanelWidth(max));
+    let left = panel_size.single().map_or(TOP_MARGIN_PX, |p| {
+        let pw = (p.size().x * p.inverse_scale_factor()).min(max);
+        top_panel_left(ui_px, pw, room).round()
+    });
     for mut n in &mut panel {
-        let want = Val::Px(max.floor());
+        let want = Val::Px(max);
         if n.max_width != want {
             n.max_width = want;
+        }
+        let want = px(left);
+        if n.left != want {
+            n.left = want;
         }
     }
     let top = match (narrow, panel_size.single()) {
@@ -1754,13 +1813,18 @@ pub(crate) mod tests_support {
     /// UI px wide with the status line (spec 3.2 *The status line*): the
     /// longest line, the route ride's keys (the first 15 s) and a long
     /// device status (the HUD details).
+    ///
+    /// The width is the whole room from the left margin (the centred panel
+    /// lies inside it); the height is the one of the centred panel's
+    /// width ([`top_panel_width`]).
     pub(crate) fn tall_top_panel(w: f32) -> (f32, f32) {
-        let panel = top_panel_max_px(w, COLUMN_PX, 1.0).min(w * 0.94);
+        let room = top_panel_max_px(w, COLUMN_PX, 1.0).min(w * 0.94);
+        let panel = top_panel_width(w, room, longest_row());
         let small = format!(
             "{ROUTE_KEYS} | {DESKTOP_KEYS} | F1: keys\nVirtual trainer 200 W (no Web Bluetooth here) | trainer SIM +1.9 % (difficulty 50 %) | autodrive | gravel\nWeather: MET Norway, CC BY 4.0"
         );
         (
-            panel,
+            room,
             TOP_MARGIN_PX + status_panel_height(panel, false, &small, None),
         )
     }
@@ -1768,11 +1832,18 @@ pub(crate) mod tests_support {
     /// The same for an everyday ride: the status line, no keys, no
     /// details.
     pub(crate) fn typical_top_panel(w: f32) -> (f32, f32) {
-        let panel = top_panel_max_px(w, COLUMN_PX, 1.0).min(w * 0.94);
+        let room = top_panel_max_px(w, COLUMN_PX, 1.0).min(w * 0.94);
+        let panel = top_panel_width(w, room, longest_row());
         (
-            panel,
+            room,
             TOP_MARGIN_PX + status_panel_height(panel, false, "", None),
         )
+    }
+
+    /// The longest desktop status line's row with the padding (UI px).
+    pub(crate) fn longest_row() -> f32 {
+        use crate::status_line::{Field, row_width, tests::longest};
+        row_width(&longest(false), &Field::DESKTOP) + 2.0 * PANEL_PAD
     }
 
     /// The panel's height (UI px) `panel` UI px wide with the longest
@@ -1830,6 +1901,57 @@ mod tests {
         assert!((top_panel_max_px(2560.0, 345.0, 1.0 / 1.5) - 1440.67).abs() < 0.01);
         // Never narrower than its minimum (the text wraps).
         assert_eq!(top_panel_max_px(400.0, 380.0, 1.0), TOP_PANEL_MIN_PX);
+    }
+
+    /// The status line stands centred at the top (H1, 2026-12-21): its
+    /// centre within 2 px of the window's at 1600, 1920 and 2560 px, its
+    /// right edge still a margin left of the top-right column; where the
+    /// column leaves too little room the panel moves left just enough.
+    #[test]
+    fn the_top_panel_is_centred_and_clear_of_the_column() {
+        use tests_support::{COLUMN_PX, longest_row};
+        for w in [1600.0f32, 1920.0, 2560.0] {
+            let room = top_panel_max_px(w, COLUMN_PX, 1.0).min(w * 0.94).floor();
+            let max = top_panel_width(w, room, 0.0);
+            assert!(max < room && max >= 0.8 * room, "{w}: {max} of {room}");
+            let column = w - TOP_MARGIN_PX - COLUMN_PX;
+            for pw in [300.0f32, 700.0, 1100.0, max] {
+                let pw = pw.min(max);
+                assert_eq!(top_panel_width(w, room, pw), max, "{w}, {pw}");
+                let left = top_panel_left(w, pw, room);
+                let mid = left + pw / 2.0;
+                assert!((mid - w / 2.0).abs() <= 2.0, "{w}, {pw}: centre {mid}");
+                assert!(left + pw + TOP_MARGIN_PX <= column + 0.01, "{w}, {pw}");
+            }
+            // A line wider than the centred room: as wide as it needs,
+            // shifted left just enough, still clear of the column.
+            let long = longest_row();
+            let pw = top_panel_width(w, room, long);
+            let want = if long > max {
+                long.ceil().min(room)
+            } else {
+                max
+            };
+            assert_eq!(pw, want, "{w}");
+            let left = top_panel_left(w, pw, room);
+            assert!(left + pw + TOP_MARGIN_PX <= column + 0.01, "{w}");
+            assert!(left >= TOP_MARGIN_PX, "{w}");
+        }
+        // 1280 px: the whole room (two rows, not three); a short line
+        // still stands centred, a full one starts at the margin.
+        let room = top_panel_max_px(1280.0, COLUMN_PX, 1.0).floor();
+        assert_eq!(top_panel_width(1280.0, room, 0.0), room);
+        assert_eq!(top_panel_left(1280.0, 600.0, room), 340.0);
+        assert_eq!(top_panel_left(1280.0, room, room), TOP_MARGIN_PX);
+        // A wide column: the panel keeps the whole room and shifts left.
+        let room = top_panel_max_px(1280.0, 700.0, 1.0);
+        assert_eq!(top_panel_width(1280.0, room, 0.0), room);
+        assert_eq!(top_panel_left(1280.0, room, room), TOP_MARGIN_PX);
+        let left = top_panel_left(1280.0, 400.0, room);
+        assert!(left + 400.0 <= TOP_MARGIN_PX + room && left < 440.0);
+        // A phone: centred between the margins.
+        assert_eq!(top_panel_left(430.0, 300.0, 406.0), 65.0);
+        assert_eq!(top_panel_left(430.0, 406.0, 406.0), TOP_MARGIN_PX);
     }
     use ocw_world::Route;
 
@@ -2423,7 +2545,7 @@ mod tests {
         use crate::damage_hud::tests::fresh;
         use crate::hud_fit::HudLayout;
         use crate::navi_map::fit_map;
-        use crate::status_line::{rows, tests::longest, wrapped};
+        use crate::status_line::{row_width, rows, tests::longest, wrapped};
         use tests_support::{COLUMN_PX, status_panel_height};
         let mut hurt = fresh();
         hurt.rider.word = "badly injured".into();
@@ -2454,14 +2576,20 @@ mod tests {
             let l = HudLayout::of(window, 1.0);
             assert_eq!(l.compact, phone, "{window}");
             let ui = l.ui_px;
-            let panel = if l.narrow {
+            let room = if l.narrow {
                 ui.x - 2.0 * TOP_MARGIN_PX
             } else {
                 top_panel_max_px(ui.x, COLUMN_PX, 1.0)
             }
-            .min(ui.x * 0.94);
-            let inner = panel - 2.0 * PANEL_PAD;
+            .min(ui.x * 0.94)
+            .floor();
             let line = longest(phone);
+            let panel = if l.narrow {
+                room
+            } else {
+                top_panel_width(ui.x, room, tests_support::longest_row())
+            };
+            let inner = panel - 2.0 * PANEL_PAD;
             let r = rows(&line, phone, inner);
             if phone {
                 for row in &r {
@@ -2490,11 +2618,23 @@ mod tests {
                     70.0,
                 ))
             };
-            let top_of = |small: &str, damage| {
+            // The panel as wide as its widest row (the plain line) or the
+            // whole width (the keys, the damage details), centred.
+            let line_w = r
+                .iter()
+                .map(|row| row_width(&line, row))
+                .fold(0.0f32, f32::max);
+            let top_of = |small: &str, damage: Option<&crate::damage_hud::DamageWidgetView>| {
+                let pw = if small.is_empty() && damage.is_none() {
+                    (line_w + 2.0 * PANEL_PAD).min(panel)
+                } else {
+                    panel
+                };
+                let left = top_panel_left(ui.x, pw, room);
                 Rect::new(
+                    left,
                     TOP_MARGIN_PX,
-                    TOP_MARGIN_PX,
-                    TOP_MARGIN_PX + panel,
+                    left + pw,
                     TOP_MARGIN_PX + status_panel_height(panel, phone, small, damage),
                 )
             };
@@ -2530,6 +2670,16 @@ mod tests {
                     assert_eq!(map, map_plain, "{what}: the map keeps its place");
                 }
             }
+            // The status line stands centred: on the desktop always, on
+            // a phone as far as the margins let it.
+            // Centred, or (a line wider than the centred room) shifted
+            // left just enough: against the room's right end.
+            let mid = (plain.min.x + plain.max.x) / 2.0;
+            assert!(
+                (mid - ui.x / 2.0).abs() <= 2.0
+                    || (plain.max.x - TOP_MARGIN_PX - room).abs() <= 0.5,
+                "{window}: centre {mid}, {plain:?}"
+            );
             // The plain line is low: two rows of numbers on a phone, one
             // or two on the desktop.
             let room = if phone { 0.2 } else { 0.15 };

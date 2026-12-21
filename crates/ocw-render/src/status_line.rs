@@ -716,6 +716,8 @@ pub fn spawn(parent: &mut ChildSpawnerCommands) {
                         flex_direction: FlexDirection::Row,
                         flex_wrap: FlexWrap::Wrap,
                         align_items: AlignItems::Center,
+                        // Each row, and each wrapped line of it, centred.
+                        justify_content: JustifyContent::Center,
                         column_gap: px(FIELD_GAP),
                         row_gap: px(ROW_GAP),
                         min_height: px(ROW_H),
