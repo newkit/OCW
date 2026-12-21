@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use ocw_sim::traffic::VehicleClass;
+use ocw_sim::traffic::stand::Stand;
 
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use crate::{RideView, to_vec3};
@@ -48,6 +49,9 @@ pub struct VehicleView {
     pub doors: bool,
     /// A parked car (static, its lamps off).
     pub parked: bool,
+    /// The plane a parked car's wheels stand on (from the simulation, the
+    /// same for everybody; `None`: the vehicle tilts with the ground).
+    pub stand: Option<Stand>,
 }
 
 /// What a vehicle did to the local rider (the server's T4 events, spec
@@ -109,6 +113,18 @@ impl BodyTilt {
         roll: 0.0,
         mid_y: f32::NAN,
     };
+}
+
+/// The tilt of a parked car on the plane it stands on, its axles' middle
+/// `mid` metres ahead of the view's point `pos`.
+pub fn stand_tilt(pos: [f64; 3], stand: Stand, mid: f32) -> BodyTilt {
+    let pitch = stand.along.atan();
+    BodyTilt {
+        pitch: pitch as f32,
+        // About the pitched body's own long axis.
+        roll: (stand.across * pitch.cos()).atan() as f32,
+        mid_y: (pos[1] + stand.along * f64::from(mid)) as f32 + crate::ROAD_SURFACE_LIFT_M,
+    }
 }
 
 /// The most a body tilts (rad): steeper readings are a tunnel, a bridge or
@@ -299,6 +315,7 @@ pub fn demo_vehicles(view: &RideView) -> Vec<VehicleView> {
                 line: 0,
                 doors: false,
                 parked: false,
+                stand: None,
             }
         })
         .collect()
@@ -546,6 +563,7 @@ mod tests {
             line: 0,
             doors: false,
             parked: false,
+            stand: None,
         };
         // Facing −Z: no turn; +X (east): a quarter turn clockwise seen
         // from above (−π/2 about +Y).
@@ -606,6 +624,7 @@ mod tests {
             line: 0,
             doors: false,
             parked: false,
+            stand: None,
         }
     }
 
@@ -692,6 +711,7 @@ mod tests {
             line: 0,
             doors: false,
             parked: false,
+            stand: None,
         };
         app.world_mut().resource_mut::<RideView>().vehicles = vec![car];
         app.update();

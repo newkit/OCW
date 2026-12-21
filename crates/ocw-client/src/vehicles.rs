@@ -466,6 +466,7 @@ impl ClientVehicles {
                 line,
                 doors,
                 parked: false,
+                stand: None,
             });
         }
         out

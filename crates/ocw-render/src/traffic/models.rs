@@ -971,6 +971,10 @@ fn root_transform(
     dt: f32,
 ) -> Transform {
     let mid_z = 0.5 * (parts.axle_front_z + parts.axle_rear_z);
+    if let Some(stand) = v.stand {
+        let tilt = super::stand_tilt(v.pos, stand, parts.centre_z - mid_z);
+        return super::tilted_root(v.pos, v.yaw(), parts.centre_z, mid_z, parts.ground_y, tilt);
+    }
     let mut tilt = ground.map_or(super::BodyTilt::LEVEL, |g| {
         super::body_tilt(
             v.pos,
@@ -1435,6 +1439,7 @@ mod tests {
             line: 0,
             doors: false,
             parked: false,
+            stand: None,
         }
     }
 
@@ -1597,6 +1602,203 @@ mod tests {
             }
             assert!(checked >= 14, "{checked} wheels");
         }
+    }
+
+    /// The wheels the simulation stands a parked car on are the model's.
+    #[test]
+    fn the_simulation_knows_the_models_wheels() {
+        use ocw_sim::traffic::stand::Wheels;
+        let mut app = app();
+        app.world_mut().resource_mut::<RideView>().vehicles =
+            vec![vehicle(1, VehicleClass::Car, 1, -10.0)];
+        app.update();
+        let assets = app.world().resource::<VehicleAssets>();
+        let mut seen = std::collections::BTreeSet::new();
+        for look in 0..64 {
+            for class in [VehicleClass::Car, VehicleClass::Van] {
+                let id = VehicleModel::of(class, look);
+                let (p, w) = (&assets.models[&id], Wheels::of(class, look));
+                let near = |a: f32, b: f64| (f64::from(a) - b).abs() < 0.01;
+                assert!(near(0.5 * (p.axle_rear_z - p.axle_front_z), w.half_base));
+                assert!(near(p.half_track, w.half_track), "{id:?}");
+                let mid = 0.5 * (p.axle_rear_z + p.axle_front_z);
+                assert!(near(mid - p.centre_z, w.back), "{id:?}");
+                seen.insert(id);
+            }
+        }
+        assert_eq!(seen.len(), 4);
+    }
+
+    /// The regression test at the layer the rider saw: parked cars from
+    /// the simulation, drawn by the vehicle system beside a road *as it is
+    /// meshed* (the carriageway, its verge, the terrain falling away):
+    /// every drawn wheel's lowest point lies on what is drawn under it.
+    /// Level on the road's height, as they were, they hung in the air.
+    #[test]
+    fn parked_cars_have_all_wheels_on_the_drawn_ground() {
+        use crate::road_holes::tri_at;
+        use ocw_sim::traffic::parked::ParkedCars;
+        use ocw_world::graph::{EdgeId, Oneway, PROFILE_STEP_M, RoadGraph, VertexId};
+        use ocw_world::package::{RoadStrip, Tile, TileKey};
+        use ocw_world::traffic::{Country, EdgeRules, TrafficData};
+        // A town street of 5.5 m climbing 6 %, the cars beside it on ground
+        // that falls away 8 %.
+        let road = |x: f64| 10.0 + 0.06 * x;
+        let terrain =
+            move |x: f64, z: f64| road(x) - 0.1 - 0.08 * ((z - 500.0).abs() - 5.0).max(0.0);
+        let class = ocw_world::graph::RoadClass::Residential;
+        let edge = ocw_world::graph::Edge {
+            id: EdgeId(7),
+            from: VertexId(0),
+            to: VertexId(1),
+            points: vec![[100.0, 500.0], [400.0, 500.0]],
+            class,
+            name: None,
+            width_m: 5.5,
+            bridge: false,
+            tunnel: false,
+            dead_end_m: None,
+            boundary: false,
+            oneway: Oneway::No,
+            bike: Default::default(),
+            osm_way: 1,
+            profile: (0..=(300.0 / PROFILE_STEP_M) as usize)
+                .map(|i| road(100.0 + i as f64 * PROFILE_STEP_M))
+                .collect(),
+        };
+        let graph = RoadGraph {
+            vertices: vec![[100.0, 500.0], [400.0, 500.0]],
+            edges: vec![edge],
+            boundary_vertices: Default::default(),
+        };
+        let ground = std::sync::Arc::new(ocw_world::ground::GroundMap::new(1000.0, 201));
+        let heights = (0..201 * 201)
+            .map(|i| terrain(f64::from(i % 201) * 5.0, f64::from(i / 201) * 5.0) as f32)
+            .collect();
+        ground.add_tile(
+            &Tile {
+                key: TileKey { x: 0, z: 0 },
+                heights,
+                roads: Vec::new(),
+            },
+            None,
+            &[],
+        );
+        let rule = EdgeRules::implied(class, Country::Li, true);
+        let data = TrafficData {
+            country: Country::Li,
+            edges: std::collections::BTreeMap::from([(EdgeId(7), rule)]),
+            ..Default::default()
+        };
+        let net = ocw_world::RoadNetwork::new(graph)
+            .with_traffic(Some(std::sync::Arc::new(data)), Country::Li)
+            .with_ground(Some(ground.clone()));
+        let cars = ParkedCars::new(std::sync::Arc::new(net))
+            .unwrap()
+            .near([250.0, 500.0], 200.0);
+        assert!(cars.len() > 10, "{} cars", cars.len());
+        // The road and its verge as the tiles mesh them.
+        let strip = RoadStrip {
+            class,
+            width_m: 5.5,
+            points: (0..=300)
+                .map(|i| [100.0 + i as f32, road(100.0 + f64::from(i)) as f32, 500.0])
+                .collect(),
+            surface: ocw_world::RoadSurface::Asphalt,
+            dress: ocw_world::road_dress::RoadDress::of_class(class, 5.5),
+            lit: Default::default(),
+            condition: ocw_world::road_condition::RoadCondition::UNKNOWN,
+        };
+        let style = ocw_world::road_dress::MarkingStyle::default();
+        let height = |x: f32, z: f32| ground.height(f64::from(x), f64::from(z)).map(|h| h as f32);
+        let mesh = crate::road_mesh::road_meshes(
+            &[strip],
+            &crate::road_mesh::RoadContext {
+                colours: None,
+                ground: &height,
+                deck: &|_| false,
+                style: &style,
+                dead_ends: &[],
+                clip: None,
+            },
+        )
+        .roads;
+        let tris: Vec<[Vec3; 3]> = mesh
+            .indices
+            .chunks(3)
+            .map(|t| [0, 1, 2].map(|i| Vec3::from(mesh.positions[t[i] as usize])))
+            .collect();
+        let under = |q: Vec3| {
+            tris.iter()
+                .filter_map(|t| tri_at(t, Vec2::new(q.x, q.z)).map(|h| h.0))
+                .fold(height(q.x, q.z).unwrap(), f32::max)
+        };
+        let mut hung = 0;
+        for stands in [true, false] {
+            let mut app = app();
+            let g = ground.clone();
+            app.insert_resource(crate::Ground(std::sync::Arc::new(move |x, z| {
+                g.height(x, z)
+            })));
+            let mut view = app.world_mut().resource_mut::<RideView>();
+            view.parked = cars
+                .iter()
+                .map(|c| VehicleView {
+                    id: c.id,
+                    class: c.class,
+                    look: c.look,
+                    // As before: the road's height, no plane.
+                    pos: if stands {
+                        c.pos
+                    } else {
+                        [c.pos[0], road(c.pos[0]), c.pos[2]]
+                    },
+                    heading: c.heading,
+                    lateral: c.lateral,
+                    speed: 0.0,
+                    parked: true,
+                    stand: stands.then_some(c.stand),
+                    ..vehicle(0, c.class, 0, 0.0)
+                })
+                .collect();
+            app.update();
+            app.update();
+            let w = app.world_mut();
+            let shown: Vec<_> = w
+                .resource::<Drawn>()
+                .shown
+                .values()
+                .map(|s| (s.root, s.wheels.clone()))
+                .collect();
+            assert!(shown.len() > 10);
+            for (root, wheels) in shown {
+                let root = *w.get::<Transform>(root).unwrap();
+                assert_eq!(wheels.len(), 4);
+                for (e, ..) in wheels {
+                    let wheel = *w.get::<Transform>(e).unwrap();
+                    let handle = w.get::<Mesh3d>(e).unwrap().0.clone();
+                    let mesh = w.resource::<Assets<Mesh>>().get(&handle).unwrap();
+                    let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+                        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+                    else {
+                        panic!("wheel mesh without positions");
+                    };
+                    let gap = pos
+                        .iter()
+                        .map(|p| {
+                            let q = root.transform_point(wheel.transform_point(Vec3::from(*p)));
+                            q.y - under(q)
+                        })
+                        .fold(f32::MAX, f32::min);
+                    if stands {
+                        assert!(gap.abs() < 0.02, "a wheel {gap:.3} m off the ground");
+                    } else {
+                        hung += usize::from(gap > 0.05);
+                    }
+                }
+            }
+        }
+        assert!(hung > 10, "the old pose hangs: {hung} wheels");
     }
 
     #[test]

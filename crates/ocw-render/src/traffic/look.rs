@@ -6,6 +6,7 @@
 //! same vehicle on every client.
 
 use ocw_sim::traffic::VehicleClass;
+use ocw_sim::traffic::stand::CarShape;
 
 /// The T6 model files of the road vehicles (`artwork/3dmodels/vehicles/`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,10 +41,10 @@ impl VehicleModel {
     pub fn of(class: VehicleClass, look: u32) -> Self {
         let pick = mix(look, 0x5EED) % 10;
         match class {
-            VehicleClass::Car => match pick {
-                0..=3 => Self::Hatchback,
-                4..=7 => Self::Saloon,
-                _ => Self::Suv,
+            VehicleClass::Car => match CarShape::of(look) {
+                CarShape::Hatchback => Self::Hatchback,
+                CarShape::Saloon => Self::Saloon,
+                CarShape::Suv => Self::Suv,
             },
             VehicleClass::Van => Self::Van,
             VehicleClass::Lorry => {
@@ -83,15 +84,7 @@ impl VehicleModel {
     }
 }
 
-/// A 32-bit mix (a seed and a salt → well spread bits).
-pub fn mix(a: u32, salt: u32) -> u32 {
-    let mut x = a ^ salt.wrapping_mul(0x9E37_79B9);
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7FEB_352D);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846C_A68B);
-    x ^ (x >> 16)
-}
+pub use ocw_sim::traffic::stand::mix;
 
 /// Where the cars are: the palettes differ a little by region (more
 /// white and silver in the south, more dark greys, blacks and blues in
