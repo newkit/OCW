@@ -678,6 +678,10 @@ fn register_commands(app: &mut App) {
             }
             garage_op(world, m, |w, name, bike| {
                 let r = w.buy(cat(), name, bike, &part)?;
+                // A free kit item (spec 4C *Free kit items*): taken, worn.
+                if let Some(p) = cat().get(&part).filter(|p| p.free) {
+                    return Ok(format!("wearing the {} (free)", p.name));
+                }
                 let with = if r.fitted.is_empty() {
                     String::new()
                 } else {

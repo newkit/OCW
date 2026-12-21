@@ -65,6 +65,9 @@ fn v(a: [f32; 3]) -> Vec3 {
 pub mod opt {
     pub const HELMET_LIGHT: &str = "helmet_light";
     pub const HELMET_AERO_ROAD: &str = "helmet_aero_road";
+    /// The red fedora (spec 4C *Free kit items*): a felt hat in the helmet
+    /// slot.
+    pub const HELMET_RED_FEDORA: &str = "helmet_red_fedora";
     pub const SLEEVE_UPPER: [&str; 2] = ["sleeve_upper_l", "sleeve_upper_r"];
     pub const SLEEVE_LONG: [&str; 2] = ["sleeve_long_l", "sleeve_long_r"];
     pub const SUIT_PELVIS: &str = "suit_pelvis";
@@ -948,6 +951,7 @@ pub const VARIANTS: &[Variant] = &[
     var("helmet-light", "helmet", &[opt::HELMET_LIGHT]),
     var("helmet-aero-road", "helmet", &[opt::HELMET_AERO_ROAD]),
     var("helmet-tt", "helmet", &[HELMET_AERO]),
+    var("helmet-red-fedora", "helmet", &[opt::HELMET_RED_FEDORA]),
     var("cap-cotton", "cap", &[CAP]),
     var(
         "jersey-long-sleeve",
@@ -1241,6 +1245,11 @@ pub fn visible(character: &ocw_core::Character, variants: &[&str]) -> Vec<&'stat
     // The base body's shoulders (N2, 4S F2; the chest is the torso's
     // own shape, `crate::figure::Chest`).
     out.push(shoulders_node(c.base));
+    // No cap under the red fedora either: its brim would stand out under
+    // the hat's brim (spec 4C *Free kit items*).
+    if out.contains(&opt::HELMET_RED_FEDORA) {
+        out.retain(|n| *n != CAP);
+    }
     if out.contains(&HELMET_AERO) {
         out.retain(|n| *n != CAP);
     } else {

@@ -13,6 +13,12 @@
 //!   position, the integrated visor (the `lens` slot: mirrored) wrapping
 //!   from temple to temple, two small intakes over the brow.
 //!
+//! - The red fedora (spec 4C *Free kit items*) is no helmet but a felt
+//!   hat worn in the helmet slot ([`fedora_grid`]): a red crown with a
+//!   centre crease and a pinch at the front, a black band with a small
+//!   bow, a short brim turned up a little at the back and down a little at
+//!   the front, a dark sweatband inside. No straps, no retention band.
+//!
 //! The shell is the `helmet` slot (the rider's helmet colour, its finish
 //! and the jersey designer's pattern, symmetric about x = 0 so the
 //! pattern's centre stripe runs along the middle lane); vents, rim, band
@@ -35,6 +41,9 @@ use crate::rider::{Detail, opt};
 pub const SHELL: &str = "helmet";
 pub const DETAIL: &str = "helmet_detail";
 pub const LENS: &str = "lens";
+/// The red fedora's felt (a fixed colour: the hat is red whatever the
+/// helmet colour).
+pub const FELT: &str = "felt";
 
 /// How deep the vents are cut into the shell (m).
 pub const VENT_DEPTH: f32 = 0.009;
@@ -55,15 +64,25 @@ pub enum Helmet {
     AeroRoad,
     /// The time-trial helmet: long tail and visor.
     TimeTrial,
+    /// The red fedora: a felt hat in the helmet slot (spec 4C *Free kit
+    /// items*).
+    RedFedora,
 }
 
 impl Helmet {
-    pub const ALL: [Helmet; 4] = [
+    pub const ALL: [Helmet; 5] = [
         Helmet::Road,
         Helmet::Light,
         Helmet::AeroRoad,
         Helmet::TimeTrial,
+        Helmet::RedFedora,
     ];
+
+    /// Whether it has straps under the chin and a retention band (the
+    /// helmets; not the hat).
+    pub fn has_straps(self) -> bool {
+        self != Helmet::RedFedora
+    }
 
     /// The model node showing it.
     pub fn node(self) -> &'static str {
@@ -72,6 +91,7 @@ impl Helmet {
             Helmet::Light => opt::HELMET_LIGHT,
             Helmet::AeroRoad => opt::HELMET_AERO_ROAD,
             Helmet::TimeTrial => HELMET_AERO,
+            Helmet::RedFedora => opt::HELMET_RED_FEDORA,
         }
     }
 }
@@ -667,9 +687,238 @@ fn tt_cell(rel: Vec3, hi: bool) -> Cell {
     }
 }
 
+/// The red fedora's measures (m, relative to the skull's centre; spec 4C
+/// *Free kit items*).
+pub mod fedora {
+    /// The band's ellipse: half width (x) and half depth (z), its centre's
+    /// z (a little behind the skull's centre).
+    pub const BAND_HALF: (f32, f32) = (0.094, 0.116);
+    pub const BAND_Z: f32 = 0.006;
+    /// The band's lower edge (where the brim meets the crown): at the
+    /// sides, and how much higher at the front / lower at the back.
+    pub const BAND_Y: f32 = 0.029;
+    pub const BAND_TILT: f32 = 0.007;
+    /// The band's height and how far it stands out of the crown.
+    pub const BAND_H: f32 = 0.024;
+    pub const BAND_OUT: f32 = 0.0015;
+    /// The crown's top (at the sides of the crease), a little lower at
+    /// the front.
+    pub const TOP: f32 = 0.143;
+    pub const TOP_TILT: f32 = 0.003;
+    /// How much the crown narrows from the band to the top (share).
+    pub const TAPER: f32 = 0.09;
+    /// The rounding of the crown's shoulder: up (m) and in (share).
+    pub const SHOULDER: (f32, f32) = (0.022, 0.21);
+    /// The centre crease: its depth and half width (m).
+    pub const CREASE: (f32, f32) = (0.017, 0.026);
+    /// The pinch at the front: how far in (share), at which angle from
+    /// the front (rad) and how wide (rad).
+    pub const PINCH: (f32, f32, f32) = (0.14, 0.62, 0.32);
+    /// The brim: width, thickness; how far its edge turns up at the back
+    /// and at the sides, down at the front.
+    pub const BRIM: f32 = 0.052;
+    pub const BRIM_THICK: f32 = 0.004;
+    pub const BRIM_UP_BACK: f32 = 0.02;
+    pub const BRIM_UP_SIDES: f32 = 0.005;
+    pub const BRIM_DOWN_FRONT: f32 = 0.007;
+    /// The sweatband inside the crown: how far inside the band and how
+    /// high.
+    pub const SWEATBAND: (f32, f32) = (0.003, 0.014);
+    /// Points round the hat: up close and in the far LOD.
+    pub const SIDES: usize = 24;
+    pub const SIDES_FAR: usize = 8;
+}
+
+/// The band's lower edge over the skull's centre at angle `t` round the
+/// hat (0: the front).
+fn fedora_band_y(t: f32) -> f32 {
+    fedora::BAND_Y + fedora::BAND_TILT * t.cos()
+}
+
+/// The point of the band's ellipse at angle `t`, scaled by `s` and moved
+/// `d` (m) out along its normal, at height `y` (relative to the skull).
+fn fedora_at(t: f32, s: f32, d: f32, y: f32) -> Vec3 {
+    let (a, b) = fedora::BAND_HALF;
+    let (st, ct) = t.sin_cos();
+    let n = Vec2::new(st / a, -ct / b).normalize();
+    Vec3::new(
+        a * s * st + n.x * d,
+        y,
+        fedora::BAND_Z - b * s * ct + n.y * d,
+    )
+}
+
+/// How far the brim rises over the band's edge `f` of the way out (0 –
+/// 1) at angle `t`: turned up at the back and a little at the sides,
+/// snapped down at the front.
+fn fedora_lift(t: f32, f: f32) -> f32 {
+    let c = t.cos();
+    let back = smoothstep(0.0, 1.0, -c);
+    let front = smoothstep(0.2, 1.0, c);
+    f * f * (fedora::BRIM_UP_BACK * back + fedora::BRIM_UP_SIDES * (1.0 - back) * (1.0 - front))
+        - fedora::BRIM_DOWN_FRONT * f * front
+}
+
+/// A point of the crown at angle `t`: `s` the band's scale, `y` the
+/// height over the skull's centre before the crease, `top` how much of
+/// the crease and `up` how much of the pinch it takes (0 – 1).
+fn fedora_crown(t: f32, s: f32, y: f32, top: f32, up: f32) -> Vec3 {
+    let a = (t + PI).rem_euclid(TAU) - PI;
+    let (depth, along, width) = fedora::PINCH;
+    let pinch = depth * (-((a.abs() - along) / width).powi(2)).exp() * up;
+    let mut p = fedora_at(t, s * (1.0 - pinch), 0.0, y);
+    let (crease, half) = fedora::CREASE;
+    let zr = ((p.z - fedora::BAND_Z) / fedora::BAND_HALF.1).abs();
+    let w = (-(p.x / half).powi(2)).exp() * (1.0 - smoothstep(0.5, 0.95, zr));
+    p.y -= crease * w * top;
+    p
+}
+
+/// The rows of the red fedora (relative to the skull's centre) and the
+/// rows (index of a cell's lower row) painted [`DETAIL`]: up close the
+/// sweatband, the brim's underside, edge and top, the band, the crown
+/// with its shoulder and top to the middle; far away the brim and the
+/// crown alone.
+fn fedora_rows(detail: Detail) -> (Vec<Vec<Vec3>>, Vec<usize>) {
+    use fedora::*;
+    let hi = detail == Detail::High;
+    let n = if hi { SIDES } else { SIDES_FAR };
+    let ts: Vec<f32> = (0..n).map(|k| TAU * k as f32 / n as f32).collect();
+    let row = |f: &dyn Fn(f32) -> Vec3| ts.iter().map(|&t| f(t)).collect::<Vec<Vec3>>();
+    let top_y = |t: f32| TOP - TOP_TILT * t.cos();
+    let (rise, inset) = SHOULDER;
+    // The wall's scale at height y (narrowing to the top).
+    let wall = |t: f32, y: f32| {
+        let yb = fedora_band_y(t);
+        1.0 - TAPER * ((y - yb) / (top_y(t) - yb)).clamp(0.0, 1.0)
+    };
+    let up = |t: f32, y: f32| {
+        let yb = fedora_band_y(t);
+        smoothstep(0.25, 1.0, (y - yb) / (top_y(t) - yb))
+    };
+    let shoulder = |t: f32, phi: f32| {
+        let y = top_y(t) - rise + rise * phi.sin();
+        let s = wall(t, top_y(t) - rise) - inset * (1.0 - phi.cos());
+        fedora_crown(t, s, y, phi.sin(), up(t, y))
+    };
+    let flat = |t: f32, k: f32| {
+        let s = (wall(t, top_y(t) - rise) - inset) * k;
+        fedora_crown(t, s, top_y(t), 1.0, 1.0)
+    };
+    let mut rows: Vec<Vec<Vec3>> = Vec::new();
+    let mut dark = Vec::new();
+    if hi {
+        let (sin, sh) = SWEATBAND;
+        rows.push(row(&|t| fedora_at(t, 1.0, -sin, fedora_band_y(t) + sh)));
+        dark.push(rows.len() - 1);
+        rows.push(row(&|t| {
+            fedora_at(t, 1.0, -sin, fedora_band_y(t) - BRIM_THICK)
+        }));
+        rows.push(row(&|t| {
+            fedora_at(
+                t,
+                1.0,
+                0.5 * BRIM,
+                fedora_band_y(t) + fedora_lift(t, 0.5) - BRIM_THICK,
+            )
+        }));
+        rows.push(row(&|t| {
+            fedora_at(
+                t,
+                1.0,
+                BRIM,
+                fedora_band_y(t) + fedora_lift(t, 1.0) - BRIM_THICK,
+            )
+        }));
+        rows.push(row(&|t| {
+            fedora_at(t, 1.0, BRIM, fedora_band_y(t) + fedora_lift(t, 1.0))
+        }));
+        rows.push(row(&|t| {
+            fedora_at(t, 1.0, 0.5 * BRIM, fedora_band_y(t) + fedora_lift(t, 0.5))
+        }));
+        rows.push(row(&|t| fedora_at(t, 1.0, 0.0, fedora_band_y(t))));
+        // The band: out of the crown, up its wall, back in.
+        for dy in [0.0008, BAND_H] {
+            dark.push(rows.len() - 1);
+            rows.push(row(&|t| {
+                let y = fedora_band_y(t) + dy;
+                fedora_at(t, wall(t, y), BAND_OUT, y)
+            }));
+        }
+        dark.push(rows.len() - 1);
+        rows.push(row(&|t| {
+            let y = fedora_band_y(t) + BAND_H + 0.001;
+            fedora_at(t, wall(t, y), 0.0, y)
+        }));
+        // The wall up to the shoulder.
+        rows.push(row(&|t| {
+            let y = 0.5 * (fedora_band_y(t) + BAND_H + top_y(t) - rise);
+            fedora_crown(t, wall(t, y), y, 0.0, up(t, y))
+        }));
+        for phi in [0.0, PI / 6.0, PI / 3.0, FRAC_PI_2] {
+            rows.push(row(&|t| shoulder(t, phi)));
+        }
+        rows.push(row(&|t| flat(t, 0.6)));
+        rows.push(row(&|t| flat(t, 0.28)));
+    } else {
+        rows.push(row(&|t| {
+            fedora_at(t, 1.0, 0.0, fedora_band_y(t) - BRIM_THICK)
+        }));
+        rows.push(row(&|t| {
+            fedora_at(
+                t,
+                1.0,
+                BRIM,
+                fedora_band_y(t) + fedora_lift(t, 1.0) - 0.5 * BRIM_THICK,
+            )
+        }));
+        rows.push(row(&|t| fedora_at(t, 1.0, 0.0, fedora_band_y(t))));
+        rows.push(row(&|t| shoulder(t, FRAC_PI_2 * 0.5)));
+    }
+    // The middle of the top, in the crease.
+    let mid = fedora_crown(0.0, 0.0, TOP, 1.0, 0.0);
+    rows.push(vec![mid; n]);
+    (rows, dark)
+}
+
+/// The red fedora's surface: one closed strip from the sweatband round
+/// the brim and up the crown to the middle of its top (`skull`: the
+/// skull's centre).
+pub fn fedora_grid(skull: Vec3, detail: Detail) -> (Grid, Vec<usize>) {
+    let (rows, dark) = fedora_rows(detail);
+    let pts = rows
+        .into_iter()
+        .map(|r| r.into_iter().map(|p| skull + p).collect())
+        .collect();
+    (Grid { pts, wrap: true }, dark)
+}
+
+/// The bow on the band's left side: centre, half size, turn.
+fn fedora_bow(skull: Vec3) -> (Vec3, Vec3, Quat) {
+    let t = -FRAC_PI_2 - 0.45;
+    let y = fedora_band_y(t) + 0.5 * fedora::BAND_H;
+    let at = fedora_at(t, 1.0, fedora::BAND_OUT + 0.0022, y);
+    let ahead = fedora_at(t + 0.01, 1.0, 0.0, y) - fedora_at(t - 0.01, 1.0, 0.0, y);
+    let rot = Quat::from_rotation_arc(Vec3::Z, ahead.normalize());
+    (skull + at, Vec3::new(0.0022, 0.0085, 0.011), rot)
+}
+
 /// The surface of helmet `h` and its cells (the far LOD: the shell only).
 pub fn surface(h: Helmet, skull: Vec3, detail: Detail) -> (Grid, CellFn) {
     let hi = detail == Detail::High;
+    if h == Helmet::RedFedora {
+        let (grid, dark) = fedora_grid(skull, detail);
+        return (
+            grid,
+            Box::new(move |r, _, _| {
+                if dark.contains(&r) {
+                    Cell::Paint(DETAIL)
+                } else {
+                    Cell::Paint(FELT)
+                }
+            }),
+        );
+    }
     if h == Helmet::TimeTrial {
         return (
             tt_grid(skull, detail),
@@ -808,6 +1057,14 @@ pub const BUCKLE_OUT: f32 = 0.0026 + 0.0022;
 pub fn build(p: &mut Parts, h: Helmet, skull: Vec3, detail: Detail) {
     let hi = detail == Detail::High;
     let (grid, cell) = surface(h, skull, detail);
+    if h == Helmet::RedFedora {
+        grid.emit(p, skull, 0.0, cell);
+        if hi {
+            let (centre, half, rot) = fedora_bow(skull);
+            p.slot(DETAIL).cuboid(centre, half, rot);
+        }
+        return;
+    }
     grid.emit(p, skull, if hi { RIM } else { 0.0 }, cell);
     if hi {
         if h != Helmet::TimeTrial {
@@ -898,7 +1155,9 @@ mod tests {
         let m = rider::build(Detail::High);
         let skull = rider::skull_centre();
         for h in Helmet::ALL {
-            let shell = node_tris(&m, h.node(), Some(SHELL));
+            // The fedora's felt is its shell (a fixed red, no pattern).
+            let slot = if h == Helmet::RedFedora { FELT } else { SHELL };
+            let shell = node_tris(&m, h.node(), Some(slot));
             assert!(!shell.is_empty(), "{h:?}");
             let pts: Vec<Vec3> = shell.iter().flatten().copied().collect();
             for p in &pts {
@@ -949,6 +1208,10 @@ mod tests {
                 if h == Helmet::TimeTrial && (item.starts_with("glasses") || item == CAP) {
                     continue;
                 }
+                // No cap under the fedora either.
+                if h == Helmet::RedFedora && item == CAP {
+                    continue;
+                }
                 let skull = rider::skull_centre();
                 let hits: Vec<Vec3> = node_tris(&m, item, None)
                     .iter()
@@ -991,7 +1254,7 @@ mod tests {
         let skull = rider::skull_centre();
         let f = crate::faces::Face::of_end(k, female);
         assert!(skull.distance(f.skull()) < 1e-6);
-        for h in Helmet::ALL {
+        for h in Helmet::ALL.into_iter().filter(|h| h.has_straps()) {
             let pts: Vec<Vec3> = node_tris(&m, h.node(), Some(DETAIL))
                 .into_iter()
                 .flatten()
@@ -1046,7 +1309,7 @@ mod tests {
         // (4S F3: the face files' morph target baked).
         for w in [0.0, 0.5, 1.0] {
             let m = built.morphed(&[w]);
-            for h in Helmet::ALL {
+            for h in Helmet::ALL.into_iter().filter(|h| h.has_straps()) {
                 let straps = node_tris(&m, h.node(), Some(DETAIL));
                 assert!(!straps.is_empty(), "{h:?}");
                 // Every face shape's (4N Q35 (b)): the facial hair, the face
@@ -1193,6 +1456,7 @@ mod tests {
             vec!["helmet-light"],
             vec!["helmet-aero-road", "cap-cotton"],
             vec!["helmet-tt", "shoes-race"],
+            vec!["helmet-red-fedora", "cap-cotton"],
         ] {
             let shown = rider::visible(&c, &kit);
             let worn: Vec<Helmet> = Helmet::ALL
@@ -1253,6 +1517,8 @@ mod tests {
             (Helmet::AeroRoad, ProfileId::RoadAero),
             (Helmet::Road, ProfileId::TimeTrial),
             (Helmet::TimeTrial, ProfileId::TimeTrial),
+            (Helmet::RedFedora, ProfileId::RoadAero),
+            (Helmet::RedFedora, ProfileId::TimeTrial),
         ] {
             let bike = crate::bikes::rig(profile);
             let mut m = rest.clone();
@@ -1310,5 +1576,69 @@ mod tests {
                 assert!((0.015..0.09).contains(&tip_gap), "TT tail {tip_gap}");
             }
         }
+    }
+    /// The red fedora (spec 4C *Free kit items*) sits on the head: its
+    /// band above the brows and the ears, the sweatband round the head and
+    /// clear of it, the brim's underside above the eyes; a red felt crown
+    /// with a centre crease (the middle of the top lower than its sides)
+    /// and a black band; no cap under it, the glasses stay; no straps.
+    #[test]
+    fn the_red_fedora_sits_on_the_head() {
+        let m = rider::build(Detail::High);
+        let skull = rider::skull_centre();
+        let felt = node_tris(&m, Helmet::RedFedora.node(), Some(FELT));
+        let band = node_tris(&m, Helmet::RedFedora.node(), Some(DETAIL));
+        assert!(!felt.is_empty() && !band.is_empty());
+        assert!(node_tris(&m, Helmet::RedFedora.node(), Some(SHELL)).is_empty());
+        let rel: Vec<Vec3> = felt.iter().flatten().map(|p| *p - skull).collect();
+        // Lowest point: the brim's front, above the eyes (the glasses sit
+        // at about −3 cm).
+        let low = rel.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        assert!((0.015..0.03).contains(&low), "brim's lowest point {low}");
+        // The top: the crease in the middle lower than the crown's sides.
+        let top = rel.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        let mid = rel
+            .iter()
+            .filter(|p| p.x.abs() < 1e-4 && (p.z - fedora::BAND_Z).abs() < 1e-4)
+            .map(|p| p.y)
+            .fold(f32::MIN, f32::max);
+        assert!(top > rider::SKULL_RADII[1] + 0.03, "crown {top}");
+        assert!(mid < top - 0.01, "crease {mid} under {top}");
+        // The brim reaches out 5 cm beyond the band, turned up at the back.
+        let back = rel.iter().map(|p| p.z).fold(f32::MIN, f32::max);
+        assert!(
+            back > fedora::BAND_Z + fedora::BAND_HALF.1 + 0.045,
+            "{back}"
+        );
+        let back_edge = rel
+            .iter()
+            .filter(|p| p.z > back - 0.003 && p.x.abs() < 0.01)
+            .map(|p| p.y)
+            .fold(f32::MIN, f32::max);
+        assert!(back_edge > fedora::BAND_Y + 0.01, "turned up {back_edge}");
+        // The head's skin (the skull's ellipsoid) is inside the sweatband
+        // at its height all round.
+        let (sin, sh) = fedora::SWEATBAND;
+        for k in 0..48 {
+            let t = std::f32::consts::TAU * k as f32 / 48.0;
+            let y = fedora_band_y(t) + 0.5 * sh;
+            let band = fedora_at(t, 1.0, -sin, y);
+            let r = rider::SKULL_RADII;
+            let q = (band.x / r[0]).powi(2) + (y / r[1]).powi(2) + (band.z / r[2]).powi(2);
+            assert!(q > 1.15, "sweatband at {t}: {q}");
+        }
+        // The band's lower edge above the ears (their top at about
+        // +0.5 cm).
+        assert!(fedora_band_y(std::f32::consts::FRAC_PI_2) > 0.02);
+        // No cap under it, the glasses stay, one helmet.
+        let c = ocw_core::Character {
+            glasses: 1,
+            ..Default::default()
+        };
+        let shown = rider::visible(&c, &["helmet-red-fedora", "cap-cotton"]);
+        assert!(shown.contains(&opt::HELMET_RED_FEDORA));
+        assert!(!shown.contains(&CAP) && !shown.contains(&HELMET_ROAD));
+        assert!(shown.contains(&opt::GLASSES_SPORT));
+        assert!(!Helmet::RedFedora.has_straps());
     }
 }

@@ -2608,6 +2608,15 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "wear/hat-fedora.glb"
+kind = "wearable"
+anchor = "head"
+generator = "ocw_assets::helmet::build(Helmet::RedFedora)"
+license = "MIT OR Apache-2.0"
+source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
+author = "Open Cycling World contributors"
+
+[[asset]]
 file = "wear/headphones-over-ear.glb"
 kind = "wearable"
 anchor = "head"

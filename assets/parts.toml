@@ -19,7 +19,9 @@
 # variant of the generator, crates/ocw-assets/src/bikes.rs), sources, priced.
 #
 # Base parts (tier base, 0 hearts) are the stock parts every frame comes
-# with: one per slot and bike type, so a bike is always complete. Weights
+# with: one per slot and bike type, so a bike is always complete. A kit item
+# with `free = true` (0 hearts, no sources) is a free choice besides the base
+# item: every rider may take and wear it (spec 4C *Free kit items*). Weights
 # are typical catalogue values, to be confirmed with the price research.
 
 # --- Base parts --------------------------------------------------------------
@@ -1589,6 +1591,20 @@ aero = 4
 model = "helmet-tt"
 sources = "apparel.helmet.tt"
 priced = 2026-11-14
+
+# A free look item (spec 4C *Free kit items*): a felt hat in the helmet
+# slot, the base helmet's weight and no aero steps, so it changes nothing in
+# the physics.
+[[part]]
+id = "helmet.red-fedora.entry"
+slot = "helmet"
+tier = "entry"
+name = "Red fedora"
+hearts = 0
+weight_g = 300
+fits = ["road", "tt", "gravel", "mtb", "folding"]
+model = "helmet-red-fedora"
+free = true
 
 [[part]]
 id = "cap.cotton.entry"

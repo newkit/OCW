@@ -952,7 +952,8 @@ fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str
             let p = cat
                 .get(part)
                 .ok_or(("not_found", format!("no part {part}")))?;
-            if p.hearts == 0 {
+            // A free kit item (spec 4C *Free kit items*) is taken for 0.
+            if p.hearts == 0 && !(p.free && p.slot.is_kit()) {
                 return Err(("refused", format!("{} is a base part", p.name)));
             }
             let price = i64::from(p.hearts);
@@ -984,7 +985,9 @@ fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str
             } else if let Some(b) = g.bike_mut(bike) {
                 b.parts.insert(p.slot.id().into(), id);
             }
-            book(a, -price, Reason::Purchase, &p.id);
+            if price > 0 {
+                book(a, -price, Reason::Purchase, &p.id);
+            }
             answer.message = format!(
                 "Bought the {} for {}",
                 p.name,

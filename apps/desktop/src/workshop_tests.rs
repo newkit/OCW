@@ -792,6 +792,86 @@ fn the_character_corner_with_the_keyboard() {
     );
 }
 
+/// The red fedora in the dressing room (spec 4C *Free kit items*): the
+/// head's helmet picker offers it free and unlocked at 0 ♥, focusing it
+/// puts it on the rider in the mirror, Wear takes it without a heart and
+/// keeps it in the wallet; leaving sends it with the kit – the server
+/// rides with it, the other riders' view draws it, and the physics stays
+/// the plain helmet's.
+#[test]
+fn the_red_fedora_is_picked_free_and_worn() {
+    let mut app = app();
+    let before = {
+        let c = &app.world().resource::<ClientState>().0;
+        format!("{:?}", c.effective_profile())
+    };
+    run(&mut app, &format!("hearts.grant {}", -START));
+    assert_eq!(balance(&app), 0);
+    to_mirror(&mut app);
+    for _ in 0..2 {
+        shift_tab(&mut app);
+    }
+    frames(&mut app, 40);
+    let p = view(&app).picker.expect("the helmet picker");
+    assert!(p.title.starts_with("Helmet"), "{}", p.title);
+    let k = p
+        .rows
+        .iter()
+        .position(|r| r.left.starts_with("Red fedora"))
+        .expect("the red fedora in the helmet picker");
+    assert!(
+        !p.rows[k].locked && p.rows[k].right == "free",
+        "{:?}",
+        p.rows[k]
+    );
+    for _ in 0..k {
+        tap(&mut app, KeyCode::ArrowRight);
+    }
+    let v = view(&app);
+    assert_eq!(
+        v.rider.as_ref().unwrap().kit,
+        vec!["helmet-red-fedora".to_string()],
+        "the live preview"
+    );
+    // Wear: the dialog with Cancel focused; Up + Enter takes it.
+    tap(&mut app, KeyCode::Enter);
+    tap(&mut app, KeyCode::ArrowUp);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(balance(&app), 0, "free");
+    {
+        let st = app.world().resource::<WorkshopState>();
+        let g = st.wallet.get("Rider").unwrap();
+        assert_eq!(
+            g.kit_on(cat(), Slot::Helmet).unwrap().id,
+            "helmet.red-fedora.entry"
+        );
+    }
+    assert_eq!(
+        view(&app).rider.unwrap().kit,
+        vec!["helmet-red-fedora".to_string()],
+        "worn"
+    );
+    for _ in 0..4 {
+        tap(&mut app, KeyCode::Escape);
+    }
+    frames(&mut app, 10);
+    assert!(!view(&app).open);
+    let c = &app.world().resource::<ClientState>().0;
+    let me = c.rider_id().unwrap();
+    let parts = c.rider_parts(me);
+    assert!(parts.contains(&"helmet.red-fedora.entry".to_string()));
+    assert_eq!(
+        ocw_render::riders::kit_variants(&parts),
+        vec!["helmet-red-fedora".to_string()]
+    );
+    assert_eq!(
+        format!("{:?}", c.effective_profile()),
+        before,
+        "a look only"
+    );
+}
+
 /// Shift+Tab: the previous tab of the dressing room.
 fn shift_tab(app: &mut App) {
     let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();

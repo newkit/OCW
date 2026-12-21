@@ -3308,6 +3308,22 @@ at = ["2=hearts.grant 1000", "2.2=workshop open", "2.8=workshop mirror", "4.5=wo
 shot = 45
 
 [[scene]]
+name = "red-fedora-helmet-picker"
+description = "Dressing room: the helmet picker with the red fedora taken (free, spec 4C *Free kit items*) – the fedora equipped and focused, worn by a made-up rider (Nia Hill: long auburn hair, round glasses, teal kit) in the mirror"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Nia Hill\"\n[[rider]]\nname = \"Nia Hill\"\nweight_kg = 64.0\nheight_cm = 171.0\nbike = \"road-aero\"\njersey_color = \"#00897B\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
+at = ["1=character --body b --hair long --hair-colour auburn --skin 3 --glasses 2", "1.2=kit.design --pattern band --jersey #00897B --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.red-fedora.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
+shot = 12
+
+[[scene]]
+name = "red-fedora-mirror-front"
+description = "Dressing room, front view: a made-up rider (Omar Reed: short dark hair, beard, black and white kit) in the red fedora – red crown with the centre crease and the front pinch, black band with its bow, the brim turned up a little at the back"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Omar Reed\"\n[[rider]]\nname = \"Omar Reed\"\nweight_kg = 82.0\nheight_cm = 186.0\nbike = \"road-aero\"\njersey_color = \"#1E1E22\"\nhelmet_color = \"#F2F2EE\"\nkit = \"stripes\"\n"
+at = ["1=character --body a --hair short --hair-colour #2B1E16 --skin 9 --beard 2", "1.2=kit.design --pattern stripes --jersey #1E1E22 --second #F2F2EE --shorts #1E1E22", "1.5=workshop.buy helmet.red-fedora.entry", "2.2=workshop open", "2.8=workshop.dress face glasses", "7.5=workshop back"]
+shot = 12
+
+[[scene]]
 name = "workshop-try-on"
 description = "Character corner: Try on the bike – the rider (1.92 m, raised saddle) on the road bike on the repair stand, pedalling slowly in the riding animation, in a skinsuit and the aero road helmet"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]

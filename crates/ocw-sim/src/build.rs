@@ -1660,6 +1660,24 @@ aero = -9
         }
     }
 
+    /// The red fedora (spec 4C *Free kit items*) is a look: on every bike
+    /// its build has the base helmet's physics – no aero step, the base
+    /// helmet's weight – and its score over the standard item is nil.
+    #[test]
+    fn the_red_fedora_changes_nothing_in_the_physics() {
+        let id = "helmet.red-fedora.entry";
+        let p = t().get(id).expect("in the catalogue");
+        assert_eq!(p.aero, 0);
+        assert_eq!(p.efficiency, 0);
+        for profile in ProfileId::ALL {
+            let stock = Build::stock(profile);
+            let b = build(t(), profile, &ids(&[id]));
+            assert_eq!(b.params.cda_m2, stock.params.cda_m2, "{profile:?}");
+            assert_eq!(b.params, stock.params, "{profile:?}");
+            assert!(b.flat_gain.abs() < 1e-12 && b.climb_gain.abs() < 1e-12);
+        }
+    }
+
     /// A skinsuit covers the bib shorts: aero bibs under it do not count.
     #[test]
     fn a_skinsuit_covers_the_shorts() {
