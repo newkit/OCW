@@ -310,8 +310,8 @@ mod tests {
 
     #[test]
     fn a_view_sums_its_meshes_and_plants_by_level() {
-        let a = AssetId::<Mesh>::from(Uuid::from_u128(1));
-        let b = AssetId::<Mesh>::from(Uuid::from_u128(2));
+        let a = AssetId::<Mesh>::from(bevy::asset::uuid::Uuid::from_u128(1));
+        let b = AssetId::<Mesh>::from(bevy::asset::uuid::Uuid::from_u128(2));
         let tris: HashMap<AssetId<Mesh>, u32> = [(a, 100), (b, 1000)].into();
         let e: Vec<Entity> = (1..=5).map(|i| Entity::from_raw_u32(i).unwrap()).collect();
         let near = PlantInstances {
