@@ -1,0 +1,9 @@
+# The close plant models (spec 4.6.1 T2): before (`plants.close off`: the basic models only) and after (the close level of High), the same place, camera and rider, in a beech / spruce stand of the Black Forest north p13 grid (run blackforest-north-cb-20261220), summer noon and winter noon; the unicorn (god mode) a few metres up among the trees.
+#   scripts/grid-world-shots.sh ocw-two-pass/blackforest-north-cb-20261220/site 47913 --list scripts/two-pass/shots/plants-close.txt
+# MODE:NAME:SECONDS:RIDER:ARGS  (far.goto LAT LON HEIGHT YAW PITCH)
+shot:close-dobel-summer-before:45:cy:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 3=plants.close+off --at 4=god+on --at 8=far.goto+48.7935+8.4290+6+200+-8
+shot:close-dobel-summer-after:45:cy:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.7935+8.4290+6+200+-8
+shot:close-dobel-winter-before:45:dee:--free-ride --at 2=time+pause --at 2=time+2027-01-20+12:00 --at 3=plants.close+off --at 4=god+on --at 8=far.goto+48.7935+8.4290+6+200+-8
+shot:close-dobel-winter-after:45:dee:--free-ride --at 2=time+pause --at 2=time+2027-01-20+12:00 --at 4=god+on --at 8=far.goto+48.7935+8.4290+6+200+-8
+shot:close-herrenalb-summer-before:45:ada:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 3=plants.close+off --at 4=god+on --at 8=far.goto+48.7990+8.4450+5+120+-6
+shot:close-herrenalb-summer-after:45:ada:--free-ride --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=god+on --at 8=far.goto+48.7990+8.4450+5+120+-6
