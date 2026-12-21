@@ -61,6 +61,7 @@ def km(a, b):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dir", default=os.path.join(ROOT, "target", "web"))
+    p.add_argument("--url", help="a served ride page instead of --dir (solo rides only)")
     p.add_argument("--out", default=os.path.join(ROOT, "test-output", datetime.date.today().isoformat(),
                                                  "web-where-to-ride"))
     p.add_argument("--label", default="run")
@@ -81,6 +82,8 @@ def main():
     httpd = serve.server(os.path.abspath(a.dir))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    if a.url:
+        base = a.url
     results = {"label": a.label, "checks": [], "cases": {}}
 
     def check(name, ok, detail=""):
@@ -135,6 +138,17 @@ def main():
             return next((i for i, t in enumerate(m.get("items") or []) if t.strip().startswith(start)), None)
 
         def press_row(m, i):
+            # Where the row is once the list stands still (the boxes are
+            # measured a frame after the rows are drawn).
+            name, last = m["items"][i].split(":")[0], None
+            for _ in range(60):
+                pg.evaluate("new Promise(r => { const f = window.ocwFrames; const w = () => "
+                            "window.ocwFrames > f + 2 ? r() : setTimeout(w, 20); w(); })")
+                m = menu()
+                i = row(m, name)
+                if i is not None and len(m["rows"]) == len(m["items"]) and m["rows"] == last:
+                    break
+                last = m["rows"]
             r = m["rows"][i]
             press(r[0] + r[2] / 2, r[1] + r[3] / 2)
 
