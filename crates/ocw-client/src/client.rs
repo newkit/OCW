@@ -3195,6 +3195,37 @@ impl ClientCore {
         })
     }
 
+    /// What is left of the route (m) for the HUD's status line (spec 3.2
+    /// *The status line*): a route on the road graph to its finish (on a
+    /// loop to the end of the lap; 0 once finished, `None` off the route);
+    /// a plain route ride the same along the route; `None` in a free ride
+    /// without a route and before the own rider is there.
+    pub fn route_to_go_m(&self) -> Option<f64> {
+        self.rider_id()?;
+        if let Some(fr) = self.free.as_ref() {
+            fr.plan.as_ref()?;
+            let own = fr.own.as_ref()?;
+            if self.predictor.off_road().is_some() {
+                return matches!(fr.route_left, Some(RouteState::Finished)).then_some(0.0);
+            }
+            let p = own.route_progress(self.predictor.state().distance)?;
+            if p.finished {
+                return Some(0.0);
+            }
+            return p.on_route.then(|| (p.length_m - p.done_m).max(0.0));
+        }
+        let len = self.route.length();
+        if len <= 0.0 {
+            return None;
+        }
+        let d = self.predictor.state().distance;
+        Some(if self.route.is_loop() {
+            len - d.rem_euclid(len)
+        } else {
+            (len - d).max(0.0)
+        })
+    }
+
     /// A message for the rider: "Dead end in 800 m", "End of region",
     /// "U-turn" (spec §2.2.2); on a route ride also that the rider left it.
     /// The server's "too far from this room's riders" line while the own
