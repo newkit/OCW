@@ -26,7 +26,7 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::perf::{
-    FrameSample, MarkerKind, PerfApp, PerfMeta, Recorder, SummaryOptions, VrStats,
+    FrameSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions, VrStats,
 };
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::perf_graph::{GRAPH_BARS, PerfGraph};
@@ -148,6 +148,51 @@ impl Default for Perf {
 
 pub struct PerfPlugin;
 
+/// `perf counters on|off|auto`: the render counters' entity sums (they cost
+/// a pass a frame) taken always (`Some(true)`), never, or (`None`, the
+/// default) while `--perf-log` writes or the graph shows.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CountersAsked(pub Option<bool>);
+
+/// Whether the render counters' entity sums are taken this frame.
+pub fn counters_wanted(asked: Option<bool>, logging: bool, graph: bool) -> bool {
+    asked.unwrap_or(logging || graph)
+}
+
+fn counters_on(
+    asked: Res<CountersAsked>,
+    log: Option<Res<PerfLog>>,
+    graph: Option<Res<PerfGraph>>,
+    mut on: ResMut<ocw_render::render_counts::RenderCountsOn>,
+) {
+    let want = counters_wanted(asked.0, log.is_some(), graph.is_some_and(|g| g.show));
+    if on.0 != want {
+        on.0 = want;
+    }
+}
+
+/// The frame's render counters as the recorder keeps them.
+pub fn render_sample(c: &ocw_render::render_counts::RenderCounts) -> RenderSample {
+    let u = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+    RenderSample {
+        counted: c.counted,
+        tris_main: u(c.tris_main),
+        tris_shadow: u(c.tris_shadow),
+        meshes_main: c.meshes_main,
+        meshes_shadow: c.meshes_shadow,
+        calls_main: c.calls_main,
+        calls_shadow: c.calls_shadow,
+        calls_other: c.calls_other,
+        draws_main: c.draws_main,
+        draws_shadow: c.draws_shadow,
+        draws_other: c.draws_other,
+        plants_near: c.plants_near,
+        plants_far: c.plants_far,
+        plants_close: c.plants_close,
+        gpu_mb: (c.gpu_bytes as f64 / (1024.0 * 1024.0)) as f32,
+    }
+}
+
 /// The recorder's systems (Last): what reads its record runs after.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PerfSet;
@@ -158,12 +203,26 @@ impl Plugin for PerfPlugin {
             .init_resource::<PerfContext>()
             .init_resource::<PerfHost>()
             .init_resource::<PerfGraph>()
+            .init_resource::<CountersAsked>()
             .add_systems(
                 Last,
                 (record_frame, graph, write_log, exit_log)
                     .chain()
                     .in_set(PerfSet),
             );
+        // The render counters (spec 11.4.2 *Render counters*), read by the
+        // recorder after they are taken.
+        if !app.is_plugin_added::<ocw_render::render_counts::RenderCountsPlugin>() {
+            app.add_plugins(ocw_render::render_counts::RenderCountsPlugin);
+        }
+        app.configure_sets(
+            Last,
+            PerfSet.after(ocw_render::render_counts::RenderCountsSet),
+        )
+        .add_systems(
+            Last,
+            counters_on.before(ocw_render::render_counts::RenderCountsSet),
+        );
         register_commands(app);
     }
 }
@@ -344,6 +403,10 @@ fn record_frame(world: &mut World) {
     ocw_render::switches::take_compiles(&mut compiles);
     let uploads = upload_bytes(world);
     let vr = vr_stats(world);
+    let render = world
+        .get_resource::<ocw_render::render_counts::RenderCounts>()
+        .map(render_sample)
+        .unwrap_or_default();
     let mut perf = world.resource_mut::<Perf>();
     let p = &mut *perf;
     let rec = &mut p.rec;
@@ -354,6 +417,7 @@ fn record_frame(world: &mut World) {
         quality,
         view_km,
         riders,
+        render,
         ..FrameSample::default()
     };
     if let Some((cur, markers)) = stream {
@@ -735,8 +799,8 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("perf")
-            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph)")
-            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph"]))
+            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), counters [on|off|auto] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows)")
+            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "counters"]))
             .arg(Arg::new("arg")),
         |world, m| {
             let action = m.get_one::<String>("action").map_or("summary", String::as_str);
@@ -787,8 +851,52 @@ fn register_commands(app: &mut App) {
                     };
                     Ok(format!("performance graph {}", if g.show { "on" } else { "off" }))
                 }
+                "counters" => {
+                    let asked = match arg {
+                        Some("on") => Some(true),
+                        Some("off") => Some(false),
+                        Some("auto") | None => None,
+                        Some(o) => return Err(format!("perf counters on|off|auto, not {o}")),
+                    };
+                    world.resource_mut::<CountersAsked>().0 = asked;
+                    let c = world
+                        .get_resource::<ocw_render::render_counts::RenderCounts>()
+                        .copied()
+                        .unwrap_or_default();
+                    let mode = match asked {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => "auto",
+                    };
+                    Ok(format!(
+                        "render counters {mode}; last frame: {} triangles ({} shadow), {} / {} draws (main / shadow; {} / {} calls), plants {} near {} far {} close, GPU {:.0} MB",
+                        c.tris_main,
+                        c.tris_shadow,
+                        c.draws_main,
+                        c.draws_shadow,
+                        c.calls_main,
+                        c.calls_shadow,
+                        c.plants_near,
+                        c.plants_far,
+                        c.plants_close,
+                        c.gpu_bytes as f64 / (1024.0 * 1024.0)
+                    ))
+                }
                 _ => unreachable!("clap checks the actions"),
             }
+        },
+    ));
+    app.console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("plants.density")
+            .about("The forest test's stress factor (spec 11.4.2 *Render counters*): every grid tree stands N times (1 – 16, jittered within its 8 m cell) in the tiles built from now on – a test switch, not a setting (OCW_TREE_DENSITY=N at the start); without N prints it")
+            .arg(Arg::new("n").value_parser(clap::value_parser!(u32))),
+        |_, m| {
+            let n = match m.get_one::<u32>("n") {
+                Some(n) => ocw_render::vegetation::set_tree_density(*n),
+                None => ocw_render::vegetation::tree_density(),
+            };
+            Ok(format!("plants.density {n} (tiles built from now on)"))
         },
     ));
 }
@@ -1004,5 +1112,71 @@ mod tests {
                 PathBuf::from("out/frames.json")
             )
         );
+    }
+
+    /// The render counters (spec 11.4.2 *Render counters*): their entity
+    /// sums only while asked for, the frame's counts in the recorder,
+    /// `perf counters` and `plants.density`.
+    #[test]
+    fn the_render_counters_follow_the_log_the_graph_and_the_command() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!counters_wanted(None, false, false));
+        assert!(counters_wanted(None, true, false));
+        assert!(counters_wanted(None, false, true));
+        assert!(!counters_wanted(Some(false), true, true));
+        assert!(counters_wanted(Some(true), false, false));
+        let mut app = app();
+        app.update();
+        let on = |app: &App| {
+            app.world()
+                .resource::<ocw_render::render_counts::RenderCountsOn>()
+                .0
+        };
+        assert!(!on(&app));
+        run_line(&mut app, "perf graph on");
+        app.update();
+        assert!(on(&app), "the graph shows the counters");
+        let out = run_line(&mut app, "perf counters off");
+        app.update();
+        assert!(!on(&app));
+        assert!(
+            out.iter().any(|l| l.contains("render counters off")),
+            "{out:?}"
+        );
+        run_line(&mut app, "perf counters auto");
+        run_line(&mut app, "perf graph off");
+        app.insert_resource(PerfLog::new(PathBuf::from("unused")));
+        app.update();
+        assert!(on(&app), "--perf-log takes them");
+        // The frame's counts reach the recorder's frame.
+        app.world_mut()
+            .resource_mut::<ocw_render::render_counts::RenderCountsOn>()
+            .0 = true;
+        app.update();
+        let last = app
+            .world()
+            .resource::<Perf>()
+            .rec
+            .frames()
+            .last()
+            .copied()
+            .unwrap();
+        assert!(last.s.render.counted);
+        let c = ocw_render::render_counts::RenderCounts {
+            counted: true,
+            tris_main: 5_000_000_000,
+            draws_shadow: 70,
+            gpu_bytes: 3 << 20,
+            ..Default::default()
+        };
+        let r = render_sample(&c);
+        assert_eq!(r.tris_main, u32::MAX, "clamped");
+        assert_eq!(r.draws_shadow, 70);
+        assert_eq!(r.gpu_mb, 3.0);
+        // The stress factor (only read here: other tests build tiles in
+        // this process; the setter's clamp is tested in ocw-render).
+        let out = run_line(&mut app, "plants.density");
+        let want = format!("plants.density {}", ocw_render::vegetation::tree_density());
+        assert!(out.iter().any(|l| l.contains(&want)), "{out:?}");
     }
 }

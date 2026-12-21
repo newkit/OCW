@@ -64,6 +64,39 @@ def median_summary(runs):
     return out
 
 
+# The render counters (11.4.2 *Render counters*) in the text and the index
+# line, in this order.
+RENDER_KEYS = [
+    "tris_main", "tris_shadow", "tris_total", "draws_main", "draws_shadow", "draws_other",
+    "calls_main", "calls_shadow", "calls_other", "meshes_main", "meshes_shadow",
+    "plants_near", "plants_far", "plants_close", "gpu_mb",
+]
+
+
+def render_medians(runs):
+    """The render counters over the runs: the median of the runs' p50 and
+    p95, the largest max (keys a run has: `summary.render`)."""
+    out = {}
+    for k in RENDER_KEYS:
+        stats = [r["summary"]["render"][k] for r in runs if k in (r.get("summary", {}).get("render") or {})]
+        if stats:
+            out[k] = {
+                "p50": statistics.median(st["p50"] for st in stats),
+                "p95": statistics.median(st["p95"] for st in stats),
+                "max": max(st["max"] for st in stats),
+            }
+    return out
+
+
+def short_count(v):
+    """1.23 M, 45.6 k, 789."""
+    if v >= 1e6:
+        return f"{v / 1e6:.2f} M"
+    if v >= 1e4:
+        return f"{v / 1e3:.1f} k"
+    return f"{v:.0f}"
+
+
 def rule_results(runs):
     """Each rule with the runs it failed in; failed when the majority did."""
     names = []
@@ -137,6 +170,7 @@ def evaluate(runs, baseline=None):
         "rules": rules,
         "regressions": regs,
         "summary": median_summary(measured),
+        "render": render_medians(measured),
         "baseline": bool(baseline),
     }
 
@@ -182,11 +216,19 @@ def index_line(machine, scene, runs, result):
     s = result.get("summary", {})
     if not s:
         return f"- {machine} {meta.get('app', '?')} {meta.get('preset', '?')} {scene}: {result['status']}"
+    r = result.get("render") or {}
+    counters = ""
+    if "tris_main" in r and "draws_main" in r:
+        counters = (
+            f", {short_count(r['tris_main']['p50'])} / {short_count(r.get('tris_shadow', {}).get('p50', 0))} triangles, "
+            f"{r['draws_main']['p50']:.0f} / {r.get('draws_shadow', {}).get('p50', 0):.0f} draws (main / shadow)"
+        )
     return (
         f"- {machine} {meta.get('app', '?')} {meta.get('preset', '?')} {scene} {meta.get('window', '')} "
-        f"({meta.get('gpu', '?')} GPU, {result['measured']} runs): p50 {s.get('p50_ms', 0):.1f} ms, "
+        f"({meta.get('gpu', '?')} GPU{', uncapped' if meta.get('capped') is False else ''}, {result['measured']} runs): "
+        f"p50 {s.get('p50_ms', 0):.1f} ms, {s.get('mean_fps', 0):.0f} fps, "
         f"p99 {s.get('p99_ms', 0):.1f} ms, 1 % low {s.get('low1_fps', 0):.0f} fps, "
-        f"{s.get('hitches_per_min', 0):.1f} hitches/min: **{result['status']}**"
+        f"{s.get('hitches_per_min', 0):.1f} hitches/min{counters}: **{result['status']}**"
     )
 
 
@@ -210,6 +252,11 @@ def report_text(machine, scene, runs, result, baseline=None):
             lines.append(f"  REGRESSION {g['measure']}: {g['baseline']:.2f} → {g['now']:.2f} (band {g['band']}, {g['runs']} runs)")
     else:
         lines.append("  no baseline yet (make perf-baseline writes one when asked)")
+    render = result.get("render") or {}
+    if render:
+        lines.append("  render counters (median of the runs' p50 / p95, the largest max):")
+        for k, st in render.items():
+            lines.append(f"    {k:14} {st['p50']:12.0f} {st['p95']:12.0f} {st['max']:12.0f}")
     return "\n".join(lines)
 
 

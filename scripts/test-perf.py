@@ -25,6 +25,13 @@ over the first run with the hitch causes marked; matplotlib), a screenshot
 with the performance graph on (`SCENE-graph.jpg`, an extra short run that
 is not measured) and a line per scene in `index.md`.
 
+The render counters (11.4.2 *Render counters*): every run's perf.json has
+the triangles, draw calls (main view / shadow maps), plants in view and the
+GPU memory per frame (`--perf-log` takes them); `SCENE.txt` lists their
+medians. `--uncapped` drops the frame cap (and vsync) to show the
+headroom; `--tree-density N` multiplies the tree grid (OCW_TREE_DENSITY,
+the forest test's stress step) and names the results `SCENE-xN`.
+
 The soak (`--soak`, scene `soak`): one long run (`--seconds`, 1800 nightly
 and 3600 before a release, 11.4.2 Q4 (a)) with the scene's timed weather
 changes and world switch (scaled to the run's length), a screenshot every
@@ -175,9 +182,27 @@ def grid_dir(scene):
     return os.path.expanduser(path)
 
 
+def result_name(name, density):
+    """A scene's result name: `NAME`, or `NAME-xN` with the trees × N."""
+    return name if density <= 1 else f"{name}-x{density}"
+
+
+def weston_args(a, w, h, socket):
+    """The headless weston for a real-GPU run (uncapped: the repaint
+    clock at `--refresh-mhz` so the compositor does not hold the app at
+    60 Hz)."""
+    args = ["weston", "--backend=headless", "--renderer=gl", f"--socket={socket}",
+            f"--width={w}", f"--height={h}", "--idle-time=0"]
+    if a.uncapped and getattr(a, "refresh_mhz", 0):
+        args.append(f"--refresh-rate={a.refresh_mhz}")
+    return args
+
+
 def run_app(a, args, log_path, timeout, riders=None):
     """Runs the app once on the chosen display; its exit code."""
     env = dict(os.environ)
+    if getattr(a, "tree_density", 1) > 1:
+        env["OCW_TREE_DENSITY"] = str(a.tree_density)
     work = tempfile.mkdtemp(prefix="ocw-perf-")
     env.update({"OCW_CONFIG_DIR": os.path.join(work, "cfg"), "OCW_DATA_DIR": os.path.join(work, "data"),
                 "RUST_LOG": env.get("RUST_LOG", "info,wgpu=warn,naga=warn"), "WGPU_BACKEND": "vulkan"})
@@ -195,7 +220,7 @@ def run_app(a, args, log_path, timeout, riders=None):
                 os.chmod(runtime, 0o700)
                 socket = f"ocw-perf-{os.getpid()}"
                 weston = subprocess.Popen(
-                    ["weston", "--backend=headless", "--renderer=gl", f"--socket={socket}", f"--width={w}", f"--height={h}", "--idle-time=0"],
+                    weston_args(a, w, h, socket),
                     env={**env, "XDG_RUNTIME_DIR": runtime}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 for _ in range(50):
                     if os.path.exists(os.path.join(runtime, socket)):
@@ -236,7 +261,11 @@ def main(argv=None):
     p.add_argument("--size", default="1280x720")
     p.add_argument("--preset", default="high")
     p.add_argument("--gpu", choices=["auto", "real", "software"], default="auto")
-    p.add_argument("--uncapped", action="store_true", help="no frame cap (A/B comparisons)")
+    p.add_argument("--uncapped", action="store_true", help="no frame cap and no vsync (A/B comparisons, the headroom)")
+    p.add_argument("--refresh-mhz", type=int, default=0,
+                   help="uncapped: weston's headless repaint rate (mHz, e.g. 1000000 = 1000 Hz) where weston has --refresh-rate")
+    p.add_argument("--tree-density", type=int, default=1,
+                   help="every grid tree N times (1 - 16; OCW_TREE_DENSITY): the forest test's stress step")
     p.add_argument("--app", default=os.path.join(ROOT, "target/release/ocw-desktop"))
     p.add_argument("--data", default=os.environ.get("OCW_WORLD_DATA", os.path.expanduser("~/src/OCW/data")))
     p.add_argument("--scenes", default=os.path.join(HERE, "perf-scenes.toml"))
@@ -262,10 +291,10 @@ def main(argv=None):
     wanted = [g.strip() for g in a.only.split(",")]
     results = []
     for scene in scenes(a.scenes):
-        name = scene["name"]
-        if not any(fnmatch.fnmatch(name, g) for g in wanted):
+        if not any(fnmatch.fnmatch(scene["name"], g) for g in wanted):
             continue
-        if (name == "soak") != a.soak:
+        name = result_name(scene["name"], a.tree_density)
+        if (scene["name"] == "soak") != a.soak:
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):
             print(f"{name}: no package {scene['package']} under {a.data}: skipped")
@@ -295,7 +324,7 @@ def main(argv=None):
                 args += ["--video-dir", a.out]
             t0 = time.time()
             code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
-                           riders=scene_riders(name))
+                           riders=scene_riders(scene["name"]))
             perf_path = os.path.join(run_dir, "perf.json")
             if not os.path.exists(perf_path):
                 print(f"{name} run {r}: no perf.json (exit {code}), see {run_dir}/app.log")
@@ -351,7 +380,7 @@ def main(argv=None):
             os.makedirs(pic_dir, exist_ok=True)
             secs = 28
             args = app_args(scene, a.data, a, pic_dir, secs, [(secs - 3, f"screenshot {shot}")], graph=True)
-            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(name))
+            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(scene["name"]))
             if os.path.exists(shot):
                 with open(index, "a") as f:
                     f.write(f"  - [{name}-graph.jpg]({name}-graph.jpg): the scene with the performance graph on (not measured)\n")

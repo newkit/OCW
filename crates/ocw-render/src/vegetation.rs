@@ -34,6 +34,62 @@ use crate::package::{Keep, MeshArrays, TileGround, TreeSite};
 
 /// Chunks per tile side (200 m chunks for 1 km tiles).
 pub const CHUNKS: u32 = 5;
+
+/// The stress factor of the tree grid (spec 11.4.2 *Render counters*, the
+/// forest test's knee): every grid tree stands this many times, the copies
+/// jittered within its 8 m cell. 1 (the default) draws the world as built.
+/// A test switch only: tiles built from then on get it (`plants.density`,
+/// or `OCW_TREE_DENSITY` at the start).
+static TREE_DENSITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The most copies a grid tree gets.
+pub const MAX_TREE_DENSITY: u32 = 16;
+
+/// The tree grid's stress factor (1: as built; `OCW_TREE_DENSITY` read
+/// once).
+pub fn tree_density() -> u32 {
+    use std::sync::atomic::Ordering::Relaxed;
+    match TREE_DENSITY.load(Relaxed) {
+        0 => {
+            let n = std::env::var("OCW_TREE_DENSITY")
+                .ok()
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(1)
+                .clamp(1, MAX_TREE_DENSITY);
+            TREE_DENSITY.store(n, Relaxed);
+            n
+        }
+        n => n,
+    }
+}
+
+/// A stress factor within 1 ..= [`MAX_TREE_DENSITY`].
+pub fn clamp_density(n: u32) -> u32 {
+    n.clamp(1, MAX_TREE_DENSITY)
+}
+
+/// Sets the tree grid's stress factor (1 ..= [`MAX_TREE_DENSITY`]) for
+/// the tiles built from now on; the factor set.
+pub fn set_tree_density(n: u32) -> u32 {
+    let n = clamp_density(n);
+    TREE_DENSITY.store(n, std::sync::atomic::Ordering::Relaxed);
+    n
+}
+
+/// The stress copies of a grid tree at `base` (x, z): `density − 1` feet
+/// jittered within its cell (±[`ocw_world::trees::TREE_CELL_M`] / 2),
+/// seeded by the tree's bits.
+pub fn stress_copies(base: [f32; 2], bits: (i64, i64), density: u32) -> Vec<[f32; 2]> {
+    let half = (ocw_world::trees::TREE_CELL_M / 2.0) as f32;
+    (1..density.max(1))
+        .map(|k| {
+            let s = 100 + 2 * k as i64;
+            [
+                base[0] + (hash(bits.0, bits.1, s) * 2.0 - 1.0) * half,
+                base[1] + (hash(bits.0, bits.1, s + 1) * 2.0 - 1.0) * half,
+            ]
+        })
+        .collect()
+}
 /// Detail chunks per tile side (100 m): the plants drawn only up close –
 /// banana plants, vine rows – in their own smaller chunks with a shorter
 /// range ([`DETAIL_FADE_M`]); beyond, the colour map shows the plantation.
@@ -808,6 +864,7 @@ pub fn tile_plants_with(
         }
     };
     // The grid's trees.
+    let density = tree_density();
     for &((base, s), class) in classed {
         let bits = GridTrees::bits(base.x, base.z);
         let (sp, scale) = gt.tree(pkg, class, base.to_array(), s);
@@ -821,6 +878,28 @@ pub fn tile_plants_with(
             false,
             false,
         );
+        // The forest test's stress copies (off: density 1). A copy that
+        // would stand on a road is left out, as any generated plant.
+        for (k, p) in stress_copies([base.x, base.z], bits, density)
+            .into_iter()
+            .enumerate()
+        {
+            let y = pkg
+                .height(f64::from(p[0]), f64::from(p[1]))
+                .unwrap_or(f64::from(base.y)) as f32;
+            let at = Vec3::new(p[0], y, p[1]);
+            if !roads.clear(
+                [f64::from(at.x), f64::from(at.y), f64::from(at.z)],
+                &ocw_world::road_clear::PlantShape::of(sp, scale),
+            ) {
+                continue;
+            }
+            let kb = (
+                bits.0 ^ (k as i64 + 1) * 7919,
+                bits.1 ^ (k as i64 + 1) * 104_729,
+            );
+            put(&mut chunks, &mut crowns, sp, at, scale, kb, false, false);
+        }
     }
     // The mapped trees.
     for (foot, t) in plantings::mapped_trees(pkg, key) {
@@ -1109,6 +1188,25 @@ fn stands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The forest test's stress copies (spec 11.4.2 *Render counters*):
+    /// none at 1, n − 1 within the tree's 8 m cell, the same every build.
+    #[test]
+    fn stress_copies_stay_in_the_cell_and_repeat() {
+        assert!(stress_copies([10.0, 20.0], (3, 4), 1).is_empty());
+        let c = stress_copies([10.0, 20.0], (3, 4), 8);
+        assert_eq!(c.len(), 7);
+        for p in &c {
+            assert!(
+                (p[0] - 10.0).abs() <= 4.0 && (p[1] - 20.0).abs() <= 4.0,
+                "{p:?}"
+            );
+        }
+        assert_eq!(c, stress_copies([10.0, 20.0], (3, 4), 8));
+        assert_ne!(c[0], c[1]);
+        assert_eq!(clamp_density(0), 1);
+        assert_eq!(clamp_density(40), MAX_TREE_DENSITY);
+    }
 
     /// Off the road every drawn tree is an obstacle (spec 14 Phase 13
     /// Q10 (a)): the trunks the server and the prediction make
