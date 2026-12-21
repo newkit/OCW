@@ -42,8 +42,66 @@ use ocw_ui::settings::UserSettings;
 use ocw_ui::workshop::WorkshopState;
 use ocw_ui::{Platform, UiPlatform};
 
+#[path = "../../desktop/src/build_id.rs"]
+mod build_id;
+
 /// The page's title and the app's name.
 pub const TITLE: &str = "OCW Workshop";
+
+/// This build's id, the browser app's text for the same build:
+/// version, commit, "web" and the GPU API (`ocw-web`'s `build_id`, without
+/// its "preview" suffix), e.g. `0.2.14-9d969b2d web WebGPU`.
+pub fn build_id() -> String {
+    format!(
+        "{} web {}",
+        build_id::build_id(
+            env!("CARGO_PKG_VERSION"),
+            env!("OCW_COMMIT"),
+            cfg!(debug_assertions)
+        ),
+        if cfg!(feature = "webgl2") {
+            "WebGL2"
+        } else if cfg!(feature = "webgpu") {
+            "WebGPU"
+        } else {
+            "native"
+        }
+    )
+}
+
+/// The build id shown small in the upper left corner (the ride app's text;
+/// the lower right is under the workshop's hint bar, the upper right is the
+/// wallet; empty: not shown).
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct VersionLabel(pub String);
+
+/// Marks the corner text.
+#[derive(Component)]
+pub struct VersionText;
+
+/// The corner text: small, faint, at the top left (the dark banner above the
+/// wall; the door and the wallet sit lower and at the right), above the
+/// workshop's panels.
+fn spawn_version_label(mut commands: Commands, label: Res<VersionLabel>) {
+    commands.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: px(4),
+            left: px(6),
+            ..default()
+        },
+        GlobalZIndex(200),
+        Text::new(label.0.clone()),
+        TextFont {
+            font_size: 11.0.into(),
+            ..default()
+        },
+        TextColor(Color::srgba(1.0, 1.0, 1.0, 0.45)),
+        bevy::picking::Pickable::IGNORE,
+        ocw_render::workshop::KeepInWorkshop,
+        VersionText,
+    ));
+}
 
 /// The canvas the page gives the app (`web/index.html`).
 pub const CANVAS_ID: &str = "ocw-workshop-canvas";
@@ -177,6 +235,10 @@ impl Plugin for WorkshopAppPlugin {
         // The browser's menu, with the workshop app's own pages; the rider
         // profiles there (the Riders page) and their commands apply at once
         // (no ride to wait for).
+        if !app.world().contains_resource::<VersionLabel>() {
+            app.insert_resource(VersionLabel(build_id()));
+        }
+        app.add_systems(Startup, spawn_version_label);
         app.insert_resource(UiPlatform(Platform::Browser))
             .insert_resource(WorkshopAppMenu)
             .insert_resource(ocw_ui::rider_commands::RidersApplyNow)
@@ -597,7 +659,7 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
         xr_level: None,
     })
     .add_systems(Startup, || {
-        info!("{TITLE} {} starting", env!("CARGO_PKG_VERSION"))
+        info!("{TITLE} {} starting", build_id())
     })
     .insert_resource(start)
     .add_plugins(WorkshopAppPlugin {

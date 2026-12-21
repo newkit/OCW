@@ -65,6 +65,22 @@ pub struct Page {
     pub world: JoinWorld,
     /// The server's version.
     pub version: String,
+    /// The server's own commit (the apps' build source: short sha, `-dirty`
+    /// with uncommitted changes; empty without one): `commit` in
+    /// `stats.json`, next to the version on `/status`.
+    pub commit: String,
+    /// `--build-info` / `OCW_BUILD_INFO` (a hosting's bundle id; empty:
+    /// none): `build` in `stats.json`, on `/status`.
+    pub build: String,
+}
+
+/// The build info text: `--build-info` wins over `OCW_BUILD_INFO`; blank
+/// is none.
+pub fn resolve_build_info(arg: Option<&str>, env: Option<&str>) -> String {
+    arg.filter(|s| !s.trim().is_empty())
+        .or(env)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
 }
 
 /// Sees the game loop (a hosted server's statistics and status page).
@@ -389,6 +405,12 @@ pub struct Args {
     #[arg(long, value_name = "SIGNAL,TCP,UDP", default_value = "7880,7881,7882",
           value_parser = ocw_server::voice::launcher::VoicePorts::parse)]
     pub voice_ports: ocw_server::voice::launcher::VoicePorts,
+    /// A text for the status page and `stats.json` (`build`): what this
+    /// server was built or deployed from, e.g. a hosting's bundle id.
+    /// Example: `--build-info bundle-2026-12-21-1` (default: the
+    /// `OCW_BUILD_INFO` environment variable, else none; the option wins).
+    #[arg(long, value_name = "TEXT")]
+    pub build_info: Option<String>,
     /// The host riders from the internet reach this server on (the join
     /// link's host, a name or an address): the bundled voice server
     /// announces its address for media, and their grants name it. Without
@@ -2012,6 +2034,11 @@ fn page_info(args: &Args, net: &NetServer, world: &JoinWorld) -> Page {
         desktop_link,
         world: world.clone(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        commit: env!("OCW_COMMIT").to_owned(),
+        build: resolve_build_info(
+            args.build_info.as_deref(),
+            std::env::var("OCW_BUILD_INFO").ok().as_deref(),
+        ),
     }
 }
 
@@ -2150,6 +2177,23 @@ fn utc(unix_s: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn build_info_option_wins_over_the_environment() {
+        use super::{Args, Page, resolve_build_info};
+        use clap::Parser;
+        assert_eq!(resolve_build_info(Some("a"), Some("b")), "a");
+        assert_eq!(resolve_build_info(None, Some(" b ")), "b");
+        assert_eq!(resolve_build_info(Some(" "), Some("b")), "b");
+        assert_eq!(resolve_build_info(None, None), "");
+        let a = Args::try_parse_from(["ocw-server", "--build-info", "bundle-7"]).unwrap();
+        assert_eq!(a.build_info.as_deref(), Some("bundle-7"));
+        assert!(Args::try_parse_from(["ocw-server"]).unwrap().build_info.is_none());
+        // The commit comes from the same build source as the apps.
+        let c = env!("OCW_COMMIT");
+        assert!(c.is_empty() || c.chars().next().unwrap().is_ascii_alphanumeric(), "{c}");
+        assert_eq!(Page::default().commit, "");
+    }
+
     /// The server finds the rider's routes in the same OCW folder as the
     /// game and OCW Studio (spec 3.2.4a): one resolver.
     #[test]

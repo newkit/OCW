@@ -767,3 +767,21 @@ fn the_stand_spot_casts_no_shadow_on_an_iphones_webgl2_page() {
         assert_eq!(s.shadow_maps_enabled, casts, "{api:?}: stays");
     }
 }
+
+/// The corner shows the build id (the user's request, 2026-12-21): the
+/// browser app's text for the same build (version, commit, "web", GPU API).
+#[test]
+fn the_version_line_is_the_ride_apps_text() {
+    let mut app = app_on(&PageStorage::memory(), Open::Workshop);
+    frames(&mut app, 2);
+    let id = build_id();
+    assert!(id.starts_with(env!("CARGO_PKG_VERSION")), "{id}");
+    assert!(id.contains(" web "), "{id}");
+    let shown: Vec<String> = app
+        .world_mut()
+        .query_filtered::<&Text, With<VersionText>>()
+        .iter(app.world())
+        .map(|t| t.0.clone())
+        .collect();
+    assert_eq!(shown, vec![id]);
+}
