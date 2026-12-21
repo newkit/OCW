@@ -719,9 +719,16 @@ mod tests {
             let got = ready(src.lines(&fetch, &ask, &params(), None::<&MemoryStore>));
             g.feed(&ask.key, got).unwrap();
         }
-        let RoadHere::At(p) = near(&g, 100.0, 500.0) else {
+        let RoadHere::At {
+            lat,
+            lon,
+            distance_m,
+        } = near(&g, 100.0, 500.0)
+        else {
             panic!("{:?}", near(&g, 100.0, 500.0))
         };
+        assert!((distance_m - 100.0).abs() < 5.0, "{distance_m}");
+        let p = made_up::frame().project(lat, lon);
         assert!((p[0] - 20_000.0).abs() < 20.0 && (p[1] - made_up::ROAD_Z).abs() < 4.0);
         assert_eq!(near(&g, 300.0, 100.0), RoadHere::None);
     }

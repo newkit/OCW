@@ -2567,14 +2567,14 @@ pub(crate) mod tests {
         let p = [2600.0, 540.0];
         for ride in [
             picked(Some(p), None),
-            picked(None, Some(pkg.projection().unproject(p).into())),
+            picked(None, Some(pkg.projection().unproject(p))),
         ] {
             let s = ride.unwrap().start;
             assert!((s[0] - p[0]).hypot(s[1] - p[1]) < 60.0, "{s:?}");
         }
         // No road there: said, not a random start.
         let far = pkg.projection().unproject([2600.0, 9000.0]);
-        let e = picked(None, Some(far.into())).err().unwrap();
+        let e = picked(None, Some(far)).err().unwrap();
         assert!(e.contains("No road within 3 km"), "{e}");
     }
 
