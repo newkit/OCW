@@ -42,7 +42,7 @@ pub const CHUNKS: u32 = 5;
 /// or `OCW_TREE_DENSITY` at the start).
 static TREE_DENSITY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The most copies a grid tree gets.
-pub const MAX_TREE_DENSITY: u32 = 16;
+pub const MAX_TREE_DENSITY: u32 = 32;
 
 /// The tree grid's stress factor (1: as built; `OCW_TREE_DENSITY` read
 /// once).
@@ -73,6 +73,22 @@ pub fn set_tree_density(n: u32) -> u32 {
     let n = clamp_density(n);
     TREE_DENSITY.store(n, std::sync::atomic::Ordering::Relaxed);
     n
+}
+
+/// The forest test's draw call stress (spec 11.4.2 *Render counters*): the
+/// plant chunks per tile side × this factor (1 – 8, `OCW_PLANT_SPLIT`, read
+/// once), so the same trees come in factor² as many meshes and draws. 1
+/// (the default) draws the world as built.
+pub fn plant_split() -> u32 {
+    static SPLIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SPLIT.get_or_init(|| split_of(std::env::var("OCW_PLANT_SPLIT").ok().as_deref()))
+}
+
+/// [`plant_split`]'s factor of the variable's text.
+pub fn split_of(text: Option<&str>) -> u32 {
+    text.and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(1)
+        .clamp(1, 8)
 }
 
 /// The stress copies of a grid tree at `base` (x, z): `density − 1` feet
@@ -796,9 +812,10 @@ pub fn tile_plants_with(
         let r = (((z - o[1] as f32) / cs).floor().max(0.0) as usize).min(n - 1);
         r * n + c
     };
-    let mut chunks = grid(CHUNKS);
+    let per_side = CHUNKS * plant_split();
+    let mut chunks = grid(per_side);
     let mut details = grid(DETAIL_CHUNKS);
-    let chunk_of = |x: f32, z: f32| cell_of(CHUNKS, x, z);
+    let chunk_of = |x: f32, z: f32| cell_of(per_side, x, z);
     let detail_of = |x: f32, z: f32| cell_of(DETAIL_CHUNKS, x, z);
     let kept = |x: f32, z: f32| keep.is_none_or(|f| f([f64::from(x), f64::from(z)]));
     let mut crowns = Vec::new();
@@ -1206,6 +1223,10 @@ mod tests {
         assert_ne!(c[0], c[1]);
         assert_eq!(clamp_density(0), 1);
         assert_eq!(clamp_density(40), MAX_TREE_DENSITY);
+        assert_eq!(split_of(None), 1);
+        assert_eq!(split_of(Some("4")), 4);
+        assert_eq!(split_of(Some("99")), 8);
+        assert_eq!(split_of(Some("x")), 1);
     }
 
     /// Off the road every drawn tree is an obstacle (spec 14 Phase 13

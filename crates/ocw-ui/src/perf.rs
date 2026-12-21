@@ -889,7 +889,7 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("plants.density")
-            .about("The forest test's stress factor (spec 11.4.2 *Render counters*): every grid tree stands N times (1 – 16, jittered within its 8 m cell) in the tiles built from now on – a test switch, not a setting (OCW_TREE_DENSITY=N at the start); without N prints it")
+            .about("The forest test's stress factor (spec 11.4.2 *Render counters*): every grid tree stands N times (1 – 32, jittered within its 8 m cell) in the tiles built from now on – a test switch, not a setting (OCW_TREE_DENSITY=N at the start); without N prints it")
             .arg(Arg::new("n").value_parser(clap::value_parser!(u32))),
         |_, m| {
             let n = match m.get_one::<u32>("n") {

@@ -30,7 +30,9 @@ the triangles, draw calls (main view / shadow maps), plants in view and the
 GPU memory per frame (`--perf-log` takes them); `SCENE.txt` lists their
 medians. `--uncapped` drops the frame cap (and vsync) to show the
 headroom; `--tree-density N` multiplies the tree grid (OCW_TREE_DENSITY,
-the forest test's stress step) and names the results `SCENE-xN`.
+the forest test's stress step) and names the results `SCENE-xN`;
+`--plant-split N` cuts the same trees into N^2 as many meshes
+(OCW_PLANT_SPLIT, the draw call stress), named `SCENE-sN`.
 
 The soak (`--soak`, scene `soak`): one long run (`--seconds`, 1800 nightly
 and 3600 before a release, 11.4.2 Q4 (a)) with the scene's timed weather
@@ -182,9 +184,14 @@ def grid_dir(scene):
     return os.path.expanduser(path)
 
 
-def result_name(name, density):
-    """A scene's result name: `NAME`, or `NAME-xN` with the trees × N."""
-    return name if density <= 1 else f"{name}-x{density}"
+def result_name(name, density, split=1):
+    """A scene's result name: `NAME`, `NAME-xN` with the trees × N,
+    `NAME-sN` with the plant chunks split N × N."""
+    if density > 1:
+        name += f"-x{density}"
+    if split > 1:
+        name += f"-s{split}"
+    return name
 
 
 def weston_args(a, w, h, socket):
@@ -203,6 +210,8 @@ def run_app(a, args, log_path, timeout, riders=None):
     env = dict(os.environ)
     if getattr(a, "tree_density", 1) > 1:
         env["OCW_TREE_DENSITY"] = str(a.tree_density)
+    if getattr(a, "plant_split", 1) > 1:
+        env["OCW_PLANT_SPLIT"] = str(a.plant_split)
     work = tempfile.mkdtemp(prefix="ocw-perf-")
     env.update({"OCW_CONFIG_DIR": os.path.join(work, "cfg"), "OCW_DATA_DIR": os.path.join(work, "data"),
                 "RUST_LOG": env.get("RUST_LOG", "info,wgpu=warn,naga=warn"), "WGPU_BACKEND": "vulkan"})
@@ -265,7 +274,9 @@ def main(argv=None):
     p.add_argument("--refresh-mhz", type=int, default=0,
                    help="uncapped: weston's headless repaint rate (mHz, e.g. 1000000 = 1000 Hz) where weston has --refresh-rate")
     p.add_argument("--tree-density", type=int, default=1,
-                   help="every grid tree N times (1 - 16; OCW_TREE_DENSITY): the forest test's stress step")
+                   help="every grid tree N times (1 - 32; OCW_TREE_DENSITY): the forest test's stress step")
+    p.add_argument("--plant-split", type=int, default=1,
+                   help="the plant chunks split N x N (1 - 8; OCW_PLANT_SPLIT): N^2 as many draws for the same trees")
     p.add_argument("--app", default=os.path.join(ROOT, "target/release/ocw-desktop"))
     p.add_argument("--data", default=os.environ.get("OCW_WORLD_DATA", os.path.expanduser("~/src/OCW/data")))
     p.add_argument("--scenes", default=os.path.join(HERE, "perf-scenes.toml"))
@@ -293,7 +304,7 @@ def main(argv=None):
     for scene in scenes(a.scenes):
         if not any(fnmatch.fnmatch(scene["name"], g) for g in wanted):
             continue
-        name = result_name(scene["name"], a.tree_density)
+        name = result_name(scene["name"], a.tree_density, a.plant_split)
         if (scene["name"] == "soak") != a.soak:
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):

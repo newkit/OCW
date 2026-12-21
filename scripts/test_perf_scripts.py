@@ -184,6 +184,7 @@ class Scenes(unittest.TestCase):
     def test_density_and_uncapped_runs(self):
         self.assertEqual(self.tp.result_name("forest-dense", 1), "forest-dense")
         self.assertEqual(self.tp.result_name("forest-dense", 4), "forest-dense-x4")
+        self.assertEqual(self.tp.result_name("forest-dense", 1, 2), "forest-dense-s2")
         import types
         a = types.SimpleNamespace(uncapped=False, refresh_mhz=1000000, size="1280x720", gpu_kind="real",
                                   target_fps=60, preset="high")
