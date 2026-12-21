@@ -1457,7 +1457,13 @@ mod tests {
 
     /// Andorra's blocks as on the live server (8 km blocks of zone 31N
     /// around 42.5 N, 1.5 E).
-    const ANDORRA: [&str; 4] = ["368/4696/8", "376/4696/8", "368/4704/8", "376/4704/8"];
+    #[rustfmt::skip]
+    const ANDORRA: [&str; 16] = [
+        "368/4696/8", "376/4696/8", "384/4696/8", "392/4696/8",
+        "368/4704/8", "376/4704/8", "384/4704/8", "392/4704/8",
+        "368/4712/8", "376/4712/8", "384/4712/8", "392/4712/8",
+        "368/4720/8", "376/4720/8", "384/4720/8", "392/4720/8",
+    ];
 
     /// The live layout of 2026-12-21: a catalogue of old packages without
     /// a grid, `grid/latest` naming the Black Forest, `versions.json`

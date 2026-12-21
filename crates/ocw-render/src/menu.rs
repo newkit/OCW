@@ -2461,7 +2461,8 @@ mod tests {
     fn a_label_that_changes_while_a_row_is_pressed_keeps_the_click() {
         use bevy::camera::NormalizedRenderTarget;
         use bevy::picking::backend::HitData;
-        use bevy::picking::pointer::{Location, Pointer, PointerId};
+        use bevy::picking::events::Pointer;
+        use bevy::picking::pointer::{Location, PointerId};
 
         let mut app = App::new();
         app.add_plugins((
