@@ -19,6 +19,17 @@
 //!     pier count: u32, per pier: along (m), foot y: f32 f32
 //!     arch count: u32, per arch: from, to (m), spring y, crown y: f32 × 4
 //! ```
+//!
+//! Section `BRRL` (optional, decision 2026-12-20; only the bridges whose
+//! railings the builder cut back at a junction, [`crate::bridge_clip`];
+//! readers that do not know it draw both railings full length):
+//!
+//! ```text
+//! layout version: u32 (1)
+//! record count: u32, then per record:
+//!   tile x, z: i32 i32   bridge index in the tile's BRDG list: u32
+//!   per side (left, right): run count u32, runs (from, to m): [f32; 2]
+//! ```
 
 use std::collections::BTreeMap;
 
@@ -27,6 +38,8 @@ use crate::package::{Bytes, TileKey};
 
 pub const BRIDGES_TAG: &[u8; 4] = b"BRDG";
 const BRIDGES_VERSION: u32 = 1;
+pub const BRIDGE_RAILS_TAG: &[u8; 4] = b"BRRL";
+const BRIDGE_RAILS_VERSION: u32 = 1;
 
 /// How a bridge carries its deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -131,9 +144,88 @@ pub struct Bridge {
     pub abutment_foot_y: [f32; 2],
     pub piers: Vec<Pier>,
     pub arches: Vec<Arch>,
+    /// Where the railings stand, per side (left, right of the deck's
+    /// direction): runs `[from, to]` in metres along the deck (section
+    /// `BRRL`; `None`: both full length). The builder cuts them back where
+    /// they would enter another road's carriageway or a junction surface
+    /// (decision 2026-12-20: no wall, railing or pillar on a road surface;
+    /// [`crate::bridge_clip`]).
+    pub rails: Option<RailRuns>,
 }
 
 impl Bridge {
+    /// The railing runs of `side` (0: left, 1: right of the deck's
+    /// direction) in metres along the deck.
+    pub fn rail_runs(&self, side: usize) -> Vec<[f32; 2]> {
+        match &self.rails {
+            Some(r) => r[side.min(1)].clone(),
+            None => vec![[0.0, self.length_m()]],
+        }
+    }
+
+    /// The point `off` metres right (negative: left) of the deck's centre
+    /// line at `along` metres, at the deck top's height: between the
+    /// points' cross-section frames ([`frame`]), as the railings are drawn.
+    pub fn side_point(&self, along: f32, off: f32) -> [f32; 3] {
+        let n = self.points.len();
+        let at = |i: usize| {
+            let (c, r) = frame(&self.points, i);
+            add(c, scale(r, off))
+        };
+        if n < 2 {
+            return self.points.first().copied().unwrap_or_default();
+        }
+        let mut walked = 0.0;
+        for i in 0..n - 1 {
+            let (a, b) = (self.points[i], self.points[i + 1]);
+            let len = (b[0] - a[0]).hypot(b[2] - a[2]);
+            if walked + len >= along || i == n - 2 {
+                let t = if len > 1e-6 {
+                    ((along - walked) / len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (p, q) = (at(i), at(i + 1));
+                return add(p, scale(sub(q, p), t));
+            }
+            walked += len;
+        }
+        at(n - 1)
+    }
+
+    /// The railing's centre line of `side` (0: left, 1: right) `inset`
+    /// metres inside the deck's edge, one polyline per run (the deck's
+    /// points within it and its ends), at the deck top's height.
+    pub fn rail_lines(&self, side: usize, inset: f32) -> Vec<Vec<[f32; 3]>> {
+        let n = self.points.len();
+        if n < 2 {
+            return Vec::new();
+        }
+        let sign = if side == 0 { -1.0 } else { 1.0 };
+        let off = sign * (self.width_m / 2.0 + KERB_M - inset);
+        let mut along = vec![0.0f32; n];
+        for i in 1..n {
+            let (p, q) = (self.points[i - 1], self.points[i]);
+            along[i] = along[i - 1] + (q[0] - p[0]).hypot(q[2] - p[2]);
+        }
+        let mut out = Vec::new();
+        for [from, to] in self.rail_runs(side) {
+            if to - from < 1e-3 {
+                continue;
+            }
+            let mut line = vec![self.side_point(from, off)];
+            for (i, &a) in along.iter().enumerate() {
+                if a > from + 1e-3 && a < to - 1e-3 {
+                    let (c, r) = frame(&self.points, i);
+                    line.push(add(c, scale(r, off)));
+                }
+            }
+            line.push(self.side_point(to, off));
+            out.push(line);
+        }
+        out
+    }
+
     /// Length along the deck (horizontal).
     pub fn length_m(&self) -> f32 {
         self.points
@@ -302,12 +394,88 @@ pub fn read_bridges(bytes: &[u8]) -> Result<Bridges, String> {
                 abutment_foot_y,
                 piers,
                 arches,
+                rails: None,
             });
         }
         out.insert(key, list);
     }
     r.finish("bridges section")?;
     Ok(out)
+}
+
+/// The cut railings of section `BRRL`: tile, index in the tile's list and
+/// the runs per side.
+pub type BridgeRailRecords = Vec<(TileKey, u32, RailRuns)>;
+
+/// A bridge's railing runs per side (left, right), metres along the deck.
+pub type RailRuns = [Vec<[f32; 2]>; 2];
+
+/// Writes section `BRRL` for the bridges with cut railings; `false` (and
+/// nothing written) when every railing runs full length.
+pub fn write_bridge_rails(t: &Bridges, b: &mut Vec<u8>) -> bool {
+    let records: Vec<(TileKey, u32, &RailRuns)> = t
+        .iter()
+        .flat_map(|(key, list)| {
+            list.iter()
+                .enumerate()
+                .filter_map(move |(i, br)| br.rails.as_ref().map(|r| (*key, i as u32, r)))
+        })
+        .collect();
+    if records.is_empty() {
+        return false;
+    }
+    b.extend(BRIDGE_RAILS_VERSION.to_le_bytes());
+    b.extend((records.len() as u32).to_le_bytes());
+    for (key, i, rails) in records {
+        b.extend(key.x.to_le_bytes());
+        b.extend(key.z.to_le_bytes());
+        b.extend(i.to_le_bytes());
+        for runs in rails {
+            b.extend((runs.len() as u32).to_le_bytes());
+            for r in runs {
+                b.extend(r[0].to_le_bytes());
+                b.extend(r[1].to_le_bytes());
+            }
+        }
+    }
+    true
+}
+
+pub fn read_bridge_rails(bytes: &[u8]) -> Result<BridgeRailRecords, String> {
+    let mut r = Bytes::new(bytes);
+    let version = r.u32()?;
+    if version != BRIDGE_RAILS_VERSION {
+        return Err(format!("bridge railings layout {version} is not supported"));
+    }
+    let n = r.u32()?;
+    let mut out = Vec::with_capacity(n.min(1 << 16) as usize);
+    for _ in 0..n {
+        let key = TileKey {
+            x: r.i32()?,
+            z: r.i32()?,
+        };
+        let i = r.u32()?;
+        let mut side = || -> Result<Vec<[f32; 2]>, String> {
+            (0..r.u32()?)
+                .map(|_| Ok([r.f32()?, r.f32()?]))
+                .collect::<Result<Vec<_>, String>>()
+        };
+        let left = side()?;
+        let right = side()?;
+        out.push((key, i, [left, right]));
+    }
+    r.finish("bridge railings section")?;
+    Ok(out)
+}
+
+/// Puts the runs of section `BRRL` on their bridges (records of tiles or
+/// bridges that are not there are left out).
+pub fn apply_bridge_rails(t: &mut Bridges, records: BridgeRailRecords) {
+    for (key, i, rails) in records {
+        if let Some(b) = t.get_mut(&key).and_then(|l| l.get_mut(i as usize)) {
+            b.rails = Some(rails);
+        }
+    }
 }
 
 // --- Geometry ---------------------------------------------------------------
@@ -567,54 +735,56 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
             BridgePart::Deck,
         );
     }
-    // Parapets or railings on both edges.
-    for side in [-1.0f32, 1.0] {
-        let at = |i: usize, inset: f32, dy: f32| {
-            let (c, r) = frame(&b.points, i);
-            add(
-                add(c, scale(r, side * (half - inset))),
-                [0.0, dy - DECK_TOP_BELOW_M, 0.0],
-            )
-        };
+    // Parapets or railings on both edges, along their runs (cut back at
+    // junctions by the builder, [`Bridge::rails`]).
+    for side in 0..2usize {
+        let lift = |p: V3, dy: f32| add(p, [0.0, dy - DECK_TOP_BELOW_M, 0.0]);
         match b.railing {
             Railing::Parapet => {
-                for i in 0..n - 1 {
-                    let (a, c) = (
-                        at(i, PARAPET_T_M / 2.0, PARAPET_H_M / 2.0),
-                        at(i + 1, PARAPET_T_M / 2.0, PARAPET_H_M / 2.0),
-                    );
-                    m.beam(a, c, PARAPET_T_M, PARAPET_H_M, BridgePart::Railing);
-                }
-            }
-            Railing::Rail => {
-                for i in 0..n - 1 {
-                    for h in [RAIL_H_M, RAIL_H_M * 0.5] {
+                for line in b.rail_lines(side, PARAPET_T_M / 2.0) {
+                    for w in line.windows(2) {
                         m.beam(
-                            at(i, 0.1, h),
-                            at(i + 1, 0.1, h),
-                            0.07,
-                            0.07,
+                            lift(w[0], PARAPET_H_M / 2.0),
+                            lift(w[1], PARAPET_H_M / 2.0),
+                            PARAPET_T_M,
+                            PARAPET_H_M,
                             BridgePart::Railing,
                         );
                     }
                 }
-                let len = along[n - 1];
-                let posts = (len / 2.0).ceil().max(1.0) as usize;
-                for k in 0..=posts {
-                    let s = len * k as f32 / posts as f32;
-                    let (c, d) = b.at(s);
-                    let r = [-d[1], 0.0, d[0]];
-                    let foot = add(
-                        add(c, scale(r, side * (half - 0.1))),
-                        [0.0, -DECK_TOP_BELOW_M, 0.0],
-                    );
-                    m.beam(
-                        foot,
-                        add(foot, [0.0, RAIL_H_M, 0.0]),
-                        0.08,
-                        0.08,
-                        BridgePart::Railing,
-                    );
+            }
+            Railing::Rail => {
+                for line in b.rail_lines(side, 0.1) {
+                    for w in line.windows(2) {
+                        for h in [RAIL_H_M, RAIL_H_M * 0.5] {
+                            m.beam(
+                                lift(w[0], h),
+                                lift(w[1], h),
+                                0.07,
+                                0.07,
+                                BridgePart::Railing,
+                            );
+                        }
+                    }
+                }
+                let off = if side == 0 { -1.0 } else { 1.0 } * (half - 0.1);
+                for [from, to] in b.rail_runs(side) {
+                    let len = to - from;
+                    if len < 1e-3 {
+                        continue;
+                    }
+                    let posts = (len / 2.0).ceil().max(1.0) as usize;
+                    for k in 0..=posts {
+                        let s = from + len * k as f32 / posts as f32;
+                        let foot = lift(b.side_point(s, off), 0.0);
+                        m.beam(
+                            foot,
+                            add(foot, [0.0, RAIL_H_M, 0.0]),
+                            0.08,
+                            0.08,
+                            BridgePart::Railing,
+                        );
+                    }
                 }
             }
         }
@@ -884,6 +1054,7 @@ pub(crate) mod tests {
                 foot_y: 100.0,
             }],
             arches: vec![],
+            rails: None,
         }
     }
 

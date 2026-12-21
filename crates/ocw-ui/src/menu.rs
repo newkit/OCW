@@ -818,6 +818,8 @@ fn menu_input(world: &mut World) {
         // pointer (a new page) must not take the focus.
         actions.extend(pointer_events.into_iter().filter_map(|e| match e {
             MenuPointerEvent::Hover(i) => moved.then_some(Action::Hover(i)),
+            // The VR laser pointer's dot moved onto it (spec 14I, stage 2).
+            MenuPointerEvent::Aim(i) => Some(Action::Hover(i)),
             MenuPointerEvent::Click(i) => Some(Action::Click(i)),
             MenuPointerEvent::Step(i, dir) => Some(Action::Step(i, dir)),
             MenuPointerEvent::Back => Some(Action::Back),

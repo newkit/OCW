@@ -10,6 +10,7 @@ pub mod aero;
 pub mod area_index;
 pub mod bike_signs;
 pub mod border;
+pub mod bridge_clip;
 pub mod bridges;
 pub mod buildings;
 pub mod cached_area;

@@ -66,7 +66,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::aero::{AERO_TAG, Aero, read_aero, write_aero};
-use crate::bridges::{BRIDGES_TAG, Bridges, read_bridges, write_bridges};
+use crate::bridges::{
+    BRIDGE_RAILS_TAG, BRIDGES_TAG, BridgeRailRecords, Bridges, apply_bridge_rails,
+    read_bridge_rails, read_bridges, write_bridge_rails, write_bridges,
+};
 use crate::buildings::{
     BUILDING_PARTS_TAG, BUILDING_TAGS_TAG, BUILDINGS_TAG, Buildings, apply_building_parts,
     apply_building_tags, read_building_parts, read_building_tags, read_buildings,
@@ -446,6 +449,10 @@ impl WorldPackage {
             let mut payload = Vec::new();
             write_bridges(t, &mut payload);
             sections.push((BRIDGES_TAG, payload));
+            let mut payload = Vec::new();
+            if write_bridge_rails(t, &mut payload) {
+                sections.push((BRIDGE_RAILS_TAG, payload));
+            }
         }
         if let Some(z) = &self.time_zone {
             sections.push((TIME_ZONE_TAG, z.as_bytes().to_vec()));
@@ -1010,6 +1017,7 @@ struct SectionReader {
     s: Sections,
     building_tags: Option<crate::buildings::BuildingTagRecords>,
     building_parts: Option<crate::buildings::BuildingPartRecords>,
+    bridge_rails: Option<BridgeRailRecords>,
     samples: u32,
     full: bool,
     streamed: bool,
@@ -1024,6 +1032,7 @@ impl SectionReader {
             s: Sections::default(),
             building_tags: None,
             building_parts: None,
+            bridge_rails: None,
             samples,
             full,
             streamed,
@@ -1081,6 +1090,14 @@ impl SectionReader {
             s.region = Some(read_region(payload)?);
         } else if &tag == BRIDGES_TAG && full {
             s.bridges = Some(read_bridges(payload)?);
+        } else if &tag == BRIDGE_RAILS_TAG && full {
+            // Optional (decision 2026-12-20): a newer layout is skipped
+            // (the railings are drawn full length).
+            match read_bridge_rails(payload) {
+                Ok(r) => self.bridge_rails = Some(r),
+                Err(e) if e.contains("not supported") => {}
+                Err(e) => return Err(e),
+            }
         } else if &tag == PROJECTION_TAG {
             s.projection = Some(read_projection(payload)?);
         } else if &tag == TIME_ZONE_TAG {
@@ -1244,6 +1261,9 @@ impl SectionReader {
         }
         if let (Some(b), Some(p)) = (s.buildings.as_mut(), self.building_parts) {
             apply_building_parts(b, p);
+        }
+        if let (Some(b), Some(r)) = (s.bridges.as_mut(), self.bridge_rails) {
+            apply_bridge_rails(b, r);
         }
         s
     }

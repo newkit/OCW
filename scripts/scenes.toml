@@ -11562,3 +11562,47 @@ description = "Socks closed all round (bug 2026-12-19): body B standing in the d
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
 at = ["0.5=hud off", "0.5=hud.profile off", "0.5=time pause", "0.5=time 2026-07-02 13:00", "1=hearts.grant 2000", "1.1=workshop.buy socks.aero.upper", "1.2=character --body b --hair long --hair-colour #212121 --skin 4", "1.3=kit.design --pattern plain --jersey #00897B --shorts #004D40 --socks standard", "2=workshop open", "2.6=workshop.dress feet socks"]
 shot = 26
+
+# The junction way picker (spec 2.2.1, v-next): symbolic, spread, larger;
+# before / after pairs on the same place, camera and rider.
+[[scene]]
+name = "freeride-junction-picker"
+description = "Free ride junction in Vaduz before the lock point: the junction way picker (spec 2.2.1) – its arms on the symbolic 45° directions, the choice turned one step clockwise (Page Down), the street line"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "60"]
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#E53935"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "3=ride.turn +", "3=sim.power 0", "4=ride.junction"]
+shot = 14
+
+[[scene]]
+name = "freeride-junction-picker-phone"
+description = "The junction way picker on a phone-sized window (430 × 932, portrait, the compact HUD): the fan beside the elevation profile, not over it (spec 2.2.1)"
+world = true
+args = ["--world", "{world}", "--no-neighbours", "--free-ride", "--start", "-2430,2220", "--bots", "0", "--power", "60", "--window", "430x932"]
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 58.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#E53935"
+kit = "stripes"
+"""
+at = ["0.5=time pause", "0.5=time 2026-07-02 12:30", "3=ride.turn +", "3=sim.power 0", "4=ride.junction"]
+shot = 14

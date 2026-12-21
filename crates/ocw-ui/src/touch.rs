@@ -399,8 +399,17 @@ fn touch_steer(world: &mut World) {
     let junction = world
         .get_resource::<RideView>()
         .and_then(|v| v.junction.clone());
+    // Right of the elevation profile where it would cover it, as drawn
+    // (`ocw_render::junction::fan_box`).
+    let profile = world
+        .get_resource::<ocw_render::hud::HudBoxes>()
+        .and_then(|b| b.profile)
+        .map(|[x, y, w, h]| {
+            let min = Vec2::new(x, y) - ui_off;
+            bevy::math::Rect::from_corners(min, min + Vec2::new(w, h))
+        });
     let fan = junction.as_ref().map(|_| {
-        let g = ocw_render::junction::fan_geometry(ui_size, ui_scale);
+        let g = ocw_render::junction::fan_geometry_beside(ui_size, ui_scale, profile);
         let (min, max) = (g.min + ui_off, g.max + ui_off);
         Fan {
             rect: Rect::new(min.x, min.y, max.x, max.y),
@@ -448,9 +457,14 @@ fn touch_steer(world: &mut World) {
     if let Some(z) = &power_zones {
         zones.band = Some(z.band());
     }
+    // The arms' drawn directions: the symbolic fan (spec 2.2.1).
     let angles: Vec<f64> = junction
         .as_ref()
-        .map(|j| j.exits.iter().map(|e| e.angle_deg).collect())
+        .map(|j| {
+            ocw_render::junction::fan_slots(
+                &j.exits.iter().map(|e| e.angle_deg).collect::<Vec<_>>(),
+            )
+        })
         .unwrap_or_default();
     // The state machine.
     let mut touch = std::mem::take(&mut *world.resource_mut::<RideTouch>());
@@ -2128,6 +2142,59 @@ mod tests {
                     "{name}: {side} heads {dir:?}, wanted {want:?}"
                 );
             }
+        }
+    }
+
+    /// Spec 2.2.1 (2026-12-20): through the shared key glue, the right
+    /// key / D-pad right turns the choice clockwise and the left one
+    /// counterclockwise, wrapping around the three ways of the crossing:
+    /// right twice from straight on comes round to the left exit, and the
+    /// rider takes it, on the client and on the server.
+    #[test]
+    fn exit_keys_turn_the_choice_around_the_junction_and_wrap() {
+        let b = crate::bindings::ActiveBindings::default();
+        let press = |c: &mut Crossing, key: Option<KeyCode>, button: Option<GamepadButton>| {
+            let mut keys = ButtonInput::<KeyCode>::default();
+            let mut pad = Gamepad::default();
+            if let Some(k) = key {
+                keys.press(k);
+            }
+            if let Some(p) = button {
+                pad.digital_mut().press(p);
+            }
+            let t = c.t;
+            crate::controls::free_ride_keys(&b, &keys, [&pad], &mut c.client, t);
+            // -1 left, 0 straight, 1 right (`signum` of 0.0 is 1).
+            let j = c.client.junction_view().unwrap();
+            let a = j.exits[j.selected].angle_deg;
+            if a.abs() < 30.0 { 0 } else { a.signum() as i32 }
+        };
+        let right = (Some(KeyCode::PageDown), None);
+        let left = (None, Some(GamepadButton::DPadLeft));
+        // Clockwise: straight → right → (wrap) left → straight.
+        let mut c = Crossing::new();
+        c.ride_to_the_fan();
+        assert_eq!(press(&mut c, right.0, right.1), 1);
+        assert_eq!(
+            press(&mut c, right.0, right.1),
+            -1,
+            "wraps to the left exit"
+        );
+        assert_eq!(press(&mut c, right.0, right.1), 0, "and on to straight");
+        // Counterclockwise: straight → left → (wrap) right.
+        assert_eq!(press(&mut c, left.0, left.1), -1);
+        assert_eq!(press(&mut c, left.0, left.1), 1, "wraps to the right exit");
+        // Right twice from straight: the left exit, taken on both sides.
+        let mut c = Crossing::new();
+        c.ride_to_the_fan();
+        press(&mut c, right.0, right.1);
+        assert_eq!(press(&mut c, right.0, right.1), -1);
+        let (client, server) = c.through();
+        for (side, dir) in [("client", client), ("server", server)] {
+            assert!(
+                dir[0].abs() < 0.05 && dir[1] < -0.99,
+                "{side} heads {dir:?}, wanted the left exit"
+            );
         }
     }
 

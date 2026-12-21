@@ -166,7 +166,10 @@ pub const LENIENT_INDEXES: Revision = Revision {
 };
 
 /// Every revision, oldest first: the one table the builder and the
-/// readers share. A new revision gets the release it ships in (the next
+/// readers share. Only changes an older app cannot read belong here: an
+/// optional section older readers skip (e.g. the bridges' cut railings
+/// `BRRL`, drawn full length by an app that does not know it) needs no
+/// revision and no `min_app`. A new revision gets the release it ships in (the next
 /// one while it is being built: [`AppVersion::reads_up_to`]).
 pub const REVISIONS: &[Revision] = &[ROOT_ROUTES, KEYED_BLOCKS, ROOT_NAMES, LENIENT_INDEXES];
 

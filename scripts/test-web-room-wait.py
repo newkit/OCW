@@ -195,7 +195,7 @@ class Browser:
     def card(self):
         return self.cdp.eval("""(() => { const s = document.getElementById('ocw-status');
           const t = (c) => { const e = s.querySelector('.ocw-wait-' + c); return e && !e.hidden ? e.textContent : ''; };
-          return {cls: s.className, text: s.innerText, head: t('head'), big: t('big'), small: t('small'),
+          return {cls: s.className, owner: s.dataset.owner || '', text: s.innerText, head: t('head'), big: t('big'), small: t('small'),
             count: t('count'), note: t('note'), about: t('about'),
             links: [...s.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href')]),
             state: window.ocwRoomWaitState || null, search: location.search}; })()""") or {}
@@ -283,10 +283,20 @@ def main():
                         fbig = first.get("big", "")
                         gaps = [round((polls[i + 1][0] - polls[i][0]) / 1000, 2) for i in range(len(polls) - 1)]
                         fast = gaps[:-1] if len(gaps) > 1 else gaps
+                        # Joined, the screen is the loading screen again – not a
+                        # card the page keeps: the app hides it when the ride
+                        # shows (the card stayed over every room's ride,
+                        # 2026-12-20: sound, no picture).
+                        # (No app module here: the page's own "Start failed"
+                        # for the missing module may follow – not a card.)
+                        handed = c.get("cls") != "room-wait" \
+                            and (c.get("owner") != "page" or c.get("text", "").startswith("Start failed"))
                         check(name, joined and fbig.startswith("Room opens in 0:0") and "joining" in " ".join(said)
-                              and all(1.3 <= g <= 2.9 for g in fast) and "cert-hash=" in c.get("search", ""),
+                              and all(1.3 <= g <= 2.9 for g in fast) and "cert-hash=" in c.get("search", "")
+                              and handed,
                               f"countdown {fbig!r} on a server clock 3 h ahead, poll gaps {gaps} s, "
-                              f"joined: {joined}, address {c.get('search')}")
+                              f"joined: {joined}, address {c.get('search')}, the screen after the join: "
+                              f"class {c.get('cls')!r}, owner {c.get('owner')!r}")
                     elif case == "unreachable":
                         check(name, unreach and c.get("head", "").startswith("The public server cannot be reached"),
                               f"{c.get('head')!r} / {c.get('note')!r}")

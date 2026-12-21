@@ -1012,13 +1012,26 @@
       status.innerHTML = loadingHtml(pageLoading.heading, pageLoading.lines, performance.now() / 1000);
     };
     const pageOwns = () => { status.dataset.owner = "page"; };
-    showLoading([]);
-    {
+    // The page's stages tick (the time since the page started) until the
+    // app or a message of the page takes the screen.
+    const loadingTick = () => {
       const tick = setInterval(() => {
         if (status.dataset.owner) { clearInterval(tick); return; }
         if (!status.hidden && status.className === "loading") showLoading(pageLoading.lines);
       }, 500);
-    }
+    };
+    // Gives the screen back to the loading stages after a card of the page
+    // (the room's waiting card once the room is open): the app's loading
+    // screen follows and hides it when the ride shows. A card left owned
+    // by the page stayed over the ride for good – the sound played, the
+    // picture never showed (2026-12-20, every ?room= link).
+    const pageReleases = (lines) => {
+      delete status.dataset.owner;
+      showLoading(lines);
+      loadingTick();
+    };
+    showLoading([]);
+    loadingTick();
     const fail = (msg) => { pageOwns(); status.textContent = msg; status.className = "error"; console.error(msg); };
     // Frames drawn (spec §14 Phase 10 B7: the browser test's fps). Bevy
     // draws in requestAnimationFrame on the page's thread, so a long frame
@@ -1384,7 +1397,9 @@
           window.ocwRoomWaitState = {phase: W.phase(r, serverNow()), polls, offset};
           if (r.kind === "open") {
             console.log(`ocw-web: the room ${room} is open (poll ${polls}): joining`);
-            roomCard(W.card(r, serverNow(), tz));
+            // The loading screen from here (not a card the page keeps: the
+            // app must be able to hide it when the ride shows).
+            pageReleases([W.card(r, serverNow(), tz).heading]);
             finish(body);
             return;
           }

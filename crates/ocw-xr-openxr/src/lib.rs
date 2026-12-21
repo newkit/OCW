@@ -145,6 +145,9 @@ struct Stream {
 
 /// The session and its space (both threads, briefly locked).
 struct Live {
+    /// The hands' aim poses' spaces (left, right; the laser pointer, 14I
+    /// stage 2) – dropped before the session.
+    aims: [Option<xr::Space>; 2],
     space: xr::Space,
     session: xr::Session<xr::Vulkan>,
 }
@@ -355,6 +358,7 @@ pub fn boot(opts: &BootOptions) -> Result<Booted, XrError> {
             shared: shared.clone(),
             reconnect: None,
             frame_id: 0,
+            display_ns: 0,
         },
         render: RenderHandle { shared },
     })
@@ -391,6 +395,10 @@ impl Shared {
         {
             tracing::warn!("VR: the controllers' actions cannot be attached: {e}");
         }
+        let aims = self
+            .controls
+            .as_ref()
+            .map_or([None, None], |c| c.aim_spaces(&session));
         let images = swapchain.enumerate_images().map_err(xr_error)?;
         let textures = vulkan::wrap_images(&self.device, &images, self.wgpu_format, self.extent)?;
         let refresh = if self.instance.exts().fb_display_refresh_rate.is_some() {
@@ -418,7 +426,11 @@ impl Shared {
             stream,
         });
         *lock(&self.waiter) = Some(waiter);
-        *lock(&self.live) = Some(Live { space, session });
+        *lock(&self.live) = Some(Live {
+            aims,
+            space,
+            session,
+        });
         self.generation.fetch_add(1, Ordering::SeqCst);
         Ok(refresh)
     }
@@ -485,6 +497,9 @@ pub struct MainHandle {
     reconnect: Option<(JoinHandle<Result<(), XrError>>, Instant)>,
     /// The last waited frame's id ([`FramePacer`]), for the render world.
     frame_id: u64,
+    /// The last waited frame's predicted display time (ns): the aim poses
+    /// are located for it.
+    display_ns: i64,
 }
 
 impl MainHandle {
@@ -706,6 +721,7 @@ impl FrameSource for MainHandle {
         let w = w.as_mut().ok_or(XrError::SessionLost)?;
         let s = w.wait().map_err(xr_error)?;
         self.frame_id = lock(&self.shared.pacer).waited();
+        self.display_ns = s.predicted_display_time.as_nanos();
         Ok(FrameTiming {
             display_time_ns: s.predicted_display_time.as_nanos(),
             period_ns: s.predicted_display_period.as_nanos(),
@@ -748,7 +764,14 @@ impl ControllerSource for MainHandle {
         let Some(c) = &self.shared.controls else {
             return Ok(None);
         };
-        self.with_session(|l| c.sync(&l.session).map(Some))
+        let at = (self.display_ns > 0).then(|| xr::Time::from_nanos(self.display_ns));
+        self.with_session(|l| {
+            let mut state = c.sync(&l.session)?;
+            if let Some(at) = at {
+                state.aim = controls::locate_aims(&l.aims, &l.space, at);
+            }
+            Ok(Some(state))
+        })
     }
 }
 

@@ -21,6 +21,7 @@ The tests (scripts/test-web*.py) take the browser from `find()`:
 """
 
 import hashlib
+import inspect
 import json
 import os
 import platform
@@ -261,13 +262,21 @@ MUTE_JS = r"""
 
 
 def mute_browser(browser):
-    """Mutes every page of a Playwright browser (WebKit or Chromium): its
-    new_context / new_page add MUTE_JS. Returns the browser."""
+    """Mutes every page of a Playwright browser (WebKit or Chromium; the
+    sync or the async API): its new_context / new_page add MUTE_JS.
+    Returns the browser."""
     for name in ("new_context", "new_page"):
         orig = getattr(browser, name)
 
         def made(*args, _orig=orig, **kw):
             target = _orig(*args, **kw)
+            if inspect.isawaitable(target):
+                # Playwright's async API: the context / page once awaited.
+                async def muted(made_target=target):
+                    t = await made_target
+                    await t.add_init_script(MUTE_JS)
+                    return t
+                return muted()
             target.add_init_script(MUTE_JS)
             return target
         setattr(browser, name, made)

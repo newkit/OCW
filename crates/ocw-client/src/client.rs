@@ -2603,14 +2603,20 @@ impl ClientCore {
         })
     }
 
-    /// Moves the exit selection of the next junction `steps` exits to the
-    /// right (negative: left), spec §2.2.1. Back at the default it is "no
-    /// choice". Returns the chosen exit's description.
+    /// Turns the exit selection of the next junction `steps` exits
+    /// clockwise (the right key / button; negative: counterclockwise, the
+    /// left one) around the junction as the picker draws it, wrapping
+    /// around and leaving out the way back unless it is the only other
+    /// way (`ocw_render::junction::rotate_exit`, spec 2.2.1, 2026-12-20).
+    /// Back at the default it is "no choice". Returns the chosen exit's
+    /// description.
     pub fn turn(&mut self, steps: i32) -> Option<String> {
         let (j, _) = self.next_junction()?;
         let fr = self.free.as_mut()?;
-        let current = freeride::exit_index(&j, fr.choice.as_ref()) as i32;
-        let i = (current + steps).clamp(0, j.exits.len() as i32 - 1) as usize;
+        let current = freeride::exit_index(&j, fr.choice.as_ref());
+        let angles: Vec<f64> = j.exits.iter().map(|e| e.angle_deg).collect();
+        let slots = ocw_render::junction::fan_slots(&angles);
+        let i = ocw_render::junction::rotate_exit(&slots, current, steps);
         self.select_exit(&j, i)
     }
 
@@ -8570,10 +8576,13 @@ mod tests {
         let mut h = Harness::free(0);
         h.ride(250.0, 1.0);
         // The top row's junction: straight on (the default) or right.
-        // Nothing to the left of straight.
-        assert!(h.client.turn(-1).unwrap().contains("default"));
+        // The keys turn around the exits and wrap (spec 2.2.1,
+        // 2026-12-20): clockwise from straight is right, clockwise from
+        // right comes straight again; counterclockwise from straight
+        // (nothing to its left) wraps to right.
         assert!(h.client.turn(1).unwrap().contains("right"));
-        assert!(h.client.turn(1).unwrap().contains("right"));
+        assert!(h.client.turn(1).unwrap().contains("default"));
+        assert!(h.client.turn(-1).unwrap().contains("right"));
         // Back to straight: the default, "no choice".
         assert!(h.client.turn(-1).unwrap().contains("default"));
         assert!(h.client.choose_direction("left").is_none());

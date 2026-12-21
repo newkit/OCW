@@ -25,6 +25,9 @@
 //!   centre, seen when looking down.
 //! - **The controllers** ([`controllers`], v4.68): the Touch controllers as
 //!   a gamepad, both grips held recentre.
+//! - **The laser pointer** ([`pointer`], 14I stage 2): a ray from the
+//!   pointing hand onto the menu's panel – the desktop's ([`panel`]) and
+//!   WebXR's –, the trigger as the click, the globe grabbed and turned.
 //! - **The mirror** on the monitor ([`VrMirror`]): one eye, both eyes side
 //!   by side, or the usual chase camera (for spectators and captures).
 //!
@@ -36,6 +39,8 @@ pub mod computer;
 pub mod controllers;
 #[cfg(feature = "openxr")]
 pub mod openxr;
+pub mod panel;
+pub mod pointer;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraProjection, Exposure, RenderTarget, SubCameraView};
@@ -90,6 +95,10 @@ pub struct VrSession {
     /// triggers: zoom · A: ride from here · B: back"), on the bike
     /// computer's banner while it is set; empty: none.
     pub page_hint: String,
+    /// Each hand's laser pointer ray in the world this frame (left, right;
+    /// written by the backend from the aim poses of
+    /// [`ControllerState::aim`] through its rig; [`pointer`]).
+    pub aim: [Option<ocw_xr::pointer::Ray>; 2],
 }
 
 /// How VR runs.
@@ -409,8 +418,11 @@ pub struct VrPlugin;
 
 impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<VrSession>()
-            .add_plugins((computer::plugin, controllers::plugin));
+        app.init_resource::<VrSession>().add_plugins((
+            computer::plugin,
+            controllers::plugin,
+            pointer::plugin,
+        ));
     }
 }
 
@@ -426,6 +438,7 @@ impl Plugin for PcVrPlugin {
         }
         app.init_resource::<VrState>()
             .init_resource::<VrMirror>()
+            .add_plugins(panel::plugin)
             .add_systems(Startup, setup)
             .add_systems(PreUpdate, publish_session)
             .add_systems(Update, (apply_mirror, recentre_key, no_photo_preview))
@@ -721,6 +734,14 @@ pub fn place_vr(
         if cam.is_active != chase {
             cam.is_active = chase;
         }
+    }
+    // The laser pointer's rays (14I stage 2): the aim poses through the
+    // same rig as the eyes.
+    let aims = session.controllers.map_or([None; 2], |c| c.aim);
+    let recentre = state.recentre;
+    let rays = pointer::aim_rays(aims, |p| world_head(&anchor, &recentre, p));
+    if session.aim != rays {
+        session.aim = rays;
     }
     state.anchor = Some(anchor);
     state.head_in_anchor = Some(head_in_anchor);

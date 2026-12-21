@@ -282,7 +282,12 @@ struct Seg {
     /// Half the drawn surface (carriageway + [`EDGE_M`]).
     half: f64,
     class: RoadClass,
+    /// The graph edge it belongs to ([`NO_EDGE`]: a tile's strip).
+    edge: u32,
 }
+
+/// A segment of a tile's strip: no graph edge known.
+const NO_EDGE: u32 = u32::MAX;
 
 #[derive(Debug, Clone)]
 struct Patch {
@@ -290,6 +295,8 @@ struct Patch {
     lo: [f64; 2],
     hi: [f64; 2],
     y: f64,
+    /// The graph vertex of its junction.
+    vertex: u32,
 }
 
 /// The graph's edges and junction surfaces by tile (made once per graph
@@ -331,12 +338,18 @@ fn seg_box(s: &Seg) -> ([f64; 2], [f64; 2]) {
 }
 
 /// The drawn segments of edge `e` (its open stretches for a tunnel).
-fn edge_segs(e: &crate::graph::Edge, tunnels: Option<&crate::tunnels::TunnelSections>) -> Vec<Seg> {
+fn edge_segs(
+    e: &crate::graph::Edge,
+    index: u32,
+    tunnels: Option<&crate::tunnels::TunnelSections>,
+) -> Vec<Seg> {
     if e.points.len() < 2 {
         return Vec::new();
     }
     if e.tunnel {
-        return tunnels.map(|t| tunnel_surface(e, t)).unwrap_or_default();
+        return tunnels
+            .map(|t| tunnel_surface(e, index, t))
+            .unwrap_or_default();
     }
     let half = e.width_m / 2.0 + EDGE_M;
     let hs = crate::lamps::edge_heights(e);
@@ -350,6 +363,7 @@ fn edge_segs(e: &crate::graph::Edge, tunnels: Option<&crate::tunnels::TunnelSect
             yb: hs.get(i + 1).copied().unwrap_or(f64::NAN),
             half,
             class: e.class,
+            edge: index,
         })
         .collect()
 }
@@ -366,7 +380,12 @@ fn junction_index<'a>(
 
 /// The junction surface of rule `rule` at vertex `at` with the road's
 /// height `y` there.
-fn patch_of(p: &crate::junction::section::StoredPatch, at: [f64; 2], y: f64) -> Option<Patch> {
+fn patch_of(
+    p: &crate::junction::section::StoredPatch,
+    vertex: u32,
+    at: [f64; 2],
+    y: f64,
+) -> Option<Patch> {
     if p.outline.len() < 3 {
         return None;
     }
@@ -380,7 +399,13 @@ fn patch_of(p: &crate::junction::section::StoredPatch, at: [f64; 2], y: f64) -> 
         lo = [lo[0].min(q[0]), lo[1].min(q[1])];
         hi = [hi[0].max(q[0]), hi[1].max(q[1])];
     }
-    Some(Patch { ring, lo, hi, y })
+    Some(Patch {
+        ring,
+        lo,
+        hi,
+        y,
+        vertex,
+    })
 }
 
 /// The cached indices: one per road graph, stored junction index
@@ -464,7 +489,11 @@ fn tunnels_print(t: Option<&crate::tunnels::TunnelSections>) -> u64 {
 /// ([`crate::tunnels::TunnelSections::surface_spans`]), sampled like the
 /// strips the client draws there ([`crate::tunnels::surface_strips`]) at
 /// the edge's profile heights.
-fn tunnel_surface(e: &crate::graph::Edge, t: &crate::tunnels::TunnelSections) -> Vec<Seg> {
+fn tunnel_surface(
+    e: &crate::graph::Edge,
+    index: u32,
+    t: &crate::tunnels::TunnelSections,
+) -> Vec<Seg> {
     let mut out = Vec::new();
     let len = e.length_m();
     let half = e.width_m / 2.0 + EDGE_M;
@@ -488,6 +517,7 @@ fn tunnel_surface(e: &crate::graph::Edge, t: &crate::tunnels::TunnelSections) ->
                 yb: next.1,
                 half,
                 class: e.class,
+                edge: index,
             });
             prev = next;
         }
@@ -519,7 +549,7 @@ fn build_index(
     };
     let tunnels = pkg.look.tunnels.as_ref();
     for (i, e) in g.edges.iter().enumerate() {
-        for s in edge_segs(e, tunnels) {
+        for s in edge_segs(e, i as u32, tunnels) {
             let (lo, hi) = seg_box(&s);
             enter(&mut ix, lo, hi, i as u32, false);
         }
@@ -543,7 +573,7 @@ fn build_index(
             let Some(&at) = g.vertices.get(*v as usize) else {
                 continue;
             };
-            let Some(pa) = patch_of(p, at, f64::NAN) else {
+            let Some(pa) = patch_of(p, *v, at, f64::NAN) else {
                 continue;
             };
             enter(&mut ix, pa.lo, pa.hi, k as u32, true);
@@ -618,6 +648,7 @@ impl RoadSpace {
                         yb: f64::from(w[1][1]),
                         half,
                         class: strip.class,
+                        edge: NO_EDGE,
                     });
                 }
             }
@@ -638,7 +669,7 @@ impl RoadSpace {
                     continue;
                 };
                 s.segs
-                    .extend(edge_segs(e, tunnels).into_iter().filter(|sg| {
+                    .extend(edge_segs(e, i, tunnels).into_iter().filter(|sg| {
                         let (lo, hi) = seg_box(sg);
                         reaches(lo, hi)
                     }));
@@ -660,7 +691,7 @@ impl RoadSpace {
                         .filter(|y| !y.is_nan())
                         .or_else(|| pkg.height(at[0], at[1]))
                         .unwrap_or(f64::NAN);
-                    s.patches.extend(patch_of(p, at, y));
+                    s.patches.extend(patch_of(p, *v, at, y));
                 }
             }
         }
@@ -808,6 +839,92 @@ impl RoadSpace {
         }) || self.patches.iter().any(|pa| {
             p[0] > pa.lo[0] - r && p[0] < pa.hi[0] + r && p[1] > pa.lo[1] - r && p[1] < pa.hi[1] + r
         })
+    }
+}
+
+/// A carriageway or junction surface a structure would stand on (a
+/// bridge's railing, abutment or pier; decision 2026-12-20: no wall,
+/// railing or pillar on a road surface, [`crate::bridge_clip`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceHit {
+    /// The graph edge whose carriageway it is (`None`: a junction
+    /// surface) …
+    pub edge: Option<u32>,
+    /// … or the vertex of the junction surface.
+    pub vertex: Option<u32>,
+    /// The nearest point of the edge's centre line or the surface's
+    /// outline (x, z).
+    pub at: [f64; 2],
+    /// The point's distance from the carriageway's edge (negative: on it).
+    pub edge_m: f64,
+    /// The surface's height there (`NAN`: unknown).
+    pub y: f64,
+}
+
+impl RoadSpace {
+    /// The nearest carriageway (a graph edge's width, without the kerb's
+    /// lip [`EDGE_M`]) or junction surface whose edge lies less than `r`
+    /// from (x, z) `p` at a height from `lo` to `hi` (unknown heights
+    /// count), leaving out the edges `skip` names. A tile's own strips are
+    /// left out: they are the graph's edges drawn, and the graph is whole
+    /// in every package. `None`: nothing there.
+    pub fn carriageway_hit(
+        &self,
+        p: [f64; 2],
+        r: f64,
+        lo: f64,
+        hi: f64,
+        skip: &dyn Fn(u32) -> bool,
+    ) -> Option<SurfaceHit> {
+        let mut best: Option<SurfaceHit> = None;
+        let height_ok = |y: f64| y.is_nan() || (lo..=hi).contains(&y);
+        for &i in self.items(p) {
+            let s = &self.segs[i as usize];
+            if s.edge == NO_EDGE || skip(s.edge) {
+                continue;
+            }
+            let (d, t, c) = seg_dist(p, s.a, s.b);
+            let edge = d - (s.half - EDGE_M);
+            let y = s.ya + (s.yb - s.ya) * t;
+            if edge < r && height_ok(y) && best.is_none_or(|b| edge < b.edge_m) {
+                best = Some(SurfaceHit {
+                    edge: Some(s.edge),
+                    vertex: None,
+                    at: c,
+                    edge_m: edge,
+                    y,
+                });
+            }
+        }
+        for pa in &self.patches {
+            if p[0] < pa.lo[0] - r
+                || p[0] > pa.hi[0] + r
+                || p[1] < pa.lo[1] - r
+                || p[1] > pa.hi[1] + r
+                || !height_ok(pa.y)
+            {
+                continue;
+            }
+            let n = pa.ring.len();
+            let (mut d, mut at) = (f64::MAX, pa.ring[0]);
+            for k in 0..n {
+                let (dk, _, ck) = seg_dist(p, pa.ring[k], pa.ring[(k + 1) % n]);
+                if dk < d {
+                    (d, at) = (dk, ck);
+                }
+            }
+            let edge = if inside(&pa.ring, p) { -d } else { d };
+            if edge < r && best.is_none_or(|b| edge < b.edge_m) {
+                best = Some(SurfaceHit {
+                    edge: None,
+                    vertex: Some(pa.vertex),
+                    at,
+                    edge_m: edge,
+                    y: pa.y,
+                });
+            }
+        }
+        best
     }
 }
 

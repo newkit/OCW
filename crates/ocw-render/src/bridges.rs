@@ -105,6 +105,7 @@ mod tests {
                 foot_y: 0.0,
             }],
             arches: vec![],
+            rails: None,
         }
     }
 

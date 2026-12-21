@@ -39,7 +39,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::bridges::{Bridges, KERB_M, PARAPET_T_M, Railing};
+use crate::bridges::{Bridges, PARAPET_T_M, Railing};
 use crate::buildings::Buildings;
 use crate::graph::RoadGraph;
 use crate::package::{Bytes, TileKey, WorldPackage};
@@ -1038,16 +1038,15 @@ impl WorldObstacles {
                     Railing::Parapet => PARAPET_T_M / 2.0,
                     Railing::Rail => 0.1,
                 };
-                let half = b.width_m / 2.0 + KERB_M - inset;
-                for side in [-1.0f32, 1.0] {
-                    n += 1;
-                    let (pts, ys): (Vec<[f32; 2]>, Vec<f32>) = (0..b.points.len())
-                        .map(|i| {
-                            let (c, r) = crate::bridges::frame(&b.points, i);
-                            ([c[0] + r[0] * side * half, c[2] + r[2] * side * half], c[1])
-                        })
-                        .unzip();
-                    self.add_line(&pts, Some(&ys), ObstacleKind::Railing, 3, n);
+                // Along the railings' runs, as drawn (cut back at junctions,
+                // decision 2026-12-20).
+                for side in 0..2 {
+                    for line in b.rail_lines(side, inset) {
+                        n += 1;
+                        let (pts, ys): (Vec<[f32; 2]>, Vec<f32>) =
+                            line.iter().map(|p| ([p[0], p[2]], p[1])).unzip();
+                        self.add_line(&pts, Some(&ys), ObstacleKind::Railing, 3, n);
+                    }
                 }
             }
         }
@@ -1656,6 +1655,7 @@ mod tests {
             abutment_foot_y: [40.0, 40.0],
             piers: Vec::new(),
             arches: Vec::new(),
+            rails: None,
         };
         pkg.bridges = Some(BTreeMap::from([(TileKey { x: 0, z: 0 }, vec![bridge])]));
         let w = WorldObstacles::from_package(&pkg).unwrap();

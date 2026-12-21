@@ -220,6 +220,18 @@ fn the_left_menu_button_opens_and_closes_the_menu_in_vr() {
     }));
 }
 
+/// Spec 14I stage 2: the VR laser pointer in the desktop's menu (the
+/// OpenXR mode's path through the shared pointer and controller gamepad):
+/// the dot focuses, a pull opens a page, a drag steps a value, the right
+/// stick neither rides nor moves the focus while the menu is open.
+#[test]
+fn the_laser_pointer_selects_in_the_desktop_menu() {
+    let dir = temp("vr-laser");
+    let mut app = app(&dir);
+    let problems = menu_walk::vr_laser(&mut app);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 /// The commands not run without arguments in the walk, and why.
 const SKIP: &[(&str, &str)] = &[
     ("signin", "opens the browser for the accounts server"),

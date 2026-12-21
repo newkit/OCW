@@ -122,6 +122,17 @@ fn menu_walk_browser_by_vr() {
     walk(Via::Vr);
 }
 
+/// Spec 14I stage 2: the VR laser pointer in the browser's menu (WebXR's
+/// path through the shared pointer and controller gamepad): the dot
+/// focuses, a pull opens a page, a drag steps a value, the right stick
+/// neither rides nor moves the focus while the menu is open.
+#[test]
+fn the_laser_pointer_selects_in_the_browser_menu() {
+    let mut app = app();
+    let problems = menu_walk::vr_laser(&mut app);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
 /// The commands not run without arguments in the walk, and why (the
 /// browser's glue has no network natively, so only hardware is left).
 const SKIP: &[(&str, &str)] = &[];

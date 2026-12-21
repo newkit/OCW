@@ -287,6 +287,9 @@ pub enum MenuPointerEvent {
     /// A horizontal swipe over the menu (touch): +1 to the left (the next
     /// month of the calendar), −1 to the right.
     Swipe(i8),
+    /// The VR laser pointer's dot moved onto item `i` (spec 14I *Sticks
+    /// everywhere*, stage 2): the focus follows, as a moving mouse's hover.
+    Aim(usize),
 }
 
 /// A finished touch moved by (`dx`, `dy`) px in a window `width` px wide:
@@ -335,6 +338,25 @@ pub struct MenuBoxes {
 #[derive(Component)]
 struct MenuArrow(usize, i8);
 
+/// The open menu's targets in the pixels of the picture it is drawn into
+/// (physical px of its UI camera's target: the VR menu panel's picture in
+/// a headset session – spec 14I, the laser pointer – the window
+/// otherwise): `[left, top, width, height]` per item, the value rows'
+/// arrows. [`MenuBoxes`] has them in the window's logical px.
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub struct MenuPanelBoxes {
+    pub rows: Vec<Option<[f32; 4]>>,
+    pub arrows: Vec<(usize, i8, [f32; 4])>,
+}
+
+/// A node's box in its target's physical px.
+pub fn target_rect(c: &ComputedNode, t: &UiGlobalTransform) -> [f32; 4] {
+    let scale = Vec2::new(t.matrix2.x_axis.length(), t.matrix2.y_axis.length());
+    let size = c.size() * scale;
+    let min = t.translation - size * 0.5;
+    [min.x, min.y, size.x, size.y]
+}
+
 /// Measures [`MenuBoxes`] while the menu is open.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // Bevy queries
 fn measure_menu(
@@ -346,13 +368,21 @@ fn measure_menu(
     arrows: Query<(&ComputedNode, &UiGlobalTransform, &MenuArrow)>,
     scope: Query<(&ComputedNode, &UiGlobalTransform), With<crate::echo_scope::EchoScopeNode>>,
     mut boxes: ResMut<MenuBoxes>,
+    mut panel: ResMut<MenuPanelBoxes>,
 ) {
     if !view.open {
         if *boxes != MenuBoxes::default() {
             *boxes = MenuBoxes::default();
         }
+        if *panel != MenuPanelBoxes::default() {
+            *panel = MenuPanelBoxes::default();
+        }
         return;
     }
+    let mut on_panel = MenuPanelBoxes {
+        rows: vec![None; view.items.len()],
+        arrows: Vec::new(),
+    };
     let off = crate::safe_area::ui_offset(windows.single().ok(), safe.as_deref());
     let k = scale.map_or(1.0, |s| s.0);
     let rect = |c: &ComputedNode, t: &UiGlobalTransform| {
@@ -376,16 +406,22 @@ fn measure_menu(
             && let Some(slot) = out.rows.get_mut(r.0)
         {
             *slot = Some(rect(c, t));
+            on_panel.rows[r.0] = Some(target_rect(c, t));
         }
     }
     for (c, t, a) in &arrows {
         if c.size().x > 0.0 {
             out.arrows.push((a.0, a.1, rect(c, t)));
+            on_panel.arrows.push((a.0, a.1, target_rect(c, t)));
         }
     }
     out.arrows.sort_by_key(|(i, d, _)| (*i, *d));
+    on_panel.arrows.sort_by_key(|(i, d, _)| (*i, *d));
     if *boxes != out {
         *boxes = out;
+    }
+    if *panel != on_panel {
+        *panel = on_panel;
     }
 }
 
@@ -436,6 +472,7 @@ impl Plugin for MenuPlugin {
             app.add_plugins(crate::thumbs::ThumbnailPlugin);
         }
         app.init_resource::<MenuBoxes>()
+            .init_resource::<MenuPanelBoxes>()
             .init_resource::<crate::echo_scope::EchoScope>()
             .add_systems(Startup, spawn_menu)
             .add_systems(
