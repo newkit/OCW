@@ -38,6 +38,7 @@ ws = load("web_serve", "web-serve.py")
 rd = load("test_web_readme", "test-web-readme.py")
 site = load("web_preview_site", "web-preview-site.py")
 pwi = load("preview_worlds_index", "preview_worlds_index.py")
+rim = load("test_web_room_image", "test-web-room-image.py")
 tw = load("test_web", "test-web.py")
 wf = load("wasm_features", "wasm_features.py")
 KEY = "ab" * 32
@@ -1016,6 +1017,32 @@ class RoomWaitPage(unittest.TestCase):
         self.assertNotIn("is not open on the server (any more)`);", page)
         for f in ("build-web.sh", "web-remote.sh", "web-preview-site.py"):
             self.assertIn("ocw-room-wait.js", (HERE / f).read_text(), f)
+
+
+class RoomImage(unittest.TestCase):
+    """scripts/test-web-room-image.py's pure parts (spec 11.4)."""
+
+    def test_it_can_be_run_directly(self):
+        self.assertTrue(os.access(HERE / "test-web-room-image.py", os.X_OK))
+        mk = (HERE.parent / "Makefile").read_text()
+        self.assertIn("python3 scripts/test-web-room-image.py --url", mk)
+
+    def test_room_links(self):
+        self.assertEqual(rim.room_query("main", "chromium-webgpu", ""), "together=1&name=Ada%20Rider&gpu=webgpu")
+        self.assertEqual(rim.room_query("tenerife", "chromium-webgl2", ""),
+                         "together=1&room=tenerife&name=Ada%20Rider&gpu=webgl2")
+        q = rim.room_query("solo:andorra-cb-20261220:31N:10767/12", "webkit", "")
+        self.assertTrue(q.startswith("world=/worlds/grid/andorra-cb-20261220/root.json%2331N&free=1&near=10767,12"), q)
+        self.assertIn("gpu=webgl2&quality=low&memory=saver", q)
+
+    def test_blank(self):
+        self.assertTrue(rim.is_blank({"mode_share": 0.995, "std": 14.2}))
+        self.assertTrue(rim.is_blank({"mode_share": 0.5, "std": 3.0}))
+        self.assertFalse(rim.is_blank({"mode_share": 0.45, "std": 52.2}))
+
+    def test_no_webtransport_words_match_the_apps_log(self):
+        line = "game server: connection lost: cannot connect: Can't find variable: WebTransport - reconnecting"
+        self.assertTrue(any(w in line for w in rim.NO_WEBTRANSPORT))
 
 
 if __name__ == "__main__":
