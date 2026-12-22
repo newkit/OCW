@@ -145,8 +145,9 @@ def main():
         def pick(name):
             i, m = row(name)
             if i is not None:
+                # On the label: a value row's arrows step it.
                 r = m["rows"][i]
-                tap(r[0] + r[2] / 2, r[1] + r[3] / 2)
+                tap(r[0] + 30, r[1] + r[3] / 2)
 
         def shot(what):
             pg.screenshot(path=os.path.join(a.out, f"phone-{what}.png"))
@@ -159,6 +160,9 @@ def main():
         start()
         console("time 2026-06-20 10:30")
         console("set display.navi_auto off")
+        # With the chevrons shown a phone held upright has no room for the
+        # navi above the junction picker (spec 3.2 H2): the eye button.
+        console("set controls.touch_controls hidden")
         console("hud.navi ride")
         pg.wait_for_timeout(1500)
         shot("before-navi-ride" if a.before else "navi-default")

@@ -18,7 +18,7 @@ use crate::settings::{Settings, Value};
 /// The list's note.
 pub const LIST_NOTE: &str = "N goes through the screens that are on, in this order, then hides the navi. One that is off does not show by itself either.";
 /// The fields' note.
-pub const FIELDS_NOTE: &str = "The fields fill the screen from the top left. Left / right: the next value; Confirm: the list of values.";
+pub const FIELDS_NOTE: &str = "The fields fill the screen from the top left. Left / right: the next value; Confirm or a tap on the field: the list of values.";
 /// The reset's note.
 pub const RESET_NOTE: &str = "Map, Ride, Climb, Totals and Status in this order with their own fields; your own screens are removed.";
 
@@ -139,11 +139,7 @@ pub fn rows(page: Page, settings: &Settings) -> Vec<Row> {
             ),
             setting_row(settings, "display.navi_auto", "Switch automatically"),
             setting_row(settings, "display.map_zoom", "Map zoom"),
-            setting_row(
-                settings,
-                "display.navi_max_heart_rate",
-                "Max. heart rate (for the zone)",
-            ),
+            setting_row(settings, "display.navi_max_heart_rate", "Max. heart rate"),
             open_row("Reset to defaults", None, Page::NaviReset),
         ],
         Page::NaviList => list_rows(&c),
@@ -346,7 +342,7 @@ mod tests {
                 "Screens and fields:  5 of 5 on",
                 "Switch automatically:  < both >",
                 "Map zoom:  < auto >",
-                "Max. heart rate (for the zone):  < 190 >",
+                "Max. heart rate:  < 190 >",
                 "Reset to defaults",
             ]
         );
