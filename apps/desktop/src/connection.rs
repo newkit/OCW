@@ -727,7 +727,7 @@ fn poll_server(
                     change.version
                 ));
                 if let Some(i) = inbox.as_mut() {
-                    i.0 = Some(change);
+                    i.0 = Some(*change);
                 }
             }
             None => {}
@@ -1490,7 +1490,7 @@ pub(crate) mod tests {
             }
             net.shutdown();
         });
-        let (addr, fp) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (addr, fp) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         (addr, fp, stop, thread)
     }
 

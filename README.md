@@ -94,7 +94,7 @@ Black Forest's foothills, Canary pines, laurel forest, palms, banana
 plantations and the Teide's broom on Tenerife, and in Andorra mountain and
 Scots pine below bare high pastures, villages of stone and slate and the high
 passes of the Pyrenees. Download the app from the
-[latest release (0.2.15)](https://github.com/newkit/OCW/releases/tag/v0.2.15) (Linux, Windows,
+[latest release (0.2.16)](https://github.com/newkit/OCW/releases/tag/v0.2.16) (Linux, Windows,
 macOS, the browser app; also mirrored on https://ocw-files.newk.it/releases/) –
 no package bundles a world: the worlds stream from the public server
 (https://ocw.newk.it) when you join it, and **World → Change world** picks a
@@ -1474,7 +1474,7 @@ flies forward along its heading. While flying:
 | First-person view from the unicorn's head | C | |
 | Inspection panel and crosshair on / off | I | |
 | Put a pin where the crosshair points (kept for the ride; `god.pins` lists them) | P | |
-| Navigation map on / off; its zoom | N; Z | ; D-pad down |
+| Navi: next screen (hidden after the last); the map's zoom | N; Z | LB tapped; D-pad down |
 
 The **navigation map** stays on in flight: north-up, centred on the unicorn
 (its arrow points where it flies), zoomed out by the flight's speed and its
@@ -3349,7 +3349,11 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `keys.<action>`, `pad.<action>` | a key name or two with a comma (`A`, `Up`, `PageUp`, `F5`, `Num+`, `Shift+M`, `Delete,Q`, `none`) / a pad button (`South`, `East`, `North`, `West`, `LB`, `RB`, `Select`, `L3`, `R3`, `DPadUp` …, `none`): the input mapping (`bind` lists the actions; only the changed ones are saved, in `[settings.keys]` / `[settings.pad]` of `ocw.toml`) | at once |
 | `ride.damage` | on / off (off): damage – hits hurt the rider and damage the bike (only with collisions on; carried over to the next ride, repairs in the workshop; in a shared ride the host decides, `ocw-server --damage`); while on, the HUD always shows the rider's health and the bike's condition; Settings → Controls → Damage (the old `display.damage` switch is gone: a value left in `settings.toml` is reported as unknown and ignored) | at once |
 | `display.gps` | on / off (on): the GPS line in the HUD, bottom left, shown with the HUD details (console `hud.gps`; world packages and route files only) | at once |
-| `display.hud_details` | on / off (off): debug – the devices' and trainer's line (difficulty, a grid ride's road blocks) under the status line, the GPS line and the timestamp at the top right (console `hud.details`) | at once |
+| `display.navi_auto` | off / crashes / climbs / both (both): the navi switches by itself – Status for 5 s after a crash or a hit (damage on), Climb from a climb's start (≥ 500 m, ≥ 3 %) to its top; N ends it (console `hud.navi.auto`) | at once |
+| `display.navi_screens` | The navi's screens in the order N goes through them (`map,ride,climb,totals,status`): each once with commas, `NAME:off` leaves one out, `own1` – `own8` are your own; at least one stays on (console `hud.navi.screens`; Settings → Display → HUD → Navi screens) | at once |
+| `display.navi_ride`, `display.navi_totals`, `display.navi_own1` – `display.navi_own8` | What the screen shows: 1, 2, 4, 6 or 8 values with commas (`power_3s,heart_rate,cadence,time`; the commented examples in `ocw.toml` name all 34; console `hud.navi.fields SCREEN LIST`) | at once |
+| `display.navi_max_heart_rate` | 120 – 220 bpm (190): your maximum heart rate, for the navi's heart rate zone (console `hud.navi.max_hr`) | at once |
+| `display.hud_details` | on / off (off): debug – a grid ride's road blocks under the status line, the GPS line and the timestamp at the top right (console `hud.details`) | at once |
 | `traffic.enabled` | on / off (on): traffic – the master switch; off = empty roads and sky (a shared ride's road traffic stays: the host decides it); World → Traffic | at once |
 | `traffic.road` | off / light / normal / busy / lunatic (off): road traffic of the rides you decide – solo rides and the rides you host (in a shared ride the host decides, in events the organiser, races have none; `ocw-server --traffic`); desktop app only; nothing drives yet (spec 14 Phase 18, T1) | at once |
 | `traffic.manners` | polite / mostly_polite / some_realism (polite): how drivers behave around riders – legal distance and no horns, an occasional honk, now and then a close pass that never touches (`ocw-server --driver-manners`); desktop app only | at once |
@@ -3693,11 +3697,15 @@ you can run are offered (no *Dev* commands on a remote server).
 | `get [KEY]` | Show all settings with where their value comes from, or one with its range and description |
 | `hud.profile [on\|off]` | Show or hide the elevation profile of the road ahead (bottom left; on by default) |
 | `hud.gps [on\|off]` | Show or hide the GPS line (bottom left, under the profile, with the HUD details; on by default; setting `display.gps`) |
-| `hud.details [on\|off]` | Show or hide the HUD details: the devices' and trainer's line, the GPS line, the timestamp (debug; off by default; setting `display.hud_details`) |
+| `hud.navi [next\|map\|ride\|climb\|totals\|status\|own1-own8\|NUMBER]` | The navi's screens that are on; `next` as N: after the last the navi hides |
+| `hud.navi.screens [LIST]`, `hud.navi.fields SCREEN [LIST]`, `hud.navi.max_hr [BPM]` | The navi's screens and their order, a screen's values, the maximum heart rate for the zone (settings `display.navi_…`; `set` saves them) |
+| `hud.navi.reset` | The navi's screens and fields back to the defaults, saved |
+| `hud.navi.auto [off\|crashes\|climbs\|both]` | When the navi switches by itself (setting `display.navi_auto`) |
+| `hud.details [on\|off]` | Show or hide the HUD details: a grid ride's road blocks, the GPS line, the timestamp (debug; off by default; setting `display.hud_details`) |
 | `screenshot [PATH]` | Save a screenshot of the window (default `screenshot.jpg`: JPEG quality 90 with its time in EXIF; a `.png` path gives PNG) |
 | `reset` | Start everything again as at program start (key R); the ride is saved first |
 | `video [start\|stop\|toggle]` | Record the window as an MP4 (key V; needs `ffmpeg`) |
-| `menu [open\|close\|toggle\|up\|down\|left\|right\|select\|back\|tab-next\|tab-prev]` | Open, close or drive the in-game menu (Esc / Start) |
+| `menu [open\|close\|toggle\|up\|down\|left\|right\|select\|back\|tab-next\|tab-prev]` | Open, close or drive the in-game menu (Esc / Start); `menu navi` opens Settings → Display → HUD → Navi screens |
 | `quit` | Exit the app |
 | **Time and sky** (spec §14 Phase 9) | |
 | `time` | The world time at your place in the world (its zone and DST), the clock's mode and speed, the sun and the moon, and who sets the time |
@@ -5127,6 +5135,7 @@ make janitor-plan                               # the janitor's view: the routin
 | merge (`merge-*`, branch `merge/…`) | branch gone or merged into main; or not synced for 3 days (`OCW_GC_MERGE_DAYS`) |
 | release (`release-X.Y.Z`) | older than the newest release (highest version among the tags, Cargo.toml and the checkouts there; 0.2.10 > 0.2.9) and not synced for 7 days (`OCW_GC_RELEASE_DAYS`) |
 | other (`fix-*`, `strava-*`, `agent-*`, …) | merged into main with commits of its own; no branch of that name (gone, or a name given by hand) or a branch without commits of its own: not synced for 14 days (`OCW_GC_OTHER_DAYS`); an open branch stays |
+| loose: a folder `remote.sh` made next to the main checkout under another name (`swipe-before-HEAD`: a tree given with `OCW_REMOTE_TREE`); proof: its `.ocw-sync/`, no `.git`, no symlink, not `ocw-server*` | idle for 24 h (`OCW_GC_LOOSE_IDLE_H`), no task and no process uses it; on a full disk after 1 h like the others. **Only ever the `target/`**: the folder, its sources, `test-output/` and `data/` stay |
 
 **The whole checkout directory** goes when its `target/` may go for a reason
 that cannot end (branch gone or merged, no branch, an older release), it was

@@ -244,6 +244,7 @@ mod tests {
             doors: false,
             parked: false,
             stand: None,
+            road: None,
         }
     }
 

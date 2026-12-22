@@ -16,6 +16,7 @@ pub mod camera_smooth;
 pub mod camera_stick;
 pub mod capture;
 pub mod carriageways;
+pub mod close_plants;
 pub mod completion;
 pub mod console;
 pub mod damage_hud;
@@ -54,7 +55,9 @@ pub mod materials;
 pub mod media;
 pub mod menu;
 pub mod mesh_kind;
+pub mod navi_config;
 pub mod navi_map;
+pub mod navi_screens;
 pub mod net_overlay;
 pub mod night_sky;
 pub mod obstacles;
@@ -71,6 +74,7 @@ pub mod profile;
 pub mod quality;
 pub mod ragdoll;
 pub mod region_look;
+pub mod render_counts;
 pub mod riders;
 pub mod road_corners;
 pub mod road_ends;
@@ -96,6 +100,7 @@ pub mod terrain;
 pub mod terrain_shadow;
 pub mod thumbs;
 pub mod tile_strip;
+pub mod tile_swap;
 pub mod touch_hud;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
@@ -158,6 +163,13 @@ pub struct RideView {
     /// finish, or to the end of the lap on a loop; `None` without a route
     /// (a free ride) or off the route – the status line leaves it out.
     pub route_to_go_m: Option<f64>,
+    /// The round of a loop route (0 = the first; `None` off a loop) and the
+    /// event's part (its number, then the start, each lap, the finish):
+    /// where the navi's lap fields start a new lap (spec 3.2 H3).
+    pub route_lap: Option<u32>,
+    pub event_lap: Option<(u32, u32)>,
+    /// The own rider's weight (kg; the navi's power per kg, spec 3.2 H3).
+    pub rider_mass_kg: Option<f64>,
     pub riders: Vec<RiderView>,
     /// The own Echo rider among [`Self::riders`] (spec 7 *Echo bot*): drawn
     /// with its speaker label ([`echo_tag`]), its dot on the map in cyan.
@@ -181,6 +193,11 @@ pub struct RideView {
     /// without the devices' and the trainer's part, which the browser's
     /// Devices panel shows (`None`: [`Self::status`]).
     pub status_compact: Option<String>,
+    /// A lean grid ride's road blocks ("road blocks 3 of 168 (5 dropped),
+    /// 12 MB"; spec 4.7.5 E2): a debug line, shown with the HUD details
+    /// (spec 3.2 H2: the trainer's line moved to the navi's Status
+    /// screen, the road blocks stay a debug aid).
+    pub road_blocks: Option<String>,
     /// Real terrain around the route (from a route file); `None` = terrain
     /// generated from the route's own elevation (test routes).
     pub terrain_base: Option<ocw_world::ElevationGrid>,
@@ -406,6 +423,7 @@ impl RideView {
             key_power_w: 0.0,
             status: String::new(),
             status_compact: None,
+            road_blocks: None,
             terrain_base: None,
             paths: BTreeMap::new(),
             free_ride: false,
@@ -418,6 +436,9 @@ impl RideView {
             position: None,
             route_status: None,
             route_to_go_m: None,
+            route_lap: None,
+            event_lap: None,
+            rider_mass_kg: None,
             event: None,
             ghost: None,
             workout: None,

@@ -51,6 +51,8 @@ pub const INK: &str = "livery_ink";
 pub const ANODISED: &str = "anodised_green";
 pub const TAPE_PINK: &str = "bar_tape_pink";
 pub const BOTTLE_BLACK: &str = "bottle_black";
+/// The "newk it" wheels' black spokes.
+pub const SPOKE_BLACK: &str = "spoke_black";
 
 /// The variants a bike is drawn with for frame colour `frame` (the look's
 /// frame colour, `None`: unknown): the livery when the colour is

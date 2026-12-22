@@ -23,6 +23,13 @@ over https:// on 127.0.0.1 (a throwaway certificate) with the grid under
 worlds/grid/VERSION/ and the server's join info under /join.json, as the
 test server's site serves them.
 
+    scripts/web-lean-grid.py --dir target/web-preview --local-server EARTH_DIR \
+        --earth-start 47.141,9.521 --bots 3 --label earth-vaduz
+
+the same on an earth folder (spec 4.7.5 *E4e – built*: `root.json`,
+`latest`, `versions/`): the server rides `EARTH_DIR/latest#LAT,LON`, the
+earth is served under worlds/earth/, where the page looks for it.
+
     scripts/web-lean-grid.py --dir target/web-preview --grid GRID_DIR \
         --query 'gpu=webgl2' --label before-webgl2
 
@@ -110,14 +117,21 @@ def local_server(a, tw, out):
     site_dir = os.path.join(site, "web")
     shutil.copytree(a.dir, site_dir, symlinks=True, ignore=shutil.ignore_patterns("worlds"))
     os.makedirs(os.path.join(site_dir, "worlds", "grid"))
-    os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
+    if a.earth_start:
+        os.symlink(grid, os.path.join(site_dir, "worlds", "earth"))
+        world = f"{grid}/latest#{a.earth_start}"
+    else:
+        os.symlink(grid, os.path.join(site_dir, "worlds", "grid", version))
+        world = f"{grid}/root.json#{a.zone}"
     port = free_port()
     with open(os.path.join(site_dir, "config.json"), "w") as f:
         json.dump({"server": f"https://127.0.0.1:{port}/join.json"}, f)
     quic, wt, join = free_port(socket.SOCK_DGRAM), free_port(socket.SOCK_DGRAM), free_port()
     slog = open(os.path.join(out, f"{a.label}-server.log"), "w")
     server = subprocess.Popen(
-        [a.server_bin, "--world", f"{grid}/root.json#{a.zone}", "--allow-unsigned",
+        [a.server_bin, "--world", world, "--bots", str(a.bots)]
+        # An earth is only followed when its signature is trusted.
+        + ([] if a.earth_start else ["--allow-unsigned"]) + [
          "--listen", f"127.0.0.1:{quic}", "--webtransport", f"127.0.0.1:{wt}",
          "--join-http", f"127.0.0.1:{join}", "--join-upstream", "none",
          "--voice", "off", "--voice-public-host", "127.0.0.1", "--seconds", str(int(a.seconds) + 120)]
@@ -136,8 +150,9 @@ def local_server(a, tw, out):
     if not info:
         server.kill()
         sys.exit(f"the local server did not answer (see {a.label}-server.log)")
-    print(f"local server: world {info.get('world')} version {info.get('world_grid_version')} "
-          f"start {info.get('world_start')}", flush=True)
+    print(f"local server: world {info.get('world')} version "
+          f"{info.get('world_grid_version') or info.get('earth_version')} "
+          f"start {info.get('world_start') or info.get('start')}", flush=True)
     serve = tw.web_serve()
 
     class Site(serve.Handler):
@@ -250,6 +265,9 @@ def main():
     p.add_argument("--name", default="Ada Rider")
     p.add_argument("--chromium", default=None)
     p.add_argument("--local-server", default=None, metavar="GRID_DIR")
+    p.add_argument("--earth-start", default=None, metavar="LAT,LON",
+                   help="with --local-server: it is an earth folder, ridden from here")
+    p.add_argument("--bots", type=int, default=0, help="with --local-server: the server's bot riders")
     p.add_argument("--grid", default=None, metavar="GRID_DIR",
                    help="a solo free ride on this grid version (the page's local server)")
     p.add_argument("--cpu-profile", type=float, default=0.0, metavar="S",

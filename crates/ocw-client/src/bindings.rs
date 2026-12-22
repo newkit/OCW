@@ -318,10 +318,13 @@ pub const ACTIONS: [ActionDef; 22] = [
     flying(def(
         Action::Map,
         "map",
-        "Navigation map on / off",
+        // N cycles the navi's screens (spec 3.2 H2); on the pad a tap on
+        // LB, the last button without a press of its own (held, it zooms
+        // the camera with the right stick).
+        "Navi: next screen",
         Group::Voice,
         "N",
-        "none",
+        TAP_LB,
     )),
     // The zoom on the d-pad (spec 3.2 Q6, decided 2026-11-19: "yes, the
     // zoom on a d-pad direction"): D-pad down, which "stop" gave up.
@@ -489,6 +492,12 @@ pub const KEY_CHOICES: &[&str] = &[
 /// mute all voices); a short Select press is the button `Select` (decided
 /// on release while some action is on this one).
 pub const HOLD_SELECT: &str = "HoldSelect";
+/// The pad binding "LB tapped" (spec 3.2 H2, the navi's next screen): down
+/// and up within [`TAP_S`] with the right stick at rest, so LB held for
+/// the camera's zoom (3.2.6 Q2) never counts.
+pub const TAP_LB: &str = "TapLB";
+/// The longest tap of [`TAP_LB`] (s).
+pub const TAP_S: f64 = 0.4;
 /// How long Select is held for [`HOLD_SELECT`] (s).
 pub const HOLD_S: f64 = 1.0;
 
@@ -503,6 +512,7 @@ pub const PAD_CHOICES: &[&str] = &[
     "North",
     "West",
     "LB",
+    TAP_LB,
     "RB",
     "Select",
     "L3",
@@ -559,6 +569,7 @@ pub fn pad_label(name: &str) -> &str {
         "DPadLeft" => "D-pad left",
         "DPadRight" => "D-pad right",
         HOLD_SELECT => "Select held 1 s",
+        TAP_LB => "LB tapped",
         "none" => "-",
         other => other,
     }

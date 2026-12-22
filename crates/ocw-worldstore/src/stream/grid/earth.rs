@@ -21,11 +21,12 @@ use std::sync::Arc;
 
 use ocw_world::geo::UtmZone;
 use ocw_world::grid::earth::{
-    self, AROUND_REACH_M, EarthCoverage, OpenedEarth, block_frame, object_path, open_earth,
-    squares_around,
+    self, AROUND_REACH_M, CONNECTED_REACH_M, EarthCoverage, OpenedEarth, block_frame, object_path,
+    open_earth, squares_around, squares_connected,
 };
 use ocw_world::grid::files::{BlockEntry, GridIndex, INDEX_FORMAT, TileEntry, ZoneEntry};
 use ocw_world::grid::root::{BlockManifest, Square};
+use ocw_world::grid::routes::ZoneRoute;
 use ocw_world::grid::{GridBlock, GridTile};
 use ocw_world::lod::index::{LOD_INDEX_FORMAT, LodEntry, LodIndex};
 use ocw_world::manifest::{Sha256Hash, sha256};
@@ -179,20 +180,23 @@ fn square_middle(sq: &Square) -> (f64, f64) {
     )
 }
 
-/// An earth ride's start without one named: the middle of the first
-/// square of the first region merged (else of the first super-square's
-/// first square, read for it).
+/// An earth ride's start without one named: where the first region with
+/// routes starts its first one, else the middle of the first region's
+/// first built square (else of the first super-square's first square, read
+/// for it).
 async fn default_start<F: RangeFetch, S: crate::stream::ChunkStore>(
     fetch: &F,
     dir: &str,
     opened: &OpenedEarth,
     keep: Option<&S>,
 ) -> Result<(f64, f64), String> {
-    if let Some(sq) = opened
-        .root
-        .regions
+    let regions = &opened.root.regions;
+    if let Some(r) = regions.iter().find_map(|r| r.routes.first()) {
+        return Ok(r.start);
+    }
+    if let Some(sq) = regions
         .iter()
-        .flat_map(|r| r.squares.iter())
+        .flat_map(|r| r.built.iter().chain(&r.squares))
         .find_map(|s| Square::parse(s))
     {
         return Ok(square_middle(&sq));
@@ -212,8 +216,11 @@ async fn default_start<F: RangeFetch, S: crate::stream::ChunkStore>(
     Ok(square_middle(&sq))
 }
 
-/// The square manifests around `start`, checked from the root down:
-/// (manifests, the super-squares read).
+/// The square manifests of a ride from `start`, checked from the root
+/// down: (manifests, the super-squares they came from). The squares around
+/// the start and the built land that hangs together with them
+/// ([`squares_connected`]): what is built is known from the super-squares'
+/// lists, so only the manifests the ride can reach are read.
 async fn manifests_around<F: RangeFetch, S: crate::stream::ChunkStore>(
     fetch: &F,
     dir: &str,
@@ -221,35 +228,112 @@ async fn manifests_around<F: RangeFetch, S: crate::stream::ChunkStore>(
     start: (f64, f64),
     keep: Option<&S>,
 ) -> Result<(Vec<BlockManifest>, Vec<String>), String> {
-    let squares = squares_around(start.0, start.1, AROUND_REACH_M);
-    let mut by_super: BTreeMap<String, Vec<Square>> = BTreeMap::new();
-    for sq in &squares {
-        if let Some(r) = opened.root.super_of(sq) {
-            by_super.entry(r.key.clone()).or_default().push(*sq);
-        }
-    }
-    let mut out = Vec::new();
-    let mut supers = Vec::new();
-    for (key, sqs) in by_super {
-        let r = opened
-            .root
-            .supers
-            .iter()
-            .find(|s| s.key == key)
-            .expect("listed");
+    let keys: BTreeSet<&str> = squares_around(start.0, start.1, CONNECTED_REACH_M)
+        .iter()
+        .filter_map(|sq| opened.root.super_of(sq))
+        .map(|r| r.key.as_str())
+        .collect();
+    let mut listed = BTreeMap::new();
+    for r in opened
+        .root
+        .supers
+        .iter()
+        .filter(|s| keys.contains(s.key.as_str()))
+    {
         let bytes = by_hash(fetch, &format!("{dir}{}", r.path), &r.sha256, keep).await?;
-        let s = opened.super_square(r, &bytes)?;
-        supers.push(key);
-        for sq in sqs {
-            let name = sq.name();
-            let Some(m) = s.squares.iter().find(|m| m.square == name) else {
-                continue;
-            };
-            let bytes = by_hash(fetch, &format!("{dir}{}", m.path), &m.sha256, keep).await?;
-            out.push(opened.manifest(m, &bytes)?);
+        for m in opened.super_square(r, &bytes)?.squares {
+            let sq = Square::parse(&m.square).ok_or("not a square")?;
+            listed.insert(sq, (r.key.clone(), m));
         }
     }
-    Ok((out, supers))
+    let reach = squares_around(start.0, start.1, CONNECTED_REACH_M);
+    let built: BTreeSet<Square> = listed
+        .iter()
+        .filter(|(sq, (_, m))| m.blocks > 0 && reach.contains(sq))
+        .map(|(sq, _)| *sq)
+        .collect();
+    let mut out = Vec::new();
+    let mut supers = BTreeSet::new();
+    for sq in squares_connected(start.0, start.1, &built) {
+        let Some((key, m)) = listed.get(&sq) else {
+            continue;
+        };
+        let bytes = by_hash(fetch, &format!("{dir}{}", m.path), &m.sha256, keep).await?;
+        out.push(opened.manifest(m, &bytes)?);
+        supers.insert(key.clone());
+    }
+    Ok((out, supers.into_iter().collect()))
+}
+
+/// The routes of the earth's regions that start in one of `blocks` (a
+/// zone's, by name), as a per-region root lists its zone's: each slug once.
+fn zone_routes(opened: &OpenedEarth, blocks: &[BlockEntry]) -> Vec<ZoneRoute> {
+    let names: BTreeSet<&str> = blocks.iter().map(|b| b.name.as_str()).collect();
+    let mut out: Vec<ZoneRoute> = Vec::new();
+    for r in opened.root.regions.iter().flat_map(|r| r.routes.iter()) {
+        if !names.contains(r.start_block.as_str()) {
+            continue;
+        }
+        let mut r = r.clone();
+        let base = r.slug.clone();
+        let mut n = 2;
+        while out.iter().any(|o| o.slug == r.slug) {
+            r.slug = format!("{base}-{n}");
+            n += 1;
+        }
+        out.push(r);
+    }
+    out
+}
+
+/// The route list an earth spec names, from its signed root alone (as
+/// [`super::root_routes`] of a per-region root): the region at the spec's
+/// start (without one: the first region).
+pub(super) fn earth_root_routes(
+    opened: &OpenedEarth,
+    start: Option<(f64, f64)>,
+) -> Result<super::RootRoutes, String> {
+    let r = match start {
+        Some((lat, lon)) => opened.root.region_near(lat, lon),
+        None => opened.root.regions.first(),
+    }
+    .ok_or("the earth has nothing built at this start")?;
+    let zone = r
+        .built
+        .first()
+        .and_then(|s| Square::parse(s))
+        .map(|s| s.zone.label())
+        .unwrap_or_default();
+    let world_id = ocw_world::grid::world_id(&ocw_world::grid::GridWorldName {
+        zone: &zone,
+        name: r.label(),
+        version: &opened.root.version,
+        root_sha256: Some(&opened.sha256.to_string()),
+    });
+    Ok(super::RootRoutes {
+        version: opened.root.version.clone(),
+        root_sha256: opened.sha256,
+        zone,
+        name: r.label().to_string(),
+        world_id,
+        routes: r.routes.clone(),
+    })
+}
+
+/// [`earth_root_routes`] of a root kept on this device (its signature was
+/// checked when it was kept, its SHA-256 by the caller).
+pub(in crate::stream) fn kept_earth_routes(
+    bytes: &[u8],
+    start: Option<(f64, f64)>,
+) -> Option<Vec<ZoneRoute>> {
+    let opened = open_earth(
+        bytes,
+        &ocw_world::manifest::TrustStore::default(),
+        0,
+        ocw_world::manifest::UnsignedPolicy::Warn,
+    )
+    .ok()?;
+    earth_root_routes(&opened, start).ok().map(|r| r.routes)
 }
 
 /// Opens the earth root `read` (the file `src` names) as a grid version
@@ -336,17 +420,12 @@ pub(super) async fn open_earth_index<F: RangeFetch, S: crate::stream::ChunkStore
         let nearest_m = dist(&nearest);
         let (bytes, _) = fetch_block(fetch, &dir, &nearest, keep, true).await?;
         let (head, frame) = block_frame(&bytes)?;
-        let name = opened
-            .root
-            .regions
-            .iter()
-            .find(|r| {
-                r.squares.iter().any(|s| {
-                    GridBlock::parse(&nearest.name)
-                        .is_some_and(|g| Square::of_block(&g).name() == *s)
-                })
-            })
-            .map_or(head.name.clone(), |r| r.name.clone());
+        // The region the start's block belongs to names the zone; the
+        // routes of every region that start in the blocks read.
+        let name = GridBlock::parse(&nearest.name)
+            .and_then(|g| opened.root.region_in(&Square::of_block(&g).name()))
+            .map_or(head.name.clone(), |r| r.label().to_string());
+        let routes = zone_routes(&opened, &blocks);
         let mut keyed: Vec<(ocw_world::package::TileKey, TileEntry)> = tiles
             .into_iter()
             .filter_map(|t| {
@@ -367,7 +446,7 @@ pub(super) async fn open_earth_index<F: RangeFetch, S: crate::stream::ChunkStore
                 samples: head.samples,
                 blocks,
                 tiles: keyed.into_iter().map(|(_, t)| t).collect(),
-                routes: Vec::new(),
+                routes,
             },
         ));
     }
@@ -396,7 +475,7 @@ pub(super) async fn open_earth_index<F: RangeFetch, S: crate::stream::ChunkStore
         .root
         .regions
         .iter()
-        .filter(|r| r.squares.iter().any(|s| squares.contains(s)))
+        .filter(|r| r.built.iter().any(|s| squares.contains(s)))
         .map(|r| r.name.clone())
         .collect();
     let lod = (!lod.is_empty()).then(|| {

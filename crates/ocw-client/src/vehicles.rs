@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use ocw_protocol::v1;
 use ocw_protocol::vehicles::{change_from_wire, spawn_from_wire};
-use ocw_render::traffic::{Indicator, VehicleCue, VehicleCueKind, VehicleView};
+use ocw_render::traffic::{Indicator, RoadUnder, VehicleCue, VehicleCueKind, VehicleView};
 use ocw_sim::traffic::{Curves, EdgeRule, Motion, PlanFollower, Tick, lateral_offset, world};
 use ocw_world::RoadNetwork;
 
@@ -65,6 +65,14 @@ impl Blend {
         let k = k * k;
         [self.offset[0] * k, self.offset[1] * k]
     }
+}
+
+/// Where a vehicle is drawn.
+struct Placed {
+    pos: [f64; 3],
+    heading: [f64; 2],
+    lateral: f64,
+    road: RoadUnder,
 }
 
 /// Counters for tests and `net.stats`.
@@ -153,19 +161,42 @@ impl Inner {
         }
     }
 
-    /// The follower's drawn point (x, y, z), heading and lateral offset.
-    fn place(&mut self, i: usize, frac: f64) -> Option<([f64; 3], [f64; 2], f64)> {
+    /// The road `along` metres ahead of follower `i` on its way (behind
+    /// where negative): the edge, its direction and the metres from its
+    /// `from` vertex; clamped at the way's ends.
+    fn spot(&self, i: usize, along: f64) -> Option<(usize, bool, f64)> {
         let f = &self.followers[i];
-        let (e, forward, s) = f.on_edge(&self.net)?;
-        let lane = f.lane;
-        let shift = f.shift;
-        let v = f.v;
+        let len = |k: usize| {
+            let e = f.route.get(k)?.edge as usize;
+            Some(self.net.geometry(e).length())
+        };
+        let (mut k, mut s) = (f.pos.step, f.pos.s + along);
+        while s < 0.0 && k > 0 {
+            k -= 1;
+            s += len(k)?;
+        }
+        while k + 1 < f.route.len() && s > len(k)? {
+            s -= len(k)?;
+            k += 1;
+        }
+        let (l, st) = (len(k)?, f.route.get(k)?);
+        let s = s.clamp(0.0, l);
+        let s = if st.forward { s } else { l - s };
+        Some((st.edge as usize, st.forward, s))
+    }
+
+    /// Where follower `i` is drawn: its point on the drawn road (x, y, z),
+    /// heading, lateral offset and the road under it. `frac`: how far into
+    /// the next tick; `off`: the correction being blended out (x, z).
+    fn place(&mut self, i: usize, frac: f64, off: [f64; 2]) -> Option<Placed> {
+        let f = &self.followers[i];
+        let (lane, shift, class) = (f.lane, f.shift, f.class);
         let ended = f.ended || f.motion == Motion::Stopped;
+        // Within the tick: on along the way at the speed.
+        let ahead = if ended { 0.0 } else { f.v * frac * self.dt };
+        let (e, forward, s) = self.spot(i, ahead)?;
         let g = self.net.geometry(e);
         let len = g.length();
-        // Within the tick: on along the heading at the speed.
-        let ahead = if ended { 0.0 } else { v * frac * self.dt };
-        let s = if forward { s + ahead } else { s - ahead }.clamp(0.0, len);
         let p = g.point_at(s);
         let (a, b) = (
             g.point_at((s - 1.0).max(0.0)),
@@ -182,11 +213,40 @@ impl Inner {
         let lateral =
             (lateral_offset(&rule, width, lane) - shift) * if keep_left { -1.0 } else { 1.0 };
         let right = [-h[1], h[0]];
-        Some((
-            [p[0] + right[0] * lateral, p[1], p[2] + right[1] * lateral],
-            h,
+        let q = [
+            p[0] + right[0] * lateral + off[0],
+            p[2] + right[1] * lateral + off[1],
+        ];
+        // Its wheels stand on the road that is drawn under it – the
+        // junctions' surfaces where one is drawn, and the road beside the
+        // follower's place while a correction is blended out – as the
+        // riders' do.
+        let ahead = ahead + off[0] * h[0] + off[1] * h[1];
+        let height = |along: f64, side: f64| -> Option<f64> {
+            let (e, _, s) = self.spot(i, ahead + along)?;
+            let at = [
+                q[0] + h[0] * along + right[0] * side,
+                q[1] + h[1] * along + right[1] * side,
+            ];
+            Some(self.net.surface_height(e, s, at))
+        };
+        let (reach, half) = RoadUnder::reach(class);
+        let y = height(0.0, 0.0)?;
+        let rel = |along: f64, side: f64| height(along, side).map(|h| (h - y) as f32);
+        let road = RoadUnder {
+            reach_m: reach as f32,
+            ahead: rel(reach, 0.0)?,
+            behind: rel(-reach, 0.0)?,
+            half_m: half as f32,
+            right: rel(0.0, half)?,
+            left: rel(0.0, -half)?,
+        };
+        Some(Placed {
+            pos: [q[0], y, q[1]],
+            heading: h,
             lateral,
-        ))
+            road,
+        })
     }
 
     /// The indicator of follower `i` (spec 18E T7): pulling out to pass
@@ -236,7 +296,7 @@ impl Inner {
     }
 
     fn xz(&mut self, i: usize) -> Option<[f64; 2]> {
-        self.place(i, 0.0).map(|(p, ..)| [p[0], p[2]])
+        self.place(i, 0.0, [0.0; 2]).map(|p| [p.pos[0], p.pos[2]])
     }
 
     fn index(&self, id: u32) -> Result<usize, usize> {
@@ -446,19 +506,19 @@ impl ClientVehicles {
                 Motion::Accel { a, .. } => a < -0.3,
                 Motion::Free => false,
             };
-            let Some((pos, heading, lateral)) = inner.place(i, frac) else {
+            let b = inner.blends.get(&id).map_or([0.0; 2], |x| x.at(now_s));
+            let Some(p) = inner.place(i, frac, b) else {
                 continue;
             };
-            let b = inner.blends.get(&id).map_or([0.0; 2], |x| x.at(now_s));
             let indicator = inner.indicator(i);
             let (line, doors) = (inner.followers[i].line, inner.followers[i].doors);
             out.push(VehicleView {
                 id,
                 class,
                 look,
-                pos: [pos[0] + b[0], pos[1], pos[2] + b[1]],
-                heading,
-                lateral,
+                pos: p.pos,
+                heading: p.heading,
+                lateral: p.lateral,
                 lane,
                 speed: v,
                 braking,
@@ -467,6 +527,7 @@ impl ClientVehicles {
                 doors,
                 parked: false,
                 stand: None,
+                road: Some(p.road),
             });
         }
         out

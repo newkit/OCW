@@ -34,6 +34,9 @@ use crate::package::{Keep, MeshArrays, TileGround, TreeSite};
 
 /// Chunks per tile side (200 m chunks for 1 km tiles).
 pub const CHUNKS: u32 = 5;
+/// A chunk's plants lie within this distance of its centre (m): half its
+/// diagonal and a margin for the crowns.
+pub const CHUNK_REACH_M: f32 = 150.0;
 /// Detail chunks per tile side (100 m): the plants drawn only up close –
 /// banana plants, vine rows – in their own smaller chunks with a shorter
 /// range ([`DETAIL_FADE_M`]); beyond, the colour map shows the plantation.
@@ -207,11 +210,24 @@ impl NearPlants {
         m
     }
 
-    /// The near mesh (its arrays no longer than needed).
+    /// The near mesh (its arrays no longer than needed). Where a plant
+    /// has a close model (spec 4.6.1 T2, the desktop), every vertex carries
+    /// its plant's foot in the second texture coordinates
+    /// ([`crate::close_plants::add_feet`]), so the shader can hand the
+    /// plant to its close model near the camera.
     pub fn build(&self) -> MeshArrays {
         let mut m = MeshArrays::default();
+        let feet = self.has_close();
         for p in &self.plants {
+            let from = m.positions.len();
             crate::flora::plant(&mut m, p.sp, &p.at, &p.look, Detail::Near);
+            if feet {
+                if crate::close_plants::has_close(p.sp) {
+                    crate::close_plants::add_feet(&mut m, from, p.at.base);
+                } else {
+                    crate::close_plants::no_feet(&mut m, from);
+                }
+            }
         }
         for v in &self.vines {
             crate::flora::vine_row(&mut m, v.a, v.b, v.height, &v.look, v.colour);
@@ -221,8 +237,19 @@ impl NearPlants {
                 &mut m, c.centre, c.size, c.ys, c.tops, c.shades, c.open, c.colour,
             );
         }
+        if feet {
+            let n = m.uvs_b.len();
+            crate::close_plants::no_feet(&mut m, n);
+        }
         m.shrink_to_fit();
         m
+    }
+
+    /// Whether a plant of the chunk has a close model in this build.
+    pub fn has_close(&self) -> bool {
+        self.plants
+            .iter()
+            .any(|p| crate::close_plants::has_close(p.sp))
     }
 
     /// The bytes the recipes take.
@@ -301,6 +328,8 @@ pub struct LazyPlants {
     /// in the frame), its distances from the tree range of the quality
     /// preset that runs.
     pub far: bool,
+    /// Beyond the [`PlantCap`] in the last frame: no mesh to wait for.
+    pub capped: bool,
 }
 
 /// What [`lazy_plants`] does with a chunk.
@@ -337,6 +366,7 @@ impl LazyPlants {
             drop_m: NEAR_DROP_M,
             material,
             far: false,
+            capped: false,
         }
     }
 
@@ -360,6 +390,7 @@ impl LazyPlants {
             drop_m: 0.0,
             material,
             far: true,
+            capped: false,
         };
         l.far_reach(tree_m);
         l
@@ -402,6 +433,7 @@ impl LazyPlants {
             drop_m: DETAIL_DROP_M,
             material,
             far: false,
+            capped: false,
         }
     }
 
@@ -436,8 +468,10 @@ impl LazyBuild {
 /// once (in this frame), the others ahead on the task pool,
 /// [`PREBUILD_PER_FRAME`] a frame (nearest first, at most
 /// [`MAX_LAZY_TASKS`] at a time) – and drops the meshes (and builds) far
-/// away ([`LazyPlants`]).
-#[allow(clippy::type_complexity)]
+/// away ([`LazyPlants`]). The chunks of a rebuilt tile that is still hidden
+/// ([`crate::tile_swap`]) are never built in the frame: the old tile is
+/// drawn until theirs are done.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 pub fn lazy_plants(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -448,7 +482,9 @@ pub fn lazy_plants(
         &mut LazyPlants,
         Has<Mesh3d>,
         Option<&mut LazyBuild>,
+        Option<&ChildOf>,
     )>,
+    incoming: Query<&crate::tile_swap::IncomingTile>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     cap: Option<Res<PlantCap>>,
     headroom: Option<Res<crate::package::MemoryHeadroom>>,
@@ -464,45 +500,57 @@ pub fn lazy_plants(
         .as_deref()
         .and_then(|q| q.0.tree_view_m)
         .unwrap_or(f32::INFINITY);
-    let eyes: Vec<Vec3> = cameras
-        .iter()
-        .filter(|(c, _)| c.is_active)
-        .map(|(_, g)| g.translation())
-        .collect();
+    let eyes = crate::tile_swap::eyes(&cameras);
     let distance = |g: &GlobalTransform, lazy: &LazyPlants| {
-        let at = g.transform_point(lazy.centre);
-        eyes.iter()
-            .map(|p| p.distance(at))
-            .fold(f32::INFINITY, f32::min)
+        crate::tile_swap::nearest(&eyes, g.transform_point(lazy.centre))
     };
+    let hidden = |p: Option<&ChildOf>| p.is_some_and(|p| incoming.contains(p.parent()));
     // A phone's cap (spec 14 Phase 10 B7 *A tile crossing on a phone*):
     // only the nearest chunks of each kind that want or have a mesh may
-    // keep or get one.
+    // keep or get one. A hidden rebuilt tile's chunks are ranked as they
+    // will be once it is shown – among the others, without the tile it
+    // replaces – and never take the meshes of those that are drawn.
     let cap = cap.as_deref().copied().unwrap_or_default();
     let allowed: Option<std::collections::HashSet<Entity>> =
         (cap != PlantCap::default()).then(|| {
-            let mut list: Vec<(Entity, (f32, bool, bool))> = Vec::new();
-            for (e, g, lazy, built, task) in &chunks {
+            let replaced: Vec<Entity> = incoming.iter().map(|t| t.replaces).collect();
+            // Those drawn now, and those drawn after the handovers.
+            let mut now: Vec<(Entity, (f32, bool, bool))> = Vec::new();
+            let mut then = Vec::new();
+            for (e, g, lazy, built, task, parent) in &chunks {
                 if g.is_added() {
                     continue;
                 }
                 let d = distance(&g, lazy);
                 let wants = (built || task.is_some()) && d <= lazy.drop_m
                     || !built && d <= lazy.build_m.max(lazy.show_m);
-                list.push((e, (d, lazy.far, wants)));
+                let c = (e, (d, lazy.far, wants));
+                let new = hidden(parent);
+                if !new {
+                    now.push(c);
+                }
+                if !parent.is_some_and(|p| replaced.contains(&p.parent())) {
+                    then.push((new, c));
+                }
             }
-            let keys: Vec<(f32, bool, bool)> = list.iter().map(|(_, k)| *k).collect();
-            capped_chunks(&keys, cap)
-                .into_iter()
-                .zip(list)
-                .filter(|(ok, _)| *ok)
-                .map(|(_, (e, _))| e)
+            let keys = |list: &mut dyn Iterator<Item = (f32, bool, bool)>| {
+                capped_chunks(&list.collect::<Vec<_>>(), cap)
+            };
+            let ok_now = keys(&mut now.iter().map(|c| c.1));
+            let ok_then = keys(&mut then.iter().map(|c| c.1.1));
+            let now = now.iter().zip(ok_now).filter(|(_, ok)| *ok);
+            let then = then
+                .iter()
+                .zip(ok_then)
+                .filter(|((new, _), ok)| *new && *ok);
+            now.map(|(c, _)| c.0)
+                .chain(then.map(|((_, c), _)| c.0))
                 .collect()
         });
     let mut ahead: Vec<(f32, Entity)> = Vec::new();
     let mut now = Vec::new();
     let mut busy = 0;
-    for (e, g, mut lazy, built, task) in &mut chunks {
+    for (e, g, mut lazy, built, task, parent) in &mut chunks {
         if lazy.far && lazy.show_m != tree_m {
             lazy.far_reach(tree_m);
         }
@@ -512,6 +560,9 @@ pub fn lazy_plants(
         }
         let d = distance(&g, &lazy);
         let capped = allowed.as_ref().is_some_and(|a| !a.contains(&e));
+        if lazy.capped != capped {
+            lazy.capped = capped;
+        }
         if let Some(mut task) = task {
             if d > lazy.drop_m || capped {
                 commands.entity(e).try_remove::<LazyBuild>();
@@ -541,6 +592,7 @@ pub fn lazy_plants(
             continue;
         }
         match lazy.step(d, built) {
+            LazyStep::Build if hidden(parent) => ahead.push((d, e)),
             LazyStep::Build => now.push((e, lazy.plants.clone(), lazy.material.clone())),
             LazyStep::Prebuild => ahead.push((d, e)),
             LazyStep::Drop => {
@@ -579,7 +631,7 @@ pub fn lazy_plants(
     ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
     let room = MAX_LAZY_TASKS.saturating_sub(busy).min(PREBUILD_PER_FRAME);
     for &(_, e) in ahead.iter().take(room) {
-        if let Ok((_, _, lazy, _, _)) = chunks.get(e)
+        if let Ok((_, _, lazy, ..)) = chunks.get(e)
             && (far_room || !lazy.far)
         {
             start_lazy(&mut commands, e, lazy);

@@ -291,7 +291,12 @@ pub(crate) fn sync_terrain_lod(
     assets: Option<ResMut<Assets<TerrainMaterial>>>,
 ) {
     let Some(mut assets) = assets else { return };
-    for (id, h) in &streamer.terrain {
+    // (A replaced tile's old terrain too while it is still drawn.)
+    let old = streamer
+        .swaps
+        .iter()
+        .filter_map(|(id, s)| s.old_terrain.as_ref().map(|h| (id, h)));
+    for (id, h) in streamer.terrain.iter().chain(old) {
         let want = blend.terrain_lod(coarse.contains(id));
         if assets.get(h).is_some_and(|m| m.extension.look.lod != want)
             && let Some(mut m) = assets.get_mut(h)

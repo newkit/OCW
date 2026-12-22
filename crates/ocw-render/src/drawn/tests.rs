@@ -231,6 +231,7 @@ fn write_car(car: Res<SessionCar>, drawn: Res<DrawnFrame>, mut view: ResMut<Ride
         doors: false,
         parked: false,
         stand: None,
+        road: None,
     }];
     drawn.map(&mut v);
     view.vehicles = v;

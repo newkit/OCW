@@ -433,6 +433,15 @@ pub struct Args {
     /// manifest and is given only for the main room. Absent: no field.
     #[arg(long, value_name = "URL", value_parser = parse_manifest_url)]
     pub world_manifest_url: Option<String>,
+    /// Where clients find the earth folder this server rides (spec 4.7.5
+    /// *E4d – built*): its `root.json`'s URL
+    /// (`https://ocw-files.newk.it/worlds/earth/root.json`), named as
+    /// `earth_root` in `/join.json` beside `earth_version` and
+    /// `earth_root_sha256`. Absent: the clients' default,
+    /// `<origin of the join info>/worlds/earth/root.json` (the files site
+    /// serves the earth beside the grids, `worlds/grid/`).
+    #[arg(long, value_name = "URL", value_parser = parse_earth_root_url)]
+    pub earth_root_url: Option<String>,
     /// Open the router's ports automatically while running (UPnP-IGD,
     /// spec §7.1.7 Q4): the game's UDP port (and WebTransport's) and the
     /// bundled voice server's TCP / UDP ports, removed again at the end.
@@ -834,7 +843,19 @@ fn join_room(args: &Args, s: &ocw_server::rooms::RoomStatus) -> ocw_server::net:
         title: s.spec.title.clone(),
         world: s.world.as_ref().and_then(|w| w.id.clone()),
         world_version: s.world.as_ref().and_then(|w| w.version),
-        world_grid_version: s.world.as_ref().and_then(|w| w.grid_version.clone()),
+        world_grid_version: s
+            .world
+            .as_ref()
+            .filter(|w| w.earth.is_none())
+            .and_then(|w| w.grid_version.clone()),
+        earth_version: s
+            .world
+            .as_ref()
+            .and_then(|w| w.earth.as_ref().map(|e| e.0.clone())),
+        earth_root_sha256: s
+            .world
+            .as_ref()
+            .and_then(|w| w.earth.as_ref().map(|e| e.1.clone())),
         // A route text names its route once the world loaded.
         route: s
             .spec
@@ -912,6 +933,14 @@ fn apply_room_order(
                         );
                     }
                     (w, _) => w.to_owned(),
+                };
+                // One earth, rooms at different places (spec 4.7.5 *E4d –
+                // built*): the room's own start in the earth spec.
+                let world = match &spec.start {
+                    Some(p) if ocw_server::latest::is_earth_spec(&world) => {
+                        ocw_server::latest::earth_spec_at(&world, p.lat, p.lon)
+                    }
+                    _ => world,
                 };
                 // The followed grid's `latest` (spec 4.7.4 *The game
                 // server follows the newest world version*): read again
@@ -1910,6 +1939,10 @@ pub struct JoinWorld {
     /// 4.7.5 E6): on the globe, named by the room's place or the start
     /// road.
     pub place: Option<ocw_server::net::JoinStart>,
+    /// The earth version it rides and its root file's SHA-256 (hex; spec
+    /// 4.7.5 *E4d – built*): the pin the join info names as
+    /// `earth_version` and `earth_root_sha256`. None: not the earth root.
+    pub earth: Option<(String, String)>,
 }
 
 impl JoinWorld {
@@ -1931,6 +1964,12 @@ impl JoinWorld {
             start: None,
             route_from_server: change.route_edges.is_some(),
             place: None,
+            earth: change.grid.as_ref().filter(|g| g.earth).map(|g| {
+                (
+                    g.version.clone(),
+                    g.root_sha256.iter().map(|b| format!("{b:02x}")).collect(),
+                )
+            }),
         }
     }
 
@@ -2044,6 +2083,17 @@ fn page_info(args: &Args, net: &NetServer, world: &JoinWorld) -> Page {
     }
 }
 
+/// `--earth-root-url`: an https URL (http only for localhost tests) of an
+/// earth folder's `root.json`.
+fn parse_earth_root_url(s: &str) -> Result<String, String> {
+    let u = parse_manifest_url(s)?;
+    if u.ends_with("/root.json") {
+        Ok(u)
+    } else {
+        Err("expected the URL of an earth folder's root.json".into())
+    }
+}
+
 /// `--world-manifest-url` must be an https URL (http only for localhost
 /// tests) without spaces.
 fn parse_manifest_url(s: &str) -> Result<String, String> {
@@ -2072,6 +2122,10 @@ fn parse_manifest_url(s: &str) -> Result<String, String> {
 /// join info names the version that room rides.
 fn manifest_url(template: Option<&str>, world: &JoinWorld, in_room: bool) -> Option<String> {
     let t = template?;
+    // The earth root is named by `earth_root` (spec 4.7.5 *E4d – built*).
+    if world.earth.is_some() {
+        return None;
+    }
     if t.contains("<grid-version>") {
         return Some(t.replace("<grid-version>", world.grid_version.as_deref()?));
     }
@@ -2112,7 +2166,16 @@ fn join_info(
         world: world.id.clone(),
         world_version: world.version,
         world_sha256: world.sha256.clone(),
-        world_grid_version: world.grid_version.clone(),
+        // An earth version is named as such (spec 4.7.5 *E4d – built*),
+        // never as a grid version: an app up to 0.2.14 would look for it
+        // under `worlds/grid/` (it is refused in the Hello instead).
+        world_grid_version: world.grid_version.clone().filter(|_| world.earth.is_none()),
+        earth_version: world.earth.as_ref().map(|e| e.0.clone()),
+        earth_root_sha256: world.earth.as_ref().map(|e| e.1.clone()),
+        earth_root: args
+            .earth_root_url
+            .clone()
+            .filter(|_| world.earth.is_some()),
         world_manifest: manifest_url(args.world_manifest_url.as_deref(), world, room.is_some()),
         world_start: world.start,
         start: world.place.clone(),
@@ -2743,13 +2806,15 @@ mod tests {
         // The Welcome carries the route as the server rides it.
         let server = &mut rooms[0].server;
         let conn = server.connect();
-        let hello = ocw_protocol::encode(&ocw_protocol::client_message(C::Hello(v1::Hello {
-            protocol_version: ocw_protocol::PROTOCOL_VERSION,
-            display_name: "Ada Rider".into(),
-            route_tracks: true,
-            takes_route_edges: true,
-            ..Default::default()
-        })));
+        let hello = ocw_protocol::encode(&ocw_protocol::client_message(C::Hello(
+            ocw_protocol::v1::Hello {
+                protocol_version: ocw_protocol::PROTOCOL_VERSION,
+                display_name: "Ada Rider".into(),
+                route_tracks: true,
+                takes_route_edges: true,
+                ..Default::default()
+            },
+        )));
         let S::Welcome(w) = ocw_protocol::decode_server(&server.handle(conn, &hello)[0]).unwrap()
         else {
             panic!("expected welcome")
@@ -3127,6 +3192,195 @@ mod tests {
                 "{id}: the room's root"
             );
         }
+        net.shutdown();
+    }
+
+    /// Spec 4.7.5 *E4d – built*: a server on the earth root – two rooms
+    /// at two places of the one earth (Vaduz, Andorra la Vella), each
+    /// opened on the version `earth/latest` names, pinned (version and
+    /// root SHA-256) and named in its join info (`earth_version`,
+    /// `earth_root_sha256`, `earth_root`, its own `start`, no
+    /// `world_grid_version`) and its Welcome (`WorldGridId` with `earth`);
+    /// a newer earth published meanwhile: the running rooms keep their
+    /// pin, a room opened after takes the new one; an app that does not
+    /// ride the earth root (up to 0.2.14) is refused with "please update".
+    /// Made-up earth and keys.
+    #[test]
+    fn rooms_ride_one_earth_at_two_places_and_keep_their_pin() {
+        use crate::rooms::{RoomOrder, RoomSpec};
+        use ocw_protocol::v1::{client_message::Msg as C, server_message::Msg as S};
+        use ocw_worldstore::stream::made_up::earth as made_up;
+        let tmp = tempfile::tempdir().unwrap();
+        let earth = tmp.path().join("files").join("worlds").join("earth");
+        let now = crate::unix_now_ms() / 1000;
+        made_up::merge(&earth, "vaduz", &made_up::vaduz(), now);
+        let (v2, sha2) = made_up::merge(&earth, "andorra", &made_up::andorra(), now + 1);
+        let trusted = tmp.path().join("fictional-earth-root.pub.json");
+        std::fs::write(&trusted, made_up::root_key().public().to_json()).unwrap();
+        let vaduz = made_up::on_road(&made_up::vaduz(), 3000.0);
+        let andorra = made_up::on_road(&made_up::andorra(), 4000.0);
+        let main_spec = format!(
+            "{}/latest{}",
+            earth.display(),
+            ocw_worldstore::stream::grid::start_suffix(vaduz.0, vaduz.1)
+        );
+        let args = Args::try_parse_from([
+            "ocw-server",
+            "--world",
+            &main_spec,
+            "--trust-root",
+            &trusted.display().to_string(),
+            "--earth-root-url",
+            "https://files.example.org/worlds/earth/root.json",
+            "--world-manifest-url",
+            "https://files.example.org/worlds/grid/<grid-version>/root.json",
+        ])
+        .unwrap();
+        let mut follow = crate::latest::LatestGrid::of(&main_spec).expect("the earth is followed");
+        assert!(follow.is_earth());
+        let (mut rooms, mut loads, mut failed) = (Vec::<Room>::new(), Vec::new(), Vec::new());
+        let mut opened = 0;
+        let mut open = |id: &str,
+                        at: (f64, f64),
+                        place: &str,
+                        rooms: &mut Vec<Room>,
+                        follow: &mut crate::latest::LatestGrid| {
+            let spec: RoomSpec = serde_json::from_value(serde_json::json!({
+                "id": id, "title": id, "world": "",
+                "start": {"lat": at.0, "lon": at.1, "name": place},
+            }))
+            .unwrap();
+            apply_room_order(
+                &args,
+                RoomOrder::Open(spec),
+                rooms,
+                &mut loads,
+                &mut failed,
+                None,
+                Some(follow),
+            );
+            let t0 = Instant::now();
+            while !loads.is_empty() {
+                assert!(t0.elapsed() < Duration::from_secs(120), "room {id} loads");
+                rooms.extend(finish_room_loads(
+                    &mut loads,
+                    &mut failed,
+                    &ServerConfig::default(),
+                    ocw_weather::real::Choice::default(),
+                    &mut opened,
+                ));
+                thread::sleep(Duration::from_millis(20));
+            }
+            assert!(failed.is_empty(), "{failed:?}");
+        };
+        open("vaduz-morning", vaduz, "Vaduz", &mut rooms, &mut follow);
+        open(
+            "andorra-climb",
+            andorra,
+            "Andorra la Vella",
+            &mut rooms,
+            &mut follow,
+        );
+        // A newer earth (a third place merged): published mid-session.
+        let tenerife = made_up::strip_at(
+            "Made-up Tenerife strip",
+            ocw_world::geo::UtmFrame {
+                zone: ocw_world::geo::UtmZone::new(28, false).unwrap(),
+                easting0: 340_000.0,
+                northing0: 3_130_000.0,
+            },
+            "Atlantic/Canary",
+        );
+        let (v3, sha3) = made_up::merge(&earth, "tenerife", &tenerife, now + 2);
+        assert_ne!(v3, v2);
+        open("vaduz-evening", vaduz, "Vaduz", &mut rooms, &mut follow);
+        let identity = ServerIdentity::self_signed().unwrap();
+        let net = NetServer::bind("127.0.0.1:0".parse().unwrap(), &identity).unwrap();
+        let near = |a: (f64, f64), b: (f64, f64)| {
+            let dy = (a.0 - b.0) * 111_000.0;
+            let dx = (a.1 - b.1) * 111_000.0 * a.0.to_radians().cos();
+            (dx * dx + dy * dy).sqrt()
+        };
+        for (id, at, v, sha, zone) in [
+            ("vaduz-morning", vaduz, &v2, sha2, "32N"),
+            ("andorra-climb", andorra, &v2, sha2, "31N"),
+            ("vaduz-evening", vaduz, &v3, sha3, "32N"),
+        ] {
+            let r = rooms.iter_mut().find(|r| r.spec.id == id).unwrap();
+            // The join info: the pin, where the earth is, the room's start.
+            let info = join_info(&args, &net, &r.world, Some(id));
+            assert_eq!(info.earth_version.as_deref(), Some(v.as_str()), "{id}");
+            assert_eq!(
+                info.earth_root_sha256.as_deref(),
+                Some(sha.to_string().as_str()),
+                "{id}"
+            );
+            assert_eq!(
+                info.earth_root.as_deref(),
+                Some("https://files.example.org/worlds/earth/root.json")
+            );
+            assert_eq!(info.world_grid_version, None, "{id}: never a grid version");
+            assert_eq!(info.world_manifest, None, "{id}");
+            let start = info.start.clone().expect("a start");
+            assert!(
+                near((start.lat, start.lon), at) < 50.0,
+                "{id}: {start:?} vs {at:?}"
+            );
+            // What the app reads from it: the version's file at the start.
+            let text = serde_json::to_string(&info).unwrap();
+            let theirs: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(theirs["earth_version"], v.as_str());
+            // The Welcome: the earth version, its root, the start's zone.
+            let conn = r.server.connect();
+            let hello = |rides_earth: bool| {
+                ocw_protocol::encode(&ocw_protocol::client_message(C::Hello(
+                    ocw_protocol::v1::Hello {
+                        protocol_version: ocw_protocol::PROTOCOL_VERSION,
+                        display_name: "Ada Rider".into(),
+                        route_tracks: true,
+                        takes_route_edges: true,
+                        rides_earth,
+                        ..Default::default()
+                    },
+                )))
+            };
+            let reply = r.server.handle(conn, &hello(true));
+            let Ok(S::Welcome(w)) = ocw_protocol::decode_server(&reply[0]) else {
+                panic!("{id}: welcomed");
+            };
+            let g = w.world_grid.expect("the earth version");
+            assert!(g.earth, "{id}");
+            assert_eq!(g.version, *v, "{id}");
+            assert_eq!(g.root_sha256, sha.0.to_vec(), "{id}");
+            assert_eq!(g.zone, zone, "{id}");
+            assert!(!g.blocks.is_empty(), "{id}");
+            // An app up to 0.2.14: refused, told to update.
+            let old = r.server.connect();
+            let reply = r.server.handle(old, &hello(false));
+            let Ok(S::Reject(rej)) = ocw_protocol::decode_server(&reply[0]) else {
+                panic!("{id}: an old app is refused");
+            };
+            assert_eq!(rej.reason, ocw_server::earth_refused());
+            assert!(
+                rej.reason.contains("0.2.15 or newer – please update"),
+                "{}",
+                rej.reason
+            );
+        }
+        // The main join info lists each room with its pin.
+        let statuses = room_statuses(&rooms, &[], &[]);
+        let listed = join_rooms_of(&args, &statuses);
+        let pin = |id: &str| {
+            let r = listed.iter().find(|r| r.id == id).unwrap();
+            (
+                r.earth_version.clone(),
+                r.world_grid_version.clone(),
+                r.start.is_some(),
+            )
+        };
+        assert_eq!(pin("vaduz-morning"), (Some(v2.clone()), None, true));
+        assert_eq!(pin("andorra-climb"), (Some(v2.clone()), None, true));
+        assert_eq!(pin("vaduz-evening"), (Some(v3.clone()), None, true));
         net.shutdown();
     }
 }

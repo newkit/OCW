@@ -69,7 +69,17 @@ fn main() -> ExitCode {
     }
     let manifest = out.join(ocw_assets::manifest::MANIFEST);
     let old = std::fs::read_to_string(&manifest).unwrap_or_default();
-    let entries: Vec<_> = models.into_iter().map(|(e, _)| e).collect();
+    let mut entries: Vec<_> = models.into_iter().map(|(e, _)| e).collect();
+    let made = entries.len();
+    // The close models (`flora/close/`, spec 4.6.1 T1) come from
+    // tools/plantgen, not from this generator: their entries stay.
+    if let Ok(m) = ocw_assets::manifest::Manifest::parse(&old) {
+        entries.extend(
+            m.assets
+                .into_iter()
+                .filter(|e| ocw_assets::kinds::is_close_plant(&e.file)),
+        );
+    }
     let text = match ocw_assets::export::write_manifest(&old, &["flora/"], &entries) {
         Ok(t) => t,
         Err(errors) => {
@@ -88,11 +98,7 @@ fn main() -> ExitCode {
         eprintln!("{}: {err}", manifest.display());
         return ExitCode::FAILURE;
     }
-    println!(
-        "{} plant files, {:.1} KiB",
-        entries.len(),
-        total as f64 / 1024.0
-    );
+    println!("{} plant files, {:.1} KiB", made, total as f64 / 1024.0);
     if stale > 0 {
         eprintln!("{stale} stale: cargo run -p ocw-render --example export-flora");
         ExitCode::FAILURE

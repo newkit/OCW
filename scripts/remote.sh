@@ -382,11 +382,13 @@ if [ "${OCW_TIMINGS:-1}" != 0 ] && [ "$os" != windows ]; then
   prof_start_sh="ocw_pt=\$(date +%s); "
   prof_end_sh="; ocw_prc=\$?; { command -v python3 >/dev/null 2>&1 && python3 scripts/build_profile.py profile \"\${CARGO_TARGET_DIR:-target}\" \"\$ocw_pt\"; } 2>/dev/null || true; exit \$ocw_prc"
 fi
-incr_sh=""; incremental_off=0
+incr_sh=""; incr_ps=""; incremental_off=0
 case "${checkout_name:-}:$branch" in
   merge:* | nightly:* | trace:* | HEAD:* | :HEAD) incremental_off=1 ;;
 esac
-[ "$incremental_off" = 1 ] && incr_sh="export CARGO_INCREMENTAL=0; "
+# incr_ps is the same for run_windows: without it Win11Builder's OCW-HEAD kept
+# 98 GB of incremental data and its disk ran full (2026-12-22).
+[ "$incremental_off" = 1 ] && incr_sh="export CARGO_INCREMENTAL=0; " incr_ps="\$env:CARGO_INCREMENTAL='0'; "
 
 # No sound on real speakers, no real microphones (spec 11.4 *Tests are local
 # and self-contained*; user, 2026-12-05: a test's sound reached an AirPlay
@@ -1076,7 +1078,7 @@ run_windows() {
   # records $? of its last statement in $ocwOk (for the exit code).
   # rustup's cargo: in CARGO_HOME when it was moved off C:
   # (scripts/windows-move-toolchain.ps1), else %USERPROFILE%\.cargo.
-  run="Set-Location -LiteralPath $(psq "$repo"); New-Item -ItemType File -Force -Path '.ocw-last-run' | Out-Null; \$ocwCh = if (\$env:CARGO_HOME) { \$env:CARGO_HOME } else { Join-Path \$env:USERPROFILE '.cargo' }; \$env:Path = (Join-Path \$ocwCh 'bin') + ';' + \$env:Path;\$env:OCW_BUILD_ID='${build_id:-}'; ${jobs_ps}${sccache_ps}${audio_ps}. ([scriptblock]::Create($(psq "$*") + [char]10 + '\$ocwOk = \$?'))"
+  run="Set-Location -LiteralPath $(psq "$repo"); New-Item -ItemType File -Force -Path '.ocw-last-run' | Out-Null; \$ocwCh = if (\$env:CARGO_HOME) { \$env:CARGO_HOME } else { Join-Path \$env:USERPROFILE '.cargo' }; \$env:Path = (Join-Path \$ocwCh 'bin') + ';' + \$env:Path;\$env:OCW_BUILD_ID='${build_id:-}'; ${jobs_ps}${incr_ps:-}${sccache_ps}${audio_ps}. ([scriptblock]::Create($(psq "$*") + [char]10 + '\$ocwOk = \$?'))"
   ps="$(prio_ps)${marker_ps//$'\n'/ }"
   ps=${ps//@CHECKOUT@/"$(psq "$checkout_dir")"}
   ps=${ps//@BRANCH@/"$(psq "$branch")"}

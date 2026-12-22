@@ -502,11 +502,27 @@ fn row(a: Action, via: Via) {
             );
         }
         Action::Map => {
-            let shown = |r: &Rig| r.app.world().resource::<ocw_render::navi_map::ShowMap>().0;
-            let before = shown(&r);
-            r.press(a, via, 1);
-            r.frames(2);
-            assert_ne!(shown(&r), before, "the map toggled");
+            // The navi's next screen (spec 3.2 H2): five presses go
+            // through all of them and hide it, the sixth starts again.
+            use ocw_render::navi_screens::{NaviScreen, NaviScreens};
+            let shown = |r: &Rig| {
+                let w = r.app.world();
+                w.resource::<NaviScreens>()
+                    .shown(w.resource::<ocw_render::navi_map::ShowMap>().0)
+            };
+            assert_eq!(shown(&r), Some(NaviScreen::Map));
+            for want in [
+                Some(NaviScreen::Ride),
+                Some(NaviScreen::Climb),
+                Some(NaviScreen::Totals),
+                Some(NaviScreen::Status),
+                None,
+                Some(NaviScreen::Map),
+            ] {
+                r.press(a, via, 1);
+                r.frames(2);
+                assert_eq!(shown(&r), want, "{via:?}");
+            }
         }
         Action::MapZoom => {
             let zoom = |r: &Rig| r.app.world().resource::<ocw_render::navi_map::MapZoom>().0;
@@ -575,6 +591,7 @@ rows! {
     echo_test_by_pad: EchoTest, Pad;
     map_by_key: Map, Key;
     map_by_pad: Map, Pad;
+    map_by_touch: Map, Touch;
     map_zoom_by_key: MapZoom, Key;
     map_zoom_by_pad: MapZoom, Pad;
 }

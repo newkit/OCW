@@ -215,6 +215,7 @@ impl Plugin for MenuPlugin {
                                 "hr-sensor",
                                 "riders",
                                 "camera",
+                                "navi",
                                 "echo-test",
                                 "folders",
                                 "bots",
@@ -315,6 +316,8 @@ impl Plugin for MenuPlugin {
                         Some("offline-area") => Action::OpenSub(sub::Page::OfflineArea),
                         // Settings → Display → Camera (spec 3.2.6 C4; scenes).
                         Some("camera") => Action::OpenSub(sub::Page::Camera),
+                        // … → HUD → Navi screens (spec 3.2 H3; scenes).
+                        Some("navi") => Action::OpenSub(sub::Page::NaviScreens),
                         // Settings → Devices → Heart rate, its Discover list
                         // and a found sensor (spec 3.4.2; scenes, tests).
                         Some("hr") => Action::OpenSub(sub::Page::HeartRate),

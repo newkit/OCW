@@ -75,6 +75,18 @@ pub struct JoinInfo {
     /// same version (its root's SHA-256 is `world_sha256`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_grid_version: Option<String>,
+    /// The earth root the session rides (spec 4.7.5 *E4d – built*, W7):
+    /// its version, the SHA-256 of its root file (`earth/versions/
+    /// <version>.json`) and – when the earth folder is not the clients'
+    /// default `<origin>/worlds/earth/` – its `root.json`'s URL. Every
+    /// rider opens that version from `start`. Left out for any other
+    /// world, as by every older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_root_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_root: Option<String>,
     /// Where a client downloads the world's signed manifest
     /// (`--world-manifest-url`, spec 4.7.1 W1); left out without the
     /// option, as by every older server.
@@ -174,6 +186,13 @@ pub struct JoinRoom {
     /// opened on; its own join info names it as `world_grid_version`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_grid_version: Option<String>,
+    /// The earth version the room rides and its root's SHA-256 (spec
+    /// 4.7.5 *E4d – built*: each room pins the version it opened on; its
+    /// own join info names it with `earth_root`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earth_root_sha256: Option<String>,
     /// The manifest URL of the room's world (see [`JoinInfo::world_manifest`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_manifest: Option<String>,
@@ -815,6 +834,9 @@ mod tests {
             world_version: Some(10),
             world_sha256: Some("cc".repeat(32)),
             world_grid_version: None,
+            earth_version: None,
+            earth_root_sha256: None,
+            earth_root: None,
             world_manifest: None,
             world_start: None,
             start: None,
