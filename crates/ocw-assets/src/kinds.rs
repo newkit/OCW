@@ -291,10 +291,6 @@ pub fn id_of(file: &str) -> &str {
         .unwrap_or(file)
 }
 
-/// Checks a file path against the naming rule of 15H:
-/// `<kind dir>/[<slot>/]<function>-<shape>[-<detail>][-<variant>].glb`,
-/// lower-case ASCII letters and digits with hyphens, no colours or
-/// versions in it (colours are paint slots).
 /// The folder of the plants' close models (spec 4.6.1 *Close plant
 /// models*, T1): the detailed models for the nearest plants, drawn instead
 /// of the basic model of `flora/` near the camera (its `lod1` and the
@@ -320,6 +316,10 @@ pub fn budget_of(kind: Kind, file: &str) -> (usize, Option<usize>) {
     }
 }
 
+/// Checks a file path against the naming rule of 15H:
+/// `<kind dir>/[<slot>/]<function>-<shape>[-<detail>][-<variant>].glb`,
+/// lower-case ASCII letters and digits with hyphens, no colours or
+/// versions in it (colours are paint slots).
 pub fn check_name(file: &str, kind: Kind) -> Result<(), String> {
     let Some(stem) = file.strip_suffix(".glb") else {
         return Err("a model file ends in `.glb`".into());
