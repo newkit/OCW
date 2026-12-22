@@ -179,7 +179,12 @@ fn solve_moves(g: &RoadGraph, built: &Field, own: &Field) -> Value {
     })
 }
 
-fn climb_json(c: &Climb, place: impl Fn(usize) -> (f64, f64)) -> Value {
+/// `road`: the name (else the way) and class of the road at a sample.
+fn climb_json(
+    c: &Climb,
+    place: impl Fn(usize) -> (f64, f64),
+    road: impl Fn(usize) -> String,
+) -> Value {
     let by_field = |v: &[f64]| -> Value {
         FIELDS
             .iter()
@@ -197,8 +202,9 @@ fn climb_json(c: &Climb, place: impl Fn(usize) -> (f64, f64)) -> Value {
             "window_m": s.window_m,
             "raw_any": s.raw_any,
             "raw": s.raw.map(|(g, i, err)| {
-                let (lat, lon) = place(i + (s.window_m / PROFILE_STEP_M / 2.0) as usize);
-                json!({"grade": g, "at_m": i as f64 * PROFILE_STEP_M, "error": err, "lat": lat, "lon": lon})
+                let mid = i + (s.window_m / PROFILE_STEP_M / 2.0) as usize;
+                let (lat, lon) = place(mid);
+                json!({"grade": g, "at_m": i as f64 * PROFILE_STEP_M, "error": err, "lat": lat, "lon": lon, "road": road(mid)})
             }),
             "max": by_field(&s.max),
             "there": by_field(&s.there),
@@ -220,13 +226,20 @@ pub fn run(a: &Args) {
         .as_deref()
         .cloned()
         .unwrap_or_else(|| fail("no road graph in the roads file"));
-    let spans: Vec<(usize, f64, f64)> = solved
+    let mut spans: Vec<(usize, f64, f64)> = solved
         .spans
         .iter()
         .map(|s| (s.edge, s.from_m, s.to_m))
         .collect();
     drop(solved);
-    println!("{} edges, {} spans", graph.edges.len(), spans.len());
+    let crossings = gc::crossing_spans(&graph);
+    println!(
+        "{} edges, {} bridge spans, {} crossings",
+        graph.edges.len(),
+        spans.len(),
+        crossings.len() / 2
+    );
+    spans.extend(crossings);
     let near = region_of(&graph, &proj);
     let mut dem = crate::load_dem_parked(
         &crate::SourceArgs {
@@ -282,6 +295,14 @@ pub fn run(a: &Args) {
             s,
         ))
     };
+    let road = |l: &Line, i: usize| {
+        let e = &graph.edges[l.place(i.min(l.len() - 1)).0];
+        let name = e
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("way {}", e.osm_way));
+        format!("{name}, {}", format!("{:?}", e.class).to_lowercase())
+    };
     write_ramps(&a.out.join("ramps.tsv"), &graph, &ground, &heights, &place)
         .unwrap_or_else(|e| fail(e));
 
@@ -294,7 +315,11 @@ pub fn run(a: &Args) {
         };
         let (raw, h) = heights(&l);
         let marks = l.ground(&ground);
-        let mut j = climb_json(&gc::climb(&raw, &h, &marks), |i| place(&l, i));
+        let mut j = climb_json(
+            &gc::climb(&raw, &h, &marks),
+            |i| place(&l, i),
+            |i| road(&l, i),
+        );
         j["name"] = json!(c.name);
         let round =
             |v: &[f64]| -> Vec<f64> { v.iter().map(|x| (x * 100.0).round() / 100.0).collect() };
@@ -310,7 +335,9 @@ pub fn run(a: &Args) {
         named.push(j);
     }
     let mut found = Vec::new();
-    for chain in through_chains(&graph, |e| e.class <= RoadClass::Residential) {
+    for chain in through_chains(&graph, |e| {
+        e.class <= RoadClass::Residential && !e.bike.is_closed()
+    }) {
         let l = Line::new(&graph, chain);
         if l.length_m < CLIMB_GAIN_M {
             continue;
@@ -337,7 +364,7 @@ pub fn run(a: &Args) {
                 &cut(&marks, lo, hi, back),
             );
             let at = |i: usize| if back { foot - i } else { foot + i };
-            let mut j = climb_json(&c, |i| place(&l, at(i)));
+            let mut j = climb_json(&c, |i| place(&l, at(i)), |i| road(&l, at(i)));
             // The name most of its samples carry, and its class.
             let mut names = std::collections::BTreeMap::new();
             for i in lo..=hi {
@@ -469,12 +496,14 @@ fn write_ramps(
                 });
                 let (lat, lon) = place(l, (r.at + last) / 2);
                 out.push_str(&format!(
-                    "{window:.0}\t{:?}\t{}\t{}\t{:.4}\t{:.4}",
+                    "{window:.0}\t{:?}\t{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}",
                     e.class,
                     r.trust.name(),
                     u8::from(junction),
+                    u8::from(e.bike.is_closed()),
                     r.raw,
-                    r.error
+                    r.error,
+                    r.around
                 ));
                 for g in &r.grades {
                     out.push_str(&format!("\t{g:.4}"));
@@ -491,7 +520,7 @@ fn write_ramps(
     let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
     writeln!(
         f,
-        "window\tclass\ttrust\tjunction\traw\terror\t{}\tlat\tlon\tway\tname",
+        "window\tclass\ttrust\tjunction\tclosed\traw\terror\taround\t{}\tlat\tlon\tway\tname",
         FIELDS.join("\t")
     )?;
     for r in rows {

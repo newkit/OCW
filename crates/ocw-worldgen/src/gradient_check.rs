@@ -12,16 +12,20 @@
 //! - a **ramp** ([`ramps`]) is the steepest window of its neighbourhood in
 //!   the raw DEM ([`RAMP_GRADE`] or more); ramps of one road never overlap.
 //!   A height's grade there is its steepest window of the same direction
-//!   whose start is within [`SLACK_M`], so a ramp that only moved a little
-//!   is not counted as flattened.
+//!   whose start is within [`SLACK_M`]: no more, or a ramp on a steady climb
+//!   would be compared with a steeper one beside it. It is a **short** one
+//!   where it is [`SHORT_BY`] steeper than the [`AROUND_M`] around it.
 //!
 //! **What the raw DEM is worth** at a window ([`Trust`]): a window touching
-//! a bridge, a tunnel or a detected span says nothing about the road (the
-//! DEM shows the valley or the hill), nor does one read from the coarse
-//! fallback model; and where the mapped centreline lies on ground that
-//! falls across it, a centreline [`OSM_OFFSET_M`] off the real one reads
-//! the slope beside the road as a ramp: the window is doubtful when that
-//! could be more than [`MAX_ERROR`] of its grade.
+//! a bridge, a tunnel, a detected span or a crossing over or under another
+//! road says nothing about the road (the DEM shows the valley, the hill or
+//! the other road), nor does one read from the coarse fallback model. Near
+//! its ends the DEM's height is uncertain by two things: where the ground
+//! falls across the mapped centreline, a centreline [`OSM_OFFSET_M`] off the
+//! real one reads the slope beside the road (cuttings, retaining walls,
+//! hillsides); and a dip or bump shorter than any road's vertical curve (a
+//! gully, a wall, a hedge) is not the road. The window is doubtful when the
+//! two could be more than [`MAX_ERROR`] of its grade.
 
 use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph};
 
@@ -34,15 +38,24 @@ pub const WINDOWS_M: [f64; 3] = [50.0, 100.0, 200.0];
 /// A raw window this steep is a ramp.
 pub const RAMP_GRADE: f64 = 0.08;
 /// How far a height's own steepest window may lie from the raw one (m).
-pub const SLACK_M: f64 = 50.0;
+pub const SLACK_M: f64 = 10.0;
+/// A ramp this much steeper than the road around it is a short one …
+pub const SHORT_BY: f64 = 0.03;
+/// … over this length (m; the ramp in its middle).
+pub const AROUND_M: f64 = 300.0;
 /// How far a mapped centreline may lie beside the real one (m), and how
 /// far beside it the ground is read for the fall across the road.
 pub const OSM_OFFSET_M: f64 = 2.5;
 /// The error of a window's raw grade that makes it doubtful, over 100 m
 /// (over other lengths in proportion: the same height error).
 pub const MAX_ERROR: f64 = 0.01;
-/// Windows within this of a bridge or tunnel are left out (m): abutments
-/// and portal cuttings.
+/// The uncertain height of a window's end is taken over this far to both
+/// sides (m) …
+const END_M: f64 = 10.0;
+/// … and what is shorter than this radius (sigma, m) is no road.
+const BUMP_SIGMA_M: f64 = 7.5;
+/// Windows within this of a bridge, tunnel or crossing are left out (m):
+/// abutments and portal cuttings.
 pub const STRUCTURE_MARGIN_M: f64 = 15.0;
 
 /// The option (b) of Q14 with the radius `sigma_m`.
@@ -76,12 +89,27 @@ pub struct Ground {
     pub cross: f32,
     /// Not read from the region's own terrain model (the coarse fallback).
     pub coarse: bool,
-    /// On or near a bridge, tunnel or detected span.
+    /// On or near a bridge, tunnel, detected span or crossing.
     pub structure: bool,
 }
 
+/// The stretches (edge, from, to) of the crossings over and under other
+/// roads.
+pub fn crossing_spans(graph: &RoadGraph) -> Vec<(usize, f64, f64)> {
+    crate::plan_check::plan_crossings(graph)
+        .iter()
+        .flat_map(|c| {
+            let [a, b] = c.edges;
+            [(a, b), (b, a)].map(|((e, s), (other, _))| {
+                let half = graph.edges[other].width_m / 2.0;
+                (e, s - half, s + half)
+            })
+        })
+        .collect()
+}
+
 /// [`Ground`] at every sample of every edge; `spans`: detected bridge spans
-/// as (edge, from, to).
+/// and [`crossing_spans`] as (edge, from, to).
 pub fn ground(
     graph: &RoadGraph,
     dem: &Dem,
@@ -134,7 +162,8 @@ pub enum Trust {
     Good,
     /// The centreline may read the slope beside the road.
     Doubtful,
-    /// A bridge, tunnel or detected span in it: no road surface in the DEM.
+    /// A bridge, tunnel, detected span or crossing in it: no road surface in
+    /// the DEM.
     Structure,
     /// Read from the coarse fallback model.
     Coarse,
@@ -250,23 +279,35 @@ pub fn grades(h: &[f64], n: usize) -> Vec<f64> {
         .collect()
 }
 
-/// The error of the raw grade of the window of `n` samples at `i` if the
-/// centreline is [`OSM_OFFSET_M`] off at its ends.
-pub fn grade_error(ground: &[Ground], i: usize, n: usize) -> f64 {
-    let cross = |i: usize| {
-        let w = &ground[i.saturating_sub(1)..(i + 2).min(ground.len())];
-        w.iter().map(|g| f64::from(g.cross)).sum::<f64>() / w.len() as f64
-    };
-    cross(i).hypot(cross(i + n)) * OSM_OFFSET_M / (n as f64 * PROFILE_STEP_M)
+/// How uncertain the raw height of a road is at each sample (m), from the
+/// ground's fall across it and the bumps too short for a road.
+pub fn height_error(raw: &[f64], ground: &[Ground]) -> Vec<f64> {
+    let even = crate::profile::gaussian(raw, BUMP_SIGMA_M / PROFILE_STEP_M);
+    let k = (END_M / PROFILE_STEP_M) as usize;
+    (0..raw.len())
+        .map(|i| {
+            let near = i.saturating_sub(k)..(i + k + 1).min(raw.len());
+            let worst = |f: &dyn Fn(usize) -> f64| near.clone().map(f).fold(0.0, f64::max);
+            let cross = worst(&|i| f64::from(ground[i].cross));
+            let bump = worst(&|i| (raw[i] - even[i]).abs());
+            (cross * OSM_OFFSET_M).hypot(bump)
+        })
+        .collect()
 }
 
-fn trust(ground: &[Ground], i: usize, n: usize) -> Trust {
+/// The error of the raw grade of the window of `n` samples at `i`, from the
+/// heights' at its ends ([`height_error`]).
+pub fn grade_error(error: &[f64], i: usize, n: usize) -> f64 {
+    error[i].hypot(error[i + n]) / (n as f64 * PROFILE_STEP_M)
+}
+
+fn trust(ground: &[Ground], error: &[f64], i: usize, n: usize) -> Trust {
     let w = &ground[i..=i + n];
     if w.iter().any(|g| g.structure) {
         Trust::Structure
     } else if w.iter().any(|g| g.coarse) {
         Trust::Coarse
-    } else if grade_error(ground, i, n) > MAX_ERROR * 100.0 / (n as f64 * PROFILE_STEP_M) {
+    } else if grade_error(error, i, n) > MAX_ERROR * 100.0 / (n as f64 * PROFILE_STEP_M) {
         Trust::Doubtful
     } else {
         Trust::Good
@@ -293,6 +334,8 @@ pub struct Ramp {
     pub raw: f64,
     /// Its error if the centreline is off ([`grade_error`]).
     pub error: f64,
+    /// The raw grade in its direction over [`AROUND_M`] around it.
+    pub around: f64,
     /// Per height, the steepest window in the same direction nearby.
     pub grades: Vec<f64>,
 }
@@ -303,10 +346,12 @@ pub struct Ramp {
 pub fn ramps(raw: &[f64], heights: &[Vec<f64>], ground: &[Ground], window_m: f64) -> Vec<Ramp> {
     let n = (window_m / PROFILE_STEP_M).round() as usize;
     let g = grades(raw, n);
+    let error = height_error(raw, ground);
+    let around = ((AROUND_M - window_m).max(0.0) / 2.0 / PROFILE_STEP_M).round() as usize;
     let others: Vec<Vec<f64>> = heights.iter().map(|h| grades(h, n)).collect();
     let mut steep: Vec<(Trust, usize)> = (0..g.len())
         .filter(|&i| g[i].abs() >= RAMP_GRADE)
-        .map(|i| (trust(ground, i, n), i))
+        .map(|i| (trust(ground, &error, i, n), i))
         .collect();
     let order = |t: Trust| match t {
         Trust::Good => 0,
@@ -327,11 +372,16 @@ pub fn ramps(raw: &[f64], heights: &[Vec<f64>], ground: &[Ground], window_m: f64
             continue;
         }
         taken[i..i + n].fill(true);
+        let (a, b) = (
+            i.saturating_sub(around),
+            (i + n + around).min(raw.len() - 1),
+        );
         out.push(Ramp {
             at: i,
             trust: t,
             raw: g[i].abs(),
-            error: grade_error(ground, i, n),
+            error: grade_error(&error, i, n),
+            around: (raw[b] - raw[a]) * g[i].signum() / ((b - a) as f64 * PROFILE_STEP_M),
             grades: others.iter().map(|o| near(o, i, g[i].signum())).collect(),
         });
     }
@@ -369,13 +419,14 @@ pub struct Climb {
 
 /// Measures a climb ridden from the line's start to its end.
 pub fn climb(raw: &[f64], heights: &[Vec<f64>], ground: &[Ground]) -> Climb {
+    let error = height_error(raw, ground);
     let gain = |h: &[f64]| h.last().copied().unwrap_or(0.0) - h.first().copied().unwrap_or(0.0);
     let steepest = WINDOWS_M
         .iter()
         .map(|&window_m| {
             let n = (window_m / PROFILE_STEP_M).round() as usize;
             let g = grades(raw, n);
-            let trusts: Vec<Trust> = (0..g.len()).map(|i| trust(ground, i, n)).collect();
+            let trusts: Vec<Trust> = (0..g.len()).map(|i| trust(ground, &error, i, n)).collect();
             let max_where = |g: &[f64], ok: &dyn Fn(Trust) -> bool| {
                 (0..g.len())
                     .filter(|&i| ok(trusts[i]))
@@ -387,7 +438,7 @@ pub fn climb(raw: &[f64], heights: &[Vec<f64>], ground: &[Ground]) -> Climb {
             Steepest {
                 window_m,
                 raw_any: max_where(&g, &on_ground).map_or(0.0, |i| g[i]),
-                raw: best.map(|i| (g[i], i, grade_error(ground, i, n))),
+                raw: best.map(|i| (g[i], i, grade_error(&error, i, n))),
                 max: others
                     .iter()
                     .map(|o| max_where(o, &on_ground).map_or(0.0, |i| o[i]))
@@ -403,7 +454,7 @@ pub fn climb(raw: &[f64], heights: &[Vec<f64>], ground: &[Ground]) -> Climb {
     let windows = raw.len().saturating_sub(n);
     let mut shares = [0.0; 4];
     for i in 0..windows {
-        let k = match trust(ground, i, n) {
+        let k = match trust(ground, &error, i, n) {
             Trust::Good => 0,
             Trust::Doubtful => 1,
             Trust::Structure => 2,
@@ -450,7 +501,8 @@ pub fn find_climbs(h: &[f64], gain_m: f64, dip_m: f64) -> Vec<(usize, usize)> {
 }
 
 /// The road line through `via` (points in local metres): the shortest way
-/// between each pair of nearest junctions, bigger roads preferred.
+/// between each pair of nearest junctions, by far on the bigger roads (a
+/// climb is a pass road, not the steep streets that cut its bends).
 pub fn line_through(graph: &RoadGraph, via: &[[f64; 2]]) -> Option<Line> {
     let mut on_road = vec![false; graph.vertices.len()];
     for e in graph
@@ -477,10 +529,9 @@ pub fn line_through(graph: &RoadGraph, via: &[[f64; 2]]) -> Option<Line> {
                     | RoadClass::Primary
                     | RoadClass::Secondary
                     | RoadClass::Tertiary => 1.0,
-                    RoadClass::Unclassified => 1.2,
-                    RoadClass::Residential => 1.5,
-                    RoadClass::Service => 4.0,
-                    _ => 6.0,
+                    RoadClass::Unclassified => 3.0,
+                    RoadClass::Residential => 5.0,
+                    _ => 10.0,
                 }
         })?);
     }
@@ -526,6 +577,8 @@ mod tests {
         );
         assert_eq!(r.len(), 1, "{r:?}");
         assert_eq!((r[0].at, r[0].trust), (200, Trust::Good));
+        // 18 % in the middle of 300 m at 4 %.
+        assert!((r[0].around - 0.26 / 3.0).abs() < 1e-9);
         assert!((r[0].raw - 0.18).abs() < 1e-9);
         assert!((r[0].grades[0] - 0.18).abs() < 1e-9);
         assert!((r[0].grades[1] - 0.14).abs() < 1e-9);
@@ -539,8 +592,8 @@ mod tests {
     #[test]
     fn a_ramp_moved_a_little_is_not_flattened() {
         let raw = pitched(0.18, 100.0);
-        let mut moved = vec![0.0; 6];
-        moved.extend_from_slice(&raw[..395]);
+        let mut moved = vec![0.0; 2];
+        moved.extend_from_slice(&raw[..399]);
         let r = ramps(&raw, &[moved], &flat(401), 100.0);
         assert!((r[0].grades[0] - 0.18).abs() < 1e-9, "{r:?}");
     }
@@ -564,10 +617,24 @@ mod tests {
         ];
         let r = ramps(&raw, std::slice::from_ref(&raw), &g, 100.0);
         assert!(r.iter().all(|r| r.trust == Trust::Doubtful), "{r:?}");
-        assert!((r[0].error - 0.4 * 2f64.sqrt() * 2.5 / 100.0).abs() < 1e-6);
+        // … and the kinks of the pitch, which no real road has so sharp.
+        assert!((0.0141..0.016).contains(&r[0].error), "{}", r[0].error);
         // Over 200 m the same height error is half the grade, still doubtful.
         let r = ramps(&raw, std::slice::from_ref(&raw), &g, 200.0);
         assert_eq!(r[0].trust, Trust::Doubtful);
+    }
+
+    /// TF-24 at Montaña Grande: the line dips 2 m into a gully that the road
+    /// crosses on a culvert, and the climb out of it reads as a ramp.
+    #[test]
+    fn a_climb_out_of_a_gully_is_doubtful() {
+        let mut raw = pitched(0.08, 100.0);
+        raw[199] -= 1.0;
+        raw[200] -= 2.0;
+        raw[201] -= 1.0;
+        let r = ramps(&raw, std::slice::from_ref(&raw), &flat(401), 100.0);
+        assert!(r.iter().all(|r| r.at != 200 || r.trust == Trust::Doubtful));
+        assert!(r.iter().any(|r| r.trust == Trust::Doubtful), "{r:?}");
     }
 
     #[test]

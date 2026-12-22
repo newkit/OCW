@@ -26,6 +26,7 @@ ROADS = ["Trunk", "Primary", "Secondary", "Tertiary", "Unclassified", "Residenti
 CLASSES = ROADS + ["Track", "Path"]
 STEPS = ["raw", "median", "gaussian", "cap", "ease", "junctions", "built"]
 STEP_NAMES = ["median", "Gaussian", "grade cap", "easing (20 m)", "junction heights", "height solve"]
+SHORT_BY = 0.03  # a short ramp: this much steeper than the 300 m around it
 # (label, lower bound, upper bound) of a difference in points.
 BINS = [
     ("steeper by > 1", -math.inf, -1.0),
@@ -93,7 +94,7 @@ def options_rows(climbs):
         if w["raw"] is None:
             continue
         g = w["raw"]["grade"]
-        rows.append([c["name"], pct(g)] + [f"{pct(w['there'][f])} ({(g - w['there'][f]) * 100:+.1f})"
+        rows.append([c["name"], w["raw"]["road"], f"{w['raw']['at_m'] / 1000:.1f}", pct(g)] + [f"{pct(w['there'][f])} ({(g - w['there'][f]) * 100:+.1f})"
                                            for f in ("built", "a", "b30", "b20")])
     return rows
 
@@ -130,14 +131,17 @@ def worst(ramps, n, classes, apart_m=300.0):
 def report(d):
     j = json.loads((d / "climbs.json").read_text(encoding="utf-8"))
     ramps = list(read_ramps(d / "ramps.tsv"))
+    closed = [r for r in ramps if r["closed"] and r["window"] == 100]
+    ramps = [r for r in ramps if not r["closed"]]
     good = {w: [r for r in ramps if r["window"] == w and r["trust"] == "good"] for w in (50, 100, 200)}
+    short = {w: [r for r in good[w] if r["raw"] - r["around"] >= SHORT_BY] for w in good}
     out = [f"# Gradient check of {j['roads']} (caps: {j['caps']}; DEM cells: "
            + ", ".join(f"{g['cell_m']:g} m × {g['tiles']} tiles" for g in j["dem"]) + ")\n"]
     out.append("## Climbs (raw / built at the raw window's place, difference in points)\n")
     head = ["climb", "km", "gain m", "average %", "max 50 m", "max 100 m", "max 200 m", "trusted"]
     out.append(table(head, climb_rows(j["named"])))
     out.append("## Climbs, maximum 100 m grade under the options\n")
-    out.append(table(["climb", "raw", "built", "(a) today's rules", "(b) σ 30", "(b) σ 20"], options_rows(j["named"])))
+    out.append(table(["climb", "steepest 100 m on", "at km", "raw", "built", "(a) today's rules", "(b) σ 30", "(b) σ 20"], options_rows(j["named"])))
     found = [c for c in j["found"] if c["windows"][1]["raw"] is not None]
     out.append(f"## All {len(j['found'])} climbs of ≥ 100 m gain and ≥ 5 % (trunk to residential); "
                f"{len(found)} with a trusted 100 m window\n")
@@ -156,17 +160,20 @@ def report(d):
     out.append(table(head, climb_rows(top)))
     out.append("## Ramps over all roads (raw ≥ 8 % over 100 m)\n")
     by = collections.Counter((r["trust"]) for r in ramps if r["window"] == 100)
-    out.append("Raw 100 m windows of 8 % or more, none overlapping: " + ", ".join(f"{k} {v}" for k, v in by.items()) + "\n")
+    out.append("Raw 100 m windows of 8 % or more, none overlapping: " + ", ".join(f"{k} {v}" for k, v in by.items())
+               + f"; left out: {len(closed)} on roads closed for bikes (motorways and the like).\n")
+    out.append("A *short* ramp is at least 3 points steeper than the 300 m around it.\n")
     for w in (100, 50, 200):
         rows = []
-        for name, cs in [(c, [c]) for c in CLASSES] + [("Trunk – Residential", ROADS[:6]), ("all", CLASSES)]:
-            rs = [r for r in good[w] if r["class"] in cs]
-            if not rs:
-                continue
-            n = collections.Counter(bin_of(lost(r)) for r in rs)
-            rows.append([name, len(rs)] + [f"{n[i]} ({n[i] / len(rs) * 100:.0f} %)" for i in range(len(BINS))])
+        for kind, some in (("all", good[w]), ("short", short[w])):
+            for name, cs in [(c, [c]) for c in CLASSES] + [("Trunk – Residential", ROADS[:6]), ("all", CLASSES)]:
+                rs = [r for r in some if r["class"] in cs]
+                if not rs:
+                    continue
+                n = collections.Counter(bin_of(lost(r)) for r in rs)
+                rows.append([kind, name, len(rs)] + [f"{n[i]} ({n[i] / len(rs) * 100:.0f} %)" for i in range(len(BINS))])
         out.append(f"### {w} m windows, trusted, by class\n")
-        out.append(table(["class", "ramps", *(b[0] for b in BINS)], rows))
+        out.append(table(["kind", "class", "ramps", *(b[0] for b in BINS)], rows))
     out.append("### Trunk to residential, 100 m, by the ramp's own grade: share flattened by more than 2 points\n")
     rows = []
     main = [r for r in good[100] if r["class"] in ROADS[:6]]
@@ -179,13 +186,16 @@ def report(d):
     out.append(table(["raw grade", "ramps", "built", "(a) today's rules", "(b) σ 30", "(b) σ 20"], rows))
     out.append("### The options over all trunk to residential ramps (trusted, 100 m)\n")
     rows = []
-    for f in ("built", "a", "b30", "b20"):
-        n = collections.Counter(bin_of(lost(r, f)) for r in main)
-        k = max(len(main), 1)
-        rows.append([f] + [f"{n[i]} ({n[i] / k * 100:.1f} %)" for i in range(len(BINS))] + [f"{sum(lost(r, f) for r in main) / k:+.2f}"])
-    out.append(table(["heights", *(b[0] for b in BINS), "mean"], rows))
+    main_short = [r for r in short[100] if r["class"] in ROADS[:6]]
+    for kind, rs in (("all", main), ("short", main_short)):
+        for f in ("built", "a", "b30", "b20"):
+            n = collections.Counter(bin_of(lost(r, f)) for r in rs)
+            k = max(len(rs), 1)
+            rows.append([kind, f] + [f"{n[i]} ({n[i] / k * 100:.1f} %)" for i in range(len(BINS))]
+                        + [f"{sum(lost(r, f) for r in rs) / k:+.2f}"])
+    out.append(table(["kind", "heights", *(b[0] for b in BINS), "mean"], rows))
     out.append("## What each step takes (points, mean over the trusted 100 m ramps)\n")
-    groups = [("all, trunk – residential", main),
+    groups = [("all, trunk – residential", main), ("short, trunk – residential", main_short),
               ("flattened by > 2 points", [r for r in main if lost(r) > 2]),
               ("… without a junction in the window", [r for r in main if lost(r) > 2 and not r["junction"]]),
               ("… with a junction in it", [r for r in main if lost(r) > 2 and r["junction"]]),

@@ -16,12 +16,12 @@ FIELDS = ["median", "gaussian", "cap", "ease", "junctions", "built", "a", "b30",
 
 def ramp(raw, built, trust="good", lat=48.5, cls="Secondary", window=100):
     """A ramp whose whole loss is the Gaussian's."""
-    row = [window, cls, trust, 0, raw, 0.002, raw] + [built] * 6 + [raw - (raw - built) / 2, raw - (raw - built) / 4]
+    row = [window, cls, trust, 0, 0, raw, 0.002, 0.05, raw] + [built] * 6 + [raw - (raw - built) / 2, raw - (raw - built) / 4]
     return row + [lat, 8.2, 7, "Testweg"]
 
 
 def climb(name, raw, built):
-    w = lambda m: {"window_m": m, "raw_any": raw, "raw": {"grade": raw, "at_m": 500, "error": 0.002, "lat": 48.5, "lon": 8.2},
+    w = lambda m: {"window_m": m, "raw_any": raw, "raw": {"grade": raw, "at_m": 500, "error": 0.002, "lat": 48.5, "lon": 8.2, "road": "Testweg"},
                    "max": dict.fromkeys(FIELDS, built), "there": dict.fromkeys(FIELDS, built)}
     return {"name": name, "class": "Secondary", "length_m": 2000, "gain_raw": 160, "gain": dict.fromkeys(FIELDS, 159),
             "trust": {"good": 0.9, "doubtful": 0.1, "structure": 0, "coarse": 0}, "windows": [w(50), w(100), w(200)]}
@@ -30,7 +30,7 @@ def climb(name, raw, built):
 class Report(unittest.TestCase):
     def folder(self, ramps, climbs):
         d = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        head = ["window", "class", "trust", "junction", "raw", "error", *FIELDS, "lat", "lon", "way", "name"]
+        head = ["window", "class", "trust", "junction", "closed", "raw", "error", "around", *FIELDS, "lat", "lon", "way", "name"]
         (d / "ramps.tsv").write_text("\n".join("\t".join(map(str, r)) for r in [head, *ramps]) + "\n", encoding="utf-8")
         change = {"p99": 0.001, "p999": 0.002, "over_limit": 0.0}
         (d / "climbs.json").write_text(json.dumps({
@@ -46,7 +46,7 @@ class Report(unittest.TestCase):
         d = self.folder([ramp(0.18, 0.14), ramp(0.10, 0.099, lat=48.6), ramp(0.30, 0.05, "structure", 48.7)],
                         [climb("Test climb", 0.18, 0.14)])
         text = g.report(d)
-        self.assertIn("| Secondary | 2 | 0 (0 %) | 1 (50 %) | 0 (0 %) | 1 (50 %) | 0 (0 %) |", text)
+        self.assertIn("| all | Secondary | 2 | 0 (0 %) | 1 (50 %) | 0 (0 %) | 1 (50 %) | 0 (0 %) |", text)
         self.assertIn("structure 1", text)
         self.assertIn("18.0 / 14.0 (**+4.0**)", text)
         # The step it is lost in, and what the options keep.

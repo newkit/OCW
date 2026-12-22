@@ -218,7 +218,7 @@ fn median_filter(v: &[f64], half: usize) -> Vec<f64> {
         .collect()
 }
 
-fn gaussian(v: &[f64], sigma_samples: f64) -> Vec<f64> {
+pub(crate) fn gaussian(v: &[f64], sigma_samples: f64) -> Vec<f64> {
     let r = (3.0 * sigma_samples).ceil() as i64;
     (0..v.len() as i64)
         .map(|i| {
