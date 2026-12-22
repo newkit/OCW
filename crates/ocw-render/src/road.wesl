@@ -1079,11 +1079,12 @@ fn fragment(
     // the edges) as dark mirrors. Snow lies on the verges only (roads are
     // cleared, spec 9C).
     let wetness = look.weather.x;
-    // The water film on the surface (`wet::lit`): on all but the walls.
-    var film = select(wetness, 0.0, kind == 1u);
-    if kind == 5u {
-        // Crossing paint soaks less than the asphalt round it.
-        albedo = albedo * mix(1.0, 0.72, wetness);
+    // The water film on the surface (`wet::lit`).
+    var film = wetness;
+    if kind == 1u || kind == 5u {
+        // The road's edge (its lip, the skirts) darkens like the road, or it
+        // is a bright line beside it; crossing paint soaks less.
+        albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 5u), wetness);
     }
     if wetness > 0.0 && kind != 1u && kind != 5u {
         albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 2u), wetness);

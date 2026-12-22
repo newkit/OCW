@@ -267,8 +267,8 @@ name = "glitter"
 description = "Into the low sun after the rain: its light on the wet cobbles below Vaduz castle, Liechtenstein"
 args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
 at = [
-    "1=camera.orbit 345 8 7",
-    "1=camera.aim 6 1",
+    "1=camera.orbit 75 14 8",
+    "1=camera.aim 0 4",
     "3=key.hold Down on",
     "4=time 2026-08-25 19:40",
     "4.5=time pause",

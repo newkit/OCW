@@ -344,6 +344,10 @@ mod tests {
         assert!(road.contains(&format!(
             "select({ROAD_DARKEN}, {VERGE_DARKEN}, kind == 2u), wetness)"
         )));
+        // The road's edge and the crossing paint too.
+        assert!(road.contains(&format!(
+            "select({ROAD_DARKEN}, {VERGE_DARKEN}, kind == 5u), wetness)"
+        )));
         assert!(road.contains(&format!(
             "select({ROAD_ROUGHNESS}, {VERGE_ROUGHNESS}, kind == 2u), wetness)"
         )));

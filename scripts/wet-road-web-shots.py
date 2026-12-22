@@ -13,17 +13,21 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import web_browser  # noqa: E402
 
 WORLD = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+# The public key the pinned worlds of the files site are signed under.
+ROOTS = os.path.join(HERE, "../crates/ocw-worldstore/keys/preview-roots.json")
 SETUP = ["view auto off", "traffic road off", "traffic air off", "hud off",
          "camera.orbit 160 6 7", "camera.aim 6 2", "time 2026-05-20 15:00", "time pause",
          "weather rain", "weather wet=1 puddles=0.6"]
@@ -44,6 +48,8 @@ def main():
     p.add_argument("--out", default="test-output/wet-road/web")
     p.add_argument("--size", default="1280x720")
     a = p.parse_args()
+    with open(ROOTS) as f:
+        root_key = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', f.read()).group(1)
     webgl2 = load("test_web_webgl2", "test-web-webgl2.py")
     tw = webgl2.test_web()
     os.makedirs(a.out, exist_ok=True)
@@ -88,16 +94,25 @@ def main():
                 for c in commands:
                     cdp.eval(f"window.ocw.console({json.dumps(c)})")
 
+            def frames(n, longest=240.0):
+                # A software or shared GPU draws a few frames a second: wait
+                # for frames, not only for time.
+                end, last = time.time() + longest, cdp.eval("window.ocwFrames") + n
+                while time.time() < end and cdp.eval("window.ocwFrames") < last:
+                    cdp.pump(0.2)
+                    time.sleep(0.2)
+
             for gpu, quality in (("webgpu", "high"), ("webgl2", "low")):
                 label = f"web-{gpu}-{quality}"
                 url = (f"{root}?gpu={gpu}&quality={quality}&bots=0&power=0&world={WORLD}"
-                       "&free=1&near=-2430,2220")
+                       f"&trust-root={root_key}&free=1&near=-2430,2220")
                 r = webgl2.ride(tw, cdp, url, label, lines, timeout=180.0)
                 say(SETUP)
-                cdp.pump(25.0)
+                time.sleep(20.0)
+                frames(120)
                 for state, commands in STATES:
                     say(commands)
-                    cdp.pump(3.0)
+                    frames(12)
                     r[state] = cdp.screenshot(os.path.join(a.out, f"{label}-{state}.jpg"))
                 for e in cdp.events:
                     if e["method"] == "Runtime.consoleAPICalled":
