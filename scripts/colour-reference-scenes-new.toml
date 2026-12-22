@@ -5,9 +5,11 @@
 # tonemapper or exposure change, the High preset, no HUD.
 #
 # Deterministic: a --capture run steps the game time 1/25 s per frame, the clock
-# is paused, the weather is a fixed preset, the rider stands (0 W, the brake held
-# from second 3) and the worlds are pinned grid versions of the files site (never
-# `latest`). The picture is the PNG the `screenshot` command saves at second 30.
+# is paused, the weather is a fixed preset, the rider has 0 W (the held Down key
+# keeps the power at 0; it does not brake) and the worlds are pinned grid versions
+# of the files site (never `latest`). On a falling road the rider creeps: town-noon
+# and teide shift by up to half a metre between runs, the others repeat. The
+# picture is the PNG the `screenshot` command saves at second 30.
 #
 # The window is 2560 x 1536: the capture's time stamp (top right) and the build
 # label (bottom right) are always drawn, so the script cuts 48 rows off the top
@@ -192,11 +194,11 @@ shorts_color = "#212121"
 
 [[scene]]
 name = "rain"
-description = "Rain in Vaduz, Liechtenstein, in May: wet asphalt, façades, trees, a grey sky"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2430,2220"]
+description = "Rain on a forest road at Kaltenbronn, Black Forest, in May: wet road, puddles, firs, a misty valley; the camera looks down on the road, because a wet road seen at a flat angle turns nearly white"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2000,18883"]
 at = [
-    "1=camera.orbit 160 6 7",
-    "1=camera.aim 6 2",
+    "1=camera.orbit 200 22 6.5",
+    "1=camera.aim -4 4",
     "3=key.hold Down on",
     "4=time 2026-05-20 15:00",
     "5=time pause",
