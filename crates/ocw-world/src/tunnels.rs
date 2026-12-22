@@ -637,8 +637,20 @@ pub struct OverCrossing {
 /// (m): lower, the two roads meet at a level crossing.
 pub const DECK_MIN_CLEARANCE_M: f64 = 3.5;
 
+/// [`DECK_MIN_CLEARANCE_M`] for a tunnel way of `class` (2026-12-21): a
+/// cycle or foot path's headroom is 2.5 m, a track's 3.0 m (spec 4.8.10
+/// Q8 (c)), so a road their headroom and a 0.5 m slab over them crosses
+/// on a deck too – no lower than that, never above 3.5 m.
+pub fn deck_min_clearance_m(class: crate::graph::RoadClass) -> f64 {
+    use crate::graph::RoadClass::*;
+    match class {
+        Cycleway | Path => 3.0,
+        _ => DECK_MIN_CLEARANCE_M,
+    }
+}
+
 /// The roads crossing over the open stretches of tunnel edge `edge` of
-/// `graph` at least [`DECK_MIN_CLEARANCE_M`] above it (bridges have their
+/// `graph` at least [`deck_min_clearance_m`] above it (bridges have their
 /// own decks, tunnels run under).
 pub fn over_crossings(
     graph: &crate::graph::RoadGraph,
@@ -696,7 +708,7 @@ pub fn over_crossings(
                     else {
                         continue;
                     };
-                    if open(s) && y - road_y >= DECK_MIN_CLEARANCE_M && lb > 1e-9 {
+                    if open(s) && y - road_y >= deck_min_clearance_m(edge.class) && lb > 1e-9 {
                         out.push(OverCrossing {
                             s,
                             p: [

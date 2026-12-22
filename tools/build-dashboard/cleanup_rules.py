@@ -8,7 +8,9 @@ branch that was ever built there (`<repo>-<branch, "/" as "-">`, made by
 the class says whether its `target/` goes, and whether the whole checkout
 goes too:
 
-* never touched: the main checkout, `<repo>-HEAD` (the release / deploy
+* never touched, except that a target/ above the size cap (`warm_max_gb`,
+  80 GB) is cleared in the fixed checkouts HEAD, merge, nightly and trace:
+  the main checkout (no cap), `<repo>-HEAD` (the release / deploy
   checkout of detached builds), `<repo>-merge` (the warm merge checkout
   every merge check reuses, `OCW_REMOTE_MERGE=1`; spec 11.2 *Faster
   merges*: its target/ stays warm on purpose), `<repo>-nightly` and
@@ -67,6 +69,18 @@ follow the same rules with that repository's branches (`other_trees`):
 only when its checkout is next to this one here; without it nothing of
 that tree is touched.
 
+Loose checkouts: folders next to the main checkout that `remote.sh` made
+under another name (a tree given with `OCW_REMOTE_TREE`, e.g. a before / after
+worktree, is named after its own folder: `swipe-before-HEAD`,
+`main-tree-HEAD`). The proof is the folder's `.ocw-sync/`; without it, with a
+`.git` of its own, as a symlink, or named like the main checkout, `<repo>-*`
+or another tree's checkouts (`ocw-server*`) a folder is never one. Only its
+`target/` goes, once it was idle for 24 h (`loose_idle_h`), no task names it
+and no process runs in it; under disk pressure and in low-disk mode after
+`target_idle_h` like the other finished checkouts. The folder, its sources,
+`test-output/` and `data/` always stay. The machine checks all of it again
+right before the deletion.
+
 Besides: `target.ocw-gc.*` / `target.ocw-janitor.*` (and `<checkout>.ocw-gc.*`)
 left by a failed deletion, older than 1 h (`stray_h`); the browser profiles
 our web tests leave in the temp directory (`ocw-chromium-*`), older than
@@ -122,8 +136,11 @@ TMPFS_PRESSURE_PCT = 50.0   # RAM-backed /tmp above this share used: a pass at o
 RELOUT_RE = re.compile(r"^ocw-release-(\d+)\.(\d+)\.(\d+)$")
 RELEASE_RE = re.compile(r"^release-(\d+)\.(\d+)\.(\d+)$")
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
-CLASSES = ("main", "head", "warm", "foreign", "agent", "merge", "release", "other")
-KINDS = ("target", "checkout", "branchco", "stray", "temp", "relout", "scratch")
+CLASSES = ("main", "head", "warm", "foreign", "agent", "merge", "release", "other", "loose")
+# "loose|NAME" is the target/ of a loose checkout, "loose|NAME/target.ocw-gc.PID"
+# what a failed deletion left there: a kind of its own, so "target" stays
+# limited to the names of the main checkout's branches.
+KINDS = ("target", "checkout", "branchco", "stray", "temp", "relout", "scratch", "loose")
 
 # The thresholds, in one place: (default, unit in seconds, what it is).
 LIMITS = {
@@ -135,11 +152,13 @@ LIMITS = {
     "release_days": (7.0, 86400, "release checkout / release output folder older than the newest release: idle days"),
     "other_days": (14.0, 86400, "other checkout without a branch of its name: not synced for this many days"),
     "checkout_days": (30.0, 86400, "the whole checkout directory goes after this many days (no test-output/, data/)"),
+    "loose_idle_h": (24.0, 3600, "loose checkout (made by remote.sh under another name than <repo>-*, e.g. a before / after "
+                                 "tree): its target/ goes once it was idle this many hours (only the target/, ever)"),
     "stray_h": (1.0, 3600, "leftover of a failed deletion (target.ocw-gc.*): older than this many hours"),
     "temp_h": (24.0, 3600, "browser profile of a web test in the temp directory: older than this many hours"),
     "tmp_hours": (12.0, 3600, "scratch folder in /tmp (tmp.* with only app-scratch entries, appimage_extracted_*, "
                           "ocw-lean-site-*), ours, not open by any process: older than this many hours"),
-    "warm_max_gb": (80.0, 1e9, "size cap of a warm checkout (merge, nightly, trace): its target/ is cleared when it is above "
+    "warm_max_gb": (80.0, 1e9, "size cap of a fixed checkout (merge, nightly, trace; HEAD once idle for target_idle_h): its target/ is cleared when it is above "
                                "this many GB and the checkout is not busy (warm checkouts are otherwise never cleaned)"),
     "branch_recent_h": (1.0, 3600, "cleanup on merge (--branch): a branch checkout synced within this many hours is kept "
                                    "(run it again later)"),
@@ -225,6 +244,22 @@ def classify(name: str, base: str):
 
 def is_stray(name: str) -> bool:
     return any(m in name for m in STRAY_MARKS)
+
+
+def is_loose_name(name: str, base: str) -> bool:
+    """Whether a folder next to the main checkout `base` may be a loose
+    checkout by its name (the machine must prove it: `.ocw-sync/`, no `.git`,
+    no symlink): one plain name that is not the main checkout (in any case:
+    two of our systems ignore it), `<base>-*`, another tree's checkout or a
+    leftover. None next to another tree (`base` in OTHER_TREES): the main
+    checkout's own inventory lists them."""
+    low = name.lower()
+    others = [t.lower() for t in OTHER_TREES]
+    if base.lower() in others or not _SAFE_NAME.match(name) or name[0] in ".-" or ".." in name or is_stray(name):
+        return False
+    if low == base.lower() or name.startswith(base + "-"):
+        return False
+    return not any(low == t or low.startswith(t + "-") for t in others)
 
 
 def fmt_age(s) -> str:
@@ -333,7 +368,14 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
     if cls == "main":
         return keep("main checkout")
     if cls == "head":
-        return keep("release / deploy checkout (never cleaned)")
+        # Like a warm checkout: the checkout stays, a target/ above the cap goes.
+        # Only once it was idle, so a release's files can be fetched first.
+        tb = c.get("target_bytes")
+        if (tb is not None and tb > lim["warm_max_gb"] and not c.get("busy")
+                and idle is not None and idle >= lim["target_idle_h"]):
+            return dict(out, action="target", reason="release / deploy checkout's target/ is %s, above the %s cap (OCW_GC_WARM_MAX_GB)" % (
+                gb(tb), gb(lim["warm_max_gb"])))
+        return keep("release / deploy checkout (only a size cap on its target/)")
     if cls == "warm":
         tb = c.get("target_bytes")
         if tb is not None and tb > lim["warm_max_gb"] and not c.get("busy"):
@@ -344,9 +386,18 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
         return keep("has a .git of its own: not a remote.sh checkout (never cleaned)")
     if c.get("busy"):
         return keep("in use (running or waiting task)")
+    if c.get("open"):
+        return keep("in use (a process runs in it)")
     if idle is None:
         return keep("last sync unknown")
     ago = fmt_age(idle)
+    if cls == "loose":
+        why = "loose checkout (made by remote.sh, not named after the main one)"
+        if c.get("target_bytes") is None:
+            return keep("%s, no target/ (the folder always stays)" % why)
+        if idle < lim["loose_idle_h"]:
+            return keep("%s, idle for only %s" % (why, ago), idle >= lim["target_idle_h"])
+        return dict(out, action="target", reason="%s, idle for %s" % (why, ago))
     recent = idle < lim["target_idle_h"]
     why, final = None, False  # final: the reason cannot end (the whole checkout may go)
     if cls == "agent":
@@ -426,18 +477,19 @@ def plan(inv: dict, facts: dict, lim: dict | None = None, now: float | None = No
         d = decide(c, facts, lim, now, newest)
         tb = c.get("target_bytes")
         whole = (tb or 0) + (c.get("other_bytes") or 0) + (c.get("out_bytes") or 0)
-        kind = "checkout" if d["action"] == "checkout" else "target"
+        kind = "checkout" if d["action"] == "checkout" else "loose" if c["cls"] == "loose" else "target"
         items.append({
             "kind": kind, "cls": d["cls"], "name": c["name"], "op": "%s|%s" % (kind, c["name"]),
             "path": c["name"] + ("/" if kind == "checkout" else "/target"),
             "bytes": whole if kind == "checkout" else (tb or 0), "delete": d["action"] != "keep",
-            "reason": d["reason"], "note": d.get("note"), "idle": d["idle"], "busy": bool(c.get("busy")),
-            "has_target": tb is not None, "rest_bytes": (c.get("other_bytes") or 0) + (c.get("out_bytes") or 0),
+            "reason": d["reason"], "note": d.get("note"), "idle": d["idle"],
+            "busy": bool(c.get("busy") or c.get("open")), "has_target": tb is not None, "rest_bytes": (c.get("other_bytes") or 0) + (c.get("out_bytes") or 0),
             "out_bytes": c.get("out_bytes") or 0, "state": d["state"],
             "merged_recent": bool(d.get("merged_recent"))})
         for s in c.get("strays", []):
-            items.append(_aged("stray", c["cls"], c["name"] + "/" + s["name"], c["name"] + "/" + s["name"], s, now,
-                               lim["stray_h"], "left by a failed deletion", c.get("busy")))
+            items.append(_aged("loose" if c["cls"] == "loose" else "stray", c["cls"], c["name"] + "/" + s["name"],
+                               c["name"] + "/" + s["name"], s, now, lim["stray_h"], "left by a failed deletion",
+                               c.get("busy") or c.get("open")))
     for s in inv.get("strays", []):
         items.append(_aged("stray", "other", s["name"], s["name"] + "/", s, now, lim["stray_h"],
                            "checkout left by a failed deletion", False))
@@ -491,9 +543,9 @@ def branch_item(base: str, branch: str) -> dict:
 
 def lru_candidates(p: dict, idle_s: float) -> list:
     """Under disk pressure: kept checkouts whose target/ may go anyway –
-    agent, merge and other checkouts idle for `idle_s`, oldest first."""
-    c = [i for i in p["items"] if i["kind"] == "target" and not i["delete"] and i.get("has_target") and not i["busy"]
-         and i["cls"] in ("agent", "merge", "other") and i["idle"] is not None and i["idle"] >= idle_s]
+    agent, merge, other and loose checkouts idle for `idle_s`, oldest first."""
+    c = [i for i in p["items"] if i["kind"] in ("target", "loose") and not i["delete"] and i.get("has_target") and not i["busy"]
+         and i["cls"] in ("agent", "merge", "other", "loose") and i["idle"] is not None and i["idle"] >= idle_s]
     # oldest first (by whole hours), the largest first among equal age
     return sorted(c, key=lambda i: (-int(i["idle"] // 3600), -(i["bytes"] or 0)))
 
@@ -501,10 +553,11 @@ def lru_candidates(p: dict, idle_s: float) -> list:
 def low_disk_candidates(p: dict) -> list:
     """Low-disk mode: kept checkouts of merged (or gone) branches – agent,
     merge and other – whose target/ stays only because it was synced within
-    `target_idle_h`; oldest first. Open branches, the main checkout, HEAD,
+    `target_idle_h`, and loose checkouts idle for at least `target_idle_h`;
+    oldest first. Open branches, the main checkout, HEAD,
     releases and busy checkouts are never in it."""
-    c = [i for i in p["items"] if i["kind"] == "target" and not i["delete"] and i.get("has_target") and not i["busy"]
-         and i.get("merged_recent") and i["cls"] in ("agent", "merge", "other")]
+    c = [i for i in p["items"] if i["kind"] in ("target", "loose") and not i["delete"] and i.get("has_target")
+         and not i["busy"] and i.get("merged_recent") and i["cls"] in ("agent", "merge", "other", "loose")]
     return sorted(c, key=lambda i: -(i["idle"] or 0))
 
 
@@ -541,16 +594,21 @@ def totals(items: list) -> dict:
 
 def safe_op(op: str, base: str) -> bool:
     """A delete op the snippets may get: "kind|name" with plain names, a
-    checkout of `base` that is neither the main one nor <base>-HEAD nor
-    <base>-merge (strays
-    may sit in any checkout), temp and release output names by pattern."""
+    checkout of `base` that is neither the main one nor a fixed one (of
+    HEAD, merge, nightly and trace only the target/: the size cap; strays
+    may sit in any checkout), a loose checkout's target/ (or a leftover of
+    it; the machine proves that it is one), temp and release output names by
+    pattern."""
     kind, _, name = op.partition("|")
     parts = name.split("/")
     if kind not in KINDS or not all(_SAFE_NAME.match(x) and x not in (".", "..") for x in parts):
         return False
+    if kind == "loose":
+        return is_loose_name(parts[0], base) and (
+            len(parts) == 1 or (len(parts) == 2 and parts[1].startswith("target.") and is_stray(parts[1])))
     cls, _ = classify(parts[0], base)
-    if kind == "target" and len(parts) == 1 and cls == "warm":
-        return not is_stray(name)  # the size cap (decide): the warm checkout's target/ only
+    if kind == "target" and len(parts) == 1 and cls in ("warm", "head"):
+        return not is_stray(name)  # the size cap (decide): the fixed checkout's target/ only
     if kind in ("target", "checkout", "branchco"):
         return len(parts) == 1 and cls in ("agent", "merge", "release", "other") and not is_stray(name)
     if kind == "stray":
@@ -593,24 +651,57 @@ POSIX_BUSY = (r'''busy() { for bm in "${OCW_TASKS_DIR:-/tmp/ocw-tasks}"/*.json; 
               r'''grep -q "\"checkout\":\"$1\"" "$bm" && ps -p "$bq" >/dev/null 2>&1 && return 0; done; return 1; }''')
 
 
+# `loose NAME`: the folder NAME in $p is a loose checkout (see the module's
+# text), decided on the machine by the folder itself; `open_in DIR`: one of
+# our processes has its directory, program or an open file in DIR.
+POSIX_LOOSE = r'''loose() {
+  [ "$lo" = 1 ] || return 1
+  case "$1" in ""|[.-]*|*..*|*[!A-Za-z0-9._+-]*|*.ocw-gc.*|*.ocw-janitor.*|"$b"|"$b"-*) return 1 ;; esac
+  case "$(printf %s "$1" | tr A-Z a-z)" in "$(printf %s "$b" | tr A-Z a-z)"|@OTHERS@) return 1 ;; esac
+  ls -A "$p" 2>/dev/null | grep -Fx -e "$1" >/dev/null || return 1
+  [ -d "$p/$1" ] && [ ! -L "$p/$1" ] && [ -d "$p/$1/.ocw-sync" ] && [ ! -L "$p/$1/.ocw-sync" ] || return 1
+  [ ! -e "$p/$1/.git" ] && [ ! -L "$p/$1/.git" ] && [ ! -L "$p/$1/target" ]
+}
+open_in() {
+  oq=$(cd "$1" 2>/dev/null && pwd -P) || return 1
+  if [ -d /proc/self ]; then
+    [ -n "$(find /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd -maxdepth 1 \( -lname "$oq" -o -lname "$oq/*" \) -print -quit 2>/dev/null)" ]
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -n -P -u "$(id -u)" -Fn 2>/dev/null | awk -v q="n$oq" '$0 == q || index($0, q "/") == 1 { f = 1 } END { exit !f }'
+  else return 1; fi
+}'''
+
+
+def _loose_sh(base: str) -> str:
+    """The shell variable `lo` (loose checkouts are looked for next to the
+    main tree only) and the functions of POSIX_LOOSE."""
+    others = "|".join("%s|%s-*" % (t.lower(), t.lower()) for t in OTHER_TREES)
+    return "lo=%d\n" % (base.lower() not in [t.lower() for t in OTHER_TREES]) + POSIX_LOOSE.replace("@OTHERS@", others)
+
+
 def posix_inventory(repo_path: str) -> str:
     """Read-only: the machine's clock, the disks, every checkout (sizes of
     target/, of test-output/ + data/ when they hold files, of the rest; last
-    sync and use; leftovers of failed deletions), our web tests' browser
+    sync and use; leftovers of failed deletions), the loose checkouts (lines
+    "l", with "a process runs in it" instead of "has a .git"), our web tests' browser
     profiles in the temp directory, release output folders, and the
     checkouts of live task markers."""
     return r"""
 export LC_ALL=C
-r=@REPO@; p=${r%/*}
+r=@REPO@; p=${r%/*}; b=${r##*/}
+@LOOSE@
 mt() { stat -c %Y "$@" 2>/dev/null || stat -f %m "$@" 2>/dev/null; }
 newest() { for f in "$@"; do [ -e "$f" ] && mt "$f"; done | sort -n | tail -n 1; }
 kb() { du -sk "$1" 2>/dev/null | cut -f1; }
 echo "@@now $(date +%s)"
 echo @@disks; df -Pk "$HOME" "$p" 2>/dev/null | tail -n +2
 echo @@checkouts
-for d in "$r" "$r"-*; do
+t=c
+for d in "$r" "$r"-* : "$p"/*; do
+  [ "$d" = : ] && { t=l; continue; }
   [ -d "$d" ] || continue
   n=${d##*/}
+  [ $t = c ] || loose "$n" || continue
   tk=-1; [ -d "$d/target" ] && tk=$(kb "$d/target")
   ok=0; all=0
   if [ "$d" != "$r" ]; then
@@ -622,7 +713,8 @@ for d in "$r" "$r"-*; do
   sy=$(newest "$d/.ocw-sync" "$d/.ocw-sync/synced.txt" "$d/.ocw-last-run")
   us=$(newest "$d/target" "$d"/target/*/deps "$d"/target/*/.fingerprint "$d"/target/*/incremental)
   dm=$(mt "$d"); gi=0; [ -e "$d/.git" ] && gi=1
-  echo "c ${all:-0} ${tk:-0} $ok ${sy:-0} ${us:-0} ${dm:-0} $gi $n"
+  [ $t = l ] && open_in "$d" && gi=1
+  echo "$t ${all:-0} ${tk:-0} $ok ${sy:-0} ${us:-0} ${dm:-0} $gi $n"
   for g in "$d"/target.ocw-gc.* "$d"/target.ocw-janitor.*; do
     [ -e "$g" ] || continue; k=$(kb "$g"); gm=$(mt "$g"); echo "s ${k:-0} ${gm:-0} $n/${g##*/}"
   done
@@ -660,7 +752,7 @@ done
 echo @@busy
 for g in "${OCW_TASKS_DIR:-/tmp/ocw-tasks}"/*.json; do [ -e "$g" ] || continue; q=${g##*/}; q=${q%%-*}; ps -p "$q" >/dev/null 2>&1 && sed -n 's/.*"checkout":"\([^"]*\)".*/\1/p' "$g"; done
 echo @@end
-""".replace("@REPO@", _sh_path(repo_path))
+""".replace("@REPO@", _sh_path(repo_path)).replace("@LOOSE@", _loose_sh(base_name(repo_path)))
 
 
 DATA_KEEP_KB = 1048576  # a branch checkout's data/ of this size (1 GB) or more stays when the checkout goes
@@ -672,15 +764,23 @@ def posix_delete(repo_path: str, dry: bool = False, recent_s: int = 3600) -> str
     marker names (checked right before each deletion), never a checkout with
     files under test-output/ or data/; target/ and whole checkouts are
     renamed first, so a run starting meanwhile sees no half-deleted
-    directory. The names come on stdin, not in the command line, so `pgrep`
+    directory. A loose checkout loses its target/ (or a leftover of it) only
+    if the folder proves to be one (POSIX_LOOSE), is used by no task and no
+    process and was not synced or built in within `recent_s`; that is checked
+    twice, the second time right before the rename. The names come on stdin, not in the command line, so `pgrep`
     for a browser profile's name does not find this shell. Prints
-    "@@deleted|would|busy|gone|kept|refused|failed KIND NAME [KB]"."""
+    "@@deleted|would|busy|gone|kept|recent|refused|failed KIND NAME [KB]"."""
     return r"""
 export LC_ALL=C
 r=@REPO@; p=${r%/*}; b=${r##*/}; dry=@DRY@
 mt() { stat -c %Y "$@" 2>/dev/null || stat -f %m "$@" 2>/dev/null; }
 newest() { for f in "$@"; do [ -e "$f" ] && mt "$f"; done | sort -n | tail -n 1; }
 @BUSY@
+@LOOSE@
+lstate() { loose "$1" || { echo refused; return; }
+  if busy "$1" || open_in "$p/$1"; then echo busy; return; fi
+  ly=$(newest "$p/$1/.ocw-sync" "$p/$1/.ocw-sync/synced.txt" "$p/$1/.ocw-last-run" "$p/$1/target" "$p/$1"/target/*/deps "$p/$1"/target/*/.fingerprint "$p/$1"/target/*/incremental)
+  if [ $(( $(date +%s) - ${ly:-0} )) -lt @RECENT@ ]; then echo recent; else echo ok; fi; }
 inuse() { if [ -d /proc/self ]; then
     [ -n "$(find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null)" ] && return 0
   elif command -v lsof >/dev/null 2>&1; then [ -n "$(lsof +D "$1" 2>/dev/null)" ] && return 0; fi
@@ -695,11 +795,15 @@ while read -r k n; do
     stray) c=${n%%/*}; x="$p/$n"; case "$n" in *.ocw-gc.*|*.ocw-janitor.*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     temp) for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do [ -z "$x" ] && [ -d "$t/$n" ] && x="$t/$n"; done; case "$n" in ocw-chromium-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     scratch) for t in ${OCW_GC_TMP:-${TMPDIR:-/tmp} /tmp}; do [ -z "$x" ] && [ -d "$t/$n" ] && x="$t/$n"; done; case "$n" in appimage_extracted_*|ocw-lean-site-*|tmp.?*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
+    loose) c=${n%%/*}
+      case "$n" in "$c") x="$p/$n/target"; g="$p/$n/target.ocw-gc.$$" ;; "$c"/target.ocw-gc.*|"$c"/target.ocw-janitor.*) x="$p/$n" ;; *) echo "@@refused $k $n"; continue ;; esac
+      [ -e "$p/$c" ] || { echo "@@gone $k $n"; continue; }
+      ls=$(lstate "$c"); [ "$ls" = ok ] || { echo "@@$ls $k $n"; continue; } ;;
     relout) x="$HOME/$n"; case "$n" in ocw-release-[0-9]*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     *) echo "@@refused $k $n"; continue ;;
   esac
-  case "$k" in target|checkout|branchco) case "$n" in "$b"|"$b"-HEAD|*/*) echo "@@refused $k $n"; continue ;; "$b"-merge|"$b"-nightly|"$b"-trace) [ "$k" = target ] || { echo "@@refused $k $n"; continue; } ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
-  case "$c" in "") ;; "$b"|"$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac
+  case "$k" in target|checkout|branchco) case "$n" in "$b"|*/*) echo "@@refused $k $n"; continue ;; "$b"-HEAD|"$b"-merge|"$b"-nightly|"$b"-trace) [ "$k" = target ] || { echo "@@refused $k $n"; continue; } ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
+  case "$c" in "") ;; "$b"|"$b"-*) ;; *) [ "$k" = loose ] || { echo "@@refused $k $n"; continue; } ;; esac
   if [ -z "$x" ] || [ ! -e "$x" ]; then echo "@@gone $k $n"; continue; fi
   case "$k" in target|checkout|branchco) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
   if [ -n "$c" ] && busy "$c"; then echo "@@busy $k $n"; continue; fi
@@ -731,12 +835,14 @@ while read -r k n; do
     continue
   fi
   if [ "$dry" = 1 ]; then echo "@@would $k $n ${s:-0}"; continue; fi
+  if [ "$k" = loose ]; then ls=$(lstate "$c"); [ "$ls" = ok ] || { echo "@@$ls $k $n"; continue; }; fi  # du took its time
   if [ -n "$g" ] && mv "$x" "$g" 2>/dev/null; then x=$g; fi  # rename failed (full disk): delete in place
   rm -rf "$x" 2>/dev/null
   if [ -e "$x" ]; then echo "@@failed $k $n"; else echo "@@deleted $k $n ${s:-0}"; fi
 done
 echo @@end
 """.replace("@REPO@", _sh_path(repo_path)).replace("@DRY@", "1" if dry else "0").replace("@BUSY@", POSIX_BUSY) \
+        .replace("@LOOSE@", _loose_sh(base_name(repo_path))) \
         .replace("@RECENT@", str(int(recent_s))).replace("@DATAKEEP@", str(DATA_KEEP_KB)) \
         .replace("@ALLOWED@", "|".join(SCRATCH_ALLOWED))
 
@@ -749,11 +855,33 @@ def ops_stdin(ops: list, base: str) -> str:
     return "".join(op.replace("|", " ", 1) + "\n" for op in ops)
 
 
-WINDOWS_BUSY = r"""$busy = @(Get-ChildItem -LiteralPath (Join-Path $env:TEMP 'ocw-tasks') -Filter '*.json' | ForEach-Object {
-  if (Get-Process -Id ($_.BaseName -split '-')[0]) { try { ([IO.File]::ReadAllText($_.FullName).TrimStart([char]0xFEFF) | ConvertFrom-Json).checkout } catch {} } })"""
+WINDOWS_BUSY = r"""function OcwBusy { Get-ChildItem -LiteralPath (Join-Path $env:TEMP 'ocw-tasks') -Filter '*.json' | ForEach-Object {
+  if (Get-Process -Id ($_.BaseName -split '-')[0]) { try { ([IO.File]::ReadAllText($_.FullName).TrimStart([char]0xFEFF) | ConvertFrom-Json).checkout } catch {} } } }
+$busy = @(OcwBusy)"""
 
 WINDOWS_FUNCS = r"""function Sz($p) { [int64]((Get-ChildItem -LiteralPath $p -Recurse -File -Force | Measure-Object Length -Sum).Sum) }
 function Mt($p) { $n = 0; foreach ($f in $p) { $i = Get-Item -LiteralPath $f -Force; if ($i) { $u = ([DateTimeOffset]$i.LastWriteTimeUtc).ToUnixTimeSeconds(); if ($u -gt $n) { $n = $u } } }; $n }"""
+
+# The twin of POSIX_LOOSE. It decides from listings, so what cannot be read
+# is no loose checkout; the names are compared with the folder's real case.
+WINDOWS_LOOSE = r"""function OcwLoose($c) {
+  if (-not $lo -or $c -cnotmatch '^[A-Za-z0-9_+][A-Za-z0-9._+-]*$' -or $c -match '\.\.|\.ocw-(gc|janitor)\.') { return $false }
+  if ($c -eq $leaf -or $c.StartsWith($leaf + '-', [StringComparison]::Ordinal)) { return $false }
+  foreach ($o in @OTHERS@) { if ($c -eq $o -or $c -like ($o + '-*')) { return $false } }
+  $i = @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object { $_.Name -ceq $c })
+  if ($i.Count -ne 1 -or ($i[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+  $e = @(Get-ChildItem -LiteralPath $i[0].FullName -Force)
+  if (@($e | Where-Object { $_.Name -eq '.git' }).Count) { return $false }
+  if (@($e | Where-Object { $_.Name -eq 'target' -and ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count) { return $false }
+  @($e | Where-Object { $_.Name -eq '.ocw-sync' -and $_.PSIsContainer -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) }).Count -eq 1 }
+function OcwOpen($c) { $q = (Join-Path $parent $c) + '\'
+  @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($q, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0 }"""
+
+
+def _loose_ps(base: str) -> str:
+    return "$lo = %s\n" % ("$false" if base.lower() in [t.lower() for t in OTHER_TREES] else "$true") + \
+        WINDOWS_LOOSE.replace("@OTHERS@", "@(%s)" % ", ".join(_psq(t) for t in OTHER_TREES))
+
 
 # Long-path safe removal: Remove-Item fails on paths over 260 characters
 # (release targets hold deep bundle paths; on 2026-11-28 two renamed
@@ -768,13 +896,14 @@ def windows_inventory(repo_path: str) -> str:
 $ErrorActionPreference = 'SilentlyContinue'; $ProgressPreference = 'SilentlyContinue'
 $r = @REPO@; $parent = Split-Path $r; $leaf = Split-Path -Leaf $r
 @FUNCS@
+@LOOSE@
 $o = [ordered]@{}
 $o.now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $want = @($r.Substring(0, 1).ToUpper(), 'C')
 $o.disks = @([System.IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady -and $want -contains $_.Name.Substring(0, 1).ToUpper() } |
   ForEach-Object { [ordered]@{ name = $_.Name.Substring(0, 2); total = [int64]$_.TotalSize; used = [int64]($_.TotalSize - $_.TotalFreeSpace); free = [int64]$_.AvailableFreeSpace } })
-$o.checkouts = @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object { $_.Name -eq $leaf -or $_.Name -like ($leaf + '-*') } | ForEach-Object {
-  $d = $_.FullName; $t = Join-Path $d 'target'; $main = ($_.Name -eq $leaf)
+$o.checkouts = @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Object { $_.Name -eq $leaf -or $_.Name -like ($leaf + '-*') -or (OcwLoose $_.Name) } | ForEach-Object {
+  $d = $_.FullName; $t = Join-Path $d 'target'; $main = ($_.Name -eq $leaf); $ls = [bool](OcwLoose $_.Name); $op = ($ls -and (OcwOpen $_.Name))
   $tb = [int64]-1; $ob = [int64]0; $rest = [int64]0; $strays = @()
   foreach ($e in Get-ChildItem -LiteralPath $d -Force) {
     $isT = ($e.PSIsContainer -and $e.Name -eq 'target'); $isS = ($e.Name -like 'target.ocw-gc.*' -or $e.Name -like 'target.ocw-janitor.*')
@@ -786,7 +915,7 @@ $o.checkouts = @(Get-ChildItem -LiteralPath $parent -Directory -Force | Where-Ob
     else { $rest += $s }
   }
   $us = @($t); if ($tb -ge 0) { $us += @(Get-ChildItem -LiteralPath $t -Directory -Force | ForEach-Object { Join-Path $_.FullName 'deps'; Join-Path $_.FullName '.fingerprint'; Join-Path $_.FullName 'incremental' }) }
-  [ordered]@{ name = $_.Name; target = $tb; out = $ob; other = $rest; strays = $strays; mtime = (Mt @($d)); used = (Mt $us); git = [int](Test-Path -LiteralPath (Join-Path $d '.git'))
+  [ordered]@{ name = $_.Name; target = $tb; out = $ob; other = $rest; strays = $strays; mtime = (Mt @($d)); used = (Mt $us); git = [int](Test-Path -LiteralPath (Join-Path $d '.git')); loose = [int]$ls; open = [int]$op
     sync = (Mt @((Join-Path $d '.ocw-sync'), (Join-Path $d '.ocw-sync\manifest.tsv'), (Join-Path $d '.ocw-last-run'))) } })
 $o.temp = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Force -Filter 'ocw-chromium-*' | ForEach-Object {
   [ordered]@{ name = $_.Name; bytes = (Sz $_.FullName); mtime = (Mt (@($_.FullName) + @(Get-ChildItem -LiteralPath $_.FullName -Force | ForEach-Object { $_.FullName }))); in_use = 0 } })
@@ -796,13 +925,14 @@ $o.relout = @(Get-ChildItem -LiteralPath $env:USERPROFILE -Directory -Force -Fil
 @BUSY@
 $o.busy = $busy
 $o | ConvertTo-Json -Depth 6 -Compress
-""".replace("@REPO@", _psq(repo_path)).replace("@FUNCS@", WINDOWS_FUNCS).replace("@BUSY@", WINDOWS_BUSY)
+""".replace("@REPO@", _psq(repo_path)).replace("@FUNCS@", WINDOWS_FUNCS).replace("@BUSY@", WINDOWS_BUSY) \
+        .replace("@LOOSE@", _loose_ps(base_name(repo_path)))
 
 
 def windows_delete(repo_path: str, ops: list, dry: bool = False, recent_s: int = 3600) -> str:
     """The PowerShell twin of posix_delete (the ops are part of the script:
     it is sent encoded, so no process list shows them)."""
-    base = re.split(r"[\\/]", repo_path.rstrip("\\/"))[-1]
+    base = base_name(repo_path)
     for op in ops:
         if not safe_op(op, base):
             raise ValueError("unsafe cleanup op %r" % op)
@@ -811,7 +941,14 @@ $ErrorActionPreference = 'SilentlyContinue'; $ProgressPreference = 'SilentlyCont
 $r = @REPO@; $parent = Split-Path $r; $leaf = Split-Path -Leaf $r; $dry = @DRY@
 @FUNCS@
 @RM@
+@LOOSE@
 @BUSY@
+function OcwState($c) {
+  if (-not (OcwLoose $c)) { return 'refused' }
+  if (($busy -contains $c) -or (OcwOpen $c)) { return 'busy' }
+  $d = Join-Path $parent $c; $t = Join-Path $d 'target'
+  $sy = Mt (@((Join-Path $d '.ocw-sync'), (Join-Path $d '.ocw-sync\manifest.tsv'), (Join-Path $d '.ocw-last-run'), $t) + @(Get-ChildItem -LiteralPath $t -Directory -Force | ForEach-Object { Join-Path $_.FullName 'deps'; Join-Path $_.FullName '.fingerprint'; Join-Path $_.FullName 'incremental' }))
+  if (([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $sy) -lt @RECENT@) { 'recent' } else { 'ok' } }
 foreach ($op in @(@OPS@)) {
   $k, $n = $op -split '\|', 2
   $c = $null; $g = $null; $x = $null; $tag = $k + ' ' + $n
@@ -821,9 +958,14 @@ foreach ($op in @(@OPS@)) {
   elseif ($k -eq 'stray' -and $n -match '\.ocw-(gc|janitor)\.') { $c = ($n -split '/')[0]; $x = Join-Path $parent ($n -replace '/', '\') }
   elseif ($k -eq 'temp' -and $n -like 'ocw-chromium-*') { $x = Join-Path $env:TEMP $n }
   elseif ($k -eq 'relout' -and $n -match '^ocw-release-[0-9]') { $x = Join-Path $env:USERPROFILE $n }
+  elseif ($k -eq 'loose' -and $n -match '^[^/]+(/target\.ocw-(gc|janitor)\.[^/]+)?$') {
+    $c = ($n -split '/')[0]; $x = Join-Path $parent ($n -replace '/', '\')
+    if ($c -eq $n) { $x = Join-Path $x 'target'; $g = 'target.ocw-gc.' + $PID }
+    if (-not (Test-Path -LiteralPath (Join-Path $parent $c))) { '@@gone ' + $tag; continue }
+    $st = OcwState $c; if ($st -ne 'ok') { '@@' + $st + ' ' + $tag; continue } }
   else { '@@refused ' + $tag; continue }
-  if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -eq ($leaf + '-nightly') -or $n -eq ($leaf + '-trace') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
-  if ($c -and $c -ne $leaf -and -not $c.StartsWith($leaf + '-')) { '@@refused ' + $tag; continue }
+  if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and ($n -eq $leaf -or ($k -ne 'target' -and ($n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -eq ($leaf + '-nightly') -or $n -eq ($leaf + '-trace'))) -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
+  if ($k -ne 'loose' -and $c -and $c -ne $leaf -and -not $c.StartsWith($leaf + '-')) { '@@refused ' + $tag; continue }
   if (-not (Test-Path -LiteralPath $x)) { '@@gone ' + $tag; continue }
   if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and (Test-Path -LiteralPath (Join-Path (Join-Path $parent $n) '.git'))) { '@@refused ' + $tag; continue }
   if ($c -and ($busy -contains $c)) { '@@busy ' + $tag; continue }
@@ -848,6 +990,7 @@ foreach ($op in @(@OPS@)) {
     } else { '@@failed ' + $tag }
     continue }
   if ($dry) { '@@would ' + $tag + ' ' + $kb; continue }
+  if ($k -eq 'loose') { $busy = @(OcwBusy); $st = OcwState $c; if ($st -ne 'ok') { '@@' + $st + ' ' + $tag; continue } }  # Sz took its time
   if ($g) { $y = Join-Path (Split-Path $x) $g; Rename-Item -LiteralPath $x -NewName $g; if (Test-Path -LiteralPath $y) { $x = $y } }  # rename failed (full disk): delete in place
   OcwRemove $x
   if (Test-Path -LiteralPath $x) { '@@failed ' + $tag } else { '@@deleted ' + $tag + ' ' + $kb }
@@ -855,6 +998,7 @@ foreach ($op in @(@OPS@)) {
 '@@end'
 """.replace("@REPO@", _psq(repo_path)).replace("@DRY@", "$true" if dry else "$false") \
         .replace("@FUNCS@", WINDOWS_FUNCS).replace("@RM@", WINDOWS_RM).replace("@BUSY@", WINDOWS_BUSY) \
+        .replace("@LOOSE@", _loose_ps(base)) \
         .replace("@RECENT@", str(int(recent_s))).replace("@DATAKEEP@", str(DATA_KEEP_KB)) \
         .replace("@OPS@", ", ".join(_psq(op) for op in ops))
 
@@ -864,15 +1008,16 @@ foreach ($op in @(@OPS@)) {
 # --------------------------------------------------------------------------
 
 
-def _checkout(name, base, target, out, other, sync, used, mtime, busy, strays, git=False):
-    cls, suffix = classify(name, base)
+def _checkout(name, base, target, out, other, sync, used, mtime, busy, strays, git=False, loose=False,
+              in_use=False):
+    cls, suffix = ("loose" if is_loose_name(name, base) else None, name) if loose else classify(name, base)
     if cls is None or not _SAFE_NAME.match(name):
         return None
-    if git and cls not in ("main", "head", "warm"):
+    if git and cls not in ("main", "head", "warm", "loose"):
         cls = "foreign"
     return {"name": name, "cls": cls, "suffix": suffix, "target_bytes": None if target < 0 else target,
             "out_bytes": out, "other_bytes": max(0, other), "sync": sync, "used": used, "mtime": mtime,
-            "busy": name in busy, "strays": strays}
+            "busy": name in busy, "open": bool(in_use), "strays": strays}
 
 
 def _split_strays(checkouts: list):
@@ -912,8 +1057,8 @@ def parse_posix_inventory(text: str, base: str) -> dict:
     for l in sec.get("checkouts", []):
         f = l.split(None, 8)
         try:
-            if f and f[0] == "c" and len(f) == 9:
-                rows.append((f[8], [int(x) for x in f[1:8]]))
+            if f and f[0] in ("c", "l") and len(f) == 9:
+                rows.append((f[8], [int(x) for x in f[1:8]], f[0] == "l"))
             elif f and f[0] == "s" and len(f) >= 4:
                 f = l.split(None, 3)
                 owner, _, sname = f[3].partition("/")
@@ -922,12 +1067,12 @@ def parse_posix_inventory(text: str, base: str) -> dict:
         except ValueError:
             continue
     checkouts = []
-    for name, (all_kb, t_kb, o_kb, sync, used, mtime, git) in rows:
+    for name, (all_kb, t_kb, o_kb, sync, used, mtime, flag), loose in rows:
         t = -1 if t_kb < 0 else t_kb * 1024
         sb = sum(s["bytes"] for s in strays.get(name, []))
         other = (all_kb - max(t_kb, 0) - o_kb) * 1024 - sb
         checkouts.append(_checkout(name, base, t, o_kb * 1024, other, sync, used, mtime, busy, strays.get(name, []),
-                                   bool(git)))
+                                   git=bool(flag) and not loose, loose=loose, in_use=bool(flag) and loose))
     checkouts, whole = _split_strays(checkouts)
     temp, relout, names = [], [], set()
     for l in sec.get("temp", []):
@@ -978,7 +1123,8 @@ def parse_windows_inventory(text: str, base: str) -> dict:
                   for s in lst(c.get("strays")) if _SAFE_NAME.match(str(s.get("name"))) and is_stray(str(s.get("name")))]
         checkouts.append(_checkout(str(c.get("name")), base, num(c.get("target")) if c.get("target") is not None else -1,
                                    num(c.get("out")), num(c.get("other")), num(c.get("sync")), num(c.get("used")),
-                                   num(c.get("mtime")), busy, strays, bool(c.get("git"))))
+                                   num(c.get("mtime")), busy, strays, bool(c.get("git")),
+                                   bool(c.get("loose")), bool(c.get("open"))))
     checkouts, whole = _split_strays(checkouts)
     temp = [{"name": str(t.get("name")), "bytes": num(t.get("bytes")), "mtime": num(t.get("mtime")),
              "in_use": bool(t.get("in_use"))} for t in lst(data.get("temp"))
@@ -1071,7 +1217,7 @@ def plan_text(p: dict, verbose: bool = False, delete: bool = False) -> list:
     for cls, t in sorted(totals(p["items"]).items()):
         out.append("    %-15s %s %3d (%s), keep %3d (%s)" % (cls, verb, t["delete"][0], gb(t["delete"][1]),
                                                              t["keep"][0], gb(t["keep"][1])))
-    left = [i for i in p["items"] if i["kind"] in ("target", "checkout") and i["cls"] not in ("main", "head", "warm", "foreign")]
+    left = [i for i in p["items"] if i.get("rest_bytes") is not None and i["cls"] not in ("main", "head", "warm", "foreign")]
     rest = sum(i.get("rest_bytes") or 0 for i in left)
     outb = sum(i.get("out_bytes") or 0 for i in left)
     out.append("  not target/: %s in %d checkouts (sources, synced files), of it test-output/ + data/: %s in %d" % (

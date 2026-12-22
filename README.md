@@ -5135,6 +5135,7 @@ make janitor-plan                               # the janitor's view: the routin
 | merge (`merge-*`, branch `merge/…`) | branch gone or merged into main; or not synced for 3 days (`OCW_GC_MERGE_DAYS`) |
 | release (`release-X.Y.Z`) | older than the newest release (highest version among the tags, Cargo.toml and the checkouts there; 0.2.10 > 0.2.9) and not synced for 7 days (`OCW_GC_RELEASE_DAYS`) |
 | other (`fix-*`, `strava-*`, `agent-*`, …) | merged into main with commits of its own; no branch of that name (gone, or a name given by hand) or a branch without commits of its own: not synced for 14 days (`OCW_GC_OTHER_DAYS`); an open branch stays |
+| loose: a folder `remote.sh` made next to the main checkout under another name (`swipe-before-HEAD`: a tree given with `OCW_REMOTE_TREE`); proof: its `.ocw-sync/`, no `.git`, no symlink, not `ocw-server*` | idle for 24 h (`OCW_GC_LOOSE_IDLE_H`), no task and no process uses it; on a full disk after 1 h like the others. **Only ever the `target/`**: the folder, its sources, `test-output/` and `data/` stay |
 
 **The whole checkout directory** goes when its `target/` may go for a reason
 that cannot end (branch gone or merged, no branch, an older release), it was

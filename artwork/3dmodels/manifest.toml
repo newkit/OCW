@@ -127,6 +127,96 @@ source = "own work, exported from the OCW generators (spec §14 Phase 15, M1)"
 author = "Open Cycling World contributors"
 
 [[asset]]
+file = "flora/close/tree-beech-round-a.glb"
+kind = "plant"
+species = "Beech"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-beech-round-a.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset European Beech, seed 316) by tools/plantgen, the close model of flora/tree-beech-round-a (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-beech-round-b.glb"
+kind = "plant"
+species = "Beech"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-beech-round-b.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset European Beech, seed 1207) by tools/plantgen, the close model of flora/tree-beech-round-c (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-beech-round-c.glb"
+kind = "plant"
+species = "Beech"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-beech-round-c.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset European Beech, seed 2741) by tools/plantgen, the close model of flora/tree-beech-round-e (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-pine-canary-a.glb"
+kind = "plant"
+species = "CanaryPine"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-pine-canary-a.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Canary Island Pine, seed 253) by tools/plantgen, the close model of flora/tree-pine-canary-a (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-pine-canary-b.glb"
+kind = "plant"
+species = "CanaryPine"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-pine-canary-b.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Canary Island Pine, seed 1489) by tools/plantgen, the close model of flora/tree-pine-canary-c (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-pine-canary-c.glb"
+kind = "plant"
+species = "CanaryPine"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-pine-canary-c.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Canary Island Pine, seed 3067) by tools/plantgen, the close model of flora/tree-pine-canary-e (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-spruce-conical-a.glb"
+kind = "plant"
+species = "NorwaySpruce"
+variant = "a"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-spruce-conical-a.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Norway Spruce, seed 421) by tools/plantgen, the close model of flora/tree-spruce-conical-a (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-spruce-conical-b.glb"
+kind = "plant"
+species = "NorwaySpruce"
+variant = "b"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-spruce-conical-b.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Norway Spruce, seed 1733) by tools/plantgen, the close model of flora/tree-spruce-conical-c (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
+file = "flora/close/tree-spruce-conical-c.glb"
+kind = "plant"
+species = "NorwaySpruce"
+variant = "c"
+generator = "tools/plantgen (threejs-tree-gen 2.21.0), recipe tools/plantgen/recipes/tree-spruce-conical-c.json"
+license = "MIT"
+source = "generated offline with TreeGen Studio (threejs-tree-gen v2.21.0, https://github.com/SamG-Coder/ProcThreeTree, commit 2bb8c3a63485; preset Norway Spruce, seed 2909) by tools/plantgen, the close model of flora/tree-spruce-conical-e (spec 4.6.1, T1)"
+author = "Open Cycling World contributors; TreeGen Studio: Copyright (c) 2026 SamG-Coder and contributors, MIT licence"
+
+[[asset]]
 file = "flora/palm-date-canary-a.glb"
 kind = "plant"
 species = "DatePalm"

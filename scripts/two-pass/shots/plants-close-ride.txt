@@ -1,0 +1,7 @@
+# The close plant level's flash check (spec 4.6.1 T2): the same ride
+# through the beech and spruce wood of the Black Forest north grid
+# (blackforest-north-cb-20261220) with the close level off and on; run
+# scripts/flash_detect.py on both. OCW_CAPTURE_FPS=50 halves the game
+# step: what moves goes half as far per frame.
+video:forest-ride-before:16:dee:--free-ride --start 5600,8900 --power 350 --at 1=time+2026-06-21+12:00 --at 1=plants.close+off --at 1=hud+off
+video:forest-ride-after:16:dee:--free-ride --start 5600,8900 --power 350 --at 1=time+2026-06-21+12:00 --at 1=hud+off
