@@ -1,0 +1,566 @@
+# The colour reference test's shots (spec 11.4.5, realism plan
+# C1a): the scenes of the pictures the user graded by hand, rendered again
+# today. `make test-colour` renders them on a GPU build machine and measures
+# how far they are from the edits (scripts/colour_grade.py). The format is the
+# scene harness's (scripts/scenes.toml explains the keys) plus
+#
+#   [scene.reference]   the user's edit of this scene; without it the scene
+#                       has no target yet and gets the statistics only
+#   image     the edit, tests/colour-reference/NAME.jpg
+#   crop      the part of the frame the edit shows (x0, y0, x1, y1 in shares
+#             of the frame; default all of it); the test searches near it
+#   hud       boxes of the EDIT (shares) with HUD parts the user graded along
+#             (counters, banners); left out of every number. The time stamp
+#             and the build label of a capture are left out by themselves
+#   original  the picture that was graded, in the art archive's 2026-12-21
+#
+# `materials = false`: the graded picture was drawn without the material
+# library (flat colours, no ground and wall textures), so this shot is too;
+# `--materials` renders it with them, as the released app draws it. A picture
+# graded with the textures leaves the key out.
+#
+# A new edit: `colour_grade.py import EDIT NAME --original FRAME` writes the
+# picture and prints the [scene.reference] lines for the scene NAME here
+# (FRAME: a whole frame of the scene, e.g. NAME.jpg of a test-colour run).
+#
+# Every still is the last frame of a one-frame --capture run after `warmup`
+# seconds of stepped game time, so two runs draw the same moment. The worlds
+# are pinned versions, never `latest`. Place, time, weather, camera, rider
+# and hat are the graded picture's: a fixed comparison, the exception to
+# "vary the riders". Do not change a shot; a new one gets a new name.
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false"]
+cmds = ["set display.quality high", "hud off", "hud.profile off", "traffic road off", "traffic air off", "traffic ufo off", "view auto off"]
+
+[[scene]]
+name = "snow-forest"
+description = "Black Forest north, a forest track near Ruhestein in snowfall under an overcast sky: a rider in the red fedora and a bot in the Christmas hat, from the front"
+args = ["--bots", "1", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start", "-11936,36603", "--power", "230", "--window", "1920x1080"]
+cmds = ["time 2026-12-24 15:30", "weather snow", "workshop.buy helmet.red-fedora.entry", "character --body b --hair short --hair-colour #3E2723 --skin 6"]
+at = ["0.8=dev.bot_bike 1 --bike road --power 275 --lane 1.6 --name Bea --parts helmet.christmas-hat.entry", "3=camera.orbit 0 10 7", "7=camera.orbit 70 8 6", "11=camera.orbit 180 8 6"]
+video = 0.04
+warmup = 13
+materials = false
+riders = '''
+active = "Ada Rider"
+
+[[rider]]
+name = "Ada Rider"
+weight_kg = 62.0
+height_cm = 168.0
+ftp_w = 240
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#FFC107"
+helmet_color = "#212121"
+kit = "newkit"
+body_build = "slim"
+skin = 2
+hair = 3
+hair_color = "#B5651D"
+glasses = 1
+shorts_color = "#1E1E22"
+'''
+[scene.reference]
+image = "tests/colour-reference/snow-forest.jpg"
+original = "152930-hats-snow-forest-still-front.jpg"
+
+[[scene]]
+name = "snow-hill"
+description = "Andorra, the Envalira road below a snowy hill, blue sky: the red fedora, purple chevrons, orange gravel bike"
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910", "--power", "220", "--window", "1920x1080"]
+cmds = ["time 2027-01-20 14:00", "weather clear", "workshop.buy helmet.red-fedora.entry"]
+at = ["1=camera.orbit 200 8 13"]
+video = 0.04
+warmup = 14.04
+materials = false
+riders = '''
+active = "Cy Sprinter"
+
+[[rider]]
+name = "Cy Sprinter"
+weight_kg = 85.0
+height_cm = 188.0
+bike = "gravel"
+frame_color = "#E65100"
+jersey_color = "#8E24AA"
+helmet_color = "#FF7043"
+kit = "chevrons"
+skin = 4
+face = 1
+hair = 5
+hair_color = "#E0C080"
+kit_second = "#FFFFFF"
+kit_third = "#4A148C"
+'''
+[scene.reference]
+image = "tests/colour-reference/snow-hill.jpg"
+crop = [0.2948, 0.0, 0.5792, 0.8981]
+original = "192810-hats-iconic-snow-ad-envalira-fedora.jpg"
+
+[[scene]]
+name = "green-hills"
+description = "Andorra, the Envalira road between green hills in the sun: the Christmas hat, purple chevrons, orange gravel bike"
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "8192,-910", "--power", "220", "--window", "1920x1080"]
+cmds = ["time 2026-07-12 17:30", "weather clear", "workshop.buy helmet.christmas-hat.entry"]
+at = ["1=camera.orbit 200 9 14"]
+video = 0.04
+warmup = 14.04
+materials = false
+riders = '''
+active = "Cy Sprinter"
+
+[[rider]]
+name = "Cy Sprinter"
+weight_kg = 85.0
+height_cm = 188.0
+bike = "gravel"
+frame_color = "#E65100"
+jersey_color = "#8E24AA"
+helmet_color = "#FF7043"
+kit = "chevrons"
+skin = 4
+face = 1
+hair = 5
+hair_color = "#E0C080"
+kit_second = "#FFFFFF"
+kit_third = "#4A148C"
+'''
+[scene.reference]
+image = "tests/colour-reference/green-hills.jpg"
+original = "192810-hats-iconic-sun-ad-envalira-xmas.jpg"
+
+[[scene]]
+name = "snow-dusk"
+description = "Andorra, below Port d'Envalira at dusk in snowfall, conifers: the Christmas hat, green jersey, the newk it bike"
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "280", "--window", "2560x1440"]
+cmds = ["time pause", "hearts.grant 9000", "bikes.buy frame.road-aero.newkit", "bikes.select road-aero-2 --now", "workshop.buy helmet.christmas-hat.entry", "weather snow", "time 2026-12-24 17:15", "teleport 23", "camera.orbit 195 9 6"]
+at = []
+video = 0.04
+warmup = 30.04
+materials = false
+riders = '''
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 74.0
+height_cm = 181.0
+ftp_w = 280
+bike = "road-aero"
+frame_color = "#1565C0"
+jersey_color = "#43A047"
+helmet_color = "#F5F5F5"
+kit = "band"
+skin = 7
+face = 2
+hair = 1
+hair_color = "#1B1B1B"
+glasses = 2
+kit_second = "#FDD835"
+race_number = 17
+shorts_color = "#0D47A1"
+'''
+[scene.reference]
+image = "tests/colour-reference/snow-dusk.jpg"
+crop = [0.3896, 0.1815, 0.5896, 0.813]
+hud = [[0, 0, 1, 0.026]]
+original = "133911-christmas-hat-rides-xmas-envalira-dusk.jpg"
+
+[[scene]]
+name = "snowfall"
+description = "Andorra, below Port d'Envalira in heavy snowfall and fog, from the side: the Christmas hat, pink jersey, the newk it bike"
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "240", "--window", "2560x1440"]
+cmds = ["time pause", "hearts.grant 9000", "bikes.buy frame.road-aero.newkit", "bikes.select road-aero-2 --now", "workshop.buy helmet.christmas-hat.entry", "weather snow", "time 2026-12-24 15:40", "teleport 23", "camera.orbit 100 6 3.4"]
+at = []
+video = 0.04
+warmup = 30.04
+materials = false
+riders = '''
+active = "Dee Tempo"
+
+[[rider]]
+name = "Dee Tempo"
+weight_kg = 58.0
+height_cm = 160.0
+ftp_w = 210
+bike = "road"
+frame_color = "#00897B"
+jersey_color = "#F06292"
+helmet_color = "#FFFFFF"
+kit = "band"
+body_build = "slim"
+skin = 9
+face = 3
+hair = 2
+hair_color = "#3E2723"
+glasses = 1
+kit_second = "#26C6DA"
+shorts_color = "#263238"
+'''
+[scene.reference]
+image = "tests/colour-reference/snowfall.jpg"
+hud = [[0.858, 0, 1, 0.052], [0.37, 0.162, 0.63, 0.198]]
+original = "133805-christmas-hat-rides-xmas-envalira-snowfall.jpg"
+
+[[scene]]
+name = "dry-summit"
+description = "Andorra, a dirt track on the dry green hills at the Envalira summit, sun: the red fedora, pink sash kit, teal bike"
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start", "9900,-500", "--power", "220", "--window", "1920x1080"]
+cmds = ["time 2026-08-20 18:00", "weather clear", "workshop.buy helmet.red-fedora.entry"]
+at = ["1=camera.orbit 160 8 14"]
+video = 0.04
+warmup = 14.08
+materials = false
+riders = '''
+active = "Dee Tempo"
+
+[[rider]]
+name = "Dee Tempo"
+weight_kg = 58.0
+height_cm = 160.0
+bike = "road-climbing"
+frame_color = "#00897B"
+jersey_color = "#F06292"
+helmet_color = "#FFFFFF"
+kit = "sash"
+body_build = "slim"
+skin = 9
+face = 3
+hair = 2
+hair_color = "#3E2723"
+glasses = 1
+kit_second = "#26C6DA"
+shorts_color = "#263238"
+'''
+[scene.reference]
+image = "tests/colour-reference/dry-summit.jpg"
+crop = [0.225, 0.187, 0.7396, 0.7019]
+original = "192810-hats-iconic-sun-ad-summit-fedora.jpg"
+
+[[scene]]
+name = "village-low-sun"
+description = "Andorra la Vella, a house and forested slopes in low sun: the red fedora, purple jersey, the newk it bike"
+args = ["--bots", "0", "--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "280", "--window", "2560x1440"]
+cmds = ["time pause", "hearts.grant 9000", "bikes.buy frame.road-aero.newkit", "bikes.select road-aero-2 --now", "workshop.buy helmet.red-fedora.entry", "weather clear", "time 2026-10-14 17:20", "camera.orbit 200 9 6"]
+at = []
+video = 0.04
+warmup = 18.04
+materials = false
+riders = '''
+active = "Cy Sprinter"
+
+[[rider]]
+name = "Cy Sprinter"
+weight_kg = 85.0
+height_cm = 188.0
+ftp_w = 300
+bike = "road"
+frame_color = "#212121"
+jersey_color = "#8E24AA"
+helmet_color = "#FF7043"
+kit = "band"
+skin = 4
+face = 1
+hair = 5
+hair_color = "#E0C080"
+glasses = 0
+kit_second = "#FFFFFF"
+kit_third = "#4A148C"
+helmet_finish = "matte"
+'''
+[scene.reference]
+image = "tests/colour-reference/village-low-sun.jpg"
+crop = [0.3146, 0.0, 0.6312, 1.0]
+original = "133648-red-fedora-rides-ad-envalira-chase.jpg"
+
+# --- No target yet ----------------------------------------------------------
+# The scenes of the pictures that go to the user to grade next (Q22): summer
+# forest, town at noon, coast, Teide, rain, golden hour, night. They get the
+# statistics only until their edit is in; the picture sent to grade is the
+# frame without the 48 rows at the top and the bottom, `import` finds that
+# crop. The rider has 0 W (the held Down key keeps it there, it does not
+# brake), so on a falling road they creep: town-noon and teide shift by up to
+# half a metre between runs, the others repeat.
+
+[[scene]]
+name = "forest-road"
+description = "Summer forest road at the Rote Lache, Black Forest: late-afternoon sun through beeches, firs and spruces"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-4415,17981"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 160 6 6.5",
+    "1=camera.aim 6 2",
+    "3=key.hold Down on",
+    "4=time 2026-07-05 17:30",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-07-05 17:30",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Nora Fern"
+
+[[rider]]
+name = "Nora Fern"
+weight_kg = 61.0
+height_cm = 170.0
+bike = "gravel"
+frame_color = "#E65100"
+jersey_color = "#D32F2F"
+helmet_color = "#FAFAFA"
+kit = "band"
+kit_second = "#FAFAFA"
+body_build = "slim"
+skin = 2
+face = 2
+hair = 3
+hair_color = "#B3482A"
+glasses = 0
+shorts_color = "#1E1E22"
+'''
+
+[[scene]]
+name = "town-noon"
+description = "Balzers, Liechtenstein, at noon in June: plaster façades, tiled roofs, asphalt, trees and the valley's slopes"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-3734,10254"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 195 6 7",
+    "1=camera.aim -6 2",
+    "3=key.hold Down on",
+    "4=time 2026-06-20 13:00",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-06-20 13:00",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Milo Stone"
+
+[[rider]]
+name = "Milo Stone"
+weight_kg = 78.0
+height_cm = 184.0
+bike = "road-aero"
+frame_color = "#1565C0"
+jersey_color = "#FFC107"
+helmet_color = "#1565C0"
+kit = "stripes"
+kit_second = "#1565C0"
+body_build = "athletic"
+skin = 7
+face = 1
+hair = 1
+hair_color = "#1B1B1B"
+glasses = 2
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "coast"
+description = "The coast road at Almáciga (Anaga), Tenerife, in May: sea, dry hills, asphalt"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=32079,-31318"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 203 8 7",
+    "1=camera.aim -6 2",
+    "3=key.hold Down on",
+    "4=time 2026-05-15 14:00",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-05-15 14:00",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Cora Breeze"
+
+[[rider]]
+name = "Cora Breeze"
+weight_kg = 58.0
+height_cm = 164.0
+bike = "road-climbing"
+frame_color = "#FAFAFA"
+jersey_color = "#00897B"
+helmet_color = "#FF7043"
+kit = "sash"
+kit_second = "#FF7043"
+body_build = "slim"
+skin = 9
+face = 3
+hair = 2
+hair_color = "#3E2723"
+glasses = 1
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "teide"
+description = "The Teide from the Llano de Ucanca, Tenerife, on a May afternoon: lava, gravel, fair-weather clouds"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-11351,7961"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 207 5 6.5",
+    "1=camera.aim -5 2",
+    "3=key.hold Down on",
+    "4=time 2026-05-15 15:30",
+    "5=time pause",
+    "5=weather fair",
+    "8=time 2026-05-15 15:30",
+    "9=time pause",
+    "9=weather fair",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Ivo Lava"
+
+[[rider]]
+name = "Ivo Lava"
+weight_kg = 74.0
+height_cm = 180.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#8E24AA"
+helmet_color = "#FDD835"
+kit = "chevrons"
+kit_second = "#FAFAFA"
+kit_third = "#4A148C"
+skin = 4
+face = 4
+hair = 5
+hair_color = "#E0C080"
+glasses = 0
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "rain"
+description = "Rain on a forest road at Kaltenbronn, Black Forest, in May: wet road, puddles, firs, a misty valley; the camera looks down on the road, because a wet road seen at a flat angle turns nearly white"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2000,18883"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 200 22 6.5",
+    "1=camera.aim -4 4",
+    "3=key.hold Down on",
+    "4=time 2026-05-20 15:00",
+    "5=time pause",
+    "5=weather rain",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-05-20 15:00",
+    "9=time pause",
+    "9=weather rain",
+    "9=weather wet=1 puddles=0.6",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Runa Drizzle"
+
+[[rider]]
+name = "Runa Drizzle"
+weight_kg = 66.0
+height_cm = 173.0
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#FF8F00"
+helmet_color = "#D32F2F"
+kit = "plain"
+body_build = "athletic"
+skin = 5
+face = 5
+hair = 6
+hair_color = "#6B4426"
+glasses = 1
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "golden-hour"
+description = "Low sun below Vaduz castle, Liechtenstein, in August: stone walls, cobbles, the valley in shade"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 165 5 6.5",
+    "1=camera.aim 8 3",
+    "3=key.hold Down on",
+    "4=time 2026-08-25 19:40",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-08-25 19:40",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Theo Ember"
+
+[[rider]]
+name = "Theo Ember"
+weight_kg = 82.0
+height_cm = 188.0
+bike = "road-aero"
+frame_color = "#C62828"
+jersey_color = "#1E88E5"
+helmet_color = "#FAFAFA"
+kit = "band"
+kit_second = "#FAFAFA"
+body_build = "athletic"
+skin = 11
+face = 6
+hair = 4
+hair_color = "#111111"
+glasses = 0
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "night"
+description = "Night in Baden-Baden, Black Forest: bike light, street lamps and lit windows"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-9817,12878"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 195 6 6.5",
+    "1=camera.aim -6 3",
+    "3=key.hold Down on",
+    "4=time 2026-10-10 22:00",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-10-10 22:00",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Lena Lumen"
+
+[[rider]]
+name = "Lena Lumen"
+weight_kg = 64.0
+height_cm = 171.0
+bike = "road"
+frame_color = "#26C6DA"
+jersey_color = "#EEFF41"
+helmet_color = "#F06292"
+kit = "sash"
+kit_second = "#F06292"
+body_build = "slim"
+skin = 3
+face = 0
+hair = 3
+hair_color = "#E0C080"
+glasses = 1
+shorts_color = "#37474F"
+'''
