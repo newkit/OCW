@@ -365,6 +365,7 @@ fn all_rows(ps: &[Pair]) -> Vec<Level> {
             p.samples.iter().map(|s| Level {
                 a: (p.minor, s.s_minor),
                 b: (p.major, s.s_major),
+                over: false,
             })
         })
         .collect()
