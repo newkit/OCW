@@ -23,7 +23,7 @@ fills up:
 * above 92 %: an alert (red banner in the dashboard, a log line).
 
 Never touched: the main checkout's sources, `<repo>-HEAD`, `<repo>-merge`, `<repo>-nightly`,
-`<repo>-trace`, checkouts with a
+`<repo>-trace` (of these four only a target/ above the size cap goes), checkouts with a
 running or waiting remote.sh task (checked again on the machine right
 before each deletion), the sccache cache, world data, a checkout's
 test-output/ and data/ (a checkout holding files there is never removed as

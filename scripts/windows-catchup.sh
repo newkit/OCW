@@ -32,7 +32,7 @@
 # The run builds a detached worktree at origin/main
 # (.claude/worktrees/win-catchup of the main checkout, reused, `git lfs pull`
 # for the model files), which remote.sh syncs to the machine's OCW-HEAD
-# checkout (detached builds; never cleaned, so it stays warm) with one
+# checkout (detached builds; only a size cap on its target/, so it stays warm) with one
 # cargo job and without sccache (the settings the Windows runs proved with:
 # the MSVC linker runs out of memory with more), at most 8 h. The worktree is
 # forced onto the commit (local changes dropped) and verified; a failure aborts
