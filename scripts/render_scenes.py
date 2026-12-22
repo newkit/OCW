@@ -184,7 +184,9 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
         env = dict(os.environ)
         env["OCW_CONFIG_DIR"] = f"{tmp}/config"
         env["OCW_DATA_DIR"] = f"{tmp}/data"
-        env["OCW_WORLD_CACHE"] = f"{tmp}/worlds"
+        # OCW_SCENES_WORLD_CACHE: one world cache for every scene (the look
+        # suite's streamed worlds, filled once per machine), else its own.
+        env["OCW_WORLD_CACHE"] = os.environ.get("OCW_SCENES_WORLD_CACHE") or f"{tmp}/worlds"
         os.makedirs(env["OCW_CONFIG_DIR"])
         if scene.get("riders"):
             Path(env["OCW_CONFIG_DIR"], "riders.toml").write_text(scene["riders"])
