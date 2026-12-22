@@ -128,10 +128,11 @@ DOC_PATHS = re.compile(r"^(?:[^/]+\.md|docs/.+)$")
 # The Linux build machines, in the fixed order that breaks ties (ocw-ibg-build, the
 # big 32-core builder with a slow link to deb, comes last: a merge check only
 # ever sends it the tree delta and gets a small summary back; its warm
-# OCW-merge checkout starts cold once, so it is the third choice).
-LINUX = ("marge", "leela", "ocw-ibg-build")
+# OCW-merge checkout starts cold once, so it is the third choice; paris, 8
+# threads and 16 GB without a GPU, comes last on equal load).
+LINUX = ("marge", "leela", "ocw-ibg-build", "paris")
 MAC = "macos"
-PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux", "ocw-ibg-build": "linux"}
+PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux", "ocw-ibg-build": "linux", "paris": "linux"}
 
 
 def platform(machine: str) -> str:
@@ -522,7 +523,7 @@ def available(status, enabled=remote_enabled, heavy=()):
     return mac, names
 
 
-VOICE_HOSTS = ["marge", "ocw-ibg-build"]  # machines with the voice toolchain (clang-21; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
+VOICE_HOSTS = ["marge", "ocw-ibg-build", "paris"]  # machines with the voice toolchain (clang-21, on paris since 2026-12-22; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
 
 
 def plan(mac: bool, linux: list) -> dict:
@@ -540,7 +541,7 @@ def plan(mac: bool, linux: list) -> dict:
 
 def plan_base(mac: bool, linux: list) -> dict:
     if not linux and not mac:
-        raise RuntimeError("no build machine available (marge, leela, ocw-ibg-build, macos)")
+        raise RuntimeError("no build machine available (marge, leela, ocw-ibg-build, paris, macos)")
     if not linux:
         return {MAC: ["lint", "wasm", "tests-a", "tests-b"]}
     # One Linux machine (the least busy, linux[0]) takes both test halves;
