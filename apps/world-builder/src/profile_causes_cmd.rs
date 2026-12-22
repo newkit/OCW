@@ -267,7 +267,10 @@ pub fn run(
                 "road"
             } else {
                 "path"
-            }
+            },
+            out(15.0, &e.profile),
+            out(30.0, &e.profile),
+            out(30.0, &own.edges[ei].profile),
         )?;
     }
     f.flush()

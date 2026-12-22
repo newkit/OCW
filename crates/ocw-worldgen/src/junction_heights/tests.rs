@@ -519,6 +519,7 @@ fn solve_bounded(g: &mut RoadGraph) -> Outcome {
         &Options::default(),
         no_layers,
         &Walls::default(),
+        &|_| None,
     );
     assert!(
         out.stats.blocks.iter().all(|b| b.solved),
