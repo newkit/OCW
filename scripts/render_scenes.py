@@ -59,6 +59,8 @@ DEFAULT_WORLD = "liechtenstein"
 SCENE_KEYS = {
     "name", "description", "world", "args", "cmds", "at", "shot", "video",
     "warmup", "riders", "history", "photos", "max_video_mb", "pick", "routes",
+    "materials",  # false: the flat colours, without the material library
+    "reference",  # the user's graded picture of the scene (scripts/colour_grade.py)
 }
 
 
@@ -184,8 +186,13 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
         env = dict(os.environ)
         env["OCW_CONFIG_DIR"] = f"{tmp}/config"
         env["OCW_DATA_DIR"] = f"{tmp}/data"
-        env["OCW_WORLD_CACHE"] = f"{tmp}/worlds"
+        # OCW_SCENES_WORLD_CACHE: one world cache for every scene (the look
+        # suite's streamed worlds, filled once per machine), else its own.
+        env["OCW_WORLD_CACHE"] = os.environ.get("OCW_SCENES_WORLD_CACHE") or f"{tmp}/worlds"
         os.makedirs(env["OCW_CONFIG_DIR"])
+        # OCW_SCENES_MATERIALS=on: with the library all the same.
+        if scene.get("materials") is False and os.environ.get("OCW_SCENES_MATERIALS") != "on":
+            env["OCW_MATERIALS"] = "off"
         if scene.get("riders"):
             Path(env["OCW_CONFIG_DIR"], "riders.toml").write_text(scene["riders"])
         if scene.get("photos"):
