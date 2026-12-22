@@ -119,7 +119,9 @@ pub fn go(world: &mut World, p: &Place) -> Result<String, String> {
     }
     let pick = crate::start_pick::pick_at(world, p.lat, p.lon);
     let Some(line) = pick.ride_line() else {
-        return Err(format!("{}: {}", p.name, pick.bar_text()));
+        let why = format!("{}: {}", p.name, pick.bar_text());
+        crate::world_list::say(world, why.clone());
+        return Err(why);
     };
     let recent = places::remember(&recent(world), p);
     crate::settings::save_setting(world, RECENT_KEY, &places::format_recent(&recent));
@@ -314,6 +316,7 @@ fn about(
             let w = &worlds[i];
             a.version = Some(match &w.kind {
                 ListedKind::Grid { version, zone } => format!("{version} ({zone})"),
+                ListedKind::Earth { version, zone } => format!("earth {version} ({zone})"),
                 ListedKind::Package { id, version } => format!("{id} v{version}"),
             });
         }
@@ -420,6 +423,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<crate::settings::UserSettings>()
             .insert_resource(WorldListSource {
+                kept: None,
                 url: "https://h.invalid/worlds/catalogue.json".into(),
                 fetch: Arc::new(|_, _| {}),
                 open: |_, spec, at| Ok(format!("opened {spec} {at:?}")),
@@ -455,6 +459,7 @@ mod tests {
             .init_resource::<crate::settings::UserSettings>()
             .init_resource::<crate::menu::MenuState>()
             .insert_resource(WorldListSource {
+                kept: None,
                 url: "https://h.invalid/worlds/catalogue.json".into(),
                 fetch: Arc::new(move |_, _| {
                     counter.fetch_add(1, Ordering::SeqCst);
