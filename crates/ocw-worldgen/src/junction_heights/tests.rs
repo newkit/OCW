@@ -592,3 +592,52 @@ fn a_step_over_2_m_on_level_ground_is_levelled_and_a_terrace_stays() {
     assert_eq!(n, 0);
     assert!((b - a - 3.0).abs() < 0.05, "{a} {b}");
 }
+
+/// Punta de la Carretera (2026-12-22): two carriageways side by side for
+/// 40 m, 3 m apart in their own profiles on level ground. Levelled there,
+/// each returned to its own height within two samples (its height weighed
+/// as much beside the rows as anywhere): 20 % on a level street. Its own
+/// height is loose near the rows now, so the metre and a half fades over
+/// some 40 m.
+#[test]
+fn a_levelled_street_returns_to_its_own_height_gently() {
+    use crate::surface_solve::{Inputs, Options};
+    let mut g = empty();
+    road(
+        &mut g,
+        vec![[-150.0, 0.0], [150.0, 0.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |_| 20.0,
+    );
+    let b = road(
+        &mut g,
+        vec![[-150.0, 60.0], [-20.0, 6.0], [20.0, 6.0], [150.0, 60.0]],
+        [None, None],
+        RoadClass::Residential,
+        5.0,
+        |_| 23.0,
+    );
+    let out = super::solve(
+        &mut g,
+        &Inputs::default(),
+        &Options::default(),
+        no_layers,
+        &Walls::default(),
+        &|_| Some(21.0),
+    );
+    assert_eq!(out.level_ground, 1);
+    let e = &g.edges[b];
+    let at = |s: f64| e.height_at(s).unwrap();
+    let mid = 0.5 * e.length_m();
+    let other = g.edges[0].height_at(150.0).unwrap();
+    assert!((at(mid) - other).abs() < 0.05, "{} {other}", at(mid));
+    let steepest = (0..(e.length_m() / 5.0) as usize - 1)
+        .map(|i| (at(i as f64 * 5.0 + 5.0) - at(i as f64 * 5.0)).abs() / 5.0)
+        .fold(0.0, f64::max);
+    println!("steepest {steepest:.3}: {:?}", e.profile);
+    assert!(steepest < 0.08, "{steepest:.3}: {:?}", e.profile);
+    // Far from the rows it is at its own height.
+    assert!((at(0.0) - 23.0).abs() < 0.1, "{}", at(0.0));
+}

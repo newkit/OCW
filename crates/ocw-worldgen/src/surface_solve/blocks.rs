@@ -869,7 +869,6 @@ pub(super) fn prepare_sel<'b>(
                 | Kind::Bound
                 | Kind::Incline
                 | Kind::ShortEnd
-                | Kind::RampBend
         );
         let w = match r.owner {
             _ if r.kind == Kind::Dip => DIP_WEIGHT,
@@ -883,14 +882,7 @@ pub(super) fn prepare_sel<'b>(
             // gorge's short tunnels left it by 80 m (Teno, Tenerife).
             Owner::Edge(e)
                 if m.connector[e as usize]
-                    && r.kind == Kind::Grade
-                    && grade_limit(g.edges[e as usize].class).is_some() =>
-            {
-                class_weight(g.edges[e as usize].class) * CONNECTOR_GRADE_YIELD
-            }
-            Owner::Edge(e)
-                if m.connector[e as usize]
-                    && (matches!(r.kind, Kind::Grade | Kind::Junction | Kind::RampBend)
+                    && (matches!(r.kind, Kind::Grade | Kind::Junction)
                         || (r.kind == Kind::Curvature
                             && grade_limit(g.edges[e as usize].class).is_none())) =>
             {
@@ -1122,7 +1114,7 @@ pub(super) fn finish(
         let over = (prob.l[r] - ax).max(ax - prob.u[r]);
         // (A connecting road's bends beyond its class's limit are what its
         // ramp is made of: counted by the profile check, not here.)
-        if over > VIOLATION_M && kind != Kind::RampBend {
+        if over > VIOLATION_M {
             // A connecting road's grade gives way by design (R2's steep
             // ramp): listed apart from the grade limits that did not hold.
             let name = match owner {

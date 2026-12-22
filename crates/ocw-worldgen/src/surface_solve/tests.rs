@@ -1543,3 +1543,23 @@ fn a_street_up_a_hillside_climbs_at_the_hills_grade() {
         }
     }
 }
+
+/// A connecting street bends faster than its class only as far as its climb
+/// needs it: a gentle one bends as every street, a steep one up to 3 % per
+/// metre, and only a ramp steeper than its class faster than that.
+#[test]
+fn a_ramp_bends_as_fast_as_its_climb_needs() {
+    let c = RoadClass::Residential;
+    let own = crate::profile::change_limit(c);
+    assert_eq!(ramp_change(c, 80.0, 70.0, 7.0), own);
+    assert_eq!(ramp_change(c, 20.0, 10.0, 0.0), own);
+    let steep = ramp_change(c, 78.0, 65.0, 13.0);
+    assert!(steep > own && steep < RAMP_CHANGE_FULL, "{steep}");
+    assert_eq!(ramp_change(c, 78.0, 65.0, 20.0), RAMP_CHANGE_FULL);
+    assert!(ramp_change(c, 20.0, 10.0, 6.0) > RAMP_CHANGE_FULL);
+    // More climb never bends slower.
+    let k: Vec<f64> = (0..60)
+        .map(|h| ramp_change(c, 60.0, 50.0, f64::from(h) * 0.25))
+        .collect();
+    assert!(k.windows(2).all(|w| w[1] >= w[0] - 1e-12), "{k:?}");
+}

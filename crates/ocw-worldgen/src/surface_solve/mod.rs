@@ -148,42 +148,63 @@ pub const OWN_CHANGE_ALLOWANCE: f64 = 0.01;
 /// Minor ways' change of grade at a junction: 8 points per 5 m (Q3 (c)).
 pub const MINOR_CHANGE_PER_M: f64 = 0.08 / 5.0;
 /// The change of grade per metre (at least its class's) a connecting road
-/// of class `c`, `len` metres long, needs to climb `rise` metres between
-/// two level ends: a ramp bending at `κ` climbs at most `κ·len²/4` (half
-/// its length bending up, half bending back), so `4·|rise|/len²`, with
-/// half again for the ends that are not level. R2's steep ramp between two
-/// roads metres apart in height bends that fast and no faster: a step
-/// never. (With its curvature given way altogether, a clearance or a
-/// junction's rows put a step into it: a primary under a trunk bridge
-/// near Santiago del Teide fell 5 m in 5 m, 99 %.)
-pub fn ramp_change(c: RoadClass, len: f64, rise: f64) -> f64 {
+/// of class `c` with `room` metres between the level surfaces at its two
+/// ends needs to climb `rise` metres ([`RAMP_RISE_MARGIN`]: its ends move
+/// in the solve): bending at `κ` at both ends and climbing at `G` in
+/// between it climbs `G·(room − G/κ)`, so `κ = G²/(G·room − rise)` for `G`
+/// the class's grade limit, at most [`RAMP_CHANGE_FULL`]; where the mean
+/// grade is under half of `G` it never reaches it: `4·rise/room²`. Beyond
+/// that it needs more than its class's grade, and bends as a ramp over its
+/// whole length has to ([`RAMP_CHANGE_MARGIN`]): R2's steep ramp between
+/// two roads metres apart in height, a step never. (With its curvature
+/// given way altogether, a clearance or a junction's rows put a step into
+/// it: a primary under a trunk bridge near Santiago del Teide fell 5 m in
+/// 5 m, 99 %.)
+///
+/// A street of an old town leaves the level carriageway of one road and
+/// meets the next one's: bending at what a ramp over its whole length
+/// needs it spent that length bending, and what it had to climb came out in
+/// the middle at twice the street's own grade (Calle Bélgica: 28 % on the
+/// ground, 53 % solved). A street that climbs gently bends at its class's
+/// limit as before.
+pub fn ramp_change(c: RoadClass, len: f64, room: f64, rise: f64) -> f64 {
     let own = change_limit(c);
     if len <= 1e-3 {
         return own;
     }
-    own.max(RAMP_CHANGE_FULL)
-        .max(RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len))
+    let whole = RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len);
+    let Some(g) = grade_limit(c) else {
+        return own.max(whole);
+    };
+    let (room, rise) = (room.max(1e-3), RAMP_RISE_MARGIN * rise.abs());
+    let ends = if rise <= 0.5 * g * room {
+        4.0 * rise / (room * room)
+    } else if rise < g * room {
+        g * g / (g * room - rise)
+    } else {
+        f64::INFINITY
+    };
+    own.max(ends.min(RAMP_CHANGE_FULL)).max(whole)
 }
 
-/// The margin on a connecting ramp's change of grade ([`ramp_change`]).
+/// The margin on a connecting ramp's change of grade over its whole length
+/// ([`ramp_change`]).
 pub const RAMP_CHANGE_MARGIN: f64 = 1.5;
-/// A connecting road may always bend this fast where its climb needs it
+/// The margin on a connecting road's rise ([`ramp_change`]).
+pub const RAMP_RISE_MARGIN: f64 = 1.25;
+/// A connecting road bends no faster than this for its class's grade
 /// (change of grade per metre: 15 points per 5 m, a kerb-side transition
-/// of 10 m from level to the class grade). A street of an old town leaves
-/// the level carriageway of one road and meets the next one's: bending at
-/// its class's 1 % per metre it spent its whole length bending, and what it
-/// had to climb came out in the middle at twice the street's own grade
-/// (Calle Bélgica: 28 % on the ground, 53 % solved). The bend beyond the
-/// class's limit costs [`CONNECTOR_YIELD`], a grade beyond the class's
-/// [`CONNECTOR_GRADE_YIELD`]: the bends at its two ends come first, a grade
-/// steeper than the class allows after them, and only then the roads it
-/// joins move.
+/// of 10 m from level to the class grade; [`ramp_change`]).
 pub const RAMP_CHANGE_FULL: f64 = 0.03;
-/// The weight of a connecting road's grade limit relative to the others'
-/// ([`CONNECTOR_YIELD`] its change of grade within its class's limit):
-/// above its own profile and smoothness, far below every road it joins.
-pub const CONNECTOR_GRADE_YIELD: f64 = 1e-3;
-
+/// How far from a level row over 2 m on level ground its roads' own heights
+/// are loose (m along the roads) …
+pub const LOOSE_M: f64 = 40.0;
+/// … and what they weigh there. Two profiles over 2 m apart on level ground
+/// cannot both be right; at full weight each road returned to its own
+/// within two samples of the row, at the steepest its class allows (Punta
+/// de la Carretera: 27 % between two halves of a street that climbs 10 %).
+/// At a hundredth the deviation fades over some 30 m instead of 10.
+pub const LOOSE_WEIGHT: f64 = 0.01;
 /// The smoothness weight of the deviation (relative to the class weight).
 pub const SMOOTH_WEIGHT: f64 = 10.0;
 /// The weight of a patch height point (relative to a path's own profile).
@@ -778,9 +799,6 @@ enum Kind {
     OnRoad,
     Incline,
     ShortEnd,
-    /// A connecting road's change of grade beyond its class's limit
-    /// ([`RAMP_CHANGE_FULL`]): a goal that gives way first.
-    RampBend,
     Dip,
 }
 
@@ -801,7 +819,6 @@ impl Kind {
             Kind::OnRoad => "on_road",
             Kind::Incline => "incline",
             Kind::ShortEnd => "short_end",
-            Kind::RampBend => "ramp_bend",
             Kind::Dip => "dip",
         }
     }
@@ -852,6 +869,9 @@ struct Model<'a> {
     /// Per cycle or foot path near a dip: the samples (first, last) whose
     /// intervals keep the dip's ramp grade ([`DIP_GRADE`]).
     ramps_of: BTreeMap<usize, Vec<(usize, usize)>>,
+    /// The stretches of an edge (m along it) whose own profile's height is
+    /// contradicted by a level row ([`loose_stretches`]).
+    loose_of: BTreeMap<usize, Vec<(f64, f64)>>,
     /// Per upper road of a dip: the samples (first, last) capped.
     dip_caps_of: BTreeMap<usize, Vec<(usize, usize)>>,
     ties: &'a [Tie],
@@ -1178,10 +1198,14 @@ impl Model<'_> {
             if !deck {
                 let mut lin = Lin::default();
                 lin.add(node, 1.0);
+                let loose = self.loose_of.get(&e).is_some_and(|v| {
+                    v.iter()
+                        .any(|&(a, b)| (a..=b).contains(&self.samples[e].arcs[i]))
+                });
                 sq.push(SquareDef {
                     lin,
                     target: r[i],
-                    weight: w,
+                    weight: if loose { LOOSE_WEIGHT * w } else { w },
                 });
             }
             if d0 < MIN_INTERVAL_M || d1 < MIN_INTERVAL_M {
@@ -1233,16 +1257,6 @@ impl Model<'_> {
                     b = b.max(change_ref.abs() + OWN_CHANGE_ALLOWANCE);
                 }
                 let b = CHANGE_SCALE * b;
-                if self.connector[e] && max_grade.is_some() {
-                    let own = CHANGE_SCALE * change_limit(edge.class) * 0.5 * (d0 + d1);
-                    rows.push(RowDef {
-                        lin: lin.clone(),
-                        lo: -own,
-                        hi: own,
-                        kind: Kind::RampBend,
-                        owner,
-                    });
-                }
                 rows.push(RowDef {
                     lin,
                     lo: -b,
@@ -1529,18 +1543,10 @@ impl Model<'_> {
             if jp.kind == SurfaceKind::Quadratic {
                 mouths.push(p0);
             }
-            let own = junction_change(self.g.edges[e].class, d);
-            let mut bnd = own;
+            let mut bnd = junction_change(self.g.edges[e].class, d);
             if self.connector[e] && grade_limit(self.g.edges[e].class).is_some() {
                 // A connecting road leaves the surface as it bends on.
-                bnd = own.max(self.max_change[e] * d);
-                rows.push(RowDef {
-                    lin: lin.clone(),
-                    lo: -CHANGE_SCALE * own,
-                    hi: CHANGE_SCALE * own,
-                    kind: Kind::RampBend,
-                    owner: Owner::Edge(e as u32),
-                });
+                bnd = bnd.max(self.max_change[e] * d);
             }
             rows.push(RowDef {
                 lin,
@@ -1954,6 +1960,68 @@ fn dip_zones(g: &RoadGraph, samples: &[Samples], clearances: &[Clearance]) -> (R
     (ramps, caps)
 }
 
+/// The stretches whose own profile's height is contradicted by a level row
+/// over [`crate::junction_heights::MAX_STEP_M`] on level ground
+/// ([`crate::junction_heights::Level::over`]): within [`LOOSE_M`] of such a
+/// row along roads no heavier than its own two, structures aside. There the
+/// height weighs [`LOOSE_WEIGHT`], the shape (the change of grade) as ever.
+fn loose_stretches(
+    g: &RoadGraph,
+    samples: &[Samples],
+    adj: &[Vec<usize>],
+    levels: &[crate::junction_heights::Level],
+) -> BTreeMap<usize, Vec<(f64, f64)>> {
+    let mut out: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+    let ne = g.edges.len();
+    for l in levels.iter().filter(|l| l.over && l.a.0 < ne && l.b.0 < ne) {
+        for (e, s) in [l.a, l.b] {
+            let most = class_weight(g.edges[e].class);
+            out.entry(e).or_default().push((s - LOOSE_M, s + LOOSE_M));
+            let ends = |e: usize| (g.edges[e].from.0 as usize, g.edges[e].to.0 as usize);
+            let mut left: BTreeMap<usize, f64> = BTreeMap::new();
+            let mut open = vec![
+                (ends(e).0, LOOSE_M - s),
+                (ends(e).1, LOOSE_M - (samples[e].len - s)),
+            ];
+            while let Some((v, m)) = open.pop() {
+                if m <= 0.0 || left.get(&v).is_some_and(|&x| x >= m) {
+                    continue;
+                }
+                left.insert(v, m);
+                for &f in &adj[v] {
+                    let edge = &g.edges[f];
+                    if f == e || edge.bridge || edge.tunnel || class_weight(edge.class) > most {
+                        continue;
+                    }
+                    let len = samples[f].len;
+                    let (from, to) = ends(f);
+                    if from == v {
+                        out.entry(f).or_default().push((0.0, m));
+                        open.push((to, m - len));
+                    }
+                    if to == v {
+                        out.entry(f).or_default().push((len - m, len));
+                        open.push((from, m - len));
+                    }
+                }
+            }
+        }
+    }
+    // One stretch each where they overlap.
+    for v in out.values_mut() {
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut one: Vec<(f64, f64)> = Vec::new();
+        for &(a, b) in v.iter() {
+            match one.last_mut() {
+                Some(x) if a <= x.1 => x.1 = x.1.max(b),
+                _ => one.push((a, b)),
+            }
+        }
+        *v = one;
+    }
+    out
+}
+
 /// No junction surfaces.
 static NO_PLAN: SurfacePlan = SurfacePlan {
     junctions: Vec::new(),
@@ -2009,6 +2077,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
     let inclines_of: BTreeMap<usize, bool> =
         inputs.inclines.iter().map(|i| (i.edge, i.rising)).collect();
     let (ramps_of, dip_caps_of) = dip_zones(g, &samples, inputs.clearances);
+    let loose_of = loose_stretches(g, &samples, &adj, inputs.levels);
     let mut model = Model {
         g,
         refs,
@@ -2026,6 +2095,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
         decks_of,
         inclines_of,
         ramps_of,
+        loose_of,
         dip_caps_of,
         ties: inputs.ties,
         targets: inputs.targets,
@@ -2090,6 +2160,12 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
                 && model.adj[e.to.0 as usize].len() >= 3
         })
         .collect();
+    // The level metres at a connecting road's two ends: up to the mouths of
+    // the surfaces it leaves.
+    let mut mouth_of: HashMap<usize, [f64; 2]> = HashMap::new();
+    for arm in model.plan.junctions.iter().flat_map(|j| &j.arms) {
+        mouth_of.entry(arm.edge).or_default()[usize::from(!arm.at_from)] = arm.mouth_m;
+    }
     model.max_change = g
         .edges
         .iter()
@@ -2097,7 +2173,17 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
         .map(|(e, edge)| {
             let r = &model.refs[e];
             if model.connector[e] && !r.is_empty() && grade_limit(edge.class).is_some() {
-                ramp_change(edge.class, model.samples[e].len, r[r.len() - 1] - r[0])
+                let len = model.samples[e].len;
+                let level: f64 = mouth_of.get(&e).map_or(0.0, |m| m[0] + m[1]);
+                // Its own profile's rise, or what the solve before the level
+                // rows made of it where that is more.
+                let climb = |h: &[f64]| (h[h.len() - 1] - h[0]).abs();
+                let before = model
+                    .base
+                    .map(|b| &b[e])
+                    .filter(|b| b.len() == r.len())
+                    .map_or(0.0, |b| climb(b));
+                ramp_change(edge.class, len, len - level, climb(r).max(before))
             } else {
                 change_limit(edge.class)
             }

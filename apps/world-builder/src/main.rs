@@ -3054,6 +3054,9 @@ fn prepared_graph(
             });
         }
         check(ss::STAGE, &graph);
+        stage("check: roads at their terrain", || {
+            check_terrain(&graph, &spans, proj, &ground)
+        });
         if log {
             stage("check: heights solved", quality_cmd::heights_solved);
         }
@@ -3393,6 +3396,55 @@ struct PackageArgs {
 fn package_time_zone(given: Option<String>, origin: (f64, f64)) -> Result<String, String> {
     let zone = given.unwrap_or_else(|| ocw_sky::zone::zone_for(origin.0, origin.1));
     ocw_sky::Zone::get(&zone).map(|z| z.id().to_owned())
+}
+
+/// Stops the build when a way that is no bridge, tunnel or detected deck
+/// lies far from its terrain (spec 4.3 *Roads stay at their terrain*,
+/// [`ocw_worldgen::terrain_check`]).
+fn check_terrain(
+    g: &ocw_world::graph::RoadGraph,
+    spans: &[ocw_worldgen::bridges::Span],
+    proj: &ocw_world::geo::Projection,
+    ground: &(impl Fn([f64; 2]) -> Option<f64> + Sync),
+) {
+    use ocw_worldgen::terrain_check as tc;
+    let decks: Vec<(usize, f64, f64)> = spans.iter().map(|s| (s.edge, s.from_m, s.to_m)).collect();
+    let far = tc::check(g, &decks, ground);
+    if far.is_empty() {
+        println!(
+            "terrain check: no way outside a bridge or tunnel over {} m from its terrain",
+            tc::FAR_M
+        );
+        return;
+    }
+    eprintln!(
+        "terrain check: {} way(s) outside a bridge or tunnel over {} m from their terrain (the ground within {} m):",
+        far.len(),
+        tc::FAR_M,
+        tc::AROUND_M
+    );
+    for f in far.iter().take(40) {
+        let e = &g.edges[f.edge];
+        let (lat, lon) =
+            proj.unproject(ocw_worldgen::surface_solve::point_along(&e.points, f.at_m));
+        eprintln!(
+            "  {:+.1} m: w{} {:?}{} edge {} at {:.0} of {:.0} m, height {:.1}, ground {:.1} – {:.1}, {lat:.5},{lon:.5}",
+            f.off_m(),
+            e.osm_way,
+            e.class,
+            e.name.as_deref().map_or(String::new(), |n| format!(" {n}")),
+            f.edge,
+            f.at_m,
+            e.length_m(),
+            f.height_m,
+            f.ground_m[0],
+            f.ground_m[1]
+        );
+    }
+    if tc::stops() {
+        eprintln!("the build stops here (OCW_TERRAIN_CHECK=list only lists them)");
+        std::process::exit(1);
+    }
 }
 
 /// The stored road profiles' check (spec 4.3 *Grade limits*): too steep,

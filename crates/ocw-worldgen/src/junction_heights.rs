@@ -346,6 +346,10 @@ pub fn minor_of(g: &RoadGraph, a: usize, b: usize) -> usize {
 pub struct Level {
     pub a: (usize, f64),
     pub b: (usize, f64),
+    /// The step here was over [`MAX_STEP_M`], on level ground: the roads'
+    /// own heights near it are loose
+    /// ([`crate::surface_solve::LOOSE_M`]).
+    pub over: bool,
 }
 
 fn cum_of(points: &[P2]) -> Vec<f64> {
@@ -552,6 +556,7 @@ pub fn levels(pairs: &[Pair]) -> Vec<Level> {
                 out.push(Level {
                     a: (p.minor, s.s_minor),
                     b: (p.major, s.s_major),
+                    over: s.dh.abs() > MAX_STEP_M,
                 });
                 last = s.s_minor;
             }

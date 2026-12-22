@@ -86,6 +86,7 @@ pub mod stages;
 pub mod surface_plan;
 pub mod surface_solve;
 pub mod svg;
+pub mod terrain_check;
 pub mod terrain_smooth;
 pub mod traffic;
 pub mod traffic_counts;
