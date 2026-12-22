@@ -507,12 +507,13 @@ class CleanUp(unittest.TestCase):
 
     def test_the_command_cleans_every_branch_also_after_a_failure(self):
         seen = []
-        orig = mq.Hooks.remote_gc
+        orig, orig_main = mq.Hooks.remote_gc, mq.main_checkout
+        mq.main_checkout = lambda *a: Path(".")  # a build machine's copy is no git repository
         mq.Hooks.remote_gc = lambda self, b, log: seen.append((b, str(log))) or (1 if b == "a" else 0)
         try:
             self.assertEqual(mq.main(["gc", "--log", "x.log", "a", "b"]), 1)
         finally:
-            mq.Hooks.remote_gc = orig
+            mq.Hooks.remote_gc, mq.main_checkout = orig, orig_main
         self.assertEqual(seen, [("a", "x.log"), ("b", "x.log")])
 
 
