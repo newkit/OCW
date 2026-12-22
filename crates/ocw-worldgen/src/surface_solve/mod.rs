@@ -2162,7 +2162,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
         .collect();
     // The level metres at a connecting road's two ends: up to the mouths of
     // the surfaces it leaves.
-    let mut mouth_of: HashMap<usize, [f64; 2]> = HashMap::new();
+    let mut mouth_of: BTreeMap<usize, [f64; 2]> = BTreeMap::new();
     for arm in model.plan.junctions.iter().flat_map(|j| &j.arms) {
         mouth_of.entry(arm.edge).or_default()[usize::from(!arm.at_from)] = arm.mouth_m;
     }
