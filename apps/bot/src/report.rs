@@ -51,6 +51,9 @@ pub fn suspend_note(suspended_s: f64) -> Option<String> {
 pub struct RiderReport {
     pub name: String,
     pub route_id: String,
+    /// `Welcome.physics_model` as sent (0 from a server older than it).
+    #[serde(default)]
+    pub physics_model: u32,
     pub joined_at_s: Option<f64>,
     /// Why the server (or the bot itself, course mismatch) refused the join.
     pub rejected: Option<String>,
@@ -460,6 +463,32 @@ pub fn verdict(server: &ServerReport, bots: &[BotReport], expect: &Expect) -> Ve
             wrong.join(", ")
         },
     );
+    // The physics model the server named in its Welcomes (spec 5.1); the
+    // bots predict with their own build's.
+    let mut models: Vec<u32> = riders
+        .iter()
+        .filter(|(_, r)| r.joined_at_s.is_some())
+        .map(|(_, r)| r.physics_model)
+        .collect();
+    models.sort_unstable();
+    models.dedup();
+    let ours = ocw_sim::physics::MODEL_VERSION;
+    v.check(
+        "physics model",
+        models.len() <= 1,
+        match models[..] {
+            [] => "no rider joined".to_owned(),
+            [m] => {
+                let m = ocw_sim::physics::model_of_wire(m);
+                if m == ours {
+                    format!("server and bots ride model {m}")
+                } else {
+                    format!("physics differs: the server rides model {m}, the bots {ours}")
+                }
+            }
+            _ => format!("riders were told different models: {models:?}"),
+        },
+    );
     // Client side, per rider.
     for (b, r) in &riders {
         let who = format!("{} [{}]", r.name, b.label);
@@ -867,6 +896,28 @@ mod tests {
             one
         );
         assert_eq!(rider_fails(&|r| r.max_riders_seen = 2), one);
+    }
+
+    /// Spec 5.1: the verdict names the physics model the server rides and
+    /// says so when the bots' build has another.
+    #[test]
+    fn the_verdict_reports_the_physics_model() {
+        let (server, mut bots, expect) = setup();
+        let ours = ocw_sim::physics::MODEL_VERSION;
+        let line = |model: u32, bots: &mut Vec<BotReport>| {
+            for b in bots.iter_mut() {
+                b.riders[0].physics_model = model;
+            }
+            let v = verdict(&server, bots, &expect);
+            let c = v.checks.iter().find(|c| c.name == "physics model").unwrap();
+            assert!(c.ok);
+            c.detail.clone()
+        };
+        assert_eq!(
+            line(ours, &mut bots),
+            format!("server and bots ride model {ours}")
+        );
+        assert!(line(ours + 1, &mut bots).starts_with("physics differs"));
     }
 
     #[test]

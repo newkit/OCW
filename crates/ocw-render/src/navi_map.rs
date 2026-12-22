@@ -22,9 +22,11 @@
 //! - **Zoom:** auto (`ocw_map::navi::AutoZoom`: by speed, closer at
 //!   junctions) or one of seven levels; key Z (`keys.map_zoom`) steps
 //!   auto → 1 … 7 → auto, the console `hud.map.zoom`, the setting
-//!   `display.map_zoom`. On / off: key N (`keys.map`), `hud.map`, setting
-//!   `display.map` (on); hidden with `hud off`, in unicorn flight and when
-//!   the window has no room ([`fit_map`]).
+//!   `display.map_zoom`. On / off: `hud.map`, setting `display.map` (on);
+//!   key N (`keys.map`) cycles the navi's screens and hides it after the
+//!   last ([`crate::navi_screens`], spec 3.2 H2); hidden with `hud off`
+//!   and when the window has no room ([`fit_map`]; on a phone a smaller
+//!   navi above the junction picker, [`fit_map_compact`]).
 //! - **Place names:** the world packages' places (section `PLCE`) fill
 //!   [`NaviMapLabels`] whenever the loaded packages change
 //!   (`ocw_map::labels::labels_of`); `ocw_map::labels::navi_labels` picks
@@ -74,8 +76,16 @@ impl Plugin for NaviMapPlugin {
         embedded_asset!(app, "navi_map.wesl");
         app.add_plugins(UiMaterialPlugin::<NaviMapMaterial>::default());
         add_logic(app);
-        app.add_systems(Startup, spawn_device)
-            .add_systems(Update, (fit_device.in_set(MapFitSet), update_map).chain());
+        app.add_systems(Startup, spawn_device).add_systems(
+            Update,
+            (
+                fit_device.in_set(MapFitSet),
+                crate::navi_screens::update_screens,
+                crate::navi_screens::draw_screens,
+                update_map,
+            )
+                .chain(),
+        );
     }
 }
 
@@ -92,6 +102,13 @@ pub fn add_logic(app: &mut App) {
         .init_resource::<NaviMapLabels>()
         .init_resource::<NaviMapInfo>()
         .init_resource::<MapAvoidRects>();
+    crate::navi_screens::add(app);
+}
+
+/// The layout system for the field screens' system test.
+#[cfg(test)]
+pub(crate) fn add_fit(app: &mut App) {
+    app.add_systems(Update, fit_device.in_set(MapFitSet));
 }
 
 /// Whether the navigation map is shown (console `hud.map`, key N,
@@ -122,6 +139,9 @@ pub struct NaviMapInfo {
     /// The device on the window (logical px: left, top, width, height);
     /// `None`: hidden.
     pub rect: Option<[f32; 4]>,
+    /// The hidden navi's tab on a touch screen (window px, as `rect`):
+    /// a tap on it shows the navi again (spec 3.2 H2).
+    pub tab: Option<[f32; 4]>,
     /// The banner as text ("↱ 250 m Street name").
     pub banner: String,
     /// The zoom: the level shown (1 … 7) and whether auto.
@@ -137,6 +157,12 @@ pub struct NaviMapInfo {
     /// The point the map is drawn round (package metres, x z): the rider
     /// or the unicorn.
     pub centre: [f64; 2],
+    /// The tallest a field screen may grow in the navi's column (UI px;
+    /// the Status screen with the damage widget).
+    pub max_h: f32,
+    /// The widest a field screen may grow to the left (UI px; the Status
+    /// screen).
+    pub max_w: f32,
 }
 
 /// Marks a HUD node the map keeps clear of (the top panel, the top-right
@@ -171,6 +197,10 @@ pub const MAP_ASPECT: f32 = 1.1;
 /// Room kept to the other HUD elements (UI px).
 pub const GAP_PX: f32 = 8.0;
 
+/// The hidden navi's tab on a touch screen (UI px): without it a rider
+/// without keys could not get the navi back.
+pub const TAB: Vec2 = Vec2::new(64.0, 34.0);
+
 /// Where the device goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MapFit {
@@ -178,12 +208,40 @@ pub struct MapFit {
     pub rect: Rect,
     /// The map screen's size (UI px).
     pub map: Vec2,
+    /// The tallest screen the column has room for (UI px).
+    pub max_h: f32,
+    /// The widest a field screen may grow to the left (UI px; the Status
+    /// screen).
+    pub max_w: f32,
 }
 
 /// The device's extra width and height around the map screen.
 pub fn bezel_extra() -> Vec2 {
     let side = 2.0 * (BEZEL_PAD + BEZEL_BORDER);
     Vec2::new(side, side + BANNER_H + BANNER_GAP)
+}
+
+/// Where the boxes of `above` end over the column from `left` to `right`
+/// (UI px, with the gap).
+fn top_limit(above: &[Rect], left: f32, right: f32, bottom: f32) -> f32 {
+    above
+        .iter()
+        .filter(|r| r.max.x + GAP_PX > left && r.min.x < right && r.min.y < bottom)
+        .map(|r| r.max.y + GAP_PX)
+        .fold(0.0f32, f32::max)
+}
+
+/// The widest screen from the map's width `w` up to `most` whose column
+/// has no lower box above it than the map's: a field screen grown to the
+/// left keeps the map's whole height ([`MapFit::max_h`]).
+fn widest(above: &[Rect], right: f32, bottom: f32, w: f32, most: f32) -> f32 {
+    let limit = |w: f32| top_limit(above, right - w - bezel_extra().x, right, bottom);
+    let own = limit(w);
+    let mut best = w;
+    while best + 2.0 <= most && limit(best + 2.0) <= own {
+        best += 2.0;
+    }
+    best
 }
 
 /// Fits the device into the lower right corner of a window of `window`
@@ -209,14 +267,11 @@ pub fn fit_map(
     let bottom = window.y - BOTTOM_PX;
     // The widest map whose column is clear of the boxes above (a box
     // that no longer shares a narrower column stops counting).
-    let mut w = (right - left_limit - extra.x).min(MAP_W).floor();
+    let room_w = (right - left_limit - extra.x).floor();
+    let mut w = room_w.min(MAP_W);
     while w >= MAP_MIN_W {
         let left = right - w - extra.x;
-        let top_limit = above
-            .iter()
-            .filter(|r| r.max.x + GAP_PX > left && r.min.x < right && r.min.y < bottom)
-            .map(|r| r.max.y + GAP_PX)
-            .fold(0.0f32, f32::max);
+        let top_limit = top_limit(above, left, right, bottom);
         let h = (w * MAP_ASPECT).floor();
         if bottom - top_limit >= h + extra.y {
             let size = Vec2::new(w, h) + extra;
@@ -224,6 +279,58 @@ pub fn fit_map(
             return Some(MapFit {
                 rect: Rect::from_corners(min, min + size),
                 map: Vec2::new(w, h),
+                max_h: (bottom - top_limit - extra.y).floor(),
+                max_w: widest(above, right, bottom, w, room_w),
+            });
+        }
+        w -= 2.0;
+    }
+    None
+}
+
+/// The navi's share of a phone's width at most (the compact HUD; spec 3.2
+/// H2: a smaller navi there – it stays off the road in the middle).
+pub const COMPACT_SHARE: f32 = 0.345;
+/// The map screen's preferred width on a phone (UI px), and the Status
+/// screen's most.
+pub const MAP_W_COMPACT: f32 = 156.0;
+pub const STATUS_W_COMPACT: f32 = 200.0;
+
+/// [`fit_map`] on a phone (the compact HUD): a smaller navi, and where
+/// the junction picker's column leaves no room beside it, above the
+/// picker on the right (the picker's box is kept free; the elevation
+/// profile and the boxes of `above` too).
+pub fn fit_map_compact(
+    window: Vec2,
+    fan: Rect,
+    left_column: Option<Rect>,
+    above: &[Rect],
+) -> Option<MapFit> {
+    let extra = bezel_extra();
+    let right = window.x - RIGHT_PX;
+    let bottom = (window.y - BOTTOM_PX).min(fan.min.y - GAP_PX);
+    let mut left_limit = GAP_PX;
+    if let Some(l) = left_column
+        && l.min.y < bottom
+    {
+        left_limit = left_limit.max(l.max.x + GAP_PX);
+    }
+    let room_w = (right - left_limit - extra.x).floor();
+    let mut w = room_w
+        .min(MAP_W_COMPACT)
+        .min((window.x * COMPACT_SHARE - RIGHT_PX - extra.x).floor());
+    while w >= MAP_MIN_W {
+        let left = right - w - extra.x;
+        let top_limit = top_limit(above, left, right, bottom);
+        let h = (w * MAP_ASPECT).floor();
+        if bottom - top_limit >= h + extra.y {
+            let size = Vec2::new(w, h) + extra;
+            let min = Vec2::new(right - size.x, bottom - size.y);
+            return Some(MapFit {
+                rect: Rect::from_corners(min, min + size),
+                map: Vec2::new(w, h),
+                max_h: (bottom - top_limit - extra.y).floor(),
+                max_w: widest(above, right, bottom, w, room_w.min(STATUS_W_COMPACT)),
             });
         }
         w -= 2.0;
@@ -338,8 +445,14 @@ struct BannerIcon;
 struct BannerDistance;
 #[derive(Component)]
 struct BannerStreet;
+/// The hidden navi's tab ([`TAB`]).
 #[derive(Component)]
-struct Screen;
+struct NaviTab;
+
+/// The map screen (the Map of the navi's screens; the field screens
+/// show in [`crate::navi_screens::FieldsPanel`] in its place).
+#[derive(Component)]
+pub struct Screen;
 #[derive(Component)]
 struct RiderArrow;
 #[derive(Component)]
@@ -584,7 +697,38 @@ fn spawn_device(
                 ))
                 .with_child((text(10.5, Color::WHITE), ZoomText));
             });
+            // The field screens (spec 3.2 H2), in the map screen's place.
+            crate::navi_screens::spawn_panel(d);
         });
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(RIGHT_PX),
+                bottom: px(BOTTOM_PX),
+                width: px(TAB.x),
+                height: px(TAB.y),
+                border: UiRect::all(px(BEZEL_BORDER)),
+                border_radius: BorderRadius::all(px(10)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(BEZEL.with_alpha(0.75)),
+            BorderColor::all(BEZEL_EDGE),
+            NaviTab,
+            HudPanel,
+            Pickable::IGNORE,
+        ))
+        .with_child((
+            Text::new("NAVI"),
+            TextFont {
+                font_size: 13.0.into(),
+                ..default()
+            },
+            TextColor(Color::srgb(0.86, 0.93, 0.89)),
+        ));
 }
 
 /// The UI's area in UI px (logical size over the HUD scale; inside the
@@ -609,7 +753,7 @@ fn fit_device(
     >,
     profile: Query<(&ComputedNode, &UiGlobalTransform, &Node), With<crate::hud::ProfilePanel>>,
     mut device: Query<
-        &mut Node,
+        (&mut Node, &ComputedNode),
         (
             With<Device>,
             Without<Screen>,
@@ -631,6 +775,20 @@ fn fit_device(
     view: Option<Res<RideView>>,
     mut info: ResMut<NaviMapInfo>,
     mut rects: ResMut<MapAvoidRects>,
+    (layout, touch): (
+        Option<Res<crate::hud_fit::HudLayout>>,
+        Option<Res<crate::touch_hud::TouchHud>>,
+    ),
+    mut tab: Query<
+        &mut Node,
+        (
+            With<NaviTab>,
+            Without<Device>,
+            Without<Screen>,
+            Without<MapAvoid>,
+            Without<crate::hud::ProfilePanel>,
+        ),
+    >,
 ) {
     let Ok(window) = windows.single() else {
         return;
@@ -658,11 +816,52 @@ fn fit_device(
         .iter()
         .find(|(c, _, n)| shown(n, c))
         .map(|(c, t, _)| ui_rect(c, t));
-    let want = show.0 && hud.is_none_or(|h| h.0) && view.as_deref().is_some_and(map_wanted);
+    let want =
+        show.0 && hud.as_ref().is_none_or(|h| h.0) && view.as_deref().is_some_and(map_wanted);
+    // A phone (the compact HUD): the smaller navi (spec 3.2 H2).
+    let compact = layout.is_some_and(|l| l.compact);
     let fit = want
-        .then(|| fit_map(win, fan_rect(win, left), left, &above))
+        .then(|| {
+            if compact {
+                fit_map_compact(win, fan_rect(win, left), left, &above)
+            } else {
+                fit_map(win, fan_rect(win, left), left, &above)
+            }
+        })
         .flatten();
-    let Ok(mut d) = device.single_mut() else {
+    // Hidden on a touch screen: its tab, where the navi's corner is.
+    let tab_on = !show.0
+        && hud.is_none_or(|h| h.0)
+        && view.as_deref().is_some_and(map_wanted)
+        && touch.is_some_and(|t| t.shown);
+    let tab_bottom = if compact {
+        (win.y - BOTTOM_PX).min(fan_rect(win, left).min.y - GAP_PX)
+    } else {
+        win.y - BOTTOM_PX
+    };
+    for mut n in &mut tab {
+        let d = if tab_on { Display::Flex } else { Display::None };
+        if n.display != d {
+            n.display = d;
+        }
+        let b = px(win.y - tab_bottom);
+        if n.bottom != b {
+            n.bottom = b;
+        }
+    }
+    let tab_rect = tab_on.then(|| {
+        let min = Vec2::new(win.x - RIGHT_PX, tab_bottom) - TAB;
+        [
+            min.x * scale + off.x,
+            min.y * scale + off.y,
+            TAB.x * scale,
+            TAB.y * scale,
+        ]
+    });
+    if info.tab != tab_rect {
+        info.tab = tab_rect;
+    }
+    let Ok((mut d, drawn)) = device.single_mut() else {
         return;
     };
     match fit {
@@ -681,17 +880,28 @@ fn fit_device(
                     s.height = h;
                 }
             }
+            // The device as drawn: a field screen may be larger than the
+            // map (the Status screen grows to the left and up).
+            let drawn = drawn.size() * drawn.inverse_scale_factor();
+            let size = f.rect.size().max(drawn);
+            let min = f.rect.max - size;
             let r = [
-                f.rect.min.x * scale + off.x,
-                f.rect.min.y * scale + off.y,
-                f.rect.width() * scale,
-                f.rect.height() * scale,
+                min.x * scale + off.x,
+                min.y * scale + off.y,
+                size.x * scale,
+                size.y * scale,
             ];
             if info.rect != Some(r) {
                 info.rect = Some(r);
             }
             if info.map != [f.map.x, f.map.y] {
                 info.map = [f.map.x, f.map.y];
+            }
+            if info.max_h != f.max_h {
+                info.max_h = f.max_h;
+            }
+            if info.max_w != f.max_w {
+                info.max_w = f.max_w;
             }
         }
         None => {
@@ -1665,6 +1875,47 @@ mod tests {
         // No room: hidden rather than overlapping.
         let win = Vec2::new(400.0, 300.0);
         assert!(fit_map(win, fan_rect(win, None), None, &[]).is_none());
+    }
+
+    /// The Status screen (spec 3.2 H2: the damage details left the top
+    /// for it) fits the navi's column at every window size at 100 %: the
+    /// fresh widget at every size and HUD scale up to 125 %, after a bad
+    /// crash (long words, four effects, the loss) from 1366 × 768 at
+    /// 100 % – grown to the left, never over the junction picker, the
+    /// elevation profile or the boxes above.
+    #[test]
+    fn the_status_screen_fits_the_navi() {
+        use crate::damage_hud::tests::{fresh, hurt};
+        use crate::navi_screens::{status_height, status_width};
+        let device =
+            "Virtual trainer 200 W | trainer SIM +1.9 % (difficulty 50 %) | lean steering | keys"
+                .len();
+        for (pw, ph) in SIZES {
+            for scale in [1.0f32, 1.25] {
+                let win = Vec2::new(pw, ph) / scale;
+                let (profile, voice, above) = hud_boxes(win.x, win.y);
+                let fan = fan_rect(win, Some(profile));
+                let fit = fit_map(win, fan, Some(profile), &above).unwrap();
+                let w = status_width(fit.map.x, fit.max_w);
+                let mut cases = vec![("fresh", fresh())];
+                if scale < 1.1 && pw >= 1366.0 {
+                    cases.push(("hurt", hurt()));
+                }
+                for (name, v) in cases {
+                    let what = format!("{pw}×{ph} at {scale}, {name}");
+                    let h = status_height(w, Some(&v), device).max(fit.map.y);
+                    assert!(h <= fit.max_h, "{what}: {h} of {}", fit.max_h);
+                    let size = Vec2::new(w, h) + bezel_extra();
+                    let r = Rect::from_corners(fit.rect.max - size, fit.rect.max);
+                    for (n, o) in [("fan", fan), ("profile", profile), ("voice", voice)]
+                        .into_iter()
+                        .chain(above.iter().map(|a| ("top", *a)))
+                    {
+                        assert!(r.intersect(o).is_empty(), "{what}: the {n}: {r:?} {o:?}");
+                    }
+                }
+            }
+        }
     }
 
     fn local_rider(distance: f64) -> crate::RiderView {

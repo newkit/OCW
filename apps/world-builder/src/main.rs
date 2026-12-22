@@ -39,6 +39,7 @@ mod catalogue_cmd;
 mod dist;
 mod earth_cmd;
 mod earth_publish;
+mod gradient_cmd;
 mod grid_cmd;
 mod holes_cmd;
 mod incremental_cmd;
@@ -1436,6 +1437,13 @@ enum Cmd {
         #[arg(long, default_value_t = 30)]
         top: usize,
     },
+    /// How far a region's solved roads flatten the climbs of its elevation
+    /// data (spec 4.3 *Gradient fidelity*): climbs and steep ramps against
+    /// the raw DEM, what each step of the profile stage does and what a
+    /// smaller smoothing radius on steep roads would give. Measures only;
+    /// `scripts/gradient-check.sh` runs it and makes the tables.
+    #[command(name = "gradient-check")]
+    GradientCheck(gradient_cmd::Args),
     /// The steps between touching roads of a package (spec 4.8.10 W2c,
     /// junction heights): the pairs by what the build does with them, and
     /// with `--before` (a build with `OCW_JUNCTION_HEIGHTS=off`) the steps
@@ -6751,6 +6759,7 @@ fn main() {
             top,
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
         Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
+        Cmd::GradientCheck(args) => gradient_cmd::run(&args),
         Cmd::JunctionSteps {
             world,
             before,

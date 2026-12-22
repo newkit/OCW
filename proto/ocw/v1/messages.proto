@@ -1712,6 +1712,10 @@ message Welcome {
   // library route, spec 2.7 Q2 (a)); graph_route is its name. Only sent
   // to clients that said Hello.takes_route_edges (others are refused).
   RouteEdges route_edges = 35;
+  // The version of the physics model the server rides (spec 5.1 *Physics
+  // reference and model version*). A client with another version says
+  // "physics differs". 0: a server older than this field (model 1).
+  uint32 physics_model = 36;
 }
 
 enum ClockMode {

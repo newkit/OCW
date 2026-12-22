@@ -52,9 +52,11 @@ pub mod lod;
 pub mod lod_blend;
 pub mod materials;
 pub mod media;
+pub mod memory;
 pub mod menu;
 pub mod mesh_kind;
 pub mod navi_map;
+pub mod navi_screens;
 pub mod net_overlay;
 pub mod night_sky;
 pub mod obstacles;
@@ -71,6 +73,7 @@ pub mod profile;
 pub mod quality;
 pub mod ragdoll;
 pub mod region_look;
+pub mod render_counts;
 pub mod riders;
 pub mod road_corners;
 pub mod road_ends;
@@ -116,6 +119,7 @@ pub mod water;
 pub mod vr;
 pub mod weather;
 pub mod webgl;
+pub mod wet;
 #[cfg(test)]
 mod wheel_contact;
 pub mod workout;
@@ -181,6 +185,11 @@ pub struct RideView {
     /// without the devices' and the trainer's part, which the browser's
     /// Devices panel shows (`None`: [`Self::status`]).
     pub status_compact: Option<String>,
+    /// A lean grid ride's road blocks ("road blocks 3 of 168 (5 dropped),
+    /// 12 MB"; spec 4.7.5 E2): a debug line, shown with the HUD details
+    /// (spec 3.2 H2: the trainer's line moved to the navi's Status
+    /// screen, the road blocks stay a debug aid).
+    pub road_blocks: Option<String>,
     /// Real terrain around the route (from a route file); `None` = terrain
     /// generated from the route's own elevation (test routes).
     pub terrain_base: Option<ocw_world::ElevationGrid>,
@@ -406,6 +415,7 @@ impl RideView {
             key_power_w: 0.0,
             status: String::new(),
             status_compact: None,
+            road_blocks: None,
             terrain_base: None,
             paths: BTreeMap::new(),
             free_ride: false,
@@ -606,6 +616,8 @@ impl Plugin for OcwRenderPlugins {
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
+        // What the app holds (`perf memory`, the world-switch tests).
+        app.add_plugins(memory::MemoryPlugin);
         app.add_plugins((
             font::UiFontPlugin,
             see_through::SeeThroughPlugin,

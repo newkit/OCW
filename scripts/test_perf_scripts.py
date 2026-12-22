@@ -103,6 +103,32 @@ class Baselines(unittest.TestCase):
             self.assertEqual(pb.main(["check", "--baseline", out, slow]), 0)
             self.assertEqual(pb.main(["check", "--baseline", out, "--strict", slow]), 1)
 
+    def test_the_render_counters_are_medianed_over_the_runs(self):
+        def counted(tris, draws):
+            r = run()
+            r["summary"]["render"] = {
+                "tris_main": {"p50": tris, "p95": tris * 1.2, "max": tris * 2, "frames": 100},
+                "tris_shadow": {"p50": tris / 2, "p95": tris / 2, "max": tris, "frames": 100},
+                "draws_main": {"p50": draws, "p95": draws, "max": draws + 10, "frames": 100},
+                "draws_shadow": {"p50": draws / 2, "p95": draws / 2, "max": draws, "frames": 100},
+            }
+            return r
+        runs = [counted(1.0e6, 500), counted(3.0e6, 900), counted(2.0e6, 700)]
+        res = pb.evaluate(runs)
+        self.assertEqual(res["render"]["tris_main"]["p50"], 2.0e6)
+        self.assertEqual(res["render"]["tris_main"]["max"], 6.0e6)
+        self.assertEqual(res["render"]["draws_main"]["p50"], 700)
+        line = pb.index_line("marge", "forest-dense", runs, res)
+        self.assertIn("2.00 M / 1.00 M triangles, 700 / 350 draws (main / shadow)", line)
+        text = pb.report_text("marge", "forest-dense", runs, res, None)
+        self.assertIn("render counters", text)
+        self.assertIn("tris_main", text)
+        # Runs of an older app have none: the line as before.
+        res = pb.evaluate([run(), run()])
+        self.assertEqual(res["render"], {})
+        self.assertNotIn("triangles", pb.index_line("marge", "valley", [run()], res))
+        self.assertEqual(pb.short_count(45600), "45.6 k")
+
     def test_the_chart_draws_without_matplotlib(self):
         try:
             import PIL  # noqa: F401

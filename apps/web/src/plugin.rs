@@ -366,6 +366,11 @@ fn frame(
                 if let Some(note) = session.0.client.name_note() {
                     console.print(note.to_string());
                 }
+                // Another physics model on the server (spec 5.1).
+                if let Some(note) = session.0.client.physics_note() {
+                    warn!("{note}");
+                    console.print(note);
+                }
                 // Another version of the session's grid world (spec 4.7.4 S-3c).
                 if let Some(note) = session.0.client.world_version_note() {
                     console.print(note);
@@ -603,13 +608,9 @@ fn update_view(
         shake.is_none_or(|s| s.0) && !access.is_some_and(|a| a.reduced_motion),
     );
     view.status = s.status_line();
-    // A lean grid ride's resident road blocks (spec 4.7.5 E2).
-    if let Some(line) = stream.as_ref().and_then(|w| w.blocks_line()) {
-        if !view.status.is_empty() {
-            view.status.push_str(" | ");
-        }
-        view.status.push_str(&line);
-    }
+    // A lean grid ride's resident road blocks (spec 4.7.5 E2): a debug
+    // line with the HUD details (3.2 H2).
+    view.road_blocks = stream.as_ref().and_then(|w| w.blocks_line());
     view.status_compact = Some(s.status_compact());
     // How smoothly the riders move (remote rides; `net.stats`).
     s.observe_motion(now, fixed.overstep_fraction_f64());
@@ -1493,15 +1494,26 @@ mod tests {
         );
         let boxes = app.world().resource::<ocw_render::hud::HudBoxes>();
         assert_eq!(boxes.text.lines().next(), status.text.lines().next());
-        // The trainer's line is a HUD detail now.
-        assert!(!boxes.text.contains("Virtual trainer"), "{}", boxes.text);
+        // The trainer's line is on the navi's Status screen (spec 3.2 H2),
+        // not in the HUD text, also with the HUD details.
         app.world_mut()
             .resource_mut::<ConsoleState>()
             .queue("hud.details on");
         app.update();
         app.update();
         let boxes = app.world().resource::<ocw_render::hud::HudBoxes>();
-        assert!(boxes.text.contains("Virtual trainer"), "{}", boxes.text);
+        assert!(!boxes.text.contains("Virtual trainer"), "{}", boxes.text);
+        let screen = ocw_render::navi_screens::screen_view(
+            ocw_render::navi_screens::NaviScreen::Status,
+            app.world().resource::<RideView>(),
+            None,
+            None,
+            &Default::default(),
+            ocw_render::hud::Units::Metric,
+        )
+        .expect("a Status screen while riding")
+        .text();
+        assert!(screen.contains("Device Virtual trainer"), "{screen}");
     }
 
     /// A remote session (B3) through the plugin: the transport comes from

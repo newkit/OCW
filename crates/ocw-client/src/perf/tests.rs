@@ -447,3 +447,153 @@ fn utc_stamps_name_the_day_and_time() {
     assert_eq!(utc_stamp(1_796_257_025), "20261203-001705");
     assert_eq!(utc_stamp(951_782_400), "20000229-000000");
 }
+
+/// A frame with render counters (spec 11.4.2 *Render counters*).
+fn drawn(rec: &mut Recorder, ms: f32, counted: bool, tris: u32, draws: u32, plants: u32) {
+    rec.frame(FrameSample {
+        dt_ms: ms,
+        game_ms: ms,
+        render: RenderSample {
+            counted,
+            tris_main: tris,
+            tris_shadow: tris / 2,
+            meshes_main: draws,
+            meshes_shadow: draws * 2,
+            calls_main: draws / 10,
+            calls_shadow: draws / 20,
+            calls_other: 3,
+            draws_main: draws,
+            draws_shadow: draws / 2,
+            draws_other: 3,
+            plants_near: plants,
+            plants_far: plants * 10,
+            plants_close: 0,
+            gpu_mb: 1500.0,
+        },
+        ..FrameSample::default()
+    });
+}
+
+#[test]
+fn the_render_counters_are_summed_over_the_counted_frames() {
+    let mut rec = Recorder::new(10_000, 100);
+    // The warm-up's frames do not count (huge numbers there).
+    for _ in 0..(WARMUP_S as usize * 60) {
+        drawn(&mut rec, 1000.0 / 60.0, true, 9_000_000, 9_000, 9_000);
+    }
+    // 100 frames: triangles 1 M … 1.99 M, draws 500 … 599.
+    for i in 0..100u32 {
+        drawn(
+            &mut rec,
+            1000.0 / 60.0,
+            true,
+            1_000_000 + i * 10_000,
+            500 + i,
+            1_000,
+        );
+    }
+    // Frames without the entity sums (counters off) still have draws.
+    for _ in 0..20 {
+        drawn(&mut rec, 1000.0 / 60.0, false, 0, 700, 0);
+    }
+    let s = rec.summary(&gpu60());
+    let t = s.render["tris_main"];
+    assert_eq!(t.frames, 100, "only the frames that took them");
+    assert_eq!(t.p50, 1_490_000.0);
+    assert_eq!(t.max, 1_990_000.0);
+    assert_eq!(s.render["tris_total"].max, 1_990_000.0 + 995_000.0);
+    // The draws over every counted frame (120): the median of 500…599 and
+    // twenty 700s.
+    let d = s.render["draws_main"];
+    assert_eq!(d.frames, 120);
+    assert_eq!(d.max, 700.0);
+    assert_eq!(d.p50, 559.0);
+    assert_eq!(s.render["draws_total"].max, 700.0 + 350.0 + 3.0);
+    assert_eq!(s.render["plants_far"].p50, 10_000.0);
+    assert_eq!(s.render["plants_close"].max, 0.0);
+    assert_eq!(s.render["gpu_mb"].p50, 1500.0);
+    // A recording without counters has none (older apps, no render world).
+    let mut plain = Recorder::new(10_000, 100);
+    steady(&mut plain, 30.0, 16.7);
+    assert!(plain.summary(&gpu60()).render.is_empty());
+}
+
+#[test]
+fn the_render_counters_reach_perf_json_frames_json_and_the_graph() {
+    let mut rec = Recorder::new(10_000, 100);
+    for _ in 0..(25 * 60) {
+        drawn(&mut rec, 1000.0 / 60.0, true, 2_400_000, 800, 3_000);
+    }
+    let opts = gpu60();
+    let s = rec.summary(&opts);
+    let v = perf_json(&PerfMeta::default(), &opts, &s);
+    assert_eq!(v["summary"]["render"]["tris_main"]["p50"], 2_400_000.0);
+    assert_eq!(v["summary"]["render"]["draws_shadow"]["p50"], 400.0);
+    assert_eq!(v["summary"]["render"]["calls_main"]["max"], 80.0);
+    // perf.json read back (perf_baseline.py's and the dashboard's input).
+    let back: Summary = serde_json::from_value(v["summary"].clone()).unwrap();
+    assert_eq!(back.render, s.render);
+    // A perf.json of an older app (no render key) still reads.
+    let mut old = v["summary"].clone();
+    old.as_object_mut().unwrap().remove("render");
+    assert!(
+        serde_json::from_value::<Summary>(old)
+            .unwrap()
+            .render
+            .is_empty()
+    );
+    // frames.json: the columns named once, every frame's counters back.
+    let f = frames_json(&rec);
+    let cols: Vec<&str> = f["frame_columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    assert_eq!(cols, FRAME_COLUMNS);
+    assert_eq!(
+        f["frames"][0].as_array().unwrap().len(),
+        FRAME_COLUMNS.len()
+    );
+    let back: serde_json::Value = serde_json::from_str(&f.to_string()).unwrap();
+    let (frames, _, _) = read_frames_json(&back).unwrap();
+    assert_eq!(frames[5].s.render, rec.frames().nth(5).unwrap().s.render);
+    // An older frames.json (ten columns) reads with no counters.
+    let mut short = back.clone();
+    for fr in short["frames"].as_array_mut().unwrap() {
+        fr.as_array_mut().unwrap().truncate(10);
+    }
+    let (frames, _, _) = read_frames_json(&short).unwrap();
+    assert_eq!(frames[5].s.render, RenderSample::default());
+    // The summary's text and the graph's second line.
+    let text = summary_text(&PerfMeta::default(), &opts, &s);
+    assert!(
+        text.contains("render (p50): tris 2.40 M / 1.20 M sh"),
+        "{text}"
+    );
+    assert!(
+        text.contains("draws 800 / 400 sh (80 / 40 calls)"),
+        "{text}"
+    );
+    let g = graph_line(&s);
+    let lines: Vec<&str> = g.lines().collect();
+    assert_eq!(lines.len(), 2, "{g}");
+    assert!(
+        lines[1].starts_with(
+            "tris 2.40 M / 1.20 M sh  draws 800 / 400 sh  plants 3000 near 30.0 k far 0 close"
+        ),
+        "{g}"
+    );
+    assert!(lines[1].ends_with("GPU 1500 MB"), "{g}");
+    // Without counters: one line, as before.
+    let mut plain = Recorder::new(10_000, 100);
+    steady(&mut plain, 30.0, 16.7);
+    assert_eq!(graph_line(&plain.summary(&opts)).lines().count(), 1);
+}
+
+#[test]
+fn counts_are_written_short() {
+    assert_eq!(short_count(789.0), "789");
+    assert_eq!(short_count(45_600.0), "45.6 k");
+    assert_eq!(short_count(1_234_567.0), "1.23 M");
+}

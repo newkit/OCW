@@ -182,6 +182,9 @@ pub enum Page {
     /// Graphics pages are full): the headset switch and the mirror
     /// (desktop), the bike computer's size and tilt (both apps).
     Vr,
+    /// Display → HUD → Navi screens (spec 3.2 H2): when the navi switches
+    /// by itself (the screens, layouts and fields follow in H3).
+    NaviScreens,
     /// Navi → Riders in this ride (spec §14 Phase 13E, 12F; rows from
     /// `rider_list`): who rides, where, who flies, who is hurt.
     RiderList,
@@ -423,6 +426,7 @@ impl Page {
             Self::Photographer => "Ride photographer",
             Self::Performance => "Performance",
             Self::Vr => "VR headset",
+            Self::NaviScreens => "Navi screens",
             Self::RiderList => "Riders in this ride",
             Self::Account => "Account",
             Self::UnicornControls => "Touch and unicorn mode",
@@ -670,7 +674,7 @@ impl Page {
             Self::Graphics | Self::Accessibility | Self::Hud | Self::Camera | Self::Performance => {
                 Some(Self::Display)
             }
-            Self::Vr => Some(Self::Hud),
+            Self::Vr | Self::NaviScreens => Some(Self::Hud),
             Self::ViewDistance | Self::WorldDetail | Self::Photographer => Some(Self::Graphics),
             Self::TrustedKey(_) => Some(Self::TrustedKeys),
             // Settings → Devices (decision of 2026-12-11): the role pages,
@@ -815,6 +819,9 @@ impl Page {
             ],
             Self::Vr => &[
                 "In a headset all ride information is on the bike computer on the bar. Desktop: --vr or the switch here; browser: Enter VR on the page.",
+            ],
+            Self::NaviScreens => &[
+                "Status for 5 s after a crash (damage on), Climb from a climb's start to its top. N, or a tap on the navi: the next screen.",
             ],
             Self::Performance => &[
                 "The graph shows the last frames (red: a stutter). A report saves the frame times with what happened in them, for a bug report.",
@@ -1765,13 +1772,24 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         Page::Bindings | Page::BindGroup(_) | Page::BindReset => binding_rows(page, settings, true),
         Page::Hud => vec![
             setting_row(settings, "display.hud", "HUD"),
-            setting_row(settings, "display.map", "Navigation map"),
-            setting_row(settings, "display.map_zoom", "Map zoom"),
+            setting_row(settings, "display.map", "Navi"),
+            open_row(
+                "Navi screens",
+                settings
+                    .get("display.navi_auto")
+                    .ok()
+                    .map(|v| format!("switch: {v}")),
+                Page::NaviScreens,
+            ),
             setting_row(settings, "display.gps", "GPS line"),
             setting_row(settings, "display.hud_details", "HUD details (debug)"),
             // VR (spec 14 Phase 11): in a headset the HUD is the bike
             // computer on the bar.
             open_row("VR headset", Some(vr_summary(settings)), Page::Vr),
+        ],
+        Page::NaviScreens => vec![
+            setting_row(settings, "display.navi_auto", "Switch automatically"),
+            setting_row(settings, "display.map_zoom", "Map zoom"),
         ],
         Page::Vr => vec![
             setting_row(settings, "vr.enabled", "VR headset (next start)"),
@@ -2356,10 +2374,19 @@ mod tests {
         assert_eq!(hud.value.as_deref(), Some("on"));
         assert_eq!(hud.confirm, cmd("set display.hud off"));
         assert_eq!(hud.left.as_deref(), Some("set display.hud off"));
-        let map = row(&hud_page, "Navigation map");
+        let map = row(&hud_page, "Navi");
         assert_eq!(map.value.as_deref(), Some("on"));
         assert_eq!(map.confirm, cmd("set display.map off"));
-        let zoom = row(&hud_page, "Map zoom");
+        let navi = row(&hud_page, "Navi screens");
+        assert_eq!(navi.value.as_deref(), Some("switch: both"));
+        assert_eq!(navi.confirm, Some(Activate::Open(Page::NaviScreens)));
+        assert_eq!(Page::NaviScreens.parent(), Some(Page::Hud));
+        let navi_page = rows(Page::NaviScreens, &s, &Riders::default());
+        assert_eq!(
+            row(&navi_page, "Switch automatically").value.as_deref(),
+            Some("both")
+        );
+        let zoom = row(&navi_page, "Map zoom");
         assert_eq!(zoom.value.as_deref(), Some("auto"));
         assert_eq!(zoom.right.as_deref(), Some("set display.map_zoom 1"));
         let (off, _) = Settings::parse("[display]\nmap = false\n").unwrap();

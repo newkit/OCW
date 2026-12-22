@@ -203,6 +203,11 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
         w.resource::<ocw_render::navi_map::ShowMap>().0,
         on("display.map")
     );
+    assert_ne!(
+        w.resource::<ocw_render::navi_screens::NaviScreens>().auto,
+        ocw_render::navi_screens::AutoSwitch::default(),
+        "display.navi_auto"
+    );
     assert_eq!(
         *w.resource::<ocw_render::hud::Units>(),
         ocw_render::hud::Units::Imperial,

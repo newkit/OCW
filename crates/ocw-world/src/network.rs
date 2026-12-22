@@ -6,10 +6,12 @@
 use std::collections::HashMap;
 
 use crate::graph::{Edge, EdgeId, RoadClass, RoadGraph, VertexId};
+use crate::junction::{MAX_MITRE, tri_height};
 use crate::surface::Surface;
 
-/// Spacing of the dense edge geometry (spec §4.3: road points every 5 m).
-pub const GEOMETRY_STEP_M: f64 = 5.0;
+/// A road of the same place this much above or below an edge's own profile
+/// (m) does not carry it (a bridge over it).
+const MAX_CARRIER_STEP_M: f64 = 1.5;
 /// Exit angles are measured over this much of the exit (spec §2.2.1).
 pub const EXIT_ANGLE_M: f64 = 30.0;
 /// The arrival heading is measured over the last metres of the arrival.
@@ -58,30 +60,104 @@ pub struct EdgeGeometry {
 }
 
 impl EdgeGeometry {
+    /// The points the road's strip is drawn through ([`sample_along`]: the
+    /// way's own points and every [`crate::graph::PROFILE_STEP_M`]), so
+    /// what rides on the geometry stands on the drawn road. (Until
+    /// 2026-12-21 each segment was divided evenly, which cut the profile's
+    /// knees where the drawn strip has them.)
+    ///
+    /// [`sample_along`]: crate::junction
     pub fn new(edge: &Edge) -> Self {
-        let mut points = Vec::new();
+        let mut points: Vec<[f64; 3]> = Vec::new();
         let mut cumulative = Vec::new();
-        let mut s = 0.0;
-        for (i, w) in edge.points.windows(2).enumerate() {
-            let len = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt();
-            if i == 0 {
-                points.push([w[0][0], height(edge, 0.0), w[0][1]]);
-                cumulative.push(0.0);
-            }
-            let n = (len / GEOMETRY_STEP_M).ceil().max(1.0) as usize;
-            for k in 1..=n {
-                let t = k as f64 / n as f64;
-                let d = s + len * t;
-                points.push([
-                    w[0][0] + (w[1][0] - w[0][0]) * t,
-                    height(edge, d),
-                    w[0][1] + (w[1][1] - w[0][1]) * t,
-                ]);
-                cumulative.push(d);
-            }
-            s += len;
+        for (p, d) in crate::junction::sample_along(&edge.points) {
+            points.push([p[0], height(edge, d), p[1]]);
+            cumulative.push(d);
+        }
+        if points.len() == 1 {
+            points.push(points[0]);
+            cumulative.push(cumulative[0]);
         }
         Self { points, cumulative }
+    }
+
+    /// Height of the drawn strip (`half`: half its width) at `p` (x, z) beside `s` metres from the
+    /// `from` vertex. The strip's cross-sections stand square to the road,
+    /// in a bend on the bisector of its two sides: beside the centreline
+    /// the road is not at the height of the nearest centreline point there
+    /// (on a 10 % road up to a hand's breadth in a tight bend).
+    pub fn strip_height(&self, half: f64, s: f64, p: [f64; 2]) -> f64 {
+        self.strip_at(half, s, p)
+            .unwrap_or_else(|| self.point_at(s)[1])
+    }
+
+    /// [`EdgeGeometry::strip_height`]; `None` where `p` lies beyond the
+    /// strip's ends.
+    pub fn strip_at(&self, half: f64, s: f64, p: [f64; 2]) -> Option<f64> {
+        let (n, pts) = (self.points.len(), &self.points);
+        let dir = |k: usize| unit([pts[k + 1][0] - pts[k][0], pts[k + 1][2] - pts[k][2]]);
+        // How far `p` is beyond cross-section `k`.
+        let beyond = |k: usize| {
+            let (a, b) = (dir(k.saturating_sub(1)), dir(k.min(n - 2)));
+            let t = unit([a[0] + b[0], a[1] + b[1]]);
+            (p[0] - pts[k][0]) * t[0] + (p[1] - pts[k][2]) * t[1]
+        };
+        let mut k = self.cumulative.partition_point(|&c| c <= s).clamp(1, n - 1) - 1;
+        for _ in 0..8 {
+            let (a, b) = (beyond(k), -beyond(k + 1));
+            if a < 0.0 && k > 0 && b >= 0.0 {
+                k -= 1;
+            } else if b < 0.0 && k + 2 < n && a >= 0.0 {
+                k += 1;
+            } else if a >= 0.0 && b >= 0.0 && a + b > 1e-9 {
+                // The two triangles drawn between the sections.
+                let row = |k: usize| {
+                    let (d0, d1) = (dir(k.saturating_sub(1)), dir(k.min(n - 2)));
+                    let t = unit([d0[0] + d1[0], d0[1] + d1[1]]);
+                    let cos = t[0] * d0[0] + t[1] * d0[1];
+                    let mitre = if cos * f64::from(MAX_MITRE) >= 1.0 {
+                        1.0 / cos
+                    } else {
+                        1.0
+                    };
+                    let c = pts[k];
+                    let w = [-t[1] * half * mitre, t[0] * half * mitre];
+                    [
+                        [c[0] - w[0], c[1], c[2] - w[1]],
+                        [c[0] + w[0], c[1], c[2] + w[1]],
+                    ]
+                };
+                let ([l0, r0], [l1, r1]) = (row(k), row(k + 1));
+                return tri_height([l0, r0, l1], p, 1e-6)
+                    .or_else(|| tri_height([r0, r1, l1], p, 1e-6))
+                    .or(Some(pts[k][1] + (pts[k + 1][1] - pts[k][1]) * a / (a + b)));
+            } else {
+                break;
+            }
+        }
+        None
+    }
+
+    /// The metres from the `from` vertex of the centreline point nearest to
+    /// `p` (x, z), and its distance.
+    pub fn nearest_s(&self, p: [f64; 2]) -> (f64, f64) {
+        let mut best = (0.0, f64::INFINITY);
+        for (k, w) in self.points.windows(2).enumerate() {
+            let ab = [w[1][0] - w[0][0], w[1][2] - w[0][2]];
+            let ap = [p[0] - w[0][0], p[1] - w[0][2]];
+            let l2 = ab[0] * ab[0] + ab[1] * ab[1];
+            let t = if l2 > 1e-12 {
+                ((ap[0] * ab[0] + ap[1] * ab[1]) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let d = (ap[0] - ab[0] * t).hypot(ap[1] - ab[1] * t);
+            if d < best.1 {
+                let (a, b) = (self.cumulative[k], self.cumulative[k + 1]);
+                best = (a + (b - a) * t, d);
+            }
+        }
+        best
     }
 
     pub fn length(&self) -> f64 {
@@ -754,6 +830,63 @@ impl RoadNetwork {
         &self.junctions
     }
 
+    /// Height of the drawn road surface at `p` (x, z), a point on edge
+    /// `edge`'s carriageway beside `s` metres from its `from` vertex: the
+    /// stored place's or the junction's surface where one is drawn there
+    /// (spec 4.8.8, 4.8.10), else the edge's profile. What rides or drives
+    /// along an edge stands on it – the riders' paths
+    /// ([`crate::RidePath`]) and the road vehicles alike.
+    pub fn surface_height(&self, edge: usize, s: f64, p: [f64; 2]) -> f64 {
+        self.drawn_height(edge, s, p).unwrap_or_else(|| {
+            let half = 0.5 * self.edge(edge).width_m;
+            self.geometry(edge).strip_height(half, s, p)
+        })
+    }
+
+    /// The surface drawn at `p` beside `s` metres along edge `edge` where
+    /// it is not the edge's own strip: a stored place's, the strip of the
+    /// road that carries it, a junction's; `None` on its own strip.
+    pub fn drawn_height(&self, edge: usize, s: f64, p: [f64; 2]) -> Option<f64> {
+        let (g, js) = (&self.graph, &self.junctions);
+        js.place_height(g, edge, s, p)
+            .or_else(|| self.carrier_height(edge, s, p))
+            .or_else(|| js.drawn_height(g, edge, s, p))
+    }
+
+    /// In a stored place's run an edge has no strip of its own. Where the
+    /// place's surface does not reach `p` either – a side road mapped along
+    /// the main road's carriageway before it turns off – the strip of
+    /// another road of the place is drawn there: its height.
+    fn carrier_height(&self, edge: usize, s: f64, p: [f64; 2]) -> Option<f64> {
+        let (g, js) = (&self.graph, &self.junctions);
+        let in_run = |e: usize, s: f64| {
+            js.place_runs(g, e)
+                .into_iter()
+                .find(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
+        };
+        if !js.has_places() {
+            return None;
+        }
+        let run = in_run(edge, s)?;
+        let own = self.geometry(edge).point_at(s)[1];
+        js.stored_places()[run.place]
+            .members
+            .iter()
+            .map(|m| m.edge as usize)
+            .filter(|&m| m != edge && m < g.edges.len())
+            .filter_map(|m| {
+                let geo = self.geometry(m);
+                let (sm, d) = geo.nearest_s(p);
+                let half = 0.5 * g.edges[m].width_m;
+                if d > half || in_run(m, sm).is_some() {
+                    return None;
+                }
+                geo.strip_at(half, sm, p)
+            })
+            .filter(|h| (h - own).abs() < MAX_CARRIER_STEP_M)
+            .max_by(f64::total_cmp)
+    }
+
     pub fn edge(&self, i: usize) -> &Edge {
         &self.graph.edges[i]
     }
@@ -1402,6 +1535,51 @@ pub(crate) mod tests {
         assert!(back.windows(2).all(|w| w[1][0] < w[0][0]));
         assert_eq!(n.edge_index(EdgeId(1000)), Some(0));
         assert_eq!(n.edge_index(EdgeId(7)), None);
+    }
+
+    /// Regression (2026-12-21, riders and cars bump on a flat-looking
+    /// road): the geometry has a point at every knee of the profile, also
+    /// on a way whose points do not lie 5 m apart, so what rides on it is
+    /// at the profile's height everywhere.
+    #[test]
+    fn edge_geometry_keeps_the_knees_of_the_profile() {
+        let mut g = graph(&[[0.0, 0.0], [23.0, 0.0]], &[(0, 1)]);
+        g.edges[0].points = vec![[0.0, 0.0], [7.0, 0.0], [23.0, 0.0]];
+        g.edges[0].profile = vec![100.0, 100.0, 101.0, 100.0, 100.0, 102.0];
+        let n = RoadNetwork::new(g);
+        for k in 0..=230 {
+            let s = f64::from(k) * 0.1;
+            let (y, want) = (
+                n.geometry(0).point_at(s)[1],
+                n.edge(0).height_at(s).unwrap(),
+            );
+            // (Straight between the way's points and the knees.)
+            assert!((y - want).abs() < 1e-6, "{y} not {want} at {s}");
+            assert!((n.surface_height(0, s, [s, 0.0]) - y).abs() < 1e-9);
+        }
+    }
+
+    /// Beside the centreline in a bend the drawn strip's cross-sections
+    /// fan out: what rides there stands on them, not at the height of the
+    /// centreline (2026-12-21: cars rose and sank in the bends of a climb).
+    #[test]
+    fn heights_beside_the_centreline_follow_the_strip_round_a_bend() {
+        let mut g = graph(&[[0.0, 0.0], [20.0, 20.0]], &[(0, 1)]);
+        g.edges[0].points = vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0]];
+        g.edges[0].profile = (0..=8).map(|k| f64::from(k) * 0.5).collect();
+        let n = RoadNetwork::new(g);
+        // Straight on, far from the bend: the profile.
+        assert!((n.surface_height(0, 7.0, [7.0, 1.5]) - 0.7).abs() < 1e-9);
+        // The outer corner of the bend lies on its bisector: the height of
+        // the vertex, asked from either side.
+        for s in [18.0, 20.0, 22.0] {
+            let y = n.surface_height(0, s, [21.5, -1.5]);
+            assert!((y - 2.0).abs() < 1e-6, "{y} at {s}");
+        }
+        // Halfway along the outer edge of the last 5 m before it, the
+        // mitre pushes the edge out: x 15 to 21.5.
+        let y = n.surface_height(0, 18.25, [18.25, -1.5]);
+        assert!((y - 1.75).abs() < 0.04, "{y}");
     }
 
     #[test]

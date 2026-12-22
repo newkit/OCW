@@ -109,6 +109,7 @@ TESTS_B = [
 EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py"),
            ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
            ("flash-detect", "python3 scripts/test_flash_detect.py"),
+           ("colour-grade", "python3 scripts/test_colour_grade.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),
            ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
@@ -688,14 +689,17 @@ class Claims:
 
 
 def run_machine(machine: str, names: list, all_parts: dict, merge: bool, logdir: Path, tag: str, results: dict,
-                checkout=None):
+                checkout=None, merge_slot=None):
+    """`merge`: a merge check (merge slot, warm checkout, target sweep). `merge_slot` overrides only
+    the slot: True for a merge's docs-only landing check, which takes the merge slot but must not
+    sweep the warm checkout's target/ (it builds nothing, so the sweep would empty it)."""
     steps = [("%s/%s" % (p, n), c) for p in names for n, c in all_parts[p]]
     env = dict(os.environ)
     env.pop("OCW_REMOTE_DIR", None)
     env["OCW_REMOTE_LABEL"] = task_label(names)
     if checkout:
         env["OCW_REMOTE_CHECKOUT"] = checkout
-    if merge:
+    if merge if merge_slot is None else merge_slot:
         env["OCW_REMOTE_MERGE"] = "1"
         if machine != MAC:
             env["OCW_REMOTE_PRIORITY"] = "normal"  # the Mac keeps its dashboard card's priority
@@ -925,6 +929,12 @@ def part_rows(results: dict) -> list:
     return rows
 
 
+def spec_lint_merge_slot(merging: bool, machine: str) -> bool:
+    """Whether a docs-only (spec lint) run takes the machine's merge slot: yes for a merge on a
+    Linux machine (the Mac has no merge slot), no for a branch's own check."""
+    return bool(merging and machine != MAC)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -1018,7 +1028,10 @@ def check(a) -> int:
             return 2
         all_parts = {"spec-lint": [("spec-lint", SPEC_LINT)]}
         pl = {machine: ["spec-lint"]}
-        merge = False  # a few seconds: no merge slot needed
+        merge = False  # a few seconds: no merge lane planning, no target sweep
+        # ...but a merge's landing check keeps the machine's merge slot: in the normal queue of a
+        # busy machine it held the whole merge queue (batch 28 waited 2 h behind marge's one slot)
+        landing_slot = spec_lint_merge_slot(a.merge, machine)
     else:
         pl = nightly_plan(mac, linux) if a.nightly else plan(mac, linux)
         if not a.only:
@@ -1039,6 +1052,7 @@ def check(a) -> int:
             pl = {m: [p for p in ps if p in want] for m, ps in pl.items()}
             pl = {m: ps for m, ps in pl.items() if ps}
         merge = a.merge
+        landing_slot = None
     all_parts = with_spec_lint(all_parts, a.nightly or a.landed)
     for m, ps in pl.items():
         print("merge-check:   %-12s %s" % (m, " + ".join(ps)))
@@ -1057,7 +1071,8 @@ def check(a) -> int:
         threads, claims = dynamic_threads(pl, linux, branch, status, all_parts, logdir, tag, results)
     else:
         claims = None
-        threads = [threading.Thread(target=run_machine, args=(m, ps, all_parts, merge, logdir, tag, results, checkout))
+        threads = [threading.Thread(target=run_machine, args=(m, ps, all_parts, merge, logdir, tag, results, checkout,
+                                                                  landing_slot))
                    for m, ps in pl.items()]
     for t in threads:
         t.start()

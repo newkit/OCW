@@ -14,10 +14,10 @@
 //! drops with an animation and the loss shows for 2 s ("−12 % bike").
 //!
 //! Since the status line (spec 3.2 *The status line*, H1) the HUD's top
-//! shows the two conditions as icons there (`crate::status_line`); this
-//! widget stays under it, collapsed ([`DamageDetails`]: open after a hit,
-//! during a stop, on F1 and with the HUD details) until the navi's Status
-//! screen takes it (H2).
+//! shows the two conditions as icons there (`crate::status_line`); since
+//! H2 this widget is on the navi's Status screen
+//! (`crate::navi_screens`), which shows by itself for 5 s after a crash
+//! or a hit – the collapsed block under the status line is gone.
 //!
 //! The app computes everything (Bevy-free, `ocw_client::damage`): the
 //! widget only lays out [`DamageWidgetView`]. **Shown exactly while damage
@@ -90,42 +90,14 @@ pub struct DamageWidgetView {
 
 pub struct DamageHudPlugin;
 
-/// Whether the details show (spec 3.2 *The status line*, H1: the status
-/// line has the two damage icons; the details – the meters, the parts,
-/// the damaged parts' effects – stay reachable under it, collapsed, until
-/// the navi's Status screen takes them in H2): open for
-/// [`DamageDetails::AFTER_HIT_S`] after a hit, during a stop, while the
-/// keys are asked for with F1 / "?" and with the HUD details.
-#[derive(Resource, Debug, Clone, Default, PartialEq)]
-pub struct DamageDetails {
-    open_until: f64,
-    /// Open now.
-    pub open: bool,
-}
-
-impl DamageDetails {
-    /// How long the details stay open after a hit (s).
-    pub const AFTER_HIT_S: f64 = 6.0;
-
-    /// The details at `now` (s) for the damage `view`; `asked`: F1 or the
-    /// HUD details.
-    pub fn update(&mut self, now: f64, view: Option<&DamageWidgetView>, asked: bool) -> bool {
-        let Some(v) = view else {
-            self.open_until = 0.0;
-            self.open = false;
-            return false;
-        };
-        if v.loss.is_some() {
-            self.open_until = now + Self::AFTER_HIT_S;
-        }
-        self.open = asked || v.stop.is_some() || now < self.open_until;
-        self.open
-    }
-}
+/// The room the widget's content has (UI px; the navi's Status screen
+/// sets it each frame; 0: as wide as needed).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct WidgetRoom(pub f32);
 
 impl Plugin for DamageHudPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DamageDetails>()
+        app.init_resource::<WidgetRoom>()
             .add_systems(Startup, make_icons)
             .add_systems(Update, (show_icons, update_widget));
     }
@@ -475,10 +447,7 @@ pub fn lines(view: &DamageWidgetView) -> [String; 7] {
             format!("{s}\n{labels}")
         };
     }
-    let rider_word = match &view.rider_effect {
-        Some(e) => format!("{} · {e}", level_text(&view.rider)),
-        None => level_text(&view.rider),
-    };
+    let rider_word = rider_word(view, None);
     [
         format!("Rider {} %", view.rider.pct),
         rider_word,
@@ -526,7 +495,37 @@ pub struct WidgetLayout {
     pub groups_below: bool,
     /// Part groups on one line of the parts line.
     pub groups_per_line: usize,
+    /// The rider's effect under the word, broken into lines of at most
+    /// this many characters (a narrow room: the navi's Status screen on a
+    /// phone); `None`: beside the word.
+    pub effect_below: Option<usize>,
     pub size: Vec2,
+}
+
+/// The rider's word with its effect beside it, or (`below`: lines of at
+/// most that many characters, broken between words) under it.
+pub fn rider_word(view: &DamageWidgetView, below: Option<usize>) -> String {
+    match (&view.rider_effect, below) {
+        (Some(e), Some(n)) => {
+            let mut out = level_text(&view.rider);
+            let mut line = 0;
+            for w in e.split(' ') {
+                let len = w.chars().count();
+                if line > 0 && line + 1 + len <= n {
+                    out.push(' ');
+                    line += 1;
+                } else {
+                    out.push('\n');
+                    line = 0;
+                }
+                out.push_str(w);
+                line += len;
+            }
+            out
+        }
+        (Some(e), None) => format!("{} · {e}", level_text(&view.rider)),
+        (None, _) => level_text(&view.rider),
+    }
 }
 
 pub fn widget_layout(view: &DamageWidgetView, room: f32) -> WidgetLayout {
@@ -545,10 +544,12 @@ pub fn widget_layout(view: &DamageWidgetView, room: f32) -> WidgetLayout {
     let meter_h = 2.0 * BLOCK_PAD + 2.0 * TEXT_FONT * 1.2 + BAR_H + 2.0;
     let meter = |icon: Vec2, head: &str, word: &str| {
         let icon = icon * ICON_SHOWN;
-        let text = text_w(&[head, word], TEXT_FONT).max(BAR_W);
+        let rows: Vec<&str> = std::iter::once(head).chain(word.lines()).collect();
+        let text = text_w(&rows, TEXT_FONT).max(BAR_W);
+        let h = meter_h + (rows.len() as f32 - 2.0).max(0.0) * TEXT_FONT * 1.2;
         Vec2::new(
             2.0 * BLOCK_PAD + icon.x + ICON_GAP + text,
-            meter_h.max(2.0 * BLOCK_PAD + icon.y),
+            h.max(2.0 * BLOCK_PAD + icon.y),
         )
     };
     let groups = |per_line: usize| {
@@ -573,10 +574,19 @@ pub fn widget_layout(view: &DamageWidgetView, room: f32) -> WidgetLayout {
     } else {
         f32::INFINITY
     };
-    let (rider, bike) = (
-        meter(RIDER_ICON, &rider_head, &rider_word),
-        meter(BIKE_ICON, &bike_head, &bike_word),
-    );
+    let mut rider = meter(RIDER_ICON, &rider_head, &rider_word);
+    let effect_below = (view.rider_effect.is_some() && rider.x > room).then(|| {
+        let text = room - 2.0 * BLOCK_PAD - RIDER_ICON.x * ICON_SHOWN - ICON_GAP;
+        ((text / (TEXT_FONT * 0.6)).floor() as usize).max(8)
+    });
+    if effect_below.is_some() {
+        rider = meter(
+            RIDER_ICON,
+            &rider_head,
+            &self::rider_word(view, effect_below),
+        );
+    }
+    let bike = meter(BIKE_ICON, &bike_head, &bike_word);
     let beside = |a: Vec2, b: Vec2| Vec2::new(a.x + BLOCK_GAP + b.x, a.y.max(b.y));
     let below = |a: Vec2, b: Vec2| {
         if b.y <= 0.0 {
@@ -613,6 +623,7 @@ pub fn widget_layout(view: &DamageWidgetView, room: f32) -> WidgetLayout {
         meters_stacked,
         groups_below,
         groups_per_line,
+        effect_below,
         size: inner + Vec2::splat(2.0 * WIDGET_PAD) + Vec2::new(0.0, WIDGET_MARGIN),
     }
 }
@@ -621,6 +632,25 @@ pub fn widget_layout(view: &DamageWidgetView, room: f32) -> WidgetLayout {
 /// `room` px wide ([`widget_layout`]).
 pub fn widget_size(view: &DamageWidgetView, room: f32) -> Vec2 {
     widget_layout(view, room).size
+}
+
+/// The widget's height (UI px) in `room` with its notes wrapped to the
+/// room (the navi's Status screen is narrower than a note's line): the
+/// layout's height plus a line for every note line that wraps.
+pub fn wrapped_height(view: &DamageWidgetView, room: f32) -> f32 {
+    let l = widget_layout(view, room);
+    let inner = (room - 2.0 * WIDGET_PAD).max(1.0);
+    let [_, _, _, _, labels, loss, _] = lines(view);
+    let extra = |text: &str, font: f32| {
+        text.lines()
+            .filter(|t| !t.is_empty())
+            .map(|t| {
+                let w = t.chars().count() as f32 * font * 0.6;
+                ((w / inner).ceil() - 1.0).max(0.0) * font * 1.2
+            })
+            .sum::<f32>()
+    };
+    l.size.y + extra(&labels, LABEL_FONT) + extra(&loss, LOSS_FONT)
 }
 
 /// A part group's name colour: grey when fine, its status colour when
@@ -684,22 +714,18 @@ fn update_widget(
     mut texts: Query<(&Line, &mut Text, &mut TextColor)>,
     mut spans: Query<(&GroupSpan, &mut TextSpan, &mut TextColor), Without<Line>>,
     access: Option<Res<crate::access::Accessibility>>,
-    panel: Option<Res<crate::hud::TopPanelWidth>>,
-    (time, help, hud_details, mut details): (
-        Res<Time>,
-        Option<Res<crate::hud::KeyHelp>>,
-        Option<Res<crate::hud::HudDetails>>,
-        ResMut<DamageDetails>,
-    ),
+    room: Option<Res<WidgetRoom>>,
+    shown: Option<Res<crate::navi_screens::NaviShown>>,
 ) {
-    let asked = help.is_some_and(|h| h.asked()) || hud_details.is_some_and(|d| d.0);
-    let open = details.update(time.elapsed_secs_f64(), view.damage.as_ref(), asked);
+    // On the navi's Status screen (spec 3.2 H2); a widget without the
+    // navi (tests) shows while damage is on.
+    let open = shown.is_none_or(|s| s.screen == Some(crate::navi_screens::NaviScreen::Status));
     // Reduced motion (spec 3.2.1 M9): no flashing after a hit.
     let still = access.is_some_and(|a| a.reduced_motion);
     let w = view.damage.as_ref();
-    // The room the bike computer's panel leaves (0 before its first
-    // layout: as wide as needed).
-    let room = panel.map_or(0.0, |p| p.0 - 2.0 * crate::hud::PANEL_PAD);
+    // The room the navi's screen leaves (0 before its first layout: as
+    // wide as needed).
+    let room = room.map_or(0.0, |r| r.0);
     let layout = w.map(|w| widget_layout(w, room));
     let direction = |below: bool| {
         if below {
@@ -795,10 +821,18 @@ fn update_widget(
         _,
     ] = lines(w);
     let empty = String::new();
+    let rider_word_below = self::rider_word(w, l.effect_below);
     for (line, mut text, mut colour) in &mut texts {
         let (want, c) = match line {
             Line::RiderHead => (&rider_head, Color::srgb(0.92, 0.92, 0.92)),
-            Line::RiderWord => (&rider_word, status_color(w.rider.status)),
+            Line::RiderWord => (
+                if l.effect_below.is_some() {
+                    &rider_word_below
+                } else {
+                    &rider_word
+                },
+                status_color(w.rider.status),
+            ),
             Line::BikeHead => (&bike_head, Color::srgb(0.92, 0.92, 0.92)),
             Line::BikeWord => (&bike_word, status_color(w.bike.status)),
             Line::Labels => (&labels, Color::srgb(0.95, 0.85, 0.6)),
@@ -897,6 +931,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// After a bad crash: long words, four effects, the loss.
+    pub(crate) fn hurt() -> DamageWidgetView {
+        let mut v = fresh();
+        v.rider.word = "badly injured".into();
+        v.rider.status = Status::Critical;
+        v.bike.word = "badly damaged".into();
+        v.bike.status = Status::Serious;
+        v.rider_effect = Some("at most 50 % power".into());
+        for (g, w) in v
+            .groups
+            .iter_mut()
+            .zip(["damaged", "damaged", "flat", "broken", "damaged"])
+        {
+            g.word = w;
+        }
+        v.labels = vec![
+            "front puncture: max 15 km/h, stop to repair".into(),
+            "rear wheel buckled: +38 % rolling resistance".into(),
+            "chain broken: no drive until fixed".into(),
+            "handlebar bent: steering −20 %".into(),
+        ];
+        v.loss = Some("−8 % rider, −12 % bike".into());
+        v
+    }
+
     /// The parts line as drawn: its spans in order.
     fn groups_drawn(app: &mut App) -> Vec<(String, Color)> {
         let w = app.world_mut();
@@ -910,8 +969,6 @@ pub(crate) mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .insert_resource(RideView::new(Route::test_loop()))
-            // The details asked for (collapsed by default since H1).
-            .insert_resource(crate::hud::HudDetails(true))
             .add_plugins(DamageHudPlugin)
             .add_systems(Startup, |mut commands: Commands| {
                 commands.spawn(Node::default()).with_children(spawn_widget);
@@ -996,33 +1053,34 @@ pub(crate) mod tests {
         assert_eq!(display(&mut app), Display::None);
     }
 
-    /// Since the status line (H1) the details are collapsed under its two
-    /// icons: they open for 6 s after a hit, during a stop, and while F1
-    /// or the HUD details ask for them; damage off closes them.
+    /// Since H2 the widget is on the navi's Status screen: shown there
+    /// (damage on), hidden on every other screen and with the navi hidden
+    /// – no collapsed block under the status line any more.
     #[test]
-    fn the_details_open_after_a_hit_and_on_request() {
-        let mut d = DamageDetails::default();
-        let fine = fresh();
-        assert!(!d.update(0.0, Some(&fine), false), "collapsed");
-        assert!(d.update(0.0, Some(&fine), true), "asked for");
-        let mut hit = fresh();
-        hit.loss = Some("−12 % bike".into());
-        assert!(d.update(10.0, Some(&hit), false), "a hit");
-        assert!(d.update(15.9, Some(&fine), false));
-        assert!(!d.update(16.1, Some(&fine), false), "6 s later");
-        let mut stop = fresh();
-        stop.stop = Some("Medical stop: 42 s".into());
-        assert!(d.update(30.0, Some(&stop), false), "a stop");
-        assert!(!d.update(30.0, None, true), "damage off");
-        // Through the widget: hidden while collapsed.
+    fn the_widget_shows_on_the_status_screen_only() {
+        use crate::navi_screens::{NaviScreen, NaviShown};
         let mut app = app();
-        app.insert_resource(crate::hud::HudDetails(false));
         app.world_mut().resource_mut::<RideView>().damage = Some(fresh());
+        for (screen, want) in [
+            (Some(NaviScreen::Map), Display::None),
+            (Some(NaviScreen::Ride), Display::None),
+            (Some(NaviScreen::Status), Display::Flex),
+            (None, Display::None),
+        ] {
+            app.insert_resource(NaviShown {
+                screen,
+                ..Default::default()
+            });
+            app.update();
+            assert_eq!(display(&mut app), want, "{screen:?}");
+        }
+        app.insert_resource(NaviShown {
+            screen: Some(NaviScreen::Status),
+            ..Default::default()
+        });
+        app.world_mut().resource_mut::<RideView>().damage = None;
         app.update();
-        assert_eq!(display(&mut app), Display::None);
-        app.world_mut().resource_mut::<RideView>().damage = Some(hit);
-        app.update();
-        assert_eq!(display(&mut app), Display::Flex);
+        assert_eq!(display(&mut app), Display::None, "damage off");
     }
 
     /// The user (2026-11-19): with damage on the widget is always there,
@@ -1189,6 +1247,26 @@ pub(crate) mod tests {
         );
     }
 
+    /// A narrow room puts the rider's effect under the word: the meter
+    /// stays inside (the navi's Status screen on a phone).
+    #[test]
+    fn a_narrow_room_puts_the_effect_under_the_word() {
+        let wide = widget_layout(&hurt(), 1000.0);
+        assert_eq!(wide.effect_below, None);
+        let room = crate::navi_map::STATUS_W_COMPACT - 10.0;
+        let narrow = widget_layout(&hurt(), room);
+        assert!(narrow.effect_below.is_some(), "{narrow:?}");
+        // The rider's meter fits (the notes wrap: [`wrapped_height`]).
+        let word = rider_word(&hurt(), narrow.effect_below);
+        assert!(word.contains('\n'));
+        let longest = word.lines().map(|l| l.chars().count()).max().unwrap() as f32;
+        let meter = 2.0 * BLOCK_PAD
+            + RIDER_ICON.x * ICON_SHOWN
+            + ICON_GAP
+            + (longest * TEXT_FONT * 0.6).max(BAR_W);
+        assert!(meter <= room - 2.0 * WIDGET_PAD, "{meter} in {room}");
+    }
+
     fn hurt_unbounded() -> WidgetLayout {
         widget_layout(&widget(), f32::MAX)
     }
@@ -1199,7 +1277,7 @@ pub(crate) mod tests {
     fn the_nodes_follow_the_layout() {
         let mut app = app();
         app.world_mut()
-            .insert_resource(crate::hud::TopPanelWidth(620.0));
+            .insert_resource(WidgetRoom(620.0 - 2.0 * crate::hud::PANEL_PAD));
         app.world_mut().resource_mut::<RideView>().damage = Some(widget());
         app.update();
         let dirs = |app: &mut App| {
@@ -1217,9 +1295,7 @@ pub(crate) mod tests {
             (top, meters)
         };
         assert_eq!(dirs(&mut app), (FlexDirection::Column, FlexDirection::Row));
-        app.world_mut()
-            .resource_mut::<crate::hud::TopPanelWidth>()
-            .0 = 300.0;
+        app.world_mut().resource_mut::<WidgetRoom>().0 = 300.0 - 2.0 * crate::hud::PANEL_PAD;
         app.update();
         assert_eq!(
             dirs(&mut app),
@@ -1227,9 +1303,7 @@ pub(crate) mod tests {
         );
         let line: String = groups_drawn(&mut app).into_iter().map(|(t, _)| t).collect();
         assert!(line.contains('\n'), "wrapped: {line}");
-        app.world_mut()
-            .resource_mut::<crate::hud::TopPanelWidth>()
-            .0 = 1400.0;
+        app.world_mut().resource_mut::<WidgetRoom>().0 = 1400.0 - 2.0 * crate::hud::PANEL_PAD;
         app.update();
         assert_eq!(dirs(&mut app), (FlexDirection::Row, FlexDirection::Row));
     }
