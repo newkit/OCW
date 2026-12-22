@@ -1241,6 +1241,22 @@ impl RidePath {
         lead_m: f64,
         choose: &mut dyn FnMut(&Junction) -> usize,
     ) -> (Option<u64>, Vec<VertexId>) {
+        let (changed, locked) = self.extend_steps(rider_m, speed, lead_m, choose);
+        if changed.is_some() {
+            self.rebuild_route();
+        }
+        (changed, locked)
+    }
+
+    /// [`Self::extend_locking`] without the geometry of the new steps
+    /// ([`Self::rebuild_route`], over the whole path: the costly part).
+    fn extend_steps(
+        &mut self,
+        rider_m: f64,
+        speed: f64,
+        lead_m: f64,
+        choose: &mut dyn FnMut(&Junction) -> usize,
+    ) -> (Option<u64>, Vec<VertexId>) {
         let mut locked = Vec::new();
         let mut changed: Option<u64> = None;
         fn mark(i: u64, c: &mut Option<u64>) {
@@ -1344,9 +1360,6 @@ impl RidePath {
             };
             self.push(seg).expect("valid edge");
         }
-        if changed.is_some() {
-            self.rebuild_route();
-        }
         (changed, locked)
     }
 
@@ -1367,16 +1380,25 @@ impl RidePath {
         }
         let mut path = self.clone();
         let mut first = first;
+        // The geometry once at the end, not after every junction (28 ms a
+        // preview in Vaduz, spec 11.4.2 *Upload pacing*).
+        let mut any = false;
         for _ in 0..PREVIEW_MAX_STEPS {
             if path.end_m() >= want {
                 break;
             }
             // A rider standing at the junction: it is decided now.
             let at = path.next_junction().map_or(path.end_m(), |(_, at)| at);
-            let changed = path.extend(at.max(rider_m), &mut |j| first.take().unwrap_or(j.default));
+            let (changed, _) = path.extend_steps(at.max(rider_m), 0.0, 0.0, &mut |j| {
+                first.take().unwrap_or(j.default)
+            });
             if changed.is_none() {
                 break;
             }
+            any = true;
+        }
+        if any {
+            path.rebuild_route();
         }
         Some(path)
     }
@@ -3204,6 +3226,17 @@ mod tests {
         assert_eq!((p.end_m(), p.next_index()), (180.0, 1));
         // The same geometry where both are known.
         assert_eq!(ahead.sample(100.0), p.sample(100.0));
+        // Its geometry, made once at the end, is what extending junction by
+        // junction makes.
+        let mut step = p.clone();
+        while step.end_m() < 1000.0 {
+            let at = step.next_junction().map_or(step.end_m(), |(_, at)| at);
+            step.extend(at, &mut |j| j.default).expect("extended");
+        }
+        assert_eq!(step.end_m(), ahead.end_m());
+        for m in 0..ahead.end_m() as i32 {
+            assert_eq!(ahead.sample(f64::from(m)), step.sample(f64::from(m)));
+        }
         // The rider's choice at the next junction is taken there.
         let south = j
             .exits
