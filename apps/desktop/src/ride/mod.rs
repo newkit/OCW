@@ -2594,6 +2594,94 @@ mod tests {
     /// page the grid's route; *Start hosting* rides the grid's version on
     /// the app's server, whose Welcome names the version and root, and the
     /// join link names the grid.
+    /// The world-switch leak (spec 11.4.2 S9 *World switch frees the old
+    /// world*; 8.6 GB RSS after a switch and back, v8.27), at the app
+    /// layer: the desktop rides a made-up signed grid, rides it again
+    /// (`ride.restart`: a new load) and switches to a test route – each
+    /// time the world ridden before is freed: its world set, home package
+    /// and road network (held by the render, the stream, the client and
+    /// the old session's server thread). Five round trips leave one world.
+    #[test]
+    fn a_world_switch_frees_the_old_world() {
+        use std::sync::{Arc, Weak};
+        let (mut app, rides) = app("leak-switch");
+        app.add_plugins(ocw_render::memory::MemoryPlugin);
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let (_site, grid_url, _) = grid_site(&mut app, &rides, "fictional-leak");
+        let log_of = |app: &App| app.world().resource::<ConsoleState>().log().join("\n");
+        // The world ridden now, as weak links.
+        type Held = (
+            Weak<ocw_world::WorldSet>,
+            Weak<ocw_world::WorldPackage>,
+            Weak<ocw_world::network::RoadNetwork>,
+        );
+        let held = |w: &World| -> Held {
+            let pw = w.resource::<ocw_render::package::PackageWorld>();
+            (
+                Arc::downgrade(&pw.set),
+                Arc::downgrade(pw.home()),
+                Arc::downgrade(&w.resource::<connection::FreeRideSetup>().net),
+            )
+        };
+        let freed = |h: &Held| {
+            h.0.strong_count() == 0 && h.1.strong_count() == 0 && h.2.strong_count() == 0
+        };
+        let riding_grid = |w: &World| {
+            w.get_resource::<crate::worlds::WorldInfo>()
+                .is_some_and(|i| i.grid.is_some())
+                && w.contains_resource::<connection::FreeRideSetup>()
+                && client(w).rider_id().is_some()
+        };
+        for round in 1..=5 {
+            run(
+                &mut app,
+                &format!("ride.switch --world \"{grid_url}\" --free-ride"),
+            );
+            assert!(update_until(&mut app, riding_grid), "{}", log_of(&app));
+            let first = held(app.world());
+            // The same grid loaded again: the first load is freed.
+            run(&mut app, "ride.restart");
+            assert!(
+                update_until(&mut app, |w| riding_grid(w)
+                    && !std::ptr::eq(
+                        w.resource::<ocw_render::package::PackageWorld>()
+                            .set
+                            .as_ref(),
+                        first.0.as_ptr()
+                    )),
+                "{}",
+                log_of(&app)
+            );
+            assert!(
+                update_until(&mut app, |_| freed(&first)),
+                "round {round}: the grid loaded before is still alive (set {}, package {}, network {})",
+                first.0.strong_count(),
+                first.1.strong_count(),
+                first.2.strong_count()
+            );
+            let second = held(app.world());
+            // Away to a test route: the grid is freed.
+            run(&mut app, "ride.switch --route hills");
+            assert!(update_until(&mut app, |w| {
+                !w.contains_resource::<crate::worlds::WorldInfo>() && client(w).rider_id().is_some()
+            }));
+            assert!(
+                update_until(&mut app, |_| freed(&second)),
+                "round {round}: the grid is still alive after the switch away (set {}, package {}, network {})",
+                second.0.strong_count(),
+                second.1.strong_count(),
+                second.2.strong_count()
+            );
+            let c = ocw_render::memory::census(app.world_mut());
+            assert_eq!(
+                (c.world_sets, c.home_packages),
+                (0, 0),
+                "round {round}: {c:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
     #[test]
     fn hosts_a_ride_on_a_streamed_grid_world() {
         use ocw_client::menu::pages::Page;

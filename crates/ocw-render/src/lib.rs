@@ -52,6 +52,7 @@ pub mod lod;
 pub mod lod_blend;
 pub mod materials;
 pub mod media;
+pub mod memory;
 pub mod menu;
 pub mod mesh_kind;
 pub mod navi_map;
@@ -606,6 +607,8 @@ impl Plugin for OcwRenderPlugins {
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
+        // What the app holds (`perf memory`, the world-switch tests).
+        app.add_plugins(memory::MemoryPlugin);
         app.add_plugins((
             font::UiFontPlugin,
             see_through::SeeThroughPlugin,
