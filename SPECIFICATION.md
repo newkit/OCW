@@ -7119,6 +7119,8 @@ Build and release pipelines are automated for all three operating systems, intro
 
 Numbers compare only on the same machine and a quiet one; they warn nothing and fail nothing.
 
+First baseline (2026-12-22, a 16-core Linux machine with other jobs on it; median µs): a tick with bots and one client 212 / 1,320 / 6,576 at 50 / 200 / 500 riders; a broadcast tick with as many compact clients 1.6 / 29 / 215 ms (the broadcast grows faster than the riders, past the 20 ms tick at 200); `ClientCore::view` 11 / 104 at 50 / 200; a riders' update 0.71 / 1.74 ms.
+
 #### 11.4.1 Multiplayer Test over the Network (decided 2026-11-12)
 
 **Purpose.** The loopback tests (`services/server/tests/quic_loopback.rs`) prove the QUIC transport on one host. `make test-multiplayer` (`scripts/test-multiplayer.sh`) checks the whole Phase 5 path (6.2, 14) on real machines and a real network: several operating systems as clients at once, one remote server, the GUI client among them, and a picture of the result on a screen. It is an on-demand test (it needs the build machines of `config/machines.toml`, a few minutes and the kiosk screen), not part of CI; CI runs `make test-multiplayer-local`, the server, three bot riders and the verdict on one machine over loopback.
