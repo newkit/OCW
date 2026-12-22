@@ -1496,4 +1496,80 @@ mod tests {
         let right: f32 = b.rail_runs(1).iter().map(|r| r[1] - r[0]).sum();
         assert!((right - 60.0).abs() < 0.01, "{right}");
     }
+
+    /// A cycle path dipping under a primary without a junction (2026-12-21,
+    /// rule 5): the primary crosses the opening on a short deck with
+    /// abutments – a beam bridge over the path, its underside the path's
+    /// headroom over it – and no railing, abutment or pier stands on the
+    /// path or the primary (walls-check, I25).
+    #[test]
+    fn a_dip_is_drawn_as_an_underpass_with_a_deck_and_walls() {
+        use crate::clearance::{PATH_CLEARANCE_M, underpass_depth_m, underpass_spans, upper_lower};
+        use ocw_world::bridges::{BridgePart, BridgeStructure, bridge_mesh};
+        use ocw_world::junction::fixtures::{Road, graph};
+        use ocw_world::junction::plan::crossings;
+        let v = [
+            [200.0, 500.0],
+            [800.0, 500.0],
+            [500.0, 200.0],
+            [500.0, 800.0],
+        ];
+        let probe = graph(
+            &v,
+            vec![
+                Road::straight(&v, 0, 1, RoadClass::Primary, 7.5, |_| 100.0),
+                Road::straight(&v, 2, 3, RoadClass::Cycleway, 2.5, |_| 100.0),
+            ],
+        );
+        let cs = crossings(&probe, |_| 0);
+        let (up, low) = upper_lower(&probe, &cs[0]).unwrap();
+        assert_eq!((up.0, low.0), (0, 1));
+        let need = PATH_CLEARANCE_M + underpass_depth_m(&probe, up, low);
+        // As solved: the primary at 100 m on its embankment, the path in
+        // the ground its headroom and the deck under it.
+        let path_y = 100.0 - need - 0.02;
+        let g = graph(
+            &v,
+            vec![
+                Road::straight(&v, 0, 1, RoadClass::Primary, 7.5, |_| 100.0),
+                Road::straight(&v, 2, 3, RoadClass::Cycleway, 2.5, move |_| path_y),
+            ],
+        );
+        let spans: Vec<Span> = underpass_spans(&g, &cs)
+            .into_iter()
+            .map(|(edge, from_m, to_m)| Span {
+                edge,
+                from_m,
+                to_m,
+                source: BridgeSource::Gap,
+            })
+            .collect();
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        assert_eq!(spans[0].edge, 0);
+        let len = spans[0].to_m - spans[0].from_m;
+        assert!((10.0..20.0).contains(&len), "a short deck: {len}");
+        let mut pkg = package(g, path_y as f32);
+        make_bridges(&mut pkg, &spans, &|_| None);
+        let list: Vec<&Bridge> = pkg.bridges.as_ref().unwrap().values().flatten().collect();
+        assert_eq!(list.len(), 1);
+        let b = list[0];
+        assert_eq!(b.structure, BridgeStructure::Beam);
+        assert_eq!(b.railing, Railing::Parapet);
+        assert!(b.piers.is_empty(), "no pier on the path: {:?}", b.piers);
+        let depth = f64::from(b.deck_m + DECK_TOP_BELOW_M);
+        assert!((depth - (need - PATH_CLEARANCE_M)).abs() < 1e-3, "{depth}");
+        // Walls: the parapets and both abutments down to the ground.
+        let m = bridge_mesh(b);
+        assert!(m.parts.contains(&BridgePart::Abutment));
+        assert!(m.parts.contains(&BridgePart::Railing));
+        assert!(
+            b.abutment_foot_y
+                .iter()
+                .all(|&y| f64::from(y) < path_y + 0.5)
+        );
+        // The underside keeps the path's headroom over it.
+        assert!(100.0 - depth - path_y >= PATH_CLEARANCE_M - 0.01);
+        assert_off_carriageways(&pkg, &|_, _| false);
+        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+    }
 }
