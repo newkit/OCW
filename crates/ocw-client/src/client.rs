@@ -3948,6 +3948,7 @@ impl ClientCore {
                 line: 0,
                 doors: false,
                 parked: true,
+                road: None,
             })
             .collect()
     }
