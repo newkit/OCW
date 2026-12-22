@@ -20,6 +20,8 @@
 #                                 [--only-step capped|uncapped|density|split|close] [--machine NAME] [--allow-kiosk] [--out DIR]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Test runs stay silent (spec 11.4): the app runs started from here get no sound.
+export OCW_AUDIO=off
 RUNS=2
 SECONDS_RUN=80
 SIZES="1280x720 1920x1080"
