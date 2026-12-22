@@ -9,8 +9,8 @@
 //! - the streaming budget (`ocw_render::stream_budget::FrameBudget`: tile,
 //!   ground detail, far terrain, vegetation, upload – with their time),
 //! - the pipeline cache's compile log (`ocw_render::switches::take_compiles`),
-//! - large mesh and texture uploads (new or changed `Image` / `Mesh`
-//!   assets of more than [`UPLOAD_MARK_BYTES`] in a frame),
+//! - estimated update bytes for distinct renderable images and meshes
+//!   totalling at least [`UPLOAD_MARK_BYTES`] in a frame,
 //! - the ride: snapshots arrived and own corrections (`ClientCore`'s
 //!   network measure), a jump of the drawn place (teleport, restart), a new
 //!   route or world, the world clock jumping (the time machine), the
@@ -440,27 +440,22 @@ fn record_frame(world: &mut World) {
     }
 }
 
-/// Bytes of images and meshes added or changed this frame (the uploads
-/// the render world makes next).
+/// Estimate changed image data and mesh vertex attributes once per asset.
+/// This does not measure GPU traffic or transfer duration.
 fn upload_bytes(world: &mut World) -> usize {
     world.resource_scope::<Perf, _>(|world, mut perf| {
         let perf = &mut *perf;
-        let ids = |cursor: &mut bevy::ecs::message::MessageCursor<AssetEvent<Image>>| -> Vec<AssetId<Image>> {
-            world
-                .get_resource::<Messages<AssetEvent<Image>>>()
-                .map(|m| cursor.read(m).filter_map(changed).collect())
-                .unwrap_or_default()
-        };
-        let images = ids(&mut perf.images);
-        let meshes: Vec<AssetId<Mesh>> = world
-            .get_resource::<Messages<AssetEvent<Mesh>>>()
-            .map(|m| perf.meshes.read(m).filter_map(changed).collect())
-            .unwrap_or_default();
+        let images = updated_assets(world, &mut perf.images);
+        let meshes = updated_assets(world, &mut perf.meshes);
         let mut total = 0usize;
         if let Some(assets) = world.get_resource::<Assets<Image>>() {
             for id in images {
                 total += assets
                     .get(id)
+                    .filter(|i| {
+                        i.asset_usage
+                            .contains(bevy::asset::RenderAssetUsages::RENDER_WORLD)
+                    })
                     .and_then(|i| i.data.as_ref().map(Vec::len))
                     .unwrap_or(0);
             }
@@ -471,6 +466,10 @@ fn upload_bytes(world: &mut World) -> usize {
             for id in meshes {
                 total += assets
                     .get(id)
+                    .filter(|m| {
+                        m.asset_usage
+                            .contains(bevy::asset::RenderAssetUsages::RENDER_WORLD)
+                    })
                     .and_then(|m| m.try_attributes().ok())
                     .map_or(0, |attrs| attrs.map(|(_, v)| v.get_bytes().len()).sum());
             }
@@ -479,12 +478,27 @@ fn upload_bytes(world: &mut World) -> usize {
     })
 }
 
-/// The asset an `Added` / `Modified` event is about.
-fn changed<A: Asset>(e: &AssetEvent<A>) -> Option<AssetId<A>> {
-    match e {
-        AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
-        _ => None,
+/// Match Bevy's extract_render_asset. Several edits (e.g. one for each
+/// new glyph in an atlas) result in one extraction of the final asset.
+fn updated_assets<A: Asset>(
+    world: &World,
+    cursor: &mut bevy::ecs::message::MessageCursor<AssetEvent<A>>,
+) -> bevy::platform::collections::HashSet<AssetId<A>> {
+    let mut ids = bevy::platform::collections::HashSet::default();
+    if let Some(events) = world.get_resource::<Messages<AssetEvent<A>>>() {
+        for event in cursor.read(events) {
+            match event {
+                AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                    ids.insert(*id);
+                }
+                AssetEvent::Unused { id } => {
+                    ids.remove(id);
+                }
+                _ => {}
+            }
+        }
     }
+    ids
 }
 
 /// The headset's frame counts (a real headset only).
@@ -944,6 +958,43 @@ mod tests {
         app.update();
         assert!(dir.join("perf.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_estimate_counts_each_live_render_asset_once_per_frame() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = app();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<Mesh>();
+        let world = app.world_mut();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let mut image = Image {
+            data: Some(vec![0; 4]),
+            ..Default::default()
+        };
+        let live = images.add(image.clone());
+        let unused = images.add(image.clone());
+        image.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD;
+        let staged = images.add(image);
+        for id in [live.id(), unused.id(), staged.id()] {
+            world.write_message(AssetEvent::Added { id });
+            world.write_message(AssetEvent::Modified { id });
+        }
+        world.write_message(AssetEvent::Unused { id: unused.id() });
+        let mut mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        world.write_message(AssetEvent::Added { id: mesh.id() });
+        world.write_message(AssetEvent::Modified { id: mesh.id() });
+        // One RGBA pixel and three 12-byte positions, each counted once.
+        assert_eq!(upload_bytes(world), 4 + 36);
+        assert_eq!(upload_bytes(world), 0);
+        world.write_message(AssetEvent::Modified { id: live.id() });
+        assert_eq!(upload_bytes(world), 4);
     }
 
     /// A mesh or image kept only for the render world (its data gone from
