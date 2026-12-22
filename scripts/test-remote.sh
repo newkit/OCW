@@ -493,6 +493,15 @@ done
   done
   check "$(printf '%s' "$ps" | grep -c "ReadLine")" 1 "windows wrapper: the handshake only when asked for"
   check "$(printf '%s' "$ps" | grep -c "kind = 'merge'")" 1 "windows wrapper: the marker names the run class"
+  # The fixed checkouts build without incremental data on Windows too: the
+  # lines of remote.sh that decide it, then the wrapper they end up in.
+  incr() { # CHECKOUT_NAME BRANCH -> how often the wrapper turns incremental off
+    ( checkout_name=$1 branch=$2
+      eval "$(awk '/^incr_sh=""/ { p = 1 } p { print } p && /^\[ "\$incremental_off" = 1 \]/ { exit }' scripts/remote.sh)"
+      run_windows cargo test | grep -c "env:CARGO_INCREMENTAL='0'" )
+  }
+  check "$(incr "" HEAD)/$(incr HEAD b)/$(incr merge b)" 1/1/1 "regression: windows wrapper: OCW-HEAD and the merge checkout build without incremental data"
+  check "$(incr "" b)/$(incr x b)" 0/0 "windows wrapper: agents' checkouts keep incremental builds"
   [ "$fail" = 0 ]
 ) || fail=1
 
