@@ -21,6 +21,7 @@
 //! - [`crs`]: UTM, Swiss LV95 and LAEA Europe projections of the DTM grids and land layers
 //! - [`chains`]: through-roads across the OSM way splits
 //! - [`profile`]: road elevation profiles (sampling, smoothing, limits)
+//! - [`gradient_check`]: how far the built profiles flatten the climbs of the elevation data (realism plan P11)
 //! - [`package`]: road-conformed terrain and 1 km tiles → world package
 //! - [`par`]: parallel map with dynamic scheduling, results in order
 //! - [`places`]: place names (OSM `place=*`) for the map labels (section `PLCE`)
@@ -56,6 +57,7 @@ pub mod filter;
 pub mod findings;
 pub mod forest;
 pub mod golden;
+pub mod gradient_check;
 pub mod imagery;
 pub mod inclines;
 pub mod incremental;
