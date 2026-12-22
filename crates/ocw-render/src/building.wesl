@@ -19,6 +19,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::wet;
 
 struct BuildingLook {
     // x: textured; y, z: texture fade start, end (m); w: normal strength.
@@ -140,9 +141,12 @@ fn fragment(
     var albedo = tone;
     var rough = pbr_input.material.perceptual_roughness;
     var n = normalize(in.world_normal);
+    // Glass is as smooth dry as wet: no water film on it.
+    var pane_share = 0.0;
     if layer == 15u {
         // Glass: untextured, glossy.
         rough = 0.12;
+        pane_share = 1.0;
     } else if look.mode.x > 0.5 && dist < look.mode.z {
         let s = look.sizes[layer / 4u][layer % 4u];
         // Image up = +v (up the wall or slope): the texture's v runs down.
@@ -223,6 +227,7 @@ fn fragment(
                 albedo = mix(albedo, p1.rgb, (whole - glass) * fade);
                 albedo = mix(albedo, pane, glass * fade);
                 rough = mix(rough, 0.08, glass * fade);
+                pane_share = max(pane_share, glass * fade);
                 n = normalize(mix(n, normalize(in.world_normal), whole));
                 let light = window_light(light_seed, i32(cell), i32(storey));
                 emissive = light * look.facade.w * look.facade.z * glass * fade;
@@ -263,6 +268,7 @@ fn fragment(
             albedo = mix(albedo, frame_rgb, (frame - glass) * fade);
             albedo = mix(albedo, vec3<f32>(0.03, 0.04, 0.05), glass * fade);
             rough = mix(rough, 0.08, glass * fade);
+            pane_share = max(pane_share, glass * fade);
             n = normalize(mix(n, normalize(in.world_normal), frame));
             let light = window_light(light_seed, i32(cell), 90);
             emissive = light * look.facade.w * look.facade.z * glass * fade;
@@ -273,6 +279,8 @@ fn fragment(
     // little, snow lies on the roofs (the faces looking up): the weather's
     // or the season's (S8, `season::lying_snow`), whichever covers more.
     let wx = look.weather;
+    // The water film on walls and roofs (`wet::lit`).
+    var film = wx.x * (1.0 - pane_share);
     if wx.x > 0.0 {
         albedo = albedo * mix(1.0, 0.82, wx.x);
         rough = rough * mix(1.0, 0.7, wx.x);
@@ -283,6 +291,7 @@ fn fragment(
         let s = smoothstep(0.3, 0.6, up) * smoothstep(0.0, 0.6, snow);
         albedo = mix(albedo, vec3<f32>(0.88, 0.9, 0.94), s);
         rough = mix(rough, 0.6, s);
+        film = film * (1.0 - s);
         n = normalize(mix(n, normalize(in.world_normal), s));
     }
     pbr_input.material.base_color = vec4<f32>(albedo, 1.0);
@@ -291,7 +300,7 @@ fn fragment(
     pbr_input.N = n;
 
     var out: FragmentOutput;
-    out.color = terrain_shadow::lit(pbr_input);
+    out.color = wet::lit(pbr_input, film);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
