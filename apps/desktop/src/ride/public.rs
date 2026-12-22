@@ -427,6 +427,13 @@ fn resolve(
         Ok(i) => i,
         Err(e) => return Outcome::Failed(e),
     };
+    // The earth root the session pins (spec 4.7.5 *E4c – built*, W7):
+    // that version streamed from the start place, before any per-region
+    // grid the join info names beside it.
+    if let Some(root) = info.earth_root_url(url) {
+        info!(earth = %root, "the public server rides the earth root");
+        return Outcome::Stream(info, root);
+    }
     if info.world_grid_version.is_some() {
         return grid_outcome(url, info, grid_here);
     }

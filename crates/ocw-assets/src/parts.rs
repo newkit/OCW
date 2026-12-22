@@ -289,6 +289,10 @@ pub struct Part {
     pub priced: Option<String>,
     /// Light sets: the lamps it gives the ride (Phase 9 Q3).
     pub light: Option<LightSpec>,
+    /// A free kit item besides the slot's base item (spec 4C *Free kit
+    /// items*: the red fedora): 0 hearts, no sources, every rider may
+    /// take it; never sold for hearts.
+    pub free: bool,
 }
 
 impl Part {
@@ -328,6 +332,8 @@ struct RawPart {
     sources: Option<String>,
     priced: Option<toml::value::Datetime>,
     light: Option<LightSpec>,
+    #[serde(default)]
+    free: bool,
 }
 
 #[derive(Deserialize)]
@@ -429,6 +435,7 @@ impl Catalogue {
                 sources: r.sources,
                 priced: r.priced.as_ref().and_then(date_string),
                 light: r.light,
+                free: r.free,
             });
         }
         if errors.is_empty() {
@@ -1015,6 +1022,23 @@ pub fn validate(cat: &Catalogue, sources: &Sources, today: (i32, u32, u32)) -> V
             }
             if included {
                 err(format!("{at}: a base part is not part of a groupset"));
+            }
+            if p.free {
+                err(format!("{at}: a base part is free already: no `free`"));
+            }
+        } else if p.free {
+            // A free kit item (spec 4C *Free kit items*): no price, no
+            // sources, a rider variant like the paid items.
+            if !p.slot.is_kit() {
+                err(format!("{at}: only kit items can be free"));
+            }
+            if p.hearts != 0 || p.sources.is_some() || p.priced.is_some() {
+                err(format!(
+                    "{at}: a free item costs 0 hearts and has no sources or `priced`"
+                ));
+            }
+            if included {
+                err(format!("{at}: a free item is not part of a groupset"));
             }
         } else if included {
             // Fitted with its groupset (spec 4B): its price covers it.
@@ -1981,7 +2005,11 @@ mod tests {
             for p in items {
                 assert!(BikeType::ALL.iter().all(|b| p.fits(*b)), "{}", p.id);
                 assert!(brand_in(&p.name).is_none() && brand_in(&p.id).is_none());
-                if !p.is_base() {
+                if p.free {
+                    // A free item (4C *Free kit items*): no price research.
+                    assert!(p.hearts == 0 && p.sources.is_none(), "{}", p.id);
+                    assert!(crate::rider::variant(&p.model).is_some(), "{}", p.model);
+                } else if !p.is_base() {
                     let key = p.sources.as_deref().unwrap();
                     let src = s.get(key).unwrap();
                     assert!(src.groups[0].refs.len() >= 2, "{key}: a few references");

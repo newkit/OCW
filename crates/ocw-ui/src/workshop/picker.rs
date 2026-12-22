@@ -857,8 +857,14 @@ pub fn kit_rows(cat: &Catalogue, garage: &Garage, slot: Slot) -> Vec<Row> {
             kind: Kind::Owned { item: 0, on: None },
         });
     }
-    let mut shop: Vec<&Part> = cat.kit(slot).into_iter().filter(|p| p.hearts > 0).collect();
-    shop.sort_by_key(|p| (p.tier, p.hearts));
+    // The shop: the paid items and the free ones not taken yet (spec 4C
+    // *Free kit items*: free first).
+    let mut shop: Vec<&Part> = cat
+        .kit(slot)
+        .into_iter()
+        .filter(|p| p.hearts > 0 || (p.free && !garage.items.iter().any(|i| i.part == p.id)))
+        .collect();
+    shop.sort_by_key(|p| (!p.free, p.tier, p.hearts));
     out.extend(shop.into_iter().map(|p| Row {
         part: Some(p.id.clone()),
         kind: Kind::Shop,
@@ -1020,7 +1026,7 @@ pub fn row_text(cat: &Catalogue, row: &Row, balance: i64) -> (String, String, bo
         Kind::Owned { .. } => (left, format!("owned{with}"), false),
         Kind::Shop => {
             let price = i64::from(p.hearts);
-            if balance >= super::wallet::UNLIMITED / 2 {
+            if p.free || balance >= super::wallet::UNLIMITED / 2 {
                 (left, "free".into(), false)
             } else if balance < price {
                 (
@@ -1419,6 +1425,15 @@ pub fn dialog(
     }
     let p = cat.get(row.part.as_deref()?)?;
     match &row.kind {
+        // A free kit item (spec 4C *Free kit items*): taken and worn.
+        Kind::Shop if p.free => Some(Dialog::new(
+            format!("Wear the {}?", p.name),
+            "Free – yours to keep, it changes nothing in the physics.".into(),
+            vec![Button {
+                label: "Wear".into(),
+                line: Some(format!("workshop.buy {} --bike {b}", p.id)),
+            }],
+        )),
         Kind::Shop => {
             let price = i64::from(p.hearts);
             if balance < price {
@@ -2055,6 +2070,55 @@ mod tests {
         w.now_unix = Some(1_794_000_000);
         w.garage("Ann", ProfileId::Road);
         w
+    }
+
+    /// The red fedora in the helmet picker (spec 4C *Free kit items*): a
+    /// shop row at the top of the shop, "free" and never locked (also at
+    /// 0 ♥); its dialog wears it; once taken it is an owned row.
+    #[test]
+    fn the_red_fedora_is_a_free_row_of_the_helmet_picker() {
+        let id = "helmet.red-fedora.entry";
+        let mut w = wallet();
+        let g = w.get("Ann").unwrap().clone();
+        let bike = g.bike("road").unwrap().clone();
+        let shown = rows(cat(), &g, &bike, Slot::Helmet);
+        let k = shown
+            .iter()
+            .position(|r| r.part.as_deref() == Some(id))
+            .expect("the fedora's row");
+        assert_eq!(shown[k].kind, Kind::Shop);
+        // Free first: every shop row above it is a free item too (the
+        // Christmas hat, v-next).
+        let free = |r: &Row| {
+            r.part
+                .as_deref()
+                .and_then(|p| cat().get(p))
+                .is_some_and(|p| p.free)
+        };
+        let first_paid = shown
+            .iter()
+            .position(|r| r.kind == Kind::Shop && !free(r))
+            .unwrap_or(shown.len());
+        assert!(k < first_paid, "free first");
+        assert!(shown[..k].iter().filter(|r| r.kind == Kind::Shop).all(free));
+        let (left, right, locked) = row_text(cat(), &shown[k], 0);
+        assert!(left.starts_with("Red fedora"), "{left}");
+        assert_eq!(right, "free");
+        assert!(!locked);
+        let d = dialog(cat(), &g, &bike, Slot::Helmet, &shown[k], 0).expect("a dialog at 0 ♥");
+        assert_eq!(d.buttons[0].label, "Wear");
+        let line = format!("workshop.buy {id} --bike road");
+        assert_eq!(d.buttons[0].line.as_deref(), Some(line.as_str()));
+        w.buy(cat(), "Ann", "road", id).unwrap();
+        let g = w.get("Ann").unwrap();
+        let after = rows(cat(), g, &bike, Slot::Helmet);
+        assert_eq!(after[0].part.as_deref(), Some(id));
+        assert!(matches!(after[0].kind, Kind::Equipped { item: Some(_) }));
+        assert!(
+            after
+                .iter()
+                .all(|r| r.kind != Kind::Shop || r.part.as_deref() != Some(id))
+        );
     }
 
     fn picker(w: &Wallet, bike: &str, slot: Slot) -> Vec<Row> {

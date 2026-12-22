@@ -922,15 +922,18 @@ pub struct GridSpec {
     pub dir: PathBuf,
     pub index: PathBuf,
     pub zone: Option<String>,
+    /// An earth ride's start (`#LAT,LON`, spec 4.7.5 *E4c – built*).
+    pub start: Option<(f64, f64)>,
 }
 
 impl GridSpec {
     /// The spec [`super::grid::open_index`] reads (`INDEX[#ZONE]`).
     pub fn spec(&self) -> String {
         let p = self.index.to_string_lossy().into_owned();
-        match &self.zone {
-            Some(z) => format!("{p}{}{z}", super::grid::ZONE_SEP),
-            None => p,
+        match (&self.zone, self.start) {
+            (Some(z), _) => format!("{p}{}{z}", super::grid::ZONE_SEP),
+            (None, Some((lat, lon))) => format!("{p}{}", super::grid::start_suffix(lat, lon)),
+            (None, None) => p,
         }
     }
 }
@@ -940,10 +943,7 @@ impl GridSpec {
 /// `grid.json` (unsigned), or one of those files, with an optional
 /// `#ZONE`.
 pub fn grid_spec(spec: &str) -> Option<GridSpec> {
-    let (path, zone) = match spec.rsplit_once(super::grid::ZONE_SEP) {
-        Some((p, z)) if ocw_world::geo::UtmZone::parse(z).is_some() => (p, Some(z.to_string())),
-        _ => (spec, None),
-    };
+    let (path, zone, start) = super::grid::split_suffix(spec);
     let p = Path::new(path);
     let index = if p.is_dir() {
         [
@@ -960,7 +960,12 @@ pub fn grid_spec(spec: &str) -> Option<GridSpec> {
         return None;
     };
     let dir = index.parent().map(Path::to_path_buf).unwrap_or_default();
-    Some(GridSpec { dir, index, zone })
+    Some(GridSpec {
+        dir,
+        index,
+        zone,
+        start,
+    })
 }
 
 /// The grid version opened from this computer's files (its root checked

@@ -28,11 +28,11 @@
 //!   right edge (the event panel, the inspection panel) move below it
 //!   ([`BelowVoicePanel`]).
 //! - **Calm:** hidden without voice (no voice server, voice unavailable,
-//!   a solo ride); one dim line while waiting for other riders. With
-//!   `compact` (the default) the panel folds to icons (my microphone, I
-//!   hear, the riders in the call) [`OPEN_S`] seconds after the last
-//!   change and [`SPEECH_HOLD_S`] after the last word, and opens on a
-//!   change or speech; `full` keeps the rows; `off` hides it
+//!   a solo ride). With `compact` (the default; spec 3.2 *The status
+//!   line*, H1) the panel is a row of icons (my microphone, I hear, the
+//!   riders in the call) only while in a call, and hidden otherwise;
+//!   `full` keeps the rows (one dim line while waiting for other riders;
+//!   the fold of [`Fold`] is kept for them); `off` hides it
 //!   (`hud.voice off|compact|full`, setting `display.voice_hud`). Nothing
 //!   flashes: the pulse is three bars moving slowly, still with reduced
 //!   motion.
@@ -404,10 +404,15 @@ pub enum Shape {
 pub fn shape(v: &VoicePanelView, mode: VoicePanelMode, open: bool) -> Shape {
     match (mode, &v.call) {
         (VoicePanelMode::Off, _) | (_, CallState::NoVoice) => Shape::Hidden,
+        // Compact (the default) since the status line (spec 3.2, H1): only
+        // the icons, only while in a call – the rows with `full`.
+        (VoicePanelMode::Compact, CallState::Connected { .. }) => {
+            let _ = open;
+            Shape::Icons
+        }
+        (VoicePanelMode::Compact, _) => Shape::Hidden,
         (_, CallState::Idle) => Shape::Idle,
         (VoicePanelMode::Full, _) => Shape::Rows,
-        (VoicePanelMode::Compact, _) if open => Shape::Rows,
-        (VoicePanelMode::Compact, _) => Shape::Icons,
     }
 }
 
@@ -1193,12 +1198,25 @@ mod tests {
         for mode in [Off, Compact, Full] {
             assert_eq!(shape(&none, mode, true), Shape::Hidden, "no voice");
             assert_eq!(shape(&call, Off, true), Shape::Hidden);
-            if mode != Off {
-                assert_eq!(shape(&idle, mode, false), Shape::Idle, "one dim line");
-            }
+        }
+        assert_eq!(shape(&idle, Full, false), Shape::Idle, "one dim line");
+        // Compact (H1): nothing outside a call, the icons in one.
+        assert_eq!(shape(&idle, Compact, false), Shape::Hidden);
+        for other in [
+            CallState::Connecting,
+            CallState::Reconnecting,
+            CallState::Failed {
+                reason: "no route".into(),
+            },
+        ] {
+            let v = VoicePanelView {
+                call: other,
+                ..Default::default()
+            };
+            assert_eq!(shape(&v, Compact, true), Shape::Hidden);
         }
         assert_eq!(shape(&call, Full, false), Shape::Rows);
-        assert_eq!(shape(&call, Compact, true), Shape::Rows);
+        assert_eq!(shape(&call, Compact, true), Shape::Icons);
         assert_eq!(shape(&call, Compact, false), Shape::Icons);
         // Hidden: no rows; idle: one dim line; icons: one row.
         assert!(looks(&call, Shape::Hidden, "M").iter().all(|r| !r.show));
@@ -1398,6 +1416,11 @@ mod tests {
             speakers: speakers(&["Bea", "Cleo", "Dana", "Eli"]),
             ..connected(4)
         };
+        app.update();
+        // Compact (the default): one row of icons in the call.
+        assert_eq!(shown(&mut app), (true, 1));
+        assert_eq!(app.world().resource::<VoicePanelInfo>().shape, Shape::Icons);
+        *app.world_mut().resource_mut::<VoicePanelMode>() = VoicePanelMode::Full;
         app.update();
         // The call, my microphone, I hear, three speakers, "+1".
         assert_eq!(shown(&mut app), (true, 7));

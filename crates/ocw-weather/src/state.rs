@@ -299,9 +299,14 @@ impl WeatherState {
                 mix(a.precip_mm_h, b.precip_mm_h, t),
             ),
         };
-        let vis = (a.fog_visibility_m.max(1.0).ln() * (1.0 - t)
-            + b.fog_visibility_m.max(1.0).ln() * t)
-            .exp();
+        // Equal fields stay exact (the place's temperature moves alone,
+        // spec 14 Phase 9, 9K: the rest must still name its preset).
+        let vis = if a.fog_visibility_m == b.fog_visibility_m {
+            a.fog_visibility_m
+        } else {
+            (a.fog_visibility_m.max(1.0).ln() * (1.0 - t) + b.fog_visibility_m.max(1.0).ln() * t)
+                .exp()
+        };
         WeatherState {
             cloud_cover: mix(a.cloud_cover, b.cloud_cover, t),
             cloud_type: if t < 0.5 { a.cloud_type } else { b.cloud_type },
@@ -387,6 +392,15 @@ impl WeatherState {
         s
     }
 
+    /// The same weather at temperature `t_c` (a preset's sky at the
+    /// place's temperature, spec 14 Phase 9, 9E).
+    pub fn with_temperature(self, t_c: f32) -> Self {
+        Self {
+            temperature_c: t_c,
+            ..self
+        }
+    }
+
     /// "rain 9 °C" (the HUD line, short).
     pub fn hud(&self) -> String {
         format!("{} {:.0} °C", self.condition().label(), self.temperature_c)
@@ -397,6 +411,18 @@ impl WeatherState {
 mod tests {
     use super::*;
     use crate::presets::preset;
+
+    /// Easing towards a weather that differs only in its temperature (the
+    /// place's air moving, 9K) keeps every other field exact.
+    #[test]
+    fn a_temperature_step_leaves_the_rest_exact() {
+        for name in ["clear", "fog", "hail", "very-clear"] {
+            let a = preset(name).unwrap();
+            let b = a.with_temperature(a.temperature_c - 7.3);
+            let m = a.lerp(&b, 0.37);
+            assert_eq!(m, a.with_temperature(m.temperature_c), "{name}");
+        }
+    }
 
     #[test]
     fn transitions_blend_smoothly_and_end_at_the_target() {

@@ -132,6 +132,8 @@ impl DrawState {
 pub struct TrackedRenderPass<'a> {
     pass: RenderPass<'a>,
     state: DrawState,
+    /// OCW patch: the pass's class for the draw counts (`draw_count`).
+    class: super::draw_count::PassClass,
 }
 
 impl<'a> TrackedRenderPass<'a> {
@@ -147,7 +149,13 @@ impl<'a> TrackedRenderPass<'a> {
                 ..default()
             },
             pass,
+            class: super::draw_count::PassClass::Other,
         }
+    }
+
+    /// OCW patch: the class its draws are counted in (`draw_count`).
+    pub fn set_pass_class(&mut self, class: super::draw_count::PassClass) {
+        self.class = class;
     }
 
     /// Returns the wgpu [`RenderPass`].
@@ -275,6 +283,7 @@ impl<'a> TrackedRenderPass<'a> {
     pub fn draw(&mut self, vertices: Range<u32>, instances: Range<u32>) {
         #[cfg(feature = "detailed_trace")]
         trace!("draw: {:?} {:?}", vertices, instances);
+        super::draw_count::note(self.class, 1);
         self.pass.draw(vertices, instances);
     }
 
@@ -293,6 +302,7 @@ impl<'a> TrackedRenderPass<'a> {
             group_count_y,
             group_count_z
         );
+        super::draw_count::note(self.class, 1);
         self.pass
             .draw_mesh_tasks(group_count_x, group_count_y, group_count_z);
     }
@@ -318,6 +328,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_buffer,
             indirect_offset
         );
+        super::draw_count::note(self.class, 1);
         self.pass
             .draw_mesh_tasks_indirect(indirect_buffer, indirect_offset);
     }
@@ -347,6 +358,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_offset,
             count
         );
+        super::draw_count::note(self.class, count);
         self.pass
             .multi_draw_mesh_tasks_indirect(indirect_buffer, indirect_offset, count);
     }
@@ -382,6 +394,7 @@ impl<'a> TrackedRenderPass<'a> {
             count_offset,
             max_count
         );
+        super::draw_count::note(self.class, max_count);
         self.pass.multi_draw_mesh_tasks_indirect_count(
             indirect_buffer,
             indirect_offset,
@@ -403,6 +416,7 @@ impl<'a> TrackedRenderPass<'a> {
             base_vertex,
             instances
         );
+        super::draw_count::note(self.class, 1);
         self.pass.draw_indexed(indices, base_vertex, instances);
     }
 
@@ -426,6 +440,7 @@ impl<'a> TrackedRenderPass<'a> {
     pub fn draw_indirect(&mut self, indirect_buffer: &'a Buffer, indirect_offset: u64) {
         #[cfg(feature = "detailed_trace")]
         trace!("draw indirect: {:?} {}", indirect_buffer, indirect_offset);
+        super::draw_count::note(self.class, 1);
         self.pass.draw_indirect(indirect_buffer, indirect_offset);
     }
 
@@ -455,6 +470,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_buffer,
             indirect_offset
         );
+        super::draw_count::note(self.class, 1);
         self.pass
             .draw_indexed_indirect(indirect_buffer, indirect_offset);
     }
@@ -489,6 +505,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_offset,
             count
         );
+        super::draw_count::note(self.class, count);
         self.pass
             .multi_draw_indirect(indirect_buffer, indirect_offset, count);
     }
@@ -532,6 +549,7 @@ impl<'a> TrackedRenderPass<'a> {
             count_offset,
             max_count
         );
+        super::draw_count::note(self.class, max_count);
         self.pass.multi_draw_indirect_count(
             indirect_buffer,
             indirect_offset,
@@ -573,6 +591,7 @@ impl<'a> TrackedRenderPass<'a> {
             indirect_offset,
             count
         );
+        super::draw_count::note(self.class, count);
         self.pass
             .multi_draw_indexed_indirect(indirect_buffer, indirect_offset, count);
     }
@@ -618,6 +637,7 @@ impl<'a> TrackedRenderPass<'a> {
             count_offset,
             max_count
         );
+        super::draw_count::note(self.class, max_count);
         self.pass.multi_draw_indexed_indirect_count(
             indirect_buffer,
             indirect_offset,

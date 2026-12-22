@@ -276,7 +276,12 @@ impl<'w, 's> RenderContext<'w, 's> {
         });
 
         let render_pass = command_encoder.begin_render_pass(&descriptor);
-        TrackedRenderPass::new(&self.render_device, render_pass)
+        let mut pass = TrackedRenderPass::new(&self.render_device, render_pass);
+        // OCW patch: the draws counted by the pass's class (`draw_count`).
+        pass.set_pass_class(crate::render_phase::draw_count::PassClass::of_label(
+            descriptor.label,
+        ));
+        pass
     }
 
     /// Adds a finished command buffer to be submitted later.

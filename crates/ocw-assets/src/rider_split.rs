@@ -215,7 +215,7 @@ pub const HELMET_ANCHOR: &str = crate::pose::nodes::HEAD;
 
 /// The rider nodes of the helmets: not in the rider files (near and
 /// far), drawn from the helmet files ([`helmet_part`]).
-pub fn helmet_nodes() -> [&'static str; 4] {
+pub fn helmet_nodes() -> [&'static str; Helmet::ALL.len()] {
     Helmet::ALL.map(|h| h.node())
 }
 
@@ -681,6 +681,8 @@ mod tests {
             (Some("helmet-light"), Helmet::Light),
             (Some("helmet-aero-road"), Helmet::AeroRoad),
             (Some("helmet-tt"), Helmet::TimeTrial),
+            (Some("helmet-red-fedora"), Helmet::RedFedora),
+            (Some("helmet-christmas-hat"), Helmet::ChristmasHat),
         ] {
             let kits: Vec<&str> = kit.into_iter().collect();
             let shown = visible(&c, &kits);

@@ -268,6 +268,165 @@ pub struct FrameSample {
     pub stream_ms: f32,
     pub stream_jobs: u16,
     pub stream_urgent: bool,
+    /// What the frame drew (spec 11.4.2 *Render counters*).
+    pub render: RenderSample,
+}
+
+/// What a frame drew (spec 11.4.2 *Render counters*; counted by
+/// `ocw_render::render_counts`): triangles and meshes of the main view and
+/// the shadow maps (`counted`: taken this frame – they cost a pass, so
+/// only while asked for), draw calls (CPU commands and the draws they stand
+/// for) by pass class, the plants in view by level and the GPU memory the
+/// app made.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RenderSample {
+    pub counted: bool,
+    pub tris_main: u32,
+    pub tris_shadow: u32,
+    pub meshes_main: u32,
+    pub meshes_shadow: u32,
+    pub calls_main: u32,
+    pub calls_shadow: u32,
+    pub calls_other: u32,
+    pub draws_main: u32,
+    pub draws_shadow: u32,
+    pub draws_other: u32,
+    pub plants_near: u32,
+    pub plants_far: u32,
+    /// A close plant level (detailed close trees): 0 until one is built.
+    pub plants_close: u32,
+    /// The textures and buffers the app made (MB).
+    pub gpu_mb: f32,
+}
+
+/// The render counters by name: those taken only with `counted`, then the
+/// draw calls and the GPU memory (always). The names are `frames.json`'s
+/// columns and the summary's keys.
+pub const RENDER_COUNTED: [&str; 7] = [
+    "tris_main",
+    "tris_shadow",
+    "meshes_main",
+    "meshes_shadow",
+    "plants_near",
+    "plants_far",
+    "plants_close",
+];
+pub const RENDER_ALWAYS: [&str; 7] = [
+    "calls_main",
+    "calls_shadow",
+    "calls_other",
+    "draws_main",
+    "draws_shadow",
+    "draws_other",
+    "gpu_mb",
+];
+
+impl RenderSample {
+    /// A counter by its name ([`RENDER_COUNTED`], [`RENDER_ALWAYS`], and the
+    /// sums `tris_total`, `draws_total`, `calls_total`).
+    pub fn get(&self, name: &str) -> Option<f64> {
+        let v = match name {
+            "tris_main" => self.tris_main,
+            "tris_shadow" => self.tris_shadow,
+            "tris_total" => self.tris_main.saturating_add(self.tris_shadow),
+            "meshes_main" => self.meshes_main,
+            "meshes_shadow" => self.meshes_shadow,
+            "plants_near" => self.plants_near,
+            "plants_far" => self.plants_far,
+            "plants_close" => self.plants_close,
+            "calls_main" => self.calls_main,
+            "calls_shadow" => self.calls_shadow,
+            "calls_other" => self.calls_other,
+            "calls_total" => self.calls_main + self.calls_shadow + self.calls_other,
+            "draws_main" => self.draws_main,
+            "draws_shadow" => self.draws_shadow,
+            "draws_other" => self.draws_other,
+            "draws_total" => self.draws_main + self.draws_shadow + self.draws_other,
+            "gpu_mb" => return Some(f64::from(self.gpu_mb)),
+            _ => return None,
+        };
+        Some(f64::from(v))
+    }
+
+    /// Sets a counter by its name (reading `frames.json` back).
+    pub fn set(&mut self, name: &str, v: f64) {
+        let u = v.max(0.0).min(f64::from(u32::MAX)) as u32;
+        match name {
+            "tris_main" => self.tris_main = u,
+            "tris_shadow" => self.tris_shadow = u,
+            "meshes_main" => self.meshes_main = u,
+            "meshes_shadow" => self.meshes_shadow = u,
+            "plants_near" => self.plants_near = u,
+            "plants_far" => self.plants_far = u,
+            "plants_close" => self.plants_close = u,
+            "calls_main" => self.calls_main = u,
+            "calls_shadow" => self.calls_shadow = u,
+            "calls_other" => self.calls_other = u,
+            "draws_main" => self.draws_main = u,
+            "draws_shadow" => self.draws_shadow = u,
+            "draws_other" => self.draws_other = u,
+            "gpu_mb" => self.gpu_mb = v as f32,
+            _ => {}
+        }
+    }
+}
+
+/// A render counter over the counted frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CounterStat {
+    pub p50: f64,
+    pub p95: f64,
+    pub max: f64,
+    /// The frames it was taken in.
+    pub frames: u64,
+}
+
+/// The render counters' statistics over the counted frames (after the
+/// warm-up): [`RENDER_COUNTED`] over the frames that took them,
+/// [`RENDER_ALWAYS`] and the sums `tris_total`, `calls_total`,
+/// `draws_total` – a key is left out when no frame had it.
+pub fn render_stats<'a>(
+    frames: impl IntoIterator<Item = &'a Frame>,
+) -> BTreeMap<String, CounterStat> {
+    let frames: Vec<&Frame> = frames.into_iter().collect();
+    let mut out = BTreeMap::new();
+    let mut stat = |name: &str, only_counted: bool| {
+        let mut v: Vec<f64> = frames
+            .iter()
+            .filter(|f| !only_counted || f.s.render.counted)
+            .filter_map(|f| f.s.render.get(name))
+            .collect();
+        if v.is_empty() {
+            return;
+        }
+        v.sort_by(f64::total_cmp);
+        out.insert(
+            name.to_string(),
+            CounterStat {
+                p50: percentile(&v, 0.5),
+                p95: percentile(&v, 0.95),
+                max: v[v.len() - 1],
+                frames: v.len() as u64,
+            },
+        );
+    };
+    for n in RENDER_COUNTED.iter().chain(["tris_total"].iter()) {
+        stat(n, true);
+    }
+    // The draw counts and the memory: frames where the render world
+    // reported (a frame with no draw at all is a frame before the first).
+    let reported = frames
+        .iter()
+        .any(|f| f.s.render.calls_main + f.s.render.calls_other > 0);
+    if reported {
+        for n in RENDER_ALWAYS
+            .iter()
+            .chain(["calls_total", "draws_total"].iter())
+        {
+            stat(n, false);
+        }
+    }
+    out
 }
 
 /// A recorded frame.
@@ -573,6 +732,10 @@ pub struct Summary {
     pub ram_growth_mb: Option<f64>,
     pub vram_growth_mb: Option<f64>,
     pub vr: Option<VrStats>,
+    /// The render counters (spec 11.4.2 *Render counters*): p50 / p95 /
+    /// max of each over the counted frames ([`render_stats`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub render: BTreeMap<String, CounterStat>,
 }
 
 /// The frame time below which a share `q` of the sorted times lie (ms,
@@ -728,6 +891,7 @@ pub fn summarize<'a>(
     hitches.sort_by(|a, b| b.ms.total_cmp(&a.ms));
     hitches.truncate(WORST_LISTED);
     s.worst = hitches;
+    s.render = render_stats(counted.iter().copied());
     // Drift: a long ride's last five minutes against its minutes 1 – 5
     // (the mean of the whole minutes' p50).
     let own;
@@ -1013,6 +1177,36 @@ pub fn perf_json(meta: &PerfMeta, opts: &SummaryOptions, s: &Summary) -> serde_j
     })
 }
 
+/// `frames.json`'s frame columns: the recorder's, then the render
+/// counters' (`counted` and [`RENDER_COUNTED`], then [`RENDER_ALWAYS`]).
+pub const FRAME_COLUMNS: [&str; 25] = [
+    "index",
+    "t_s",
+    "dt_ms",
+    "game_ms",
+    "quality",
+    "view_km",
+    "riders",
+    "stream_ms",
+    "stream_jobs",
+    "stream_urgent",
+    "counted",
+    "tris_main",
+    "tris_shadow",
+    "meshes_main",
+    "meshes_shadow",
+    "plants_near",
+    "plants_far",
+    "plants_close",
+    "calls_main",
+    "calls_shadow",
+    "calls_other",
+    "draws_main",
+    "draws_shadow",
+    "draws_other",
+    "gpu_mb",
+];
+
 /// `frames.json`: every frame and marker kept (columns named once).
 pub fn frames_json(rec: &Recorder) -> serde_json::Value {
     let frames: Vec<serde_json::Value> = rec
@@ -1029,6 +1223,21 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
                 round2(f.s.stream_ms),
                 f.s.stream_jobs,
                 f.s.stream_urgent,
+                f.s.render.counted,
+                f.s.render.tris_main,
+                f.s.render.tris_shadow,
+                f.s.render.meshes_main,
+                f.s.render.meshes_shadow,
+                f.s.render.plants_near,
+                f.s.render.plants_far,
+                f.s.render.plants_close,
+                f.s.render.calls_main,
+                f.s.render.calls_shadow,
+                f.s.render.calls_other,
+                f.s.render.draws_main,
+                f.s.render.draws_shadow,
+                f.s.render.draws_other,
+                round2(f.s.render.gpu_mb),
             ])
         })
         .collect();
@@ -1048,7 +1257,7 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
     let memory: Vec<&MemorySample> = rec.memory_samples().collect();
     serde_json::json!({
         "schema": 1,
-        "frame_columns": ["index", "t_s", "dt_ms", "game_ms", "quality", "view_km", "riders", "stream_ms", "stream_jobs", "stream_urgent"],
+        "frame_columns": FRAME_COLUMNS,
         "marker_columns": ["frame", "kind", "ms", "value", "urgent", "label"],
         "frames": frames,
         "markers": markers,
@@ -1088,6 +1297,20 @@ pub fn read_frames_json(
                     .get(9)
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false),
+                // The render counters (older files have none).
+                render: {
+                    let mut r = RenderSample {
+                        counted: a
+                            .get(10)
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                        ..RenderSample::default()
+                    };
+                    for (i, name) in FRAME_COLUMNS.iter().enumerate().skip(11) {
+                        r.set(name, f(a, i));
+                    }
+                    r
+                },
             },
         })
         .collect();
@@ -1162,6 +1385,9 @@ pub fn summary_text(meta: &PerfMeta, opts: &SummaryOptions, s: &Summary) -> Stri
         let c: Vec<String> = s.causes.iter().map(|(k, v)| format!("{k} {v}")).collect();
         lines.push(format!("causes: {}", c.join(", ")));
     }
+    if let Some(r) = render_line(&s.render, false) {
+        lines.push(format!("render (p50): {r}"));
+    }
     for c in checks.iter().filter(|c| !c.pass) {
         lines.push(c.line());
     }
@@ -1191,12 +1417,61 @@ pub fn utc_stamp(unix_s: i64) -> String {
     )
 }
 
-/// The performance graph's text line (11.4.2 Q6).
+/// The performance graph's text (11.4.2 Q6): the frame times, and the
+/// render counters' medians on a second line when they are taken.
 pub fn graph_line(s: &Summary) -> String {
-    format!(
+    let times = format!(
         "p50 {:.1} ms  p99 {:.1}  1% low {:.0} fps  hitches {:.1}/min",
         s.p50_ms, s.p99_ms, s.low1_fps, s.hitches_per_min
-    )
+    );
+    match render_line(&s.render, true) {
+        Some(r) => format!("{times}\n{r}"),
+        None => times,
+    }
+}
+
+/// A count in short (`1.23 M`, `45.6 k`, `789`).
+pub fn short_count(v: f64) -> String {
+    if v >= 1e6 {
+        format!("{:.2} M", v / 1e6)
+    } else if v >= 1e4 {
+        format!("{:.1} k", v / 1e3)
+    } else {
+        format!("{v:.0}")
+    }
+}
+
+/// The render counters' medians in a line (`None`: none taken):
+/// triangles and draws of the main view / the shadow maps, the plants by
+/// level, the GPU memory. `short`: the graph's compact form.
+pub fn render_line(r: &BTreeMap<String, CounterStat>, short: bool) -> Option<String> {
+    let p = |k: &str| r.get(k).map(|c| c.p50);
+    let mut parts = Vec::new();
+    if let (Some(m), Some(sh)) = (p("tris_main"), p("tris_shadow")) {
+        parts.push(format!("tris {} / {} sh", short_count(m), short_count(sh)));
+    }
+    if let (Some(m), Some(sh)) = (p("draws_main"), p("draws_shadow")) {
+        let calls = match (p("calls_main"), p("calls_shadow")) {
+            (Some(cm), Some(cs)) if !short => format!(" ({cm:.0} / {cs:.0} calls)"),
+            _ => String::new(),
+        };
+        parts.push(format!("draws {m:.0} / {sh:.0} sh{calls}"));
+    }
+    if let (Some(n), Some(f)) = (p("plants_near"), p("plants_far")) {
+        parts.push(format!(
+            "plants {} near {} far {} close",
+            short_count(n),
+            short_count(f),
+            short_count(p("plants_close").unwrap_or(0.0))
+        ));
+    }
+    if !short && let (Some(m), Some(sh)) = (p("meshes_main"), p("meshes_shadow")) {
+        parts.push(format!("meshes {m:.0} / {sh:.0} sh"));
+    }
+    if let Some(g) = p("gpu_mb") {
+        parts.push(format!("GPU {:.0} MB", g));
+    }
+    (!parts.is_empty()).then(|| parts.join("  "))
 }
 
 #[cfg(test)]

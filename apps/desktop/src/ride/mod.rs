@@ -3274,6 +3274,7 @@ mod tests {
                 root_sha256: vec![0xab; 32],
                 zone: "32N".into(),
                 blocks: Vec::new(),
+                earth: false,
             }),
             ..Default::default()
         };

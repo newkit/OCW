@@ -19,6 +19,10 @@
 #       Rides 3 s of game time first. Also writes OUT.jpg (last frame), OUT.log.
 #   OCW_CAPTURE_FPS=N records and encodes N fps instead of 25;
 #   OCW_VIDEO_TIMEOUT=SECONDS (default 1500) ends a video run that hangs.
+#   Every video is checked for flashes (scripts/flash_detect.py, spec 11.4
+#   *Flash check*): a patch that blinks for one or two frames and comes
+#   back. It warns (the list, VIDEO.flashes.json); OCW_FLASH_CHECK=fail
+#   fails the run, OCW_FLASH_CHECK=off skips it.
 #   Size: OCW_SIZE=WIDTHxHEIGHT (default 2560x1440) sets the virtual screen
 #   and the window, unless the desktop args give --window (then that size).
 #   drive.sh video-wayland OUT.mp4 [SECONDS] [-- desktop args...]
@@ -176,6 +180,22 @@ encode_frames() {
     "${X264[@]}" "${meta[@]}" -movflags +faststart "$dst"
 }
 
+# Looks for flashes in a video (spec 11.4 *Flash check*): warns, or fails
+# with OCW_FLASH_CHECK=fail; OCW_FLASH_CHECK=off skips it.
+flash_check() {
+  local video=$1 mode=${OCW_FLASH_CHECK:-warn} rc=0
+  [ "$mode" = off ] && return 0
+  command -v python3 >/dev/null && command -v ffmpeg >/dev/null || return 0
+  python3 "$(dirname "$0")/../../../scripts/flash_detect.py" "$video" --json "${video%.*}.flashes.json" \
+    $([ "$mode" = fail ] && echo --fail) || rc=$?
+  if [ "$rc" -eq 1 ]; then
+    echo "flashes in $video (see ${video%.*}.flashes.json)" >&2
+    exit 1
+  fi
+  [ "$rc" -eq 0 ] || echo "flash check did not run (exit $rc)" >&2
+  return 0
+}
+
 # Encodes the captured frames and reports. $1: expected window system, $2: app exit status.
 encode_video() {
   local expected=$1 status=$2 actual last t0
@@ -193,6 +213,7 @@ encode_video() {
   echo "video:         $out ($(du -h "$out" | cut -f1))"
   echo "last frame:    $shot"
   echo "log:           $log"
+  flash_check "$out"
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$shot" "$log"
   sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E "console|joined session|capture finished|rejected|ERROR|panicked" || true

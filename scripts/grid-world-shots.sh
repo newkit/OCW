@@ -5,7 +5,10 @@
 # grid/latest, `world-builder serve`, loopback only) and rides it there over
 # HTTP (`--world URL/grid/latest`: the signed root, block manifests, blocks
 # and tiles streamed), with fresh empty config / data / cache dirs, a
-# made-up rider, the virtual trainer and no sound (OCW_AUDIO=off). One
+# made-up rider, the virtual trainer and no sound (OCW_AUDIO=off).
+# OCW_SHOTS_WORLD=PATH rides PATH of the served site instead of
+# grid/latest – an earth root (`earth/root.json#LAT,LON`, spec 4.7.5
+# *E4c – built*); the site then needs no grid/. One
 # script for every region; each region's shots are a list file.
 #
 #   scripts/grid-world-shots.sh SITE PORT [--list FILE] [--trust-root FILE] [-- SHOT...]
@@ -34,7 +37,7 @@ case $SITE in /*) ;; *) SITE=$HOME/$SITE ;; esac
 PIECE=""
 case $SITE in *.ocwpkg) PIECE=$SITE ;; esac
 [ -n "$PIECE" ] && { [ -f "$PIECE" ] || { echo "$PIECE missing" >&2; exit 2; }; }
-[ -n "$PIECE" ] || [ -d "$SITE/grid" ] || { echo "$SITE/grid missing (the driver's sign stage writes it)" >&2; exit 2; }
+[ -n "$PIECE" ] || [ -n "${OCW_SHOTS_WORLD:-}" ] || [ -d "$SITE/grid" ] || { echo "$SITE/grid missing (the driver's sign stage writes it)" >&2; exit 2; }
 SHOTS=() TRUST=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -70,12 +73,19 @@ else
   "$tdir/release/world-builder" serve "$SITE" --bind "127.0.0.1:$PORT" > "$T/serve.log" 2>&1 &
   SERVE=$!
   trap 'kill $SERVE 2>/dev/null || true' EXIT
+  probe=grid/latest
+  [ -n "${OCW_SHOTS_WORLD:-}" ] && probe=${OCW_SHOTS_WORLD%%#*}
   for _ in $(seq 50); do
-    curl -sf -o /dev/null "http://127.0.0.1:$PORT/grid/latest" && break
+    curl -sf -o /dev/null "http://127.0.0.1:$PORT/$probe" && break
     sleep 0.2
   done
-  echo "serving $SITE: latest = $(curl -sf "http://127.0.0.1:$PORT/grid/latest")"
-  WORLD=http://127.0.0.1:$PORT/grid/latest
+  if [ -n "${OCW_SHOTS_WORLD:-}" ]; then
+    WORLD=http://127.0.0.1:$PORT/$OCW_SHOTS_WORLD
+    echo "serving $SITE: riding $WORLD"
+  else
+    echo "serving $SITE: latest = $(curl -sf "http://127.0.0.1:$PORT/grid/latest")"
+    WORLD=http://127.0.0.1:$PORT/grid/latest
+  fi
 fi
 rider() { # NAME DIR
   case $1 in

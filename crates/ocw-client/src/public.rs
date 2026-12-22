@@ -332,6 +332,15 @@ pub struct JoinInfo {
     /// (`world` is `grid/<zone>`, `world_sha256` its root's SHA-256);
     /// [`JoinInfo::grid_root_url`] says where it is.
     pub world_grid_version: Option<String>,
+    /// The earth root the session rides (spec 4.7.5 *E4c – built*, W7;
+    /// named by the server from E4d on, optional until then): its version
+    /// (`earth_version`, "2026.12.21.3"), the SHA-256 of its root file
+    /// (`earth_root_sha256`) and where the earth folder's `root.json` is
+    /// (`earth_root`; default `<origin>/worlds/earth/root.json` on the
+    /// join info's site). [`JoinInfo::earth_root_url`] says what to open.
+    pub earth_version: Option<String>,
+    pub earth_root_sha256: Option<String>,
+    pub earth_root: Option<String>,
     /// The server's rooms (`rooms[]`, spec 6.2 *Rooms*), each with its
     /// own world and manifest; empty for a server without rooms.
     pub rooms: Vec<RoomInfo>,
@@ -459,6 +468,15 @@ impl JoinInfo {
             world_grid_version: text("world_grid_version")
                 .filter(|v| ocw_world::grid::root::check_version(v).is_ok())
                 .map(str::to_owned),
+            earth_version: text("earth_version")
+                .filter(|v| ocw_world::grid::earth::EarthVersion::parse(v).is_some())
+                .map(str::to_owned),
+            earth_root_sha256: text("earth_root_sha256")
+                .filter(|s| hex64(s))
+                .map(str::to_owned),
+            earth_root: text("earth_root")
+                .filter(|u| valid_manifest_url(u) && u.ends_with("/root.json"))
+                .map(str::to_owned),
             rooms: obj
                 .get("rooms")
                 .and_then(|r| r.as_array())
@@ -528,6 +546,45 @@ impl JoinInfo {
             });
         }
         grid_root_url(info_url, version, zone)
+    }
+
+    /// The earth root the session rides, pinned (spec 4.7.5 *E4c – built*,
+    /// W7): `…/earth/versions/<earth_version>.json` when the join info
+    /// names the version, else `…/earth/root.json` (the app then finds the
+    /// version of `earth_root_sha256` along the roots' `previous` chain),
+    /// with `#LAT,LON` of `start`; `None` when it names no earth.
+    pub fn earth_root_url(&self, info_url: &str) -> Option<String> {
+        if self.earth_version.is_none() && self.earth_root_sha256.is_none() {
+            return None;
+        }
+        let root = match &self.earth_root {
+            Some(r) => r.clone(),
+            None => {
+                let (scheme, rest) = info_url.split_once("://")?;
+                let authority = rest.split(['/', '?', '#']).next()?;
+                if authority.is_empty() || !matches!(scheme, "https" | "http") {
+                    return None;
+                }
+                format!("{scheme}://{authority}/worlds/earth/root.json")
+            }
+        };
+        let dir = root.strip_suffix("root.json")?;
+        let file = match &self.earth_version {
+            Some(v) => format!("{dir}versions/{v}.json"),
+            None => root.clone(),
+        };
+        let start = self
+            .start
+            .as_ref()
+            .map(|s| ocw_worldstore::stream::grid::start_suffix(s.lat, s.lon))
+            .unwrap_or_default();
+        Some(format!("{file}{start}"))
+    }
+
+    /// The SHA-256 of the earth root the session rides, if named: what
+    /// the opened root must be (W7).
+    pub fn earth_pin(&self) -> Option<ocw_world::manifest::Sha256Hash> {
+        ocw_world::manifest::Hex::<32>::parse(self.earth_root_sha256.as_deref()?).ok()
     }
 
     /// `liechtenstein@10` (or the id alone); a grid world as
@@ -850,6 +907,62 @@ pub fn voice_probe_url(voice: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// Spec 4.7.5 *E4c – built* (W7): a join info naming the earth root's
+    /// version and hash (optional until the server's E4d) rides that
+    /// version's file in `versions/` from the start place; the hash alone
+    /// rides the folder's root, the app finding the version by it; a join
+    /// info without them (today's per-region grid) names no earth.
+    #[test]
+    fn a_join_info_naming_the_earth_root_pins_its_version() {
+        let sha = "ab".repeat(32);
+        let base = r#""join": "ocw://203.0.113.7?cert=ab", "start": {"lat": 47.14, "lon": 9.52, "name": "Vaduz"}"#;
+        let i = JoinInfo::parse(&format!(
+            r#"{{{base}, "earth_version": "2026.12.21.3", "earth_root_sha256": "{sha}"}}"#
+        ))
+        .unwrap();
+        assert_eq!(i.earth_version.as_deref(), Some("2026.12.21.3"));
+        assert_eq!(i.earth_pin().map(|h| h.to_string()), Some(sha.clone()));
+        let url = i
+            .earth_root_url("https://ocw-test.example.org/join.json")
+            .unwrap();
+        assert_eq!(
+            url,
+            "https://ocw-test.example.org/worlds/earth/versions/2026.12.21.3.json#47.140000,9.520000"
+        );
+        let src = ocw_worldstore::stream::grid::source_of(&url).unwrap();
+        assert_eq!(
+            src.kind,
+            ocw_worldstore::stream::grid::IndexKind::EarthVersion
+        );
+        assert_eq!(src.start, Some((47.14, 9.52)));
+        // The hash alone, at the site the server names.
+        let j = JoinInfo::parse(&format!(
+            r#"{{{base}, "earth_root_sha256": "{sha}", "earth_root": "https://files.example.org/e/root.json"}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            j.earth_root_url("https://ocw-test.example.org/join.json")
+                .as_deref(),
+            Some("https://files.example.org/e/root.json#47.140000,9.520000")
+        );
+        // Bad values are not taken; nothing named: no earth.
+        let k = JoinInfo::parse(&format!(
+            r#"{{{base}, "earth_version": "../x", "earth_root_sha256": "xyz", "earth_root": "ftp://x/root.json"}}"#
+        ))
+        .unwrap();
+        assert_eq!(
+            (k.earth_version, k.earth_root_sha256, k.earth_root),
+            (None, None, None)
+        );
+        let l = JoinInfo::parse(&format!(
+            r#"{{{base}, "world": "grid/32n", "world_grid_version": "v1"}}"#
+        ))
+        .unwrap();
+        assert_eq!(l.earth_root_url("https://h.example.org/join.json"), None);
+        assert!(l.grid_root_url("https://h.example.org/join.json").is_some());
+    }
+
     use super::*;
 
     /// Spec 9.2 H1: the voice check probes LiveKit's path, not the home page.

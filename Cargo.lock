@@ -7021,6 +7021,7 @@ dependencies = [
  "ocw-core",
  "ocw-render",
  "ocw-ui",
+ "ocw-winres",
  "serde_json",
  "wasm-bindgen",
  "web-sys",

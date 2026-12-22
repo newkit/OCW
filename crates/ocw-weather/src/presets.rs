@@ -233,6 +233,53 @@ pub fn title(name: &str) -> String {
         .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
 }
 
+/// Each preset's temperature against the place's climatological air
+/// (spec 14 Phase 9, 9K, Q15 (c), decided 2026-12-21): the air of the
+/// place, date, hour and altitude plus this offset (°C), with what falls
+/// holding the air near freezing on top (`session::held_by_precip`).
+/// Washed air after a front and grey or wet days are cooler, thunderstorms
+/// come on warm days, wind mixes the air.
+pub const CLIMATE_OFFSETS_C: [(&str, f32); 18] = [
+    ("clear", 0.0),
+    ("very-clear", -1.0),
+    ("fair", 0.0),
+    ("cloudy", -0.5),
+    ("overcast", -1.0),
+    ("fog", -2.0),
+    ("mist", -1.5),
+    ("drizzle", -1.5),
+    ("light-rain", -2.0),
+    ("rain", -3.0),
+    ("heavy-rain", -4.0),
+    ("thunderstorm", 2.0),
+    ("hail", 0.0),
+    ("snow", -3.0),
+    ("heavy-snow", -4.0),
+    ("sleet", -2.0),
+    ("windy", 1.0),
+    ("storm", -2.0),
+];
+
+/// The offset of preset `name` against the place's air (0 for names
+/// that are not presets).
+pub fn climate_offset_c(name: &str) -> f32 {
+    CLIMATE_OFFSETS_C
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(0.0, |(_, o)| *o)
+}
+
+/// The offset against the place's air for any weather: the preset it is
+/// (its sky, wind and what falls; the temperature does not count), else
+/// the nearest one's.
+pub fn climate_offset_of(w: &WeatherState) -> f32 {
+    let exact = PRESETS
+        .iter()
+        .map(|p| p.0)
+        .find(|n| preset(n).is_some_and(|p| w.with_temperature(p.temperature_c) == p));
+    climate_offset_c(exact.unwrap_or_else(|| nearest(w)))
+}
+
 /// The preset closest to `w` (for the menu's "preset" row; by condition
 /// and intensity).
 pub fn nearest(w: &WeatherState) -> &'static str {
@@ -262,6 +309,19 @@ fn distance(a: &WeatherState, b: &WeatherState) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every preset has its offset against the place's air (Q15 (c)), in
+    /// menu order; a preset at any temperature keeps its offset.
+    #[test]
+    fn every_preset_has_a_climate_offset() {
+        for ((name, _), (o, off)) in PRESETS.iter().zip(CLIMATE_OFFSETS_C) {
+            assert_eq!(name, &o);
+            assert!((-5.0..=3.0).contains(&off), "{name}");
+            let w = preset(name).unwrap().with_temperature(-17.0);
+            assert_eq!(climate_offset_of(&w), off, "{name}");
+        }
+        assert_eq!(climate_offset_c("custom"), 0.0);
+    }
 
     #[test]
     fn every_preset_is_valid_and_named() {
