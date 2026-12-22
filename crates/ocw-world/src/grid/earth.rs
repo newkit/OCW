@@ -58,7 +58,7 @@ use super::root::{
 use super::{GridBlock, GridTile};
 use crate::coverage::{Coverage, CoverageState, RootCoverage};
 use crate::geo::UtmZone;
-use crate::lod::index::LodLicence;
+use crate::lod::index::{LodEntry, LodLicence};
 use crate::manifest::{
     Sha256Hash, SignedDocument, SigningKeyPair, TrustStatus, TrustStore, UnsignedPolicy,
     VerifyError, apply_policy, sha256,
@@ -459,10 +459,14 @@ pub struct EarthPrevious {
 
 /// A region merged into the earth: which of its builds, and its squares.
 /// Unknown fields are ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EarthRegion {
     /// "black-forest-north".
     pub name: String,
+    /// Its name for people ("Black Forest (north, Karlsruhe)"; spec 4.7.5
+    /// *E4e – built*): what a ride there is called.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     /// Its per-region root's version and SHA-256.
     pub version: String,
     pub root_sha256: Sha256Hash,
@@ -470,8 +474,33 @@ pub struct EarthRegion {
     pub source: String,
     /// The squares it wrote ("32N/448/5376/64"), sorted.
     pub squares: Vec<String>,
+    /// Those of its squares that hold its graph blocks or level-0 tiles
+    /// (the others only carry its far view, which reaches hundreds of
+    /// kilometres into other regions), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub built: Vec<String>,
+    /// The routes its graph blocks carry (its per-region root's lists;
+    /// each names the block it starts in, so its zone too).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<super::routes::ZoneRoute>,
     /// The earth version that merged it.
     pub merged_in: String,
+}
+
+impl EarthRegion {
+    /// Whether it built something in the square named `square`.
+    pub fn built_in(&self, square: &str) -> bool {
+        self.built.iter().any(|s| s == square)
+    }
+
+    /// What people call it: its title, else its name.
+    pub fn label(&self) -> &str {
+        if self.title.is_empty() {
+            &self.name
+        } else {
+            &self.title
+        }
+    }
 }
 
 /// The earth root (the signed JSON of `earth/root.json`). Unknown fields
@@ -500,6 +529,60 @@ pub struct EarthRoot {
 }
 
 impl EarthRoot {
+    /// The region that built something in the square named `square` (the
+    /// first by name where two share it).
+    pub fn region_in(&self, square: &str) -> Option<&EarthRegion> {
+        self.regions.iter().find(|r| r.built_in(square))
+    }
+
+    /// The region at latitude / longitude: the one that built something in
+    /// the square there, else the one whose built square is nearest, within
+    /// [`AROUND_REACH_M`] (a start may lie a little off the built land).
+    pub fn region_near(&self, lat: f64, lon: f64) -> Option<&EarthRegion> {
+        let here = squares_around(lat, lon, 1.0);
+        let away = |s: &str| {
+            let q = Square::parse(s)?;
+            Some(if here.contains(&q) {
+                0.0
+            } else {
+                distance_m(square_middle(&q), (lat, lon))
+            })
+        };
+        let side = f64::from(super::root::SQUARE_KM) * 1000.0;
+        self.regions
+            .iter()
+            .filter_map(|r| {
+                let d = r.built.iter().filter_map(|s| away(s));
+                Some((d.min_by(f64::total_cmp)?, r))
+            })
+            .filter(|(d, _)| *d <= AROUND_REACH_M + side * 0.71)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, r)| r)
+    }
+
+    /// The super-squares whose squares may carry far-view tiles within
+    /// `reach_m` of latitude / longitude (spec 4.7.5 *E4e – built*). A
+    /// region's far view stays in its own zone's grid hundreds of
+    /// kilometres past the zone's edges, so a zone counts with
+    /// [`FAR_ZONE_MARGIN_DEG`] on either side.
+    pub fn far_supers(&self, lat: f64, lon: f64, reach_m: f64) -> Vec<&SuperRef> {
+        let dlat = reach_m / 111_000.0;
+        let dlon = dlat / lat.to_radians().cos().abs().max(0.1);
+        self.supers
+            .iter()
+            .filter(|s| {
+                SuperKey::parse(&s.key).is_some_and(|k| {
+                    let south = f64::from(k.band) - 1.0;
+                    let mid = f64::from(k.zone.number) * 6.0 - 183.0;
+                    let off = ((lon - mid + 540.0).rem_euclid(360.0) - 180.0).abs();
+                    lat + dlat >= south
+                        && lat - dlat <= south + f64::from(BAND_DEG) + 2.0
+                        && off <= 3.0 + FAR_ZONE_MARGIN_DEG + dlon
+                })
+            })
+            .collect()
+    }
+
     /// The super-square of `sq`'s reference, if the earth has it.
     pub fn super_of(&self, sq: &Square) -> Option<&SuperRef> {
         let key = SuperKey::of_square(sq).name();
@@ -683,9 +766,69 @@ impl OpenedEarth {
 // --- reading around a ride (E4c) ---------------------------------------------------
 
 /// How far around a ride's start the apps read the earth's square
-/// manifests (spec 4.7.5 *E4c – built*): the squares this reach touches,
-/// across zone seams and band edges.
+/// manifests in any case (spec 4.7.5 *E4c – built*): the squares this
+/// reach touches, across zone seams and band edges.
 pub const AROUND_REACH_M: f64 = 48_000.0;
+/// How far the built land that hangs together with the start's is read
+/// ([`squares_connected`]; spec 4.7.5 *E4e – built*).
+pub const CONNECTED_REACH_M: f64 = 160_000.0;
+
+/// How far past its zone's edges a region's far view may reach in its own
+/// zone's grid (degrees of longitude; 400 km at 55° N).
+pub const FAR_ZONE_MARGIN_DEG: f64 = 6.5;
+
+/// Whether any of `sq` lies within `reach_m` of latitude / longitude
+/// (generous by a few kilometres: the square's middle and its half
+/// diagonal).
+pub fn square_within(sq: &Square, lat: f64, lon: f64, reach_m: f64) -> bool {
+    let side = f64::from(super::root::SQUARE_KM) * 1000.0;
+    distance_m(square_middle(sq), (lat, lon)) <= reach_m + side * 0.75
+}
+
+fn square_middle(s: &Square) -> (f64, f64) {
+    let half = f64::from(super::root::SQUARE_KM) * 500.0;
+    s.zone.inverse(
+        f64::from(s.e_km) * 1000.0 + half,
+        f64::from(s.n_km) * 1000.0 + half,
+    )
+}
+
+/// The distance of two places (degrees) on the sphere (m).
+fn distance_m(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (la, lb) = (a.0.to_radians(), b.0.to_radians());
+    let dlon = (b.1 - a.1).to_radians();
+    let h = ((lb - la) / 2.0).sin().powi(2) + la.cos() * lb.cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * 6_371_000.0 * h.sqrt().min(1.0).asin()
+}
+
+/// The squares a ride from latitude / longitude reads: those within
+/// [`AROUND_REACH_M`], and of `built` (the squares with road blocks within
+/// [`CONNECTED_REACH_M`]) all that hang together with them square by
+/// square – so a ride across a region never reaches the end of what it
+/// read while the region goes on, and a region of its own 100 km away
+/// costs nothing. Across a zone seam squares hang together when their
+/// middles are no further apart than two diagonal neighbours'.
+pub fn squares_connected(lat: f64, lon: f64, built: &BTreeSet<Square>) -> BTreeSet<Square> {
+    let mut out = squares_around(lat, lon, AROUND_REACH_M);
+    let side = f64::from(super::root::SQUARE_KM) * 1000.0;
+    let near = |a, b| distance_m(a, b) < side * 1.45;
+    let mut open: Vec<(f64, f64)> = built.intersection(&out).map(square_middle).collect();
+    let mut left: Vec<(Square, (f64, f64))> = built
+        .difference(&out)
+        .map(|s| (*s, square_middle(s)))
+        .collect();
+    while let Some(at) = open.pop() {
+        left.retain(|(s, m)| {
+            let hit = near(at, *m);
+            if hit {
+                out.insert(*s);
+                open.push(*m);
+            }
+            !hit
+        });
+    }
+    out
+}
 
 /// The 64 km squares within `reach_m` of latitude / longitude: the squares
 /// of the zones that own the points around it and of their neighbours
@@ -870,6 +1013,10 @@ impl Footprint {
 pub struct RegionSquares {
     /// "black-forest-north".
     pub name: String,
+    /// Its name for people, and the routes its blocks carry (from its
+    /// root's zones).
+    pub title: String,
+    pub routes: Vec<super::routes::ZoneRoute>,
     /// Its per-region root's version, SHA-256 and source.
     pub version: String,
     pub root_sha256: Sha256Hash,
@@ -935,9 +1082,25 @@ fn merged_square(
         .retain(|t| !feet.has_tile(&t.name) && !new_tiles.contains(t.name.as_str()));
     m.tiles.extend(new.tiles.iter().cloned());
     m.tiles.sort_by(|a, b| a.name.cmp(&b.name));
-    let new_lod: BTreeSet<&str> = new.lod.iter().map(|l| l.name.as_str()).collect();
-    m.lod.retain(|l| !new_lod.contains(l.name.as_str()));
-    m.lod.extend(new.lod.iter().cloned());
+    // The far view reaches far beyond the region: where the earth has a
+    // far tile drawn from built land (`from` "level0…"), another region's
+    // tile of the same place from the elevation model alone does not
+    // replace it.
+    let of_built = |l: &LodEntry| l.from.starts_with("level0");
+    let old_built: BTreeSet<String> = m
+        .lod
+        .iter()
+        .filter(|l| of_built(l))
+        .map(|l| l.name.clone())
+        .collect();
+    let new_lod: BTreeMap<&str, &LodEntry> = new
+        .lod
+        .iter()
+        .filter(|l| of_built(l) || !old_built.contains(&l.name))
+        .map(|l| (l.name.as_str(), l))
+        .collect();
+    m.lod.retain(|l| !new_lod.contains_key(l.name.as_str()));
+    m.lod.extend(new_lod.into_values().cloned());
     m.lod.sort_by(|a, b| a.name.cmp(&b.name));
     if region.enrich {
         let keys: BTreeSet<&str> = border.iter().map(|v| v.key.as_str()).collect();
@@ -954,7 +1117,12 @@ fn merged_square(
         m.names.retain(|n| !levels.contains(&n.level));
         m.names.extend(names.into_iter().cloned());
         m.names.sort_by_key(|n| n.level);
-        if let Some(b) = &region.built {
+        // The stamp of the region that built land here: a region whose far
+        // view only reaches into the square does not take it over.
+        let builds = !new.blocks.is_empty() || !new.tiles.is_empty();
+        if let Some(b) = &region.built
+            && (builds || m.built.is_none() || (m.blocks.is_empty() && m.tiles.is_empty()))
+        {
             m.built = Some(b.clone());
         }
     }
@@ -1107,11 +1275,25 @@ pub fn merge(
     root.licences.sort_by(|a, b| a.name.cmp(&b.name));
     let mut sq_names: Vec<String> = squares.keys().map(Square::name).collect();
     sq_names.sort();
+    let mut entry = EarthRegion {
+        name: region.name.clone(),
+        title: region.title.clone(),
+        version: region.version.clone(),
+        root_sha256: region.root_sha256,
+        source: region.source.clone(),
+        squares: sq_names,
+        built: squares
+            .iter()
+            .filter(|(_, (m, _))| !m.blocks.is_empty() || !m.tiles.is_empty())
+            .map(|(sq, _)| sq.name())
+            .collect(),
+        routes: region.routes.clone(),
+        merged_in: String::new(),
+    };
+    entry.built.sort();
     let same_region = root.regions.iter().any(|g| {
-        g.name == region.name
-            && g.version == region.version
-            && g.root_sha256 == region.root_sha256
-            && g.squares == sq_names
+        entry.merged_in.clone_from(&g.merged_in);
+        *g == entry
     });
     let changed = !files.is_empty() || !same_region || prev.is_none();
     let version = EarthVersion::next(
@@ -1120,14 +1302,8 @@ pub fn merge(
     );
     if !same_region {
         root.regions.retain(|g| g.name != region.name);
-        root.regions.push(EarthRegion {
-            name: region.name.clone(),
-            version: region.version.clone(),
-            root_sha256: region.root_sha256,
-            source: region.source.clone(),
-            squares: sq_names,
-            merged_in: version.to_string(),
-        });
+        entry.merged_in = version.to_string();
+        root.regions.push(entry);
         root.regions.sort_by(|a, b| a.name.cmp(&b.name));
     }
     root.format = EARTH_FORMAT;

@@ -2173,6 +2173,11 @@ enum EarthCmd {
         /// Check every listed file in objects/ by size and SHA-256.
         #[arg(long)]
         objects: bool,
+        /// Also compare with this region's version folder (repeatable; all
+        /// the earth's regions): every block, tile, name file, route and
+        /// far tile of each is in the earth, once, and nothing else.
+        #[arg(long, value_name = "REGION_DIR")]
+        against: Vec<PathBuf>,
     },
     /// Publish an earth folder (marge's, signed) to a files site's earth
     /// folder (spec 4.7.5 E4d): the versions the site lacks, only files
@@ -7423,13 +7428,19 @@ fn main() {
                     trust_root,
                     allow_unsigned,
                     objects,
+                    against,
                 } => ocw_worldstore::trust::TrustConfig {
                     root_files: trust_root,
                     ..ocw_worldstore::trust::TrustConfig::for_build()
                 }
                 .trust_store()
-                .and_then(|trust| earth_cmd::verify(&dir, &trust, allow_unsigned, objects))
-                .map(|_| ()),
+                .and_then(|trust| {
+                    earth_cmd::verify(&dir, &trust, allow_unsigned, objects)?;
+                    if !against.is_empty() {
+                        earth_cmd::verify_against(&dir, &trust, allow_unsigned, &against)?;
+                    }
+                    Ok(())
+                }),
                 EarthCmd::Publish {
                     earth,
                     to,

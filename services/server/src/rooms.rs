@@ -438,23 +438,28 @@ impl RoomSpec {
             .ok_or("expected ID=WORLD or ID=WORLD#ROUTE")?;
         check_id(id)?;
         // A start on the earth (spec 4.7.5 *E4d – built*): `ID=WORLD#LAT,LON`,
-        // or `ID=#LAT,LON` on the server's own world.
+        // or `ID=#LAT,LON` on the server's own world; the place's name for
+        // people may follow (`ID=#LAT,LON,Bad Herrenalb`, *E4e – built*).
+        let named = |at: &str| {
+            let mut it = at.splitn(3, ',');
+            let at = format!("{},{}", it.next()?, it.next()?);
+            let ll = ocw_worldstore::stream::grid::parse_lat_lon(&at)?;
+            let name = it.next().map(str::trim).filter(|n| !n.is_empty());
+            Some((ll, name.map(str::to_owned)))
+        };
         if let Some((w, at)) = rest.rsplit_once('#')
-            && let Some((lat, lon)) = ocw_worldstore::stream::grid::parse_lat_lon(at)
+            && let Some(((lat, lon), name)) = named(at)
         {
+            let start = RoomStart { lat, lon, name };
             return Ok(Self {
                 id: id.to_owned(),
-                title: id.to_owned(),
+                title: start.name.clone().unwrap_or_else(|| id.to_owned()),
                 world: if w.is_empty() {
                     String::new()
                 } else {
-                    rest.to_owned()
+                    format!("{w}#{lat},{lon}")
                 },
-                start: Some(RoomStart {
-                    lat,
-                    lon,
-                    name: None,
-                }),
+                start: Some(start),
                 ..Default::default()
             });
         }
@@ -684,6 +689,13 @@ mod tests {
         // A start on the earth (spec 4.7.5 *E4d – built*): the spec kept
         // whole, the start the room's; `ID=#LAT,LON` on the server's world.
         let r = RoomSpec::parse_option("vaduz=/srv/earth/latest#47.141,9.521").unwrap();
+        assert_eq!(r.world, "/srv/earth/latest#47.141,9.521");
+        assert_eq!(r.title, "vaduz");
+        // With the place's name (E4e): the room's title, not in the spec.
+        let r = RoomSpec::parse_option("herrenalb=#48.7985,8.436,Bad Herrenalb").unwrap();
+        assert_eq!((r.world.as_str(), r.title.as_str()), ("", "Bad Herrenalb"));
+        assert_eq!(r.start.unwrap().name.as_deref(), Some("Bad Herrenalb"));
+        let r = RoomSpec::parse_option("v=/srv/earth/latest#47.141,9.521,Vaduz").unwrap();
         assert_eq!(r.world, "/srv/earth/latest#47.141,9.521");
         assert_eq!(r.route, None);
         let at = r.start.unwrap();
