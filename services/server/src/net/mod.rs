@@ -34,6 +34,7 @@
 pub mod client;
 pub mod framing;
 pub mod join_http;
+pub mod probe;
 pub mod server;
 pub mod tls;
 pub mod webtransport;

@@ -721,6 +721,9 @@ impl NetServer {
                             peer.conn.quic().local_ip(),
                             peer.conn.remote_address(),
                         );
+                        if crate::wire::hello_probes(&bytes) {
+                            super::probe::peer_probes(peer.conn.quic());
+                        }
                         tracing::info!(remote = %peer.conn.remote_address(), ?id, %room, "client bound to its room");
                         peer.bound = Some((room, id));
                     }

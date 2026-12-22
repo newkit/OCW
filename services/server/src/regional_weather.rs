@@ -849,6 +849,7 @@ mod tests {
                 protocol_version: PROTOCOL_VERSION,
                 display_name: name.into(),
                 weather_cells: cells,
+                probes_silent_path: false,
                 compact_snapshots: compact,
                 route_tracks: true,
                 takes_route_edges: true,

@@ -712,6 +712,12 @@ message Hello {
   // client, whose snapshots carry its own rider's weather in
   // Snapshot.weather while the weather differs by region.
   bool weather_cells = 18;
+  // The client's side of the connection asks a silent path at a steady
+  // pace whether it is back (spec 6.2 *After a drop*), so the server may
+  // do so however long the drop lasts. Set by the desktop's and the bots'
+  // transport. Absent: an app up to 0.2.16 or a browser, whose own
+  // transport must be heard first after a long drop.
+  bool probes_silent_path = 19;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1712,6 +1718,9 @@ message Welcome {
   // library route, spec 2.7 Q2 (a)); graph_route is its name. Only sent
   // to clients that said Hello.takes_route_edges (others are refused).
   RouteEdges route_edges = 35;
+  // The server's side of the connection asks a silent path at a steady
+  // pace (as Hello.probes_silent_path). False from older servers.
+  bool probes_silent_path = 37;
 }
 
 enum ClockMode {

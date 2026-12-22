@@ -6808,6 +6808,7 @@ dependencies = [
  "prost",
  "quick-xml",
  "quinn",
+ "quinn-proto",
  "rcgen",
  "rustls",
  "serde",
