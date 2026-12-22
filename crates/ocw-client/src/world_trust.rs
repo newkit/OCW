@@ -69,6 +69,7 @@ pub fn grid_id(g: &ocw_worldstore::stream::grid::GridWorldId) -> v1::WorldGridId
                 sha256: sha.0.to_vec(),
             })
             .collect(),
+        earth: g.earth,
     }
 }
 
@@ -151,7 +152,7 @@ mod tests {
         let (conns, bytes) = server.switch_world(Route::test_loop(), change);
         assert_eq!(conns.len(), 2);
         let notice = |c: &mut ClientCore| match c.on_server_message(&bytes, 0.2) {
-            Some(Notice::WorldChange(w)) => w,
+            Some(Notice::WorldChange(w)) => *w,
             n => panic!("{n:?}"),
         };
         let (hw, gw) = (notice(&mut host), notice(&mut guest));

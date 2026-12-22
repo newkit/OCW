@@ -142,6 +142,7 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<crate::hud::HudDetails>()
             .init_resource::<crate::navi_map::ShowMap>()
             .init_resource::<crate::navi_map::MapZoom>()
+            .init_resource::<crate::navi_screens::NaviScreens>()
             .init_resource::<crate::navi_map::NaviMapInfo>()
             .init_resource::<crate::photo_preview::PhotoPreview>()
             .init_resource::<crate::voice_panel::VoicePanelMode>()
@@ -878,6 +879,53 @@ fn register_builtin_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         User,
+        Command::new("hud.navi")
+            .about("The navi's screens: next (as N: after the last the navi hides), map, ride, climb, totals, status or 1 - 5; without a word the one shown")
+            .arg(Arg::new("screen")),
+        |world, m| {
+            use crate::navi_map::ShowMap;
+            use crate::navi_screens::{NaviScreen, NaviScreens};
+            let visible = world.resource::<ShowMap>().0;
+            let visible = match m.get_one::<String>("screen").map(String::as_str) {
+                None => visible,
+                Some("next") => world.resource_mut::<NaviScreens>().press(visible),
+                Some(s) => {
+                    let s = NaviScreen::parse(s).ok_or_else(|| {
+                        format!("hud.navi: next, map, ride, climb, totals, status or 1-5, not {s}")
+                    })?;
+                    world.resource_mut::<NaviScreens>().choose(s);
+                    true
+                }
+            };
+            world.resource_mut::<ShowMap>().0 = visible;
+            Ok(format!(
+                "navi {}",
+                world
+                    .resource::<NaviScreens>()
+                    .shown(visible)
+                    .map_or("hidden", NaviScreen::word)
+            ))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
+        Command::new("hud.navi.auto")
+            .about("When the navi switches by itself: off, crashes (Status for 5 s), climbs (Climb until the top) or both (setting display.navi_auto)")
+            .arg(Arg::new("when").value_parser(["off", "crashes", "climbs", "both"])),
+        |world, m| {
+            use crate::navi_screens::{AutoSwitch, NaviScreens};
+            let mut s = world.resource_mut::<NaviScreens>();
+            if let Some(a) = m
+                .get_one::<String>("when")
+                .and_then(|w| AutoSwitch::parse(w))
+            {
+                s.auto = a;
+            }
+            Ok(format!("navi switches automatically: {}", s.auto.word()))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
         Command::new("hud.map.zoom")
             .about("The navigation map's zoom: auto, 1 (closest) - 7, in, out or next (the zoom key; setting display.map_zoom)")
             .arg(Arg::new("zoom")),
@@ -1519,6 +1567,18 @@ mod tests {
         assert_eq!(run(&mut app, "hud.map.zoom next")[1], "map zoom 3");
         assert_eq!(run(&mut app, "hud.map.zoom auto")[1], "map zoom auto");
         assert!(run(&mut app, "hud.map.zoom 9")[1].starts_with("error:"));
+        // hud.navi: the navi's screens; hud.navi.auto the switching.
+        assert_eq!(run(&mut app, "hud.navi")[1], "navi map");
+        assert_eq!(run(&mut app, "hud.navi next")[1], "navi ride");
+        assert_eq!(run(&mut app, "hud.navi 5")[1], "navi status");
+        assert_eq!(run(&mut app, "hud.navi next")[1], "navi hidden");
+        assert!(!app.world().resource::<ShowMap>().0);
+        assert_eq!(run(&mut app, "hud.navi totals")[1], "navi totals");
+        assert!(app.world().resource::<ShowMap>().0);
+        assert!(run(&mut app, "hud.navi 6")[1].starts_with("error:"));
+        assert!(run(&mut app, "hud.navi.auto")[1].ends_with("both"));
+        assert!(run(&mut app, "hud.navi.auto climbs")[1].ends_with("climbs"));
+        assert!(run(&mut app, "hud.navi.auto often")[1].starts_with("error:"));
         // camera.tilt: on/off, or the fraction of the slope angle.
         assert!(app.world().resource::<CameraTilt>().enabled);
         assert_eq!(run(&mut app, "camera.tilt off")[1], "camera tilt off");
@@ -1615,6 +1675,8 @@ mod tests {
                 "hud.gps",
                 "hud.map",
                 "hud.map.zoom",
+                "hud.navi",
+                "hud.navi.auto",
                 "hud.photo_preview",
                 "hud.profile",
                 "hud.units",

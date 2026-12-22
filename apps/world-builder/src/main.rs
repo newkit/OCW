@@ -10,6 +10,8 @@
 //! world-builder grid-routes DIR --key KEY [--out FILE]   # add the route list to a version's signed root and sign it again (spec 4.7.4)
 //! world-builder earth merge --earth DIR --region VERSION_DIR --name NAME --key KEY [--contracts DIR]   # a region into the signed earth root, on marge (spec 4.7.5 E4b)
 //! world-builder earth verify DIR [--objects]   # the earth root's signature, super-squares and square manifests
+//! world-builder earth publish EARTH --to SITE_DIR | --plan FILE [--dry-run]   # the earth folder to a files site, incrementally, root last (spec 4.7.5 E4d)
+//! world-builder earth gc DIR [--keep V]… [--delete]   # the site's files no kept earth version names
 //! world-builder route --world PKG --from LAT,LON --to LAT,LON --name NAME
 //! world-builder route [--pbf ... --poly ... --bbox S,W,N,E --origin LAT,LON] --from ... --to ... --out FILE.route
 //! world-builder areas --pbf FILE --at LAT,LON        # land-use diagnostics
@@ -36,6 +38,7 @@ mod buildings_cmd;
 mod catalogue_cmd;
 mod dist;
 mod earth_cmd;
+mod earth_publish;
 mod grid_cmd;
 mod holes_cmd;
 mod incremental_cmd;
@@ -2171,6 +2174,133 @@ enum EarthCmd {
         #[arg(long)]
         objects: bool,
     },
+    /// Publish an earth folder (marge's, signed) to a files site's earth
+    /// folder (spec 4.7.5 E4d): the versions the site lacks, only files
+    /// not there yet, in the order objects, manifests, super-squares,
+    /// versions/, then root.json and latest – a reader never sees a root
+    /// whose files are missing. Never signs, never deletes. With --plan
+    /// FILE (instead of --to) it writes that order as path lists (JSON)
+    /// for a copy to another machine.
+    Publish {
+        /// The source earth folder.
+        earth: PathBuf,
+        /// The site's earth folder (e.g. …/www/files/worlds/earth).
+        #[arg(long, value_name = "DIR", required_unless_present = "plan")]
+        to: Option<PathBuf>,
+        /// Write the plan (JSON) here instead of copying.
+        #[arg(long, value_name = "FILE", conflicts_with = "dry_run")]
+        plan: Option<PathBuf>,
+        /// With --plan and no --to: only the versions after this one (the
+        /// site's `latest`).
+        #[arg(long, value_name = "VERSION")]
+        after: Option<String>,
+        /// Count what would be sent; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Also trust this root public key file (repeatable).
+        #[arg(long, value_name = "FILE")]
+        trust_root: Vec<PathBuf>,
+        /// Accept intact but unsigned / untrusted roots (trial folders).
+        #[arg(long)]
+        allow_unsigned: bool,
+    },
+    /// Remove the files of an earth folder that no kept version names
+    /// (spec 4.7.5 E4d). Kept: every versions/ file, and the files of the
+    /// newest --keep-newest versions, those signed within --keep-days, the
+    /// one latest and root.json name and each --keep VERSION. Files
+    /// younger than --min-age-h are never removed. Lists only, unless
+    /// --delete.
+    Gc {
+        dir: PathBuf,
+        #[arg(long, default_value_t = 3)]
+        keep_newest: usize,
+        #[arg(long, default_value_t = 14)]
+        keep_days: u64,
+        /// A version rides or scheduled events pin (repeatable).
+        #[arg(long, value_name = "VERSION")]
+        keep: Vec<String>,
+        #[arg(long, default_value_t = 24)]
+        min_age_h: u64,
+        /// Delete (default: list what would go).
+        #[arg(long)]
+        delete: bool,
+        #[arg(long, value_name = "FILE")]
+        trust_root: Vec<PathBuf>,
+        #[arg(long)]
+        allow_unsigned: bool,
+    },
+}
+
+/// The check of `earth publish | gc`: the build's trust store and the
+/// given root keys.
+fn earth_check(
+    trust_root: Vec<PathBuf>,
+    allow_unsigned: bool,
+) -> Result<earth_publish::Check, String> {
+    ocw_worldstore::trust::TrustConfig {
+        root_files: trust_root,
+        ..ocw_worldstore::trust::TrustConfig::for_build()
+    }
+    .trust_store()
+    .map(|trust| earth_publish::Check {
+        trust,
+        allow_unsigned,
+    })
+}
+
+/// `world-builder earth publish`.
+fn earth_publish_cmd(
+    earth: &std::path::Path,
+    to: Option<&std::path::Path>,
+    plan: Option<&std::path::Path>,
+    after: Option<&str>,
+    dry_run: bool,
+    check: &earth_publish::Check,
+) -> Result<(), String> {
+    if let Some(out) = plan {
+        let after = after
+            .map(|a| {
+                ocw_world::grid::earth::EarthVersion::parse(a)
+                    .ok_or_else(|| format!("--after {a}: not an earth version"))
+            })
+            .transpose()?;
+        let p = earth_publish::plan(earth, to, after.as_ref(), check)?;
+        std::fs::write(out, p.to_json()).map_err(|e| format!("{}: {e}", out.display()))?;
+        println!(
+            "earth publish plan: versions {} → {} ({} files)",
+            if p.versions.is_empty() {
+                "none".to_string()
+            } else {
+                p.versions.join(", ")
+            },
+            out.display(),
+            p.phases.values().map(Vec::len).sum::<usize>()
+        );
+        return Ok(());
+    }
+    let to = to.ok_or("--to DIR or --plan FILE")?;
+    let t0 = std::time::Instant::now();
+    let r = earth_publish::publish(earth, to, check, dry_run, &mut |_| {})?;
+    println!(
+        "earth publish{} {} → {}: versions {}; written {:?} ({:.1} MB), {} already there by name; root.json and latest {}; {:.1} s",
+        if dry_run { " (dry run)" } else { "" },
+        earth.display(),
+        to.display(),
+        if r.versions.is_empty() {
+            "none new".to_string()
+        } else {
+            r.versions.join(", ")
+        },
+        r.written,
+        r.bytes_written as f64 / 1e6,
+        r.had,
+        match &r.root_moved_to {
+            Some(v) => format!("moved to {v}"),
+            None => "unchanged".to_string(),
+        },
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 #[derive(Subcommand)]
@@ -7329,6 +7459,49 @@ fn main() {
                 .trust_store()
                 .and_then(|trust| earth_cmd::verify(&dir, &trust, allow_unsigned, objects))
                 .map(|_| ()),
+                EarthCmd::Publish {
+                    earth,
+                    to,
+                    plan,
+                    after,
+                    dry_run,
+                    trust_root,
+                    allow_unsigned,
+                } => earth_check(trust_root, allow_unsigned)
+                    .and_then(|check| earth_publish_cmd(&earth, to.as_deref(), plan.as_deref(), after.as_deref(), dry_run, &check)),
+                EarthCmd::Gc {
+                    dir,
+                    keep_newest,
+                    keep_days,
+                    keep,
+                    min_age_h,
+                    delete,
+                    trust_root,
+                    allow_unsigned,
+                } => earth_check(trust_root, allow_unsigned).and_then(|check| {
+                    let rule = earth_publish::GcRule {
+                        keep_newest,
+                        keep_days,
+                        keep,
+                        min_age: std::time::Duration::from_secs(min_age_h * 3600),
+                    };
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    let r = earth_publish::gc(&dir, &rule, &check, delete, now)?;
+                    let bytes: u64 = r.removable.iter().map(|(_, b)| b).sum();
+                    println!(
+                        "earth gc {}: kept versions {} (their files stay); not kept {}; {} file(s), {:.1} MB no kept version names{}; {} younger than {min_age_h} h left; every versions/ file stays",
+                        dir.display(),
+                        r.kept.join(", "),
+                        if r.not_kept.is_empty() { "none".to_string() } else { r.not_kept.join(", ") },
+                        r.removable.len(),
+                        bytes as f64 / 1e6,
+                        if delete { format!(": {} deleted", r.removed) } else { " (dry run: --delete removes them)".to_string() },
+                        r.too_young
+                    );
+                    Ok(())
+                }),
             };
             if let Err(e) = r {
                 eprintln!("error: {e}");

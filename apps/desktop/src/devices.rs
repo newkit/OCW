@@ -1684,11 +1684,8 @@ fn publish_status(
         client.0.power_status(false)
     );
     // A lean grid ride's resident road blocks (spec 4.7.5 E2: the
-    // browser's line).
-    if let Some(line) = stream.as_ref().and_then(|s| s.blocks_line()) {
-        view.status.push_str(" | ");
-        view.status.push_str(&line);
-    }
+    // browser's line): a debug line with the HUD details (3.2 H2).
+    view.road_blocks = stream.as_ref().and_then(|s| s.blocks_line());
 }
 
 /// Settings → Devices (the shared menu's model).

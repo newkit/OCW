@@ -209,6 +209,7 @@ mod tests {
             Photographer,
             Performance,
             Vr,
+            NaviScreens,
             RiderList,
             Account,
             UnicornControls,
@@ -294,8 +295,8 @@ mod tests {
                 | EchoTest | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir
                 | WeatherReal | RidingAids | Bots | Folders | FilesMove | FilesMigrate
                 | Graphics | ViewDistance | WorldDetail | Photographer | Performance | Vr
-                | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
-                | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
+                | NaviScreens | RiderList | UnicornControls | UnicornFlight | TouchHand
+                | Bindings | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
                 | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
                 | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
                 | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
@@ -1209,7 +1210,11 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         frames(&mut app, 10);
         let v = view(&app);
-        assert_eq!(v.items[0], "Real weather:  < on >", "{:?}", v.items);
+        assert_eq!(
+            v.items[0], "Real weather:  < at your place >",
+            "{:?}",
+            v.items
+        );
         assert!(
             v.status.starts_with("Weather: Open-Meteo, CC BY 4.0"),
             "{}",

@@ -859,9 +859,11 @@ pub fn map_json() -> String {
 /// the banner, the zoom, day or night, the tiles drawn so far, Unicorn
 /// flight (north-up round the unicorn, spec 3.2 Q7) and the point it is
 /// centred on; the workout panel's box beside it (CSS px, spec 3.2 Q1;
-/// `null` without a workout).
+/// `null` without a workout); the navi's screen (`null` hidden), whether
+/// it switched to it by itself, and a field screen's text (3.2 H2).
 pub fn map_view_json(
     info: &ocw_render::navi_map::NaviMapInfo,
+    navi: Option<&ocw_render::navi_screens::NaviShown>,
     workout: Option<&ocw_render::workout::WorkoutPanelInfo>,
 ) -> String {
     serde_json::json!({
@@ -876,18 +878,25 @@ pub fn map_view_json(
         "centre": info.centre,
         "workout": workout.and_then(|w| w.screen),
         "workout_compact": workout.is_some_and(|w| w.compact),
+        "screen": navi.and_then(|n| n.screen).map(|s| s.word()),
+        "screen_auto": navi.is_some_and(|n| n.automatic),
+        "screen_text": navi.map_or("", |n| n.text.as_str()),
     })
     .to_string()
 }
 
 fn publish_map(
     info: Option<Res<ocw_render::navi_map::NaviMapInfo>>,
+    navi: Option<Res<ocw_render::navi_screens::NaviShown>>,
     workout: Option<Res<ocw_render::workout::WorkoutPanelInfo>>,
 ) {
     let Some(info) = info else { return };
-    let changed = info.is_changed() || workout.as_ref().is_some_and(|w| w.is_changed());
+    let changed = info.is_changed()
+        || navi.as_ref().is_some_and(|n| n.is_changed())
+        || workout.as_ref().is_some_and(|w| w.is_changed());
     if changed || MAP_JSON.lock().expect("not poisoned").is_empty() {
-        *MAP_JSON.lock().expect("not poisoned") = map_view_json(&info, workout.as_deref());
+        *MAP_JSON.lock().expect("not poisoned") =
+            map_view_json(&info, navi.as_deref(), workout.as_deref());
     }
 }
 
@@ -1678,7 +1687,8 @@ mod tests {
             centre: [12.5, -40.0],
             ..Default::default()
         };
-        let none: serde_json::Value = serde_json::from_str(&map_view_json(&info, None)).unwrap();
+        let none: serde_json::Value =
+            serde_json::from_str(&map_view_json(&info, None, None)).unwrap();
         assert_eq!(none["shown"], true);
         assert_eq!(none["flight"], true);
         assert_eq!(none["centre"], serde_json::json!([12.5, -40.0]));
@@ -1687,7 +1697,8 @@ mod tests {
             screen: Some([12.0, 200.0, 320.0, 190.0]),
             ..Default::default()
         };
-        let v: serde_json::Value = serde_json::from_str(&map_view_json(&info, Some(&w))).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&map_view_json(&info, None, Some(&w))).unwrap();
         assert_eq!(v["workout"], serde_json::json!([12.0, 200.0, 320.0, 190.0]));
         assert_eq!(v["workout_compact"], false);
     }

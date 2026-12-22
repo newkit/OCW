@@ -286,6 +286,40 @@ pub struct RidePath {
     route: Route,
 }
 
+/// How far a rounded corner's line may cut across the inside of the
+/// junction's paved surface (m).
+const RIM_REACH_M: f64 = 4.0;
+
+/// The height for a point `p` beside a junction's paved surface, where a
+/// rounded corner cuts across the inside of a sharp turn: the surface's at
+/// its rim towards the junction's vertex `c` (`paved` gives the drawn
+/// height, `None` off the surface), so that the ride has no step there.
+fn rim_height(paved: impl Fn([f64; 2]) -> Option<f64>, p: [f64; 2], c: [f64; 2]) -> Option<f64> {
+    const STEP_M: f64 = 0.25;
+    let l = (c[0] - p[0]).hypot(c[1] - p[1]);
+    let at = |m: f64| {
+        let t = m / l;
+        paved([p[0] + (c[0] - p[0]) * t, p[1] + (c[1] - p[1]) * t])
+    };
+    let mut off = 0.0;
+    while off < l.min(RIM_REACH_M) {
+        let on = (off + STEP_M).min(l);
+        if let Some(mut h) = at(on) {
+            let (mut a, mut b) = (off, on);
+            for _ in 0..6 {
+                let m = 0.5 * (a + b);
+                match at(m) {
+                    Some(v) => (h, b) = (v, m),
+                    None => a = m,
+                }
+            }
+            return Some(h);
+        }
+        off = on;
+    }
+    None
+}
+
 impl RidePath {
     /// A path starting `offset_m` along `edge` (from its `from` vertex),
     /// riding it forwards or backwards; the rider's distance there is
@@ -981,35 +1015,139 @@ impl RidePath {
         }
     }
 
+    /// The road a path distance `d` is on: the edge and the metres from its
+    /// `from` vertex; with the vertex while `d` is in a rounded corner.
+    /// The corner replaces `t` metres of the road before the vertex and `t`
+    /// metres of the road after it: its first half is on the one, its
+    /// second half on the other. (Until 2026-12-21 the whole corner was
+    /// taken for the point `t` metres along the road after it: on the way
+    /// into a road that climbs away from the junction the rider was lifted
+    /// to that point's height, metres above the drawn road.)
+    fn road_at(&self, d: f64) -> Option<(usize, f64, Option<usize>)> {
+        let k = self.step_index_at(d);
+        let st = &self.steps[k];
+        let on = |st: &Step, along: f64| match st.seg {
+            Segment::Edge { edge, from_m, .. } => Some((
+                edge,
+                if st.forward() {
+                    from_m + along
+                } else {
+                    from_m - along
+                },
+            )),
+            _ => None,
+        };
+        let into = d - st.start_m;
+        if into >= st.fillet_len {
+            let (e, s) = on(st, into - st.fillet_len + st.trim_start)?;
+            return Some((e, s, None));
+        }
+        let v = self.start_vertex(st);
+        let t = st.trim_start * (2.0 * into.max(0.0) / st.fillet_len - 1.0);
+        let prev = k.checked_sub(1).map(|k| &self.steps[k]);
+        let (e, s) = match prev {
+            Some(p) if t < 0.0 => on(p, p.raw_len() + t)?,
+            _ => on(st, t.max(0.0))?,
+        };
+        Some((e, s, v))
+    }
+
     /// The drawn junction surface at `p` (x, z) for path distance `d`
     /// (spec §4.8.8): a stored place's surface (4.8.10 W2c (2b-3)), in a
     /// rounded corner the patch of its vertex, on an
     /// edge the patch or a side road's blend; `None` where the road's own
     /// profile applies.
     fn junction_height_at(&self, d: f64, p: [f64; 2]) -> Option<f64> {
-        let st = self.step_at(d);
-        let Segment::Edge { edge, from_m, .. } = st.seg else {
-            return None;
-        };
-        let (g, js) = (self.net.graph(), self.net.junctions());
-        let along = (d - st.start_m - st.fillet_len).max(0.0) + st.trim_start;
-        let s = if st.forward() {
-            from_m + along
-        } else {
-            from_m - along
-        };
+        let (edge, s, corner) = self.road_at(d)?;
         // A stored place's surface first (spec 4.8.10 W2c (2b-3)): the
         // one field the place is drawn with.
-        if let Some(h) = js.place_height(g, edge, s, p) {
-            return Some(h);
+        corner
+            .and_then(|v| self.paved_height(edge, s, v, p))
+            .or_else(|| self.net.drawn_height(edge, s, p))
+    }
+
+    /// The paved surface of the junction at vertex `v` at `p`: a stored
+    /// place's or the patch's.
+    fn paved_height(&self, edge: usize, s: f64, v: usize, p: [f64; 2]) -> Option<f64> {
+        let (g, js) = (self.net.graph(), self.net.junctions());
+        js.place_height(g, edge, s, p)
+            .or_else(|| js.patch_height(g, v, p))
+    }
+
+    /// The height drawn at `p` in the rounded corner at path distance `d`
+    /// (`None` outside corners): the junction's paved surface, the strips
+    /// of its two roads, or beside them the rim of the paved surface. For
+    /// what stands there only – the ridden profile keeps its even gradient
+    /// through the corner ([`Self::junction_height_at`]).
+    fn corner_height_at(&self, d: f64, p: [f64; 2]) -> Option<f64> {
+        let (edge, s, corner) = self.road_at(d)?;
+        let v = corner?;
+        let paved = |p| self.paved_height(edge, s, v, p);
+        paved(p)
+            .or_else(|| self.corner_strip_height(d, p))
+            .or_else(|| rim_height(paved, p, self.net.graph().vertices[v]))
+    }
+
+    /// In a rounded corner: the drawn road at `p` where `p` is on one of
+    /// the two roads outside the junctions' patches and the stored places'
+    /// runs (there an edge has no strip of its own); the higher one where
+    /// both are.
+    fn corner_strip_height(&self, d: f64, p: [f64; 2]) -> Option<f64> {
+        let (g, js) = (self.net.graph(), self.net.junctions());
+        self.corner_edges(d)
+            .filter_map(|edge| {
+                let geo = self.net.geometry(edge);
+                let half = 0.5 * self.net.edge(edge).width_m;
+                let (s, off) = geo.nearest_s(p);
+                let [m0, m1] = js.mouths(g, edge);
+                let own_strip = off <= half + 0.02
+                    && s >= m0
+                    && s <= geo.length() - m1
+                    && !js
+                        .place_runs(g, edge)
+                        .iter()
+                        .any(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6);
+                own_strip
+                    .then(|| {
+                        js.drawn_height(g, edge, s, p)
+                            .or_else(|| geo.strip_at(half, s, p))
+                    })
+                    .flatten()
+            })
+            .max_by(f64::total_cmp)
+    }
+
+    /// The edges on both sides of the rounded corner at path distance `d`.
+    fn corner_edges(&self, d: f64) -> impl Iterator<Item = usize> + '_ {
+        let k = self.step_index_at(d);
+        [k.checked_sub(1), Some(k)]
+            .into_iter()
+            .flatten()
+            .filter_map(|k| match self.steps[k].seg {
+                Segment::Edge { edge, .. } => Some(edge),
+                _ => None,
+            })
+    }
+
+    /// The height of the strips drawn at `p` (x, z) for path distance `d`,
+    /// where no junction surface is: the edge's; in a rounded corner the
+    /// higher one of the two roads' whose strips meet there.
+    fn strips_height_at(&self, d: f64, p: [f64; 2]) -> Option<f64> {
+        let (edge, s, corner) = self.road_at(d)?;
+        if corner.is_none() {
+            let half = 0.5 * self.net.edge(edge).width_m;
+            return Some(self.net.geometry(edge).strip_height(half, s, p));
         }
-        if d - st.start_m < st.fillet_len
-            && let Some(v) = self.start_vertex(st)
-            && let Some(h) = js.patch_height(g, v, p)
-        {
-            return Some(h);
-        }
-        js.drawn_height(g, edge, s, p)
+        self.corner_edges(d)
+            .filter_map(|edge| {
+                let g = self.net.geometry(edge);
+                let (s, off) = g.nearest_s(p);
+                let half = 0.5 * self.net.edge(edge).width_m;
+                (off <= half + 0.5)
+                    .then(|| g.strip_at(half, s, p))
+                    .flatten()
+            })
+            .max_by(f64::total_cmp)
     }
 
     /// The path's points with the heights of the junction surfaces, ~1 m
@@ -1872,7 +2010,10 @@ impl Track for RidePath {
         {
             return h;
         }
-        self.junction_height_at(distance, [q[0], q[2]])
+        let p = [q[0], q[2]];
+        self.corner_height_at(distance, p)
+            .or_else(|| self.junction_height_at(distance, p))
+            .or_else(|| self.strips_height_at(distance, p))
             .unwrap_or(q[1])
     }
 
@@ -2362,6 +2503,21 @@ mod tests {
         assert!(worst > 0.1 && worst < 0.13, "{worst}");
         assert!((p.sample(corner - 25.0).grade - 0.1).abs() < 1e-6);
         assert!((p.sample(corner + 40.0).grade - 0.1).abs() < 1e-6);
+    }
+
+    /// A corner's line across the inside of a sharp turn, off the paved
+    /// surface, has the height of the surface's rim: no step where it
+    /// leaves the surface (user, 2026-12-21).
+    #[test]
+    fn beside_the_junction_the_ride_has_the_rims_height() {
+        let paved = |p: [f64; 2]| (p[0] >= 1.0).then(|| 100.0 + 0.1 * p[0]);
+        let c = [6.0, 0.0];
+        let near = rim_height(paved, [0.99, 0.0], c).unwrap();
+        assert!((near - 100.1).abs() < 1e-3, "{near}");
+        let off = rim_height(paved, [-1.0, 0.0], c).unwrap();
+        assert!((off - 100.1).abs() < 1e-3, "{off}");
+        assert_eq!(rim_height(paved, [-9.0, 0.0], c), None);
+        assert_eq!(rim_height(paved, c, c), None);
     }
 
     #[test]

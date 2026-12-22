@@ -193,8 +193,6 @@ struct Shown {
     trail: Vec<[f32; 2]>,
     shadows: bool,
     tag: u32,
-    /// The smoothed pitch and roll of the body (rad).
-    tilt: Option<(f32, f32)>,
 }
 
 #[derive(Resource, Default)]
@@ -957,7 +955,6 @@ fn spawn_vehicle(
         trail: Vec::new(),
         shadows: false,
         tag: paint,
-        tilt: None,
     }
 }
 
@@ -967,38 +964,20 @@ fn root_transform(
     v: &VehicleView,
     parts: &ModelParts,
     ground: Option<&crate::Ground>,
-    smooth: &mut Option<(f32, f32)>,
-    dt: f32,
 ) -> Transform {
     let mid_z = 0.5 * (parts.axle_front_z + parts.axle_rear_z);
-    let mut tilt = ground.map_or(super::BodyTilt::LEVEL, |g| {
-        super::body_tilt(
-            v.pos,
-            v.heading,
-            parts.centre_z - parts.axle_front_z,
-            parts.centre_z - parts.axle_rear_z,
-            parts.half_track,
-            &*g.0,
-        )
-    });
-    if !tilt.mid_y.is_nan() && !v.parked {
-        // A little smoothing, so a seam in the surface does not jitter.
-        let (pitch, roll) = match *smooth {
-            Some((p, r)) => {
-                let k = 1.0 - (-dt / TILT_TAU_S).exp();
-                (p + (tilt.pitch - p) * k, r + (tilt.roll - r) * k)
-            }
-            None => (tilt.pitch, tilt.roll),
-        };
-        *smooth = Some((pitch, roll));
-        tilt.pitch = pitch;
-        tilt.roll = roll;
-    }
+    let (df, dr) = (
+        parts.centre_z - parts.axle_front_z,
+        parts.centre_z - parts.axle_rear_z,
+    );
+    let tilt = match (v.road, ground) {
+        // A driving vehicle stands on the drawn road.
+        (Some(r), _) => r.tilt(v.pos[1], df, dr),
+        (None, Some(g)) => super::body_tilt(v.pos, v.heading, df, dr, parts.half_track, &*g.0),
+        (None, None) => super::BodyTilt::LEVEL,
+    };
     super::tilted_root(v.pos, v.yaw(), parts.centre_z, mid_z, parts.ground_y, tilt)
 }
-
-/// The time constant of the body's tilt smoothing (s).
-const TILT_TAU_S: f32 = 0.05;
 
 /// What the vehicles' system reads of the scene.
 #[derive(SystemParam)]
@@ -1187,8 +1166,7 @@ fn sync_vehicles(
         }
         let dist = input[i].1;
         let parts = &assets.models[&model];
-        let mut smooth = drawn.shown.get(&v.id).and_then(|s| s.tilt);
-        let tf = root_transform(v, parts, ground.as_deref(), &mut smooth, dt);
+        let tf = root_transform(v, parts, ground.as_deref());
         let colour = paint(model, v.look, region);
         // A new vehicle (or an id that came back as another model).
         if drawn.shown.get(&v.id).is_some_and(|s| s.model != model)
@@ -1201,7 +1179,6 @@ fn sync_vehicles(
             .shown
             .entry(v.id)
             .or_insert_with(|| spawn_vehicle(&mut commands, assets, v, model, lod, colour, tf));
-        s.tilt = smooth;
         if let Ok(mut root) = tfs.get_mut(s.root) {
             *root = tf;
         }
@@ -1435,6 +1412,52 @@ mod tests {
             line: 0,
             doors: false,
             parked: false,
+            road: None,
+        }
+    }
+
+    /// Regression (user, 2026-12-21: cars bump up and down on a road that
+    /// looks flat): a driving car stands on the road drawn under it, not on
+    /// the terrain mesh, whose facets lie anywhere below the road.
+    #[test]
+    fn a_driving_car_stands_on_the_road_not_on_the_terrain() {
+        let mut app = app();
+        app.insert_resource(crate::Ground(std::sync::Arc::new(|_, z: f64| {
+            Some(-0.05 - 0.6 * (z / 5.0).floor().rem_euclid(2.0))
+        })));
+        let half = 1.0f32;
+        let road = |slope: f32| super::super::RoadUnder {
+            reach_m: 1.3,
+            ahead: 1.3 * slope,
+            behind: -1.3 * slope,
+            half_m: half,
+            right: 0.0,
+            left: 0.0,
+        };
+        for slope in [0.0f32, 0.08] {
+            let mut ys = Vec::new();
+            for k in 0..40 {
+                let z = -10.0 - f64::from(k) * 0.5;
+                let mut v = vehicle(1, VehicleClass::Car, 0, z);
+                // Driving towards -z, up the slope.
+                v.pos[1] = f64::from(slope) * -z;
+                v.road = Some(road(slope));
+                app.world_mut().resource_mut::<RideView>().vehicles = vec![v];
+                app.update();
+                let root = app.world().resource::<Drawn>().shown[&1].root;
+                let t = *app.world().get::<Transform>(root).expect("drawn");
+                let up = t.rotation * Vec3::Z;
+                assert!((up.y.abs() / up.z.abs() - slope).abs() < 2e-3, "{up:?}");
+                ys.push(t.translation.y - v.pos[1] as f32);
+            }
+            let (lo, hi) = ys
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(*y), h.max(*y)));
+            assert!(
+                hi - lo < 1e-3,
+                "the car bumps {} m on a slope of {slope}",
+                hi - lo
+            );
         }
     }
 

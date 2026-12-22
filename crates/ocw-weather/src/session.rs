@@ -151,8 +151,11 @@ pub struct SessionWeather {
     revision: u32,
     immediate: bool,
     strikes: Vec<Strike>,
-    next_id: u32,
     next_slot: Option<i64>,
+    /// The weather the simulation started from and when (session time):
+    /// every regional cell's own simulation starts there too
+    /// ([`crate::region::simulated_cell`], spec 4.7.5 W6 (b)).
+    sim_origin: Option<(f64, Box<SessionWeather>)>,
 }
 
 impl SessionWeather {
@@ -188,8 +191,8 @@ impl SessionWeather {
             revision: 0,
             immediate: true,
             strikes: Vec::new(),
-            next_id: 1,
             next_slot: None,
+            sim_origin: None,
         }
     }
 
@@ -268,6 +271,15 @@ impl SessionWeather {
     /// The simulation's seed (spec §14 Phase 9, S5: `weather.status`).
     pub fn sim_seed(&self) -> u64 {
         self.sim_seed
+    }
+
+    /// Where and when the running simulation started (`None`: not
+    /// simulated): the weather before it, unchanged.
+    pub fn sim_origin(&self) -> Option<(f64, &SessionWeather)> {
+        match (self.mode, &self.sim_origin) {
+            (Mode::Simulated, Some((t, w))) => Some((*t, w)),
+            _ => None,
+        }
     }
 
     /// The seed of the gusts and the lightning.
@@ -380,6 +392,9 @@ impl SessionWeather {
 
     /// The simulation evolves the weather from now on, seeded by `seed`.
     pub fn simulate(&mut self, t: f64, seed: u64) {
+        let mut origin = self.clone();
+        origin.sim_origin = None;
+        self.sim_origin = Some((t, Box::new(origin)));
         self.mode = Mode::Simulated;
         self.sim_seed = seed;
         self.sim_step = 0;
@@ -391,17 +406,25 @@ impl SessionWeather {
     /// A strike now at `distance_m` and `bearing_deg` (the console's test
     /// strike; real ones come from the rate).
     pub fn strike(&mut self, t: f64, distance_m: f32, bearing_deg: f32) -> Strike {
+        let id = lightning::test_id(t, |id| self.strikes.iter().any(|s| s.id == id));
         let s = Strike {
-            id: self.next_id,
+            id,
             at_s: t,
             distance_m: distance_m.clamp(lightning::MIN_DISTANCE_M * 0.4, lightning::AUDIBLE_M),
             bearing_deg: bearing_deg.rem_euclid(360.0),
             intensity: 1.0,
-            seed: (unit(self.seed, u64::from(self.next_id), 99) * f64::from(u32::MAX)) as u32,
+            seed: (unit(self.seed, u64::from(id), 99) * f64::from(u32::MAX)) as u32,
         };
-        self.next_id += 1;
         self.strikes.push(s);
         s
+    }
+
+    /// The same strike as in another cell of the regional weather (a test
+    /// strike falls near every rider); once.
+    pub fn add_strike(&mut self, s: Strike) {
+        if self.strikes.iter().all(|o| o.id != s.id) {
+            self.strikes.push(s);
+        }
     }
 
     /// Advances to session time `t`: the ground, the lightning, the
@@ -422,14 +445,13 @@ impl SessionWeather {
                 lightning::slot_strike(self.seed, s, rate)
             {
                 self.strikes.push(Strike {
-                    id: self.next_id,
+                    id: lightning::slot_id(s),
                     at_s: s as f64 + frac,
                     distance_m: d,
                     bearing_deg: bearing,
                     intensity,
                     seed,
                 });
-                self.next_id += 1;
             }
         }
         self.next_slot = Some(slot + 1);

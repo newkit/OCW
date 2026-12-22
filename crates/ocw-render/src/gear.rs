@@ -93,7 +93,7 @@ pub fn kind_of(slot: &str, node: &str) -> GearKind {
         "flake" => GearKind::Flake,
         s if s.starts_with("livery_") => GearKind::Paint,
         "carbon" | "rim" => GearKind::Carbon,
-        "metal" | "anodised_green" | "chrome" => GearKind::Metal,
+        "metal" | "anodised_green" | "spoke_black" | "chrome" => GearKind::Metal,
         "component" if node == ocw_assets::pose::bike_nodes::SADDLE => GearKind::Leather,
         "component" => GearKind::Metal,
         "tyre" | "tyre_wall" | "tyre_colour" => GearKind::Tyre,
@@ -357,6 +357,17 @@ impl From<&GearExtension> for GearLook {
 }
 
 impl MaterialExtension for GearExtension {
+    /// The clip position relative to the eye: a decal's lift survives far
+    /// from the world's origin (`gear.wesl`, `local_to_clip`).
+    fn vertex_shader() -> ShaderRef {
+        crate::switches::shader_or_default(
+            crate::switches::plain_arrays(),
+            ShaderRef::Path(
+                AssetPath::from_path_buf(embedded_path!("gear.wesl")).with_source("embedded"),
+            ),
+        )
+    }
+
     fn fragment_shader() -> ShaderRef {
         // The bisect switch (10G): Bevy's standard shader.
         crate::switches::shader_or_default(
@@ -384,6 +395,9 @@ pub struct GearSurface {
     /// See-through (the round glasses' clear lenses, 4N *Faces*): drawn
     /// blended, the base colour's alpha its cover.
     pub clear: bool,
+    /// A livery decal: it lies a fraction of a millimetre above a part in
+    /// the gear shader, so it is drawn by the same vertex stage.
+    pub livery: bool,
     pub look: GearLook,
 }
 
@@ -603,6 +617,7 @@ pub fn surface(
         garment,
         base,
         clear,
+        livery: slot.starts_with("livery_"),
         metallic,
         roughness,
         clearcoat,
@@ -692,13 +707,15 @@ impl GearSurface {
     }
 
     /// Whether the part needs the gear shader: its detail (carbon, metal,
-    /// rubber, fabrics, leather) or the design's pattern. Painted, plain
+    /// rubber, fabrics, leather) or the design's pattern, or it is a
+    /// livery's decal on such a part (`livery`). Other painted, plain
     /// and plastic parts are standard materials with a clear coat or
     /// finish: they batch across riders (a material of its own per rider
     /// and part costs a draw of its own in every pass).
     pub fn needs_shader(&self) -> bool {
         match self.kind {
-            GearKind::Plain | GearKind::Paint => false,
+            GearKind::Plain => false,
+            GearKind::Paint => self.livery,
             GearKind::Plastic => self.garment == Some(Garment::Helmet) && self.look.mode.z != 0.0,
             _ => true,
         }
@@ -935,7 +952,9 @@ mod tests {
 
     /// The "newk it" livery's slots (spec 14 Phase 15, 15Q): the flake
     /// in the gear shader with its fade colour and range, the decals as
-    /// clear-coated paint (batched), anodised green, pink tape.
+    /// clear-coated paint in the same shader (the same vertex stage: see
+    /// `decals_keep_their_lift_far_from_the_origin`), anodised green, black
+    /// spokes, pink tape.
     #[test]
     fn the_newkit_livery_has_its_materials() {
         assert_eq!(kind_of("flake", "bike"), GearKind::Flake);
@@ -948,6 +967,7 @@ mod tests {
             "the bus's livery"
         );
         assert_eq!(kind_of("anodised_green", "wheel_front"), GearKind::Metal);
+        assert_eq!(kind_of("spoke_black", "wheel_front"), GearKind::Metal);
         assert_eq!(kind_of("bar_tape_pink", "handlebar"), GearKind::Grip);
         assert_eq!(kind_of("bottle_black", "bike"), GearKind::Plastic);
         let c = colours(&RiderLook::default());
@@ -966,6 +986,122 @@ mod tests {
         });
         let g = surface("flake", "bike", [0.004, 0.003, 0.006, 1.0], &other);
         assert_eq!(f.key(false), g.key(false));
+    }
+
+    /// The down tube's "newk it" stays in front of the paint 25 km from a
+    /// world's origin (user, 2026-12-21: only scraps of the word were left
+    /// in Tenerife's pine forest). By way of the world position a vertex
+    /// lands on 2 mm steps there, more than the decals' lift; relative to
+    /// the eye (`gear.wesl`, `local_to_clip`, its twin here) none is lost.
+    /// The decals must go through that shader too.
+    #[test]
+    fn decals_keep_their_lift_far_from_the_origin() {
+        use ocw_assets::{bikes, livery, shipped};
+        let figure = ocw_assets::figure::Figure::default();
+        let m = bikes::build_with(
+            ocw_core::bike::ProfileId::RoadAero,
+            shipped::rider_model(),
+            shipped::rider_low_model_for(figure),
+            &[livery::FRAME_VARIANT],
+        );
+        let c = colours(&RiderLook::default());
+        for s in [livery::PINK, livery::LIGHT, livery::YELLOW, livery::INK] {
+            let s = surface(s, "bike", [1.0; 4], &c);
+            assert!(s.needs_shader(), "in another vertex stage than the paint");
+        }
+        let wesl = include_str!("gear.wesl");
+        assert!(wesl.contains("out.position = local_to_clip(world_from_local, vertex.position);"));
+        assert!(wesl.contains("let node = world_from_local[3].xyz - view.world_position;"));
+        // The surface's slopes too: static on the metal otherwise.
+        assert!(!wesl.contains("dpdx(in.world_position"));
+        assert!(!wesl.contains("dpdy(in.world_position"));
+
+        let root = m.node(ocw_assets::pose::bike_nodes::ROOT).unwrap();
+        let tris = |slot: &str| -> Vec<[Vec3; 3]> {
+            m.nodes[root]
+                .primitives
+                .iter()
+                .filter(|p| m.materials[p.material].name == slot)
+                .flat_map(|p| {
+                    p.indices
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|t| [0, 1, 2].map(|i| Vec3::from(p.positions[t[i] as usize])))
+                })
+                .collect()
+        };
+        // The outline is only on the down tube.
+        let (word, paint) = (tris(livery::LIGHT), tris(livery::FLAKE));
+        type ToClip = fn(&Mat4, &Mat4, &Mat4, Vec3) -> Vec4;
+        let by_eye: ToClip = |world, eye, proj, v| {
+            let node = world.w_axis.truncate() - eye.w_axis.truncate();
+            let rel = node + Mat3::from_mat4(*world) * v;
+            *proj * (Mat3::from_mat4(eye.inverse()) * rel).extend(1.0)
+        };
+        let by_world: ToClip = |world, eye, proj, v| {
+            let p = *world * v.extend(1.0);
+            (*proj * eye.inverse()) * p.truncate().extend(1.0)
+        };
+        // Bevy's camera: reversed depth, no far plane.
+        let projection = |fov: f32, aspect: f32, near: f32| {
+            let f = 1.0 / (fov * 0.5).tan();
+            Mat4::from_cols(
+                Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+                Vec4::new(0.0, f, 0.0, 0.0),
+                Vec4::new(0.0, 0.0, 0.0, -1.0),
+                Vec4::new(0.0, 0.0, near, 0.0),
+            )
+        };
+        // The share of the word's triangles behind the paint.
+        let hidden = |to_clip: ToClip, heading: f32, side: f32, away: f32| -> f32 {
+            let world = Mat4::from_rotation_translation(
+                Quat::from_rotation_y(heading),
+                Vec3::new(-25_020.37, 1_340.21, -980.73),
+            );
+            let look = world.transform_point3(Vec3::new(0.0, 0.5, 0.0));
+            let at = world.transform_point3(Vec3::new(side * away, 0.7, 0.0));
+            let eye = Transform::from_translation(at)
+                .looking_at(look, Vec3::Y)
+                .to_matrix();
+            let proj = projection(45f32.to_radians(), 16.0 / 9.0, 0.1);
+            let clip = |t: &[Vec3; 3]| t.map(|v| to_clip(&world, &eye, &proj, v));
+            let ndc = |v: Vec4| v.truncate() / v.w;
+            let covers: Vec<[Vec3; 3]> = paint.iter().map(|t| clip(t).map(ndc)).collect();
+            let (mut all, mut behind) = (0, 0);
+            for t in word.iter().filter(|t| t[0].x * side > 0.0) {
+                let q = clip(t);
+                let p = ndc(q[0] + q[1] + q[2]);
+                all += 1;
+                // (Reversed depth: the nearer, the larger.)
+                let in_front = covers.iter().any(|t| {
+                    let [a, b, c] = *t;
+                    let cross = |a: Vec3, b: Vec3| a.x * b.y - a.y * b.x;
+                    let area = cross(b - a, c - a);
+                    let (u, v) = (cross(p - a, c - a) / area, cross(b - a, p - a) / area);
+                    area > 0.0
+                        && u >= 0.0
+                        && v >= 0.0
+                        && u + v <= 1.0
+                        && a.z + (b.z - a.z) * u + (c.z - a.z) * v > p.z
+                });
+                behind += usize::from(in_front);
+            }
+            assert!(all > 200, "{all}");
+            behind as f32 / all as f32
+        };
+        let mut worst = 0.0f32;
+        for heading in [0.0, 0.4, 1.1, 1.571, 2.6] {
+            for side in [-1.0, 1.0] {
+                for away in [2.0, 3.0, 8.0, 15.0] {
+                    let h = hidden(by_eye, heading, side, away);
+                    assert_eq!(h, 0.0, "heading {heading}, side {side}, {away} m");
+                    worst = worst.max(hidden(by_world, heading, side, away));
+                }
+            }
+        }
+        // What the rider saw.
+        assert!(worst > 0.2, "{worst}");
     }
 
     /// The "newk it" paint as the real one (user, 2026-12-12): the

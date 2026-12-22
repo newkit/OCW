@@ -62,6 +62,50 @@ impl<F: FnMut(&Fetch) -> Result<String, String> + Send> WeatherFetcher for FnFet
     }
 }
 
+/// The fetcher a local or hosted server uses: the providers over HTTP;
+/// with `OCW_WEATHER_MOCK=rain-east-of:LON` (pictures and tests of the
+/// regional weather, spec 4.7.5 W6 (b); no network) the recorded
+/// Open-Meteo forecast moved to today, dry in the cells whose middle lies
+/// west of LON and raining east of it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn default_fetcher() -> Box<dyn WeatherFetcher> {
+    if let Ok(v) = std::env::var("OCW_WEATHER_MOCK")
+        && let Some(lon) = v
+            .strip_prefix("rain-east-of:")
+            .and_then(|l| l.trim().parse::<f64>().ok())
+    {
+        use crate::regional_weather::fixtures as fx;
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let shift = ((now_s - fx::RECORDED_MS / 1000) as f64 / 3600.0).round() as i64 * 3600;
+        tracing::warn!(
+            lon,
+            "weather: recorded answers (OCW_WEATHER_MOCK), rain east of {lon}"
+        );
+        return Box::new(fx::split_fetcher(lon, shift));
+    }
+    Box::new(http::HttpFetcher::default())
+}
+
+/// One poll's answers shared by many feeds (the regional weather's cells,
+/// spec 4.7.5 W6 (b)): requests go to the fetcher, every feed sees every
+/// answer and takes the ones it asked for.
+pub struct Shared<'a> {
+    pub inner: &'a mut dyn WeatherFetcher,
+    pub answers: &'a [(String, Result<String, String>)],
+}
+
+impl WeatherFetcher for Shared<'_> {
+    fn start(&mut self, fetch: &Fetch) {
+        self.inner.start(fetch);
+    }
+
+    fn poll(&mut self) -> Vec<(String, Result<String, String>)> {
+        self.answers.to_vec()
+    }
+}
+
 /// The weather is re-evaluated this often (s of session time): the hourly
 /// data interpolated to the moment, eased over [`EVAL_TRANSITION_S`].
 pub const EVAL_S: f64 = 15.0;
@@ -134,6 +178,11 @@ impl RealSession {
         self.first_transition_s = transition_s.max(0.0);
         self.applied = false;
         self.dirty = true;
+    }
+
+    /// The first application's transition (s).
+    pub fn first_transition_s(&self) -> f64 {
+        self.first_transition_s
     }
 
     /// Whether the weather was ever set from the data.
