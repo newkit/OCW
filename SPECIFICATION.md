@@ -7480,7 +7480,7 @@ T1, T2, T5 and T8 need no decision and close the two highest risks: they can sta
 | `village-low-sun` | 12.48 | 14.22 / 17.05 | 50.2 → 61.5 | 15.6 → 26.5 | 18.5 → 9.0 | 79.5 → 87.2 | 12.43 |
 | **Mean** | **7.95** | 8.81 / 12.83 | | | | | 9.88 |
 
-The graded pictures themselves, before the user's edit, score 7.45: the re-rendered shots differ from them only in the pedals' position and the snowflakes. A second run of the same build moved single shots by up to 0.09 and the mean by 0.01, so a change of the mean below about 0.05 says nothing.
+The graded pictures themselves, before the user's edit, score 7.45: the re-rendered shots differ from them mainly in the pedals' position and the snowflakes, not in place or light. A second run of the same build moved single shots by up to 0.09 and the mean by 0.01, so a change of the mean below about 0.05 says nothing.
 
 **Tests:** `scripts/test_colour_grade.py` (part of `make test-unit` and the merge check): Display P3 → sRGB of known values; Delta E 2000 of the published pairs; a known chroma gain measured within 2 %, a known hue turn; a known crop found; two runs give the same numbers; the score falls all the way to the target; no metadata in the committed files; every edit has its scene. The pixel tests need numpy and Pillow and are skipped where they are missing (marge and leela have them).
 
