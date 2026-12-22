@@ -20,6 +20,8 @@
 #                                 [--only-step capped|uncapped|density|split|close] [--machine NAME] [--allow-kiosk] [--out DIR]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# No sound to real speakers (spec 11.4); test-perf.py passes --no-audio too.
+export OCW_AUDIO=off
 RUNS=2
 SECONDS_RUN=80
 SIZES="1280x720 1920x1080"
