@@ -50,7 +50,7 @@ pub(crate) fn note_slab(bytes: u64, copied: u64) {
     NOW[3].fetch_add(copied, Relaxed);
 }
 
-pub(crate) fn note_image(bytes: u64) {
+pub fn note_image(bytes: u64) {
     NOW[5].fetch_add(bytes, Relaxed);
 }
 

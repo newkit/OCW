@@ -22,6 +22,15 @@ impl SlabSizes {
         max: 512 * MB,
     };
 
+    /// The app's: slabs start small (a layout with few meshes – the town
+    /// has twelve layouts – holds 1 MB, not 32) and end at 64 MB, so a
+    /// growing slab copies at most that much in a frame and an emptied one
+    /// is freed. Starting at 32 MB cost 440 MB more VRAM in the town.
+    pub const OCW: Self = Self {
+        min: MB,
+        max: 64 * MB,
+    };
+
     /// `bevy` or `MIN-MAX` in MB (`OCW_MESH_SLABS`, for comparisons).
     pub fn parse(s: &str) -> Option<Self> {
         if s.trim() == "bevy" {
@@ -50,7 +59,7 @@ impl Plugin for UploadPacePlugin {
         let sizes = std::env::var("OCW_MESH_SLABS")
             .ok()
             .and_then(|v| SlabSizes::parse(&v))
-            .unwrap_or(SlabSizes::BEVY);
+            .unwrap_or(SlabSizes::OCW);
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             let mut s = MeshAllocatorSettings::default();
             sizes.apply(&mut s);
@@ -62,6 +71,17 @@ impl Plugin for UploadPacePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Growing copies at most one slab, and a layout with one small mesh
+    /// takes no more than Bevy's own sizes.
+    #[test]
+    fn the_apps_slabs_start_small_and_stay_bounded() {
+        let mut s = MeshAllocatorSettings::default();
+        SlabSizes::OCW.apply(&mut s);
+        assert_eq!(s.min_slab_size, SlabSizes::BEVY.min);
+        assert_eq!(s.max_slab_size, 64 * MB);
+        assert!(s.large_threshold <= s.max_slab_size);
+    }
 
     #[test]
     fn slab_sizes_are_read() {

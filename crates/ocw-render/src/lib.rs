@@ -98,6 +98,7 @@ pub mod street_lamps;
 pub mod switches;
 pub mod terrain;
 pub mod terrain_shadow;
+pub mod texture_patch;
 pub mod thumbs;
 pub mod tile_strip;
 pub mod touch_hud;

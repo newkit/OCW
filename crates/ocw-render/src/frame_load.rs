@@ -50,6 +50,44 @@ static MARKS: Mutex<[Option<Instant>; 2]> = Mutex::new([None; 2]);
 static PREPARE_NS: AtomicU64 = AtomicU64::new(0);
 static PASSES_NS: AtomicU64 = AtomicU64::new(0);
 
+/// Named main-thread work of this frame, for the recorder's *work*
+/// markers.
+static WORK: Mutex<Vec<(&'static str, f32)>> = Mutex::new(Vec::new());
+
+/// Notes that `what` took `t` of the main thread. Short work is not kept.
+pub fn note_work(what: &'static str, t: std::time::Duration) {
+    let ms = t.as_secs_f32() * 1000.0;
+    if ms >= WORK_KEEP_MS {
+        let mut w = WORK.lock().unwrap_or_else(|e| e.into_inner());
+        // Nobody reads them without a recorder.
+        if w.len() < 256 {
+            w.push((what, ms));
+        }
+    }
+}
+
+const WORK_KEEP_MS: f32 = 1.0;
+
+/// The work noted since the last call.
+pub fn take_work() -> Vec<(&'static str, f32)> {
+    std::mem::take(&mut *WORK.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Notes the time from here to its end ([`note_work`]).
+pub struct Work(&'static str, Instant);
+
+impl Work {
+    pub fn start(what: &'static str) -> Self {
+        Self(what, Instant::now())
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        note_work(self.0, self.1.elapsed());
+    }
+}
+
 pub struct FrameLoadPlugin;
 
 impl Plugin for FrameLoadPlugin {

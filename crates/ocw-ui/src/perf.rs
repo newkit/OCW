@@ -465,6 +465,11 @@ fn record_frame(world: &mut World) {
         rec.mark(MarkerKind::Compile, c.ms, 0.0, Some(&label));
     }
     p.compiles = compiles;
+    for (what, ms) in ocw_render::frame_load::take_work() {
+        if ms >= WORK_MARK_MS {
+            rec.mark(MarkerKind::Work, ms, 0.0, Some(what));
+        }
+    }
     if uploads >= UPLOAD_MARK_BYTES {
         rec.mark(MarkerKind::Upload, 0.0, uploads as f32, None);
     }
