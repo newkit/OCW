@@ -967,7 +967,6 @@ fn root_transform(
 ) -> Transform {
     let mid_z = 0.5 * (parts.axle_front_z + parts.axle_rear_z);
     if let Some(stand) = v.stand {
-        // A parked car stands on the plane the simulation found for it.
         let tilt = super::stand_tilt(v.pos, stand, parts.centre_z - mid_z);
         return super::tilted_root(v.pos, v.yaw(), parts.centre_z, mid_z, parts.ground_y, tilt);
     }
