@@ -323,6 +323,102 @@ class WholeCheckoutTest(unittest.TestCase):
                          ("target|OCW-merge-voice", 10 * GB))
 
 
+def loose(name="swipe-before-HEAD", idle=5 * D, gb=10, target=True, **kw):
+    c = dict(co("x", idle=idle, gb=gb, target=target), name=name, cls="loose", suffix=name)
+    return dict(c, **kw)
+
+
+class LooseTest(unittest.TestCase):
+    """Folders remote.sh made under another name (OCW_REMOTE_TREE)."""
+
+    def test_only_the_target_after_a_day(self):
+        self.assertEqual(LIM["loose_idle_h"], 24 * H)
+        self.assertEqual(decide(loose(idle=23 * H))[0], "keep")
+        a, why = decide(loose(idle=25 * H, out_bytes=5 * GB))
+        self.assertEqual(a, "target")
+        self.assertIn("loose checkout", why)
+        self.assertIn("idle for 1d 1h", why)
+        # never the whole folder, however old and empty
+        self.assertEqual(decide(loose(idle=900 * D))[0], "target")
+        a, why = decide(loose(idle=900 * D, target=False))
+        self.assertEqual(a, "keep")
+        self.assertIn("folder always stays", why)
+        self.assertEqual(decide(loose(idle=5 * H), r.limits({"OCW_GC_LOOSE_IDLE_H": "4"}))[0], "target")
+
+    def test_in_use_or_unknown_stays(self):
+        self.assertEqual(decide(loose(busy=True)), ("keep", "in use (running or waiting task)"))
+        self.assertEqual(decide(loose(open=True)), ("keep", "in use (a process runs in it)"))
+        self.assertEqual(decide(loose(sync=0, used=0, mtime=0)), ("keep", "last sync unknown"))
+
+    def test_a_full_disk_takes_it_after_the_short_idle_time(self):
+        inv = {"now": NOW, "checkouts": [
+            loose("a-HEAD", idle=5 * H), loose("b-HEAD", idle=59 * 60), loose("c-HEAD", idle=5 * H, busy=True),
+            loose("d-HEAD", idle=5 * H, open=True), loose("e-HEAD", idle=5 * H, target=False)]}
+        p = r.plan(inv, FACTS, LIM)
+        self.assertFalse(any(i["delete"] for i in p["items"]))
+        self.assertEqual([i["op"] for i in r.lru_candidates(p, LIM["target_idle_h"])], ["loose|a-HEAD"])
+        got = r.apply_low_disk(p, {"free": 0}, LIM)
+        self.assertEqual([i["op"] for i in got], ["loose|a-HEAD"])
+        self.assertIn("low disk", got[0]["reason"])
+
+    def test_names(self):
+        for ok in ("swipe-before-HEAD", "rel-0.2.13-HEAD", "main-tree", "humps-base-humps-base", "ocw-main-e1p2", "OCWX",
+                   "ocw-serverless"):
+            self.assertTrue(r.is_loose_name(ok, "OCW"), ok)
+            self.assertTrue(r.safe_op("loose|" + ok, "OCW"), ok)
+            self.assertTrue(r.safe_op("loose|%s/target.ocw-gc.7" % ok, "OCW"), ok)
+            for kind in ("target", "checkout", "branchco", "stray"):  # the other kinds take no such name
+                self.assertFalse(r.safe_op("%s|%s" % (kind, ok), "OCW"), (kind, ok))
+            self.assertFalse(r.safe_op("stray|%s/target.ocw-gc.7" % ok, "OCW"))
+        for bad in ("OCW", "ocw", "OCW-HEAD", "OCW-fix-x", "ocw-server", "ocw-server-HEAD", "OCW-Server", "", ".", "..", ".cache",
+                    "-rf", "a..b", "a b", "a;b", "a*", "../a", "/a", "a\\b", "a/b", "a/target", "a/target.x", "a/../target.ocw-gc.1",
+                    "a/b/target.ocw-gc.1", "a.ocw-gc.5", "a/data.ocw-gc.1"):
+            self.assertFalse(r.safe_op("loose|" + bad, "OCW"), bad)
+        # next to another tree nothing is loose (OCW's checkouts are its neighbours)
+        for n in ("OCW", "OCW-fix-x", "swipe-before-HEAD"):
+            self.assertFalse(r.safe_op("loose|" + n, "ocw-server"), n)
+
+    def test_the_inventory_says_which_are_loose(self):
+        inv = r.parse_posix_inventory(
+            "@@checkouts\nl 90 50 10 5 6 7 0 a-HEAD\nl 90 50 10 5 6 7 1 b-HEAD\nc 9 5 0 1 1 1 0 c-HEAD\nl 9 5 0 1 1 1 0 OCW-x\n"
+            "l 9 5 0 1 1 1 0 ocw-server\ns 20 3 a-HEAD/target.ocw-gc.3\n@@busy\na-HEAD\n@@end\n", "OCW")
+        self.assertEqual([(c["name"], c["cls"], c["busy"], c["open"]) for c in inv["checkouts"]],
+                         [("a-HEAD", "loose", True, False), ("b-HEAD", "loose", False, True)])
+        self.assertEqual(inv["checkouts"][0]["strays"][0]["name"], "target.ocw-gc.3")
+        inv = r.parse_windows_inventory(json.dumps({"checkouts": [
+            {"name": "a-HEAD", "target": 5, "loose": 1, "open": 0}, {"name": "b-HEAD", "target": 5, "loose": 1, "open": 1},
+            {"name": "c-HEAD", "target": 5, "loose": 0}, {"name": "OCW-x", "target": 5, "loose": 1}]}), "OCW")
+        self.assertEqual([(c["name"], c["cls"], c["open"]) for c in inv["checkouts"]],
+                         [("a-HEAD", "loose", False), ("b-HEAD", "loose", True)])
+
+    def test_the_dry_run_lists_every_one_with_its_reason(self):
+        inv = {"now": NOW, "checkouts": [loose("a-HEAD"), loose("b-HEAD", idle=2 * H, gb=0),
+                                         loose("c-HEAD", target=False)]}
+        text = r.plan_text(r.plan(inv, FACTS, LIM))
+        for name, verb, why in (("a-HEAD", "would delete", "idle for 5d 0h"), ("b-HEAD", "keep", "idle for only 2h 00m"),
+                                ("c-HEAD", "keep", "no target/")):
+            line = next(x for x in text if name + "/target" in x)
+            self.assertIn(verb, line)
+            self.assertIn(why, line)
+
+    def test_windows_snippets(self):
+        s = r.windows_delete("D:\\src\\OCW", ["loose|swipe-HEAD", "loose|swipe-HEAD/target.ocw-gc.4"], False, 1800)
+        self.assertNotRegex(s, r"@[A-Z]+@")
+        self.assertIn("$lo = $true", s)
+        self.assertIn("function OcwLoose($c)", s)
+        self.assertIn("foreach ($o in @('ocw-server'))", s)
+        # checked twice: before the size is taken and right before the rename
+        self.assertEqual(s.count("$st = OcwState $c"), 2)
+        self.assertLess(s.rindex("$st = OcwState $c"), s.rindex("Rename-Item"))
+        self.assertIn("$lo = $false", r.windows_delete("D:\\src\\ocw-server", []))
+        self.assertIn("(OcwLoose $_.Name)", r.windows_inventory("D:\\src\\OCW"))
+        with self.assertRaises(ValueError):
+            r.windows_delete("D:\\src\\OCW", ["loose|OCW-x"])
+        # a full batch of janitor.run_ops still fits a Windows command line (32767 characters, base64 of UTF-16)
+        s = r.windows_delete("D:\\src\\OCW", ["target|OCW-worktree-agent-" + "a" * 40] * 40)
+        self.assertLess(len(s.encode("utf-16-le")) * 4 // 3, 30000)
+
+
 class ThresholdTest(unittest.TestCase):
     def test_defaults_and_env(self):
         self.assertEqual((LIM["target_idle_h"], LIM["agent_days"], LIM["merge_days"], LIM["release_days"], LIM["other_days"],
@@ -596,6 +692,10 @@ class PosixRunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ocw-gc-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # The snippets ask `pgrep -f NAME` whether a scratch folder is in use:
+        # with one name for every copy of this test, copies running side by
+        # side (or two agents' checks) saw each other's du / rm / find as a user.
+        self.u = "-" + self.tmp.name.rsplit("-", 1)[-1]
         src = self.tmp / "src"
         self.repo = src / "OCW"
         put(self.repo / "target" / "debug" / "deps" / "a.rlib", 5000)
@@ -614,19 +714,19 @@ class PosixRunTest(unittest.TestCase):
         put(src / "not-ours" / "target" / "x", 100)
         put(src / "OCW-ART" / "target" / "x", 100)
         put(src / "OCW-ART" / ".git" / "HEAD", 10)
-        put(self.tmp / "tmp" / "ocw-chromium-abc" / "Default" / "Cache", 6000)
+        put(self.tmp / "tmp" / f"ocw-chromium-abc{self.u}" / "Default" / "Cache", 6000)
         put(self.tmp / "tmp" / "ocw-tasks-other" / "x", 10)
         tp = self.tmp / "tmp"
-        put(tp / "tmp.Old111" / "config" / "ocw.toml", 100, age=2 * 86400)
-        put(tp / "tmp.Old111" / "data" / "x", 100, age=2 * 86400)
-        put(tp / "tmp.Fresh2" / "config" / "ocw.toml", 100)
-        put(tp / "tmp.Odd333" / "config" / "a", 100, age=2 * 86400)
-        put(tp / "tmp.Odd333" / "notes.txt", 100, age=2 * 86400)
-        put(tp / "appimage_extracted_ab" / "AppRun", 100, age=2 * 86400)
-        put(tp / "ocw-lean-site-q" / "index.html", 100, age=2 * 86400)
+        put(tp / f"tmp.Old111{self.u}" / "config" / "ocw.toml", 100, age=2 * 86400)
+        put(tp / f"tmp.Old111{self.u}" / "data" / "x", 100, age=2 * 86400)
+        put(tp / f"tmp.Fresh2{self.u}" / "config" / "ocw.toml", 100)
+        put(tp / f"tmp.Odd333{self.u}" / "config" / "a", 100, age=2 * 86400)
+        put(tp / f"tmp.Odd333{self.u}" / "notes.txt", 100, age=2 * 86400)
+        put(tp / f"appimage_extracted_ab{self.u}" / "AppRun", 100, age=2 * 86400)
+        put(tp / f"ocw-lean-site-q{self.u}" / "index.html", 100, age=2 * 86400)
         put(tp / "ocw-tasks" / "1.json", 5, age=9 * 86400)
         put(tp / "systemd-private-x" / "y", 5, age=9 * 86400)
-        for d in ("tmp.Old111", "tmp.Odd333", "appimage_extracted_ab", "ocw-lean-site-q"):
+        for d in (f"tmp.Old111{self.u}", f"tmp.Odd333{self.u}", f"appimage_extracted_ab{self.u}", f"ocw-lean-site-q{self.u}"):
             t = time.time() - 2 * 86400
             for dp, dn, fn in os.walk(tp / d):
                 os.utime(dp, (t, t))
@@ -681,7 +781,7 @@ class PosixRunTest(unittest.TestCase):
         self.assertGreater(cs["OCW-fix-saddle"]["out_bytes"], 0)
         self.assertEqual(cs["OCW-worktree-agent-a1"]["out_bytes"], 0)  # an empty test-output/ is no output
         self.assertEqual([s["name"] for s in inv["strays"]], ["OCW-merge-x.ocw-gc.5"])
-        self.assertEqual([(t["name"], t["in_use"]) for t in inv["temp"]], [("ocw-chromium-abc", False)])
+        self.assertEqual([(t["name"], t["in_use"]) for t in inv["temp"]], [(f"ocw-chromium-abc{self.u}", False)])
         self.assertEqual({x["name"]: x["worlds"] for x in inv["relout"]},
                          {"ocw-release-0.2.1": False, "ocw-release-0.2.3": True})
 
@@ -844,35 +944,173 @@ class PosixRunTest(unittest.TestCase):
     def test_scratch_inventory_and_delete(self):
         inv = self.inventory()
         sc = {x["name"]: x for x in inv["scratch"]}
-        self.assertEqual(sorted(sc), ["appimage_extracted_ab", "ocw-lean-site-q", "tmp.Fresh2", "tmp.Odd333", "tmp.Old111"])
-        self.assertEqual(sorted(sc["tmp.Old111"]["entries"]), ["config", "data"])
-        self.assertIn("notes.txt", sc["tmp.Odd333"]["entries"])
-        self.assertIsNone(sc["ocw-lean-site-q"]["entries"])
+        self.assertEqual(sorted(sc), [f"appimage_extracted_ab{self.u}", f"ocw-lean-site-q{self.u}", f"tmp.Fresh2{self.u}", f"tmp.Odd333{self.u}", f"tmp.Old111{self.u}"])
+        self.assertEqual(sorted(sc[f"tmp.Old111{self.u}"]["entries"]), ["config", "data"])
+        self.assertIn("notes.txt", sc[f"tmp.Odd333{self.u}"]["entries"])
+        self.assertIsNone(sc[f"ocw-lean-site-q{self.u}"]["entries"])
         self.assertFalse(any(x["in_use"] for x in sc.values()))
         plan = {i["name"]: i["delete"] for i in r.plan(inv, FACTS, LIM)["items"] if i["kind"] == "scratch"}
-        self.assertEqual(plan, {"appimage_extracted_ab": True, "ocw-lean-site-q": True, "tmp.Fresh2": False,
-                                "tmp.Odd333": False, "tmp.Old111": True})
+        self.assertEqual(plan, {f"appimage_extracted_ab{self.u}": True, f"ocw-lean-site-q{self.u}": True, f"tmp.Fresh2{self.u}": False,
+                                f"tmp.Odd333{self.u}": False, f"tmp.Old111{self.u}": True})
         # the delete snippet re-checks: an odd tmp.* folder is kept even if asked for
-        ops = ["scratch|tmp.Old111", "scratch|tmp.Odd333", "scratch|appimage_extracted_ab", "scratch|ocw-lean-site-q"]
+        ops = [f"scratch|tmp.Old111{self.u}", f"scratch|tmp.Odd333{self.u}", f"scratch|appimage_extracted_ab{self.u}", f"scratch|ocw-lean-site-q{self.u}"]
         res = self.delete(ops)
         self.assertEqual({k: v["result"] for k, v in res.items()},
-                         {"scratch|tmp.Old111": "deleted", "scratch|tmp.Odd333": "kept",
-                          "scratch|appimage_extracted_ab": "deleted", "scratch|ocw-lean-site-q": "deleted"})
+                         {f"scratch|tmp.Old111{self.u}": "deleted", f"scratch|tmp.Odd333{self.u}": "kept",
+                          f"scratch|appimage_extracted_ab{self.u}": "deleted", f"scratch|ocw-lean-site-q{self.u}": "deleted"})
         tp = self.tmp / "tmp"
-        for gone in ("tmp.Old111", "appimage_extracted_ab", "ocw-lean-site-q"):
+        for gone in (f"tmp.Old111{self.u}", f"appimage_extracted_ab{self.u}", f"ocw-lean-site-q{self.u}"):
             self.assertFalse((tp / gone).exists(), gone)
-        for stays in ("tmp.Odd333", "tmp.Fresh2", "ocw-tasks", "systemd-private-x", "ocw-tasks-other"):
+        for stays in (f"tmp.Odd333{self.u}", f"tmp.Fresh2{self.u}", "ocw-tasks", "systemd-private-x", "ocw-tasks-other"):
             self.assertTrue((tp / stays).exists(), stays)
 
     def test_scratch_in_use_is_busy(self):
-        d = self.tmp / "tmp" / "tmp.Old111" / "config"
+        d = self.tmp / "tmp" / f"tmp.Old111{self.u}" / "config"
         proc = subprocess.Popen(["sleep", "30"], cwd=d)
         self.addCleanup(proc.kill)
         inv = self.inventory()
-        self.assertTrue({x["name"]: x for x in inv["scratch"]}["tmp.Old111"]["in_use"])
-        res = self.delete(["scratch|tmp.Old111"])
-        self.assertEqual(res["scratch|tmp.Old111"]["result"], "busy")
-        self.assertTrue((self.tmp / "tmp" / "tmp.Old111").exists())
+        self.assertTrue({x["name"]: x for x in inv["scratch"]}[f"tmp.Old111{self.u}"]["in_use"])
+        res = self.delete([f"scratch|tmp.Old111{self.u}"])
+        self.assertEqual(res[f"scratch|tmp.Old111{self.u}"]["result"], "busy")
+        self.assertTrue((self.tmp / "tmp" / f"tmp.Old111{self.u}").exists())
+
+    # ---- loose checkouts (made by remote.sh under another name)
+
+    def loose_checkout(self, name="swipe-before-HEAD", age=30 * H, sync=True):
+        d = self.repo.parent / name
+        put(d / "crates" / "lib.rs", 2000)
+        put(d / "target" / "debug" / "deps" / "b.rlib", 9000)
+        put(d / "test-output" / "2026-12-22" / "shot.jpg", 4000)
+        put(d / "data" / "pilot" / "w.pkg", 500)
+        if sync:
+            put(d / ".ocw-sync" / "synced.txt", 10)
+            put(d / ".ocw-last-run", 0)
+        self.age(d, age)
+        return d
+
+    def age(self, d, age):
+        t = time.time() - age
+        for dp, _dn, fn in os.walk(d):
+            for f in fn + ["."]:
+                os.utime(os.path.join(dp, f), (t, t))
+
+    def raw_delete(self, stdin, repo=None):
+        """The snippet with lines ops_stdin() did not check."""
+        res = r.parse_results(self.sh(r.posix_delete(str(repo or self.repo)), stdin))
+        return {k: v["result"] for k, v in res.items()}
+
+    def test_loose_checkout_loses_its_target_and_nothing_else(self):
+        d = self.loose_checkout()
+        put(d / "target.ocw-gc.12" / "x", 3000)
+        self.age(d, 30 * H)
+        before = sorted(p.name for p in self.repo.parent.iterdir())
+        inv = self.inventory()
+        c = {x["name"]: x for x in inv["checkouts"]}["swipe-before-HEAD"]
+        self.assertEqual((c["cls"], c["busy"], c["open"]), ("loose", False, False))
+        self.assertGreater(c["target_bytes"], 0)
+        self.assertGreater(c["out_bytes"], 0)
+        items = {i["path"]: i for i in r.plan(inv, FACTS, LIM)["items"] if i["cls"] == "loose"}
+        self.assertEqual({p: (i["op"], i["delete"]) for p, i in items.items()}, {
+            "swipe-before-HEAD/target": ("loose|swipe-before-HEAD", True),
+            "swipe-before-HEAD/target.ocw-gc.12": ("loose|swipe-before-HEAD/target.ocw-gc.12", True)})
+        ops = [i["op"] for i in items.values()]
+        self.assertEqual({v["result"] for v in self.delete(ops, dry=True).values()}, {"would"})
+        self.assertTrue((d / "target").is_dir())
+        self.assertEqual({k: v["result"] for k, v in self.delete(ops).items()}, {op: "deleted" for op in ops})
+        self.assertEqual(sorted(p.name for p in d.iterdir()), [".ocw-last-run", ".ocw-sync", "crates", "data", "test-output"])
+        for f in ("test-output/2026-12-22/shot.jpg", "data/pilot/w.pkg", "crates/lib.rs"):
+            self.assertTrue((d / f).is_file(), f)
+        self.assertEqual(sorted(p.name for p in self.repo.parent.iterdir()), before)
+        self.age(d, 30 * H)
+        self.assertEqual(self.delete(["loose|swipe-before-HEAD"])["loose|swipe-before-HEAD"]["result"], "gone")
+
+    def test_loose_lookalikes_are_neither_listed_nor_deleted(self):
+        src = self.repo.parent
+        self.loose_checkout("plain-HEAD", sync=False)                # no .ocw-sync/: not remote.sh's
+        put(self.loose_checkout("clone-HEAD") / ".git" / "HEAD", 5)  # a clone
+        put(self.loose_checkout("wt-HEAD") / ".git", 5)              # a git worktree: .git is a file
+        put(self.loose_checkout("file-HEAD", sync=False) / ".ocw-sync", 5)  # a file, not the directory
+        self.loose_checkout("ocw-server")                            # another tree: its own inventory
+        self.loose_checkout("ocw-server-HEAD")
+        real = self.loose_checkout("real-HEAD")
+        (src / "link-HEAD").symlink_to(real)
+        elsewhere = self.loose_checkout("moved-HEAD")
+        shutil.move(str(elsewhere / "target"), str(self.tmp / "target-elsewhere"))
+        (elsewhere / "target").symlink_to(self.tmp / "target-elsewhere")
+        for n in ("clone-HEAD", "wt-HEAD", "file-HEAD", "real-HEAD"):
+            self.age(src / n, 30 * H)
+        self.assertEqual([c["name"] for c in self.inventory()["checkouts"] if c["cls"] == "loose"], ["real-HEAD"])
+        bad = ["plain-HEAD", "clone-HEAD", "wt-HEAD", "file-HEAD", "ocw-server", "ocw-server-HEAD", "link-HEAD",
+               "moved-HEAD", "not-ours", "OCW", "OCW-HEAD", "OCW-merge-hud", "OCW-ART"]
+        got = self.raw_delete("".join("loose %s\n" % n for n in bad))
+        self.assertEqual(got, {"loose|" + n: "refused" for n in bad})
+        for n in bad:
+            self.assertTrue((src / n / "target").is_dir(), n)
+        self.assertTrue((self.tmp / "target-elsewhere" / "debug" / "deps" / "b.rlib").is_file())
+        self.assertTrue((real / "target" / "debug" / "deps" / "b.rlib").is_file())
+
+    def test_loose_the_machine_refuses_other_paths(self):
+        d = self.loose_checkout()
+        put(d / "crates" / "target.ocw-gc.1" / "x", 10)
+        self.age(d, 30 * H)
+        lines = ["../src/swipe-before-HEAD", "/etc", "swipe-before-HEAD/..", "swipe-before-HEAD/crates",
+                 "swipe-before-HEAD/target", "swipe-before-HEAD/test-output", "swipe-before-HEAD/crates/target.ocw-gc.1",
+                 ".", "..", ".hidden", "-rf", "swipe*", "s?ipe-before-HEAD", "SWIPE-before-HEAD/target.ocw-gc.9"]
+        out = self.sh(r.posix_delete(str(self.repo)), "".join("loose %s\n" % x for x in lines))
+        # (on a file system that ignores case the last one must not be taken for the folder either)
+        res = [x.split()[0] for x in out.splitlines() if x.startswith("@@") and x != "@@end"]
+        self.assertEqual(len(res), len(lines))
+        self.assertLessEqual(set(res), {"@@refused", "@@gone"})
+        # no other kind takes a loose checkout: never the whole folder
+        for k in ("target", "checkout", "branchco", "stray"):
+            self.assertEqual(self.raw_delete("%s swipe-before-HEAD\n" % k), {k + "|swipe-before-HEAD": "refused"})
+        # next to another tree there are none
+        put(self.repo.parent / "ocw-server" / "target" / "x", 10)
+        self.assertEqual(self.raw_delete("loose swipe-before-HEAD\n", self.repo.parent / "ocw-server"),
+                         {"loose|swipe-before-HEAD": "refused"})
+        self.assertNotIn("swipe", self.sh(r.posix_inventory(str(self.repo.parent / "ocw-server"))))
+        self.assertTrue((d / "target" / "debug" / "deps" / "b.rlib").is_file())
+        self.assertTrue((d / "crates" / "target.ocw-gc.1" / "x").is_file())
+
+    def test_loose_busy_stays(self):
+        d = self.loose_checkout()
+        self.marker(os.getpid(), "swipe-before-HEAD")
+        inv = self.inventory()
+        i = next(i for i in r.plan(inv, FACTS, LIM)["items"] if i["cls"] == "loose")
+        self.assertEqual((i["delete"], i["reason"]), (False, "in use (running or waiting task)"))
+        self.assertEqual(self.delete(["loose|swipe-before-HEAD"])["loose|swipe-before-HEAD"]["result"], "busy")
+        self.assertTrue((d / "target").is_dir())
+
+    def test_loose_with_a_process_in_it_stays(self):
+        # started by hand (remote.sh ssh): no task marker names the folder
+        d = self.loose_checkout()
+        proc = subprocess.Popen(["sleep", "60"], cwd=d / "target" / "debug")
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        i = next(i for i in r.plan(self.inventory(), FACTS, LIM)["items"] if i["cls"] == "loose")
+        self.assertEqual((i["delete"], i["reason"]), (False, "in use (a process runs in it)"))
+        self.assertEqual(self.delete(["loose|swipe-before-HEAD"])["loose|swipe-before-HEAD"]["result"], "busy")
+        self.assertTrue((d / "target").is_dir())
+
+    def test_loose_synced_since_the_inventory_stays(self):
+        d = self.loose_checkout()
+        put(d / ".ocw-sync" / "synced.txt", 12)
+        self.assertEqual(self.delete(["loose|swipe-before-HEAD"])["loose|swipe-before-HEAD"]["result"], "recent")
+        self.assertTrue((d / "target").is_dir())
+
+    def test_loose_is_checked_again_right_before_the_deletion(self):
+        # `du` of a big target/ takes minutes; a task that starts meanwhile keeps it
+        d = self.loose_checkout()
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        marker = self.tmp / "tasks" / ("%d-1.json" % os.getpid())
+        marker.parent.mkdir()
+        (bindir / "du").write_text("#!/bin/sh\necho '{\"checkout\":\"swipe-before-HEAD\"}' >'%s'\nexec %s \"$@\"\n" % (
+            marker, shutil.which("du")))
+        (bindir / "du").chmod(0o755)
+        self.env["PATH"] = str(bindir) + os.pathsep + self.env["PATH"]
+        self.assertEqual(self.delete(["loose|swipe-before-HEAD"])["loose|swipe-before-HEAD"]["result"], "busy")
+        self.assertTrue((d / "target" / "debug" / "deps" / "b.rlib").is_file())
 
     def test_tmpfs_section_parses(self):
         inv = r.parse_posix_inventory("@@now 5\n@@tmpfs\nm 16000000 9000000 tmpfs\n@@end\n", "OCW")
@@ -881,9 +1119,9 @@ class PosixRunTest(unittest.TestCase):
         self.assertFalse(inv["tmpfs"]["ram"])
 
     def test_dry_run_deletes_nothing(self):
-        res = self.delete(["target|OCW-merge-hud", "temp|ocw-chromium-abc"], dry=True)
+        res = self.delete(["target|OCW-merge-hud", f"temp|ocw-chromium-abc{self.u}"], dry=True)
         self.assertEqual({k: v["result"] for k, v in res.items()},
-                         {"target|OCW-merge-hud": "would", "temp|ocw-chromium-abc": "would"})
+                         {"target|OCW-merge-hud": "would", f"temp|ocw-chromium-abc{self.u}": "would"})
         self.assertGreater(res["target|OCW-merge-hud"]["bytes"], 0)
         self.assertTrue((self.repo.parent / "OCW-merge-hud" / "target").is_dir())
 
@@ -902,13 +1140,13 @@ class PosixRunTest(unittest.TestCase):
     def test_deletes_what_it_is_told_and_nothing_else(self):
         src = self.repo.parent
         res = self.delete(["target|OCW-merge-hud", "stray|OCW/target.ocw-gc.77", "stray|OCW-merge-x.ocw-gc.5",
-                           "checkout|OCW-worktree-agent-a1", "checkout|OCW-fix-saddle", "temp|ocw-chromium-abc",
+                           "checkout|OCW-worktree-agent-a1", "checkout|OCW-fix-saddle", f"temp|ocw-chromium-abc{self.u}",
                            "relout|ocw-release-0.2.1", "relout|ocw-release-0.2.3", "target|OCW-merge-none"])
         self.assertEqual({k: v["result"] for k, v in res.items()}, {
             "target|OCW-merge-hud": "deleted", "stray|OCW/target.ocw-gc.77": "deleted",
             "stray|OCW-merge-x.ocw-gc.5": "deleted", "checkout|OCW-worktree-agent-a1": "deleted",
             "checkout|OCW-fix-saddle": "kept",       # files under test-output/: checked on the machine again
-            "temp|ocw-chromium-abc": "deleted", "relout|ocw-release-0.2.1": "deleted",
+            f"temp|ocw-chromium-abc{self.u}": "deleted", "relout|ocw-release-0.2.1": "deleted",
             "relout|ocw-release-0.2.3": "kept",      # world packages
             "target|OCW-merge-none": "gone"})
         left = sorted(p.name for p in src.iterdir())
@@ -917,8 +1155,8 @@ class PosixRunTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.repo.iterdir()), ["data", "target"])
         self.assertTrue((src / "OCW-fix-saddle" / "test-output" / "shot.jpg").is_file())
         self.assertEqual(sorted(p.name for p in (self.tmp / "tmp").iterdir()),
-                         ["appimage_extracted_ab", "ocw-lean-site-q", "ocw-tasks", "ocw-tasks-other", "systemd-private-x",
-                          "tmp.Fresh2", "tmp.Odd333", "tmp.Old111"])  # scratch folders are not in these ops
+                         [f"appimage_extracted_ab{self.u}", f"ocw-lean-site-q{self.u}", "ocw-tasks", "ocw-tasks-other", "systemd-private-x",
+                          f"tmp.Fresh2{self.u}", f"tmp.Odd333{self.u}", f"tmp.Old111{self.u}"])  # scratch folders are not in these ops
         self.assertEqual(sorted(p.name for p in (self.tmp / "home").iterdir()),
                          ["ocw-release-0.2.3", "ocw-release-0.2.7-worlds"])
 
@@ -950,9 +1188,9 @@ class PosixRunTest(unittest.TestCase):
         inv = self.inventory()
         inv["now"] += 2 * D  # two days later
         todo = sorted(i["op"] for i in r.plan(inv, facts, LIM)["items"] if i["delete"])
-        self.assertEqual(todo, ["scratch|appimage_extracted_ab", "scratch|ocw-lean-site-q", "scratch|tmp.Fresh2",
-                                "scratch|tmp.Old111", "stray|OCW-merge-x.ocw-gc.5", "stray|OCW/target.ocw-gc.77",
-                                "target|OCW-merge-hud", "temp|ocw-chromium-abc"])  # tmp.Odd333 has notes.txt: kept
+        self.assertEqual(todo, [f"scratch|appimage_extracted_ab{self.u}", f"scratch|ocw-lean-site-q{self.u}", f"scratch|tmp.Fresh2{self.u}",
+                                f"scratch|tmp.Old111{self.u}", "stray|OCW-merge-x.ocw-gc.5", "stray|OCW/target.ocw-gc.77",
+                                "target|OCW-merge-hud", f"temp|ocw-chromium-abc{self.u}"])  # tmp.Odd333 has notes.txt: kept
 
 
 class ParserTest(unittest.TestCase):

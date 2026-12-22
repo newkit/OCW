@@ -2114,16 +2114,16 @@ pub(crate) mod tests {
             let s = app.world().resource::<DesktopStream>();
             let lean = s.lean.as_ref().unwrap();
             assert!(lean.stats().part.blocks <= 3, "{}", lean.blocks_line());
-            // Let the worker answer (a frame never waits; the test does).
+            // Let the workers answer (a frame never waits; the test does):
+            // the road blocks and the tiles. This ride is hundreds of times
+            // faster than a real one, so without the wait a busy machine's
+            // tile worker falls behind and frames count as missing.
+            let waiting = |app: &App| {
+                let s = app.world().resource::<DesktopStream>();
+                s.lean.as_ref().unwrap().busy() || s.resident.pending() > 0
+            };
             let mut tries = 0;
-            while app
-                .world()
-                .resource::<DesktopStream>()
-                .lean
-                .as_ref()
-                .unwrap()
-                .busy()
-            {
+            while waiting(&app) {
                 std::thread::sleep(std::time::Duration::from_millis(1));
                 let t = std::time::Instant::now();
                 app.update();
