@@ -378,7 +378,7 @@ class LoopTest(unittest.TestCase):
             sent.append(script)
             return ""
         ops = ["target|OCW-worktree-agent-%d" % i for i in range(90)]
-        res = j.run_ops(ssh, m, ops + ["target|OCW-HEAD", "target|OCW"])
+        res = j.run_ops(ssh, m, ops + ["checkout|OCW-HEAD", "target|OCW"])
         self.assertEqual(len(sent), 3)
         self.assertEqual(len(res), 90)                 # the unsafe ops never left
         self.assertEqual(res[ops[0]]["result"], "failed")  # no answer = failed
