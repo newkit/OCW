@@ -840,10 +840,17 @@ impl Model<'_> {
     /// The sample the rows at a vertex measure grades from: the one next
     /// to the vertex at the `at_from` end of `e`, or the one after it where
     /// that lies within [`MIN_INTERVAL_M`] of the vertex (a short last
-    /// interval: its sample is held on the line, [`Kind::ShortEnd`]).
+    /// interval: its sample is held on the line, [`Kind::ShortEnd`]). Only
+    /// on roads with a grade limit: a path's or track's short last interval
+    /// keeps leaving it out of the vertex rows (a tunnel's straight line
+    /// through a junction row tilted the footpaths around its portal by up
+    /// to 83 m: Teno, 2026-12-22).
     fn near_idx(&self, e: usize, at_from: bool) -> usize {
         let i = self.idx(e, at_from, 1);
-        if self.n(e) > 2 && self.dist(e, at_from, i) < MIN_INTERVAL_M {
+        if self.n(e) > 2
+            && grade_limit(self.g.edges[e].class).is_some()
+            && self.dist(e, at_from, i) < MIN_INTERVAL_M
+        {
             self.idx(e, at_from, 2)
         } else {
             i
@@ -1102,17 +1109,15 @@ impl Model<'_> {
             if d0 < MIN_INTERVAL_M || d1 < MIN_INTERVAL_M {
                 // A short interval: the sample on the line through its
                 // neighbours, within the class's change of grade (the
-                // height a parabola of that curvature leaves there).
-                if d0 + d1 > 1e-3 {
+                // height a parabola of that curvature leaves there). Roads
+                // with a grade limit only, like [`Model::near_idx`].
+                if d0 + d1 > 1e-3 && max_grade.is_some() {
                     let (a, b) = (d1 / (d0 + d1), d0 / (d0 + d1));
                     let mut lin = Lin::default();
                     lin.add(node, 1.0)
                         .add(self.node(e, i - 1), -a)
                         .add(self.node(e, i + 1), -b);
-                    let mut bnd = 0.5 * max_change * d0 * d1;
-                    if max_grade.is_none() {
-                        bnd = bnd.max((r[i] - a * r[i - 1] - b * r[i + 1]).abs());
-                    }
+                    let bnd = 0.5 * max_change * d0 * d1;
                     rows.push(RowDef {
                         lin,
                         lo: -bnd,
