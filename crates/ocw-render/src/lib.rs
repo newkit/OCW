@@ -99,6 +99,7 @@ pub mod terrain;
 pub mod terrain_shadow;
 pub mod thumbs;
 pub mod tile_strip;
+pub mod tile_swap;
 pub mod touch_hud;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
