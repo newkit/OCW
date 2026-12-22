@@ -107,8 +107,10 @@ pub const TRACK_CLEAR: f32 = 0.35;
 /// A wet ground detail is this much darker at full wetness (the road's
 /// asphalt 0.55, unpaved 0.72: stone, soil and plants in between) …
 pub const WET_DARKEN: f32 = 0.38;
-/// … and this rough (dry: 1): it shines like the wet road.
-pub const WET_ROUGHNESS: f32 = 0.6;
+/// … and this rough (dry: 1): it shines a little. Rougher than a wet
+/// road (0.6 before L10a): its material takes all of the ambient light, and
+/// a smoother stone mirrored more of it than the wetness darkened.
+pub const WET_ROUGHNESS: f32 = 0.8;
 /// The broadleaf share the autumn leaves count with at least in a wood
 /// (mixed woods measured as mostly conifers still have beeches and maples
 /// by the roads; spec 4.6.2 Q5) and the region's share where the package

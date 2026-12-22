@@ -1,0 +1,363 @@
+# Wet roads against the sky they mirror (spec 14 Phase 9, S4 *Wet surfaces*; realism plan
+# L10a), rendered by scripts/wet-road-shots.sh. Every scene stands still and
+# saves the same view with `wet.reflection sky` (the rule), `ambient` (the look
+# before it), `none` and with a dry road in the same light, at 2560x1440 between
+# two rows of 48 px that the script cuts off (the time stamp, the build label).
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "2560x1536"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+pick = false
+
+[[scene]]
+name = "vaduz"
+description = "Rain in Vaduz, Liechtenstein, at a flat angle: wet asphalt, a crossing, pale verges (the finding of 2026-12-22); by day, at dusk, at night"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2430,2220"]
+at = [
+    "1=camera.orbit 160 6 7",
+    "1=camera.aim 6 2",
+    "3=key.hold Down on",
+    "4=time 2026-05-20 15:00",
+    "4.5=time pause",
+    "4.5=weather rain",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-05-20 15:00",
+    "8.5=time pause",
+    "8.5=weather rain",
+    "9=weather wet=1 puddles=0.6",
+    "29=wet.reflection sky",
+    "30.5=screenshot test-output/wet-road/raw/vaduz-day-sky.png",
+    "31=wet.reflection ambient",
+    "32.5=screenshot test-output/wet-road/raw/vaduz-day-ambient.png",
+    "33=wet.reflection none",
+    "34.5=screenshot test-output/wet-road/raw/vaduz-day-none.png",
+    "35=wet.reflection sky",
+    "35=weather wet=0 puddles=0",
+    "36=screenshot test-output/wet-road/raw/vaduz-day-dry.png",
+    "36.5=weather wet=1 puddles=0.6",
+    "37=time 2026-05-20 20:50",
+    "37.5=time pause",
+    "37.5=weather rain",
+    "38=weather wet=1 puddles=0.6",
+    "45=wet.reflection sky",
+    "46.5=screenshot test-output/wet-road/raw/vaduz-dusk-sky.png",
+    "47=wet.reflection ambient",
+    "48.5=screenshot test-output/wet-road/raw/vaduz-dusk-ambient.png",
+    "49=wet.reflection sky",
+    "49=weather wet=0 puddles=0",
+    "50=screenshot test-output/wet-road/raw/vaduz-dusk-dry.png",
+    "50.5=weather wet=1 puddles=0.6",
+    "51=time 2026-05-20 22:40",
+    "51.5=time pause",
+    "51.5=weather rain",
+    "52=weather wet=1 puddles=0.6",
+    "59=wet.reflection sky",
+    "60.5=screenshot test-output/wet-road/raw/vaduz-night-sky.png",
+    "61=wet.reflection ambient",
+    "62.5=screenshot test-output/wet-road/raw/vaduz-night-ambient.png",
+    "63=wet.reflection sky",
+    "63=weather wet=0 puddles=0",
+    "64=screenshot test-output/wet-road/raw/vaduz-night-dry.png",
+    "64.5=weather wet=1 puddles=0.6",
+    "28=rider.gps",
+    "28=camera.where",
+]
+video = 1
+warmup = 66
+riders = '''
+active = "Runa Drizzle"
+
+[[rider]]
+name = "Runa Drizzle"
+weight_kg = 66.0
+height_cm = 173.0
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#FF8F00"
+helmet_color = "#D32F2F"
+kit = "plain"
+body_build = "athletic"
+skin = 5
+face = 5
+hair = 6
+hair_color = "#6B4426"
+glasses = 1
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "town-night"
+description = "A wet town at night, Baden-Baden: street lamps, lit windows and the bike light on the wet road, in rain and under a clear sky after it"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-9817,12878"]
+at = [
+    "1=camera.orbit 195 6 6.5",
+    "1=camera.aim -6 3",
+    "3=key.hold Down on",
+    "4=time 2026-10-10 22:00",
+    "4.5=time pause",
+    "4.5=weather rain",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-10-10 22:00",
+    "8.5=time pause",
+    "8.5=weather rain",
+    "9=weather wet=1 puddles=0.6",
+    "29=wet.reflection sky",
+    "30.5=screenshot test-output/wet-road/raw/town-night-rain-sky.png",
+    "31=wet.reflection ambient",
+    "32.5=screenshot test-output/wet-road/raw/town-night-rain-ambient.png",
+    "33=wet.reflection sky",
+    "33=weather wet=0 puddles=0",
+    "34=screenshot test-output/wet-road/raw/town-night-rain-dry.png",
+    "34.5=weather wet=1 puddles=0.6",
+    "35=time 2026-10-10 22:00",
+    "35.5=time pause",
+    "35.5=weather clear",
+    "36=weather wet=1 puddles=0.6",
+    "43=wet.reflection sky",
+    "44.5=screenshot test-output/wet-road/raw/town-night-clear-sky.png",
+    "45=wet.reflection ambient",
+    "46.5=screenshot test-output/wet-road/raw/town-night-clear-ambient.png",
+    "47=wet.reflection sky",
+    "47=weather wet=0 puddles=0",
+    "48=screenshot test-output/wet-road/raw/town-night-clear-dry.png",
+    "48.5=weather wet=1 puddles=0.6",
+    "28=rider.gps",
+    "28=camera.where",
+]
+video = 1
+warmup = 50
+riders = '''
+active = "Lena Lumen"
+
+[[rider]]
+name = "Lena Lumen"
+weight_kg = 64.0
+height_cm = 171.0
+bike = "road"
+frame_color = "#26C6DA"
+jersey_color = "#EEFF41"
+helmet_color = "#F06292"
+kit = "sash"
+kit_second = "#F06292"
+body_build = "slim"
+skin = 3
+face = 0
+hair = 3
+hair_color = "#E0C080"
+glasses = 1
+shorts_color = "#37474F"
+'''
+
+[[scene]]
+name = "cobbles"
+description = "Cobbled street below Vaduz castle, Liechtenstein, in rain and in the evening sun after it"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+at = [
+    "1=camera.orbit 165 5 6.5",
+    "1=camera.aim 8 3",
+    "3=key.hold Down on",
+    "4=time 2026-08-25 15:00",
+    "4.5=time pause",
+    "4.5=weather rain",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-08-25 15:00",
+    "8.5=time pause",
+    "8.5=weather rain",
+    "9=weather wet=1 puddles=0.6",
+    "29=wet.reflection sky",
+    "30.5=screenshot test-output/wet-road/raw/cobbles-rain-sky.png",
+    "31=wet.reflection ambient",
+    "32.5=screenshot test-output/wet-road/raw/cobbles-rain-ambient.png",
+    "33=wet.reflection sky",
+    "33=weather wet=0 puddles=0",
+    "34=screenshot test-output/wet-road/raw/cobbles-rain-dry.png",
+    "34.5=weather wet=1 puddles=0.6",
+    "35=time 2026-08-25 19:40",
+    "35.5=time pause",
+    "35.5=weather clear",
+    "36=weather wet=1 puddles=0.6",
+    "43=wet.reflection sky",
+    "44.5=screenshot test-output/wet-road/raw/cobbles-sun-sky.png",
+    "45=wet.reflection ambient",
+    "46.5=screenshot test-output/wet-road/raw/cobbles-sun-ambient.png",
+    "47=wet.reflection sky",
+    "47=weather wet=0 puddles=0",
+    "48=screenshot test-output/wet-road/raw/cobbles-sun-dry.png",
+    "48.5=weather wet=1 puddles=0.6",
+    "28=rider.gps",
+    "28=camera.where",
+]
+video = 1
+warmup = 50
+riders = '''
+active = "Theo Ember"
+
+[[rider]]
+name = "Theo Ember"
+weight_kg = 82.0
+height_cm = 188.0
+bike = "road-aero"
+frame_color = "#C62828"
+jersey_color = "#1E88E5"
+helmet_color = "#FAFAFA"
+kit = "band"
+kit_second = "#FAFAFA"
+body_build = "athletic"
+skin = 11
+face = 6
+hair = 4
+hair_color = "#111111"
+glasses = 0
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "low-sun"
+description = "A wet road under a low sun after the rain, Balzers, Liechtenstein"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-3734,10254"]
+at = [
+    "1=camera.orbit 195 6 7",
+    "1=camera.aim -6 2",
+    "3=key.hold Down on",
+    "4=time 2026-06-20 20:10",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-06-20 20:10",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "9=weather wet=1 puddles=0.6",
+    "29=wet.reflection sky",
+    "30.5=screenshot test-output/wet-road/raw/low-sun-evening-sky.png",
+    "31=wet.reflection ambient",
+    "32.5=screenshot test-output/wet-road/raw/low-sun-evening-ambient.png",
+    "33=wet.reflection sky",
+    "33=weather wet=0 puddles=0",
+    "34=screenshot test-output/wet-road/raw/low-sun-evening-dry.png",
+    "34.5=weather wet=1 puddles=0.6",
+    "28=rider.gps",
+    "28=camera.where",
+]
+video = 1
+warmup = 36
+riders = '''
+active = "Milo Stone"
+
+[[rider]]
+name = "Milo Stone"
+weight_kg = 78.0
+height_cm = 184.0
+bike = "gravel"
+frame_color = "#6A1B9A"
+jersey_color = "#00897B"
+helmet_color = "#FDD835"
+kit = "stripes"
+kit_second = "#FAFAFA"
+body_build = "stocky"
+skin = 7
+face = 1
+hair = 1
+hair_color = "#1B1B1B"
+glasses = 2
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "glitter"
+description = "Into the low sun after the rain: its light on the wet cobbles below Vaduz castle, Liechtenstein"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+at = [
+    "1=camera.orbit 345 8 7",
+    "1=camera.aim 6 1",
+    "3=key.hold Down on",
+    "4=time 2026-08-25 19:40",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-08-25 19:40",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "9=weather wet=1 puddles=0.6",
+    "29=wet.reflection sky",
+    "30.5=screenshot test-output/wet-road/raw/glitter-evening-sky.png",
+    "31=wet.reflection ambient",
+    "32.5=screenshot test-output/wet-road/raw/glitter-evening-ambient.png",
+    "33=wet.reflection sky",
+    "33=weather wet=0 puddles=0",
+    "34=screenshot test-output/wet-road/raw/glitter-evening-dry.png",
+    "34.5=weather wet=1 puddles=0.6",
+    "28=rider.gps",
+    "28=camera.where",
+]
+video = 1
+warmup = 36
+riders = '''
+active = "Ivo Lava"
+
+[[rider]]
+name = "Ivo Lava"
+weight_kg = 78.0
+height_cm = 184.0
+bike = "gravel"
+frame_color = "#FDD835"
+jersey_color = "#8E24AA"
+helmet_color = "#FDD835"
+kit = "stripes"
+kit_second = "#FAFAFA"
+body_build = "stocky"
+skin = 7
+face = 1
+hair = 1
+hair_color = "#1B1B1B"
+glasses = 2
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "rain"
+description = "The colour reference scene `rain` (scripts/colour-reference-scenes-new.toml, realism C1a): Rain on a forest road at Kaltenbronn, Black Forest, in May"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2000,18883"]
+at = [
+    "1=camera.orbit 200 22 6.5",
+    "1=camera.aim -4 4",
+    "3=key.hold Down on",
+    "4=time 2026-05-20 15:00",
+    "5=time pause",
+    "5=weather rain",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-05-20 15:00",
+    "9=time pause",
+    "9=weather rain",
+    "9=weather wet=1 puddles=0.6",
+    "28=rider.state",
+    "28=rider.gps",
+    "28=camera.where",
+    "30=screenshot test-output/wet-road/raw/rain-sky.png",
+    "30.5=wet.reflection ambient",
+    "32=screenshot test-output/wet-road/raw/rain-ambient.png",
+    "32.5=wet.reflection sky",
+    "32.5=weather wet=0 puddles=0",
+    "33.5=screenshot test-output/wet-road/raw/rain-dry.png",
+]
+video = 1
+warmup = 34
+riders = '''
+active = "Runa Drizzle"
+
+[[rider]]
+name = "Runa Drizzle"
+weight_kg = 66.0
+height_cm = 173.0
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#FF8F00"
+helmet_color = "#D32F2F"
+kit = "plain"
+body_build = "athletic"
+skin = 5
+face = 5
+hair = 6
+hair_color = "#6B4426"
+glasses = 1
+shorts_color = "#212121"
+'''

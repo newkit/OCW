@@ -14,6 +14,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::wet;
 import ocw_render::lod_blend;
 
 struct TunnelCut {
@@ -479,6 +480,7 @@ fn fragment(
     // season's climatological snow (S8, `season::lying_snow`), whichever
     // covers more.
     let wx = look.weather;
+    var film = wx.x;
     let snow = max(wx.z, alt_ramp(look.season[0].x, look.season[0].y, in.world_position.y));
     if wx.x > 0.0 || snow > 0.0 {
         let gp = pp;
@@ -493,6 +495,7 @@ fn fragment(
             let s = smoothstep(0.62, 0.86, up) * smoothstep(lo, lo + 0.25, patchy + 0.1);
             c = mix(c, vec3<f32>(0.86, 0.89, 0.93), s);
             r = mix(r, 0.6, s);
+            film = film * (1.0 - s);
         }
         pbr_input.material.base_color = vec4<f32>(c, pbr_input.material.base_color.a);
         pbr_input.material.perceptual_roughness = r;
@@ -508,7 +511,7 @@ fn fragment(
     }
 
     var out: FragmentOutput;
-    out.color = terrain_shadow::lit(pbr_input);
+    out.color = wet::lit(pbr_input, film);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }
