@@ -235,19 +235,59 @@ pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
         .ok_or_else(|| format!("join info {url}: no text"))
 }
 
-/// The server's world list (World → Change world, spec 3.2.1) with
-/// `fetch()`, one file after the other; the answer goes to `inbox`.
-pub(crate) fn fetch_world_list(url: String, inbox: ocw_ui::world_list::Inbox) {
+/// Where the last world list is kept (`localStorage`).
+const WORLD_LIST_KEY: &str = "ocw.world-list";
+
+fn world_list_cache() -> ocw_worldstore::world_list::ListCache {
+    ocw_ui::browser::storage::PageStorage::local()
+        .0
+        .get(WORLD_LIST_KEY)
+        .map(|t| ocw_worldstore::world_list::ListCache::from_json(&t))
+        .unwrap_or_default()
+}
+
+/// The list kept from an earlier visit (shown until the server's comes,
+/// and offline).
+pub(crate) fn kept_world_list(
+    url: &str,
+    trust: &ocw_worldstore::world_list::ListTrust,
+) -> Option<ocw_ui::world_list::KeptList> {
+    let cache = world_list_cache();
+    Some(ocw_ui::world_list::KeptList {
+        worlds: cache.list(url, trust)?.worlds,
+        fetched_unix_s: cache.fetched_unix_s,
+    })
+}
+
+/// The server's world list (World → Where to ride, spec 3.2.1) with
+/// `fetch()`, one file after the other, each revalidated by the browser's
+/// cache (`no-cache`: a conditional request, 304 when nothing changed);
+/// the answer goes to `inbox`, what to keep of it into the page's storage.
+pub(crate) fn fetch_world_list(
+    url: String,
+    inbox: ocw_ui::world_list::Inbox,
+    mut trust: ocw_worldstore::world_list::ListTrust,
+) {
     use ocw_worldstore::world_list::{Answer, ListFetch};
     wasm_bindgen_futures::spawn_local(async move {
-        let mut f = ListFetch::new(&url);
-        for _ in 0..4 {
-            let Some(u) = f.next_url() else { break };
-            let a = match BrowserFetch.get(&u, None).await {
+        let now = (js_sys::Date::now() / 1000.0) as i64;
+        trust.now_unix_s = now;
+        let kept = world_list_cache();
+        let mut f = ListFetch::with(&url, trust, kept.clone());
+        while let Some(u) = f.next_url() {
+            let a = match get(&u, None, Some(web_sys::RequestCache::NoCache)).await {
                 Ok(r) => Answer::of_status(&u, r.status, r.body),
                 Err(e) => Answer::Failed(e),
             };
             f.feed(a);
+        }
+        if let Some(new) = f.cache(now)
+            && new != kept
+            && let Err(e) = ocw_ui::browser::storage::PageStorage::local()
+                .0
+                .set(WORLD_LIST_KEY, &new.to_json())
+        {
+            warn!("the world list is not kept: {e}");
         }
         let got = f
             .result()
@@ -282,52 +322,63 @@ pub struct BrowserFetch;
 
 impl RangeFetch for BrowserFetch {
     async fn get(&self, url: &str, range: Option<Range<u64>>) -> Result<HttpResponse, String> {
-        let window = web_sys::window().ok_or("no window")?;
-        let init = RequestInit::new();
-        init.set_method("GET");
-        let headers = Headers::new().map_err(js)?;
-        if let Some(r) = &range {
-            headers
-                .set(
-                    "Range",
-                    &format!("bytes={}-{}", r.start, r.end.saturating_sub(1)),
-                )
-                .map_err(js)?;
-        }
-        init.set_headers(&headers);
-        let req = Request::new_with_str_and_init(url, &init).map_err(js)?;
-        let resp: Response = JsFuture::from(window.fetch_with_request(&req))
-            .await
-            .map_err(|e| format!("{url}: {}", js(e)))?
-            .dyn_into()
-            .map_err(js)?;
-        let status = resp.status();
-        // A whole file (no range) is a graph block or small file: refuse one
-        // over the block limit before reading it (it is held twice in memory
-        // while it is copied out of the response).
-        if range.is_none()
-            && let Some(n) = resp
-                .headers()
-                .get("Content-Length")
-                .ok()
-                .flatten()
-                .and_then(|v| v.parse::<u64>().ok())
-            && n > ocw_worldstore::stream::MAX_BLOCK_BYTES
-        {
-            return Err(format!(
-                "{url}: {} MB is over the {} MB limit for a whole file",
-                n.div_ceil(1 << 20),
-                ocw_worldstore::stream::MAX_BLOCK_BYTES >> 20
-            ));
-        }
-        let buf = JsFuture::from(resp.array_buffer().map_err(js)?)
-            .await
-            .map_err(|e| format!("{url}: {}", js(e)))?;
-        Ok(HttpResponse {
-            status,
-            body: Uint8Array::new(&buf).to_vec(),
-        })
+        get(url, range, None).await
     }
+}
+
+async fn get(
+    url: &str,
+    range: Option<Range<u64>>,
+    cache: Option<web_sys::RequestCache>,
+) -> Result<HttpResponse, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let init = RequestInit::new();
+    init.set_method("GET");
+    if let Some(c) = cache {
+        init.set_cache(c);
+    }
+    let headers = Headers::new().map_err(js)?;
+    if let Some(r) = &range {
+        headers
+            .set(
+                "Range",
+                &format!("bytes={}-{}", r.start, r.end.saturating_sub(1)),
+            )
+            .map_err(js)?;
+    }
+    init.set_headers(&headers);
+    let req = Request::new_with_str_and_init(url, &init).map_err(js)?;
+    let resp: Response = JsFuture::from(window.fetch_with_request(&req))
+        .await
+        .map_err(|e| format!("{url}: {}", js(e)))?
+        .dyn_into()
+        .map_err(js)?;
+    let status = resp.status();
+    // A whole file (no range) is a graph block or small file: refuse one
+    // over the block limit before reading it (it is held twice in memory
+    // while it is copied out of the response).
+    if range.is_none()
+        && let Some(n) = resp
+            .headers()
+            .get("Content-Length")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<u64>().ok())
+        && n > ocw_worldstore::stream::MAX_BLOCK_BYTES
+    {
+        return Err(format!(
+            "{url}: {} MB is over the {} MB limit for a whole file",
+            n.div_ceil(1 << 20),
+            ocw_worldstore::stream::MAX_BLOCK_BYTES >> 20
+        ));
+    }
+    let buf = JsFuture::from(resp.array_buffer().map_err(js)?)
+        .await
+        .map_err(|e| format!("{url}: {}", js(e)))?;
+    Ok(HttpResponse {
+        status,
+        body: Uint8Array::new(&buf).to_vec(),
+    })
 }
 
 /// The chunk files in the Origin Private File System.

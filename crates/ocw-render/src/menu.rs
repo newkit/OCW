@@ -13,8 +13,8 @@
 //! frame: the ride, the menu or the console. Ride input systems run only in
 //! [`InputContext::Ride`] (see [`ride_input`]).
 
-use bevy::picking::events::{PointerClick, PointerOver};
-use bevy::picking::pointer::PointerButton;
+use bevy::picking::events::{PointerClick, PointerOver, PointerPress};
+use bevy::picking::pointer::{PointerButton, PointerPressState};
 use bevy::prelude::*;
 use bevy::text::FontSize;
 
@@ -318,6 +318,26 @@ fn detect_swipe(
     }
 }
 
+/// A button or finger went down on a row and is not up again. The rows
+/// are not drawn anew meanwhile: a click counts only when press and release
+/// meet the same entity, so a label that changed in between (the picked
+/// road's name, a download's percent) would swallow it.
+#[derive(Resource, Debug, Default)]
+struct RowPressed(bool);
+
+/// Where the row drawn as `label` at `i` is in the menu's `items` now
+/// (`None`: gone). Rows may have come or gone while it was pressed.
+fn row_now(label: &str, i: usize, items: &[String]) -> Option<usize> {
+    fn name(l: &str) -> &str {
+        l.split_once(":  ").map_or(l, |(n, _)| n)
+    }
+    let is = |l: &String| name(l) == name(label);
+    if items.get(i).is_some_and(is) {
+        return Some(i);
+    }
+    items.iter().position(is)
+}
+
 #[derive(Resource, Debug, Default)]
 pub struct MenuPointer(pub Vec<MenuPointerEvent>);
 
@@ -355,6 +375,47 @@ pub fn target_rect(c: &ComputedNode, t: &UiGlobalTransform) -> [f32; 4] {
     let size = c.size() * scale;
     let min = t.translation - size * 0.5;
     [min.x, min.y, size.x, size.y]
+}
+
+/// A tap whose start and end fall in one frame (a slow phone, a stall):
+/// the picking never sees a finger over a row, so the row under it is
+/// found in [`MenuBoxes`] (an arrow first) – unless the picking clicked.
+fn quick_taps(
+    touches: Option<Res<Touches>>,
+    view: Res<MenuView>,
+    boxes: Res<MenuBoxes>,
+    mut pointer: ResMut<MenuPointer>,
+) {
+    let Some(touches) = touches else { return };
+    if !view.open {
+        return;
+    }
+    let clicked = |p: &MenuPointer| {
+        p.0.iter()
+            .any(|e| matches!(e, MenuPointerEvent::Click(_) | MenuPointerEvent::Step(..)))
+    };
+    for t in touches.iter_just_released() {
+        if !touches.just_pressed(t.id()) || clicked(&pointer) {
+            continue;
+        }
+        if let Some(e) = tap_at(&boxes, t.position()) {
+            pointer.0.push(e);
+        }
+    }
+}
+
+/// What a tap at `p` (window px) meets: a value row's arrow, else a row.
+pub fn tap_at(boxes: &MenuBoxes, p: Vec2) -> Option<MenuPointerEvent> {
+    let inside =
+        |r: &[f32; 4]| p.x >= r[0] && p.y >= r[1] && p.x < r[0] + r[2] && p.y < r[1] + r[3];
+    if let Some((i, d, _)) = boxes.arrows.iter().find(|(_, _, r)| inside(r)) {
+        return Some(MenuPointerEvent::Step(*i, *d));
+    }
+    boxes
+        .rows
+        .iter()
+        .position(|r| r.as_ref().is_some_and(inside))
+        .map(MenuPointerEvent::Click)
 }
 
 /// Measures [`MenuBoxes`] while the menu is open.
@@ -472,12 +533,14 @@ impl Plugin for MenuPlugin {
             app.add_plugins(crate::thumbs::ThumbnailPlugin);
         }
         app.init_resource::<MenuBoxes>()
+            .init_resource::<RowPressed>()
             .init_resource::<MenuPanelBoxes>()
             .init_resource::<crate::echo_scope::EchoScope>()
             .add_systems(Startup, spawn_menu)
             .add_systems(
                 Update,
                 (
+                    quick_taps,
                     draw_menu,
                     fit_rows.after(draw_menu),
                     draw_chart,
@@ -1244,15 +1307,28 @@ pub fn cursor_parts(label: &str, at: usize) -> Option<(String, String, String)> 
     ))
 }
 
-fn hover_and_click(row: &mut EntityCommands, i: usize) {
-    row.observe(
+fn hover_and_click(row: &mut EntityCommands, i: usize, label: &str) {
+    let label = label.to_owned();
+    row.observe(|_: On<PointerPress>, mut pressed: ResMut<RowPressed>| {
+        pressed.0 = true;
+    })
+    .observe(
         move |_: On<PointerOver>, mut pointer: ResMut<MenuPointer>| {
             pointer.0.push(MenuPointerEvent::Hover(i));
         },
     )
     .observe(
-        move |click: On<PointerClick>, mut pointer: ResMut<MenuPointer>| {
-            if click.button == PointerButton::Primary {
+        move |click: On<PointerClick>, view: Res<MenuView>, mut pointer: ResMut<MenuPointer>| {
+            if click.button != PointerButton::Primary {
+                return;
+            }
+            // A cell without its own item keeps its place.
+            let now = if view.items.get(i).is_some() || !label.is_empty() {
+                row_now(&label, i, &view.items)
+            } else {
+                Some(i)
+            };
+            if let Some(i) = now {
                 pointer.0.push(MenuPointerEvent::Click(i));
             }
         },
@@ -1371,7 +1447,7 @@ fn spawn_rows(
                     ));
                 }
             });
-            hover_and_click(&mut row, i);
+            hover_and_click(&mut row, i, view.items.get(i).map_or("", String::as_str));
         }
     });
 }
@@ -1497,7 +1573,7 @@ fn spawn_grid(
                     ));
                 }
             });
-            hover_and_click(&mut node, i);
+            hover_and_click(&mut node, i, view.items.get(i).map_or("", String::as_str));
         }
     });
 }
@@ -1542,7 +1618,7 @@ fn spawn_calendar(commands: &mut Commands, list: Entity, view: &MenuView, c: &Me
                 b.with_children(|b| {
                     b.spawn((Text::new(label), font(CAL_LABEL_VH), colour(i)));
                 });
-                hover_and_click(&mut b, i);
+                hover_and_click(&mut b, i, view.items.get(i).map_or("", String::as_str));
             }
         });
         // The weekdays.
@@ -1612,7 +1688,7 @@ fn spawn_calendar(commands: &mut Commands, list: Entity, view: &MenuView, c: &Me
                             CalendarBand,
                         ));
                     });
-                    hover_and_click(&mut n, i);
+                    hover_and_click(&mut n, i, view.items.get(i).map_or("", String::as_str));
                 }
             });
         }
@@ -1657,7 +1733,7 @@ fn spawn_calendar(commands: &mut Commands, list: Entity, view: &MenuView, c: &Me
                         b.spawn((Text::new(label), font(CAL_LABEL_VH), colour(i)));
                     }
                 });
-                hover_and_click(&mut b, i);
+                hover_and_click(&mut b, i, view.items.get(i).map_or("", String::as_str));
             }
         });
         // The legend: the bands, the moon.
@@ -1809,7 +1885,16 @@ fn draw_menu(
         ResMut<MenuFit>,
         Option<Res<crate::safe_area::SafeArea>>,
     ),
+    (mut pressed, pointers, mut waiting): (
+        ResMut<RowPressed>,
+        Query<&PointerPressState>,
+        Local<bool>,
+    ),
 ) {
+    // Released, or the finger's pointer is gone.
+    if pressed.0 && !pointers.iter().any(PointerPressState::is_any_pressed) {
+        pressed.0 = false;
+    }
     let ui_viewport = ui_cameras
         .single()
         .ok()
@@ -1873,7 +1958,7 @@ fn draw_menu(
     }
     // Rows of a new page appear a frame after they were spawned: style them
     // then, too.
-    if !view.is_changed() && !resized && !rows.iter().any(|(r, ..)| r.is_added()) {
+    if !view.is_changed() && !resized && !*waiting && !rows.iter().any(|(r, ..)| r.is_added()) {
         return;
     }
     let Ok((mut node, mut veil)) = root.single_mut() else {
@@ -1924,7 +2009,9 @@ fn draw_menu(
         view.marks.clone(),
         view.calendar.clone(),
     );
-    if page.as_ref() != Some(&key) {
+    // The same page's rows wait for a press on them to end (RowPressed).
+    *waiting = pressed.0 && page.as_ref().is_some_and(|p| p.0 == key.0 && *p != key);
+    if !*waiting && page.as_ref() != Some(&key) {
         if let Ok((list, mut node)) = list.single_mut() {
             // A grid wraps its cells into rows; a list is a column (the
             // calendar's rows of cells too).
@@ -1968,6 +2055,9 @@ fn draw_menu(
         *page = Some(key);
     }
     for (row, mut bg, mut border, marked) in &mut rows {
+        if *waiting {
+            break;
+        }
         let focused = row.0 == view.focused;
         bg.0 = if focused { ROW_FOCUSED } else { ROW };
         *border = BorderColor::all(match (focused, marked.is_some_and(|m| m.0)) {
@@ -2403,6 +2493,146 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Today"));
         assert!(texts.iter().any(|t| t == "Select Tue 17 Nov 2026"));
         assert!(texts.iter().any(|t| t == "<") && texts.iter().any(|t| t == ">"));
+    }
+
+    /// "Black Forest: choosing to ride from there does nothing" (2026-12-21):
+    /// the picked road's name arrived between press and release, the rows
+    /// were drawn anew and the click was lost. They stay while pressed, and
+    /// the click finds its row in the list as it is then.
+    #[test]
+    fn a_label_that_changes_while_a_row_is_pressed_keeps_the_click() {
+        use bevy::camera::NormalizedRenderTarget;
+        use bevy::picking::backend::HitData;
+        use bevy::picking::events::Pointer;
+        use bevy::picking::pointer::{Location, PointerId};
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            MenuPlugin,
+        ));
+        app.init_asset::<Image>();
+        app.update();
+        let show = |app: &mut App, items: &[&str]| {
+            let mut v = app.world_mut().resource_mut::<MenuView>();
+            v.open = true;
+            v.title = "Where to ride".into();
+            v.items = items.iter().map(|s| s.to_string()).collect();
+            app.update();
+            app.update();
+        };
+        let row = |app: &mut App, i: usize| {
+            app.world_mut()
+                .query::<(Entity, &MenuRow)>()
+                .iter(app.world())
+                .find(|(_, r)| r.0 == i)
+                .unwrap()
+                .0
+        };
+        show(
+            &mut app,
+            &[
+                "Start point:  48.7606 N, 8.2415 E",
+                "Ride from here:  Black Forest",
+            ],
+        );
+        let ride = row(&mut app, 1);
+        // A real `Window`: a pointer event climbs to its window and ends
+        // there only by that component (an empty entity: it never ends).
+        let window = app.world_mut().spawn(Window::default()).id();
+        let pointer = Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: NormalizedRenderTarget::Window(
+                    bevy::window::WindowRef::Entity(window)
+                        .normalize(None)
+                        .unwrap(),
+                ),
+                position: Vec2::ZERO,
+            },
+        );
+        let hit = HitData::new(window, 0.0, None, None);
+        // Press.
+        let mut state = PointerPressState::default();
+        // (Its fields are private; bevy_picking sets them from the input.)
+        *bevy::reflect::GetPath::path_mut::<bool>(&mut state, "primary").unwrap() = true;
+        let finger = app.world_mut().spawn(state).id();
+        app.world_mut().trigger(PointerPress {
+            entity: ride,
+            pointer: pointer.clone(),
+            button: PointerButton::Primary,
+            hit: hit.clone(),
+            count: 1,
+        });
+        // The road's name comes, and a row above.
+        show(
+            &mut app,
+            &[
+                "Tour:  on",
+                "Start point:  Rettigstraße, 43 m off",
+                "Ride from here:  Black Forest",
+            ],
+        );
+        assert!(app.world().get_entity(ride).is_ok(), "the row stayed");
+        // Release: the click meets the row it was pressed on.
+        app.world_mut().despawn(finger);
+        app.world_mut().trigger(PointerClick {
+            entity: ride,
+            pointer,
+            button: PointerButton::Primary,
+            hit,
+            duration: std::time::Duration::from_millis(60),
+            count: 1,
+        });
+        assert_eq!(
+            app.world().resource::<MenuPointer>().0,
+            [MenuPointerEvent::Click(2)]
+        );
+        app.update();
+        app.update();
+        assert!(app.world().get_entity(ride).is_err(), "drawn anew after");
+        assert_ne!(row(&mut app, 2), ride);
+    }
+
+    /// A tap shorter than a frame meets the row (or arrow) under it.
+    #[test]
+    fn a_tap_within_one_frame_meets_the_row_under_it() {
+        let boxes = MenuBoxes {
+            rows: vec![
+                Some([500.0, 200.0, 700.0, 50.0]),
+                None,
+                Some([500.0, 260.0, 700.0, 50.0]),
+            ],
+            arrows: vec![(2, 1, [1150.0, 260.0, 40.0, 50.0])],
+            scope: None,
+        };
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(800.0, 280.0)),
+            Some(MenuPointerEvent::Click(2))
+        );
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(1160.0, 280.0)),
+            Some(MenuPointerEvent::Step(2, 1))
+        );
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(800.0, 255.0)),
+            None,
+            "between rows"
+        );
+        assert_eq!(
+            tap_at(&boxes, Vec2::new(800.0, 210.0)),
+            Some(MenuPointerEvent::Click(0))
+        );
+    }
+
+    #[test]
+    fn a_pressed_row_is_found_by_its_name() {
+        let items = ["Start point:  A", "Ride from here:  B", "Back"].map(String::from);
+        assert_eq!(row_now("Start point:  x", 0, &items), Some(0));
+        assert_eq!(row_now("Ride from here:  B", 0, &items), Some(1));
+        assert_eq!(row_now("Search places:  -", 1, &items), None, "gone");
+        assert_eq!(row_now("Back", 1, &items), Some(2));
     }
 
     #[test]
