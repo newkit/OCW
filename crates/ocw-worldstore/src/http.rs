@@ -279,6 +279,29 @@ pub fn request(
     open_end: bool,
     if_range: Option<&str>,
 ) -> Result<Answer, NetError> {
+    send(agent, config, url, range, open_end, if_range, None)
+}
+
+/// A whole file, only if it changed: `If-None-Match` with `etag` (304: it
+/// did not), revalidated by every cache on the way.
+pub fn request_if_changed(
+    agent: &ureq::Agent,
+    config: &HttpConfig,
+    url: &str,
+    etag: Option<&str>,
+) -> Result<Answer, NetError> {
+    send(agent, config, url, None, false, None, Some(etag))
+}
+
+fn send(
+    agent: &ureq::Agent,
+    config: &HttpConfig,
+    url: &str,
+    range: Option<Range<u64>>,
+    open_end: bool,
+    if_range: Option<&str>,
+    if_changed: Option<Option<&str>>,
+) -> Result<Answer, NetError> {
     let mut url = url.to_string();
     for _ in 0..=config.max_redirects {
         config.hosts.check(&url).map_err(NetError::Refused)?;
@@ -299,6 +322,12 @@ pub fn request(
                 req = req.header("If-Range", tag);
             }
         }
+        if let Some(tag) = if_changed {
+            req = req.header("Cache-Control", "no-cache");
+            if let Some(tag) = tag {
+                req = req.header("If-None-Match", tag);
+            }
+        }
         let resp = req
             .call()
             .map_err(|e| NetError::Down(format!("{url}: {e}")))?;
@@ -309,7 +338,7 @@ pub fn request(
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string)
         };
-        if (300..400).contains(&status) {
+        if (300..400).contains(&status) && status != 304 {
             let to = header("location").ok_or_else(|| NetError::Status(url.clone(), status))?;
             url = absolute(&url, &to);
             continue;

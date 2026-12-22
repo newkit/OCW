@@ -6,6 +6,7 @@
 //! [`Args`] ([`RideChoice::apply_to`]) for the setup at the start and the
 //! in-app switch alike.
 
+use ocw_worldstore::world_list::StartAt;
 use std::path::PathBuf;
 
 use crate::Args;
@@ -28,8 +29,8 @@ pub enum RideChoice {
 #[derive(Debug, Clone, PartialEq)]
 pub enum WorldMode {
     /// Free ride on the road graph (`--free-ride`), from the road nearest
-    /// local X,Z (`--start`) or a random one.
-    FreeRide { start: Option<(f64, f64)> },
+    /// local X,Z (`--start`) or LAT,LON (`--at`), else a random one.
+    FreeRide { start: Option<StartAt> },
     /// A route of the package by name, or an `ocw-graph-route` file
     /// (`--route NAME | FILE`), on the road graph.
     Route(String),
@@ -55,7 +56,10 @@ impl RideChoice {
         } else if args.graph_route() {
             WorldMode::Route(args.route_name().to_string())
         } else if args.free_ride {
-            WorldMode::FreeRide { start: args.start }
+            let at = args.start_at.map(|(lat, lon)| StartAt::LatLon(lat, lon));
+            WorldMode::FreeRide {
+                start: args.start.map(|(x, z)| StartAt::Local([x, z])).or(at),
+            }
         } else if let Some(f) = &args.route_file {
             WorldMode::RouteFile(f.clone())
         } else {
@@ -73,6 +77,8 @@ impl RideChoice {
         args.world = None;
         args.free_ride = false;
         args.start = None;
+        args.start_at = None;
+        args.start_picked = false;
         match self {
             Self::TestRoute(name) => args.route = Some(name.clone()),
             Self::RouteFile(f) => args.route_file = Some(f.clone()),
@@ -81,7 +87,12 @@ impl RideChoice {
                 match mode {
                     WorldMode::FreeRide { start } => {
                         args.free_ride = true;
-                        args.start = *start;
+                        args.start_picked = start.is_some();
+                        match *start {
+                            Some(StartAt::Local([x, z])) => args.start = Some((x, z)),
+                            Some(StartAt::LatLon(lat, lon)) => args.start_at = Some((lat, lon)),
+                            None => {}
+                        }
                     }
                     WorldMode::Route(r) => args.route = Some(r.clone()),
                     WorldMode::Gpx(g) => args.route_gpx = Some(g.clone()),
@@ -97,8 +108,8 @@ impl RideChoice {
     /// `--world PKG --route NAME | FILE`, `--world PKG --route-gpx FILE`.
     pub fn from_switch(s: &SwitchArgs) -> Result<Self, String> {
         let Some(world) = s.world.clone() else {
-            if s.free_ride || s.start.is_some() || s.route_gpx.is_some() {
-                return Err("--free-ride, --start and --route-gpx need --world".into());
+            if s.free_ride || s.start.is_some() || s.at.is_some() || s.route_gpx.is_some() {
+                return Err("--free-ride, --start, --at and --route-gpx need --world".into());
             }
             return match (&s.route_file, &s.route) {
                 (Some(_), Some(_)) => Err("give --route or --route-file, not both".into()),
@@ -114,7 +125,7 @@ impl RideChoice {
             };
         };
         let given = [
-            s.free_ride || s.start.is_some(),
+            s.free_ride || s.start.is_some() || s.at.is_some(),
             s.route.is_some(),
             s.route_gpx.is_some(),
             s.route_file.is_some(),
@@ -137,7 +148,10 @@ impl RideChoice {
             WorldMode::RouteFile(f.clone())
         } else {
             // A world alone is a free ride.
-            WorldMode::FreeRide { start: s.start }
+            let at = s.at.map(|(lat, lon)| StartAt::LatLon(lat, lon));
+            WorldMode::FreeRide {
+                start: s.start.map(|(x, z)| StartAt::Local([x, z])).or(at),
+            }
         };
         Ok(Self::World { world, mode })
     }
@@ -156,8 +170,11 @@ impl RideChoice {
                         format!("ride.switch --world {w} --free-ride")
                     }
                     WorldMode::FreeRide {
-                        start: Some((x, z)),
+                        start: Some(StartAt::Local([x, z])),
                     } => format!("ride.switch --world {w} --free-ride --start {x:.0},{z:.0}"),
+                    WorldMode::FreeRide {
+                        start: Some(StartAt::LatLon(lat, lon)),
+                    } => format!("ride.switch --world {w} --free-ride --at {lat:.6},{lon:.6}"),
                     WorldMode::Route(r) => format!("ride.switch --world {w} --route {}", q(r)),
                     WorldMode::Gpx(g) => format!("ride.switch --world {w} --route-gpx {}", p(g)),
                     WorldMode::RouteFile(f) => {
@@ -213,6 +230,8 @@ pub struct SwitchArgs {
     pub world: Option<String>,
     pub free_ride: bool,
     pub start: Option<(f64, f64)>,
+    /// Latitude, longitude.
+    pub at: Option<(f64, f64)>,
 }
 
 impl SwitchArgs {
@@ -233,6 +252,7 @@ impl SwitchArgs {
             world: m.get_one::<String>("world").cloned(),
             free_ride: m.get_flag("free-ride"),
             start: m.get_one::<(f64, f64)>("start").copied(),
+            at: m.get_one::<(f64, f64)>("at").copied(),
         }
     }
 }
@@ -282,6 +302,15 @@ pub fn command() -> clap::Command {
                 .value_parser(crate::parse_xz)
                 .help("Free ride start: the road nearest local X,Z metres"),
         )
+        .arg(
+            Arg::new("at")
+                .long("at")
+                .value_name("LAT,LON")
+                .allow_hyphen_values(true)
+                .conflicts_with("start")
+                .value_parser(crate::parse_lat_lon)
+                .help("Free ride start: the road nearest LAT,LON degrees"),
+        )
 }
 
 #[cfg(test)]
@@ -295,6 +324,29 @@ mod tests {
 
     fn switch(v: &[&str]) -> Result<RideChoice, String> {
         RideChoice::from_switch(&SwitchArgs::parse(v)?)
+    }
+
+    /// A package's picked start: its place in degrees reaches the ride's
+    /// arguments, and it is a picked one (never somewhere else).
+    #[test]
+    fn a_picked_place_is_carried_in_degrees() {
+        let c = RideChoice::World {
+            world: "europe/andorra@27".into(),
+            mode: WorldMode::FreeRide {
+                start: Some(StartAt::LatLon(42.5078, 1.5218)),
+            },
+        };
+        assert_eq!(
+            c.to_line(),
+            "ride.switch --world \"europe/andorra@27\" --free-ride --at 42.507800,1.521800"
+        );
+        let s = SwitchArgs::parse(&["--world", "europe/andorra@27", "--at", "42.5078,1.5218"]);
+        assert_eq!(RideChoice::from_switch(&s.unwrap()).unwrap(), c);
+        let mut a = <Args as clap::Parser>::parse_from(["ocw-desktop"]);
+        c.apply_to(&mut a);
+        assert_eq!((a.start, a.start_at), (None, Some((42.5078, 1.5218))));
+        assert!(a.start_picked && a.free_ride);
+        assert_eq!(RideChoice::from_args(&a), c);
     }
 
     #[test]
@@ -318,7 +370,7 @@ mod tests {
             RideChoice::World {
                 world: "w.ocwpkg".into(),
                 mode: WorldMode::FreeRide {
-                    start: Some((-5.0, 7.0))
+                    start: Some(StartAt::Local([-5.0, 7.0]))
                 }
             }
         );
@@ -350,7 +402,7 @@ mod tests {
             RideChoice::World {
                 world: "/var/tmp/w.ocwpkg".into(),
                 mode: WorldMode::FreeRide {
-                    start: Some((-1200.0, 530.0)),
+                    start: Some(StartAt::Local([-1200.0, 530.0])),
                 },
             },
             RideChoice::World {
@@ -400,7 +452,7 @@ mod tests {
             RideChoice::World {
                 world: "w.ocwpkg".into(),
                 mode: WorldMode::FreeRide {
-                    start: Some((3.0, 4.0))
+                    start: Some(StartAt::Local([3.0, 4.0]))
                 }
             }
         );
