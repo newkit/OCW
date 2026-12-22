@@ -270,7 +270,33 @@ pub struct FrameSample {
     pub stream_urgent: bool,
     /// What the frame drew (spec 11.4.2 *Render counters*).
     pub render: RenderSample,
+    /// What it cost besides drawing (spec 11.4.2 *Upload pacing*).
+    pub load: LoadSample,
 }
+
+/// A frame's load (spec 11.4.2 *Upload pacing*; taken by
+/// `ocw_render::frame_load`), one value per [`LOAD_COLUMNS`] name: the main
+/// world's time, the render thread's preparation, passes and mesh allocator
+/// (ms; the render thread's last finished frame), the meshes uploaded, their
+/// and the textures' MB, the MB of mesh slabs made or grown and copied for
+/// it, the entities alive.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LoadSample(pub [f32; LOAD_COLUMNS.len()]);
+
+/// [`LoadSample`]'s values: `frames.json`'s columns after the render
+/// counters'.
+pub const LOAD_COLUMNS: [&str; 10] = [
+    "main_ms",
+    "prepare_ms",
+    "passes_ms",
+    "alloc_ms",
+    "meshes_up",
+    "mesh_mb",
+    "image_mb",
+    "slab_mb",
+    "slab_copied_mb",
+    "entities",
+];
 
 /// What a frame drew (spec 11.4.2 *Render counters*; counted by
 /// `ocw_render::render_counts`): triangles and meshes of the main view and
@@ -1178,8 +1204,9 @@ pub fn perf_json(meta: &PerfMeta, opts: &SummaryOptions, s: &Summary) -> serde_j
 }
 
 /// `frames.json`'s frame columns: the recorder's, then the render
-/// counters' (`counted` and [`RENDER_COUNTED`], then [`RENDER_ALWAYS`]).
-pub const FRAME_COLUMNS: [&str; 25] = [
+/// counters' (`counted` and [`RENDER_COUNTED`], then [`RENDER_ALWAYS`]),
+/// then the load's ([`LOAD_COLUMNS`]).
+pub const FRAME_COLUMNS: [&str; 35] = [
     "index",
     "t_s",
     "dt_ms",
@@ -1205,6 +1232,16 @@ pub const FRAME_COLUMNS: [&str; 25] = [
     "draws_shadow",
     "draws_other",
     "gpu_mb",
+    "main_ms",
+    "prepare_ms",
+    "passes_ms",
+    "alloc_ms",
+    "meshes_up",
+    "mesh_mb",
+    "image_mb",
+    "slab_mb",
+    "slab_copied_mb",
+    "entities",
 ];
 
 /// `frames.json`: every frame and marker kept (columns named once).
@@ -1212,7 +1249,7 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
     let frames: Vec<serde_json::Value> = rec
         .frames()
         .map(|f| {
-            serde_json::json!([
+            let mut row = serde_json::json!([
                 f.index,
                 (f.t_s * 1000.0).round() / 1000.0,
                 round2(f.s.dt_ms),
@@ -1238,7 +1275,11 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
                 f.s.render.draws_shadow,
                 f.s.render.draws_other,
                 round2(f.s.render.gpu_mb),
-            ])
+            ]);
+            if let Some(row) = row.as_array_mut() {
+                row.extend(f.s.load.0.iter().map(|&v| round2(v).into()));
+            }
+            row
         })
         .collect();
     let markers: Vec<serde_json::Value> = rec
@@ -1257,7 +1298,7 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
     let memory: Vec<&MemorySample> = rec.memory_samples().collect();
     serde_json::json!({
         "schema": 1,
-        "frame_columns": FRAME_COLUMNS,
+        "frame_columns": &FRAME_COLUMNS[..],
         "marker_columns": ["frame", "kind", "ms", "value", "urgent", "label"],
         "frames": frames,
         "markers": markers,
@@ -1311,6 +1352,9 @@ pub fn read_frames_json(
                     }
                     r
                 },
+                load: LoadSample(std::array::from_fn(|i| {
+                    f(a, FRAME_COLUMNS.len() - LOAD_COLUMNS.len() + i) as f32
+                })),
             },
         })
         .collect();

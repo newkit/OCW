@@ -32,6 +32,7 @@ pub mod flight_world;
 pub mod flora;
 pub mod flora_files;
 pub mod font;
+pub mod frame_load;
 pub mod frame_rate;
 pub mod gear;
 pub mod ground;
@@ -97,6 +98,7 @@ pub mod street_lamps;
 pub mod switches;
 pub mod terrain;
 pub mod terrain_shadow;
+pub mod texture_patch;
 pub mod thumbs;
 pub mod tile_strip;
 pub mod touch_hud;
@@ -108,6 +110,7 @@ pub mod tunnel_cut;
 pub mod tunnel_mesh;
 pub mod ufo;
 pub mod unicorn;
+pub mod upload_pace;
 pub mod vegetation;
 pub mod voice;
 pub mod voice_panel;
@@ -617,6 +620,7 @@ impl Plugin for OcwRenderPlugins {
         bevy::asset::embedded_asset!(app, "curved.wesl");
         // What the app holds (`perf memory`, the world-switch tests).
         app.add_plugins(memory::MemoryPlugin);
+        app.add_plugins(upload_pace::UploadPacePlugin);
         app.add_plugins((
             font::UiFontPlugin,
             see_through::SeeThroughPlugin,

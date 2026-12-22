@@ -3390,7 +3390,10 @@ impl ClientCore {
         {
             let d = me.distance;
             let lead = lock_lead_m(me.speed);
-            if own.needs_extend_lead(d, me.speed, lead) {
+            let choice = fr.choice;
+            if own.needs_extend(d, me.speed, lead, &mut |j| {
+                freeride::exit_index(j, choice.as_ref())
+            }) {
                 let pending = own.next_junction();
                 let (_, locked) = freeride::advance_locking(
                     Arc::make_mut(own),
@@ -7807,6 +7810,37 @@ mod tests {
 
     fn close(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
         (a[0] - b[0]).hypot(a[2] - b[2]) < tol
+    }
+
+    /// The path the renderer gets is the same one from frame to frame until
+    /// it changes (spec 11.4.2 *Upload pacing*): before each junction it
+    /// was copied in every step, so the HUD's look-ahead and the map's
+    /// route layer were made again in every frame – the hitches in towns.
+    #[test]
+    fn the_drawn_path_is_replaced_only_when_it_changes() {
+        let mut h = Harness::free(0);
+        let own = h.client.rider_id().unwrap();
+        let key = |p: &RidePath| (p.first_index(), p.next_index(), p.end_m().to_bits());
+        // The view holds the last frame's paths.
+        let mut shown: Option<Arc<RidePath>> = None;
+        let (mut changes, mut idle) = (0, 0);
+        for _ in 0..90 * 10 {
+            h.ride(250.0, 0.1);
+            let now = h.client.paths().remove(&own).expect("the own path");
+            if let Some(before) = &shown
+                && !Arc::ptr_eq(before, &now)
+            {
+                changes += 1;
+                idle += i32::from(key(before) == key(&now));
+            }
+            shown = Some(now);
+        }
+        assert!(h.client.state().distance > 600.0, "past a junction");
+        assert!(changes > 0, "the path went on");
+        // The server's confirmation of a lock comes as a path of its own:
+        // one more for each change, not one in every frame.
+        let real = changes - idle;
+        assert!(idle <= real, "{idle} copies without a change, {real} with");
     }
 
     /// Free ride through two junctions (spec §14, Phase 3): a chosen exit
