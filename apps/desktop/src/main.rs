@@ -538,6 +538,11 @@ pub struct Args {
     /// side on the monitor, with the bike computer (tests, screenshots).
     #[arg(long)]
     pub vr_sim: bool,
+    /// `--vr-sim`: each simulated eye's size in pixels (e.g. 1440x1600);
+    /// the head then keeps still and a screenshot is the left eye, as in
+    /// a headset.
+    #[arg(long, value_name = "WxH", value_parser = parse_eye, requires = "vr_sim")]
+    pub vr_sim_eye: Option<UVec2>,
     /// VR: turn the view down by DEG degrees (the bike computer in a
     /// screenshot; `vr look-down`). Only for screenshots: in a worn headset
     /// it tilts the world.
@@ -605,6 +610,17 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
         w.parse().map_err(|_| "bad width")?,
         h.parse().map_err(|_| "bad height")?,
     ))
+}
+
+/// `--vr-sim-eye 1440x1600`: 16 to 8192 px each way.
+fn parse_eye(s: &str) -> Result<UVec2, String> {
+    let (w, h) = parse_size(s)?;
+    let ok = 16..=8192;
+    if ok.contains(&w) && ok.contains(&h) {
+        Ok(UVec2::new(w, h))
+    } else {
+        Err("an eye is 16 to 8192 px wide and high".into())
+    }
 }
 
 fn parse_ftp(s: &str) -> Result<f64, String> {
@@ -983,7 +999,7 @@ fn main() -> AppExit {
         ))
         .add_systems(Startup, startup_commands)
         .add_systems(Update, timed_commands);
-    vr::add(&mut app, vr_start, args.vr_look_down);
+    vr::add(&mut app, vr_start, args.vr_look_down, args.vr_sim_eye);
     // The frame profile (spec 14I), the same as the browser's.
     app.add_plugins(ocw_ui::profile::ProfilePlugin {
         options: profile_options(&args),
@@ -1316,6 +1332,11 @@ mod tests {
         let a = Args::parse_from(["ocw-desktop", "--frame-profile", "--vr-sim"]);
         assert_eq!(a.frame_profile.as_deref(), Some("on"));
         assert!(a.vr_sim);
+        let a = Args::parse_from(["ocw-desktop", "--vr-sim", "--vr-sim-eye", "1440x1600"]);
+        assert_eq!(a.vr_sim_eye, Some(UVec2::new(1440, 1600)));
+        let eye =
+            |s: &str| Args::try_parse_from(["ocw-desktop", "--vr-sim", "--vr-sim-eye", s]).is_err();
+        assert!(eye("1440") && eye("0x100") && eye("9000x100"));
         for bad in [
             &["ocw-desktop", "--frame-profile", "fast"][..],
             &["ocw-desktop", "--profile-off", "clouds"],

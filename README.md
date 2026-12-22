@@ -3189,6 +3189,7 @@ event status | event cancel | event dismiss
 | `--echo-bot` | The voice echo test for this run: your own Echo rider rides beside you and plays your microphone back after 2 s (`voice.echo`, see *Voice chat*) |
 | `--vr` | Ride in a VR headset over OpenXR (the `vr` build; see *Riding in VR*); without a runtime or headset the app runs as before and says why (`vr.enabled`) |
 | `--vr-sim` | VR without a headset: both eye views from a simulated head side by side, with the bike computer (any build) |
+| `--vr-sim-eye WxH` | with `--vr-sim`: each simulated eye's size in pixels; the head keeps still and a screenshot is the left eye (pictures of the bike computer) |
 | `--vr-look-down DEG` | VR: turn the view down (the bike computer in a screenshot; in a worn headset it tilts the world) |
 | `--no-vsync` | Draw as fast as possible instead of waiting for the display's refresh (benchmarks) |
 | `--max-fps N` | Draw at most N frames per second (with `--no-vsync`: a steady rate even where the display gives no refresh, e.g. on a locked screen) |
