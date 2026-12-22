@@ -1684,15 +1684,14 @@ mod tests {
             376,
             4704,
         ));
-        for name in ["31N/376/4704/8"] {
-            m.blocks.push(BlockEntry {
-                name: name.into(),
-                path: "blocks/31N/376_4704_8.ocwblock".into(),
-                size: 100,
-                sha256: sha256(name.as_bytes()),
-                tiles: 64,
-            });
-        }
+        let name = "31N/376/4704/8";
+        m.blocks.push(BlockEntry {
+            name: name.into(),
+            path: "blocks/31N/376_4704_8.ocwblock".into(),
+            size: 100,
+            sha256: sha256(name.as_bytes()),
+            tiles: 64,
+        });
         m.set_min_app();
         let bytes = m.to_bytes();
         let region = RegionSquares {

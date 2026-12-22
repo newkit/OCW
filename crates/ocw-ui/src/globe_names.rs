@@ -176,7 +176,11 @@ const SAME_ROAD_M: f64 = 40.0;
 /// A pick in a world not ridden now is named from the index (spec 3.2.1
 /// Q1): its square's files are asked for, and once here the nearest named
 /// road within reach becomes the pick's road.
-fn name_the_pick(world: &mut World, mut last: Local<Option<((f64, f64), u64, bool)>>) {
+/// What [`name_the_pick`] did last: the place, the list's revision, and
+/// whether it was named.
+type LastNamed = Option<((f64, f64), u64, bool)>;
+
+fn name_the_pick(world: &mut World, mut last: Local<LastNamed>) {
     let Some(p) = world.resource::<StreamedWorldsMenu>().0.pick.clone() else {
         *last = None;
         return;
