@@ -152,7 +152,7 @@ impl MeshAllocationKey {
 }
 
 /// The type of element that a mesh slab can store.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ElementClass {
     /// Per-mesh metadata, except for meshes without `final_aabb` and `final_uv_ranges`.
     Metadata,
@@ -254,6 +254,7 @@ pub fn allocate_and_free_meshes(
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
 ) {
+    let started = bevy_platform::time::Instant::now();
     // Clear the list of meshes displaced by last frame's slab growth.
     mesh_allocator.clear_displaced_keys();
 
@@ -268,6 +269,19 @@ pub fn allocate_and_free_meshes(
         &render_device,
         &render_queue,
     );
+    // OCW (spec 11.4.2 *Upload pacing*): counted for the frame recorder.
+    if !extracted_meshes.extracted.is_empty() || !extracted_meshes.removed.is_empty() {
+        let bytes: usize = extracted_meshes
+            .extracted
+            .iter()
+            .filter_map(|(_, m)| <RenderMesh as crate::render_asset::RenderAsset>::byte_len(m))
+            .sum();
+        super::upload_count::note_meshes(
+            extracted_meshes.extracted.len() as u64,
+            bytes as u64,
+            started.elapsed().as_nanos() as u64,
+        );
+    }
 }
 
 impl MeshAllocator {
@@ -663,6 +677,11 @@ impl MeshAllocator {
 }
 
 impl ElementLayout {
+    /// OCW (spec 11.4.2 *Upload pacing*): what the slab holds.
+    pub fn class(&self) -> ElementClass {
+        self.class
+    }
+
     /// Creates an [`ElementLayout`] for mesh data of the given class (vertex or
     /// index) with the given byte size.
     fn new(class: ElementClass, size: u64) -> ElementLayout {

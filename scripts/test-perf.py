@@ -253,6 +253,7 @@ def main(argv=None):
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (runs count as busy if it is not)")
     p.add_argument("--no-pictures", action="store_true", help="no extra run with the graph on for the screenshot")
     p.add_argument("--soak", action="store_true", help="the soak: the scene's timed events, screenshots, a video")
+    p.add_argument("--at", action="append", default=[], metavar="S=CMD", help="a console command at S seconds in every run (e.g. 55=perf memory), again and again")
     p.add_argument("--shot-every", type=float, default=180.0, help="soak: a screenshot every (s)")
     p.add_argument("--strict", action="store_true", help="exit 1 on FAIL / REGRESSION (default: warn, Q3)")
     a = p.parse_args(argv)
@@ -279,6 +280,7 @@ def main(argv=None):
             print(f"{name}: no grid under {grid_dir(scene)}: skipped")
             continue
         extra = soak_events(scene, a.seconds) if a.soak else []
+        extra += [(float(e.split("=", 1)[0]), e.split("=", 1)[1]) for e in a.at]
         if a.soak:
             t = 60.0
             n = 0
