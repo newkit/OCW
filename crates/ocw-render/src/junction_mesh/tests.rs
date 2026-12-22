@@ -1195,7 +1195,7 @@ fn the_far_roads_cover_the_junctions_without_a_gap() {
                     let d = ab.perp_dot(ac);
                     let (u, v) = (aq.perp_dot(ac) / d, ab.perp_dot(aq) / d);
                     (u >= -1e-3 && v >= -1e-3 && u + v <= 1.0 + 1e-3)
-                        .then(|| a.y + u * (b.y - a.y) + v * (c.y - a.y))
+                        .then_some(a.y + u * (b.y - a.y) + v * (c.y - a.y))
                 })
                 .collect()
         };

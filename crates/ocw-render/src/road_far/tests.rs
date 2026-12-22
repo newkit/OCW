@@ -64,9 +64,11 @@ fn kind(m: &MeshArrays, i: u32) -> u8 {
 
 fn tris(m: &MeshArrays, k: Kind) -> Vec<[Vec3; 3]> {
     m.indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|t| kind(m, t[0]) == k as u8)
-        .map(|t| [t[0], t[1], t[2]].map(|i| Vec3::from(m.positions[i as usize])))
+        .map(|t| t.map(|i| Vec3::from(m.positions[i as usize])))
         .collect()
 }
 
@@ -81,7 +83,7 @@ fn height(t: &[[Vec3; 3]], q: Vec2) -> Option<f32> {
             }
             let (u, v) = (aq.perp_dot(ac) / d, ab.perp_dot(aq) / d);
             (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0 + 1e-4)
-                .then(|| a.y + u * (b.y - a.y) + v * (c.y - a.y))
+                .then_some(a.y + u * (b.y - a.y) + v * (c.y - a.y))
         })
         .reduce(f32::max)
 }

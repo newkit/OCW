@@ -17,7 +17,7 @@ use ocw_world::package::TileKey;
 const KINDS: [&str; 6] = ["surface", "wall", "shoulder", "kerb", "sidewalk", "overlay"];
 
 fn count(m: &MeshArrays, into: &mut BTreeMap<&'static str, usize>) {
-    for t in m.indices.chunks_exact(3) {
+    for t in m.indices.as_chunks::<3>().0 {
         let k = decode_b(m.uvs_b[t[0] as usize][0]).1;
         *into.entry(KINDS[usize::from(k).min(5)]).or_default() += 1;
     }

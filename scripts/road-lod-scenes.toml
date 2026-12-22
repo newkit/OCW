@@ -1,74 +1,71 @@
 # The roads' level of detail before / after (spec 4.5 *Roads by distance*):
-# fixed places in the streamed worlds, ridden and flown, for
+# fixed places in the streamed worlds, on the road and in the air, for
 # scripts/road-lod-shots.py – the triangles and draws by mesh kind on each
 # quality preset, and pictures from the same place with the roads in full
 # everywhere (`road.lod full`, the look before) and by distance (`auto`).
 #
 #   name     the scene
-#   grid     the world: a run's grid folder under ~/ocw-two-pass/
-#   args     ocw-desktop arguments
-#   at       console commands at a time (s), after the common ones
-#   shot     when the picture and the counters are taken (s)
+#   grid     the world: a run's grid folder under ~/ocw-two-pass/ (--grids)
+#   args     ocw-desktop arguments: the camera stands still
+#   at       console commands at a time (s), after the common ones; in the
+#            air: the unicorn flies to the place, the camera is fixed where
+#            its eyes are and the unicorn goes up out of the picture
+#   video    the arguments for --video: ridden
 #   rider    the look (scripts/road-lod-shots.py RIDERS)
 
 [[scene]]
 name = "town-ride"
 description = "Vaduz from the saddle: the near roads"
 grid = "liechtenstein-cb-20261220"
-args = ["--free-ride", "--start", "-2430,2220", "--power", "220"]
+args = ["--free-ride", "--start", "-2430,2220", "--power", "0"]
+video = ["--free-ride", "--start", "-2430,2220", "--power", "350"]
 rider = "ada"
-shot = 24
 
 [[scene]]
 name = "town-air"
-description = "Vaduz and Schaan from 150 m, looking north along the valley's towns"
+description = "Down the valley from 300 m above Vaduz: its streets below, Schaan 2 to 4 km away"
 grid = "liechtenstein-cb-20261220"
 args = ["--free-ride", "--start", "-2430,2220", "--power", "0"]
-at = ["4=god on", "8=far.goto 47.1330 9.5215 150 0 -9"]
+at = ["3=god.flight hover", "4=god on", "5=god.view first", "6=god.pose -2750 2900 300 345 -14", "15=god.pose -2750 2900 300 345 -14", "17=camera.path add", "17=camera.path add", "17.2=camera.path play --seconds 100000", "17.5=god.pose here here 900"]
 rider = "bea"
-shot = 45
 
 [[scene]]
 name = "bridge-air"
-description = "The Rhine bridge, the motorway and its junction from 110 m, 0.5 to 2.5 km away"
+description = "The Haag - Bendern Rhine bridge, the motorway and their junctions from 150 m, 1 to 3 km away"
 grid = "liechtenstein-cb-20261220"
-args = ["--free-ride", "--start", "-2430,2220", "--power", "0"]
-at = ["4=god on", "8=far.goto 47.1500 9.5130 110 200 -9"]
+args = ["--free-ride", "--start", "-4150,-5600", "--power", "0"]
+at = ["3=god.flight hover", "4=god on", "5=god.view first", "6=god.pose -3300 -4000 150 332 -7", "15=god.pose -3300 -4000 150 332 -7", "17=camera.path add", "17=camera.path add", "17.2=camera.path play --seconds 100000", "17.5=god.pose here here 900"]
 rider = "cy"
-shot = 45
 
 [[scene]]
 name = "mountain-ride"
-description = "The Masca road from the saddle: the hairpins across the gorge"
+description = "The Masca road from the saddle, the gorge ahead"
 grid = "tenerife-main-20261221"
-args = ["--route", "Masca - Santiago del Teide", "--power", "260"]
+args = ["--route", "Masca - Santiago del Teide", "--power", "0"]
 at = ["3=teleport 1.6"]
+video = ["--route", "Masca - Santiago del Teide", "--power", "320", "--at", "3=teleport 1.6"]
 rider = "dee"
-shot = 28
 
 [[scene]]
 name = "mountain-air"
-description = "The Masca hairpins from 200 m: walls and verges on the far side of the gorge"
+description = "Back over Masca from above the pass: hairpins, walls and verges 0.5 to 3 km away"
 grid = "tenerife-main-20261221"
 args = ["--route", "Masca - Santiago del Teide", "--power", "0"]
-at = ["4=god on", "8=far.goto 28.3040 -16.8390 200 75 -8"]
+at = ["3=teleport 3.4", "3=god.flight hover", "4=god on", "5=god.view first", "6=god.pose here here 120 290 -18", "15=god.pose here here 120 290 -18", "17=camera.path add", "17=camera.path add", "17.2=camera.path play --seconds 100000", "17.5=god.pose here here 900"]
 rider = "ada"
-shot = 45
-
-[[scene]]
-name = "country-ride"
-description = "The Rhine plain west of Baden-Baden from the saddle: open fields"
-grid = "blackforest-north-cb-20261220"
-args = ["--free-ride", "--power", "220"]
-at = ["4=god on", "8=far.goto 48.7600 8.1300 6 250 -3"]
-rider = "bea"
-shot = 45
 
 [[scene]]
 name = "country-air"
-description = "The Rhine plain west of Baden-Baden from 150 m: field roads, villages, the motorway"
+description = "The Rhine plain west of Buehl from 200 m: field roads, the motorway, villages"
 grid = "blackforest-north-cb-20261220"
 args = ["--free-ride", "--power", "0"]
-at = ["4=god on", "8=far.goto 48.7600 8.1300 150 250 -8"]
+at = ["3=god.flight hover", "4=god on", "5=god.view first", "6=far.goto 48.7050 8.0900 200 90 -12", "15=far.goto 48.7050 8.0900 200 90 -12", "17=camera.path add", "17=camera.path add", "17.2=camera.path play --seconds 100000", "17.5=god.pose here here 900"]
 rider = "cy"
-shot = 45
+
+[[scene]]
+name = "country-low"
+description = "The same fields from 8 m: a road near the eye, the plain's roads flat in the distance"
+grid = "blackforest-north-cb-20261220"
+args = ["--free-ride", "--power", "0"]
+at = ["3=god.flight hover", "4=god on", "5=god.view first", "6=far.goto 48.7050 8.0900 8 90 -3", "15=far.goto 48.7050 8.0900 8 90 -3", "17=camera.path add", "17=camera.path add", "17.2=camera.path play --seconds 100000", "17.5=god.pose here here 900"]
+rider = "bea"

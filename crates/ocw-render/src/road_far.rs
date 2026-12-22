@@ -41,7 +41,7 @@ use crate::package::MeshArrays;
 use crate::road_mesh::{Kind, SKIRT_M, WEAR_FADE_CODE, decode_b};
 
 /// A carriageway edge of the far road lies within this of the near one (m,
-/// horizontally: half a pixel of a 1440p picture at 750 m).
+/// horizontally: 0.7 pixels of a 1440p picture at 750 m).
 pub const FAR_EDGE_M: f32 = 0.3;
 /// … and within this of its height (m): less than [`FAR_LIFT_M`], so where
 /// the near road lies on the ground the far one does not sink into it.

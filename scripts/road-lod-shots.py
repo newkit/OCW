@@ -3,17 +3,19 @@
 *Roads by distance*).
 
     scripts/road-lod-shots.py [--only GLOB,...] [--presets high,medium,...]
-                              [--lod full,auto] [--size 1920x1080]
-                              [--out DIR] [--app PATH]
+                              [--size 1920x1080] [--out DIR] [--app PATH]
+                              [--grids DIR] [--video SECONDS]
 
 Renders every scene of scripts/road-lod-scenes.toml on a headless weston
-(drive.sh shot-wayland) for each quality preset and each `road.lod` mode:
-`full` the full road meshes at every distance (the look before), `auto` the
-preset's levels. The same place, time, weather and rider look in every
-picture of a scene. Writes `SCENE-PRESET-LOD.jpg` and `.log`, and
-`counters.json` / `counters.md`: triangles and meshes by kind (`perf
-counters kinds`) and the draws of the frame (`perf counters`). Run it on a
-Linux build machine with a GPU, through remote.sh.
+(drive.sh shot-wayland). One run per scene: the camera stands still, and on
+each quality preset the roads are drawn in full at every distance
+(`road.lod full`, the look before) and by distance (`auto`), so the two
+pictures differ in nothing else. Writes `SCENE-PRESET-LOD.jpg`, the last one
+`SCENE-far.jpg` with the far roads everywhere (to look at them closely),
+`SCENE.log`, and `counters.json` / `counters.md`: triangles and meshes by
+kind (`perf counters kinds`) and the draws of the frame (`perf counters`).
+`--video`: the scene's `video` arguments ridden this long instead, one video
+per mode. Run it on a Linux build machine with a GPU, through remote.sh.
 """
 import argparse
 import fnmatch
@@ -56,19 +58,18 @@ def parse_kinds(line):
 
 
 def parse_log(text):
-    """The last counters in an app log."""
-    text = ANSI.sub("", text)
-    r = {}
-    for line in text.splitlines():
-        if "render counters by kind" in line:
+    """The counters of an app log: {(preset, lod): counters}."""
+    out, preset, r = {}, None, {}
+    for line in ANSI.sub("", text).splitlines():
+        if m := re.search(r"> quality (\w+)", line):
+            preset = m[1]
+        elif m := re.search(r"> road\.lod (\w+)", line):
+            r = out.setdefault((preset, m[1]), {})
+        elif "render counters by kind" in line:
             r["kinds"] = parse_kinds(line.split("(triangles/meshes): ", 1)[1])
-        m = re.search(r"last frame: (\d+) triangles \((\d+) shadow\), (\d+) / (\d+) draws", line)
-        if m:
-            r.update(tris_main=int(m[1]), tris_shadow=int(m[2]), draws_main=int(m[3]), draws_shadow=int(m[4]))
-        m = re.search(r"last frame:.*GPU (\d+) MB", line)
-        if m:
-            r["gpu_mb"] = int(m[1])
-    return r
+        elif m := re.search(r"last frame: (\d+) triangles \((\d+) shadow\), (\d+) / (\d+) draws.*GPU (\d+) MB", line):
+            r.update(zip(("tris_main", "tris_shadow", "draws_main", "draws_shadow", "gpu_mb"), map(int, m.groups())))
+    return {k: v for k, v in out.items() if v}
 
 
 ROADS = ("roads", "roads far", "road overlays")
@@ -86,17 +87,45 @@ def table(rows):
     return "\n".join(out) + "\n"
 
 
+COMMON = ["hud off", "hud.profile off", "view auto off", "time pause", "time 2026-06-21 11:00", "weather clear"]
+
+
+def run(a, s, name, video, args):
+    """One run of the app; returns its log."""
+    work = tempfile.mkdtemp(prefix="ocw-road-lod-", dir=os.environ.get("TMPDIR"))
+    cfg, data = os.path.join(work, "cfg"), os.path.join(work, "data")
+    os.makedirs(cfg)
+    os.makedirs(data)
+    with open(os.path.join(cfg, "riders.toml"), "w") as f:
+        f.write(riders_toml(s["rider"]))
+    env = dict(os.environ, OCW_CONFIG_DIR=cfg, OCW_DATA_DIR=data, OCW_APP=a.app, OCW_SIZE=a.size,
+               OCW_AUDIO="off", OCW_FPS="0")
+    out = os.path.join(a.out, name)
+    grid = os.path.join(a.grids, s["grid"], "grid")
+    cmd = [DRIVE, "video-wayland" if video else "shot-wayland", out, str(video or args.pop(0)), "--",
+           "--world", grid, "--virtual", "--no-args-file", "--no-audio", "--bots", "0", "--real-weather", "false",
+           "--random-start", "false", "--name", RIDERS[s["rider"]][0], "--no-vsync"] + args
+    r = subprocess.run(cmd, env=env, cwd=ROOT, capture_output=True, text=True)
+    shutil.rmtree(work, ignore_errors=True)
+    if r.returncode:
+        print(r.stdout[-1500:], r.stderr[-1500:], sep="\n", flush=True)
+    print(f"{name}: exit {r.returncode}", *[x for x in (r.stdout + r.stderr).splitlines() if "flash" in x.lower()],
+          sep="\n  ", flush=True)
+    log = os.path.splitext(out)[0] + ".log"
+    return r.returncode, open(log, errors="replace").read() if os.path.exists(log) else ""
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--only", default="*")
-    p.add_argument("--presets", default="high")
-    p.add_argument("--lod", default="full,auto")
+    p.add_argument("--presets", default="high,medium,low,vr,quest1,headset")
     p.add_argument("--size", default="1920x1080")
     p.add_argument("--out", default=os.path.join(ROOT, "test-output/road-lod"))
     p.add_argument("--app", default=os.path.join(ROOT, "target/release/ocw-desktop"))
     p.add_argument("--grids", default=os.path.expanduser("~/ocw-two-pass"))
-    p.add_argument("--video", type=float, default=0.0, help="record this many seconds of the scene instead of a picture")
+    p.add_argument("--video", type=int, default=0, help="record this many seconds of the scenes that ride")
     a = p.parse_args()
+    a.out = os.path.abspath(a.out)
     with open(os.path.join(ROOT, "scripts/road-lod-scenes.toml"), "rb") as f:
         scenes = tomllib.load(f)["scene"]
     os.makedirs(a.out, exist_ok=True)
@@ -106,62 +135,43 @@ def main():
     for s in scenes:
         if not any(fnmatch.fnmatch(s["name"], g) for g in a.only.split(",")):
             continue
-        grid = os.path.join(a.grids, s["grid"], "grid")
-        if not os.path.exists(os.path.join(grid, "grid.json")):
+        if not os.path.exists(os.path.join(a.grids, s["grid"], "grid", "grid.json")):
             print(f"{s['name']}: no world {s['grid']}: skipped", flush=True)
             continue
-        for preset in a.presets.split(","):
-            for lod in a.lod.split(","):
-                name = f"{s['name']}-{preset}-{lod}"
-                work = tempfile.mkdtemp(prefix="ocw-road-lod-", dir=os.environ.get("TMPDIR"))
-                cfg, data = os.path.join(work, "cfg"), os.path.join(work, "data")
-                os.makedirs(cfg)
-                os.makedirs(data)
-                with open(os.path.join(cfg, "riders.toml"), "w") as f:
-                    f.write(riders_toml(s["rider"]))
-                shot = s["shot"]
-                common = ["hud off", "hud.profile off", "view auto off", f"quality {preset}",
-                          "time pause", "time 2026-06-21 11:00", "weather clear"]
-                if lod != "none":
-                    common.append(f"road.lod {lod}")
-                args = ["--world", grid, "--virtual", "--no-args-file", "--no-audio", "--bots", "0",
-                        "--real-weather", "false", "--random-start", "false", "--name", RIDERS[s["rider"]][0],
-                        "--no-vsync"] + s["args"]
-                for t in (0.5, 2):
-                    for c in common:
-                        args += ["--at", f"{t}={c}"]
-                for c in s.get("at", []):
-                    args += ["--at", c]
-                # On first, so the frame counted has its sums.
-                args += ["--at", f"{shot - 3}=perf counters on", "--at", f"{shot - 1.5}=perf counters on",
-                         "--at", f"{shot - 1.2}=perf counters kinds"]
-                env = dict(os.environ, OCW_CONFIG_DIR=cfg, OCW_DATA_DIR=data, OCW_APP=a.app, OCW_SIZE=a.size,
-                           OCW_AUDIO="off", OCW_FPS="0")
-                if a.video:
-                    out = os.path.join(a.out, name + ".mp4")
-                    cmd = [DRIVE, "video-wayland", out, str(int(a.video)), "--", "--capture-warmup", str(shot)] + args
-                else:
-                    out = os.path.join(a.out, name + ".jpg")
-                    cmd = [DRIVE, "shot-wayland", out, str(shot), "--"] + args
-                r = subprocess.run(cmd, env=env, cwd=ROOT, capture_output=True, text=True)
-                shutil.rmtree(work, ignore_errors=True)
-                log = os.path.splitext(out)[0] + ".log"
-                c = parse_log(open(log, errors="replace").read()) if os.path.exists(log) else {}
-                print(f"{name}: exit {r.returncode}, main {c.get('tris_main', 0):,} shadow {c.get('tris_shadow', 0):,} "
-                      f"draws {c.get('draws_main', 0)}/{c.get('draws_shadow', 0)} "
-                      + ", ".join(f"{k} {v[0]:,}/{v[1]}" for k, v in c.get("kinds", {}).items()), flush=True)
-                if r.returncode:
-                    failed += 1
-                    print(r.stdout[-1500:], r.stderr[-1500:], sep="\n", flush=True)
-                if a.video:
-                    print("\n".join(x for x in r.stdout.splitlines() if "flash" in x.lower()), flush=True)
-                    continue
-                rows = [x for x in rows if (x["scene"], x["preset"], x["lod"]) != (s["name"], preset, lod)]
-                rows.append({"scene": s["name"], "preset": preset, "lod": lod, **c})
-                with open(path, "w") as f:
-                    json.dump(rows, f, indent=1)
-                with open(os.path.join(a.out, "counters.md"), "w") as f:
-                    f.write(table(rows))
+        at = [f"{t}={c}" for t in (0.5, 2) for c in COMMON]
+        presets = a.presets.split(",")
+        if a.video:
+            if "video" not in s:
+                continue
+            for lod in ("full", "auto"):
+                cmds = at + [f"0.6=quality {presets[0]}", f"0.6=road.lod {lod}"]
+                args = ["--capture-warmup", "12"] + s["video"] + [x for c in cmds for x in ("--at", c)]
+                failed += run(a, s, f"{s['name']}-{presets[0]}-{lod}.mp4", a.video, args)[0] != 0
+            continue
+        at += s.get("at", [])
+        # The place's tiles first, then every preset time to settle.
+        t = 22.0
+        for q in presets:
+            at.append(f"{t}=quality {q}")
+            t += 8
+            for lod in ("full", "auto"):
+                shot = os.path.join(a.out, f"{s['name']}-{q}-{lod}.jpg")
+                at += [f"{t}=road.lod {lod}", f"{t}=perf counters on", f"{t + 1.5:.1f}=perf counters on",
+                       f"{t + 1.7:.1f}=perf counters kinds", f"{t + 1.9:.1f}=screenshot {shot}"]
+                t += 4
+        at += [f"{t}=quality high", f"{t}=road.lod far"]
+        args = [str(int(t + 12))] + s["args"] + [x for c in at for x in ("--at", c)]
+        code, log = run(a, s, f"{s['name']}-far.jpg", 0, args)
+        failed += code != 0
+        for (q, lod), c in parse_log(log).items():
+            if "tris_main" not in c:
+                continue
+            rows = [x for x in rows if (x["scene"], x["preset"], x["lod"]) != (s["name"], q, lod)]
+            rows.append({"scene": s["name"], "preset": q, "lod": lod, **c})
+        with open(path, "w") as f:
+            json.dump(rows, f, indent=1)
+        with open(os.path.join(a.out, "counters.md"), "w") as f:
+            f.write(table(rows))
     print(table(rows))
     return 1 if failed else 0
 
