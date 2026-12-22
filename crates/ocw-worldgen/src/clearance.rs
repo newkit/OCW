@@ -55,7 +55,7 @@ use ocw_world::traffic::{Country, EdgeContext, EdgeRules, TrafficData};
 use crate::bridges::{ABUTMENT_M, choose_structure, deck_thickness_m, max_span_m};
 use crate::osm::{OsmData, Way};
 use crate::profile::MAX_GRADE;
-use crate::surface_solve::{Clearance, DIP_GRADE, DIP_STEEPER};
+use crate::surface_solve::{Clearance, DIP_GRADE, DIP_STEEPER, MAIN_CAP_M};
 
 /// The headroom under a road over a road for motor traffic (m; 4.8.10
 /// B3: "clearance at grade-separated crossings (4.5 m)").
@@ -538,7 +538,8 @@ pub fn of_crossings(
 /// crossing where they also share a vertex: each rising from it at its
 /// steepest ramp – a cycle or foot path at [`DIP_GRADE`] (or its own
 /// grade there and [`DIP_STEEPER`]), the others at their class limit
-/// ([`MAX_GRADE`]). Infinite where they share none.
+/// ([`MAX_GRADE`]); the upper road no more than twice its cap at the dip.
+/// Infinite where they share none.
 pub fn dip_reach_m(g: &RoadGraph, upper: (usize, f64), lower: (usize, f64)) -> f64 {
     let (eu, el) = (&g.edges[upper.0], &g.edges[lower.0]);
     let ramp = |e: usize, from: bool, d: f64| {
@@ -562,7 +563,11 @@ pub fn dip_reach_m(g: &RoadGraph, upper: (usize, f64), lower: (usize, f64)) -> f
             }
             let du = if fu { upper.1 } else { eu.length_m() - upper.1 };
             let dl = if fl { lower.1 } else { el.length_m() - lower.1 };
-            best = best.min(ramp(upper.0, fu, du.max(0.0)) + ramp(lower.0, fl, dl.max(0.0)));
+            // The upper road is capped at the dip ([`MAIN_CAP_M`] within
+            // [`crate::surface_solve::DIP_CAP_M`]): it gives at most the
+            // cap at the crossing and the cap at the shared vertex.
+            let up = ramp(upper.0, fu, du.max(0.0)).min(2.0 * MAIN_CAP_M);
+            best = best.min(up + ramp(lower.0, fl, dl.max(0.0)));
         }
     }
     best
