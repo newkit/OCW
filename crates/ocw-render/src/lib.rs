@@ -4,6 +4,10 @@
 //! renders whatever the app puts into [`RideView`]; it knows nothing about
 //! networking or devices.
 
+/// The pure looks both the renderer and the light geometry use
+/// (`ocw_world::looks`), under their former names here.
+pub use ocw_world::looks::{house_site, house_style, region_look};
+
 pub mod access;
 pub mod aids_hud;
 pub mod aircraft;
@@ -38,8 +42,7 @@ pub mod ground;
 pub mod ground_detail;
 pub mod heart;
 pub mod heart_hud;
-pub mod house_site;
-pub mod house_style;
+pub mod house_check;
 pub mod houses;
 pub mod hud;
 pub mod hud_fit;
@@ -72,7 +75,6 @@ pub mod portrait;
 pub mod profile;
 pub mod quality;
 pub mod ragdoll;
-pub mod region_look;
 pub mod render_counts;
 pub mod riders;
 pub mod road_corners;

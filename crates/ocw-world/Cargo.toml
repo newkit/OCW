@@ -24,6 +24,7 @@ miniz_oxide = "0.8"
 # Junction surfaces whose outline is not star-shaped (junction/plane_mesh.rs,
 # spec 4.8.8 Rule, J6): constrained Delaunay triangulation; pure Rust.
 spade = "2.15"
+glam.workspace = true
 # World patches (patch.rs, spec §14 Phase 16 16C): `<package>.ocwpatch`, TOML;
 # pure Rust, already used by the wasm client crates.
 toml.workspace = true
