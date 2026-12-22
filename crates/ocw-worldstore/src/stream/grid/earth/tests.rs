@@ -86,8 +86,33 @@ impl Earth {
     /// new squares, super-squares, objects and the signed root (as
     /// `root.json` and `versions/<v>.json`). The root file's hash.
     fn merge(&mut self, name: &str, pkg: &WorldPackage, at: i64) -> Sha256Hash {
+        self.merge_with(name, pkg, at, &[])
+    }
+
+    /// [`Self::merge`] with the route names `routes` in the region's root
+    /// (each starting in its first graph block).
+    fn merge_with(
+        &mut self,
+        name: &str,
+        pkg: &WorldPackage,
+        at: i64,
+        routes: &[&str],
+    ) -> Sha256Hash {
         let (zone, files) = grid_files(pkg).unwrap();
         let v = format!("2026.12.{:02}", 10 + self.files.len() % 20);
+        let routes = routes
+            .iter()
+            .map(|n| ZoneRoute {
+                name: (*n).into(),
+                slug: ocw_world::grid::routes::slug(n),
+                length_km: 3.8,
+                climb_m: 76.0,
+                start_block: zone.blocks[0].name.clone(),
+                start: self::at(pkg, 2000.0, 1500.0),
+                end: self::at(pkg, 3900.0, 1500.0),
+                edges_sha256: None,
+            })
+            .collect();
         let index = GridIndex {
             format: INDEX_FORMAT,
             version: v.clone(),
@@ -107,6 +132,8 @@ impl Earth {
             .collect();
         let region = RegionSquares {
             name: name.into(),
+            title: pkg.name.clone(),
+            routes,
             version: v.clone(),
             root_sha256: sha256(root::to_unsigned_json(&built.root).as_bytes()),
             source: pkg.name.clone(),
@@ -268,7 +295,7 @@ fn a_ride_from_the_earth_root_reads_both_zones_around_its_start() {
         (766_000.0, 5_232_000.0)
     );
     assert_eq!(v.index.zones[1].easting0, 300_000.0);
-    assert_eq!(g.zone.name, "alpha");
+    assert_eq!(g.zone.name, alpha(false).name, "the region's title");
     assert!(!part.blocks().is_empty());
     assert_eq!(lz.base_url, SITE);
     // Every block and tile by content; nothing under a version's tree.
@@ -299,7 +326,7 @@ fn a_ride_from_the_earth_root_reads_both_zones_around_its_start() {
     let start_b = at(&bravo(), 2000.0, 1500.0);
     let (gb, _, pb) = lean(&f, &spec_at("root.json", start_b), None, None).unwrap();
     assert_eq!(gb.zone.zone, "33N");
-    assert_eq!(gb.zone.name, "bravo");
+    assert_eq!(gb.zone.name, "Bravo");
     assert_eq!(gb.zone.easting0, 300_000.0);
     assert!(!pb.blocks().is_empty());
     // Far from anything built: no ride, a reason.
@@ -307,6 +334,90 @@ fn a_ride_from_the_earth_root_reads_both_zones_around_its_start() {
         .err()
         .expect("refused");
     assert!(e2.contains("nothing built"), "{e2}");
+}
+
+/// Spec 4.7.5 *E4e – built*: four regions in one earth, two of them in
+/// one zone (32N) with the same land 60 km and 200 km apart. A ride in each
+/// is named after its region, lists that region's routes (from the root
+/// alone too, and from a root kept on the device) and reads no other
+/// region's roads; the region that goes on beyond 48 km is read to its
+/// end.
+#[test]
+fn four_regions_on_one_earth_each_ride_their_own() {
+    let moved = |name: &str, zone: u8, e: f64, n: f64| {
+        let mut pkg = crate::stream::file::tests::grid_package();
+        pkg.name = name.into();
+        pkg.set_projection(Projection::Utm(UtmFrame {
+            zone: UtmZone::new(zone, false).unwrap(),
+            easting0: e,
+            northing0: n,
+        }));
+        WorldPackage::from_bytes(&pkg.to_bytes()).unwrap()
+    };
+    let regions = [
+        ("north", moved("Made-up North", 32, 456_000.0, 5_408_000.0)),
+        ("south", moved("Made-up South", 32, 540_000.0, 5_216_000.0)),
+        ("west", moved("Made-up West", 31, 376_000.0, 4_704_000.0)),
+        (
+            "island",
+            moved("Made-up Island", 28, 344_000.0, 3_136_000.0),
+        ),
+    ];
+    let mut e = Earth::default();
+    for (i, (id, pkg)) in regions.iter().enumerate() {
+        e.merge_with(id, pkg, NOW + i as i64, &[&format!("{} climb", pkg.name)]);
+    }
+    let f = e.fetch();
+    let keep = MemoryStore::default();
+    for (id, pkg) in &regions {
+        let spec = spec_at("root.json", at(pkg, 2000.0, 1500.0));
+        let (g, _, _) = lean(&f, &spec, Some(&keep), None).unwrap();
+        let route = format!("{} climb", pkg.name);
+        assert_eq!(g.zone.name, pkg.name);
+        assert_eq!(g.zone.routes.len(), 1);
+        assert_eq!(g.zone.routes[0].name, route);
+        assert_eq!(g.version.earth.as_ref().unwrap().regions, [id.to_string()]);
+        assert_eq!(g.version.index.zones.len(), 1);
+        assert_eq!(g.zone.tiles.len(), pkg.tiles.len(), "{id}: only its own");
+        let r = ready(crate::stream::grid::root_routes(
+            &f,
+            &spec,
+            &params(),
+            None::<&MemoryStore>,
+        ))
+        .unwrap();
+        assert_eq!((r.name.as_str(), r.routes.len()), (pkg.name.as_str(), 1));
+        assert_eq!(r.routes[0].name, route);
+        assert_eq!(
+            r.world_id,
+            crate::stream::grid::world_id_of(&g.zone, &g.version.version, g.version.root_sha256)
+        );
+        let kept = kept_earth_routes(
+            &f.files[&Earth::url("root.json")],
+            g.version.earth.as_ref().map(|e| e.start),
+        );
+        assert_eq!(kept.unwrap()[0].name, route);
+    }
+    // No start named: a route's start, not a square of a far view.
+    let (g, _, _) = lean(&f, &format!("{SITE}root.json"), None, None).unwrap();
+    assert_eq!(g.zone.name, "Made-up Island");
+    // The north goes on: more of it 64 and 96 km further, read from its
+    // southern end (E4c read 48 km around the start and stopped there).
+    let mut far = regions[0].1.clone();
+    for (i, km) in [56.0, 96.0].into_iter().enumerate() {
+        far.name = format!("Made-up North {i}");
+        far.set_projection(Projection::Utm(UtmFrame {
+            zone: UtmZone::new(32, false).unwrap(),
+            easting0: 456_000.0,
+            northing0: 5_408_000.0 + km * 1000.0,
+        }));
+        e.merge(&format!("north-{i}"), &far, NOW + 10 + i as i64);
+    }
+    let f = e.fetch();
+    let spec = spec_at("root.json", at(&regions[0].1, 2000.0, 1500.0));
+    let (g, _, _) = lean(&f, &spec, None, None).unwrap();
+    assert_eq!(g.version.earth.as_ref().unwrap().regions.len(), 3);
+    assert_eq!(g.zone.tiles.len(), 3 * regions[0].1.tiles.len());
 }
 
 /// W7: a ride keeps its pinned version while a newer root appears – its
