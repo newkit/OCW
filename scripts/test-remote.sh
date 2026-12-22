@@ -80,7 +80,7 @@ else
   cat "$ocw_d/gc.log"; echo "FAIL gc: cleanup rules"; fail=1
 fi
 rm -f "$ocw_d/gc.log"
-check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 13 "gc: --help lists the thresholds"
+check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 14 "gc: --help lists the thresholds"
 
 # remote.sh's tree copy (v2.63): the snapshot taken at invocation, the
 # content-based rsync without source mtimes, the slot/sync handshake and the
@@ -902,6 +902,7 @@ EOS
     d=$c/tasks; mkdir -p "$d"
     msh=$(awk '/^read -r -d .. marker_sh/ { p = 1; next } p && /^EOF/ { exit } p' scripts/remote.sh | tr '\n' ' ')
     msh=${msh//\/tmp\/ocw-tasks/$d}
+    want_ni=$(($(nice) + 10)); [ "$want_ni" -gt 19 ] && want_ni=19  # a build machine may run this test niced itself
     run_sh="ocw_meta='\"slots\":1'; $msh ocw_mark running 1; sleep 60 & echo \$! >$c/child; wait \$!"
     setsid bash -c "$(prio_wrap "$run_sh")" </dev/null >/dev/null 2>&1 &
     lead=$!
@@ -909,7 +910,7 @@ EOS
     child=$(cat "$c/child" 2>/dev/null || echo 0)
     mk=$(find "$d" -name '*.json' | head -1)
     check "$(basename "${mk:-none}" | cut -d- -f1)" "$lead" "run: the task marker keeps the PID of the shell ssh started (exec in place)"
-    check "$(ps -o ni= -p "$lead" | tr -d ' ')/$(ps -o ni= -p "$child" | tr -d ' ')" 10/10 "run: the shell and its children run at nice 10"
+    check "$(ps -o ni= -p "$lead" | tr -d ' ')/$(ps -o ni= -p "$child" | tr -d ' ')" "$want_ni/$want_ni" "run: the shell and its children run 10 nicer than the caller (at most 19)"
     if command -v ionice >/dev/null; then
       check "$(ionice -p "$child" 2>/dev/null)" idle "run: the children's I/O class is idle"
     fi
@@ -925,7 +926,7 @@ EOS
 # A daemon a job starts must not keep the slot: the lock fd is closed for the
 # job (`{ CMD } 9>&-` in remote.sh), so the slot is free when the job's shell ends.
 if command -v flock >/dev/null; then
-  grep -q '} 9>&-"' scripts/remote.sh && echo "ok   slot: remote.sh runs the job with the lock fd closed" ||
+  grep -q '^} 9>&- )' scripts/remote.sh && echo "ok   slot: remote.sh runs the job with the lock fd closed" ||
     { echo "FAIL slot: remote.sh does not close fd 9 for the job"; fail=1; }
   take=$(awk '/^read -r -d .. slot_take_flock/ { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh | tr '\n' ' ')
   sl=$(mktemp -d)
