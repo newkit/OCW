@@ -208,6 +208,27 @@ fn every_setting_survives_a_restart_and_reaches_its_consumer() {
         ocw_render::navi_screens::AutoSwitch::default(),
         "display.navi_auto"
     );
+    let navi = w
+        .resource::<ocw_render::navi_screens::NaviScreens>()
+        .config();
+    for (d, v) in &wanted {
+        let Some((_, list)) = d
+            .apply_command(v)
+            .filter(|_| matches!(d.kind, Kind::NaviScreens | Kind::NaviFields))
+            .and_then(|l| {
+                l.rsplit_once(' ')
+                    .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            })
+        else {
+            continue;
+        };
+        let screen = d.key.trim_start_matches("display.navi_");
+        let now = match ocw_render::navi_screens::NaviScreen::parse(screen) {
+            Some(s) => ocw_render::navi_config::fields_text(navi.fields(s)),
+            None => ocw_render::navi_config::screens_text(navi.screens()),
+        };
+        assert_eq!(now, list, "{}", d.key);
+    }
     assert_eq!(
         *w.resource::<ocw_render::hud::Units>(),
         ocw_render::hud::Units::Imperial,

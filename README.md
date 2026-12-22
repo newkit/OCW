@@ -3350,6 +3350,9 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `ride.damage` | on / off (off): damage – hits hurt the rider and damage the bike (only with collisions on; carried over to the next ride, repairs in the workshop; in a shared ride the host decides, `ocw-server --damage`); while on, the HUD always shows the rider's health and the bike's condition; Settings → Controls → Damage (the old `display.damage` switch is gone: a value left in `settings.toml` is reported as unknown and ignored) | at once |
 | `display.gps` | on / off (on): the GPS line in the HUD, bottom left, shown with the HUD details (console `hud.gps`; world packages and route files only) | at once |
 | `display.navi_auto` | off / crashes / climbs / both (both): the navi switches by itself – Status for 5 s after a crash or a hit (damage on), Climb from a climb's start (≥ 500 m, ≥ 3 %) to its top; N ends it (console `hud.navi.auto`) | at once |
+| `display.navi_screens` | The navi's screens in the order N goes through them (`map,ride,climb,totals,status`): each once with commas, `NAME:off` leaves one out, `own1` – `own8` are your own; at least one stays on (console `hud.navi.screens`; Settings → Display → HUD → Navi screens) | at once |
+| `display.navi_ride`, `display.navi_totals`, `display.navi_own1` – `display.navi_own8` | What the screen shows: 1, 2, 4, 6 or 8 values with commas (`power_3s,heart_rate,cadence,time`; the commented examples in `ocw.toml` name all 34; console `hud.navi.fields SCREEN LIST`) | at once |
+| `display.navi_max_heart_rate` | 120 – 220 bpm (190): your maximum heart rate, for the navi's heart rate zone (console `hud.navi.max_hr`) | at once |
 | `display.hud_details` | on / off (off): debug – a grid ride's road blocks under the status line, the GPS line and the timestamp at the top right (console `hud.details`) | at once |
 | `traffic.enabled` | on / off (on): traffic – the master switch; off = empty roads and sky (a shared ride's road traffic stays: the host decides it); World → Traffic | at once |
 | `traffic.road` | off / light / normal / busy / lunatic (off): road traffic of the rides you decide – solo rides and the rides you host (in a shared ride the host decides, in events the organiser, races have none; `ocw-server --traffic`); desktop app only; nothing drives yet (spec 14 Phase 18, T1) | at once |
@@ -3694,13 +3697,15 @@ you can run are offered (no *Dev* commands on a remote server).
 | `get [KEY]` | Show all settings with where their value comes from, or one with its range and description |
 | `hud.profile [on\|off]` | Show or hide the elevation profile of the road ahead (bottom left; on by default) |
 | `hud.gps [on\|off]` | Show or hide the GPS line (bottom left, under the profile, with the HUD details; on by default; setting `display.gps`) |
-| `hud.navi [next\|map\|ride\|climb\|totals\|status\|1-5]` | The navi's screens; `next` as N: after the last the navi hides |
+| `hud.navi [next\|map\|ride\|climb\|totals\|status\|own1-own8\|NUMBER]` | The navi's screens that are on; `next` as N: after the last the navi hides |
+| `hud.navi.screens [LIST]`, `hud.navi.fields SCREEN [LIST]`, `hud.navi.max_hr [BPM]` | The navi's screens and their order, a screen's values, the maximum heart rate for the zone (settings `display.navi_…`; `set` saves them) |
+| `hud.navi.reset` | The navi's screens and fields back to the defaults, saved |
 | `hud.navi.auto [off\|crashes\|climbs\|both]` | When the navi switches by itself (setting `display.navi_auto`) |
 | `hud.details [on\|off]` | Show or hide the HUD details: a grid ride's road blocks, the GPS line, the timestamp (debug; off by default; setting `display.hud_details`) |
 | `screenshot [PATH]` | Save a screenshot of the window (default `screenshot.jpg`: JPEG quality 90 with its time in EXIF; a `.png` path gives PNG) |
 | `reset` | Start everything again as at program start (key R); the ride is saved first |
 | `video [start\|stop\|toggle]` | Record the window as an MP4 (key V; needs `ffmpeg`) |
-| `menu [open\|close\|toggle\|up\|down\|left\|right\|select\|back\|tab-next\|tab-prev]` | Open, close or drive the in-game menu (Esc / Start) |
+| `menu [open\|close\|toggle\|up\|down\|left\|right\|select\|back\|tab-next\|tab-prev]` | Open, close or drive the in-game menu (Esc / Start); `menu navi` opens Settings → Display → HUD → Navi screens |
 | `quit` | Exit the app |
 | **Time and sky** (spec §14 Phase 9) | |
 | `time` | The world time at your place in the world (its zone and DST), the clock's mode and speed, the sun and the moon, and who sets the time |

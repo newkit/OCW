@@ -12,6 +12,8 @@
 //! and queues the command lines with `ConsoleState::queue`; `menu::model`
 //! does this ([`crate::menu::model::Page::Sub`]).
 
+use ocw_render::navi_screens::NaviScreen;
+
 use crate::riders::Riders;
 use crate::settings::{Kind, Settings, def};
 
@@ -182,9 +184,21 @@ pub enum Page {
     /// Graphics pages are full): the headset switch and the mirror
     /// (desktop), the bike computer's size and tilt (both apps).
     Vr,
-    /// Display → HUD → Navi screens (spec 3.2 H2): when the navi switches
-    /// by itself (the screens, layouts and fields follow in H3).
+    /// Display → HUD → Navi screens (spec 3.2 H2, H3; rows from
+    /// `menu::navi`): the screens and fields, when the navi switches by
+    /// itself, the map's zoom, the maximum heart rate, the reset.
     NaviScreens,
+    /// … the list of the screens, *Add own screen*.
+    NaviList,
+    /// … one screen: on or off, its place, its layout, its fields.
+    NaviScreen(NaviScreen),
+    /// … what its fields show.
+    NaviFields(NaviScreen),
+    /// … a field's groups of values (the field's index), and one group.
+    NaviPick(NaviScreen, u8),
+    NaviPickGroup(NaviScreen, u8, u8),
+    /// … back to the defaults.
+    NaviReset,
     /// Navi → Riders in this ride (spec §14 Phase 13E, 12F; rows from
     /// `rider_list`): who rides, where, who flies, who is hurt.
     RiderList,
@@ -427,6 +441,12 @@ impl Page {
             Self::Performance => "Performance",
             Self::Vr => "VR headset",
             Self::NaviScreens => "Navi screens",
+            Self::NaviList => "Screens and fields",
+            Self::NaviScreen(s) => super::navi::title(s),
+            Self::NaviFields(_) => "Fields",
+            Self::NaviPick(..) => "What the field shows",
+            Self::NaviPickGroup(_, _, g) => super::navi::group_name(g),
+            Self::NaviReset => "Reset the navi",
             Self::RiderList => "Riders in this ride",
             Self::Account => "Account",
             Self::UnicornControls => "Touch and unicorn mode",
@@ -675,6 +695,11 @@ impl Page {
                 Some(Self::Display)
             }
             Self::Vr | Self::NaviScreens => Some(Self::Hud),
+            Self::NaviList | Self::NaviReset => Some(Self::NaviScreens),
+            Self::NaviScreen(_) => Some(Self::NaviList),
+            Self::NaviFields(s) => Some(Self::NaviScreen(s)),
+            Self::NaviPick(s, _) => Some(Self::NaviFields(s)),
+            Self::NaviPickGroup(s, i, _) => Some(Self::NaviPick(s, i)),
             Self::ViewDistance | Self::WorldDetail | Self::Photographer => Some(Self::Graphics),
             Self::TrustedKey(_) => Some(Self::TrustedKeys),
             // Settings → Devices (decision of 2026-12-11): the role pages,
@@ -823,6 +848,11 @@ impl Page {
             Self::NaviScreens => &[
                 "Status for 5 s after a crash (damage on), Climb from a climb's start to its top. N, or a tap on the navi: the next screen.",
             ],
+            Self::NaviList => &[super::navi::LIST_NOTE],
+            Self::NaviScreen(s) => super::navi::screen_note(s),
+            Self::NaviFields(_) => &[super::navi::FIELDS_NOTE],
+            Self::NaviPick(..) | Self::NaviPickGroup(..) => &[],
+            Self::NaviReset => &[super::navi::RESET_NOTE],
             Self::Performance => &[
                 "The graph shows the last frames (red: a stutter). A report saves the frame times with what happened in them, for a bug report.",
             ],
@@ -1187,6 +1217,9 @@ pub enum Activate {
     /// Run a console line and go back one page (Devices → a device →
     /// Disconnect and forget: the device may leave the list).
     CommandBack(String),
+    /// The same back two pages (a value chosen in a group of a list: the
+    /// navi's fields, spec 3.2 H3).
+    CommandBackTwo(String),
     /// Run a console command line, then open a page (the host wizard's
     /// steps).
     RunOpen(String, Page),
@@ -1235,7 +1268,7 @@ pub fn setting_row(settings: &Settings, key: &str, label: &str) -> Row {
     let set = |dir| format!("set {key} {}", d.step(&v, dir));
     let confirm = match d.kind {
         Kind::Bool | Kind::Choice(_) => Some(Activate::Command(set(1))),
-        Kind::Int { .. } | Kind::Text | Kind::Keys => None,
+        Kind::Int { .. } | Kind::Text | Kind::Keys | Kind::NaviScreens | Kind::NaviFields => None,
     };
     Row {
         label: label.into(),
@@ -1775,10 +1808,7 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "display.map", "Navi"),
             open_row(
                 "Navi screens",
-                settings
-                    .get("display.navi_auto")
-                    .ok()
-                    .map(|v| format!("switch: {v}")),
+                Some(super::navi::summary(settings)),
                 Page::NaviScreens,
             ),
             setting_row(settings, "display.gps", "GPS line"),
@@ -1787,10 +1817,13 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             // computer on the bar.
             open_row("VR headset", Some(vr_summary(settings)), Page::Vr),
         ],
-        Page::NaviScreens => vec![
-            setting_row(settings, "display.navi_auto", "Switch automatically"),
-            setting_row(settings, "display.map_zoom", "Map zoom"),
-        ],
+        Page::NaviScreens
+        | Page::NaviList
+        | Page::NaviScreen(_)
+        | Page::NaviFields(_)
+        | Page::NaviPick(..)
+        | Page::NaviPickGroup(..)
+        | Page::NaviReset => super::navi::rows(page, settings),
         Page::Vr => vec![
             setting_row(settings, "vr.enabled", "VR headset (next start)"),
             vr_runtime_row(settings),
@@ -2378,7 +2411,7 @@ mod tests {
         assert_eq!(map.value.as_deref(), Some("on"));
         assert_eq!(map.confirm, cmd("set display.map off"));
         let navi = row(&hud_page, "Navi screens");
-        assert_eq!(navi.value.as_deref(), Some("switch: both"));
+        assert_eq!(navi.value.as_deref(), Some("5 on, switch: both"));
         assert_eq!(navi.confirm, Some(Activate::Open(Page::NaviScreens)));
         assert_eq!(Page::NaviScreens.parent(), Some(Page::Hud));
         let navi_page = rows(Page::NaviScreens, &s, &Riders::default());

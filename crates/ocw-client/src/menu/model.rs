@@ -1478,6 +1478,14 @@ impl Menu {
                 self.rows.clear();
                 Effect::Command(line)
             }
+            Some(Activate::CommandBackTwo(line)) => {
+                self.stack.pop();
+                if self.stack.len() > 1 {
+                    self.stack.pop();
+                }
+                self.rows.clear();
+                Effect::Command(line)
+            }
             Some(Activate::Open(p)) => {
                 self.push(Page::Sub(p));
                 self.rows.clear();
