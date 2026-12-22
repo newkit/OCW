@@ -430,8 +430,11 @@ test-web: web ## Headless Chromium on WebGPU: load the web app, ride, screenshot
 test-web-echo: web ## The echo test page (spec 7.1.14) in headless Chromium with a fake microphone (a test file: speech-like bursts, one clipped): the microphone opens with the page, level in dBFS, peak hold, clip and speaking lamps, waveform, the threshold, record and play back, the server test without a server and with a simulated Echo bot (round trip), desktop and iPhone portrait; into test-output/web-echo/
 	scripts/test-web-echo.py --out test-output/web-echo
 
-test-web-xr: web-xr ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/
-	scripts/test-web-xr.py --out test-output/web-xr
+# A published map for XR_STREAMED=1 (signed with the web preview's key).
+XR_STREAMED ?=
+XR_STREAMED_WORLD ?= https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json%2332N
+test-web-xr: $(if $(XR_STREAMED),web-preview-xr,web-xr) ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/; XR_STREAMED=1: the same on a published streamed map with the preview build (needs the internet; never part of check)
+	scripts/test-web-xr.py --out test-output/web-xr$(if $(XR_STREAMED),-streamed --dir target/web-preview-xr --query 'world=$(XR_STREAMED_WORLD)&free=1&bots=0')
 
 test-web-webgl2: web ## Headless Chromium without WebGPU: the page falls back to the WebGL 2 build (ride, menus, fps); then WebGPU High vs WebGL 2 Low, same view, and the Graphics page (B7); the GPU choice and the WebGPU fallback (test-web-gpu); into test-output/web/
 	scripts/test-web.py --out test-output/web --gpu webgl2
