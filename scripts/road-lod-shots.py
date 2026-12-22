@@ -4,18 +4,19 @@
 
     scripts/road-lod-shots.py [--only GLOB,...] [--presets high,medium,...]
                               [--size 1920x1080] [--out DIR] [--app PATH]
-                              [--grids DIR] [--video SECONDS]
+                              [--grids DIR] [--video SECONDS] [--frames]
 
 Renders every scene of scripts/road-lod-scenes.toml on a headless weston
 (drive.sh shot-wayland). One run per scene: the camera stands still, and on
 each quality preset the roads are drawn in full at every distance
-(`road.lod full`, the look before) and by distance (`auto`), so the two
-pictures differ in nothing else. Writes `SCENE-PRESET-LOD.jpg`, the last one
-`SCENE-far.jpg` with the far roads everywhere (to look at them closely),
-`SCENE.log`, and `counters.json` / `counters.md`: triangles and meshes by
+(`road.lod full`, the look before), by distance (`auto`) and, on the first
+preset, from the far meshes everywhere (`far`, to look at them closely), so
+the pictures differ in nothing else. Writes `SCENE-PRESET-LOD.jpg`,
+`SCENE-end.log`, and `counters.json` / `counters.md`: triangles and meshes by
 kind (`perf counters kinds`) and the draws of the frame (`perf counters`).
 `--video`: the scene's `video` arguments ridden this long instead, one video
-per mode. Run it on a Linux build machine with a GPU, through remote.sh.
+per mode. `--frames`: the mean frame time of `full` and `auto` instead, in
+turns of 6 s, no pictures. Run it on a Linux build machine with a GPU, through remote.sh.
 """
 import argparse
 import fnmatch
@@ -90,6 +91,30 @@ def table(rows):
 COMMON = ["hud off", "hud.profile off", "view auto off", "time pause", "time 2026-06-21 11:00", "weather clear"]
 
 
+FRAMES_S, TURNS = 6, 5
+
+
+def frame_times(a, s, presets, at, t):
+    """`full` and `auto` in turns on each preset: the mean ms a frame."""
+    order = []
+    for q in presets:
+        at.append(f"{t}=quality {q}")
+        t += 8
+        for lod in ("full", "auto") * TURNS:
+            at += [f"{t}=road.lod {lod}", f"{t + 1}=perf start", f"{t + 1 + FRAMES_S}=perf summary"]
+            order.append((q, lod))
+            t += FRAMES_S + 2
+    args = [str(int(t + 25))] + s["args"] + [x for c in at for x in ("--at", c)]
+    code, log = run(a, s, f"{s['name']}-frames.jpg", 0, args)
+    n = [int(x) for x in re.findall(r"target \(.*?: (\d+) frames in", ANSI.sub("", log))]
+    for q in presets:
+        for lod in ("full", "auto"):
+            ms = [1000.0 * FRAMES_S / x for k, x in zip(order, n) if k == (q, lod)]
+            if ms:
+                print(f"{s['name']} {q} {lod}: {sum(ms) / len(ms):.2f} ms a frame ({', '.join(f'{x:.2f}' for x in ms)})", flush=True)
+    return code != 0
+
+
 def run(a, s, name, video, args):
     """One run of the app; returns its log."""
     work = tempfile.mkdtemp(prefix="ocw-road-lod-", dir=os.environ.get("TMPDIR"))
@@ -100,6 +125,7 @@ def run(a, s, name, video, args):
         f.write(riders_toml(s["rider"]))
     env = dict(os.environ, OCW_CONFIG_DIR=cfg, OCW_DATA_DIR=data, OCW_APP=a.app, OCW_SIZE=a.size,
                OCW_AUDIO="off", OCW_FPS="0")
+    env.setdefault("OCW_SHOT_TIMEOUT", "900")  # --frames on three presets takes over 5 minutes
     out = os.path.join(a.out, name)
     grid = os.path.join(a.grids, s["grid"], "grid")
     cmd = [DRIVE, "video-wayland" if video else "shot-wayland", out, str(video or args.pop(0)), "--",
@@ -124,6 +150,7 @@ def main():
     p.add_argument("--app", default=os.path.join(ROOT, "target/release/ocw-desktop"))
     p.add_argument("--grids", default=os.path.expanduser("~/ocw-two-pass"))
     p.add_argument("--video", type=int, default=0, help="record this many seconds of the scenes that ride")
+    p.add_argument("--frames", action="store_true", help="frame times instead of pictures")
     a = p.parse_args()
     a.out = os.path.abspath(a.out)
     with open(os.path.join(ROOT, "scripts/road-lod-scenes.toml"), "rb") as f:
@@ -151,17 +178,20 @@ def main():
         at += s.get("at", [])
         # The place's tiles first, then every preset time to settle.
         t = 22.0
+        if a.frames:
+            failed += frame_times(a, s, presets, at, t)
+            continue
         for q in presets:
             at.append(f"{t}=quality {q}")
             t += 8
-            for lod in ("full", "auto"):
+            for lod in ("full", "auto", "far")[: 3 if q == presets[0] else 2]:
                 shot = os.path.join(a.out, f"{s['name']}-{q}-{lod}.jpg")
                 at += [f"{t}=road.lod {lod}", f"{t}=perf counters on", f"{t + 1.5:.1f}=perf counters on",
                        f"{t + 1.7:.1f}=perf counters kinds", f"{t + 1.9:.1f}=screenshot {shot}"]
                 t += 4
-        at += [f"{t}=quality high", f"{t}=road.lod far"]
-        args = [str(int(t + 12))] + s["args"] + [x for c in at for x in ("--at", c)]
-        code, log = run(a, s, f"{s['name']}-far.jpg", 0, args)
+        # The commands' clock starts when the world is there, later than the run's.
+        args = [str(int(t + 25))] + s["args"] + [x for c in at for x in ("--at", c)]
+        code, log = run(a, s, f"{s['name']}-end.jpg", 0, args)
         failed += code != 0
         for (q, lod), c in parse_log(log).items():
             if "tris_main" not in c:
