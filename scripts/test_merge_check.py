@@ -429,6 +429,108 @@ class RecordTest(unittest.TestCase):
         self.assertFalse(mc.docs_only([]))
 
 
+def _disks(st, **free_gb):
+    """Adds the checkouts' free space (GB; None: unknown) to a made-up status."""
+    for n, f in free_gb.items():
+        st[n]["disks"] = [{"role": "home", "free": 3 * 1024 ** 3},
+                          {"role": "checkouts", "free": None if f is None else f * 1024 ** 3}]
+    return st
+
+
+class DiskRoomTest(unittest.TestCase):
+    """No new jobs on a full disk (scripts/disk_room.py)."""
+
+    def setUp(self):
+        self.env = {k: os.environ.pop(k, None) for k in ("OCW_MIN_FREE_GB", "OCW_DISK_FULL")}
+
+    def tearDown(self):
+        for k, v in self.env.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+    def test_the_rule(self):
+        dr, gib = mc.disk_room, 1024 ** 3
+        st = {"a": {"disk_free": 10 * gib}, "b": {"disk_free": 90 * gib}, "c": {}, "d": {"disk_free": 20 * gib}}
+        self.assertEqual(dr.with_room(["a", "b", "c"], st)[0], ["b", "c"])  # unknown counts as room
+        self.assertEqual(dr.with_room(["a", "b"], None), (["a", "b"], []))  # no dashboard: as before
+        names, notes = dr.with_room(["a", "d"], st)
+        self.assertEqual(names, ["d"])  # all low: the most free one, with a warning
+        self.assertIn("every candidate's disk is low", notes[-1])
+        # the checkouts' disk, not the small home disk
+        self.assertEqual(dr.free_bytes({"disk_free": gib, "disks": [{"role": "checkouts", "free": 80 * gib}]}), 80 * gib)
+        os.environ["OCW_MIN_FREE_GB"] = "5"
+        self.assertFalse(dr.low("a", st))
+        os.environ["OCW_DISK_FULL"] = "b"
+        self.assertTrue(dr.low("b", st))
+
+    def test_the_plan_leaves_low_machines_out(self):
+        st = _st(**{n: (False, []) for n in ("marge", "leela", "ocw-ibg-build", "macos")})
+        _disks(st, marge=100, leela=10, **{"ocw-ibg-build": 80, "macos": 90})
+        yes = lambda n: True  # noqa: E731
+        self.assertEqual(mc.available(st, yes), (True, ["marge", "ocw-ibg-build"]))
+        _disks(st, macos=4)
+        self.assertFalse(mc.available(st, yes)[0])
+        _disks(st, marge=8, leela=20, **{"ocw-ibg-build": 12})
+        self.assertEqual(mc.available(st, yes)[1], ["leela"])  # all low: the most free
+
+    def test_the_merge_lane_falls_back_while_marges_disk_is_low(self):
+        yes = lambda n: True  # noqa: E731
+        lane = lambda marge, leela, busy=(False, False): mc.merge_lane(  # noqa: E731
+            _disks(_st(marge=(busy[0], []), leela=(busy[1], [])), marge=marge, leela=leela), yes)
+        self.assertEqual(lane(90, 10), ["marge"])
+        self.assertEqual(lane(10, 90), ["leela"])
+        self.assertEqual(lane(20, 10), ["marge"])  # all low: the most free
+        # marge's merge check still runs: no second lane beside it
+        self.assertEqual(lane(10, 90, (True, False)), ["marge"])
+        # ... and after marge recovered, a check still running on leela keeps the lane
+        self.assertEqual(lane(90, 10, (False, True)), ["leela"])
+        st = _disks(_st(marge=(False, []), leela=(False, [])), marge=10, leela=90)
+        self.assertIn("the merge lane falls back to leela", mc.lane_note(st, ["leela"], yes))
+        _disks(st, marge=90)
+        self.assertIsNone(mc.lane_note(st, ["marge"], yes))
+
+
+class DiskFullVerdictTest(unittest.TestCase):
+    """A part that ran out of disk space is a machine problem, not a test failure."""
+
+    def run_of(self, exit, *steps, log=""):
+        """One machine's result: steps = (part/step, exit, output)."""
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = Path(d.name) / "run.log"
+        p.write_text(log)
+        return {"parts": sorted({s[0].split("/")[0] for s in steps}), "exit": exit, "log": str(p), "seconds": 1,
+                "steps": [{"step": s[0], "exit": s[1], "seconds": 1} for s in steps],
+                "texts": {s[0]: s[2] for s in steps}}
+
+    def verdict(self, **results):
+        return mc.verdict(mc.part_rows(results), results)
+
+    def test_only_disk_failures_exit_75(self):
+        full = "error: failed to write: No space left on device (os error 28)"
+        rc, parts, machines = self.verdict(leela=self.run_of(1, ("tests-a/tests", 101, full)),
+                                           macos=self.run_of(0, ("lint/fmt", 0, "")))
+        self.assertEqual((rc, parts, machines), (mc.EXIT_MACHINE, {("tests-a", "leela")}, ["leela"]))
+        win = "There is not enough space on the disk. (os error 112)"
+        self.assertEqual(self.verdict(box=self.run_of(1, ("lint/clippy", 101, win)))[0], mc.EXIT_MACHINE)
+
+    def test_the_sync_running_full_counts(self):
+        res = self.run_of(1, log="rsync: write failed: No space left on device (28)")
+        res["parts"] = ["wasm"]
+        self.assertEqual(self.verdict(leela=res)[0], mc.EXIT_MACHINE)
+
+    def test_real_failures_stay_failures(self):
+        full = "No space left on device"
+        self.assertEqual(self.verdict(leela=self.run_of(1, ("tests-a/tests", 101, full)),
+                                      marge=self.run_of(1, ("wasm/test-wasm", 2, "assertion failed")))[0], 1)
+        # Linux' os error 112 is not a full disk
+        self.assertEqual(self.verdict(marge=self.run_of(1, ("tests-a/tests", 101, "Host is down (os error 112)")))[0], 1)
+        # the words in a passing step's output decide nothing
+        self.assertEqual(self.verdict(marge=self.run_of(1, ("lint/fmt", 0, full), ("lint/clippy", 101, "E0308")))[0], 1)
+        self.assertEqual(self.verdict(marge=self.run_of(0, ("lint/fmt", 0, full)))[0], 0)
+
+
 class LandingSlotTest(unittest.TestCase):
     """A merge's docs-only landing check takes the merge slot (batch 28 waited 2 h for one of
     marge's normal slots and held the merge queue) but never sweeps the warm target/."""
