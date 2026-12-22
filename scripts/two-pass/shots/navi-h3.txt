@@ -1,6 +1,6 @@
 # The navi's settings and its chosen fields (spec 3.2 H3) on Liechtenstein's
 # grid, the riders varied:
-#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-cb-20261220/site 47897 --list scripts/two-pass/shots/navi-h3.txt
+#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-2pass/site 47897 --list scripts/two-pass/shots/navi-h3.txt
 # settings-page and navi-ride-6 also run on a build without H3 (the before pictures).
 # MODE:NAME:SECONDS:RIDER:ARGS
 shot:settings-page:24:ada:--route Vaduz+-+Malbun --power 260 --at 1=time+2026-06-20+10:30 --at 12=menu+open --at 13=menu+tap+6 --at 14=menu+tap+5 --at 15=menu+tap+1 --at 16=menu+tap+3
