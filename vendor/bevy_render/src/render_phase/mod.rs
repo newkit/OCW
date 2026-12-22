@@ -25,6 +25,7 @@
 //! created by composing multiple [`RenderCommand`]s.
 
 mod draw;
+pub mod draw_count;
 mod draw_state;
 mod rangefinder;
 
