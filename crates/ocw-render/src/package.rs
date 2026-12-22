@@ -4549,13 +4549,13 @@ mod tests {
     /// detail mesh inserted into a chunk the switch had despawned): no
     /// panic, the old results are dropped – nothing of the old scene is left
     /// – and the new scene's tiles and chunks get their own.
-    #[test]
-    fn a_world_switch_drops_the_results_still_in_flight() {
+    /// [`landuse_package`]'s tile `n` times in a row along x.
+    fn landuse_row(n: i32) -> WorldPackage {
         let mut pkg = landuse_package();
         let key0 = TileKey { x: 0, z: 0 };
         let tile = pkg.tiles[&key0].clone();
         let lu = pkg.landuse.as_ref().unwrap().tiles[&key0].clone();
-        let keys: Vec<TileKey> = (0..6).map(|x| TileKey { x, z: 0 }).collect();
+        let keys: Vec<TileKey> = (0..n).map(|x| TileKey { x, z: 0 }).collect();
         pkg.tiles = keys
             .iter()
             .map(|&key| {
@@ -4569,7 +4569,83 @@ mod tests {
             })
             .collect();
         pkg.landuse.as_mut().unwrap().tiles = keys.iter().map(|&k| (k, lu.clone())).collect();
-        let mut app = stream_app(pkg);
+        pkg
+    }
+
+    /// Updates until the world around the camera is built (tiles, far
+    /// terrain, no tile, ground or plant build left), then a few frames
+    /// more so the dropped handles leave their stores; what the app holds.
+    fn settled(app: &mut App, what: &str) -> crate::memory::Census {
+        until(app, what, |app| {
+            let (drawn, known) = tiles(app);
+            let w = app.world_mut();
+            let building = w.resource::<TileStreamer>().building.len()
+                + w.resource::<TileStreamer>().ready.len()
+                + w.query::<&crate::ground_detail::GroundBuild>()
+                    .iter(w)
+                    .count()
+                + w.query::<&crate::vegetation::LazyBuild>().iter(w).count();
+            known >= 3
+                && drawn == known
+                && building == 0
+                && count::<crate::far_terrain::FarTile>(app) > 0
+        });
+        for _ in 0..8 {
+            app.update();
+        }
+        crate::memory::census(app.world_mut())
+    }
+
+    /// The world-switch leak (spec 11.4.2 S9 *World switch frees the old
+    /// world*; 8.6 GB RSS after a switch and back, v8.27): switching away
+    /// drops every entity, mesh, image and material of the old world and
+    /// the old world itself (its set and home package), so five round
+    /// trips hold what the first visit held.
+    #[test]
+    fn a_world_switch_frees_the_old_world() {
+        let mut app = stream_app(landuse_row(6));
+        app.add_plugins(crate::memory::MemoryPlugin);
+        app.update();
+        let start = settled(&mut app, "world A");
+        assert_eq!((start.world_sets, start.home_packages), (1, 1), "{start:?}");
+        assert!(start.meshes.count > 10 && start.entities > 100, "{start:?}");
+        // Rounds 1 and 2 set each world's bound (a switch also spawns the
+        // ride's own scene: light, route terrain, arch; a build still
+        // settling may add some), rounds 3 to 5 must stay within it.
+        let mut bound: HashMap<&str, (usize, usize, usize, usize)> = HashMap::new();
+        for round in 1..=5 {
+            for (name, pkg) in [("B", landuse_row(4)), ("A", landuse_row(6))] {
+                app.world_mut()
+                    .insert_resource(PackageWorld::single(Arc::new(pkg)));
+                crate::rebuild_scene(app.world_mut());
+                let c = settled(&mut app, name);
+                assert_eq!(
+                    (c.world_sets, c.home_packages),
+                    (1, 1),
+                    "round {round}, in {name}: the old world is still alive: {c:?}"
+                );
+                let held = (c.entities, c.meshes.count, c.images.count, c.materials);
+                let b = bound.entry(name).or_insert(held);
+                if round <= 2 {
+                    *b = (
+                        b.0.max(held.0),
+                        b.1.max(held.1),
+                        b.2.max(held.2),
+                        b.3.max(held.3),
+                    );
+                } else {
+                    assert!(
+                        held.0 <= b.0 && held.1 <= b.1 && held.2 <= b.2 && held.3 <= b.3,
+                        "round {round}, in {name}: more than before (entities, meshes, images, materials) {held:?} > {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_world_switch_drops_the_results_still_in_flight() {
+        let mut app = stream_app(landuse_row(6));
         app.update();
         let mut racer = Racer::new(app.world_mut());
         // Its first frame sees every chunk as new (and skips it).

@@ -662,25 +662,95 @@ fn read_memory() -> (Option<f64>, Option<f64>) {
             .ok()
             .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
             .map(|pages| pages * 4096.0 / (1024.0 * 1024.0));
-        // amdgpu's VRAM in use (system-wide: other apps count too).
-        let vram = std::fs::read_dir("/sys/class/drm").ok().and_then(|d| {
-            d.flatten()
-                .filter_map(|e| {
-                    std::fs::read_to_string(e.path().join("device/mem_info_vram_used"))
-                        .ok()?
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                })
-                .map(|b| b / (1024.0 * 1024.0))
-                .reduce(f64::max)
-        });
+        // This process's VRAM from its DRM clients (fdinfo); where the
+        // driver gives none, amdgpu's VRAM in use (system-wide: other apps
+        // count too – on leela the readings moved by 500 MB between two
+        // world switches, 2026-12-22).
+        let vram = process_vram_mb().or_else(system_vram_mb);
         (ram, vram)
     }
     #[cfg(not(target_os = "linux"))]
     {
         (None, None)
     }
+}
+
+/// RSS, this process's VRAM and the GPU's VRAM in use (all apps), MB.
+fn memory_now() -> (Option<f64>, Option<f64>, Option<f64>) {
+    #[cfg(target_os = "linux")]
+    {
+        let (ram, _) = read_memory();
+        (ram, process_vram_mb(), system_vram_mb())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (None, None, None)
+    }
+}
+
+/// The VRAM this process's DRM clients hold (MB; Linux fdinfo:
+/// `drm-resident-vram`, else `drm-memory-vram`, once per client id);
+/// `None` without a DRM client that reports it (lavapipe, old kernels).
+#[cfg(target_os = "linux")]
+fn process_vram_mb() -> Option<f64> {
+    let dir = std::fs::read_dir("/proc/self/fdinfo").ok()?;
+    let infos = dir
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok());
+    drm_vram_bytes(infos).map(|b| b as f64 / (1024.0 * 1024.0))
+}
+
+/// The VRAM of the DRM clients in these fdinfo texts (bytes), each client
+/// id counted once; `None` if none reports VRAM.
+pub fn drm_vram_bytes(infos: impl IntoIterator<Item = String>) -> Option<u64> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = None;
+    for info in infos {
+        let field = |key: &str| {
+            info.lines()
+                .find_map(|l| l.strip_prefix(key).map(str::trim))
+                .map(str::to_owned)
+        };
+        let Some(client) = field("drm-client-id:") else {
+            continue;
+        };
+        let driver = field("drm-driver:").unwrap_or_default();
+        if !seen.insert((driver, client)) {
+            continue;
+        }
+        let Some(v) = field("drm-resident-vram:").or_else(|| field("drm-memory-vram:")) else {
+            continue;
+        };
+        let mut parts = v.split_whitespace();
+        let Some(n) = parts.next().and_then(|n| n.parse::<u64>().ok()) else {
+            continue;
+        };
+        let unit = match parts.next() {
+            Some("KiB") => 1024,
+            Some("MiB") => 1024 * 1024,
+            Some("GiB") => 1024 * 1024 * 1024,
+            _ => 1,
+        };
+        *total.get_or_insert(0) += n * unit;
+    }
+    total
+}
+
+/// amdgpu's VRAM in use (MB; system-wide).
+#[cfg(target_os = "linux")]
+fn system_vram_mb() -> Option<f64> {
+    std::fs::read_dir("/sys/class/drm").ok().and_then(|d| {
+        d.flatten()
+            .filter_map(|e| {
+                std::fs::read_to_string(e.path().join("device/mem_info_vram_used"))
+                    .ok()?
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+            })
+            .map(|b| b / (1024.0 * 1024.0))
+            .reduce(f64::max)
+    })
 }
 
 /// A report into `<data dir>/ocw/perf/` (the desktop).
@@ -735,8 +805,8 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("perf")
-            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph)")
-            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph"]))
+            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive)")
+            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "memory"]))
             .arg(Arg::new("arg")),
         |world, m| {
             let action = m.get_one::<String>("action").map_or("summary", String::as_str);
@@ -786,6 +856,20 @@ fn register_commands(app: &mut App) {
                         None => !g.show,
                     };
                     Ok(format!("performance graph {}", if g.show { "on" } else { "off" }))
+                }
+                "memory" => {
+                    // Read now (a console line, not the frame's thread):
+                    // RSS, this process's VRAM and the GPU's (all apps).
+                    let (ram, process, gpu) = memory_now();
+                    let mb = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.0} MB"));
+                    let c = ocw_render::memory::census(world);
+                    Ok(format!(
+                        "memory: RSS {}, VRAM {} (this process), GPU VRAM {} (all apps); {}",
+                        mb(ram),
+                        mb(process),
+                        mb(gpu),
+                        ocw_render::memory::census_line(&c)
+                    ))
                 }
                 _ => unreachable!("clap checks the actions"),
             }
@@ -852,6 +936,28 @@ mod tests {
             .frame;
         let f = p.rec.frames().find(|f| f.index == tile_frame).unwrap();
         assert_eq!((f.s.stream_ms, f.s.stream_jobs), (5.0, 1));
+    }
+
+    /// The process's VRAM (spec 11.4.2 S9): the DRM clients' fdinfo, each
+    /// client once (a dup'ed fd repeats its id), resident before the
+    /// older `drm-memory-vram`; files of other kinds and clients without
+    /// VRAM add nothing.
+    #[test]
+    fn vram_is_read_from_the_processs_drm_clients() {
+        let amd = |id: u32, vram: &str| {
+            format!(
+                "pos:\t0\nflags:\t02100002\ndrm-driver:\tamdgpu\ndrm-client-id:\t{id}\ndrm-memory-gtt: \t2048 KiB\n{vram}\n"
+            )
+        };
+        let infos = vec![
+            "pos:\t0\nflags:\t02\nmnt_id:\t15\n".to_string(),
+            amd(7, "drm-memory-vram:\t1024 KiB"),
+            amd(7, "drm-memory-vram:\t1024 KiB"),
+            amd(9, "drm-resident-vram:\t2 MiB\ndrm-memory-vram:\t9 MiB"),
+            "drm-driver:\ti915\ndrm-client-id:\t3\ndrm-total-system0:\t5 MiB\n".to_string(),
+        ];
+        assert_eq!(drm_vram_bytes(infos), Some(3 * 1024 * 1024));
+        assert_eq!(drm_vram_bytes(vec!["pos:\t0\n".to_string()]), None);
     }
 
     #[test]

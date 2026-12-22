@@ -54,6 +54,39 @@ pub fn kinds_of(ids: &[AssetId<Mesh>]) -> Vec<&'static str> {
     out
 }
 
+/// Drops the kinds of the meshes that left `Assets<Mesh>` (the desktop:
+/// only the browser's GPU sum cut the table before, so every streamed
+/// tile's meshes stayed in it for the whole ride; spec 11.4.2 S9 *World
+/// switch frees the old world*).
+pub fn forget_removed(mut events: MessageReader<AssetEvent<Mesh>>) {
+    let gone: Vec<AssetId<Mesh>> = events
+        .read()
+        .filter_map(|e| match e {
+            AssetEvent::Removed { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    if let Ok(mut k) = KINDS.lock()
+        && let Some(table) = k.as_mut()
+    {
+        for id in gone {
+            table.remove(&id);
+        }
+    }
+}
+
+/// The meshes with a kind now.
+pub fn tagged() -> usize {
+    KINDS
+        .lock()
+        .ok()
+        .and_then(|k| k.as_ref().map(HashMap::len))
+        .unwrap_or(0)
+}
+
 /// The draws of one kind: entities with a mesh, those drawn this frame
 /// (seen by a view) and those of them that cast a shadow (drawn again in
 /// the shadow pass), the distinct meshes they use.
