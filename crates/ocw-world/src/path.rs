@@ -1485,16 +1485,33 @@ impl RidePath {
         .expect("valid edge");
     }
 
-    /// Whether [`Self::extend`] would change anything for a rider at
-    /// `rider_m` (so a shared path is only copied when it must change).
-    pub fn needs_extend(&self, rider_m: f64, speed: f64) -> bool {
-        self.needs_extend_lead(rider_m, speed, 0.0)
-    }
-
-    /// [`Self::needs_extend`] for [`Self::extend_locking`] with `lead_m`.
-    pub fn needs_extend_lead(&self, rider_m: f64, speed: f64, lead_m: f64) -> bool {
-        if let Some((_, at)) = self.next_junction() {
-            return rider_m + lead_m >= at - lock_distance(speed);
+    /// Whether [`Self::extend_locking`] would change anything for a rider
+    /// at `rider_m` with the same `lead_m` and `choose` – so a shared path
+    /// is only copied when it changes. From [`lock_distance`] to the lock
+    /// point of the exit chosen now nothing does: copied there in every
+    /// step, the path was a new one in every frame before each junction,
+    /// and all that is made from it was made again (spec 11.4.2 *Upload
+    /// pacing*).
+    pub fn needs_extend(
+        &self,
+        rider_m: f64,
+        speed: f64,
+        lead_m: f64,
+        choose: &mut dyn FnMut(&Junction) -> usize,
+    ) -> bool {
+        if let Some((j, at)) = self.next_junction() {
+            if rider_m + lead_m < at - lock_distance(speed) {
+                return false;
+            }
+            // The route goes on here without a decision (or turns round).
+            if let Some(seg) = self.planned()
+                && (matches!(seg, Segment::Edge { edge, .. } if !self.net.edge_cached(edge))
+                    || matches!(self.planned_action(seg), Planned::Push | Planned::Turn))
+            {
+                return true;
+            }
+            let i = choose(&j).min(j.exits.len() - 1);
+            return rider_m + lead_m >= at - exit_lock_distance(speed, j.exits[i].angle_deg);
         }
         (self.end_vertex().is_some() || self.planned().is_some() || self.ends_in_field())
             && self.end_m() - rider_m < HORIZON_M
@@ -2567,9 +2584,9 @@ mod tests {
         let v: Vec<[f64; 2]> = (0..40).map(|i| [f64::from(i) * 100.0, 0.0]).collect();
         let e: Vec<(u32, u32)> = (0..39).map(|i| (i, i + 1)).collect();
         let mut p = RidePath::start(net(graph(&v, &e)), 0, 0.0, true, 0.0, 0);
-        assert!(p.needs_extend(0.0, 0.0));
+        assert!(p.needs_extend(0.0, 0.0, 0.0, &mut straight));
         assert_eq!(p.extend(0.0, &mut straight), Some(1));
-        assert!(!p.needs_extend(0.0, 0.0));
+        assert!(!p.needs_extend(0.0, 0.0, 0.0, &mut straight));
         assert!(p.end_m() >= HORIZON_M && p.end_m() < HORIZON_M + 100.1);
         assert!(p.next_junction().is_none());
         // Further along, more is added; old steps are dropped.
@@ -3131,6 +3148,42 @@ mod tests {
         let mut p = RidePath::start(net(g), 0, 0.0, true, 0.0, 0);
         p.extend(0.0, &mut straight);
         assert_eq!(p.turnaround_ahead(0.0).unwrap().1, TurnReason::Boundary);
+    }
+
+    /// [`RidePath::needs_extend`] says yes exactly when extending changes
+    /// the path: not from the earliest lock point on while the exit chosen
+    /// locks later (spec 2.2.1 *Changeable until the last moment*).
+    #[test]
+    fn a_path_needs_extending_only_when_extending_changes_it() {
+        let n = net(grid());
+        let (e01, f01) = grid_edge(&n, 0, 1);
+        let p = RidePath::start(n.clone(), e01, 0.0, f01, 0.0, 0);
+        let (j, at) = p.next_junction().unwrap();
+        let ahead = j.default;
+        let turn = (0..j.exits.len())
+            .find(|&i| j.exits[i].angle_deg.abs() > CORNER_DEG)
+            .unwrap();
+        assert!(j.exits[ahead].angle_deg.abs() <= CORNER_DEG);
+        for (exit, lock) in [
+            (ahead, exit_lock_distance(12.0, 0.0)),
+            (turn, lock_distance(12.0)),
+        ] {
+            for lead in [0.0, 4.0] {
+                let mut yes_from = None;
+                for m in 0..at as i32 {
+                    let d = f64::from(m);
+                    let yes = p.needs_extend(d, 12.0, lead, &mut |_| exit);
+                    let mut q = p.clone();
+                    let (changed, _) = q.extend_locking(d, 12.0, lead, &mut |_| exit);
+                    assert_eq!(yes, changed.is_some(), "exit {exit} at {d} m, lead {lead}");
+                    if yes && yes_from.is_none() {
+                        yes_from = Some(d);
+                    }
+                }
+                let from = yes_from.unwrap();
+                assert!((from - (at - lock - lead)).abs() <= 1.0, "{from}");
+            }
+        }
     }
 
     #[test]

@@ -965,6 +965,9 @@ struct Cache {
     route_key: Option<(u64, i64, Shade)>,
     route_lines: Vec<MapLine>,
     route_dirty: bool,
+    /// The slots of the route texture with something in them: only these
+    /// are cleared (a new texture is empty).
+    route_filled: Vec<bool>,
     zoom: AutoZoom,
     daylight: Daylight,
     heading: Option<f64>,
@@ -1397,6 +1400,7 @@ fn update_map(
         .is_some_and(|i| i.width() == route_side);
     if !route_ok {
         cache.route_image = Some(images.add(ring_image(route_side)));
+        cache.route_filled = vec![false; (fring.n * fring.n) as usize];
         cache.route_dirty = true;
     }
     if cache.route_dirty || cache.route_ring.as_ref().is_none_or(|r| r.n != fring.n) {
@@ -1405,12 +1409,21 @@ fn update_map(
         // below (an empty one cleared).
         cache.route_dirty = false;
     }
-    if let (Some(rring), Some(h)) = (cache.route_ring.as_mut(), cache.route_image.clone()) {
+    let Cache {
+        route_ring,
+        route_image,
+        route_lines: lines,
+        route_filled: filled,
+        ..
+    } = &mut *cache;
+    if let (Some(rring), Some(h)) = (route_ring.as_mut(), route_image.as_ref()) {
         rring.m_per_texel = fring.m_per_texel;
         let stale = rring.follow(rider);
         let missing = rring.missing(rider);
         for s in stale {
-            patches.push(slot_patch(h.id(), rring, s, None));
+            if std::mem::take(&mut filled[s]) {
+                patches.push(slot_patch(h.id(), rring, s, None));
+            }
         }
         for k in missing {
             let spec = TileSpec {
@@ -1419,9 +1432,12 @@ fn update_map(
                 m_per_texel: flook.m_per_texel(),
                 density: flook.density(),
             };
-            let tile = render_line_tile(&cache.route_lines, &spec);
+            let tile = render_line_tile(lines, &spec);
             let slot = rring.slot(k);
-            patches.push(slot_patch(h.id(), rring, slot, tile));
+            let had = std::mem::replace(&mut filled[slot], tile.is_some());
+            if had || tile.is_some() {
+                patches.push(slot_patch(h.id(), rring, slot, tile));
+            }
             rring.mark(k);
         }
     }
@@ -2200,6 +2216,6 @@ mod tests {
         assert!(sent.iter().sum::<usize>() > 0, "the map was drawn");
         // The start fills the rings; then a column of tiles at most.
         let later = sent[120..].iter().max().unwrap();
-        assert!(*later <= 2 << 20, "{later} bytes in a frame");
+        assert!(*later <= 1 << 20, "{later} bytes in a frame");
     }
 }
