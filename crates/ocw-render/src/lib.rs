@@ -119,6 +119,7 @@ pub mod water;
 pub mod vr;
 pub mod weather;
 pub mod webgl;
+pub mod wet;
 #[cfg(test)]
 mod wheel_contact;
 pub mod workout;
