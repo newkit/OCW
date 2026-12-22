@@ -1,0 +1,4 @@
+# Andorra, a path under a track, without a junction in OSM (spec 4.8.10 *Rule: crossings without a junction*):
+#   scripts/grid-world-shots.sh ocw-two-pass/put-andorra-after/site 47894 --list scripts/two-pass/shots/ad-path-dip.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:dip-flight:16:cy:--free-ride --start 7200,-1265 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+7146+-1245+11+297+-15

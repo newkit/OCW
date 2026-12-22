@@ -909,3 +909,297 @@ fn anchored_blocks_do_not_move_with_the_graphs_extent() {
     assert_eq!((frame.easting0 + ax).rem_euclid(16_000.0), 0.0);
     assert_eq!((frame.northing0 - az).rem_euclid(16_000.0), 0.0);
 }
+
+// --- crossings without a junction: the smaller way dips under (2026-12-21) ---
+
+/// A way of class `lower` crossing a road of class `upper` at right angles
+/// on flat ground (0 m), without a shared node and without tags; each way
+/// 600 m long (its ends 300 m out). `layer` gives the edges' OSM layers.
+fn unjoined(upper: RoadClass, lower: RoadClass, lower_w: f64) -> RoadGraph {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let v = [[-300.0, 0.0], [300.0, 0.0], [0.0, -300.0], [0.0, 300.0]];
+    graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, upper, 7.5, |_| 0.0),
+            Road::straight(&v, 2, 3, lower, lower_w, |_| 0.0),
+        ],
+    )
+}
+
+/// Solves `g` with the clearance and dip rows of its crossings (layers by
+/// `layer`); returns the rows and the stats.
+fn solve_crossings(
+    g: &mut RoadGraph,
+    layer: impl Fn(usize) -> i8,
+) -> (
+    Vec<ocw_world::junction::plan::PlannedCrossing>,
+    Vec<Clearance>,
+    Stats,
+) {
+    let cs = ocw_world::junction::plan::crossings(g, layer);
+    let headroom = crate::clearance::by_class(g);
+    let rows = crate::clearance::of_crossings(g, &cs, &headroom);
+    let plan = crate::surface_plan::of_graph(g);
+    let st = surface_solve(
+        g,
+        &Inputs {
+            plan: Some(&plan),
+            clearances: &rows,
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    (cs, rows, st)
+}
+
+/// Rule 1 – 4 of 2026-12-21: a cycle path crossing a primary road without
+/// a node dips under it to 2.5 m of headroom and the underpass deck, with
+/// ramps of at most 6 %; the primary rises no more than its cap; nothing is
+/// left short.
+#[test]
+fn a_cycle_path_crossing_a_primary_without_a_node_dips_under_it() {
+    use crate::clearance::{PATH_CLEARANCE_M, shortfalls, underpass_depth_m};
+    let mut g = unjoined(RoadClass::Primary, RoadClass::Cycleway, 2.5);
+    let (cs, rows, st) = solve_crossings(&mut g, |_| 0);
+    assert_eq!(cs.len(), 1);
+    assert_eq!(
+        cs[0].separation,
+        ocw_world::junction::plan::Separation::Untagged
+    );
+    // Three dip rows: the crossing and both edges of the carriageway.
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|r| r.dip && r.upper.0 == 0 && r.lower.0 == 1)
+    );
+    let need = PATH_CLEARANCE_M + underpass_depth_m(&g, rows[0].upper, rows[0].lower);
+    assert!((rows[0].min_m - need).abs() < 1e-9);
+    assert!(need < 3.6, "a thin slab over a path: {need}");
+    let up = g.edges[0].height_at(300.0).unwrap();
+    let low = g.edges[1].height_at(300.0).unwrap();
+    assert!(up - low >= need - 0.011, "{up} over {low}, needs {need}");
+    // Under both edges of the carriageway too.
+    for r in &rows {
+        let l = g.edges[1].height_at(r.lower.1).unwrap();
+        assert!(up - l >= need - 0.011, "{up} over {l} at {}", r.lower.1);
+    }
+    // Most of it from the path: the primary within its cap.
+    assert!(up <= MAIN_CAP_M + 0.02, "the primary rose {up} m");
+    assert!(
+        low < -(need - MAIN_CAP_M - 0.05),
+        "the path dipped to {low}"
+    );
+    // The ramps at most about 6 %.
+    let steepest = grades(&g.edges[1])
+        .iter()
+        .fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(steepest <= DIP_GRADE + 0.002, "ramp {steepest}");
+    // Away from the crossing the path is back on its ground.
+    assert!(g.edges[1].height_at(10.0).unwrap().abs() < 0.05);
+    assert!(g.edges[1].height_at(590.0).unwrap().abs() < 0.05);
+    assert!(shortfalls(&g, &cs, &crate::clearance::by_class(&g)).is_empty());
+    assert!(!st.violated.contains_key("dip"), "{}", st.summary());
+}
+
+/// A track under a residential street without a node: 3.0 m of headroom.
+#[test]
+fn a_track_crossing_a_street_without_a_node_dips_for_3_m() {
+    use crate::clearance::{TRACK_CLEARANCE_M, shortfalls, underpass_depth_m};
+    let mut g = unjoined(RoadClass::Residential, RoadClass::Track, 3.0);
+    let (cs, rows, _) = solve_crossings(&mut g, |_| 0);
+    assert!(
+        rows.iter()
+            .all(|r| r.dip && r.upper.0 == 0 && r.lower.0 == 1)
+    );
+    let need = TRACK_CLEARANCE_M + underpass_depth_m(&g, rows[0].upper, rows[0].lower);
+    assert!((rows[0].min_m - need).abs() < 1e-9);
+    let sep = g.edges[0].height_at(300.0).unwrap() - g.edges[1].height_at(300.0).unwrap();
+    assert!(sep >= need - 0.011, "{sep} < {need}");
+    assert!(sep < need + 0.2, "{sep} for {need}");
+    assert!(shortfalls(&g, &cs, &crate::clearance::by_class(&g)).is_empty());
+}
+
+/// Rule 2: OSM's own tags win over the order – a path on `layer=1`, or on
+/// a bridge, passes over the primary; without tags the primary does.
+#[test]
+fn osm_layer_and_bridge_tags_override_the_order() {
+    use crate::clearance::{by_class, of_crossings};
+    use ocw_world::junction::plan::{Separation, crossings};
+    let g = unjoined(RoadClass::Primary, RoadClass::Path, 2.0);
+    let rows = |g: &RoadGraph, layer: &dyn Fn(usize) -> i8| {
+        of_crossings(g, &crossings(g, layer), &by_class(g))
+    };
+    let r = rows(&g, &|_| 0);
+    assert_eq!((r[0].upper.0, r[0].lower.0, r[0].dip), (0, 1, true));
+    let cs = crossings(&g, |e| if e == 1 { 1 } else { 0 });
+    assert_eq!(cs[0].separation, Separation::Layer);
+    let r = rows(&g, &|e| if e == 1 { 1 } else { 0 });
+    assert_eq!(r.len(), 1);
+    assert_eq!((r[0].upper.0, r[0].lower.0, r[0].dip), (1, 0, false));
+    let mut b = g.clone();
+    b.edges[1].bridge = true;
+    let r = rows(&b, &|_| 0);
+    assert_eq!((r[0].upper.0, r[0].lower.0, r[0].dip), (1, 0, false));
+    // A primary tunnel (`tunnel=yes`): the path passes over it.
+    let mut t = g.clone();
+    t.edges[0].tunnel = true;
+    let r = rows(&t, &|_| 0);
+    assert_eq!((r[0].upper.0, r[0].lower.0, r[0].dip), (1, 0, false));
+    // Two ways of one group: the class inside it, then the higher.
+    let gt = unjoined(RoadClass::Service, RoadClass::Residential, 5.0);
+    let r = rows(&gt, &|_| 0);
+    assert_eq!((r[0].upper.0, r[0].lower.0), (1, 0));
+}
+
+/// Rule 7: where the headroom cannot be reached within the ramps and the
+/// cap – the path is held by junctions with main roads 15 m either side of
+/// the crossing – the crossing is listed short; the ramps stay gentle and
+/// the primary stays within its cap (no made-up headroom).
+#[test]
+fn unreachable_headroom_is_listed_not_faked() {
+    use crate::clearance::{by_class, shortfalls};
+    use ocw_world::junction::fixtures::{Road, graph};
+    // The primary along x; the path from (0, -15) to (0, 15) between two
+    // other primaries (along x at z = ±15) that it joins at its ends.
+    let v = [
+        [-300.0, 0.0],
+        [300.0, 0.0],
+        [0.0, -15.0],
+        [0.0, 15.0],
+        [-300.0, -15.0],
+        [300.0, -15.0],
+        [-300.0, 15.0],
+        [300.0, 15.0],
+    ];
+    let mut g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 0, 1, RoadClass::Primary, 7.5, |_| 0.0),
+            Road::straight(&v, 2, 3, RoadClass::Path, 2.0, |_| 0.0),
+            Road::straight(&v, 4, 2, RoadClass::Primary, 7.5, |_| 0.0),
+            Road::straight(&v, 2, 5, RoadClass::Primary, 7.5, |_| 0.0),
+            Road::straight(&v, 6, 3, RoadClass::Primary, 7.5, |_| 0.0),
+            Road::straight(&v, 3, 7, RoadClass::Primary, 7.5, |_| 0.0),
+        ],
+    );
+    let (cs, rows, _) = solve_crossings(&mut g, |_| 0);
+    assert!(rows.iter().any(|r| r.dip));
+    let short = shortfalls(&g, &cs, &by_class(&g));
+    let dip: Vec<_> = short
+        .iter()
+        .filter(|s| s.how == ocw_world::junction::plan::Separation::Untagged)
+        .collect();
+    assert_eq!(dip.len(), 1, "listed: {short:?}");
+    let profiles: Vec<&Vec<f64>> = g.edges.iter().map(|e| &e.profile).collect();
+    assert!(dip[0].short_m() > 1.0, "{dip:?} {profiles:?}");
+    let steepest = grades(&g.edges[1])
+        .iter()
+        .fold(0.0f64, |m, x| m.max(x.abs()));
+    assert!(
+        steepest <= DIP_GRADE + 0.01,
+        "no steep ramp to fake it: {steepest}"
+    );
+    for e in [0, 2, 3, 4, 5] {
+        let most = g.edges[e]
+            .profile
+            .iter()
+            .fold(0.0f64, |m, h| m.max(h.abs()));
+        assert!(most <= MAIN_CAP_M + 0.15, "primary {e} moved up to {most}");
+    }
+}
+
+/// Rule 6: a tunnel only under terrain that covers the lower way over the
+/// whole width of the upper road (a 6 m embankment); a bridge deck over
+/// open ground is no cover.
+#[test]
+fn a_tunnel_only_under_terrain_cover() {
+    use crate::clearance::{DipKind, PATH_CLEARANCE_M, dip_kind};
+    let g = unjoined(RoadClass::Primary, RoadClass::Cycleway, 2.5);
+    let up = (0usize, 300.0);
+    let low = (1usize, 300.0);
+    // The primary on a 6 m embankment 20 m wide.
+    let bank = |p: [f64; 2]| Some(if p[1].abs() <= 10.0 { 6.0 } else { 0.0 });
+    assert_eq!(
+        dip_kind(&g, up, low, PATH_CLEARANCE_M, bank),
+        DipKind::Tunnel
+    );
+    // The primary on a deck over the open ground: an underpass.
+    let mut b = g.clone();
+    b.edges[0].bridge = true;
+    assert_eq!(
+        dip_kind(&b, up, low, PATH_CLEARANCE_M, |_| Some(0.0)),
+        DipKind::Underpass
+    );
+    // An embankment too narrow for the carriageway: no tunnel either.
+    let narrow = |p: [f64; 2]| Some(if p[1].abs() <= 2.0 { 6.0 } else { 0.0 });
+    assert_eq!(
+        dip_kind(&g, up, low, PATH_CLEARANCE_M, narrow),
+        DipKind::Underpass
+    );
+    // Too low to cover the headroom and the roof.
+    let low_bank = |p: [f64; 2]| Some(if p[1].abs() <= 10.0 { 2.5 } else { 0.0 });
+    assert_eq!(
+        dip_kind(&g, up, low, PATH_CLEARANCE_M, low_bank),
+        DipKind::Underpass
+    );
+}
+
+/// A path that ends on the primary (a dead end snapped onto it) meets it
+/// and does not cross it: no dip; one crossing at a point of the path's
+/// polyline is one crossing, not two.
+#[test]
+fn a_way_ending_on_a_road_meets_it_and_does_not_dip() {
+    use ocw_world::junction::plan::crossings;
+    let mut g = unjoined(RoadClass::Primary, RoadClass::Path, 2.0);
+    g.edges[1].points = vec![[0.0, -300.0], [0.0, 0.0], [0.0, 300.0]];
+    assert_eq!(crossings(&g, |_| 0).len(), 1);
+    for end in [0.0, 3.0] {
+        g.edges[1].points = vec![[0.0, -300.0], [0.0, end]];
+        g.vertices[3] = [0.0, end];
+        assert!(crossings(&g, |_| 0).is_empty(), "ends at {end}");
+    }
+}
+
+/// Two paths that share a vertex and cross again 11 – 15 m from it (Andorra,
+/// 42.5223,1.5752, 2026-12-21): ramps of 6 % from the shared vertex give
+/// them 1.5 m at most, not the 3 m they need – no dip rows (the solve is
+/// not pulled at for nothing), and the crossing is listed short.
+#[test]
+fn a_dip_its_ramps_cannot_reach_gets_no_rows_and_is_listed() {
+    use crate::clearance::{by_class, dip_reach_m, of_crossings, shortfalls, upper_lower};
+    use ocw_world::junction::fixtures::{Road, graph};
+    let v = [[0.0, 0.0], [10.0, -25.0], [15.0, -7.5]];
+    let road = |to: u32, points: Vec<[f64; 2]>| Road {
+        from: 0,
+        to,
+        points,
+        class: RoadClass::Path,
+        width_m: 1.8,
+        height: Box::new(|_| 0.0),
+    };
+    let mut g = graph(
+        &v,
+        vec![
+            road(1, vec![[0.0, 0.0], [10.0, 0.0], [10.0, -25.0]]),
+            road(2, vec![[0.0, 0.0], [5.0, -2.5], [15.0, -7.5]]),
+        ],
+    );
+    let cs = ocw_world::junction::plan::crossings(&g, |_| 0);
+    assert_eq!(cs.len(), 1, "{cs:?}");
+    let (up, low) = upper_lower(&g, &cs[0]).expect("an order");
+    let reach = dip_reach_m(&g, up, low);
+    assert!(reach < 2.0, "reach {reach}");
+    let headroom = by_class(&g);
+    assert!(of_crossings(&g, &cs, &headroom).is_empty());
+    let (_, rows, _) = solve_crossings(&mut g, |_| 0);
+    assert!(rows.is_empty());
+    assert_eq!(shortfalls(&g, &cs, &headroom).len(), 1);
+    // Ways that share no vertex keep their dip rows.
+    let far = unjoined(RoadClass::Primary, RoadClass::Cycleway, 2.5);
+    let cf = ocw_world::junction::plan::crossings(&far, |_| 0);
+    let (u, l) = upper_lower(&far, &cf[0]).expect("an order");
+    assert!(dip_reach_m(&far, u, l).is_infinite());
+    assert_eq!(of_crossings(&far, &cf, &by_class(&far)).len(), 3);
+}
