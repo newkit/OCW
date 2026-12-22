@@ -685,6 +685,11 @@ fn poll_server(
                 if let Some(note) = client.0.name_note() {
                     console.print(note.to_string());
                 }
+                // Another physics model on the server (spec 5.1).
+                if let Some(note) = client.0.physics_note() {
+                    warn!("{note}");
+                    console.print(note);
+                }
                 // Another version of the session's grid world (spec 4.7.4 S-3c).
                 if let Some(note) = client.0.world_version_note() {
                     console.print(note);
