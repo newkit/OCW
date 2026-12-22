@@ -226,8 +226,15 @@ class Alignment(unittest.TestCase):
         self.assertGreater(ncc, cg.MIN_NCC)
 
     def test_another_picture_is_not_aligned(self):
-        _, ncc = cg.align(to8(picture(960, 540, seed=11, patches=150, smallest=80)), self.edit, self.box)
-        self.assertLess(ncc, cg.MIN_NCC)
+        # Real pictures: the made-up ones all share one sky-to-road gradient
+        # and correlate at 0.73 - 0.79 whatever is on them. The two edits most
+        # like the green hills' (0.48 and 0.45).
+        frame = cg.load_picture(cg.REFERENCES / "green-hills.jpg")
+        for name in ("snow-dusk", "snow-hill"):
+            edit = cg.load_picture(cg.REFERENCES / f"{name}.jpg")
+            w = edit.shape[1] / edit.shape[0] * frame.shape[0] / frame.shape[1]
+            _, ncc = cg.align(frame, edit, ((1 - w) / 2, 0.0, (1 + w) / 2, 1.0))
+            self.assertLess(ncc, cg.MIN_NCC, name)
 
 
 @pixels
