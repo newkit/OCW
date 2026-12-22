@@ -390,8 +390,55 @@ impl Default for BindingHooks {
     }
 }
 
-/// The navigation map's keys (spec §3.2 *Navigation map*): N shows or
-/// hides it, Z steps the zoom (auto → 1 … 7 → auto); both as settings
+/// The navi's next screen (N, a tap on LB, a tap on the navi; spec 3.2
+/// H2): 1 → 2 → … → the last → hidden → 1. Hiding and showing it is the
+/// saved setting `display.map`.
+pub fn next_navi_screen(world: &mut World) {
+    use ocw_render::navi_map::ShowMap;
+    let visible = world.get_resource_or_init::<ShowMap>().0;
+    let now = world
+        .get_resource_or_init::<ocw_render::navi_screens::NaviScreens>()
+        .press(visible);
+    if now != visible {
+        world.resource_mut::<ShowMap>().0 = now;
+        if let Some(mut c) = world.get_resource_mut::<ocw_render::console::ConsoleState>() {
+            c.queue(format!(
+                "set display.map {}",
+                if now { "on" } else { "off" }
+            ));
+        }
+    }
+}
+
+/// LB tapped ([`ocw_client::bindings::TAP_LB`]): down and up within
+/// [`ocw_client::bindings::TAP_S`], the right stick at rest meanwhile.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct LbTap {
+    held_s: Option<f64>,
+    spoilt: bool,
+}
+
+impl LbTap {
+    /// One frame: LB held on a pad, a right stick off its centre, `dt`.
+    pub fn step(&mut self, held: bool, stick: bool, dt: f64) -> bool {
+        match (held, self.held_s) {
+            (true, t) => {
+                self.held_s = Some(t.map_or(0.0, |t| t + dt));
+                self.spoilt |= stick;
+                false
+            }
+            (false, Some(t)) => {
+                let tap = !self.spoilt && t <= ocw_client::bindings::TAP_S;
+                *self = Self::default();
+                tap
+            }
+            (false, None) => false,
+        }
+    }
+}
+
+/// The navi's keys (spec §3.2 *Navigation map*, H2): N shows its next
+/// screen ([`next_navi_screen`]), Z steps the zoom (auto → 1 … 7 → auto); both as settings
 /// (`display.map`, `display.map_zoom`), so they are kept. The photo key
 /// (P, RB; spec 3.2.5) runs the console's `screenshot`: on the desktop
 /// into the activities folder with the HUD's preview, in the browser
@@ -407,18 +454,37 @@ pub fn map_keys(
     pads: Query<&Gamepad>,
     bindings: Option<Res<ActiveBindings>>,
     context: Option<Res<ocw_render::menu::InputContext>>,
-    show: Option<Res<ocw_render::navi_map::ShowMap>>,
     zoom: Option<Res<ocw_render::navi_map::MapZoom>>,
     console: Option<ResMut<ocw_render::console::ConsoleState>>,
+    (time, mut lb): (Option<Res<Time>>, Local<LbTap>),
 ) {
     let (Some(keys), Some(mut console)) = (keys, console) else {
         return;
     };
     if !ocw_render::menu::ride_input(context) {
+        // LB let go after the menu closed is no tap in the ride.
+        *lb = LbTap::default();
         return;
     }
     let b = bindings.as_deref();
-    let pressed = |a: Action| action_just_pressed(b, a, Some(&*keys), pads.iter());
+    // LB tapped, where an action is on it and none on LB itself.
+    let on = |name: &str| {
+        let default = ActiveBindings::default();
+        let bound = b.unwrap_or(&default);
+        ACTIONS
+            .iter()
+            .find(|d| bound.pad(d.action) == name)
+            .map(|d| d.action)
+    };
+    let tapped = lb.step(
+        pads.iter().any(|p| p.pressed(GamepadButton::LeftTrigger)),
+        pads.iter()
+            .any(|p| p.right_stick().length() > ocw_client::input::STICK_DEAD_ZONE * 2.0),
+        time.map_or(0.0, |t| t.delta_secs_f64()),
+    ) && on("LB").is_none();
+    let tapped = tapped.then(|| on(ocw_client::bindings::TAP_LB)).flatten();
+    let pressed =
+        |a: Action| tapped == Some(a) || action_just_pressed(b, a, Some(&*keys), pads.iter());
     let hook = hooks.map_or(BindingHooks::default().action, |h| h.action);
     // `true`: the shared behaviour.
     let mut shared = |a: Action| {
@@ -434,10 +500,7 @@ pub fn map_keys(
             }
         }
     };
-    if shared(Action::Map) {
-        let on = show.is_some_and(|s| s.0);
-        console.queue(format!("set display.map {}", if on { "off" } else { "on" }));
-    }
+    let next_screen = shared(Action::Map);
     // The echo test page (spec 7.1.14).
     if shared(Action::EchoTest) {
         console.queue("menu echo-test".to_owned());
@@ -448,6 +511,9 @@ pub fn map_keys(
     }
     if shared(Action::Photo) {
         console.queue(PHOTO_LINE.to_string());
+    }
+    if next_screen {
+        commands.queue(next_navi_screen);
     }
 }
 
@@ -865,10 +931,14 @@ mod tests {
         for k in KEY_CHOICES.iter().filter(|k| **k != "none") {
             assert!(key_code(k).is_some(), "{k}");
         }
-        for p in ocw_client::bindings::PAD_CHOICES
-            .iter()
-            .filter(|p| **p != "none" && **p != ocw_client::bindings::HOLD_SELECT)
-        {
+        for p in ocw_client::bindings::PAD_CHOICES.iter().filter(|p| {
+            ![
+                "none",
+                ocw_client::bindings::HOLD_SELECT,
+                ocw_client::bindings::TAP_LB,
+            ]
+            .contains(*p)
+        }) {
             assert!(pad_button(p).is_some(), "{p}");
         }
         // Select held 1 s is read by `voice_toggles` (spec 3.2.6 Q3).
@@ -1090,6 +1160,68 @@ mod tests {
             log(&web)
         );
         assert_eq!(PHOTO_LINE, "screenshot");
+    }
+
+    /// A tap on LB is the navi's next screen: held long or with the right
+    /// stick moved (the camera's zoom) it is not.
+    #[test]
+    fn a_short_lb_press_without_the_stick_is_a_tap() {
+        let mut t = LbTap::default();
+        assert!(!t.step(true, false, 0.02));
+        assert!(!t.step(true, false, 0.1));
+        assert!(t.step(false, false, 0.02), "let go: a tap");
+        assert!(!t.step(false, false, 0.02), "once");
+        t.step(true, false, 0.02);
+        t.step(true, true, 0.1);
+        assert!(!t.step(false, false, 0.02), "zoomed");
+        t.step(true, false, 0.02);
+        t.step(true, false, 0.5);
+        assert!(!t.step(false, false, 0.02), "held");
+    }
+
+    /// N through the systems: five screens, hidden (saved), the first.
+    #[test]
+    fn n_steps_the_navis_screens_and_saves_hidden() {
+        use ocw_render::navi_map::ShowMap;
+        use ocw_render::navi_screens::{NaviScreen, NaviScreens};
+        let mut app = app();
+        app.insert_resource(ShowMap(true));
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.reset_all();
+                keys.press(KeyCode::KeyN);
+            }
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            app.update();
+            let w = app.world();
+            let saved = w.resource::<crate::settings::UserSettings>();
+            assert_eq!(
+                saved.value("display.map").to_string(),
+                if w.resource::<ShowMap>().0 {
+                    "on"
+                } else {
+                    "off"
+                }
+            );
+            seen.push(w.resource::<NaviScreens>().shown(w.resource::<ShowMap>().0));
+        }
+        use NaviScreen::*;
+        assert_eq!(
+            seen,
+            [
+                Some(Ride),
+                Some(Climb),
+                Some(Totals),
+                Some(Status),
+                None,
+                Some(Map)
+            ]
+        );
     }
 
     /// An app's hook drops or maps the shared map keys (OCW Studio: N its

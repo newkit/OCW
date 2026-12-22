@@ -364,7 +364,7 @@ fn apply_sky(
             };
             if shade < 1.0 || partly_cumulus(&w.state) {
                 let haze = (-3.912 * 120.0 / w.state.visibility_m().max(1.0)).exp();
-                shade * haze
+                shade * ocw_weather::light::sun_gaps(&w.state) * haze
             } else {
                 cl.direct
             }

@@ -9,8 +9,8 @@
 //! - the streaming budget (`ocw_render::stream_budget::FrameBudget`: tile,
 //!   ground detail, far terrain, vegetation, upload – with their time),
 //! - the pipeline cache's compile log (`ocw_render::switches::take_compiles`),
-//! - large mesh and texture uploads (new or changed `Image` / `Mesh`
-//!   assets of more than [`UPLOAD_MARK_BYTES`] in a frame),
+//! - estimated update bytes for distinct renderable images and meshes
+//!   totalling at least [`UPLOAD_MARK_BYTES`] in a frame,
 //! - the ride: snapshots arrived and own corrections (`ClientCore`'s
 //!   network measure), a jump of the drawn place (teleport, restart), a new
 //!   route or world, the world clock jumping (the time machine), the
@@ -26,7 +26,7 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::perf::{
-    FrameSample, MarkerKind, PerfApp, PerfMeta, Recorder, SummaryOptions, VrStats,
+    FrameSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions, VrStats,
 };
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::perf_graph::{GRAPH_BARS, PerfGraph};
@@ -148,6 +148,51 @@ impl Default for Perf {
 
 pub struct PerfPlugin;
 
+/// `perf counters on|off|auto`: the render counters' entity sums (they cost
+/// a pass a frame) taken always (`Some(true)`), never, or (`None`, the
+/// default) while `--perf-log` writes or the graph shows.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CountersAsked(pub Option<bool>);
+
+/// Whether the render counters' entity sums are taken this frame.
+pub fn counters_wanted(asked: Option<bool>, logging: bool, graph: bool) -> bool {
+    asked.unwrap_or(logging || graph)
+}
+
+fn counters_on(
+    asked: Res<CountersAsked>,
+    log: Option<Res<PerfLog>>,
+    graph: Option<Res<PerfGraph>>,
+    mut on: ResMut<ocw_render::render_counts::RenderCountsOn>,
+) {
+    let want = counters_wanted(asked.0, log.is_some(), graph.is_some_and(|g| g.show));
+    if on.0 != want {
+        on.0 = want;
+    }
+}
+
+/// The frame's render counters as the recorder keeps them.
+pub fn render_sample(c: &ocw_render::render_counts::RenderCounts) -> RenderSample {
+    let u = |v: u64| v.min(u64::from(u32::MAX)) as u32;
+    RenderSample {
+        counted: c.counted,
+        tris_main: u(c.tris_main),
+        tris_shadow: u(c.tris_shadow),
+        meshes_main: c.meshes_main,
+        meshes_shadow: c.meshes_shadow,
+        calls_main: c.calls_main,
+        calls_shadow: c.calls_shadow,
+        calls_other: c.calls_other,
+        draws_main: c.draws_main,
+        draws_shadow: c.draws_shadow,
+        draws_other: c.draws_other,
+        plants_near: c.plants_near,
+        plants_far: c.plants_far,
+        plants_close: c.plants_close,
+        gpu_mb: (c.gpu_bytes as f64 / (1024.0 * 1024.0)) as f32,
+    }
+}
+
 /// The recorder's systems (Last): what reads its record runs after.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PerfSet;
@@ -158,12 +203,26 @@ impl Plugin for PerfPlugin {
             .init_resource::<PerfContext>()
             .init_resource::<PerfHost>()
             .init_resource::<PerfGraph>()
+            .init_resource::<CountersAsked>()
             .add_systems(
                 Last,
                 (record_frame, graph, write_log, exit_log)
                     .chain()
                     .in_set(PerfSet),
             );
+        // The render counters (spec 11.4.2 *Render counters*), read by the
+        // recorder after they are taken.
+        if !app.is_plugin_added::<ocw_render::render_counts::RenderCountsPlugin>() {
+            app.add_plugins(ocw_render::render_counts::RenderCountsPlugin);
+        }
+        app.configure_sets(
+            Last,
+            PerfSet.after(ocw_render::render_counts::RenderCountsSet),
+        )
+        .add_systems(
+            Last,
+            counters_on.before(ocw_render::render_counts::RenderCountsSet),
+        );
         register_commands(app);
     }
 }
@@ -344,6 +403,10 @@ fn record_frame(world: &mut World) {
     ocw_render::switches::take_compiles(&mut compiles);
     let uploads = upload_bytes(world);
     let vr = vr_stats(world);
+    let render = world
+        .get_resource::<ocw_render::render_counts::RenderCounts>()
+        .map(render_sample)
+        .unwrap_or_default();
     let mut perf = world.resource_mut::<Perf>();
     let p = &mut *perf;
     let rec = &mut p.rec;
@@ -354,6 +417,7 @@ fn record_frame(world: &mut World) {
         quality,
         view_km,
         riders,
+        render,
         ..FrameSample::default()
     };
     if let Some((cur, markers)) = stream {
@@ -440,27 +504,22 @@ fn record_frame(world: &mut World) {
     }
 }
 
-/// Bytes of images and meshes added or changed this frame (the uploads
-/// the render world makes next).
+/// Estimate changed image data and mesh vertex attributes once per asset.
+/// This does not measure GPU traffic or transfer duration.
 fn upload_bytes(world: &mut World) -> usize {
     world.resource_scope::<Perf, _>(|world, mut perf| {
         let perf = &mut *perf;
-        let ids = |cursor: &mut bevy::ecs::message::MessageCursor<AssetEvent<Image>>| -> Vec<AssetId<Image>> {
-            world
-                .get_resource::<Messages<AssetEvent<Image>>>()
-                .map(|m| cursor.read(m).filter_map(changed).collect())
-                .unwrap_or_default()
-        };
-        let images = ids(&mut perf.images);
-        let meshes: Vec<AssetId<Mesh>> = world
-            .get_resource::<Messages<AssetEvent<Mesh>>>()
-            .map(|m| perf.meshes.read(m).filter_map(changed).collect())
-            .unwrap_or_default();
+        let images = updated_assets(world, &mut perf.images);
+        let meshes = updated_assets(world, &mut perf.meshes);
         let mut total = 0usize;
         if let Some(assets) = world.get_resource::<Assets<Image>>() {
             for id in images {
                 total += assets
                     .get(id)
+                    .filter(|i| {
+                        i.asset_usage
+                            .contains(bevy::asset::RenderAssetUsages::RENDER_WORLD)
+                    })
                     .and_then(|i| i.data.as_ref().map(Vec::len))
                     .unwrap_or(0);
             }
@@ -471,6 +530,10 @@ fn upload_bytes(world: &mut World) -> usize {
             for id in meshes {
                 total += assets
                     .get(id)
+                    .filter(|m| {
+                        m.asset_usage
+                            .contains(bevy::asset::RenderAssetUsages::RENDER_WORLD)
+                    })
                     .and_then(|m| m.try_attributes().ok())
                     .map_or(0, |attrs| attrs.map(|(_, v)| v.get_bytes().len()).sum());
             }
@@ -479,12 +542,27 @@ fn upload_bytes(world: &mut World) -> usize {
     })
 }
 
-/// The asset an `Added` / `Modified` event is about.
-fn changed<A: Asset>(e: &AssetEvent<A>) -> Option<AssetId<A>> {
-    match e {
-        AssetEvent::Added { id } | AssetEvent::Modified { id } => Some(*id),
-        _ => None,
+/// Match Bevy's extract_render_asset. Several edits (e.g. one for each
+/// new glyph in an atlas) result in one extraction of the final asset.
+fn updated_assets<A: Asset>(
+    world: &World,
+    cursor: &mut bevy::ecs::message::MessageCursor<AssetEvent<A>>,
+) -> bevy::platform::collections::HashSet<AssetId<A>> {
+    let mut ids = bevy::platform::collections::HashSet::default();
+    if let Some(events) = world.get_resource::<Messages<AssetEvent<A>>>() {
+        for event in cursor.read(events) {
+            match event {
+                AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                    ids.insert(*id);
+                }
+                AssetEvent::Unused { id } => {
+                    ids.remove(id);
+                }
+                _ => {}
+            }
+        }
     }
+    ids
 }
 
 /// The headset's frame counts (a real headset only).
@@ -805,8 +883,8 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("perf")
-            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive)")
-            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "memory"]))
+            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive), counters [on|off|auto] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows)")
+            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "memory", "counters"]))
             .arg(Arg::new("arg")),
         |world, m| {
             let action = m.get_one::<String>("action").map_or("summary", String::as_str);
@@ -869,6 +947,37 @@ fn register_commands(app: &mut App) {
                         mb(process),
                         mb(gpu),
                         ocw_render::memory::census_line(&c)
+                    ))
+                }
+                "counters" => {
+                    let asked = match arg {
+                        Some("on") => Some(true),
+                        Some("off") => Some(false),
+                        Some("auto") | None => None,
+                        Some(o) => return Err(format!("perf counters on|off|auto, not {o}")),
+                    };
+                    world.resource_mut::<CountersAsked>().0 = asked;
+                    let c = world
+                        .get_resource::<ocw_render::render_counts::RenderCounts>()
+                        .copied()
+                        .unwrap_or_default();
+                    let mode = match asked {
+                        Some(true) => "on",
+                        Some(false) => "off",
+                        None => "auto",
+                    };
+                    Ok(format!(
+                        "render counters {mode}; last frame: {} triangles ({} shadow), {} / {} draws (main / shadow; {} / {} calls), plants {} near {} far {} close, GPU {:.0} MB",
+                        c.tris_main,
+                        c.tris_shadow,
+                        c.draws_main,
+                        c.draws_shadow,
+                        c.calls_main,
+                        c.calls_shadow,
+                        c.plants_near,
+                        c.plants_far,
+                        c.plants_close,
+                        c.gpu_bytes as f64 / (1024.0 * 1024.0)
                     ))
                 }
                 _ => unreachable!("clap checks the actions"),
@@ -1052,6 +1161,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn upload_estimate_counts_each_live_render_asset_once_per_frame() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = app();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Image>()
+            .init_asset::<Mesh>();
+        let world = app.world_mut();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let mut image = Image {
+            data: Some(vec![0; 4]),
+            ..Default::default()
+        };
+        let live = images.add(image.clone());
+        let unused = images.add(image.clone());
+        image.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD;
+        let staged = images.add(image);
+        for id in [live.id(), unused.id(), staged.id()] {
+            world.write_message(AssetEvent::Added { id });
+            world.write_message(AssetEvent::Modified { id });
+        }
+        world.write_message(AssetEvent::Unused { id: unused.id() });
+        let mut mesh = Mesh::new(
+            bevy::mesh::PrimitiveTopology::TriangleList,
+            bevy::asset::RenderAssetUsages::default(),
+        );
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        world.write_message(AssetEvent::Added { id: mesh.id() });
+        world.write_message(AssetEvent::Modified { id: mesh.id() });
+        // One RGBA pixel and three 12-byte positions, each counted once.
+        assert_eq!(upload_bytes(world), 4 + 36);
+        assert_eq!(upload_bytes(world), 0);
+        world.write_message(AssetEvent::Modified { id: live.id() });
+        assert_eq!(upload_bytes(world), 4);
+    }
+
     /// A mesh or image kept only for the render world (its data gone from
     /// the main world after the upload) must not panic the recorder: the
     /// lavapipe run of 2026-12-03 died in `Mesh::count_vertices` there.
@@ -1110,5 +1256,66 @@ mod tests {
                 PathBuf::from("out/frames.json")
             )
         );
+    }
+
+    /// The render counters (spec 11.4.2 *Render counters*): their entity
+    /// sums only while asked for, the frame's counts in the recorder,
+    /// `perf counters`.
+    #[test]
+    fn the_render_counters_follow_the_log_the_graph_and_the_command() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!counters_wanted(None, false, false));
+        assert!(counters_wanted(None, true, false));
+        assert!(counters_wanted(None, false, true));
+        assert!(!counters_wanted(Some(false), true, true));
+        assert!(counters_wanted(Some(true), false, false));
+        let mut app = app();
+        app.update();
+        let on = |app: &App| {
+            app.world()
+                .resource::<ocw_render::render_counts::RenderCountsOn>()
+                .0
+        };
+        assert!(!on(&app));
+        run_line(&mut app, "perf graph on");
+        app.update();
+        assert!(on(&app), "the graph shows the counters");
+        let out = run_line(&mut app, "perf counters off");
+        app.update();
+        assert!(!on(&app));
+        assert!(
+            out.iter().any(|l| l.contains("render counters off")),
+            "{out:?}"
+        );
+        run_line(&mut app, "perf counters auto");
+        run_line(&mut app, "perf graph off");
+        app.insert_resource(PerfLog::new(PathBuf::from("unused")));
+        app.update();
+        assert!(on(&app), "--perf-log takes them");
+        // The frame's counts reach the recorder's frame.
+        app.world_mut()
+            .resource_mut::<ocw_render::render_counts::RenderCountsOn>()
+            .0 = true;
+        app.update();
+        let last = app
+            .world()
+            .resource::<Perf>()
+            .rec
+            .frames()
+            .last()
+            .copied()
+            .unwrap();
+        assert!(last.s.render.counted);
+        let c = ocw_render::render_counts::RenderCounts {
+            counted: true,
+            tris_main: 5_000_000_000,
+            draws_shadow: 70,
+            gpu_bytes: 3 << 20,
+            ..Default::default()
+        };
+        let r = render_sample(&c);
+        assert_eq!(r.tris_main, u32::MAX, "clamped");
+        assert_eq!(r.draws_shadow, 70);
+        assert_eq!(r.gpu_mb, 3.0);
     }
 }

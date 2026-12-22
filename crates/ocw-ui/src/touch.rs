@@ -129,6 +129,10 @@ pub struct RideTouch {
     pub last: TouchFrame,
     pub active: bool,
     pub shown: bool,
+    /// The fingers that went down on the navi, and the taps on it so far
+    /// (each its next screen, spec 3.2 H2).
+    navi_fingers: Vec<u64>,
+    pub navi_taps: u32,
     /// The last exit chosen by a tap on the fan (taken by the client) …
     pub last_exit: Option<usize>,
     /// … and the last exit arrow tapped.
@@ -451,6 +455,15 @@ fn touch_steer(world: &mut World) {
         Vec::new()
     };
     zones.excluded.extend(buttons_at.iter().map(|(_, r)| *r));
+    // The navi: a tap on it shows its next screen, never steers (spec 3.2
+    // H2) – in the ride, not in flight (a finger there turns the unicorn).
+    let navi = world
+        .get_resource::<ocw_render::navi_map::NaviMapInfo>()
+        // Hidden: its tab (a tap shows screen 1 again).
+        .and_then(|i| i.rect.or(i.tab))
+        .filter(|_| ride_input && crate::riding(world) && crate::god::not_flying(world))
+        .map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h));
+    zones.excluded.extend(navi);
     // The faster / slower zones (the top and bottom quarter of the safe
     // area) while the power is the virtual trainer's and the page shows
     // nothing over the ride; steering keeps the half between them.
@@ -512,6 +525,24 @@ fn touch_steer(world: &mut World) {
     }
     if !(ride_input || menu_open) {
         touch.button_fingers.clear();
+    }
+    let mut navi_tapped = false;
+    for e in &events {
+        match *e {
+            TouchEvent::Start { id, pos } if navi.is_some_and(|r| r.contains(pos)) => {
+                touch.navi_fingers.push(id);
+            }
+            TouchEvent::End { id, pos } if touch.navi_fingers.contains(&id) => {
+                touch.navi_fingers.retain(|f| *f != id);
+                navi_tapped |= navi.is_some_and(|r| r.contains(pos));
+            }
+            TouchEvent::Cancel { id } => touch.navi_fingers.retain(|f| *f != id),
+            _ => {}
+        }
+    }
+    if navi_tapped {
+        touch.navi_taps += 1;
+        crate::bindings::next_navi_screen(world);
     }
     for b in pressed {
         match b {

@@ -67,6 +67,9 @@ pub struct Compact {
     /// The clock's and the weather's change keys as last sent.
     clock_key: Option<Vec<u8>>,
     weather_key: Option<Vec<u8>>,
+    /// The change keys of the connections' own weather messages (the
+    /// weather by region, spec 4.7.5 W6 (b)).
+    own_weather_keys: BTreeMap<crate::ConnectionId, Vec<u8>>,
     /// Each rider's input ack: the client tick minus the server tick each
     /// input of the last [`ACK_WINDOW_TICKS`] was applied at, by server
     /// tick. The ack takes the largest (the input that came fastest): a
@@ -98,6 +101,7 @@ impl Compact {
 
     pub fn forget_connection(&mut self, conn: crate::ConnectionId) {
         self.conns.remove(&conn);
+        self.own_weather_keys.remove(&conn);
     }
 
     pub fn forget_rider(&mut self, rider: RiderId) {
@@ -168,26 +172,15 @@ impl Compact {
             c.world_unix_ms = 0;
             c.encode_to_vec()
         });
-        fn steady(w: &mut v1::SessionWeather) {
-            w.now = None;
-            w.session_s = 0.0;
-            w.transition_left_s = 0.0;
-            w.wetness = 0.0;
-            w.puddles = 0.0;
-            w.snow_cover = 0.0;
-        }
+        // The regional cells are each connection's own
+        // ([`Compact::own_weather_due`]).
         let weather_key = weather.map(|w| {
-            let mut w = w.clone();
-            steady(&mut w);
-            // The host's place moves on by itself; the regional cells'
-            // weathers too (spec 4.7.5 W6 (b)).
-            w.temperature_at = None;
-            for c in &mut w.cells {
-                if let Some(cw) = c.weather.as_mut() {
-                    steady(cw);
-                }
-            }
-            w.encode_to_vec()
+            weather_key(&v1::SessionWeather {
+                cells: Vec::new(),
+                strikes: w.strikes.clone(),
+                real: w.real.clone(),
+                ..*w
+            })
         });
         let second = tick.is_multiple_of(SESSION_STATE_TICKS);
         let clock_due = second || clock_key != self.clock_key;
@@ -195,6 +188,22 @@ impl Compact {
         self.clock_key = clock_key;
         self.weather_key = weather_key;
         (clock_due, weather_due)
+    }
+
+    /// The connections whose own weather message (`own`: every connection's
+    /// while the weather differs by region) changed since the last call.
+    pub fn own_weather_due(
+        &mut self,
+        own: &BTreeMap<crate::ConnectionId, v1::SessionWeather>,
+    ) -> BTreeSet<crate::ConnectionId> {
+        let keys: BTreeMap<_, _> = own.iter().map(|(c, w)| (*c, weather_key(w))).collect();
+        let due = keys
+            .iter()
+            .filter(|(c, k)| self.own_weather_keys.get(c) != Some(k))
+            .map(|(c, _)| *c)
+            .collect();
+        self.own_weather_keys = keys;
+        due
     }
 
     /// The redundant and current inputs of a sample in seq order (each
@@ -255,6 +264,28 @@ impl Compact {
             false
         }
     }
+}
+
+/// A weather message's change key: without what moves on by itself (the
+/// eased state, the ground, the time, the host's place).
+fn weather_key(w: &v1::SessionWeather) -> Vec<u8> {
+    fn steady(w: &mut v1::SessionWeather) {
+        w.now = None;
+        w.session_s = 0.0;
+        w.transition_left_s = 0.0;
+        w.wetness = 0.0;
+        w.puddles = 0.0;
+        w.snow_cover = 0.0;
+    }
+    let mut w = w.clone();
+    steady(&mut w);
+    w.temperature_at = None;
+    for c in &mut w.cells {
+        if let Some(cw) = c.weather.as_mut() {
+            steady(cw);
+        }
+    }
+    w.encode_to_vec()
 }
 
 /// The parts of a compact snapshot for one receiver (spec 6.2.1 T2):
