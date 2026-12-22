@@ -51,6 +51,7 @@ mod place_kerbs_tests;
 mod place_markings_tests;
 mod places_cmd;
 mod plants_cmd;
+mod profile_causes_cmd;
 mod quality_cmd;
 mod recipe_cmd;
 mod road_blocks_cmd;
@@ -933,6 +934,24 @@ enum Cmd {
         /// Lattice spacing in metres.
         #[arg(long, default_value_t = 100.0)]
         step: f64,
+    },
+    /// Diagnostics: every too-steep stretch of a region's solved roads
+    /// (`.ocwroads`) with its own profile's and the raw elevation data's
+    /// grade there, and the ways far from their ground (TSV).
+    ProfileCauses {
+        #[command(flatten)]
+        src: SourceArgs,
+        /// The region's solved roads.
+        #[arg(long)]
+        roads: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Only the profiles (ground, own, solved) around this lat,lon.
+        #[arg(long, value_parser = parse_latlon)]
+        around: Option<(f64, f64)>,
+        /// … within this many metres.
+        #[arg(long, default_value_t = 60.0)]
+        radius: f64,
     },
     /// Diagnostics: the OSM areas (land use, water, buildings) that contain
     /// a point and the waterways near it, with their land class.
@@ -6587,6 +6606,51 @@ fn dem_tiles(
 }
 
 /// `world-builder dem-diff`: DTM minus SRTM where the DTM covers.
+/// `profile-causes`: [`profile_causes_cmd::run`] on a roads file.
+fn profile_causes(
+    src: &SourceArgs,
+    roads: &std::path::Path,
+    out: &std::path::Path,
+    around: Option<((f64, f64), f64)>,
+) {
+    let fail = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1)
+    };
+    let r = roads_cmd::read(roads).unwrap_or_else(|e| fail(e));
+    let proj = r.pkg.projection();
+    let Some(g) = &r.pkg.graph else {
+        fail(format!("{}: no road graph", roads.display()))
+    };
+    let mut near = Region {
+        min_lat: f64::INFINITY,
+        min_lon: f64::INFINITY,
+        max_lat: f64::NEG_INFINITY,
+        max_lon: f64::NEG_INFINITY,
+        polygon: Polygon::default(),
+        origin: None,
+        kind: Default::default(),
+    };
+    let mut add = |p: [f64; 2], m: f64| {
+        for (dx, dz) in [(-m, -m), (m, m), (-m, m), (m, -m)] {
+            let (la, lo) = proj.unproject([p[0] + dx, p[1] + dz]);
+            near.min_lat = near.min_lat.min(la);
+            near.max_lat = near.max_lat.max(la);
+            near.min_lon = near.min_lon.min(lo);
+            near.max_lon = near.max_lon.max(lo);
+        }
+    };
+    let around = around.map(|((la, lo), m)| (proj.project(la, lo), m));
+    for &v in &g.vertices {
+        add(v, 0.0);
+    }
+    let dem = load_dem(src, &near);
+    if let Err(e) = profile_causes_cmd::run(g, &proj, &dem, out, around) {
+        fail(format!("{}: {e}", out.display()));
+    }
+    println!("profile-causes: {}", out.display());
+}
+
 fn dem_diff(src: &SourceArgs, bbox: &Region, step: f64) {
     let dem = load_dem(src, bbox);
     let srtm = Dem::from_hgt(dem.tiles.clone());
@@ -6822,6 +6886,13 @@ fn main() {
             }
         }
         Cmd::DemDiff { src, bbox, step } => dem_diff(&src, &bbox, step),
+        Cmd::ProfileCauses {
+            src,
+            roads,
+            out,
+            around,
+            radius,
+        } => profile_causes(&src, &roads, &out, around.map(|p| (p, radius))),
         Cmd::ImageryCells {
             world,
             crs,
