@@ -24,7 +24,9 @@
   scripts/remote-gc.sh --selftest MACHINE...
         makes a scratch checkout there (<repo>-gc-selftest-N with paths longer
         than 260 characters in target/ and in a leftover target.ocw-gc.1) and
-        deletes it with the real snippets: the check of the Windows deletion
+        deletes it with the real snippets: the check of the Windows deletion.
+        In it a small src/ of its own shows the loose checkouts' rule: only
+        the target/ of the folder with .ocw-sync/ and without .git goes
 
 The rules are those of tools/build-dashboard/cleanup_rules.py – the same the
 dashboard's janitor applies once a day on every enabled machine:
@@ -79,13 +81,19 @@ def selftest_script(m, name: str) -> str:
     if m.os == "windows":
         return r"""
 $ErrorActionPreference = 'Stop'
+$s = Join-Path (Join-Path (Split-Path @REPO@) @NAME@) 'src'
+foreach ($f in 'OCW\target', 'swipe-HEAD\target', 'swipe-HEAD\test-output', 'swipe-HEAD\.ocw-sync', 'plain-HEAD\target', 'clone\target', 'clone\.ocw-sync', 'clone\.git') { [void][IO.Directory]::CreateDirectory((Join-Path $s $f)); [IO.File]::WriteAllText((Join-Path (Join-Path $s $f) 'f.txt'), 'x') }
+[void](New-Item -ItemType Junction -Path (Join-Path $s 'link-HEAD') -Value (Join-Path $s 'swipe-HEAD'))
 $c = Join-Path (Split-Path @REPO@) @NAME@; $deep = (('d' * 40) + '\') * 8
 foreach ($t in 'target', 'target.ocw-gc.1') { $q = '\\?\' + (Join-Path (Join-Path $c $t) $deep); [void][IO.Directory]::CreateDirectory($q); [IO.File]::WriteAllText($q + 'f.txt', 'x') }
 [void](New-Item -ItemType Directory -Force -Path (Join-Path $c 'crates')); [IO.File]::WriteAllText((Join-Path $c 'crates\lib.rs'), 'x')
 '@@made'
 """.replace("@REPO@", rules._psq(m.repo_path)).replace("@NAME@", rules._psq(name))
     return r"""
-r=@REPO@; c=${r%/*}/@NAME@; deep=$(printf 'dddddddddddddddddddddddddddddddddddddddd/%.0s' 1 2 3 4 5 6 7 8)
+r=@REPO@; c=${r%/*}/@NAME@
+for d in OCW/target swipe-HEAD/target swipe-HEAD/test-output swipe-HEAD/.ocw-sync plain-HEAD/target clone/target clone/.ocw-sync clone/.git; do mkdir -p "$c/src/$d" && echo x >"$c/src/$d/f.txt" || exit 1; done
+ln -s swipe-HEAD "$c/src/link-HEAD"
+deep=$(printf 'dddddddddddddddddddddddddddddddddddddddd/%.0s' 1 2 3 4 5 6 7 8)
 for t in target target.ocw-gc.1; do mkdir -p "$c/$t/$deep" && echo x >"$c/$t/${deep}f.txt" || exit 1; done
 mkdir -p "$c/crates" && echo x >"$c/crates/lib.rs" && echo @@made
 """.replace("@REPO@", rules._sh_path(m.repo_path)).replace("@NAME@", name)
@@ -98,6 +106,21 @@ def selftest(m, ssh) -> tuple:
     try:
         if "@@made" not in ssh(m, selftest_script(m, name), 120):
             return lines + ["  FAIL could not make the scratch checkout"], False
+        # the loose checkouts' rule, on the scratch src/ inside it
+        inner = rules.tree_machine(m, name)
+        inner.repo_path += "\\src\\OCW" if m.os == "windows" else "/src/OCW"
+        found = {c["name"]: c["cls"] for c in janitor.inventory(ssh, inner)["checkouts"]}
+        good = found == {"OCW": "main", "swipe-HEAD": "loose"}
+        ok = ok and good
+        lines.append("  %-4s inventory lists %s" % ("ok" if good else "FAIL", ", ".join(sorted(found)) or "nothing"))
+        for op, delete, recent_s, want in (
+                ("loose|swipe-HEAD", True, 3600, "recent"), ("loose|swipe-HEAD", False, 0, "would"),
+                ("loose|plain-HEAD", True, 0, "refused"), ("loose|clone", True, 0, "refused"),
+                ("loose|link-HEAD", True, 0, "refused"), ("loose|swipe-HEAD", True, 0, "deleted"),
+                ("loose|swipe-HEAD", True, 0, "gone")):
+            got = janitor.run_ops(ssh, inner, [op], dry=not delete, recent_s=recent_s).get(op, {}).get("result")
+            ok = ok and got == want
+            lines.append("  %-4s %-9s %s" % ("ok" if got == want else "FAIL", got, op))
         steps = [(["target|" + name, "stray|%s/target.ocw-gc.1" % name], False, "would"),
                  (["target|" + name, "stray|%s/target.ocw-gc.1" % name], True, "deleted"),
                  (["target|" + name], True, "gone"), (["branchco|" + name], False, "would"),
@@ -167,7 +190,8 @@ def gc_tree(m, ssh, facts, lim, delete: bool, branch: str | None, verbose: bool,
                     lines.append("  (no target/ of %s)" % i["name"])
                 elif r["result"] != "gone":
                     word = {"deleted": "deleted", "would": "would delete", "busy": "in use now, kept",
-                            "kept": "kept (output in it)", "refused": "refused", "failed": "DELETE FAILED"}[r["result"]]
+                            "kept": "kept (output in it)", "recent": "used just now, kept", "refused": "refused",
+                            "failed": "DELETE FAILED"}[r["result"]]
                     lines.append("  %-16s %9s  %-50s %s" % (word, rules.gb(size), i["path"], i["reason"]))
                 if r["result"] in ("deleted", "failed"):
                     log({"machine": m.name, "path": i["path"], "bytes": size, "reason": i["reason"], "kind": i["kind"],

@@ -1,0 +1,5 @@
+# The close plant models (spec 4.6.1 T2) in Tenerife's Canary pine forest (Puerto de la Cruz - Teide, km 24), before (basic models only) and after, the rider standing:
+#   scripts/grid-world-shots.sh PATH/tenerife.ocwpkg 0 --list scripts/two-pass/shots/plants-close-tenerife.txt   (marge; its puerto-teide.route)
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:pine-tenerife-before:26:bea:--route-file /home/claude/src/OCW/data/tenerife/puerto-teide.route --power 0 --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 3=plants.close+off --at 4=teleport+24 --at 4=hud+off --at 22=plants.close
+shot:pine-tenerife-after:26:bea:--route-file /home/claude/src/OCW/data/tenerife/puerto-teide.route --power 0 --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=teleport+24 --at 4=hud+off --at 22=plants.close

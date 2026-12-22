@@ -151,7 +151,7 @@ pub enum Notice {
     Voice(v1::VoiceGrant),
     /// The session rides another world now (spec §3.2.1, the host's
     /// World → Change world): load it and join again.
-    WorldChange(v1::WorldChange),
+    WorldChange(Box<v1::WorldChange>),
     /// God mode (spec §14 Phase 13): the server's answer, and what changed.
     God {
         event: Option<crate::god_state::GodEvent>,
@@ -886,6 +886,9 @@ impl ClientCore {
             room: self.room.clone(),
             route_tracks: true,
             takes_route_edges: true,
+            // It blends the regional weather's cells (spec 4.7.5 W6 (b)).
+            weather_cells: true,
+            rides_earth: true,
         })))
     }
 
@@ -1306,7 +1309,9 @@ impl ClientCore {
                     self.on_clock(c, now_s);
                 }
                 if let Some(weather) = &w.weather {
-                    self.weather.on_message(weather, now_s, self.snapshot_age_s);
+                    let place = self.weather_place(now_s);
+                    self.weather
+                        .on_message(weather, now_s, self.snapshot_age_s, place);
                 }
                 if !self.autodrive_at_start {
                     self.set_autodrive(false);
@@ -1398,7 +1403,7 @@ impl ClientCore {
                 self.live_air.clear();
                 self.live_road.on_welcome();
                 self.sync_closure_gates();
-                Some(Notice::WorldChange(c))
+                Some(Notice::WorldChange(Box::new(c)))
             }
             S::Event(e) => {
                 let info = ocw_protocol::event_info(&e);
@@ -1530,6 +1535,34 @@ impl ClientCore {
             Some(ocw_protocol::ClockAccess::Nobody) => "the organizer",
             _ => "the host",
         }
+    }
+
+    /// Where the own rider is for the weather (spec 4.7.5 W6 (b), 9E): its
+    /// place on the globe and height – test routes without a place at
+    /// Vaduz, as the server puts them – and the world clock's moment.
+    pub fn weather_place(&mut self, now_s: f64) -> Option<crate::weather::RiderPlace> {
+        let unix_ms = self.world_ms(now_s)?;
+        let state = self.predictor.state();
+        let (lat, lon, alt) =
+            match crate::gps::position(self.track(), self.geo_frames().as_ref(), &state) {
+                Some(p) => p,
+                None => {
+                    let p = self
+                        .track()
+                        .sample(state.distance)
+                        .offset_position(state.lateral_offset);
+                    let (lat0, lon0) = ocw_sky::zone::DEFAULT_PLACE;
+                    let (lat, lon) =
+                        ocw_world::geo::Projection::local(lat0, lon0).unproject([p[0], p[2]]);
+                    (lat, lon, 455.0 + p[1])
+                }
+            };
+        (lat.is_finite() && lon.is_finite()).then_some(crate::weather::RiderPlace {
+            lat,
+            lon,
+            alt_m: alt as f32,
+            unix_ms,
+        })
     }
 
     /// The session's weather on this client (spec §14 Phase 9, S4).
@@ -2031,7 +2064,9 @@ impl ClientCore {
             self.on_clock(c, now_s);
         }
         if let Some(weather) = &s.weather {
-            self.weather.on_message(weather, now_s, self.snapshot_age_s);
+            let place = self.weather_place(now_s);
+            self.weather
+                .on_message(weather, now_s, self.snapshot_age_s, place);
         }
         self.collisions.on_snapshot(s, now_s, self.rider_id);
         self.traffic.on_snapshot(s);
@@ -3228,6 +3263,26 @@ impl ClientCore {
         })
     }
 
+    /// The round of a loop route the rider is on (0 = the first), for the
+    /// navi's lap fields (spec 3.2 H3); `None` without a loop.
+    pub fn route_lap(&self) -> Option<u32> {
+        self.rider_id()?;
+        let d = self.predictor.state().distance;
+        if let Some(fr) = self.free.as_ref() {
+            if !fr.plan.as_ref()?.is_loop || self.predictor.off_road().is_some() {
+                return None;
+            }
+            return Some(fr.own.as_ref()?.route_progress(d)?.lap);
+        }
+        let len = self.route.length();
+        (self.route.is_loop() && len > 0.0).then(|| (d / len).floor().max(0.0) as u32)
+    }
+
+    /// The own rider's weight (kg).
+    pub fn rider_mass_kg(&self) -> f64 {
+        self.profile.rider_mass_kg
+    }
+
     /// A message for the rider: "Dead end in 800 m", "End of region",
     /// "U-turn" (spec §2.2.2); on a route ride also that the rider left it.
     /// The server's "too far from this room's riders" line while the own
@@ -3916,6 +3971,7 @@ impl ClientCore {
                 doors: false,
                 parked: true,
                 stand: Some(c.stand),
+                road: None,
             })
             .collect()
     }
@@ -6121,6 +6177,7 @@ mod tests {
             root_sha256: vec![b; 32],
             zone: "32N".into(),
             blocks: Vec::new(),
+            earth: false,
         };
         let join = |server_grid: Option<v1::WorldGridId>, ours: Option<v1::WorldGridId>| {
             let mut server = GameServer::new(

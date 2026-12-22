@@ -74,6 +74,16 @@ pub struct SeeThroughFade {
     /// x, y the climatological snow ramp over the altitude, z on.
     #[uniform(100)]
     pub season: Vec4,
+    /// The close level of the plants (spec 4.6.1 T2,
+    /// [`crate::close_plants`]): x, y the camera across the ground (x, z),
+    /// z the close radius, w the shadow radius (m; 0: off).
+    #[uniform(100)]
+    pub close: Vec4,
+    /// x: which level this material draws (0 the basic models, 1 the close
+    /// ones), y / z the cross-fade bands at the close and the shadow
+    /// radius (m).
+    #[uniform(100)]
+    pub close_side: Vec4,
     /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
     #[uniform(120)]
     pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
@@ -95,6 +105,13 @@ impl Default for SeeThroughFade {
             wind: Vec4::new(1.0, 0.0, 0.0, 0.0),
             sway: Vec4::new(1.0, 0.0, 0.0, 0.0),
             season: Vec4::ZERO,
+            close: Vec4::ZERO,
+            close_side: Vec4::new(
+                0.0,
+                crate::close_plants::BAND_M,
+                crate::close_plants::SHADOW_BAND_M,
+                0.0,
+            ),
             terrain_shadow: Default::default(),
             terrain_shadow_map: None,
         }
@@ -272,6 +289,76 @@ mod tests {
         assert_eq!(keep(at_rider, eye, &fade), 1.0);
         // Without a focus, only the near fade.
         assert_eq!(keep(mid, eye, &SeeThroughFade::default()), 1.0);
+    }
+
+    /// Every function the tree shaders call is declared in them, imported
+    /// or built in: a call without its declaration (the close level's
+    /// first build, 2026-12-21) leaves the trees undrawn, and only a run
+    /// with a GPU says so. Both shaders share the uniform's layout and do
+    /// the close level's test (spec 4.6.1 T2).
+    #[test]
+    fn the_tree_shaders_declare_what_they_call() {
+        const BUILT_IN: [&str; 21] = [
+            "if",
+            "clamp",
+            "max",
+            "min",
+            "distance",
+            "length",
+            "dot",
+            "sin",
+            "floor",
+            "mix",
+            "normalize",
+            "smoothstep",
+            "uniform",
+            "location",
+            "builtin",
+            "group",
+            "binding",
+            "vec3",
+            "vec4",
+            "vec2",
+            "array",
+        ];
+        let main = include_str!("see_through.wesl");
+        let prepass = include_str!("see_through_prepass.wesl");
+        for (file, src) in [("main", main), ("prepass", prepass)] {
+            let code: String = src
+                .lines()
+                .map(|l| l.split("//").next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let mut called = 0;
+            for (at, _) in code.match_indices('(') {
+                let head = &code[..at];
+                let start = head
+                    .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .map_or(0, |i| i + 1);
+                let name = &head[start..];
+                if name.is_empty() || head[..start].ends_with("::") || BUILT_IN.contains(&name) {
+                    continue;
+                }
+                called += 1;
+                let declared = code.contains(&format!("fn {name}("));
+                let imported = code
+                    .split(';')
+                    .any(|s| s.trim_start().starts_with("import") && s.contains(name));
+                assert!(declared || imported, "{file}: `{name}` is not declared");
+            }
+            assert!(called > 3, "{file}: {called} calls");
+        }
+        // The same uniform, field by field.
+        let fields = |src: &str| -> Vec<String> {
+            let from = src.find("struct SeeThroughFade {").unwrap();
+            let body = &src[from..from + src[from..].find('}').unwrap()];
+            body.lines()
+                .filter(|l| l.contains(": vec4<f32>,"))
+                .map(|l| l.trim().to_owned())
+                .collect()
+        };
+        assert_eq!(fields(main), fields(prepass));
+        assert_eq!(fields(main).len(), 7);
     }
 
     #[test]

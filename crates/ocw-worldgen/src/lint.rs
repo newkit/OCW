@@ -822,7 +822,7 @@ fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintRe
                 1.0,
                 ea.osm_way,
                 format!(
-                    "w{} through w{} without a shared node, bridge, tunnel or layer",
+                    "w{} crosses w{} without a shared node, bridge, tunnel or layer: the smaller way dips under",
                     ea.osm_way, eb.osm_way
                 ),
             ),
@@ -835,15 +835,23 @@ fn lint_plan(pkg: &WorldPackage, g: &ocw_world::graph::RoadGraph, r: &mut LintRe
     }
     // The clearance the height solve could not meet (I8; W2b (4)), with
     // the lower way's headroom from the package's traffic rules (Q8 (c)).
+    // A crossing without a junction whose smaller way could not dip to
+    // its headroom (2026-12-21): `crossing.short`, never failing.
     r.tallies
         .entry("crossing.clearance".to_string())
         .or_default();
+    r.tallies.entry("crossing.short".to_string()).or_default();
     let headroom = crate::clearance::of_package(g, pkg.traffic.as_deref());
     for s in crate::clearance::shortfalls(g, &cs, &headroom) {
         let (eu, el) = (&g.edges[s.upper], &g.edges[s.lower]);
         let lower_at = s.lower_m;
+        let key = if s.how == Separation::Untagged {
+            "crossing.short"
+        } else {
+            "crossing.clearance"
+        };
         r.add_at(
-            "crossing.clearance",
+            key,
             s.short_m(),
             case(
                 s.at,

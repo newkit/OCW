@@ -63,6 +63,10 @@ pub fn pad_press(a: Action) -> PadPress {
         None if name == ocw_client::bindings::HOLD_SELECT => {
             PadPress::Hold(GamepadButton::Select, 55)
         }
+        // LB tapped (3 frames of 20 ms).
+        None if name == ocw_client::bindings::TAP_LB => {
+            PadPress::Hold(GamepadButton::LeftTrigger, 3)
+        }
         None => PadPress::Bound(GamepadButton::LeftTrigger),
     };
     match a {
@@ -106,6 +110,8 @@ pub enum TouchControl {
     FanRight,
     /// Two fingers tapped twice (the camera's reset, spec 3.2.6 Q4).
     TwoFingerDoubleTap,
+    /// A tap on the navi (its next screen, spec 3.2 H2).
+    Navi,
 }
 
 /// The touch control of each action, or why it has none (its way on a
@@ -131,7 +137,7 @@ pub fn touch_control(a: Action) -> Result<TouchControl, &'static str> {
         Action::Strava => Err("the menu's Captures page"),
         Action::MuteMic | Action::MuteVoices => Err("the menu's Voice page"),
         Action::EchoTest => Err("the menu's Voice page (Devices and options → Echo test)"),
-        Action::Map => Err("Settings → Display (the map is on by default)"),
+        Action::Map => Ok(TouchControl::Navi),
         Action::MapZoom => Err("Settings → Display"),
     }
 }
@@ -432,6 +438,7 @@ pub fn touch_at(c: TouchControl) -> Vec2 {
         TouchControl::FanLeft => Vec2::new(fan.pivot.x - 60.0, fan.pivot.y - 2.0),
         TouchControl::FanRight => Vec2::new(fan.pivot.x + 60.0, fan.pivot.y - 2.0),
         TouchControl::TwoFingerDoubleTap => Vec2::new(600.0, 400.0),
+        TouchControl::Navi => Vec2::new(1140.0, 550.0),
     }
 }
 
@@ -686,6 +693,14 @@ pub fn press(app: &mut App, a: Action, via: Via, hold: usize) {
         },
         Via::Touch => {
             let c = touch_control(a).unwrap_or_else(|why| panic!("{}: {why}", a.def().id));
+            if c == TouchControl::Navi {
+                // The tests' apps have no HUD drawing: where the navi is
+                // at 1280 × 720.
+                app.world_mut()
+                    .get_resource_or_init::<ocw_render::navi_map::NaviMapInfo>()
+                    .rect = Some([1014.0, 369.0, 254.0, 327.0]);
+                app.update();
+            }
             if c == TouchControl::TwoFingerDoubleTap {
                 two_finger_double_tap(app, touch_at(c));
                 return;
@@ -741,9 +756,9 @@ mod tests {
                 d.id
             );
         }
-        // Seven touch controls: power, steering, the fan's arrows, the
-        // camera's reset (spec 3.2.6 Q4).
-        assert_eq!(desktop.iter().filter(|c| c.1 == Via::Touch).count(), 7);
+        // Eight touch controls: power, steering, the fan's arrows, the
+        // camera's reset (spec 3.2.6 Q4), the navi's tap (3.2 H2).
+        assert_eq!(desktop.iter().filter(|c| c.1 == Via::Touch).count(), 8);
         assert_eq!(missing(Glue::Desktop, &desktop), Vec::<String>::new());
         let mut short = desktop.clone();
         short.retain(|c| *c != (Action::ExitLeft, Via::Key));

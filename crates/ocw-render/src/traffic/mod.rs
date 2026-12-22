@@ -52,6 +52,60 @@ pub struct VehicleView {
     /// The plane a parked car's wheels stand on (from the simulation, the
     /// same for everybody; `None`: the vehicle tilts with the ground).
     pub stand: Option<Stand>,
+    /// The drawn road under a driving vehicle (`None`: it stands on the
+    /// ground's slope, e.g. a parked car).
+    pub road: Option<RoadUnder>,
+}
+
+/// The heights of the drawn road under a vehicle, relative to its `pos`
+/// (the surfaces the riders' wheels stand on, junctions included): the
+/// body's pitch, roll and height come from them. The terrain mesh does not
+/// give them: it lies anywhere below the road (spec 4.8.3), and its 5 m
+/// triangles made cars rise and fall on a flat road.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RoadUnder {
+    /// How far ahead of and behind the middle the heights are (m) …
+    pub reach_m: f32,
+    pub ahead: f32,
+    pub behind: f32,
+    /// … and how far to each side of it.
+    pub half_m: f32,
+    pub right: f32,
+    pub left: f32,
+}
+
+impl RoadUnder {
+    /// How far ahead of and behind the middle (m) and to each side the
+    /// heights are taken for `class`: about its axles and wheels.
+    pub fn reach(class: VehicleClass) -> (f64, f64) {
+        let size = class_size(class);
+        (f64::from(0.3 * size.z), f64::from(0.4 * size.x))
+    }
+
+    /// The road's height `along` metres ahead of the middle.
+    pub fn along(&self, along: f32) -> f32 {
+        let h = if along >= 0.0 {
+            self.ahead
+        } else {
+            self.behind
+        };
+        h * along.abs() / self.reach_m.max(0.1)
+    }
+
+    /// How a body with its axles `df` and `dr` metres ahead of the middle
+    /// (`dr` < `df`) at height `y` sits on the road.
+    pub fn tilt(&self, y: f64, df: f32, dr: f32) -> BodyTilt {
+        let (hf, hr) = (self.along(df), self.along(dr));
+        BodyTilt {
+            pitch: ((hf - hr) / (df - dr).max(0.1))
+                .atan()
+                .clamp(-MAX_PITCH, MAX_PITCH),
+            roll: ((self.right - self.left) / (2.0 * self.half_m).max(0.1))
+                .atan()
+                .clamp(-MAX_ROLL, MAX_ROLL),
+            mid_y: y as f32 + 0.5 * (hf + hr) + crate::ROAD_SURFACE_LIFT_M,
+        }
+    }
 }
 
 /// What a vehicle did to the local rider (the server's T4 events, spec
@@ -316,6 +370,7 @@ pub fn demo_vehicles(view: &RideView) -> Vec<VehicleView> {
                 doors: false,
                 parked: false,
                 stand: None,
+                road: None,
             }
         })
         .collect()
@@ -473,16 +528,12 @@ fn draw_boxes(
     for v in shown {
         let size = class_size(v.class);
         // The wheels at about 0.15 and 0.85 of the box's length.
-        let tilt = ground.as_ref().map_or(BodyTilt::LEVEL, |g| {
-            body_tilt(
-                v.pos,
-                v.heading,
-                0.35 * size.z,
-                -0.35 * size.z,
-                0.4 * size.x,
-                &*g.0,
-            )
-        });
+        let (df, dr) = (0.35 * size.z, -0.35 * size.z);
+        let tilt = match (v.road, ground.as_ref()) {
+            (Some(r), _) => r.tilt(v.pos[1], df, dr),
+            (None, Some(g)) => body_tilt(v.pos, v.heading, df, dr, 0.4 * size.x, &*g.0),
+            (None, None) => BodyTilt::LEVEL,
+        };
         let base = tilted_root(v.pos, v.yaw(), 0.0, 0.0, 0.0, tilt);
         let t = Transform {
             translation: base.translation + base.rotation * (Vec3::Y * size.y / 2.0),
@@ -564,6 +615,7 @@ mod tests {
             doors: false,
             parked: false,
             stand: None,
+            road: None,
         };
         // Facing −Z: no turn; +X (east): a quarter turn clockwise seen
         // from above (−π/2 about +Y).
@@ -625,6 +677,7 @@ mod tests {
             doors: false,
             parked: false,
             stand: None,
+            road: None,
         }
     }
 
@@ -712,6 +765,7 @@ mod tests {
             doors: false,
             parked: false,
             stand: None,
+            road: None,
         };
         app.world_mut().resource_mut::<RideView>().vehicles = vec![car];
         app.update();

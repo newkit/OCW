@@ -160,6 +160,7 @@ mod tests {
     /// Every sub page (a new one must be added here: the match below does
     /// not compile otherwise).
     fn all_sub_pages() -> Vec<settings_pages::Page> {
+        use ocw_render::navi_screens::NaviScreen as Screen;
         use settings_pages::Page::*;
         let all = vec![
             Controls,
@@ -209,6 +210,14 @@ mod tests {
             Photographer,
             Performance,
             Vr,
+            NaviScreens,
+            NaviList,
+            NaviScreen(Screen::Climb),
+            NaviScreen(Screen::Own(1)),
+            NaviFields(Screen::Ride),
+            NaviPick(Screen::Ride, 0),
+            NaviPickGroup(Screen::Ride, 0, 5),
+            NaviReset,
             RiderList,
             Account,
             UnicornControls,
@@ -294,19 +303,21 @@ mod tests {
                 | EchoTest | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir
                 | WeatherReal | RidingAids | Bots | Folders | FilesMove | FilesMigrate
                 | Graphics | ViewDistance | WorldDetail | Photographer | Performance | Vr
-                | RiderList | UnicornControls | UnicornFlight | TouchHand | Bindings
-                | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
-                | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
-                | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
-                | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
-                | HostRoute | HostTime | HostWeather | HostOptions | HostSummary | HostLink
-                | HostGpx | Start | Devices | Steering | DeviceSearch | Device(_) | Bridge
-                | Ant | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season
-                | Character | CharacterBody | CharacterFace | CharacterHair | CharacterHairAge
-                | CharacterFacialHair | CharacterMakeup | CharacterPick(_) | Traffic
-                | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
-                | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_)
-                | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo | OfflineArea => {}
+                | NaviScreens | NaviList | NaviScreen(_) | NaviFields(_) | NaviPick(..)
+                | NaviPickGroup(..) | NaviReset | RiderList | UnicornControls | UnicornFlight
+                | TouchHand | Bindings | BindGroup(_) | BindReset | Accessibility | Camera
+                | Hud | History | HistoryRides | HistoryRide(_) | HistoryClimbs(_)
+                | HistoryRideFile(_) | HistoryWeeks | HistoryMonths | HistoryBests
+                | HistoryWaiting | StravaWaiting | EventRules | Account | TrustedKeys
+                | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime | HostWeather
+                | HostOptions | HostSummary | HostLink | HostGpx | Start | Devices | Steering
+                | DeviceSearch | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
+                | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
+                | CharacterHair | CharacterHairAge | CharacterFacialHair | CharacterMakeup
+                | CharacterPick(_) | Traffic | TrafficMore | HeartRate | HeartRateScan
+                | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady | RegionDownloads
+                | RegionDownload(_) | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo
+                | OfflineArea => {}
             }
         }
         all
@@ -1209,7 +1220,11 @@ mod tests {
         tap(&mut app, KeyCode::Enter);
         frames(&mut app, 10);
         let v = view(&app);
-        assert_eq!(v.items[0], "Real weather:  < on >", "{:?}", v.items);
+        assert_eq!(
+            v.items[0], "Real weather:  < at your place >",
+            "{:?}",
+            v.items
+        );
         assert!(
             v.status.starts_with("Weather: Open-Meteo, CC BY 4.0"),
             "{}",

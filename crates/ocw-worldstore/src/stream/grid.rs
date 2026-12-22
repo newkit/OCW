@@ -460,6 +460,9 @@ pub struct GridWorldId {
     pub zone: String,
     /// Block name and the block file's SHA-256, in the order joined.
     pub blocks: Vec<(String, ocw_world::manifest::Sha256Hash)>,
+    /// A version of the earth root (spec 4.7.5 *E4d – built*): `version`
+    /// is the earth version, `root_sha256` its root file's.
+    pub earth: bool,
 }
 
 impl GridWorldId {
@@ -473,6 +476,7 @@ impl GridWorldId {
                 .iter()
                 .map(|b| (b.name.clone(), b.sha256))
                 .collect(),
+            earth: v.earth.is_some(),
         }
     }
 }
@@ -614,6 +618,22 @@ pub async fn root_routes<F: RangeFetch, S: super::ChunkStore>(
         return Err(format!("{spec}: an unsigned grid has no root manifest"));
     }
     let read = read_root(fetch, &src, keep).await?;
+    if src.kind == IndexKind::EarthVersion || earth::is_earth_root(&read.bytes) {
+        let opened = ocw_world::grid::earth::open_earth(
+            &read.bytes,
+            &params.trust,
+            params.now_unix_s,
+            params.policy,
+        )
+        .map_err(|e| format!("{}: {e}", read.root_url))?;
+        let r = earth::earth_root_routes(&opened, src.start)?;
+        if let Some(k) = keep {
+            put_kept(keep, &read.bytes).await;
+            let pin = format!("{} {}", opened.sha256, opened.root.version);
+            let _ = k.write(&pin_name(&read.root_url), pin.as_bytes()).await;
+        }
+        return Ok(r);
+    }
     let opened = root::open_root(&read.bytes, &params.trust, params.now_unix_s, params.policy)
         .map_err(|e| format!("{}: {e}", read.root_url))?;
     let zones = &opened.root.zones;

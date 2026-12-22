@@ -1,0 +1,12 @@
+# Black Forest north, a path under a dual carriageway and a track under a primary, both without a junction in OSM
+# (spec 4.8.10 *Rule: crossings without a junction*), from four sides each:
+#   scripts/grid-world-shots.sh ocw-two-pass/put-bf-after/site 47896 --list scripts/two-pass/shots/bf-paths-under-roads.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:path-dual-045:16:dee:--free-ride --start -3100,-858 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-3230+-826+11+45+-15
+shot:path-dual-135:16:dee:--free-ride --start -3100,-858 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-3230+-890+11+135+-15
+shot:path-dual-225:16:dee:--free-ride --start -3100,-858 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-3166+-890+11+225+-15
+shot:path-dual-315:16:dee:--free-ride --start -3100,-858 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-3166+-826+11+315+-15
+shot:track-primary-045:16:ada:--free-ride --start 3050,-153 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+2915+-121+11+45+-15
+shot:track-primary-135:16:ada:--free-ride --start 3050,-153 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+2915+-185+11+135+-15
+shot:track-primary-225:16:ada:--free-ride --start 3050,-153 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+2979+-185+11+225+-15
+shot:track-primary-315:16:ada:--free-ride --start 3050,-153 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+2979+-121+11+315+-15

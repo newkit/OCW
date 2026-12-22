@@ -1679,8 +1679,10 @@ mod tests {
     }
 
     fn update_until(app: &mut App, done: impl Fn(&World) -> bool) -> bool {
+        // Returns as soon as it is done; the limit only ends a real hang. (10 s
+        // were too short for two streaming joins on a busy Windows machine.)
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+        while start.elapsed() < Duration::from_secs(60) {
             app.update();
             if done(app.world()) {
                 return true;
@@ -2309,7 +2311,7 @@ mod tests {
             }
             server.shutdown();
         });
-        let (addr, fp) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (addr, fp) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         (addr, fp, stop, thread)
     }
 
@@ -3274,6 +3276,7 @@ mod tests {
                 root_sha256: vec![0xab; 32],
                 zone: "32N".into(),
                 blocks: Vec::new(),
+                earth: false,
             }),
             ..Default::default()
         };

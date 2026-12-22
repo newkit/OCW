@@ -54,6 +54,8 @@ pub mod camera_stick;
 pub mod client;
 pub mod collisions;
 pub mod damage;
+#[cfg(test)]
+mod earth_join_tests;
 pub mod event;
 pub mod files;
 pub mod globe;

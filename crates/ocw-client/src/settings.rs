@@ -21,6 +21,8 @@
 
 use std::collections::BTreeMap;
 
+use ocw_render::navi_config;
+
 use crate::bindings::PAD_CHOICES;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -40,6 +42,12 @@ pub enum Kind {
     /// `bindings::KEY_CHOICES` separated by a comma ("Delete,Q"), or
     /// "none".
     Keys,
+    /// The navi's screens in their order, `NAME:off` for one that is off
+    /// (`ocw_render::navi_config::parse_screens`; spec 3.2 H3).
+    NaviScreens,
+    /// The fields of a navi screen: 1, 2, 4, 6 or 8 values
+    /// (`ocw_render::navi_config::parse_fields`).
+    NaviFields,
 }
 
 /// The choices of `trainer.wheel_mm`: the bike's, or a tyre's rolling
@@ -190,6 +198,24 @@ macro_rules! keys_binding {
             description: $desc,
             scope: Scope::Live,
             apply: Apply::App,
+        }
+    };
+}
+
+/// The fields of one of the navi's own screens (spec 3.2 H3).
+macro_rules! navi_fields {
+    ($key:literal, $screen:literal) => {
+        SettingDef {
+            key: $key,
+            kind: Kind::NaviFields,
+            default: "power_3s,heart_rate,cadence,time",
+            description: concat!(
+                "What the navi's own screen ",
+                $screen,
+                " shows (add it in the menu, or its name to display.navi_screens): the number of fields is the layout, the first is at the top left"
+            ),
+            scope: Scope::Live,
+            apply: Apply::Command(concat!("hud.navi.fields ", $screen, " {}")),
         }
     };
 }
@@ -416,9 +442,63 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.map",
         kind: Kind::Bool,
         default: "on",
-        description: "Show the navigation map in the HUD (bottom right: the map around you heading-up, the route, the next turn)",
+        description: "Show the navi in the HUD (bottom right: a bike computer with several screens, display.navi_screens; N cycles them and hides the navi after the last)",
         scope: Scope::Live,
         apply: Apply::Command("hud.map {}"),
+    },
+    SettingDef {
+        key: "display.navi_auto",
+        kind: Kind::Choice(&["off", "crashes", "climbs", "both"]),
+        default: "both",
+        description: "When the navi switches its screen by itself while it is shown: off, crashes (Status for 5 s after a crash or a hit with damage on), climbs (Climb from the start of a climb of at least 500 m and 3 % to its top) or both; N ends it",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.navi.auto {}"),
+    },
+    // Spec 3.2 H3: the navi's screens and their fields, also for the VR
+    // bike computer (H4).
+    SettingDef {
+        key: "display.navi_screens",
+        kind: Kind::NaviScreens,
+        default: "map,ride,climb,totals,status",
+        description: "The navi's screens in the order N goes through them, with commas; NAME:off leaves a screen out (it does not show by itself either), own1 to own8 are your own screens; at least one stays on",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.navi.screens {}"),
+    },
+    SettingDef {
+        key: "display.navi_ride",
+        kind: Kind::NaviFields,
+        default: "speed,power,cadence,heart_rate,gradient,time",
+        description: "What the navi's Ride screen shows: the number of fields is the layout, the first is at the top left",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.navi.fields ride {}"),
+    },
+    SettingDef {
+        key: "display.navi_totals",
+        kind: Kind::NaviFields,
+        default: "distance,climbed,speed_avg,power_avg,energy,clock",
+        description: "What the navi's Totals screen shows: the number of fields is the layout, the first is at the top left",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.navi.fields totals {}"),
+    },
+    navi_fields!("display.navi_own1", "own1"),
+    navi_fields!("display.navi_own2", "own2"),
+    navi_fields!("display.navi_own3", "own3"),
+    navi_fields!("display.navi_own4", "own4"),
+    navi_fields!("display.navi_own5", "own5"),
+    navi_fields!("display.navi_own6", "own6"),
+    navi_fields!("display.navi_own7", "own7"),
+    navi_fields!("display.navi_own8", "own8"),
+    SettingDef {
+        key: "display.navi_max_heart_rate",
+        kind: Kind::Int {
+            min: 120,
+            max: 220,
+            step: 1,
+        },
+        default: "190",
+        description: "Your maximum heart rate in bpm: the navi's heart rate zone field shows zone 1 below 60 % of it, 2 below 70 %, 3 below 80 %, 4 below 90 %, 5 above",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.navi.max_hr {}"),
     },
     SettingDef {
         key: "display.map_zoom",
@@ -442,7 +522,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.hud_details",
         kind: Kind::Bool,
         default: "off",
-        description: "Debug: show the HUD details - the devices' and the trainer's line with the difficulty (and a grid ride's road blocks) under the status line, the GPS line (with display.gps) and the timestamp at the top right (spec 3.2; console hud.details on|off)",
+        description: "Debug: show the HUD details - a grid ride's road blocks under the status line, the GPS line (with display.gps) and the timestamp at the top right (spec 3.2; console hud.details on|off)",
         scope: Scope::Live,
         apply: Apply::Command("hud.details {}"),
     },
@@ -1539,12 +1619,16 @@ pub const SETTINGS: &[SettingDef] = &[
         PAD_CHOICES,
         "Gamepad button: Open the echo test"
     ),
-    keys_binding!("keys.map", "N", "Key: Navigation map on / off"),
+    keys_binding!(
+        "keys.map",
+        "N",
+        "Key: Navi - next screen (hidden after the last)"
+    ),
     binding!(
         "pad.map",
-        "none",
+        "TapLB",
         PAD_CHOICES,
-        "Gamepad button: Navigation map on / off"
+        "Gamepad button: Navi - next screen, hidden after the last (TapLB: LB tapped; held, LB zooms the camera with the right stick)"
     ),
     keys_binding!(
         "keys.map_zoom",
@@ -1675,6 +1759,12 @@ impl SettingDef {
             Kind::Keys => crate::bindings::parse_keys(text)
                 .map(Value::Text)
                 .map_err(|e| format!("{}: {e}", self.key)),
+            Kind::NaviScreens => navi_config::parse_screens(text)
+                .map(|s| Value::Text(navi_config::screens_text(&s)))
+                .map_err(|e| format!("{}: {e}", self.key)),
+            Kind::NaviFields => navi_config::parse_fields(text)
+                .map(|f| Value::Text(navi_config::fields_text(&f)))
+                .map_err(|e| format!("{}: {e}", self.key)),
         }
     }
 
@@ -1683,7 +1773,10 @@ impl SettingDef {
         match (self.kind, v) {
             (Kind::Bool, toml::Value::Boolean(b)) => Ok(Value::Bool(*b)),
             (Kind::Int { .. }, toml::Value::Integer(i)) => self.check(Value::Int(*i)),
-            (Kind::Choice(_) | Kind::Text | Kind::Keys, toml::Value::String(s)) => self.parse(s),
+            (
+                Kind::Choice(_) | Kind::Text | Kind::Keys | Kind::NaviScreens | Kind::NaviFields,
+                toml::Value::String(s),
+            ) => self.parse(s),
             (_, other) => Err(format!(
                 "{}: expected {}, not {other}",
                 self.key,
@@ -1724,6 +1817,11 @@ impl SettingDef {
             Kind::Choice(c) => c.join(", "),
             Kind::Text => "a name".into(),
             Kind::Keys => "a key, or two with a comma (A, Up, Delete,Q, F5, Shift+M, none)".into(),
+            Kind::NaviScreens => {
+                "map, ride, climb, totals, status, own1 to own8, each once with commas, or NAME:off"
+                    .into()
+            }
+            Kind::NaviFields => format!("1, 2, 4, 6 or 8 of {}", navi_config::words()),
         }
     }
 
@@ -1749,6 +1847,25 @@ impl SettingDef {
                     crate::bindings::step_choice(crate::bindings::KEY_CHOICES, first, dir).into(),
                 )
             }
+            // (The menu has pages for these, `menu::navi`:) the first
+            // screen goes last, or back; the first field's next value.
+            (Kind::NaviScreens, Value::Text(s)) => {
+                let mut l = navi_config::parse_screens(s)
+                    .unwrap_or_else(|_| navi_config::default_screens());
+                if dir > 0 {
+                    l.rotate_left(1);
+                } else {
+                    l.rotate_right(1);
+                }
+                Value::Text(navi_config::screens_text(&l))
+            }
+            (Kind::NaviFields, Value::Text(s)) => match navi_config::parse_fields(s) {
+                Ok(mut f) => {
+                    f[0] = f[0].step(dir);
+                    Value::Text(navi_config::fields_text(&f))
+                }
+                Err(_) => self.default_value(),
+            },
             _ => self.default_value(),
         }
     }
@@ -2623,6 +2740,60 @@ master = 80
                 .contains("unknown setting")
         );
         assert!(s.get("no.such").is_err());
+    }
+
+    /// Spec 3.2 H3: a screen or field name this version does not know (a
+    /// file of a newer one, a typing mistake) or a list without a screen
+    /// on: the default with a warning, the file's text stays; good values
+    /// are normalised.
+    #[test]
+    fn unknown_navi_screens_and_fields_fall_back_to_the_default() {
+        let text = "[display]\nnavi_screens = \"map,radar\"\nnavi_ride = \"speed,flux\"\nnavi_totals = \" Clock , energy \"\nnavi_own1 = \"speed,power,cadence\"\nnavi_own2 = 3\n";
+        let (s, warnings) = Settings::parse(text).unwrap();
+        for key in [
+            "display.navi_screens",
+            "display.navi_ride",
+            "display.navi_own1",
+            "display.navi_own2",
+        ] {
+            assert_eq!(
+                s.get(key).unwrap().to_string(),
+                def(key).unwrap().default,
+                "{key}"
+            );
+        }
+        assert_eq!(warnings.len(), 4, "{warnings:?}");
+        assert!(warnings[0].contains("\"radar\""), "{warnings:?}");
+        assert_eq!(
+            s.get("display.navi_totals").unwrap().to_string(),
+            "clock,energy"
+        );
+        assert!(s.to_toml().contains("map,radar"));
+        let mut s = s;
+        assert!(s.set("display.navi_screens", "map:off").is_err());
+        assert!(s.set("display.navi_ride", "speed,power,cadence").is_err());
+        // An older file without any of them: the defaults, no warning.
+        let (s, warnings) = Settings::parse("[display]\nmap = false\n").unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(
+            s.get("display.navi_screens").unwrap().to_string(),
+            "map,ride,climb,totals,status"
+        );
+    }
+
+    /// The registry's defaults are the navi's own.
+    #[test]
+    fn the_navi_settings_defaults_are_the_navis() {
+        let c = crate::menu::navi::config(&Settings::default());
+        assert_eq!(c, navi_config::NaviConfig::default());
+        for (s, _) in c.screens() {
+            if let Some(key) = crate::menu::navi::fields_key(*s) {
+                assert_eq!(
+                    def(key).unwrap().default,
+                    navi_config::fields_text(navi_config::default_fields(*s))
+                );
+            }
+        }
     }
 
     /// `display.damage` is gone (the user, 2026-11-19: the damage widget
