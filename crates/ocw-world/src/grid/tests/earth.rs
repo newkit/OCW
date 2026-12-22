@@ -94,6 +94,8 @@ fn square(z: &str, e: i32, n: i32, blocks: &[(i32, i32)], tag: &str) -> BlockMan
 fn region(name: &str, manifests: Vec<BlockManifest>, enrich: bool) -> RegionSquares {
     RegionSquares {
         name: name.into(),
+        title: format!("Fictional {name}"),
+        routes: Vec::new(),
         version: format!("{name}-v1"),
         root_sha256: sha_of(name),
         source: format!("Fictional {name}"),
@@ -539,6 +541,87 @@ fn border_contract_files_parse_and_go_to_the_setter_block_s_square() {
     let out = f.merge(&r, NOW);
     assert_eq!(out.border_unplaced, 1);
     assert_eq!(f.manifests()["32N/448/5376/64"].1.border.len(), 1);
+}
+
+/// E4e: two regions of one zone whose far views reach into each other's
+/// squares: whichever is merged last, a far tile drawn from built land
+/// stays, the square keeps the `built` stamp of the region that built land
+/// in it, and the root says which region built where, its title and its
+/// routes.
+#[test]
+fn a_far_view_reaching_into_another_region_takes_nothing_from_it() {
+    let mut north = square("32N", 448, 5376, &[(448, 5376)], "north");
+    north.lod[0].from = "level0+dem".into();
+    // The south's own land, and its far view (elevation only) of the
+    // north's corner.
+    let south = square("32N", 512, 5184, &[(536, 5216)], "south");
+    let mut far = square("32N", 448, 5376, &[], "south");
+    far.lod[0].from = "dem".into();
+    let route = crate::grid::routes::ZoneRoute {
+        name: "Made-up climb".into(),
+        slug: "made-up-climb".into(),
+        length_km: 12.3,
+        climb_m: 456.0,
+        start_block: "32N/448/5376/8".into(),
+        start: (48.5, 8.3),
+        end: (48.6, 8.3),
+        edges_sha256: None,
+    };
+    let n = RegionSquares {
+        routes: vec![route.clone()],
+        ..region("north", vec![north.clone()], true)
+    };
+    let s = region("south", vec![south, far], true);
+    for order in [[&n, &s], [&s, &n]] {
+        let mut f = Folder::default();
+        f.merge(order[0], NOW);
+        let out = f.merge(order[1], NOW + 60);
+        let ms = f.manifests();
+        let m = &ms["32N/448/5376/64"].1;
+        assert_eq!(m.lod.len(), 1);
+        assert_eq!(m.lod[0].sha256, north.lod[0].sha256, "the built one");
+        assert_eq!(m.built.as_ref().unwrap().region, "north");
+        assert_eq!(m.blocks.len(), 1);
+        let r = &out.root;
+        assert_eq!(
+            r.region_in("32N/448/5376/64").unwrap().label(),
+            "Fictional north"
+        );
+        assert_eq!(r.region_in("32N/512/5184/64").unwrap().name, "south");
+        assert_eq!(r.region_in("32N/512/5184/64").unwrap().built.len(), 1);
+        assert_eq!(r.regions[0].routes, std::slice::from_ref(&route));
+        // Merged again unchanged: nothing to sign.
+        assert!(!f.merge(&n, NOW + 120).changed);
+        assert!(!f.merge(&s, NOW + 180).changed);
+    }
+}
+
+/// E4e: a ride reads the built squares that hang together with its
+/// start's, not those of a region apart; the far view's lists reach the
+/// squares within its distance.
+#[test]
+fn a_ride_reads_the_built_land_that_hangs_together() {
+    use crate::grid::earth::{AROUND_REACH_M, square_within, squares_around, squares_connected};
+    let z = zone("32N");
+    let sq = |e, n| Square::containing(z, e, n);
+    let built: std::collections::BTreeSet<Square> = [
+        sq(384, 5312),
+        sq(384, 5376),
+        sq(448, 5440),
+        // Apart by a square: another region.
+        sq(512, 5184),
+    ]
+    .into();
+    let (lat, lon) = z.inverse(410_000.0, 5_320_000.0);
+    let s = squares_connected(lat, lon, &built);
+    assert!(!squares_around(lat, lon, AROUND_REACH_M).contains(&sq(448, 5440)));
+    assert!(s.contains(&sq(448, 5440)), "the far end of the region");
+    assert!(!s.contains(&sq(512, 5184)));
+    let (lat, lon) = z.inverse(540_000.0, 5_220_000.0);
+    let t = squares_connected(lat, lon, &built);
+    assert!(t.contains(&sq(512, 5184)) && !t.contains(&sq(384, 5376)));
+    assert!(square_within(&sq(448, 5440), lat, lon, 400_000.0));
+    assert!(!square_within(&sq(448, 5440), lat, lon, 100_000.0));
 }
 
 /// E4c: the squares a ride reads around its start reach across a zone

@@ -8,7 +8,9 @@ branch that was ever built there (`<repo>-<branch, "/" as "-">`, made by
 the class says whether its `target/` goes, and whether the whole checkout
 goes too:
 
-* never touched: the main checkout, `<repo>-HEAD` (the release / deploy
+* never touched, except that a target/ above the size cap (`warm_max_gb`,
+  80 GB) is cleared in the fixed checkouts HEAD, merge, nightly and trace:
+  the main checkout (no cap), `<repo>-HEAD` (the release / deploy
   checkout of detached builds), `<repo>-merge` (the warm merge checkout
   every merge check reuses, `OCW_REMOTE_MERGE=1`; spec 11.2 *Faster
   merges*: its target/ stays warm on purpose), `<repo>-nightly` and
@@ -139,7 +141,7 @@ LIMITS = {
     "temp_h": (24.0, 3600, "browser profile of a web test in the temp directory: older than this many hours"),
     "tmp_hours": (12.0, 3600, "scratch folder in /tmp (tmp.* with only app-scratch entries, appimage_extracted_*, "
                           "ocw-lean-site-*), ours, not open by any process: older than this many hours"),
-    "warm_max_gb": (80.0, 1e9, "size cap of a warm checkout (merge, nightly, trace): its target/ is cleared when it is above "
+    "warm_max_gb": (80.0, 1e9, "size cap of a fixed checkout (merge, nightly, trace; HEAD once idle for target_idle_h): its target/ is cleared when it is above "
                                "this many GB and the checkout is not busy (warm checkouts are otherwise never cleaned)"),
     "branch_recent_h": (1.0, 3600, "cleanup on merge (--branch): a branch checkout synced within this many hours is kept "
                                    "(run it again later)"),
@@ -333,7 +335,14 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
     if cls == "main":
         return keep("main checkout")
     if cls == "head":
-        return keep("release / deploy checkout (never cleaned)")
+        # Like a warm checkout: the checkout stays, a target/ above the cap goes.
+        # Only once it was idle, so a release's files can be fetched first.
+        tb = c.get("target_bytes")
+        if (tb is not None and tb > lim["warm_max_gb"] and not c.get("busy")
+                and idle is not None and idle >= lim["target_idle_h"]):
+            return dict(out, action="target", reason="release / deploy checkout's target/ is %s, above the %s cap (OCW_GC_WARM_MAX_GB)" % (
+                gb(tb), gb(lim["warm_max_gb"])))
+        return keep("release / deploy checkout (only a size cap on its target/)")
     if cls == "warm":
         tb = c.get("target_bytes")
         if tb is not None and tb > lim["warm_max_gb"] and not c.get("busy"):
@@ -541,16 +550,16 @@ def totals(items: list) -> dict:
 
 def safe_op(op: str, base: str) -> bool:
     """A delete op the snippets may get: "kind|name" with plain names, a
-    checkout of `base` that is neither the main one nor <base>-HEAD nor
-    <base>-merge (strays
+    checkout of `base` that is neither the main one nor a fixed one (of
+    HEAD, merge, nightly and trace only the target/: the size cap; strays
     may sit in any checkout), temp and release output names by pattern."""
     kind, _, name = op.partition("|")
     parts = name.split("/")
     if kind not in KINDS or not all(_SAFE_NAME.match(x) and x not in (".", "..") for x in parts):
         return False
     cls, _ = classify(parts[0], base)
-    if kind == "target" and len(parts) == 1 and cls == "warm":
-        return not is_stray(name)  # the size cap (decide): the warm checkout's target/ only
+    if kind == "target" and len(parts) == 1 and cls in ("warm", "head"):
+        return not is_stray(name)  # the size cap (decide): the fixed checkout's target/ only
     if kind in ("target", "checkout", "branchco"):
         return len(parts) == 1 and cls in ("agent", "merge", "release", "other") and not is_stray(name)
     if kind == "stray":
@@ -698,7 +707,7 @@ while read -r k n; do
     relout) x="$HOME/$n"; case "$n" in ocw-release-[0-9]*) ;; *) echo "@@refused $k $n"; continue ;; esac ;;
     *) echo "@@refused $k $n"; continue ;;
   esac
-  case "$k" in target|checkout|branchco) case "$n" in "$b"|"$b"-HEAD|*/*) echo "@@refused $k $n"; continue ;; "$b"-merge|"$b"-nightly|"$b"-trace) [ "$k" = target ] || { echo "@@refused $k $n"; continue; } ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
+  case "$k" in target|checkout|branchco) case "$n" in "$b"|*/*) echo "@@refused $k $n"; continue ;; "$b"-HEAD|"$b"-merge|"$b"-nightly|"$b"-trace) [ "$k" = target ] || { echo "@@refused $k $n"; continue; } ;; "$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac ;; esac
   case "$c" in "") ;; "$b"|"$b"-*) ;; *) echo "@@refused $k $n"; continue ;; esac
   if [ -z "$x" ] || [ ! -e "$x" ]; then echo "@@gone $k $n"; continue; fi
   case "$k" in target|checkout|branchco) [ -e "$p/$n/.git" ] && { echo "@@refused $k $n"; continue; } ;; esac
@@ -822,7 +831,7 @@ foreach ($op in @(@OPS@)) {
   elseif ($k -eq 'temp' -and $n -like 'ocw-chromium-*') { $x = Join-Path $env:TEMP $n }
   elseif ($k -eq 'relout' -and $n -match '^ocw-release-[0-9]') { $x = Join-Path $env:USERPROFILE $n }
   else { '@@refused ' + $tag; continue }
-  if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and ($n -eq $leaf -or $n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -eq ($leaf + '-nightly') -or $n -eq ($leaf + '-trace') -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
+  if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and ($n -eq $leaf -or ($k -ne 'target' -and ($n -eq ($leaf + '-HEAD') -or $n -eq ($leaf + '-merge') -or $n -eq ($leaf + '-nightly') -or $n -eq ($leaf + '-trace'))) -or $n -match '/' -or -not $n.StartsWith($leaf + '-'))) { '@@refused ' + $tag; continue }
   if ($c -and $c -ne $leaf -and -not $c.StartsWith($leaf + '-')) { '@@refused ' + $tag; continue }
   if (-not (Test-Path -LiteralPath $x)) { '@@gone ' + $tag; continue }
   if (($k -eq 'target' -or $k -eq 'checkout' -or $k -eq 'branchco') -and (Test-Path -LiteralPath (Join-Path (Join-Path $parent $n) '.git'))) { '@@refused ' + $tag; continue }

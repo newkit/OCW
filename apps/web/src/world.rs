@@ -625,6 +625,18 @@ pub fn world_ride_on(
             );
             None
         }
+        // A ride with a server that names no route: the page's own pick
+        // (the first route of the land read) is only a guess – a lean ride
+        // has read the roads around the start, not the whole route (an
+        // earth room, spec 4.7.5 *E4e – built*). When it does not fit, the
+        // ride starts at `near` and follows the server's course.
+        (Some(n), Some(r)) if opts.shared && opts.route.is_none() && r.resolve(&net).is_err() => {
+            warn!(
+                "world: the first route {n:?} of {} does not fit the roads read: riding the server's course from its Welcome",
+                pkg.name
+            );
+            None
+        }
         (n, _) => n,
     };
     if let Some(route_name) = route_name {
@@ -2576,6 +2588,42 @@ pub(crate) mod tests {
         let far = pkg.projection().unproject([2600.0, 9000.0]);
         let e = picked(None, Some(far)).err().unwrap();
         assert!(e.contains("No road within 3 km"), "{e}");
+    }
+
+    /// An earth room's page (spec 4.7.5 *E4e – built*): a shared ride
+    /// that names no route picks the first route of the land read; when
+    /// that route runs beyond the roads read (a lean ride's blocks around
+    /// the start) the ride starts anyway and follows the server's course –
+    /// it failed with "route … does not fit the road graph" at Vaduz.
+    #[test]
+    fn a_shared_ride_without_a_route_rides_on_when_the_first_route_does_not_fit() {
+        let mut pkg = package();
+        pkg.routes[0].steps.push(RouteStep::Edge {
+            id: EdgeId(99),
+            from_m: 0.0,
+            to_m: 100.0,
+        });
+        let shared = WorldOptions {
+            route: None,
+            shared: true,
+            ..options()
+        };
+        let ride = world_ride(&pkg, None, &shared, "Ada").unwrap();
+        assert!(matches!(ride.course, Course::FreeRide { .. }));
+        // Alone, or with the route named, it is still an error.
+        let alone = WorldOptions {
+            route: None,
+            ..options()
+        };
+        assert!(world_ride(&pkg, None, &alone, "Ada").is_err());
+        let named = WorldOptions {
+            shared: true,
+            ..options()
+        };
+        assert!(world_ride(&pkg, None, &named, "Ada").is_err());
+        // A route that fits is still ridden in a shared ride.
+        let fits = world_ride(&package(), None, &shared, "Ada").unwrap();
+        assert!(matches!(fits.course, Course::RouteRide { .. }));
     }
 
     #[test]

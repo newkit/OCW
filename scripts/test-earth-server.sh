@@ -4,9 +4,10 @@
 # earth of Liechtenstein and Andorra on leela):
 #
 #   1. a local files site (`world-builder serve`) serving the earth folder;
-#   2. `ocw-server` on the earth's `latest` with two rooms at two places of
-#      the one earth (Vaduz, Andorra la Vella), its join info naming the
-#      earth version, its root's SHA-256, `earth_root` and each room's start;
+#   2. `ocw-server` on the earth's `latest` with a room at a place of each
+#      region of the one earth (Bad Herrenalb, Vaduz, Andorra la Vella, El
+#      Portillo; spec 4.7.5 *E4e – built*), its join info naming the earth
+#      version, its root's SHA-256, `earth_root` and each room's start;
 #   3. the desktop joins each room by its join info (`--join public`, the
 #      room's join info URL in `net.public_server`) with fresh config,
 #      cache and data folders, a varied rider, the virtual trainer and no
@@ -18,8 +19,9 @@
 #   scripts/test-earth-server.sh EARTH_DIR [PORT]
 #   e.g. scripts/remote.sh leela run 'scripts/test-earth-server.sh ~/e4c-check/run-20261221-113244/site/earth'
 #
-# OCW_EARTH_ROOMS overrides the rooms: "ID=LAT,LON[=NAME] …" (default
-# vaduz=47.1410,9.5209 andorra=42.5078,1.5218).
+# OCW_EARTH_ROOMS overrides the rooms: "ID=LAT,LON[=NAME] …" (e.g. for an
+# earth of two regions "vaduz=47.1410,9.5209 andorra=42.5078,1.5218");
+# OCW_EARTH_NO_RIDE=1 leaves out step 3 (the server and its rooms only).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
@@ -30,7 +32,7 @@ EARTH=${EARTH%/}
 [ -f "$EARTH/root.json" ] && [ -f "$EARTH/latest" ] && [ -d "$EARTH/versions" ] \
   || { echo "$EARTH: no earth folder (root.json, latest, versions/)" >&2; exit 2; }
 PORT=${2:-47970}
-ROOMS=${OCW_EARTH_ROOMS:-"vaduz=47.1410,9.5209=Vaduz andorra=42.5078,1.5218=Andorra+la+Vella"}
+ROOMS=${OCW_EARTH_ROOMS:-"herrenalb=48.7985,8.4360=Bad+Herrenalb vaduz=47.1410,9.5209=Vaduz andorra=42.5078,1.5218=Andorra+la+Vella teide=28.3045,-16.5665=El+Portillo"}
 day=$(date +%Y-%m-%d)
 OUT=${OCW_EARTH_OUT:-test-output/$day/earth-server}
 mkdir -p "$OUT" target
@@ -63,7 +65,8 @@ first=${ROOMS%% *}; at=$(echo "$first" | cut -d= -f2)
 args=()
 for r in $ROOMS; do
   id=${r%%=*}; ll=$(echo "$r" | cut -d= -f2)
-  args+=(--room "$id=#$ll")
+  name=$(echo "$r" | cut -s -d= -f3)
+  args+=(--room "$id=#$ll${name:+,${name//+/ }}")
 done
 $srv --listen "127.0.0.1:$game" --webtransport "127.0.0.1:$web" --join-http "127.0.0.1:$http" \
   --join-upstream none --voice-public-host 127.0.0.1 --tls-dir "$work/tls" --bots 2 \
@@ -90,6 +93,7 @@ for r in $ROOMS; do
   curl -fsS "$join?room=$id" >"$OUT/join-$id.json"
 done
 
+[ -z "${OCW_EARTH_NO_RIDE:-}" ] || { echo "done (rooms only): $OUT"; exit 0; }
 echo "== 3. the desktop joins each room by its join info"
 rc=0
 for r in $ROOMS; do

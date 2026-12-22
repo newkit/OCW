@@ -130,11 +130,34 @@ class NeverTest(unittest.TestCase):
             self.assertFalse(r.safe_op("checkout|OCW-" + name, "OCW"))
         lim = r.limits({"OCW_GC_WARM_MAX_GB": "200"})
         self.assertEqual(decide(co("merge", gb=177), lim=lim)[0], "keep")
-        self.assertEqual(decide(co("HEAD", gb=177))[0], "keep")
         p = r.plan({"now": NOW, "checkouts": [co("merge", gb=177)], "strays": [], "temps": [], "relouts": [],
                     "disk": {"free": 10 ** 12, "total": 10 ** 12}}, FACTS, LIM)
         it = p["items"][0]
         self.assertEqual((it["op"], it["delete"], it["bytes"]), ("target|OCW-merge", True, 177 * GB))
+
+    def test_the_head_checkout_above_the_size_cap_loses_its_target(self):
+        # Win11Builder, 2026-12-22: OCW-HEAD/target had grown to 168 GB, its
+        # disk was full, and the janitor kept it as "never cleaned".
+        for idle in (2 * D, 400 * D):
+            self.assertEqual(decide(co("HEAD", gb=79, idle=idle))[0], "keep")
+            a, why = decide(co("HEAD", gb=168, idle=idle))
+            self.assertEqual(a, "target")
+            self.assertIn("above the 80.0 GB cap", why)
+        # a build runs there, or its release files may still be fetched
+        self.assertEqual(decide(co("HEAD", gb=168, idle=2 * D, busy=True))[0], "keep")
+        self.assertEqual(decide(co("HEAD", gb=168, idle=H / 2))[0], "keep")
+        self.assertTrue(r.safe_op("target|OCW-HEAD", "OCW"))
+        for op in ("checkout|OCW-HEAD", "branchco|OCW-HEAD", "target|OCW"):
+            self.assertFalse(r.safe_op(op, "OCW"), op)
+
+    def test_the_machine_side_guards_allow_only_the_target_of_a_fixed_checkout(self):
+        # Windows refused every op on a fixed checkout, so the size cap never
+        # worked there. (The POSIX guard runs for real in the delete tests.)
+        s = r.windows_delete("B:\\src\\OCW", ["target|OCW-HEAD", "target|OCW-merge"])
+        guard = next(l for l in s.splitlines() if "'-nightly'" in l and "@@refused" in l)
+        self.assertIn("$n -eq $leaf -or ($k -ne 'target' -and (", guard)
+        for name in ("-HEAD", "-merge", "-nightly", "-trace"):
+            self.assertGreater(guard.index("'%s'" % name), guard.index("$k -ne 'target' -and"))
 
     def test_the_warm_merge_checkout_is_never_cleaned(self):
         # OCW-merge (remote.sh OCW_REMOTE_MERGE=1, spec 11.2 *Faster merges*):
@@ -154,7 +177,7 @@ class NeverTest(unittest.TestCase):
         self.assertEqual([i for i in r.low_disk_candidates(p) if i["name"] == "OCW-merge"], [])
         self.assertEqual([i for i in r.lru_candidates(p, 0) if i["name"] == "OCW-merge"], [])
 
-    def test_main_and_head_are_never_cleaned(self):
+    def test_main_and_a_head_below_the_cap_are_never_cleaned(self):
         self.assertEqual(decide(co("", idle=400 * D))[0], "keep")
         a, why = decide(co("HEAD", idle=400 * D))
         self.assertEqual(a, "keep")
@@ -344,7 +367,7 @@ class LeftoverTest(unittest.TestCase):
         items = {i["path"]: i for i in r.plan(self.inv(), FACTS, LIM)["items"] if i["kind"] != "target"}
         got = {p: (i["kind"], i["delete"]) for p, i in items.items()}
         self.assertEqual(got, {
-            "OCW-HEAD/target.ocw-gc.16184": ("stray", True),              # also in the checkout that is never cleaned
+            "OCW-HEAD/target.ocw-gc.16184": ("stray", True),              # also in the release / deploy checkout
             "OCW-worktree-agent-open/target.ocw-janitor.7": ("stray", False),  # a deletion may still run
             "OCW-fix-open/target.ocw-gc.9": ("stray", False),             # busy checkout
             "OCW-merge-x.ocw-gc.44/": ("stray", True),
@@ -456,11 +479,11 @@ class LowDiskTest(unittest.TestCase):
 class SafetyTest(unittest.TestCase):
     def test_ops(self):
         ok = ["target|OCW-merge-hud", "checkout|OCW-worktree-agent-a1", "stray|OCW-HEAD/target.ocw-gc.5",
-              "stray|OCW/target.ocw-janitor.5", "stray|OCW-merge-x.ocw-gc.44", "target|OCW-merge", "target|OCW-nightly", "temp|ocw-chromium-ab_1",
+              "stray|OCW/target.ocw-janitor.5", "stray|OCW-merge-x.ocw-gc.44", "target|OCW-merge", "target|OCW-nightly", "target|OCW-HEAD", "temp|ocw-chromium-ab_1",
               "relout|ocw-release-0.2.1"]
         for op in ok:
             self.assertTrue(r.safe_op(op, "OCW"), op)
-        bad = ["target|OCW", "checkout|OCW", "target|OCW-HEAD", "checkout|OCW-HEAD", "checkout|OCW-nightly",
+        bad = ["target|OCW", "checkout|OCW", "branchco|OCW-HEAD", "checkout|OCW-HEAD", "checkout|OCW-nightly",
                "checkout|OCW-merge", "target|other", "target|OCW-a/target",
                "checkout|OCW-a/..", "target|../OCW-a", "target|OCW-a b", "target|OCW-a;rm", "stray|OCW-a/target",
                "stray|OCW-a/data.ocw-gc.1", "stray|OCW.ocw-gc.1", "stray|OCW-a", "temp|ocw", "temp|ocw-tasks",
@@ -475,7 +498,7 @@ class SafetyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.windows_delete("B:\\src\\OCW", ["target|x'; Remove-Item C:\\"])
         with self.assertRaises(ValueError):
-            r.windows_delete("B:\\src\\OCW", ["target|OCW-HEAD"])
+            r.windows_delete("B:\\src\\OCW", ["checkout|OCW-HEAD"])
         with self.assertRaises(ValueError):
             r.windows_delete("B:\\src\\OCW", ["checkout|OCW-merge"])
 
@@ -902,7 +925,7 @@ class PosixRunTest(unittest.TestCase):
     def test_the_machine_refuses_what_must_never_go(self):
         # Lines no caller sends (ops_stdin checks them): the snippet refuses them by itself.
         out = self.sh(r.posix_delete(str(self.repo)),
-                      "target OCW\ncheckout OCW\ntarget OCW-HEAD\ncheckout OCW-HEAD\ntarget not-ours\n"
+                      "target OCW\ncheckout OCW\nbranchco OCW-HEAD\ncheckout OCW-HEAD\ntarget not-ours\n"
                       "checkout ../src/OCW-merge-hud\nstray OCW-merge-hud/crates\ntemp ocw-tasks-other\n"
                       "relout ocw-release-0.2.7-worlds/..\nrm OCW-merge-hud\ntarget OCW-merge-hud/../OCW\n"
                       "target OCW-ART\ncheckout OCW-ART\ncheckout OCW-merge\ncheckout OCW-trace\n")
@@ -913,6 +936,14 @@ class PosixRunTest(unittest.TestCase):
         self.assertTrue((self.repo / "target" / "debug" / "deps" / "a.rlib").is_file())
         self.assertTrue((self.repo.parent / "OCW-HEAD" / "target" / "x").is_file())
         self.assertTrue((self.repo.parent / "not-ours" / "target" / "x").is_file())
+
+    def test_the_size_cap_deletes_only_the_target_of_the_head_checkout(self):
+        src = self.repo.parent
+        rest = sorted(p.name for p in (src / "OCW-HEAD").iterdir() if p.name != "target")
+        self.assertTrue((src / "OCW-HEAD" / "target" / "x").is_file())
+        self.sh(r.posix_delete(str(self.repo)), "target OCW-HEAD\n")
+        self.assertFalse((src / "OCW-HEAD" / "target").exists())
+        self.assertEqual(sorted(p.name for p in (src / "OCW-HEAD").iterdir()), rest)
 
     def test_plan_from_a_real_inventory(self):
         facts = r.make_facts(["main", "merge/hud"], merged=["main", "merge/hud"], own=["merge/hud"])

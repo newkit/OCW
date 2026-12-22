@@ -16,6 +16,7 @@ pub mod camera_smooth;
 pub mod camera_stick;
 pub mod capture;
 pub mod carriageways;
+pub mod close_plants;
 pub mod completion;
 pub mod console;
 pub mod damage_hud;

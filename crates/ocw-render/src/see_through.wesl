@@ -28,6 +28,11 @@ struct SeeThroughFade {
     // The season (spec §14 Phase 9, S8): x, y the climatological snow
     // ramp over the altitude; z on.
     season: vec4<f32>,
+    // The close level of the plants (spec 4.6.1 T2): x, y the camera
+    // across the ground, z the close radius, w the shadow radius.
+    close: vec4<f32>,
+    // x: 0 the basic models, 1 the close ones; y / z the bands.
+    close_side: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -68,6 +73,27 @@ fn bayer4(frag_xy: vec2<f32>) -> f32 {
     return (m[c.y * 4u + c.x] + 0.5) / 16.0;
 }
 
+// The close level of the plants (spec 4.6.1 T2; `close_plants::basic_share`):
+// how much of the tree with its foot at `foot` (across the ground) the
+// basic model draws at radius `r` over the band `band` (0 all close, 1 all
+// basic).
+fn close_share(foot: vec2<f32>, r: f32, band: f32) -> f32 {
+    let b = max(band, 1e-3);
+    return clamp((distance(foot, see_through.close.xy) - (r - b)) / b, 0.0, 1.0);
+}
+
+// Whether this pixel of a tree belongs to the other level: the basic
+// model shows where the share reaches the pixel's threshold, the close
+// one where it does not: exactly complementary pixels.
+fn close_hidden(foot: vec2<f32>, frag_xy: vec2<f32>, r: f32, band: f32) -> bool {
+    let share = close_share(foot, r, band);
+    let t = bayer4(frag_xy);
+    if see_through.close_side.x > 0.5 {
+        return share >= t;
+    }
+    return share < t;
+}
+
 // The sway (spec §14 Phase 9, S4; `see_through::sway_offset`): a lean
 // downwind and an oscillation growing with the height above the foot; the
 // phase follows the place, so gusts run through a forest as a wave. The
@@ -89,6 +115,11 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_NORMALS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    // The tree's foot across the ground (the close level): the vertex's
+    // place before the sway plus its offset to the foot.
+    var foot = vec2<f32>(1.0e6, 1.0e6);
+@if(VERTEX_UVS_B)
+    foot = wp.xz + vertex.uv_b;
     var height = vertex.position.y + see_through.sway.y;
 @if(VERTEX_UVS_A) {
     if see_through.sway.x < 0.5 {
@@ -108,7 +139,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)
-    out.uv_b = vertex.uv_b;
+    out.uv_b = foot;
 @if(VERTEX_TANGENTS)
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
 @if(VERTEX_COLORS)
@@ -125,6 +156,11 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
+@if(VERTEX_UVS_B) {
+    if close_hidden(in.uv_b, in.position.xy, see_through.close.z, see_through.close_side.y) {
+        discard;
+    }
+}
     var keep = see_through_keep(in.world_position.xyz, view.world_position, see_through);
     // A vertex alpha below 1 is the share of the pixels a part covers: the
     // see-through crown of twigs of a bare tree and thinning autumn crowns
