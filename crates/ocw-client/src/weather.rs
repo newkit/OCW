@@ -161,6 +161,19 @@ impl WeatherClient {
         });
         if main != self.main_cell {
             info.immediate = false;
+            // The strikes of the cell it leaves up to now are its own
+            // still: one that fell since the last message would be missed
+            // (the same strike in both cells has the same id).
+            let left = self
+                .main_cell
+                .and_then(|k| room.cells.iter().find(|(c, _)| *c == k));
+            if let Some((_, c)) = left {
+                for s in &c.strikes {
+                    if s.at_s <= info.session_s && info.strikes.iter().all(|o| o.id != s.id) {
+                        info.strikes.push(*s);
+                    }
+                }
+            }
             self.main_cell = main;
         }
         self.room = Some(room);
@@ -1019,6 +1032,10 @@ mod tests {
 
     impl Two {
         fn new() -> Self {
+            Self::with(Box::new(ocw_server::regional_weather_fixtures::fetcher()))
+        }
+
+        fn with(fetcher: Box<dyn ocw_server::realweather::WeatherFetcher>) -> Self {
             use ocw_server::regional_weather_fixtures as fx;
             let route = fx::east_route();
             let mut server = ocw_server::GameServer::new(
@@ -1031,7 +1048,7 @@ mod tests {
                     ..Default::default()
                 },
             )
-            .with_weather_fetcher(Box::new(fx::fetcher()));
+            .with_weather_fetcher(fetcher);
             let clients = [
                 ClientCore::new(route.clone(), "Ada Rider", RiderProfile::default()),
                 ClientCore::new(route, "Bea Climber", RiderProfile::default()),
@@ -1160,5 +1177,94 @@ mod tests {
         let a = s.server.session().rider_active_weather(ids[0]).unwrap();
         let b = s.server.session().rider_active_weather(ids[1]).unwrap();
         assert!(b.wetness > a.wetness + 0.5, "{a:?} / {b:?}");
+    }
+
+    /// Through the app glue (follow-up to spec 4.7.5 W6 (b)): thunderstorms
+    /// of different strength in two cells, the rider changing cells every
+    /// few seconds. Every strike of the cell the rider is in is seen
+    /// exactly once – none missed because the other cell had used its id,
+    /// none repeated under another –, also a test strike.
+    #[test]
+    fn no_strike_is_missed_or_repeated_across_cells() {
+        use ocw_server::regional_weather_fixtures as fx;
+        use std::collections::BTreeMap;
+        let mut s = Two::with(Box::new(fx::storm_fetcher()));
+        s.run(0.2);
+        s.send(
+            0,
+            &ClientCore::weather_message(&ocw_protocol::WeatherChange {
+                real: Some(ocw_weather::real::Choice::Only(
+                    ocw_weather::real::Provider::OpenMeteo,
+                )),
+                ..Default::default()
+            }),
+        );
+        let id = s.clients[1].rider_id().unwrap();
+        let border = fx::border_m();
+        s.server
+            .session_mut_for_tests()
+            .teleport(id, border - 300.0);
+        s.run(5.0);
+        let main = |s: &Two| s.server.regional_weather().main_cell(id);
+        let mut fell: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut seen: BTreeMap<u64, u32> = BTreeMap::new();
+        let mut known: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut cells = std::collections::BTreeSet::new();
+        for leg in 0..160 {
+            let side = if leg % 2 == 0 { 300.0 } else { -300.0 };
+            s.server.session_mut_for_tests().teleport(id, border + side);
+            // The server's own view of the rider follows within a second.
+            s.run(1.0);
+            let cell = main(&s).expect("a cell");
+            cells.insert(cell);
+            for _ in 0..130 {
+                let t0 = s.server.session_time_s();
+                s.run(0.02);
+                let t = s.server.session_time_s();
+                for x in s.server.regional_weather().cells[&cell].weather.strikes() {
+                    if x.at_s > t0 && x.at_s <= t {
+                        fell.insert(x.at_s.to_bits(), x.id);
+                    }
+                }
+                for v in s.clients[1].weather().strikes() {
+                    let at = v.strike.at_s.to_bits();
+                    // One id, one strike.
+                    assert_eq!(*known.entry(v.strike.id).or_insert(at), at);
+                }
+            }
+            let mut now: BTreeMap<u64, u32> = BTreeMap::new();
+            for v in s.clients[1].weather().strikes() {
+                *now.entry(v.strike.at_s.to_bits()).or_default() += 1;
+            }
+            seen.extend(now);
+        }
+        assert_eq!(cells.len(), 2, "both cells");
+        s.run(1.5);
+        for v in s.clients[1].weather().strikes() {
+            seen.entry(v.strike.at_s.to_bits()).or_insert(1);
+        }
+        assert!(fell.len() > 10, "{} strikes", fell.len());
+        for at in fell.keys() {
+            assert!(seen.contains_key(at), "missed: {}", f64::from_bits(*at));
+        }
+        assert!(seen.values().all(|n| *n == 1), "repeated: {seen:?}");
+        // The host's test strike falls near both riders, once each.
+        s.send(
+            0,
+            &ClientCore::weather_message(&ocw_protocol::WeatherChange {
+                strike: Some((777.0, 90.0)),
+                ..Default::default()
+            }),
+        );
+        s.run(2.0);
+        for c in &s.clients {
+            let n = c
+                .weather()
+                .strikes()
+                .iter()
+                .filter(|v| v.strike.distance_m == 777.0)
+                .count();
+            assert_eq!(n, 1);
+        }
     }
 }

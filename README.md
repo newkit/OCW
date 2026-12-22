@@ -95,7 +95,7 @@ Black Forest's foothills, Canary pines, laurel forest, palms, banana
 plantations and the Teide's broom on Tenerife, and in Andorra mountain and
 Scots pine below bare high pastures, villages of stone and slate and the high
 passes of the Pyrenees. Download the app from the
-[latest release (0.2.15)](https://github.com/newkit/OCW/releases/tag/v0.2.15) (Linux, Windows,
+[latest release (0.2.16)](https://github.com/newkit/OCW/releases/tag/v0.2.16) (Linux, Windows,
 macOS, the browser app; also mirrored on https://ocw-files.newk.it/releases/) –
 no package bundles a world: the worlds stream from the public server
 (https://ocw.newk.it) when you join it, and **World → Change world** picks a
@@ -1475,7 +1475,7 @@ flies forward along its heading. While flying:
 | First-person view from the unicorn's head | C | |
 | Inspection panel and crosshair on / off | I | |
 | Put a pin where the crosshair points (kept for the ride; `god.pins` lists them) | P | |
-| Navigation map on / off; its zoom | N; Z | ; D-pad down |
+| Navi: next screen (hidden after the last); the map's zoom | N; Z | LB tapped; D-pad down |
 
 The **navigation map** stays on in flight: north-up, centred on the unicorn
 (its arrow points where it flies), zoomed out by the flight's speed and its
@@ -3350,7 +3350,8 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `keys.<action>`, `pad.<action>` | a key name or two with a comma (`A`, `Up`, `PageUp`, `F5`, `Num+`, `Shift+M`, `Delete,Q`, `none`) / a pad button (`South`, `East`, `North`, `West`, `LB`, `RB`, `Select`, `L3`, `R3`, `DPadUp` …, `none`): the input mapping (`bind` lists the actions; only the changed ones are saved, in `[settings.keys]` / `[settings.pad]` of `ocw.toml`) | at once |
 | `ride.damage` | on / off (off): damage – hits hurt the rider and damage the bike (only with collisions on; carried over to the next ride, repairs in the workshop; in a shared ride the host decides, `ocw-server --damage`); while on, the HUD always shows the rider's health and the bike's condition; Settings → Controls → Damage (the old `display.damage` switch is gone: a value left in `settings.toml` is reported as unknown and ignored) | at once |
 | `display.gps` | on / off (on): the GPS line in the HUD, bottom left, shown with the HUD details (console `hud.gps`; world packages and route files only) | at once |
-| `display.hud_details` | on / off (off): debug – the devices' and trainer's line (difficulty, a grid ride's road blocks) under the status line, the GPS line and the timestamp at the top right (console `hud.details`) | at once |
+| `display.navi_auto` | off / crashes / climbs / both (both): the navi switches by itself – Status for 5 s after a crash or a hit (damage on), Climb from a climb's start (≥ 500 m, ≥ 3 %) to its top; N ends it (console `hud.navi.auto`) | at once |
+| `display.hud_details` | on / off (off): debug – a grid ride's road blocks under the status line, the GPS line and the timestamp at the top right (console `hud.details`) | at once |
 | `traffic.enabled` | on / off (on): traffic – the master switch; off = empty roads and sky (a shared ride's road traffic stays: the host decides it); World → Traffic | at once |
 | `traffic.road` | off / light / normal / busy / lunatic (off): road traffic of the rides you decide – solo rides and the rides you host (in a shared ride the host decides, in events the organiser, races have none; `ocw-server --traffic`); desktop app only; nothing drives yet (spec 14 Phase 18, T1) | at once |
 | `traffic.manners` | polite / mostly_polite / some_realism (polite): how drivers behave around riders – legal distance and no horns, an occasional honk, now and then a close pass that never touches (`ocw-server --driver-manners`); desktop app only | at once |
@@ -3694,7 +3695,9 @@ you can run are offered (no *Dev* commands on a remote server).
 | `get [KEY]` | Show all settings with where their value comes from, or one with its range and description |
 | `hud.profile [on\|off]` | Show or hide the elevation profile of the road ahead (bottom left; on by default) |
 | `hud.gps [on\|off]` | Show or hide the GPS line (bottom left, under the profile, with the HUD details; on by default; setting `display.gps`) |
-| `hud.details [on\|off]` | Show or hide the HUD details: the devices' and trainer's line, the GPS line, the timestamp (debug; off by default; setting `display.hud_details`) |
+| `hud.navi [next\|map\|ride\|climb\|totals\|status\|1-5]` | The navi's screens; `next` as N: after the last the navi hides |
+| `hud.navi.auto [off\|crashes\|climbs\|both]` | When the navi switches by itself (setting `display.navi_auto`) |
+| `hud.details [on\|off]` | Show or hide the HUD details: a grid ride's road blocks, the GPS line, the timestamp (debug; off by default; setting `display.hud_details`) |
 | `screenshot [PATH]` | Save a screenshot of the window (default `screenshot.jpg`: JPEG quality 90 with its time in EXIF; a `.png` path gives PNG) |
 | `reset` | Start everything again as at program start (key R); the ride is saved first |
 | `video [start\|stop\|toggle]` | Record the window as an MP4 (key V; needs `ffmpeg`) |

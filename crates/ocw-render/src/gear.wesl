@@ -22,7 +22,10 @@
 // are differences of its height one pixel over in rest coordinates.
 
 import bevy_pbr::render::{
-    forward_io::{VertexOutput, FragmentOutput},
+    forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
+    mesh_functions,
+    mesh_view_bindings::view,
+    view_transformations::{frag_coord_to_ndc, position_ndc_to_view, direction_view_to_world},
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing, visibility_range_dither},
     mesh_bindings::mesh,
@@ -936,6 +939,55 @@ fn detail_height(kind: u32, q: vec3<f32>, size: f32, strength: f32) -> f32 {
     return h_grain(q, size, 0.08 * strength);
 }
 
+// The clip position of a local point, computed relative to the eye. By way
+// of the world position it is only as fine as an f32 there: 2 mm steps
+// 25 km from a world's origin, more than a decal's lift (0.4 - 0.7 mm), so
+// the paint came through the letters laid on it. The node's place minus
+// the eye's is exact, and the rest stays small.
+fn local_to_clip(world_from_local: mat4x4<f32>, position: vec3<f32>) -> vec4<f32> {
+    let node = world_from_local[3].xyz - view.world_position;
+    let turned = world_from_local[0].xyz * position.x
+        + world_from_local[1].xyz * position.y
+        + world_from_local[2].xyz * position.z;
+    let rel = node + turned;
+    let in_view = view.view_from_world[0].xyz * rel.x
+        + view.view_from_world[1].xyz * rel.y
+        + view.view_from_world[2].xyz * rel.z;
+    return view.clip_from_view * vec4<f32>(in_view, 1.0);
+}
+
+// The way from the eye to a fragment along the world's axes, as fine as the
+// depth buffer (see local_to_clip).
+fn eye_to_fragment(frag_coord: vec4<f32>) -> vec3<f32> {
+    return direction_view_to_world(position_ndc_to_view(frag_coord_to_ndc(frag_coord)));
+}
+
+// Bevy's mesh vertex shader (no skins or morph targets: the avatars are
+// posed by their nodes and morphed on the CPU) with that clip position.
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    out.position = local_to_clip(world_from_local, vertex.position);
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
+@if(VERTEX_TANGENTS)
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
+@if(VERTEX_COLORS)
+    out.color = vertex.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
+    return out;
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -958,8 +1010,12 @@ fn fragment(
     var f: Frame;
     f.l1 = dpdx(p);
     f.l2 = dpdy(p);
-    f.w1 = dpdx(in.world_position.xyz);
-    f.w2 = dpdy(in.world_position.xyz);
+    // (From the eye, not from in.world_position: its steps of 2 mm 25 km
+    // from the origin are as large as a pixel, so its slopes were noise -
+    // black and white static on brushed metal and the flakes.)
+    let from_eye = eye_to_fragment(in.position);
+    f.w1 = dpdx(from_eye);
+    f.w2 = dpdy(from_eye);
     // How the normal turns across the pixel (brushed metal: round a tube,
     // not along it).
     let dn1 = dpdx(in.world_normal);

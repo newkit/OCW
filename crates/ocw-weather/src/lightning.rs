@@ -19,7 +19,10 @@ pub const AUDIBLE_M: f32 = 20_000.0;
 /// One lightning strike.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Strike {
-    /// Unique within the session.
+    /// Unique within the session, and the same in every cell of the
+    /// regional weather (spec 4.7.5 W6 (b)): a strike drawn in a second of
+    /// session time has that second's id ([`slot_id`]) wherever it falls,
+    /// a test strike its own ([`test_id`]).
     pub id: u32,
     /// Session time of the flash (s).
     pub at_s: f64,
@@ -59,6 +62,27 @@ pub fn unit(seed: u64, a: u64, b: u64) -> f64 {
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^= z >> 31;
     (z >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Test strikes have this bit; drawn ones do not.
+const TEST_BIT: u32 = 1 << 31;
+
+/// The id of the strike drawn in the second `slot` of session time. All
+/// cells of a room draw with the room's seed, so the same second's strike
+/// is the same strike in each of them (a cell with a lower rate may not
+/// have it): a rider crossing a border knows it again.
+pub fn slot_id(slot: i64) -> u32 {
+    (slot.rem_euclid(i64::from(TEST_BIT))) as u32
+}
+
+/// The id of a test strike at session time `t` (ms), `taken` telling the
+/// ids in use.
+pub fn test_id(t: f64, taken: impl Fn(u32) -> bool) -> u32 {
+    let mut ms = ((t.max(0.0) * 1000.0) as u64 % u64::from(TEST_BIT)) as u32;
+    while taken(TEST_BIT | ms) {
+        ms = (ms + 1) % TEST_BIT;
+    }
+    TEST_BIT | ms
 }
 
 /// A strike in the second `slot` of session time at `rate_per_min`, if
