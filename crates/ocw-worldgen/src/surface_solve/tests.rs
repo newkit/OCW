@@ -1553,6 +1553,7 @@ fn a_ramp_bends_as_fast_as_its_climb_needs() {
     let own = crate::profile::change_limit(c);
     assert_eq!(ramp_change(c, 80.0, 70.0, 7.0), own);
     assert_eq!(ramp_change(c, 20.0, 10.0, 0.0), own);
+    assert!((ramp_change(c, 20.0, 10.0, 1.0) - 0.015).abs() < 1e-12);
     let steep = ramp_change(c, 78.0, 65.0, 13.0);
     assert!(steep > own && steep < RAMP_CHANGE_FULL, "{steep}");
     assert_eq!(ramp_change(c, 78.0, 65.0, 20.0), RAMP_CHANGE_FULL);

@@ -148,43 +148,46 @@ pub const OWN_CHANGE_ALLOWANCE: f64 = 0.01;
 /// Minor ways' change of grade at a junction: 8 points per 5 m (Q3 (c)).
 pub const MINOR_CHANGE_PER_M: f64 = 0.08 / 5.0;
 /// The change of grade per metre (at least its class's) a connecting road
-/// of class `c` with `room` metres between the level surfaces at its two
-/// ends needs to climb `rise` metres ([`RAMP_RISE_MARGIN`]: its ends move
-/// in the solve): bending at `κ` at both ends and climbing at `G` in
-/// between it climbs `G·(room − G/κ)`, so `κ = G²/(G·room − rise)` for `G`
-/// the class's grade limit, at most [`RAMP_CHANGE_FULL`]; where the mean
-/// grade is under half of `G` it never reaches it: `4·rise/room²`. Beyond
-/// that it needs more than its class's grade, and bends as a ramp over its
-/// whole length has to ([`RAMP_CHANGE_MARGIN`]): R2's steep ramp between
-/// two roads metres apart in height, a step never. (With its curvature
-/// given way altogether, a clearance or a junction's rows put a step into
-/// it: a primary under a trunk bridge near Santiago del Teide fell 5 m in
-/// 5 m, 99 %.)
+/// of class `c`, `len` metres long, needs to climb `rise` metres between
+/// two level ends: a ramp bending at `κ` over its whole length climbs at
+/// most `κ·len²/4`, so `4·|rise|/len²` with a margin
+/// ([`RAMP_CHANGE_MARGIN`]). R2's steep ramp between two roads metres
+/// apart in height bends that fast and no faster: a step never. (With its
+/// curvature given way altogether, a clearance or a junction's rows put a
+/// step into it: a primary under a trunk bridge near Santiago del Teide
+/// fell 5 m in 5 m, 99 %.)
+///
+/// Such a ramp is twice as steep in its middle as on average. Where that
+/// is over its class's limit the road bends at its two ends instead and
+/// climbs evenly between: with `room` metres between the level surfaces at
+/// its ends and the grade limit `G` it climbs `G·(room − G/κ)`, so
+/// `κ = G²/(G·room − rise)`, at most [`RAMP_CHANGE_FULL`].
 ///
 /// A street of an old town leaves the level carriageway of one road and
 /// meets the next one's: bending at what a ramp over its whole length
 /// needs it spent that length bending, and what it had to climb came out in
 /// the middle at twice the street's own grade (Calle Bélgica: 28 % on the
-/// ground, 53 % solved). A street that climbs gently bends at its class's
-/// limit as before.
+/// ground, 53 % solved).
 pub fn ramp_change(c: RoadClass, len: f64, room: f64, rise: f64) -> f64 {
     let own = change_limit(c);
     if len <= 1e-3 {
         return own;
     }
-    let whole = RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len);
+    let whole = own.max(RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len));
     let Some(g) = grade_limit(c) else {
-        return own.max(whole);
+        return whole;
     };
-    let (room, rise) = (room.max(1e-3), RAMP_RISE_MARGIN * rise.abs());
-    let ends = if rise <= 0.5 * g * room {
-        4.0 * rise / (room * room)
-    } else if rise < g * room {
-        g * g / (g * room - rise)
+    let rise = RAMP_RISE_MARGIN * rise.abs();
+    if 2.0 * rise <= g * len {
+        return whole;
+    }
+    let left = g * room - rise;
+    let ends = if left > 1e-6 {
+        (g * g / left).min(RAMP_CHANGE_FULL)
     } else {
-        f64::INFINITY
+        RAMP_CHANGE_FULL
     };
-    own.max(ends.min(RAMP_CHANGE_FULL)).max(whole)
+    whole.max(ends)
 }
 
 /// The margin on a connecting ramp's change of grade over its whole length
