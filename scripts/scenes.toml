@@ -11868,3 +11868,218 @@ args = ["--world", "{world}", "--free-ride", "--start", "8192,-910", "--bots", "
 riders = "active = \"Fin Gravel\"\n[[rider]]\nname = \"Fin Gravel\"\nweight_kg = 74.0\nheight_cm = 179.0\nbike = \"gravel\"\nframe_color = \"#6A1B9A\"\njersey_color = \"#E0F7FA\"\nhelmet_color = \"#FF6F00\"\nkit = \"chevron\"\n"
 at = ["0.5=time pause", "0.5=time 2026-12-21 08:35", "0.5=weather snow", "0.5=hud.profile off", "0.6=character --body b --hair short --hair-colour #5D4037 --skin 11 --glasses 2", "2.5=camera.orbit 200 12 14"]
 shot = 14
+
+# --- The navi's screens (spec 3.2 H2, 2026-12-21) -----------------------------
+# Vaduz - Malbun by day; each screen on the desktop and on a phone, the
+# automatic Climb and the automatic Status after a crash. `hud.navi` is
+# unknown before H2: the same scenes on an older main are the before pictures.
+
+[[scene]]
+name = "navi-h2-map"
+description = "The navi's map screen (spec 3.2 H2): the map, the turn banner; Vaduz - Malbun, 1920 x 1080"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "1920x1080"]
+riders = """
+active = "Ines Brook"
+
+[[rider]]
+name = "Ines Brook"
+weight_kg = 61.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "stripes"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi map"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-ride"
+description = "The navi's ride screen (spec 3.2 H2): speed, power, cadence, heart rate, gradient, ride time; Vaduz - Malbun, 1920 x 1080"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "1920x1080"]
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 240
+bike = "road-aero"
+frame_color = "#D32F2F"
+jersey_color = "#263238"
+helmet_color = "#D32F2F"
+kit = "chevrons"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi ride"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-climb"
+description = "The navi's climb screen (spec 3.2 H2): the profile ahead coloured by gradient, the gradient, height and distance to the top; Vaduz - Malbun, 1920 x 1080"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "1920x1080"]
+riders = """
+active = "Mara Lind"
+
+[[rider]]
+name = "Mara Lind"
+weight_kg = 57.0
+ftp_w = 240
+bike = "road-aero"
+frame_color = "#5E35B1"
+jersey_color = "#4DD0E1"
+helmet_color = "#263238"
+kit = "stripes"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi climb"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-totals"
+description = "The navi's totals screen (spec 3.2 H2): distance, climbed, average speed and power, energy, the clock; Vaduz - Malbun, 1920 x 1080"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "1920x1080"]
+riders = """
+active = "Theo Marsh"
+
+[[rider]]
+name = "Theo Marsh"
+weight_kg = 74.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#F57C00"
+jersey_color = "#F2F2EE"
+helmet_color = "#1565C0"
+kit = "chevrons"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi totals"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-status"
+description = "The navi's status screen (spec 3.2 H2): the damage widget, temperature, wind, rain, the device line; Vaduz - Malbun, 1920 x 1080"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "1920x1080"]
+riders = """
+active = "Ines Brook"
+
+[[rider]]
+name = "Ines Brook"
+weight_kg = 61.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "stripes"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi status", "3.5=dev.damage rear_wheel 45", "3.6=dev.damage rider 52"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-auto-climb"
+description = "The navi switched to Climb by itself on the climb out of Vaduz (spec 3.2 H2; the title says AUTO)"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "1920x1080"]
+riders = """
+active = "Mara Lind"
+
+[[rider]]
+name = "Mara Lind"
+weight_kg = 57.0
+ftp_w = 240
+bike = "road-aero"
+frame_color = "#5E35B1"
+jersey_color = "#4DD0E1"
+helmet_color = "#263238"
+kit = "stripes"
+"""
+at = ["1=time 14:00", "2=teleport 2.4"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-auto-crash"
+description = "The navi switched to Status by itself after a crash with damage on (spec 3.2 H2; dev.crash, 5 s)"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "1920x1080"]
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 240
+bike = "road-aero"
+frame_color = "#D32F2F"
+jersey_color = "#263238"
+helmet_color = "#D32F2F"
+kit = "chevrons"
+"""
+at = ["0.5=set display.navi_auto crashes", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "12=dev.crash", "17=dev.crash", "22=dev.crash", "27=dev.crash", "32=dev.crash", "37=dev.crash", "42=dev.crash"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-phone-map"
+description = "The smaller navi on a phone in portrait (430 x 932, spec 3.2 H2): the map above the junction picker"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "430x932"]
+riders = """
+active = "Theo Marsh"
+
+[[rider]]
+name = "Theo Marsh"
+weight_kg = 74.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#F57C00"
+jersey_color = "#F2F2EE"
+helmet_color = "#1565C0"
+kit = "chevrons"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi map"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-phone-ride"
+description = "The navi's Ride screen on a phone in portrait (430 x 932, spec 3.2 H2)"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "430x932"]
+riders = """
+active = "Ines Brook"
+
+[[rider]]
+name = "Ines Brook"
+weight_kg = 61.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#00897B"
+jersey_color = "#FDD835"
+helmet_color = "#F2F2EE"
+kit = "stripes"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi ride"]
+shot = 30
+
+[[scene]]
+name = "navi-h2-phone-status"
+description = "The navi's Status screen on a phone in portrait (430 x 932, spec 3.2 H2): damaged rear wheel, rider hurt"
+world = true
+args = ["--world", "{world}", "--route-file", "{world_dir}/vaduz-malbun.route", "--no-neighbours", "--bots", "4", "--power", "260", "--window", "430x932"]
+riders = """
+active = "Oskar Fell"
+
+[[rider]]
+name = "Oskar Fell"
+weight_kg = 82.0
+ftp_w = 240
+bike = "road-aero"
+frame_color = "#D32F2F"
+jersey_color = "#263238"
+helmet_color = "#D32F2F"
+kit = "chevrons"
+"""
+at = ["0.5=set display.navi_auto off", "1=time 14:00", "1.5=ride.damage on", "2=teleport 2.4", "3=hud.navi status", "3.5=dev.damage rear_wheel 45", "3.6=dev.damage rider 52"]
+shot = 30

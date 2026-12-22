@@ -656,6 +656,7 @@ mod tests {
             pages::Page::WorldDetail,
             pages::Page::Photographer,
             pages::Page::Vr,
+            pages::Page::NaviScreens,
             pages::Page::EventRules,
         ]) {
             let rows = {

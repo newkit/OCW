@@ -46,10 +46,20 @@ pub enum Icon {
     Thunder,
     /// The wind: an arrow pointing up (turned by the HUD).
     Wind,
+    /// The navi's fields (spec 3.2 H2): the speed (a speedometer) …
+    Speed,
+    /// … the power (a lightning bolt) …
+    Power,
+    /// … the heart rate (a heart) …
+    Heart,
+    /// … the energy (a flame) …
+    Energy,
+    /// … and the clock (a clock face).
+    Clock,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 17] = [
+    pub const ALL: [Icon; 22] = [
         Icon::Grade,
         Icon::Cadence,
         Icon::Time,
@@ -67,6 +77,11 @@ impl Icon {
         Icon::Fog,
         Icon::Thunder,
         Icon::Wind,
+        Icon::Speed,
+        Icon::Power,
+        Icon::Heart,
+        Icon::Energy,
+        Icon::Clock,
     ];
 }
 
@@ -330,6 +345,42 @@ pub fn drawing(icon: Icon) -> Drawing {
         Icon::Wind => ink(vec![
             cap([9.0, 15.8], [9.0, 7.0], 1.6),
             tri([9.0, 0.8], [3.2, 8.4], [14.8, 8.4]),
+        ]),
+        // The upper part of a dial, its needle to the right of the top.
+        Icon::Speed => Drawing {
+            ink: vec![ring([9.0, 11.6], 5.6, 7.4)],
+            holes: rect(0.0, 12.6, 18.0, 18.0).to_vec(),
+            over: vec![
+                cap([9.0, 11.6], [12.8, 6.4], 1.1),
+                disc([9.0, 11.6], 1.8),
+                cap([3.0, 15.2], [15.0, 15.2], 0.9),
+            ],
+        },
+        Icon::Power => ink(vec![
+            tri([11.6, 1.0], [3.6, 10.4], [9.6, 10.4]),
+            tri([8.4, 7.6], [14.4, 7.6], [6.4, 17.0]),
+        ]),
+        Icon::Heart => ink(vec![
+            disc([5.8, 6.6], 3.9),
+            disc([12.2, 6.6], 3.9),
+            tri([2.0, 7.8], [16.0, 7.8], [9.0, 15.8]),
+        ]),
+        Icon::Energy => Drawing {
+            ink: vec![
+                disc([9.0, 11.6], 5.2),
+                tri([3.9, 10.6], [14.1, 10.6], [9.6, 1.0]),
+            ],
+            holes: vec![
+                disc([9.0, 13.2], 2.4),
+                tri([6.8, 12.6], [11.2, 12.6], [9.4, 7.4]),
+            ],
+            over: Vec::new(),
+        },
+        Icon::Clock => ink(vec![
+            ring([9.0, 9.0], 6.0, 7.6),
+            cap([9.0, 9.0], [9.0, 4.4], 1.0),
+            cap([9.0, 9.0], [12.6, 9.0], 1.0),
+            disc([9.0, 9.0], 1.3),
         ]),
     }
 }

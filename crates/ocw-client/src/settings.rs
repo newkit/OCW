@@ -416,9 +416,17 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.map",
         kind: Kind::Bool,
         default: "on",
-        description: "Show the navigation map in the HUD (bottom right: the map around you heading-up, the route, the next turn)",
+        description: "Show the navi in the HUD (bottom right: a bike computer with the screens Map, Ride, Climb, Totals and Status; N cycles them and hides the navi after the last)",
         scope: Scope::Live,
         apply: Apply::Command("hud.map {}"),
+    },
+    SettingDef {
+        key: "display.navi_auto",
+        kind: Kind::Choice(&["off", "crashes", "climbs", "both"]),
+        default: "both",
+        description: "When the navi switches its screen by itself while it is shown: off, crashes (Status for 5 s after a crash or a hit with damage on), climbs (Climb from the start of a climb of at least 500 m and 3 % to its top) or both; N ends it",
+        scope: Scope::Live,
+        apply: Apply::Command("hud.navi.auto {}"),
     },
     SettingDef {
         key: "display.map_zoom",
@@ -442,7 +450,7 @@ pub const SETTINGS: &[SettingDef] = &[
         key: "display.hud_details",
         kind: Kind::Bool,
         default: "off",
-        description: "Debug: show the HUD details - the devices' and the trainer's line with the difficulty (and a grid ride's road blocks) under the status line, the GPS line (with display.gps) and the timestamp at the top right (spec 3.2; console hud.details on|off)",
+        description: "Debug: show the HUD details - a grid ride's road blocks under the status line, the GPS line (with display.gps) and the timestamp at the top right (spec 3.2; console hud.details on|off)",
         scope: Scope::Live,
         apply: Apply::Command("hud.details {}"),
     },
@@ -1539,12 +1547,16 @@ pub const SETTINGS: &[SettingDef] = &[
         PAD_CHOICES,
         "Gamepad button: Open the echo test"
     ),
-    keys_binding!("keys.map", "N", "Key: Navigation map on / off"),
+    keys_binding!(
+        "keys.map",
+        "N",
+        "Key: Navi - next screen (hidden after the last)"
+    ),
     binding!(
         "pad.map",
-        "none",
+        "TapLB",
         PAD_CHOICES,
-        "Gamepad button: Navigation map on / off"
+        "Gamepad button: Navi - next screen, hidden after the last (TapLB: LB tapped; held, LB zooms the camera with the right stick)"
     ),
     keys_binding!(
         "keys.map_zoom",
