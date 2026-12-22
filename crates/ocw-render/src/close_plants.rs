@@ -274,8 +274,18 @@ pub struct ClosePlants {
     /// Close meshes and their trees.
     pub meshes: usize,
     pub mesh_trees: usize,
+    /// Chunks of a hidden rebuilt tile ([`crate::tile_swap`]) whose close
+    /// mesh misses a tree within `R`.
+    waiting: std::collections::HashSet<Entity>,
     eye: Option<Vec3>,
     materials: HashMap<AssetId<SeeThroughMaterial>, Handle<SeeThroughMaterial>>,
+}
+
+impl ClosePlants {
+    /// Whether a hidden rebuilt tile's `chunk` still waits for close trees.
+    pub fn waits(&self, chunk: Entity) -> bool {
+        self.waiting.contains(&chunk)
+    }
 }
 
 /// The close mesh of a chunk (a child of the chunk's entity).
@@ -337,7 +347,9 @@ fn eye_of(
 
 /// Chooses the close trees and builds the chunks' close meshes (Update,
 /// after `vegetation::lazy_plants`); [`close_view`] hands the radii to the
-/// tree materials.
+/// tree materials. A rebuilt tile still hidden ([`crate::tile_swap`]) gets
+/// its close meshes ahead, on the task pool only; its trees never count
+/// for the cap and the radius – the old tile's, which are drawn, do.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn close_plants(
     mut commands: Commands,
@@ -346,17 +358,25 @@ pub fn close_plants(
     quality: Option<Res<crate::quality::RenderQuality>>,
     follow: Query<&GlobalTransform, With<crate::camera::FollowCamera>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    chunks: Query<(Entity, &GlobalTransform, &LazyPlants, Option<&CloseChild>)>,
+    chunks: Query<(
+        Entity,
+        Ref<GlobalTransform>,
+        &LazyPlants,
+        Option<&CloseChild>,
+        Option<&ChildOf>,
+    )>,
+    incoming: Query<(), With<crate::tile_swap::IncomingTile>>,
     mut closes: Query<&mut CloseMesh>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SeeThroughMaterial>>,
 ) {
+    state.waiting.clear();
     let level = effective_level(quality.as_deref().map(|q| &q.0), state.forced);
     state.level = level;
     let eye = eye_of(&follow, &cameras);
     let (Some(level), Some(eye)) = (level, eye) else {
         // Off: every close mesh goes, the basic models draw everything.
-        for (e, _, _, child) in &chunks {
+        for (e, _, _, child, _) in &chunks {
             if let Some(c) = child {
                 commands.entity(c.0).try_despawn();
                 commands.entity(e).try_remove::<CloseChild>();
@@ -374,10 +394,19 @@ pub fn close_plants(
     // The trees with close models within reach: (distance, chunk, index).
     let reach = level.range_m + BUILD_MARGIN_M;
     let mut trees: Vec<(f32, Entity, u32)> = Vec::new();
-    for (e, g, lazy, _) in &chunks {
-        if lazy.far {
+    // … and those of rebuilt tiles that are still hidden.
+    let mut ahead: Vec<(f32, Entity, u32)> = Vec::new();
+    let hidden = |p: Option<&ChildOf>| p.is_some_and(|p| incoming.contains(p.parent()));
+    for (e, g, lazy, _, parent) in &chunks {
+        // (Spawned in this frame: no global position yet.)
+        if lazy.far || g.is_added() {
             continue;
         }
+        let trees = if hidden(parent) {
+            &mut ahead
+        } else {
+            &mut trees
+        };
         let c = g.transform_point(lazy.centre);
         // A chunk's trees lie within its half diagonal of its centre.
         if Vec2::new(c.x - eye.x, c.z - eye.z).length() > reach + crate::vegetation::CHUNK_REACH_M {
@@ -409,18 +438,21 @@ pub fn close_plants(
     // The close meshes hold the nearest trees up to the cap and a half
     // within the build margin.
     trees.sort_by(|a, b| a.0.total_cmp(&b.0));
+    ahead.sort_by(|a, b| a.0.total_cmp(&b.0));
     let keep = level.max_trees + level.max_trees / 2;
     let mut wanted: HashMap<Entity, Vec<u32>> = HashMap::new();
     // Which of them each chunk needs now (within `R` and the need
     // margin), with their distances.
     let mut needed: HashMap<Entity, Vec<(u32, f32)>> = HashMap::new();
-    for (k, &(d, e, i)) in trees.iter().enumerate() {
-        if k >= keep || d > r + BUILD_MARGIN_M {
-            break;
-        }
-        wanted.entry(e).or_default().push(i);
-        if d < r + NEED_MARGIN_M {
-            needed.entry(e).or_default().push((i, d));
+    for list in [&trees, &ahead] {
+        for &(d, e, i) in list.iter().take(keep) {
+            if d > r + BUILD_MARGIN_M {
+                break;
+            }
+            wanted.entry(e).or_default().push(i);
+            if d < r + NEED_MARGIN_M {
+                needed.entry(e).or_default().push((i, d));
+            }
         }
     }
     let base_material = |state: &mut ClosePlants,
@@ -445,10 +477,11 @@ pub fn close_plants(
         let w = want.to_vec();
         AsyncComputeTaskPool::get().spawn(async move { build_close(&plants, &w) })
     };
-    for (e, _, lazy, child) in &chunks {
+    for (e, _, lazy, child, parent) in &chunks {
         if lazy.far {
             continue;
         }
+        let hidden = hidden(parent);
         let Some(mut want) = wanted.remove(&e) else {
             if let Some(c) = child {
                 commands.entity(c.0).try_despawn();
@@ -480,7 +513,10 @@ pub fn close_plants(
                     commands.entity(ce).insert(Mesh3d(mesh));
                     cm.members = members;
                 }
-                if hole(&cm.members) {
+                if hidden && hole(&cm.members) {
+                    state.waiting.insert(e);
+                }
+                if hole(&cm.members) && !hidden {
                     // In this frame.
                     let arrays = build_close(&lazy.plants, &want);
                     let mesh = crate::mesh_kind::add(&mut meshes, arrays.mesh(), "plants close");
@@ -504,12 +540,18 @@ pub fn close_plants(
                 n_meshes += 1;
                 mesh_trees += cm.members.len();
                 let n = within(&cm.members);
-                drawn += n;
+                drawn += if hidden { 0 } else { n };
                 commands.entity(ce).insert(close_count(n));
             }
             _ => {
                 // A new close mesh (or the chunk's recipes changed): built
                 // in this frame when a tree is within `R`, else ahead.
+                if hidden && hole(&[]) {
+                    state.waiting.insert(e);
+                }
+                if hidden && child.is_none() && started >= MAX_TASKS {
+                    continue;
+                }
                 if let Some(c) = child {
                     commands.entity(c.0).try_despawn();
                 }
@@ -527,7 +569,7 @@ pub fn close_plants(
                     ChildOf(e),
                     Name::new("plants close"),
                 ));
-                if hole(&[]) {
+                if hole(&[]) && !hidden {
                     let arrays = build_close(&lazy.plants, &want);
                     bundle.insert(Mesh3d(crate::mesh_kind::add(
                         &mut meshes,
