@@ -274,10 +274,12 @@ def charts(d, out, parts):
             x = r["at_m"] / 1000 + 0.05
             g, b = r["grade"] * 100, w["there"]["built"] * 100
             low.plot([x], [g], "o", ms=9, color=raw_c, mec="white", mew=2)
-            low.annotate(f"steepest 100 m\n{g:.1f} % → {b:.1f} % built", (x, g), xytext=(0, 14),
-                         textcoords="offset points", ha="left" if x < km[-1] * 0.6 else "right", va="bottom",
-                         bbox={"facecolor": "white", "edgecolor": "none", "pad": 1, "alpha": 0.85})
-            low.set_ylim(top=max(low.get_ylim()[1], g * 1.28))
+            # The label stands above every curve, with a line down to its place.
+            lo, hi = low.get_ylim()
+            low.set_ylim(lo, hi + (hi - lo) * 0.2)
+            low.plot([x, x], [g, hi + (hi - lo) * 0.03], color=soft, lw=1)
+            low.text(x, hi + (hi - lo) * 0.04, f"steepest trusted 100 m\n{g:.1f} % → {b:.1f} % built",
+                     ha="left" if x < km[-1] * 0.6 else "right", va="bottom")
         for a in (top, low):
             a.grid(axis="y", color=grid, lw=1)
             a.set_axisbelow(True)
@@ -287,11 +289,11 @@ def charts(d, out, parts):
             a.margins(x=0.01)
         fig.legend(*low.get_legend_handles_labels(), loc="upper left", bbox_to_anchor=(0.09, 0.925), ncol=3, frameon=False,
                    fontsize=13, handlelength=1.4, columnspacing=1.4)
-        fig.text(0.1, 0.965, c["name"], fontsize=21, fontweight="bold", va="center")
+        fig.text(0.1, 0.965, c["name"], fontsize=min(21, 820 / len(c["name"])), fontweight="bold", va="center")
         fig.text(0.1, 0.937, f"{c['length_m'] / 1000:.1f} km, {c['gain_raw']:.0f} m gain, "
                              f"{c['gain_raw'] / c['length_m'] * 100:.1f} % on average", color=soft, va="center")
         fig.subplots_adjust(left=0.1, right=0.97, top=0.88, bottom=0.07, hspace=0.08)
-        slug = re.sub(r"[^a-z0-9]+", "-", c["name"].lower().translate(str.maketrans("äöüáéíóúñ", "aouaeioun"))).strip("-")
+        slug = re.sub(r"[^a-z0-9]+", "-", c["name"].lower().replace("ß", "ss").translate(str.maketrans("äöüáéíóúñ", "aouaeioun"))).strip("-")
         out.mkdir(parents=True, exist_ok=True)
         fig.savefig(out / f"{slug}.png", dpi=120)
         plt.close(fig)
