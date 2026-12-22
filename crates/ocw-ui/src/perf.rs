@@ -969,8 +969,10 @@ mod tests {
             .init_asset::<Mesh>();
         let world = app.world_mut();
         let mut images = world.resource_mut::<Assets<Image>>();
-        let mut image = Image::default();
-        image.data = Some(vec![0; 4]);
+        let mut image = Image {
+            data: Some(vec![0; 4]),
+            ..Default::default()
+        };
         let live = images.add(image.clone());
         let unused = images.add(image.clone());
         image.asset_usage = bevy::asset::RenderAssetUsages::MAIN_WORLD;
