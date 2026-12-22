@@ -277,10 +277,12 @@ original = "133648-red-fedora-rides-ad-envalira-chase.jpg"
 
 # --- No target yet ----------------------------------------------------------
 # The scenes of the pictures that go to the user to grade next (Q22): summer
-# forest, town at noon, coast, Teide, rain, golden hour, night. The rider
-# stands (0 W, the brake held). They get the statistics only until their edit
-# is in; the graded picture is the frame without the 48 rows at the top and
-# the bottom, `import` finds that crop.
+# forest, town at noon, coast, Teide, rain, golden hour, night. They get the
+# statistics only until their edit is in; the picture sent to grade is the
+# frame without the 48 rows at the top and the bottom, `import` finds that
+# crop. The rider has 0 W (the held Down key keeps it there, it does not
+# brake), so on a falling road they creep: town-noon and teide shift by up to
+# half a metre between runs, the others repeat.
 
 [[scene]]
 name = "forest-road"
@@ -444,12 +446,12 @@ shorts_color = "#212121"
 
 [[scene]]
 name = "rain"
-description = "Rain in Vaduz, Liechtenstein, in May: wet asphalt, façades, trees, a grey sky"
-args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2430,2220"]
+description = "Rain on a forest road at Kaltenbronn, Black Forest, in May: wet road, puddles, firs, a misty valley; the camera looks down on the road, because a wet road seen at a flat angle turns nearly white"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2000,18883"]
 cmds = ["hud.photo_preview off"]
 at = [
-    "1=camera.orbit 160 6 7",
-    "1=camera.aim 6 2",
+    "1=camera.orbit 200 22 6.5",
+    "1=camera.aim -4 4",
     "3=key.hold Down on",
     "4=time 2026-05-20 15:00",
     "5=time pause",
