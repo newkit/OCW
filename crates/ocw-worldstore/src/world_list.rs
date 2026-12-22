@@ -1696,6 +1696,8 @@ mod tests {
         let bytes = m.to_bytes();
         let region = RegionSquares {
             name: "fictional".into(),
+            title: "Fictional".into(),
+            routes: Vec::new(),
             version: "v1".into(),
             root_sha256: sha256(b"r"),
             source: "Fictional".into(),
