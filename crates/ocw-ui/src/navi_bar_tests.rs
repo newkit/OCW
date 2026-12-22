@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::input::touch::{TouchInput, TouchPhase};
-use bevy::math::Rect;
+use bevy::math::{Affine2, Rect};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::PrimaryWindow;
@@ -392,8 +392,10 @@ fn other_windows_do_not_change_at_a_junction() {
         let mut app = app(w, h, safe, &[400.0]);
         let rect = |a: &App| a.world().resource::<NaviMapInfo>().rect;
         let before = rect(&app);
+        // The navi stands beside the picker on tablets and desktops.
+        assert_eq!(before.is_some(), h > 500.0, "{w}×{h}: {before:?}");
         assert!(!picker(&app));
-        let mut same = |app: &App| {
+        let same = |app: &App| {
             assert!(shows(app) != Shows::Bar, "{w}×{h}");
             assert_eq!(rect(app), before, "{w}×{h}");
         };

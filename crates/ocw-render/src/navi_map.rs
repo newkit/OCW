@@ -107,8 +107,12 @@ pub fn add_logic(app: &mut App) {
     crate::navi_screens::add(app);
 }
 
-/// The layout system alone, for headless tests (no images, no drawing).
+/// The layout system alone with a bare device, for headless tests (no
+/// images, no drawing).
 pub fn add_fit(app: &mut App) {
+    app.add_systems(Startup, |mut commands: Commands| {
+        commands.spawn((Node::default(), Device));
+    });
     app.add_systems(Update, fit_device.in_set(MapFitSet));
 }
 
