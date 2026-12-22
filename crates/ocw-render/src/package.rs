@@ -536,8 +536,8 @@ pub struct TileMeshes {
     pub roads: MeshArrays,
     /// Crossings, stop and give-way lines over the roads (blended).
     pub overlays: MeshArrays,
-    /// The roads as drawn from afar (spec 14I, the `headset` quality's
-    /// road level of detail: [`crate::road_mesh::far_road_mesh`]).
+    /// The roads as drawn from afar (spec 4.5 *Roads by distance*,
+    /// [`crate::road_far`]).
     pub roads_far: MeshArrays,
     pub water: MeshArrays,
     /// The plants in chunks, near and far models (spec §14 Phase 8 T8,
@@ -1044,9 +1044,13 @@ pub fn tile_road_meshes(
                 &tile.roads,
                 style,
             );
-            crate::junction_mesh::shaped_meshes(&shaped, &ctx)
+            crate::junction_mesh::shaped_meshes_far(&shaped, &ctx, true)
         }
-        _ => crate::road_mesh::road_meshes(&tile.roads, &ctx),
+        _ => {
+            let mut m = crate::road_mesh::road_meshes(&tile.roads, &ctx);
+            m.make_far();
+            m
+        }
     };
     // The open and gallery stretches of the tunnels (spec 3.2): road strips
     // like any other, the same meshes and materials as the road they
@@ -1060,14 +1064,13 @@ pub fn tile_road_meshes(
             &tile.roads,
         );
         if !open.is_empty() {
-            let m = crate::road_mesh::road_meshes(&open, &ctx);
+            let mut m = crate::road_mesh::road_meshes(&open, &ctx);
+            m.make_far();
             meshes.roads.append(m.roads);
             meshes.overlays.append(m.overlays);
+            meshes.far.append(m.far);
         }
     }
-    // The far roads of the headset level (spec 14I): from the strips as
-    // the package has them (the junction surfaces are not drawn from afar).
-    meshes.far = crate::road_mesh::far_road_mesh(&tile.roads, &ctx);
     meshes
 }
 
@@ -3093,6 +3096,9 @@ fn upload_tile(
                     CameraInteraction::Solid,
                 ));
             }
+            // One box for the tile's road meshes: their ranges switch at the
+            // same distance, to the same point.
+            let road_bounds = crate::quality::RoadBounds::of([&t.roads, &t.roads_far, &t.overlays]);
             if !t.roads.indices.is_empty() {
                 let mesh = Mesh3d(crate::mesh_kind::add(
                     meshes,
@@ -3100,10 +3106,14 @@ fn upload_tile(
                     "roads",
                 ));
                 // Roads and their markings lie on the terrain: no shadows of
-                // their own (spec §4.5). In full near the camera, simplified
-                // beyond where the level says (the `headset` level, 14I;
+                // their own (spec 4.5). In full near the camera, simplified
+                // beyond where the quality level says (*Roads by distance*,
                 // `quality::road_range`).
-                let near = (RoadLod::Near, road_range(&preset, RoadLod::Near));
+                let near = (
+                    RoadLod::Near,
+                    road_range(&preset, RoadLod::Near),
+                    road_bounds.clone(),
+                );
                 match roads {
                     Some(road) => c.spawn((
                         mesh,
@@ -3126,7 +3136,11 @@ fn upload_tile(
                         std::mem::take(&mut t.roads_far).road_mesh(),
                         "roads far",
                     ));
-                    let far = (RoadLod::Far, road_range(&preset, RoadLod::Far));
+                    let far = (
+                        RoadLod::Far,
+                        road_range(&preset, RoadLod::Far),
+                        road_bounds.clone(),
+                    );
                     match roads {
                         Some(road) => c.spawn((
                             mesh,
@@ -3140,19 +3154,28 @@ fn upload_tile(
                     };
                 }
             }
-            // Crossings, stop and give-way lines: blended over the road.
+            // Crossings, stop and give-way lines: blended over the road; over
+            // the far roads the same mesh as much higher as they lie.
             if let (Some(road), false) = (roads, t.overlays.indices.is_empty()) {
-                c.spawn((
-                    Mesh3d(crate::mesh_kind::add(
-                        meshes,
-                        std::mem::take(&mut t.overlays).road_mesh(),
-                        "road overlays",
-                    )),
-                    MeshMaterial3d(road.overlays.clone()),
-                    crate::world::FlatOverlay,
-                    RoadLod::Near,
-                    road_range(&preset, RoadLod::Near),
-                ));
+                let mesh = crate::mesh_kind::add(
+                    meshes,
+                    std::mem::take(&mut t.overlays).road_mesh(),
+                    "road overlays",
+                );
+                for (lod, up) in [
+                    (RoadLod::Near, 0.0),
+                    (RoadLod::FarOverlay, crate::road_far::FAR_OVERLAY_LIFT_M),
+                ] {
+                    c.spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(road.overlays.clone()),
+                        Transform::from_xyz(0.0, up, 0.0),
+                        crate::world::FlatOverlay,
+                        lod,
+                        road_range(&preset, lod),
+                        road_bounds.clone(),
+                    ));
+                }
             }
             // The plants in chunks (spec §14 Phase 8 T8): the near models
             // up to `vegetation::NEAR_FADE_M`, the far ones beyond, as far as

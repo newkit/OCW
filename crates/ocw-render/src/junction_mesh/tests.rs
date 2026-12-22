@@ -1143,3 +1143,92 @@ fn junction_mouths_share_their_vertices_with_the_strips() {
     }
     assert_eq!(total, 0, "open seams at the junction mouths");
 }
+
+/// The roads as drawn from afar (`crate::road_far`, spec 4.5 *Roads by
+/// distance*) over whole tiles with junctions: wherever the near roads
+/// cover the ground (but for a strip at their edge) the far ones do too –
+/// no hole at a junction, between it and its roads or at the tile border –,
+/// never under the near surface and at most a hand's breadth over it, with
+/// a small part of the triangles.
+#[test]
+fn the_far_roads_cover_the_junctions_without_a_gap() {
+    use crate::road_far::{FAR_EDGE_M, FAR_HEIGHT_M, FAR_LIFT_M};
+    use bevy::math::{Vec2, Vec3Swizzles};
+    let style = MarkingStyle::default();
+    let ground = |_: f32, _: f32| Some(-50.0f32);
+    let ctx = ctx_with(&style, &ground);
+    let (mut near_n, mut far_n) = (0, 0);
+    for (what, g) in [
+        ("crossing", crossing([0.05, -0.04, 0.10, 0.0])),
+        ("T", t_junction(RoadClass::Secondary, 0.0, 0.12)),
+        ("split", split(20.0, 7.0, 6.0, 0.05)),
+        ("sidewalks", fixtures::crossing_with_sidewalks()),
+        ("flat angle", fixtures::t_junction_at(0.04, 0.06, 10.0)),
+        ("short link", fixtures::short_link(13.0, 0.3, 45.0)),
+    ] {
+        let pj = PackageJunctions::of_graph(&g, SIZE);
+        let (mut near, mut far) = (Vec::new(), Vec::new());
+        for (key, strips) in tiles(&g) {
+            let t = shape_tile(&g, &pj, key, SIZE, &strips, &style);
+            let m = shaped_meshes_far(&t, &ctx, true);
+            near_n += m.roads.indices.len() / 3;
+            far_n += m.far.indices.len() / 3;
+            let o = Vec3::new(key.x as f32, 0.0, key.z as f32) * SIZE as f32;
+            let at = |m: &MeshArrays| {
+                crate::road_seams::surface_triangles(m)
+                    .into_iter()
+                    .map(|t| t.map(|p| Vec3::from(p) + o))
+                    .collect::<Vec<_>>()
+            };
+            near.extend(at(&m.roads));
+            far.extend(at(&m.far));
+        }
+        for t in &far {
+            let up = (t[1] - t[0]).xz().perp_dot((t[2] - t[0]).xz());
+            assert!(up < 0.0, "{what}: faces down {t:?}");
+        }
+        // The heights of the surfaces over a point.
+        let over = |tris: &[[Vec3; 3]], q: Vec2| -> Vec<f32> {
+            tris.iter()
+                .filter_map(|[a, b, c]| {
+                    let (ab, ac, aq) = (b.xz() - a.xz(), c.xz() - a.xz(), q - a.xz());
+                    let d = ab.perp_dot(ac);
+                    let (u, v) = (aq.perp_dot(ac) / d, ab.perp_dot(aq) / d);
+                    (u >= -1e-3 && v >= -1e-3 && u + v <= 1.0 + 1e-3)
+                        .then(|| a.y + u * (b.y - a.y) + v * (c.y - a.y))
+                })
+                .collect()
+        };
+        let edge = 2.0 * FAR_EDGE_M;
+        let mut seen = 0;
+        // Points in every near triangle: the junction's are small.
+        for t in &near {
+            for w in [
+                [0.34, 0.33, 0.33],
+                [0.8, 0.1, 0.1],
+                [0.1, 0.8, 0.1],
+                [0.1, 0.1, 0.8],
+            ] {
+                let p = t[0] * w[0] + t[1] * w[1] + t[2] * w[2];
+                let q = p.xz();
+                let inner = [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                    .into_iter()
+                    .all(|d| !over(&near, q + d * edge).is_empty());
+                if !inner {
+                    continue;
+                }
+                seen += 1;
+                let n = over(&near, q).into_iter().fold(f32::MIN, f32::max);
+                let f = over(&far, q).into_iter().fold(f32::MIN, f32::max);
+                assert!(f > f32::MIN, "{what}: a hole at {q}");
+                let d = f - n;
+                assert!(
+                    (-0.02..=FAR_LIFT_M + FAR_HEIGHT_M + 0.06).contains(&d),
+                    "{what}: {d} m over the road at {q}"
+                );
+            }
+        }
+        assert!(seen > 100, "{what}: {seen}");
+    }
+    assert!(far_n * 4 < near_n, "{far_n} of {near_n} triangles");
+}

@@ -68,6 +68,7 @@ pub mod route_file;
 pub mod route_fit;
 pub mod summary;
 pub mod surface;
+pub mod surface_lod;
 mod terrain;
 pub mod terrain_shadow;
 pub mod track;

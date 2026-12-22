@@ -1,0 +1,74 @@
+# The roads' level of detail before / after (spec 4.5 *Roads by distance*):
+# fixed places in the streamed worlds, ridden and flown, for
+# scripts/road-lod-shots.py – the triangles and draws by mesh kind on each
+# quality preset, and pictures from the same place with the roads in full
+# everywhere (`road.lod full`, the look before) and by distance (`auto`).
+#
+#   name     the scene
+#   grid     the world: a run's grid folder under ~/ocw-two-pass/
+#   args     ocw-desktop arguments
+#   at       console commands at a time (s), after the common ones
+#   shot     when the picture and the counters are taken (s)
+#   rider    the look (scripts/road-lod-shots.py RIDERS)
+
+[[scene]]
+name = "town-ride"
+description = "Vaduz from the saddle: the near roads"
+grid = "liechtenstein-cb-20261220"
+args = ["--free-ride", "--start", "-2430,2220", "--power", "220"]
+rider = "ada"
+shot = 24
+
+[[scene]]
+name = "town-air"
+description = "Vaduz and Schaan from 150 m, looking north along the valley's towns"
+grid = "liechtenstein-cb-20261220"
+args = ["--free-ride", "--start", "-2430,2220", "--power", "0"]
+at = ["4=god on", "8=far.goto 47.1330 9.5215 150 0 -9"]
+rider = "bea"
+shot = 45
+
+[[scene]]
+name = "bridge-air"
+description = "The Rhine bridge, the motorway and its junction from 110 m, 0.5 to 2.5 km away"
+grid = "liechtenstein-cb-20261220"
+args = ["--free-ride", "--start", "-2430,2220", "--power", "0"]
+at = ["4=god on", "8=far.goto 47.1500 9.5130 110 200 -9"]
+rider = "cy"
+shot = 45
+
+[[scene]]
+name = "mountain-ride"
+description = "The Masca road from the saddle: the hairpins across the gorge"
+grid = "tenerife-main-20261221"
+args = ["--route", "Masca - Santiago del Teide", "--power", "260"]
+at = ["3=teleport 1.6"]
+rider = "dee"
+shot = 28
+
+[[scene]]
+name = "mountain-air"
+description = "The Masca hairpins from 200 m: walls and verges on the far side of the gorge"
+grid = "tenerife-main-20261221"
+args = ["--route", "Masca - Santiago del Teide", "--power", "0"]
+at = ["4=god on", "8=far.goto 28.3040 -16.8390 200 75 -8"]
+rider = "ada"
+shot = 45
+
+[[scene]]
+name = "country-ride"
+description = "The Rhine plain west of Baden-Baden from the saddle: open fields"
+grid = "blackforest-north-cb-20261220"
+args = ["--free-ride", "--power", "220"]
+at = ["4=god on", "8=far.goto 48.7600 8.1300 6 250 -3"]
+rider = "bea"
+shot = 45
+
+[[scene]]
+name = "country-air"
+description = "The Rhine plain west of Baden-Baden from 150 m: field roads, villages, the motorway"
+grid = "blackforest-north-cb-20261220"
+args = ["--free-ride", "--power", "0"]
+at = ["4=god on", "8=far.goto 48.7600 8.1300 150 250 -8"]
+rider = "cy"
+shot = 45
