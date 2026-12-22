@@ -275,7 +275,8 @@ def charts(d, out, parts):
             g, b = r["grade"] * 100, w["there"]["built"] * 100
             low.plot([x], [g], "o", ms=9, color=raw_c, mec="white", mew=2)
             low.annotate(f"steepest 100 m\n{g:.1f} % → {b:.1f} % built", (x, g), xytext=(0, 14),
-                         textcoords="offset points", ha="left" if x < km[-1] * 0.6 else "right", va="bottom")
+                         textcoords="offset points", ha="left" if x < km[-1] * 0.6 else "right", va="bottom",
+                         bbox={"facecolor": "white", "edgecolor": "none", "pad": 1, "alpha": 0.85})
             low.set_ylim(top=max(low.get_ylim()[1], g * 1.28))
         for a in (top, low):
             a.grid(axis="y", color=grid, lw=1)

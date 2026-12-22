@@ -16,3 +16,5 @@ Hilpertsau – Reichental – Kaltenbronn (L 76b) ; 48.7341,8.3504 ; 48.7142,8.4
 Loffenau – Teufelsmühle ; 48.7736,8.4165 ; 48.7578,8.4097
 Bad Herrenalb – Dobel (L 340) ; 48.7980,8.4359 ; 48.7996,8.5009
 Bad Wildbad – Sommerberg ; 48.7510,8.5510 ; 48.7440,8.5350
+# Found by the survey of all climbs: the one flattened the most.
+Schwarzwaldhochstraße above Ruhestein (B 500) ; 48.56129,8.22110 ; 48.55279,8.21579

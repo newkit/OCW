@@ -15,3 +15,7 @@ Los Gigantes – Tamaimo (TF-454) ; 28.2393,-16.8345 ; 28.2614,-16.8247
 Los Menores – Taucho ; 28.1409,-16.7572 ; 28.1553,-16.7289
 Calle el Brezal ; 28.3771,-16.5630 ; 28.3577,-16.5588
 La Corona ; 28.3770,-16.6201 ; 28.3702,-16.6088
+# Found by the survey of all climbs: the ones flattened the most.
+Avenida Fundador Gonzalo González ; 28.10489,-16.57953 ; 28.12883,-16.57854
+Calle Vence ; 28.35007,-16.37595 ; 28.35531,-16.39676
+Camino Lomo del Soldado ; 28.42378,-16.47779 ; 28.41922,-16.47031
