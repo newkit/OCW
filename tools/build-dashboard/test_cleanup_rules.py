@@ -130,11 +130,34 @@ class NeverTest(unittest.TestCase):
             self.assertFalse(r.safe_op("checkout|OCW-" + name, "OCW"))
         lim = r.limits({"OCW_GC_WARM_MAX_GB": "200"})
         self.assertEqual(decide(co("merge", gb=177), lim=lim)[0], "keep")
-        self.assertEqual(decide(co("HEAD", gb=177))[0], "keep")
         p = r.plan({"now": NOW, "checkouts": [co("merge", gb=177)], "strays": [], "temps": [], "relouts": [],
                     "disk": {"free": 10 ** 12, "total": 10 ** 12}}, FACTS, LIM)
         it = p["items"][0]
         self.assertEqual((it["op"], it["delete"], it["bytes"]), ("target|OCW-merge", True, 177 * GB))
+
+    def test_the_head_checkout_above_the_size_cap_loses_its_target(self):
+        # Win11Builder, 2026-12-22: OCW-HEAD/target had grown to 168 GB, its
+        # disk was full, and the janitor kept it as "never cleaned".
+        for idle in (2 * D, 400 * D):
+            self.assertEqual(decide(co("HEAD", gb=79, idle=idle))[0], "keep")
+            a, why = decide(co("HEAD", gb=168, idle=idle))
+            self.assertEqual(a, "target")
+            self.assertIn("above the 80.0 GB cap", why)
+        # a build runs there, or its release files may still be fetched
+        self.assertEqual(decide(co("HEAD", gb=168, idle=2 * D, busy=True))[0], "keep")
+        self.assertEqual(decide(co("HEAD", gb=168, idle=H / 2))[0], "keep")
+        self.assertTrue(r.safe_op("target|OCW-HEAD", "OCW"))
+        for op in ("checkout|OCW-HEAD", "branchco|OCW-HEAD", "target|OCW"):
+            self.assertFalse(r.safe_op(op, "OCW"), op)
+
+    def test_the_machine_side_guards_allow_only_the_target_of_a_fixed_checkout(self):
+        # Windows refused every op on a fixed checkout, so the size cap never
+        # worked there. (The POSIX guard runs for real in the delete tests.)
+        s = r.windows_delete("B:\\src\\OCW", ["target|OCW-HEAD", "target|OCW-merge"])
+        guard = next(l for l in s.splitlines() if "'-nightly'" in l and "@@refused" in l)
+        self.assertIn("$n -eq $leaf -or ($k -ne 'target' -and (", guard)
+        for name in ("-HEAD", "-merge", "-nightly", "-trace"):
+            self.assertGreater(guard.index("'%s'" % name), guard.index("$k -ne 'target' -and"))
 
     def test_the_warm_merge_checkout_is_never_cleaned(self):
         # OCW-merge (remote.sh OCW_REMOTE_MERGE=1, spec 11.2 *Faster merges*):
