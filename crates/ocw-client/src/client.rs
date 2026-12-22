@@ -3261,6 +3261,26 @@ impl ClientCore {
         })
     }
 
+    /// The round of a loop route the rider is on (0 = the first), for the
+    /// navi's lap fields (spec 3.2 H3); `None` without a loop.
+    pub fn route_lap(&self) -> Option<u32> {
+        self.rider_id()?;
+        let d = self.predictor.state().distance;
+        if let Some(fr) = self.free.as_ref() {
+            if !fr.plan.as_ref()?.is_loop || self.predictor.off_road().is_some() {
+                return None;
+            }
+            return Some(fr.own.as_ref()?.route_progress(d)?.lap);
+        }
+        let len = self.route.length();
+        (self.route.is_loop() && len > 0.0).then(|| (d / len).floor().max(0.0) as u32)
+    }
+
+    /// The own rider's weight (kg).
+    pub fn rider_mass_kg(&self) -> f64 {
+        self.profile.rider_mass_kg
+    }
+
     /// A message for the rider: "Dead end in 800 m", "End of region",
     /// "U-turn" (spec §2.2.2); on a route ride also that the rider left it.
     /// The server's "too far from this room's riders" line while the own

@@ -45,6 +45,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use ocw_world::graph::RoadGraph;
+use ocw_world::junction::plan::{Separation, crossings};
 
 use crate::par;
 use crate::road_places::{RUN_MARGIN_M, TOUCH_M};
@@ -126,6 +127,9 @@ pub enum Real {
     Tunnel,
     Layer,
     Wall(WallKind),
+    /// They cross without a shared node: the smaller way dips under
+    /// (2026-12-21, [`crate::clearance`]); never levelled.
+    Crossing,
 }
 
 impl Real {
@@ -135,6 +139,7 @@ impl Real {
             Real::Tunnel => "tunnel",
             Real::Layer => "layer",
             Real::Wall(k) => k.name(),
+            Real::Crossing => "crossing without a junction",
         }
     }
 }
@@ -371,6 +376,12 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
     let half = |e: usize| g.edges[e].width_m / 2.0;
     let maxhalf = (0..ne).map(half).fold(0.0, f64::max);
     let deg: Vec<usize> = g.adjacency().iter().map(Vec::len).collect();
+    // Ways crossing without a junction: one dips under the other.
+    let unjoined: std::collections::HashSet<(usize, usize)> = crossings(g, &layer)
+        .iter()
+        .filter(|c| c.separation == Separation::Untagged)
+        .map(|c| (c.edges[0].0, c.edges[1].0))
+        .collect();
     let mut grid: HashMap<(i64, i64), Vec<(u32, u32)>> = HashMap::new();
     for e in (0..ne).filter(|&e| usable[e]) {
         let m = half(e) + maxhalf + TOUCH_M;
@@ -453,6 +464,8 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
                         Some(Real::Tunnel)
                     } else if layer(a) != layer(b) {
                         Some(Real::Layer)
+                    } else if unjoined.contains(&(a.min(b), a.max(b))) {
+                        Some(Real::Crossing)
                     } else {
                         None
                     };

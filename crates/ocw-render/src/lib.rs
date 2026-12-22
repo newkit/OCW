@@ -55,6 +55,7 @@ pub mod materials;
 pub mod media;
 pub mod menu;
 pub mod mesh_kind;
+pub mod navi_config;
 pub mod navi_map;
 pub mod navi_screens;
 pub mod net_overlay;
@@ -99,6 +100,7 @@ pub mod terrain;
 pub mod terrain_shadow;
 pub mod thumbs;
 pub mod tile_strip;
+pub mod tile_swap;
 pub mod touch_hud;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
@@ -161,6 +163,13 @@ pub struct RideView {
     /// finish, or to the end of the lap on a loop; `None` without a route
     /// (a free ride) or off the route – the status line leaves it out.
     pub route_to_go_m: Option<f64>,
+    /// The round of a loop route (0 = the first; `None` off a loop) and the
+    /// event's part (its number, then the start, each lap, the finish):
+    /// where the navi's lap fields start a new lap (spec 3.2 H3).
+    pub route_lap: Option<u32>,
+    pub event_lap: Option<(u32, u32)>,
+    /// The own rider's weight (kg; the navi's power per kg, spec 3.2 H3).
+    pub rider_mass_kg: Option<f64>,
     pub riders: Vec<RiderView>,
     /// The own Echo rider among [`Self::riders`] (spec 7 *Echo bot*): drawn
     /// with its speaker label ([`echo_tag`]), its dot on the map in cyan.
@@ -427,6 +436,9 @@ impl RideView {
             position: None,
             route_status: None,
             route_to_go_m: None,
+            route_lap: None,
+            event_lap: None,
+            rider_mass_kg: None,
             event: None,
             ghost: None,
             workout: None,
