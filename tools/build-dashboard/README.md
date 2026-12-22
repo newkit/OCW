@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.29.0 | 2026-12-22 | **The janitor also clears the `target/` of loose checkouts** (spec 11.2 *Disk – one rule set*): folders `remote.sh` made next to the main checkout under another name (`swipe-before-HEAD`, `main-tree-HEAD`), which no inventory listed (54 GB on leela, 140 GB on marge). Proof is the folder's `.ocw-sync/` and no `.git`; only the `target/` goes, after 24 h idle (`OCW_GC_LOOSE_IDLE_H`; 1 h on a full disk), never while a task or a process uses it, checked twice on the machine. `remote-gc.sh --selftest` shows the rule on a scratch folder | no |
 | 1.28.2 | 2026-12-22 | **The size cap covers `<repo>-HEAD` and works on Windows** (spec 11.2 *Warm checkouts stay small*): a `target/` above `OCW_GC_WARM_MAX_GB` (80 GB) in the release / deploy checkout goes once it was idle for `OCW_GC_TARGET_IDLE_H`; the Windows deletion script no longer refuses the `target/` of the fixed checkouts (Win11Builder's disk ran full with 168 GB in `OCW-HEAD/target`) | no |
 | 1.28.1 | 2026-12-21 | **The merge queue notes each landed merge for the Windows catch-up**: the batch called `windows-catchup.sh add` with its tip, the spec-only landing commit, which `add` skipped as "changes no Rust code" (and the exit code was dropped), so `pending.txt` stayed empty; now every landed branch's merge commit is noted and a failing `add` is an event `catchup-failed` (`scripts/merge_queue.py`). | no |
 | 1.28.0 | 2026-12-19 | **Build times card** (spec 11.2 *Every run records its profile*): `/api/status` carries `build_times` (`build_times.py`, from `scripts/build_trends.py`: the median wall time per kind of run and machine over the last 7 days against the 7 before, the crates and tests that grew most, the slowest ones; read every 15 min from `runs.jsonl` and the merge-check records) and the page a *Build times* card; the text output has a section. | no |
@@ -492,6 +493,7 @@ set `scripts/remote-gc.sh` uses too (`remote_gc.py`; no second copy):
 | merge (`merge-*`, branch `merge/…`) | branch gone or merged into main; or not synced for 3 days (`OCW_GC_MERGE_DAYS`) |
 | release (`release-X.Y.Z`) | older than the newest release (highest version among the tags, Cargo.toml and the checkouts there; 0.2.10 > 0.2.9) and not synced for 7 days (`OCW_GC_RELEASE_DAYS`) |
 | other (`fix-*`, `strava-*`, `agent-*`, …) | merged into main with commits of its own; no branch of that name (gone, or a name given by hand) or a branch without commits of its own: not synced for 14 days (`OCW_GC_OTHER_DAYS`); an open branch stays |
+| loose: a folder `remote.sh` made next to the main checkout under another name (`swipe-before-HEAD`: a tree given with `OCW_REMOTE_TREE`); proof: its `.ocw-sync/`, no `.git`, no symlink, not `ocw-server*` | idle for 24 h (`OCW_GC_LOOSE_IDLE_H`), no task and no process uses it; on a full disk after 1 h like the others. **Only ever the `target/`**: the folder, its sources, `test-output/` and `data/` stay |
 
 **The whole checkout directory** goes when its `target/` may go for a reason
 that cannot end (branch gone or merged, no branch, an older release), it was
@@ -517,7 +519,7 @@ When it runs:
 |---|---|
 | once a day per enabled, reachable machine (`OCW_JANITOR_ROUTINE_H`, default 24, 0 = never) | everything the rules allow |
 | checkouts' disk > 75 % or < 40 GB free (`OCW_JANITOR_FREE_GB`): at once, at most once an hour per machine, the fullest first, also on machines disabled for building | the rules, and in the main checkout's `target/` the build units unused for 3 days that a newer unit of the same crate and kind replaced, and incremental session directories unused for 3 days |
-| > 90 % | also `target/` of the least recently used agent, merge and other checkouts idle for at least 1 h (`OCW_GC_TARGET_IDLE_H`), oldest first (largest first among equal age), until the disk is estimated below 85 % |
+| > 90 % | also `target/` of the least recently used agent, merge, other and loose checkouts idle for at least 1 h (`OCW_GC_TARGET_IDLE_H`), oldest first (largest first among equal age), until the disk is estimated below 85 % |
 | > 92 % | red banner and a log line |
 
 Branch states come from this checkout's git (`cleanup_rules.git_facts`: a
