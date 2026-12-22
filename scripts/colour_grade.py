@@ -89,7 +89,10 @@ MIN_SHARE = 0.002
 NEUTRAL_C = 6.0
 # Below this correlation a render does not show its edit's picture: its
 # cell by cell numbers mean nothing (`aligned` false, left out of the mean).
-MIN_NCC = 0.8
+# Measured on the first seven edits: another scene's render reaches at most
+# 0.69, the right one at least 0.79 (a background 8 of 2560 pixels further on
+# behind a rider in front costs 0.06). Half-way between.
+MIN_NCC = 0.74
 # A reference picture's longest edge (`import`).
 REFERENCE_EDGE = 1920
 # Drawn into every capture (pixels from the right and the top / bottom): the
