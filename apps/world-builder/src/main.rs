@@ -2917,13 +2917,22 @@ fn prepared_graph(
         // OSM's incline on bridges, tunnels and the ramps joining them: a
         // ramp mapped as falling from a deck is never solved climbing.
         let inclines = stage("inclines", || {
-            ocw_worldgen::inclines::of_osm(&graph, osm, |la, lo| proj.project(la, lo))
+            ocw_worldgen::inclines::checked_of_osm(&graph, osm, |la, lo| proj.project(la, lo))
         });
+        let (inclines, doubted) = inclines;
         if log {
             println!(
                 "inclines: {} edge(s) on or at bridges and tunnels held to their OSM incline",
                 inclines.len()
             );
+            for (r, m) in &doubted {
+                let e = &graph.edges[r.edge];
+                let (lat, lon) = proj.unproject(e.points[0]);
+                println!(
+                    "  incline left out, the terrain runs {m:.0} m against it: w{} {:?} edge {}, {lat:.5},{lon:.5}",
+                    e.osm_way, e.class, r.edge
+                );
+            }
         }
         // Touching roads at one height (W2c junction heights): the solve
         // without them (the base), the touching pairs on its heights and the
@@ -2959,12 +2968,13 @@ fn prepared_graph(
                     &solve_options(proj),
                     |e| layers.get(&osm_way[e]).copied().unwrap_or(0),
                     &walls,
+                    &ground,
                 )
             });
             if log {
                 let c = jh::counts(&out.pairs);
                 println!(
-                    "junction heights: {} touching pairs, {} with a step over {} m after the solve without them ({}); {} levelled by {} rows ({} OSM wall lines); base {:.1} s",
+                    "junction heights: {} touching pairs, {} with a step over {} m after the solve without them ({}); {} levelled by {} rows ({} of them over {} m on level ground; {} OSM wall lines); base {:.1} s",
                     c.pairs,
                     c.steps,
                     jh::STEP_M,
@@ -2977,6 +2987,8 @@ fn prepared_graph(
                         .filter(|p| p.verdict() == jh::Verdict::Level)
                         .count(),
                     out.rows,
+                    out.level_ground,
+                    jh::MAX_STEP_M,
                     walls.len(),
                     out.base.seconds,
                 );

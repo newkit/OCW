@@ -229,9 +229,35 @@ pub fn run(
             .iter()
             .chain(&adj[e.to.0 as usize])
             .any(|&x| solved.edges[x].bridge || solved.edges[x].tunnel);
+        // How far outside the ground's range within 15 and 30 m, solved
+        // and own profile (the worst sample of each).
+        let out = |r: f64, prof: &[f64]| {
+            a.iter()
+                .zip(prof)
+                .map(|(&s, &h)| {
+                    let c = point_along(&e.points, s);
+                    if (h - ground(c)).abs() < 4.0 {
+                        return 0.0;
+                    }
+                    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                    let k = (r / 5.0) as i32;
+                    for i in -k..=k {
+                        for j in -k..=k {
+                            let (x, z) = (5.0 * f64::from(i), 5.0 * f64::from(j));
+                            if x.hypot(z) <= r + 1e-9 {
+                                let g = ground([c[0] + x, c[1] + z]);
+                                lo = lo.min(g);
+                                hi = hi.max(g);
+                            }
+                        }
+                    }
+                    (h - hi).max(lo - h).max(0.0)
+                })
+                .fold(0.0, f64::max)
+        };
         writeln!(
             f,
-            "#off\t{ei}\t{}\t{:?}\t{len:.0}\t{w:.2}\t{:.2}\t{:.0}\t{la:.5}\t{lo:.5}\t{}\t{}",
+            "#off\t{ei}\t{}\t{:?}\t{len:.0}\t{w:.2}\t{:.2}\t{:.0}\t{la:.5}\t{lo:.5}\t{}\t{}\t{:.2}\t{:.2}\t{:.2}",
             e.osm_way,
             e.class,
             own.edges[ei].profile[wi] - ground(p),

@@ -548,3 +548,46 @@ fn the_bounded_solve_without_pairs_is_the_plain_solve() {
         assert_eq!(x.profile, y.profile);
     }
 }
+
+/// Two carriageways of one street whose profiles lie 3 m apart (Punta de la
+/// Carretera, Puerto de la Cruz, 2026-12-22): on level ground the step is
+/// the profiles' own and is levelled, both roads giving half of it; on a
+/// terrace of 3 m (the ground makes the step) it stays.
+#[test]
+fn a_step_over_2_m_on_level_ground_is_levelled_and_a_terrace_stays() {
+    use crate::surface_solve::{Inputs, Options};
+    let two = || {
+        let mut g = empty();
+        for (z, h) in [(0.0, 20.0), (6.0, 23.0)] {
+            road(
+                &mut g,
+                vec![[0.0, z], [200.0, z]],
+                [None, None],
+                RoadClass::Residential,
+                5.0,
+                move |_| h,
+            );
+        }
+        g
+    };
+    let run = |ground: &dyn Fn(P2) -> Option<f64>| {
+        let mut g = two();
+        let out = super::solve(
+            &mut g,
+            &Inputs::default(),
+            &Options::default(),
+            no_layers,
+            &Walls::default(),
+            &|p| ground(p),
+        );
+        let h = |e: usize| g.edges[e].height_at(100.0).unwrap();
+        (out.level_ground, h(0), h(1))
+    };
+    let (n, a, b) = run(&|_| Some(21.0));
+    assert_eq!(n, 1);
+    assert!((a - b).abs() < 0.05, "{a} {b}");
+    assert!((a - 21.5).abs() < 0.1, "{a}");
+    let (n, a, b) = run(&|p| Some(if p[1] < 3.0 { 20.0 } else { 23.0 }));
+    assert_eq!(n, 0);
+    assert!((b - a - 3.0).abs() < 0.05, "{a} {b}");
+}

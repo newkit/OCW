@@ -62,6 +62,16 @@ pub const LEVEL_MIN_M: f64 = 0.1;
 /// Steps over this (m) are left as they are: too large for a ramp at a
 /// junction (an unmapped wall, a road over a cutting).
 pub const MAX_STEP_M: f64 = 2.0;
+/// Except where the ground under both roads is level across: there the
+/// step is no terrace but the two profiles' own smoothing, and it is
+/// levelled up to twice [`MAX_STEP_M`] (what the bound of both roads can
+/// close). The two carriageways of Punta de la Carretera (Puerto de la
+/// Cruz, 2026-12-22) lay 3 m apart in their profiles on ground level
+/// within 0.6 m: one half of them was levelled, the other left, and the
+/// street climbed the difference at 27 %. The ground counts as level when
+/// it differs by at most this much (m) between the two centre lines
+/// wherever the profiles make a step.
+pub const LEVEL_GROUND_M: f64 = 1.0;
 /// One row per this much of the minor road (m; half a profile step).
 pub const ROW_STEP_M: f64 = 2.5;
 /// The rows hold the two heights within this of each other (m).
@@ -268,6 +278,10 @@ pub struct Pair {
     /// Why their height difference is real, if it is.
     pub real: Option<Real>,
     pub samples: Vec<Sample>,
+    /// The ground under the two centre lines is level across wherever they
+    /// make a step ([`LEVEL_GROUND_M`]; set by [`solve`], which knows the
+    /// elevation data).
+    pub level_ground: bool,
 }
 
 impl Pair {
@@ -288,7 +302,9 @@ impl Pair {
         let dh = self.max_dh();
         match self.real {
             Some(r) => Verdict::Real(r),
-            None if dh > MAX_STEP_M => Verdict::TooLarge,
+            None if dh > 2.0 * MAX_STEP_M || (dh > MAX_STEP_M && !self.level_ground) => {
+                Verdict::TooLarge
+            }
             None if dh > LEVEL_MIN_M => Verdict::Level,
             None => Verdict::Level0,
         }
@@ -475,6 +491,7 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
                         shared: !shared.is_empty(),
                         real,
                         samples: Vec::new(),
+                        level_ground: false,
                     }
                 });
                 if pair.real.is_none() && dh.abs() > STEP_M {
@@ -496,6 +513,29 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
     let mut all: Vec<Pair> = found.into_iter().flatten().collect();
     all.sort_by_key(|p| (p.minor, p.major));
     all
+}
+
+/// Marks the pairs whose step is over [`MAX_STEP_M`] on ground that is
+/// level across ([`Pair::level_ground`]).
+fn mark_level_ground(
+    g: &RoadGraph,
+    pairs: &mut [Pair],
+    ground: &impl Fn(P2) -> Option<f64>,
+) -> usize {
+    let mut n = 0;
+    for p in pairs
+        .iter_mut()
+        .filter(|p| p.real.is_none() && p.max_dh() > MAX_STEP_M)
+    {
+        let major = &g.edges[p.major];
+        let cum = cum_of(&major.points);
+        p.level_ground = p.samples.iter().filter(|s| s.dh.abs() > STEP_M).all(|s| {
+            let (pb, _) = pos_dir(&major.points, &cum, s.s_major);
+            matches!((ground(s.at), ground(pb)), (Some(a), Some(b)) if (a - b).abs() <= LEVEL_GROUND_M)
+        });
+        n += usize::from(p.verdict() == Verdict::Level);
+    }
+    n
 }
 
 /// The solve's rows of `pairs`: every pair to level, one row per
@@ -554,6 +594,8 @@ pub struct Outcome {
     pub pairs: Vec<Pair>,
     /// The level rows.
     pub rows: usize,
+    /// Of the levelled pairs: those over [`MAX_STEP_M`] on level ground.
+    pub level_ground: usize,
     /// The solve without the rows (the base) and the one with them.
     pub base: crate::surface_solve::Stats,
     pub stats: crate::surface_solve::Stats,
@@ -601,6 +643,7 @@ pub fn solve(
     opt: &crate::surface_solve::Options,
     layer: impl Fn(usize) -> i8 + Sync,
     walls: &Walls,
+    ground: &impl Fn(P2) -> Option<f64>,
 ) -> Outcome {
     use crate::surface_solve::{Inputs, surface_solve};
     let mut base_g = graph.clone();
@@ -613,7 +656,8 @@ pub fn solve(
         },
         opt,
     );
-    let ps = pairs(&base_g, &layer, walls);
+    let mut ps = pairs(&base_g, &layer, walls);
+    let level_ground = mark_level_ground(&base_g, &mut ps, ground);
     let rows = levels(&ps);
     if rows.is_empty() {
         *graph = base_g;
@@ -636,6 +680,7 @@ pub fn solve(
     );
     let mut out = Outcome {
         rows: rows.len(),
+        level_ground,
         base,
         stats,
         ..Default::default()
