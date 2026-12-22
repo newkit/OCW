@@ -24,11 +24,6 @@
 # Masca - Santiago del Teide); OCW_PHOTO_TIME: the time of day (default
 # golden-hour); OCW_PHOTO_ARGS: more app arguments (split at spaces,
 # e.g. "--at 3=teleport_25" with _ for a space inside one).
-# OCW_PHOTO_CAPTURE=1: a frame-capture ride instead (drive.sh video-wayland:
-# a fixed game-time step a frame, OCW_CAPTURE_FPS a second, default 10), so
-# two builds ride exactly the same ride and their photos can be compared
-# (realism plan O16: the planning off the frame must not change the picks);
-# writes end.mp4 beside end.jpg and end.log.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:-test-output/photographer}
@@ -53,13 +48,7 @@ export OCW_TEST_OUTPUT=off
 mkdir -p "$OCW_DATA_DIR" "$OCW_CONFIG_DIR"
 export OCW_SHOT_TIMEOUT=$((seconds + 240))
 export OCW_SIZE=${OCW_SIZE:-1920x1080}
-drive=(shot-wayland "$out/end.jpg")
-if [ -n "${OCW_PHOTO_CAPTURE:-}" ]; then
-  export OCW_CAPTURE_FPS=${OCW_CAPTURE_FPS:-10}
-  export OCW_VIDEO_TIMEOUT=${OCW_VIDEO_TIMEOUT:-$((seconds * 30 + 600))}
-  drive=(video-wayland "$out/end.mp4")
-fi
-.claude/skills/run-ocw/drive.sh "${drive[@]}" "$seconds" -- \
+.claude/skills/run-ocw/drive.sh shot-wayland "$out/end.jpg" "$seconds" -- \
   --world "$pkg" --route "${OCW_PHOTO_ROUTE:-Buenavista - Masca - Santiago del Teide}" \
   --name "Ada Rider" --virtual --power 350 --bots 0 --no-hearts \
   --record true --photo-time-scale 10 --strava-dry-run \
