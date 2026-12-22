@@ -33,13 +33,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 for f in tests/colour-reference/*.jpg; do
-  [ "$(head -c 7 "$f")" != version ] || { echo "test-colour.sh: $f is an LFS pointer (git lfs pull)" >&2; exit 2; }
+  ! head -c 7 "$f" | grep -aq version || { echo "test-colour.sh: $f is an LFS pointer (git lfs pull)" >&2; exit 2; }
 done
 MACHINE=${MACHINE:-$(scripts/pick-machine.sh --long --no-slow-link)}
 RUN=${OCW_COLOUR_RUN:-$(date +%Y-%m-%d-%H%M%S)-$(git rev-parse --short=7 HEAD)}
 OUT=test-output/colour/$RUN
 LABEL=${LABEL:-$(git rev-parse --abbrev-ref HEAD) $(git rev-parse --short=9 HEAD)}
-q() { printf '%q ' "$@"; }
+# Quoted for the remote shell; nothing for no words.
+q() { [ $# -eq 0 ] || printf '%q ' "$@"; }
 before=()
 if [ -n "$BEFORE" ]; then
   scripts/remote.sh "$MACHINE" sync
