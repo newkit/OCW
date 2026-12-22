@@ -207,7 +207,7 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::WorldDetail
         | P::Photographer => Walk,
         P::Performance => Walk,
-        P::Vr | P::Accessibility | P::Hud | P::Camera => Walk,
+        P::Vr | P::NaviScreens | P::Accessibility | P::Hud | P::Camera => Walk,
         P::Folders => only_desktop("the browser has no folders"),
         P::RiderList => Walk,
         P::UnicornControls | P::UnicornFlight | P::TouchHand => Walk,
@@ -325,6 +325,7 @@ pub fn all_pages() -> Vec<Page> {
         P::Photographer,
         P::Performance,
         P::Vr,
+        P::NaviScreens,
         P::RiderList,
         P::Account,
         P::UnicornControls,

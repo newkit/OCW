@@ -25,6 +25,11 @@ over the first run with the hitch causes marked; matplotlib), a screenshot
 with the performance graph on (`SCENE-graph.jpg`, an extra short run that
 is not measured) and a line per scene in `index.md`.
 
+The render counters (11.4.2 *Render counters*): every run's perf.json has
+the triangles, draw calls (main view / shadow maps), plants in view and the
+GPU memory per frame (`--perf-log` takes them); `SCENE.txt` lists their
+medians.
+
 The soak (`--soak`, scene `soak`): one long run (`--seconds`, 1800 nightly
 and 3600 before a release, 11.4.2 Q4 (a)) with the scene's timed weather
 changes and world switch (scaled to the run's length), a screenshot every
