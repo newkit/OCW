@@ -76,16 +76,18 @@ impl Plugin for NaviMapPlugin {
         embedded_asset!(app, "navi_map.wesl");
         app.add_plugins(UiMaterialPlugin::<NaviMapMaterial>::default());
         add_logic(app);
-        app.add_systems(Startup, spawn_device).add_systems(
-            Update,
-            (
-                fit_device.in_set(MapFitSet),
-                crate::navi_screens::update_screens,
-                crate::navi_screens::draw_screens,
-                update_map,
-            )
-                .chain(),
-        );
+        app.add_systems(Startup, (spawn_device, crate::navi_bar::spawn))
+            .add_systems(
+                Update,
+                (
+                    fit_device.in_set(MapFitSet),
+                    crate::navi_screens::update_screens,
+                    crate::navi_bar::draw,
+                    crate::navi_screens::draw_screens,
+                    update_map,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -105,9 +107,8 @@ pub fn add_logic(app: &mut App) {
     crate::navi_screens::add(app);
 }
 
-/// The layout system for the field screens' system test.
-#[cfg(test)]
-pub(crate) fn add_fit(app: &mut App) {
+/// The layout system alone, for headless tests (no images, no drawing).
+pub fn add_fit(app: &mut App) {
     app.add_systems(Update, fit_device.in_set(MapFitSet));
 }
 
@@ -142,6 +143,9 @@ pub struct NaviMapInfo {
     /// The hidden navi's tab on a touch screen (window px, as `rect`):
     /// a tap on it shows the navi again (spec 3.2 H2).
     pub tab: Option<[f32; 4]>,
+    /// The slim bar in the navi's place (an upright phone whose junction
+    /// picker takes the navi's room; `rect` is `None` then).
+    pub bar: Option<NaviBar>,
     /// The banner as text ("↱ 250 m Street name").
     pub banner: String,
     /// The zoom: the level shown (1 … 7) and whether auto.
@@ -163,6 +167,14 @@ pub struct NaviMapInfo {
     /// The widest a field screen may grow to the left (UI px; the Status
     /// screen).
     pub max_w: f32,
+}
+
+/// The slim bar's place ([`crate::navi_bar`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NaviBar {
+    /// On the window (logical px: left, top, width, height).
+    pub screen: [f32; 4],
+    pub fit: crate::navi_bar::BarFit,
 }
 
 /// Marks a HUD node the map keeps clear of (the top panel, the top-right
@@ -223,7 +235,7 @@ pub fn bezel_extra() -> Vec2 {
 
 /// Where the boxes of `above` end over the column from `left` to `right`
 /// (UI px, with the gap).
-fn top_limit(above: &[Rect], left: f32, right: f32, bottom: f32) -> f32 {
+pub(crate) fn top_limit(above: &[Rect], left: f32, right: f32, bottom: f32) -> f32 {
     above
         .iter()
         .filter(|r| r.max.x + GAP_PX > left && r.min.x < right && r.min.y < bottom)
@@ -775,9 +787,11 @@ fn fit_device(
     view: Option<Res<RideView>>,
     mut info: ResMut<NaviMapInfo>,
     mut rects: ResMut<MapAvoidRects>,
-    (layout, touch): (
+    (layout, touch, time, mut calm): (
         Option<Res<crate::hud_fit::HudLayout>>,
         Option<Res<crate::touch_hud::TouchHud>>,
+        Res<Time>,
+        Local<crate::navi_bar::Calm>,
     ),
     mut tab: Query<
         &mut Node,
@@ -819,16 +833,42 @@ fn fit_device(
     let want =
         show.0 && hud.as_ref().is_none_or(|h| h.0) && view.as_deref().is_some_and(map_wanted);
     // A phone (the compact HUD): the smaller navi (spec 3.2 H2).
-    let compact = layout.is_some_and(|l| l.compact);
-    let fit = want
-        .then(|| {
-            if compact {
-                fit_map_compact(win, fan_rect(win, left), left, &above)
+    let compact = layout.as_ref().is_some_and(|l| l.compact);
+    let upright = layout.is_some_and(|l| l.narrow) && win.y > win.x;
+    let mut bar = None;
+    let fit = match view.as_deref().filter(|_| want) {
+        None => None,
+        Some(_) if !compact => fit_map(win, fan_rect(win, left), left, &above),
+        Some(v) => {
+            let fan = fan_rect(win, left);
+            let fit = fit_map_compact(win, fan, left, &above);
+            if fit.is_some() || !upright {
+                fit
+            } else if calm.step(
+                v.junction.is_some(),
+                || crate::navi_bar::picker_in_s(v),
+                time.delta_secs_f64(),
+            ) {
+                bar = crate::navi_bar::fit_bar(win, fan, &above);
+                None
             } else {
-                fit_map(win, fan_rect(win, left), left, &above)
+                // No picker: its place is free.
+                fit_map_compact(win, Rect::from_corners(win, win), left, &above)
             }
-        })
-        .flatten();
+        }
+    };
+    let bar = bar.map(|fit| NaviBar {
+        screen: [
+            fit.rect.min.x * scale + off.x,
+            fit.rect.min.y * scale + off.y,
+            fit.rect.width() * scale,
+            fit.rect.height() * scale,
+        ],
+        fit,
+    });
+    if info.bar != bar {
+        info.bar = bar;
+    }
     // Hidden on a touch screen: its tab, where the navi's corner is.
     let tab_on = !show.0
         && hud.is_none_or(|h| h.0)
