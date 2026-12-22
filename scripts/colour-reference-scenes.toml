@@ -19,8 +19,9 @@
 # `--materials` renders it with them, as the released app draws it. A picture
 # graded with the textures leaves the key out.
 #
-# A new edit: `colour_grade.py import EDIT NAME --original PICTURE` writes the
-# picture and prints the [scene.reference] lines for the scene NAME here.
+# A new edit: `colour_grade.py import EDIT NAME --original FRAME` writes the
+# picture and prints the [scene.reference] lines for the scene NAME here
+# (FRAME: a whole frame of the scene, e.g. NAME.jpg of a test-colour run).
 #
 # Every still is the last frame of a one-frame --capture run after `warmup`
 # seconds of stepped game time, so two runs draw the same moment. The worlds
@@ -273,3 +274,291 @@ helmet_finish = "matte"
 image = "tests/colour-reference/village-low-sun.jpg"
 crop = [0.3146, 0.0, 0.6312, 1.0]
 original = "133648-red-fedora-rides-ad-envalira-chase.jpg"
+
+# --- No target yet ----------------------------------------------------------
+# The scenes of the pictures that go to the user to grade next (Q22): summer
+# forest, town at noon, coast, Teide, rain, golden hour, night. The rider
+# stands (0 W, the brake held). They get the statistics only until their edit
+# is in; the graded picture is the frame without the 48 rows at the top and
+# the bottom, `import` finds that crop.
+
+[[scene]]
+name = "forest-road"
+description = "Summer forest road at the Rote Lache, Black Forest: late-afternoon sun through beeches, firs and spruces"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-4415,17981"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 160 6 6.5",
+    "1=camera.aim 6 2",
+    "3=key.hold Down on",
+    "4=time 2026-07-05 17:30",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-07-05 17:30",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Nora Fern"
+
+[[rider]]
+name = "Nora Fern"
+weight_kg = 61.0
+height_cm = 170.0
+bike = "gravel"
+frame_color = "#E65100"
+jersey_color = "#D32F2F"
+helmet_color = "#FAFAFA"
+kit = "band"
+kit_second = "#FAFAFA"
+body_build = "slim"
+skin = 2
+face = 2
+hair = 3
+hair_color = "#B3482A"
+glasses = 0
+shorts_color = "#1E1E22"
+'''
+
+[[scene]]
+name = "town-noon"
+description = "Balzers, Liechtenstein, at noon in June: plaster façades, tiled roofs, asphalt, trees and the valley's slopes"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-3734,10254"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 195 6 7",
+    "1=camera.aim -6 2",
+    "3=key.hold Down on",
+    "4=time 2026-06-20 13:00",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-06-20 13:00",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Milo Stone"
+
+[[rider]]
+name = "Milo Stone"
+weight_kg = 78.0
+height_cm = 184.0
+bike = "road-aero"
+frame_color = "#1565C0"
+jersey_color = "#FFC107"
+helmet_color = "#1565C0"
+kit = "stripes"
+kit_second = "#1565C0"
+body_build = "athletic"
+skin = 7
+face = 1
+hair = 1
+hair_color = "#1B1B1B"
+glasses = 2
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "coast"
+description = "The coast road at Almáciga (Anaga), Tenerife, in May: sea, dry hills, asphalt"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=32079,-31318"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 203 8 7",
+    "1=camera.aim -6 2",
+    "3=key.hold Down on",
+    "4=time 2026-05-15 14:00",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-05-15 14:00",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Cora Breeze"
+
+[[rider]]
+name = "Cora Breeze"
+weight_kg = 58.0
+height_cm = 164.0
+bike = "road-climbing"
+frame_color = "#FAFAFA"
+jersey_color = "#00897B"
+helmet_color = "#FF7043"
+kit = "sash"
+kit_second = "#FF7043"
+body_build = "slim"
+skin = 9
+face = 3
+hair = 2
+hair_color = "#3E2723"
+glasses = 1
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "teide"
+description = "The Teide from the Llano de Ucanca, Tenerife, on a May afternoon: lava, gravel, fair-weather clouds"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-11351,7961"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 207 5 6.5",
+    "1=camera.aim -5 2",
+    "3=key.hold Down on",
+    "4=time 2026-05-15 15:30",
+    "5=time pause",
+    "5=weather fair",
+    "8=time 2026-05-15 15:30",
+    "9=time pause",
+    "9=weather fair",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Ivo Lava"
+
+[[rider]]
+name = "Ivo Lava"
+weight_kg = 74.0
+height_cm = 180.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#8E24AA"
+helmet_color = "#FDD835"
+kit = "chevrons"
+kit_second = "#FAFAFA"
+kit_third = "#4A148C"
+skin = 4
+face = 4
+hair = 5
+hair_color = "#E0C080"
+glasses = 0
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "rain"
+description = "Rain in Vaduz, Liechtenstein, in May: wet asphalt, façades, trees, a grey sky"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2430,2220"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 160 6 7",
+    "1=camera.aim 6 2",
+    "3=key.hold Down on",
+    "4=time 2026-05-20 15:00",
+    "5=time pause",
+    "5=weather rain",
+    "5=weather wet=1 puddles=0.6",
+    "8=time 2026-05-20 15:00",
+    "9=time pause",
+    "9=weather rain",
+    "9=weather wet=1 puddles=0.6",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Runa Drizzle"
+
+[[rider]]
+name = "Runa Drizzle"
+weight_kg = 66.0
+height_cm = 173.0
+bike = "road"
+frame_color = "#2E7D32"
+jersey_color = "#FF8F00"
+helmet_color = "#D32F2F"
+kit = "plain"
+body_build = "athletic"
+skin = 5
+face = 5
+hair = 6
+hair_color = "#6B4426"
+glasses = 1
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "golden-hour"
+description = "Low sun below Vaduz castle, Liechtenstein, in August: stone walls, cobbles, the valley in shade"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-2219,2091"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 165 5 6.5",
+    "1=camera.aim 8 3",
+    "3=key.hold Down on",
+    "4=time 2026-08-25 19:40",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-08-25 19:40",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Theo Ember"
+
+[[rider]]
+name = "Theo Ember"
+weight_kg = 82.0
+height_cm = 188.0
+bike = "road-aero"
+frame_color = "#C62828"
+jersey_color = "#1E88E5"
+helmet_color = "#FAFAFA"
+kit = "band"
+kit_second = "#FAFAFA"
+body_build = "athletic"
+skin = 11
+face = 6
+hair = 4
+hair_color = "#111111"
+glasses = 0
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "night"
+description = "Night in Baden-Baden, Black Forest: bike light, street lamps and lit windows"
+args = ["--bots", "0", "--power", "0", "--window", "2560x1536", "--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-9817,12878"]
+cmds = ["hud.photo_preview off"]
+at = [
+    "1=camera.orbit 195 6 6.5",
+    "1=camera.aim -6 3",
+    "3=key.hold Down on",
+    "4=time 2026-10-10 22:00",
+    "5=time pause",
+    "5=weather clear",
+    "8=time 2026-10-10 22:00",
+    "9=time pause",
+    "9=weather clear",
+]
+video = 0.04
+warmup = 30
+riders = '''
+active = "Lena Lumen"
+
+[[rider]]
+name = "Lena Lumen"
+weight_kg = 64.0
+height_cm = 171.0
+bike = "road"
+frame_color = "#26C6DA"
+jersey_color = "#EEFF41"
+helmet_color = "#F06292"
+kit = "sash"
+kit_second = "#F06292"
+body_build = "slim"
+skin = 3
+face = 0
+hair = 3
+hair_color = "#E0C080"
+glasses = 1
+shorts_color = "#37474F"
+'''

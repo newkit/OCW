@@ -11,7 +11,7 @@ and `make test-colour` measures how far today's renders are from them
   repository's licence (MIT or Apache-2.0). The worlds in them are made from
   OpenStreetMap data, © OpenStreetMap contributors (ODbL).
 - **Adding one:** `scripts/capped.sh -- python3 scripts/colour_grade.py import
-  EDIT NAME --original PICTURE` writes `NAME.jpg` here and prints the
+  EDIT NAME --original FRAME` writes `NAME.jpg` here and prints the
   `[scene.reference]` lines for the scene `NAME` in
   `scripts/colour-reference-scenes.toml`.
 

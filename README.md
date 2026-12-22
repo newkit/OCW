@@ -5476,7 +5476,7 @@ scripts/capped.sh -- python3 scripts/colour_grade.py stats FOLDER   # the same s
 ```
 
 A new graded picture: `scripts/capped.sh -- python3 scripts/colour_grade.py
-import EDIT NAME --original PICTURE` writes `tests/colour-reference/NAME.jpg`
+import EDIT NAME --original FRAME` writes `tests/colour-reference/NAME.jpg`
 (sRGB, no metadata) and prints the `[scene.reference]` lines for the scene
 `NAME` in `scripts/colour-reference-scenes.toml`. numpy and Pillow are needed.
 

@@ -17,9 +17,10 @@ every render up with its edit and measures how far today's colours are away.
     colour_grade.py stats PICTURE|DIR... [--json FILE]
                                                 the same statistics without a target (e.g.
                                                 a run of the look suite, spec 11.4 *Look suite*)
-    colour_grade.py import EDIT NAME [--original PICTURE]
+    colour_grade.py import EDIT NAME [--original FRAME]
                                                 a graded picture → tests/colour-reference/NAME.jpg
                                                 and the lines for its scene
+                                                (FRAME: a whole frame of the scene)
     colour_grade.py index-line DIR --index FILE (no numpy needed)
 
 `make test-colour` (scripts/test-colour.sh) does render and grade on a build
@@ -709,7 +710,7 @@ def main(argv=None):
     c = cmd("import", cmd_import, "a graded picture into the repository", only=False)
     c.add_argument("edit")
     c.add_argument("name")
-    c.add_argument("--original", help="the picture that was graded: finds the crop")
+    c.add_argument("--original", help="a whole frame of the scene (the picture that was graded, or a run's NAME.jpg): finds the crop")
     c.add_argument("--folder", default=str(REFERENCES))
     c = cmd("index-line", cmd_index_line, "the run's row in test-output/index.md", only=False)
     c.add_argument("dir")
