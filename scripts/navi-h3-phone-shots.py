@@ -22,7 +22,8 @@ import sys
 import tempfile
 import threading
 
-from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
+import web_browser
+from web_browser import MUTE_FLAGS, mute_browser  # (no sound: spec 11.4)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
@@ -77,8 +78,10 @@ def main():
                "&free=1&power=240&bots=3&touch=on&gpu=webgl2&quality=low&name=Mara%20Lind&safe-insets=59,0,34,0"
                + (f"&near={a.start}" if a.start else "")
                + (f"&trust-root={json.load(open(os.path.expanduser(a.trust_root)))['public_key']}" if a.trust_root else ""))
-        browser = mute_browser(pw.chromium.launch(args=[*MUTE_FLAGS, "--use-angle=swiftshader",
-                                                        "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"]))
+        browser = mute_browser(pw.chromium.launch(executable_path=web_browser.find(), args=[
+            *MUTE_FLAGS, "--ignore-gpu-blocklist", "--disable-features=WebGPU,WebGPUService",
+            "--disable-blink-features=WebGPU", "--no-proxy-server", "--password-store=basic",
+            "--enable-features=Vulkan", "--use-angle=vulkan"]))
         size = {"width": 430, "height": 932}
         ctx = browser.new_context(viewport=size, screen=size, is_mobile=True, has_touch=True, user_agent=UA)
         ctx.route("**/config.json",
