@@ -1,0 +1,22 @@
+# Climbs measured by `world-builder gradient-check` (see blackforest-north.txt).
+La Orotava – El Portillo (TF-21) ; 28.3865,-16.5102 ; 28.3045,-16.5650
+Granadilla – Vilaflor (TF-21) ; 28.1196,-16.5775 ; 28.1590,-16.6370
+Vilaflor – Boca de Tauce (TF-21) ; 28.1590,-16.6370 ; 28.2140,-16.6800
+Arona – La Escalona – Vilaflor (TF-51) ; 28.0977,-16.6817 ; 28.1531,-16.6399
+Chío – Boca de Tauce (TF-38) ; 28.2398,-16.7907 ; 28.2140,-16.6800
+La Esperanza – Izaña – El Portillo (TF-24) ; 28.4467,-16.3642 ; 28.3045,-16.5650
+Arafo – TF-24 (TF-523) ; 28.3400,-16.4190 ; 28.3720,-16.4490
+Buenavista – Masca (TF-436) ; 28.3730,-16.8490 ; 28.3050,-16.8400
+Masca – Santiago del Teide (TF-436) ; 28.3050,-16.8400 ; 28.2960,-16.8150
+San Andrés – El Bailadero (TF-12) ; 28.5030,-16.1931 ; 28.5424,-16.2044
+Taganana – El Bailadero (TF-134) ; 28.5609,-16.2163 ; 28.5465,-16.2031
+El Tanque – Erjos (TF-82) ; 28.3578,-16.7739 ; 28.3183,-16.7969
+Los Gigantes – Tamaimo (TF-454) ; 28.2393,-16.8345 ; 28.2614,-16.8247
+Los Menores – Taucho ; 28.1409,-16.7572 ; 28.1553,-16.7289
+Calle el Brezal ; 28.3771,-16.5630 ; 28.3577,-16.5588
+La Corona ; 28.3770,-16.6201 ; 28.3702,-16.6088
+# From the survey of all climbs, near places it found flattened (the way
+# between the ends may differ from the climb the survey followed).
+Avenida Fundador Gonzalo González ; 28.10489,-16.57953 ; 28.12883,-16.57854
+Calle Vence ; 28.35007,-16.37595 ; 28.35531,-16.39676
+Camino Lomo del Soldado ; 28.42378,-16.47779 ; 28.41922,-16.47031

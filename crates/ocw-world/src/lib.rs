@@ -8,6 +8,7 @@
 
 pub mod aero;
 pub mod area_index;
+pub mod bench_kit;
 pub mod bike_signs;
 pub mod border;
 pub mod bridge_clip;
