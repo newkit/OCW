@@ -1,0 +1,14 @@
+# Climbs measured by `world-builder gradient-check` (see blackforest-north.txt).
+La Orotava – El Portillo (TF-21) ; 28.3900,-16.5230 ; 28.3045,-16.5650
+Granadilla – Vilaflor (TF-21) ; 28.1190,-16.5770 ; 28.1590,-16.6370
+Vilaflor – Boca de Tauce (TF-21) ; 28.1590,-16.6370 ; 28.2140,-16.6800
+Arona – La Escalona – Vilaflor (TF-51) ; 28.0990,-16.6810 ; 28.1590,-16.6370
+Chío – Boca de Tauce (TF-38) ; 28.2400,-16.8030 ; 28.2140,-16.6800
+La Esperanza – Izaña – El Portillo (TF-24) ; 28.4490,-16.3700 ; 28.3045,-16.5650
+Arafo – TF-24 (TF-523) ; 28.3400,-16.4190 ; 28.3720,-16.4490
+Buenavista – Masca (TF-436) ; 28.3730,-16.8490 ; 28.3050,-16.8400
+Masca – Santiago del Teide (TF-436) ; 28.3050,-16.8400 ; 28.2960,-16.8150
+San Andrés – El Bailadero (TF-12) ; 28.5060,-16.1930 ; 28.5510,-16.2050
+Taganana – El Bailadero (TF-134) ; 28.5600,-16.2170 ; 28.5510,-16.2050
+Icod de los Vinos – Erjos (TF-82) ; 28.3660,-16.7210 ; 28.3290,-16.8060
+Los Gigantes – Tamaimo (TF-454) ; 28.2450,-16.8400 ; 28.2670,-16.8190

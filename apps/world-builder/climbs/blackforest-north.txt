@@ -1,0 +1,17 @@
+# Climbs measured by `world-builder gradient-check` (scripts/gradient-check.sh):
+# NAME ; LAT,LON of the foot ; … ; LAT,LON of the top (the nearest junctions
+# of roads, the shortest way between them on the bigger roads).
+Seebach – Ruhestein (L 87) ; 48.5740,8.1720 ; 48.5610,8.2220
+Baiersbronn-Obertal – Ruhestein (L 401) ; 48.5290,8.2850 ; 48.5610,8.2220
+Oppenau – Zuflucht (Oppenauer Steige) ; 48.4730,8.1600 ; 48.5010,8.2510
+Oppenau – Allerheiligen ; 48.4730,8.1600 ; 48.5360,8.1900
+Sasbachwalden – Mummelsee ; 48.6190,8.1230 ; 48.5975,8.2020
+Bühl – Sand (L 83) ; 48.6950,8.1350 ; 48.6560,8.2480
+Bühlertal – Bühlerhöhe ; 48.6840,8.1780 ; 48.6810,8.2270
+Geroldsau – Bühlerhöhe (B 500) ; 48.7270,8.2470 ; 48.6810,8.2270
+Forbach – Schwarzenbach dam – Sand ; 48.6810,8.3580 ; 48.6580,8.3270 ; 48.6560,8.2480
+Forbach – Rote Lache ; 48.6810,8.3580 ; 48.7230,8.3180
+Gernsbach – Reichental – Kaltenbronn (L 76b) ; 48.7600,8.3400 ; 48.7330,8.3960 ; 48.7130,8.4400
+Bad Herrenalb – Dobel (L 340) ; 48.7990,8.4390 ; 48.8000,8.4950
+Bad Wildbad – Sommerberg ; 48.7510,8.5510 ; 48.7440,8.5350
+Freudenstadt-Christophstal – Kniebis (B 28) ; 48.4640,8.4000 ; 48.4720,8.2960

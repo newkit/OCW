@@ -63,6 +63,98 @@ pub fn smoothing_sigma_m(class: RoadClass) -> f64 {
     }
 }
 
+/// What [`add_profiles`] applies to the DEM: [`Rules::default`] is what
+/// every build uses; other rules are only for measuring what they would
+/// give ([`crate::gradient_check`], realism plan P11).
+#[derive(Debug, Clone, Copy)]
+pub struct Rules {
+    /// Gaussian smoothing radius (sigma, m) of a class.
+    pub sigma_m: fn(RoadClass) -> f64,
+    /// Grade limit of a class.
+    pub grade_limit: fn(RoadClass) -> Option<f64>,
+    /// A smaller radius where the road is steep (`None`: the class's
+    /// everywhere, as built).
+    pub steep: Option<SteepSigma>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            sigma_m: smoothing_sigma_m,
+            grade_limit,
+            steep: None,
+        }
+    }
+}
+
+impl Rules {
+    fn grade_or_inf(&self, class: RoadClass) -> f64 {
+        (self.grade_limit)(class).unwrap_or(f64::INFINITY)
+    }
+
+    /// Median and Gaussian of 5 m samples: the filtered heights before any
+    /// limit.
+    fn smooth(&self, median: &[f64], sigma_m: f64) -> Vec<f64> {
+        let wide = gaussian(median, sigma_m / PROFILE_STEP_M);
+        let Some(s) = self.steep.filter(|s| s.sigma_m < sigma_m) else {
+            return wide;
+        };
+        let fine = gaussian(median, s.sigma_m / PROFILE_STEP_M);
+        let half = (STEEP_OVER_M / 2.0 / PROFILE_STEP_M) as usize;
+        let n = wide.len();
+        (0..n)
+            .map(|i| {
+                let (a, b) = (i.saturating_sub(half), (i + half).min(n - 1));
+                let run = ((b - a) as f64 * PROFILE_STEP_M).max(PROFILE_STEP_M);
+                let grade = (wide[b] - wide[a]).abs() / run;
+                let w = ((grade - s.from_grade) / (2.0 * STEEP_BLEND) + 0.5).clamp(0.0, 1.0);
+                wide[i] + (fine[i] - wide[i]) * w
+            })
+            .collect()
+    }
+}
+
+/// The option of a smaller smoothing radius on steep stretches (realism
+/// plan Q14 (b)): `sigma_m` where the class's own smoothing leaves more
+/// than `from_grade` over [`STEEP_OVER_M`], blended over ± [`STEEP_BLEND`]
+/// of grade so the change of radius makes no step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SteepSigma {
+    pub from_grade: f64,
+    pub sigma_m: f64,
+}
+
+/// The length over which [`SteepSigma`] takes a road's grade (m) …
+pub const STEEP_OVER_M: f64 = 100.0;
+/// … and the band of grade on each side of its threshold it blends over.
+pub const STEEP_BLEND: f64 = 0.01;
+
+/// The heights of every edge after each step of [`add_profiles`], for
+/// measuring what a step does ([`crate::gradient_check`]).
+#[derive(Debug, Clone, Default)]
+pub struct Trace {
+    /// The DEM along the road; bridges and tunnels as straight lines.
+    pub raw: Vec<Vec<f64>>,
+    pub median: Vec<Vec<f64>>,
+    pub gaussian: Vec<Vec<f64>>,
+    /// The grade limit, with the ends brought to their junctions' heights.
+    pub capped: Vec<Vec<f64>>,
+    /// The change of grade eased ([`CHANGE_SIGMA_M`]), the limit again.
+    pub eased: Vec<Vec<f64>>,
+}
+
+impl Trace {
+    fn slots(&mut self) -> [&mut Vec<Vec<f64>>; 5] {
+        [
+            &mut self.raw,
+            &mut self.median,
+            &mut self.gaussian,
+            &mut self.capped,
+            &mut self.eased,
+        ]
+    }
+}
+
 /// Positions along a polyline every `step` metres, plus the end point.
 pub fn resample(points: &[[f64; 2]], step: f64) -> Vec<[f64; 2]> {
     let mut out = vec![points[0]];
@@ -258,6 +350,14 @@ pub fn steepest(h: &[f64], window: usize) -> f64 {
 /// between both ends (weighted towards the end with fewer roads), and
 /// repeated passes spread it over the neighbouring roads.
 pub fn relax_junction_heights(graph: &RoadGraph, vertex_h: &mut [f64]) {
+    relax_junction_heights_to(graph, vertex_h, grade_limit);
+}
+
+fn relax_junction_heights_to(
+    graph: &RoadGraph,
+    vertex_h: &mut [f64],
+    grade_limit: fn(RoadClass) -> Option<f64>,
+) {
     let degree: Vec<f64> = graph
         .adjacency()
         .iter()
@@ -351,8 +451,23 @@ pub fn filter_through_roads(
     height: &impl Fn([f64; 2]) -> Option<f64>,
     vertex_h: &mut [f64],
 ) -> Vec<Option<Vec<f64>>> {
+    filter_through_roads_by(graph, height, vertex_h, &Rules::default(), None)
+}
+
+fn filter_through_roads_by(
+    graph: &RoadGraph,
+    height: &impl Fn([f64; 2]) -> Option<f64>,
+    vertex_h: &mut [f64],
+    rules: &Rules,
+    mut trace: Option<&mut Trace>,
+) -> Vec<Option<Vec<f64>>> {
     use crate::chains::{chain_vertices, through_chains};
     let mut out: Vec<Option<Vec<f64>>> = vec![None; graph.edges.len()];
+    if let Some(t) = trace.as_deref_mut() {
+        for s in t.slots() {
+            *s = vec![Vec::new(); graph.edges.len()];
+        }
+    }
     let mut fixed = vec![false; vertex_h.len()];
     for chain in through_chains(graph, |_| true) {
         let vs = chain_vertices(graph, &chain);
@@ -363,7 +478,15 @@ pub fn filter_through_roads(
             let split = k == chain.len() || fixed[v as usize] || seen.contains(&v);
             seen.push(v);
             if split {
-                filter_run(graph, &chain[start..k], height, vertex_h, &mut out);
+                filter_run(
+                    graph,
+                    &chain[start..k],
+                    height,
+                    vertex_h,
+                    &mut out,
+                    rules,
+                    trace.as_deref_mut(),
+                );
                 for &v in &vs[start..=k] {
                     fixed[v as usize] = true;
                 }
@@ -382,6 +505,8 @@ fn filter_run(
     height: &impl Fn([f64; 2]) -> Option<f64>,
     vertex_h: &mut [f64],
     out: &mut [Option<Vec<f64>>],
+    rules: &Rules,
+    trace: Option<&mut Trace>,
 ) {
     let mut poly: Vec<[f64; 2]> = Vec::new();
     let mut offsets = Vec::with_capacity(run.len());
@@ -402,8 +527,8 @@ fn filter_run(
             structures.push((total, total + e.length_m()));
         }
         total += e.length_m();
-        max_grade = max_grade.min(grade_or_inf(e.class));
-        sigma = sigma.min(smoothing_sigma_m(e.class));
+        max_grade = max_grade.min(rules.grade_or_inf(e.class));
+        sigma = sigma.min((rules.sigma_m)(e.class));
     }
     let samples = sample_along(&poly, PROFILE_STEP_M, false);
     let len = samples.last().expect("non-empty").1;
@@ -455,7 +580,8 @@ fn filter_run(
         }
         k = b;
     }
-    let target = gaussian(&median_filter(&raw, 2), sigma / PROFILE_STEP_M);
+    let median = median_filter(&raw, 2);
+    let target = rules.smooth(&median, sigma);
     let (start_h, end_h) = (vertex_h[first as usize], vertex_h[last as usize]);
     // No clipping and integrating along a whole road (that drifts off the
     // terrain): local grade limit, light smoothing for the gradient changes,
@@ -464,7 +590,7 @@ fn filter_run(
     let soft = gaussian(&local, CHANGE_SIGMA_M / PROFILE_STEP_M);
     let h = limit_grade_locally(&soft, len, start_h, end_h, max_grade);
     let d = distances(h.len(), len);
-    let at = |s: f64| {
+    let at = |h: &[f64], s: f64| {
         if h.len() < 2 {
             return h[0];
         }
@@ -473,19 +599,33 @@ fn filter_run(
         let seg = (d[i + 1] - d[i]).max(1e-9);
         h[i] + (h[i + 1] - h[i]) * ((s - d[i]) / seg).clamp(0.0, 1.0)
     };
-    for (k, &(ei, fwd)) in run.iter().enumerate() {
+    // The part of a run's heights on its `k`-th edge.
+    let part = |h: &[f64], k: usize| -> Vec<f64> {
+        let (ei, fwd) = run[k];
         let e = &graph.edges[ei];
         let l = e.length_m();
         let n = sample_along(&e.points, PROFILE_STEP_M, false).len();
         let o = offsets[k];
-        out[ei] = Some(
-            distances(n, l)
-                .iter()
-                .map(|&x| at(if fwd { o + x } else { o + l - x }))
-                .collect(),
-        );
+        distances(n, l)
+            .iter()
+            .map(|&x| at(h, if fwd { o + x } else { o + l - x }))
+            .collect()
+    };
+    for (k, &(ei, _)) in run.iter().enumerate() {
+        out[ei] = Some(part(&h, k));
         if k + 1 < run.len() {
-            vertex_h[edge_of(k).1 as usize] = at(o + l);
+            vertex_h[edge_of(k).1 as usize] = at(&h, offsets[k] + graph.edges[ei].length_m());
+        }
+    }
+    if let Some(t) = trace {
+        for (slot, heights) in t
+            .slots()
+            .into_iter()
+            .zip([&raw, &median, &target, &local, &h])
+        {
+            for (k, &(ei, _)) in run.iter().enumerate() {
+                slot[ei] = part(heights, k);
+            }
         }
     }
 }
@@ -569,6 +709,15 @@ pub fn limit_grade_locally(
 /// Profiles that hold their limit and whose ends did not move are not
 /// touched.
 pub fn limit_grades_across_junctions(graph: &mut RoadGraph, vertex_h: &mut [f64]) {
+    limit_grades_across_junctions_to(graph, vertex_h, grade_limit);
+}
+
+fn limit_grades_across_junctions_to(
+    graph: &mut RoadGraph,
+    vertex_h: &mut [f64],
+    grade_limit: fn(RoadClass) -> Option<f64>,
+) {
+    let grade_or_inf = |c| grade_limit(c).unwrap_or(f64::INFINITY);
     let before = vertex_h.to_vec();
     let degree: Vec<f64> = graph
         .adjacency()
@@ -716,6 +865,18 @@ fn relax_samples(
 /// 4. The class gradient across junctions
 ///    ([`limit_grades_across_junctions`]).
 pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &Projection) -> ProfileStats {
+    add_profiles_by(graph, dem, proj, &Rules::default(), None)
+}
+
+/// [`add_profiles`] by other rules, with the heights after each step in
+/// `trace`: for measuring only.
+pub fn add_profiles_by(
+    graph: &mut RoadGraph,
+    dem: &Dem,
+    proj: &Projection,
+    rules: &Rules,
+    trace: Option<&mut Trace>,
+) -> ProfileStats {
     let height = |p: [f64; 2]| {
         let (lat, lon) = proj.unproject(p);
         dem.elevation(lat, lon)
@@ -734,8 +895,7 @@ pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &Projection) -> Prof
         let missing = raw.iter().any(Option::is_none);
         let fallback = raw.iter().flatten().next().copied().unwrap_or(0.0);
         let raw: Vec<f64> = raw.iter().map(|v| v.unwrap_or(fallback)).collect();
-        let sigma = smoothing_sigma_m(e.class) / PROFILE_STEP_M;
-        let smooth = gaussian(&median_filter(&raw, 2), sigma);
+        let smooth = rules.smooth(&median_filter(&raw, 2), (rules.sigma_m)(e.class));
         (raw, smooth, missing)
     });
     crate::stages::end();
@@ -771,18 +931,18 @@ pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &Projection) -> Prof
     let anchored: Vec<bool> = sum.iter().map(|&(_, n)| n > 0).collect();
     crate::stages::time("junction heights", || {
         interpolate_along_structures(graph, &anchored, &mut vertex_h);
-        relax_junction_heights(graph, &mut vertex_h);
+        relax_junction_heights_to(graph, &mut vertex_h, rules.grade_limit);
     });
     // Pass 3: filtered along whole roads (through the OSM splits), then
     // bridges and tunnels linear between their ends.
     let mut along_roads = crate::stages::time("through roads", || {
-        filter_through_roads(&*graph, &height, &mut vertex_h)
+        filter_through_roads_by(&*graph, &height, &mut vertex_h, rules, trace)
     });
     for (i, e) in graph.edges.iter_mut().enumerate() {
         let len = e.length_m();
         let smooth = &smooths[i];
         let (start, end) = (vertex_h[e.from.0 as usize], vertex_h[e.to.0 as usize]);
-        let (max_grade, max_change) = (grade_or_inf(e.class), change_limit(e.class));
+        let (max_grade, max_change) = (rules.grade_or_inf(e.class), change_limit(e.class));
         if e.bridge || e.tunnel {
             stats.bridges_tunnels += 1;
         }
@@ -805,12 +965,12 @@ pub fn add_profiles(graph: &mut RoadGraph, dem: &Dem, proj: &Projection) -> Prof
     // roads filtered on their own, bridges between junctions of different
     // roads).
     crate::stages::time("grades across junctions", || {
-        limit_grades_across_junctions(graph, &mut vertex_h);
+        limit_grades_across_junctions_to(graph, &mut vertex_h, rules.grade_limit);
     });
     for (i, e) in graph.edges.iter().enumerate() {
         let len = e.length_m();
         let raw = &raws[i];
-        let max_grade = grade_or_inf(e.class);
+        let max_grade = rules.grade_or_inf(e.class);
         let profile = &e.profile;
         let raw_grade = steepest(raw, 5);
         let smoothed_grade = steepest(profile, 5);
