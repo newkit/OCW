@@ -672,6 +672,36 @@ fn queue_fonts(args: Res<Args>, mut extra: ResMut<ocw_render::font::ExtraFonts>)
     }
 }
 
+/// How wgpu sub-allocates GPU memory (spec 11.4.2 S9 *World switch frees
+/// the old world*). wgpu's default (`performance`: Vulkan / DX12 memory
+/// blocks of 128 – 256 MB) kept every block a tile was still using after
+/// a world switch: the app's VRAM grew by about 210 MB a round trip
+/// (2.3 → 3.1 GB over five on leela) while Bevy's own textures and buffers
+/// stayed at 1.27 GB. The app uses `usage` (blocks of 8 – 64 MB): 1.6 →
+/// 1.8 GB, the same frame times. `OCW_GPU_MEMORY` = `performance`,
+/// `usage` or `MIN-MAX` in MB chooses another.
+fn gpu_memory_hints() -> bevy::render::settings::MemoryHints {
+    gpu_memory_hints_of(std::env::var("OCW_GPU_MEMORY").ok().as_deref())
+}
+
+fn gpu_memory_hints_of(v: Option<&str>) -> bevy::render::settings::MemoryHints {
+    use bevy::render::settings::MemoryHints;
+    const MB: u64 = 1024 * 1024;
+    match v.map(str::trim) {
+        Some("performance") => MemoryHints::Performance,
+        Some(range) if range.contains('-') => {
+            let mut parts = range.splitn(2, '-').map(|p| p.trim().parse::<u64>());
+            match (parts.next(), parts.next()) {
+                (Some(Ok(a)), Some(Ok(b))) if a > 0 && a <= b => MemoryHints::Manual {
+                    suballocated_device_memory_block_size: a * MB..b * MB,
+                },
+                _ => MemoryHints::MemoryUsage,
+            }
+        }
+        _ => MemoryHints::MemoryUsage,
+    }
+}
+
 /// jemalloc on Linux, as the game server's (spec 11.5 *Memory*): the app
 /// frees and makes world data all the time while it rides – tiles streamed
 /// in and dropped, their meshes built on the task pool's threads – and
@@ -851,6 +881,15 @@ fn main() -> AppExit {
         });
     if let Some(render) = vr_start.render_plugin() {
         plugins = plugins.set(render);
+    } else {
+        plugins = plugins.set(bevy::render::RenderPlugin {
+            render_creation: bevy::render::settings::WgpuSettings {
+                memory_hints: gpu_memory_hints(),
+                ..default()
+            }
+            .into(),
+            ..default()
+        });
     }
     if let Some(index) = far_index {
         info!("far view: {index}");
@@ -1456,6 +1495,34 @@ mod tests {
             ]))
         );
         assert!(Args::try_parse_from(["ocw-desktop", "--relaunch-test", "fork"]).is_err());
+    }
+
+    /// `OCW_GPU_MEMORY` (spec 11.4.2 S9): wgpu's block sizes by name or
+    /// as a range in MB; unset or anything else: the small blocks.
+    #[test]
+    fn gpu_memory_hints_read_the_environment_value() {
+        use bevy::render::settings::MemoryHints as H;
+        const MB: u64 = 1024 * 1024;
+        let manual = |v| match gpu_memory_hints_of(Some(v)) {
+            H::Manual {
+                suballocated_device_memory_block_size: r,
+            } => Some((r.start / MB, r.end / MB)),
+            _ => None,
+        };
+        assert!(matches!(gpu_memory_hints_of(None), H::MemoryUsage));
+        assert!(matches!(
+            gpu_memory_hints_of(Some("performance")),
+            H::Performance
+        ));
+        assert!(matches!(gpu_memory_hints_of(Some("usage")), H::MemoryUsage));
+        assert_eq!(manual("16-64"), Some((16, 64)));
+        assert_eq!(manual(" 8 - 8 "), Some((8, 8)));
+        for bad in ["64-16", "0-8", "a-b", "lots"] {
+            assert!(
+                matches!(gpu_memory_hints_of(Some(bad)), H::MemoryUsage),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
