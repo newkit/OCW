@@ -18,6 +18,7 @@
 #       AAC 192k, creation time and build from the app's metadata.txt).
 #       Rides 3 s of game time first. Also writes OUT.jpg (last frame), OUT.log.
 #   OCW_CAPTURE_FPS=N records and encodes N fps instead of 25;
+#   OCW_CAPTURE_PNG=1 keeps the last frame as a lossless OUT.png too;
 #   OCW_VIDEO_TIMEOUT=SECONDS (default 1500) ends a video run that hangs.
 #   Every video is checked for flashes (scripts/flash_detect.py, spec 11.4
 #   *Flash check*): a patch that blinks for one or two frames and comes
@@ -203,6 +204,9 @@ encode_video() {
   last=$(find "$frames" -name 'frame_*.png' | sort | tail -1)
   [ -n "$last" ] || { echo "no frames captured, see $log" >&2; exit 1; }
   if [ -s "$frames/still.jpg" ]; then cp "$frames/still.jpg" "$shot"; else shot="${out%.*}.png"; cp "$last" "$shot"; fi
+  # OCW_CAPTURE_PNG=1: the last frame also as a lossless OUT.png (the look
+  # suite's stills, spec 11.4 *Look suite*).
+  [ "${OCW_CAPTURE_PNG:-0}" = 1 ] && cp "$last" "${out%.*}.png"
   t0=$(date +%s)
   encode_frames "$frames" "$out" "Open Cycling World"
   echo "encoded in:    $(( $(date +%s) - t0 )) s"
