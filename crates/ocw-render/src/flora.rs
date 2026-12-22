@@ -17,8 +17,6 @@
 
 use bevy::prelude::*;
 use ocw_sky::season::{LeafType, SeasonDay, Timing};
-#[cfg(test)]
-use ocw_world::flora::Habit;
 use ocw_world::flora::Species;
 
 use crate::package::MeshArrays;

@@ -14,6 +14,7 @@ use glam::Vec3;
 use ocw_sky::season::Ramp;
 use ocw_world::grid::files::{GridIndex, INDEX_FILE, ZoneEntry, read_tile};
 use ocw_world::grid::{GridBlock, GridTile};
+use ocw_world::landuse::LandClass;
 use ocw_world::light::map::{BlockKey, Reach};
 use ocw_world::light::places::{Place, Row, write};
 use ocw_world::light::raster::Around;
@@ -41,8 +42,8 @@ pub struct Args {
     /// The folder of the results.
     #[arg(long, default_value = ".")]
     out: PathBuf,
-    /// Instead: list the roads under bridges and the tunnels' ends within
-    /// some 2.5 km of `LAT,LON` in the world `--in` (to choose places).
+    /// Instead: list roads under bridges, in tunnels' mouths, woods and
+    /// gorges, and open land within some 2.5 km of `LAT,LON` in the world `--in` (to choose places).
     #[arg(long, value_name = "LAT,LON")]
     find: Option<String>,
     #[arg(long = "in", value_name = "WORLD", default_value = "")]
@@ -73,6 +74,12 @@ struct Entry {
     at: (f64, f64),
     /// `YYYY-MM-DD HH:MM`, UTC.
     utc: String,
+    /// Uses the map file of this place (same spot, same date).
+    #[serde(default)]
+    map: Option<String>,
+    /// How far (m) the map's file keeps the 8 m tiles.
+    #[serde(default = "far_reach")]
+    far_m: f32,
     /// The rider's height over the road (m).
     #[serde(default = "rider_height")]
     up: f32,
@@ -83,6 +90,13 @@ struct Entry {
     /// The view's direction (degrees from north over east) and pitch.
     #[serde(default)]
     look: Option<(f64, f64)>,
+}
+
+/// The map's file keeps the 1 m blocks this far (m).
+const NEAR_M: f32 = 75.0;
+
+fn far_reach() -> f32 {
+    300.0
 }
 
 fn rider_height() -> f32 {
@@ -436,17 +450,28 @@ fn place(e: &Entry, args: &Args) -> Res<Place> {
     let (pkg, here, p) = world.around(e.at)?;
     let (ms, day) = utc_ms(&e.utc)?;
     let look = ocw_render::light_look::tile_look(&pkg, args.materials.as_deref(), day, e.at)?;
-    println!("{}: {:.4}, {:.4}, {} UTC", e.name, e.at.0, e.at.1, e.utc);
-    let m = build(&pkg, here, p, &look.light())?;
+    let photo = pkg.look.ortho.is_some();
+    println!(
+        "{}: {:.4}, {:.4}, {} UTC, orthophoto: {photo}",
+        e.name, e.at.0, e.at.1, e.utc
+    );
+    let mut m = build(&pkg, here, p, &look.light())?;
     let light = lighting(e, ms, look.snow);
     // From just over the road under whatever is above it: the lowest open
     // floor there.
     let at = m.local([p[0], 0.0, p[1]]);
     let floor = floor(&m, at.x, at.z).ok_or("no open floor at the place")?;
     let foot = Vec3::new(at.x, floor, at.z);
-    let packed = m.pack();
-    std::fs::write(args.out.join(format!("{}.map", e.name)), &packed).map_err(|e| e.to_string())?;
-    println!("  map file {} KB", packed.len() / 1024);
+    // The table is made on the map as the file keeps it, so a test can
+    // trace the same light again; the pictures show the whole map.
+    let whole = m.clone();
+    m.crop(foot, NEAR_M, e.far_m);
+    if e.map.is_none() {
+        let packed = m.pack();
+        std::fs::write(args.out.join(format!("{}.map", e.name)), &packed)
+            .map_err(|e| e.to_string())?;
+        println!("  map file {} KB", packed.len() / 1024);
+    }
     let t = Tracer::new(&m, light);
     let flat = ocw_world::looks::colour::lum(light.sky.mean());
     if let Some(k) = light.key {
@@ -457,6 +482,7 @@ fn place(e: &Entry, args: &Args) -> Res<Place> {
             light.weather.snow_at(floor)
         );
     }
+    let all = Tracer::new(&whole, light);
     let list = surfaces(&m, foot, e.up);
     let (lights, took) = ms_of(|| {
         spread(list.len(), |i| {
@@ -471,18 +497,29 @@ fn place(e: &Entry, args: &Args) -> Res<Place> {
                 t.sky_only(*p, *n, 8192, 5),
                 t.direct(*p, *n),
                 clear,
+                all.on(*p, *n, args.paths / 4, 78).value(),
             )
         })
     });
     println!(
-        "  {:9} {:>8} {:>7} {:>8} {:>7}  {:>6} {:>5} {:>5} {:>8} {:>8}",
-        "surface", "light", "noise", "sky only", "today", "ratio", "r/g", "b/g", "sun", "clear"
+        "  {:9} {:>8} {:>7} {:>8} {:>7}  {:>6} {:>5} {:>5} {:>8} {:>8} {:>8}",
+        "surface",
+        "light",
+        "noise",
+        "sky only",
+        "today",
+        "ratio",
+        "r/g",
+        "b/g",
+        "sun",
+        "clear",
+        "whole"
     );
     let mut rows = Vec::new();
-    for ((name, p, n), (l, sky_only, direct, clear)) in list.into_iter().zip(lights) {
+    for ((name, p, n), (l, sky_only, direct, clear, all)) in list.into_iter().zip(lights) {
         let Light { rgb, noise } = l;
         println!(
-            "  {name:9} {:8.2} {noise:7.2} {sky_only:8.2} {flat:7.1}  {:6.2} {:5.2} {:5.2} {:8.1} {:8.2}",
+            "  {name:9} {:8.2} {noise:7.2} {sky_only:8.2} {flat:7.1}  {:6.2} {:5.2} {:5.2} {:8.1} {:8.2} {all:8.2}",
             l.value(),
             l.value() / flat,
             rgb[0] / rgb[1].max(1e-6),
@@ -503,14 +540,15 @@ fn place(e: &Entry, args: &Args) -> Res<Place> {
     }
     println!("  traced in {:.1} s", took / 1000.0);
     if args.view > 0 {
-        let (n, px) = top_view(&m, &light.weather, foot);
+        let (n, px) = top_view(&whole, &light.weather, foot);
         save(&args.out.join(format!("{}-top.png", e.name)), n, n, px)?;
         let eye = foot + Vec3::Y * 1.7;
-        let (w, h, px) = view(&t, eye, e.look.unwrap_or((0.0, 0.0)), args.view);
+        let (w, h, px) = view(&all, eye, e.look.unwrap_or((0.0, 0.0)), args.view);
         save(&args.out.join(format!("{}-view.png", e.name)), w, h, px)?;
     }
     Ok(Place {
         name: e.name.clone(),
+        map: e.map.clone().unwrap_or_else(|| e.name.clone()),
         light,
         rows,
     })
@@ -531,7 +569,7 @@ fn floor(m: &LightMap, x: f32, z: f32) -> Option<f32> {
     None
 }
 
-/// Roads under bridges and tunnels' ends round `at`.
+/// Roads under bridges, tunnels' ends, woods, gorges and open land round `at`.
 fn find(args: &Args, at: &str) -> Res<()> {
     let n: Vec<f64> = at
         .split(',')
@@ -573,16 +611,78 @@ fn find(args: &Args, at: &str) -> Res<()> {
             }
         }
     }
+    let size = f64::from(pkg.tile_size_m);
+    let here = |p: [f64; 2]| pkg.tiles.contains_key(&TileKey::containing(p, size));
     for e in pkg.graph.iter().flat_map(|g| &g.edges).filter(|e| e.tunnel) {
-        for p in [e.points.first(), e.points.last()].into_iter().flatten() {
-            if pkg
-                .tiles
-                .contains_key(&TileKey::containing(*p, f64::from(pkg.tile_size_m)))
-            {
-                let more = format!("{:.0} m long {:?}", e.length_m(), e.class);
+        let len = e.length_m();
+        for s in [8.0, len - 8.0] {
+            let (p, _) = ocw_world::tunnels::point_dir(&e.points, s);
+            if here(p) && len > 30.0 {
+                let more = format!("8 m inside, {len:.0} m long {:?}", e.class);
                 show("tunnel", p[0] as f32, p[1] as f32, more);
             }
         }
+    }
+    // Roads in a wood, and those with the least sky over the land.
+    let class = |x: f64, z: f64| pkg.landuse.as_ref()?.class_at(size, x, z);
+    let around = |r: f64| {
+        (0..12).map(move |i| {
+            let (s, c) = (f64::from(i) * std::f64::consts::TAU / 12.0).sin_cos();
+            (c * r, s * r)
+        })
+    };
+    let mut deep = Vec::new();
+    for t in pkg.tiles.values() {
+        let mut wood = false;
+        for r in t.roads.iter().filter(|r| r.width_m >= 4.0) {
+            for p in r.points.iter().step_by(4) {
+                let (x, z) = (f64::from(p[0]), f64::from(p[2]));
+                if !wood
+                    && around(20.0)
+                        .chain(around(40.0))
+                        .all(|(a, b)| class(x + a, z + b) == Some(LandClass::Forest))
+                {
+                    wood = true;
+                    show("wood", p[0], p[2], format!("{:?}", r.class));
+                }
+                let open: f64 = around(1.0)
+                    .map(|(a, b)| {
+                        let up = [10.0, 20.0, 40.0, 80.0, 160.0]
+                            .iter()
+                            .filter_map(|d| {
+                                let h = pkg.height(x + a * d, z + b * d)?;
+                                Some((h - f64::from(p[1])) / d)
+                            })
+                            .fold(0.0, f64::max);
+                        1.0 / (1.0 + up * up)
+                    })
+                    .sum::<f64>()
+                    / 12.0;
+                deep.push((open, p[0], p[2]));
+            }
+        }
+        // The middle of open land of one kind, with its brightness.
+        let mut seen = std::collections::HashSet::new();
+        let o = t.key.origin(size);
+        for i in 0..400 {
+            let (x, z) = (
+                o[0] + 25.0 + f64::from(i % 20) * 50.0,
+                o[1] + 25.0 + f64::from(i / 20) * 50.0,
+            );
+            let Some(c) = class(x, z) else { continue };
+            if !seen.contains(&c)
+                && [25.0, 50.0, 80.0, 110.0]
+                    .iter()
+                    .all(|r| around(*r).all(|(a, b)| class(x + a, z + b) == Some(c)))
+            {
+                seen.insert(c);
+                show("open", x as f32, z as f32, format!("{c:?}"));
+            }
+        }
+    }
+    deep.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (open, x, z) in deep.iter().step_by(5).take(6) {
+        show("gorge", *x, *z, format!("{:.0} % of the sky", open * 100.0));
     }
     Ok(())
 }

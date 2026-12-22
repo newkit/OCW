@@ -24,11 +24,12 @@ impl Reach {
     pub const BROWSER: Self = Self { far: 1, near: 1 };
 }
 
-/// The most the map may hold (bytes), measured with room to spare: a
-/// square is at most about 200 KB unless every cell is a different house.
-pub const DESKTOP_LIMIT: usize = 9 * 1024 * 1024;
+/// The most the map may hold (bytes): a square takes 150 – 250 KB in real
+/// tiles, 330 KB in an old town full of trees, and the map stays below
+/// this even with nothing but such squares.
+pub const DESKTOP_LIMIT: usize = 12 * 1024 * 1024;
 /// As [`DESKTOP_LIMIT`], in the browser.
-pub const BROWSER_LIMIT: usize = 5 * 1024 * 1024;
+pub const BROWSER_LIMIT: usize = 6 * 1024 * 1024;
 
 /// A block of near columns (125 m), counted over all tiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -324,14 +325,17 @@ impl LightMap {
         Ok(m)
     }
 
-    /// Drops the far tiles more than `ring` tiles from the middle (smaller
-    /// fixtures).
-    pub fn crop(&mut self, far: i32, near: i32) {
-        for (w, ring) in [(&mut self.far, far), (&mut self.near, near)] {
-            let r = w.w / 2;
+    /// Drops the near blocks more than `near` metres from `p` and the far
+    /// tiles more than `far` metres from it (the test places' files).
+    pub fn crop(&mut self, p: Vec3, near: f32, far: f32) {
+        for (w, reach) in [(&mut self.near, near), (&mut self.far, far)] {
             for i in 0..w.w * w.w {
-                let (a, b) = (i % w.w - r, i / w.w - r);
-                if a.abs().max(b.abs()) > ring {
+                let gap = |v: f32, at: i32| {
+                    let lo = at as f32 * w.side;
+                    (lo - v).max(v - lo - w.side).max(0.0)
+                };
+                let d = gap(p.x, w.x0 + i % w.w).hypot(gap(p.z, w.z0 + i / w.w));
+                if d > reach {
                     w.slots[i as usize] = None;
                 }
             }
@@ -341,10 +345,9 @@ impl LightMap {
 
     /// Changes every resident square (tests, what-if comparisons).
     pub fn edit(&mut self, mut f: impl FnMut(&mut Columns)) {
-        for s in self.far.slots.iter_mut().chain(&mut self.near.slots) {
-            if let Some(c) = s {
-                f(Arc::make_mut(c));
-            }
+        let near = self.near.slots.iter_mut();
+        for c in self.far.slots.iter_mut().chain(near).flatten() {
+            f(Arc::make_mut(c));
         }
         self.sum_up();
     }

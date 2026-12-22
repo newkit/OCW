@@ -202,9 +202,7 @@ impl TileShapes {
             s.tunnels(pkg, g, look, o);
         }
         s.plants(pkg, look, o);
-        for v in [&mut s.spans] {
-            v.shrink_to_fit();
-        }
+        s.spans.shrink_to_fit();
         s.strips.shrink_to_fit();
         s.houses.shrink_to_fit();
         s.crowns.shrink_to_fit();

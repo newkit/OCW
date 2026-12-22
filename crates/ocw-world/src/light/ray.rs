@@ -73,8 +73,8 @@ pub struct Seen {
     pub crown_colour: [f32; 3],
 }
 
-/// Shadow rays with less light than this left are dark.
-const DARK: f32 = 0.004;
+/// Shadow rays through crowns this deep (0.4 % of the light left) are dark.
+const DARK: f32 = 5.5;
 /// Steps up to this many cells high between roof cells are the slope of a
 /// roof, not a wall.
 const ROOF_STEP_CELLS: f32 = 2.5;
@@ -127,6 +127,9 @@ impl LightMap {
             hit: None,
         };
         self.walk(&mut m, max);
+        if crowns == Crowns::Shade {
+            m.through = (-m.tau).exp();
+        }
         let seen = 1.0 - m.through;
         let mean = if seen > 1e-6 { 1.0 / seen } else { 0.0 };
         Seen {
@@ -475,24 +478,23 @@ impl March {
             return true;
         }
         self.tau += d;
-        let left = (-self.tau).exp();
         if self.crowns == Crowns::Thin {
+            let left = (-self.tau).exp();
             let taken = self.through - left;
             let rgb = linear(c.crown_colours[usize::from(w[3])]);
-            // More of it at the near end of the stretch.
-            let deep = if d > 0.05 {
-                1.0 / d - 1.0 / (d.exp() - 1.0)
+            // More of it at the near end of the stretch: the mean of
+            // 1/d − 1/(e^d − 1), as its series.
+            let deep = if d < 3.0 {
+                0.5 - d * (1.0 / 12.0) + d * d * d * (1.0 / 720.0)
             } else {
-                0.5
+                1.0 / d
             };
             self.sum_t += taken * (from + (to - from) * deep);
             for (s, v) in self.sum_c.iter_mut().zip(rgb) {
                 *s += taken * v;
             }
-        }
-        self.through = left;
-        if self.crowns == Crowns::Shade && left < DARK {
-            self.through = 0.0;
+            self.through = left;
+        } else if self.crowns == Crowns::Shade && self.tau > DARK {
             self.hit = Some(Hit {
                 t: to,
                 kind: HitKind::Crown,
@@ -526,7 +528,7 @@ impl March {
 
     /// The ground met from the side, below its surface: a tunnel's wall, a
     /// cutting's; else the small step where two levels meet.
-    fn into_ground(&self, c: &Columns, at: usize, g: &GroundUnder, t: f32) -> Hit {
+    fn ground_side(&self, c: &Columns, at: usize, g: &GroundUnder, t: f32) -> Hit {
         match self.void {
             Some(v) => Hit {
                 t,
@@ -546,7 +548,7 @@ impl March {
         let hit = if f0 < 0.0 {
             // From a neighbour whose edge is this one: rounding, or below
             // the ground.
-            Some(self.into_ground(c, at, g, t0))
+            Some(self.ground_side(c, at, g, t0))
         } else {
             self.falls(g, t0, t1).map(|t| self.on_ground(c, at, g, t))
         };
@@ -722,7 +724,7 @@ impl March {
                     normal: self.side(),
                     colour: s.side,
                 },
-                (_, _) => self.into_ground(c, at, g, t),
+                (_, _) => self.ground_side(c, at, g, t),
             };
         }
         let down = self.d.y < 0.0;

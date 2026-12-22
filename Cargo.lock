@@ -11097,15 +11097,19 @@ name = "world-builder"
 version = "0.2.16"
 dependencies = [
  "clap",
+ "glam",
+ "image",
  "ocw-render",
  "ocw-sim",
  "ocw-sky",
  "ocw-world",
  "ocw-worldgen",
  "ocw-worldstore",
+ "serde",
  "serde_json",
  "tempfile",
  "tikv-jemallocator",
+ "toml",
 ]
 
 [[package]]

@@ -603,8 +603,8 @@ impl Mix {
             }
         }
         let l = lin(colour);
-        for j in 0..3 {
-            self.ground[j] += l[j];
+        for (sum, v) in self.ground.iter_mut().zip(l) {
+            *sum += v;
         }
         self.kinds[kind as usize] += 1;
         // Of several blocks the highest counts, of several voids the

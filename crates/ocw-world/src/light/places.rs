@@ -12,7 +12,7 @@ use ocw_sky::season::Ramp;
 /// One line of the reference table: the indirect light on a surface.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    /// The place, by its map's file name.
+    /// The place's name.
     pub place: String,
     /// What the surface is: `east` … `north` at rider height, `road`,
     /// `wall`, `ceiling`.
@@ -33,6 +33,9 @@ pub struct Row {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub name: String,
+    /// The map's file name without `.map` (places at the same spot share
+    /// one).
+    pub map: String,
     pub light: Lighting,
     pub rows: Vec<Row>,
 }
@@ -61,7 +64,7 @@ pub fn write(places: &[Place]) -> String {
         };
         let _ = writeln!(
             s,
-            "{LIGHT},{},{},{},{},{},{},{},{kind},{},{},{},{},{},{},{}",
+            "{LIGHT},{},{},{},{},{},{},{},{kind},{},{},{},{},{},{},{},{}",
             p.name,
             k.dir.x,
             k.dir.y,
@@ -76,6 +79,7 @@ pub fn write(places: &[Place]) -> String {
             w.snow,
             w.ramp.a,
             w.ramp.b,
+            p.map,
         );
     }
     s.push_str(HEAD);
@@ -119,6 +123,7 @@ pub fn read(text: &str) -> Result<Vec<Place>, String> {
             let mean = [num(9)?, num(10)?, num(11)?];
             out.push(Place {
                 name: f[1].to_owned(),
+                map: f.get(16).copied().unwrap_or(f[1]).to_owned(),
                 light: Lighting {
                     key: (white != [0.0; 3]).then_some(KeyLight { dir, white }),
                     sky: match f[8] {

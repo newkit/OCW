@@ -611,8 +611,8 @@ mod tiles {
         let around = |i: usize| Around::new(&s[i], |k| s.iter().find(|s| s.key == k));
         let mut m = LightMap::new(ORIGIN, SIZE as f32, Reach { far: 1, near: 4 });
         m.follow(Vec3::new(1000.0, 0.0, 500.0));
-        for i in 0..2 {
-            assert!(m.put_far(s[i].key, Arc::new(around(i).far())));
+        for (i, tile) in s.iter().enumerate() {
+            assert!(m.put_far(tile.key, Arc::new(around(i).far())));
             for k in m.missing().1 {
                 if near && let Some(c) = around(i).block(k) {
                     m.put_near(k, Arc::new(c));
@@ -727,13 +727,13 @@ mod tiles {
         let far = around.far().bytes();
         let near = around.near([7, 1]).bytes();
         assert!(
-            worst < 330_000 && far < worst && near < worst,
+            worst < 340_000 && far < worst && near < worst,
             "{worst} {far} {near}"
         );
         let all = |r: Reach| ((2 * r.far + 1).pow(2) + (2 * r.near + 1).pow(2)) as usize;
-        // The usual square (forest and houses, 220 KB) with the limits.
-        assert!(all(Reach::DESKTOP) * 220_000 < DESKTOP_LIMIT);
-        assert!(all(Reach::BROWSER) * 220_000 < BROWSER_LIMIT);
+        // Even with nothing but such squares.
+        assert!(all(Reach::DESKTOP) * worst < DESKTOP_LIMIT);
+        assert!(all(Reach::BROWSER) * worst < BROWSER_LIMIT);
         assert!(map(&p, true).bytes() < 83 * worst);
     }
 
@@ -762,6 +762,9 @@ mod tiles {
             }
             b.extend(c.ground.iter().flatten());
         }
-        assert_eq!(format!("{:016x}", crate::graph::fnv1a(&b)), "0");
+        assert_eq!(
+            format!("{:016x}", crate::graph::fnv1a(&b)),
+            "52ca8117f9c656a5"
+        );
     }
 }

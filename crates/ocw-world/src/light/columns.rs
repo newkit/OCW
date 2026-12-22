@@ -159,7 +159,7 @@ impl Default for Solid {
 
 impl Solid {
     /// The span as a key: the same spans are stored once.
-    fn key(&self) -> (u8, u32, u32, [u8; 9], u8, u16) {
+    fn key(&self) -> SolidId {
         let c: [u8; 9] = std::array::from_fn(|i| match i / 3 {
             0 => self.side[i % 3],
             1 => self.top[i % 3],
@@ -176,10 +176,13 @@ impl Solid {
     }
 }
 
+/// A solid by its bits, so equal ones are kept once.
+type SolidId = (u8, u32, u32, [u8; 9], u8, u16);
+
 /// Packs cells into [`Columns`].
 pub struct Packer {
     out: Columns,
-    known: HashMap<(u8, u32, u32, [u8; 9], u8, u16), u16>,
+    known: HashMap<SolidId, u16>,
     colours: HashMap<[u8; 3], u8>,
 }
 
