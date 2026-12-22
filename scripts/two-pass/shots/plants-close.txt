@@ -1,0 +1,13 @@
+# The close plant models (spec 4.6.1 T2): before (`plants.close off`: the basic models only) and after (High's close level) with the same place, camera and rider, in the Black Forest north p13 grid: a beech stand and a spruce stand, summer noon and winter noon, the rider standing (--power 0); and the same ride through the beech wood, filmed both ways.
+#   scripts/grid-world-shots.sh ocw-two-pass/blackforest-north-cb-20261220/site 47913 --list scripts/two-pass/shots/plants-close.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:beech-summer-before:26:dee:--free-ride --start 5600,8900 --power 0 --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 3=plants.close+off --at 4=hud+off --at 22=plants.close
+shot:beech-summer-after:26:dee:--free-ride --start 5600,8900 --power 0 --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=hud+off --at 22=plants.close
+shot:beech-winter-before:26:bea:--free-ride --start 5600,8900 --power 0 --at 2=time+pause --at 2=time+2027-01-20+12:00 --at 3=plants.close+off --at 4=hud+off --at 22=plants.close
+shot:beech-winter-after:26:bea:--free-ride --start 5600,8900 --power 0 --at 2=time+pause --at 2=time+2027-01-20+12:00 --at 4=hud+off --at 22=plants.close
+shot:spruce-summer-before:26:ada:--free-ride --start 3600,10300 --power 0 --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 3=plants.close+off --at 4=hud+off --at 22=plants.close
+shot:spruce-summer-after:26:ada:--free-ride --start 3600,10300 --power 0 --at 2=time+pause --at 2=time+2026-06-21+12:00 --at 4=hud+off --at 22=plants.close
+shot:spruce-winter-before:26:cy:--free-ride --start 3600,10300 --power 0 --at 2=time+pause --at 2=time+2027-01-20+12:00 --at 3=plants.close+off --at 4=hud+off --at 22=plants.close
+shot:spruce-winter-after:26:cy:--free-ride --start 3600,10300 --power 0 --at 2=time+pause --at 2=time+2027-01-20+12:00 --at 4=hud+off --at 22=plants.close
+video:forest-ride-before:16:dee:--free-ride --start 5600,8900 --power 350 --at 1=time+2026-06-21+12:00 --at 1=plants.close+off --at 1=hud+off
+video:forest-ride-after:16:dee:--free-ride --start 5600,8900 --power 350 --at 1=time+2026-06-21+12:00 --at 1=hud+off

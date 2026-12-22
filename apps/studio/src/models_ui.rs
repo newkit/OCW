@@ -917,7 +917,7 @@ fn stats_section(ui: &mut egui::Ui, view: &mut ModelView) {
     egui::CollapsingHeader::new("Stats")
         .default_open(true)
         .show(ui, |ui| {
-            let (near, far) = kind.budget();
+            let (near, far) = s.budget.unwrap_or(kind.budget());
             if let Some(share) = s.budget_share(kind) {
                 let n = if matches!(kind, Kind::Bike | Kind::Rider) {
                     s.triangles
