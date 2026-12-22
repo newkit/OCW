@@ -99,7 +99,7 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
-	test-perf test-perf-scripts perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
+	test-perf test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
 help: ## Show this help
@@ -706,6 +706,10 @@ test-perf: ## Frame-rate tests on the fixed scenes (spec 11.4.2 S6): 3 runs each
 
 test-perf-scripts: ## Unit tests of the frame-rate scripts (perf_baseline.py: medians, majority, bands, baselines)
 	python3 scripts/test_perf_scripts.py
+	python3 scripts/test_bench_summary.py
+
+bench-tick: ## Tick, broadcast and client-view benches (realism plan T4b) on this machine: median / p95 µs at 50 / 200 / 500 riders into test-output/bench/DATE/ (compare: scripts/bench_summary.py compare BEFORE AFTER); BENCH_LABEL=name
+	scripts/bench-tick.sh
 
 perf-baseline: ## Write new baselines (spec 11.4.2 Q7: only when asked, commit them with the reason): MACHINE=name REASON="why" [PERF_ARGS="--only valley"]; 5 runs each
 	@[ -n "$(REASON)" ] || { echo "REASON=\"why the baseline changes\" is needed" >&2; exit 2; }
