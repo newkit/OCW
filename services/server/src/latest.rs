@@ -837,10 +837,12 @@ mod tests {
                     root_sha256: sha1
                 }
             );
+            // As a path: Windows joins it with its own separator.
+            let file = r.spec.strip_suffix(&at).expect("the start kept");
             assert_eq!(
-                r.spec,
-                format!("{}/versions/{v1}.json{at}", earth.display()),
-                "the version's file, the start kept"
+                Path::new(file),
+                earth.join("versions").join(format!("{v1}.json")),
+                "the version's file"
             );
         }
         // A fixed version is an earth spec, but not followed.

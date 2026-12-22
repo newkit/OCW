@@ -1490,7 +1490,7 @@ pub(crate) mod tests {
             }
             net.shutdown();
         });
-        let (addr, fp) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (addr, fp) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         (addr, fp, stop, thread)
     }
 

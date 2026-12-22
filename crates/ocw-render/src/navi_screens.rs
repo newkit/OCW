@@ -27,8 +27,12 @@
 //! [`climb_ahead`]) the Climb screen until the top. N or a tap during an
 //! automatic switch ends it and goes on to the screen after the one shown.
 //!
+//! Which screens there are, their order and what the field screens (Ride,
+//! Totals, up to eight own ones) show is the rider's choice (H3:
+//! [`crate::navi_config`], Settings → Display → HUD → Navi screens).
+//!
 //! The model ([`NaviScreens`], [`climb_ahead`], [`RideTotals`],
-//! [`fields`]) is pure; the Bevy part fills a fixed set of nodes inside
+//! [`FieldSource`]) is pure; the Bevy part fills a fixed set of nodes inside
 //! the navi's bezel (spawned by `navi_map`).
 
 use bevy::prelude::*;
@@ -39,24 +43,27 @@ use ocw_world::gradient::GradeBand;
 use crate::RideView;
 use crate::hud::{LookAhead, Units};
 use crate::hud_icons::{HudIcons, Icon};
+use crate::navi_config::{MAX_FIELDS, NaviConfig, NaviValue, OWN_SCREENS};
 
 // ---------------------------------------------------------------------
 // The screens and their cycle (pure)
 // ---------------------------------------------------------------------
 
 /// One of the navi's screens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum NaviScreen {
     Map,
     Ride,
     Climb,
     Totals,
     Status,
+    /// One of the rider's own screens (1 to [`OWN_SCREENS`], H3).
+    Own(u8),
 }
 
 impl NaviScreen {
-    /// The default screens in their order (spec 3.2; H3 makes them
-    /// configurable).
+    /// The standard screens in their default order (spec 3.2;
+    /// [`NaviConfig`] has the rider's).
     pub const DEFAULT: [NaviScreen; 5] = [
         NaviScreen::Map,
         NaviScreen::Ride,
@@ -73,6 +80,7 @@ impl NaviScreen {
             NaviScreen::Climb => "Climb",
             NaviScreen::Totals => "Totals",
             NaviScreen::Status => "Status",
+            NaviScreen::Own(n) => OWN_TITLES[own_index(n)],
         }
     }
 
@@ -84,17 +92,28 @@ impl NaviScreen {
             NaviScreen::Climb => "climb",
             NaviScreen::Totals => "totals",
             NaviScreen::Status => "status",
+            NaviScreen::Own(n) => OWN_WORDS[own_index(n)],
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        let s = s.trim().to_ascii_lowercase();
+        let s = s.trim();
         Self::DEFAULT
             .into_iter()
-            .enumerate()
-            .find(|(i, n)| n.word() == s || (i + 1).to_string() == s)
-            .map(|(_, n)| n)
+            .chain((1..=OWN_SCREENS).map(NaviScreen::Own))
+            .find(|n| n.word().eq_ignore_ascii_case(s))
     }
+}
+
+const OWN_TITLES: [&str; OWN_SCREENS as usize] = [
+    "Own 1", "Own 2", "Own 3", "Own 4", "Own 5", "Own 6", "Own 7", "Own 8",
+];
+const OWN_WORDS: [&str; OWN_SCREENS as usize] = [
+    "own1", "own2", "own3", "own4", "own5", "own6", "own7", "own8",
+];
+
+fn own_index(n: u8) -> usize {
+    usize::from(n.clamp(1, OWN_SCREENS) - 1)
 }
 
 /// When the navi switches by itself (setting `display.navi_auto`).
@@ -154,7 +173,9 @@ pub const CLIMB_MIN_GRADE: f64 = 0.03;
 /// hidden step of the cycle.
 #[derive(Resource, Debug, Clone, PartialEq, Default)]
 pub struct NaviScreens {
-    /// The screen chosen with N (index into [`NaviScreen::DEFAULT`]).
+    /// The rider's screens, their order and fields (H3).
+    config: NaviConfig,
+    /// The screen chosen with N (index into [`Self::screens`]).
     pub current: usize,
     /// The automatic switch to Status after a crash: until this time (s).
     pub crash_until: Option<f64>,
@@ -172,9 +193,69 @@ pub struct NaviScreens {
 }
 
 impl NaviScreens {
-    /// The screens in their order.
-    pub fn screens(&self) -> &'static [NaviScreen] {
-        &NaviScreen::DEFAULT
+    /// The screens N cycles through, in their order (never empty).
+    pub fn screens(&self) -> Vec<NaviScreen> {
+        self.config.shown()
+    }
+
+    pub fn config(&self) -> &NaviConfig {
+        &self.config
+    }
+
+    /// Changes the configuration (the settings): the screen shown stays
+    /// where it moves to; one switched off gives its place to the next one,
+    /// and an automatic switch to it ends.
+    pub fn configure<R>(&mut self, change: impl FnOnce(&mut NaviConfig) -> R) -> R {
+        let before = self.chosen();
+        let out = change(&mut self.config);
+        let screens = self.screens();
+        self.current = screens
+            .iter()
+            .position(|s| *s == before)
+            .unwrap_or(self.current.min(screens.len() - 1));
+        if !self.config.is_shown(NaviScreen::Status) {
+            self.crash_until = None;
+        }
+        if !self.config.is_shown(NaviScreen::Climb) {
+            self.climb_shown = false;
+        }
+        out
+    }
+
+    /// The screen chosen with N, whatever a switch shows over it.
+    fn chosen(&self) -> NaviScreen {
+        let screens = self.screens();
+        screens[self.current.min(screens.len() - 1)]
+    }
+
+    /// The screen a word names: "ride", "own1", or its number among the
+    /// screens on. One that is off is an error.
+    pub fn find(&self, word: &str) -> Result<NaviScreen, String> {
+        let screens = self.screens();
+        if let Ok(n) = word.trim().parse::<usize>() {
+            return n
+                .checked_sub(1)
+                .and_then(|i| screens.get(i).copied())
+                .ok_or_else(|| {
+                    format!("the navi has the screens 1 to {}, not {n}", screens.len())
+                });
+        }
+        match NaviScreen::parse(word) {
+            Some(s) if screens.contains(&s) => Ok(s),
+            Some(s) => Err(format!(
+                "the navi screen {} is off (Settings, Display, HUD, Navi screens)",
+                s.word()
+            )),
+            None => Err(format!(
+                "next, {} or 1-{}, not {word}",
+                screens
+                    .iter()
+                    .map(|s| s.word())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                screens.len()
+            )),
+        }
     }
 
     /// The screen shown (`visible`: the navi is shown); the automatic
@@ -189,7 +270,7 @@ impl NaviScreens {
         if self.climb_shown {
             return Some(NaviScreen::Climb);
         }
-        Some(self.screens()[self.current.min(self.screens().len() - 1)])
+        Some(self.chosen())
     }
 
     /// Whether an automatic switch shows now.
@@ -207,10 +288,11 @@ impl NaviScreens {
             self.end_switches();
             return true;
         }
-        let shown = self.shown(true).unwrap_or(NaviScreen::Map);
+        let shown = self.shown(true);
         self.end_switches();
-        let at = self.screens().iter().position(|s| *s == shown).unwrap_or(0);
-        if at + 1 >= self.screens().len() {
+        let screens = self.screens();
+        let at = screens.iter().position(|s| Some(*s) == shown).unwrap_or(0);
+        if at + 1 >= screens.len() {
             self.current = 0;
             false
         } else {
@@ -266,7 +348,8 @@ impl NaviScreens {
             return;
         }
         // The crash: Status for CRASH_S (a new hit starts the time again).
-        if !self.auto.crashes() {
+        // A screen that is off never shows, also not by itself (H3).
+        if !self.auto.crashes() || !self.config.is_shown(NaviScreen::Status) {
             self.crash_until = None;
         } else if new_hit {
             self.crash_until = Some(now + CRASH_S);
@@ -274,9 +357,12 @@ impl NaviScreens {
         if self.crash_until.is_some_and(|t| now >= t) {
             self.crash_until = None;
         }
-        if self.climb_top.is_none() || !self.auto.climbs() {
+        if self.climb_top.is_none()
+            || !self.auto.climbs()
+            || !self.config.is_shown(NaviScreen::Climb)
+        {
             self.climb_shown = false;
-        } else if before.is_none() && self.screens()[self.current] != NaviScreen::Climb {
+        } else if before.is_none() && self.chosen() != NaviScreen::Climb {
             self.climb_shown = true;
         }
     }
@@ -430,36 +516,174 @@ pub const PROFILE_FLAT_M: f64 = 2000.0;
 // The ride's totals (pure)
 // ---------------------------------------------------------------------
 
+/// What the totals read each frame.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Sample {
+    pub power_w: f64,
+    pub speed_mps: f64,
+    pub cadence_rpm: Option<f64>,
+    pub heart_rate_bpm: Option<f64>,
+    pub lap: LapMark,
+}
+
+/// Where the ride's laps start (H3): each step of a workout, the parts of
+/// an event (its start, each lap, the finish – as the FIT file's laps),
+/// else each round of a loop route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LapMark {
+    pub workout_step: Option<usize>,
+    pub event: Option<(u32, u32)>,
+    pub round: Option<u32>,
+}
+
+impl LapMark {
+    pub fn of(view: &RideView) -> Self {
+        Self {
+            workout_step: view.workout.as_ref().map(|w| w.step),
+            event: view.event_lap,
+            round: view.route_lap,
+        }
+    }
+
+    /// Whether going from `self` to `now` starts a lap.
+    fn starts(self, now: Self) -> bool {
+        let event = matches!((self.event, now.event), (Some(a), Some(b)) if a != b);
+        // In an event its own parts count, not the road's rounds.
+        let round =
+            now.event.is_none() && matches!((self.round, now.round), (Some(a), Some(b)) if b > a);
+        self.workout_step != now.workout_step || event || round
+    }
+}
+
+/// A mean over time.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Mean {
+    sum: f64,
+    seconds: f64,
+}
+
+impl Mean {
+    fn add(&mut self, v: f64, dt: f64) {
+        self.sum += v * dt;
+        self.seconds += dt;
+    }
+
+    fn get(&self) -> Option<f64> {
+        (self.seconds >= 1.0).then(|| self.sum / self.seconds)
+    }
+}
+
+/// The normalised power's averages (s).
+const NORM_WINDOW_S: f64 = 30.0;
+
 /// The ride's energy and averages, integrated over the ride time (a
 /// paused ride does not count; a restart starts them again).
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Resource, Debug, Clone, PartialEq, Default)]
 pub struct RideTotals {
     /// The work done (J; positive power only) and the way ridden (m), in
     /// the time counted (s).
     pub energy_j: f64,
     pub ridden_m: f64,
     pub counted_s: f64,
+    /// The highest speed (m/s).
+    pub max_speed_mps: f64,
+    /// While pedalling; while a sensor sends one.
+    cadence: Mean,
+    heart: Mean,
+    /// The last [`NORM_WINDOW_S`]: (time counted, energy), at most ten a
+    /// second – the short averages of the power.
+    recent: std::collections::VecDeque<(f64, f64)>,
+    /// Normalised power: the fourth powers of the 30 s averages, one a
+    /// second.
+    norm: (f64, u32),
+    /// The laps before this one, and where this one started (time
+    /// counted, energy).
+    laps_done: u32,
+    lap_from: (f64, f64),
+    mark: Option<LapMark>,
     /// The ride time of the last frame (s).
     last_s: Option<f64>,
 }
 
 impl RideTotals {
-    /// One frame: the ride's time `elapsed_s`, the power (W) and the speed
-    /// (m/s) now. A gap of more than 2 s (joined in the middle of a ride)
-    /// is not guessed.
-    pub fn step(&mut self, elapsed_s: f64, power_w: f64, speed_mps: f64) {
+    /// One frame at the ride's time `elapsed_s`. A gap of more than 2 s
+    /// (joined in the middle of a ride) is not guessed.
+    pub fn step(&mut self, elapsed_s: f64, now: Sample) {
         let last = self.last_s.unwrap_or(elapsed_s);
         if elapsed_s + 0.5 < last {
             *self = Self::default();
         }
+        if self.mark.is_some_and(|m| m.starts(now.lap)) {
+            self.laps_done += 1;
+            self.lap_from = (self.counted_s, self.energy_j);
+        }
+        self.mark = Some(now.lap);
         let dt = elapsed_s - self.last_s.unwrap_or(elapsed_s);
         self.last_s = Some(elapsed_s);
         if dt <= 0.0 || dt > 2.0 {
             return;
         }
-        self.energy_j += power_w.max(0.0) * dt;
-        self.ridden_m += speed_mps.abs() * dt;
+        if self.recent.is_empty() {
+            self.recent.push_back((self.counted_s, self.energy_j));
+        }
+        let before = self.counted_s;
+        self.energy_j += now.power_w.max(0.0) * dt;
+        self.ridden_m += now.speed_mps.abs() * dt;
         self.counted_s += dt;
+        self.max_speed_mps = self.max_speed_mps.max(now.speed_mps.abs());
+        if let Some(c) = now.cadence_rpm.filter(|c| *c > 0.0) {
+            self.cadence.add(c, dt);
+        }
+        if let Some(h) = now.heart_rate_bpm.filter(|h| *h > 0.0) {
+            self.heart.add(h, dt);
+        }
+        if self
+            .recent
+            .back()
+            .is_none_or(|(t, _)| self.counted_s - t >= 0.1)
+        {
+            self.recent.push_back((self.counted_s, self.energy_j));
+        }
+        // One sample older than the window stays (to read between).
+        while self
+            .recent
+            .get(1)
+            .is_some_and(|(t, _)| self.counted_s - t >= NORM_WINDOW_S)
+        {
+            self.recent.pop_front();
+        }
+        if self.counted_s >= NORM_WINDOW_S
+            && self.counted_s.floor() > before.floor()
+            && let Some(p) = self.power_over_w(NORM_WINDOW_S)
+        {
+            self.norm.0 += p.powi(4);
+            self.norm.1 += 1;
+        }
+    }
+
+    /// The average power of the last `window_s` seconds (at most
+    /// [`NORM_WINDOW_S`]; at the start of what there is).
+    pub fn power_over_w(&self, window_s: f64) -> Option<f64> {
+        let from = (self.counted_s - window_s).max(0.0);
+        let i = self.recent.iter().rposition(|(t, _)| *t <= from)?;
+        let (t0, e0) = self.recent[i];
+        let (t1, e1) = self
+            .recent
+            .get(i + 1)
+            .copied()
+            .unwrap_or((self.counted_s, self.energy_j));
+        let share = if t1 > t0 {
+            (from - t0) / (t1 - t0)
+        } else {
+            0.0
+        };
+        let span = self.counted_s - from;
+        (span > 0.0).then(|| (self.energy_j - (e0 + (e1 - e0) * share)) / span)
+    }
+
+    /// The normalised power (W), after the first 30 s.
+    pub fn normalised_power_w(&self) -> Option<f64> {
+        (self.norm.1 > 0).then(|| (self.norm.0 / f64::from(self.norm.1)).powf(0.25))
     }
 
     /// The average power (W), once a second is counted.
@@ -470,6 +694,29 @@ impl RideTotals {
     /// The average speed (m/s), once a second is counted.
     pub fn average_speed_mps(&self) -> Option<f64> {
         (self.counted_s >= 1.0).then(|| self.ridden_m / self.counted_s)
+    }
+
+    /// The average cadence (rpm) while pedalling, the average heart rate.
+    pub fn average_cadence_rpm(&self) -> Option<f64> {
+        self.cadence.get()
+    }
+
+    pub fn average_heart_rate_bpm(&self) -> Option<f64> {
+        self.heart.get()
+    }
+
+    /// The lap (1 = the first), its time (s) and its average power (W).
+    pub fn lap(&self) -> u32 {
+        self.laps_done + 1
+    }
+
+    pub fn lap_s(&self) -> f64 {
+        self.counted_s - self.lap_from.0
+    }
+
+    pub fn lap_power_w(&self) -> Option<f64> {
+        let s = self.lap_s();
+        (s >= 1.0).then(|| (self.energy_j - self.lap_from.1) / s)
     }
 }
 
@@ -538,8 +785,8 @@ impl ScreenView {
 
 /// Bars of the Climb screen's profile.
 pub const BARS: usize = 40;
-/// The most fields a screen has.
-pub const MAX_FIELDS: usize = 6;
+/// Riders this close count as nearby (m, as the crow flies).
+pub const NEAR_M: f64 = 200.0;
 
 const NONE: &str = "–";
 
@@ -548,194 +795,309 @@ fn format_time(seconds: f64) -> String {
     format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
-/// The fields of field screen `screen` (`None` for the Map) for the
-/// local rider of `view`; `track`: what the HUD looks ahead on (the free
-/// ride's path with its preview); `climb`: the climb ahead.
+fn format_left(seconds: f64) -> String {
+    let s = seconds.max(0.0).ceil() as u64;
+    if s >= 3600 {
+        format_time(s as f64)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// The heart rate's zone (1 to 5: below 60, 70, 80, 90 % of the maximum
+/// heart rate, and above).
+pub fn heart_zone(bpm: f64, max_bpm: u32) -> u8 {
+    let share = bpm / f64::from(max_bpm.max(1));
+    1 + [0.6, 0.7, 0.8, 0.9].iter().filter(|z| share >= **z).count() as u8
+}
+
+/// What the fields are read from: the local rider of `view`; `track`,
+/// what the HUD looks ahead on (the free ride's path with its preview);
+/// `climb`, the climb ahead.
+#[derive(Clone, Copy)]
+pub struct FieldSource<'a> {
+    pub view: &'a RideView,
+    pub track: Option<&'a dyn Track>,
+    pub climb: Option<&'a Climb>,
+    pub totals: &'a RideTotals,
+    pub units: Units,
+}
+
+impl FieldSource<'_> {
+    fn speed(&self, mps: Option<f64>) -> (String, &'static str) {
+        let (s, u) = self.units.speed(mps_to_kmh(mps.unwrap_or(0.0)));
+        (mps.map_or(NONE.into(), |_| format!("{s:.1}")), u)
+    }
+
+    fn distance(&self, m: Option<f64>) -> (String, &'static str) {
+        m.map_or((NONE.into(), ""), |m| {
+            let (d, u) = self.units.distance(m.max(0.0));
+            (format!("{d:.1}"), u)
+        })
+    }
+
+    fn height(&self, m: Option<f64>) -> (String, &'static str) {
+        m.map_or((NONE.into(), ""), |m| {
+            let (h, u) = self.units.height(m);
+            (format!("{h:.0}"), u)
+        })
+    }
+
+    /// Other riders within [`NEAR_M`] of the own one (not the Echo rider).
+    fn riders_near(&self) -> Option<usize> {
+        let at = |r: &crate::RiderView| {
+            Vec3::from(
+                self.view
+                    .track(r.id)
+                    .sample(r.state.distance)
+                    .position
+                    .map(|x| x as f32),
+            )
+        };
+        let own = at(self.view.local()?);
+        Some(
+            self.view
+                .riders
+                .iter()
+                .filter(|r| !r.is_local && Some(r.id) != self.view.echo)
+                .filter(|r| f64::from(at(r).distance(own)) <= NEAR_M)
+                .count(),
+        )
+    }
+
+    /// The field of value `v`: what cannot be known now is a dash (no
+    /// sensor, no route, no workout), the field keeps its place.
+    pub fn field(&self, v: NaviValue, max_heart_rate: u32) -> NaviField {
+        use NaviValue as V;
+        let (view, totals) = (self.view, self.totals);
+        let local = view.local();
+        let f = |icon: Icon, value: String, unit: &str| {
+            NaviField::new(v.label(), Some(icon), value, unit)
+        };
+        let whole = |x: Option<f64>| x.map_or(NONE.into(), |x| format!("{x:.0}"));
+        // A bump is no climb: dashes.
+        let climb = self.climb.filter(|c| c.gain_m >= 5.0);
+        let workout = view.workout.as_ref();
+        match v {
+            V::Speed => {
+                let (s, u) =
+                    local.map_or((NONE.into(), ""), |l| self.speed(Some(l.state.speed.abs())));
+                f(Icon::Speed, s, u)
+            }
+            V::SpeedAvg => {
+                let (s, u) = self.speed(totals.average_speed_mps());
+                f(Icon::Speed, s, u)
+            }
+            V::SpeedMax => {
+                let (s, u) = self.speed((totals.counted_s >= 1.0).then_some(totals.max_speed_mps));
+                f(Icon::Speed, s, u)
+            }
+            V::Distance => {
+                let (d, u) = self.distance(Some(local.map_or(0.0, |l| l.state.distance)));
+                f(Icon::Distance, d, u)
+            }
+            V::ToGo => {
+                let (d, u) = self.distance(view.route_to_go_m);
+                f(Icon::ToGo, d, u)
+            }
+            V::Power => f(Icon::Power, whole(local.map(|l| l.power_w)), "W"),
+            V::Power3s => f(Icon::Power, whole(totals.power_over_w(3.0)), "W"),
+            V::Power10s => f(Icon::Power, whole(totals.power_over_w(10.0)), "W"),
+            V::PowerAvg => f(Icon::Power, whole(totals.average_power_w()), "W"),
+            V::PowerNorm => f(Icon::Power, whole(totals.normalised_power_w()), "W"),
+            V::PowerKg => {
+                let kg = view.rider_mass_kg.filter(|kg| *kg > 0.0);
+                let x = local.zip(kg).map(|(l, kg)| l.power_w / kg);
+                f(
+                    Icon::Power,
+                    x.map_or(NONE.into(), |x| format!("{x:.1}")),
+                    "W/kg",
+                )
+            }
+            V::Cadence => f(
+                Icon::Cadence,
+                whole(local.and_then(|l| l.cadence_rpm)),
+                "rpm",
+            ),
+            V::CadenceAvg => f(Icon::Cadence, whole(totals.average_cadence_rpm()), "rpm"),
+            V::HeartRate => f(
+                Icon::Heart,
+                whole(local.and_then(|l| l.heart_rate_bpm)),
+                "bpm",
+            ),
+            V::HeartZone => match local.and_then(|l| l.heart_rate_bpm) {
+                Some(h) => f(
+                    Icon::Heart,
+                    heart_zone(h, max_heart_rate).to_string(),
+                    "of 5",
+                ),
+                None => f(Icon::Heart, NONE.into(), ""),
+            },
+            V::HeartAvg => f(Icon::Heart, whole(totals.average_heart_rate_bpm()), "bpm"),
+            V::Energy => f(Icon::Energy, whole(Some(totals.energy_j / 1000.0)), "kJ"),
+            V::Gradient => {
+                let g = local.zip(self.track).map(|(l, t)| {
+                    let g = t.sample(l.state.distance).grade * 100.0;
+                    if g.abs() < 0.05 { 0.0 } else { g }
+                });
+                f(
+                    Icon::Grade,
+                    g.map_or(NONE.into(), |g| format!("{g:.1}")),
+                    "%",
+                )
+            }
+            V::Climbed => {
+                let (h, u) = self.height(view.climbing_m);
+                f(Icon::Climbed, h, u)
+            }
+            V::Altitude => {
+                let (h, u) = self.height(view.position.map(|p| p.2));
+                f(Icon::Grade, h, u)
+            }
+            V::ToTop => {
+                let (h, u) = self.height(climb.map(|c| c.gain_m));
+                f(Icon::Climbed, h, u)
+            }
+            V::TopIn => {
+                let (d, u) = self.distance(climb.map(|c| c.length_m));
+                f(Icon::ToGo, d, u)
+            }
+            V::Lap => f(Icon::Time, totals.lap().to_string(), ""),
+            V::LapTime => f(Icon::Time, format_time(totals.lap_s()), ""),
+            V::LapPower => f(Icon::Power, whole(totals.lap_power_w()), "W"),
+            V::Target => f(Icon::Power, whole(workout.and_then(|w| w.target_w)), "W"),
+            V::StepLeft => f(
+                Icon::Time,
+                workout
+                    .and_then(|w| w.step_left_s)
+                    .map_or(NONE.into(), format_left),
+                "",
+            ),
+            V::WorkoutLeft => f(
+                Icon::Time,
+                workout
+                    .and_then(|w| w.left_s)
+                    .map_or(NONE.into(), format_left),
+                "",
+            ),
+            V::RideTime => f(Icon::Time, format_time(view.elapsed_s), ""),
+            V::Clock => f(
+                Icon::Clock,
+                view.sky.as_ref().map_or(NONE.into(), |s| {
+                    format!("{:02}:{:02}", s.sky.local.hour, s.sky.local.minute)
+                }),
+                "",
+            ),
+            V::Temperature => self.temperature(),
+            V::Wind => self.wind(),
+            V::Rain => self.rain(),
+            V::Riders => {
+                let mut field = f(
+                    Icon::Distance,
+                    self.riders_near().map_or(NONE.into(), |n| n.to_string()),
+                    "near",
+                );
+                field.icon = None;
+                field
+            }
+        }
+    }
+
+    fn temperature(&self) -> NaviField {
+        let label = NaviValue::Temperature.label();
+        let Some(w) = &self.view.weather else {
+            return NaviField::new(label, Some(Icon::Sun), NONE.into(), "");
+        };
+        let night = self
+            .view
+            .sky
+            .as_ref()
+            .is_some_and(|s| s.sky.sun.elevation_deg < -0.833);
+        let icon = crate::status_line::weather_icon(w.state.condition(), night);
+        let (t, u) = match self.units {
+            Units::Metric => (w.state.temperature_c, "°C"),
+            Units::Imperial => (w.state.temperature_c * 1.8 + 32.0, "°F"),
+        };
+        NaviField::new(label, Some(icon), format!("{t:.0}"), u)
+    }
+
+    /// The wind at the rider with its arrow relative to the heading.
+    fn wind(&self) -> NaviField {
+        let label = NaviValue::Wind.label();
+        let Some(w) = &self.view.weather else {
+            return NaviField::new(label, None, NONE.into(), "");
+        };
+        let Some(rw) = &w.rider_wind else {
+            let (s, u) = self.units.speed(f64::from(w.state.wind_mps) * 3.6);
+            return NaviField::new(label, Some(Icon::Wind), format!("{s:.0}"), u);
+        };
+        let Some(deg) = crate::status_line::wind_arrow_deg(rw) else {
+            return NaviField::new(label, None, "calm".into(), "");
+        };
+        let (s, u) = self.units.speed(rw.speed() * 3.6);
+        let mut field = NaviField::new(label, Some(Icon::Wind), format!("{s:.0}"), u);
+        field.turn_deg = Some(deg);
+        field
+    }
+
+    /// The rain, snow, sleet or hail falling now, by its name.
+    fn rain(&self) -> NaviField {
+        use ocw_weather::Precip;
+        let Some(w) = &self.view.weather else {
+            return NaviField::new(NaviValue::Rain.label(), Some(Icon::Rain), NONE.into(), "");
+        };
+        let p = &w.state;
+        let (v, u) = if p.precip == Precip::None || p.precip_mm_h < 0.05 {
+            ("none".to_string(), "")
+        } else {
+            (format!("{:.1}", p.precip_mm_h), "mm/h")
+        };
+        let (label, icon) = match p.precip {
+            Precip::None | Precip::Rain => ("Rain", Icon::Rain),
+            Precip::Drizzle => ("Drizzle", Icon::Rain),
+            Precip::Snow => ("Snow", Icon::Snow),
+            Precip::Sleet => ("Sleet", Icon::Snow),
+            Precip::Hail => ("Hail", Icon::Snow),
+        };
+        NaviField::new(label, Some(icon), v, u)
+    }
+}
+
+/// What screen `screen` of `config` shows (`None` for the Map).
 pub fn screen_view(
     screen: NaviScreen,
-    view: &RideView,
-    track: Option<&dyn Track>,
-    climb: Option<&Climb>,
-    totals: &RideTotals,
-    units: Units,
+    config: &NaviConfig,
+    from: &FieldSource,
 ) -> Option<ScreenView> {
-    let local = view.local();
-    let f = NaviField::new;
-    let speed = |mps: f64| {
-        let (s, u) = units.speed(mps_to_kmh(mps));
-        (format!("{s:.1}"), u)
-    };
-    let dist = |m: f64| {
-        let (d, u) = units.distance(m.max(0.0));
-        (format!("{d:.1}"), u)
-    };
-    let height = |m: f64| {
-        let (h, u) = units.height(m);
-        (format!("{h:.0}"), u)
-    };
-    let grade_now = || -> String {
-        match (local, track) {
-            (Some(l), Some(t)) => {
-                let g = t.sample(l.state.distance).grade * 100.0;
-                let g = if g.abs() < 0.05 { 0.0 } else { g };
-                format!("{g:.1}")
-            }
-            _ => NONE.into(),
-        }
-    };
-    let mut out = ScreenView {
-        columns: 2,
-        ..Default::default()
-    };
+    let view = from.view;
+    let field = |v: &NaviValue| from.field(*v, config.max_heart_rate);
+    let mut out = ScreenView::default();
     match screen {
         NaviScreen::Map => return None,
-        NaviScreen::Ride => {
-            let (s, su) = local.map_or((NONE.into(), ""), |l| speed(l.state.speed.abs()));
-            out.fields = vec![
-                f("Speed", Some(Icon::Speed), s, su),
-                f(
-                    "Power",
-                    Some(Icon::Power),
-                    local.map_or(NONE.into(), |l| format!("{:.0}", l.power_w)),
-                    "W",
-                ),
-                f(
-                    "Cadence",
-                    Some(Icon::Cadence),
-                    local
-                        .and_then(|l| l.cadence_rpm)
-                        .map_or(NONE.into(), |c| format!("{c:.0}")),
-                    "rpm",
-                ),
-                f(
-                    "Heart rate",
-                    Some(Icon::Heart),
-                    local
-                        .and_then(|l| l.heart_rate_bpm)
-                        .map_or(NONE.into(), |h| format!("{h:.0}")),
-                    "bpm",
-                ),
-                f("Gradient", Some(Icon::Grade), grade_now(), "%"),
-                f(
-                    "Ride time",
-                    Some(Icon::Time),
-                    format_time(view.elapsed_s),
-                    "",
-                ),
-            ];
+        NaviScreen::Ride | NaviScreen::Totals | NaviScreen::Own(_) => {
+            out.fields = config.fields(screen).iter().map(field).collect();
+            // One and two fields have the whole width.
+            out.columns = if out.fields.len() <= 2 { 1 } else { 2 };
         }
         NaviScreen::Climb => {
             out.columns = 3;
-            // A bump is no climb: dashes.
-            let climb = climb.filter(|c| c.gain_m >= 5.0);
-            let (h, hu) = climb.map_or((NONE.into(), ""), |c| height(c.gain_m));
-            let (d, du) = climb.map_or((NONE.into(), ""), |c| dist(c.length_m));
-            out.fields = vec![
-                f("Gradient", Some(Icon::Grade), grade_now(), "%"),
-                f("To the top", Some(Icon::Climbed), h, hu),
-                f("Top in", Some(Icon::ToGo), d, du),
-            ];
-            if let (Some(l), Some(t)) = (local, track) {
+            out.fields = [NaviValue::Gradient, NaviValue::ToTop, NaviValue::TopIn]
+                .iter()
+                .map(field)
+                .collect();
+            if let (Some(l), Some(t)) = (view.local(), from.track) {
+                let climb = from.climb.filter(|c| c.gain_m >= 5.0);
                 out.bars = climb_bars(t, l.state.distance, climb, BARS);
             }
-        }
-        NaviScreen::Totals => {
-            let distance = local.map_or(0.0, |l| l.state.distance.max(0.0));
-            let (d, du) = dist(distance);
-            let (c, cu) = view.climbing_m.map_or((NONE.into(), ""), height);
-            let (a, au) = totals
-                .average_speed_mps()
-                .map_or((NONE.into(), units.speed(0.0).1), speed);
-            let clock = view.sky.as_ref().map_or(NONE.into(), |s| {
-                format!("{:02}:{:02}", s.sky.local.hour, s.sky.local.minute)
-            });
-            out.fields = vec![
-                f("Distance", Some(Icon::Distance), d, du),
-                f("Climbed", Some(Icon::Climbed), c, cu),
-                f("Avg speed", Some(Icon::Speed), a, au),
-                f(
-                    "Avg power",
-                    Some(Icon::Power),
-                    totals
-                        .average_power_w()
-                        .map_or(NONE.into(), |p| format!("{p:.0}")),
-                    "W",
-                ),
-                f(
-                    "Energy",
-                    Some(Icon::Energy),
-                    format!("{:.0}", totals.energy_j / 1000.0),
-                    "kJ",
-                ),
-                f("Clock", Some(Icon::Clock), clock, ""),
-            ];
         }
         NaviScreen::Status => {
             out.columns = 3;
             out.damage = view.damage.is_some();
-            match &view.weather {
-                Some(w) => {
-                    let night = view
-                        .sky
-                        .as_ref()
-                        .is_some_and(|s| s.sky.sun.elevation_deg < -0.833);
-                    let icon = crate::status_line::weather_icon(w.state.condition(), night);
-                    let (t, tu) = match units {
-                        Units::Metric => (w.state.temperature_c, "°C"),
-                        Units::Imperial => (w.state.temperature_c * 1.8 + 32.0, "°F"),
-                    };
-                    out.fields
-                        .push(f("Temp", Some(icon), format!("{t:.0}"), tu));
-                    let mut wind = match &w.rider_wind {
-                        Some(rw) => {
-                            let deg = crate::status_line::wind_arrow_deg(rw);
-                            let (s, u) = units.speed(rw.speed() * 3.6);
-                            let (v, u) = if deg.is_some() {
-                                (format!("{s:.0}"), u)
-                            } else {
-                                ("calm".into(), "")
-                            };
-                            let mut field = f("Wind", Some(Icon::Wind), v, u);
-                            field.turn_deg = deg;
-                            field
-                        }
-                        None => {
-                            let (s, u) = units.speed(f64::from(w.state.wind_mps) * 3.6);
-                            f("Wind", Some(Icon::Wind), format!("{s:.0}"), u)
-                        }
-                    };
-                    if wind.turn_deg.is_none() && wind.value == "calm" {
-                        wind.icon = None;
-                    }
-                    out.fields.push(wind);
-                    let p = &w.state;
-                    let (v, u) = if p.precip == ocw_weather::Precip::None || p.precip_mm_h < 0.05 {
-                        ("none".to_string(), "")
-                    } else {
-                        (format!("{:.1}", p.precip_mm_h), "mm/h")
-                    };
-                    let precip_icon = match p.precip {
-                        ocw_weather::Precip::Snow
-                        | ocw_weather::Precip::Sleet
-                        | ocw_weather::Precip::Hail => Icon::Snow,
-                        _ => Icon::Rain,
-                    };
-                    let label = match p.precip {
-                        ocw_weather::Precip::None => "Rain",
-                        ocw_weather::Precip::Drizzle => "Drizzle",
-                        ocw_weather::Precip::Rain => "Rain",
-                        ocw_weather::Precip::Snow => "Snow",
-                        ocw_weather::Precip::Sleet => "Sleet",
-                        ocw_weather::Precip::Hail => "Hail",
-                    };
-                    out.fields
-                        .push(f(label, Some(precip_icon), v.to_string(), u));
-                }
-                None => {
-                    out.fields
-                        .push(f("Weather", Some(Icon::Sun), NONE.into(), ""));
-                }
-            }
+            out.fields = if view.weather.is_some() {
+                vec![from.temperature(), from.wind(), from.rain()]
+            } else {
+                vec![NaviField::new("Weather", Some(Icon::Sun), NONE.into(), "")]
+            };
             let device = view.status.trim();
             out.device = (!device.is_empty()).then(|| device.to_string());
         }
@@ -786,6 +1148,19 @@ const PANEL_BG: Color = Color::srgb(0.06, 0.07, 0.08);
 const LABEL: Color = Color::srgb(0.66, 0.71, 0.74);
 const VALUE: Color = Color::WHITE;
 const CELL_BG: Color = Color::srgb(0.11, 0.12, 0.14);
+
+/// The values' font of a screen with `fields` fields in `columns` columns
+/// (at the navi's full width): the fewer, the bigger.
+pub fn value_font(fields: usize, columns: usize) -> f32 {
+    match (columns, fields) {
+        (3.., _) => VALUE_FONT * 0.72,
+        (_, 0 | 1) => 80.0,
+        (_, 2) => 54.0,
+        (_, 3 | 4) => 38.0,
+        (_, 5 | 6) => VALUE_FONT,
+        _ => 25.0,
+    }
+}
 
 /// Font sizes at the navi's full width ([`crate::navi_map::MAP_W`]).
 pub const VALUE_FONT: f32 = 30.0;
@@ -1002,7 +1377,16 @@ pub fn update_screens(
     let units = units.map_or(Units::Metric, |u| *u);
     let local = view.local().filter(|_| view.flight.is_none());
     if let Some(l) = local {
-        totals.step(view.elapsed_s, l.power_w, l.state.speed);
+        totals.step(
+            view.elapsed_s,
+            Sample {
+                power_w: l.power_w,
+                speed_mps: l.state.speed,
+                cadence_rpm: l.cadence_rpm,
+                heart_rate_bpm: l.heart_rate_bpm,
+                lap: LapMark::of(&view),
+            },
+        );
     }
     let track: Option<&dyn Track> = local.map(|l| match &ahead {
         Some(a) => a.track(&view, l.id),
@@ -1031,7 +1415,16 @@ pub fn update_screens(
     screens.update(now_s, visible, hit, climb, rider_m);
     let screen = screens.shown(visible);
     let text = screen
-        .and_then(|s| screen_view(s, &view, track, climb.as_ref(), &totals, units))
+        .and_then(|s| {
+            let from = FieldSource {
+                view: &view,
+                track,
+                climb: climb.as_ref(),
+                totals: &totals,
+                units,
+            };
+            screen_view(s, screens.config(), &from)
+        })
         .map(|s| s.text())
         .unwrap_or_default();
     let now = NaviShown {
@@ -1049,7 +1442,7 @@ pub fn draw_screens(
     view: Option<Res<RideView>>,
     ahead: Option<Res<LookAhead>>,
     units: Option<Res<Units>>,
-    totals: Res<RideTotals>,
+    (totals, screens): (Res<RideTotals>, Res<NaviScreens>),
     shown: Res<NaviShown>,
     info: Res<crate::navi_map::NaviMapInfo>,
     icons: Option<Res<HudIcons>>,
@@ -1117,28 +1510,34 @@ pub fn draw_screens(
         Some(a) => a.track(&view, l.id),
         None => view.track(l.id),
     });
-    let Some(sv) = screen_view(screen, &view, track, shown.climb.as_ref(), &totals, units) else {
+    let from = FieldSource {
+        view: &view,
+        track,
+        climb: shown.climb.as_ref(),
+        totals: &totals,
+        units,
+    };
+    let Some(sv) = screen_view(screen, screens.config(), &from) else {
         return;
     };
     // The sizes follow the navi's width (smaller on a phone).
     let k = (w / crate::navi_map::MAP_W).clamp(0.55, 1.2);
     let (cols, cell_w) = grid(w, sv.columns);
-    let value_font = if cols >= 3 {
-        VALUE_FONT * 0.72
-    } else {
+    let value_font = if sv.columns >= 3 && cols < 3 {
+        // Three columns put in two (a narrow navi).
         VALUE_FONT
+    } else {
+        value_font(sv.fields.len(), cols)
     } * k;
-    let at = NaviScreen::DEFAULT
-        .iter()
-        .position(|s| *s == screen)
-        .unwrap_or(0);
+    let all = screens.screens();
+    let at = all.iter().position(|s| *s == screen).unwrap_or(0);
     let auto = if shown.automatic { "  AUTO" } else { "" };
     for mut t in &mut texts.p0() {
         let s = format!(
             "{}  {}/{}{auto}",
             screen.title().to_uppercase(),
             at + 1,
-            NaviScreen::DEFAULT.len()
+            all.len()
         );
         if t.0 != s {
             t.0 = s;
@@ -1305,6 +1704,16 @@ pub fn status_height(
     let device_lines = (device_chars as f32 / per_line).ceil().max(1.0);
     let device = 6.0 + LABEL_FONT * 1.2 + device_lines * 11.0 * 1.2;
     10.0 + title + widget + row + device
+}
+
+/// The height (UI px) of a screen of `fields` fields `width` wide – for the
+/// fit test (the panel grows where the map's height is too little).
+pub fn fields_height(width: f32, fields: usize) -> f32 {
+    let k = (width / crate::navi_map::MAP_W).clamp(0.55, 1.2);
+    let columns = if fields <= 2 { 1 } else { 2 };
+    let rows = fields.div_ceil(columns) as f32;
+    let cell = 6.0 + LABEL_FONT * 1.2 + value_font(fields, columns) * k * 1.2;
+    10.0 + TITLE_FONT * 1.2 + 4.0 + rows * cell + (rows - 1.0) * 4.0
 }
 
 /// Adds the navi screens' resources and systems (the drawing only where
@@ -1601,6 +2010,15 @@ pub(crate) mod tests {
         assert_eq!(s.shown(true), Some(Climb));
     }
 
+    /// A sample with a power and a speed only.
+    fn at(power_w: f64, speed_mps: f64) -> Sample {
+        Sample {
+            power_w,
+            speed_mps,
+            ..Default::default()
+        }
+    }
+
     /// The parsing of the setting's words and the screens' names.
     #[test]
     fn the_words_parse() {
@@ -1608,9 +2026,16 @@ pub(crate) mod tests {
             assert_eq!(AutoSwitch::parse(a.word()), Some(a));
         }
         assert_eq!(AutoSwitch::parse("sometimes"), None);
-        assert_eq!(NaviScreen::parse("2"), Some(NaviScreen::Ride));
         assert_eq!(NaviScreen::parse("Totals"), Some(NaviScreen::Totals));
-        assert_eq!(NaviScreen::parse("6"), None);
+        assert_eq!(NaviScreen::parse("own8"), Some(NaviScreen::Own(8)));
+        assert_eq!(NaviScreen::parse("own9"), None);
+        let mut s = NaviScreens::default();
+        assert_eq!(s.find("2"), Ok(NaviScreen::Ride));
+        assert!(s.find("6").is_err());
+        s.configure(|c| c.set_screens("own1,map")).unwrap();
+        assert_eq!(s.find("1"), Ok(NaviScreen::Own(1)));
+        assert!(s.find("ride").unwrap_err().contains("is off"));
+        assert!(s.find("radar").unwrap_err().contains("own1, map"));
     }
 
     /// The totals: energy and averages over the ride time, a pause does
@@ -1620,19 +2045,19 @@ pub(crate) mod tests {
     fn the_totals_integrate_the_ride_time() {
         let mut t = RideTotals::default();
         for i in 0..=600 {
-            t.step(3000.0 + i as f64 * 0.1, 200.0, 8.0);
+            t.step(3000.0 + i as f64 * 0.1, at(200.0, 8.0));
         }
         assert!((t.energy_j - 12_000.0).abs() < 1.0, "{t:?}");
         assert!((t.average_power_w().unwrap() - 200.0).abs() < 0.1);
         assert!((t.average_speed_mps().unwrap() - 8.0).abs() < 0.01);
         // Paused (the time stands): nothing more.
-        t.step(3060.0, 400.0, 8.0);
+        t.step(3060.0, at(400.0, 8.0));
         assert!((t.energy_j - 12_000.0).abs() < 1.0);
         // Restart.
-        t.step(0.0, 100.0, 8.0);
+        t.step(0.0, at(100.0, 8.0));
         assert_eq!(t.energy_j, 0.0);
         assert_eq!(t.average_power_w(), None);
-        t.step(1.0, 100.0, 8.0);
+        t.step(1.0, at(100.0, 8.0));
         assert!((t.energy_j - 100.0).abs() < 1e-6);
     }
 
@@ -1652,13 +2077,20 @@ pub(crate) mod tests {
             energy_j: 12_345_000.0,
             ridden_m: 148_300.0,
             counted_s: 10_000.0,
-            last_s: None,
+            ..Default::default()
         };
         for w in [120.0f32, 142.0, 156.0, 200.0, 240.0, 340.0] {
             let k = (w / crate::navi_map::MAP_W).clamp(0.55, 1.2);
             for u in [Units::Metric, Units::Imperial] {
+                let from = FieldSource {
+                    view: &v,
+                    track: Some(&r),
+                    climb: c.as_ref(),
+                    totals: &totals,
+                    units: u,
+                };
                 for s in &NaviScreen::DEFAULT[1..] {
-                    let sv = screen_view(*s, &v, Some(&r), c.as_ref(), &totals, u).unwrap();
+                    let sv = screen_view(*s, &NaviConfig::default(), &from).unwrap();
                     let (cols, cell) = grid(w, sv.columns);
                     assert!(cell * cols as f32 + 4.0 * (cols - 1) as f32 <= w - 9.0);
                     for f in &sv.fields {
@@ -1673,6 +2105,24 @@ pub(crate) mod tests {
                         assert!(wide <= cell - 9.5, "{w} {s:?}: {f:?} {wide} of {cell}");
                         let l = label_font(f.label, cell - 10.0);
                         assert!(f.label.chars().count() as f32 * l * 0.6 <= cell - 9.5);
+                        assert!(l >= 7.0, "{w}: {} readable", f.label);
+                    }
+                }
+                // Every value there is, in the two columns of 4, 6 and 8
+                // fields and in the one of 1 and 2.
+                for (cols, fields) in [(2, 4), (2, 6), (2, 8), (1, 1), (1, 2)] {
+                    let (cols, cell) = grid(w, cols);
+                    let (room, unit) = (cell - 10.0, unit_size(k, cell - 10.0));
+                    for value in NaviValue::ALL {
+                        let f = from.field(value, 190);
+                        let size =
+                            value_size(&f.value, &f.unit, value_font(fields, cols) * k, unit, room);
+                        let mut wide = f.value.chars().count() as f32 * size * 0.6;
+                        if !f.unit.is_empty() {
+                            wide += 3.0 + f.unit.chars().count() as f32 * unit * 0.6;
+                        }
+                        assert!(wide <= room + 0.5, "{w} {fields}: {f:?} {wide} of {room}");
+                        let l = label_font(f.label, room);
                         assert!(l >= 7.0, "{w}: {} readable", f.label);
                     }
                 }
@@ -1694,16 +2144,24 @@ pub(crate) mod tests {
             energy_j: 1_060_000.0,
             ridden_m: 4_830.0,
             counted_s: 4325.0,
-            last_s: None,
+            ..Default::default()
         };
         let track = v.track(ocw_core::RiderId(1));
         let climb = climb_ahead(track, 4830.0);
-        let sv = |s, v: &RideView, u| {
-            let t = v.track(ocw_core::RiderId(1));
-            screen_view(s, v, Some(t), climb.as_ref(), &totals, u).unwrap()
+        let config = NaviConfig::default();
+        let view_of = |s, v: &RideView, units| {
+            let from = FieldSource {
+                view: v,
+                track: Some(v.track(ocw_core::RiderId(1))),
+                climb: climb.as_ref(),
+                totals: &totals,
+                units,
+            };
+            screen_view(s, &config, &from)
         };
+        let sv = |s, v: &RideView, u| view_of(s, v, u).unwrap();
         assert!(
-            screen_view(NaviScreen::Map, &v, None, None, &totals, Units::Metric).is_none(),
+            view_of(NaviScreen::Map, &v, Units::Metric).is_none(),
             "the map has no fields"
         );
         let ride = sv(NaviScreen::Ride, &v, Units::Metric);
@@ -1790,20 +2248,255 @@ pub(crate) mod tests {
         rider.state.distance = 1200.0;
         v.riders.push(rider);
         let c = climb_ahead(&r, 1200.0);
-        let sv = screen_view(
-            NaviScreen::Climb,
-            &v,
-            Some(&r),
-            c.as_ref(),
-            &RideTotals::default(),
-            Units::Metric,
-        )
-        .unwrap();
+        let from = FieldSource {
+            view: &v,
+            track: Some(&r),
+            climb: c.as_ref(),
+            totals: &RideTotals::default(),
+            units: Units::Metric,
+        };
+        let sv = screen_view(NaviScreen::Climb, &NaviConfig::default(), &from).unwrap();
         assert_eq!(
             sv.text(),
             "Gradient 7.0 % | To the top 91 m | Top in 1.3 km"
         );
         assert!(sv.bars.first().unwrap().0 < sv.bars.last().unwrap().0);
         assert!(sv.bars.iter().all(|(_, b)| *b == GradeBand::Hard));
+    }
+
+    /// H3: N goes through the rider's screens in their order, only the
+    /// ones that are on; the numbers follow.
+    #[test]
+    fn n_cycles_the_rider_s_screens_only() {
+        use NaviScreen::*;
+        let mut s = NaviScreens::default();
+        s.configure(|c| c.set_screens("own1,ride,map:off,climb:off,totals,status:off"))
+            .unwrap();
+        let mut visible = s.press(false);
+        let mut seen = vec![s.shown(visible)];
+        for _ in 0..4 {
+            visible = s.press(visible);
+            seen.push(s.shown(visible));
+        }
+        assert_eq!(
+            seen,
+            [Some(Own(1)), Some(Ride), Some(Totals), None, Some(Own(1))]
+        );
+        // One screen only: shown, hidden, shown.
+        s.configure(|c| c.set_screens("totals")).unwrap();
+        assert_eq!(s.shown(true), Some(Totals));
+        assert!(!s.press(true));
+        assert!(s.press(false));
+        assert_eq!(s.shown(true), Some(Totals));
+        // A refused list leaves the navi as it is.
+        assert!(s.configure(|c| c.set_screens("radar")).is_err());
+        assert_eq!(s.screens(), [Totals]);
+    }
+
+    /// H3: changing the settings while riding keeps the screen shown where
+    /// it moves to; a screen switched off gives its place to the next.
+    #[test]
+    fn the_shown_screen_follows_the_settings() {
+        use NaviScreen::*;
+        let mut s = NaviScreens::default();
+        s.choose(Totals);
+        s.configure(|c| c.set_screens("totals,map,ride,climb,status"))
+            .unwrap();
+        assert_eq!(s.shown(true), Some(Totals), "moved to the front");
+        s.configure(|c| c.set_screens("totals:off,map,ride,climb,status"))
+            .unwrap();
+        assert_eq!(s.shown(true), Some(Map), "off: the next one");
+        s.choose(Status);
+        s.configure(|c| c.set_screens("map")).unwrap();
+        assert_eq!(s.shown(true), Some(Map), "the last ones off");
+    }
+
+    /// H3: a screen that is off does not show by itself either, and
+    /// switching it off ends a switch to it.
+    #[test]
+    fn a_screen_that_is_off_never_switches_on_by_itself() {
+        use NaviScreen::*;
+        let r = climb_route(800.0, 0.06);
+        let mut s = NaviScreens::default();
+        s.configure(|c| c.set_screens("map,ride,climb:off,status:off"))
+            .unwrap();
+        s.update(1.0, true, true, climb_ahead(&r, 1000.0), 1000.0);
+        assert_eq!(s.shown(true), Some(Map));
+        assert!(!s.switched());
+        let mut s = NaviScreens::default();
+        s.update(1.0, true, true, climb_ahead(&r, 1000.0), 1000.0);
+        assert_eq!(s.shown(true), Some(Status));
+        s.configure(|c| c.set_screens("map,ride,climb,status:off"))
+            .unwrap();
+        assert_eq!(s.shown(true), Some(Climb), "the climb's switch stays");
+        s.configure(|c| c.set_screens("map,ride")).unwrap();
+        assert_eq!(s.shown(true), Some(Map));
+        assert!(!s.switched());
+    }
+
+    /// H3: the fields a screen shows are the ones chosen, in their order;
+    /// one and two fields have the whole width.
+    #[test]
+    fn a_screen_shows_the_chosen_fields() {
+        let mut v = full_view();
+        v.rider_mass_kg = Some(70.0);
+        v.position = Some((47.1, 9.5, 1234.4));
+        let mut config = NaviConfig::default();
+        config
+            .set_fields(NaviScreen::Ride, "power_kg,heart_zone,altitude,to_go")
+            .unwrap();
+        config.set_fields(NaviScreen::Own(1), "power").unwrap();
+        let totals = RideTotals::default();
+        let from = FieldSource {
+            view: &v,
+            track: None,
+            climb: None,
+            totals: &totals,
+            units: Units::Metric,
+        };
+        let sv = |s| screen_view(s, &config, &from).unwrap();
+        assert_eq!(
+            sv(NaviScreen::Ride).text(),
+            "W per kg 3.5 W/kg | Heart zone 3 of 5 | Altitude 1234 m | To go 31.7 km"
+        );
+        assert_eq!(sv(NaviScreen::Ride).columns, 2);
+        assert_eq!(sv(NaviScreen::Own(1)).text(), "Power 245 W");
+        assert_eq!(sv(NaviScreen::Own(1)).columns, 1);
+        assert_eq!(sv(NaviScreen::Own(2)).fields.len(), 4, "its default");
+        // Nothing to show (no workout, no climb, not a second ridden): a
+        // dash, never a missing field.
+        for value in [
+            NaviValue::Target,
+            NaviValue::StepLeft,
+            NaviValue::WorkoutLeft,
+            NaviValue::ToTop,
+            NaviValue::PowerNorm,
+            NaviValue::SpeedAvg,
+            NaviValue::HeartAvg,
+        ] {
+            assert_eq!(from.field(value, 190).value, NONE, "{value:?}");
+        }
+        // The other riders near: one beside, one 400 m on.
+        let mut other = v.riders[0].clone();
+        other.is_local = false;
+        other.id = ocw_core::RiderId(2);
+        other.state.distance += 5.0;
+        let mut far = other.clone();
+        far.id = ocw_core::RiderId(3);
+        far.state.distance += 400.0;
+        v.riders.extend([other, far]);
+        let from = FieldSource {
+            view: &v,
+            track: None,
+            climb: None,
+            totals: &totals,
+            units: Units::Metric,
+        };
+        assert_eq!(from.field(NaviValue::Riders, 190).text(), "Riders 1 near");
+    }
+
+    #[test]
+    fn the_heart_rate_zones() {
+        for (bpm, zone) in [
+            (90.0, 1),
+            (114.0, 2),
+            (133.0, 3),
+            (152.0, 4),
+            (171.0, 5),
+            (200.0, 5),
+        ] {
+            assert_eq!(heart_zone(bpm, 190), zone, "{bpm}");
+        }
+    }
+
+    /// H3: the short averages, the normalised power, the highest speed,
+    /// the averages of what a sensor sends.
+    #[test]
+    fn the_averages_of_the_power() {
+        let mut t = RideTotals::default();
+        // A minute at 200 W, then 5 s at 400 W (60 frames a second).
+        let mut n = 0;
+        let mut ride = |t: &mut RideTotals, s: f64, power_w: f64, cadence: Option<f64>| {
+            for _ in 0..(s * 60.0) as usize {
+                n += 1;
+                t.step(
+                    f64::from(n) / 60.0,
+                    Sample {
+                        power_w,
+                        speed_mps: power_w / 25.0,
+                        cadence_rpm: cadence,
+                        heart_rate_bpm: Some(power_w * 0.5),
+                        ..Default::default()
+                    },
+                );
+            }
+        };
+        ride(&mut t, 60.0, 200.0, Some(90.0));
+        for w in [3.0, 10.0, 30.0] {
+            assert!((t.power_over_w(w).unwrap() - 200.0).abs() < 0.1, "{w}");
+        }
+        assert!((t.normalised_power_w().unwrap() - 200.0).abs() < 0.1);
+        ride(&mut t, 5.0, 400.0, Some(0.0));
+        assert!((t.power_over_w(3.0).unwrap() - 400.0).abs() < 1.0);
+        assert!((t.power_over_w(10.0).unwrap() - 300.0).abs() < 2.0);
+        let np = t.normalised_power_w().unwrap();
+        assert!(np > 200.5 && np < 235.0, "{np}");
+        assert!((t.max_speed_mps - 16.0).abs() < 1e-9);
+        assert!(
+            (t.average_cadence_rpm().unwrap() - 90.0).abs() < 0.01,
+            "coasting is not counted"
+        );
+        assert!((t.average_heart_rate_bpm().unwrap() - 107.7).abs() < 0.2);
+        assert!(t.recent.len() < 400, "{}", t.recent.len());
+    }
+
+    /// H3: a lap starts with a workout's step, an event's part or a loop's
+    /// next round – joining an event is none, and in an event its own
+    /// parts count.
+    #[test]
+    fn the_laps() {
+        let mut t = RideTotals::default();
+        let mut s = 0.0;
+        let mut ride = |t: &mut RideTotals, secs: u32, power_w: f64, lap: LapMark| {
+            for _ in 0..secs {
+                s += 1.0;
+                let now = Sample {
+                    power_w,
+                    speed_mps: 8.0,
+                    lap,
+                    ..Default::default()
+                };
+                t.step(s, now);
+            }
+        };
+        let round = |r| LapMark {
+            round: Some(r),
+            ..Default::default()
+        };
+        ride(&mut t, 61, 200.0, round(0));
+        assert_eq!((t.lap(), t.lap_s()), (1, 60.0));
+        ride(&mut t, 10, 300.0, round(1));
+        assert_eq!((t.lap(), t.lap_s()), (2, 10.0));
+        assert!((t.lap_power_w().unwrap() - 300.0).abs() < 1e-6);
+        let event = |e, r| LapMark {
+            event: Some(e),
+            round: Some(r),
+            ..Default::default()
+        };
+        ride(&mut t, 5, 200.0, event((7, 0), 1));
+        assert_eq!(t.lap(), 2, "joined");
+        ride(&mut t, 5, 200.0, event((7, 1), 1));
+        ride(&mut t, 5, 200.0, event((7, 1), 2));
+        assert_eq!(t.lap(), 3, "the start; the round is the event's");
+        let step = |i| LapMark {
+            workout_step: Some(i),
+            ..Default::default()
+        };
+        ride(&mut t, 5, 200.0, step(0));
+        ride(&mut t, 5, 200.0, step(1));
+        assert_eq!((t.lap(), t.lap_s()), (5, 5.0));
+        // A restart starts again.
+        t.step(0.0, at(200.0, 8.0));
+        assert_eq!((t.lap(), t.lap_s()), (1, 0.0));
     }
 }
