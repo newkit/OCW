@@ -1,0 +1,21 @@
+# The navi's screens on the bike computer in VR (spec 3.2 *H4 – built*): the
+# simulated headset's left eye at the Quest 1's pixels, each screen from
+# normal head height (looking down 26 to 30°) and close (leaning in), by day
+# and at night, on different riders and bikes.
+#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-cb-20261220/site 47922 --list scripts/two-pass/shots/vr-h4.txt
+# The first six are the places of vr-h4-before.txt.
+shot:map-head-day:30:ada:--route Vaduz+-+Malbun --power 260 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+map --at 6=vr+look-down+26
+shot:ride-close-day:30:bea:--route Vaduz+-+Malbun --power 280 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 3=hud.navi+ride --at 6=vr+look-down+39+0.35
+shot:status-close-day:30:eli:--route Vaduz+-+Malbun --power 250 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52 --at 6=vr+look-down+39+0.35
+shot:ride-head-night:30:cy:--route Vaduz+-+Malbun --power 300 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+ride --at 6=vr+look-down+26
+shot:map-close-night:30:fay:--route Vaduz+-+Malbun --power 220 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+map --at 6=vr+look-down+39+0.35
+shot:ride-head-tt:30:gus:--route Vaduz+-+Malbun --power 320 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+ride --at 6=vr+look-down+30
+shot:map-close-day:30:dee:--route Vaduz+-+Malbun --power 210 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+map --at 6=vr+look-down+39+0.35
+shot:climb-close-day:30:cy:--route Vaduz+-+Malbun --power 300 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+climb --at 6=vr+look-down+39+0.35
+shot:climb-head-night:30:bea:--route Vaduz+-+Malbun --power 280 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+climb --at 6=vr+look-down+26
+shot:totals-close-day:30:ada:--route Vaduz+-+Malbun --power 260 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 3=hud.navi+totals --at 6=vr+look-down+39+0.35
+shot:totals-head-night:30:eli:--route Vaduz+-+Malbun --power 250 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+totals --at 6=vr+look-down+26
+shot:status-head-night:30:dee:--route Vaduz+-+Malbun --power 210 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=ride.damage+off --at 3=hud.navi+status --at 6=vr+look-down+26
+shot:hidden-close-day:30:fay:--route Vaduz+-+Malbun --power 220 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-06-20+10:30 --at 2=teleport+2.4 --at 3=hud.map+off --at 6=vr+look-down+39+0.35
+shot:own-close-day:30:gus:--route Vaduz+-+Malbun --power 320 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 0.6=set+display.navi_screens+own1,map,ride --at 0.7=set+display.navi_own1+power_3s,heart_rate,gradient,to_top --at 1=time+2026-07-01+14:00 --at 3=hud.navi+own1 --at 6=vr+look-down+39+0.35
+shot:auto-climb-head-day:30:dee:--route Vaduz+-+Malbun --power 210 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 6=vr+look-down+26

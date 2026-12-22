@@ -36,6 +36,7 @@
 //! is `ocw_xr`'s, unit-tested there.
 
 pub mod computer;
+pub mod computer_view;
 pub mod controllers;
 #[cfg(feature = "openxr")]
 pub mod openxr;
@@ -77,6 +78,10 @@ pub struct VrSession {
     pub link: String,
     /// … and the frame time (14I W3: the in-headset readout).
     pub frame: String,
+    /// The headset's pixels per degree in the middle of an eye (0: not
+    /// known yet): the bike computer's screen is drawn to match
+    /// ([`computer`]; from the eye cameras, both backends).
+    pub px_per_degree: f32,
     /// This frame's controllers (`None`: none, or not focused).
     pub controllers: Option<ControllerState>,
     /// Recentre on the next frame (the controllers' gesture, `vr
@@ -440,6 +445,31 @@ impl Plugin for VrPlugin {
             controllers::plugin,
             pointer::plugin,
         ));
+        app.add_systems(PreUpdate, headset_pixels);
+    }
+}
+
+/// [`VrSession::px_per_degree`] from the eye cameras (OpenXR's, the
+/// simulated ones and WebXR's alike).
+fn headset_pixels(eyes: Query<(&Camera, &Projection)>, mut vr: ResMut<VrSession>) {
+    if !vr.shown {
+        return;
+    }
+    let sharpest = eyes
+        .iter()
+        .filter_map(|(cam, proj)| {
+            let Projection::Custom(c) = proj else {
+                return None;
+            };
+            let fov = c.get::<EyeProjection>()?.fov;
+            let w = cam.physical_viewport_size()?.x;
+            Some(ocw_xr::computer::px_per_degree(
+                w as f32, fov.left, fov.right,
+            ))
+        })
+        .fold(0.0, f32::max);
+    if sharpest > 0.0 && (vr.px_per_degree - sharpest).abs() > 0.1 {
+        vr.px_per_degree = sharpest;
     }
 }
 

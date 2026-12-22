@@ -40,8 +40,9 @@
 //
 // The reference space (14I Q8 (a)): local-floor, so the real floor is the
 // road; `local` when the browser has no floor (the app puts the head at the
-// start at the rider's seated eye point). The controller's squeeze, or the
-// headset's own recentring (the space's reset event), recentres.
+// start at the rider's seated eye point). The headset's own recentring (the
+// space's reset event) recentres, both grips held do (the app), and a squeeze
+// where the app has no controllers to read.
 //
 // How the app is stepped: Bevy's loop (winit) draws in the window's
 // requestAnimationFrame, but a session's frames – the only ones whose
@@ -463,8 +464,9 @@
         console.log(`ocw-xr: the session is ${session.visibilityState} (frame ${st.frames})`);
         event("visibility", session.visibilityState);
       });
-      // Recentre (14I Q8): the controller's squeeze, or the headset's own
-      // recentring (the reference space is reset).
+      // Recentre (14I Q8): the headset's own recentring (the reference
+      // space is reset), or a squeeze – the app takes it only without
+      // controllers it reads (one grip is the bike computer's next screen).
       session.addEventListener("squeeze", () => event("recentre", "squeeze"));
       if (space.addEventListener) space.addEventListener("reset", () => event("recentre", "reset"));
       pairPanel().hidden = true;

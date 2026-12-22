@@ -473,7 +473,7 @@ mod tests {
     fn app(start: Start) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, ConsoleCorePlugin));
-        add(&mut app, start, 0.0);
+        add(&mut app, start, 0.0, None);
         app
     }
 
