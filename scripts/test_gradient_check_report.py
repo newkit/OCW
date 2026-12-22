@@ -11,12 +11,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import gradient_check_report as g  # noqa: E402
 
-FIELDS = ["median", "gaussian", "cap", "ease", "junctions", "built", "a", "b30", "b20"]
+FIELDS = ["median", "gaussian", "ends", "cap", "ease", "junctions", "built", "a", "b30", "b20"]
 
 
 def ramp(raw, built, trust="good", lat=48.5, cls="Secondary", window=100):
     """A ramp whose whole loss is the Gaussian's."""
-    row = [window, cls, trust, 0, 0, raw, 0.002, 0.05, raw] + [built] * 6 + [raw - (raw - built) / 2, raw - (raw - built) / 4]
+    row = [window, cls, trust, 0, 0, raw, 0.002, 0.05, raw] + [built] * 7 + [raw - (raw - built) / 2, raw - (raw - built) / 4]
     return row + [lat, 8.2, 7, "Testweg"]
 
 

@@ -21,9 +21,9 @@
 //! road says nothing about the road (the DEM shows the valley, the hill or
 //! the other road), nor does one read from the coarse fallback model. Near
 //! its ends the DEM's height is uncertain by two things: where the ground
-//! falls across the mapped centreline, a centreline [`OSM_OFFSET_M`] off the
-//! real one reads the slope beside the road (cuttings, retaining walls,
-//! hillsides); and a dip or bump shorter than any road's vertical curve (a
+//! falls across the mapped centreline, a line [`OSM_OFFSET_M`] and half a DEM
+//! cell off the real one reads the slope beside the road (cuttings, retaining
+//! walls, hillsides); and a dip or bump shorter than any road's vertical curve (a
 //! gully, a wall, a hedge) is not the road. The window is doubtful when the
 //! two could be more than [`MAX_ERROR`] of its grade.
 
@@ -43,8 +43,8 @@ pub const SLACK_M: f64 = 10.0;
 pub const SHORT_BY: f64 = 0.03;
 /// … over this length (m; the ramp in its middle).
 pub const AROUND_M: f64 = 300.0;
-/// How far a mapped centreline may lie beside the real one (m), and how
-/// far beside it the ground is read for the fall across the road.
+/// How far a mapped centreline may lie beside the real one (m); half a cell
+/// of the DEM comes on top, as a coarse grid blurs the road's edge.
 pub const OSM_OFFSET_M: f64 = 2.5;
 /// The error of a window's raw grade that makes it doubtful, over 100 m
 /// (over other lengths in proportion: the same height error).
@@ -85,8 +85,9 @@ pub type Field = Vec<Vec<f64>>;
 /// What the DEM is worth at one profile sample.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Ground {
-    /// The ground's fall across the road (rise over run, the steeper side).
-    pub cross: f32,
+    /// How much higher or lower the ground is where the road may really be
+    /// (m; [`OSM_OFFSET_M`] + half a cell to the worse side).
+    pub side_m: f32,
     /// Not read from the region's own terrain model (the coarse fallback).
     pub coarse: bool,
     /// On or near a bridge, tunnel, detected span or crossing.
@@ -120,6 +121,7 @@ pub fn ground(
         let (lat, lon) = proj.unproject(p);
         dem.elevation(lat, lon)
     };
+    let offset = OSM_OFFSET_M + dem.grids.first().map_or(0.0, |g| g.cell / 2.0);
     let mut by_edge: std::collections::HashMap<usize, Vec<(f64, f64)>> = Default::default();
     for &(e, a, b) in spans {
         by_edge.entry(e).or_default().push((a, b));
@@ -137,13 +139,13 @@ pub fn ground(
                 let (dx, dz) = (b[0] - a[0], b[1] - a[1]);
                 let l = dx.hypot(dz).max(1e-9);
                 let side = |o: f64| height([p[0] - dz / l * o, p[1] + dx / l * o]);
-                let fall = |o: f64| match (height(p), side(o)) {
-                    (Some(h), Some(q)) => (h - q).abs() / OSM_OFFSET_M,
+                let step = |o: f64| match (height(p), side(o)) {
+                    (Some(h), Some(q)) => (h - q).abs(),
                     _ => 0.0,
                 };
                 let (lat, lon) = proj.unproject(p);
                 Ground {
-                    cross: fall(OSM_OFFSET_M).max(fall(-OSM_OFFSET_M)) as f32,
+                    side_m: step(offset).max(step(-offset)) as f32,
                     coarse: dem.source_at(lat, lon) >= dem.grids.len(),
                     structure: e.bridge
                         || e.tunnel
@@ -288,9 +290,9 @@ pub fn height_error(raw: &[f64], ground: &[Ground]) -> Vec<f64> {
         .map(|i| {
             let near = i.saturating_sub(k)..(i + k + 1).min(raw.len());
             let worst = |f: &dyn Fn(usize) -> f64| near.clone().map(f).fold(0.0, f64::max);
-            let cross = worst(&|i| f64::from(ground[i].cross));
+            let side = worst(&|i| f64::from(ground[i].side_m));
             let bump = worst(&|i| (raw[i] - even[i]).abs());
-            (cross * OSM_OFFSET_M).hypot(bump)
+            side.hypot(bump)
         })
         .collect()
 }
@@ -299,6 +301,14 @@ pub fn height_error(raw: &[f64], ground: &[Ground]) -> Vec<f64> {
 /// heights' at its ends ([`height_error`]).
 pub fn grade_error(error: &[f64], i: usize, n: usize) -> f64 {
     error[i].hypot(error[i + n]) / (n as f64 * PROFILE_STEP_M)
+}
+
+/// [`Trust`] of every window of `n` samples, by its first sample.
+pub fn trusts(raw: &[f64], ground: &[Ground], n: usize) -> Vec<Trust> {
+    let error = height_error(raw, ground);
+    (0..raw.len().saturating_sub(n))
+        .map(|i| trust(ground, &error, i, n))
+        .collect()
 }
 
 fn trust(ground: &[Ground], error: &[f64], i: usize, n: usize) -> Trust {
@@ -607,10 +617,10 @@ mod tests {
         let r = ramps(&raw, std::slice::from_ref(&raw), &g, 100.0);
         assert_eq!(r[r.len() - 1].trust, Trust::Good);
         assert!(r.iter().all(|r| r.at > 205 || r.trust == Trust::Structure));
-        // 40 % across the road at both ends: 1.4 m over 100 m.
+        // 1 m across the road at both ends: 1.4 m over 100 m.
         let g = vec![
             Ground {
-                cross: 0.4,
+                side_m: 1.0,
                 ..Default::default()
             };
             401
@@ -707,11 +717,12 @@ mod tests {
             |g: &RoadGraph| -> Field { g.edges.iter().map(|e| e.profile.clone()).collect() };
         let line = Line::new(&g, vec![(0, true), (1, false)]);
         let marks = line.ground(&ground(&g, &dem, &proj, &[]));
-        assert!(marks.iter().all(|m| m.cross < 0.02 && !m.structure));
+        assert!(marks.iter().all(|m| m.side_m < 0.1 && !m.structure));
         let steps = [
             &trace.raw,
             &trace.median,
             &trace.gaussian,
+            &trace.ends,
             &trace.capped,
             &trace.eased,
             &field(&g),
@@ -723,20 +734,21 @@ mod tests {
         let hundred = &c.steepest[1];
         let raw = hundred.raw.unwrap().0;
         assert!((raw - 0.18).abs() < 0.004, "raw {raw}");
-        let [median, gauss, capped, eased, built, b20] = hundred.max[..] else {
+        let [median, gauss, ends, capped, eased, built, b20] = hundred.max[..] else {
             panic!("{hundred:?}");
         };
         assert!((median - raw).abs() < 0.004, "median {median}");
         // A 100 m pitch 14 points above its road through sigma 50 m keeps
         // 61 % over those 100 m: 4 + 14 * 0.61 = 12.5 %.
         assert!((0.12..0.135).contains(&gauss), "Gaussian {gauss}");
-        assert!((capped - gauss).abs() < 1e-3, "the 30 % cap does not act");
+        assert!((ends - gauss).abs() < 1e-3, "the ends are far away: {ends}");
+        assert!((capped - ends).abs() < 1e-9, "the 30 % cap does not act");
         assert!(eased < gauss && eased > gauss - 0.015, "eased {eased}");
         assert!((built - eased).abs() < 2e-3, "built {built}");
         assert!(b20 > built + 0.02 && b20 < raw, "option (b) {b20}");
         // The Gaussian repeats a road's last height beyond its ends, so a
         // climb loses 0.4 sigma x grade at each: 0.8 m here.
-        let lost = c.gain_raw - c.gain[4];
+        let lost = c.gain_raw - c.gain[5];
         assert!((1.2..2.0).contains(&lost), "{c:?}");
     }
 

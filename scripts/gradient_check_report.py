@@ -24,8 +24,8 @@ from pathlib import Path
 
 ROADS = ["Trunk", "Primary", "Secondary", "Tertiary", "Unclassified", "Residential", "Service", "Cycleway"]
 CLASSES = ROADS + ["Track", "Path"]
-STEPS = ["raw", "median", "gaussian", "cap", "ease", "junctions", "built"]
-STEP_NAMES = ["median", "Gaussian", "grade cap", "easing (20 m)", "junction heights", "height solve"]
+STEPS = ["raw", "median", "gaussian", "ends", "cap", "ease", "junctions", "built"]
+STEP_NAMES = ["median", "Gaussian", "ends to junctions", "grade cap", "easing (20 m)", "junction limits", "height solve"]
 SHORT_BY = 0.03  # a short ramp: this much steeper than the 300 m around it
 # (label, lower bound, upper bound) of a difference in points.
 BINS = [
@@ -82,6 +82,7 @@ def climb_rows(climbs, field="built"):
                 continue
             g = w["raw"]["grade"]
             row.append(f"{pct(g)} / {pct(w['there'][field])} (**{(g - w['there'][field]) * 100:+.1f}**)")
+        row.append(pct(c["windows"][1]["raw_any"]))
         row.append(f"{c['trust']['good'] * 100:.0f} %")
         rows.append(row)
     return rows
@@ -138,7 +139,7 @@ def report(d):
     out = [f"# Gradient check of {j['roads']} (caps: {j['caps']}; DEM cells: "
            + ", ".join(f"{g['cell_m']:g} m × {g['tiles']} tiles" for g in j["dem"]) + ")\n"]
     out.append("## Climbs (raw / built at the raw window's place, difference in points)\n")
-    head = ["climb", "km", "gain m", "average %", "max 50 m", "max 100 m", "max 200 m", "trusted"]
+    head = ["climb", "km", "gain m", "average %", "max 50 m", "max 100 m", "max 200 m", "raw max 100 m, untrusted too", "trusted"]
     out.append(table(head, climb_rows(j["named"])))
     out.append("## Climbs, maximum 100 m grade under the options\n")
     out.append(table(["climb", "steepest 100 m on", "at km", "raw", "built", "(a) today's rules", "(b) σ 30", "(b) σ 20"], options_rows(j["named"])))
@@ -147,11 +148,13 @@ def report(d):
                f"{len(found)} with a trusted 100 m window\n")
     rows = []
     for f in ("built", "a", "b30", "b20"):
+        sure = sum((c["windows"][1]["raw"]["grade"] - c["windows"][1]["there"][f] - c["windows"][1]["raw"]["error"]) > 0.02
+                   for c in found)
         ds = [(c["windows"][1]["raw"]["grade"] - c["windows"][1]["there"][f]) * 100 for c in found]
         n = max(len(ds), 1)
         rows.append([f, f"{sum(ds) / n:+.2f}"] + [sum(bin_of(x) == i for x in ds) for i in range(len(BINS))]
-                    + [f"{max(ds, default=0):.1f}"])
-    out.append(table(["heights", "mean difference", *(b[0] for b in BINS), "largest"], rows))
+                    + [f"{max(ds, default=0):.1f}", sure])
+    out.append(table(["heights", "mean difference", *(b[0] for b in BINS), "largest", "over 2 beyond the DEM's error"], rows))
     out.append("The 20 climbs with the largest difference:\n")
     top = sorted(found, key=lambda c: c["windows"][1]["there"]["built"] - c["windows"][1]["raw"]["grade"])[:20]
     for c in top:
@@ -187,7 +190,8 @@ def report(d):
     out.append("### The options over all trunk to residential ramps (trusted, 100 m)\n")
     rows = []
     main_short = [r for r in short[100] if r["class"] in ROADS[:6]]
-    for kind, rs in (("all", main), ("short", main_short)):
+    doubt = [r for r in ramps if r["window"] == 100 and r["trust"] == "doubtful" and r["class"] in ROADS[:6]]
+    for kind, rs in (("all", main), ("short", main_short), ("doubtful, not counted", doubt)):
         for f in ("built", "a", "b30", "b20"):
             n = collections.Counter(bin_of(lost(r, f)) for r in rs)
             k = max(len(rs), 1)
@@ -251,16 +255,17 @@ def charts(d, out, parts):
             return [(h[i + n] - h[i]) for i in range(len(h) - n)]
 
         raw, built = line["raw"], line["built"]
-        ok = [not any(line["structure"][i : i + n + 1]) for i in range(len(raw) - n)]
+        trust = line["trust"]
         mid = [(i + n / 2) * 0.005 for i in range(len(raw) - n)]
-        only = lambda g: [x if k else math.nan for x, k in zip(g, ok)]
+        only = lambda g, ks: [x if k in ks else math.nan for x, k in zip(g, trust)]
         fig, (top, low) = plt.subplots(2, 1, figsize=(9, 11), sharex=True, height_ratios=[1, 1.35], facecolor="white")
         km = [i * 0.005 for i in range(len(raw))]
         top.plot(km, raw, color=raw_c, lw=2)
         top.plot(km, built, color=built_c, lw=2)
         top.set_ylabel("height, m")
-        low.plot(mid, only(grade(raw)), color=raw_c, lw=2, label="elevation data (raw)")
-        low.plot(mid, only(grade(built)), color=built_c, lw=2, label="built road")
+        low.plot(mid, only(grade(raw), (0, 1)), color=raw_c, lw=1.2, alpha=0.45, label="raw, doubtful")
+        low.plot(mid, only(grade(raw), (0,)), color=raw_c, lw=2.4, label="elevation data (raw)")
+        low.plot(mid, only(grade(built), (0, 1)), color=built_c, lw=2, label="built road")
         low.set_ylabel("grade over 100 m, %")
         low.set_xlabel("km from the foot")
         low.axhline(0, color=soft, lw=1)
@@ -279,12 +284,13 @@ def charts(d, out, parts):
                 a.spines[s].set_visible(False)
             a.tick_params(length=0)
             a.margins(x=0.01)
-        fig.legend(*low.get_legend_handles_labels(), loc="upper left", bbox_to_anchor=(0.09, 0.925), ncol=2, frameon=False)
+        fig.legend(*low.get_legend_handles_labels(), loc="upper left", bbox_to_anchor=(0.09, 0.925), ncol=3, frameon=False,
+                   fontsize=13, handlelength=1.4, columnspacing=1.4)
         fig.text(0.1, 0.965, c["name"], fontsize=21, fontweight="bold", va="center")
         fig.text(0.1, 0.937, f"{c['length_m'] / 1000:.1f} km, {c['gain_raw']:.0f} m gain, "
                              f"{c['gain_raw'] / c['length_m'] * 100:.1f} % on average", color=soft, va="center")
         fig.subplots_adjust(left=0.1, right=0.97, top=0.88, bottom=0.07, hspace=0.08)
-        slug = re.sub(r"[^a-z0-9]+", "-", c["name"].lower().translate(str.maketrans("äöüáéíóú", "aouaeiou"))).strip("-")
+        slug = re.sub(r"[^a-z0-9]+", "-", c["name"].lower().translate(str.maketrans("äöüáéíóúñ", "aouaeioun"))).strip("-")
         out.mkdir(parents=True, exist_ok=True)
         fig.savefig(out / f"{slug}.png", dpi=120)
         plt.close(fig)

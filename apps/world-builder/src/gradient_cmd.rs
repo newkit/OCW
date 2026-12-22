@@ -18,9 +18,10 @@ use ocw_worldgen::profile::{Rules, Trace, add_profiles_by, change_limit, grade_l
 use serde_json::{Value, json};
 
 /// The heights compared with the raw DEM, in the order of every list.
-const FIELDS: [&str; 9] = [
+const FIELDS: [&str; 10] = [
     "median",
     "gaussian",
+    "ends",
     "cap",
     "ease",
     "junctions",
@@ -271,9 +272,10 @@ pub fn run(a: &Args) {
     let (est_a, est_30, est_20) = (estimate(&now), estimate(&b30), estimate(&b20));
     println!("ground beside the roads …");
     let ground = gc::ground(&graph, &dem, &proj, &spans);
-    let fields: [&Field; 9] = [
+    let fields: [&Field; 10] = [
         &trace.median,
         &trace.gaussian,
+        &trace.ends,
         &trace.capped,
         &trace.eased,
         &own,
@@ -325,12 +327,16 @@ pub fn run(a: &Args) {
             |v: &[f64]| -> Vec<f64> { v.iter().map(|x| (x * 100.0).round() / 100.0).collect() };
         j["line"] = json!({
             "raw": round(&raw),
-            "built": round(&h[5]),
-            "a": round(&h[6]),
-            "b30": round(&h[7]),
-            "b20": round(&h[8]),
-            "structure": marks.iter().map(|g| u8::from(g.structure)).collect::<Vec<_>>(),
-            "cross": marks.iter().map(|g| (g.cross * 100.0).round() / 100.0).collect::<Vec<_>>(),
+            "built": round(&h[6]),
+            "a": round(&h[7]),
+            "b30": round(&h[8]),
+            "b20": round(&h[9]),
+            // Per 100 m window: 0 good, 1 doubtful, 2 bridge, crossing, coarse.
+            "trust": gc::trusts(&raw, &marks, 20).into_iter().map(|t| match t {
+                gc::Trust::Good => 0u8,
+                gc::Trust::Doubtful => 1,
+                _ => 2,
+            }).collect::<Vec<_>>(),
         });
         named.push(j);
     }
@@ -344,10 +350,10 @@ pub fn run(a: &Args) {
         }
         let (raw, h) = heights(&l);
         let marks = l.ground(&ground);
-        for (foot, top) in gc::find_climbs(&h[3], CLIMB_GAIN_M, CLIMB_DIP_M) {
+        for (foot, top) in gc::find_climbs(&h[4], CLIMB_GAIN_M, CLIMB_DIP_M) {
             let (lo, hi) = (foot.min(top), foot.max(top));
             let run = (hi - lo) as f64 * PROFILE_STEP_M;
-            if (h[3][hi] - h[3][lo]).abs() / run < CLIMB_GRADE {
+            if (h[4][hi] - h[4][lo]).abs() / run < CLIMB_GRADE {
                 continue;
             }
             fn cut<T: Clone>(v: &[T], lo: usize, hi: usize, back: bool) -> Vec<T> {

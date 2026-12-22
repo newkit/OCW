@@ -137,18 +137,21 @@ pub struct Trace {
     pub raw: Vec<Vec<f64>>,
     pub median: Vec<Vec<f64>>,
     pub gaussian: Vec<Vec<f64>>,
-    /// The grade limit, with the ends brought to their junctions' heights.
+    /// The ends brought to their junctions' heights, fading out over 200 m.
+    pub ends: Vec<Vec<f64>>,
+    /// The grade limit.
     pub capped: Vec<Vec<f64>>,
     /// The change of grade eased ([`CHANGE_SIGMA_M`]), the limit again.
     pub eased: Vec<Vec<f64>>,
 }
 
 impl Trace {
-    fn slots(&mut self) -> [&mut Vec<Vec<f64>>; 5] {
+    fn slots(&mut self) -> [&mut Vec<Vec<f64>>; 6] {
         [
             &mut self.raw,
             &mut self.median,
             &mut self.gaussian,
+            &mut self.ends,
             &mut self.capped,
             &mut self.eased,
         ]
@@ -618,10 +621,11 @@ fn filter_run(
         }
     }
     if let Some(t) = trace {
+        let ends = limit_grade_locally(&target, len, start_h, end_h, f64::INFINITY);
         for (slot, heights) in t
             .slots()
             .into_iter()
-            .zip([&raw, &median, &target, &local, &h])
+            .zip([&raw, &median, &target, &ends, &local, &h])
         {
             for (k, &(ei, _)) in run.iter().enumerate() {
                 slot[ei] = part(heights, k);
