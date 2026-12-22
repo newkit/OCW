@@ -169,7 +169,7 @@ fn hermite(t: f64, p0: f64, m0: f64, p1: f64, m1: f64) -> f64 {
 
 /// Barycentric height of `p` in the triangle (xz) `t`, if inside (with a
 /// small tolerance).
-fn tri_height(t: [[f64; 3]; 3], p: P2, tol: f64) -> Option<f64> {
+pub(crate) fn tri_height(t: [[f64; 3]; 3], p: P2, tol: f64) -> Option<f64> {
     let (a, b, c) = (xz(t[0]), xz(t[1]), xz(t[2]));
     let d = cross(sub(b, a), sub(c, a));
     if d.abs() < 1e-12 {
@@ -239,7 +239,7 @@ fn grade(e: &Edge, s: f64, dir: f64) -> f64 {
 /// The points every [`PROFILE_STEP_M`] along `points`, keeping the
 /// vertices, with their distances (as the world builder samples a road
 /// strip, `ocw_worldgen::profile::sample_along`).
-fn sample_along(points: &[P2]) -> Vec<(P2, f64)> {
+pub(crate) fn sample_along(points: &[P2]) -> Vec<(P2, f64)> {
     let step = PROFILE_STEP_M;
     let mut out = vec![(points[0], 0.0)];
     let (mut walked, mut next) = (0.0, step);
@@ -4758,6 +4758,17 @@ impl JunctionSet {
             }
         }
         out
+    }
+
+    /// How far edge `ei` lies inside a junction's patch from each end (m;
+    /// 0: not at all): there the edge has no strip of its own.
+    pub fn mouths(&self, g: &RoadGraph, ei: usize) -> [f64; 2] {
+        let len = g.edges[ei].length_m();
+        self.ends(g, ei).map(|e| match e {
+            Some(EndRule::Patch(p, i)) => p.arms[i].mouth_m,
+            Some(EndRule::Inside(_)) => len,
+            _ => 0.0,
+        })
     }
 
     /// How far a junction reaches into edge `ei` from each end (m; 0: not

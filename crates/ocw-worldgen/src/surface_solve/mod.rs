@@ -322,7 +322,43 @@ pub struct Clearance {
     pub upper: (usize, f64),
     pub lower: (usize, f64),
     pub min_m: f64,
+    /// A crossing without a junction and without tags (2026-12-21): the
+    /// lower way dips under. Its row gives way before the lower way's
+    /// ramps get steeper than [`DIP_GRADE`] (cycle and foot paths) and
+    /// before the upper road leaves its cap ([`MAIN_CAP_M`], soft, within
+    /// [`DIP_CAP_M`] of the crossing) – what is left short is listed
+    /// (`crossing.short`), never faked.
+    pub dip: bool,
 }
+
+/// The steepest ramp of a cycle or foot path dipping under a road (rule
+/// 4 of 2026-12-21: "at most about 6 %"); where the path's own terrain
+/// is steeper, its own grade and [`DIP_STEEPER`] more.
+pub const DIP_GRADE: f64 = 0.06;
+/// How much steeper than its own terrain a dipping path may get where the
+/// terrain is steeper than [`DIP_GRADE`] already.
+pub const DIP_STEEPER: f64 = 0.02;
+/// The ramp grade holds this far from the crossing beyond the length a
+/// dip of the row's depth takes at [`DIP_GRADE`] (m).
+pub const DIP_RAMP_EXTRA_M: f64 = 40.0;
+/// The upper road at a dip is capped this far either side of the
+/// crossing (m), whatever its class.
+pub const DIP_CAP_M: f64 = 60.0;
+/// The price of a metre a dip is short (its slack's linear cost, an
+/// exact penalty; a path's own profile costs 1 per m² and sample): far
+/// above what lowering a way costs, below the upper road's cap (its
+/// excess costs [`CAP_WEIGHT`] × 2 × the class weight per m² and sample)
+/// and the ramp grade ([`DIP_RAMP_WEIGHT`]). Where the headroom cannot be
+/// reached, a crossing's three rows push the upper road beyond its cap: a
+/// primary by 0.13 m at this price, by 0.41 m at 5,000.
+pub const DIP_COST: f64 = 1_000.0;
+/// The weight of a dip row's slack (relative, as [`SOFT_WEIGHT`] times
+/// it): a small square beside [`DIP_COST`], for the solver's
+/// conditioning.
+pub const DIP_WEIGHT: f64 = 1e-4;
+/// The ramp grade rows of a dip weigh this many times their road's
+/// class weight (so a ramp is not made steeper to meet the headroom).
+pub const DIP_RAMP_WEIGHT: f64 = 100.0;
 
 /// A way that OSM tags as rising or falling (`incline=up|down|±N%`) along
 /// edge `edge` ([`crate::inclines`]): every sample no lower (`rising`) or
@@ -721,6 +757,8 @@ enum Owner {
     Held(u32),
     Vertex(u32),
     Plane(u32),
+    /// A dip's ramp grade on edge `e` ([`DIP_RAMP_WEIGHT`]).
+    Ramp(u32),
 }
 
 /// A row's kind (for the report).
@@ -743,6 +781,7 @@ enum Kind {
     /// A connecting road's change of grade beyond its class's limit
     /// ([`RAMP_CHANGE_FULL`]): a goal that gives way first.
     RampBend,
+    Dip,
 }
 
 impl Kind {
@@ -763,6 +802,7 @@ impl Kind {
             Kind::Incline => "incline",
             Kind::ShortEnd => "short_end",
             Kind::RampBend => "ramp_bend",
+            Kind::Dip => "dip",
         }
     }
 }
@@ -809,6 +849,11 @@ struct Model<'a> {
     decks_of: BTreeMap<usize, Vec<(f64, f64)>>,
     /// Per edge tagged with an incline: whether it rises from `from`.
     inclines_of: BTreeMap<usize, bool>,
+    /// Per cycle or foot path near a dip: the samples (first, last) whose
+    /// intervals keep the dip's ramp grade ([`DIP_GRADE`]).
+    ramps_of: BTreeMap<usize, Vec<(usize, usize)>>,
+    /// Per upper road of a dip: the samples (first, last) capped.
+    dip_caps_of: BTreeMap<usize, Vec<(usize, usize)>>,
     ties: &'a [Tie],
     targets: &'a [Target],
     clearances: &'a [Clearance],
@@ -1074,7 +1119,19 @@ impl Model<'_> {
             // last interval before a vertex, which carries no curvature row
             // (without it a tunnel's straight line ran on from its portal
             // and ended 117 m above its own end: Teno, 2026-12-20).
+            // A dip's ramp (2026-12-21; only cycle and foot paths have
+            // them): at most 6 %, or a little steeper than the path's own
+            // terrain where that is steeper already.
+            let ramp = self.on_ramp(e, i);
             let g = match max_grade {
+                _ if ramp => {
+                    let own = ((r[i + 1] - r[i]) / d).abs();
+                    if own > DIP_GRADE - GRADE_MARGIN {
+                        own + DIP_STEEPER
+                    } else {
+                        DIP_GRADE - GRADE_MARGIN
+                    }
+                }
                 Some(g) => g + GRADE_ALLOWANCE - GRADE_MARGIN,
                 None => {
                     let own = ((r[i + 1] - r[i]) / d).abs();
@@ -1088,7 +1145,7 @@ impl Model<'_> {
                 lo: -g * d,
                 hi: g * d,
                 kind: Kind::Grade,
-                owner,
+                owner: if ramp { Owner::Ramp(e as u32) } else { owner },
             });
         }
         // OSM's incline: no sample above (falling) or below (rising) the
@@ -1581,10 +1638,25 @@ impl Model<'_> {
     /// its ramps fall to, 2026-12-21), so a deck follows its approaches,
     /// its clearances and the ramps' inclines, as its missing data term
     /// says.
+    /// Whether interval `i` of edge `e` (samples `i`, `i + 1`) is on a
+    /// dip's ramp.
+    fn on_ramp(&self, e: usize, i: usize) -> bool {
+        self.ramps_of
+            .get(&e)
+            .is_some_and(|v| v.iter().any(|&(a, b)| i + 1 >= a && i < b.max(a + 1)))
+    }
+
     fn capped(&self, e: usize, i: usize) -> bool {
         let edge = &self.g.edges[e];
         if edge.bridge || edge.tunnel {
             return false;
+        }
+        if self
+            .dip_caps_of
+            .get(&e)
+            .is_some_and(|v| v.iter().any(|&(a, b)| i >= a && i <= b))
+        {
+            return true;
         }
         let s = &self.samples[e];
         let (near_from, near_to) = (s.arcs[i] <= SIDE_FREE_M, s.len - s.arcs[i] <= SIDE_FREE_M);
@@ -1786,6 +1858,102 @@ pub fn join_vertices(g: &mut RoadGraph, kept: &[bool]) -> usize {
     moved
 }
 
+/// The samples near the dips of `clearances` (2026-12-21): on every
+/// cycle and foot path within reach of a dip whose lower way is one – the
+/// length its depth takes at [`DIP_GRADE`] and [`DIP_RAMP_EXTRA_M`] – the
+/// ramp grade; on each dip's upper road within [`DIP_CAP_M`] of the
+/// crossing, the cap. Each as runs (first, last sample) per edge, in a
+/// fixed order.
+type Runs = BTreeMap<usize, Vec<(usize, usize)>>;
+
+fn dip_zones(g: &RoadGraph, samples: &[Samples], clearances: &[Clearance]) -> (Runs, Runs) {
+    let mut ramps: Runs = BTreeMap::new();
+    let mut caps: Runs = BTreeMap::new();
+    let dips: Vec<&Clearance> = clearances.iter().filter(|c| c.dip).collect();
+    if dips.is_empty() {
+        return (ramps, caps);
+    }
+    let is_path = |c: RoadClass| matches!(c, RoadClass::Path | RoadClass::Cycleway);
+    // Every path's box, to find the ones near a dip.
+    let boxes: Vec<Option<[f64; 4]>> = g
+        .edges
+        .iter()
+        .zip(samples)
+        .map(|(e, s)| {
+            (is_path(e.class) && !e.bridge && !e.tunnel && !s.pos.is_empty()).then(|| {
+                s.pos.iter().fold(
+                    [
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ],
+                    |b, p| {
+                        [
+                            b[0].min(p[0]),
+                            b[1].min(p[1]),
+                            b[2].max(p[0]),
+                            b[3].max(p[1]),
+                        ]
+                    },
+                )
+            })
+        })
+        .collect();
+    let add = |runs: &mut Runs, e: usize, idx: &[usize]| {
+        // Consecutive indices as runs.
+        let mut k = 0;
+        while k < idx.len() {
+            let mut j = k;
+            while j + 1 < idx.len() && idx[j + 1] == idx[j] + 1 {
+                j += 1;
+            }
+            runs.entry(e).or_default().push((idx[k], idx[j]));
+            k = j + 1;
+        }
+    };
+    for c in dips {
+        let up = c.upper.0;
+        let su = c.upper.1;
+        let idx: Vec<usize> = (0..samples[up].arcs.len())
+            .filter(|&i| (samples[up].arcs[i] - su).abs() <= DIP_CAP_M)
+            .collect();
+        add(&mut caps, up, &idx);
+        if !is_path(g.edges[c.lower.0].class) {
+            continue;
+        }
+        let at = point_along(&g.edges[c.lower.0].points, c.lower.1);
+        let reach = c.min_m / DIP_GRADE + DIP_RAMP_EXTRA_M;
+        for (e, b) in boxes.iter().enumerate() {
+            let Some(b) = b else {
+                continue;
+            };
+            if at[0] < b[0] - reach
+                || at[0] > b[2] + reach
+                || at[1] < b[1] - reach
+                || at[1] > b[3] + reach
+            {
+                continue;
+            }
+            let idx: Vec<usize> = samples[e]
+                .pos
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| seg_len(**p, at) <= reach)
+                .map(|(i, _)| i)
+                .collect();
+            add(&mut ramps, e, &idx);
+        }
+    }
+    for runs in [&mut ramps, &mut caps] {
+        for v in runs.values_mut() {
+            v.sort_unstable();
+            v.dedup();
+        }
+    }
+    (ramps, caps)
+}
+
 /// No junction surfaces.
 static NO_PLAN: SurfacePlan = SurfacePlan {
     junctions: Vec::new(),
@@ -1840,6 +2008,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
     }
     let inclines_of: BTreeMap<usize, bool> =
         inputs.inclines.iter().map(|i| (i.edge, i.rising)).collect();
+    let (ramps_of, dip_caps_of) = dip_zones(g, &samples, inputs.clearances);
     let mut model = Model {
         g,
         refs,
@@ -1856,6 +2025,8 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
         max_change: Vec::new(),
         decks_of,
         inclines_of,
+        ramps_of,
+        dip_caps_of,
         ties: inputs.ties,
         targets: inputs.targets,
         clearances: inputs.clearances,

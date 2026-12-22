@@ -631,13 +631,15 @@ fn rows_of(
                 c.lower.0
             };
         // 2 cm over what it needs: the ADMM ends within about 1 cm of
-        // a row's bound (Liechtenstein: one crossing 1.1 cm short).
+        // a row's bound (Liechtenstein: one crossing 1.1 cm short). A dip
+        // (2026-12-21) is owned by its lower way and weighs
+        // [`DIP_WEIGHT`]: it gives way before the ramps and the cap.
         rows.push(RowDef {
             lin,
             lo: c.min_m + CLEARANCE_MARGIN_M,
             hi: f64::INFINITY,
-            kind: Kind::Clearance,
-            owner: Owner::Edge(heavier as u32),
+            kind: if c.dip { Kind::Dip } else { Kind::Clearance },
+            owner: Owner::Edge(if c.dip { c.lower.0 } else { heavier } as u32),
         });
     }
     sink.flush(rows, squares);
@@ -862,6 +864,7 @@ pub(super) fn prepare_sel<'b>(
                 | Kind::Junction
                 | Kind::CrossSlope
                 | Kind::Clearance
+                | Kind::Dip
                 | Kind::Level
                 | Kind::Bound
                 | Kind::Incline
@@ -869,6 +872,8 @@ pub(super) fn prepare_sel<'b>(
                 | Kind::RampBend
         );
         let w = match r.owner {
+            _ if r.kind == Kind::Dip => DIP_WEIGHT,
+            Owner::Ramp(e) => class_weight(g.edges[e as usize].class) * DIP_RAMP_WEIGHT,
             // R2 (W2c (1)): a connecting road's grade (and its change of
             // grade into a junction) are goals that give way – it takes
             // the whole height between the roads it joins (a steep ramp)
@@ -936,6 +941,12 @@ pub(super) fn prepare_sel<'b>(
     let mut terms = Vec::new();
     let mut placed: Vec<[f64; 2]> = Vec::new();
     let slack_base = (n_main + caps.len()) as u32;
+    // The dips' slacks: one-sided, at a price per metre (an exact
+    // penalty): the headroom is met wherever lowering the lower way
+    // costs less than [`DIP_COST`] a metre, and left short – listed, not
+    // faked – where only a steeper ramp or the upper road beyond its cap
+    // would give it.
+    let mut dip_slacks: Vec<u32> = Vec::new();
     for (r, &(w, at)) in rows.iter().zip(&row_info) {
         let Some(c) = resolve(&r.lin, &mut terms) else {
             continue;
@@ -948,6 +959,11 @@ pub(super) fn prepare_sel<'b>(
             n_slack += 1;
             terms.push((sv, -1.0));
             prob.p.push((sv, sv, 2.0 * SOFT_WEIGHT * w));
+            if r.kind == Kind::Dip {
+                // The row holds a·x − s ≥ lo: s ≤ 0 helps it; −s costs.
+                prob.q[sv as usize] -= DIP_COST;
+                dip_slacks.push(sv);
+            }
             slack_of.push(sv);
         } else {
             slack_of.push(u32::MAX);
@@ -960,6 +976,14 @@ pub(super) fn prepare_sel<'b>(
     }
     prob.n = (slack_base + n_slack) as usize;
     prob.q.truncate(prob.n);
+    for &sv in &dip_slacks {
+        prob.a.push([(sv, 1.0)]);
+        prob.l.push(f64::NEG_INFINITY);
+        prob.u.push(0.0);
+        kinds.push((Kind::Dip, Owner::Vertex(u32::MAX)));
+        slack_of.push(u32::MAX);
+        placed.push([0.0, 0.0]);
+    }
     for s in &squares {
         let Some(c) = resolve(&s.lin, &mut terms) else {
             continue;
@@ -1079,7 +1103,9 @@ pub(super) fn finish(
             continue;
         }
         let mine = match owner {
-            Owner::Edge(e) | Owner::Held(e) => own.binary_search(&(e as usize)).is_ok(),
+            Owner::Edge(e) | Owner::Held(e) | Owner::Ramp(e) => {
+                own.binary_search(&(e as usize)).is_ok()
+            }
             Owner::Vertex(v) => newly_v.contains(&(v as usize)),
             Owner::Plane(j) => p_values.iter().any(|p| p.0 == j as usize),
         };

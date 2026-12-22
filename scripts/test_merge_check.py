@@ -429,5 +429,36 @@ class RecordTest(unittest.TestCase):
         self.assertFalse(mc.docs_only([]))
 
 
+class LandingSlotTest(unittest.TestCase):
+    """A merge's docs-only landing check takes the merge slot (batch 28 waited 2 h for one of
+    marge's normal slots and held the merge queue) but never sweeps the warm target/."""
+
+    def test_spec_lint_of_a_merge_takes_the_merge_slot_on_linux_only(self):
+        self.assertTrue(mc.spec_lint_merge_slot(True, "marge"))
+        self.assertFalse(mc.spec_lint_merge_slot(True, mc.MAC))
+        self.assertFalse(mc.spec_lint_merge_slot(False, "marge"))
+
+    def test_landing_run_sets_the_merge_slot_without_a_sweep(self):
+        seen = {}
+
+        class Done:
+            returncode = 0
+
+        def fake_run(cmd, env=None, stdout=None, **kw):
+            seen["cmd"], seen["env"] = cmd, env
+            return Done()
+
+        with tempfile.TemporaryDirectory() as d:
+            orig = mc.subprocess.run
+            mc.subprocess.run = fake_run
+            try:
+                mc.run_machine("marge", ["spec-lint"], {"spec-lint": [("spec-lint", "true")]}, False,
+                               Path(d), "t", {}, None, True)
+            finally:
+                mc.subprocess.run = orig
+        self.assertEqual(seen["env"].get("OCW_REMOTE_MERGE"), "1")
+        self.assertNotIn("sweep_target", seen["cmd"][-1])
+
+
 if __name__ == "__main__":
     unittest.main()

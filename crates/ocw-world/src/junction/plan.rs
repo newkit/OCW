@@ -905,8 +905,8 @@ pub enum Separation {
     Tunnel,
     /// Their OSM `layer` differs (the higher one passes over).
     Layer,
-    /// Neither: one road drawn through the other – a data error the plan
-    /// check reports (`crossing.untagged`).
+    /// Neither: the smaller way dips under the other in the height solve
+    /// (2026-12-21); the plan check counts them (`crossing.untagged`).
     Untagged,
 }
 
@@ -927,11 +927,17 @@ pub struct PlannedCrossing {
 
 /// Grid cell of the crossing search (m).
 const CROSS_CELL_M: f64 = 25.0;
+/// A dead end this far beyond the other road's edge or less ends on that
+/// road ([`crossings`]; m).
+const END_ON_M: f64 = 0.5;
+/// Two hits of one pair of edges this near are one crossing (m).
+const SAME_CROSSING_M: f64 = 0.1;
 
 /// Every place where the centre lines of two edges of `g` cross without a
 /// shared vertex, with how they are kept apart: a bridge, a tunnel, a
 /// different OSM `layer` (`layer(e)`: the edge's layer, 0 where untagged
-/// or unknown), else [`Separation::Untagged`]. Sorted by edges and place
+/// or unknown), else [`Separation::Untagged`] – not where one of them ends
+/// on the other (a meeting). Sorted by edges and place
 /// (deterministic).
 pub fn crossings(g: &RoadGraph, layer: impl Fn(usize) -> i8) -> Vec<PlannedCrossing> {
     use std::collections::HashMap;
@@ -961,8 +967,23 @@ pub fn crossings(g: &RoadGraph, layer: impl Fn(usize) -> i8) -> Vec<PlannedCross
             }
         }
     }
+    // A way that ends on the other road (a dead end within its
+    // carriageway, as the ends snapped onto a road) meets it, it does not
+    // cross it.
+    let mut degree = vec![0u32; g.vertices.len()];
+    for e in &g.edges {
+        degree[e.from.0 as usize] += 1;
+        degree[e.to.0 as usize] += 1;
+    }
+    let ends_on = |e: usize, s: f64, width: f64| {
+        let edge = &g.edges[e];
+        let reach = width / 2.0 + END_ON_M;
+        let len = cums[e].last().copied().unwrap_or(0.0);
+        (s <= reach && degree[edge.from.0 as usize] == 1)
+            || (len - s <= reach && degree[edge.to.0 as usize] == 1)
+    };
     let mut seen: std::collections::HashSet<(u32, u32, u32, u32)> = Default::default();
-    let mut out = Vec::new();
+    let mut out: Vec<PlannedCrossing> = Vec::new();
     let mut keys: Vec<&(i64, i64)> = grid.keys().collect();
     keys.sort_unstable();
     for key in keys {
@@ -1006,6 +1027,10 @@ pub fn crossings(g: &RoadGraph, layer: impl Fn(usize) -> i8) -> Vec<PlannedCross
                 let sb = cums[eb as usize][kb as usize] + t * norm(db);
                 let (la, lb) = (layer(ea as usize), layer(eb as usize));
                 let (ea, eb) = (ea as usize, eb as usize);
+                let tagged = a.bridge || b.bridge || a.tunnel || b.tunnel || la != lb;
+                if !tagged && (ends_on(ea, sa, b.width_m) || ends_on(eb, sb, a.width_m)) {
+                    continue;
+                }
                 let (separation, upper) = if a.bridge != b.bridge {
                     (Separation::Bridge, Some(if a.bridge { ea } else { eb }))
                 } else if a.tunnel != b.tunnel {
@@ -1032,6 +1057,12 @@ pub fn crossings(g: &RoadGraph, layer: impl Fn(usize) -> i8) -> Vec<PlannedCross
         (x.edges[0].0, x.edges[1].0)
             .cmp(&(y.edges[0].0, y.edges[1].0))
             .then(x.edges[0].1.total_cmp(&y.edges[0].1))
+    });
+    // A crossing at a point of a polyline is found on both its segments.
+    out.dedup_by(|y, x| {
+        x.edges[0].0 == y.edges[0].0
+            && x.edges[1].0 == y.edges[1].0
+            && norm(sub(x.at, y.at)) < SAME_CROSSING_M
     });
     out
 }

@@ -203,7 +203,10 @@ pub fn run(
     }
     // How far the ways lie from their ground: every edge that is no
     // bridge or tunnel, its worst sample.
-    writeln!(f, "#off edge way class len worst_m own_off at lat lon structure_near")?;
+    writeln!(
+        f,
+        "#off edge way class len worst_m own_off at lat lon structure_near"
+    )?;
     for (ei, e) in solved.edges.iter().enumerate() {
         if e.bridge || e.tunnel || e.profile.len() < 2 {
             continue;
@@ -234,7 +237,11 @@ pub fn run(
             own.edges[ei].profile[wi] - ground(p),
             a[wi],
             u8::from(s),
-            if grade_limit(e.class).is_some() { "road" } else { "path" }
+            if grade_limit(e.class).is_some() {
+                "road"
+            } else {
+                "path"
+            }
         )?;
     }
     f.flush()
