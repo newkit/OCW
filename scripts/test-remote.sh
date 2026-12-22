@@ -545,7 +545,7 @@ EOF
   check "$(OCW_DASHBOARD_URL=file://$d/none P)" marge "pick disk: no dashboard: the first candidate"
   # A small machine without a GPU (paris): any normal job, never pictures,
   # perf runs or world builds. (The status names it like the third one here.)
-  printf '[[machine]]\nname = "marge"\nos = "linux"\nram_gb = 32\n[[machine]]\nname = "ocw-ibg-build"\nos = "linux"\nram_gb = 16\nno_gpu = true\n' >"$d/machines.toml"
+  printf '[[machine]]\nname = "marge"\nos = "linux"\nhost = "marge.invalid"\nram_gb = 32\n[[machine]]\nname = "ocw-ibg-build"\nos = "linux"\nhost = "x.invalid"\nram_gb = 16\nno_gpu = true\n' >"$d/machines.toml"
   status 100 3 100 9 100 0
   small() { P -v "$@" marge ocw-ibg-build; }
   check "$(small)" ocw-ibg-build "pick small: a normal job goes there"

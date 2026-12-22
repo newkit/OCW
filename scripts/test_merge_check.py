@@ -116,7 +116,7 @@ class ThirdLinuxMachineTest(unittest.TestCase):
         yes = lambda n: True  # noqa: E731
         self.assertEqual(mc.available(st, yes)[1], ["marge", "leela", "ocw-ibg-build", "paris"])  # ties: the fixed order
         st["marge"]["queue"]["used"] = 3
-        self.assertEqual(mc.available(st, yes)[1], ["leela", "ocw-ibg-build", "marge"])  # least busy first
+        self.assertEqual(mc.available(st, yes)[1], ["leela", "ocw-ibg-build", "paris", "marge"])  # least busy first
 
     def test_nightly_prefers_the_heavy_machine_on_equal_load(self):
         st = {n: {"online": True, "enabled": True, "queue": {"used": 0, "waiting": 0}} for n in mc.LINUX}
@@ -149,7 +149,7 @@ class ThirdLinuxMachineTest(unittest.TestCase):
 
     def test_a_merge_slot_of_the_third_machine_is_taken_when_the_others_are_busy(self):
         st = _st(**{"marge": (True, []), "leela": (True, []), "ocw-ibg-build": (False, [])})
-        self.assertEqual(mc.merge_slot_free(st, list(mc.LINUX), "me"), ["ocw-ibg-build"])
+        self.assertEqual(mc.merge_slot_free(st, list(mc.LINUX), "me"), ["ocw-ibg-build", "paris"])
 
 
 def _st(**kw):
