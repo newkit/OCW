@@ -40,6 +40,12 @@
 #       advances 1/25 s per frame, so it is not a benchmark). Archived.
 #   drive.sh server [args...]
 #       Run the headless game server, e.g. --bots 3 --seconds 10 --fast.
+#   OCW_HDR=1 (shot, shot-wayland; ocw-desktop): also the picture before the
+#       tonemapper, OUT.ocwhdr (linear 16-bit floats with a JSON header, spec
+#       11.4 *HDR capture*; scripts/hdr_shot.py reads and compares it). OUT
+#       must be a .png; the HUD and the FPS counter are off, so that the two
+#       can be compared. It stays next to OUT and is not archived (30 MB at
+#       1440p). The run fails when the view is not HDR (simple sky).
 #   OCW_SHOT_TIMEOUT=SECONDS (default 300) ends a shot run that hangs.
 #   OCW_APP=PATH runs that ocw-desktop binary (nothing is built, not even
 #   the spike).
@@ -121,7 +127,14 @@ parse_shot_args() {
   if [ $# -gt 0 ] && [ "$1" != "--" ]; then delay=$1; shift; fi
   [ "${1:-}" = "--" ] && shift
   pick_size "$@"
-  APP_ARGS=(--screenshot "$out" --screenshot-delay "$delay" "${FPS_ARGS[@]}" "${SIZE_ARGS[@]}" "$@")
+  HDR_ARGS=()
+  if [ "${OCW_HDR:-0}" = 1 ]; then
+    [[ $out == *.png ]] || { echo "OCW_HDR=1 needs a lossless OUT.png" >&2; exit 2; }
+    hdr=${out%.png}.ocwhdr
+    rm -f "$hdr"
+    HDR_ARGS=(--screenshot-hdr --cmd "hud off"); FPS_ARGS=()
+  fi
+  APP_ARGS=(--screenshot "$out" --screenshot-delay "$delay" "${HDR_ARGS[@]}" "${FPS_ARGS[@]}" "${SIZE_ARGS[@]}" "$@")
   ARCHIVE_APP_ARGS=("$@")
   log="${out%.*}.log"
   rm -f "$out"
@@ -137,6 +150,10 @@ report() {
   [ "$actual" = "$expected" ] || {
     echo "expected window system '$expected', app reported '${actual:-nothing}'" >&2; exit 1; }
   echo "screenshot:    $out"
+  if [ -n "${hdr:-}" ]; then
+    [ -s "$hdr" ] || { echo "no HDR capture written, see $log" >&2; exit 1; }
+    echo "HDR capture:   $hdr"
+  fi
   echo "log:           $log"
   echo "window system: $actual"
   archive "$MODE" "$actual" "$out" "$log"
