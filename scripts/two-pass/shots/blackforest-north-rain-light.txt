@@ -1,0 +1,8 @@
+# The light under a closed rain cloud on the Black Forest north grid (spec
+# 14 Phase 9, S4): no sun on the wet road, the same place and camera as
+# weather-blend-5-x24500 of blackforest-north-weather.txt, with room-wide
+# presets (no real weather). `fair` keeps its sun.
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:rain-preset-x24500:16:cy:--free-ride --start 24500,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+rain --at 3=camera.orbit+200+12+14 --at 11=weather.status
+shot:overcast-preset-x24500:16:cy:--free-ride --start 24500,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+overcast --at 3=camera.orbit+200+12+14 --at 11=weather.status
+shot:fair-preset-x24500:16:cy:--free-ride --start 24500,0 --power 250 --at 1=time+2026-12-21+12:00 --at 1.5=weather+fair --at 3=camera.orbit+200+12+14 --at 11=weather.status

@@ -43,6 +43,21 @@ fn overcast_diffuse(t: CloudType) -> f32 {
     }
 }
 
+/// How far the deck has gaps the sun finds (1) or is closed (0): through a
+/// closed deck of water clouds no direct sun comes at all, only diffuse
+/// light – so no sun glitters on a wet road in the rain. Steady rain falls
+/// from a deck that closes earlier; a shower's heaps leave gaps (sun and
+/// rain together) until they close up too; cirrus never closes.
+pub fn sun_gaps(w: &WeatherState) -> f32 {
+    let c = w.cloud_cover.clamp(0.0, 1.0);
+    let (open, closed) = match w.cloud_type {
+        CloudType::Cirrus => return 1.0,
+        CloudType::Stratus if w.precipitating() => (0.6, 0.85),
+        _ => (0.8, 0.95),
+    };
+    1.0 - crate::state::smooth(open, closed, c)
+}
+
 /// The light under the weather `w`.
 pub fn cloud_light(w: &WeatherState) -> CloudLight {
     let c = w.cloud_cover.clamp(0.0, 1.0);
@@ -55,7 +70,7 @@ pub fn cloud_light(w: &WeatherState) -> CloudLight {
     } * op;
     // Fog and what falls dim the sun on its way through the lowest air.
     let haze = (-3.912 * 120.0 / w.visibility_m().max(1.0)).exp();
-    let direct = ((1.0 - blocked) * haze).clamp(0.0, 1.0);
+    let direct = ((1.0 - blocked) * sun_gaps(w) * haze).clamp(0.0, 1.0);
     let broken = if w.cloud_type == CloudType::Cumulus {
         1.2 * c * (1.0 - c)
     } else {
@@ -107,6 +122,24 @@ mod tests {
         // About a quarter of the clear-sky light: two stops down.
         assert!((-2.6..-1.4).contains(&overcast.stops), "{}", overcast.stops);
         assert!(overcast.grey > 0.9);
+        // No sun at all through a closed deck, dry or raining: nothing
+        // glitters on the wet road.
+        for name in ["overcast", "drizzle", "rain", "heavy-rain", "thunderstorm"] {
+            assert_eq!(light(name).direct, 0.0, "{name}");
+        }
+        // Real weather's steady rain is a deck from 0.85 on.
+        let rain = WeatherState {
+            cloud_cover: 0.85,
+            ..preset("rain").unwrap()
+        };
+        assert_eq!(cloud_light(&rain).direct, 0.0);
+        // A shower between heaps keeps its sun.
+        let shower = WeatherState {
+            cloud_cover: 0.7,
+            cloud_type: CloudType::Cumulus,
+            ..rain
+        };
+        assert!(cloud_light(&shower).direct > 0.3);
         // Fair weather: sun and shadows, brighter sky light.
         let fair = light("fair");
         assert!(fair.shadows && fair.direct > 0.75 && fair.diffuse > 1.0);
