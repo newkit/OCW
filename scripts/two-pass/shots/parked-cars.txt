@@ -1,0 +1,8 @@
+# Parked cars at the kerb and in car parks (spec 18B, Black Forest north p13): the rider stopped beside them, the chase camera turned towards them.
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:parked-kerb-r:80:ada:--free-ride --start=22872.2,979.9 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+70+-12
+shot:parked-kerb-l:80:bea:--free-ride --start=22872.2,979.9 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+-70+-12
+shot:parked-park1-r:80:cy:--free-ride --start=15394.3,-25949.5 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+70+-12
+shot:parked-park1-l:80:dee:--free-ride --start=15394.3,-25949.5 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+-70+-12
+shot:parked-park2-r:80:ada:--free-ride --start=-15917.3,22139.4 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+70+-12
+shot:parked-park2-l:80:bea:--free-ride --start=-15917.3,22139.4 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+-70+-12
