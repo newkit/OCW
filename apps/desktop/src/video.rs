@@ -73,7 +73,7 @@ impl Plugin for VideoPlugin {
                     follow_media,
                     video_key.run_if(ocw_render::menu::ride_input),
                     pull_audio,
-                    show_in_hud,
+                    show_in_hud.before(ocw_ui::world_list::SaidSet),
                 )
                     .chain(),
             )

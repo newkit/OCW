@@ -6,14 +6,15 @@
 //! (`net.public_server` / `net.server`; `$OCW_WORLD_CATALOGUE` for a test
 //! site); a world installed here is ridden from its installed copy.
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
 use ocw_client::menu::streamed::StreamedWorlds;
 use ocw_client::public;
-use ocw_render::console::ConsoleState;
-use ocw_ui::world_list::{StreamedWorldsMenu, WorldListPlugin, WorldListSource};
-use ocw_worldstore::world_list::{ListedKind, list_url_for};
+use ocw_ui::world_list::{KeptList, StreamedWorldsMenu, WorldListPlugin, WorldListSource};
+use ocw_world::manifest::UnsignedPolicy;
+use ocw_worldstore::world_list::{ListCache, ListTrust, ListedKind, StartAt, list_url_for};
 
 use super::RideCatalog;
 use super::choice::{RideChoice, WorldMode};
@@ -39,6 +40,17 @@ pub fn list_url(world: &World) -> String {
         public::PUBLIC_JOIN_INFO,
         ocw_worldstore::http::DEFAULT_CATALOGUE_URL,
     )
+}
+
+/// The last list, kept beside the worlds (shown until the server
+/// answers, and offline).
+const KEPT_FILE: &str = "world-list.json";
+
+fn read_kept(path: &std::path::Path) -> ListCache {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|t| ListCache::from_json(&t))
+        .unwrap_or_default()
 }
 
 /// The desktop's source (a test app's own, inserted before, is kept;
@@ -71,16 +83,63 @@ fn insert_source(world: &mut World) {
             Err(e) => warn!("the globe fetches no graph blocks: {e}"),
         }
     }
+    // The trusted keys as for any world, and the list kept from the last
+    // run.
+    let opts = world
+        .get_resource::<crate::Args>()
+        .and_then(|a| crate::worlds::load_options(a).ok());
+    let trust = opts
+        .as_ref()
+        .map_or_else(ListTrust::default, |o| ListTrust {
+            trust: o.trust.clone(),
+            now_unix_s: o.now_unix_s,
+            // As the ride would take them: an unsigned grid is no world here.
+            policy: if o.allow_unsigned {
+                UnsignedPolicy::Warn
+            } else {
+                UnsignedPolicy::Refuse
+            },
+        });
+    let file: Option<PathBuf> = opts.as_ref().map(|o| o.cache.root().join(KEPT_FILE));
+    let cache = file.as_deref().map(read_kept).unwrap_or_default();
+    let kept = cache.list(&url, &trust).map(|l| KeptList {
+        worlds: l.worlds,
+        fetched_unix_s: cache.fetched_unix_s,
+    });
+    let cache = Arc::new(Mutex::new(cache));
     world.insert_resource(WorldListSource {
         url,
+        kept,
         fetch: Arc::new(move |url, inbox| {
             let hosts = hosts.clone();
+            let (cache, file) = (cache.clone(), file.clone());
+            let trust = ListTrust {
+                now_unix_s: ocw_worldstore::now_unix_s(),
+                ..trust.clone()
+            };
             let spawned = std::thread::Builder::new()
                 .name("ocw-world-list".into())
                 .spawn({
                     let inbox = inbox.clone();
                     move || {
-                        let got = ocw_worldstore::world_list::fetch_blocking(&url, hosts);
+                        let old = cache.lock().map(|c| c.clone()).unwrap_or_default();
+                        let got = ocw_worldstore::world_list::fetch_blocking(
+                            &url,
+                            hosts,
+                            trust,
+                            old.clone(),
+                        )
+                        .map(|(list, new)| {
+                            if let Some(f) = file.as_deref()
+                                && let Err(e) = keep(f, &old, &new)
+                            {
+                                warn!("{}: {e}", f.display());
+                            }
+                            if let Ok(mut c) = cache.lock() {
+                                *c = new;
+                            }
+                            list
+                        });
                         if let Ok(mut g) = inbox.lock() {
                             *g = Some(got);
                         }
@@ -96,23 +155,39 @@ fn insert_source(world: &mut World) {
     });
 }
 
-/// `world.open SPEC [--start X,Z]`: a free ride in the streamed world
-/// (its installed copy when this computer has the same package version),
-/// from the road nearest X,Z when given (a start point picked on the
-/// globe, spec 3.2.1 *Start point on the globe*).
-fn open(world: &mut World, spec: &str, start: Option<[f64; 2]>) -> Result<String, String> {
-    let line = switch_line(world, spec, start)?;
-    world.resource_mut::<ConsoleState>().queue(line);
-    Ok(format!("opening {spec}"))
+/// Writes the list's cache when it changed.
+fn keep(path: &std::path::Path, old: &ListCache, new: &ListCache) -> Result<(), String> {
+    if old == new && path.is_file() {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    ocw_worldstore::stream::disk::write_atomic(path, new.to_json().as_bytes())
 }
 
-/// The ride switch `world.open SPEC [--start X,Z]` runs.
-fn switch_line(world: &World, spec: &str, start: Option<[f64; 2]>) -> Result<String, String> {
+/// `world.open SPEC [--start X,Z | --at LAT,LON]`: a free ride in the
+/// streamed world (its installed copy when this computer has the same
+/// package version), from the road nearest the start when given (a start
+/// point picked on the globe, spec 3.2.1 *Start point on the globe*). Why
+/// it does not start is the answer (`ocw_ui::world_list` says it on the
+/// screen).
+pub(super) fn open(
+    world: &mut World,
+    spec: &str,
+    start: Option<StartAt>,
+) -> Result<String, String> {
+    let choice = switch_choice(world, spec, start)?;
+    super::begin_switch(world, choice)
+}
+
+/// The ride switch of `world.open`.
+fn switch_choice(world: &World, spec: &str, start: Option<StartAt>) -> Result<RideChoice, String> {
     if spec.is_empty() {
         return Err("world.open needs a world URL".into());
     }
     let local = world.get_resource::<StreamedWorldsMenu>().and_then(|m| {
-        let listed = m.0.worlds().iter().find(|w| w.spec == spec)?;
+        let listed = m.0.globe_worlds().iter().find(|w| w.spec == spec)?;
         let ListedKind::Package { id, version } = &listed.kind else {
             return None;
         };
@@ -132,11 +207,8 @@ fn switch_line(world: &World, spec: &str, start: Option<[f64; 2]>) -> Result<Str
     let target = local.unwrap_or_else(|| spec.to_owned());
     Ok(RideChoice::World {
         world: target,
-        mode: WorldMode::FreeRide {
-            start: start.map(|[x, z]| (x, z)),
-        },
-    }
-    .to_line())
+        mode: WorldMode::FreeRide { start },
+    })
 }
 
 /// The rows' state with what this computer has: the worlds cached or
@@ -181,9 +253,9 @@ pub struct Opened(pub Vec<String>);
 pub fn open_for_tests(
     world: &mut World,
     spec: &str,
-    start: Option<[f64; 2]>,
+    start: Option<StartAt>,
 ) -> Result<String, String> {
-    let line = switch_line(world, spec, start)?;
+    let line = switch_choice(world, spec, start)?.to_line();
     world
         .get_resource_or_insert_with(Opened::default)
         .0
