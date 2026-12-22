@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -243,8 +244,8 @@ class FakeHooks:
         self.catchup.append(sha)
         return getattr(self, "catchup_rc", 0), "out"
 
-    def remote_gc(self, branch, log):
-        self.gc.append(branch)
+    def start_gc(self, branches, log):
+        self.gc.extend(branches)
         return 0
 
 
@@ -435,12 +436,12 @@ class Batches(Scratch):
         def boom(*a):
             raise OSError("no ssh")
 
-        self.hooks.remote_gc = boom
+        self.hooks.start_gc = boom
         self.hooks.windows_catchup = boom
         b = mq.run_batch(self.ctx)
         self.assertEqual(b["state"], "landed")
         self.assertEqual(self.ctx.queue.load()["entries"], [])
-        self.assertEqual(len(b["warnings"]), 3)
+        self.assertEqual(len(b["warnings"]), 2)
         self.assertTrue([e for e in self.ctx.queue.events() if e["event"] == "catchup-failed"])
 
     def test_every_landed_merge_commit_is_noted_for_windows(self):
@@ -483,6 +484,36 @@ class Batches(Scratch):
         self.assertEqual(json.loads(run("events", "--branch", "a").stdout.splitlines()[-1])["event"], "queued")
         self.assertEqual(run("remove", "a").returncode, 0)
         self.assertEqual(run("remove", "a").returncode, 1)
+
+
+class CleanUp(unittest.TestCase):
+    """The clean-up after a landing runs on its own: the next batch does not wait."""
+
+    def test_it_runs_detached_with_every_branch(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            (repo / "scripts").mkdir()
+            (repo / "scripts" / "merge_queue.py").write_text(
+                "import pathlib, sys, time\ntime.sleep(1.5)\npathlib.Path('done').write_text(' '.join(sys.argv[1:]))\n")
+            t0 = time.time()
+            self.assertEqual(mq.Hooks(repo).start_gc(["a", "merge/batch-7"], repo / "gc.log"), 0)
+            self.assertLess(time.time() - t0, 1.0)
+            self.assertFalse((repo / "done").exists())
+            for _ in range(100):
+                if (repo / "done").exists() and (repo / "done").read_text():
+                    break
+                time.sleep(0.1)
+            self.assertEqual((repo / "done").read_text(), "gc --log %s a merge/batch-7" % (repo / "gc.log"))
+
+    def test_the_command_cleans_every_branch_also_after_a_failure(self):
+        seen = []
+        orig = mq.Hooks.remote_gc
+        mq.Hooks.remote_gc = lambda self, b, log: seen.append((b, str(log))) or (1 if b == "a" else 0)
+        try:
+            self.assertEqual(mq.main(["gc", "--log", "x.log", "a", "b"]), 1)
+        finally:
+            mq.Hooks.remote_gc = orig
+        self.assertEqual(seen, [("a", "x.log"), ("b", "x.log")])
 
 
 if __name__ == "__main__":
