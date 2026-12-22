@@ -1502,11 +1502,12 @@ fn hill_connector(len: f64, grade: f64) -> RoadGraph {
 /// 28 % between two streets along it. The solve held the street's change
 /// of grade at what a ramp bending over its whole length needs and let its
 /// grade give way: 53 % in its middle. It bends at its two ends now, where
-/// the real street does, and climbs the rest at about the hill's grade;
+/// the real street does, and climbs the rest at little more than the hill's
+/// grade (the junction surfaces at both ends are level: 13 m of it);
 /// the streets it joins stay.
 #[test]
 fn a_street_up_a_hillside_climbs_at_the_hills_grade() {
-    for (len, grade, most) in [(78.0, 0.28, 0.345), (78.0, 0.24, 0.31), (50.0, 0.2, 0.31)] {
+    for (len, grade, most) in [(78.0, 0.28, 0.375), (78.0, 0.24, 0.315), (50.0, 0.2, 0.315)] {
         let mut g = hill_connector(len, grade);
         let plan = crate::surface_plan::of_graph(&g);
         let st = surface_solve(
