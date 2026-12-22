@@ -78,6 +78,7 @@ in [SPECIFICATION.md](SPECIFICATION.md).
   - [Profiling and measuring](#profiling-and-measuring)
   - [Test and media harness](#test-and-media-harness)
   - [Scene harness](#scene-harness)
+  - [Colour reference test](#colour-reference-test)
   - [Planner tests with our own BRouter](#planner-tests-with-our-own-brouter)
   - [Releases](#releases)
   - [World builds](#world-builds)
@@ -5461,6 +5462,26 @@ are made smaller – JPEG quality ~80, older PNGs a 256-colour palette – with
 their metadata kept; videos over 3 MB are re-encoded with sound and metadata) with one row per
 file in its `index.md` (the scene's description), ready for the art
 project's day zip (OCW-ART). Look at every image before picking it.
+
+
+### Colour reference test
+
+The user graded some of our test pictures by hand; those edits
+(`tests/colour-reference/`) are how the game should look. `make test-colour`
+renders the same shots from this tree on a GPU build machine and measures how
+far they are away (spec 11.4.5):
+
+```bash
+make test-colour                                                # all shots → test-output/colour/RUN/grade/
+make test-colour COLOUR_ARGS="--before test-output/colour/RUN"  # before | after | target
+make test-colour COLOUR_ARGS="--only 'snow-*' --machine leela"
+scripts/capped.sh -- python3 scripts/colour_grade.py stats FOLDER   # the same statistics without a target
+```
+
+A new graded picture: `scripts/capped.sh -- python3 scripts/colour_grade.py
+import EDIT NAME --original FRAME` writes `tests/colour-reference/NAME.jpg`
+(sRGB, no metadata) and prints the `[scene.reference]` lines for the scene
+`NAME` in `scripts/colour-reference-scenes.toml`. numpy and Pillow are needed.
 
 ### Planner tests with our own BRouter
 
