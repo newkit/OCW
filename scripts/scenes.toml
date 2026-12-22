@@ -7691,6 +7691,118 @@ shot = 9
 pick = false
 
 [[scene]]
+name = "newkit-letters-right-3m"
+description = "The \"newk it\" bike's down tube word (pink with its white outline) seen from the right (drive) side, about 3 m, riding the hills route at noon (made-up rider Jo Lantern, green and yellow stripes, no HUD)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 90 4 3"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "newkit-letters-right-8m"
+description = "The \"newk it\" bike's down tube word (pink with its white outline) seen from the right (drive) side at ride distance, about 8 m, riding the hills route at noon (made-up rider Jo Lantern, green and yellow stripes, no HUD)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 90 4 8"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "newkit-letters-left-3m"
+description = "The \"newk it\" bike's down tube word (pink with its white outline) seen from the left side, about 3 m, riding the hills route at noon (made-up rider Jo Lantern, green and yellow stripes, no HUD)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit -90 4 3"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "newkit-letters-left-8m"
+description = "The \"newk it\" bike's down tube word (pink with its white outline) seen from the left side at ride distance, about 8 m, riding the hills route at noon (made-up rider Jo Lantern, green and yellow stripes, no HUD)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit -90 4 8"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "newkit-pine-right-3m"
+description = "The \"newk it\" bike's down tube word seen from the right (drive) side, about 3 m, riding in the Canary pine forest above Santiago del Teide, Tenerife, 25 km from the world's origin (made-up rider Jo Lantern, no HUD)"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-25020,-980", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 90 4 3"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "newkit-pine-right-8m"
+description = "The \"newk it\" bike's down tube word seen from the right (drive) side at ride distance, about 8 m, riding in the Canary pine forest above Santiago del Teide, Tenerife, 25 km from the world's origin (made-up rider Jo Lantern, no HUD)"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-25020,-980", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 90 4 8"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "newkit-pine-left-3m"
+description = "The \"newk it\" bike's down tube word seen from the left side, about 3 m, riding in the Canary pine forest above Santiago del Teide, Tenerife, 25 km from the world's origin (made-up rider Jo Lantern, no HUD)"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-25020,-980", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit -90 4 3"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "newkit-pine-left-8m"
+description = "The \"newk it\" bike's down tube word seen from the left side at ride distance, about 8 m, riding in the Canary pine forest above Santiago del Teide, Tenerife, 25 km from the world's origin (made-up rider Jo Lantern, no HUD)"
+world = "tenerife"
+args = ["--world", "{world}", "--free-ride", "--start", "-25020,-980", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit -90 4 8"]
+shot = 12
+pick = false
+
+[[scene]]
+name = "newkit-hubs-right"
+description = "The \"newk it\" bike on the workshop stand from the right side, close: both hubs, the spokes and the down tube word"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 0", "5=workshop zoom 4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-hubs-left"
+description = "The \"newk it\" bike on the workshop stand from the left (disc) side, close: both hubs, the spokes and the down tube word"
+args = ["--route", "hills", "--bots", "0", "--power", "0"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 180", "5=workshop zoom 4"]
+shot = 9
+pick = false
+
+[[scene]]
+name = "newkit-rear-hub"
+description = "Close on the \"newk it\" bike's rear wheel from the right, riding: the hub and the spokes (no HUD)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 90 4 2.5", "2.6=camera.fov 16", "2.7=camera.aim -11 -11"]
+shot = 10
+pick = false
+
+[[scene]]
+name = "newkit-front-hub"
+description = "Close on the \"newk it\" bike's front wheel from the right, riding: the hub and the spokes (no HUD)"
+args = ["--route", "hills", "--bots", "0", "--power", "200"]
+riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
+at = ["0.5=time pause", "0.5=time 2026-06-21 13:00", "0.5=weather clear", "0.5=hud off", "0.5=hud.profile off", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 7 --glasses 1", "0.7=kit.design --pattern stripes --jersey #2E7D32 --second #FDD835 --shorts #1E1E22 --socks #F2F2EE", "1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2.5=camera.orbit 90 4 2.5", "2.6=camera.fov 16", "2.7=camera.aim 11 -11"]
+shot = 10
+pick = false
+
+[[scene]]
 name = "newkit-font-photo-a"
 description = "The \"newk it\" bike on the workshop stand from the front quarter like the owner's photo: the down tube's letters and the front rim"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]

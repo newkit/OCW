@@ -913,6 +913,14 @@ fn wheel(
             );
         }
     }
+    // The "newk it" wheels: the whole hub body in the green anodising and
+    // black spokes (the user's bike; user, 2026-12-21).
+    let newkit_hub = kit.green && kit.rim_livery;
+    let (hub_slot, spoke_slot) = if newkit_hub {
+        (crate::livery::ANODISED, crate::livery::SPOKE_BLACK)
+    } else {
+        ("metal", "metal")
+    };
     match kind {
         Wheel::Spoked(n) => {
             for k in 0..n {
@@ -922,7 +930,7 @@ fn wheel(
                 let dir = |a: f32| Vec3::new(0.0, a.cos(), a.sin());
                 let at_rim = hub + dir(a) * (rim_in + 0.002);
                 let at_hub = hub + Vec3::X * side * 0.032 + dir(a + lace) * 0.024;
-                p.slot("metal")
+                p.slot(spoke_slot)
                     .tube(at_hub, at_rim, 0.0016, 0.0016, 3, false);
             }
         }
@@ -941,7 +949,7 @@ fn wheel(
         Wheel::Disc => {}
     }
     // Hub, flanges.
-    p.slot("metal").tube(
+    p.slot(hub_slot).tube(
         hub - Vec3::X * 0.05,
         hub + Vec3::X * 0.05,
         0.016,
@@ -951,7 +959,7 @@ fn wheel(
     );
     if let Wheel::Spoked(_) = kind {
         for s in [-1.0f32, 1.0] {
-            p.slot("metal")
+            p.slot(hub_slot)
                 .annulus(hub + Vec3::X * s * 0.032, Vec3::X, 0.0, 0.028, 0.004, 10);
         }
     }
@@ -2962,6 +2970,224 @@ mod tests {
         );
         assert!(!slot_names(&wheels, WHEEL_REAR).iter().any(|n| n == YELLOW));
         assert!(!slot_names(&wheels, WHEEL_FRONT).iter().any(|n| n == PINK));
+    }
+
+    /// "newk it" on the shipped bike's down tube: the same word on both
+    /// sides, every triangle facing out and above the paint, its letters in
+    /// the drawn order and upright for a reader on that side (not mirrored,
+    /// not upside down).
+    #[test]
+    fn the_newkit_word_reads_on_both_sides_of_the_down_tube() {
+        use crate::livery::{FLAKE, LIGHT, PINK};
+        let path = format!(
+            "{}/../../artwork/3dmodels/{}",
+            env!("CARGO_MANIFEST_DIR"),
+            crate::livery::FILE
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[..4], b"glTF", "{path}: run git lfs pull");
+        let m = crate::glb::read(&bytes).unwrap();
+        let rider = RiderRig::from_model(&riders().0).unwrap();
+        let (d, _) = configure(ProfileId::RoadAero, &[crate::livery::FRAME_VARIANT]);
+        let f = Frame::new(&d, &rider);
+        let (a, b) = (f.bb, f.head_bottom);
+        let up_tube = (b - a).normalize();
+        let up = (Vec3::Y - up_tube * up_tube.y).normalize();
+        let root = m.node(ROOT).unwrap();
+        // The triangles of `slot` over the down tube (not the fork's or the
+        // unicorn's): near its axis, between its ends.
+        let tris = |slot: &str| -> Vec<[Vec3; 3]> {
+            m.nodes[root]
+                .primitives
+                .iter()
+                .filter(|p| m.materials[p.material].name == slot)
+                .flat_map(|p| {
+                    p.indices
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|t| [0, 1, 2].map(|i| Vec3::from(p.positions[t[i] as usize])))
+                })
+                .collect()
+        };
+        let on_tube = |t: &[Vec3; 3]| {
+            t.iter().all(|v| {
+                let along = (*v - a).dot(up_tube);
+                let off = (*v - a - up_tube * along).length();
+                (0.1..0.9).contains(&(along / a.distance(b))) && off < 0.08
+            })
+        };
+        let paint = tris(FLAKE);
+        let (fill, line) = crate::livery::lettering(1.0, 1.0);
+        for (slot, flat) in [(PINK, &fill), (LIGHT, &line)] {
+            // The word as drawn: its area over the length (then the height)
+            // in twelve bins.
+            let bins = |pieces: &[([f32; 3], f32)]| -> [f32; 12] {
+                let lo = pieces.iter().flat_map(|p| p.0).fold(f32::MAX, f32::min);
+                let hi = pieces.iter().flat_map(|p| p.0).fold(f32::MIN, f32::max);
+                let total: f32 = pieces.iter().map(|p| p.1).sum();
+                let mut out = [0.0; 12];
+                for (u, area) in pieces {
+                    let c = (u[0] + u[1] + u[2]) / 3.0;
+                    let k = ((c - lo) / (hi - lo) * 12.0) as usize;
+                    out[k.min(11)] += area / total;
+                }
+                out
+            };
+            let drawn = |axis: usize| {
+                let pieces: Vec<_> = flat
+                    .tris
+                    .iter()
+                    .map(|t| {
+                        let p = t.map(|i| flat.pts[i as usize]);
+                        let area = (p[1] - p[0]).perp_dot(p[2] - p[0]).abs();
+                        (p.map(|v| v[axis]), area)
+                    })
+                    .collect();
+                bins(&pieces)
+            };
+            let off = |a: &[f32; 12], b: &[f32; 12]| -> f32 {
+                a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum()
+            };
+            for side in [-1.0f32, 1.0] {
+                let word: Vec<[Vec3; 3]> = tris(slot)
+                    .into_iter()
+                    .filter(|t| on_tube(t) && t.iter().all(|v| v.x * side > 0.0))
+                    .collect();
+                assert!(word.len() > 200, "{slot} at {side}: {}", word.len());
+                for t in &word {
+                    // (Slivers under 0.05 mm² have no direction of their own
+                    // in the file's rounded coordinates.)
+                    let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                    if n.length() < 1e-7 {
+                        continue;
+                    }
+                    let n = n.normalize();
+                    let c = (t[0] + t[1] + t[2]) / 3.0;
+                    assert!(n.x * side > 0.0, "{slot} at {side}: faces in at {c}");
+                    // The paint under it: the facet its normal's line meets.
+                    let lift = paint
+                        .iter()
+                        .filter_map(|q| {
+                            let m = (q[1] - q[0]).cross(q[2] - q[0]).normalize();
+                            let d = m.dot(n);
+                            if d < 0.5 {
+                                return None;
+                            }
+                            let h = (c - q[0]).dot(m) / d;
+                            let at = c - n * h;
+                            let inside = (0..3)
+                                .all(|i| (q[(i + 1) % 3] - q[i]).cross(at - q[i]).dot(m) > -1e-7);
+                            (inside && h.abs() < 0.01).then_some(h)
+                        })
+                        .fold(f32::MAX, f32::min);
+                    assert!(
+                        (0.0003..0.002).contains(&lift),
+                        "{slot} at {side}: {lift} above the paint at {c}"
+                    );
+                }
+                // Seen from that side: the reader's right is the front (−Z)
+                // on the right, the rear on the left.
+                let right = up_tube * side;
+                for (axis, dir) in [(0, right), (1, up)] {
+                    let pieces: Vec<_> = word
+                        .iter()
+                        .map(|t| {
+                            let area = (t[1] - t[0]).cross(t[2] - t[0]).length();
+                            (t.map(|v| (v - a).dot(dir)), area)
+                        })
+                        .collect();
+                    let (want, got) = (drawn(axis), bins(&pieces));
+                    let mut mirrored = want;
+                    mirrored.reverse();
+                    let (d, dm) = (off(&got, &want), off(&got, &mirrored));
+                    assert!(
+                        d < dm,
+                        "{slot} at {side}, axis {axis}: {d} vs mirrored {dm}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The "newk it" wheels in the shipped file (as the rider sees them):
+    /// the whole hub body – shell, flanges, axle ends – green anodised and
+    /// every spoke black, nothing of the hub body or the spokes left in
+    /// bare metal (only the cassette and the rotors are); the other bikes'
+    /// wheels keep their metal hubs and spokes (user, 2026-12-21).
+    #[test]
+    fn the_newkit_hubs_are_green_and_its_spokes_black() {
+        use crate::livery::{ANODISED, SPOKE_BLACK};
+        let read = |file: &str| {
+            let path = format!(
+                "{}/../../artwork/3dmodels/{file}",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(&bytes[..4], b"glTF", "{path}: run git lfs pull");
+            crate::glb::read(&bytes).unwrap()
+        };
+        // The vertices of `slot` on `node` (hub-local: x along the axle,
+        // the radius from it).
+        let verts = |m: &Model, node: &str, slot: &str| -> Vec<Vec3> {
+            let n = m.node(node).unwrap();
+            m.nodes[n]
+                .primitives
+                .iter()
+                .filter(|p| m.materials[p.material].name == slot)
+                .flat_map(|p| p.positions.iter().map(|v| Vec3::from(*v)))
+                .collect()
+        };
+        let radial = |v: &Vec3| glam::Vec2::new(v.y, v.z).length();
+        let m = read(crate::livery::FILE);
+        for node in [WHEEL_FRONT, WHEEL_REAR] {
+            let green = verts(&m, node, ANODISED);
+            // The shell end to end with the axle ends, and both flanges.
+            let x = green.iter().map(|v| v.x);
+            assert!(
+                x.clone().fold(f32::MAX, f32::min) < -0.055,
+                "{node}: hub shell"
+            );
+            assert!(x.fold(f32::MIN, f32::max) > 0.055, "{node}: hub shell");
+            for s in [-1.0f32, 1.0] {
+                assert!(
+                    green.iter().any(
+                        |v| (v.x - s * 0.032).abs() < 0.003 && (radial(v) - 0.028).abs() < 1e-3
+                    ),
+                    "{node}: the flange at {s} is not green"
+                );
+            }
+            // 24 spokes of three sides, black, reaching the rim.
+            let black = verts(&m, node, SPOKE_BLACK);
+            assert!(
+                black.len() >= 24 * 6,
+                "{node}: {} spoke vertices",
+                black.len()
+            );
+            assert!(
+                black.iter().any(|v| radial(v) > 0.25),
+                "{node}: spokes reach the rim"
+            );
+            // Bare metal only for the cassette and the rotor: nothing in
+            // the hub's middle, no spoke.
+            for v in verts(&m, node, "metal") {
+                assert!(
+                    !(v.x.abs() < 0.025 && radial(&v) < 0.03),
+                    "{node}: metal hub body at {v}"
+                );
+                assert!(radial(&v) < 0.1, "{node}: a metal spoke at {v}");
+            }
+        }
+        for p in ProfileId::ALL {
+            let m = read(crate::export::bike_file(p));
+            for node in [WHEEL_FRONT, WHEEL_REAR] {
+                let names = slot_names(&m, node);
+                assert!(
+                    !names.iter().any(|n| n == SPOKE_BLACK || n == ANODISED),
+                    "{p:?} {node}: {names:?}"
+                );
+            }
+        }
     }
 
     /// The rider on the "newk it" bike (a default rider, seated on the
