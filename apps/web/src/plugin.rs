@@ -1500,11 +1500,14 @@ mod tests {
         assert!(!boxes.text.contains("Virtual trainer"), "{}", boxes.text);
         let screen = ocw_render::navi_screens::screen_view(
             ocw_render::navi_screens::NaviScreen::Status,
-            app.world().resource::<RideView>(),
-            None,
-            None,
             &Default::default(),
-            ocw_render::hud::Units::Metric,
+            &ocw_render::navi_screens::FieldSource {
+                view: app.world().resource::<RideView>(),
+                track: None,
+                climb: None,
+                totals: &Default::default(),
+                units: ocw_render::hud::Units::Metric,
+            },
         )
         .expect("a Status screen while riding")
         .text();

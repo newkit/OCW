@@ -644,6 +644,7 @@ mod tests {
         let dir = temp_dir("pages");
         let mut app = app(&dir);
         run(&mut app, "riders.add Alex --weight 78");
+        use ocw_render::navi_screens::NaviScreen;
         let mut lines = Vec::new();
         for page in pages::Page::TABS.into_iter().chain([
             pages::Page::Rider(0),
@@ -657,6 +658,11 @@ mod tests {
             pages::Page::Photographer,
             pages::Page::Vr,
             pages::Page::NaviScreens,
+            pages::Page::NaviList,
+            pages::Page::NaviScreen(NaviScreen::Ride),
+            pages::Page::NaviFields(NaviScreen::Ride),
+            pages::Page::NaviPickGroup(NaviScreen::Ride, 0, 1),
+            pages::Page::NaviReset,
             pages::Page::EventRules,
         ]) {
             let rows = {

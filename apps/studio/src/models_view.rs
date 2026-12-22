@@ -461,7 +461,11 @@ fn opened(
         check::check_model(&entry, &model, bytes)
     };
     Opened {
-        stats: Stats::of(&model, Some(entry.kind), bytes),
+        stats: Stats {
+            // A close plant's budget (spec 4.6.1, T1).
+            budget: Some(ocw_assets::kinds::budget_of(entry.kind, &entry.file)),
+            ..Stats::of(&model, Some(entry.kind), bytes)
+        },
         gizmos: models::gizmos(&model),
         id,
         path,
@@ -1814,7 +1818,7 @@ pub fn info_lines(view: &ModelView) -> Vec<String> {
         return vec!["no model open".into()];
     };
     let s = &o.stats;
-    let (near, far) = o.entry.kind.budget();
+    let (near, far) = o.stats.budget.unwrap_or(o.entry.kind.budget());
     let mut out = vec![
         format!(
             "{} ({}, {})",

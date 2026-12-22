@@ -298,7 +298,9 @@ impl Plugin for PackagePlugin {
                     crate::far_view::update_far_view,
                     crate::far_view::far_view_visibility,
                     crate::vegetation::lazy_plants,
+                    crate::close_plants::close_plants,
                     crate::ground_detail::lazy_ground,
+                    crate::tile_swap::finish_swaps,
                 )
                     .chain()
                     .run_if(resource_exists::<PackageWorld>),
@@ -319,6 +321,12 @@ impl Plugin for PackagePlugin {
         crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
+        app.init_resource::<crate::close_plants::ClosePlants>()
+            .add_systems(
+                PostUpdate,
+                crate::close_plants::close_view.after(crate::drone_camera::drone_camera),
+            );
+        crate::close_plants::register_commands(app);
     }
 }
 
@@ -1983,6 +1991,9 @@ pub(crate) struct TileStreamer {
     /// The terrain material of each loaded tile (the orthophoto corridor
     /// is put on it, [`crate::ortho`]).
     pub(crate) terrain: HashMap<TileId, Handle<TerrainMaterial>>,
+    /// The tiles built again whose old one is still drawn
+    /// ([`crate::tile_swap`]; the new one is in `loaded`, hidden).
+    pub(crate) swaps: HashMap<TileId, crate::tile_swap::Swap>,
     building: HashMap<TileId, Task<Option<TileMeshes>>>,
     ready: VecDeque<(TileId, TileMeshes)>,
     /// World set generation the loaded tiles were clipped for.
@@ -2184,7 +2195,8 @@ pub(crate) fn reset_streaming(world: &mut World) {
         .get_resource_mut::<TileStreamer>()
         .map(|mut s| {
             let s = std::mem::take(&mut *s);
-            s.loaded.into_values().collect()
+            let old = s.swaps.into_values().map(|w| w.old);
+            s.loaded.into_values().chain(old).collect()
         })
         .unwrap_or_default();
     for e in loaded {
@@ -2706,6 +2718,9 @@ fn stream_tiles(
                 .0
                 .remove_tile(id.0 as u32, (id.1.x, id.1.z));
         }
+        if let Some(swap) = streamer.swaps.remove(&id) {
+            commands.entity(swap.old).try_despawn();
+        }
         streamer.building.remove(&id);
         streamer.ready.retain(|(r, _)| *r != id);
         streamer.stale.remove(&id);
@@ -2809,7 +2824,7 @@ pub fn tiles_meshed() -> usize {
     TILES_MESHED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-#[allow(clippy::too_many_arguments)] // a Bevy system
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system
 pub(crate) fn upload_tiles(
     mut commands: Commands,
     world: Res<PackageWorld>,
@@ -2825,9 +2840,11 @@ pub(crate) fn upload_tiles(
         Option<Res<HouseMaterial>>,
         Option<Res<crate::street_lamps::LampMaterials>>,
     ),
-    (scene, quality): (
+    (scene, quality, headroom, pace): (
         Option<Res<crate::late::SceneGeneration>>,
         Option<Res<crate::quality::RenderQuality>>,
+        Option<Res<MemoryHeadroom>>,
+        Option<Res<TileBuildPace>>,
     ),
     mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
 ) {
@@ -2857,17 +2874,29 @@ pub(crate) fn upload_tiles(
     // budget (spec 11.4.2 S4) a non-urgent tile also waits while other
     // streaming work used up this frame's milliseconds.
     let urgent = std::mem::take(&mut streamer.urgent);
+    // A tile built again is shown when its plants and ground detail are
+    // there too, the old one until then ([`crate::tile_swap`]): a few at a
+    // time, the next ones wait here; where memory is short, at once.
+    let both = crate::tile_swap::room_for_both(headroom.and_then(|h| h.0), streamer.tile_cost);
+    let max_swaps =
+        crate::tile_swap::MAX_SWAPS.min(pace.as_deref().copied().unwrap_or_default().max_pending);
     for i in 0..urgent.max(1) {
-        if streamer.ready.is_empty() {
-            return;
-        }
         let is_urgent = i < urgent;
+        let next = streamer.ready.iter().position(|(id, _)| {
+            is_urgent
+                || !streamer.loaded.contains_key(id)
+                || !streamer.swaps.contains_key(id)
+                    && (!both || streamer.swaps.len() < max_swaps.max(1))
+        });
+        let Some(next) = next else {
+            return;
+        };
         if let Some(b) = budget.as_deref_mut()
             && !b.allows(crate::stream_budget::StreamKind::Tile, is_urgent)
         {
             return;
         }
-        let Some((id, mut t)) = streamer.ready.pop_front() else {
+        let Some((id, mut t)) = streamer.ready.remove(next) else {
             return;
         };
         if no_far_plants {
@@ -2905,6 +2934,7 @@ pub(crate) fn upload_tiles(
             (library, roads.as_ref(), house.as_deref().map(|h| &h.handle)),
             lamps.as_deref().map(|l| &l.heads),
             quality.as_deref().map(|q| q.0).unwrap_or_default(),
+            both,
             id,
             t,
         );
@@ -2943,6 +2973,8 @@ fn upload_tile(
     ),
     lamp_heads: Option<&Handle<StandardMaterial>>,
     preset: crate::quality::QualityPreset,
+    // Keep the tile it replaces until this one's lazy meshes are there.
+    both: bool,
     id: TileId,
     mut t: TileMeshes,
 ) {
@@ -3022,7 +3054,7 @@ fn upload_tile(
         e.normal = Some(ground.normal.clone());
     }
     let terrain_mat = terrain.add(terrain_mat);
-    streamer.terrain.insert(id, terrain_mat.clone());
+    let old_terrain = streamer.terrain.insert(id, terrain_mat.clone());
     let lamps = std::mem::take(&mut t.lamps);
     let obstacles = std::mem::take(&mut t.obstacles);
     let ground_detail = std::mem::take(&mut t.ground_detail);
@@ -3314,7 +3346,17 @@ fn upload_tile(
         })
         .id();
     if let Some(old) = streamer.loaded.insert(id, parent) {
-        commands.entity(old).try_despawn();
+        if both {
+            commands.entity(parent).insert((
+                Visibility::Hidden,
+                crate::tile_swap::IncomingTile { replaces: old },
+            ));
+            streamer
+                .swaps
+                .insert(id, crate::tile_swap::Swap::new(old, old_terrain));
+        } else {
+            commands.entity(old).try_despawn();
+        }
     }
 }
 
@@ -3326,6 +3368,8 @@ mod tests {
     use ocw_world::geo::Projection;
 
     use super::*;
+
+    mod swap;
 
     fn package() -> WorldPackage {
         let key = TileKey { x: 0, z: 0 };

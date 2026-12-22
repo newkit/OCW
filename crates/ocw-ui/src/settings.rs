@@ -283,6 +283,33 @@ fn register_commands(app: &mut App) {
             Ok(out.join("\n"))
         },
     ))
+    // The navi's screens and fields back to the defaults (spec 3.2 H3;
+    // Navi screens → Reset to defaults).
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("hud.navi.reset")
+            .about("The navi's screens and their fields back to the defaults, saved (settings display.navi_screens, display.navi_ride, display.navi_totals, display.navi_own1 - 8)"),
+        |world, _| {
+            let mut us = world.resource_mut::<UserSettings>();
+            let mut lines = Vec::new();
+            for d in SETTINGS
+                .iter()
+                .filter(|d| matches!(d.kind, Kind::NaviScreens | Kind::NaviFields))
+            {
+                us.settings.unset(d.key)?;
+                lines.extend(d.apply_command(&d.default_value()));
+            }
+            let mut out = "the navi's screens are the defaults".to_string();
+            if let Err(e) = us.save() {
+                out.push_str(&format!(" ({e})"));
+            }
+            let mut console = world.resource_mut::<ConsoleState>();
+            for l in lines {
+                console.queue(l);
+            }
+            Ok(out)
+        },
+    ))
     // Tab completion (spec §2.9): the keys of this app, a key's values.
     .console_values("set", "key", setting_keys)
     .console_values("get", "key", setting_keys)
@@ -301,6 +328,12 @@ fn register_commands(app: &mut App) {
                         .collect()
                 }
                 Kind::Text => Vec::new(),
+                Kind::NaviScreens | Kind::NaviFields => world
+                    .get_resource::<UserSettings>()
+                    .map(|s| s.value(d.key).to_string())
+                    .into_iter()
+                    .chain([d.default.to_owned()])
+                    .collect(),
                 Kind::Keys => ocw_client::bindings::KEY_CHOICES
                     .iter()
                     .map(|s| (*s).to_owned())

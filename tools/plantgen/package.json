@@ -1,0 +1,16 @@
+{
+  "name": "ocw-plantgen",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline tool: close plant models for Open Cycling World from TreeGen Studio (threejs-tree-gen), spec 4.6.1",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "build": "node plantgen.mjs recipes/*.json --out ../../artwork/3dmodels/flora/close"
+  },
+  "dependencies": {
+    "three": "0.187.0",
+    "threejs-tree-gen": "github:SamG-Coder/ProcThreeTree#2bb8c3a6348533b3d3d4b739ebeff6338530f264"
+  }
+}
