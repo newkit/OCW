@@ -18,7 +18,7 @@ use crate::buildings::{Building, RoofShape};
 use crate::flora::{Habit, Species};
 use crate::graph::RoadGraph;
 use crate::landuse::LandClass;
-use crate::looks::colour::linear;
+use crate::looks::colour::{linear, mix3};
 use crate::looks::ground_map::{GroundColours, SatelliteMap};
 use crate::looks::house_style::{HouseLook, HouseSpec, house_specs};
 use crate::looks::plants::{
@@ -41,6 +41,9 @@ pub struct LightLook {
     pub season_weights: Vec<(usize, f32)>,
     pub house: HouseLook,
     pub season: Option<Arc<SeasonDay>>,
+    /// The ground near the roads has the orthophoto's colours
+    /// (`display.orthophoto`).
+    pub photo: bool,
 }
 
 /// A straight piece of a road or stream on the ground: from `a` to `b` (x,
@@ -279,6 +282,19 @@ impl TileShapes {
         };
         self.near = all(None);
         self.far = satellite.as_ref().map(|s| all(Some(s)));
+        let photo = pkg.look.ortho.as_ref().filter(|_| look.photo);
+        if let Some(Ok(photo)) = photo.and_then(|o| o.cell_colours(self.key, self.size, n)) {
+            for ground in [Some(&mut self.near), self.far.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                for (c, (rgb, w)) in ground.iter_mut().zip(&photo) {
+                    if *w > 0.0 {
+                        *c = bytes(mix3(super::weather::linear(*c), *rgb, *w));
+                    }
+                }
+            }
+        }
         if lu.water.is_empty() {
             return;
         }

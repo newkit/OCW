@@ -12,7 +12,8 @@ use ocw_world::light::LightLook;
 use crate::package::TileLook;
 
 impl TileLook {
-    /// The look for the light geometry's tiles.
+    /// The look for the light geometry's tiles (with the orthophoto near
+    /// the roads: `photo`, to switch off with the setting).
     pub fn light(&self) -> LightLook {
         LightLook {
             palette: self.palette.clone(),
@@ -20,6 +21,7 @@ impl TileLook {
             season_weights: self.season_weights.clone(),
             house: self.house,
             season: self.season.clone(),
+            photo: true,
         }
     }
 }

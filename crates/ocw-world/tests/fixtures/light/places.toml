@@ -1,66 +1,90 @@
 # The light's test places (global illumination, spec 4.6; read by
 # `world-builder light-places`): where, when, the weather. `world` is the
 # grid world's folder below --worlds, `look` the picture's direction
-# (degrees from north over east, degrees up).
+# (degrees from north over east, degrees up), `map` another place whose map
+# file is the same.
 
 [[place]]
 name = "meadow"
 world = "blackforest-north"
-at = [48.7985, 8.4925]
+at = [48.79082, 8.49658]
 utc = "2026-06-21 10:30"
 
 [[place]]
 name = "snow-field"
 world = "blackforest-north"
-at = [48.7985, 8.4925]
+at = [48.79082, 8.49658]
 utc = "2026-01-20 11:30"
 snow = 1.0
 
 [[place]]
 name = "moonlit-snow"
 world = "blackforest-north"
-at = [48.7985, 8.4925]
+at = [48.79082, 8.49658]
 utc = "2026-12-23 22:00"
 snow = 1.0
+map = "snow-field"
 
 [[place]]
 name = "sand"
 world = "tenerife"
-at = [28.2655, -16.5905]
+at = [28.50886, -16.18675]
 utc = "2026-06-21 12:00"
+look = [30.0, 0.0]
 
 [[place]]
 name = "street-sun"
 world = "blackforest-north"
 at = [48.9410, 8.4075]
 utc = "2026-06-21 11:25"
+look = [130.0, 5.0]
 
 [[place]]
 name = "street-shade"
 world = "blackforest-north"
 at = [48.9410, 8.4075]
 utc = "2026-06-21 05:30"
+look = [130.0, 5.0]
+map = "street-sun"
 
 [[place]]
 name = "square"
 world = "blackforest-north"
-at = [48.7612, 8.2405]
+at = [48.94133, 8.4076]
 utc = "2026-06-21 10:30"
+look = [220.0, 5.0]
 
 [[place]]
 name = "forest-summer"
 world = "blackforest-north"
-at = [48.7935, 8.4290]
+at = [48.79905, 8.46893]
 utc = "2026-06-21 11:25"
+look = [80.0, 5.0]
 
 [[place]]
 name = "forest-winter"
 world = "blackforest-north"
-at = [48.7935, 8.4290]
+at = [48.79905, 8.46893]
 utc = "2026-01-20 11:30"
+look = [80.0, 5.0]
+
+[[place]]
+name = "bridge"
+world = "tenerife"
+at = [28.32695, -16.84384]
+utc = "2026-06-21 12:00"
+look = [160.0, 0.0]
 
 [[place]]
 name = "gorge"
-world = "tenerife"
-at = [28.3046, -16.8405]
-utc = "2026-06-21 15:00"
+world = "andorra"
+at = [42.56638, 1.59373]
+utc = "2026-06-21 11:30"
+look = [45.0, 5.0]
+
+[[place]]
+name = "tunnel"
+world = "liechtenstein"
+at = [47.11594, 9.56015]
+utc = "2026-06-21 11:20"
+look = [280.0, 2.0]

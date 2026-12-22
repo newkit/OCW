@@ -136,6 +136,43 @@ fn a_ray_finds_walls_and_roofs() {
     assert!(m.inside(Vec3::new(45.0, -1.0, 60.0)));
 }
 
+/// The sun reaches all of a roof that faces it, though the roof is made of
+/// steps; a roof steeper than the sun is dark, and so is what stands
+/// beside a wall.
+#[test]
+fn a_roof_of_steps_does_not_shade_itself() {
+    let m = block(0.0, GREY, |i, k| Cell {
+        solids: match i {
+            _ if !(20..90).contains(&k) => vec![],
+            40..=49 => vec![house(6.0 + (i - 40) as f32)],
+            50..=59 => vec![house(15.0 - (i - 50) as f32)],
+            60 => vec![house(40.0)],
+            _ => vec![],
+        },
+        ..Cell::default()
+    });
+    let lit = |x: f32, y: f32, d: [f32; 3]| {
+        m.light_through(
+            Vec3::new(x, y + 0.02, 50.3),
+            Vec3::from(d).normalize(),
+            500.0,
+        )
+    };
+    for i in 0..10 {
+        for x in [0.1, 0.5, 0.9] {
+            // The west slope (45 degrees), the sun from the west and from
+            // the east over the ridge, not over the tower behind.
+            let (x, y) = (40.0 + i as f32 + x, 6.0 + i as f32);
+            assert_eq!(lit(x, y, [-1.0, 0.5, 0.1]), 1.0, "{x}");
+            assert_eq!(lit(x, y, [0.3, 1.0, 0.9]), 1.0, "{x}");
+            assert_eq!(lit(x, y, [1.0, 0.8, 0.0]), 0.0, "{x}");
+        }
+    }
+    // The ground beside the wall.
+    assert_eq!(lit(39.5, 0.0, [1.0, 1.5, 0.0]), 0.0);
+    assert_eq!(lit(39.5, 0.0, [-1.0, 1.5, 0.0]), 1.0);
+}
+
 #[test]
 fn random_rays_agree_with_a_box_computed_by_hand() {
     let m = block(0.0, GREY, |i, k| Cell {

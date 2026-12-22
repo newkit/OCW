@@ -78,6 +78,8 @@ const DARK: f32 = 5.5;
 /// Steps up to this many cells high between roof cells are the slope of a
 /// roof, not a wall.
 const ROOF_STEP_CELLS: f32 = 2.5;
+/// A ray that starts at most this far (m) over a roof starts on it.
+const ON_ROOF_M: f32 = 0.1;
 
 /// The state of a ray on its way.
 struct March {
@@ -93,6 +95,9 @@ struct March {
     void: Option<Solid>,
     /// Top of the building in the cell before.
     roof: f32,
+    /// The ray started on this roof and has not left it yet: its steps are
+    /// a slope, so a ray steeper than the steps goes through them.
+    climbs: bool,
     /// The face the ray came in through: 0 none (the start), 1 along x,
     /// 2 along z.
     face: u8,
@@ -123,6 +128,7 @@ impl LightMap {
             sum_c: [0.0; 3],
             void: None,
             roof: f32::NEG_INFINITY,
+            climbs: false,
             face: 0,
             hit: None,
         };
@@ -353,7 +359,11 @@ impl March {
             let tu = ((if east == 1 { i1 + 1 } else { i0 }) as f32 - uo) * iu;
             let tv = ((if south == 1 { k1 + 1 } else { k0 }) as f32 - vo) * iv;
             let out = tu.min(tv).min(t1).max(t);
-            let low = self.y(t).min(self.y(out));
+            let mut low = self.y(t).min(self.y(out));
+            if self.face == 0 {
+                // The roof the ray starts on counts, though it is below.
+                low -= ON_ROOF_M;
+            }
             if low <= c.tops[bk as usize * SKIPS + bi as usize] {
                 let mut i = cell(uo + du * t, i0, i1);
                 let mut k = cell(vo + dv * t, k0, k1);
@@ -590,7 +600,14 @@ impl March {
             let t = (s.hi - self.o.y) * self.inv.y;
             let roof = self.roof;
             self.roof = s.hi;
+            if self.face == 0 {
+                self.climbs = self.d.y > 0.0 && y0 >= s.hi && y0 < s.hi + ON_ROOF_M;
+            }
             if y0 < s.hi {
+                if self.climbs && roof > f32::NEG_INFINITY && self.climbs_over(s.hi - roof, c) {
+                    self.void = None;
+                    return None;
+                }
                 Some(self.block_side(c, s, roof, t0))
             } else if self.d.y < 0.0 && t < t1 {
                 // The ground may stand over a low block.
@@ -599,6 +616,7 @@ impl March {
                     None => Some(self.top_of(s, t.max(t0))),
                 }
             } else {
+                self.climbs &= self.face == 0 || y0 < s.hi + ON_ROOF_M;
                 self.falls(g, t0, t1).map(|t| self.on_ground(c, at, g, t))
             }
         } else {
@@ -620,6 +638,13 @@ impl March {
         };
         self.void = None;
         hit
+    }
+
+    /// Whether the ray rises faster than a roof that goes up `step` metres
+    /// from cell to cell.
+    fn climbs_over(&self, step: f32, c: &Columns) -> bool {
+        let along = self.d.x.abs().max(self.d.z.abs());
+        step < ROOF_STEP_CELLS * c.cell_m && self.d.y * c.cell_m > step * along
     }
 
     fn top_of(&self, s: &Solid, t: f32) -> Hit {

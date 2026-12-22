@@ -93,10 +93,10 @@ struct Entry {
 }
 
 /// The map's file keeps the 1 m blocks this far (m).
-const NEAR_M: f32 = 75.0;
+const NEAR_M: f32 = 40.0;
 
 fn far_reach() -> f32 {
-    300.0
+    200.0
 }
 
 fn rider_height() -> f32 {
@@ -450,10 +450,15 @@ fn place(e: &Entry, args: &Args) -> Res<Place> {
     let (pkg, here, p) = world.around(e.at)?;
     let (ms, day) = utc_ms(&e.utc)?;
     let look = ocw_render::light_look::tile_look(&pkg, args.materials.as_deref(), day, e.at)?;
-    let photo = pkg.look.ortho.is_some();
+    let size = f64::from(pkg.tile_size_m);
+    let class = |l: &ocw_world::landuse::LandUse| l.class_at(size, p[0], p[1]);
     println!(
-        "{}: {:.4}, {:.4}, {} UTC, orthophoto: {photo}",
-        e.name, e.at.0, e.at.1, e.utc
+        "{}: {:.4}, {:.4}, {} UTC, {:?}",
+        e.name,
+        e.at.0,
+        e.at.1,
+        e.utc,
+        pkg.landuse.as_ref().and_then(class)
     );
     let mut m = build(&pkg, here, p, &look.light())?;
     let light = lighting(e, ms, look.snow);
@@ -542,7 +547,7 @@ fn place(e: &Entry, args: &Args) -> Res<Place> {
     if args.view > 0 {
         let (n, px) = top_view(&whole, &light.weather, foot);
         save(&args.out.join(format!("{}-top.png", e.name)), n, n, px)?;
-        let eye = foot + Vec3::Y * 1.7;
+        let eye = foot + Vec3::Y * 2.0;
         let (w, h, px) = view(&all, eye, e.look.unwrap_or((0.0, 0.0)), args.view);
         save(&args.out.join(format!("{}-view.png", e.name)), w, h, px)?;
     }
