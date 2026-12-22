@@ -52,7 +52,8 @@ pub struct TerrainShadowUniform {
     /// uv = grid xz · scale.xy + scale.zw.
     pub scale: Vec4,
     /// x on (1) / off (0), y the base height of the texture's lines (m),
-    /// z strength (0 … 1).
+    /// z strength (0 … 1), w what wet surfaces mirror
+    /// ([`crate::wet::Reflection`]).
     pub params: Vec4,
     /// The drawn metres → the metres the texture's grid was built in
     /// ([`frame_vec4`]; spec 4.7.5 E3 part 2): the identity but between a
@@ -139,6 +140,8 @@ pub struct TerrainShadowMap {
     pub uniform: TerrainShadowUniform,
     /// `terrain.shadow off`.
     pub off: bool,
+    /// What wet surfaces mirror of the ambient light (`wet.reflection`).
+    pub wet: crate::wet::Reflection,
     /// Counts the changes of the texture or the uniform ([`sync`]).
     pub generation: u64,
     /// Milliseconds of the last grid build and line computation (`terrain.shadow`).
@@ -195,7 +198,15 @@ impl TerrainShadowMap {
     fn framed(&self, mut u: TerrainShadowUniform) -> TerrainShadowUniform {
         u.grid = frame_vec4(&self.shown_frame);
         u.pattern = frame_vec4(&self.pattern);
+        u.params.w = self.wet.code();
         u
+    }
+
+    /// Sets what wet surfaces mirror (`wet.reflection`, comparisons).
+    pub fn set_wet(&mut self, wet: crate::wet::Reflection) {
+        self.wet = wet;
+        self.uniform = self.framed(self.uniform);
+        self.generation += 1;
     }
 
     /// A grid was built for `key` (none: no terrain). Its lines are made
@@ -234,6 +245,7 @@ pub struct TerrainShadowPlugin;
 impl Plugin for TerrainShadowPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "terrain_shadow.wesl");
+        crate::wet::register(app);
         app.init_resource::<TerrainShadowMap>()
             .add_systems(Update, update_map)
             .add_systems(Update, (sun_sees_proxies, update_proxy).after(update_map))
@@ -339,13 +351,15 @@ fn update_map(
 ) {
     let Some(world) = world else {
         if map.grid.is_some() || map.uniform.params.x > 0.0 {
-            let (off, generation) = (map.off, map.generation + 1);
+            let (off, wet, generation) = (map.off, map.wet, map.generation + 1);
             *map = TerrainShadowMap {
                 off,
+                wet,
                 generation,
                 image: map.image.clone(),
                 ..default()
             };
+            map.uniform = map.framed(map.uniform);
         }
         return;
     };
