@@ -3171,7 +3171,7 @@ Hierarchy: region → area → world tile → road sections, terrain mesh, build
   | Mountain road, from the air | 2.39 M / 294 k | 2.27 M / 176 k | 1.48 M / 294 k | 1.29 M / 106 k |
   | Open country, from the air | 2.78 M / 1,019 k | 2.08 M / 316 k | 2.15 M / 1,019 k | 1.34 M / 204 k |
 
-  Shadow triangles and draws do not change (roads cast none), nor do the main view's draws on High, Medium and Low; `vr`, `quest1` and `headset` draw 1 – 9 fewer, because they leave out the far crossings. The graphics memory stays the same: both meshes of a tile are on the GPU. The pictures `full` / `auto` differ by 47 – 55 dB (PSNR), as much as two pictures of a view without any far road do (47 – 49 dB); a flight of 830 m over the town, across the line, has no flash on High, Medium or Low.
+  Shadow triangles and draws do not change (roads cast none), nor do the main view's draws on High, Medium and Low; `vr`, `quest1` and `headset` draw 1 – 9 fewer, because they leave out the far crossings. The graphics memory stays the same: both meshes of a tile are on the GPU. The pictures `full` / `auto` differ by 47 – 55 dB (PSNR), as much as two pictures of a view without any far road do (47 – 49 dB); a flight of 830 m over the town, across the line, has no flash on High, Medium or Low. The frame time on this card did not change measurably (medians of five turns of 6 s with builds beside them: the town from the air on Medium 5.1 → 5.0 ms, open country on High 6.3 → 6.3 ms); slower graphics chips and headsets have not been measured yet.
 - Across a region border, the tiles of an installed neighbour package are streamed the same way, placed with its frame in the home package's metres; neighbour packages are loaded and dropped by distance (2.2.2).
 
 Goals:
