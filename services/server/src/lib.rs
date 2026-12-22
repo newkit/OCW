@@ -2389,6 +2389,7 @@ impl GameServer {
             input_ack: true,
             world_grid: self.world_grid.clone(),
             route_edges: self.sent_route.clone(),
+            physics_model: ocw_sim::physics::MODEL_VERSION,
         })
     }
 
@@ -8030,6 +8031,16 @@ mod tests {
             S::Welcome(w) => w,
             other => panic!("expected a welcome, got {other:?}"),
         }
+    }
+
+    /// Spec 5.1 *Physics reference and model version*: the Welcome names
+    /// the physics model the server rides.
+    #[test]
+    fn the_welcome_names_the_physics_model() {
+        let mut server = GameServer::new(Route::test_loop(), ServerConfig::default());
+        let conn = server.connect();
+        let w = welcome_of(&server.handle(conn, &rejoin_hello(&tester("Ada Rider"), None)));
+        assert_eq!(w.physics_model, ocw_sim::physics::MODEL_VERSION);
     }
 
     /// Spec 6.2 *Rejoin*: a rider whose connection was lost joins again

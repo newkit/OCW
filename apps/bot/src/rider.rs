@@ -335,6 +335,7 @@ impl BotRider {
 
     fn on_welcome(&mut self, w: &v1::Welcome, now_s: f64) {
         self.report.route_id = w.route_id.clone();
+        self.report.physics_model = w.physics_model;
         // Riders are distances along the course: the bot must ride the
         // server's (the desktop refuses a mismatch the same way).
         let problem = if w.free_ride && self.free.is_none() {

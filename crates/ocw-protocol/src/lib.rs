@@ -2815,6 +2815,28 @@ mod tests {
         assert_eq!(echo_rider(&v1::Snapshot::default()), None);
     }
 
+    /// Spec 5.1: `Welcome.physics_model` round-trips; a Welcome without it
+    /// (an older server: field 36 absent) decodes as model 0.
+    #[test]
+    fn the_physics_model_round_trips_and_an_old_welcome_is_model_0() {
+        let back = |w: v1::Welcome| {
+            let msg = server_message(v1::server_message::Msg::Welcome(w));
+            match decode_server(&encode(&msg)) {
+                Ok(v1::server_message::Msg::Welcome(w)) => w,
+                other => panic!("no welcome: {other:?}"),
+            }
+        };
+        let new = v1::Welcome {
+            physics_model: 7,
+            ..Default::default()
+        };
+        assert_eq!(back(new).physics_model, 7);
+        // What an older server sends: `rider_id = 3` (field 2, varint),
+        // nothing else.
+        let old = v1::Welcome::decode([0x10, 0x03].as_slice()).unwrap();
+        assert_eq!((old.rider_id, old.physics_model), (3, 0));
+    }
+
     #[test]
     fn crashes_bumps_and_collision_modes_round_trip() {
         use ocw_sim::collide::{Bump, ContactKind, CrashPhase, CrashView, Mode};

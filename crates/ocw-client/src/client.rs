@@ -223,6 +223,8 @@ pub struct ClientCore {
     /// hello's (spec §14 Phase 4, 4N N1; from the Welcome).
     shown_name: Option<String>,
     name_note: Option<String>,
+    /// `Welcome.physics_model` of the session's server (0 from an older one).
+    server_physics_model: u32,
     /// The grid world's version this client rides (its pinned root, spec
     /// 4.7.4 S-3c) and the one the session's server named in its Welcome.
     world_grid: Option<v1::WorldGridId>,
@@ -504,6 +506,7 @@ impl ClientCore {
             name: name.into(),
             shown_name: None,
             name_note: None,
+            server_physics_model: 0,
             world_grid: None,
             server_grid: None,
             rider_id: None,
@@ -1258,6 +1261,7 @@ impl ClientCore {
                 }
                 self.shown_name = Some(w.display_name.clone()).filter(|n| !n.is_empty());
                 self.name_note = w.name_note.clone();
+                self.server_physics_model = w.physics_model;
                 self.server_grid = w.world_grid.clone();
                 self.voice_offered = w.voice;
                 // A new session: its server says again whom to keep apart.
@@ -4887,6 +4891,12 @@ impl ClientCore {
     pub fn world_version_note(&self) -> Option<String> {
         world_version_note(self.world_grid.as_ref()?, self.server_grid.as_ref()?)
     }
+    /// A note when the session's server rides another physics model than
+    /// this app (spec 5.1 *Physics reference and model version*).
+    pub fn physics_note(&self) -> Option<String> {
+        self.rider_id?;
+        ocw_sim::physics::model_differs_note(self.server_physics_model)
+    }
     pub fn state(&self) -> RiderState {
         self.predictor.state()
     }
@@ -6784,6 +6794,31 @@ mod tests {
         assert!(!c.restart_supported());
         let e = c.restart_message().unwrap_err();
         assert!(e.contains("older") && e.contains("join again"), "{e}");
+    }
+
+    /// Spec 5.1: the rider is told when the server rides another physics
+    /// model; a server without the field (model 0 = model 1) is not.
+    #[test]
+    fn a_server_with_another_physics_model_is_noted() {
+        for (sent, differs) in [
+            (0, ocw_sim::physics::MODEL_VERSION != 1),
+            (ocw_sim::physics::MODEL_VERSION, false),
+            (ocw_sim::physics::MODEL_VERSION + 1, true),
+        ] {
+            let mut c = ClientCore::new(route(), "Tester", RiderProfile::default());
+            assert_eq!(c.physics_note(), None, "not joined");
+            let welcome = encode(&ocw_protocol::server_message(S::Welcome(v1::Welcome {
+                protocol_version: ocw_protocol::PROTOCOL_VERSION,
+                rider_id: 1,
+                route_id: route().id().into(),
+                physics_model: sent,
+                ..Default::default()
+            })));
+            c.on_server_message(&welcome, 0.0);
+            let note = c.physics_note();
+            assert_eq!(note.is_some(), differs, "{sent}: {note:?}");
+            assert!(note.is_none_or(|n| n.starts_with("physics differs")));
+        }
     }
 
     #[test]
