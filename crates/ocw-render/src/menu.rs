@@ -2538,7 +2538,9 @@ mod tests {
             ],
         );
         let ride = row(&mut app, 1);
-        let window = app.world_mut().spawn_empty().id();
+        // A real `Window`: a pointer event climbs to its window and ends
+        // there only by that component (an empty entity: it never ends).
+        let window = app.world_mut().spawn(Window::default()).id();
         let pointer = Pointer::new(
             PointerId::Mouse,
             Location {
