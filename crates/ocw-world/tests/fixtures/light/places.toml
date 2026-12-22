@@ -1,0 +1,66 @@
+# The light's test places (global illumination, spec 4.6; read by
+# `world-builder light-places`): where, when, the weather. `world` is the
+# grid world's folder below --worlds, `look` the picture's direction
+# (degrees from north over east, degrees up).
+
+[[place]]
+name = "meadow"
+world = "blackforest-north"
+at = [48.7985, 8.4925]
+utc = "2026-06-21 10:30"
+
+[[place]]
+name = "snow-field"
+world = "blackforest-north"
+at = [48.7985, 8.4925]
+utc = "2026-01-20 11:30"
+snow = 1.0
+
+[[place]]
+name = "moonlit-snow"
+world = "blackforest-north"
+at = [48.7985, 8.4925]
+utc = "2026-12-23 22:00"
+snow = 1.0
+
+[[place]]
+name = "sand"
+world = "tenerife"
+at = [28.2655, -16.5905]
+utc = "2026-06-21 12:00"
+
+[[place]]
+name = "street-sun"
+world = "blackforest-north"
+at = [48.9410, 8.4075]
+utc = "2026-06-21 11:25"
+
+[[place]]
+name = "street-shade"
+world = "blackforest-north"
+at = [48.9410, 8.4075]
+utc = "2026-06-21 05:30"
+
+[[place]]
+name = "square"
+world = "blackforest-north"
+at = [48.7612, 8.2405]
+utc = "2026-06-21 10:30"
+
+[[place]]
+name = "forest-summer"
+world = "blackforest-north"
+at = [48.7935, 8.4290]
+utc = "2026-06-21 11:25"
+
+[[place]]
+name = "forest-winter"
+world = "blackforest-north"
+at = [48.7935, 8.4290]
+utc = "2026-01-20 11:30"
+
+[[place]]
+name = "gorge"
+world = "tenerife"
+at = [28.3046, -16.8405]
+utc = "2026-06-21 15:00"

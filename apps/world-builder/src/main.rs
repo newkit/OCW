@@ -44,6 +44,7 @@ mod grid_cmd;
 mod holes_cmd;
 mod incremental_cmd;
 mod junction_steps_cmd;
+mod light_cmd;
 mod lod_cmd;
 mod patch_cmd;
 #[cfg(test)]
@@ -1444,6 +1445,11 @@ enum Cmd {
     /// `scripts/gradient-check.sh` runs it and makes the tables.
     #[command(name = "gradient-check")]
     GradientCheck(gradient_cmd::Args),
+    /// The light's geometry at places of streamed grid worlds (global
+    /// illumination, spec 4.6): their column maps, what these cost, the
+    /// reference light by path tracing and pictures of both.
+    #[command(name = "light-places")]
+    LightPlaces(light_cmd::Args),
     /// The steps between touching roads of a package (spec 4.8.10 W2c,
     /// junction heights): the pairs by what the build does with them, and
     /// with `--before` (a build with `OCW_JUNCTION_HEIGHTS=off`) the steps
@@ -6760,6 +6766,7 @@ fn main() {
         } => holes_cmd::run(&world, tiles.as_deref(), csv.as_ref(), top),
         Cmd::BuildingsCheck { world, legacy, top } => buildings_cmd::run(&world, legacy, top),
         Cmd::GradientCheck(args) => gradient_cmd::run(&args),
+        Cmd::LightPlaces(args) => light_cmd::run(&args),
         Cmd::JunctionSteps {
             world,
             before,

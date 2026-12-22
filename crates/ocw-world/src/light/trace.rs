@@ -323,6 +323,22 @@ impl<'a> Tracer<'a> {
         }
     }
 
+    /// The part of [`Tracer::on`] that comes straight from the sky: what
+    /// sky visibility alone gives.
+    pub fn sky_only(&self, p: Vec3, n: Vec3, paths: u32, seed: u64) -> f32 {
+        let mut rng = Rng::new(seed);
+        let o = p + n * LIFT_M;
+        let mut sum = 0.0;
+        for i in 0..paths {
+            let d = cosine(n, spread(i, paths, &mut rng));
+            if d.y > 0.0 {
+                let through = self.map.light_through(o, d, self.reach);
+                sum += through * crate::looks::colour::lum(self.light.sky.towards(d));
+            }
+        }
+        sum / paths.max(1) as f32
+    }
+
     /// The indirect light at `p` on surfaces facing the six directions
     /// ([`SIX`]): what one probe of the light grid holds.
     pub fn six(&self, p: Vec3, paths: u32, seed: u64) -> [Light; 6] {

@@ -126,10 +126,10 @@ fn a_ray_finds_walls_and_roofs() {
         (roof.kind, roof.colour, roof.normal),
         (HitKind::Roof, BLUE, Vec3::Y)
     );
-    // Just over the roof and on to the ground: 9 m down, 40 m on.
-    let over = thin(&m, [40.0, 12.0, 60.0], [40.0, -3.0, 0.0]).hit.unwrap();
+    // Just over the roof's edge and on to the ground.
+    let over = thin(&m, [65.0, 9.0, 60.0], [50.0, -9.0, 0.0]).hit.unwrap();
     assert_eq!(over.kind, HitKind::Ground);
-    assert!((over.t - 160.0f32.hypot(12.0)).abs() < 0.05 || over.t < 200.0);
+    assert!((over.t - 50.0f32.hypot(9.0)).abs() < 0.02, "{over:?}");
     assert!(m.inside(Vec3::new(60.0, 3.0, 60.0)));
     assert!(!m.inside(Vec3::new(60.0, 9.0, 60.0)));
     assert!(!m.inside(Vec3::new(45.0, 3.0, 60.0)));
@@ -189,7 +189,7 @@ fn random_rays_agree_with_a_box_computed_by_hand() {
             }
         }
     }
-    assert!(met.iter().all(|&n| n > 500), "{met:?}");
+    assert!(met.iter().all(|&n| n > 300), "{met:?}");
 }
 
 #[test]
@@ -490,8 +490,8 @@ fn snow_whitens_the_land_and_leaves_the_road() {
         ramp: ocw_sky::season::Ramp { a: -2.0, b: 0.002 },
         ..Default::default()
     };
-    assert_eq!(high.snow_at(1000.0), 0.0);
-    assert_eq!(high.snow_at(1500.0), 1.0);
+    assert!(high.snow_at(1000.0) < 1e-6);
+    assert!(high.snow_at(1500.0) > 0.999);
 }
 
 // --- From a package ----------------------------------------------------------

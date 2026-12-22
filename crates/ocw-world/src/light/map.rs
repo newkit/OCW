@@ -246,6 +246,13 @@ impl LightMap {
         })
     }
 
+    /// The middle of the near window, on the ground.
+    pub fn middle(&self) -> Vec3 {
+        let ([x0, z0], [x1, z1]) = self.near.bounds();
+        let (x, z) = ((x0 + x1) / 2.0, (z0 + z1) / 2.0);
+        Vec3::new(x, self.ground(x, z).unwrap_or(0.0), z)
+    }
+
     /// The ground's height at (x, z) (without decks, roofs, voids).
     pub fn ground(&self, x: f32, z: f32) -> Option<f32> {
         let (c, x, z) = self.at(x, z)?;

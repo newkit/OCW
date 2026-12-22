@@ -366,7 +366,12 @@ impl TileShapes {
             return;
         };
         let none = Vec::new();
-        let roofs = pkg.look.roofs.get(&self.key).unwrap_or(&none);
+        let roofs = pkg
+            .look
+            .roofs
+            .as_ref()
+            .and_then(|r| r.get(&self.key))
+            .unwrap_or(&none);
         let specs = house_specs(pkg, list, roofs, &look.house);
         for (i, b) in list.iter().enumerate() {
             if !(b.parts.cover && !b.parts.is_empty()) {

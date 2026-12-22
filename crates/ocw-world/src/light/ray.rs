@@ -479,7 +479,13 @@ impl March {
         if self.crowns == Crowns::Thin {
             let taken = self.through - left;
             let rgb = linear(c.crown_colours[usize::from(w[3])]);
-            self.sum_t += taken * (from + to) * 0.5;
+            // More of it at the near end of the stretch.
+            let deep = if d > 0.05 {
+                1.0 / d - 1.0 / (d.exp() - 1.0)
+            } else {
+                0.5
+            };
+            self.sum_t += taken * (from + (to - from) * deep);
             for (s, v) in self.sum_c.iter_mut().zip(rgb) {
                 *s += taken * v;
             }

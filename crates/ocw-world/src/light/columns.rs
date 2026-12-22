@@ -294,7 +294,7 @@ impl Packer {
         let mut high = self.out.highest_corner(i, k);
         for s in &c.solids {
             if s.kind != SolidKind::Void {
-                high = high.max(s.hi);
+                high = high.max(cm(s.hi));
             }
         }
         if let Some(w) = c.crown {
