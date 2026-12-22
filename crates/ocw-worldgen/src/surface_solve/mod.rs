@@ -161,11 +161,28 @@ pub fn ramp_change(c: RoadClass, len: f64, rise: f64) -> f64 {
     if len <= 1e-3 {
         return own;
     }
-    own.max(RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len))
+    own.max(RAMP_CHANGE_FULL)
+        .max(RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len))
 }
 
 /// The margin on a connecting ramp's change of grade ([`ramp_change`]).
 pub const RAMP_CHANGE_MARGIN: f64 = 1.5;
+/// A connecting road may always bend this fast where its climb needs it
+/// (change of grade per metre: 15 points per 5 m, a kerb-side transition
+/// of 10 m from level to the class grade). A street of an old town leaves
+/// the level carriageway of one road and meets the next one's: bending at
+/// its class's 1 % per metre it spent its whole length bending, and what it
+/// had to climb came out in the middle at twice the street's own grade
+/// (Calle Bélgica: 28 % on the ground, 53 % solved). The bend beyond the
+/// class's limit costs [`CONNECTOR_YIELD`], a grade beyond the class's
+/// [`CONNECTOR_GRADE_YIELD`]: the bends at its two ends come first, a grade
+/// steeper than the class allows after them, and only then the roads it
+/// joins move.
+pub const RAMP_CHANGE_FULL: f64 = 0.03;
+/// The weight of a connecting road's grade limit relative to the others'
+/// ([`CONNECTOR_YIELD`] its change of grade within its class's limit):
+/// above its own profile and smoothness, far below every road it joins.
+pub const CONNECTOR_GRADE_YIELD: f64 = 1e-3;
 
 /// The smoothness weight of the deviation (relative to the class weight).
 pub const SMOOTH_WEIGHT: f64 = 10.0;
@@ -723,6 +740,9 @@ enum Kind {
     OnRoad,
     Incline,
     ShortEnd,
+    /// A connecting road's change of grade beyond its class's limit
+    /// ([`RAMP_CHANGE_FULL`]): a goal that gives way first.
+    RampBend,
 }
 
 impl Kind {
@@ -742,6 +762,7 @@ impl Kind {
             Kind::OnRoad => "on_road",
             Kind::Incline => "incline",
             Kind::ShortEnd => "short_end",
+            Kind::RampBend => "ramp_bend",
         }
     }
 }
@@ -1155,6 +1176,16 @@ impl Model<'_> {
                     b = b.max(change_ref.abs() + OWN_CHANGE_ALLOWANCE);
                 }
                 let b = CHANGE_SCALE * b;
+                if self.connector[e] && max_grade.is_some() {
+                    let own = CHANGE_SCALE * change_limit(edge.class) * 0.5 * (d0 + d1);
+                    rows.push(RowDef {
+                        lin: lin.clone(),
+                        lo: -own,
+                        hi: own,
+                        kind: Kind::RampBend,
+                        owner,
+                    });
+                }
                 rows.push(RowDef {
                     lin,
                     lo: -b,
@@ -1441,11 +1472,23 @@ impl Model<'_> {
             if jp.kind == SurfaceKind::Quadratic {
                 mouths.push(p0);
             }
-            let bnd = CHANGE_SCALE * junction_change(self.g.edges[e].class, d);
+            let own = junction_change(self.g.edges[e].class, d);
+            let mut bnd = own;
+            if self.connector[e] && grade_limit(self.g.edges[e].class).is_some() {
+                // A connecting road leaves the surface as it bends on.
+                bnd = own.max(self.max_change[e] * d);
+                rows.push(RowDef {
+                    lin: lin.clone(),
+                    lo: -CHANGE_SCALE * own,
+                    hi: CHANGE_SCALE * own,
+                    kind: Kind::RampBend,
+                    owner: Owner::Edge(e as u32),
+                });
+            }
             rows.push(RowDef {
                 lin,
-                lo: -bnd,
-                hi: bnd,
+                lo: -CHANGE_SCALE * bnd,
+                hi: CHANGE_SCALE * bnd,
                 kind: Kind::Junction,
                 owner,
             });
