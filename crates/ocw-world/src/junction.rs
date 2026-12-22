@@ -3906,6 +3906,23 @@ impl JunctionSet {
                     self.grid(g),
                     &self.side,
                 )
+                .and_then(|p| {
+                    // One surface must follow the cluster's roads (else
+                    // the next level's smaller cluster).
+                    let arms: Vec<(usize, bool, f64)> = p
+                        .arms
+                        .iter()
+                        .map(|a| (a.edge, a.at_from, a.mouth_m))
+                        .collect();
+                    let nodes =
+                        plan::surface_nodes(g, &self.adjacency, &p.members, &p.inner, &arms);
+                    let p0 = g.vertices[p.vertex as usize];
+                    if plan::surface_fit_m(true, p0, &nodes) > plan::SURFACE_FIT_M {
+                        Err("one surface cannot follow the cluster's roads")
+                    } else {
+                        Ok(p)
+                    }
+                })
                 .map(|p| Arc::new(VertexRule::Patch(p)))
             })
             .clone()

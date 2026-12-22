@@ -984,6 +984,7 @@ enum Cmd {
         list_incomplete: bool,
     },
     /// Validate a world package: where does the terrain show through roads?
+    /// A region's solved roads (`.ocwroads`): their profiles' check only.
     Check {
         #[arg(long, default_value = "data/pilot/liechtenstein.ocwpkg")]
         world: PathBuf,
@@ -3329,6 +3330,34 @@ fn package_time_zone(given: Option<String>, origin: (f64, f64)) -> Result<String
     ocw_sky::Zone::get(&zone).map(|z| z.id().to_owned())
 }
 
+/// The stored road profiles' check (spec 4.3 *Grade limits*): too steep,
+/// kinks, humps, with the worst places.
+fn print_profile_check(g: &ocw_world::graph::RoadGraph, proj: &ocw_world::geo::Projection) {
+    let c = ocw_worldgen::profile_check::check(g);
+    println!("{}", c.summary());
+    for (what, v, unit, scale) in [
+        ("too steep", &c.too_steep, "%", 100.0),
+        ("kink", &c.kinks, "points", 100.0),
+        ("hump", &c.humps, "cm", 100.0),
+    ] {
+        for f in v.iter().take(5) {
+            let e = &g.edges[f.edge];
+            let (lat, lon) =
+                proj.unproject(ocw_worldgen::surface_solve::point_along(&e.points, f.at_m));
+            println!(
+                "  {what} {:+.1} {unit}: w{} {:?}{} edge {} at {:.0} of {:.0} m, {lat:.5},{lon:.5}",
+                f.value * scale,
+                e.osm_way,
+                e.class,
+                e.name.as_deref().map_or(String::new(), |n| format!(" {n}")),
+                f.edge,
+                f.at_m,
+                e.length_m()
+            );
+        }
+    }
+}
+
 /// The build log of the joint height solve (spec 4.8.10 B3, W3): the
 /// summary, each block, and the stretches whose source is steeper than
 /// their class allows (listed with their place, never silently).
@@ -3338,6 +3367,7 @@ fn print_solve(
     proj: &ocw_world::geo::Projection,
 ) {
     println!("{}", st.summary());
+    print_profile_check(g, proj);
     for b in &st.blocks {
         println!(
             "  block {:?}: {} own + {} context roads, {} unknowns, {} rows, L {} non-zeros, {} iterations ({} factorisations){}, residual {:.1e} m, {:.2} s (rows {:.2} s, QP {:.2} s)",
@@ -7083,6 +7113,16 @@ fn main() {
             obstacles(&world, &pbf, out, key.as_ref(), ObstacleMode::Lamps);
             print_stage_profile(None);
         }
+        Cmd::Check { world, .. } if world.extension().is_some_and(|x| x == "ocwroads") => {
+            // A region's solved roads: only their profiles' check.
+            let r = roads_cmd::read(&world).unwrap_or_else(|e| {
+                eprintln!("{e}");
+                std::process::exit(1);
+            });
+            if let Some(g) = &r.pkg.graph {
+                print_profile_check(g, &r.pkg.projection());
+            }
+        }
         Cmd::Check { world, peak } => {
             let bytes = std::fs::read(&world).unwrap_or_else(|e| {
                 eprintln!("{}: {e}", world.display());
@@ -7094,6 +7134,9 @@ fn main() {
             });
             print_sections(&bytes);
             println!("tiles: {} ({} m grid)", pkg.tiles.len(), pkg.spacing_m());
+            if let Some(g) = &pkg.graph {
+                print_profile_check(g, &pkg.projection());
+            }
             if let Some(l) = &pkg.landuse {
                 println!(
                     "land use: {} tiles at {} cells/side: {}; {} water-level vertices",

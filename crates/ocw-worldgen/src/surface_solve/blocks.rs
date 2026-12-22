@@ -865,17 +865,25 @@ pub(super) fn prepare_sel<'b>(
                 | Kind::Level
                 | Kind::Bound
                 | Kind::Incline
+                | Kind::ShortEnd
         );
         let w = match r.owner {
-            // R2 (W2c (1)): a connecting road's grade and curvature are
-            // goals that give way – it takes the whole height between
-            // the roads it joins (a steep ramp) before they move.
+            // R2 (W2c (1)): a connecting road's grade (and its change of
+            // grade into a junction) are goals that give way – it takes
+            // the whole height between the roads it joins (a steep ramp)
+            // before they move; its curvature holds, widened to what the
+            // ramp needs (`ramp_change`) – except on paths and tracks,
+            // which follow their terrain: held, a chain of them through a
+            // gorge's short tunnels left it by 80 m (Teno, Tenerife).
             Owner::Edge(e)
                 if m.connector[e as usize]
-                    && matches!(r.kind, Kind::Grade | Kind::Curvature | Kind::Junction) =>
+                    && (matches!(r.kind, Kind::Grade | Kind::Junction)
+                        || (r.kind == Kind::Curvature
+                            && grade_limit(g.edges[e as usize].class).is_none())) =>
             {
                 class_weight(g.edges[e as usize].class) * CONNECTOR_YIELD
             }
+            Owner::Edge(_) if r.kind == Kind::ShortEnd => SHORT_END_WEIGHT,
             Owner::Edge(e) => class_weight(g.edges[e as usize].class),
             Owner::Held(_) => HOLD_WEIGHT,
             Owner::Vertex(v) => m.weight_v[v as usize].max(1.0),
@@ -1056,6 +1064,7 @@ pub(super) fn finish(
             p_values.push((j, s));
         }
     }
+    probe_dump(m, st, &sel, &prob, &kinds, &slack_of, &placed, sol);
     // Report: rows violated, owned by what this block commits.
     for (r, &(kind, owner)) in kinds.iter().enumerate() {
         if owner == Owner::Vertex(u32::MAX) {
@@ -1078,11 +1087,17 @@ pub(super) fn finish(
             };
         let over = (prob.l[r] - ax).max(ax - prob.u[r]);
         if over > VIOLATION_M {
-            let s = stats.violated.entry(kind.name()).or_insert((0, 0.0));
+            // A connecting road's grade gives way by design (R2's steep
+            // ramp): listed apart from the grade limits that did not hold.
+            let name = match owner {
+                Owner::Edge(e) if kind == Kind::Grade && m.connector[e as usize] => "ramp_grade",
+                _ => kind.name(),
+            };
+            let s = stats.violated.entry(name).or_insert((0, 0.0));
             s.0 += 1;
             s.1 = f64::max(s.1, over);
             stats.relaxed.push(Relaxed {
-                kind: kind.name(),
+                kind: name,
                 at: placed[r],
                 over,
             });
@@ -1144,6 +1159,168 @@ pub(super) fn finish(
         s_values,
         stats,
     }
+}
+
+/// A column's node (the probe's names).
+fn col_name(m: &Model<'_>, sel: &Sel<'_>, c: u32) -> String {
+    for &v in &sel.vlist {
+        if sel.vvar[v] == c {
+            return format!("V{v}");
+        }
+    }
+    for &e in &sel.free {
+        let b = sel.ebase[e];
+        if b != u32::MAX && c >= b && c < b + (m.n(e) as u32).saturating_sub(2) {
+            return format!("S{e}.{}", c - b + 1);
+        }
+    }
+    for &j in &sel.plist {
+        let b = sel.pvar[j];
+        if b != u32::MAX && c >= b && c < b + 6 {
+            return format!("P{j}.{}", c - b);
+        }
+    }
+    format!("x{c}")
+}
+
+/// A diagnostic: `OCW_SOLVE_PROBE=X,Z,R` prints every row placed within R
+/// of local X, Z (kind, owner, bounds, value, slack) and the reference and
+/// solved profile of every free edge passing there.
+#[allow(clippy::too_many_arguments)]
+fn probe_dump(
+    m: &Model<'_>,
+    st: &State,
+    sel: &Sel<'_>,
+    prob: &qp::Problem,
+    kinds: &[(Kind, Owner)],
+    slack_of: &[u32],
+    placed: &[[f64; 2]],
+    sol: &qp::Solution,
+) {
+    let Ok(spec) = std::env::var("OCW_SOLVE_PROBE") else {
+        return;
+    };
+    let v: Vec<f64> = spec.split(',').filter_map(|x| x.parse().ok()).collect();
+    let [x, z, r] = v[..] else {
+        return;
+    };
+    let near = |p: [f64; 2]| (p[0] - x).hypot(p[1] - z) <= r;
+    let mut out = String::new();
+    use std::fmt::Write as _;
+    let _ = writeln!(
+        out,
+        "probe block {:?} at {x},{z} r {r}: status {:?}, {} iterations",
+        sel.key, sol.status, sol.iterations
+    );
+    for &e in &sel.free {
+        let s = &m.samples[e];
+        if !s.pos.iter().any(|&p| near(p)) {
+            continue;
+        }
+        let edge = &m.g.edges[e];
+        let _ = writeln!(
+            out,
+            "  edge {e} {:?} {:?} w{} {} -> {} len {:.1} width {:.1} bridge {} tunnel {} connector {}",
+            edge.class,
+            edge.name,
+            edge.osm_way,
+            edge.from.0,
+            edge.to.0,
+            s.len,
+            edge.width_m,
+            edge.bridge,
+            edge.tunnel,
+            m.connector[e]
+        );
+        for i in 0..m.n(e) {
+            let node = m.node(e, i);
+            let val = match var(st, sel, node) {
+                Var::Free(k) => format!("free {:.3}", m.reference(node) + sol.x[k as usize]),
+                Var::Fixed(h) => format!("fixed {h:.3}"),
+                Var::Absent => "absent".into(),
+            };
+            let _ = writeln!(
+                out,
+                "    {i:3} arc {:7.2} ({:.1},{:.1}) ref {:8.3} {val}",
+                s.arcs[i], s.pos[i][0], s.pos[i][1], m.refs[e][i]
+            );
+        }
+    }
+    for &j in &sel.plist {
+        let jp = &m.plan.junctions[j];
+        let p0 = m.g.vertices[jp.vertex as usize];
+        if !near(p0) {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "  plane {j} {:?} vertex {} members {:?} inner {:?} through {:?}",
+            jp.kind, jp.vertex, jp.members, jp.inner, jp.through
+        );
+        for &v in &jp.members {
+            let p = m.g.vertices[v as usize];
+            let _ = writeln!(
+                out,
+                "    member {v} ({:.1},{:.1}) ref {:.3} value {:.3}",
+                p[0],
+                p[1],
+                m.ref_v[v as usize],
+                match var(st, sel, Node::V(v)) {
+                    Var::Free(k) => m.ref_v[v as usize] + sol.x[k as usize],
+                    Var::Fixed(h) => h,
+                    Var::Absent => f64::NAN,
+                }
+            );
+        }
+        for a in &jp.arms {
+            let _ = writeln!(
+                out,
+                "    arm edge {} at_from {} mouth {:.1} dir {:?}",
+                a.edge, a.at_from, a.mouth_m, a.dir
+            );
+        }
+    }
+    let wide: f64 = std::env::var("OCW_SOLVE_PROBE_SLACK")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(f64::INFINITY);
+    for (row, &(kind, owner)) in kinds.iter().enumerate() {
+        let sl = if slack_of[row] != u32::MAX {
+            sol.x[slack_of[row] as usize].abs()
+        } else {
+            0.0
+        };
+        if !near(placed[row])
+            && !(sl > wide && (placed[row][0] - x).hypot(placed[row][1] - z) < 4.0 * r)
+        {
+            continue;
+        }
+        let slack = if slack_of[row] != u32::MAX {
+            sol.x[slack_of[row] as usize]
+        } else {
+            0.0
+        };
+        let ax = sol.ax[row] + slack;
+        let terms: Vec<String> = prob.a.ptr.get(row..row + 2).map_or(Vec::new(), |w| {
+            (w[0]..w[1])
+                .filter(|&k| prob.a.cols[k] != slack_of[row])
+                .map(|k| format!("{}*{:.2}", col_name(m, sel, prob.a.cols[k]), prob.a.vals[k]))
+                .collect()
+        });
+        let _ = writeln!(out, "      terms {}", terms.join(" "));
+        let _ = writeln!(
+            out,
+            "  row {row} {} {owner:?} at ({:.1},{:.1}) lo {:.3} hi {:.3} value {:.3} slack {:.3}",
+            kind.name(),
+            placed[row][0],
+            placed[row][1],
+            prob.l[row],
+            prob.u[row],
+            ax,
+            slack
+        );
+    }
+    eprint!("{out}");
 }
 
 impl State {

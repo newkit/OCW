@@ -526,6 +526,51 @@ fn the_plan_keeps_to_the_solve_s_vertices() {
     assert!(other.patch(&g, 0).is_some());
 }
 
+/// Spec 4.8.10 W2b (1), [`SURFACE_FIT_M`]: the same roundabout on ground
+/// that rises and falls three times round the ring (±0.8 m, like the
+/// streets of an old town on a hillside) gets no one surface – no
+/// quadratic follows its roads; the solve would lift some by metres (Puerto
+/// de la Cruz, Calle Valois: 4 m, and a 5.2 m climb over its last 15 m).
+/// The even ring keeps its one surface.
+#[test]
+fn a_cluster_no_surface_follows_gets_none() {
+    let at: Vec<f64> = (0..12).map(|k| 30.0 * f64::from(k)).collect();
+    let mut g = super::super::fixtures::ring_roundabout(11.0, 13.0, &at);
+    let fit = |g: &RoadGraph| {
+        let js = JunctionSet::new(g);
+        let p = js.own_patch(g, 0).expect("a surface").clone();
+        let arms: Vec<(usize, bool, f64)> = p
+            .arms
+            .iter()
+            .map(|a| (a.edge, a.at_from, a.mouth_m))
+            .collect();
+        let nodes = surface_nodes(g, &g.adjacency(), &p.members, &p.inner, &arms);
+        surface_fit_m(true, g.vertices[p.vertex as usize], &nodes)
+    };
+    assert!(fit(&g) < 0.05, "the even ring: {:.3} m", fit(&g));
+    for e in &mut g.edges {
+        let (pos, _) = sample_points(&e.points, e.profile.len());
+        for (h, q) in e.profile.iter_mut().zip(&pos) {
+            *h += 0.8 * (3.0 * q[1].atan2(q[0])).sin();
+        }
+    }
+    let js = JunctionSet::new(&g);
+    for v in 0..12 {
+        if let Some(p) = js.patch(&g, v) {
+            assert!(
+                p.members.len() < 12,
+                "vertex {v}: one surface over {} members",
+                p.members.len()
+            );
+        }
+    }
+    // What the cluster would hold misses by metres.
+    let nodes: Vec<(P2, f64)> = (0..12)
+        .map(|k| (g.vertices[k], g.edges[k].profile[0]))
+        .collect();
+    assert!(surface_fit_m(true, [0.0, 0.0], &nodes) > SURFACE_FIT_M);
+}
+
 /// Spec 4.8.10 W2b (1): a roundabout like the Adlerkreisel in Vaduz – a
 /// ring 13 m wide round an island 4.5 m in radius, its junctions so close
 /// (here twelve roads 30° apart, arcs of 5.8 m) that no junction alone has

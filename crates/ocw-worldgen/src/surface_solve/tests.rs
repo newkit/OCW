@@ -146,7 +146,7 @@ fn a_too_steep_connector_is_a_steep_ramp_not_a_step() {
     );
     assert!(h1 - h0 > 2.0, "the ramp climbs: {h0} → {h1}");
     assert!(
-        st.relaxed.iter().any(|r| r.kind == "grade"),
+        st.relaxed.iter().any(|r| r.kind == "ramp_grade"),
         "the grade limit gave way and is listed: {:?}",
         st.relaxed
     );
@@ -397,8 +397,10 @@ fn same_bits_everywhere() {
 /// since the grade limits of 4.3 *Grade limits* (30 %, none on paths and
 /// tracks; before: `0x0654_4f5c_cecf_f91a`); since paths and tracks keep
 /// their own grade and change of grade as rows and get no detected gap
-/// decks (before: `0x1eac_853c_d86f_ceb6`).
-const SAME_BITS_HASH: u64 = 0xba18_239c_4eb6_647d;
+/// decks (before: `0x1eac_853c_d86f_ceb6`); since a short last interval
+/// before a junction is held on the line of its neighbours (before:
+/// `0xba18_239c_4eb6_647d`).
+const SAME_BITS_HASH: u64 = 0x2898_a109_96af_8d5d;
 
 /// A `--bbox` part: a road the context copy did not reach meets copied
 /// roads at a vertex 0.8 m apart (Black Forest north's test build, 2
@@ -908,4 +910,269 @@ fn anchored_blocks_do_not_move_with_the_graphs_extent() {
     let [ax, az] = grid_anchor(&frame);
     assert_eq!((frame.easting0 + ax).rem_euclid(16_000.0), 0.0);
     assert_eq!((frame.northing0 - az).rem_euclid(16_000.0), 0.0);
+}
+
+/// A street grid on a hillside like Puerto de la Cruz's old town: four
+/// junctions 30 m apart along a street that rises and falls 2 m with the
+/// ground (a wave of 90 m), each with a street of 40 m down to a parallel
+/// one – every street a connector. The plan puts the four junctions under
+/// one surface (W2b's 40 m clusters).
+fn hillside_town() -> (RoadGraph, crate::surface_plan::SurfacePlan) {
+    use crate::surface_plan::{ArmPlan, JunctionPlan, SurfacePlan};
+    use ocw_world::junction::fixtures::{Road, graph};
+    let ground = |x: f64, z: f64| 2.0 * (std::f64::consts::TAU * x / 90.0).sin() + 0.08 * z;
+    // 0 – 3: the junctions (top street), 4 – 7 below them, 8 – 11 the
+    // streets' ends.
+    let mut v: Vec<[f64; 2]> = Vec::new();
+    for k in 0..4 {
+        v.push([30.0 * k as f64, 0.0]);
+    }
+    for k in 0..4 {
+        v.push([30.0 * k as f64, 40.0]);
+    }
+    v.extend([[-40.0, 0.0], [130.0, 0.0], [-40.0, 40.0], [130.0, 40.0]]);
+    let along = move |a: [f64; 2], b: [f64; 2]| {
+        let l = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        move |s: f64| {
+            let t = s / l;
+            ground(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        }
+    };
+    let mut roads = Vec::new();
+    let mut street = |from: u32, to: u32| {
+        let (a, b) = (v[from as usize], v[to as usize]);
+        roads.push(Road::straight(
+            &v,
+            from,
+            to,
+            RoadClass::Residential,
+            5.0,
+            along(a, b),
+        ));
+    };
+    // Top street: 8 – 0 – 1 – 2 – 3 – 9 (edges 0 – 4), bottom street 10 –
+    // 4 – 5 – 6 – 7 – 11 (edges 5 – 9), the four cross streets (10 – 13).
+    for (a, b) in [(8, 0), (0, 1), (1, 2), (2, 3), (3, 9)] {
+        street(a, b);
+    }
+    for (a, b) in [(10, 4), (4, 5), (5, 6), (6, 7), (7, 11)] {
+        street(a, b);
+    }
+    for k in 0..4 {
+        street(k, k + 4);
+    }
+    let g = graph(&v, roads);
+    let arm = |edge: usize, at_from: bool, dir: [f64; 2]| ArmPlan {
+        edge,
+        at_from,
+        mouth_m: 3.0,
+        dir,
+    };
+    let mut arms = vec![arm(0, false, [-1.0, 0.0]), arm(4, true, [1.0, 0.0])];
+    for k in 0..4 {
+        arms.push(arm(10 + k, true, [0.0, 1.0]));
+    }
+    let plan = SurfacePlan {
+        junctions: vec![JunctionPlan {
+            vertex: 0,
+            members: vec![0, 1, 2, 3],
+            inner: vec![1, 2, 3],
+            arms,
+            through: None,
+            kind: SurfaceKind::Quadratic,
+        }],
+    };
+    (g, plan)
+}
+
+/// The Calle Valois hump (Tenerife, 2026-12-21): one quadratic surface
+/// over junctions of an old town that no quadratic fits lifted them by
+/// metres, and the streets leaving it climbed to them over their last
+/// metres (5.2 m over 15 m, up to 54 %). Such a surface is not held as
+/// one: its junctions are solved as junctions without a surface, every
+/// road stays near its own profile and within its grade.
+#[test]
+fn a_cluster_one_surface_cannot_fit_does_not_lift_its_streets() {
+    let (mut g, plan) = hillside_town();
+    let before = g.clone();
+    let off = surface_fit_m(
+        SurfaceKind::Quadratic,
+        g.vertices[0],
+        &surface_nodes(&g, &g.adjacency(), &plan.junctions[0]),
+    );
+    assert!(off > SURFACE_FIT_M, "one quadratic misses by {off:.2} m");
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    assert_eq!(st.uneven_surfaces.len(), 1, "{}", st.summary());
+    assert_eq!(st.following_surfaces, 1);
+    for (e, (a, b)) in g.edges.iter().zip(&before.edges).enumerate() {
+        for (x, y) in a.profile.iter().zip(&b.profile) {
+            assert!((x - y).abs() < 0.5, "edge {e} moved {x:.2} from {y:.2}");
+        }
+    }
+    // No climb into the junctions (one surface held: up to 2 m lifted, a
+    // hump of 0.4 m on 3 m); the streets' bends within a few centimetres.
+    let c = crate::profile_check::check(&g);
+    assert!(c.too_steep.is_empty(), "{}", c.summary());
+    assert!(
+        c.humps.iter().all(|h| h.value.abs() < 0.1),
+        "{}",
+        c.summary()
+    );
+}
+
+/// A surface that one quadratic fits (the same town on an even slope)
+/// is still held as one.
+#[test]
+fn a_cluster_one_surface_fits_is_held() {
+    let (mut g, plan) = hillside_town();
+    for e in &mut g.edges {
+        let n = e.profile.len();
+        let len = e.length_m();
+        let (a, b) = (e.points[0], *e.points.last().unwrap());
+        for k in 0..n {
+            let t = ((k as f64 * PROFILE_STEP_M).min(len)) / len;
+            let (x, z) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+            e.profile[k] = 0.05 * x + 0.08 * z;
+        }
+    }
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            plan: Some(&plan),
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.uneven_surfaces.is_empty(), "{}", st.summary());
+    assert_eq!(st.following_surfaces, 1);
+}
+
+#[test]
+fn the_fit_is_exact_on_a_quadratic_and_misses_a_wave() {
+    let q =
+        |p: [f64; 2]| 3.0 + 0.1 * p[0] - 0.05 * p[1] + 0.002 * p[0] * p[0] - 0.001 * p[0] * p[1];
+    let pts: Vec<([f64; 2], f64)> = (0..5)
+        .flat_map(|i| (0..4).map(move |j| [10.0 * i as f64, 7.0 * j as f64]))
+        .map(|p| (p, q(p)))
+        .collect();
+    assert!(surface_fit_m(SurfaceKind::Quadratic, [0.0, 0.0], &pts) < 1e-3);
+    // A plane misses the curvature.
+    assert!(surface_fit_m(SurfaceKind::Plane, [0.0, 0.0], &pts) > 0.1);
+    // Nodes on one line: the cross terms stay undetermined, no failure.
+    let line: Vec<([f64; 2], f64)> = (0..6)
+        .map(|i| ([5.0 * i as f64, 0.0], 0.1 * i as f64))
+        .collect();
+    assert!(surface_fit_m(SurfaceKind::Quadratic, [0.0, 0.0], &line) < 1e-3);
+    let wave: Vec<([f64; 2], f64)> = (0..10)
+        .map(|i| {
+            let x = 10.0 * i as f64;
+            ([x, 0.0], 2.0 * (std::f64::consts::TAU * x / 90.0).sin())
+        })
+        .collect();
+    assert!(surface_fit_m(SurfaceKind::Quadratic, [0.0, 0.0], &wave) > SURFACE_FIT_M);
+}
+
+/// The last metre before a junction (a profile's short last interval)
+/// is no lever: a side road leaving at an angle lies on the through
+/// road's carriageway (R1), where the through road's height comes from
+/// its vertex and its sample 0.9 m before it. Pulling the side road up
+/// (a height point 1 m above it, 5 m out) lifted that sample alone –
+/// a hump of the through road just before the junction (Calle Valois:
+/// 1.5 m above both its neighbours). It stays on the line through its
+/// neighbours now.
+#[test]
+fn the_last_metre_before_a_junction_does_not_step() {
+    use ocw_world::junction::fixtures::{Road, graph};
+    let v = [[0.0, 0.0], [-40.92, 0.0], [40.0, 0.0], [-12.0, -38.0]];
+    let mut g = graph(
+        &v,
+        vec![
+            Road::straight(&v, 1, 0, RoadClass::Residential, 5.0, |_| 0.0),
+            Road::straight(&v, 0, 2, RoadClass::Residential, 5.0, |_| 0.0),
+            Road::straight(&v, 0, 3, RoadClass::Residential, 5.0, |_| 0.0),
+        ],
+    );
+    assert!(
+        (g.edges[0].length_m() - 40.0 - 0.92).abs() < 1e-9,
+        "the through road's short last interval"
+    );
+    let targets = [Target {
+        edge: 2,
+        arc: 5.0,
+        height: 1.0,
+    }];
+    let st = surface_solve(
+        &mut g,
+        &Inputs {
+            targets: &targets,
+            ..Default::default()
+        },
+        &Options::default(),
+    );
+    assert!(st.blocks.iter().all(|b| b.solved), "{}", st.summary());
+    let p = &g.edges[0].profile;
+    let n = p.len();
+    // The sample 0.92 m before the vertex on the line between its
+    // neighbours (5 m before it and the vertex), within what the class's
+    // change of grade leaves there (½ · 1 %/m · 5 m · 0.92 m: 2.3 cm).
+    let on_line = p[n - 3] + (p[n - 1] - p[n - 3]) * 5.0 / 5.92;
+    assert!(
+        (p[n - 2] - on_line).abs() < 0.025,
+        "{:.3} vs the line's {on_line:.3}: {:?}",
+        p[n - 2],
+        &p[n - 4..]
+    );
+    let c = crate::profile_check::check(&g);
+    assert!(c.humps.is_empty(), "{}: {:?}", c.summary(), c.humps);
+}
+
+/// A block that stops at the iteration limit (Tenerife: 6 of 17 blocks at
+/// 8,000 iterations) keeps the last iterate: its hard rows within
+/// millimetres – roads meet at their vertices (I5) – and no road steeper
+/// than its class or humped by the stop, on the old-town streets of
+/// [`hillside_town`]. (The limits that do give way are the elastic rows'
+/// slack, not the stop.)
+#[test]
+fn a_block_at_the_iteration_limit_leaves_no_step() {
+    let (mut g, plan) = hillside_town();
+    let mut full = g.clone();
+    let inputs = Inputs {
+        plan: Some(&plan),
+        ..Default::default()
+    };
+    let done = surface_solve(&mut full, &inputs, &Options::default());
+    assert!(done.blocks.iter().all(|b| b.solved), "{}", done.summary());
+    let needed = done.blocks.iter().map(|b| b.iterations).max().unwrap();
+    let opts = Options {
+        qp: qp::Settings {
+            max_iter: needed / 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let st = surface_solve(&mut g, &inputs, &opts);
+    println!("{}\n{}", done.summary(), st.summary());
+    assert!(st.blocks.iter().any(|b| !b.solved), "{}", st.summary());
+    assert!(crate::findings::vertex_heights(&g, None).is_empty());
+    let c = crate::profile_check::check(&g);
+    assert!(c.too_steep.is_empty(), "{}", c.summary());
+    assert!(
+        c.humps.iter().all(|h| h.value.abs() < 0.1),
+        "{}",
+        c.summary()
+    );
+    // Within a few centimetres of the converged heights.
+    for (a, b) in g.edges.iter().zip(&full.edges) {
+        for (x, y) in a.profile.iter().zip(&b.profile) {
+            assert!((x - y).abs() < 0.05, "{x:.3} vs {y:.3}");
+        }
+    }
 }
