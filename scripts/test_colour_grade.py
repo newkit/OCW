@@ -223,18 +223,29 @@ class Alignment(unittest.TestCase):
         np.testing.assert_allclose(box, self.box, atol=0.008)
         self.assertEqual(cut.shape, target.shape)
         self.assertEqual(mask.shape, target.shape[:2])
-        self.assertGreater(ncc, cg.MIN_NCC)
+        self.assertGreater(ncc, 0.95)
+        self.assertGreater(cg.likeness(cut, target), 0.95)
 
     def test_another_picture_is_not_aligned(self):
-        # Real pictures: the made-up ones all share one sky-to-road gradient
-        # and correlate at 0.73 - 0.79 whatever is on them. The two edits most
-        # like the green hills' (0.48 and 0.45).
+        # Real pictures: the made-up ones all share one sky-to-road gradient.
+        # The two edits most like the green hills'.
         frame = cg.load_picture(cg.REFERENCES / "green-hills.jpg")
         for name in ("snow-dusk", "snow-hill"):
             edit = cg.load_picture(cg.REFERENCES / f"{name}.jpg")
             w = edit.shape[1] / edit.shape[0] * frame.shape[0] / frame.shape[1]
-            _, ncc = cg.align(frame, edit, ((1 - w) / 2, 0.0, (1 + w) / 2, 1.0))
-            self.assertLess(ncc, cg.MIN_NCC, name)
+            cut, target, _, _, _ = cg.aligned_pair(frame, edit, {"crop": ((1 - w) / 2, 0.0, (1 + w) / 2, 1.0)})
+            self.assertLess(cg.likeness(cut, target), cg.MIN_LIKENESS, name)
+
+    def test_a_rider_a_frame_further_on_is_the_same_picture(self):
+        # The background moves on by 14 of 1440 pixels' height behind a rider
+        # who stays (village-low-sun, 2026-12-22): one correlation over all
+        # fell from 0.85 to 0.75.
+        edit = cg.load_picture(cg.REFERENCES / "village-low-sun.jpg")
+        h, w = edit.shape[:2]
+        moved = np.roll(edit, round(h * 14 / 1440), axis=1)
+        x0, x1, y0, y1 = round(w * 0.36), round(w * 0.68), round(h * 0.3), round(h * 0.75)
+        moved[y0:y1, x0:x1] = edit[y0:y1, x0:x1]
+        self.assertGreater(cg.likeness(moved, edit), 0.9)
 
 
 @pixels

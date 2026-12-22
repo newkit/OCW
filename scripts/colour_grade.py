@@ -87,12 +87,11 @@ DISTANCE_KEYS = ("mean_L", "L_std", "black_point", "white_point", "chroma_shadow
 MIN_SHARE = 0.002
 # Chroma below which a cell counts as neutral.
 NEUTRAL_C = 6.0
-# Below this correlation a render does not show its edit's picture: its
-# cell by cell numbers mean nothing (`aligned` false, left out of the mean).
-# Measured on the first seven edits: another scene's render reaches at most
-# 0.69, the right one at least 0.79 (a background 8 of 2560 pixels further on
-# behind a rider in front costs 0.06). Half-way between.
-MIN_NCC = 0.74
+# Below this `likeness` a render does not show its edit's picture: its cell by
+# cell numbers mean nothing (`aligned` false, left out of the mean). Measured
+# on the first seven edits: the right render reaches at least 0.84, another
+# scene's at most 0.57.
+MIN_LIKENESS = 0.7
 # A reference picture's longest edge (`import`).
 REFERENCE_EDGE = 1920
 # Drawn into every capture (pixels from the right and the top / bottom): the
@@ -406,6 +405,30 @@ def aligned_pair(frame, target, reference=None, search=True):
     return cut, target, _mask(target.shape, [*reference.get("hud", []), *own]), box, ncc
 
 
+def likeness(render, target):
+    """How surely two lined-up pictures show the same view, about 0 .. 1: the
+    correlation block by block (6 x 6), each block free to move by 2 % of the
+    long edge, the blocks with more structure weighing more. A rider who is a
+    frame further on moves against the background: one correlation over the
+    whole picture falls by 0.1 for that (`ncc`), this one hardly."""
+    np = np_()
+    k = 240 / max(target.shape[:2])
+    w, h = round(target.shape[1] * k), round(target.shape[0] * k)
+    a, b, reach = _grey(render, (w, h)), _grey(target, (w, h)), 5
+    total = weight = 0.0
+    for ys in np.array_split(np.arange(h), 6):
+        for xs in np.array_split(np.arange(w), 6):
+            block = b[ys[0]:ys[-1] + 1, xs[0]:xs[-1] + 1]
+            dev = float(np.sqrt(((block - block.mean()) ** 2).sum()))
+            if dev < 1e-3:
+                continue
+            c, _, _ = _correlate(a, block, range(max(0, xs[0] - reach), min(w - len(xs), xs[0] + reach) + 1),
+                                 range(max(0, ys[0] - reach), min(h - len(ys), ys[0] + reach) + 1))
+            total += c * dev
+            weight += dev
+    return total / weight if weight else 0.0
+
+
 # --- pictures ----------------------------------------------------------------------
 
 def load_picture(path):
@@ -557,14 +580,17 @@ def grade_scene(scene, folder, out, before=None, search=True):
         return {"no_target": True, "render": picture_stats(frame, _mask(frame.shape, overlay_boxes(*frame.shape[1::-1])))}
     target = load_picture(ROOT / ref["image"])
     render, target, mask, box, ncc = aligned_pair(frame, target, ref, search)
-    r = {"aligned": ncc is None or ncc >= MIN_NCC, "ncc": _r(ncc, 4), "crop": [_r(v, 4) for v in box],
+    # Without a search the surfaces differ on purpose: nothing to hold on to.
+    like = likeness(render, target) if search else None
+    r = {"aligned": like is None or like >= MIN_LIKENESS, "likeness": _r(like, 4), "ncc": _r(ncc, 4), "crop": [_r(v, 4) for v in box],
          **score(render, target, mask)}
     pictures = [("after", render), ("target", target)]
     old = find_picture(before, name) if before else None
     if old:
         was, _, was_mask, _, was_ncc = aligned_pair(load_picture(old), target, ref)
         b = score(was, target, was_mask)
-        r["before"] = {"aligned": was_ncc >= MIN_NCC, "ncc": _r(was_ncc, 4),
+        was_like = likeness(was, target)
+        r["before"] = {"aligned": was_like >= MIN_LIKENESS, "likeness": _r(was_like, 4), "ncc": _r(was_ncc, 4),
                        **{k: b[k] for k in ("score", "de2000", "stats_distance", "render")}}
         pictures.insert(0, ("before", was))
     for kind, img in pictures:
@@ -594,13 +620,13 @@ def summary(shots):
 
 def table(shots):
     row = "{:<18} {:>6} {:>7} {:>6} {:>6}  {:>13} {:>13} {:>13} {:>13}".format
-    lines = [row("shot", "ncc", "score", "dE", "p90", "mean L*", "chroma", "black", "white")]
+    lines = [row("shot", "like", "score", "dE", "p90", "mean L*", "chroma", "black", "white")]
     for name, s in shots.items():
         if "score" not in s:
             lines.append(f"{name:<18} {s.get('error') or 'no target yet: statistics only'}")
             continue
         two = lambda k: f"{s['render'][k]:.1f} > {s['target'][k]:.1f}"  # noqa: E731
-        lines.append(row(name, "-" if s["ncc"] is None else f"{s['ncc']:.3f}", f"{s['score']:.2f}", f"{s['de2000']['mean']:.2f}",
+        lines.append(row(name, "-" if s["likeness"] is None else f"{s['likeness']:.3f}", f"{s['score']:.2f}", f"{s['de2000']['mean']:.2f}",
                          f"{s['de2000']['p90']:.2f}", two("mean_L"), two("mean_chroma"),
                          two("black_point"), two("white_point"))
                      + ("" if s["aligned"] else "  NOT ALIGNED"))
