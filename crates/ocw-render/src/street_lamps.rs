@@ -229,14 +229,25 @@ fn setup_lamps(mut commands: Commands, materials: Option<ResMut<Assets<StandardM
 }
 
 /// The `n` spots nearest to `camera` within `range` (world positions).
-pub fn nearest_spots(spots: &[Vec3], camera: Vec3, n: usize, range: f32) -> Vec<Vec3> {
-    let mut v: Vec<(f32, Vec3)> = spots
-        .iter()
-        .map(|&p| (p.distance_squared(camera), p))
-        .filter(|(d, _)| *d <= range * range)
-        .collect();
-    v.sort_by(|a, b| a.0.total_cmp(&b.0));
-    v.into_iter().take(n).map(|(_, p)| p).collect()
+pub fn nearest_spots(
+    spots: impl IntoIterator<Item = Vec3>,
+    camera: Vec3,
+    n: usize,
+    range: f32,
+) -> Vec<Vec3> {
+    // The nearest so far, in order: a night in town has thousands of spots
+    // and lights eight. Equally near ones keep the order they came in.
+    let mut near: Vec<(f32, Vec3)> = Vec::with_capacity(n + 1);
+    for p in spots {
+        let d = p.distance_squared(camera);
+        if d > range * range || near.len() == n && near.last().is_none_or(|l| d >= l.0) {
+            continue;
+        }
+        let at = near.partition_point(|x| x.0 <= d);
+        near.insert(at, (d, p));
+        near.truncate(n);
+    }
+    near.into_iter().map(|(_, p)| p).collect()
 }
 
 #[allow(clippy::type_complexity)]
@@ -266,11 +277,10 @@ fn light_lamps(
     let camera = cameras.iter().next().map(GlobalTransform::translation);
     let near = match (camera, night > 0.0) {
         (Some(c), true) => {
-            let mut all = Vec::new();
-            for (spots, tf) in &tiles {
-                all.extend(spots.0.iter().map(|p| tf.transform_point(*p)));
-            }
-            nearest_spots(&all, c, LAMP_LIGHTS, LAMP_LIGHT_RANGE_M)
+            let all = tiles
+                .iter()
+                .flat_map(|(spots, tf)| spots.0.iter().map(|p| tf.transform_point(*p)));
+            nearest_spots(all, c, LAMP_LIGHTS, LAMP_LIGHT_RANGE_M)
         }
         _ => Vec::new(),
     };
@@ -564,9 +574,29 @@ mod tests {
         let spots: Vec<Vec3> = (0..50)
             .map(|i| Vec3::new(i as f32 * 30.0, 6.0, 0.0))
             .collect();
-        let near = nearest_spots(&spots, Vec3::new(400.0, 2.0, 0.0), 4, 220.0);
+        let near = nearest_spots(spots.iter().copied(), Vec3::new(400.0, 2.0, 0.0), 4, 220.0);
         assert_eq!(near.len(), 4);
         assert!(near.iter().all(|p| (p.x - 400.0).abs() <= 50.0), "{near:?}");
-        assert!(nearest_spots(&spots, Vec3::new(0.0, 0.0, 5000.0), 4, 220.0).is_empty());
+        let far = Vec3::new(0.0, 0.0, 5000.0);
+        assert!(nearest_spots(spots.iter().copied(), far, 4, 220.0).is_empty());
+        // As sorting all of them by distance gave: the same, in the same
+        // order, also equally near ones (a grid seen from a crossing).
+        let grid: Vec<Vec3> = (0..400)
+            .map(|i| Vec3::new((i * 7 % 20) as f32 * 20.0, 6.0, (i / 20) as f32 * 20.0))
+            .collect();
+        for eye in [
+            Vec3::new(200.0, 2.0, 200.0),
+            Vec3::new(33.0, 2.0, 351.0),
+            Vec3::new(-90.0, 2.0, 10.0),
+        ] {
+            let mut all: Vec<(f32, Vec3)> = grid
+                .iter()
+                .map(|p| (p.distance_squared(eye), *p))
+                .filter(|(d, _)| *d <= 120.0 * 120.0)
+                .collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let sorted: Vec<Vec3> = all.into_iter().take(8).map(|(_, p)| p).collect();
+            assert_eq!(nearest_spots(grid.iter().copied(), eye, 8, 120.0), sorted);
+        }
     }
 }
