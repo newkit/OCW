@@ -75,8 +75,8 @@ pub const MAX_STEP_M: f64 = 2.0;
 /// wherever the profiles make a step.
 pub const LEVEL_GROUND_M: f64 = 1.0;
 /// From this step on (m), on ground level across, the roads' own heights
-/// contradict each other and are loose near the rows ([`Level::over`]).
-/// Under it the roads give the difference up within their caps.
+/// contradict each other and come from the ground near the rows
+/// ([`Level::over`], [`reground`]). Under it the roads give the difference up within their caps.
 pub const LOOSE_STEP_M: f64 = 1.0;
 /// One row per this much of the minor road (m; half a profile step).
 pub const ROW_STEP_M: f64 = 2.5;
