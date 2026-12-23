@@ -6735,6 +6735,7 @@ dependencies = [
  "getrandom 0.3.4",
  "image",
  "keyring",
+ "objc2-metal 0.3.2",
  "ocw-account-api",
  "ocw-assets",
  "ocw-audio",
@@ -6770,6 +6771,7 @@ dependencies = [
  "ureq",
  "wgpu",
  "win32job",
+ "windows",
  "winit",
 ]
 
@@ -6890,6 +6892,7 @@ dependencies = [
  "ttf-parser",
  "web-time",
  "wgpu",
+ "wgsl-parse",
 ]
 
 [[package]]

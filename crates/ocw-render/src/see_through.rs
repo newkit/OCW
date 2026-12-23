@@ -12,9 +12,14 @@
 //! [`with_crown_alpha`]) cast part of theirs. [`keep`] is the CPU twin of the shader, for the tests.
 
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin};
+use bevy::material::descriptor::RenderPipelineDescriptor;
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MaterialPlugin,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, SpecializedMeshPipelineError};
 use bevy::shader::ShaderRef;
 
 use crate::camera::CameraFocus;
@@ -41,6 +46,7 @@ pub struct SeeThroughPlugin;
 
 impl Plugin for SeeThroughPlugin {
     fn build(&self, app: &mut App) {
+        bevy::shader::load_shader_library!(app, "tree_path.wesl");
         embedded_asset!(app, "see_through.wesl");
         embedded_asset!(app, "see_through_prepass.wesl");
         app.add_plugins(MaterialPlugin::<SeeThroughMaterial>::default())
@@ -52,6 +58,7 @@ impl Plugin for SeeThroughPlugin {
 /// The fade parameters (one uniform, binding 100 after the standard
 /// material's bindings).
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, PartialEq)]
+#[bind_group_data(SeeThroughKey)]
 pub struct SeeThroughFade {
     /// x: [`NEAR_FADE_M`], y/z: sight radius at the eye/at the focus,
     /// w: [`FADE_RAMP_M`].
@@ -66,7 +73,8 @@ pub struct SeeThroughFade {
     pub sway: Vec4,
     /// x: which level this material draws (0 the basic models, 1 the close
     /// ones), y / z the cross-fade bands at the close and the shadow
-    /// radius (m).
+    /// radius (m), w: 1 draws only the trees the solid pipeline leaves out
+    /// ([`crate::tree_path`]).
     #[uniform(100)]
     pub close_side: Vec4,
     /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
@@ -74,6 +82,42 @@ pub struct SeeThroughFade {
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
+    /// Drawn by the pipeline without any discard ([`crate::tree_path`]).
+    pub solid: bool,
+}
+
+/// The part of the material its pipelines depend on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SeeThroughKey {
+    pub solid: bool,
+}
+
+impl From<&SeeThroughFade> for SeeThroughKey {
+    fn from(m: &SeeThroughFade) -> Self {
+        Self { solid: m.solid }
+    }
+}
+
+/// Turns a pipeline of the tree material into the solid one: no test in
+/// either stage's shader, and no fragment shader at all in a pass that only
+/// writes depth (the shadow maps; WebGL 2 needs it there for the depth).
+fn make_solid(d: &mut RenderPipelineDescriptor) {
+    let has = |defs: &[bevy::shader::ShaderDefVal], name: &'static str| {
+        defs.contains(&bevy::shader::ShaderDefVal::from(name))
+    };
+    let set = |defs: &mut Vec<bevy::shader::ShaderDefVal>| {
+        defs.retain(|v| *v != bevy::shader::ShaderDefVal::from("MAY_DISCARD"));
+        defs.push("TREE_SOLID".into());
+    };
+    set(&mut d.vertex.shader_defs);
+    let depth_only = d.fragment.as_ref().is_some_and(|f| {
+        f.targets.is_empty() && !has(&f.shader_defs, "UNCLIPPED_DEPTH_ORTHO_EMULATION")
+    });
+    if depth_only {
+        d.fragment = None;
+    } else if let Some(f) = d.fragment.as_mut() {
+        set(&mut f.shader_defs);
+    }
 }
 
 impl Default for SeeThroughFade {
@@ -93,6 +137,7 @@ impl Default for SeeThroughFade {
                 0.0,
             ),
             terrain_shadow_map: None,
+            solid: false,
         }
     }
 }
@@ -117,6 +162,23 @@ impl MaterialExtension for SeeThroughFade {
                     .with_source("embedded"),
             ),
         )
+    }
+
+    /// The shadows' vertices: without the trees of the other pipeline.
+    fn prepass_vertex_shader() -> ShaderRef {
+        Self::prepass_fragment_shader()
+    }
+
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        if key.bind_group_data.solid {
+            make_solid(descriptor);
+        }
+        Ok(())
     }
 
     /// The shadows of see-through crowns ([`with_crown_alpha`]).
@@ -264,7 +326,8 @@ mod tests {
     /// the close level's test (spec 4.6.1 T2).
     #[test]
     fn the_tree_shaders_declare_what_they_call() {
-        const BUILT_IN: [&str; 21] = [
+        const BUILT_IN: [&str; 22] = [
+            "select",
             "if",
             "clamp",
             "max",
@@ -289,7 +352,8 @@ mod tests {
         ];
         let main = include_str!("see_through.wesl");
         let prepass = include_str!("see_through_prepass.wesl");
-        for (file, src) in [("main", main), ("prepass", prepass)] {
+        let paths = include_str!("tree_path.wesl");
+        for (file, src) in [("main", main), ("prepass", prepass), ("paths", paths)] {
             let code: String = src
                 .lines()
                 .map(|l| l.split("//").next().unwrap_or(""))

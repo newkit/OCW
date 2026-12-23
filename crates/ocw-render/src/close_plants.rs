@@ -12,10 +12,9 @@
 //! [`GROW_M_PER_S`] ([`step_radius`]): a camera standing in a forest keeps
 //! its radius, a tree does not flick between the levels.
 //!
-//! *How:* the near meshes of the chunks carry each tree's foot (as the
-//! offset from the vertex to the foot, across the ground) in their second
-//! texture coordinates ([`add_feet`]; trees without close files and the
-//! other plants a far-away mark, [`NO_FOOT`]). Each chunk with trees
+//! *How:* the near meshes of the chunks carry each plant's foot, and
+//! whether it has a close model, in their second texture coordinates
+//! ([`crate::tree_path::encode`]). Each chunk with trees
 //! within reach gets a child mesh of their close models
 //! ([`build_close`]); both are drawn with the same tree material, the
 //! close one marked by its side. The shader (`see_through.wesl`) drops a
@@ -23,7 +22,9 @@
 //! same ordered 4 × 4 dither over a band of [`BAND_M`] – a cross-fade with
 //! exactly complementary pixels, like the near / far fade of the
 //! visibility ranges – so a tree changes level without a pop and is never
-//! drawn twice or not at all. The shadow pass does the same with the
+//! drawn twice or not at all. Only the trees in the band go through that
+//! test, the others are drawn or left out whole ([`crate::tree_path`]).
+//! The shadow pass does the same with the
 //! shadow radius (`see_through_prepass.wesl`): the close model casts only
 //! within it, the basic model beyond.
 //!
@@ -52,11 +53,9 @@ use crate::flora_files::{crown_slot, stem, variant_of};
 use crate::package::MeshArrays;
 use crate::quality::ClosePlantLevel;
 use crate::see_through::SeeThroughMaterial;
+use crate::tree_path::{TreeArrays, TreeMaterials};
 use crate::vegetation::{LazyPlants, NearPlants};
 
-/// The second texture coordinates of a vertex that belongs to no tree
-/// with a close model: a foot so far away that it is never within `R`.
-pub const NO_FOOT: [f32; 2] = [1.0e6, 1.0e6];
 /// The close files per species (`-a`, `-b`, `-c`).
 pub const CLOSE_VARIANTS: usize = 3;
 /// The cross-fade band at the close radius (m): within `R - BAND_M` a
@@ -111,21 +110,6 @@ pub fn close_variant(pick: f32) -> usize {
 /// The model id of close variant `i` of `sp`.
 pub fn close_id(sp: Species, i: usize) -> String {
     format!("flora/close/{}-{}", stem(sp), (b'a' + i as u8) as char)
-}
-
-/// Gives the vertices of `m` from `from` on the foot `foot` (the offset
-/// to it across the ground, in the mesh's own frame).
-pub fn add_feet(m: &mut MeshArrays, from: usize, foot: Vec3) {
-    m.uvs_b.truncate(from);
-    for p in &m.positions[from..] {
-        m.uvs_b.push([foot.x - p[0], foot.z - p[2]]);
-    }
-}
-
-/// Gives the vertices of `m` from `from` on no foot ([`NO_FOOT`]).
-pub fn no_feet(m: &mut MeshArrays, from: usize) {
-    m.uvs_b.truncate(from);
-    m.uvs_b.resize(m.positions.len(), NO_FOOT);
 }
 
 /// Draws the close model `model` of `sp` at `at` with `look` into `m`
@@ -193,7 +177,7 @@ pub fn draw_close(
     if m.positions.len() == from {
         return false;
     }
-    add_feet(m, from, at.base);
+    crate::tree_path::add_feet(m, from, at.base, true);
     true
 }
 
@@ -294,7 +278,7 @@ pub struct CloseMesh {
     /// The plants in the built mesh (sorted).
     pub members: Vec<u32>,
     /// The plants of the mesh being built.
-    pending: Option<(Vec<u32>, Task<MeshArrays>)>,
+    pending: Option<(Vec<u32>, Task<TreeArrays>)>,
     /// The recipes it was built from.
     plants: Arc<NearPlants>,
 }
@@ -369,6 +353,7 @@ pub fn close_plants(
     mut closes: Query<&mut CloseMesh>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<SeeThroughMaterial>>,
+    mut paths: ResMut<TreeMaterials>,
 ) {
     state.waiting.clear();
     let level = effective_level(quality.as_deref().map(|q| &q.0), state.forced);
@@ -455,9 +440,9 @@ pub fn close_plants(
             }
         }
     }
-    let base_material = |state: &mut ClosePlants,
-                         materials: &mut Assets<SeeThroughMaterial>,
-                         base: &Handle<SeeThroughMaterial>| {
+    let mut base_material = |state: &mut ClosePlants,
+                             materials: &mut Assets<SeeThroughMaterial>,
+                             base: &Handle<SeeThroughMaterial>| {
         if let Some(h) = state.materials.get(&base.id()) {
             return h.clone();
         }
@@ -467,6 +452,7 @@ pub fn close_plants(
             .unwrap_or_else(|| crate::see_through::see_through(StandardMaterial::default()));
         m.extension.close_side.x = 1.0;
         let h = materials.add(m);
+        paths.prepare(materials, &h);
         state.materials.insert(base.id(), h.clone());
         h
     };
@@ -475,7 +461,7 @@ pub fn close_plants(
     let spawn_build = |plants: &Arc<NearPlants>, want: &[u32]| {
         let plants = plants.clone();
         let w = want.to_vec();
-        AsyncComputeTaskPool::get().spawn(async move { build_close(&plants, &w) })
+        AsyncComputeTaskPool::get().spawn(async move { TreeArrays::of(build_close(&plants, &w)) })
     };
     for (e, _, lazy, child, parent) in &chunks {
         if lazy.far {
@@ -509,8 +495,12 @@ pub fn close_plants(
                     && let Some(arrays) = check_ready(task)
                 {
                     let (members, _) = cm.pending.take().unwrap();
-                    let mesh = crate::mesh_kind::add(&mut meshes, arrays.mesh(), "plants close");
-                    commands.entity(ce).insert(Mesh3d(mesh));
+                    let base = base_material(&mut state, &mut materials, &lazy.material);
+                    commands.entity(ce).insert(arrays.components(
+                        &mut meshes,
+                        base,
+                        "plants close",
+                    ));
                     cm.members = members;
                 }
                 if hidden && hole(&cm.members) {
@@ -518,9 +508,13 @@ pub fn close_plants(
                 }
                 if hole(&cm.members) && !hidden {
                     // In this frame.
-                    let arrays = build_close(&lazy.plants, &want);
-                    let mesh = crate::mesh_kind::add(&mut meshes, arrays.mesh(), "plants close");
-                    commands.entity(ce).insert(Mesh3d(mesh));
+                    let arrays = TreeArrays::of(build_close(&lazy.plants, &want));
+                    let base = base_material(&mut state, &mut materials, &lazy.material);
+                    commands.entity(ce).insert(arrays.components(
+                        &mut meshes,
+                        base,
+                        "plants close",
+                    ));
                     cm.members = want;
                     cm.pending = None;
                 } else if cm.pending.is_none() && started < MAX_TASKS {
@@ -564,18 +558,14 @@ pub fn close_plants(
                 let mut bundle = commands.spawn((
                     Transform::IDENTITY,
                     Visibility::default(),
-                    MeshMaterial3d(material),
+                    MeshMaterial3d(material.clone()),
                     crate::camera::CameraInteraction::SeeThrough,
                     ChildOf(e),
                     Name::new("plants close"),
                 ));
                 if hole(&[]) && !hidden {
-                    let arrays = build_close(&lazy.plants, &want);
-                    bundle.insert(Mesh3d(crate::mesh_kind::add(
-                        &mut meshes,
-                        arrays.mesh(),
-                        "plants close",
-                    )));
+                    let arrays = TreeArrays::of(build_close(&lazy.plants, &want));
+                    bundle.insert(arrays.components(&mut meshes, material, "plants close"));
                     cm.members = want;
                     let n = within(&cm.members);
                     drawn += n;

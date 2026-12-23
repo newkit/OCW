@@ -93,17 +93,7 @@ impl BuildingLook {
     /// window styles of `styles`.
     pub fn new(styles: &BuildingStyles) -> Self {
         let mut means = [Vec4::ONE; 16];
-        for l in [
-            Layer::RoofTiles,
-            Layer::Plaster,
-            Layer::Timber,
-            Layer::RoofSlates,
-            Layer::Metal,
-            Layer::Brick,
-            Layer::Stone,
-            Layer::Concrete,
-            Layer::Glass,
-        ] {
+        for l in Layer::TEXTURED.into_iter().chain([Layer::Glass]) {
             let c = l.fallback_colour();
             means[l as usize] = Vec4::new(c[0], c[1], c[2], 1.0);
         }
@@ -228,7 +218,7 @@ impl Plugin for BuildingMaterialPlugin {
 /// Makes the shared material, gives it the library's textures once they
 /// are loaded, and lights the windows at night (changed only when the
 /// night factor moves by 2 %: a changed material is uploaded again).
-fn sync_house_material(
+pub(crate) fn sync_house_material(
     mut commands: Commands,
     house: Option<ResMut<HouseMaterial>>,
     library: Option<Res<MaterialLibrary>>,

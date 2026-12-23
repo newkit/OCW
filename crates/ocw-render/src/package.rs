@@ -340,6 +340,7 @@ impl Plugin for PackagePlugin {
         crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
+        app.add_plugins(crate::tree_path::TreePathPlugin);
         app.init_resource::<crate::close_plants::ClosePlants>()
             .add_systems(
                 PostUpdate,
@@ -761,7 +762,7 @@ impl TileLook {
             near_tint: None,
             season_weights: Vec::new(),
             house: crate::house_style::HouseLook {
-                means: lib.buildings.as_ref().map(|b| b.means),
+                means: lib.buildings.as_ref().map(|b| b.colours),
             },
             season: None,
             snow: ocw_sky::season::Ramp::default(),
@@ -1935,7 +1936,7 @@ pub(crate) struct PackageMaterials {
     pub(crate) vertex_coloured: Handle<StandardMaterial>,
     /// Trees: the same, but see-through for the camera (they fade out where
     /// they block the view instead of moving it).
-    trees: Handle<SeeThroughMaterial>,
+    pub(crate) trees: Handle<SeeThroughMaterial>,
     pub(crate) water: Handle<crate::water::WaterMaterial>,
 }
 
@@ -1944,16 +1945,19 @@ fn setup_materials(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut tree_materials: ResMut<Assets<SeeThroughMaterial>>,
     mut water: ResMut<Assets<crate::water::WaterMaterial>>,
+    mut paths: ResMut<crate::tree_path::TreeMaterials>,
 ) {
     let vertex_coloured = StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 1.0,
         ..default()
     };
+    let trees = tree_materials.add(crate::see_through::with_crown_alpha(
+        crate::see_through::swaying(see_through(vertex_coloured.clone()), None),
+    ));
+    paths.prepare(&mut tree_materials, &trees);
     commands.insert_resource(PackageMaterials {
-        trees: tree_materials.add(crate::see_through::with_crown_alpha(
-            crate::see_through::swaying(see_through(vertex_coloured.clone()), None),
-        )),
+        trees,
         vertex_coloured: materials.add(vertex_coloured),
         water: water.add(crate::water::water_material()),
     });
@@ -2898,7 +2902,7 @@ pub(crate) fn upload_tiles(
         };
         if no_far_plants {
             for chunk in &mut t.plants.chunks {
-                chunk.far = MeshArrays::default();
+                chunk.far = crate::tree_path::TreeArrays::default();
                 chunk.far_plants = 0;
             }
         }
@@ -3037,12 +3041,7 @@ fn upload_tile(
     if let (Some(lib), Some(splat)) = (library, t.splat.take()) {
         let e = &mut terrain_mat.extension;
         let ground = lib.set_for(member.package().and_then(|p| p.time_zone.as_deref()));
-        e.look = ground.look_now();
-        if let Some(tint) = t.near_tint {
-            for (slot, c) in e.look.material_tint.iter_mut().zip(tint) {
-                *slot = Vec4::new(c[0], c[1], c[2], 1.0);
-            }
-        }
+        e.look = ground.look_tinted(t.near_tint);
         e.look.mode.y = splat.cells as f32;
         e.look.tile.x = member.package().map_or(1000.0, |p| p.tile_size_m);
         let (a, b) = splat.images();
@@ -3136,11 +3135,13 @@ fn upload_tile(
                 ));
             }
             if !t.bridges.is_empty() {
-                c.spawn((
-                    Mesh3d(crate::mesh_kind::add(meshes, t.bridges.mesh(), "bridges")),
-                    MeshMaterial3d(mat.clone()),
-                    CameraInteraction::Solid,
-                ));
+                // With the houses' material (realism plan TX2b).
+                let mesh = Mesh3d(crate::mesh_kind::add(meshes, t.bridges.mesh(), "bridges"));
+                match house {
+                    Some(h) => c.spawn((mesh, MeshMaterial3d(h.clone()))),
+                    None => c.spawn((mesh, MeshMaterial3d(mat.clone()))),
+                }
+                .insert(CameraInteraction::Solid);
             }
             // One box for the tile's road meshes: their ranges switch at the
             // same distance, to the same point.
@@ -3273,12 +3274,13 @@ fn upload_tile(
                 // built from the recipes (spec 14 Phase 10, 10G) – also when
                 // the tile was built for one and the range is unlimited now
                 // (its far mesh left out, B7).
-                if (lazy_far_trees.is_some() || chunk.far.indices.is_empty())
+                if (lazy_far_trees.is_some() || chunk.far.mesh.indices.is_empty())
                     && chunk.far_plants > 0
                     && !near.plants.is_empty()
                 {
                     c.spawn((
                         far_count,
+                        crate::tree_path::FarTrees,
                         crate::vegetation::LazyPlants::far(
                             near.clone(),
                             materials.trees.clone(),
@@ -3291,14 +3293,13 @@ fn upload_tile(
                         crate::quality::far_tree_range(None),
                         crate::quality::TileTrees,
                     ));
-                } else if !chunk.far.indices.is_empty() {
+                } else if !chunk.far.mesh.indices.is_empty() {
                     c.spawn((
                         far_count,
-                        Mesh3d(crate::mesh_kind::add(
-                            meshes,
-                            chunk.far.mesh(),
-                            "plants far",
-                        )),
+                        crate::tree_path::FarTrees,
+                        chunk
+                            .far
+                            .components(meshes, materials.trees.clone(), "plants far"),
                         MeshMaterial3d(materials.trees.clone()),
                         at,
                         CameraInteraction::SeeThrough,
@@ -3638,14 +3639,9 @@ mod tests {
         assert!(min_y < 5.0 - 1.5);
     }
 
-    /// Spec §4.8.6: a bridge of the `BRDG` section is drawn with its tile,
-    /// and the road strip on its deck has no skirt or shoulder hanging
-    /// below it; off the deck the road stands on a wall where the ground
-    /// falls away, and a cutting gets a narrow verge (Phase 8 T5).
-    #[test]
-    fn bridges_are_drawn_and_their_strips_have_no_skirt() {
+    /// `p` with a concrete bridge of 40 m on its road.
+    fn with_bridge(mut p: WorldPackage) -> WorldPackage {
         use ocw_world::bridges::{Bridge, BridgeMaterial, BridgeSource, BridgeStructure, Railing};
-        let mut p = package();
         let key = TileKey { x: 0, z: 0 };
         p.bridges = Some(BTreeMap::from([(
             key,
@@ -3665,7 +3661,17 @@ mod tests {
                 rails: None,
             }],
         )]));
-        let t = build_tile_meshes(&p, key).unwrap();
+        p
+    }
+
+    /// Spec §4.8.6: a bridge of the `BRDG` section is drawn with its tile,
+    /// and the road strip on its deck has no skirt or shoulder hanging
+    /// below it; off the deck the road stands on a wall where the ground
+    /// falls away, and a cutting gets a narrow verge (Phase 8 T5).
+    #[test]
+    fn bridges_are_drawn_and_their_strips_have_no_skirt() {
+        let key = TileKey { x: 0, z: 0 };
+        let t = build_tile_meshes(&with_bridge(package()), key).unwrap();
         assert!(!t.bridges.indices.is_empty());
         // Points 3 … 7 lie on the deck: nothing of the road hangs below it.
         let on_deck: Vec<f32> = t
@@ -4418,6 +4424,54 @@ mod tests {
         for part in houses.near.into_iter().chain(houses.mid).chain(houses.far) {
             assert_eq!(attr_set(&part.mesh.mesh()), spec("houses"));
         }
+        // The bridges, in their formats too: other than the houses'.
+        let layout = |m: &Mesh| {
+            m.attributes()
+                .map(|(a, _)| (a.id, a.format))
+                .collect::<Vec<_>>()
+        };
+        let bridges = build_tile_meshes(&with_bridge(package()), key)
+            .unwrap()
+            .bridges
+            .mesh();
+        let find =
+            |name: &str| specimen_mesh(SPECIMENS.iter().find(|s| s.name == name).expect(name));
+        assert_eq!(layout(&bridges), layout(&find("bridges")));
+        assert_ne!(layout(&bridges), layout(&find("houses")));
+    }
+
+    /// The bridges are drawn with the houses' one material (realism plan
+    /// TX2b): no material of their own, and their mesh is the same with and
+    /// without the library's textures.
+    #[test]
+    fn bridges_are_drawn_with_the_house_material() {
+        let mut app = stream_app(with_bridge(landuse_package()));
+        app.init_asset::<BuildingMaterial>();
+        let house = app
+            .world_mut()
+            .resource_mut::<Assets<BuildingMaterial>>()
+            .add(BuildingMaterial {
+                base: default(),
+                extension: crate::building_material::BuildingExtension::new(
+                    &crate::house_style::STYLES,
+                    None,
+                )
+                .into(),
+            });
+        app.insert_resource(HouseMaterial {
+            handle: house.clone(),
+            textured: false,
+            night: 0.0,
+        });
+        // A structure: the only meshes with this material that are neither
+        // a house's level nor moved to their chunk.
+        until(&mut app, "the bridge", |app| {
+            let w = app.world_mut();
+            w.query_filtered::<&MeshMaterial3d<BuildingMaterial>, Without<crate::quality::HouseLod>>()
+                .iter(w)
+                .any(|m| m.0 == house)
+        });
+        assert_eq!(app.world().resource::<Assets<BuildingMaterial>>().len(), 1);
     }
 
     #[test]
@@ -5476,7 +5530,7 @@ mod tests {
                 .plants
                 .chunks
                 .iter()
-                .map(|c| c.near.build().positions.len() + c.far.positions.len())
+                .map(|c| c.near.build().positions.len() + c.far.vertices())
                 .sum::<usize>()
                 + m.houses.mid.as_ref().map_or(0, |p| p.mesh.positions.len())
                 + m.terrain.positions.len();
@@ -5651,7 +5705,7 @@ mod tests {
             };
             let (nv, nb, nmax) = built(&pl.chunks);
             let (dv, db, dmax) = built(&pl.details);
-            let fv: usize = pl.chunks.iter().map(|c| c.far.positions.len()).sum();
+            let fv: usize = pl.chunks.iter().map(|c| c.far.vertices()).sum();
             rows.push((kept, key, [nv, fv, dv], nb + db, [nmax, dmax], pl.trees()));
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));

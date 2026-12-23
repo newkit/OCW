@@ -60,14 +60,23 @@ pub enum SpecimenMaterial {
     Precipitation,
     /// The spray behind the wheels on a wet road (`spray.wesl`).
     Spray,
+    /// The trees that need no test per pixel (`see_through.wesl` with
+    /// `TREE_SOLID`, [`crate::tree_path`]) …
+    TreeSolid,
+    /// … and those that do.
+    TreeTested,
 }
 
 /// A vertex attribute of a specimen's mesh ([`MeshArrays`]' arrays).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Attr {
     Normal,
-    /// Vertex colours (as the houses have them: codes in the alpha).
+    /// Vertex colours (as the houses have them: codes in the alpha, 32-bit
+    /// floats).
     Color,
+    /// Vertex colours within 0 – 1 (as the bridges have them), packed in 16
+    /// bits: another vertex layout, so another pipeline.
+    PackedColor,
     Uv0,
     Uv1,
 }
@@ -79,9 +88,55 @@ pub struct Specimen {
     pub name: &'static str,
     pub material: SpecimenMaterial,
     pub attrs: &'static [Attr],
+    /// Drawn with a visibility range that fades (a shader variant of its
+    /// own).
+    pub ranged: bool,
+    /// Only the desktop draws it (the plants' feet, the close plants).
+    pub desktop: bool,
 }
 
-use Attr::{Color, Normal, Uv0, Uv1};
+impl Specimen {
+    const fn new(name: &'static str, material: SpecimenMaterial, attrs: &'static [Attr]) -> Self {
+        Self {
+            name,
+            material,
+            attrs,
+            ranged: false,
+            desktop: false,
+        }
+    }
+
+    /// A tree's.
+    const fn tree(
+        name: &'static str,
+        material: SpecimenMaterial,
+        attrs: &'static [Attr],
+        ranged: bool,
+        desktop: bool,
+    ) -> Self {
+        Self {
+            name,
+            material,
+            attrs,
+            ranged,
+            desktop,
+        }
+    }
+
+    /// Whether this build draws it.
+    fn here(&self) -> bool {
+        !self.desktop || !cfg!(target_arch = "wasm32")
+    }
+
+    fn is_tree(&self) -> bool {
+        matches!(
+            self.material,
+            SpecimenMaterial::TreeSolid | SpecimenMaterial::TreeTested
+        )
+    }
+}
+
+use Attr::{Color, Normal, PackedColor, Uv0, Uv1};
 
 /// What the world draws that the start may not have shown yet, measured
 /// in headless Chromium on WebGL 2 (Black Forest north grid, 4 minutes
@@ -90,66 +145,99 @@ use Attr::{Color, Normal, Uv0, Uv1};
 /// vertex-coloured layouts and the weather's particles are drawn by props
 /// and weathers a start may lack.
 pub const SPECIMENS: &[Specimen] = &[
-    Specimen {
-        name: "houses",
-        material: SpecimenMaterial::House,
-        attrs: &[Normal, Color, Uv0, Uv1],
-    },
-    Specimen {
-        name: "water",
-        material: SpecimenMaterial::Water,
-        attrs: &[Normal, Color, Uv0],
-    },
-    Specimen {
-        name: "far view",
-        material: SpecimenMaterial::Far,
-        attrs: &[Normal, Color, Uv0],
-    },
-    Specimen {
-        name: "far plants",
-        material: SpecimenMaterial::Far,
-        attrs: &[Normal, Color, Uv0, Uv1],
-    },
-    Specimen {
-        name: "coloured",
-        material: SpecimenMaterial::VertexColoured,
-        attrs: &[Normal, Color],
-    },
-    Specimen {
-        name: "coloured, mapped",
-        material: SpecimenMaterial::VertexColoured,
-        attrs: &[Normal, Color, Uv0],
-    },
-    Specimen {
-        name: "coloured, coded",
-        material: SpecimenMaterial::VertexColoured,
-        attrs: &[Normal, Color, Uv0, Uv1],
-    },
-    Specimen {
-        name: "plain",
-        material: SpecimenMaterial::VertexColoured,
-        attrs: &[Normal],
-    },
-    Specimen {
-        name: "plain, mapped",
-        material: SpecimenMaterial::VertexColoured,
-        attrs: &[Normal, Uv0],
-    },
-    Specimen {
-        name: "plain, coded",
-        material: SpecimenMaterial::VertexColoured,
-        attrs: &[Normal, Uv0, Uv1],
-    },
-    Specimen {
-        name: "precipitation",
-        material: SpecimenMaterial::Precipitation,
-        attrs: &[Uv0, Uv1],
-    },
-    Specimen {
-        name: "spray",
-        material: SpecimenMaterial::Spray,
-        attrs: &[Uv0],
-    },
+    Specimen::new(
+        "houses",
+        SpecimenMaterial::House,
+        &[Normal, Color, Uv0, Uv1],
+    ),
+    Specimen::new(
+        "bridges",
+        SpecimenMaterial::House,
+        &[Normal, PackedColor, Uv0, Uv1],
+    ),
+    Specimen::new("water", SpecimenMaterial::Water, &[Normal, Color, Uv0]),
+    Specimen::new("far view", SpecimenMaterial::Far, &[Normal, Color, Uv0]),
+    Specimen::new(
+        "far plants",
+        SpecimenMaterial::Far,
+        &[Normal, Color, Uv0, Uv1],
+    ),
+    Specimen::new(
+        "coloured",
+        SpecimenMaterial::VertexColoured,
+        &[Normal, Color],
+    ),
+    Specimen::new(
+        "coloured, mapped",
+        SpecimenMaterial::VertexColoured,
+        &[Normal, Color, Uv0],
+    ),
+    Specimen::new(
+        "coloured, coded",
+        SpecimenMaterial::VertexColoured,
+        &[Normal, Color, Uv0, Uv1],
+    ),
+    Specimen::new("plain", SpecimenMaterial::VertexColoured, &[Normal]),
+    Specimen::new(
+        "plain, mapped",
+        SpecimenMaterial::VertexColoured,
+        &[Normal, Uv0],
+    ),
+    Specimen::new(
+        "plain, coded",
+        SpecimenMaterial::VertexColoured,
+        &[Normal, Uv0, Uv1],
+    ),
+    Specimen::new(
+        "precipitation",
+        SpecimenMaterial::Precipitation,
+        &[Uv0, Uv1],
+    ),
+    Specimen::new("spray", SpecimenMaterial::Spray, &[Uv0]),
+    // The trees' two pipelines: a tree comes to the tested one when the
+    // camera is near it, a bare crown only in winter.
+    Specimen::tree(
+        "trees, solid",
+        SpecimenMaterial::TreeSolid,
+        &[Normal, Color, Uv0],
+        true,
+        false,
+    ),
+    Specimen::tree(
+        "near trees, solid",
+        SpecimenMaterial::TreeSolid,
+        &[Normal, Color, Uv0, Uv1],
+        true,
+        true,
+    ),
+    Specimen::tree(
+        "close trees, solid",
+        SpecimenMaterial::TreeSolid,
+        &[Normal, Color, Uv0, Uv1],
+        false,
+        true,
+    ),
+    Specimen::tree(
+        "trees, tested",
+        SpecimenMaterial::TreeTested,
+        &[Normal, Color, Uv0],
+        true,
+        false,
+    ),
+    Specimen::tree(
+        "near trees, tested",
+        SpecimenMaterial::TreeTested,
+        &[Normal, Color, Uv0, Uv1],
+        true,
+        true,
+    ),
+    Specimen::tree(
+        "close trees, tested",
+        SpecimenMaterial::TreeTested,
+        &[Normal, Color, Uv0, Uv1],
+        false,
+        true,
+    ),
 ];
 
 /// The warm-up's state; the app sets [`Self::wanted`] and
@@ -251,15 +339,18 @@ pub fn specimen_mesh(s: &Specimen) -> Mesh {
         positions: q.iter().map(|[x, y]| [x - 0.5, y - 0.5, 0.0]).collect(),
         normals: vec![[0.0, 0.0, 1.0]; 4],
         // Alpha 3: a code, as in the houses' colours (kept as floats; a
-        // colour within 0 – 1 would be packed – the same shader defs).
+        // colour within 0 – 1 would be packed – the same shader defs). The
+        // trees' are packed, their feet are not.
         colors: if has(Color) {
-            vec![[0.6, 0.6, 0.6, 3.0]; 4]
+            vec![[0.6, 0.6, 0.6, if s.is_tree() { 1.0 } else { 3.0 }]; 4]
+        } else if has(PackedColor) {
+            vec![[0.6, 0.6, 0.6, 1.0]; 4]
         } else {
             Vec::new()
         },
         uvs: if has(Uv0) { q.to_vec() } else { Vec::new() },
         uvs_b: if has(Uv1) {
-            vec![[1.0, 0.0]; 4]
+            vec![[1.0, if s.is_tree() { 0.5 } else { 0.0 }]; 4]
         } else {
             Vec::new()
         },
@@ -300,6 +391,7 @@ fn warm_up(
     mut precip: Option<ResMut<Assets<crate::weather::precipitation::PrecipMaterial>>>,
     mut spray: Option<ResMut<Assets<crate::weather::spray::SprayMaterial>>>,
     library: Option<Res<crate::shader_ready::ShaderLibrary>>,
+    paths: Option<Res<crate::tree_path::TreeMaterials>>,
 ) {
     if !warm.wanted || warm.done {
         for e in &specimens {
@@ -321,7 +413,7 @@ fn warm_up(
     {
         let n = SPECIMENS.len() as f32;
         for (i, s) in SPECIMENS.iter().enumerate() {
-            if warm.shown.contains(&i) {
+            if warm.shown.contains(&i) || !s.here() {
                 continue;
             }
             let mesh = Mesh3d(meshes.add(specimen_mesh(s)));
@@ -329,7 +421,15 @@ fn warm_up(
             let x = (i as f32 - 0.5 * (n - 1.0)) * SIZE_M * 1.2;
             let at = Transform::from_xyz(x, -0.3, -AHEAD_M).with_scale(Vec3::splat(SIZE_M));
             let tag = (WarmSpecimen(i), at, ChildOf(cam));
-            let spawned = match s.material {
+            let tree = |solid: bool| {
+                let base = &package.as_deref()?.trees;
+                if solid {
+                    paths.as_deref()?.solid(base)
+                } else {
+                    Some(base.clone())
+                }
+            };
+            let mut spawned = match s.material {
                 SpecimenMaterial::House => house
                     .as_deref()
                     .map(|h| commands.spawn((tag, mesh, MeshMaterial3d(h.handle.clone())))),
@@ -352,7 +452,14 @@ fn warm_up(
                     let m = a.add(crate::weather::spray::SprayMaterial { spray: default() });
                     commands.spawn((tag, mesh, MeshMaterial3d(m)))
                 }),
+                SpecimenMaterial::TreeSolid | SpecimenMaterial::TreeTested => {
+                    tree(s.material == SpecimenMaterial::TreeSolid)
+                        .map(|m| commands.spawn((tag, mesh, MeshMaterial3d(m))))
+                }
             };
+            if let (Some(e), true) = (&mut spawned, s.ranged) {
+                e.insert(crate::quality::near_tree_range());
+            }
             if spawned.is_some() {
                 warm.shown.push(i);
             }
@@ -490,7 +597,7 @@ pub(crate) mod tests {
                     "{:?}",
                     match a {
                         Attr::Normal => Mesh::ATTRIBUTE_NORMAL,
-                        Attr::Color => Mesh::ATTRIBUTE_COLOR,
+                        Attr::Color | Attr::PackedColor => Mesh::ATTRIBUTE_COLOR,
                         Attr::Uv0 => Mesh::ATTRIBUTE_UV_0,
                         Attr::Uv1 => Mesh::ATTRIBUTE_UV_1,
                     }
@@ -499,7 +606,7 @@ pub(crate) mod tests {
             }
             assert_eq!(attr_set(&m), want, "{}", s.name);
             assert!(
-                seen.insert((s.material, s.attrs)),
+                seen.insert((s.material, s.attrs, s.ranged)),
                 "{}: twice the same variant",
                 s.name
             );
@@ -526,6 +633,11 @@ pub(crate) mod tests {
         assert!(has(SpecimenMaterial::Far, &[Normal, Color, Uv0, Uv1]));
         // pbr.wesl: VERTEX_COLORS only.
         assert!(has(SpecimenMaterial::VertexColoured, &[Normal, Color]));
+        // see_through.wesl, both pipelines (O4a): with and without feet.
+        for m in [SpecimenMaterial::TreeSolid, SpecimenMaterial::TreeTested] {
+            assert!(has(m, &[Normal, Color, Uv0]));
+            assert!(has(m, &[Normal, Color, Uv0, Uv1]));
+        }
         // That the tiles' own house and water meshes have these sets:
         // package::tests::the_warm_up_specimens_have_the_tiles_layouts.
     }

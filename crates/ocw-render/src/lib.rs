@@ -117,6 +117,7 @@ pub mod touch_hud;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
 pub mod traffic;
+pub mod tree_path;
 pub mod tunnel;
 pub mod tunnel_cut;
 pub mod tunnel_mesh;
@@ -642,6 +643,7 @@ impl Plugin for OcwRenderPlugins {
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
         bevy::shader::load_shader_library!(app, "maps.wesl");
+        bevy::shader::load_shader_library!(app, "structure.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
         // The values every world material shares (11.4.2 *World globals*):
         // before any of them too.

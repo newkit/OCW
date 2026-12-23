@@ -61,6 +61,9 @@ pub mod mouth;
 pub mod neck;
 pub mod oak_floor;
 pub mod parts;
+#[cfg(feature = "tools")]
+pub mod plantbake;
+pub mod plants;
 pub mod pose;
 pub mod posters;
 pub mod props;

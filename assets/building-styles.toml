@@ -33,8 +33,19 @@
 #   wall_colours   plaster colours (sRGB hex), one picked per building; other
 #                  materials keep their own colour
 #   roof_materials roof material mix (tiles, slate, metal, concrete, glass,
-#                  wood, grass)
+#                  wood: shingles, grass)
+#   tiles          the clay tile of the region: "flat" (interlocking,
+#                  Central Europe) or "barrel" (Mediterranean)
 #   roof_colours   clay tile colours, one picked per building
+#   slate_colours  slate colours, one picked per building (none: the
+#                  colour of the slate picture)
+#   metal_colours  sheet metal colours, the same way (none: the colour of
+#                  the sheet picture, a dark red)
+#   flat_roofs     what untagged flat roofs are covered with: concrete,
+#                  terrace (terracotta tiles) or coating (a pale paint),
+#                  weights (none: concrete). Where the roof's colour was
+#                  measured, terracotta is only for clay-coloured and pinkish roofs
+#   terrace_colours, coating_colours   their colours, one per building
 #   window         window style (below; "none": no windows)
 #   chimney        probability of a chimney on a pitched roof
 #   dormers        dormers or roof windows on an untagged pitched roof (gabled
@@ -198,6 +209,9 @@ parapet_m = 0.3
 walls = { plaster = 1.0 }
 wall_colours = ["#f1ece0", "#ece3cf", "#e9dcc0", "#f3efe6", "#e4e0d8", "#efe2c4", "#e8d6c0"]
 roof_materials = { tiles = 1.0 }
+tiles = "flat"
+metal_colours = ["#6e7172", "#7f8382", "#5b4c44", "#6d3b30"]
+flat_roofs = { concrete = 1.0 }
 roof_colours = ["#8e3b26", "#7a3324", "#9a4a2c", "#6e3a2c", "#5b4a43"]
 window = "house"
 chimney = 0.0
@@ -330,7 +344,7 @@ overhang_m = 1.2
 walls = { plaster = 0.6, timber = 0.4 }
 upper = { timber = 0.6 }
 wall_colours = ["#f2efe8", "#ebe6da", "#e7e1d3"]
-roof_materials = { slate = 0.45, tiles = 0.35, metal = 0.2 }
+roof_materials = { tiles = 0.7, slate = 0.1, wood = 0.05, metal = 0.15 }
 roof_colours = ["#6b3e2e", "#5a3a30", "#7a4a35"]
 window = "alpine"
 chimney = 0.5
@@ -391,8 +405,8 @@ overhang_m = 0.0
 chimney = 0.0
 
 # --- Black Forest uplands: the farmhouse with the huge hipped or half-hipped
-# roof coming down to the ground floor, dark shingle / tile roofs, timber
-# walls; houses with steep gables and green shutters ---------------------------
+# roof coming down to the ground floor, dark tiled roofs, a few of wooden
+# shingles (slate only on churches), timber walls; houses with steep gables and green shutters ---------------------------
 
 [[style]]
 id = "blackforest"
@@ -408,7 +422,7 @@ overhang_m = 0.7
 walls = { plaster = 0.75, timber = 0.25 }
 upper = { timber = 0.3 }
 wall_colours = ["#f2eee6", "#ece5d6", "#efe7d3"]
-roof_materials = { tiles = 0.6, slate = 0.4 }
+roof_materials = { tiles = 0.97, wood = 0.03 }
 roof_colours = ["#5b3328", "#6e3b2b", "#4f3a33", "#7c4330"]
 window = "house_shutters"
 dormers = { shed = 0.2, gabled = 0.1, window = 0.05 }
@@ -429,7 +443,7 @@ eave_drop_m = 2.5
 overhang_m = 1.0
 walls = { timber = 0.6, plaster = 0.4 }
 upper = { timber = 0.7 }
-roof_materials = { slate = 0.5, tiles = 0.5 }
+roof_materials = { tiles = 0.75, wood = 0.15, metal = 0.1 }
 roof_colours = ["#4a3229", "#5b3328", "#3f3633"]
 window = "farm"
 chimney = 0.2
@@ -448,6 +462,7 @@ window = "barn"
 
 [style.kind.religious]
 roofs = { gabled = 1.0 }
+roof_materials = { tiles = 0.5, slate = 0.5 }
 walls = { plaster = 1.0 }
 upper = { plaster = 1.0 }
 window = "church"
@@ -488,6 +503,10 @@ walls = { plaster = 0.9, stone = 0.1 }
 upper = { plaster = 1.0 }
 wall_colours = ["#f6f4ee", "#f4f1e8", "#f7f5f0", "#efe3c4", "#e9d3a6", "#e3c48f", "#d9a27a", "#f0e6b8"]
 roof_materials = { tiles = 1.0 }
+tiles = "barrel"
+flat_roofs = { terrace = 0.5, coating = 0.4, concrete = 0.1 }
+terrace_colours = ["#b07a50", "#a5673f", "#9a5a3c", "#b98c66"]
+coating_colours = ["#e4dfd4", "#d6d1c6", "#cbc5b9", "#dccfb8", "#c8b79f"]
 roof_colours = ["#a14d2e", "#b05a36", "#93452c"]
 window = "canary"
 chimney = 0.0
@@ -518,6 +537,7 @@ entrances = { shutter = 0.95, door = 0.05 }
 [style.kind.industrial]
 roofs = { flat = 0.7, gabled = 0.3 }
 walls = { concrete = 0.6, metal = 0.4 }
+flat_roofs = { coating = 0.9, concrete = 0.1 }
 parapet_m = 0.5
 window = "industrial"
 
@@ -545,12 +565,20 @@ window = "none"
 [style.kind.garage]
 roofs = { flat = 1.0 }
 
+# No terrace on a carport or a greenhouse.
+[style.kind.canopy]
+flat_roofs = { concrete = 1.0 }
+
+[style.kind.greenhouse]
+flat_roofs = { concrete = 1.0 }
+
 # Chimneys stay plain concrete shafts here too (the style's kinds would
 # come before the default style's chimney preset).
 [style.kind.chimney]
 roofs = { flat = 1.0 }
 walls = { concrete = 1.0 }
 roof_materials = { concrete = 1.0 }
+flat_roofs = { concrete = 1.0 }
 window = "none"
 parapet_m = 0.0
 overhang_m = 0.0
@@ -575,6 +603,8 @@ walls = { stone = 0.7, plaster = 0.3 }
 upper = { stone = 0.6, timber = 0.15 }
 wall_colours = ["#e8e2d6", "#ddd5c5", "#d6c9b0", "#cfc6b8"]
 roof_materials = { slate = 0.9, metal = 0.1 }
+slate_colours = ["#4f5459", "#474c52", "#5a5e62", "#52504d"]
+metal_colours = ["#565a5d", "#676b6c", "#4d5257"]
 roof_colours = ["#5a3a30", "#6b3e2e"]
 window = "alpine"
 chimney = 0.6
@@ -612,6 +642,8 @@ balconies = { long = 0.3 }
 
 [style.kind.barn]
 roofs = { gabled = 1.0 }
+# (Else the default style's barn, with its tiles, would come first.)
+roof_materials = { slate = 0.9, metal = 0.1 }
 walls = { stone = 0.7, timber = 0.3 }
 upper = { timber = 0.5 }
 window = "barn"

@@ -213,6 +213,28 @@ impl LightMap {
         true
     }
 
+    /// Takes from `from` (a wider map with the same origin) the squares this
+    /// map's windows lack; how many (rides through a map file).
+    pub fn fill(&mut self, from: &LightMap) -> usize {
+        let mut n = 0;
+        for (w, f) in [(&mut self.far, &from.far), (&mut self.near, &from.near)] {
+            for i in 0..w.slots.len() {
+                let (x, z) = (w.x0 + i as i32 % w.w, w.z0 + i as i32 / w.w);
+                if w.slots[i].is_none()
+                    && let Some(s) = f.slot(x, z)
+                    && let Some(c) = &f.slots[s]
+                {
+                    w.slots[i] = Some(c.clone());
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            self.sum_up();
+        }
+        n
+    }
+
     fn sum_up(&mut self) {
         self.top = f32::NEG_INFINITY;
         for c in self.far.slots.iter().chain(&self.near.slots).flatten() {

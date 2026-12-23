@@ -61,11 +61,49 @@ pub struct GroundSet {
     pub mix: ClassMix,
 }
 
+/// A layer of the library: its repeat size (m), the mean colour it is drawn
+/// in and what its picture is multiplied by for it (1 where the picture's
+/// own mean is right; [`Material::picture_tint`]).
+#[derive(Clone, Copy)]
+struct LayerLook {
+    size: f32,
+    /// The picture's own mean.
+    mean: [f32; 3],
+    colour: [f32; 3],
+    tint: [f32; 3],
+}
+
+impl LayerLook {
+    fn of(m: &Material, mean: [f32; 3]) -> Self {
+        Self {
+            size: m.size_m,
+            mean,
+            colour: m.base_colour(mean),
+            tint: m.picture_tint(mean),
+        }
+    }
+}
+
 impl GroundSet {
     /// The look with or without the textures, as they are here now.
     pub fn look_now(&self) -> TerrainLook {
         let mut look = self.look;
         look.mode.x = if self.maps.is_some() { 1.0 } else { 0.0 };
+        look
+    }
+
+    /// [`GroundSet::look_now`] with the region's tint per layer
+    /// ([`crate::package::TileLook::near_tint`]) on top of what brings the
+    /// pictures to their materials' colours.
+    pub fn look_tinted(&self, near_tint: Option<[[f32; 3]; GROUND_LAYERS]>) -> TerrainLook {
+        let mut look = self.look_now();
+        for (slot, [r, g, b]) in look
+            .material_tint
+            .iter_mut()
+            .zip(near_tint.into_iter().flatten())
+        {
+            *slot *= Vec4::new(r, g, b, 1.0);
+        }
         look
     }
 }
@@ -79,8 +117,10 @@ pub struct MaterialLibrary {
     pub road: Option<Maps>,
     /// Repeat sizes of the road layers (m).
     pub road_sizes: [f32; ROAD_IDS.len()],
-    /// Mean albedo of the road layers (linear RGB).
+    /// The mean colour each road layer is drawn in (linear RGB).
     pub road_means: [[f32; 3]; ROAD_IDS.len()],
+    /// What each road layer's picture is multiplied by for it.
+    pub road_tints: [[f32; 3]; ROAD_IDS.len()],
     /// The building layers (Phase 8 T4; `None`: a library without them,
     /// the houses keep flat colours).
     pub buildings: Option<BuildingLayers>,
@@ -100,7 +140,8 @@ pub struct MaterialLibrary {
 
 impl MaterialLibrary {
     /// The library of `manifest` without its textures: the sizes, mean
-    /// colours (`mean`) and class mixes everything is built for.
+    /// colours and class mixes everything is built for. `mean`: the mean
+    /// of a material's picture; it is drawn in its `colour` if it has one.
     pub fn look_only(
         manifest: &MaterialManifest,
         mean: impl Fn(&Material) -> [f32; 3],
@@ -110,7 +151,7 @@ impl MaterialLibrary {
                 .get(id)
                 .ok_or_else(|| format!("material `{id}` missing"))
         };
-        let layer = |id: &str| find(id).map(|m| (m.size_m, mean(m)));
+        let layer = |id: &str| find(id).map(|m| LayerLook::of(m, mean(m)));
         let road = ROAD_IDS
             .iter()
             .map(|id| layer(id))
@@ -122,15 +163,17 @@ impl MaterialLibrary {
                 .collect::<Result<Vec<_>, String>>()?;
             let mut look = TerrainLook::default();
             look.mode.x = 1.0;
-            for (i, (size, _)) in layers.iter().enumerate() {
-                look.set_size(i, *size);
+            for (i, l) in layers.iter().enumerate() {
+                look.set_size(i, l.size);
+                let [r, g, b] = l.tint;
+                look.material_tint[i] = Vec4::new(r, g, b, 1.0);
             }
             Ok::<_, String>(GroundSet {
                 id: id.to_owned(),
                 time_zones,
                 maps: None,
                 look,
-                means: std::array::from_fn(|i| layers[i].1),
+                means: std::array::from_fn(|i| layers[i].colour),
                 mix,
             })
         };
@@ -160,23 +203,25 @@ impl MaterialLibrary {
         Ok(Self {
             sets,
             road: None,
-            road_sizes: std::array::from_fn(|i| road[i].0),
-            road_means: std::array::from_fn(|i| road[i].1),
+            road_sizes: std::array::from_fn(|i| road[i].size),
+            road_means: std::array::from_fn(|i| road[i].colour),
+            road_tints: std::array::from_fn(|i| road[i].tint),
             buildings: buildings
                 .map_err(|e| old("houses", e))
                 .ok()
                 .map(|l| BuildingLayers {
                     maps: None,
-                    sizes: std::array::from_fn(|i| l[i].0),
-                    means: std::array::from_fn(|i| l[i].1),
+                    sizes: std::array::from_fn(|i| l[i].size),
+                    means: std::array::from_fn(|i| l[i].mean),
+                    colours: std::array::from_fn(|i| l[i].colour),
                 }),
             gear: gear
                 .map_err(|e| old("riders and bikes", e))
                 .ok()
                 .map(|l| GearLayers {
                     maps: None,
-                    sizes: std::array::from_fn(|i| l[i].0),
-                    means: std::array::from_fn(|i| l[i].1),
+                    sizes: std::array::from_fn(|i| l[i].size),
+                    means: std::array::from_fn(|i| l[i].mean),
                 }),
             credits: ocw_assets::materials::credits(manifest)
                 .iter()
@@ -241,8 +286,10 @@ pub struct BuildingLayers {
     pub maps: Option<Maps>,
     /// Repeat sizes (m).
     pub sizes: [f32; crate::house_style::LAYERS],
-    /// Mean albedo (linear RGB).
+    /// Mean albedo of the pictures (linear RGB): the shader divides by it.
     pub means: [[f32; 3]; crate::house_style::LAYERS],
+    /// The materials' own colours (linear RGB), where a house has none.
+    pub colours: [[f32; 3]; crate::house_style::LAYERS],
 }
 
 /// The rider and bike materials as texture arrays, in
@@ -656,6 +703,16 @@ mod tests {
         }
     }
 
+    /// The texture layers in the order of the library's list, each with its
+    /// material of the shipped manifest (realism stage TX1).
+    #[test]
+    fn every_layer_has_its_material() {
+        for (i, l) in crate::house_style::Layer::TEXTURED.into_iter().enumerate() {
+            assert_eq!(l as usize, i);
+            assert_eq!(l.material_id(), Some(BUILDING_IDS[i]), "{l:?}");
+        }
+    }
+
     #[test]
     fn layers_become_one_array_in_layer_major_order() {
         let (a, b) = (tex(TexFormat::Bc3Srgb, 8, 1), tex(TexFormat::Bc3Srgb, 8, 2));
@@ -745,6 +802,162 @@ mod tests {
         lib.drop_maps();
         assert!(lib.road.is_none() && lib.buildings.as_ref().unwrap().maps.is_none());
         assert!(!lib.set_for(None).look_now().textured());
+    }
+
+    fn shipped() -> (MaterialManifest, MaterialLibrary) {
+        let manifest = MaterialManifest::parse(ocw_assets::materials::SHIPPED).unwrap();
+        let lib = MaterialLibrary::look_only(&manifest, |m| m.mean.unwrap()).unwrap();
+        (manifest, lib)
+    }
+
+    /// Within 3 % of each other, channel by channel.
+    fn same(a: [f32; 3], b: [f32; 3]) -> bool {
+        (0..3).all(|k| (a[k] / b[k] - 1.0).abs() < 0.03)
+    }
+
+    fn luma(c: [f32; 3]) -> f32 {
+        0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    }
+
+    /// Realism stage TX1c: a surface's colour is the same with its picture
+    /// (the picture's mean times what the shader multiplies it by), without
+    /// it and far away: roads and houses.
+    #[test]
+    fn a_picture_brings_detail_and_no_other_colour() {
+        let (manifest, lib) = shipped();
+        let picture = |id: &str| manifest.get(id).unwrap().mean.unwrap();
+        let road = crate::road_material::RoadExtension::new(
+            Some(&lib),
+            &ocw_world::road_dress::MarkingStyle::default(),
+        );
+        let mixed = |p: [f32; 3], t: Vec4| [p[0] * t.x, p[1] * t.y, p[2] * t.z];
+        for (i, id) in ROAD_IDS.iter().enumerate() {
+            let near = mixed(picture(id), road.look.tints[i]);
+            assert!(same(near, lib.road_means[i]), "{id}: {near:?}");
+        }
+        // Houses: the shader divides by the picture's mean and multiplies by
+        // the house's colour, so the divisor has to stay the picture's.
+        let b = lib.buildings.as_ref().unwrap();
+        for (i, id) in BUILDING_IDS.iter().enumerate() {
+            assert_eq!(b.means[i], picture(id), "{id}");
+            let own = manifest.get(id).unwrap().base_colour(picture(id));
+            assert_eq!(b.colours[i], own, "{id}");
+        }
+        let set = &lib.sets[0];
+        let look = crate::package::TileLook::of_library(&lib, set);
+        assert_eq!(look.house.means, Some(b.colours));
+        assert_eq!(look.road_colours, Some(lib.road_means.to_vec()));
+    }
+
+    /// The same for the ground: every land class of every region, plain and
+    /// with a measured palette. Near: the class's mix of tinted pictures
+    /// under the canopy's shade; far: the class's colour in the colour map.
+    #[test]
+    fn every_land_class_has_one_colour_near_and_far() {
+        use crate::package::TileLook;
+        use ocw_world::landuse::LandClass;
+        use ocw_world::look::{Palette, PaletteEntry, PaletteKey, RegionLook};
+        let (manifest, lib) = shipped();
+        let entry = |class, rgb| PaletteEntry {
+            key: PaletteKey::Land(class),
+            rgb,
+            samples: 1000,
+            source: 0,
+        };
+        let measured = RegionLook {
+            palette: Some(Palette {
+                sources: vec![],
+                entries: vec![
+                    entry(LandClass::Meadow, [104, 118, 66]),
+                    entry(LandClass::Forest, [52, 66, 40]),
+                    entry(LandClass::Wetland, [92, 100, 62]),
+                    entry(LandClass::Rock, [120, 115, 100]),
+                ],
+            }),
+            ..Default::default()
+        };
+        for set in &lib.sets {
+            let region = manifest.regions.iter().find(|r| r.id == set.id);
+            let pictures: [[f32; 3]; GROUND_LAYERS] = std::array::from_fn(|i| {
+                let id = region.map_or(GROUND_IDS[i].to_owned(), |r| r.layer(GROUND_IDS[i]));
+                manifest.get(&id).unwrap().mean.unwrap()
+            });
+            let plain = TileLook::of_library(&lib, set);
+            let tinted = plain.clone().with_region(&measured, Some(set), None);
+            assert!(tinted.near_tint.is_some());
+            for look in [plain, tinted] {
+                let near = set.look_tinted(look.near_tint);
+                let far = look.palette.as_ref().unwrap();
+                for class in LandClass::ALL {
+                    let w = set.mix[class as usize];
+                    let shade = crate::ground::canopy_shade(w[crate::ground::FOREST_FLOOR]);
+                    let near: [f32; 3] = std::array::from_fn(|k| {
+                        let one = |i: usize| w[i] * pictures[i][k] * near.material_tint[i][k];
+                        (0..GROUND_LAYERS).map(one).sum::<f32>() * shade
+                    });
+                    let far = crate::house_style::linear(far[class as usize]);
+                    assert!(same(near, far), "{} {class:?}: {near:?} {far:?}", set.id);
+                }
+            }
+        }
+    }
+
+    /// The colours that were wrong with the textures (realism stage TX1c):
+    /// asphalt (bleached to a pale grey) is as bright as in the flat look
+    /// and a neutral grey, concrete (yellow) a neutral grey as bright as its
+    /// picture; a forest's ground is dark and green-brown (it was beige).
+    #[test]
+    fn asphalt_concrete_and_the_forest_floor_have_true_colours() {
+        use ocw_world::RoadSurface;
+        use ocw_world::landuse::LandClass;
+        let (_, lib) = shipped();
+        let asphalt = lib.road_means[RoadSurface::Asphalt.code() as usize];
+        let [r, g, b, _] = ocw_world::looks::surfaces::road_colour(
+            ocw_world::graph::RoadClass::Secondary,
+            RoadSurface::Asphalt,
+        );
+        assert!((luma(asphalt) / luma([r, g, b]) - 1.0).abs() < 0.03);
+        // No violet: never less green than red or blue.
+        assert!(asphalt[1] >= asphalt[0] && asphalt[1] >= asphalt[2]);
+        assert!(asphalt[2] > 0.95 * asphalt[1] && asphalt[0] > 0.95 * asphalt[1]);
+        // White lines stand out from it as they do in the flat look.
+        let white = luma(ocw_world::road_dress::MarkingStyle::default().line_colour);
+        assert!(white / luma(asphalt) > 0.99 * white / luma([r, g, b]));
+        // New asphalt is darker than the worn one.
+        let worn = lib.road_means[RoadSurface::WornAsphalt.code() as usize];
+        assert!(luma(asphalt) < 0.6 * luma(worn));
+
+        let layer = crate::house_style::Layer::Concrete;
+        let concrete = lib.buildings.as_ref().unwrap().colours[layer as usize];
+        let picture = lib.buildings.as_ref().unwrap().means[layer as usize];
+        assert!((luma(concrete) / luma(picture) - 1.0).abs() < 0.03);
+        // Neutral, a little warm.
+        assert!(concrete[2] < concrete[1] && concrete[2] > 0.9 * concrete[0]);
+
+        let look = crate::package::TileLook::of_library(&lib, &lib.sets[0]);
+        let floor = look.palette.unwrap()[LandClass::Forest as usize];
+        assert!(!crate::region_look::is_sand(floor), "{floor:?}");
+        assert!(
+            floor[1] >= floor[0] && floor[0] > 1.2 * floor[2],
+            "{floor:?}"
+        );
+        assert!(luma(crate::house_style::linear(floor)) < 0.09);
+    }
+
+    /// Decided 2026-12-23: the worn, cracked asphalt stays as it is – its
+    /// picture's own colour, multiplied by exactly 1.
+    #[test]
+    fn the_worn_asphalt_is_drawn_as_its_picture() {
+        let (_, lib) = shipped();
+        let i = ocw_world::RoadSurface::WornAsphalt.code() as usize;
+        assert_eq!(ROAD_IDS[i], "asphalt_worn");
+        assert_eq!(lib.road_means[i], [0.0929, 0.0915, 0.0815]);
+        let road = crate::road_material::RoadExtension::new(
+            Some(&lib),
+            &ocw_world::road_dress::MarkingStyle::default(),
+        );
+        assert_eq!(road.look.tints[i], Vec4::ONE);
+        assert_eq!(road.look.sizes[0][i], 3.0);
     }
 
     /// The road layers are the road surfaces' materials, in code order.

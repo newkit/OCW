@@ -9,7 +9,7 @@
 # test-output/index.md. Run from deb (`make test-look BASE=REF HEAD=REF`).
 #
 #   scripts/test-look.sh [--base REF] [--head REF] [--machine M] [--only GLOB,...]
-#                        [--x11] [--no-video] [--label TEXT]
+#                        [--x11] [--no-video] [--label TEXT] [--shots FILE]
 #
 # BASE defaults to main, HEAD to HEAD (this checkout's commit). Both trees
 # are checked out as detached worktrees in $OCW_LOOK_TREES (default
@@ -25,14 +25,15 @@
 # the BASE checkout is synced first, the HEAD run renders it, then its own
 # tree, then compares). --x11 renders on lavapipe (X11)
 # instead of the GPU (Wayland). BASE = HEAD renders the same tree twice:
-# that is how the noise threshold of look-shots.toml is measured.
+# that is how the noise threshold of look-shots.toml is measured. --shots
+# takes another shot list of the same format (scripts/bridge-shots.toml).
 #
 # Exit: 0 every shot under the noise threshold and no new flashes, 1 a
 # change (see the summary), 2 an error.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
-BASE=main HEADREF=HEAD MACHINE="" LABEL="" PASS=()
+BASE=main HEADREF=HEAD MACHINE="" LABEL="" PASS=() SHOTS=scripts/look-shots.toml
 while [ $# -gt 0 ]; do
   case $1 in
     --base) BASE=${2:?}; shift 2 ;;
@@ -41,6 +42,7 @@ while [ $# -gt 0 ]; do
     --only) PASS+=(--only "${2:?}"); shift 2 ;;
     --x11) PASS+=(--x11); shift ;;
     --no-video) PASS+=(--no-video); shift ;;
+    --shots) SHOTS=${2:?}; [ -f "$SHOTS" ] || { echo "test-look.sh: no $SHOTS" >&2; exit 2; }; shift 2 ;;
     --label) LABEL=${2:?}; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "test-look.sh: unknown argument $1" >&2; exit 2 ;;
@@ -53,7 +55,7 @@ OUT=test-output/look/$RUN
 LABEL=${LABEL:-look $BASE (${base_sha:0:9}) vs $HEADREF (${head_sha:0:9})}
 MACHINE=${MACHINE:-$(scripts/pick-machine.sh --long --no-slow-link)}
 TREES=${OCW_LOOK_TREES:-$HOME/tmp/look-trees}
-SUITE=(scripts/look_suite.py scripts/look_diff.py scripts/look-shots.toml scripts/render_scenes.py
+SUITE=(scripts/look_suite.py scripts/look_diff.py "$SHOTS" scripts/render_scenes.py
        scripts/render-scenes.sh scripts/flash_detect.py .claude/skills/run-ocw/drive.sh)
 echo "look suite: $LABEL on $MACHINE, run $RUN"
 
@@ -83,11 +85,11 @@ head_co=$(rem "$head_sha" checkout)
 echo "== base: $BASE (${base_sha:0:9}) in $base_co; head: $HEADREF (${head_sha:0:9}) in $head_co"
 rem "$base_sha" sync
 q() { printf '%q' "$1"; }
-render="python3 scripts/look_suite.py render ${PASS[*]}"
+render="python3 scripts/look_suite.py --shots $SHOTS render ${PASS[*]}"
 # One run, one slot: BASE in its checkout, HEAD in this one, the diff.
 remote_cmd="(cd $base_co && OCW_BUILD_ID=$base_sha OCW_LOOK_REF=$(q "$BASE") OCW_LOOK_MACHINE=$MACHINE $render --out $OUT/base); b=\$?; \
 OCW_LOOK_REF=$(q "$HEADREF") OCW_LOOK_MACHINE=$MACHINE $render --out $OUT/head; h=\$?; \
-python3 scripts/look_diff.py compare $base_co/$OUT/base $OUT/head --out $OUT/diff --label $(q "$LABEL"); d=\$?; \
+python3 scripts/look_diff.py compare $base_co/$OUT/base $OUT/head --out $OUT/diff --shots $SHOTS --label $(q "$LABEL"); d=\$?; \
 echo \"look renders: base exit \$b, head exit \$h, diff exit \$d\"; [ \$b = 0 ] && [ \$h = 0 ] || exit 2; exit \$d"
 rc=0
 OCW_REMOTE_CLASS=long OCW_REMOTE_LABEL="look suite: $BASE vs $HEADREF" rem "$head_sha" run "$remote_cmd" || rc=$?

@@ -82,6 +82,28 @@
     "time 2026-06-10 13:00"
    ],
    "rider": "cy"
+  },
+  {
+   "name": "bf-viaduct",
+   "description": "Black Forest north: a high concrete bridge from beside it (spec 4.8.6)",
+   "world": "blackforest",
+   "near": "25952,37036",
+   "commands": [
+    "camera.orbit -55 5 14",
+    "time 2026-06-15 12:30"
+   ],
+   "rider": "bea"
+  },
+  {
+   "name": "bf-arches",
+   "description": "Bad Wildbad: a stone bridge of three arches",
+   "world": "blackforest",
+   "near": "22826,1020",
+   "commands": [
+    "camera.orbit 65 3 20",
+    "time 2026-06-15 12:30"
+   ],
+   "rider": "dee"
   }
  ]
 }

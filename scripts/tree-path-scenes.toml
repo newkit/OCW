@@ -1,0 +1,326 @@
+# The places where trees need the test per pixel (spec 4.6.1 *Trees without
+# a pixel test*, realism plan O4a): the rider seen through the wood (the
+# see-through trees), the band where the close models change to the basic
+# ones, bare and thinning crowns, a long line of sight over the wood, and
+# rides in winter and with the camera beside the road. The rider stands on
+# the climb (0 W), so two builds show the same picture. Rendered with both:
+#
+#   OCW_CAPTURE_PNG=1 scripts/render-scenes.sh --scenes scripts/tree-path-scenes.toml \
+#     --world ~/src/OCW/data/blackforest/blackforest-north.ocwpkg --out OUT
+#   scripts/look_diff.py compare BEFORE AFTER --out DIFF
+
+[[scene]]
+name = "through-summer"
+description = "Black Forest, Baden-Baden – Mummelsee km 9: the rider seen through the summer wood"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 9", "3=camera.orbit 100 14 26", "4=time 2026-06-15 12:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 12:00", "9=time pause", "9=weather clear"]
+video = 0.04
+warmup = 30.0
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 88.0
+height_cm = 164.0
+ftp_w = 310
+bike = "gravel"
+frame_color = "#26C6DA"
+jersey_color = "#212121"
+helmet_color = "#EF6C00"
+kit = "chevrons"
+body_build = "strong"
+skin = 3
+face = 4
+face_slider = 8
+hair = 5
+hair_color = "#6B4426"
+glasses = 0
+kit_second = "#8E24AA"
+kit_third = "#FAFAFA"
+shorts_color = "#EF6C00"
+helmet_finish = "gloss"
+"""
+
+[[scene]]
+name = "through-summer-km7"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the rider seen through the summer wood from the other side"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 7", "3=camera.orbit 265 10 34", "4=time 2026-06-15 10:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 10:00", "9=time pause", "9=weather clear"]
+video = 0.04
+warmup = 30.0
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 67.0
+height_cm = 158.0
+ftp_w = 230
+bike = "road-aero"
+frame_color = "#283593"
+jersey_color = "#37474F"
+helmet_color = "#FDD835"
+kit = "band"
+body_build = "slim"
+skin = 5
+face = 2
+face_slider = 0
+hair = 2
+hair_color = "#E0C080"
+glasses = 0
+kit_second = "#FAFAFA"
+kit_third = "#00838F"
+shorts_color = "#1565C0"
+helmet_finish = "matte"
+"""
+
+[[scene]]
+name = "band-summer"
+description = "Black Forest, Baden-Baden – Mummelsee km 9: along the road in summer: close models near, basic ones behind"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 9", "3=camera.orbit 15 8 7", "4=time 2026-06-15 12:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 12:00", "9=time pause", "9=weather clear"]
+video = 0.04
+warmup = 30.0
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 60.0
+height_cm = 171.0
+ftp_w = 230
+bike = "road"
+frame_color = "#C62828"
+jersey_color = "#6A1B9A"
+helmet_color = "#37474F"
+kit = "stripes"
+body_build = "strong"
+skin = 1
+face = 5
+face_slider = 4
+hair = 6
+hair_color = "#1B1B1B"
+glasses = 1
+kit_second = "#F06292"
+kit_third = "#1565C0"
+shorts_color = "#FDD835"
+helmet_finish = "matte"
+"""
+
+[[scene]]
+name = "through-autumn"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: the rider seen through thinning crowns"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 7", "3=camera.orbit 70 16 32", "4=time 2026-10-28 12:00", "5=time pause", "5=weather clear", "8=time 2026-10-28 12:00", "9=time pause", "9=weather clear"]
+video = 0.04
+warmup = 30.0
+riders = """
+active = "Pia Hairpin"
+
+[[rider]]
+name = "Pia Hairpin"
+weight_kg = 58.0
+height_cm = 180.0
+ftp_w = 240
+bike = "gravel"
+frame_color = "#C62828"
+jersey_color = "#AD1457"
+helmet_color = "#FAFAFA"
+kit = "sash"
+body_build = "slim"
+skin = 5
+face = 3
+face_slider = 1
+hair = 0
+hair_color = "#B5651D"
+glasses = 2
+kit_second = "#F9A825"
+kit_third = "#8E24AA"
+shorts_color = "#37474F"
+helmet_finish = "gloss"
+"""
+
+[[scene]]
+name = "band-winter"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: along the road in winter: bare beeches and spruces"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 7", "3=camera.orbit -20 9 9", "4=time 2026-01-20 12:00", "5=time pause", "5=weather clear", "8=time 2026-01-20 12:00", "9=time pause", "9=weather clear"]
+video = 0.04
+warmup = 30.0
+riders = """
+active = "Kai Drafting"
+
+[[rider]]
+name = "Kai Drafting"
+weight_kg = 63.0
+height_cm = 191.0
+ftp_w = 220
+bike = "mtb"
+frame_color = "#EF6C00"
+jersey_color = "#9E9D24"
+helmet_color = "#43A047"
+kit = "sash"
+body_build = "medium"
+skin = 4
+face = 0
+face_slider = 4
+hair = 2
+hair_color = "#B3482A"
+glasses = 0
+kit_second = "#FF7043"
+kit_third = "#26C6DA"
+shorts_color = "#37474F"
+helmet_finish = "matte"
+"""
+
+[[scene]]
+name = "through-winter"
+description = "Black Forest, Baden-Baden – Mummelsee km 9: the rider seen through bare crowns"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 9", "3=camera.orbit 250 12 26", "4=time 2026-01-20 13:00", "5=time pause", "5=weather clear", "8=time 2026-01-20 13:00", "9=time pause", "9=weather clear"]
+video = 0.04
+warmup = 30.0
+riders = """
+active = "Cy Sprinter"
+
+[[rider]]
+name = "Cy Sprinter"
+weight_kg = 72.0
+height_cm = 191.0
+ftp_w = 270
+bike = "road"
+frame_color = "#FAFAFA"
+jersey_color = "#6A1B9A"
+helmet_color = "#F9A825"
+kit = "plain"
+body_build = "medium"
+skin = 5
+face = 2
+face_slider = 8
+hair = 6
+hair_color = "#B3482A"
+glasses = 0
+kit_second = "#6A1B9A"
+kit_third = "#1565C0"
+shorts_color = "#37474F"
+helmet_finish = "matte"
+"""
+
+[[scene]]
+name = "far-line"
+description = "Black Forest, Baden-Baden – Mummelsee km 9: from 150 m away over the wood: a long line of sight"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 9", "3=camera.orbit 120 24 150", "4=time 2026-06-15 12:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 12:00", "9=time pause", "9=weather clear"]
+video = 0.04
+warmup = 30.0
+riders = """
+active = "Eli Grinder"
+
+[[rider]]
+name = "Eli Grinder"
+weight_kg = 84.0
+height_cm = 162.0
+ftp_w = 230
+bike = "road-climbing"
+frame_color = "#AD1457"
+jersey_color = "#2E7D32"
+helmet_color = "#283593"
+kit = "band"
+body_build = "strong"
+skin = 7
+face = 4
+face_slider = 6
+hair = 2
+hair_color = "#B5651D"
+glasses = 2
+kit_second = "#AD1457"
+kit_third = "#FF7043"
+shorts_color = "#4E342E"
+helmet_finish = "matte"
+"""
+
+[[scene]]
+name = "ride-winter"
+description = "Black Forest, Baden-Baden – Mummelsee km 7: riding through the winter wood"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "320", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1280x720"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 7", "4=time 2026-01-20 12:00", "5=time pause", "5=weather clear", "8=time 2026-01-20 12:00", "9=time pause", "9=weather clear"]
+video = 20.0
+warmup = 12.0
+riders = """
+active = "Bea Climber"
+
+[[rider]]
+name = "Bea Climber"
+weight_kg = 85.0
+height_cm = 177.0
+ftp_w = 220
+bike = "gravel"
+frame_color = "#F9A825"
+jersey_color = "#37474F"
+helmet_color = "#2E7D32"
+kit = "stripes"
+body_build = "slim"
+skin = 7
+face = 4
+face_slider = 7
+hair = 4
+hair_color = "#6B4426"
+glasses = 0
+kit_second = "#1565C0"
+kit_third = "#EF6C00"
+shorts_color = "#C62828"
+helmet_finish = "matte"
+"""
+
+[[scene]]
+name = "ride-beside"
+description = "Black Forest, Baden-Baden – Mummelsee km 9: riding with the camera beside the road: trees pass between it and the rider"
+world = "blackforest-north"
+args = ["--world", "{world}", "--no-neighbours", "--route", "Baden-Baden - Mummelsee", "--bots", "0", "--power", "320", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1280x720"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["2=teleport 9", "3=camera.orbit 80 12 18", "4=time 2026-06-15 12:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 12:00", "9=time pause", "9=weather clear"]
+video = 20.0
+warmup = 12.0
+riders = """
+active = "Hal Breakaway"
+
+[[rider]]
+name = "Hal Breakaway"
+weight_kg = 62.0
+height_cm = 159.0
+ftp_w = 270
+bike = "gravel"
+frame_color = "#212121"
+jersey_color = "#43A047"
+helmet_color = "#EF6C00"
+kit = "gradient"
+body_build = "strong"
+skin = 8
+face = 0
+face_slider = 9
+hair = 1
+hair_color = "#E0C080"
+glasses = 1
+kit_second = "#283593"
+kit_third = "#AD1457"
+shorts_color = "#43A047"
+helmet_finish = "gloss"
+"""
+

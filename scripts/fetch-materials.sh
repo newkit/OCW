@@ -4,6 +4,8 @@
 # every hash, converts them to KTX2 and writes the git-ignored
 # assets/materials/ (textures, manifest copy, CREDITS.md). Materials already
 # converted from the same pins are skipped, so every build path can run it.
+# The bark (spec 4.6 *Plant pictures*) is made from the pins in
+# assets/plants.toml along with them, in both forms below.
 #
 #   scripts/fetch-materials.sh [--out DIR] [--only meadow,asphalt] [--cache DIR]
 #   scripts/fetch-materials.sh --web [--out DIR] [--families astc,etc2,bc]
@@ -20,12 +22,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
-cmd=fetch
-if [ "${1:-}" = --web ]; then
-  cmd=web
-  shift
-fi
-if ! cargo run -q --release -p ocw-assets -- materials "$cmd" "$@"; then
+cmd=(materials fetch)
+case "${1:-}" in
+  --web) cmd=(materials web); shift ;;
+esac
+if ! cargo run -q --release -p ocw-assets -- "${cmd[@]}" "$@"; then
   if [ "${OCW_MATERIALS_OPTIONAL:-0}" = 1 ]; then
     echo "warning: material library not fetched; the app draws flat colours" >&2
     exit 0

@@ -62,6 +62,9 @@ png = "0.18"
 stats_alloc.workspace = true
 # `tests/tile_build_memory.rs`: the most a tile's build holds at once.
 ocw-heap-map.workspace = true
+# Parses every shader in the tests (Bevy reads them with it; already in the
+# tree).
+wgsl-parse = "0.6"
 # `tests/shipped_assets.rs` loads every model with Bevy's own glTF loader
 # (the app reads them with ocw-assets and has no glTF loader or scenes).
 bevy = { workspace = true, features = ["bevy_gltf", "scene", "bevy_animation"] }

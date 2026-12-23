@@ -11,6 +11,10 @@
 // 3 shed dormers) + 4 × count + 64 × cell size (dm), uv = (along the eave
 // from the first cell, up the slope from the eaves). Independent of the
 // light setup.
+//
+// Bridges (spec 4.8.6 *Materials*, `bridges`) are drawn with it too: a layer
+// code of 256 and more, no windows, the colour's alpha the share of rain and
+// snow that reaches the face; how their pictures lie is in `structure.wesl`.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -22,6 +26,7 @@ import ocw_render::terrain_shadow;
 import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
 import ocw_render::maps;
+import ocw_render::structure;
 
 struct BuildingLook {
     // x: textured; y, z: texture fade start, end (m); w: normal strength.
@@ -117,9 +122,14 @@ fn fragment(
     let fw = fwidth(in.uv);
 
     let lcode = u32(in.uv_b.x + 0.5);
-    let fcode = u32(in.uv_b.y + 0.5);
     let lower = lcode % 16u;
-    let upper = lcode / 16u;
+    let upper = (lcode / 16u) % 16u;
+    let kind = lcode / 256u;
+    let is_structure = (kind & structure::STRUCTURE) != 0u;
+    // Undersides of bridges stay dry; houses get all of it.
+    let exposed = select(1.0, in.color.a, is_structure);
+    // A bridge has no windows: there it is a distance (`structure::edge`).
+    let fcode = select(u32(in.uv_b.y + 0.5), 0u, is_structure);
     let win = fcode % 16u;
     let storey_h = f32((fcode / 16u) % 64u) / 10.0;
     let levels = fcode / 1024u;
@@ -138,21 +148,55 @@ fn fragment(
     var albedo = tone;
     var rough = pbr_input.material.perceptual_roughness;
     var n = normalize(in.world_normal);
+    // The edge of a bridge's deck, arch or parapet.
+    var rim: structure::Edge;
+    rim.dressed = 0.0;
+    rim.tone = 1.0;
+    if (kind & structure::EDGE) != 0u && look.mode.x > 0.5 {
+        let aa = max(max(fw.x, fw.y), 0.004);
+        rim = structure::edge(layer, (kind & structure::BEAM) != 0u, in.uv_b.y * 0.01, in.uv, aa);
+    }
     // Glass is as smooth dry as wet: no water film on it.
     var pane_share = 0.0;
     if layer == 15u {
         // Glass: untextured, glossy.
         rough = 0.12;
         pane_share = 1.0;
+    } else if is_structure && (layer == structure::PAINTED || layer == structure::GALVANISED) {
+        // Steel: smooth paint or dull zinc, no picture. From afar matt: a
+        // thin rail's glint would flicker.
+        let near = 1.0 - smoothstep(40.0, 160.0, dist);
+        if layer == structure::PAINTED {
+            rough = mix(rough, 0.42, near);
+        } else {
+            rough = mix(rough, 0.5, near);
+            pbr_input.material.metallic = 0.5 * near;
+        }
     } else if look.mode.x > 0.5 && dist < look.mode.z {
         let s = look.sizes[layer / 4u][layer % 4u];
         // Image up = +v (up the wall or slope): the texture's v runs down.
         let flip = vec2<f32>(1.0, -1.0);
-        let uv = in.uv * flip / s;
+        var uv = in.uv * flip / s;
         let g1 = duv1 * flip / s;
         let g2 = duv2 * flip / s;
-        let a = textureSampleGrad(albedo_array, array_sampler, uv, i32(layer), g1, g2);
-        let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, i32(layer), g1, g2));
+        var laid: structure::Laid;
+        if is_structure {
+            laid = structure::lay(layer, (kind & structure::BEAM) != 0u, uv, in.uv);
+            uv = laid.uv;
+        }
+        var a = textureSampleGrad(albedo_array, array_sampler, uv, i32(layer), g1, g2);
+        var nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, i32(layer), g1, g2));
+        if is_structure {
+            if laid.other > 0.2 {
+                let a2 = textureSampleGrad(albedo_array, array_sampler, laid.uv2, i32(layer), g1, g2);
+                let n2 = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, laid.uv2, i32(layer), g1, g2));
+                let k = structure::border(laid.other, a.g, a2.g);
+                a = mix(a, a2, k);
+                nt = mix(nt, n2, k);
+            }
+            a = vec4<f32>(a.rgb * laid.tone, a.a);
+            nt = nt * laid.side * (1.0 - 0.75 * rim.dressed);
+        }
         // The texture takes the face's colour: divided by its own mean.
         let mean = max(look.means[layer].rgb, vec3<f32>(0.02));
         let tinted = clamp(a.rgb * tone / mean, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -170,6 +214,13 @@ fn fragment(
         // GL normal maps: green up = image up = +v here (up the wall).
         let nw = normalize(n + look.mode.w * (tt * nt.x + bb * nt.y));
         n = normalize(mix(nw, n, t));
+    }
+
+    if is_structure {
+        // Dressed stone: a little greyer and lighter, its grain weak.
+        let grey = dot(tone, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cut = mix(tone, vec3<f32>(grey), 0.35) * 1.2;
+        albedo = mix(albedo, cut, 0.75 * rim.dressed) * rim.tone;
     }
 
     // Procedural façade: windows per bay and storey, one door.
@@ -277,12 +328,13 @@ fn fragment(
     // or the season's (S8, `season::lying_snow`), whichever covers more.
     let wx = world.weather;
     // The water film on walls and roofs (`wet::lit`).
-    var film = wx.x * (1.0 - pane_share);
-    if wx.x > 0.0 {
-        albedo = albedo * mix(1.0, 0.82, wx.x);
-        rough = rough * mix(1.0, 0.7, wx.x);
+    let wet_share = wx.x * exposed;
+    var film = wet_share * (1.0 - pane_share);
+    if wet_share > 0.0 {
+        albedo = albedo * mix(1.0, 0.82, wet_share);
+        rough = rough * mix(1.0, 0.7, wet_share);
     }
-    let snow = max(wx.z, season_snow(wp.y));
+    let snow = max(wx.z, season_snow(wp.y)) * exposed;
     if snow > 0.0 {
         let up = normalize(in.world_normal).y;
         let s = smoothstep(0.3, 0.6, up) * smoothstep(0.0, 0.6, snow);

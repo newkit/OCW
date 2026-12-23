@@ -62,17 +62,6 @@ impl<'a> Around<'a> {
             .fold(0, |b, i| b | 1 << i)
     }
 
-    /// The tiles there are with their offset from this one (m).
-    fn all(&self) -> impl Iterator<Item = (&'a TileShapes, [f32; 2])> + '_ {
-        let size = self.tile.size;
-        std::iter::once((self.tile, [0.0, 0.0])).chain(
-            self.neighbours
-                .iter()
-                .zip(NEIGHBOURS)
-                .filter_map(move |(n, (x, z))| n.map(|n| (n, [x as f32 * size, z as f32 * size]))),
-        )
-    }
-
     /// The far columns: the tile in cells of 8 m.
     pub fn far(&self) -> Columns {
         self.columns([0.0, 0.0], self.tile.size / CELLS as f32, FAR_SAMPLES, true)
@@ -99,7 +88,44 @@ impl<'a> Around<'a> {
     /// The square of [`CELLS`]² cells of `cell` metres from `from` (metres
     /// from the tile's corner), each measured at `per` × `per` points.
     fn columns(&self, from: [f32; 2], cell: f32, per: usize, far: bool) -> Columns {
-        let t = self.tile;
+        let mut job = ColumnsJob::new(self.tile, from, cell, per, far);
+        loop {
+            if let Some(c) = job.step(self, usize::MAX) {
+                return c;
+            }
+        }
+    }
+}
+
+/// Columns made in pieces, for an app without threads: a piece per frame,
+/// the same columns at the end as [`Around::far`] and [`Around::near`].
+pub struct ColumnsJob {
+    grid: Grid,
+    per: usize,
+    far: bool,
+    out: Packer,
+    points: Points,
+    /// The tile (0: the square's own, then its neighbours), the kind of
+    /// thing and the thing that is next.
+    next: [usize; 3],
+    /// The row of cells that is next once everything is drawn in.
+    row: usize,
+}
+
+impl ColumnsJob {
+    /// Tile `t` in cells of 8 m.
+    pub fn far(t: &TileShapes) -> Self {
+        Self::new(t, [0.0, 0.0], t.size / CELLS as f32, FAR_SAMPLES, true)
+    }
+
+    /// One of the blocks of `t` (0 – 7 each way) in cells of 1 m.
+    pub fn near(t: &TileShapes, block: [i32; 2]) -> Self {
+        let side = t.size / BLOCKS_PER_TILE as f32;
+        let from = [block[0] as f32 * side, block[1] as f32 * side];
+        Self::new(t, from, side / CELLS as f32, 1, false)
+    }
+
+    fn new(t: &TileShapes, from: [f32; 2], cell: f32, per: usize, far: bool) -> Self {
         let corners: Vec<f32> = (0..CORNERS * CORNERS)
             .map(|i| {
                 t.height(
@@ -108,34 +134,71 @@ impl<'a> Around<'a> {
                 )
             })
             .collect();
-        let mut out = Packer::new(cell, &corners);
         let grid = Grid {
             from,
             step: cell / per as f32,
             n: CELLS * per,
         };
-        let mut p = Points::new(&grid);
+        Self {
+            per,
+            far,
+            out: Packer::new(cell, &corners),
+            points: Points::new(&grid),
+            grid,
+            next: [0; 3],
+            row: 0,
+        }
+    }
+
+    /// Goes on by about `work` steps (a thing or a cell is a few; 1,000 are
+    /// some 20 – 50 µs); the columns when done. `around`: the same tiles
+    /// each time (start anew when a neighbour came).
+    pub fn step(&mut self, around: &Around, work: usize) -> Option<Columns> {
+        let t = around.tile;
+        let grid = &self.grid;
+        let p = &mut self.points;
+        let mut done = 0usize;
         // What stands on the ground first, then what lies on it.
-        for (s, off) in self.all() {
-            for (i, h) in s.houses.iter().enumerate() {
-                p.house(&grid, h, off, i);
-            }
-            for c in &s.crowns {
-                p.crown(&grid, c, off);
-            }
-            for r in &s.strips {
-                p.strip(&grid, r, off, t);
-            }
-            for b in &s.spans {
-                p.span(&grid, b, off, t);
+        while self.next[0] <= NEIGHBOURS.len() {
+            let [tile, kind, at] = self.next;
+            let (s, off) = match tile {
+                0 => (Some(t), [0.0, 0.0]),
+                i => {
+                    let (x, z) = NEIGHBOURS[i - 1];
+                    let off = [x as f32 * t.size, z as f32 * t.size];
+                    (around.neighbours[i - 1], off)
+                }
+            };
+            let Some(s) = s else {
+                self.next = [tile + 1, 0, 0];
+                continue;
+            };
+            let more = match kind {
+                0 => s.houses.get(at).map(|h| p.house(grid, h, off)),
+                1 => s.crowns.get(at).map(|c| p.crown(grid, c, off)),
+                2 => s.strips.get(at).map(|r| p.strip(grid, r, off, t)),
+                _ => s.spans.get(at).map(|b| p.span(grid, b, off, t)),
+            };
+            self.next = match more {
+                Some(points) => {
+                    done += 2 + points;
+                    [tile, kind, at + 1]
+                }
+                None if kind < 3 => [tile, kind + 1, 0],
+                None => [tile + 1, 0, 0],
+            };
+            if done >= work {
+                return None;
             }
         }
-        let colours = t.far.as_ref().filter(|_| far).unwrap_or(&t.near);
+        let per = self.per;
+        let colours = t.far.as_ref().filter(|_| self.far).unwrap_or(&t.near);
         let class = t.cells as f32 / t.size;
         let share = 1.0 / (per * per) as f32;
-        for k in 0..CELLS {
+        while self.row < CELLS {
+            let k = self.row;
             for i in 0..CELLS {
-                let mid = out.middle(i, k);
+                let mid = self.out.middle(i, k);
                 let mut m = Mix::default();
                 for b in 0..per {
                     for a in 0..per {
@@ -144,15 +207,21 @@ impl<'a> Around<'a> {
                         let lu = |v: f32| ((v * class) as usize).min(t.cells - 1);
                         let l = lu(z) * t.cells + lu(x);
                         let level = t.water.get(l).copied().unwrap_or(f32::NAN);
-                        m.point(&p, at, colours[l], level, mid);
+                        m.point(p, at, colours[l], level, mid);
                     }
                 }
-                out.put(i, k, &m.cell(share, mid));
+                self.out.put(i, k, &m.cell(share, mid));
+            }
+            self.row += 1;
+            done += CELLS * (4 + 4 * per * per);
+            if done >= work && self.row < CELLS {
+                return None;
             }
         }
-        let mut c = out.finish();
-        c.neighbours = self.bits();
-        c
+        let empty = Packer::new(1.0, &[0.0; CORNERS * CORNERS]);
+        let mut c = std::mem::replace(&mut self.out, empty).finish();
+        c.neighbours = around.bits();
+        Some(c)
     }
 }
 
@@ -175,19 +244,22 @@ impl Grid {
         ]
     }
 
-    /// Calls `f` for the points in the box `lo` – `hi`.
+    /// Calls `f` for the points in the box `lo` – `hi`; how many.
     #[inline(always)]
-    fn each(&self, lo: [f32; 2], hi: [f32; 2], mut f: impl FnMut(usize, f32, f32)) {
+    fn each(&self, lo: [f32; 2], hi: [f32; 2], mut f: impl FnMut(usize, f32, f32)) -> usize {
         let first = |v: f32, o: f32| ((v - o) / self.step - 0.5).ceil().max(0.0) as usize;
         let end = |v: f32, o: f32| {
             (((v - o) / self.step - 0.5).floor() + 1.0).clamp(0.0, self.n as f32) as usize
         };
-        for k in first(lo[1], self.from[1])..end(hi[1], self.from[1]) {
-            for i in first(lo[0], self.from[0])..end(hi[0], self.from[0]) {
+        let rows = first(lo[1], self.from[1])..end(hi[1], self.from[1]);
+        let cells = first(lo[0], self.from[0])..end(hi[0], self.from[0]);
+        for k in rows.clone() {
+            for i in cells.clone() {
                 let [x, z] = self.at(i, k);
                 f(k * self.n + i, x, z);
             }
         }
+        rows.len() * cells.len()
     }
 }
 
@@ -235,8 +307,7 @@ impl Points {
         })
     }
 
-    fn house(&mut self, g: &Grid, h: &House, off: [f32; 2], number: usize) {
-        let _ = number;
+    fn house(&mut self, g: &Grid, h: &House, off: [f32; 2]) -> usize {
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for p in &h.outline {
             for j in 0..2 {
@@ -266,10 +337,10 @@ impl Points {
                     ..Solid::default()
                 },
             );
-        });
+        })
     }
 
-    fn crown(&mut self, g: &Grid, c: &super::shapes::Crown, off: [f32; 2]) {
+    fn crown(&mut self, g: &Grid, c: &super::shapes::Crown, off: [f32; 2]) -> usize {
         let (cx, cz) = (c.x + off[0], c.z + off[1]);
         // At least one point of a small crown.
         let r = c.r.max(g.step * 0.71);
@@ -279,7 +350,7 @@ impl Points {
             || cx - r > g.from[0] + g.step * g.n as f32
             || cz - r > g.from[1] + g.step * g.n as f32
         {
-            return;
+            return 0;
         }
         if self.crowns.is_empty() {
             self.crowns = vec![[f32::INFINITY, f32::NEG_INFINITY, 0.0, 0.0, 0.0, 0.0]; g.n * g.n];
@@ -306,10 +377,16 @@ impl Points {
             for j in 0..3 {
                 w[3 + j] += depth * rgb[j];
             }
-        });
+        })
     }
 
-    fn strip(&mut self, g: &Grid, s: &super::shapes::Strip, off: [f32; 2], t: &TileShapes) {
+    fn strip(
+        &mut self,
+        g: &Grid,
+        s: &super::shapes::Strip,
+        off: [f32; 2],
+        t: &TileShapes,
+    ) -> usize {
         let a = [s.a[0] + off[0], s.a[1], s.a[2] + off[1]];
         let b = [s.b[0] + off[0], s.b[1], s.b[2] + off[1]];
         let reach = s.half + CUTTING_SIDE_M;
@@ -321,7 +398,7 @@ impl Points {
             || lo[0] > g.from[0] + end
             || lo[1] > g.from[1] + end
         {
-            return;
+            return 0;
         }
         if self.way.is_empty() {
             self.way = vec![
@@ -336,7 +413,7 @@ impl Points {
         }
         let mut cuts = Vec::new();
         let way = &mut self.way;
-        g.each(lo, hi, |at, x, z| {
+        let points = g.each(lo, hi, |at, x, z| {
             let (d, along, _) = axis(a, b, x, z);
             let d = d.abs();
             if d > reach {
@@ -376,9 +453,10 @@ impl Points {
                 },
             );
         }
+        points
     }
 
-    fn span(&mut self, g: &Grid, s: &Span, off: [f32; 2], t: &TileShapes) {
+    fn span(&mut self, g: &Grid, s: &Span, off: [f32; 2], t: &TileShapes) -> usize {
         let a = [s.a[0] + off[0], s.a[1], s.a[2] + off[1]];
         let b = [s.b[0] + off[0], s.b[1], s.b[2] + off[1]];
         // A tube's shell is one cell thick, so it is closed.
@@ -393,7 +471,7 @@ impl Points {
         };
         let grow = reach + join;
         let mut add = Vec::new();
-        g.each(
+        let points = g.each(
             [a[0].min(b[0]) - grow, a[2].min(b[2]) - grow],
             [a[0].max(b[0]) + grow, a[2].max(b[2]) + grow],
             |at, x, z| {
@@ -474,6 +552,7 @@ impl Points {
         for (at, v) in add {
             self.add(at, v);
         }
+        points
     }
 }
 

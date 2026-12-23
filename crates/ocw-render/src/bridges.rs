@@ -1,50 +1,65 @@
 //! Bridge meshes (spec §4.8.6): the structures of a package's `BRDG`
-//! section, built by `ocw_world::bridges::bridge_mesh` and coloured here
-//! by material and part. [`bridge_colour`] is the one place that decides a
-//! bridge's look: a material library can replace it (textures per
-//! material and part) without touching the geometry.
+//! section, built by `ocw_world::bridges::bridge_mesh` and drawn here
+//! with the house material (`building.wesl`, `structure.wesl`; realism plan
+//! TX2b): every vertex carries its texture coordinates in metres, its
+//! material's layer and its colour. What a piece is made of is decided in
+//! [`ocw_world::looks::bridge_look`]; without a material library the same
+//! meshes show the plain colours.
 
-use ocw_world::bridges::{Bridge, bridge_mesh};
+use ocw_world::bridges::{Bridge, BridgePiece, bridge_mesh};
+use ocw_world::looks::bridge_look;
 use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::package::MeshArrays;
 use bevy::math::Vec2;
 
-pub use ocw_world::looks::surfaces::bridge_colour;
+pub use ocw_world::bridges::bridges_near;
 
-/// The meshes of `bridges`, in package metres.
-pub fn bridge_arrays(bridges: &[&Bridge]) -> MeshArrays {
+/// The meshes of `bridges` (each with the paint of its steel, linear), in
+/// package metres: colours with the share of rain and snow in the alpha,
+/// second coordinates with the material code ([`bridge_look::code`]) and no
+/// window style.
+pub fn bridge_arrays(bridges: &[(&Bridge, [f32; 3])]) -> MeshArrays {
     let mut m = MeshArrays::default();
-    for b in bridges {
+    for &(b, paint) in bridges {
+        let material = bridge_look::drawn_material(b, bridge_look::STONE_ON_SMALL_BRIDGES);
+        let turned;
+        let b = if material == b.material {
+            b
+        } else {
+            turned = Bridge {
+                material,
+                ..b.clone()
+            };
+            &turned
+        };
         let g = bridge_mesh(b);
         let base = m.positions.len() as u32;
+        for (i, &piece) in g.pieces.iter().enumerate() {
+            let finish = bridge_look::finish(piece, material);
+            let [r, gr, bl] = bridge_look::colour(piece, material, paint);
+            m.colors.push([r, gr, bl, bridge_look::exposure(b, &g, i)]);
+            m.uvs.push(bridge_look::place(&g, i, finish));
+            m.uvs_b.push([
+                f32::from(bridge_look::code(piece, finish)),
+                bridge_look::edge_cm(&g, i, finish),
+            ]);
+        }
         m.positions.extend_from_slice(&g.positions);
         m.normals.extend_from_slice(&g.normals);
-        m.colors
-            .extend(g.parts.iter().map(|&p| bridge_colour(b.material, p)));
-        m.indices.extend(g.indices.iter().map(|i| i + base));
+        // The deck's top (nearly all under the road) and underside last:
+        // the sides and parapets drawn before hide most of them, and the
+        // GPU shades only what is seen.
+        let late = |t: &[u32; 3]| {
+            let piece = g.pieces[t[0] as usize];
+            matches!(piece, BridgePiece::DeckTop | BridgePiece::Underside)
+        };
+        let (triangles, _) = g.indices.as_chunks::<3>();
+        let first = triangles.iter().filter(|t| !late(t));
+        let ordered = first.chain(triangles.iter().filter(|t| late(t))).flatten();
+        m.indices.extend(ordered.map(|i| i + base));
     }
     m
-}
-
-/// The bridges whose decks may reach into tile `key`: those of its tile and
-/// the eight around it (a bridge belongs to the tile of its middle).
-pub fn bridges_near(pkg: &WorldPackage, key: TileKey) -> Vec<&Bridge> {
-    let Some(t) = &pkg.bridges else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            if let Some(v) = t.get(&TileKey {
-                x: key.x + dx,
-                z: key.z + dz,
-            }) {
-                out.extend(v.iter());
-            }
-        }
-    }
-    out
 }
 
 /// A road surface lying on a deck may lie this far under the deck's own
@@ -385,12 +400,16 @@ pub fn tile_bridge_arrays(
         .iter()
         .map(|b| settled_deck(b, &surfaces, &own_strips(b, &strips)))
         .collect();
-    let refs: Vec<&Bridge> = own
+    let near = bridges_near(pkg, key);
+    let drawn: Vec<(&Bridge, [f32; 3])> = own
         .iter()
         .zip(&settled)
-        .map(|(b, s)| s.as_ref().unwrap_or(b))
+        .map(|(b, s)| {
+            let paint = bridge_look::paint(bridge_look::paint_seed(b, &near));
+            (s.as_ref().unwrap_or(b), paint)
+        })
         .collect();
-    bridge_arrays(&refs)
+    bridge_arrays(&drawn)
 }
 
 /// The road strips of tile `key` and its eight neighbours.
@@ -435,9 +454,7 @@ pub fn own_bridges<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_world::bridges::{
-        BridgeMaterial, BridgePart, BridgeSource, BridgeStructure, Pier, Railing,
-    };
+    use ocw_world::bridges::{BridgeMaterial, BridgeSource, BridgeStructure, Pier, Railing};
     use ocw_world::graph::EdgeId;
 
     fn bridge(material: BridgeMaterial) -> Bridge {
@@ -518,24 +535,114 @@ mod tests {
         }
     }
 
+    const PAINT: [f32; 3] = [0.1, 0.2, 0.15];
+
+    /// Every vertex reaches the renderer with its coordinates, its
+    /// material's code and its colour (realism plan TX2b) – for every
+    /// structure, material and railing; the codes and colours pack into 4
+    /// and 8 bytes.
     #[test]
-    fn bridges_are_coloured_by_material_and_part() {
+    fn every_bridge_vertex_has_its_coordinates_code_and_colour() {
+        for &structure in BridgeStructure::ALL {
+            for &material in BridgeMaterial::ALL {
+                for &railing in Railing::ALL {
+                    let b = Bridge {
+                        structure,
+                        railing,
+                        ..bridge(material)
+                    };
+                    let (g, m) = (bridge_mesh(&b), bridge_arrays(&[(&b, PAINT)]));
+                    let n = g.positions.len();
+                    assert_eq!((m.positions.len(), m.normals.len()), (n, n));
+                    assert_eq!((m.colors.len(), m.uvs.len(), m.uvs_b.len()), (n, n, n));
+                    for i in 0..n {
+                        let f = bridge_look::finish(g.pieces[i], material);
+                        // The mesh's own metres, turned or shifted at most.
+                        let [u, v] = g.uvs[i];
+                        let at = m.uvs[i];
+                        assert!(
+                            at == [u, v]
+                                || at == [v, u]
+                                || at == [u, v + bridge_look::CONCRETE_FOOT_M]
+                        );
+                        let code = f32::from(bridge_look::code(g.pieces[i], f));
+                        let edge = bridge_look::edge_cm(&g, i, f);
+                        assert_eq!(m.uvs_b[i], [code, edge]);
+                        let [r, gr, bl, a] = m.colors[i];
+                        assert_eq!(
+                            [r, gr, bl],
+                            bridge_look::colour(g.pieces[i], material, PAINT)
+                        );
+                        assert!(a == 0.0 || a == 1.0);
+                    }
+                    assert!(crate::package::pack_codes(&m.uvs_b).is_some());
+                    assert!(crate::package::pack_colors(&m.colors).is_some());
+                    // 12 + 8 + 8 + 8 + 4 bytes a vertex.
+                    let stride = m.mesh().get_mesh_vertex_buffer_layout(
+                        &mut bevy::mesh::MeshVertexBufferLayouts::default(),
+                    );
+                    assert_eq!(stride.0.layout().array_stride, 40);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tiles_bridges_share_one_mesh() {
         let (a, b) = (bridge(BridgeMaterial::Stone), bridge(BridgeMaterial::Steel));
-        let m = bridge_arrays(&[&a, &b]);
-        assert_eq!(m.positions.len(), m.colors.len());
-        assert_eq!(m.positions.len(), m.normals.len());
+        let m = bridge_arrays(&[(&a, PAINT), (&b, PAINT)]);
         assert!(m.indices.iter().all(|&i| (i as usize) < m.positions.len()));
         // The second bridge's indices are offset past the first's vertices.
-        let one = bridge_arrays(&[&a]);
+        let one = bridge_arrays(&[(&a, PAINT)]);
         assert_eq!(m.indices.len(), 2 * one.indices.len());
-        assert_ne!(
-            bridge_colour(BridgeMaterial::Stone, BridgePart::Deck),
-            bridge_colour(BridgeMaterial::Wood, BridgePart::Deck)
-        );
-        assert_ne!(
-            bridge_colour(BridgeMaterial::Concrete, BridgePart::Deck),
-            bridge_colour(BridgeMaterial::Concrete, BridgePart::Railing)
-        );
+        assert_eq!(m.uvs[..one.uvs.len()], one.uvs[..]);
+        // Every triangle of the mesh once, the deck's top and underside
+        // after what hides them.
+        let g = bridge_mesh(&a);
+        let sorted = |i: &[u32]| {
+            let mut t = i.as_chunks::<3>().0.to_vec();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(sorted(&one.indices), sorted(&g.indices));
+        let hidden = |t: &[u32; 3]| {
+            let piece = g.pieces[t[0] as usize];
+            matches!(piece, BridgePiece::DeckTop | BridgePiece::Underside)
+        };
+        let triangles = one.indices.as_chunks::<3>().0;
+        let order: Vec<bool> = triangles.iter().map(hidden).collect();
+        assert!(order.is_sorted() && order.contains(&true) && order.contains(&false));
+    }
+
+    /// The shader knows the codes; it takes no texture of its own (WebGL 2:
+    /// 16 a shader, the houses' material is under it).
+    #[test]
+    fn the_shader_knows_the_codes_and_binds_nothing_more() {
+        use bridge_look::{BEAM, EDGE, Finish, STRUCTURE};
+        use ocw_world::looks::house_style::Layer;
+        let wesl = include_str!("structure.wesl");
+        for (name, n) in [
+            ("STRUCTURE", STRUCTURE / 256),
+            ("BEAM", BEAM / 256),
+            ("EDGE", EDGE / 256),
+            ("PAINTED", Finish::PAINTED),
+            ("GALVANISED", Finish::GALVANISED),
+            ("TIMBER", Layer::Timber as u16),
+            ("STONE", Layer::Stone as u16),
+            ("CONCRETE", Layer::Concrete as u16),
+        ] {
+            assert!(
+                wesl.contains(&format!("const {name}: u32 = {n}u;")),
+                "{name}"
+            );
+        }
+        // The steels' numbers are no layer of the library.
+        assert!(usize::from(Finish::GALVANISED) >= ocw_world::looks::house_style::LAYERS);
+        assert!(!wesl.contains("@binding") && !wesl.contains("texture"));
+        let house = include_str!("building.wesl");
+        // The look, two texture arrays and their sampler.
+        assert_eq!(house.matches("@binding(").count(), 4);
+        assert_eq!(house.matches("texture_2d_array<f32>").count(), 2);
     }
 
     /// The Black Forest's start of 2026-12-23: a tile with one bridge made
