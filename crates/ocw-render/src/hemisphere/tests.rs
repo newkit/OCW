@@ -329,3 +329,48 @@ fn the_shader_follows_the_twin() {
     assert_eq!(calls(wet), 1);
     assert!(wet.contains("terrain_shadow::lit_in_sun(pbr, sun)"));
 }
+
+/// The photo drawn over the ground near the roads counts as drawn: its mean
+/// where it reaches, the plain ground elsewhere, never the fill.
+#[test]
+fn the_photo_colours_the_ground() {
+    // A 100 m tile at 1 m: a red photo on the left half, a fill beyond.
+    let n = 100usize;
+    let mut level = Vec::with_capacity(n * n * 4);
+    for i in 0..n * n {
+        let photo = i % n < n / 2;
+        level.extend(if photo {
+            [200, 30, 30, 255]
+        } else {
+            [90, 90, 90, 0]
+        });
+    }
+    let (half, size) = crate::ortho::half_level(
+        &level,
+        100,
+        &std::array::from_fn(|i| linear([i as u8; 3])[0]),
+    );
+    assert_eq!(size, 50);
+    let photo = PhotoColours::of(&crate::ortho::OrthoTexture {
+        size: 100,
+        levels: vec![level, half],
+    });
+    assert_eq!(photo.0.len(), CELLS * CELLS);
+    let ground = GroundColours {
+        origin: Vec2::ZERO,
+        cell_m: 2.0,
+        n: CELLS,
+        cells: vec![[60, 120, 40, 0]; CELLS * CELLS],
+        heights: vec![0.0; CELLS * CELLS],
+    };
+    let at = |x: f32, photo: Option<&PhotoColours>| {
+        let mut m = Mean::default();
+        ground.add(photo, Vec2::new(x, 50.0), &mut m);
+        m.ground(&SurfaceWeather::default()).unwrap().albedo
+    };
+    let (left, right) = (at(0.0, Some(&photo)), at(100.0, Some(&photo)));
+    assert!(left.x > 4.0 * left.y, "{left}");
+    assert!(right.y > 2.0 * right.x, "{right}");
+    let plain = at(100.0, None);
+    assert!(plain.y > right.y && plain.x < right.x, "{plain} {right}");
+}

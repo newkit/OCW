@@ -57,7 +57,8 @@ PLACES = [
      [("noon", "2026-08-25 13:20", ["weather clear"]),
       ("evening", "2026-08-25 19:40", ["weather clear"])]),
     ("snow", "The snowy Envalira road, Andorra", AD, "8192,-910",
-     ["camera.orbit 200 8 13"],
+     # Down a slope: rolling, then the brake.
+     ["camera.orbit 200 8 13", "key.hold Down off"],
      [("noon", "2027-01-20 13:00", ["weather clear"]),
       ("full-moon", "2026-12-24 23:50", ["weather clear"])]),
     ("coast", "The coast road at Almaciga, Tenerife", TF, "32079,-31318",
@@ -79,7 +80,8 @@ def light(local, weather):
 
 def scene(place, raw):
     name, title, world, start, camera, lights = place
-    at = [f"1={c}" for c in camera] + ["3=key.hold Down on"]
+    at = [f"1={c}" for c in camera]
+    at.append("16=key.hold Down on" if "key.hold Down off" in camera else "3=key.hold Down on")
     t = 4.0
     for k, (label, local, weather) in enumerate(lights):
         first, then = light(local, weather)

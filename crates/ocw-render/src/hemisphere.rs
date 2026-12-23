@@ -16,9 +16,9 @@
 //!   grey under clouds, as bright as the flat ambient light was: level
 //!   ground keeps its brightness.
 //! - **From below:** what the ground sends back of the sky and of the sun
-//!   (or the moon). Its colour comes from the land-use colour maps of the
-//!   tiles around the rider ([`GroundColours`]), with the rain's and the
-//!   snow's change on it ([`SurfaceWeather`]); it follows the rider in
+//!   (or the moon). Its colour is the drawn ground's around the rider
+//!   (land use and satellite map: [`GroundColours`]; the orthophoto near the
+//!   roads: [`PhotoColours`]), with the rain's and the snow's change on it ([`SurfaceWeather`]); it follows the rider in
 //!   [`EASE_S`], so it never jumps. The sun's part ends in the mountains'
 //!   shadow, at each surface by itself.
 //! - **The night brightness** (`display.night_brightness`) stays the least
@@ -35,6 +35,7 @@ use bevy::prelude::*;
 use ocw_sky::season::Ramp;
 use ocw_world::light::columns::GroundKind;
 use ocw_world::light::weather::{SurfaceWeather, linear};
+use ocw_world::looks::ground_map::SatelliteMap;
 use ocw_world::package::{Tile, WorldPackage};
 
 use crate::RideView;
@@ -195,14 +196,22 @@ pub struct GroundColours {
 }
 
 impl GroundColours {
-    /// From the tile's colour map (its first level: `cells`² sRGB texels)
-    /// and its land use.
-    pub fn of(pkg: &WorldPackage, tile: &Tile, map: &crate::package::ColourMap) -> Option<Self> {
+    /// From the tile's land use, satellite map and season: the ground alone
+    /// ([`ocw_world::looks::ground_map`]), without the canopy the terrain's
+    /// colour map lays over the forests: the light geometry's ground (spec
+    /// 4.6.6). The trees' shade comes with [`Ground::trees`].
+    pub fn of(
+        pkg: &WorldPackage,
+        tile: &Tile,
+        palette: Option<&[[f32; 3]]>,
+        satellite: Option<&SatelliteMap>,
+        season: Option<&ocw_sky::season::SeasonDay>,
+    ) -> Option<Self> {
         let (lu, cells) = ocw_world::trees::tile_landuse(pkg, tile.key)?;
         let forest = ocw_world::trees::tile_forest(pkg, tile.key);
         let full = cells as usize;
         let n = CELLS.min(full);
-        if n == 0 || map.size != cells {
+        if n == 0 {
             return None;
         }
         let size = f64::from(pkg.tile_size_m);
@@ -214,27 +223,32 @@ impl GroundColours {
             cells: Vec::with_capacity(n * n),
             heights: Vec::with_capacity(n * n),
         };
-        let range = |i: usize| (i * full / n)..((i + 1) * full / n);
+        let mut colours = ocw_world::looks::ground_map::GroundColours::new(
+            pkg, tile, lu, cells, palette, satellite, season,
+        )
+        .without_canopy();
+        // Four spots of each cell stand for it.
+        let spots = |i: usize| [(4 * i + 1) * full / (4 * n), (4 * i + 3) * full / (4 * n)];
         for k in 0..n {
             for i in 0..n {
-                let (mut rgb, mut trees, mut count) = (Vec3::ZERO, 0.0, 0.0);
-                for r in range(k) {
-                    for c in range(i) {
-                        let j = r * full + c;
-                        let t = &map.data[j * 4..j * 4 + 3];
-                        rgb += Vec3::from(linear([t[0], t[1], t[2]]));
+                let (mut rgb, mut trees) = (Vec3::ZERO, 0.0);
+                for r in spots(k) {
+                    for c in spots(i) {
+                        let (colour, _) = colours.cell(c, r);
+                        let b = colour.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+                        rgb += Vec3::from(linear(b)) / 4.0;
                         let at = |i: usize, o: f64| o + (i as f64 + 0.5) * size / full as f64;
                         let density = forest
                             .and_then(|(f, fc)| f.at(tile.key, size, fc, at(c, o[0]), at(r, o[1])))
                             .map(|m| m.density);
+                        let class = lu.classes[r * full + c];
                         trees +=
-                            ocw_world::looks::season::measured_tree_cover(lu.classes[j], density);
-                        count += 1.0;
+                            ocw_world::looks::season::measured_tree_cover(class, density) / 4.0;
                     }
                 }
-                let c = ocw_world::light::weather::bytes((rgb / count).to_array());
-                let cover = (trees / count * 255.0).round() as u8;
-                out.cells.push([c[0], c[1], c[2], cover]);
+                let c = ocw_world::light::weather::bytes(rgb.to_array());
+                out.cells
+                    .push([c[0], c[1], c[2], (trees * 255.0).round() as u8]);
                 let mid = |i: usize, o: f64| o + (i as f64 + 0.5) * f64::from(out.cell_m);
                 let h = pkg.height(mid(i, o[0]), mid(k, o[1])).unwrap_or(0.0);
                 out.heights.push(h as f32);
@@ -248,12 +262,13 @@ impl GroundColours {
     #[cfg(test)]
     pub(crate) fn around(&self, p: [f32; 2]) -> Option<Ground> {
         let mut m = Mean::default();
-        self.add(Vec2::from(p), &mut m);
+        self.add(None, Vec2::from(p), &mut m);
         m.ground(&SurfaceWeather::default())
     }
 
-    /// Adds the cells around `p` (the package's metres) to `sum`.
-    fn add(&self, p: Vec2, sum: &mut Mean) {
+    /// Adds the cells around `p` (the package's metres) to `sum`, with the
+    /// orthophoto drawn over them near the roads.
+    fn add(&self, photo: Option<&PhotoColours>, p: Vec2, sum: &mut Mean) {
         let reach = 2.0 * GROUND_REACH_M;
         let at = (p - self.origin) / self.cell_m;
         let r = reach / self.cell_m;
@@ -271,12 +286,58 @@ impl GroundColours {
                 let d = Vec2::new(i as f32 + 0.5, k as f32 + 0.5) - at;
                 let w = weight(d.length() * self.cell_m) * self.cell_m * self.cell_m;
                 let [r, g, b, trees] = self.cells[k * self.n + i];
-                sum.rgb += Vec3::from(linear([r, g, b])) * w;
+                let mut rgb = Vec3::from(linear([r, g, b]));
+                if let Some(photo) = photo {
+                    let [r, g, b, a] = photo.0[(k * CELLS / self.n) * CELLS + i * CELLS / self.n];
+                    rgb = rgb.lerp(Vec3::from(linear([r, g, b])), f32::from(a) / 255.0);
+                }
+                sum.rgb += rgb * w;
                 sum.trees += f32::from(trees) / 255.0 * w;
                 sum.height += self.heights[k * self.n + i] * w;
                 sum.weight += w;
             }
         }
+    }
+}
+
+/// The orthophoto's mean colours (sRGB) and its weight over the plain ground
+/// in the cells of a tile's [`GroundColours`], on the same entity while the
+/// photo is drawn on it ([`crate::ortho`]).
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct PhotoColours(std::sync::Arc<[[u8; 4]]>);
+
+impl PhotoColours {
+    /// From the photo's texture: its smallest level that has a pixel for
+    /// every cell (the levels are means in linear light).
+    pub fn of(photo: &crate::ortho::OrthoTexture) -> Self {
+        let mut size = photo.size as usize;
+        let mut level = &photo.levels[0];
+        for l in &photo.levels[1..] {
+            if size / 2 < CELLS {
+                break;
+            }
+            (level, size) = (l, (size / 2).max(1));
+        }
+        let cells = (0..CELLS * CELLS).map(|at| {
+            let range = |i: usize| {
+                let lo = i * size / CELLS;
+                lo..((i + 1) * size / CELLS).max(lo + 1)
+            };
+            let (mut rgb, mut weight, mut n) = (Vec3::ZERO, 0.0, 0.0);
+            for z in range(at / CELLS) {
+                for x in range(at % CELLS) {
+                    let p = &level[(z * size + x) * 4..][..4];
+                    // Where the photo does not reach, its pixels are a fill.
+                    let w = f32::from(p[3]);
+                    rgb += Vec3::from(linear([p[0], p[1], p[2]])) * w;
+                    weight += w;
+                    n += 1.0;
+                }
+            }
+            let c = ocw_world::light::weather::bytes((rgb / weight.max(1.0)).to_array());
+            [c[0], c[1], c[2], (weight / n).round() as u8]
+        });
+        Self(cells.collect())
     }
 }
 
@@ -357,16 +418,19 @@ impl HemisphereLight {
 pub(crate) fn update(
     view: Option<Res<RideView>>,
     time: Res<Time>,
-    tiles: Query<(&GroundColours, &Transform), Without<crate::tile_swap::IncomingTile>>,
+    tiles: Query<
+        (&GroundColours, Option<&PhotoColours>, &Transform),
+        Without<crate::tile_swap::IncomingTile>,
+    >,
     mut light: ResMut<HemisphereLight>,
     mut globals: ResMut<WorldGlobals>,
 ) {
     if let Some(p) = view.as_deref().and_then(crate::package::rider_position) {
         let mut mean = Mean::default();
-        for (tile, frame) in &tiles {
+        for (tile, photo, frame) in &tiles {
             let at = Vec3::new(p[0] as f32, 0.0, p[1] as f32);
             let q = frame.rotation.inverse() * (at - frame.translation);
-            tile.add(Vec2::new(q.x, q.z), &mut mean);
+            tile.add(photo, Vec2::new(q.x, q.z), &mut mean);
         }
         let weather = SurfaceWeather {
             wet: globals.weather.x,
