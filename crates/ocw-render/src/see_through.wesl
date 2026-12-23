@@ -210,12 +210,16 @@ fn fragment(
             let a = textureSampleGrad(bark_albedo, bark_sampler, uv, slot, duv1 * flip, duv2 * flip);
             let xy = maps::normal_xy(textureSampleGrad(bark_normal, bark_sampler, uv, slot, duv1 * flip, duv2 * flip));
             let t = 1.0 - smoothstep(mode.y, mode.z, away);
+            let n = normalize(pbr_input.N);
+            // (Flat towards the trunk's outline: a relief seen along the
+            // surface turns away from the eye and would shine.)
+            let face = saturate(3.0 * abs(dot(n, pbr_input.V)));
             let c = pbr_input.material.base_color;
             let part = a.rgb / max(l.rgb, vec3<f32>(0.02));
             let detail = clamp(c.rgb * part * bark::foot(layer, in.uv.y, part.g), vec3<f32>(0.0), vec3<f32>(1.0));
             pbr_input.material.base_color = vec4<f32>(mix(c.rgb, detail, t), c.a);
-            pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, clamp(a.a, 0.5, 1.0), t);
-            pbr_input.N = bark::relief(normalize(pbr_input.N), xy * mode.w * t, dp1, dp2, duv1, duv2);
+            pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, mix(0.7, 1.0, a.a), t);
+            pbr_input.N = bark::relief(n, xy * mode.w * t * face, dp1, dp2, duv1, duv2);
         }
     }
 }

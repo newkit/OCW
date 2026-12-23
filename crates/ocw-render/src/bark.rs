@@ -80,17 +80,17 @@ pub const SIZES_M: [f32; BARK_IDS.len()] = [1.2, 1.4, 2.0, 1.4, 1.2, 1.1, 2.0, 1
 /// every other piece of birch wood at least one picture up.
 pub const FOOT_LAYER: usize = 4;
 
-/// The bark of a species (index in [`BARK_IDS`]); `None`: no wood to see.
+/// The bark of a species (index in [`BARK_IDS`]), as `assets/plants.toml`
+/// names them, the others by the look of their bark; `None`: no wood to see.
 pub fn layer_of(sp: Species) -> Option<usize> {
     use Species::*;
     Some(match sp {
         NorwaySpruce | SilverFir | DouglasFir => 0,
         // Smooth bark.
-        Beech | Laurel | Eucalyptus => 1,
+        Beech | SycamoreMaple | FruitTree | SubtropicalFruit | Laurel | Eucalyptus => 1,
         ScotsPine => 2,
         // Ridged bark.
-        Oak | Ash | SycamoreMaple | Alder | Willow | Lime | Chestnut | FruitTree
-        | SubtropicalFruit | FayaHeath | Unknown => 3,
+        Oak | Ash | Alder | Willow | Lime | Chestnut | FayaHeath | Unknown => 3,
         Birch => 4,
         Larch => 5,
         CanaryPine => 6,

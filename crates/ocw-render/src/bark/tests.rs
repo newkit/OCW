@@ -678,3 +678,28 @@ fn a_picture_has_its_size_in_metres_on_the_trunks() {
         }
     }
 }
+
+/// The species `assets/plants.toml` names for a bark wear it.
+#[test]
+fn the_species_wear_the_bark_drawn_for_them() {
+    let list = ocw_assets::plants::PlantManifest::parse(ocw_assets::plants::SHIPPED).unwrap();
+    let mut named = 0;
+    for sp in Species::ALL {
+        // NorwaySpruce -> norway_spruce
+        let name = format!("{sp:?}").chars().fold(String::new(), |mut s, c| {
+            if c.is_uppercase() && !s.is_empty() {
+                s.push('_');
+            }
+            s.extend(c.to_lowercase());
+            s
+        });
+        let own = (BARK_IDS.iter())
+            .position(|id| (list.plants.iter()).any(|p| p.id == *id && p.species.contains(&name)));
+        // (The mountain pine is a bush here: no trunk to see.)
+        if own.is_some() && sp != Species::MountainPine {
+            assert_eq!(layer_of(sp), own, "{name}");
+            named += 1;
+        }
+    }
+    assert!(named >= 14, "{named}");
+}
