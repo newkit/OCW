@@ -142,7 +142,10 @@ class Baselines(unittest.TestCase):
                 "untimed": ["atmosphere_luts"]}
             return r
         runs = [timed(1.0, 4.0), timed(3.0, 5.0), timed(2.0, 9.0)]
+        for r in runs:
+            r["summary"]["mean_fps"] = 80.0
         res = pb.evaluate(runs)
+        self.assertEqual(res["gpu_times"]["frame_ms"], 12.5)
         self.assertEqual(res["gpu_times"]["groups"]["shadow"]["p50"], 2.0)
         line = pb.index_line("leela", "town", runs, res)
         self.assertIn("GPU 9.00 ms (shadow 2.00, opaque 5.00)", line)

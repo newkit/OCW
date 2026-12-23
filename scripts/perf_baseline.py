@@ -95,7 +95,9 @@ GPU_GROUPS = ["shadow", "prepass", "opaque", "transparent", "sky", "post", "ui",
 def gpu_medians(runs):
     """The GPU's time per pass over the runs: the median of the runs' p50
     and p95 by group and in all, the single passes' mean; or why there is
-    none (`status`, `why`). {} for runs from before the measure."""
+    none (`status`, `why`). `frame_ms` is the mean frame: a GPU at its limit
+    hands frames out unevenly, so the median frame can be shorter than the
+    GPU's work. {} for runs from before the measure."""
     got = [r["summary"]["gpu_times"] for r in runs if (r.get("summary") or {}).get("gpu_times")]
     timed = [g for g in got if g.get("total")]
     if not timed:
@@ -106,10 +108,13 @@ def gpu_medians(runs):
     groups = {k: stat([g["groups"][k] for g in timed if k in g["groups"]])
               for k in GPU_GROUPS if any(k in g["groups"] for g in timed)}
     names = sorted({n for g in timed for n in g.get("passes", {})})
+    fps = [r["summary"].get("mean_fps") for r in runs if ((r.get("summary") or {}).get("gpu_times") or {}).get("total")]
+    fps = [f for f in fps if f]
     return {
         "status": "measured", "runs": len(timed), "total": stat([g["total"] for g in timed]), "groups": groups,
         "passes": {n: med(g["passes"][n]["mean"] for g in timed if n in g["passes"]) for n in names},
         "untimed": sorted({n for g in timed for n in g.get("untimed", [])}),
+        "frame_ms": med(1000 / f for f in fps) if fps else None,
     }
 
 
@@ -324,6 +329,8 @@ def report_text(machine, scene, runs, result, baseline=None):
         lines.append("  GPU ms per pass (median of the runs' p50 / p95, the largest max):")
         for k, st in [("total", gpu["total"]), *gpu["groups"].items()]:
             lines.append(f"    {k:14} {st['p50']:12.2f} {st['p95']:12.2f} {st['max']:12.2f}")
+        if gpu.get("frame_ms"):
+            lines.append(f"    mean frame     {gpu['frame_ms']:12.2f}  (uncapped: near the total, the GPU is the limit)")
         lines.append("  single passes (mean): " + ", ".join(f"{n} {v:.2f}" for n, v in gpu["passes"].items()))
         if gpu["untimed"]:
             lines.append("  not timed on this platform: " + ", ".join(gpu["untimed"]))
