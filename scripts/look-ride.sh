@@ -6,7 +6,7 @@
 # on as OUT/SCENE-{today,table,joined}.mp4 without metadata.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-table=$(realpath "${1:?a table (KTX2)}") out=${2:?an output folder} from=${3:-20}
+table=$(realpath "${1:?a table (KTX2)}") out=${2:?an output folder} from=${3:-34}
 export OCW_PROFILE=release OCW_AUDIO=off OCW_TEST_OUTPUT=off OCW_FPS=0 OCW_SCENES_MATERIALS=on
 export OCW_SCENES_WORLD_CACHE=${OCW_SCENES_WORLD_CACHE:-$HOME/.cache/ocw-look/worlds}
 mkdir -p "$out" "$OCW_SCENES_WORLD_CACHE"
