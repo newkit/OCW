@@ -152,7 +152,7 @@ pub struct TileShapes {
 /// The pieces of [`ShapesJob`]: rows of land-use cells, buildings, plants.
 const ROWS: usize = 16;
 const HOUSES: usize = 64;
-const PLANTS: usize = 1024;
+const PLANTS: usize = 256;
 
 /// [`TileShapes::of`] in pieces, for an app without threads: a piece per
 /// frame.

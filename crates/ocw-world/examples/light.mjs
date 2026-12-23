@@ -15,5 +15,16 @@ const wasi = new WASI({
   args: ["light", ...args],
   preopens: { "/maps": folder },
 });
+const imports = wasi.getImportObject();
+// The clock is asked before every probe; node 22 crashes in its garbage
+// collection when its own answers that often.
+let memory;
+imports.wasi_snapshot_preview1.clock_time_get = (_id, _precision, at) => {
+  const ns = BigInt(Math.round(performance.now() * 1e6));
+  new DataView(memory.buffer).setBigUint64(at, ns, true);
+  return 0;
+};
 const module = await WebAssembly.compile(await readFile(wasm));
-wasi.start(await WebAssembly.instantiate(module, wasi.getImportObject()));
+const instance = await WebAssembly.instantiate(module, imports);
+memory = instance.exports.memory;
+wasi.start(instance);

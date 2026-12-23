@@ -8,10 +8,12 @@
 //!   step only touches the probes that are new, and these start with the
 //!   light of the coarser level.
 //! - **Work:** [`LightGrid::work`] measures the most urgent probes, as many
-//!   as the caller's budget allows: first those near something that can be
-//!   seen, coarse levels first and near the rider first; then the same
-//!   again with more rays, which adds the further bounces; last the empty
-//!   air. With nothing new it does nothing. When the light comes from
+//!   as the caller's budget allows. At the start once all that are near
+//!   something that can be seen, with few rays, from the coarse level to
+//!   the fine; then those near the rider first, new ones before those that
+//!   only lack a further bounce, the empty air last. With a small budget
+//!   the outer probes keep the coarser level's light until the rider comes
+//!   nearer. With nothing new it does nothing. When the light comes from
 //!   elsewhere (the sun moved [`TURN_DEG`], clouds, wet or white land) or
 //!   the geometry changed, the probes go round again.
 //! - **Shown light:** [`LightGrid::blend`] moves what the graphics card
@@ -83,9 +85,9 @@ impl GridSpec {
 
 /// Probes measured together.
 pub const BATCH: usize = 16;
-/// The rays go again when the sun or moon has moved this far (degrees; a
-/// minute of the day).
-pub const TURN_DEG: f32 = 0.25;
+/// The rays go again when the sun or moon has moved this far (degrees; two
+/// minutes of the day).
+pub const TURN_DEG: f32 = 0.5;
 /// … at once, without finishing the round before, from here on (the time
 /// machine).
 const JUMP_DEG: f32 = 3.0;
@@ -113,6 +115,9 @@ pub struct Job {
     pub full: bool,
     /// Its number along x, y, z, counted from the map's origin.
     pub probe: IVec3,
+    /// Under which light it is measured: what comes back after a jump of
+    /// the time does not count any more.
+    epoch: u8,
 }
 
 const MOVING: u8 = 1;
@@ -288,6 +293,13 @@ pub struct LightGrid {
     /// Probes to measure, the most urgent last.
     queue: Vec<u32>,
     stale: bool,
+    /// The batch being measured, and what is known of it already.
+    half: Vec<Job>,
+    /// How long the queue is when everything near something is measured
+    /// once, and when the most urgent is done.
+    fill_end: usize,
+    core_end: usize,
+    known_half: Vec<Option<Measured>>,
     /// Nothing is left to do.
     idle: bool,
     // --- What is shown.
@@ -305,6 +317,21 @@ pub struct LightGrid {
 }
 
 const SLOT_BITS: u32 = 28;
+/// In the queue: with all rays.
+const FULL: u32 = 1 << 27;
+const SLOT: u32 = FULL - 1;
+/// Distances the queue tells apart (cells).
+const RINGS: usize = 32;
+/// Steps of urgency while riding: the distance in cells …
+const KEYS: usize = RINGS + 16;
+/// … and what is added to it: a coarser level can wait, so can another
+/// bounce, and light from a little beside the sun; the longer ago, the less.
+const COARSER: i32 = 4;
+const BOUNCE: i32 = 5;
+const OLD: i32 = 3;
+const OLDER: i32 = 4;
+/// The light may be renewed when all that is more urgent than this is done.
+const CORE: usize = 12;
 
 impl LightGrid {
     pub fn new(spec: GridSpec) -> Self {
@@ -339,6 +366,10 @@ impl LightGrid {
             known: Vec::new(),
             queue: Vec::new(),
             stale: true,
+            half: Vec::new(),
+            fill_end: 0,
+            core_end: 0,
+            known_half: Vec::new(),
             idle: false,
             layout,
             texels: vec![0; layout.texels()],
@@ -522,7 +553,7 @@ impl LightGrid {
                         }
                         for y in 0..l.n.y {
                             let s = l.slot(l.wrap(IVec3::new(x, y, z)));
-                            l.rounds[s] = l.rounds[s].min(1);
+                            l.rounds[s] = l.rounds[s].min(u8::from(self.filled));
                             l.epoch[s] = old;
                         }
                     }
@@ -557,7 +588,8 @@ impl LightGrid {
             .max(step(snow(was, height(12)), snow(&new, height(12))))
             .max(step(overcast(&was.sky), overcast(&new.sky)));
         let how = (turned / TURN_DEG).max(weather);
-        if how >= 1.0 && (self.queue.is_empty() && !self.stale || how >= JUMP_DEG / TURN_DEG) {
+        let ready = !self.stale && self.queue.len() <= self.core_end;
+        if how >= 1.0 && (ready || how >= JUMP_DEG / TURN_DEG) {
             self.source = new;
             self.epoch = self.epoch.wrapping_add(1);
             self.stale = true;
@@ -568,10 +600,12 @@ impl LightGrid {
 
     /// Finds what is to do, the most urgent last.
     fn plan(&mut self) {
-        // Buckets: class, level, distance.
-        const RINGS: usize = 32;
+        // Buckets: what the first fill needs (from coarse to fine: the
+        // finer levels read the coarser ones; then by distance), what is
+        // near something by its urgency, the empty air.
         let levels = self.levels.len();
-        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); 4 * levels * RINGS];
+        let (keys, air) = (levels * RINGS, levels * RINGS + KEYS);
+        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); air + 2 * RINGS];
         for (i, l) in self.levels.iter().enumerate() {
             let mid = (l.n / 2).with_y(self.spec.below);
             for z in 0..l.n.z {
@@ -595,31 +629,52 @@ impl LightGrid {
                         let again = l.flags[s] & AGAIN != 0 && l.rounds[s] < self.spec.rounds;
                         let new = l.rounds[s] == 0;
                         let old = l.epoch[s] != self.epoch;
-                        let class = if near && new {
-                            0
-                        } else if near && (old || !closed && (l.rounds[s] < 2 || again)) {
-                            1
+                        let ring = (away.max((y - mid.y).abs()) as usize).min(RINGS - 1);
+                        let mut full = 0;
+                        let bucket = if near && new && !self.filled {
+                            (levels - 1 - i) * RINGS + ring
+                        } else if near && (new || old || !closed && (l.rounds[s] < 2 || again)) {
+                            // New ones of a coarser level come at once, but
+                            // with few rays: the finer level lives on them
+                            // where it is not measured yet.
+                            let quick = new && i > 0;
+                            full = if quick { 0 } else { FULL };
+                            let later = if quick {
+                                -(KEYS as i32)
+                            } else if new {
+                                0
+                            } else if old {
+                                let age = i32::from(self.epoch.wrapping_sub(l.epoch[s]));
+                                OLD - OLDER * (age - 1)
+                            } else {
+                                BOUNCE
+                            };
+                            let key = ring as i32 + COARSER * i as i32 + later;
+                            keys + (key.max(0) as usize).min(KEYS - 1)
                         } else if new {
-                            2
+                            air + ring
                         } else if old {
-                            3
+                            air + RINGS + ring
                         } else {
                             continue;
                         };
-                        // The first time from coarse to fine: the finer
-                        // levels read the coarser ones.
-                        let order = if class == 0 { levels - 1 - i } else { i };
-                        let ring = (away.max((y - mid.y).abs()) as usize).min(RINGS - 1);
-                        buckets[(class * levels + order) * RINGS + ring]
-                            .push((i as u32) << SLOT_BITS | s as u32);
+                        buckets[bucket].push((i as u32) << SLOT_BITS | full | s as u32);
                     }
                 }
             }
         }
-        self.filled |= buckets[..levels * RINGS].iter().all(Vec::is_empty);
+        // They are in the new order again.
+        self.half.clear();
+        self.known_half.clear();
         self.queue.clear();
-        for b in buckets.iter().rev() {
+        for (i, b) in buckets.iter().enumerate().rev() {
             self.queue.extend(b.iter().rev());
+            if i == keys + CORE {
+                self.core_end = self.queue.len();
+            }
+            if i == keys {
+                self.fill_end = self.queue.len();
+            }
         }
         self.stale = false;
         self.idle = self.queue.is_empty();
@@ -637,6 +692,7 @@ impl LightGrid {
         if self.stale || self.queue.is_empty() && !self.idle {
             self.plan();
         }
+        self.filled |= self.queue.len() <= self.fill_end && !self.known.is_empty();
         let from = self.queue.len().saturating_sub(BATCH);
         self.queue
             .drain(from..)
@@ -644,11 +700,11 @@ impl LightGrid {
             .map(|v| {
                 let level = v >> SLOT_BITS;
                 let l = &self.levels[level as usize];
-                let s = (v & ((1 << SLOT_BITS) - 1)) as usize;
                 Job {
                     level: level as u8,
-                    full: l.rounds[s] > 0,
-                    probe: Self::probe(l, s),
+                    full: v & FULL != 0,
+                    probe: Self::probe(l, (v & SLOT) as usize),
+                    epoch: self.epoch,
                 }
             })
             .collect()
@@ -658,7 +714,7 @@ impl LightGrid {
     pub fn apply(&mut self, job: Job, got: Option<Measured>) {
         let i = usize::from(job.level);
         let l = &mut self.levels[i];
-        if !l.has(job.probe) {
+        if !l.has(job.probe) || job.epoch != self.epoch {
             return;
         }
         let s = l.slot(l.wrap(job.probe));
@@ -666,7 +722,10 @@ impl LightGrid {
             // Another light: its bounces count anew.
             l.rounds[s] = l.rounds[s].min(2);
         }
-        l.rounds[s] = l.rounds[s].saturating_add(1);
+        // With all rays at once, on the coarser level's light: that was the
+        // round of few rays.
+        let first = job.full && l.rounds[s] == 0;
+        l.rounds[s] = l.rounds[s].saturating_add(1 + u8::from(first));
         l.epoch[s] = self.epoch;
         let Some(m) = got else {
             l.flags[s] |= CLOSED;
@@ -700,24 +759,49 @@ impl LightGrid {
         }
     }
 
-    /// Follows the rider at `p` and measures about `probes` probes (whole
-    /// batches), or fewer if nothing is left to do.
+    /// Follows the rider at `p` and measures `probes` probes, or fewer if
+    /// nothing is left to do.
     pub fn work(&mut self, map: &LightMap, light: &Lighting, p: Vec3, probes: usize) -> Work {
+        let mut left = probes;
+        self.work_while(map, light, p, || {
+            left = left.wrapping_sub(1);
+            left != usize::MAX
+        })
+    }
+
+    /// The same as long as `more` says so, asked before every probe: for a
+    /// budget by the clock. A batch begun is finished in the next call; what
+    /// comes out does not depend on where it was cut.
+    pub fn work_while(
+        &mut self,
+        map: &LightMap,
+        light: &Lighting,
+        p: Vec3,
+        mut more: impl FnMut() -> bool,
+    ) -> Work {
         self.follow(map, light, p);
         let mut done = Work::default();
-        while done.probes < probes {
-            let jobs = self.batch();
-            if jobs.is_empty() {
-                break;
+        loop {
+            if self.stale || self.half.is_empty() {
+                self.half = self.batch();
+                if self.half.is_empty() {
+                    return done;
+                }
             }
-            let got: Vec<_> = jobs.iter().map(|&j| self.measure(map, j)).collect();
-            for (j, m) in jobs.into_iter().zip(got) {
+            while let Some(&job) = self.half.get(self.known_half.len()) {
+                if !more() {
+                    return done;
+                }
+                let m = self.measure(map, job);
                 done.probes += 1;
                 done.rays += m.map_or(0, |m| m.rays as usize);
+                self.known_half.push(m);
+            }
+            let got = std::mem::take(&mut self.known_half);
+            for (j, m) in std::mem::take(&mut self.half).into_iter().zip(got) {
                 self.apply(j, m);
             }
         }
-        done
     }
 
     /// Whether everything is measured under the present light.
@@ -725,12 +809,12 @@ impl LightGrid {
         if self.stale || self.queue.is_empty() && !self.idle {
             self.plan();
         }
-        self.queue.is_empty()
+        self.queue.is_empty() && self.half.is_empty()
     }
 
     /// Probes waiting in the present round.
     pub fn waiting(&self) -> usize {
-        self.queue.len()
+        self.queue.len() + self.half.len() - self.known_half.len()
     }
 
     // --- Showing -----------------------------------------------------------
@@ -811,10 +895,7 @@ impl LightGrid {
                 self.waited_s = 0.0;
             }
             let Some(v) = self.sweep.pop() else { break };
-            let (i, s) = (
-                (v >> SLOT_BITS) as usize,
-                (v & ((1 << SLOT_BITS) - 1)) as usize,
-            );
+            let (i, s) = ((v >> SLOT_BITS) as usize, (v & SLOT) as usize);
             let dt = self.sweep_s;
             let share = 1.0 - (-dt / FOLLOW_S).exp();
             let there = self.show(

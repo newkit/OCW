@@ -34,6 +34,8 @@ struct Args {
     speed: f32,
     /// Probes a frame (60 a second); 0: as many as there are.
     probes: usize,
+    /// Milliseconds a frame instead; 0: no limit.
+    ms: f64,
 }
 
 fn args(list: &[String]) -> Args {
@@ -46,6 +48,7 @@ fn args(list: &[String]) -> Args {
         phases: 4,
         speed: 10.0,
         probes: 0,
+        ms: 0.0,
     };
     if list.iter().any(|v| v == "browser") {
         a.spec = GridSpec::BROWSER;
@@ -65,6 +68,7 @@ fn args(list: &[String]) -> Args {
             "lift" => a.spec.lift = n(),
             "phases" => a.phases = n() as u32,
             "speed" => a.speed = n(),
+            "ms" => a.ms = v.parse().expect("milliseconds"),
             "probes" => a.probes = n() as usize,
             _ => panic!("{k}?"),
         }
@@ -222,12 +226,15 @@ const DUMP: GridSpec = GridSpec {
     ..GridSpec::BROWSER
 };
 
-/// Rides 20 m to each place and writes what the grid shows then, all its
+/// Rides 20 m to each place under a clear sky and writes what the grid shows then, all its
 /// texels, to `out`: the same rides on another platform must show the same.
 fn dump(folder: &str, out: &str) {
     let mut all = Vec::new();
-    for p in table(folder) {
+    for mut p in table(folder) {
         let m = load(&format!("{folder}/{}.map", p.map));
+        if let Some(k) = p.light.key {
+            p.light.sky = Sky::clear(p.light.sky.mean(), k.dir);
+        }
         let mut g = LightGrid::new(DUMP);
         for i in 0..40 {
             let at = p.rows[0].at - Vec3::X * (20.0 - 0.5 * i as f32);
@@ -326,14 +333,14 @@ fn ride(folder: &str, place: &str, map: &str, a: &Args) {
     );
     let (sweep, ()) = took(|| g.blend(&light, 0.1, usize::MAX));
     println!("  all probes blended {:.2} ms", sweep * 1e3);
-    // Standing still, the sun a minute on.
+    // Standing still, the sun two minutes on.
     let mut later = light;
     if let Some(k) = &mut later.key {
-        k.dir = (k.dir + Vec3::new(0.005, 0.0, 0.0)).normalize();
+        k.dir = (k.dir + Vec3::new(0.012, 0.0, 0.0)).normalize();
     }
     let (t, w) = took(|| g.work(&m, &later, at(0.0), usize::MAX));
     println!(
-        "  a minute later: {} probes {} rays {t:.2} s",
+        "  two minutes later: {} probes {} rays {t:.2} s",
         w.probes, w.rays
     );
     g.work(&m, &light, at(0.0), usize::MAX);
@@ -345,8 +352,14 @@ fn ride(folder: &str, place: &str, map: &str, a: &Args) {
         let p = at(f as f32 * dt * a.speed);
         m.follow(p);
         m.fill(&wide);
-        let budget = if a.probes == 0 { usize::MAX } else { a.probes };
-        let (t, w) = took(|| g.work(&m, &light, p, budget));
+        let (began, mut left) = (Instant::now(), a.probes);
+        let (t, w) = took(|| {
+            g.work_while(&m, &light, p, || {
+                left = left.saturating_sub(1);
+                (a.probes == 0 || left > 0)
+                    && (a.ms == 0.0 || began.elapsed().as_secs_f64() * 1e3 < a.ms)
+            })
+        });
         let (b, ()) = took(|| g.blend(&light, dt, if a.browser { 1024 } else { usize::MAX }));
         work_s += t;
         blend_s += b;
@@ -354,7 +367,7 @@ fn ride(folder: &str, place: &str, map: &str, a: &Args) {
         probes += w.probes;
         rays += w.rays;
         late = late.max(g.waiting());
-        if a.probes > 0 && f % 600 == 599 && looked < 6 {
+        if (a.probes > 0 || a.ms > 0.0) && f % 600 == 599 && looked < 6 {
             // What a grid with all the time in the world shows here.
             looked += 1;
             let mut best = LightGrid::new(a.spec);

@@ -287,8 +287,8 @@ fn the_sun_moves_and_the_rays_go_again() {
         ..even(600.0)
     };
     let mut g = settled(&m, &at(0.0), p);
-    assert_eq!(g.work(&m, &at(0.2), p, 1000).probes, 0);
-    assert!(g.work(&m, &at(0.5), p, 1000).probes > 0);
+    assert_eq!(g.work(&m, &at(0.5), p, 1000).probes, 0);
+    assert!(g.work(&m, &at(0.8), p, 1000).probes > 0);
     settle(&mut g, &m, &at(60.0), p);
     let fresh = settled(&m, &at(60.0), p);
     for n in SIX {
@@ -316,6 +316,7 @@ fn the_grid_does_not_depend_on_how_the_work_is_cut() {
     };
     let whole = run(40 * BATCH);
     assert!(all_same(&whole, &run(BATCH)));
+    assert!(all_same(&whole, &run(5)));
     // Measured by several threads.
     let mut g = LightGrid::new(SMALL);
     for i in 0..12 {
