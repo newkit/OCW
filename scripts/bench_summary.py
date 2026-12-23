@@ -13,7 +13,14 @@ import json
 import pathlib
 import sys
 
-EXTRAS = ("per_connection_us", "bytes_per_connection", "mean_us", "over_no_riders_us")
+EXTRAS = (
+    "per_connection_us",
+    "bytes_per_connection",
+    "mean_us",
+    "over_no_riders_us",
+    "allocs_per_frame",
+    "alloc_bytes_per_frame",
+)
 
 
 def parse(text):
@@ -50,8 +57,8 @@ def compare(before, after):
     old = {key(r): r for r in before}
     out = [
         "| bench | case | riders | median before | median after | × "
-        "| p95 before | p95 after | × |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| p95 before | p95 after | × | allocations before → after |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in after:
         b = old.get(key(r))
@@ -61,10 +68,12 @@ def compare(before, after):
         def ratio(field):
             return f"{b[field] / r[field]:.2f}" if r[field] > 0 else "–"
 
+        allocs = "allocs_per_frame"
+        counted = f"{b[allocs]:g} → {r[allocs]:g}" if allocs in b and allocs in r else "–"
         out.append(
             f"| {r['bench']} | {r['case']} | {r['riders']} "
             f"| {b['median_us']:.1f} | {r['median_us']:.1f} | {ratio('median_us')} "
-            f"| {b['p95_us']:.1f} | {r['p95_us']:.1f} | {ratio('p95_us')} |"
+            f"| {b['p95_us']:.1f} | {r['p95_us']:.1f} | {ratio('p95_us')} | {counted} |"
         )
     return "\n".join(out) + "\n"
 

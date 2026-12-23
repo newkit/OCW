@@ -872,6 +872,19 @@ fn a_streamed_packages_new_tiles_do_not_rebuild_its_junctions() {
     let v3 = Arc::new(pkg);
     let c = package_junctions(&v3).expect("junctions");
     assert!(!Arc::ptr_eq(&a, &c));
+    // Asked for by many tasks at once while none is made yet: one is made
+    // (outside the cache's lock) and all get it.
+    let mut again = (*v3).clone();
+    again.graph = Some(Arc::new(g.clone()));
+    let v4 = Arc::new(again);
+    let got: Vec<_> = std::thread::scope(|s| {
+        let asks: Vec<_> = (0..4)
+            .map(|_| s.spawn(|| package_junctions(&v4).expect("junctions")))
+            .collect();
+        asks.into_iter().map(|a| a.join().unwrap()).collect()
+    });
+    assert!(got.iter().all(|j| Arc::ptr_eq(j, &got[0])));
+    assert!(!Arc::ptr_eq(&c, &got[0]), "another graph");
     drop((v1, v2, graph));
 }
 

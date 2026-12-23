@@ -635,9 +635,29 @@ pub fn flying(view: &RideView, id: RiderId) -> bool {
     view.unicorns.iter().any(|u| u.id == id && u.turned())
 }
 
-/// What an avatar was built from: rebuilt when it changes.
-#[derive(Component, Debug, Clone, PartialEq)]
-struct AvatarLook {
+/// What an avatar was built from: rebuilt when it changes. Shared with
+/// the rider's entry in [`BuiltLooks`], so an unchanged look is one
+/// pointer compared a frame.
+#[derive(Component, Debug, Clone)]
+struct AvatarLook(std::sync::Arc<AvatarSpec>);
+
+impl std::ops::Deref for AvatarLook {
+    type Target = AvatarSpec;
+
+    fn deref(&self) -> &AvatarSpec {
+        &self.0
+    }
+}
+
+impl PartialEq for AvatarLook {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+/// See [`AvatarLook`].
+#[derive(Debug, Clone, PartialEq)]
+struct AvatarSpec {
     bike: ProfileId,
     look: Option<RiderLook>,
     /// The name the newk.it kit prints ([`kit_name`]; zero for the other
@@ -647,6 +667,91 @@ struct AvatarLook {
     variants: Vec<String>,
     /// The rider variants of the worn kit ([`kit_variants`]).
     kit: Vec<String>,
+}
+
+/// The riders' looks as worked out from the view: again only when the
+/// view's rider changes (the part and kit variants are lookups in the
+/// catalogue and new strings, for every rider in every frame before).
+#[derive(Default)]
+struct BuiltLooks(HashMap<RiderId, BuiltLook>);
+
+struct BuiltLook {
+    /// What `built` was worked out from.
+    bike: ProfileId,
+    look: Option<RiderLook>,
+    name: String,
+    parts: Vec<String>,
+    built: AvatarLook,
+}
+
+impl BuiltLooks {
+    /// The look of rider `id` on `bike` with `look`, named `name`, with
+    /// the fitted `parts`.
+    fn get(
+        &mut self,
+        id: RiderId,
+        bike: ProfileId,
+        look: Option<&RiderLook>,
+        name: &str,
+        parts: &[String],
+    ) -> AvatarLook {
+        if let Some(b) = self.0.get(&id)
+            && b.bike == bike
+            && b.look.as_ref() == look
+            && b.name == name
+            && b.parts == parts
+        {
+            return b.built.clone();
+        }
+        let built = AvatarLook(std::sync::Arc::new(AvatarSpec {
+            bike,
+            look: look.copied(),
+            name: kit_name(look, name),
+            // The "newk it" livery travels as the frame colour (spec 14
+            // Phase 4, 4B; Phase 15).
+            variants: ocw_assets::livery::with_paint(part_variants(parts), look.map(|l| l.frame)),
+            kit: kit_variants(parts),
+        }));
+        self.0.insert(
+            id,
+            BuiltLook {
+                bike,
+                look: look.copied(),
+                name: name.to_owned(),
+                parts: parts.to_vec(),
+                built: built.clone(),
+            },
+        );
+        built
+    }
+}
+
+/// Where each rider is in the view's list, by id (the list's own order is
+/// the local rider first): a lookup per avatar instead of a search.
+#[derive(Default)]
+pub(crate) struct ViewIndex(Vec<(RiderId, usize)>);
+
+impl ViewIndex {
+    pub(crate) fn fill(&mut self, riders: &[crate::RiderView]) {
+        self.0.clear();
+        self.0
+            .extend(riders.iter().enumerate().map(|(i, r)| (r.id, i)));
+        self.0.sort_unstable();
+    }
+
+    /// The (first) rider `id`'s place.
+    pub(crate) fn get(&self, id: RiderId) -> Option<usize> {
+        let at = self.0.partition_point(|r| r.0 < id);
+        self.0.get(at).filter(|r| r.0 == id).map(|r| r.1)
+    }
+}
+
+/// Turns `t` to `q`; a joint that stands still is not marked as changed
+/// (its meshes' places are not worked out again).
+fn turn(t: &mut Mut<Transform>, q: Quat) {
+    if t.rotation != q {
+        t.rotation = q;
+    }
 }
 
 /// The bike model variants (`ocw_assets::bikes::VARIANTS`) of the parts
@@ -873,6 +978,7 @@ fn sync_riders(
     pavement: Option<Res<Pavement>>,
     ragdolls: Option<Res<crate::ragdoll::Ragdolls>>,
     mut library: Local<Option<Library>>,
+    (mut looks, mut index): (Local<BuiltLooks>, Local<ViewIndex>),
 ) {
     let lib = library.get_or_insert_with(Library::new);
     let budget = budget.map(|b| *b).unwrap_or_default();
@@ -891,14 +997,13 @@ fn sync_riders(
         .zip(view.local())
         .map(|(g, l)| (GHOST_ID, g, l.id));
     // Remove riders that left.
-    let present: Vec<RiderId> = view
-        .riders
-        .iter()
-        .map(|r| r.id)
-        .chain(ghost.map(|g| g.0))
-        .collect();
+    index.fill(&view.riders);
+    let present = |id: &RiderId| ghost.is_some_and(|g| g.0 == *id) || index.get(*id).is_some();
+    if looks.0.len() > view.riders.len() + usize::from(ghost.is_some()) {
+        looks.0.retain(|id, _| present(id));
+    }
     entities.0.retain(|id, e| {
-        let keep = present.contains(id);
+        let keep = present(id);
         if !keep {
             commands.entity(*e).despawn();
             lib.prune_due = true;
@@ -910,48 +1015,28 @@ fn sync_riders(
         .riders
         .iter()
         .map(|r| {
-            // The "newk it" livery travels as the frame colour (spec 14
-            // Phase 4, 4B; Phase 15).
-            let variants = ocw_assets::livery::with_paint(
-                part_variants(&r.parts),
-                r.look.as_ref().map(|l| l.frame),
-            );
-            let kit = kit_variants(&r.parts);
-            let name = kit_name(r.look.as_ref(), &r.name);
+            let look = looks.get(r.id, r.bike, r.look.as_ref(), &r.name, &r.parts);
             (
                 r.id,
                 r.state,
                 r.id,
                 r.is_local,
-                r.bike,
-                r.look,
-                variants,
-                kit,
+                look,
                 r.wobble,
-                name,
                 r.crash.is_some(),
             )
         })
+        .collect::<Vec<_>>()
+        .into_iter()
         .chain(ghost.and_then(|(id, state, on)| {
             let local = view.local()?;
-            Some((
-                id,
-                state,
-                on,
-                false,
-                local.bike,
-                None,
-                Vec::new(),
-                Vec::new(),
-                0.0,
-                [0; 4],
-                false,
-            ))
+            let look = looks.get(id, local.bike, None, "", &[]);
+            Some((id, state, on, false, look, 0.0, false))
         }));
     // The riders shown this frame, with their place and distance.
-    let mut shown = Vec::new();
-    for (id, state, track_of, is_local, bike, look, variants, kit, wobble, name, crashed) in all {
-        let rig = &lib.bike_rigs[profile_index(bike)];
+    let mut shown = Vec::with_capacity(view.riders.len() + 1);
+    for (id, state, track_of, is_local, look, wobble, crashed) in all {
+        let rig = &lib.bike_rigs[profile_index(look.bike)];
         let mut t = avatar_transform_on(
             view.track(track_of),
             &state,
@@ -980,13 +1065,6 @@ fn sync_riders(
             (Some(eye), _) => eye.distance(t.translation),
             (None, Some(at)) => (state.distance - at).abs() as f32,
             (None, None) => 0.0,
-        };
-        let look = AvatarLook {
-            bike,
-            look,
-            name,
-            variants,
-            kit,
         };
         shown.push((id, is_local, look, t, distance, crashed, eye.is_some()));
     }
@@ -1048,7 +1126,7 @@ fn sync_riders(
             && let Ok((mut tr, _, _, mut vis, _)) = avatars.get_mut(e)
         {
             // Moved also while a rebuild waits for its turn.
-            *tr = t;
+            tr.set_if_neq(t);
             // God mode (spec §14 Phase 13C): the unicorn is the rider.
             let hidden = flying(&view, id) || ragdoll;
             vis.set_if_neq(if hidden {
@@ -2256,7 +2334,9 @@ pub(crate) fn animate(
     ),
     // The blinks' control (Q33).
     blinks: Option<Res<BlinkControl>>,
+    mut index: Local<ViewIndex>,
 ) {
+    index.fill(&view.riders);
     let dt = time.delta_secs();
     let blinks = blinks.map_or_else(Default::default, |b| b.0);
     let blink_t = time.elapsed_secs_f64();
@@ -2285,7 +2365,7 @@ pub(crate) fn animate(
                 sustained_w: 0.0,
             }
         } else {
-            let Some(r) = view.riders.iter().find(|r| r.id == avatar.id) else {
+            let Some(r) = index.get(avatar.id).map(|i| &view.riders[i]) else {
                 continue;
             };
             // A buckled wheel wobbles (spec §14 Phase 12E, K5).
@@ -2317,7 +2397,7 @@ pub(crate) fn animate(
         // Front and rear (a bent wheel swings sideways as it turns).
         for (w, b) in rig.wheels.into_iter().zip(bent) {
             if let Ok(mut t) = transforms.get_mut(w) {
-                t.rotation = crate::damage_look::wheel_wobble(rig.wheel_angle, b);
+                turn(&mut t, crate::damage_look::wheel_wobble(rig.wheel_angle, b));
             }
         }
         // Far away only the lod1 model shows: no pose needed.
@@ -2409,7 +2489,7 @@ pub(crate) fn animate(
                 };
                 for (e, q) in lock.joints.iter().zip(turns) {
                     if let Ok(mut t) = transforms.get_mut(*e) {
-                        t.rotation = q;
+                        turn(&mut t, q);
                     }
                 }
             }
@@ -2418,16 +2498,19 @@ pub(crate) fn animate(
             continue;
         };
         if let Ok(mut t) = transforms.get_mut(rig.sway) {
-            *t = sway_transform(p.bike_roll, &rig.bike);
+            t.set_if_neq(sway_transform(p.bike_roll, &rig.bike));
         }
         if let Ok(mut t) = transforms.get_mut(rig.pelvis) {
             // The pelvis in the bike frame, under the scaled rider root.
-            t.translation = p.pelvis.0 / rig.scale;
-            t.rotation = p.pelvis.1;
+            let to = p.pelvis.0 / rig.scale;
+            if t.translation != to {
+                t.translation = to;
+            }
+            turn(&mut t, p.pelvis.1);
         }
         for ((_, q), e) in p.rotations().iter().zip(&rig.posed) {
             if let Ok(mut t) = transforms.get_mut(*e) {
-                t.rotation = *q;
+                turn(&mut t, *q);
             }
         }
         // The hands' shapes: round the bar, the phone, open, loose.

@@ -284,6 +284,7 @@ impl Plugin for PackagePlugin {
             .init_resource::<crate::stream_budget::FrameBudget>()
             .add_systems(First, crate::stream_budget::begin_frame)
             .init_resource::<crate::flight_world::FlightObstacles>()
+            .init_resource::<crate::lazy_scan::ChunksCome>()
             .init_resource::<crate::far_terrain::FarTerrain>()
             .init_resource::<crate::far_terrain::FarCull>()
             .add_systems(Startup, setup_materials)

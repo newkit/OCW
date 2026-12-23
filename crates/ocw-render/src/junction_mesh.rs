@@ -18,7 +18,7 @@
 //! settled ground.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use bevy::prelude::*;
 use ocw_world::graph::RoadGraph;
@@ -247,7 +247,9 @@ struct CacheEntry {
     index: Option<Weak<ocw_world::junction::section::JunctionIndex>>,
     mini_roundabouts: usize,
     tile_size_m: f32,
-    junctions: Option<Arc<PackageJunctions>>,
+    /// Made by the first task that asks, outside the cache's lock: only
+    /// those of the same package wait for it (seconds for a big graph).
+    junctions: Arc<OnceLock<Option<Arc<PackageJunctions>>>>,
 }
 
 fn stored_index(pkg: &WorldPackage) -> Option<&Arc<ocw_world::junction::section::JunctionIndex>> {
@@ -291,23 +293,34 @@ pub fn package_junctions(pkg: &Arc<WorldPackage>) -> Option<Arc<PackageJunctions
         return None;
     }
     let graph = pkg.graph.as_ref()?;
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(CacheEntry::live);
-    if let Some(e) = cache.iter().find(|e| e.is_for(graph, pkg)) {
-        if let Some(j) = &e.junctions {
-            j.add_strip_edges(graph, pkg);
+    let cell = {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(CacheEntry::live);
+        match cache.iter().find(|e| e.is_for(graph, pkg)) {
+            Some(e) => e.junctions.clone(),
+            None => {
+                let cell = Arc::new(OnceLock::new());
+                cache.push(CacheEntry {
+                    graph: Arc::downgrade(graph),
+                    index: stored_index(pkg).map(Arc::downgrade),
+                    mini_roundabouts: mini_count(pkg),
+                    tile_size_m: pkg.tile_size_m,
+                    junctions: cell.clone(),
+                });
+                cell
+            }
         }
-        return e.junctions.clone();
-    }
-    let j = PackageJunctions::new(pkg).map(Arc::new);
-    cache.push(CacheEntry {
-        graph: Arc::downgrade(graph),
-        index: stored_index(pkg).map(Arc::downgrade),
-        mini_roundabouts: mini_count(pkg),
-        tile_size_m: pkg.tile_size_m,
-        junctions: j.clone(),
+    };
+    let mut made = false;
+    let j = cell.get_or_init(|| {
+        made = true;
+        PackageJunctions::new(pkg).map(Arc::new)
     });
-    j
+    // Made for an older version of the package: this one's strip edges.
+    if !made && let Some(j) = j {
+        j.add_strip_edges(graph, pkg);
+    }
+    j.clone()
 }
 
 /// Who a part of the road meshes belongs to (the analysis test).

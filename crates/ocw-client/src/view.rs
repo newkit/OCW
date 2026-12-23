@@ -40,7 +40,7 @@ pub fn fill(
     // The keys' part on top of a trainer (spec 3.2, 2026-12-12).
     view.key_power_w = client.key_power_on_trainer_w();
     // Interpolate between the last two 50 Hz prediction steps.
-    view.riders = client.view(now, overstep);
+    client.view_into(now, overstep, &mut view.riders);
     // The own Echo rider (spec 7 *Echo bot*): its label and map dot.
     view.echo = client
         .echo_rider()
@@ -68,7 +68,7 @@ pub fn fill(
     view.event = client.event_view(now);
     view.ghost = client.ghost_state(now);
     if client.is_free_ride() {
-        view.paths = client.paths();
+        client.paths_into(&mut view.paths);
         view.junction = client.junction_view();
         view.notice = client.notice();
         view.route_status = client.route_status();
