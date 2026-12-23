@@ -10,8 +10,12 @@
 //!
 //! **Scale.** Round the wood a picture has to fit a whole number of times,
 //! else its two edges meet in a line; that number is chosen for the wood's
-//! girth ([`repeats`]), and the picture is as much higher as it is wider, at
-//! most 1.4 times off its real size and never stretched one way. A whole
+//! girth 2 m up ([`repeats`]), at most 1.4 times off the picture's real size
+//! there. A trunk gets thinner, so the picture gets narrower with it, and as
+//! much lower ([`Piece::pictures`]): its plates are bigger on the thick foot
+//! and smaller towards the crown, as on a real tree, never stretched. (The
+//! basic models' trunks are one piece from the ground to the crown: there it
+//! is square 2 m up.) A whole
 //! picture round a branch would be far too fine: thinner wood takes the part
 //! of the picture its girth has in reality, at the real size, and the line
 //! lies on its underside. So a level limb shows the bark of its trunk.
@@ -54,7 +58,10 @@ pub const MAX_REPEATS: f32 = 6.0;
 /// Wood with less girth than this share of a picture takes a part of one.
 pub const WHOLE_FROM: f32 = 0.75;
 /// The girth that counts is this far along the wood (m), or at its middle.
-pub const GIRTH_AT_M: f32 = 1.5;
+pub const GIRTH_AT_M: f32 = 2.0;
+/// However thin the wood gets, a picture is not drawn lower than this share
+/// of its size (it would shimmer).
+pub const LEAST_SIZE: f32 = 0.7;
 
 /// The bark pictures fade to the plain colour between these distances (m).
 /// Before the near models go ([`crate::vegetation::NEAR_FADE_M`]), and
@@ -183,7 +190,7 @@ impl Wrap {
         Piece {
             layer: self.layer,
             around,
-            picture_m: std::f32::consts::TAU * radius_m.max(1e-3) / around.max(1e-3),
+            least_m: self.size_m * LEAST_SIZE,
             start: Vec2::new(start(self.start.x), up),
         }
     }
@@ -195,19 +202,33 @@ pub struct Piece {
     layer: usize,
     /// Pictures round it.
     around: f32,
-    /// How wide and high a picture is on it (m).
-    picture_m: f32,
+    /// The lowest a picture gets (m).
+    least_m: f32,
     start: Vec2,
 }
 
 impl Piece {
+    /// The pictures along `len_m` of the wood between the radii `ra` and
+    /// `rb`: each as high as it is wide there.
+    pub fn pictures(&self, ra: f32, rb: f32, len_m: f32) -> f32 {
+        let (ra, rb) = (ra.max(1e-3), rb.max(1e-3));
+        // (The mean of 1 / radius over an even taper.)
+        let r = if (ra / rb - 1.0).abs() < 0.01 {
+            ra
+        } else {
+            (ra - rb) / (ra / rb).ln()
+        };
+        let wide = std::f32::consts::TAU * r / self.around.max(1e-3);
+        len_m / wide.max(self.least_m)
+    }
+
     /// The code of a vertex at the share `turn` (0 – 1) round the wood and
-    /// `along_m` along it.
-    pub fn code(&self, turn: f32, along_m: f32) -> f32 {
+    /// `along` pictures along it.
+    pub fn code(&self, turn: f32, along: f32) -> f32 {
         encode(
             self.layer,
             self.start.x + turn * self.around,
-            self.start.y + along_m / self.picture_m,
+            self.start.y + along,
         )
     }
 }
@@ -312,16 +333,21 @@ pub fn draw_wood(
         let stands = p.positions[t.first..][..t.sides].iter().any(low);
         let piece = wrap.piece(radius, len, stands);
         let mid = t.first + (t.rings / 2) * t.sides;
+        // The pictures up to each ring.
+        let mut up = vec![0.0; t.rings];
+        for k in 1..t.rings {
+            up[k] = up[k - 1] + piece.pictures(radii[k - 1], radii[k], along[k] - along[k - 1]);
+        }
         let start = seam((0..t.sides).map(|j| p.normals[mid + j][1]));
         let b = m.positions.len() as u32;
-        for (k, along_m) in along.iter().enumerate() {
+        for (k, up) in up.iter().enumerate() {
             for j in 0..=t.sides {
                 let v = t.first + k * t.sides + (start + j) % t.sides;
                 let (pos, normal, height, colour) = place(v);
                 m.positions.push(pos.to_array());
                 m.normals.push(normal.to_array());
                 m.uvs
-                    .push([height, piece.code(j as f32 / t.sides as f32, *along_m)]);
+                    .push([height, piece.code(j as f32 / t.sides as f32, *up)]);
                 m.colors.push(colour);
             }
         }

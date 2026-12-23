@@ -223,8 +223,10 @@ fn wood(
         u * t.cos() + v * t.sin()
     };
     let len = a.distance(b);
-    let bark = wrap.map(|w| w.piece(crate::bark::girth_radius(ra, rb, len), len, a.y <= foot_y));
+    let girth = crate::bark::girth_radius(ra, rb, len);
+    let bark = wrap.map(|w| w.piece(girth, len, a.y <= foot_y));
     let code = |turn: f32, along: f32| bark.map_or(0.0, |b| b.code(turn, along));
+    let up = bark.map_or(0.0, |b| b.pictures(girth, girth, len));
     // The vertices of a ring, and the side it starts at.
     let (ring, first) = match bark {
         Some(_) => (
@@ -235,13 +237,13 @@ fn wood(
     };
     let start = m.positions.len() as u32;
     // Caps' centres.
-    for (p, nrm, along) in [(a, -d, 0.0), (b, d, len)] {
+    for (p, nrm, along) in [(a, -d, 0.0), (b, d, up)] {
         m.positions.push(p.to_array());
         m.uvs.push([p.y - foot_y, code(0.5, along)]);
         m.normals.push(nrm.to_array());
         m.colors.push(colour);
     }
-    for (p, r, along) in [(a, ra, 0.0), (b, rb, len)] {
+    for (p, r, along) in [(a, ra, 0.0), (b, rb, up)] {
         for j in 0..ring {
             let off = side((first + j) % seg);
             m.positions.push((p + off * r).to_array());

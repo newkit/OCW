@@ -118,16 +118,19 @@ fn a_picture_keeps_its_size_on_every_wood() {
     let w = Wrap::of(Species::Beech, &at(0.0, 1.0)).unwrap();
     for (r, len) in [(0.45, 20.0), (0.08, 3.0), (0.03, 3.0)] {
         let p = w.piece(r, len, len > 10.0);
-        let along = |m: f32| decode(p.code(0.0, m)).unwrap().2;
-        let high = 2.0 / (along(2.0) - along(0.0));
+        let high = 2.0 / p.pictures(r, r, 2.0);
         let wide = std::f32::consts::TAU * r / repeats(r, w.size_m);
-        assert!((high / wide - 1.0).abs() < 0.05, "{high} x {wide}");
+        assert!((high / wide - 1.0).abs() < 0.01, "{high} x {wide}");
+        // Thinner wood: smaller pictures, down to a limit.
+        assert!(p.pictures(r, 0.7 * r, 2.0) > p.pictures(r, r, 2.0));
+        let most = 2.0 / (w.size_m * LEAST_SIZE) + 1e-3;
+        assert!(p.pictures(r, 0.0, 2.0) <= most);
     }
     // The tallest trunk with the smallest picture still fits the code.
     let tall = Wrap::of(Species::Larch, &at(0.0, 1.0)).unwrap();
     let p = tall.piece(0.4, 30.0, true);
-    let (a, b) = (decode(p.code(0.0, 29.0)), decode(p.code(0.0, 30.0)));
-    assert!(b.unwrap().2 > a.unwrap().2 + 0.5);
+    let [a, b] = [29.0, 30.0].map(|h| p.code(0.0, p.pictures(0.4, 0.1, h)));
+    assert!(decode(b).unwrap().2 > decode(a).unwrap().2 + 0.5);
 }
 
 /// The sizes the meshes are made with are the library's.
@@ -536,7 +539,7 @@ fn low_and_the_headsets_never_load_the_pictures() {
     ];
     for (name, format) in files {
         let n = TEXTURE_SIZE;
-        let level = |i| vec![0u8; format.level_bytes((n >> i).max(1), (n >> i).max(1))];
+        let level = |i: u32| vec![0u8; format.level_bytes((n >> i).max(1), (n >> i).max(1))];
         let t = Texture {
             format,
             width: n,
@@ -572,7 +575,7 @@ fn low_and_the_headsets_never_load_the_pictures() {
         (false, false),
         "no trees"
     );
-    app.world_mut()
+    let _tree = (app.world_mut())
         .resource_mut::<Assets<SeeThroughMaterial>>()
         .add(crate::see_through::see_through(StandardMaterial::default()));
     for level in [
@@ -636,7 +639,7 @@ fn picture_m(m: &MeshArrays, base: Vec3, low: f32, high: f32) -> Option<(f32, f3
 }
 
 /// The size in metres on the trunks themselves, the basic and the close
-/// models: at breast height as in reality (at most 1.5 times off, the sides'
+/// models: at breast height as in reality (at most 1.75 times off, the sides'
 /// flat chords included), and not much wider on the thick foot.
 #[test]
 fn a_picture_has_its_size_in_metres_on_the_trunks() {
@@ -657,17 +660,19 @@ fn a_picture_has_its_size_in_metres_on_the_trunks() {
                 kinds.push(("close", m));
             }
             for (kind, m) in kinds {
-                let up = picture_m(&m, a.base, 0.8, 4.0);
-                let foot = picture_m(&m, a.base, -0.5, 0.8);
+                let up = picture_m(&m, a.base, 1.0, 3.0);
+                let foot = picture_m(&m, a.base, -0.5, 1.0);
                 println!(
-                    "{sp:?} {kind} × {scale}: real {} m, trunk {up:?}, foot {foot:?}",
+                    "{sp:?} {kind} × {scale}: real {} m, trunk {up:.2?}, foot {foot:.2?}",
                     SIZES_M[l]
                 );
-                if let Some((wide, tall)) = up {
-                    for x in [wide, tall] {
-                        let off = (x / SIZES_M[l]).max(SIZES_M[l] / x);
-                        assert!(off < 1.6, "{sp:?} {kind} × {scale}: {x} m");
-                    }
+                for (wide, tall) in [up, foot].into_iter().flatten() {
+                    let square = (wide / tall).max(tall / wide);
+                    assert!(square < 1.35, "{sp:?} {kind} × {scale}: {wide} x {tall} m");
+                }
+                if let Some((wide, _)) = up {
+                    let off = (wide / SIZES_M[l]).max(SIZES_M[l] / wide);
+                    assert!(off < 1.75, "{sp:?} {kind} × {scale}: {wide} m");
                 }
             }
         }
