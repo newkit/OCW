@@ -11,22 +11,25 @@ shown: 430 x 932 with a notch on the Ride and (at night) the Map screen,
 360 x 640, and a phone held sideways as the control. Each case takes a
 picture with the junction picker up and one after it, and follows the ride
 meanwhile: the bar over none of the HUD's boxes and inside the safe area,
-the navi and the bar never at once, each for a while. Their ride times go
-to OUT/times.json; --before (a build without the bar) takes its pictures
-at the same ones. Exits 0 when every check passed.
+the navi and the bar never at once, each for a while. The pictures' ridden
+distances go to OUT/places.json; --before (a build without the bar) takes
+its pictures at the same ones. Every rider has a look of their own, which
+needs an account in the browser: the page signs in at the fake issuer.
+Exits 0 when every check passed.
 """
 import argparse
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
+import shot_check
 import web_browser
 from web_browser import MUTE_FLAGS, mute_browser  # (no sound: spec 11.4)
 
@@ -36,20 +39,20 @@ CONFIG = json.dumps({"worlds": "worlds/", "server": "", "voice": "", "signin": "
 UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/131.0.0.0 Mobile Safari/537.36")
 NOTCH, SIDE, NONE = (59, 0, 34, 0), (0, 59, 21, 59), (0, 0, 0, 0)
-# name: (size, insets, screen, time, rider)
+# name: (size, insets, screen, time, the rider's look)
 CASES = {
     "430-ride": ((430, 932), NOTCH, "ride", "2026-06-20 12:30",
-                 '"Mira Valley" --weight 62 --bike road --frame-color #8E24AA --jersey-color #F2F2EE'
-                 ' --helmet-color #212121 --kit band'),
+                 ("character --seeded 2", "kit.design --pattern band --jersey #C62828 --second #FDD835 --helmet #212121",
+                  "workshop.paint #1E88E5")),
     "430-map-night": ((430, 932), NOTCH, "map", "2026-06-20 23:30",
-                      '"Tomas Ridge" --weight 84 --bike gravel --frame-color #FF8F00 --jersey-color #3949AB'
-                      ' --helmet-color #F2F2EE --kit stripes'),
+                      ("character --seeded 5", "kit.design --pattern stripes --jersey #FF8F00 --second #263238"
+                       " --helmet #F2F2EE", "workshop.paint #43A047")),
     "360-ride": ((360, 640), NONE, "ride", "2026-06-20 09:30",
-                 '"Bea Climber" --weight 55 --bike mtb --frame-color #00897B --jersey-color #FDD835'
-                 ' --helmet-color #D81B60 --kit chevrons'),
+                 ("character --seeded 8", "kit.design --pattern chevrons --jersey #6A1B9A --second #F5F5F5"
+                  " --helmet #FFB300", "workshop.paint #FDD835")),
     "sideways-ride": ((932, 430), SIDE, "ride", "2026-06-20 12:30",
-                      '"Cy Rouleur" --weight 78 --bike tt --frame-color #1E88E5 --jersey-color #E53935'
-                      ' --helmet-color #FAFAFA --kit sash'),
+                      ("character --seeded 11", "kit.design --pattern sash --jersey #00897B --second #FAFAFA"
+                       " --helmet #E53935", "workshop.paint #E53935")),
 }
 
 
@@ -89,10 +92,15 @@ def main():
     grid = os.path.abspath(os.path.expanduser(a.grid))
     version = json.load(open(os.path.join(grid, "root.json")))["signed"]["version"]
     os.makedirs(a.out, exist_ok=True)
-    times_file = os.path.join(a.out, "times.json")
-    times = json.load(open(times_file)) if os.path.exists(times_file) else {}
+    places_file = os.path.join(a.out, "places.json")
+    places = json.load(open(places_file)) if os.path.exists(places_file) else {}
     tag = "before" if a.before else "after"
     fails, log = [], []
+    issuer_p = subprocess.Popen(["cargo", "run", "-q", "-p", "ocw-test-issuer", "--example", "serve"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, cwd=os.path.dirname(HERE))
+    issuer = issuer_p.stdout.readline().strip()
+    if not issuer.startswith("http"):
+        sys.exit(f"navi-bar-phone-shots: no issuer: {issuer!r}")
 
     def check(name, ok, detail=""):
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {str(detail)[:400]}", flush=True)
@@ -100,23 +108,42 @@ def main():
             fails.append(name)
 
     def ride(pw, url, case):
-        size, insets, screen, clock, rider = CASES[case]
+        size, insets, screen, clock, look = CASES[case]
         browser = mute_browser(pw.chromium.launch(executable_path=web_browser.find(), args=[
             *MUTE_FLAGS, "--ignore-gpu-blocklist", "--disable-features=WebGPU,WebGPUService",
             "--disable-blink-features=WebGPU", "--no-proxy-server", "--password-store=basic",
-            "--enable-features=Vulkan", "--use-angle=vulkan"]))
+            "--enable-features=Vulkan", "--use-angle=vulkan"], env=web_browser.browser_env()))
         vp = {"width": size[0], "height": size[1]}
         ctx = browser.new_context(viewport=vp, screen=vp, is_mobile=True, has_touch=True, user_agent=UA)
         ctx.route("**/config.json",
                   lambda r: r.fulfill(status=200, content_type="application/json", body=CONFIG))
+        # The page's one-time hints seen already.
+        ctx.add_init_script("try { for (const k of ['fullscreen', 'turn'])"
+                            " localStorage.setItem('ocw.tip.' + k, '1'); } catch (e) {}")
         pg = ctx.new_page()
         pg.on("console", lambda m: log.append(f"{case}: {m.text[:300]}"))
         pg.on("pageerror", lambda e: check(f"{case}: no page error", False, e))
-        pg.goto(url + "&safe-insets=" + ",".join(map(str, insets)))
+        riding = ("() => window.ocwGpu && document.getElementById('ocw-status').hidden"
+                  " && window.ocwFrames > 20 && window.ocw && window.ocw.steer"
+                  " && JSON.parse(window.ocw.steer() || '{}').riding")
+
+        def signed_in():
+            try:
+                return pg.evaluate("!!localStorage.getItem('ocw.account.session')")
+            except Exception:  # noqa: BLE001 (the page is on its way to the issuer and back)
+                return False
+
         try:
-            pg.wait_for_function("() => window.ocwGpu && document.getElementById('ocw-status').hidden"
-                                 " && window.ocwFrames > 20 && window.ocw && window.ocw.steer"
-                                 " && JSON.parse(window.ocw.steer() || '{}').riding", timeout=300000)
+            pg.goto(url + "&safe-insets=" + ",".join(map(str, insets)))
+            pg.wait_for_function(riding, timeout=300000)
+            pg.evaluate("window.ocw.console('account signin google')")
+            for _ in range(120):
+                if signed_in():
+                    break
+                pg.wait_for_timeout(500)
+            check(f"{case}: signed in", signed_in())
+            pg.wait_for_load_state()
+            pg.wait_for_function(riding, timeout=300000)
         except Exception as e:  # noqa: BLE001
             check(f"{case}: the ride starts", False, e)
             browser.close()
@@ -125,24 +152,27 @@ def main():
         def ask(what):
             return json.loads(pg.evaluate(f"window.ocw.{what}()") or "{}")
 
-        for line in [f"riders.add {rider}", f"time {clock}", "set display.navi_auto off",
+        for line in [*look, f"time {clock}", "set display.navi_auto off",
                      "set controls.touch_controls shown", f"hud.navi {screen}"]:
             pg.evaluate(f"window.ocw.console({json.dumps(line)})")
         pg.evaluate("(() => { const p = document.getElementById('ocw-devices');"
                     " if (p && !p.hidden) document.getElementById('ocw-devices-hide').click(); })()")
 
         def ridden():
-            m = re.search(r"(\d+):(\d\d):(\d\d)", ask("hudLayout").get("text") or "")
-            return int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) if m else 0
+            return round(ask("devices").get("distance_m") or 0.0, 1)
 
         def shot(what):
-            pg.screenshot(path=os.path.join(a.out, f"{case}-{what}-{tag}.png"))
+            # (never a garbled 3D view: spec 11.4.4)
+            data, info = shot_check.guarded_shot(pg.screenshot, log=print)
+            check(f"{case}: the picture {what} is not garbled", info["verdict"] != "garbled", info["verdict"])
+            with open(os.path.join(a.out, f"{case}-{what}-{tag}.png"), "wb") as f:
+                f.write(data)
 
         end = time.monotonic() + a.seconds
         if a.before:
-            for what, at in times.get(case, {}).items():
+            for what, at in places.get(case, {}).items():
                 while ridden() < at and time.monotonic() < end + 60:
-                    pg.wait_for_timeout(100)
+                    pg.wait_for_timeout(30)
                 shot(what)
                 m = ask("hudMap")
                 print(json.dumps({"case": case, "what": what, "ridden": ridden(), "shown": m.get("shown")}))
@@ -190,7 +220,7 @@ def main():
             check(f"{case}: no flicker", all(s[2] - s[1] > 1.0 for s in spans[1:-1]), len(spans))
         else:
             check(f"{case}: no bar", all(s[0] != "bar" for s in spans), len(spans))
-        times[case] = taken
+        places[case] = taken
         browser.close()
 
     with tempfile.TemporaryDirectory(prefix="ocw-navi-bar-") as site, sync_playwright() as pw:
@@ -201,15 +231,17 @@ def main():
         httpd = ws.server(site_dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         url = (f"http://127.0.0.1:{httpd.server_address[1]}/?world=/worlds/grid/{version}/root.json%23{a.zone}"
-               f"&free=1&power={a.power}&bots=2&touch=on&gpu=webgl2&quality=low"
+               f"&auth={urllib.parse.quote(issuer, safe='')}&free=1&power={a.power}&bots=2&touch=on&gpu=webgl2&quality=low"
                + (f"&near={a.start}" if a.start else "")
                + (f"&trust-root={json.load(open(os.path.expanduser(a.trust_root)))['public_key']}" if a.trust_root else ""))
         for case in a.case or CASES:
             ride(pw, url, case)
         httpd.shutdown()
+    issuer_p.stdin.close()
+    issuer_p.wait(10)
     if not a.before:
-        with open(times_file, "w") as f:
-            json.dump(times, f, indent=1)
+        with open(places_file, "w") as f:
+            json.dump(places, f, indent=1)
     with open(os.path.join(a.out, f"{tag}.log"), "w") as f:
         f.write("\n".join(log) + "\n")
     print(f"{len(fails)} failed")
