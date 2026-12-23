@@ -7,7 +7,7 @@
         [--size 402x874] [--out DIR] [--frames SECONDS] [--memory phone]
         [--no-landscape] [--dir target/web]
 
-Rides every scene of scripts/material-web-shots.toml twice on WebGL 2 at Low
+Rides every scene of scripts/material-web-shots.json twice on WebGL 2 at Low
 in the phone's memory mode: with `materials=off` (the flat colours of
 before) and with `--materials`; saves SCENE-{flat,textured}[-land].jpg from
 the same place, camera, time and rider, and OUT/report.json: the format
@@ -29,7 +29,6 @@ import subprocess
 import sys
 import threading
 import time
-import tomllib
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -60,6 +59,9 @@ PROGRAMS_JS = """
     return {limit, programs: Object.entries(out).sort((a, b) => b[1] - a[1]).slice(0, 12)};
   };
 })();"""
+# Made-up riders and their frames' paint.
+RIDERS = {"ada": ("Ada Rider", "#1565C0"), "bea": ("Bea Climber", "#6A1B9A"), "cy": ("Cy Paceline", "#C62828"),
+          "dee": ("Dee Sprinter", "#FDD835")}
 FRAMES_JS = """(s) => new Promise((done) => {
   const t = []; let last = performance.now(); const end = last + s * 1000;
   const f = () => { const n = performance.now(); t.push(n - last); last = n;
@@ -105,12 +107,11 @@ def main():
     a = p.parse_args()
     sync_playwright = playwright()
     ios = load("test_web_ios", "test-web-ios.py")
-    riders = load("road_lod_shots", "road-lod-shots.py")
-    with open(os.path.join(HERE, "material-web-shots.toml"), "rb") as f:
-        conf = tomllib.load(f)
+    with open(os.path.join(HERE, "material-web-shots.json")) as f:
+        conf = json.load(f)
     with open(ROOTS) as f:
         root_key = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', f.read()).group(1)
-    scenes = [s for s in conf["scene"] if any(fnmatch.fnmatch(s["name"], g) for g in a.only.split(","))]
+    scenes = [s for s in conf["scenes"] if any(fnmatch.fnmatch(s["name"], g) for g in a.only.split(","))]
     os.makedirs(a.out, exist_ok=True)
     httpd = ios.web_serve().server(a.dir, stats={})
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -133,15 +134,13 @@ def main():
                 ctx = browser.new_context(**device)
                 ctx.add_init_script(ios.GL_TRACK)
                 ctx.add_init_script(PROGRAMS_JS)
-                ctx.add_init_script("try { localStorage.setItem('ocw-riders', "
-                                    + json.dumps(riders.riders_toml(s["rider"])) + "); } catch (e) {}")
                 pg = ctx.new_page()
                 lines = []
                 pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
                 pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
                 q = {"gpu": "webgl2", "quality": a.quality, "memory": a.memory, "bots": 0, "power": 0,
                      "world": conf["worlds"][s["world"]], "trust-root": root_key, "materials": option,
-                     "name": riders.RIDERS[s["rider"]][0]}
+                     "name": RIDERS[s["rider"]][0]}
                 q.update({"route": s["route"]} if "route" in s else {"free": 1, "near": s["near"]})
                 pg.goto(root + "?" + urllib.parse.urlencode(q))
 
@@ -162,7 +161,7 @@ def main():
 
                 riding = until(lambda st: (st.get("frames") or 0) > 30 and not st.get("status"), 240)
                 commands(["view auto off", "traffic road off", "traffic air off", "hud off", "weather clear",
-                          *s["commands"], "time pause"])
+                          f"workshop.paint {RIDERS[s['rider']][1]}", "workshop.apply", *s["commands"], "time pause"])
                 # The road, the ground, the houses and the gear.
                 want = 4 if state == "textured" else 0
                 have = until(lambda st: len(((st["heap"] or {}).get("materials") or {}).get("packs") or []) >= want, 120)

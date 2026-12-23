@@ -14,7 +14,7 @@ stays within the budget: wasm <= 240 MB, GPU <= 80 MB (MB = 2^20 bytes). The
 workshop app's budget (150 / 60 MB) is checked by diag-workshop-memory.py.
 `--region` (`make test-ride-phone-textures`; needs the texture set in the
 page, `make materials-web`) rides a streamed world of the files site instead
-(scripts/material-web-shots.toml [worlds], at 400 W, `--seconds`), once per
+(scripts/material-web-shots.json, at 400 W, `--seconds`), once per
 `--materials` value, and reports what the material library adds; with
 `--check` its textures must be there at the end of the ride and the memory
 guard must not have stepped in (4.6 *The browser's texture set*).
@@ -33,7 +33,6 @@ import subprocess
 import sys
 import threading
 import time
-import tomllib
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,8 +77,8 @@ REGION_ROUTE = {"tenerife": "Las Cañadas (TF-21)"}
 
 def region_query(name, materials):
     """The page options of a phone's ride on a streamed region."""
-    with open(os.path.join(HERE, "material-web-shots.toml"), "rb") as f:
-        world = tomllib.load(f)["worlds"][name]
+    with open(os.path.join(HERE, "material-web-shots.json")) as f:
+        world = json.load(f)["worlds"][name]
     with open(os.path.join(ROOT, "crates/ocw-worldstore/keys/preview-roots.json")) as f:
         root = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', f.read()).group(1)
     q = {"world": world, "trust-root": root, "gpu": "webgl2", "quality": "low", "bots": 1, "power": 400,
