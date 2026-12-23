@@ -1,0 +1,10 @@
+# Andorra, Ordino: Cami de Santa Bàrbara (OSM way 24493526, tunnel=yes, 16 m) under the Travessia d'Ordino beside a
+# roundabout (spec 4.8.6 *Rule: a way under a road stays open*): from the east and the west at rider height, from above, and rides through:
+#   scripts/grid-world-shots.sh ocw-two-pass/andorra-2pass/site 47893 --list scripts/two-pass/shots/ad-ordino-underpass.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:east:16:cy:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-5412+-1527+1.8+290+0
+shot:west:16:dee:--free-ride --start -5407,-1510 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-5455+-1543+1.8+111+0
+shot:above:16:bea:--free-ride --start -5407,-1510 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-5431+-1509+28+0+-50
+shot:oblique:16:eli:--free-ride --start -5489,-1552 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 2=god.flight+hover --at 3=god+on --at 4=god.view+flight --at 4.2=god.pose+-5405+-1519+9+295+-15
+video:ride-west:14:fay:--free-ride --start -5475,-1548 --power 260 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear
+video:ride-east:14:gus:--free-ride --start -5410,-1523 --power 260 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear
