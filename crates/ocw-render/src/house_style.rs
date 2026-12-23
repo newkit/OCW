@@ -48,33 +48,58 @@ pub static STYLES: LazyLock<BuildingStyles> = LazyLock::new(|| {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Layer {
-    RoofTiles = 0,
+    /// The Mediterranean barrel tile.
+    RoofBarrel = 0,
     Plaster = 1,
     Timber = 2,
-    RoofSlates = 3,
+    /// Wooden shingles.
+    RoofShingles = 3,
     Metal = 4,
     Brick = 5,
     Stone = 6,
     Concrete = 7,
+    /// The flat interlocking clay tile of Central Europe.
+    RoofInterlock = 8,
+    RoofSlate = 9,
+    /// Terracotta tiles of a roof terrace.
+    TerraceTiles = 10,
     /// Untextured, glossy.
     Glass = 15,
 }
 
 /// Number of textured building layers.
-pub const LAYERS: usize = 8;
+pub const LAYERS: usize = 11;
 
 impl Layer {
+    /// The textured layers, in the order of the texture arrays.
+    pub const TEXTURED: [Layer; LAYERS] = [
+        Layer::RoofBarrel,
+        Layer::Plaster,
+        Layer::Timber,
+        Layer::RoofShingles,
+        Layer::Metal,
+        Layer::Brick,
+        Layer::Stone,
+        Layer::Concrete,
+        Layer::RoofInterlock,
+        Layer::RoofSlate,
+        Layer::TerraceTiles,
+    ];
+
     /// The library material id of a textured layer.
     pub fn material_id(self) -> Option<&'static str> {
         Some(match self {
-            Layer::RoofTiles => "roof_tiles",
+            Layer::RoofBarrel => "roof_barrel",
             Layer::Plaster => "plaster",
             Layer::Timber => "timber",
-            Layer::RoofSlates => "roof_slates",
+            Layer::RoofShingles => "roof_shingles",
             Layer::Metal => "metal_sheet",
             Layer::Brick => "brick",
             Layer::Stone => "stone_wall",
             Layer::Concrete => "concrete",
+            Layer::RoofInterlock => "roof_interlock",
+            Layer::RoofSlate => "roof_slate",
+            Layer::TerraceTiles => "terrace_tiles",
             Layer::Glass => return None,
         })
     }
@@ -83,10 +108,12 @@ impl Layer {
     /// (with one: its measured mean, [`HouseLook::natural`]).
     pub fn fallback_colour(self) -> [f32; 3] {
         let srgb = match self {
-            Layer::RoofTiles => [0.55, 0.26, 0.18],
+            Layer::RoofBarrel | Layer::RoofInterlock => [0.55, 0.26, 0.18],
             Layer::Plaster => [0.88, 0.86, 0.81],
             Layer::Timber => [0.45, 0.32, 0.21],
-            Layer::RoofSlates => [0.30, 0.30, 0.32],
+            Layer::RoofShingles => [0.33, 0.25, 0.19],
+            Layer::RoofSlate => [0.38, 0.40, 0.42],
+            Layer::TerraceTiles => [0.68, 0.46, 0.30],
             Layer::Metal => [0.56, 0.58, 0.60],
             Layer::Brick => [0.56, 0.29, 0.22],
             Layer::Stone => [0.62, 0.58, 0.50],
@@ -108,16 +135,16 @@ impl Layer {
         }
     }
 
-    /// The layer of a roof material and, for wood and grass, the colour
-    /// they are drawn in (sRGB) on another material.
-    fn of_roof(m: RoofMaterial) -> (Self, Option<[f32; 3]>) {
+    /// The layer of a roof material (`tiles`: the region's clay tile) and,
+    /// for wood and grass, the colour they are drawn in (sRGB).
+    fn of_roof(m: RoofMaterial, tiles: TileKind) -> (Self, Option<[f32; 3]>) {
         match m {
-            RoofMaterial::Tiles => (Layer::RoofTiles, None),
-            RoofMaterial::Slate => (Layer::RoofSlates, None),
+            RoofMaterial::Tiles => (tiles.layer(), None),
+            RoofMaterial::Slate => (Layer::RoofSlate, None),
             RoofMaterial::Metal => (Layer::Metal, None),
             RoofMaterial::Concrete => (Layer::Concrete, None),
             RoofMaterial::Glass => (Layer::Glass, None),
-            RoofMaterial::Wood => (Layer::Timber, Some([0.33, 0.25, 0.19])),
+            RoofMaterial::Wood => (Layer::RoofShingles, Some([0.33, 0.25, 0.19])),
             RoofMaterial::Grass => (Layer::Concrete, Some([0.36, 0.42, 0.24])),
         }
     }
@@ -192,6 +219,12 @@ struct PresetFile {
     wall_colours: Option<Vec<String>>,
     roof_materials: Option<BTreeMap<String, f32>>,
     roof_colours: Option<Vec<String>>,
+    tiles: Option<String>,
+    slate_colours: Option<Vec<String>>,
+    metal_colours: Option<Vec<String>>,
+    flat_roofs: Option<BTreeMap<String, f32>>,
+    terrace_colours: Option<Vec<String>>,
+    coating_colours: Option<Vec<String>>,
     window: Option<String>,
     chimney: Option<f32>,
     dormers: Option<BTreeMap<String, f32>>,
@@ -263,6 +296,18 @@ pub struct Preset {
     pub roof_materials: Option<Mix<RoofMaterial>>,
     /// sRGB.
     pub roof_colours: Option<Vec<[f32; 3]>>,
+    /// The region's clay tile.
+    pub tiles: Option<TileKind>,
+    /// sRGB; `None`: the slate picture's own colour.
+    pub slate_colours: Option<Vec<[f32; 3]>>,
+    /// sRGB; `None`: the metal picture's own colour (a red sheet).
+    pub metal_colours: Option<Vec<[f32; 3]>>,
+    /// The covering of untagged flat roofs.
+    pub flat_roofs: Option<Mix<FlatRoof>>,
+    /// sRGB.
+    pub terrace_colours: Option<Vec<[f32; 3]>>,
+    /// sRGB.
+    pub coating_colours: Option<Vec<[f32; 3]>>,
     /// Window style index (`Some(None)`: no windows).
     pub window: Option<Option<u8>>,
     pub chimney: Option<f32>,
@@ -283,6 +328,73 @@ pub struct Preset {
     /// Probability of a low plinth (a raised ground floor with steps) on
     /// flat ground.
     pub plinth: Option<f32>,
+}
+
+/// The clay tile of a region (realism stage TX1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TileKind {
+    /// Flat interlocking tiles (Central Europe).
+    #[default]
+    Flat,
+    /// Barrel tiles (the Mediterranean, the Canary Islands).
+    Barrel,
+}
+
+impl TileKind {
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "flat" => Some(TileKind::Flat),
+            "barrel" => Some(TileKind::Barrel),
+            _ => None,
+        }
+    }
+
+    pub fn layer(self) -> Layer {
+        match self {
+            TileKind::Flat => Layer::RoofInterlock,
+            TileKind::Barrel => Layer::RoofBarrel,
+        }
+    }
+}
+
+/// What an untagged flat roof is covered with (realism stage TX1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlatRoof {
+    Concrete,
+    /// Terracotta tiles.
+    Terrace,
+    /// A pale coating on render.
+    Coating,
+}
+
+impl FlatRoof {
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "concrete" => Some(FlatRoof::Concrete),
+            "terrace" => Some(FlatRoof::Terrace),
+            "coating" => Some(FlatRoof::Coating),
+            _ => None,
+        }
+    }
+
+    /// The covering that fits a roof colour measured in the orthophoto:
+    /// terracotta on clay-coloured roofs only, no pale coating there.
+    fn fitting(self, measured: Option<RoofColour>) -> Self {
+        let clay = measured_clay(measured);
+        match (self, clay) {
+            (FlatRoof::Terrace, Some(false)) => FlatRoof::Coating,
+            (FlatRoof::Coating, Some(true)) => FlatRoof::Terrace,
+            (f, _) => f,
+        }
+    }
+}
+
+/// Whether the roof's measured colour is that of fired clay; `None`: not
+/// measured (an OSM `roof:colour` is no measurement).
+fn measured_clay(measured: Option<RoofColour>) -> Option<bool> {
+    measured
+        .filter(|m| m.origin == ocw_world::look::RoofOrigin::Orthophoto)
+        .map(|m| crate::region_look::is_clay(m.rgb))
 }
 
 /// The ground floor's entrance (spec 4.8.11).
@@ -611,6 +723,37 @@ impl BuildingStyles {
                             .roof_colours
                             .as_ref()
                             .map(|v| colours(v, &format!("{what} roof_colours"), &mut errors)),
+                        tiles: p.tiles.as_deref().and_then(|t| {
+                            let k = TileKind::from_name(t);
+                            if k.is_none() {
+                                errors.push(format!("{what}: unknown tiles {t}"));
+                            }
+                            k
+                        }),
+                        slate_colours: p
+                            .slate_colours
+                            .as_ref()
+                            .map(|v| colours(v, &format!("{what} slate_colours"), &mut errors)),
+                        metal_colours: p
+                            .metal_colours
+                            .as_ref()
+                            .map(|v| colours(v, &format!("{what} metal_colours"), &mut errors)),
+                        flat_roofs: p.flat_roofs.as_ref().map(|m| {
+                            mix(
+                                m,
+                                &format!("{what} flat_roofs"),
+                                FlatRoof::from_name,
+                                &mut errors,
+                            )
+                        }),
+                        terrace_colours: p
+                            .terrace_colours
+                            .as_ref()
+                            .map(|v| colours(v, &format!("{what} terrace_colours"), &mut errors)),
+                        coating_colours: p
+                            .coating_colours
+                            .as_ref()
+                            .map(|v| colours(v, &format!("{what} coating_colours"), &mut errors)),
                         window,
                         chimney: p.chimney,
                         dormers: p.dormers.as_ref().map(|m| {
@@ -1138,22 +1281,55 @@ pub fn resolve_sited(
         _ => wall,
     };
     // Roof.
-    // A flat roof is concrete / gravel unless OSM says otherwise (tiles
-    // and slates only on pitched roofs).
-    let roof_mat = match t.roof_material {
-        Some(m) => m,
-        None if !shape.is_pitched() => RoofMaterial::Concrete,
-        None => field(&chain, |p| p.roof_materials.as_ref())
-            .and_then(|m| pick(m, r(6)))
-            .unwrap_or(RoofMaterial::Tiles),
+    // An untagged flat roof takes the region's covering (concrete, a
+    // terracotta terrace, a pale coating), an untagged pitched one the
+    // region's mix – but no slate or shingles where the orthophoto shows
+    // the colour of clay.
+    let tiles = field(&chain, |p| p.tiles.as_ref())
+        .copied()
+        .unwrap_or_default();
+    let colour_of = |v: Option<&Vec<[f32; 3]>>, l: Layer| {
+        v.and_then(|v| pick_colour(v, r(7)))
+            .unwrap_or(srgb(natural(l)))
     };
-    let (roof_layer, roof_tint) = Layer::of_roof(roof_mat);
-    let default_roof = match (roof_tint, roof_layer) {
-        (Some(c), _) => c,
-        (None, Layer::RoofTiles) => field(&chain, |p| p.roof_colours.as_ref())
-            .and_then(|v| pick_colour(v, r(7)))
-            .unwrap_or(srgb(natural(Layer::RoofTiles))),
-        (None, l) => srgb(natural(l)),
+    let of_material = |m: RoofMaterial| {
+        let (layer, tint) = Layer::of_roof(m, tiles);
+        let colour = tint.unwrap_or_else(|| match m {
+            RoofMaterial::Tiles => colour_of(field(&chain, |p| p.roof_colours.as_ref()), layer),
+            RoofMaterial::Slate => colour_of(field(&chain, |p| p.slate_colours.as_ref()), layer),
+            RoofMaterial::Metal => colour_of(field(&chain, |p| p.metal_colours.as_ref()), layer),
+            _ => srgb(natural(layer)),
+        });
+        (layer, colour)
+    };
+    let (roof_layer, default_roof) = match t.roof_material {
+        Some(m) => of_material(m),
+        None if !shape.is_pitched() => {
+            let cover = field(&chain, |p| p.flat_roofs.as_ref())
+                .and_then(|m| pick(m, r(6)))
+                .unwrap_or(FlatRoof::Concrete)
+                .fitting(measured_roof);
+            match cover {
+                FlatRoof::Concrete => of_material(RoofMaterial::Concrete),
+                FlatRoof::Terrace => {
+                    let v = field(&chain, |p| p.terrace_colours.as_ref());
+                    (Layer::TerraceTiles, colour_of(v, Layer::TerraceTiles))
+                }
+                FlatRoof::Coating => {
+                    let v = field(&chain, |p| p.coating_colours.as_ref());
+                    (Layer::Plaster, colour_of(v, Layer::Plaster))
+                }
+            }
+        }
+        None => of_material(
+            field(&chain, |p| p.roof_materials.as_ref())
+                .and_then(|m| pick(m, r(6)))
+                .filter(|m| {
+                    measured_clay(measured_roof) != Some(true)
+                        || !matches!(m, RoofMaterial::Slate | RoofMaterial::Wood)
+                })
+                .unwrap_or(RoofMaterial::Tiles),
+        ),
     };
     // Measured (ROOF) first, then the tagged roof:colour like an OSM one.
     let measured = measured_roof.or(t.roof_colour.map(|rgb| RoofColour {
@@ -1734,7 +1910,7 @@ mod tests {
             linear([200.0 / 255.0, 60.0 / 255.0, 50.0 / 255.0])
         );
         assert_eq!(h.upper, h.wall, "tagged walls have no other upper floors");
-        assert_eq!(h.roof.layer, Layer::RoofSlates);
+        assert_eq!(h.roof.layer, Layer::RoofSlate);
         // A tagged flat roof stays flat (the BLDG outline is not a rectangle then).
         let flat = Building {
             roof: Roof::Flat,
@@ -1807,13 +1983,6 @@ mod tests {
             let h = resolve(&b, None, s, style("alpine"), &LOOK);
             assert!(h.wall.layer != Layer::Timber && h.upper.layer != Layer::Timber);
         }
-        // Flat roofs are concrete / gravel, not tiles.
-        assert!(
-            canary
-                .iter()
-                .filter(|h| h.shape == RoofShape::Flat)
-                .all(|h| h.roof.layer == Layer::Concrete)
-        );
         let alpine = many(BuildingKind::House, style("alpine"));
         assert!(alpine.iter().all(|h| h.shape == RoofShape::Gabled));
         assert!(alpine.iter().all(|h| (h.roof_h - 3.2 * 0.6).abs() < 1e-5));
@@ -1948,6 +2117,204 @@ mod tests {
         assert_eq!(parse_hex("#fff"), Some([1.0; 3]));
         assert_eq!(parse_hex("#000000"), Some([0.0; 3]));
         assert_eq!(parse_hex("red"), None);
+    }
+
+    /// The texture layers in the order of the library's list, each with its
+    /// material of the shipped manifest (realism stage TX1).
+    #[test]
+    fn every_layer_has_its_material() {
+        for (i, l) in Layer::TEXTURED.into_iter().enumerate() {
+            assert_eq!(l as usize, i);
+            assert_eq!(
+                l.material_id(),
+                Some(ocw_assets::materials::BUILDING_IDS[i]),
+                "{l:?}"
+            );
+        }
+    }
+
+    /// Untagged buildings of `kind` and `use_` in style `st`, 600 of them.
+    fn untagged(st: &str, kind: BuildingKind, use_: Option<BuildingUse>) -> Vec<HouseSpec> {
+        (0..600)
+            .map(|i| {
+                let tags = BuildingTags {
+                    building_use: use_,
+                    ..Default::default()
+                };
+                let b = house(kind, tags, [i as f32 * 23.0, i as f32 * 7.0]);
+                resolve(&b, None, &STYLES, style(st), &LOOK)
+            })
+            .collect()
+    }
+
+    /// The share of `layer` among the pitched (or the flat) roofs of `v`.
+    fn share(v: &[HouseSpec], pitched: bool, layer: Layer) -> f32 {
+        let of: Vec<_> = v
+            .iter()
+            .filter(|h| h.shape.is_pitched() == pitched)
+            .collect();
+        assert!(of.len() > 50, "{} roofs", of.len());
+        of.iter().filter(|h| h.roof.layer == layer).count() as f32 / of.len() as f32
+    }
+
+    /// The right roofs (realism stage TX1): flat clay tiles and no slate on
+    /// the untagged houses of the Black Forest and the Rhine plain, slate on
+    /// nearly every roof in Andorra, barrel tiles only in Tenerife.
+    #[test]
+    fn untagged_roofs_follow_their_region() {
+        use BuildingKind::*;
+        for st in ["central", "blackforest"] {
+            for kind in [Other, House, Apartments, Farm] {
+                let v = untagged(st, kind, None);
+                assert_eq!(share(&v, true, Layer::RoofSlate), 0.0, "{st} {kind:?}");
+                assert_eq!(share(&v, true, Layer::RoofBarrel), 0.0, "{st} {kind:?}");
+                let tiles = share(&v, true, Layer::RoofInterlock);
+                assert!(tiles > 0.69, "{st} {kind:?}: {tiles}");
+            }
+        }
+        // Shingles: a few in the Black Forest, more on its farms.
+        let shingles = |kind| {
+            share(
+                &untagged("blackforest", kind, None),
+                true,
+                Layer::RoofShingles,
+            )
+        };
+        let (houses, farms) = (shingles(House), shingles(Farm));
+        assert!((0.005..0.07).contains(&houses), "{houses}");
+        assert!((0.10..0.20).contains(&farms), "{farms}");
+        // The Alps: mostly tiles, some slate.
+        let alpine = untagged("alpine", House, None);
+        assert!(share(&alpine, true, Layer::RoofInterlock) > 0.6);
+        assert!((0.05..0.16).contains(&share(&alpine, true, Layer::RoofSlate)));
+        // Andorra: every kind of house, the barns too.
+        for (kind, use_) in [
+            (Other, None),
+            (House, None),
+            (Apartments, None),
+            (Commercial, None),
+            (Farm, None),
+            (Farm, Some(BuildingUse::Barn)),
+            (Religious, None),
+            (Public, None),
+        ] {
+            let slate = share(&untagged("pyrenean", kind, use_), true, Layer::RoofSlate);
+            assert!(slate >= 0.85, "{kind:?} {use_:?}: {slate}");
+        }
+        // Its metal roofs are grey or brown, not the sheet picture's red.
+        for h in untagged("pyrenean", House, None) {
+            if h.roof.layer == Layer::Metal {
+                let [r, _, b] = h.roof.colour;
+                assert!(r < 3.0 * b, "{:?}", h.roof.colour);
+            }
+        }
+        // Tenerife's tiled roofs keep the barrel tile.
+        let canary = untagged("canary", House, None);
+        assert_eq!(share(&canary, true, Layer::RoofBarrel), 1.0);
+    }
+
+    /// Tenerife's untagged flat roofs are terraces or pale coatings, bare
+    /// concrete about one in ten; elsewhere they stay concrete (TX1).
+    #[test]
+    fn flat_roofs_of_tenerife_are_terraces() {
+        use BuildingKind::*;
+        for kind in [
+            Other, House, Apartments, Commercial, Industrial, Farm, Small,
+        ] {
+            let v = untagged("canary", kind, None);
+            let bare = share(&v, false, Layer::Concrete);
+            assert!((0.02..0.14).contains(&bare), "{kind:?}: {bare}");
+        }
+        let v = untagged("canary", House, None);
+        let terrace = share(&v, false, Layer::TerraceTiles);
+        assert!((0.42..0.58).contains(&terrace), "{terrace}");
+        assert!(
+            v.iter()
+                .filter(|h| h.roof.layer == Layer::Plaster)
+                .all(|h| srgb(h.roof.colour).iter().all(|c| *c > 0.55)),
+            "coatings are pale"
+        );
+        for (st, use_) in [
+            ("canary", BuildingUse::Canopy),
+            ("canary", BuildingUse::Chimney),
+            ("central", BuildingUse::Garage),
+        ] {
+            let v = untagged(st, Small, Some(use_));
+            assert!(
+                v.iter()
+                    .filter(|h| !h.shape.is_pitched())
+                    .all(|h| h.roof.layer == Layer::Concrete),
+                "{st} {use_:?}"
+            );
+        }
+    }
+
+    /// `roof:material` wins over every regional share, flat or pitched:
+    /// "slate" is the slate picture, "wood" the shingles, "roof_tiles" the
+    /// region's tile (TX1).
+    #[test]
+    fn a_tagged_roof_material_wins_in_every_region() {
+        for st in ["central", "alpine", "blackforest", "canary", "pyrenean"] {
+            let tile = if st == "canary" {
+                Layer::RoofBarrel
+            } else {
+                Layer::RoofInterlock
+            };
+            for (m, layer) in [
+                (RoofMaterial::Slate, Layer::RoofSlate),
+                (RoofMaterial::Wood, Layer::RoofShingles),
+                (RoofMaterial::Tiles, tile),
+                (RoofMaterial::Concrete, Layer::Concrete),
+                (RoofMaterial::Metal, Layer::Metal),
+            ] {
+                for roof in [Roof::Flat, Roof::Gabled { height_m: 3.0 }] {
+                    for i in 0..40 {
+                        let tags = BuildingTags {
+                            roof_material: Some(m),
+                            ..Default::default()
+                        };
+                        let b = Building {
+                            roof,
+                            ..house(BuildingKind::House, tags, [i as f32 * 19.0, 4.0])
+                        };
+                        // Whatever colour the orthophoto shows.
+                        for measured in [None, photo([170, 90, 60]), photo([200, 200, 195])] {
+                            let h = resolve(&b, measured, &STYLES, style(st), &LOOK);
+                            assert_eq!(h.roof.layer, layer, "{st} {m:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn photo(rgb: [u8; 3]) -> Option<RoofColour> {
+        Some(RoofColour {
+            rgb,
+            origin: ocw_world::look::RoofOrigin::Orthophoto,
+        })
+    }
+
+    /// A measured roof colour decides between the region's pictures (TX1):
+    /// no white terracotta, no red slate.
+    #[test]
+    fn measured_colours_pick_a_fitting_picture() {
+        let (clay, pale) = (photo([168, 98, 72]), photo([205, 200, 190]));
+        for i in 0..200 {
+            let at = [i as f32 * 29.0, 3.0];
+            let flat = Building {
+                roof: Roof::Flat,
+                ..house(BuildingKind::House, BuildingTags::default(), at)
+            };
+            let on = |b: &Building, m, st: &str| resolve(b, m, &STYLES, style(st), &LOOK).roof;
+            let red = on(&flat, clay, "canary");
+            assert!(matches!(red.layer, Layer::TerraceTiles | Layer::Concrete));
+            assert_eq!(red.colour, linear([168.0, 98.0, 72.0].map(|v| v / 255.0)));
+            let white = on(&flat, pale, "canary").layer;
+            assert!(matches!(white, Layer::Plaster | Layer::Concrete));
+            let church = house(BuildingKind::Religious, BuildingTags::default(), at);
+            assert_eq!(on(&church, clay, "central").layer, Layer::RoofInterlock);
+        }
     }
 
     fn l_shape(at: [f32; 2]) -> Building {

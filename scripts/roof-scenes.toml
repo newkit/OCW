@@ -1,0 +1,314 @@
+# The right roofs and the aged asphalt (realism plan TX1; spec 4.6), rendered
+# by scripts/roof-shots.sh in the trees before and after: villages and towns
+# of every region from the street and from above their roofs, one wet, one in
+# snow, worn asphalt close to the wheel. The rider stands; 2560x1440 between
+# two rows of 48 px that the script cuts off (time stamp, build label).
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "2560x1536"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+pick = false
+
+[[scene]]
+name = "bf-village"
+description = "Baiersbronn, a Black Forest village: clay tiles; also in snow"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-574,41710"]
+at = [
+    "1=camera.orbit 160 9 14",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 160 9 14",
+    "33=screenshot test-output/tx1/raw/bf-village-street.png",
+    "35=camera.orbit 200 28 45",
+    "39=screenshot test-output/tx1/raw/bf-village-roofs.png",
+    "41=camera.orbit 20 28 45",
+    "45=screenshot test-output/tx1/raw/bf-village-roofs2.png",
+    "47=camera.orbit 200 28 45",
+    "47=weather overcast",
+    "47=weather snowcover=1",
+    "55=screenshot test-output/tx1/raw/bf-village-snow.png",
+]
+video = 1
+warmup = 57
+riders = '''
+active = "Mila Mosswood"
+
+[[rider]]
+name = "Mila Mosswood"
+weight_kg = 61.0
+height_cm = 167.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#FFB300"
+helmet_color = "#ECEFF1"
+kit = "sash"
+kit_second = "#6A1B9A"
+body_build = "slim"
+skin = 6
+face = 2
+hair = 3
+hair_color = "#4E342E"
+glasses = 1
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "rhine-town"
+description = "Ettlingen, a town of the Rhine plain: clay tiles, flat roofs"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=2611,-7010"]
+at = [
+    "1=camera.orbit 160 9 14",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 160 9 14",
+    "33=screenshot test-output/tx1/raw/rhine-town-street.png",
+    "35=camera.orbit 200 28 45",
+    "39=screenshot test-output/tx1/raw/rhine-town-roofs.png",
+    "41=camera.orbit 20 28 45",
+    "45=screenshot test-output/tx1/raw/rhine-town-roofs2.png",
+]
+video = 1
+warmup = 47
+riders = '''
+active = "Oskar Rhinefeld"
+
+[[rider]]
+name = "Oskar Rhinefeld"
+weight_kg = 88.0
+height_cm = 190.0
+bike = "road-aero"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#212121"
+kit = "band"
+kit_second = "#FFFFFF"
+body_build = "athletic"
+skin = 2
+face = 4
+hair = 1
+hair_color = "#D7A86E"
+glasses = 2
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "li-village"
+description = "Triesenberg, Liechtenstein: tiles, a few slate, shingle and metal roofs"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=-809,4580"]
+at = [
+    "1=camera.orbit 160 9 14",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 160 9 14",
+    "33=screenshot test-output/tx1/raw/li-village-street.png",
+    "35=camera.orbit 200 28 45",
+    "39=screenshot test-output/tx1/raw/li-village-roofs.png",
+    "41=camera.orbit 20 28 45",
+    "45=screenshot test-output/tx1/raw/li-village-roofs2.png",
+]
+video = 1
+warmup = 47
+riders = '''
+active = "Hedda Highpath"
+
+[[rider]]
+name = "Hedda Highpath"
+weight_kg = 57.0
+height_cm = 162.0
+bike = "road"
+frame_color = "#ECEFF1"
+jersey_color = "#C2185B"
+helmet_color = "#C2185B"
+kit = "plain"
+body_build = "slim"
+skin = 3
+face = 1
+hair = 6
+hair_color = "#A1887F"
+glasses = 0
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "ad-town"
+description = "Ordino, Andorra: slate on nearly every roof; also in rain"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=-5407,-1554"]
+at = [
+    "1=camera.orbit 160 9 14",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 160 9 14",
+    "33=screenshot test-output/tx1/raw/ad-town-street.png",
+    "35=camera.orbit 200 28 45",
+    "39=screenshot test-output/tx1/raw/ad-town-roofs.png",
+    "41=camera.orbit 20 28 45",
+    "45=screenshot test-output/tx1/raw/ad-town-roofs2.png",
+    "47=camera.orbit 20 38 80",
+    "47=camera.aim 0 9",
+    "51=screenshot test-output/tx1/raw/ad-town-over.png",
+    "53=camera.orbit 20 38 80",
+    "53=weather rain",
+    "53=weather wet=1 puddles=0.6",
+    "61=screenshot test-output/tx1/raw/ad-town-wet.png",
+]
+video = 1
+warmup = 63
+riders = '''
+active = "Iker Slatehill"
+
+[[rider]]
+name = "Iker Slatehill"
+weight_kg = 73.0
+height_cm = 178.0
+bike = "road"
+frame_color = "#1B5E20"
+jersey_color = "#FDD835"
+helmet_color = "#1B5E20"
+kit = "band"
+kit_second = "#1B5E20"
+body_build = "athletic"
+skin = 8
+face = 3
+hair = 2
+hair_color = "#1B1B1B"
+glasses = 1
+shorts_color = "#1E1E22"
+'''
+
+[[scene]]
+name = "tf-town"
+description = "Puerto de la Cruz, Tenerife: roof terraces and pale coatings"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-3067,-14211"]
+at = [
+    "1=camera.orbit 160 9 14",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 160 9 14",
+    "33=screenshot test-output/tx1/raw/tf-town-street.png",
+    "35=camera.orbit 200 35 60",
+    "39=screenshot test-output/tx1/raw/tf-town-roofs.png",
+    "41=camera.orbit 20 35 60",
+    "45=screenshot test-output/tx1/raw/tf-town-roofs2.png",
+    "47=camera.orbit 110 42 80",
+    "47=camera.aim 0 9",
+    "51=screenshot test-output/tx1/raw/tf-town-over.png",
+]
+video = 1
+warmup = 53
+riders = '''
+active = "Yara Lavasand"
+
+[[rider]]
+name = "Yara Lavasand"
+weight_kg = 66.0
+height_cm = 172.0
+bike = "road-aero"
+frame_color = "#00ACC1"
+jersey_color = "#FAFAFA"
+helmet_color = "#D32F2F"
+kit = "sash"
+kit_second = "#D32F2F"
+body_build = "athletic"
+skin = 10
+face = 5
+hair = 5
+hair_color = "#111111"
+glasses = 2
+shorts_color = "#37474F"
+'''
+
+[[scene]]
+name = "worn-road"
+description = "Worn asphalt on the L 83 Sandstrasse in the northern Black Forest, close to the wheel; dry and wet"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-11092,23691"]
+at = [
+    "1=camera.orbit 150 14 3",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 150 14 3",
+    "33=screenshot test-output/tx1/raw/worn-road-wheel.png",
+    "35=camera.orbit 180 8 7",
+    "38=screenshot test-output/tx1/raw/worn-road-along.png",
+    "40=camera.orbit 200 40 9",
+    "43=screenshot test-output/tx1/raw/worn-road-above.png",
+    "45=camera.orbit 150 14 3",
+    "45=weather rain",
+    "45=weather wet=1 puddles=0.6",
+    "53=screenshot test-output/tx1/raw/worn-road-wet.png",
+]
+video = 1
+warmup = 55
+riders = '''
+active = "Tilo Chipseal"
+
+[[rider]]
+name = "Tilo Chipseal"
+weight_kg = 79.0
+height_cm = 184.0
+bike = "road"
+frame_color = "#455A64"
+jersey_color = "#7CB342"
+helmet_color = "#FF7043"
+kit = "plain"
+body_build = "athletic"
+skin = 4
+face = 6
+hair = 4
+hair_color = "#6B4426"
+glasses = 1
+shorts_color = "#212121"
+'''

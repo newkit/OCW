@@ -75,6 +75,14 @@ pub fn is_sand(c: [f32; 3]) -> bool {
     sat > 0.24 && (25.0..=65.0).contains(&hue)
 }
 
+/// Whether a measured roof colour (sRGB bytes) is that of fired clay: red
+/// to orange-brown (hue up to 32°), clearly saturated.
+pub fn is_clay(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(f32::from);
+    // With r ≥ g ≥ b the hue is 60° · (g − b) / (r − b).
+    r >= 60.0 && r > g && g + 6.0 >= b && (r - b.min(g)) / r > 0.3 && g - b <= 0.53 * (r - b)
+}
+
 /// The far colour of rock and scree (sRGB): their class colour with half
 /// its chroma (the measured colour of the imagery's "rock" is lichen, turf
 /// and haze on it; the satellite map laid over brings the real hue back);
@@ -358,6 +366,30 @@ mod tests {
 
     /// Regression (spec 4.6.3, v6.72): the satellite's beige of the dormant
     /// high pastures pulled the russet grass back to tan from afar.
+    #[test]
+    fn fired_clay_is_told_from_slate_and_coatings() {
+        for c in [
+            [168, 98, 72],
+            [142, 59, 38],
+            [150, 95, 80],
+            [190, 120, 85],
+            [120, 70, 60],
+        ] {
+            assert!(is_clay(c), "{c:?}");
+        }
+        for c in [
+            [112, 116, 120],
+            [90, 80, 74],
+            [205, 200, 190],
+            [200, 180, 150],
+            [40, 20, 15],
+            [90, 110, 60],
+            [60, 80, 160],
+        ] {
+            assert!(!is_clay(c), "{c:?}");
+        }
+    }
+
     #[test]
     fn the_satellite_does_not_pull_russet_grass_back_to_beige() {
         let russet = crate::season::RUSSET_SRGB[0];

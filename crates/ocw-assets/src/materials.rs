@@ -61,15 +61,18 @@ pub const ROAD_IDS: [&str; 7] = [
 
 /// Building materials (Phase 8 T4), in the order of the renderer's
 /// building layers (`ocw_render::house_style::Layer`).
-pub const BUILDING_IDS: [&str; 8] = [
-    "roof_tiles",
+pub const BUILDING_IDS: [&str; 11] = [
+    "roof_barrel",
     "plaster",
     "timber",
-    "roof_slates",
+    "roof_shingles",
     "metal_sheet",
     "brick",
     "stone_wall",
     "concrete",
+    "roof_interlock",
+    "roof_slate",
+    "terrace_tiles",
 ];
 
 /// Rider and bike materials (Phase 8 T6), in the order of the gear
@@ -831,6 +834,26 @@ mod tests {
         let md = credits_markdown(&m);
         assert_eq!(md.matches("| CC0-1.0 |").count(), m.materials.len());
         assert!(md.contains("ambientCG") && md.contains("Poly Haven"));
+    }
+
+    /// The regional roofs and the aged asphalt (realism stage TX1): the
+    /// assets that were looked at, at the size their pages give.
+    #[test]
+    fn the_roof_pictures_are_the_checked_ones() {
+        let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
+        for (id, asset, size) in [
+            ("roof_interlock", "polyhaven.com/a/clay_roof_tiles_03", 2.6),
+            ("roof_slate", "polyhaven.com/a/grey_roof_tiles_02", 1.5),
+            ("terrace_tiles", "polyhaven.com/a/patio_tiles", 2.15),
+            // The barrel tile and, despite its name, wooden shingles.
+            ("roof_barrel", "polyhaven.com/a/clay_roof_tiles_02", 2.5),
+            ("roof_shingles", "polyhaven.com/a/roof_slates_02", 3.0),
+            ("asphalt_worn", "ambientcg.com/view?id=Asphalt023S", 1.25),
+        ] {
+            let x = m.get(id).expect(id);
+            assert_eq!(x.source, format!("https://{asset}"), "{id}");
+            assert_eq!(x.size_m, size, "{id}");
+        }
     }
 
     /// The rider and bike textures (Phase 8 T6) are pinned CC0 sources
