@@ -606,6 +606,7 @@ mod tests {
             ))
             .insert_resource(ocw_render::RideView::new(ocw_world::Route::test_loop()))
             .insert_resource(crate::world_list::WorldListSource {
+                kept: None,
                 url: "https://h.invalid/worlds/catalogue.json".into(),
                 fetch: std::sync::Arc::new(|_, _| {}),
                 open: |_, spec, at| Ok(format!("opened {spec} {at:?}")),

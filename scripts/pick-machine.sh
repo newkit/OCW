@@ -27,6 +27,11 @@
 # `slow_link` and `heavy` are read from machines.toml (remote.sh MACHINE
 # field KEY), never from the machine's name.
 # A running merge check counts as a job (it holds the machine's merge slot).
+# A machine whose checkouts' disk has less than 25 GB free (scripts/disk_room.py,
+# OCW_MIN_FREE_GB) is not picked while another candidate has room; if all are
+# low, the one with the most free space, with a warning (spec 11.2 *No new
+# jobs on a full disk*). An unknown value counts as room. -v prints the free
+# space and why a machine was skipped.
 # OCW_DASHBOARD_URL overrides the dashboard (default http://127.0.0.1:8765).
 verbose=0; long=0; heavy=0; noslow=0
 while :; do
@@ -58,12 +63,16 @@ if [ -z "$status" ]; then
   echo "$1"
   exit 0
 fi
-printf '%s' "$status" | OCW_PICK_HEAVY="$heavyset" python3 -c '
+printf '%s' "$status" | OCW_PICK_HEAVY="$heavyset" OCW_PICK_DIR="$here" PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import json, os, sys
+sys.path.insert(0, os.environ["OCW_PICK_DIR"])
+import disk_room
 verbose, long, heavy, names = sys.argv[1] == "1", sys.argv[2] == "1", sys.argv[3] == "1", sys.argv[4:]
 big = set(os.environ.get("OCW_PICK_HEAVY", "").split())
 d = json.load(sys.stdin)
 by = {m["name"]: m for m in d.get("machines", [])}
+usable = [n for n in names if (by.get(n) or {}).get("online") and by[n].get("enabled", True)]
+roomy, notes = disk_room.with_room(usable, by)
 best = None
 for i, n in enumerate(names):
     m = by.get(n)
@@ -75,11 +84,16 @@ for i, n in enumerate(names):
     merge = len(q.get("merge") or [])
     jobs = int(q.get("used", 0)) + int(q.get("waiting", 0)) + merge
     if verbose:
-        print("%s: %s running, %s queued, %s slots%s" % (n, q.get("used", 0), q.get("waiting", 0), q.get("total", m.get("slots")),
-              ", merge check running" if merge else ""), file=sys.stderr)
+        skipped = "" if n in roomy else " – skipped: disk low (%s)" % disk_room.under()
+        print("%s: %s running, %s queued, %s slots%s, %s%s" % (n, q.get("used", 0), q.get("waiting", 0), q.get("total", m.get("slots")),
+              ", merge check running" if merge else "", disk_room.gb(n, by), skipped), file=sys.stderr)
+    if n not in roomy:
+        continue
     # a long job avoids a merge check first; equal jobs: heavy work goes to a heavy machine
     key = (1 if long and merge else 0, jobs, 0 if heavy and n in big else 1)
     if best is None or key < best[0]:
         best = (key, n)
+if usable and all(disk_room.low(n, by) for n in usable):
+    print("pick-machine: " + notes[-1], file=sys.stderr)
 print(best[1] if best else names[0])
 ' "$verbose" "$long" "$heavy" "$@"
