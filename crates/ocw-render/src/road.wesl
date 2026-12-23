@@ -39,6 +39,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::wet;
 
 // The vertex colour's alpha is the half width over this (m; ocw-render
 // `package::ROAD_HALF_SCALE`).
@@ -1077,12 +1078,19 @@ fn fragment(
     // the hollows (the low spots of a noise relief, the worn wheel ruts,
     // the edges) as dark mirrors. Snow lies on the verges only (roads are
     // cleared, spec 9C).
-    let wet = look.weather.x;
-    if wet > 0.0 && kind != 1u && kind != 5u {
-        albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 2u), wet);
-        rough = mix(rough, select(0.2, 0.42, kind == 2u), wet);
+    let wetness = look.weather.x;
+    // The water film on the surface (`wet::lit`).
+    var film = wetness;
+    if kind == 1u || kind == 5u {
+        // The road's edge (its lip, the skirts) darkens like the road, or it
+        // is a bright line beside it; crossing paint soaks less.
+        albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 5u), wetness);
+    }
+    if wetness > 0.0 && kind != 1u && kind != 5u {
+        albedo = albedo * mix(1.0, select(0.55, 0.72, kind == 2u), wetness);
+        rough = mix(rough, select(0.2, 0.42, kind == 2u), wetness);
         rough = max(rough, wet_rough * (1.0 - hole.cover));
-        N = normalize(mix(N, geo_n, wet * 0.6));
+        N = normalize(mix(N, geo_n, wetness * 0.6));
         let pud = look.weather.y;
         if pud > 0.0 && (kind == 0u || kind == 4u) {
             var hollow = vnoise(terrain_shadow::pattern_xz(wp.xz) / 3.1) * 0.65 + vnoise(terrain_shadow::pattern_xz(wp.xz) / 0.9 + vec2<f32>(7.3, 1.9)) * 0.35;
@@ -1099,7 +1107,7 @@ fn fragment(
         // Water stands in the potholes first: from a well wet road on, and
         // to the rim when the puddles fill.
         // Deep holes fill first; shallow ones hold only a film.
-        let fill = clamp(max(1.6 * pud, 1.4 * (wet - 0.3)) * (0.3 + 12.0 * hole.depth), 0.0, 1.0);
+        let fill = clamp(max(1.6 * pud, 1.4 * (wetness - 0.3)) * (0.3 + 12.0 * hole.depth), 0.0, 1.0);
         if hole.cover > 0.0 && fill > 0.0 {
             let water = hole.cover * (1.0 - smoothstep(0.55 + 0.4 * fill, 0.65 + 0.4 * fill, hole.q))
                 * smoothstep(0.0, 0.25, fill);
@@ -1113,13 +1121,14 @@ fn fragment(
         let s = snow * (0.55 + 0.45 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 0.8));
         albedo = mix(albedo, vec3<f32>(0.86, 0.89, 0.93), s);
         rough = mix(rough, 0.6, s);
+        film = film * (1.0 - s);
     }
     pbr_input.material.base_color = vec4<f32>(albedo, alpha);
     pbr_input.material.perceptual_roughness = clamp(rough, 0.089, 1.0);
     pbr_input.N = N;
 
     var out: FragmentOutput;
-    out.color = terrain_shadow::lit(pbr_input);
+    out.color = wet::lit(pbr_input, film);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     // Dead ends (spec 4.4 *Dead ends*, ocw-render `road_ends`): an unpaved
     // road fades into the ground over its last 10 m - the fraction of

@@ -29,7 +29,7 @@ struct TerrainShadow {
     // uv = world xz * scale.xy + scale.zw (texel centres on the nodes).
     scale: vec4<f32>,
     // x: on (1) / off (0); y: the height the texture's lines count from
-    // (m); z: strength (0 … 1); w: unused.
+    // (m); z: strength (0 … 1); w: `wet.reflection` (`wet_mode`).
     params: vec4<f32>,
     // The drawn metres → the metres the shadow grid was built in (cos,
     // sin, shift x, shift z; spec 4.7.5 E3 part 2): the identity, but
@@ -87,6 +87,13 @@ fn pattern_dir3(d: vec3<f32>) -> vec3<f32> {
 fn pattern_back3(d: vec3<f32>) -> vec3<f32> {
     let h = pattern_back(d.xz);
     return vec3<f32>(h.x, d.y, h.y);
+}
+
+// What wet surfaces mirror of the ambient light (`wet.wesl`,
+// `wet::Reflection`): 0 up to the sky's brightness, 1 all of it (Bevy's
+// own), 2 none.
+fn wet_mode() -> u32 {
+    return u32(terrain_shadow.params.w + 0.5);
 }
 
 // How much of the sun a point sees past the mountains (0 … 1).
