@@ -18,6 +18,10 @@ tonemapping pass (scripts/hdr_shot.py), so no picture is rendered again.
     colour_fit.py evaluate RESULT.json... --run RUN [--out DIR] [--pictures]
         The score of the full pictures (colour_grade.score), and with
         --pictures per shot today | fitted | the edit.
+    colour_fit.py finalists DIR
+        The names of the best table per tonemapper and the best grading.
+    colour_fit.py distance DATA.npz RESULT.json RESULT.json...
+        How far looks are from the first one (Delta E 2000), per surface.
     colour_fit.py apply RESULT.json CAPTURE.ocwhdr... --out DIR [--strength S,...]
         The graded picture of any capture, beside today's.
     colour_fit.py check RESULT.json...
@@ -36,6 +40,10 @@ the light before the tonemapper is found by inverting TonyMcMapface
 and sky count; the ground and wall textures do not, because they put another
 surface there (light grey asphalt where the edit has dark blue asphalt), and
 a grade that "learns" this pair would darken every light grey.
+
+The scenes' `areas` say where sky, trees, buildings, rider, road, ground and
+snow are in the edit: each kind counts by `KIND_WEIGHT`, not by its size, and
+`evaluate` reports the distance per kind.
 
 **The two carriers.** `grading` (A) sets Bevy's `ColorGrading` fields, which
 act before the tonemapper (all but `post_saturation`). `table` (B) puts the
@@ -359,21 +367,53 @@ def in_bands(fn, light, rows=270):
     return np.concatenate([fn(light[y:y + rows]) for y in range(0, len(light), rows)])
 
 
+def source_of(run, scene):
+    """A run's capture of a scene, or the graded picture itself (a folder of
+    the pictures the user graded)."""
+    capture = Path(run) / "hdr" / f"{scene['name']}.ocwhdr"
+    return capture if capture.is_file() else Path(run) / scene["reference"]["original"]
+
+
 def scenes_of(run, only=()):
-    """The reference scenes a run has captures of."""
-    return [s for s in cg.load_scenes(only=only)
-            if s.get("reference") and (Path(run) / "hdr" / f"{s['name']}.ocwhdr").is_file()]
+    """The reference scenes a run has pictures of."""
+    return [s for s in cg.load_scenes(only=only) if s.get("reference") and source_of(run, s).is_file()]
 
 
 def lined_up(run, scene):
-    """A shot's capture against its edit: (light, lost, target, mask, box)."""
-    _, light, lost = light_of(Path(run) / "hdr" / f"{scene['name']}.ocwhdr")
+    """A shot against its edit: (light, lost, target, mask, box)."""
+    source = source_of(run, scene)
+    if source.suffix == ".ocwhdr":
+        _, light, lost = light_of(source)
+    else:
+        light = light_from_picture(cg.load_picture(source))
+        lost = np.zeros(light.shape[:2], bool)
     target = cg.load_picture(cg.ROOT / scene["reference"]["image"])
     info = Path(run) / "run.json"
     textured = info.is_file() and json.loads(info.read_text()).get("materials")
     today = picture(in_bands(lambda x: tonemapped(TODAY, x), light))
     _, _, mask, box, _ = cg.aligned_pair(today, target, scene["reference"], search=not textured)
     return light, lost, target, mask, box
+
+
+KINDS = ("other", "sky", "far", "foliage", "building", "rider", "road", "ground", "snow")
+# How much each kind of surface counts in a shot, whatever its size: a road
+# fills half of a picture and would drive the curve alone.
+KIND_WEIGHT = {"other": 1.0, "sky": 1.0, "far": 0.5, "foliage": 1.0, "building": 1.0, "rider": 1.0,
+               "road": 0.4, "ground": 0.4, "snow": 0.7}
+
+
+def areas(scene, shape):
+    """What is where in the edit (`areas` of its scene): an index into
+    `KINDS` per pixel."""
+    from PIL import Image, ImageDraw
+
+    h, w = shape[:2]
+    im = Image.new("L", (w, h), 0)
+    draw = ImageDraw.Draw(im)
+    for kind, polygons in scene["reference"].get("areas", {}).items():
+        for q in polygons:
+            draw.polygon([(x * w, y * h) for x, y in zip(q[::2], q[1::2])], fill=KINDS.index(kind))
+    return np.asarray(im)
 
 
 def lost_in_target(lost, box, shape):
@@ -427,21 +467,29 @@ BLOCKS, BLOCK_PX = 1500, 16
 CELLS, CELL_PX = 2500, 5
 
 
-def sampled(light, target, mask, box, size, count, per, rng):
+def sampled(light, target, mask, box, size, count, per, rng, kinds=None):
     """`count` squares of `size` target pixels: their light at `per` random
-    places [count, per, 3], and the edit's Lab colour there."""
+    places [count, per, 3], the edit's Lab colour there and their kind. Half
+    of them come from the named kinds in equal parts."""
     h, w = target.shape[0] // size, target.shape[1] // size
     ok = mask[:h * size, :w * size].reshape(h, size, w, size).all((1, 3))
     lin = cg.decode(target[:h * size, :w * size] / 255.0).reshape(h, size, w, size, 3).mean((1, 3))
     ys, xs = np.nonzero(ok)
-    pick = rng.permutation(len(ys))[:count]
-    ys, xs = ys[pick], xs[pick]
+    pick = rng.permutation(len(ys))
+    kind = np.zeros(len(ys), np.uint8)
+    if kinds is not None:
+        kind = kinds[ys * size + size // 2, xs * size + size // 2]
+        named = [k for k in np.unique(kind) if k]
+        first = [pick[kind[pick] == k][:count // 2 // len(named)] for k in named]
+        pick = np.concatenate([*first, pick[~np.isin(pick, np.concatenate(first))]]) if named else pick
+    pick = pick[:count]
+    ys, xs, kind = ys[pick], xs[pick], kind[pick]
     # The places in the frame, one in each part of a grid over the square.
     v = (ys[:, None] + rng.random((len(ys), per))) * size / target.shape[0]
     u = (xs[:, None] + rng.random((len(ys), per))) * size / target.shape[1]
     fy = np.clip(((box[1] + v * (box[3] - box[1])) * light.shape[0]).astype(int), 0, light.shape[0] - 1)
     fx = np.clip(((box[0] + u * (box[2] - box[0])) * light.shape[1]).astype(int), 0, light.shape[1] - 1)
-    return light[fy, fx].astype(np.float16), cg.linear_to_lab(lin[ys, xs]).astype(np.float32)
+    return light[fy, fx].astype(np.float16), cg.linear_to_lab(lin[ys, xs]).astype(np.float32), kind
 
 
 def prepare(runs, originals=None, flat=None):
@@ -449,25 +497,22 @@ def prepare(runs, originals=None, flat=None):
     `runs` [(folder, weight)], `originals` (folder, weight)."""
     shots = []
 
-    def add(name, run, weight, light, target, mask, box):
+    def add(scene, run, weight, light, target, mask, box):
+        name, kinds = scene["name"], areas(scene, target.shape)
         rng = np.random.default_rng(7)
         f = max(1, round(max(target.shape[:2]) / cg.CELLS))
-        blocks, block_lab = sampled(light, target, mask, box, f * BLOCK, BLOCKS, BLOCK_PX, rng)
-        cells, cell_lab = sampled(light, target, mask, box, f, CELLS, CELL_PX, rng)
+        blocks, block_lab, block_kind = sampled(light, target, mask, box, f * BLOCK, BLOCKS, BLOCK_PX, rng, kinds)
+        cells, cell_lab, _ = sampled(light, target, mask, box, f, CELLS, CELL_PX, rng)
         shots.append({"name": name, "run": run, "weight": weight, "blocks": blocks, "block_lab": block_lab,
-                      "cells": cells, "cell_lab": cell_lab})
-        print(f"{run}/{name}: {mask.mean():.0%} of the picture counts, {len(blocks)} blocks, box "
+                      "block_kind": block_kind, "cells": cells, "cell_lab": cell_lab})
+        print(f"{run}/{name}: {mask.mean():.0%} of the picture counts, {len(blocks)} blocks ("
+              + ", ".join(f"{KINDS[k]} {(block_kind == k).sum()}" for k in np.unique(block_kind)) + "), box "
               f"{', '.join(f'{v:.4f}' for v in box)}", flush=True)
 
     if originals:
-        for scene in cg.load_scenes():
-            ref = scene.get("reference")
-            path = ref and Path(originals[0]) / ref["original"]
-            if not ref or not path.is_file():
-                continue
-            frame, target = cg.load_picture(path), cg.load_picture(cg.ROOT / ref["image"])
-            _, _, mask, box, _ = cg.aligned_pair(frame, target, ref)
-            add(scene["name"], "original", originals[1], light_from_picture(frame), target, mask, box)
+        for scene in scenes_of(originals[0]):
+            light, _, target, mask, box = lined_up(originals[0], scene)
+            add(scene, "original", originals[1], light, target, mask, box)
     for run, weight in runs:
         for scene in scenes_of(run):
             light, lost, target, mask, box = lined_up(run, scene)
@@ -476,20 +521,20 @@ def prepare(runs, originals=None, flat=None):
                 other, _, _, _, other_box = lined_up(flat, scene)
                 size = max(1, round(max(target.shape[:2]) / cg.CELLS)) * BLOCK
                 mask &= alike(light, box, other, other_box, target.shape, size)
-            add(scene["name"], Path(run).name, weight, light, target, mask, box)
+            add(scene, Path(run).name, weight, light, target, mask, box)
     return shots
 
 
 def save_samples(path, shots):
     out = {"index": np.array(json.dumps([{k: s[k] for k in ("name", "run", "weight")} for s in shots]))}
     for i, s in enumerate(shots):
-        out.update({f"{i}_{k}": s[k] for k in ("blocks", "block_lab", "cells", "cell_lab")})
+        out.update({f"{i}_{k}": s[k] for k in ("blocks", "block_lab", "block_kind", "cells", "cell_lab")})
     np.savez_compressed(path, **out)
 
 
 def load_samples(path):
     with np.load(path) as z:
-        return [{**s, **{k: z[f"{i}_{k}"] for k in ("blocks", "block_lab", "cells", "cell_lab")}}
+        return [{**s, **{k: z[f"{i}_{k}"] for k in ("blocks", "block_lab", "block_kind", "cells", "cell_lab")}}
                 for i, s in enumerate(json.loads(str(z["index"])))]
 
 
@@ -609,17 +654,34 @@ def shot_residuals(shot, lk, ev):
     stats, want = cg._lab_stats(lab(shot["cells"])), shot["stats"]
     s = np.array([stats[k] - want[k] if stats[k] is not None and want[k] is not None else 0.0
                   for k in cg.DISTANCE_KEYS])
-    return lab_residual(lab(shot["blocks"]), shot["block_lab"]), s
+    return lab_residual(lab(shot["blocks"]), shot["block_lab"]), s * shot["stats_weight"]
 
 
-def with_stats(shots):
-    return [{**s, "stats": cg._lab_stats(s["cell_lab"].astype(np.float64))} for s in shots]
+def with_stats(shots, without=()):
+    """The shots ready to fit; `without`: kinds of surface left out."""
+    out = []
+    for s in shots:
+        kind = s["block_kind"]
+        keep = ~np.isin(kind, [KINDS.index(k) for k in without])
+        s = {**s, "blocks": s["blocks"][keep], "block_lab": s["block_lab"][keep], "block_kind": kind[keep]}
+        kind = s["block_kind"]
+        w = np.zeros(len(kind))
+        for k in np.unique(kind):
+            here = kind == k
+            w[here] = KIND_WEIGHT[KINDS[k]] / here.sum()
+        # A handful of squares (a small rider) does not count for hundreds.
+        w = np.minimum(w / w.mean(), 5)
+        out.append({**s, "block_weight": w / w.mean(), "stats": cg._lab_stats(s["cell_lab"].astype(np.float64)),
+                    "stats_weight": 0.0 if without else 1.0})
+    return out
 
 
-def objective(res):
-    """The score of residuals, as `colour_grade.score` weighs them."""
+def objective(res, shot):
+    """The score of residuals, as `colour_grade.score` weighs them, but every
+    kind of surface with its `KIND_WEIGHT`."""
     blocks, stats = res
-    return cg.W_DELTA_E * np.sqrt((blocks ** 2).sum(-1)).mean() + (1 - cg.W_DELTA_E) * np.abs(stats).mean()
+    return (cg.W_DELTA_E * (np.sqrt((blocks ** 2).sum(-1)) * shot["block_weight"]).mean()
+            + (1 - cg.W_DELTA_E) * np.abs(stats).mean())
 
 
 def fit(shots, tonemapper, key, carrier, exposure="free", steps=14, start=None, log=None):
@@ -643,7 +705,7 @@ def fit(shots, tonemapper, key, carrier, exposure="free", steps=14, start=None, 
 
     def value(p):
         lk, res = parts(p)
-        return (sum(s["weight"] * objective(r) for s, r in zip(shots, res)) / total_w
+        return (sum(s["weight"] * objective(r, s) for s, r in zip(shots, res)) / total_w
                 + (rest(p, lk) ** 2).sum() * LAMBDA)
 
     def stacked(p, weights):
@@ -659,7 +721,7 @@ def fit(shots, tonemapper, key, carrier, exposure="free", steps=14, start=None, 
         for s, (b, st) in zip(shots, res):
             w = s["weight"] / total_w
             d = np.sqrt((b ** 2).sum(-1))
-            weights.append((np.sqrt(w * cg.W_DELTA_E / len(d) / 2 / np.maximum(d, 0.5)),
+            weights.append((np.sqrt(w * s["block_weight"] * cg.W_DELTA_E / len(d) / 2 / np.maximum(d, 0.5)),
                             np.sqrt(w * (1 - cg.W_DELTA_E) / len(st) / 2 / np.maximum(np.abs(st), 0.2))))
         r0 = stacked(p, weights)
         J = np.empty((len(r0), len(free)))
@@ -686,7 +748,7 @@ def fit(shots, tonemapper, key, carrier, exposure="free", steps=14, start=None, 
         if gained < 0.004:
             break
     lk, res = parts(p)
-    scores = {f"{s['run']}/{s['name']}": round(float(objective(r)), 3) for s, r in zip(shots, res)}
+    scores = {f"{s['run']}/{s['name']}": round(float(objective(r, s)), 3) for s, r in zip(shots, res)}
     return lk, {n: round(float(p[base + 1 + i]), 3) for i, n in enumerate(names)}, scores, p
 
 
@@ -696,7 +758,7 @@ LAMBDA = 0.05
 def best_exposure(shots, lk):
     """The shot's own best exposure under a finished look, and its score."""
     def at(ev):
-        return sum(s["weight"] * objective(shot_residuals(s, lk, ev)) for s in shots) / sum(s["weight"] for s in shots)
+        return sum(s["weight"] * objective(shot_residuals(s, lk, ev), s) for s in shots) / sum(s["weight"] for s in shots)
     evs = np.arange(-1.6, 1.61, 0.2)
     v = [at(e) for e in evs]
     e = evs[int(np.argmin(v))]
@@ -711,8 +773,8 @@ def result_name(tonemapper, key, carrier, exposure):
 
 
 def _fit_job(job):
-    path, kind, key, carrier, exposure, loo, out, steps = job
-    shots = with_stats(load_samples(path))
+    path, kind, key, carrier, exposure, loo, out, steps, without = job
+    shots = with_stats(load_samples(path), without)
     name = result_name(kind, key, carrier, exposure)
     lk, evs, scores, p = fit(shots, kind, key, carrier, exposure, steps, log=name)
     result = {"format": 1, "name": name, "fitted_with": exposure, "look": lk, "scene_exposure": evs,
@@ -731,7 +793,7 @@ def _fit_job(job):
                 k = f"{s['run']}/{s['name']}"
                 ev, own = best_exposure([s], other)
                 row[k] = {"with_it": scores[k], "without_it": round(own, 3), "exposure": ev,
-                          "without_it_one_exposure": round(float(objective(shot_residuals(s, other, 0.0))), 3)}
+                          "without_it_one_exposure": round(float(objective(shot_residuals(s, other, 0.0), s)), 3)}
             result["left_out"][n] = row
             print(f"  {name} without {n}: " + ", ".join(
                 f"{k} {v['with_it']:.2f} > {v['without_it']:.2f}" for k, v in row.items() if k != "look"), flush=True)
@@ -811,8 +873,15 @@ def cmd_fit(a):
     from multiprocessing import Pool
 
     Path(a.out).mkdir(parents=True, exist_ok=True)
-    jobs = [(a.data, t, k, c, a.exposure, a.loo, a.out, a.steps) for t in a.tonemapper.split(",")
-            for k in (float(v) for v in a.key.split(",")) for c in a.carrier.split(",")]
+    if a.names:
+        # NAME as in the results: the same combinations once more.
+        short = {"tony": "TonyMcMapface", "agx": "AgX", "neutral": "KhronosPbrNeutral"}
+        combos = [(short[t], float(k.removeprefix("key")), c) for t, k, c in (n.split("-")[:3] for n in a.names.split(","))]
+    else:
+        combos = [(t, float(k), c) for t in a.tonemapper.split(",") for k in a.key.split(",")
+                  for c in a.carrier.split(",")]
+    jobs = [(a.data, t, k, c, a.exposure, a.loo, a.out, a.steps, a.without.split(",") if a.without else [])
+            for t, k, c in combos]
     with Pool(min(a.jobs, len(jobs))) as pool:
         results = pool.map(_fit_job, jobs, chunksize=1)
     results.sort(key=lambda r: np.mean(list(r["sample_scores"].values())))
@@ -833,6 +902,40 @@ def fitted_picture(lk, light, ev=0.0, strength=1.0):
     return picture(in_bands(lambda v: shown_at(lk, v, strength, ev), light))
 
 
+def by_kind(img, target, mask, kinds):
+    """Per kind of surface: Delta E 2000 of its cells and the mean colours."""
+    f = max(1, round(max(target.shape[:2]) / cg.CELLS))
+    got, ok = cg._cells(img, mask)
+    want, _ = cg._cells(target)
+    h, w = target.shape[0] // f, target.shape[1] // f
+    k = kinds[f // 2:h * f:f, f // 2:w * f:f].reshape(-1)
+    out = {}
+    for i in np.unique(k[k > 0]):
+        sel = ok & (k == i)
+        if sel.sum() >= 5:
+            g, t = got[sel], want[sel]
+            chroma = lambda v: float(np.hypot(v[:, 1], v[:, 2]).mean())  # noqa: E731
+            out[KINDS[i]] = {"de2000": round(float(cg.ciede2000(g, t).mean()), 2),
+                             "of_means": round(float(cg.ciede2000(g.mean(0), t.mean(0))), 2),
+                             "L": [round(float(g[:, 0].mean()), 1), round(float(t[:, 0].mean()), 1)],
+                             "chroma": [round(chroma(g), 1), round(chroma(t), 1)]}
+    return out
+
+
+def kind_table(report):
+    """The mean Delta E 2000 per kind of surface over the shots, a line per
+    look."""
+    looks = {"today": report["today"], **{k: {n: v["one"] for n, v in r.items()} for k, r in report["fitted"].items()}}
+    lines = [f"{'dE2000 of the mean colour':<34} " + " ".join(f"{k:>8}" for k in KINDS[1:])]
+    for name, shots in looks.items():
+        row = []
+        for k in KINDS[1:]:
+            v = [s["kinds"][k]["of_means"] for s in shots.values() if k in s["kinds"]]
+            row.append(f"{np.mean(v):8.1f}" if v else f"{'-':>8}")
+        lines.append(f"{name:<34} " + " ".join(row))
+    return "\n".join(lines)
+
+
 def cmd_evaluate(a):
     out = Path(a.out) if a.out else None
     if out:
@@ -849,13 +952,15 @@ def cmd_evaluate(a):
             return cg.aligned_pair(img, target, ref, search=False)[0]
         name = scene["name"]
         today = cut(picture(in_bands(lambda x: tonemapped(TODAY, x), light)))
-        today_row[name] = cg.score(today, target, mask)
+        kinds = areas(scene, target.shape)
+        today_row[name] = {**cg.score(today, target, mask), "kinds": by_kind(today, target, mask, kinds)}
         for r in results:
             row = {}
             for which in ("one", "scene"):
                 ev = 0.0 if which == "one" else r["scene_exposure"].get(name, 0.0)
                 img = cut(fitted_picture(r["look"], light, ev))
-                row[which] = {**cg.score(img, target, mask), "exposure": ev}
+                row[which] = {**cg.score(img, target, mask), "exposure": ev,
+                              "kinds": by_kind(img, target, mask, kinds)}
                 if a.pictures and out:
                     stem = f"{name}-{r['name']}" + ("" if which == "one" else "-scene-exposure")
                     cg.save_picture(out / f"{stem}.jpg", img)
@@ -877,6 +982,25 @@ def cmd_evaluate(a):
         print(f"{k:<34} " + "    ".join(
             f"{mean(lambda n, w=w: row[n][w]['score']):5.2f} ({mean(lambda n, w=w: row[n][w]['de2000']['mean']):.2f})"
             for w in ("one", "scene")))
+    print(kind_table(report))
+    return 0
+
+
+def cmd_distance(a):
+    """How far looks are from each other on the samples' light, per kind."""
+    shots = load_samples(a.data)
+    looks = [load_result(p) for p in a.results]
+    first = looks[0]
+    print(f"dE2000 from {first['name']}: mean over the samples, then per kind of surface")
+    for other in looks[1:]:
+        de, kind = [], []
+        for s in shots:
+            px = s["blocks"].astype(np.float32)[:, 0]
+            de.append(cg.ciede2000(lab_of(shown(first["look"], px)), lab_of(shown(other["look"], px))))
+            kind.append(s["block_kind"])
+        de, kind = np.concatenate(de), np.concatenate(kind)
+        print(f"{other['name']:<28} {de.mean():5.2f}  " + "  ".join(
+            f"{KINDS[k]} {de[kind == k].mean():.2f}" for k in np.unique(kind)))
     return 0
 
 
@@ -897,6 +1021,20 @@ def cmd_apply(a):
         cg.save_picture(out / f"{name}-{r['name']}-joined.jpg", cg.joined(pics, a.height))
         print(name, json.dumps({k: {m: v[m] for m in ("mean_L", "L_std", "black_point", "white_point", "mean_chroma")}
                                 for k, v in numbers.items()}), flush=True)
+    return 0
+
+
+def cmd_finalists(a):
+    """The best table of each tonemapper and the best grading, best first."""
+    best = {}
+    for path in sorted(Path(a.dir).glob("*.json")):
+        r = load_result(path)
+        lk = r["look"]
+        k = lk["tonemapper"] if lk["carrier"] == "table" else "grading"
+        v = float(np.mean(list(r["sample_scores"].values())))
+        best[k] = min(best.get(k, (1e9, "")), (v, path.stem))
+    for v, name in sorted(best.values()):
+        print(name)
     return 0
 
 
@@ -957,8 +1095,10 @@ def main(argv=None):
     c.add_argument("--tonemapper", default=",".join(TONEMAPPERS))
     c.add_argument("--key", default=",".join(f"{k:g}" for k in KEYS))
     c.add_argument("--carrier", default=",".join(CARRIERS))
+    c.add_argument("--names", help="result names instead of the three lists, e.g. tony-key0.5-table,agx-key0-table")
     c.add_argument("--exposure", choices=("free", "one"), default="free")
     c.add_argument("--loo", action="store_true", help="also leave out each shot in turn")
+    c.add_argument("--without", default="", metavar="KIND,...", help="leave out surfaces, e.g. road,ground")
     c.add_argument("--steps", type=int, default=14)
     c.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
     c = cmd("evaluate", cmd_evaluate, "score the full pictures")
@@ -974,7 +1114,12 @@ def main(argv=None):
     c.add_argument("--out", required=True)
     c.add_argument("--strength", default="1")
     c.add_argument("--height", type=int, default=900)
+    c = cmd("finalists", cmd_finalists, "the names of the best table per tonemapper and the best grading")
+    c.add_argument("dir")
     c = cmd("check", cmd_check, "synthetic ramps")
+    c.add_argument("results", nargs="+")
+    c = cmd("distance", cmd_distance, "how far looks are from the first one")
+    c.add_argument("data")
     c.add_argument("results", nargs="+")
     c = cmd("bake", cmd_bake, "the graded table (KTX2)")
     c.add_argument("result")

@@ -12,6 +12,9 @@
 #   hud       boxes of the EDIT (shares) with HUD parts the user graded along
 #             (counters, banners); left out of every number. The time stamp
 #             and the build label of a capture are left out by themselves
+#   areas     what is where in the EDIT, for the numbers by surface: per
+#             kind (sky, far, foliage, building, rider, road, ground, snow)
+#             polygons x, y, x, y, ... in shares, well inside the surface
 #   original  the picture that was graded, in the art archive's 2026-12-21
 #
 # `materials = false`: the graded picture was drawn without the material
@@ -65,6 +68,13 @@ shorts_color = "#1E1E22"
 [scene.reference]
 image = "tests/colour-reference/snow-forest.jpg"
 original = "152930-hats-snow-forest-still-front.jpg"
+[scene.reference.areas]
+sky = [[0.42, 0.02, 0.53, 0.02, 0.5, 0.22, 0.46, 0.22]]
+foliage = [[0.61, 0.13, 0.66, 0.13, 0.66, 0.2, 0.64, 0.22, 0.61, 0.2]]
+rider = [[0.355, 0.46, 0.39, 0.46, 0.39, 0.51, 0.355, 0.51], [0.485, 0.43, 0.53, 0.43, 0.53, 0.49, 0.485, 0.49]]
+road = [[0.02, 0.93, 0.3, 0.76, 0.32, 0.76, 0.2, 0.99, 0.02, 0.99], [0.56, 0.68, 0.74, 0.99, 0.5, 0.99, 0.5, 0.78]]
+ground = [[0.4, 0.78, 0.43, 0.78, 0.34, 0.99, 0.23, 0.99]]
+snow = [[0.02, 0.62, 0.28, 0.62, 0.28, 0.68, 0.02, 0.82]]
 
 [[scene]]
 name = "snow-hill"
@@ -98,6 +108,12 @@ kit_third = "#4A148C"
 image = "tests/colour-reference/snow-hill.jpg"
 crop = [0.2948, 0.0, 0.5792, 0.8981]
 original = "192810-hats-iconic-snow-ad-envalira-fedora.jpg"
+[scene.reference.areas]
+sky = [[0.36, 0.02, 0.98, 0.02, 0.98, 0.26, 0.6, 0.21, 0.36, 0.17]]
+foliage = [[0.07, 0.03, 0.19, 0.03, 0.19, 0.075, 0.09, 0.1], [0.07, 0.16, 0.12, 0.16, 0.12, 0.18, 0.07, 0.18]]
+rider = [[0.62, 0.51, 0.69, 0.51, 0.69, 0.57, 0.64, 0.57], [0.63, 0.49, 0.67, 0.49, 0.68, 0.505, 0.63, 0.505]]
+road = [[0.02, 0.76, 0.98, 0.6, 0.98, 0.99, 0.02, 0.99]]
+snow = [[0.02, 0.38, 0.3, 0.38, 0.52, 0.45, 0.52, 0.6, 0.02, 0.68]]
 
 [[scene]]
 name = "green-hills"
@@ -130,6 +146,13 @@ kit_third = "#4A148C"
 [scene.reference]
 image = "tests/colour-reference/green-hills.jpg"
 original = "192810-hats-iconic-sun-ad-envalira-xmas.jpg"
+[scene.reference.areas]
+sky = [[0.42, 0.02, 0.98, 0.02, 0.98, 0.14, 0.72, 0.19, 0.52, 0.12]]
+foliage = [[0.8, 0.31, 0.99, 0.34, 0.99, 0.38, 0.87, 0.37], [0.31, 0.01, 0.35, 0.01, 0.35, 0.05, 0.31, 0.05]]
+building = [[0.705, 0.35, 0.8, 0.35, 0.8, 0.375, 0.705, 0.375]]
+rider = [[0.47, 0.475, 0.495, 0.475, 0.49, 0.53, 0.475, 0.53]]
+road = [[0.05, 0.87, 0.42, 0.64, 0.62, 0.5, 0.68, 0.5, 0.66, 0.98, 0.05, 0.98]]
+ground = [[0.02, 0.05, 0.12, 0.05, 0.35, 0.35, 0.35, 0.55, 0.02, 0.75]]
 
 [[scene]]
 name = "snow-dusk"
@@ -167,6 +190,11 @@ image = "tests/colour-reference/snow-dusk.jpg"
 crop = [0.3896, 0.1815, 0.5896, 0.813]
 hud = [[0, 0, 1, 0.026]]
 original = "133911-christmas-hat-rides-xmas-envalira-dusk.jpg"
+[scene.reference.areas]
+foliage = [[0.56, 0.14, 0.63, 0.14, 0.63, 0.185, 0.56, 0.185], [0.67, 0.16, 0.74, 0.16, 0.74, 0.2, 0.67, 0.2], [0.62, 0.21, 0.88, 0.24, 0.88, 0.3, 0.62, 0.28]]
+rider = [[0.47, 0.4, 0.66, 0.4, 0.66, 0.5, 0.5, 0.5], [0.47, 0.28, 0.55, 0.28, 0.57, 0.32, 0.47, 0.32]]
+road = [[0.02, 0.78, 0.38, 0.72, 0.38, 0.84, 0.15, 0.97, 0.02, 0.97], [0.7, 0.66, 0.98, 0.62, 0.98, 0.98, 0.4, 0.98, 0.66, 0.8]]
+snow = [[0.02, 0.32, 0.2, 0.32, 0.25, 0.5, 0.25, 0.66, 0.02, 0.7], [0.72, 0.4, 0.98, 0.4, 0.98, 0.56, 0.72, 0.6]]
 
 [[scene]]
 name = "snowfall"
@@ -203,6 +231,12 @@ shorts_color = "#263238"
 image = "tests/colour-reference/snowfall.jpg"
 hud = [[0.858, 0, 1, 0.052], [0.37, 0.162, 0.63, 0.198]]
 original = "133805-christmas-hat-rides-xmas-envalira-snowfall.jpg"
+[scene.reference.areas]
+sky = [[0.02, 0.1, 0.35, 0.22, 0.35, 0.35, 0.1, 0.45, 0.02, 0.5]]
+foliage = [[0.15, 0.53, 0.27, 0.46, 0.27, 0.5, 0.15, 0.57], [0.82, 0.72, 0.9, 0.72, 0.9, 0.77, 0.82, 0.77]]
+building = [[0.1, 0.66, 0.22, 0.66, 0.22, 0.71, 0.1, 0.71]]
+rider = [[0.44, 0.47, 0.5, 0.42, 0.53, 0.4, 0.535, 0.44, 0.45, 0.51], [0.545, 0.3, 0.57, 0.3, 0.57, 0.33, 0.54, 0.33]]
+road = [[0.02, 0.83, 0.3, 0.85, 0.3, 0.89, 0.02, 0.87], [0.72, 0.9, 0.98, 0.9, 0.98, 0.945, 0.72, 0.93], [0.02, 0.95, 0.98, 0.98, 0.98, 1, 0.02, 1]]
 
 [[scene]]
 name = "dry-summit"
@@ -238,6 +272,12 @@ shorts_color = "#263238"
 image = "tests/colour-reference/dry-summit.jpg"
 crop = [0.225, 0.187, 0.7396, 0.7019]
 original = "192810-hats-iconic-sun-ad-summit-fedora.jpg"
+[scene.reference.areas]
+sky = [[0.5, 0.02, 0.98, 0.02, 0.98, 0.28, 0.85, 0.21, 0.68, 0.08]]
+foliage = [[0.075, 0.69, 0.097, 0.69, 0.097, 0.71, 0.075, 0.71]]
+rider = [[0.56, 0.6, 0.6, 0.6, 0.59, 0.64, 0.565, 0.66]]
+road = [[0.3, 0.5, 0.5, 0.66, 0.53, 0.74, 0.5, 0.76, 0.3, 0.55]]
+ground = [[0.02, 0.2, 0.13, 0.2, 0.13, 0.5, 0.02, 0.5], [0.3, 0.3, 0.5, 0.33, 0.95, 0.45, 0.95, 0.8, 0.7, 0.7, 0.35, 0.45]]
 
 [[scene]]
 name = "village-low-sun"
@@ -274,6 +314,14 @@ helmet_finish = "matte"
 image = "tests/colour-reference/village-low-sun.jpg"
 crop = [0.3146, 0.0, 0.6312, 1.0]
 original = "133648-red-fedora-rides-ad-envalira-chase.jpg"
+[scene.reference.areas]
+sky = [[0.46, 0.002, 0.56, 0.002, 0.54, 0.012, 0.47, 0.012]]
+far = [[0.62, 0.03, 0.98, 0.03, 0.98, 0.09, 0.62, 0.08]]
+foliage = [[0.02, 0.06, 0.3, 0.08, 0.6, 0.15, 0.95, 0.2, 0.95, 0.24, 0.5, 0.2, 0.02, 0.13]]
+building = [[0.02, 0.22, 0.7, 0.26, 0.98, 0.27, 0.98, 0.3, 0.02, 0.28], [0.02, 0.43, 0.38, 0.43, 0.38, 0.46, 0.02, 0.46], [0.66, 0.56, 0.8, 0.56, 0.8, 0.585, 0.66, 0.585]]
+rider = [[0.44, 0.405, 0.61, 0.405, 0.61, 0.43, 0.5, 0.43], [0.48, 0.33, 0.54, 0.33, 0.54, 0.345, 0.48, 0.345]]
+road = [[0.02, 0.77, 0.98, 0.73, 0.98, 0.99, 0.02, 0.99]]
+ground = [[0.02, 0.62, 0.4, 0.62, 0.4, 0.65, 0.02, 0.685]]
 
 # --- No target yet ----------------------------------------------------------
 # The scenes of the pictures that go to the user to grade next (Q22): summer

@@ -34,7 +34,8 @@ def samples(look, exposures, n=500):
     albedo = np.array(list(cf.CHART.values()), np.float32)
     shots = []
     for i, ev in enumerate(exposures):
-        shot = {"name": f"shot-{i}", "run": "made-up", "weight": 1.0}
+        shot = {"name": f"shot-{i}", "run": "made-up", "weight": 1.0,
+                "block_kind": np.arange(n, dtype=np.uint8) % 3}
         for px, lab, per in (("blocks", "block_lab", 4), ("cells", "cell_lab", 3)):
             c = albedo[rng.integers(0, len(albedo), n)] * np.exp2(rng.uniform(-5, 1.2, (n, 1))).astype(np.float32)
             grey = c.mean(1, keepdims=True)
@@ -88,6 +89,24 @@ class Curves(unittest.TestCase):
         counts = cf.lost_in_target(lost, (0, 0, 1, 1), (12, 12, 3))
         self.assertFalse(counts[5, 6])
         self.assertTrue(counts[0, 0])
+
+    def test_a_kind_of_surface_counts_by_its_weight_not_its_size(self):
+        n = 400
+        kind = np.full(n, cf.KINDS.index("road"), np.uint8)
+        kind[:100] = cf.KINDS.index("sky")
+        shot = {"blocks": np.zeros((n, 1, 3)), "block_lab": np.zeros((n, 3)), "block_kind": kind,
+                "cell_lab": np.random.default_rng(0).random((500, 3)) * 50}
+        w = cf.with_stats([shot])[0]["block_weight"]
+        self.assertAlmostEqual(w[100:].sum() / w[:100].sum(), cf.KIND_WEIGHT["road"], places=5)
+        self.assertEqual(len(cf.with_stats([shot], ["road"])[0]["blocks"]), 100)
+
+    def test_every_reference_says_what_is_where(self):
+        for scene in cg.load_scenes():
+            ref = scene.get("reference")
+            if ref:
+                self.assertTrue({"rider", "road"} <= set(ref["areas"]), scene["name"])
+                self.assertLessEqual(set(ref["areas"]), set(cf.KINDS))
+                self.assertGreater((cf.areas(scene, (360, 640)) > 0).mean(), 0.15, scene["name"])
 
     def test_the_grading_fields_blend_from_neutral(self):
         lk = cf.Params("Linear", 0.0, "grading").look(np.linspace(-1, 1, 15))
