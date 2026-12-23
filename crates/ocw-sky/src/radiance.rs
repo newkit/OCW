@@ -5,7 +5,7 @@
 //! needs it (the hemisphere light, the environment map, the light grid).
 //!
 //! **The air** is Bevy's earth atmosphere (air molecules, ozone and very
-//! little dust: Hillaire 2020), so this sky looks like the one the desktop
+//! little dust: Hillaire 2020; ozone's red is our own), so this sky looks like the one the desktop
 //! draws; a hazier weather adds dust that scatters forwards ([`aerosol`]).
 //! For each direction the light is followed through the air once
 //! ([`STEPS`] steps); light scattered more than once comes from a small
@@ -49,7 +49,10 @@ const AIR: f64 = 100.0;
 const EYE: f64 = 0.5;
 /// Scattering and absorption (1/km, red, green, blue) at the ground.
 const RAYLEIGH: [f32; 3] = [5.802e-3, 13.558e-3, 33.1e-3];
-const OZONE: [f32; 3] = [0.650e-3, 1.881e-3, 0.085e-3];
+/// Red as the eye's (and sRGB's) red sees it, near 610 nm, where ozone takes as
+/// much as from green. Bevy has the value at 680 nm, a third of it: hardly
+/// a difference by day, but it turns the whole sky purple after sunset.
+const OZONE: [f32; 3] = [1.900e-3, 1.881e-3, 0.085e-3];
 /// The dust of Bevy's earth atmosphere: it scatters little and absorbs …
 const DUST_SCATTER: f32 = 0.444e-3;
 const DUST_ABSORB: f32 = 3.996e-3;
@@ -86,17 +89,17 @@ pub fn level(sun_el_deg: f64) -> f32 {
 /// The clear sky's mean colour by the sun's elevation (°), as level ground
 /// sees it, luminance 1: [`SkyTable::mean`] of the clean air.
 const MEAN: [(f64, [f32; 3]); 11] = [
-    (-10.0, [0.823, 0.845, 3.054]),
-    (-6.0, [1.181, 0.828, 2.174]),
-    (-3.0, [1.368, 0.840, 1.497]),
-    (-1.0, [1.213, 0.903, 1.336]),
-    (0.0, [1.086, 0.942, 1.320]),
-    (2.0, [0.853, 0.999, 1.447]),
-    (6.0, [0.652, 1.028, 1.743]),
-    (11.0, [0.569, 1.032, 1.951]),
-    (20.0, [0.518, 1.031, 2.115]),
-    (34.0, [0.492, 1.029, 2.213]),
-    (90.0, [0.474, 1.027, 2.282]),
+    (-10.0, [0.468, 0.920, 3.362]),
+    (-6.0, [0.754, 0.928, 2.438]),
+    (-3.0, [0.990, 0.934, 1.682]),
+    (-1.0, [0.955, 0.970, 1.430]),
+    (0.0, [0.864, 0.999, 1.407]),
+    (2.0, [0.704, 1.037, 1.510]),
+    (6.0, [0.578, 1.047, 1.778]),
+    (11.0, [0.526, 1.043, 1.972]),
+    (20.0, [0.494, 1.037, 2.128]),
+    (34.0, [0.478, 1.032, 2.216]),
+    (90.0, [0.466, 1.029, 2.283]),
 ];
 
 /// The sky's mean colour (linear, luminance 1) over the upper half as level

@@ -103,7 +103,7 @@ def main():
             pg.wait_for_timeout(int(a.settle * 1000))
             r = {"place": place["name"], "engine": a.engine, "riding": bool(riding), "frames": {}}
             for s in place["shots"]:
-                say(f"time {s['time']}", "time pause", f"weather {s['weather']}", "weather wind=0",
+                say(f"time {s['time']}", "time pause", f"weather {s['weather']} wind=0",
                     f"camera.look {s['look']}")
                 pg.wait_for_timeout(4000)
                 frames(60)

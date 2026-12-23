@@ -24,8 +24,8 @@ print('pick = false')
 for p in conf["places"]:
     at, t = ["3=key.hold Down on"], 26.0
     for s in p["shots"]:
-        at += [f"{t}=time {s['time']}", f"{t + 0.5}=time pause", f"{t + 0.5}=weather {s['weather']}",
-               f"{t + 0.6}=weather wind=0", f"{t + 0.6}=camera.look {s['look']}"]
+        at += [f"{t}=time {s['time']}", f"{t + 0.5}=time pause", f"{t + 0.5}=weather {s['weather']} wind=0",
+               f"{t + 0.6}=camera.look {s['look']}"]
         t += 7
         for state, cmds in (("atmosphere", ["sky.mode atmosphere"]), ("dome", ["sky.mode simple", "sky.dome on"]),
                             ("flat", ["sky.dome off"])):
