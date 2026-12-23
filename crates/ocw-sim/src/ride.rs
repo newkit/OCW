@@ -4,10 +4,10 @@
 //! they agree. The track is a fixed route or a free-ride path.
 
 use ocw_core::RiderProfile;
-use ocw_world::{Surface, Track};
+use ocw_world::{RoutePoint, Surface, Track};
 
 use crate::physics::{self, Environment, RiderState, Steering};
-use crate::weather::WeatherPhysics;
+use crate::weather::{AtRider, WeatherPhysics};
 
 /// What a rider does besides pedalling.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -116,24 +116,78 @@ pub fn tick_in(
     weather: Option<&WeatherPhysics>,
     dt: f64,
 ) {
+    let here = Here::at(weather, track, state);
+    tick_here(
+        state,
+        profile,
+        power_w,
+        controls,
+        scraping,
+        track,
+        drag_factor,
+        &here,
+        dt,
+    );
+}
+
+/// Where a rider is when its tick begins: worked out once per rider and
+/// tick (realism plan O11) and used by everything that needs it – the
+/// drafting's wake, the gradient, the air density, the grip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Here {
+    /// The track at the rider's distance.
+    pub point: RoutePoint,
+    /// The weather at the rider; `None`: it does not affect the physics.
+    pub air: Option<AtRider>,
+}
+
+impl Here {
+    /// The rider in `state` on `track` in `weather`.
+    pub fn at(weather: Option<&WeatherPhysics>, track: &dyn Track, state: &RiderState) -> Self {
+        let point = track.sample(state.distance);
+        Self {
+            air: weather.map(|w| crate::weather::at_point(w, track, state, &point)),
+            point,
+        }
+    }
+
+    /// The road's grip under the rider ([`crate::weather::grip`]).
+    pub fn grip(&self) -> f64 {
+        self.air.map_or(1.0, |a| a.weather.grip)
+    }
+}
+
+/// [`tick_in`] with the rider's place `here` at hand: it must be
+/// [`Here::at`] of this `state` and `track`.
+#[allow(clippy::too_many_arguments)]
+pub fn tick_here(
+    state: &mut RiderState,
+    profile: &RiderProfile,
+    power_w: f64,
+    controls: Controls,
+    scraping: &mut bool,
+    track: &dyn Track,
+    drag_factor: f64,
+    here: &Here,
+    dt: f64,
+) {
     let d = state.distance;
-    let road_curvature = track.curvature(d);
+    let point = &here.point;
     // In wild mode's band the road's gradient is felt along the way ridden:
     // across a descent it is flat, beside a curve's inside steeper (spec
     // 5.2.1; on the road and off it in 2D this is the road's own).
     let grade = if controls.wild {
-        track.sample(d).grade
-            * physics::band_progress(state.heading, road_curvature, state.lateral_offset)
+        point.grade
+            * physics::band_progress(state.heading, track.curvature(d), state.lateral_offset)
     } else {
-        track.sample(d).grade
+        point.grade
     };
     // A wild rider beside the road is not bound by its rules: neither its
     // slow-down before sharp turns nor the U-turn loop's steering.
     let beside_road = controls.wild && state.lateral_offset.abs() > track.road_width_at(d) / 2.0;
-    let here = weather.map(|w| crate::weather::at_rider(w, track, state));
     // Wet roads lower the cornering speed (v² ∝ the grip).
     let road_limit = track.speed_limit(d).filter(|_| !beside_road);
-    let speed_limit = match &here {
+    let speed_limit = match &here.air {
         None => road_limit,
         Some(h) => road_limit.map(|v| crate::weather::corner_speed(v, h.weather.grip)),
     };
@@ -154,16 +208,15 @@ pub fn tick_in(
         .with_brake_held(controls.braking, controls.brake_s)
         .with_surface(surface(track, state))
         .with_extra_deceleration(scrub + slow_down);
-    if let Some(h) = &here {
+    if let Some(h) = &here.air {
         env = env.in_weather(h.wind.head_mps, h.density, h.weather.rolling_factor);
     }
     // Road damage (spec Phase 8 Q12): a bad surface rolls harder, and the
     // wheel's way over it may hit a pothole or a crack (below).
-    let wheel_before = track
-        .road_feel()
-        .map(|_| crate::road_feel::wheel(track, state));
-    if wheel_before.is_some() {
-        env = env.with_rolling_extra(crate::road_feel::rolling_extra_at(track, state));
+    let feel = track.road_feel();
+    let wheel_before = feel.map(|_| crate::road_feel::wheel_at(point, state.lateral_offset));
+    if let (Some(map), Some(wheel)) = (feel, wheel_before) {
+        env = env.with_rolling_extra(crate::road_feel::rolling_extra_on(map, wheel));
     }
     physics::step(state, profile, power_w, &env, dt);
     let limit = if controls.wild {
@@ -178,7 +231,7 @@ pub fn tick_in(
     let steering = if track.assisted(state.distance) && !beside_road {
         Steering::Auto(0.0)
     } else {
-        match (controls.steering, &here) {
+        match (controls.steering, &here.air) {
             // Less grip, less lean: tan(lean) is the friction a curve needs.
             (Steering::Lean(l), Some(h)) => {
                 let cap = crate::weather::lean_limit(h.weather.grip);

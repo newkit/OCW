@@ -23,6 +23,20 @@ pub trait Track {
     fn line_layout(&self, distance: f64) -> crate::riding_line::RoadLayout {
         crate::riding_line::RoadLayout::two_way(self.road_width_at(distance))
     }
+    /// The lines ([`crate::riding_line::RoadLayout::line`]) of
+    /// [`Track::line_layout`] at the distances `at` (rising), into `out`:
+    /// the riding line asks for its whole easing window at once.
+    fn lines_at(&self, at: &[f64], out: &mut [f64]) {
+        for (&d, out) in at.iter().zip(out) {
+            *out = self.line_layout(d).line();
+        }
+    }
+    /// The riding line eased over a window from `from` to `to`
+    /// ([`crate::riding_line::eased`]) where the road's line is the same
+    /// all along it, if the track knows; else `None` (the default).
+    fn eased_line(&self, _from: f64, _to: f64) -> Option<f64> {
+        None
+    }
     /// The "Road closed" barrier whose gap the riding line goes through at
     /// `distance` (spec 18D / 18L, [`crate::closure_gates`]): the nearest
     /// one within the easing before and after it; `None` (the default)
@@ -96,6 +110,10 @@ impl Track for Route {
     }
     fn road_width_at(&self, _distance: f64) -> f64 {
         self.road_width_m()
+    }
+    fn lines_at(&self, _at: &[f64], out: &mut [f64]) {
+        // One width all along.
+        out.fill(self.line_layout(0.0).line());
     }
     fn name_at(&self, _distance: f64) -> String {
         self.name().to_string()
