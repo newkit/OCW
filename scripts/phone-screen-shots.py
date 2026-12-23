@@ -50,7 +50,8 @@ LOOKS = {
 # its tip and the status box; "climb" – the navi's Climb screen on a climb;
 # "click" / "keys" – at a junction after a mouse click / with a key pressed;
 # "devices" – at the junction on the route's first metres, ridden by touch:
-# the page's Devices button.
+# the page's Devices button; "shadow" – at --shadow-km, the HUD off: the
+# rider's shadow on the road (--query "&shadowfix=wide": as before v-next).
 CASES = {
     "430-tip": ((430, 932), NOTCH, "tip", "ada", "2026-06-20 12:30"),
     "390-tip": ((390, 844), NOTCH, "tip", "bea", "2026-06-20 10:00"),
@@ -64,6 +65,10 @@ CASES = {
     "390-devices": ((390, 844), NOTCH, "devices", "ada", "2026-06-20 10:30"),
     "430-devices": ((430, 932), NOTCH, "devices", "cy", "2026-06-20 15:00"),
     "sideways-devices": ((844, 390), SIDE, "devices", "bea", "2026-06-20 12:00"),
+    "390-shadow": ((390, 844), NOTCH, "shadow", "cy", "2026-06-20 10:30"),
+    "430-shadow": ((430, 932), NOTCH, "shadow", "dee", "2026-06-20 15:30"),
+    "sideways-shadow": ((844, 390), SIDE, "shadow", "ada", "2026-06-20 10:30"),
+    "sideways-shadow-2": ((844, 390), SIDE, "shadow", "bea", "2026-06-20 15:30"),
     "320-devices": ((320, 568), (0, 0, 0, 0), "devices", "dee", "2026-06-20 16:00"),
 }
 
@@ -86,6 +91,8 @@ def main():
     p.add_argument("--out", default="test-output/phone-screen")
     p.add_argument("--tag", default="after")
     p.add_argument("--power", default="260")
+    p.add_argument("--shadow-km", default="1.2", help="where the shadow cases stand")
+    p.add_argument("--query", default="", help="more options for the page's address (&key=value)")
     p.add_argument("--case", action="append", choices=list(CASES))
     a = p.parse_args()
     try:
@@ -175,6 +182,10 @@ def main():
             say("set controls.touch_tip_seen on")
             pg.wait_for_timeout(6000)
             say("teleport 0.06")
+        if what == "shadow":
+            for line in ("hud off", f"teleport {a.shadow_km}"):
+                say(line)
+            pg.add_style_tag(content="#ocw-devices, #ocw-devices-show { display: none !important; }")
         if junction:
             say("set controls.touch_tip_seen on")
             end = time.monotonic() + 150
@@ -195,7 +206,8 @@ def main():
         hud, m = ask("hudLayout"), ask("hudMap")
         print(json.dumps({"case": case, "hud": hud, "navi": m}, ensure_ascii=False), flush=True)
         top = hud.get("top_panel")
-        check(f"{case}: the status box shows", bool(top), hud.get("text"))
+        if what != "shadow":
+            check(f"{case}: the status box shows", bool(top), hud.get("text"))
         if what == "devices":
             b = pg.evaluate("(() => { const r = document.getElementById('ocw-devices-show').getBoundingClientRect();"
                             " return [r.left, r.top, r.width, r.height]; })()")
@@ -220,7 +232,7 @@ def main():
         httpd = ws.server(site_dir, stats={})
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         url = (f"http://127.0.0.1:{httpd.server_address[1]}/?world=/worlds/grid/{version}/root.json%23{a.zone}"
-               f"&auth={urllib.parse.quote(issuer, safe='')}&power={a.power}&bots=2&gpu=webgl2&quality=low"
+               f"&auth={urllib.parse.quote(issuer, safe='')}&power={a.power}&bots=2&gpu=webgl2&quality=low" + a.query
                + (f"&trust-root={json.load(open(os.path.expanduser(a.trust_root)))['public_key']}" if a.trust_root else ""))
         for case in a.case or CASES:
             ride(pw, url, case)

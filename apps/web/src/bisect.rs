@@ -18,7 +18,7 @@
 //! | `frames=N` | the cameras stop drawing after N frames (`0`: nothing is drawn) |
 //! | `ios=safe` | all of the above but `frames` (`pipelines=serial`) |
 //! | `shadowmap=N` | the sun's shadow map at most N² (256 – 4096; shadows on) |
-//! | `shadowfix=…` | a change to the shadow pass: `hw2x2`, `near` (comma-separated) |
+//! | `shadowfix=…` | a change to the shadow pass: `hw2x2`, `near`, `wide` (comma-separated) |
 //! | `photos=0` | the own ride photographer's photos (`photos=1` turns them on) |
 //! | `photofix=…` | a change to the photo's capture: `small`, `once`, `screen`, `nosave`, `bgra`, `all` (comma-separated) |
 //!
