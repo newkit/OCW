@@ -18,8 +18,15 @@
 #                                         failed copy keeps that checkout; the
 #                                         coordinator runs it after merging or
 #                                         abandoning a branch
+#   scripts/remote-gc.sh --selftest MACHINE...   the real deletion on a scratch
+#                                         checkout made for it
 #   scripts/remote-gc.sh --help           the rules and their thresholds
 #                                         (OCW_GC_* environment variables)
+#
+# Besides <repo>-* the rules cover "loose" checkouts: folders remote.sh made
+# next to the main one under another name (OCW_REMOTE_TREE, e.g.
+# swipe-before-HEAD; proof: .ocw-sync/ and no .git). Only their target/ goes,
+# after 24 h idle (OCW_GC_LOOSE_IDLE_H).
 #
 # Default: every machine of config/machines.toml; unreachable ones are
 # skipped. Only machine names are printed, never hosts. Every deletion is

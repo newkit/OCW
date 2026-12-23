@@ -1,0 +1,15 @@
+# The season changes during a ride (spec 4.6.1 *A replaced tile stays
+# until the new one is drawn*): every tile around the rider is built
+# again while it is on screen; no plant, tuft or stone may be missing for
+# a frame. Black Forest north grid (blackforest-north-cb-20261220); each
+# video is checked by scripts/flash_detect.py (drive.sh). The first two
+# are the beech and spruce wood at High with the close trees off and on,
+# the third the same wood at Low (far plants built near the camera only).
+# The last changes the date by two weeks of summer: the tiles are built
+# again but look the same, so whatever is missing for a frame comes back as
+# it was and the flash check sees all of it (from winter to summer a gap
+# ends in another picture, which the check does not count).
+video:season-wood-close-off:12:ada:--free-ride --start 5600,8900 --power 300 --cmd quality+high --at 1=time+2027-01-20+12:00 --at 1=plants.close+off --at 1=hud+off --at 7=time+2026-06-21+12:00
+video:season-wood-close-on:12:bea:--free-ride --start 5600,8900 --power 260 --cmd quality+high --at 1=time+2027-01-20+12:00 --at 1=hud+off --at 7=time+2026-06-21+12:00
+video:season-wood-low:12:cy:--free-ride --start 5600,8900 --power 340 --cmd quality+low --at 1=time+2026-06-21+12:00 --at 1=hud+off --at 7=time+2026-10-25+12:00
+video:season-summer-calm:12:dee:--free-ride --start 5600,8900 --power 280 --cmd quality+high --at 1=time+2026-06-21+12:00 --at 1=hud+off --at 7=time+2026-07-05+12:00

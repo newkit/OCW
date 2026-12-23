@@ -271,6 +271,12 @@ pub fn classify(key: &str) -> Option<Class> {
             "m",
             "road heights at grade-separated crossings (surface_solve, B3)",
         ),
+        "crossing.short" => quality(
+            "I8",
+            "crossing_short",
+            "m",
+            "crossings without a junction: the smaller way's dip (surface_solve, B3)",
+        ),
         "road.crossing_step_untagged" => quality(
             "I8",
             "crossing_untagged",
@@ -791,7 +797,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 54] = [
+const KEYS: [&str; 55] = [
     "plants.on_road",
     "walls.on_road",
     "walls.on_road.dress",
@@ -830,6 +836,7 @@ const KEYS: [&str; 54] = [
     "road.vertical.kink.crease",
     "plan.surface_overlap",
     "crossing.clearance",
+    "crossing.short",
     "road.holes.zone_border",
     "road.overlap",
     "junction.mouth_step",

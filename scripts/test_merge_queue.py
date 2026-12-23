@@ -203,13 +203,17 @@ class FakeHooks:
         self.catchup = []
         self.on_move = None
         self.guard_rc = 0
+        self.full = []  # the full machines each check was told about
 
     def prepare(self, wt):
         self.calls.append(("prepare", wt.name))
 
-    def merge_check(self, wt, log):
+    def merge_check(self, wt, log, full=()):
         rc = self.checks.pop(0) if self.checks else 0
+        self.full.append(list(full))
         log.write_text("fake check exit %d\n" % rc)
+        if rc == mq.merge_check.EXIT_MACHINE:
+            log.write_text("%s %s\n" % (mq.merge_check.MACHINE_PROBLEM, "leela" if full else "marge"))
         self.calls.append(("check", rc))
         if rc == 0:
             spec = wt / "SPECIFICATION.md"
@@ -324,6 +328,40 @@ class Batches(Scratch):
         self.assertEqual(b["state"], "landed")
         self.assertEqual([c for c in self.hooks.calls if c[0] == "check"], [("check", 1), ("check", 0)])
         self.assertEqual([e["event"] for e in self.ctx.queue.events() if e["event"] == "check-failed"], ["check-failed"])
+
+    def test_a_full_disk_runs_the_check_again_elsewhere_and_lands(self):
+        self.branch("a", files={"a.txt": "a"})
+        self.queue("a")
+        self.hooks.checks = [75, 0]
+        b = mq.run_batch(self.ctx)
+        self.assertEqual(b["state"], "landed")
+        self.assertEqual(self.hooks.full, [[], ["marge"]])  # the second run avoids the full machine
+        ev = [e["event"] for e in self.ctx.queue.events()]
+        self.assertIn("machine-problem", ev)
+        self.assertNotIn("check-failed", ev)
+
+    def test_a_full_disk_does_not_use_up_the_flaky_rerun(self):
+        self.branch("a", files={"a.txt": "a"})
+        self.queue("a")
+        self.hooks.checks = [75, 1, 0]
+        self.assertEqual(mq.run_batch(self.ctx)["state"], "landed")
+
+    def test_full_twice_sends_the_branches_back_and_backs_off(self):
+        self.branch("a", files={"a.txt": "a"})
+        self.queue("a")
+        before = git(self.repo, "rev-parse", "main").stdout
+        self.hooks.checks = [75, 75]
+        b = mq.run_batch(self.ctx)
+        self.assertEqual(b["state"], "machine-problem")
+        self.assertEqual(git(self.repo, "rev-parse", "main").stdout, before)
+        self.assertEqual([(e["branch"], e["state"]) for e in self.ctx.queue.load()["entries"]], [("a", "waiting")])
+        ev = [e["event"] for e in self.ctx.queue.events()]
+        self.assertNotIn("needs-bisect", ev)
+        self.assertNotIn("rejected", ev)
+        self.assertIn("batch-requeued", ev)
+        snap = mq.snapshot(self.ctx.queue.dir)
+        self.assertGreater(snap["backoff_until"], snap["batch"]["ended_ts"])
+        self.assertFalse((self.ctx.worktrees / "batch-1").exists())
 
     def test_failing_twice_needs_bisect_and_lands_nothing(self):
         self.branch("a", files={"a.txt": "a"})

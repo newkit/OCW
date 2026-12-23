@@ -91,6 +91,7 @@ pub mod terrain_smooth;
 pub mod traffic;
 pub mod traffic_counts;
 pub mod tunnels;
+pub mod underpass;
 pub mod vegetation;
 pub mod water;
 pub mod zone_seam;

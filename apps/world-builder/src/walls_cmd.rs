@@ -20,9 +20,10 @@
 //! upper structure, spec 4.8.10 B3, Q8 (c); `ocw_worldgen::clearance::
 //! close_crossings`): by how the plan keeps them apart – separated by a
 //! bridge, tunnel or layer but short, two bridges or tunnels on one layer,
-//! untagged – listed with their places, never failing (the separated ones
-//! are the lint's `crossing.clearance`, the untagged ones its
-//! `crossing.untagged`).
+//! untagged (the smaller way dipping under, 2026-12-21) – listed with
+//! their places, never failing (the separated ones are the lint's
+//! `crossing.clearance`, the untagged ones short of their headroom its
+//! `crossing.short`).
 //!
 //! A package with a bridge structure on a road fails (exit 1); the road
 //! dress's walls are listed and fail only with `--strict` while they are
@@ -68,6 +69,9 @@ pub struct Walls {
     /// (report only), and how many crossings there are.
     pub close: Vec<CloseCrossing>,
     pub crossings: usize,
+    /// Of the crossings: those without bridge, tunnel or layer, where the
+    /// smaller way dips under (2026-12-21).
+    pub untagged: usize,
 }
 
 impl Walls {
@@ -202,6 +206,7 @@ pub fn close_crossings(pkg: &WorldPackage) -> Walls {
         clipped: false,
         close: Vec::new(),
         crossings: 0,
+        untagged: 0,
     };
     let Some(g) = pkg.graph.as_deref() else {
         return w;
@@ -211,6 +216,10 @@ pub fn close_crossings(pkg: &WorldPackage) -> Walls {
     let headroom = ocw_worldgen::clearance::of_package(g, pkg.traffic.as_deref());
     w.close = ocw_worldgen::clearance::close_crossings(g, &cs, &headroom);
     w.crossings = cs.len();
+    w.untagged = cs
+        .iter()
+        .filter(|c| c.separation == ocw_world::junction::plan::Separation::Untagged)
+        .count();
     w
 }
 
@@ -234,11 +243,15 @@ fn close_line(w: &Walls) -> String {
     .iter()
     .map(|k| format!("{}: {}", k.label(), n.get(k).copied().unwrap_or(0)))
     .collect();
+    let short = n.get(&CloseKind::Untagged).copied().unwrap_or(0);
     format!(
-        "crossings closer than their clearance: {} of {} crossings without a shared node ({})",
+        "crossings closer than their clearance: {} of {} crossings without a shared node ({}); without bridge, tunnel or layer: {} – the smaller way dipping under, {} with its headroom, {} short",
         w.close.len(),
         w.crossings,
-        by.join(", ")
+        by.join(", "),
+        w.untagged,
+        w.untagged.saturating_sub(short),
+        short
     )
 }
 
@@ -555,6 +568,7 @@ mod tests {
             clipped: false,
             close: Vec::new(),
             crossings: 0,
+            untagged: 0,
         };
         assert!(w.rebuild_needed());
         assert!(w.fails(false));
@@ -580,6 +594,7 @@ mod tests {
             clipped: false,
             close: Vec::new(),
             crossings: 0,
+            untagged: 0,
         };
         assert!(!w.rebuild_needed());
         assert!(!w.fails(false));
@@ -618,6 +633,7 @@ mod tests {
             clipped: true,
             close: Vec::new(),
             crossings: 0,
+            untagged: 0,
         };
         assert_eq!(w.decks_on_road(), 1);
         assert_eq!(w.dress_on_road(), (1, 1.5));

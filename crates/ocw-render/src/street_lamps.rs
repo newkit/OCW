@@ -244,7 +244,8 @@ fn light_lamps(
     view: Option<Res<RideView>>,
     lamps: Option<ResMut<LampMaterials>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
-    tiles: Query<(&LampSpots, &GlobalTransform)>,
+    // (A rebuilt tile still hidden would light every lamp twice.)
+    tiles: Query<(&LampSpots, &GlobalTransform), Without<crate::tile_swap::IncomingTile>>,
     cameras: Query<&GlobalTransform, With<FollowCamera>>,
     mut lights: Query<(&mut Transform, &mut PointLight, &mut Visibility), With<LampLight>>,
 ) {

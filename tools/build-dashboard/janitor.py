@@ -15,15 +15,15 @@ fills up:
   artefacts: fingerprint, deps files, build-script output) unused for 3 days
   that a newer unit of the same crate has replaced, plus incremental session
   directories unused for 3 days (like cargo-sweep);
-* above 90 %: also the `target/` of the least recently used agent, merge and
-  other checkouts idle for at least `OCW_GC_TARGET_IDLE_H` (default 1 h;
+* above 90 %: also the `target/` of the least recently used agent, merge,
+  other and loose checkouts idle for at least `OCW_GC_TARGET_IDLE_H` (default 1 h;
   sources kept), oldest first (by whole hours, the largest first among equal
   age), until the disk is estimated below 85 % again (user 2026-12-19; before:
   above 85 %, idle more than 24 h); the routine rules use the same 1 h minimum;
 * above 92 %: an alert (red banner in the dashboard, a log line).
 
 Never touched: the main checkout's sources, `<repo>-HEAD`, `<repo>-merge`, `<repo>-nightly`,
-`<repo>-trace`, checkouts with a
+`<repo>-trace` (of these four only a target/ above the size cap goes), checkouts with a
 running or waiting remote.sh task (checked again on the machine right
 before each deletion), the sccache cache, world data, a checkout's
 test-output/ and data/ (a checkout holding files there is never removed as

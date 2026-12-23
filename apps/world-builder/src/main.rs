@@ -2181,6 +2181,11 @@ enum EarthCmd {
         /// Check every listed file in objects/ by size and SHA-256.
         #[arg(long)]
         objects: bool,
+        /// Also compare with this region's version folder (repeatable; all
+        /// the earth's regions): every block, tile, name file, route and
+        /// far tile of each is in the earth, once, and nothing else.
+        #[arg(long, value_name = "REGION_DIR")]
+        against: Vec<PathBuf>,
     },
     /// Publish an earth folder (marge's, signed) to a files site's earth
     /// folder (spec 4.7.5 E4d): the versions the site lacks, only files
@@ -2988,6 +2993,35 @@ fn prepared_graph(
         if log {
             print_solve(&st, &graph, proj);
         }
+        // Crossings without a junction (2026-12-21; spec 4.8.6 *Rule:
+        // crossings without a junction*): the smaller way dipped under in
+        // the solve; the upper road crosses the opening on a short deck
+        // (a detected span, drawn by the bridge code), and what could not
+        // reach its headroom is listed (`crossing.short`).
+        let dips = stage("crossings: underpass decks", || {
+            ocw_worldgen::underpass::plan(&graph, osm, &ground)
+        });
+        if log {
+            println!("{}", dips.summary());
+            for s in dips.short.iter().take(20) {
+                let (lat, lon) = proj.unproject(s.at);
+                let (u, l) = (&graph.edges[s.upper], &graph.edges[s.lower]);
+                println!(
+                    "  crossing.short x {:.1} z {:.1} ({lat:.6},{lon:.6}): way {} under way {}: {:.2} m apart, {:.2} m needed",
+                    s.at[0], s.at[1], l.osm_way, u.osm_way, s.separation_m, s.required_m
+                );
+            }
+        }
+        spans.extend(
+            dips.spans
+                .iter()
+                .map(|&(edge, from_m, to_m)| ocw_worldgen::bridges::Span {
+                    edge,
+                    from_m,
+                    to_m,
+                    source: ocw_world::bridges::BridgeSource::Gap,
+                }),
+        );
         // The solved roads cut at the block lines: part of the solve's
         // output (the pieces take its heights).
         if let Some(l) = &local {
@@ -7432,13 +7466,19 @@ fn main() {
                     trust_root,
                     allow_unsigned,
                     objects,
+                    against,
                 } => ocw_worldstore::trust::TrustConfig {
                     root_files: trust_root,
                     ..ocw_worldstore::trust::TrustConfig::for_build()
                 }
                 .trust_store()
-                .and_then(|trust| earth_cmd::verify(&dir, &trust, allow_unsigned, objects))
-                .map(|_| ()),
+                .and_then(|trust| {
+                    earth_cmd::verify(&dir, &trust, allow_unsigned, objects)?;
+                    if !against.is_empty() {
+                        earth_cmd::verify_against(&dir, &trust, allow_unsigned, &against)?;
+                    }
+                    Ok(())
+                }),
                 EarthCmd::Publish {
                     earth,
                     to,
