@@ -22,6 +22,15 @@ use ocw_server::worlds::{CourseRoute, StartPlace, load_course_from};
 use ocw_server::{Course, GameServer, ServerConfig};
 use ocw_worldstore::{LoadOptions, WorldCache};
 
+/// The CPU time of this thread so far (s; Linux, else 0): a busy build
+/// machine's other jobs are not in it.
+fn cpu_s() -> f64 {
+    std::fs::read_to_string("/proc/thread-self/schedstat")
+        .ok()
+        .and_then(|s| s.split(' ').next()?.parse::<f64>().ok())
+        .map_or(0.0, |ns| ns * 1e-9)
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let spec = a.first().expect("GRID_SPEC");
@@ -94,6 +103,7 @@ fn run(spec: &str, at: [f64; 2], riders: usize, spread: f64, seconds: u32, level
     let mut bytes = 0usize;
     // Half a minute for the land and the first cars, then measured.
     let warm = 30 * 50;
+    let mut cpu = 0.0;
     for k in 0..warm + seconds * 50 {
         if k % 13 == 0 {
             for (i, c) in conns.iter().enumerate() {
@@ -105,6 +115,9 @@ fn run(spec: &str, at: [f64; 2], riders: usize, spread: f64, seconds: u32, level
                 })));
                 let _ = s.handle(*c, &sample);
             }
+        }
+        if k == warm {
+            cpu = cpu_s();
         }
         let t = Instant::now();
         let _ = s.tick();
@@ -123,12 +136,13 @@ fn run(spec: &str, at: [f64; 2], riders: usize, spread: f64, seconds: u32, level
             std::thread::sleep(std::time::Duration::from_millis(4));
         }
     }
+    let cpu = (cpu_s() - cpu) * 1000.0 / ms.len() as f64;
     ms.sort_by(f64::total_cmp);
     let mean = ms.iter().sum::<f64>() / ms.len() as f64;
     let (grown, longest) = s.traffic_grown();
     let (own, own_max) = s.traffic_cost();
     println!(
-        "{level:?}: {riders} riders within {:.0} km: tick mean {mean:.3} ms, p99 {:.3} ms, longest {:.3} ms; the traffic's own part mean {own:.3} ms, longest {own_max:.2} ms; {} vehicles; the traffic took {grown} networks, the longest {longest:.2} ms; {:.0} B/s of traffic a rider",
+        "{level:?}: {riders} riders within {:.0} km: {cpu:.3} ms of CPU a tick; tick mean {mean:.3} ms, p99 {:.3} ms, longest {:.3} ms; the traffic's own part mean {own:.3} ms, longest {own_max:.2} ms; {} vehicles; the traffic took {grown} networks, the longest {longest:.2} ms; {:.0} B/s of traffic a rider",
         spread / 1000.0,
         ms[ms.len() * 99 / 100],
         ms[ms.len() - 1],
