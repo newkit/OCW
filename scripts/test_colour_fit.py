@@ -100,6 +100,16 @@ class Curves(unittest.TestCase):
         self.assertAlmostEqual(w[100:].sum() / w[:100].sum(), cf.KIND_WEIGHT["road"], places=5)
         self.assertEqual(len(cf.with_stats([shot], ["road"])[0]["blocks"]), 100)
 
+    def test_more_colour_than_the_edit_counts_more_on_vivid_things(self):
+        light = np.full((2, 1, 3), 0.2, np.float32) * np.array([0.5, 1.0, 0.2], np.float32)
+        lab = cf.lab_of(cf.tonemapped(cf.TODAY, light).mean(1))
+        for scale, factor in ((0.5, cf.NEON), (1.5, 1.0)):
+            shot = {"blocks": light, "block_lab": lab * [1, scale, scale], "cells": light, "cell_lab": lab,
+                    "block_kind": np.array([cf.KINDS.index("foliage"), cf.KINDS.index("vivid")])}
+            shot = cf.with_stats([shot])[0]
+            r, _ = cf.shot_residuals(shot, cf.look(), 0.0)
+            self.assertAlmostEqual(r[1, 1] / r[0, 1], factor, places=5)
+
     def test_every_reference_says_what_is_where(self):
         for scene in cg.load_scenes():
             ref = scene.get("reference")
@@ -177,6 +187,9 @@ class Fit(unittest.TestCase):
         crushed = cf.checks(cf.look(grade=g))
         self.assertLess(crushed["grey"]["slope_min"], 0.2)
         self.assertGreater(crushed["grey"]["black_from"], clean["grey"]["black_from"] + 5)
+        g = cf.neutral_display()
+        g["lightness"][6] = 0.12
+        self.assertGreater(cf.checks(cf.look(grade=g))["sky gradient"]["bend"], 2 * clean["sky gradient"]["bend"])
 
 
 if __name__ == "__main__":
