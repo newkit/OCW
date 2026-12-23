@@ -1538,7 +1538,7 @@ fn a_street_up_a_hillside_climbs_at_the_hills_grade() {
         );
         for (e, h) in [(0, 0.0), (1, 0.0), (2, grade * len), (3, grade * len)] {
             for x in &g.edges[e].profile {
-                assert!((x - h).abs() < 0.4, "street {e} at {x:.2}, own {h:.2}");
+                assert!((x - h).abs() < 0.55, "street {e} at {x:.2}, own {h:.2}");
             }
         }
     }

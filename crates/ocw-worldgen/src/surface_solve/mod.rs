@@ -178,13 +178,10 @@ pub fn ramp_change(c: RoadClass, len: f64, room: f64, rise: f64) -> f64 {
         return own;
     }
     let whole = own.max(RAMP_CHANGE_MARGIN * 4.0 * rise.abs() / (len * len));
-    let Some(g) = grade_limit(c) else {
+    let Some(g) = grade_limit(c).filter(|_| bends_at_ends(c, len, rise)) else {
         return whole;
     };
     let rise = RAMP_RISE_MARGIN * rise.abs();
-    if 2.0 * rise <= g * len {
-        return whole;
-    }
     let left = g * room - rise;
     let ends = if left > 1e-6 {
         (g * g / left).min(RAMP_CHANGE_FULL)
@@ -192,6 +189,13 @@ pub fn ramp_change(c: RoadClass, len: f64, room: f64, rise: f64) -> f64 {
         RAMP_CHANGE_FULL
     };
     whole.max(ends)
+}
+
+/// Whether a connecting road bends at its two ends and climbs evenly in
+/// between ([`ramp_change`]): where a ramp over its whole length would be
+/// steeper than its class's grade in its middle.
+pub fn bends_at_ends(c: RoadClass, len: f64, rise: f64) -> bool {
+    grade_limit(c).is_some_and(|g| 2.0 * RAMP_RISE_MARGIN * rise.abs() > g * len)
 }
 
 /// The margin on a connecting ramp's change of grade over its whole length
@@ -1552,8 +1556,15 @@ impl Model<'_> {
                 mouths.push(p0);
             }
             let mut bnd = junction_change(self.g.edges[e].class, d);
-            if self.connector[e] && grade_limit(self.g.edges[e].class).is_some() {
-                // A connecting road leaves the surface as it bends on.
+            let r = &self.refs[e];
+            if self.connector[e]
+                && bends_at_ends(
+                    self.g.edges[e].class,
+                    self.samples[e].len,
+                    r[r.len() - 1] - r[0],
+                )
+            {
+                // It leaves the surface as fast as it bends on.
                 bnd = bnd.max(self.max_change[e] * d);
             }
             rows.push(RowDef {
