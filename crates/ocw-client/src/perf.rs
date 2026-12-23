@@ -551,6 +551,16 @@ pub struct Recorder {
     minutes: Vec<f64>,
 }
 
+/// Room for one more in a ring that keeps `cap`: in steps of an eighth of
+/// it, never beyond it (doubled, a browser's ring of 18,000 frames grew to
+/// 28,000 frames' room in the ride's fifth minute, 4.5 MB for 2.8).
+fn room_for_next<T>(ring: &mut VecDeque<T>, cap: usize) {
+    if ring.len() == ring.capacity() {
+        let more = cap.saturating_sub(ring.len());
+        ring.reserve_exact(more.min(cap.div_ceil(8)).max(1));
+    }
+}
+
 impl Default for Recorder {
     fn default() -> Self {
         Self::new(RING_FRAMES, RING_MARKERS)
@@ -641,6 +651,7 @@ impl Recorder {
         if self.markers.len() == self.marker_cap {
             self.markers.pop_front();
         }
+        room_for_next(&mut self.markers, self.marker_cap);
         self.markers.push_back(Marker {
             frame: self.next,
             kind,
@@ -660,6 +671,7 @@ impl Recorder {
             self.frames.pop_front();
             self.dropped += 1;
         }
+        room_for_next(&mut self.frames, self.frame_cap);
         let before = self.t_s;
         self.t_s += f64::from(s.dt_ms.max(0.0)) / 1000.0;
         self.frames.push_back(Frame {
