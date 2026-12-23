@@ -11,7 +11,9 @@
 //! windows are lit at night, deterministic per building):
 //!
 //! - `uv_b.x = lower layer + 16 × upper layer` (the upper layer above the
-//!   first storey: timber upper floors);
+//!   first storey: timber upper floors), on walls with windows plus 2048 ×
+//!   the kind of the shutters and 16384 × the kind of the door
+//!   (`joinery.wesl`; 0: plain);
 //! - `uv_b.y = window + 16 × (storey height in dm + 64 × storeys)`, the
 //!   window style + 1 or 0 (no windows: roofs, gables, the far LOD).
 //!
@@ -30,7 +32,9 @@ use ocw_world::buildings::{Building, RoofShape, triangulate};
 use ocw_world::roof_skeleton::{Skeleton, skeleton, triangulate_face};
 
 use crate::house_site::Site;
-use crate::house_style::{BalconySide, Dormer, HouseSpec, Layer, MAX_WINDOW_STYLES, WindowStyle};
+use crate::house_style::{
+    BalconySide, DoorKind, Dormer, HouseSpec, Layer, MAX_WINDOW_STYLES, ShutterKind, WindowStyle,
+};
 use crate::package::MeshArrays;
 pub use ocw_world::looks::house_style::{
     TileSpecs, bays, centroid, door_wall, house_specs, house_specs_sited, measure_site,
@@ -91,6 +95,9 @@ pub struct Paint {
     /// windows): its lit windows at night (`building.wesl`,
     /// `building_material::window_light`).
     pub light_seed: u32,
+    /// The house's shutters and its door (walls with windows).
+    pub shutters: Option<ShutterKind>,
+    pub door_kind: DoorKind,
 }
 
 /// The number of light seeds (packed into the colour's alpha above the
@@ -115,6 +122,8 @@ impl Paint {
             levels: 0,
             door: 0,
             light_seed: 0,
+            shutters: None,
+            door_kind: DoorKind::Plain,
         }
     }
 
@@ -123,7 +132,15 @@ impl Paint {
         // Storeys always (the upper floors switch material by them), the
         // window style only where windows are drawn.
         let facade = self.window + 16 * (self.storey_dm.min(63) + 64 * self.levels.min(16383));
-        [code(self.lower) + 16.0 * code(self.upper), facade as f32]
+        let joinery = if self.window > 0 {
+            2048 * self.shutters.map_or(0, |s| s as u32) + 16384 * self.door_kind as u32
+        } else {
+            0
+        };
+        [
+            code(self.lower) + 16.0 * code(self.upper) + joinery as f32,
+            facade as f32,
+        ]
     }
 
     pub fn rgba(&self) -> [f32; 4] {
@@ -147,11 +164,17 @@ pub fn decode_uv_b(uv_b: [f32; 2]) -> (u32, u32, u32, f32, u32) {
     let f = uv_b[1].round() as u32;
     (
         l % 16,
-        l / 16,
+        (l / 16) % 16,
         f % 16,
         ((f / 16) % 64) as f32 / 10.0,
         f / (16 * 64),
     )
+}
+
+/// The kinds in [`Paint::uv_b`] (the shader's twin): (shutters, door).
+pub fn decode_joinery(uv_b: [f32; 2]) -> (u32, u32) {
+    let l = uv_b[0].round() as u32;
+    ((l / 2048) % 8, (l / 16384) % 16)
 }
 
 /// Texture coordinates of a face: `uv = (dot(p − at, u), dot(p − at, v) + v0)`.
@@ -424,6 +447,8 @@ fn house_arrays_inset(
         levels: u32::from(h.levels),
         door,
         light_seed,
+        shutters: h.shutters,
+        door_kind: h.door,
     };
     // Without a site the door goes on the longest wall (a window style
     // without windows, like the garage's, still has its door); on a site
@@ -2313,6 +2338,8 @@ mod tests {
                 colour: [0.5, 0.2, 0.1],
             },
             window: Some(0),
+            shutters: Some(ShutterKind::Louvred),
+            door: DoorKind::Panelled,
             levels: 2,
             storey_h: 3.0,
             chimney: false,
@@ -2806,12 +2833,27 @@ mod tests {
             levels: 4,
             door: 2,
             light_seed: 4095,
+            shutters: Some(ShutterKind::Heart),
+            door_kind: DoorKind::Tall,
         };
         assert_eq!(decode_uv_b(p.uv_b()), (1, 2, 3, 2.8, 4));
+        assert_eq!(decode_joinery(p.uv_b()), (4, 5));
+        // The bits of a bridge (`structure.wesl`) stay clear of them.
+        assert_eq!(p.uv_b()[0] as u32 & (7 * 256), 0);
+        assert_eq!(decode_joinery(Paint { window: 0, ..p }.uv_b()), (0, 0));
         assert_eq!(decode_alpha(p.rgba()[3]), (2, 4095));
         // Walls without windows carry no seed (the far LOD: alpha 0).
         let plain = Paint { window: 0, ..p };
         assert_eq!(decode_alpha(plain.rgba()[3]), (2, 0));
+        // One kind of shutters and door on the whole house, near and mid.
+        for lod in [Lod::Near, Lod::Mid] {
+            for u in &draw(&b, &h, lod).uvs_b {
+                let (_, _, w, ..) = decode_uv_b(*u);
+                if w > 0 && w != ROOF_DETAIL {
+                    assert_eq!(decode_joinery(*u), (1, 1));
+                }
+            }
+        }
         // Every wall of one building has the same seed, buildings differ.
         let seeds: std::collections::BTreeSet<u32> = m
             .uvs_b

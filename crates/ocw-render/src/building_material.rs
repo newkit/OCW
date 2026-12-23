@@ -9,6 +9,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
+use ocw_assets::joinery::DOOR_BARE;
+
 use crate::house_style::{BuildingStyles, LAYERS, Layer, MAX_WINDOW_STYLES};
 use crate::materials::MaterialLibrary;
 use crate::world_globals::WithGlobals;
@@ -29,6 +31,12 @@ pub struct BuildingLook {
     pub means: [Vec4; 16],
     /// Four vectors per window style.
     pub windows: [Vec4; 64],
+    /// x: the layer of the shutters' sheet in the arrays, the doors' is the
+    /// next; 0: no sheets, plain shutters and doors.
+    pub joinery: Vec4,
+    /// What glass and steel add to each door's mean colour
+    /// (`ocw_assets::joinery::DOOR_BARE`).
+    pub door_bare: [Vec4; 2],
 }
 
 /// Distances (m) over which the textures and the windows fade out.
@@ -88,6 +96,16 @@ pub fn window_light(seed: u32, cell: i32, storey: i32) -> Option<[f32; 3]> {
     Some(c.map(|v| v * k))
 }
 
+/// Whether the shutters of window `(cell, storey)` are closed (the twin of
+/// `building.wesl`'s `shutters_closed`): on four houses of ten a few, about
+/// one window in fourteen in all. No light shows behind them.
+pub fn shutters_closed(seed: u32, cell: i32, storey: i32) -> bool {
+    let b = unit(pcg(seed.wrapping_mul(5).wrapping_add(3)));
+    let key = pcg(seed
+        ^ pcg((cell as u32).wrapping_mul(2_246_822_519) ^ pcg((storey as u32).wrapping_add(9973))));
+    b < 0.4 && unit(key) < 0.08 + 0.5 * b
+}
+
 impl BuildingLook {
     /// The look without textures: the layers' fallback colours, the
     /// window styles of `styles`.
@@ -112,6 +130,8 @@ impl BuildingLook {
             sizes: [Vec4::splat(2.0); 4],
             means,
             windows,
+            joinery: Vec4::ZERO,
+            door_bare: std::array::from_fn(|i| Vec4::from_slice(&DOOR_BARE[4 * i..4 * i + 4])),
         }
     }
 
@@ -119,6 +139,8 @@ impl BuildingLook {
     pub fn with_library(mut self, lib: &MaterialLibrary) -> Self {
         if let Some(b) = &lib.buildings {
             self.mode.x = if b.maps.is_some() { 1.0 } else { 0.0 };
+            let sheets = b.maps.is_some() && b.sheets;
+            self.joinery.x = if sheets { LAYERS as f32 } else { 0.0 };
             for i in 0..LAYERS {
                 self.sizes[i / 4][i % 4] = b.sizes[i];
                 let m = b.means[i];
@@ -340,6 +362,94 @@ mod tests {
         // Neighbouring windows differ (not whole floors at once).
         let row: Vec<bool> = (0..40).map(|c| window_light(7, c, 1).is_some()).collect();
         assert!(row.iter().any(|l| *l) && row.iter().any(|l| !*l), "{row:?}");
+    }
+
+    /// Some houses have a few shutters closed, most have none; the pattern
+    /// is the house's own.
+    #[test]
+    fn a_few_shutters_are_closed_on_some_houses() {
+        let (mut closed, mut total, mut open_houses) = (0, 0, 0);
+        for seed in 0..1000u32 {
+            let shut = |s| (0..3).flat_map(move |f| (0..8).map(move |c| shutters_closed(s, c, f)));
+            let n = shut(seed).filter(|c| *c).count();
+            assert!(shut(seed).eq(shut(seed)));
+            assert!(n < 16, "house {seed}: {n} of 24");
+            open_houses += usize::from(n == 0);
+            closed += n;
+            total += 24;
+        }
+        let share = closed as f64 / f64::from(total);
+        assert!((0.05..0.10).contains(&share), "{share}");
+        assert!((580..720).contains(&open_houses), "{open_houses}");
+    }
+
+    /// The shader's numbers are the sheets' (`ocw_assets::joinery`), the
+    /// kinds are their cells, and behind a closed shutter no light shows.
+    #[test]
+    fn the_shader_reads_the_sheets_as_they_are_drawn() {
+        use crate::house_style::{DoorKind, ShutterKind};
+        use ocw_assets::joinery as j;
+        for k in ShutterKind::ALL {
+            assert_eq!(j::SHUTTERS[k as usize - 1], k.name());
+        }
+        for k in &DoorKind::ALL[1..] {
+            assert_eq!(j::DOORS[*k as usize - 1], k.name());
+        }
+        let wesl = include_str!("joinery.wesl");
+        for line in [
+            format!("const COLUMNS: u32 = {}u;", j::COLUMNS),
+            format!("const ROWS: u32 = {}u;", j::ROWS),
+            format!("const GUTTER: f32 = {};", j::GUTTER),
+            format!("const NEUTRAL: f32 = {};", j::NEUTRAL),
+            format!("const PAINT_LEAST: f32 = {};", j::PAINT_LEAST),
+            format!(
+                "const BARE: vec2<f32> = vec2<f32>({}, {});",
+                j::BARE[0],
+                j::BARE[1]
+            ),
+        ] {
+            assert!(wesl.contains(&line), "{line}");
+        }
+        assert!(!wesl.contains("@binding") && !wesl.contains("textureSample"));
+        let house = include_str!("building.wesl");
+        let closed = house.find("if closed {").unwrap();
+        let dark = house[closed..].find("glass = 0.0;").unwrap();
+        let light = house[closed..].find("emissive = light").unwrap();
+        assert!(dark < light);
+        // No binding more than before: the browser's WebGL 2 has none left.
+        assert_eq!(house.matches("@binding(").count(), 4);
+    }
+
+    /// The sheets are two layers after the building materials; a library of
+    /// before them, or none at all, draws plain shutters and doors.
+    #[test]
+    fn without_the_sheets_shutters_and_doors_stay_plain() {
+        use crate::materials::{Maps, MaterialLibrary};
+        use ocw_assets::joinery::SHEET_IDS;
+        use ocw_assets::materials::{MaterialManifest, SHIPPED};
+        let styles = &*crate::house_style::STYLES;
+        assert_eq!(BuildingLook::new(styles).joinery.x, 0.0);
+        let mut manifest = MaterialManifest::parse(SHIPPED).unwrap();
+        let layer = |m: &MaterialManifest, maps: bool| {
+            let mut lib = MaterialLibrary::look_only(m, |m| m.mean.unwrap()).unwrap();
+            lib.buildings.as_mut().unwrap().maps = maps.then(|| Maps {
+                albedo: Handle::default(),
+                normal: Handle::default(),
+            });
+            let look = BuildingLook::new(styles).with_library(&lib);
+            (look.mode.x, look.joinery.x)
+        };
+        assert_eq!(layer(&manifest, true), (1.0, LAYERS as f32));
+        assert_eq!(layer(&manifest, false), (0.0, 0.0));
+        let pack = ocw_assets::web_set::packs(&manifest)
+            .into_iter()
+            .find(|p| p.id == ocw_assets::web_set::BUILDING_PACK)
+            .unwrap();
+        assert_eq!(pack.materials[LAYERS..], SHEET_IDS);
+        manifest
+            .materials
+            .retain(|m| !SHEET_IDS.contains(&m.id.as_str()));
+        assert_eq!(layer(&manifest, true), (1.0, 0.0));
     }
 
     #[test]

@@ -23,6 +23,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::joinery::SHEET_IDS;
 use crate::ktx2::{TexFormat, Texture, full_chain};
 use crate::materials::{BUILDING_IDS, GEAR_IDS, GROUND_IDS, MaterialManifest, ROAD_IDS};
 
@@ -170,7 +171,8 @@ pub fn packs(manifest: &MaterialManifest) -> Vec<Pack> {
         materials: GROUND_IDS.iter().map(|s| r.layer(s)).collect(),
     }));
     v.push(of(ROAD_PACK, &ROAD_IDS));
-    v.push(of(BUILDING_PACK, &BUILDING_IDS));
+    let houses: Vec<&str> = BUILDING_IDS.into_iter().chain(SHEET_IDS).collect();
+    v.push(of(BUILDING_PACK, &houses));
     v.push(of(GEAR_PACK, &GEAR_IDS));
     v
 }
@@ -347,13 +349,12 @@ mod build {
         let mut made: BTreeMap<(String, usize, usize, usize), Texture> = BTreeMap::new();
         let mut report = fetch::Report::default();
         for m in &used {
-            let files = fetch::sources(m, cache, &mut report)?;
-            let maps = fetch::source_maps(&files).map_err(|e| format!("{}: {e}", m.id))?;
+            let pictures = fetch::Pictures::of(m, cache, &mut report)?;
             for (fi, family) in families.iter().enumerate() {
                 for (si, px) in family.sizes().into_iter().enumerate() {
-                    let a =
-                        convert::encode_albedo(&convert::albedo_rough(&maps, px), &m.id, *family)?;
-                    let n = convert::encode_normal(&convert::normals(&maps, px), &m.id, *family)?;
+                    let (colour, normals) = pictures.at(px)?;
+                    let a = convert::encode_albedo(&colour, &m.id, *family)?;
+                    let n = convert::encode_normal(&normals, &m.id, *family)?;
                     made.insert((m.id.clone(), fi, si, 0), a);
                     made.insert((m.id.clone(), fi, si, 1), n);
                 }

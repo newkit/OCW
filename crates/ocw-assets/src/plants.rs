@@ -188,6 +188,7 @@ impl Plant {
             roughness: maybe("roughness"),
             ao: maybe("ao"),
             arm: maybe("arm"),
+            own_work: None,
             mean: self.mean,
             colour: self.colour,
         }

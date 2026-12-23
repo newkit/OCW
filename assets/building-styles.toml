@@ -47,6 +47,15 @@
 #                  measured, terracotta is only for clay-coloured and pinkish roofs
 #   terrace_colours, coating_colours   their colours, one per building
 #   window         window style (below; "none": no windows)
+#   shutter_kinds  how the shutters are made, where the window style has any:
+#                  louvred (slats), panelled, boarded (boards on battens),
+#                  heart (panels with a heart cut out); weights
+#   door_kinds     how the front door is made: panelled (glazed above),
+#                  modern (smooth, a strip of glass), boarded (strap
+#                  hinges), heavy (broad boards, studs), tall (two narrow
+#                  leaves), plain (one colour, no picture); weights. A window
+#                  style may set both for itself, which wins (a barn's gate
+#                  is boarded in every region). One kind a house
 #   chimney        probability of a chimney on a pitched roof
 #   dormers        dormers or roof windows on an untagged pitched roof (gabled
 #                  dormers, shed dormers, roof windows "window"), each with
@@ -115,6 +124,7 @@ height_m = 1.5
 sill_m = 0.85
 frame = "#d9d8d4"
 door = "#4a4d50"
+door_kinds = { modern = 1.0 }
 door_width_m = 1.6
 
 [[window]]
@@ -125,6 +135,7 @@ height_m = 1.6
 sill_m = 0.9
 frame = "#3c3f42"
 door = "#2f3336"
+door_kinds = { modern = 1.0 }
 door_width_m = 1.8
 shopfront = true
 
@@ -136,6 +147,7 @@ height_m = 1.1
 sill_m = 2.7
 frame = "#7d8287"
 door = "#6c7378"
+door_kinds = { plain = 1.0 }
 door_width_m = 4.0
 door_height_m = 4.0
 
@@ -148,6 +160,7 @@ sill_m = 1.0
 frame = "#e8e2d4"
 shutters = "#4b3424"
 door = "#5b4630"
+door_kinds = { boarded = 1.0 }
 door_width_m = 2.6
 door_height_m = 3.0
 
@@ -159,6 +172,7 @@ height_m = 0.7
 sill_m = 2.2
 frame = "#5a4a3a"
 door = "#4e3d2b"
+door_kinds = { boarded = 1.0 }
 door_width_m = 3.2
 door_height_m = 3.6
 
@@ -170,6 +184,7 @@ height_m = 3.4
 sill_m = 2.2
 frame = "#c9c3b5"
 door = "#5c4127"
+door_kinds = { heavy = 1.0 }
 door_width_m = 1.6
 door_height_m = 3.0
 
@@ -191,6 +206,7 @@ height_m = 0.0
 sill_m = 0.0
 frame = "#9ea3a6"
 door = "#9ea3a6"
+door_kinds = { plain = 1.0 }
 door_width_m = 2.5
 door_height_m = 2.2
 
@@ -214,6 +230,8 @@ metal_colours = ["#6e7172", "#7f8382", "#5b4c44", "#6d3b30"]
 flat_roofs = { concrete = 1.0 }
 roof_colours = ["#8e3b26", "#7a3324", "#9a4a2c", "#6e3a2c", "#5b4a43"]
 window = "house"
+shutter_kinds = { louvred = 0.6, panelled = 0.4 }
+door_kinds = { modern = 0.55, panelled = 0.45 }
 chimney = 0.0
 entrances = { door = 0.5, garage = 0.25, shutter = 0.25 }
 garage_doors = { metal = 0.7, wood = 0.3 }
@@ -347,6 +365,9 @@ wall_colours = ["#f2efe8", "#ebe6da", "#e7e1d3"]
 roof_materials = { tiles = 0.7, slate = 0.1, wood = 0.05, metal = 0.15 }
 roof_colours = ["#6b3e2e", "#5a3a30", "#7a4a35"]
 window = "alpine"
+# Malbun: slatted, panelled and boarded ones side by side.
+shutter_kinds = { louvred = 0.4, panelled = 0.35, boarded = 0.25 }
+door_kinds = { panelled = 0.55, boarded = 0.25, modern = 0.2 }
 chimney = 0.5
 dormers = { gabled = 0.25, window = 0.1 }
 balconies = { gable = 0.5, long = 0.15 }
@@ -425,6 +446,9 @@ wall_colours = ["#f2eee6", "#ece5d6", "#efe7d3"]
 roof_materials = { tiles = 0.97, wood = 0.03 }
 roof_colours = ["#5b3328", "#6e3b2b", "#4f3a33", "#7c4330"]
 window = "house_shutters"
+# The heart is from Sasbachwalden.
+shutter_kinds = { louvred = 0.4, panelled = 0.35, heart = 0.25 }
+door_kinds = { panelled = 0.8, modern = 0.2 }
 dormers = { shed = 0.2, gabled = 0.1, window = 0.05 }
 balconies = { gable = 0.25, long = 0.1 }
 entrances = { door = 0.45, garage = 0.4, shutter = 0.15 }
@@ -509,6 +533,8 @@ terrace_colours = ["#b07a50", "#a5673f", "#9a5a3c", "#b98c66"]
 coating_colours = ["#e4dfd4", "#d6d1c6", "#cbc5b9", "#dccfb8", "#c8b79f"]
 roof_colours = ["#a14d2e", "#b05a36", "#93452c"]
 window = "canary"
+shutter_kinds = { louvred = 0.7, panelled = 0.3 }
+door_kinds = { tall = 0.8, modern = 0.2 }
 chimney = 0.0
 dormers = {}
 entrances = { door = 0.4, garage = 0.15, shutter = 0.45 }
@@ -607,6 +633,9 @@ slate_colours = ["#4f5459", "#474c52", "#5a5e62", "#52504d"]
 metal_colours = ["#565a5d", "#676b6c", "#4d5257"]
 roof_colours = ["#5a3a30", "#6b3e2e"]
 window = "alpine"
+# Canillo: upright reddish boards; its old stone house has no shutters at all.
+shutter_kinds = { boarded = 1.0 }
+door_kinds = { heavy = 0.6, boarded = 0.4 }
 chimney = 0.6
 dormers = { shed = 0.15, gabled = 0.1, window = 0.1 }
 balconies = { long = 0.35, gable = 0.25 }

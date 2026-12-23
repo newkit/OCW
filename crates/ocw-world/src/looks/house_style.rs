@@ -179,7 +179,11 @@ struct WindowFile {
     frame: String,
     #[serde(default)]
     shutters: Option<String>,
+    #[serde(default)]
+    shutter_kinds: Option<BTreeMap<String, f32>>,
     door: String,
+    #[serde(default)]
+    door_kinds: Option<BTreeMap<String, f32>>,
     #[serde(default = "door_width")]
     door_width_m: f32,
     #[serde(default = "door_height")]
@@ -216,6 +220,8 @@ struct PresetFile {
     terrace_colours: Option<Vec<String>>,
     coating_colours: Option<Vec<String>>,
     window: Option<String>,
+    shutter_kinds: Option<BTreeMap<String, f32>>,
+    door_kinds: Option<BTreeMap<String, f32>>,
     chimney: Option<f32>,
     dormers: Option<BTreeMap<String, f32>>,
     balconies: Option<BTreeMap<String, f32>>,
@@ -261,7 +267,11 @@ pub struct WindowStyle {
     pub sill_m: f32,
     pub frame: [f32; 3],
     pub shutters: Option<[f32; 3]>,
+    /// What the shutters are (`None`: the region's, [`Preset::shutters`]).
+    pub shutter_kinds: Option<Mix<ShutterKind>>,
     pub door: [f32; 3],
+    /// What the door is (`None`: the region's, [`Preset::doors`]).
+    pub door_kinds: Option<Mix<DoorKind>>,
     pub door_width_m: f32,
     pub door_height_m: f32,
     pub shopfront: bool,
@@ -300,6 +310,9 @@ pub struct Preset {
     pub coating_colours: Option<Vec<[f32; 3]>>,
     /// Window style index (`Some(None)`: no windows).
     pub window: Option<Option<u8>>,
+    /// The region's shutters and front doors, weights; one kind a house.
+    pub shutters: Option<Mix<ShutterKind>>,
+    pub doors: Option<Mix<DoorKind>>,
     pub chimney: Option<f32>,
     /// Dormers or roof windows on untagged pitched roofs, each kind with
     /// its probability (the kind for a tagged `roof:levels`).
@@ -318,6 +331,87 @@ pub struct Preset {
     /// Probability of a low plinth (a raised ground floor with steps) on
     /// flat ground.
     pub plinth: Option<f32>,
+}
+
+/// How a house's shutters are made (realism plan TX29a): the cell of the
+/// shutters' sheet in the houses' textures + 1
+/// (`ocw_assets::joinery::SHUTTERS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ShutterKind {
+    /// Slats in a frame.
+    Louvred = 1,
+    /// Two panels in a frame.
+    Panelled = 2,
+    /// Upright boards on two battens.
+    Boarded = 3,
+    /// Panels with a heart cut out of the upper one (Black Forest).
+    Heart = 4,
+}
+
+impl ShutterKind {
+    pub const ALL: [ShutterKind; 4] = [
+        ShutterKind::Louvred,
+        ShutterKind::Panelled,
+        ShutterKind::Boarded,
+        ShutterKind::Heart,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ShutterKind::Louvred => "louvred",
+            ShutterKind::Panelled => "panelled",
+            ShutterKind::Boarded => "boarded",
+            ShutterKind::Heart => "heart",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|d| d.name() == s)
+    }
+}
+
+/// How a house's front door is made (realism plan TX29a): the cell of the
+/// doors' sheet + 1 (`ocw_assets::joinery::DOORS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum DoorKind {
+    /// No picture: a gate still drawn as one plain colour.
+    Plain = 0,
+    /// Six panels, the upper two glazed.
+    Panelled = 1,
+    /// Smooth, with a strip of glass and a long bar.
+    Modern = 2,
+    /// Upright boards on strap hinges (farms, barns).
+    Boarded = 3,
+    /// Broad boards with studs in a heavy frame (the Pyrenees, churches).
+    Heavy = 4,
+    /// Two narrow leaves with tall panels (the Canary Islands).
+    Tall = 5,
+}
+
+impl DoorKind {
+    pub const ALL: [DoorKind; 6] = [
+        DoorKind::Plain,
+        DoorKind::Panelled,
+        DoorKind::Modern,
+        DoorKind::Boarded,
+        DoorKind::Heavy,
+        DoorKind::Tall,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            DoorKind::Plain => "plain",
+            DoorKind::Panelled => "panelled",
+            DoorKind::Modern => "modern",
+            DoorKind::Boarded => "boarded",
+            DoorKind::Heavy => "heavy",
+            DoorKind::Tall => "tall",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|d| d.name() == s)
+    }
 }
 
 /// The clay tile of a region (realism stage TX1).
@@ -593,6 +687,26 @@ fn colours(v: &[String], what: &str, errors: &mut Vec<String>) -> Vec<[f32; 3]> 
     out
 }
 
+fn shutter_mix(
+    m: &Option<BTreeMap<String, f32>>,
+    what: &str,
+    errors: &mut Vec<String>,
+) -> Option<Mix<ShutterKind>> {
+    let what = format!("{what} shutter_kinds");
+    m.as_ref()
+        .map(|m| mix(m, &what, ShutterKind::from_name, errors))
+}
+
+fn door_mix(
+    m: &Option<BTreeMap<String, f32>>,
+    what: &str,
+    errors: &mut Vec<String>,
+) -> Option<Mix<DoorKind>> {
+    let what = format!("{what} door_kinds");
+    m.as_ref()
+        .map(|m| mix(m, &what, DoorKind::from_name, errors))
+}
+
 impl BuildingStyles {
     /// Parses and checks a style file: names of kinds, shapes, materials
     /// and windows, colours, weights, at least one style, the first one
@@ -628,11 +742,22 @@ impl BuildingStyles {
                 sill_m: w.sill_m,
                 frame: c(&w.frame, &mut errors),
                 shutters: w.shutters.as_deref().map(|s| c(s, &mut errors)),
+                shutter_kinds: None,
                 door: c(&w.door, &mut errors),
+                door_kinds: None,
                 door_width_m: w.door_width_m,
                 door_height_m: w.door_height_m,
                 shopfront: w.shopfront,
             });
+        }
+        for (w, f) in windows.iter_mut().zip(&file.window) {
+            let what = format!("window {}", w.id);
+            w.shutter_kinds = shutter_mix(&f.shutter_kinds, &what, &mut errors);
+            w.door_kinds = door_mix(&f.door_kinds, &what, &mut errors);
+            // Open, the leaves lie beside the window in their own bay.
+            if w.shutters.is_some() && 2.0 * w.width_m > w.bay_m {
+                errors.push(format!("{what}: no room for the open shutters"));
+            }
         }
         let known_key = |k: &str| {
             BuildingKind::ALL.iter().any(|b| kind_name(*b) == k)
@@ -747,6 +872,8 @@ impl BuildingStyles {
                             .as_ref()
                             .map(|v| colours(v, &format!("{what} coating_colours"), &mut errors)),
                         window,
+                        shutters: shutter_mix(&p.shutter_kinds, &what, &mut errors),
+                        doors: door_mix(&p.door_kinds, &what, &mut errors),
                         chimney: p.chimney,
                         dormers: p.dormers.as_ref().map(|m| {
                             mix(
@@ -820,6 +947,8 @@ impl BuildingStyles {
                 && o.roof_materials.as_ref().is_some_and(|w| !w.is_empty())
                 && o.roof_colours.is_some()
                 && o.window.is_some()
+                && o.shutters.as_ref().is_some_and(|w| !w.is_empty())
+                && o.doors.as_ref().is_some_and(|w| !w.is_empty())
                 && o.chimney.is_some();
             if !complete {
                 errors.push("the default style's `other` must set every field".into());
@@ -961,6 +1090,9 @@ pub struct HouseSpec {
     pub roof: Surface,
     /// Window style (index into [`BuildingStyles::windows`]).
     pub window: Option<u8>,
+    /// The shutters of all its windows, if its window style has any.
+    pub shutters: Option<ShutterKind>,
+    pub door: DoorKind,
     pub levels: u8,
     pub storey_h: f32,
     pub chimney: bool,
@@ -1385,6 +1517,18 @@ pub fn resolve_sited(
         .filter(|_| lived_in && levels >= 2)
         .filter(|m| r(11) < m.iter().map(|(_, w)| w).sum::<f32>().min(1.0))
         .and_then(|m| pick(m, r(12)));
+    // One kind of shutters and doors a house: the window style's own (a
+    // barn's boards), else the region's.
+    let shutters = wstyle.filter(|w| w.shutters.is_some()).and_then(|w| {
+        let kinds = w.shutter_kinds.as_ref();
+        pick(kinds.or(field(&chain, |p| p.shutters.as_ref()))?, r(40))
+    });
+    let door = wstyle
+        .and_then(|w| {
+            let kinds = w.door_kinds.as_ref();
+            pick(kinds.or(field(&chain, |p| p.doors.as_ref()))?, r(41))
+        })
+        .unwrap_or(DoorKind::Plain);
     HouseSpec {
         shape,
         roof_h,
@@ -1397,6 +1541,8 @@ pub fn resolve_sited(
         upper,
         roof,
         window,
+        shutters,
+        door,
         levels,
         storey_h,
         chimney,
@@ -2676,5 +2822,67 @@ mod tests {
         let hb = resolve(&b, None, s, style("alpine"), &LOOK);
         let hp = resolve_seeded(&part, hb.seed, None, s, style("alpine"), &LOOK);
         assert_eq!((hp.wall, hp.roof, hp.seed), (hb.wall, hb.roof, hb.seed));
+    }
+
+    /// Realism stage TX29a: one kind of shutters and door per house, by the
+    /// region; the window styles keep where shutters are.
+    #[test]
+    fn shutters_and_doors_follow_the_region() {
+        let styles = &*STYLES;
+        let kinds = |region: &str, kind: BuildingKind| {
+            let mut shutters = BTreeMap::new();
+            let mut doors = BTreeMap::new();
+            for i in 0..400 {
+                let at = [i as f32 * 17.0, 3.0];
+                let b = house(kind, BuildingTags::default(), at);
+                let h = resolve(&b, None, styles, style(region), &LOOK);
+                let w = window_style(&b, styles, style(region)).unwrap();
+                assert_eq!(h.shutters.is_some(), w.shutters.is_some(), "{}", w.id);
+                *shutters
+                    .entry(h.shutters.map(ShutterKind::name))
+                    .or_insert(0) += 1;
+                *doors.entry(h.door.name()).or_insert(0) += 1;
+            }
+            (shutters, doors)
+        };
+        use BuildingKind::{Apartments, Farm, House};
+        let share = |n: i32| f64::from(n) / 400.0;
+        let (s, d) = kinds("blackforest", House);
+        assert!((0.18..0.32).contains(&share(s[&Some("heart")])), "{s:?}");
+        assert!((0.32..0.48).contains(&share(s[&Some("louvred")])), "{s:?}");
+        assert!((0.73..0.87).contains(&share(d["panelled"])), "{d:?}");
+        let (s, d) = kinds("alpine", House);
+        assert!(s.len() == 3 && !s.contains_key(&Some("heart")), "{s:?}");
+        assert!(d.len() == 3, "{d:?}");
+        let (s, d) = kinds("pyrenean", House);
+        assert_eq!(s, BTreeMap::from([(Some("boarded"), 400)]));
+        assert!(d.keys().eq(["boarded", "heavy"].iter()), "{d:?}");
+        let (s, d) = kinds("canary", House);
+        assert_eq!(s, BTreeMap::from([(None, 400)]));
+        assert!((0.72..0.88).contains(&share(d["tall"])), "{d:?}");
+        // The rule of the window style wins in every region.
+        for region in ["central", "alpine", "blackforest", "canary", "pyrenean"] {
+            let (_, d) = kinds(region, Farm);
+            assert_eq!(d, BTreeMap::from([("boarded", 400)]), "{region}");
+        }
+        for region in ["central", "canary", "pyrenean"] {
+            let (_, d) = kinds(region, Apartments);
+            assert_eq!(d, BTreeMap::from([("modern", 400)]), "{region}");
+        }
+    }
+
+    /// An open shutter and a door stay inside their own bay: never over a
+    /// neighbour's window, never round the wall's corner.
+    #[test]
+    fn shutters_and_doors_stay_in_their_bay() {
+        for w in &STYLES.windows {
+            if w.shutters.is_some() {
+                assert!(2.0 * w.width_m <= w.bay_m, "{}", w.id);
+            }
+            assert!(w.door_width_m <= w.bay_m, "{}", w.id);
+        }
+        let narrow = STYLES_TOML.replacen("bay_m = 2.8", "bay_m = 1.9", 1);
+        let e = BuildingStyles::parse(&narrow).unwrap_err();
+        assert!(e.iter().any(|e| e.contains("open shutters")), "{e:?}");
     }
 }

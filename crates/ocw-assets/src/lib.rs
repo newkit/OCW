@@ -48,6 +48,7 @@ pub mod hair_swing;
 pub mod helmet;
 pub mod hips;
 pub mod import;
+pub mod joinery;
 pub mod kinds;
 pub mod ktx2;
 pub mod library;
