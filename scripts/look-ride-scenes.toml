@@ -9,15 +9,16 @@ cmds = ["set display.quality high", "view auto off", "traffic road off", "traffi
 
 [[scene]]
 name = "forest-to-village"
-description = "Vaduz - Malbun from km 4.1: the last trees, then the houses of Triesenberg, a July afternoon"
-args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--route", "Vaduz - Malbun", "--power", "1100"]
+description = "Vaduz - Malbun from km 4.1 (the rider waits at 4.05 until the world is there): the last trees, then the houses of Triesenberg, a July afternoon"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--route", "Vaduz - Malbun", "--power", "0"]
 at = [
-    "3=teleport 4.1",
+    "2=key.hold Down on",
+    "4=teleport 4.05",
     "4=time 2026-07-05 16:30",
     "5=time pause",
     "5=weather clear",
-    "20=teleport 4.1",
-    "21=weather clear",
+    "15=key.hold Down off",
+    "15=sim.power 1100",
 ]
 video = 15
 warmup = 23

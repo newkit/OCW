@@ -18,9 +18,9 @@ x264=(-an -c:v libx264 -preset slow -pix_fmt yuv420p -map_metadata -1 -map_chapt
 for f in "$out"/today/*.mp4; do
   n=$(basename "$f" .mp4)
   for look in today table; do
-    ffmpeg -loglevel error -y -i "$out/$look/$n.mp4" -vf "crop=iw:ih-96:0:48" "${x264[@]}" -crf 19 "$out/$n-$look.mp4"
+    ffmpeg -loglevel error -y -i "$out/$look/$n.mp4" -vf "crop=iw:ih-96:0:48" "${x264[@]}" -crf 23 "$out/$n-$look.mp4"
   done
   ffmpeg -loglevel error -y -i "$out/$n-today.mp4" -i "$out/$n-table.mp4" -filter_complex \
-    "[0]scale=960:-2,pad=iw+4:ih:0:0:white[a];[1]scale=960:-2[b];[a][b]hstack" "${x264[@]}" -crf 20 "$out/$n-joined.mp4"
+    "[0]scale=960:-2,pad=iw+4:ih:0:0:white[a];[1]scale=960:-2[b];[a][b]hstack" "${x264[@]}" -crf 21 "$out/$n-joined.mp4"
 done
 ls -l "$out"/*.mp4
