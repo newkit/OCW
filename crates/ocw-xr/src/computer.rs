@@ -31,8 +31,8 @@ pub const SCREEN_M: (f32, f32) = (0.040, 0.058);
 /// The screen's centre ahead of the body's centre (m, real size): the
 /// buttons and the LED bar sit behind it.
 pub const SCREEN_AHEAD_M: f32 = 0.004;
-/// The screen texture (px): the screen's aspect, sharp beyond the
-/// headset's pixels (see the tests).
+/// The screen's layout size (px): the screen's aspect. The texture itself
+/// has [`texture_scale`] times as many, matched to the headset.
 pub const TEXTURE_PX: (u32, u32) = (600, 870);
 /// The size in VR, times the real one (setting `vr.computer_size`: %).
 pub const DEFAULT_SIZE: f32 = 2.75;
@@ -57,6 +57,37 @@ pub const CLEARANCE_M: f32 = 0.012;
 pub const MIN_REACH_M: f32 = 0.075;
 /// The unit's centre above the bar's axis (the mount's rise).
 pub const RISE_M: f32 = 0.028;
+
+/// Texels per headset pixel the screen is drawn with: twice as fine as the
+/// display seen from the saddle, so a filtered sample still meets every
+/// texel (more would shimmer: thin strokes fall between the samples) and
+/// the text stays sharp when the rider leans in.
+pub const TEXELS_PER_PX: f32 = 2.0;
+/// The screen texture's sizes (times [`TEXTURE_PX`]).
+pub const TEXTURE_SCALES: [f32; 8] = [0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0];
+
+/// The headset's pixels per degree in the middle of an eye `width_px` wide
+/// that sees from `left` to `right` (rad, left negative).
+pub fn px_per_degree(width_px: f32, left: f32, right: f32) -> f32 {
+    width_px / (right.tan() - left.tan()).max(0.1) * 1f32.to_radians()
+}
+
+/// The size the screen's texture is drawn at (times [`TEXTURE_PX`]) for a
+/// headset of `headset_px` pixels per degree, where the layout has
+/// `layout_px` per degree ([`Placement::texture_px_per_degree`]): the
+/// largest step with at most [`TEXELS_PER_PX`]. An unknown headset
+/// (`headset_px` 0): full size.
+pub fn texture_scale(layout_px: f32, headset_px: f32) -> f32 {
+    if headset_px <= 0.0 || layout_px <= 0.0 {
+        return 1.0;
+    }
+    let want = TEXELS_PER_PX * headset_px / layout_px;
+    TEXTURE_SCALES
+        .into_iter()
+        .rev()
+        .find(|s| *s <= want + 1e-3)
+        .unwrap_or(TEXTURE_SCALES[0])
+}
 
 /// Where the bike's bar is (bike model space).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,7 +164,9 @@ pub fn place(mount: &BarMount, eye: Vec3, setup: &ComputerSetup) -> Placement {
     // First guess of the centre (for the aim), then the reach that keeps
     // the tilted unit ahead of the bar, then the aim again from there.
     let base = match mount.aero_tips {
-        Some(t) => t + Vec3::new(0.0, -0.02, 0.0),
+        // High enough that the fingers on the extensions do not cover the
+        // screen's last row.
+        Some(t) => t + Vec3::new(0.0, 0.008, 0.0),
         None => mount.clamp + Vec3::new(0.0, RISE_M, 0.0),
     };
     let mut pivot = base - Vec3::Z * MIN_REACH_M;
@@ -188,6 +221,18 @@ impl Placement {
                 .transform_point(Vec3::new(s(1) * h.x, s(2) * h.y, s(4) * h.z));
         }
         out
+    }
+
+    /// How far below the horizon the unit's highest corner is, seen from
+    /// `eye` (degrees).
+    pub fn below_horizon_deg(&self, eye: Vec3) -> f32 {
+        self.corners()
+            .iter()
+            .map(|c| {
+                let d = *c - eye;
+                (-d.y).atan2(d.x.hypot(d.z)).to_degrees()
+            })
+            .fold(f32::MAX, f32::min)
     }
 
     /// The angle (degrees) a line of `font_px` of the screen texture spans
@@ -299,6 +344,39 @@ mod tests {
         let (c, _) = p.screen();
         let down = ((eye.y - c.y) / (eye - c).length()).asin().to_degrees();
         assert!(down > 30.0, "{down}°");
+    }
+
+    /// The texture follows the headset: at most two texels per pixel (no
+    /// shimmer), at least one and a half on every headset we know.
+    #[test]
+    fn the_texture_matches_the_headset() {
+        let (bar, eye) = road();
+        let p = place(&bar, eye, &ComputerSetup::default());
+        let layout = p.texture_px_per_degree(eye);
+        for headset in [QUEST1_PX_PER_DEGREE, 20.0, 25.0] {
+            let texels = layout * texture_scale(layout, headset) / headset;
+            assert!((1.4..=2.01).contains(&texels), "{headset}: {texels}");
+        }
+        assert_eq!(texture_scale(layout, 0.0), 1.0, "unknown: full size");
+        assert_eq!(texture_scale(layout, 500.0), 1.0, "never larger");
+        assert_eq!(texture_scale(layout, 1.0), TEXTURE_SCALES[0]);
+        // A 90° eye of 1000 px: 500 px per unit of tangent.
+        let q = std::f32::consts::FRAC_PI_4;
+        assert!((px_per_degree(1000.0, -q, q) - 8.727).abs() < 0.01);
+    }
+
+    /// Whatever the size and the tilt, the unit stays well below the view
+    /// ahead: it never covers the road.
+    #[test]
+    fn the_unit_never_reaches_the_road_ahead() {
+        let (bar, eye) = road();
+        for size in [100.0, 275.0, 400.0] {
+            for tilt in [-30.0, 0.0, 30.0] {
+                let p = place(&bar, eye, &ComputerSetup::new(size, tilt));
+                let down = p.below_horizon_deg(eye);
+                assert!(down > 20.0, "{size} % {tilt}°: {down}°");
+            }
+        }
     }
 
     #[test]

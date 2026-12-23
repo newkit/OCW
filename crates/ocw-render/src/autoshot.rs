@@ -47,7 +47,7 @@ type ShownWindow = (
 /// take it from: the left eye in a headset session (v4.68: the first run on
 /// the Quest 1 saved the window, the monitor's chase mirror), or when the
 /// window has no surface; the window otherwise (`--vr-sim` shows both
-/// eyes there).
+/// eyes there; with `--vr-sim-eye` the left eye too).
 #[derive(bevy::ecs::system::SystemParam)]
 struct ShotSource<'w, 's> {
     now: Res<'w, MediaNow>,
@@ -99,7 +99,7 @@ fn take_screenshot_and_exit(
         // surface guard, `Verdict::Headless`): the window has no surface, so
         // the left eye is the picture (else the capture never comes and the
         // app waits).
-        let headset = vr.is_some_and(|c| c.mode == crate::vr::VrMode::Headset);
+        let headset = vr.is_some_and(|c| c.mode == crate::vr::VrMode::Headset || c.sim_pictures);
         let source = match (&eyes, shot_from(eyes.is_some(), headset, !shown.is_empty())) {
             (Some(eyes), ShotFrom::LeftEye) => {
                 info!("screenshot of the left eye");

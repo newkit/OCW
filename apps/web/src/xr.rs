@@ -685,8 +685,7 @@ pub fn glam_pose(p: Pose) -> ocw_xr::Pose {
 
 /// The controls in WebXR (14I W2), on the bike computer when the headset
 /// starts showing the ride.
-pub const CONTROLS_HINT: &str =
-    "R stick: ride · L ◀▶: exits · L click: menu · trigger: select · hold R: log";
+pub const CONTROLS_HINT: &str = "R stick: ride · L ◀▶: exits · L grip: next screen · L click: menu · trigger: select · hold R: log";
 
 /// The WebXR gamepads (`oculus-touch-v2`, spec 14A) as the desktop VR
 /// mode's controller state (`ocw_xr::controllers`, the Q10 map: the right
@@ -1419,6 +1418,7 @@ mod tests {
         assert!(s.button(Input::LeftStickClick) && !s.button(Input::Menu));
         assert!(CONTROLS_HINT.contains("menu"));
         assert!(CONTROLS_HINT.contains("hold R: log"));
+        assert!(CONTROLS_HINT.contains("L grip: next screen"));
     }
 
     /// The bike computer's status row (14I W2 / W3): the bridge's state

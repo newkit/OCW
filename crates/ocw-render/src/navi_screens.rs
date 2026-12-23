@@ -1370,6 +1370,7 @@ pub fn update_screens(
     units: Option<Res<Units>>,
     show: Res<crate::navi_map::ShowMap>,
     info: Res<crate::navi_map::NaviMapInfo>,
+    vr: Option<Res<crate::vr::VrSession>>,
     mut screens: ResMut<NaviScreens>,
     mut totals: ResMut<RideTotals>,
     mut shown: ResMut<NaviShown>,
@@ -1414,8 +1415,11 @@ pub fn update_screens(
     // A crash or a hit (damage on): the rider's crash, the widget's loss.
     let hit = view.damage.as_ref().is_some_and(|d| d.loss.is_some())
         || (view.damage.is_some() && local.is_some_and(|l| l.crash.is_some()));
-    // The slim bar counts as the navi: N and the switches go on.
-    let visible = show.0 && (info.rect.is_some() || info.bar.is_some());
+    // In VR the screens are on the bike computer (H4), whether or not the
+    // window has room for the navi. The slim bar counts as the navi: N and
+    // the switches go on.
+    let visible =
+        show.0 && (info.rect.is_some() || info.bar.is_some() || vr.is_some_and(|v| v.shown));
     screens.update(now_s, visible, hit, climb, rider_m);
     let screen = screens.shown(visible);
     let from = FieldSource {

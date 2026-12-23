@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use ocw_core::{RiderId, mps_to_kmh};
-use ocw_world::{AVERAGE_AHEAD_M, ElevationProfile, GradeBand, ProfileSpec, RidePath, Track};
+use ocw_world::{ElevationProfile, GradeBand, ProfileSpec, RidePath, Track};
 
 use crate::RideView;
 
@@ -786,64 +786,6 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
                 HudSmallText,
             ));
         });
-}
-
-/// The large HUD line: power, speed, cadence, road gradient (at the rider
-/// and, in brackets, the average over the next 100 m), heart rate.
-pub fn main_line(
-    power_w: f64,
-    speed_kmh: f64,
-    cadence_rpm: Option<f64>,
-    grade_percent: f64,
-    ahead_percent: Option<f64>,
-    heart_rate_bpm: Option<f64>,
-    units: Units,
-) -> String {
-    let (speed, unit) = units.speed(speed_kmh);
-    let cadence = cadence_rpm.map_or_else(|| "- rpm".into(), |c| format!("{c:.0} rpm"));
-    // Avoid "-0.0 %" on the flat.
-    let tidy = |g: f64| if g.abs() < 0.05 { 0.0 } else { g };
-    let grade = tidy(grade_percent);
-    let ahead = ahead_percent
-        .map(|a| format!(" ({:.0} m {:+.1} %)", AVERAGE_AHEAD_M, tidy(a)))
-        .unwrap_or_default();
-    let heart = heart_rate_bpm
-        .map(|h| format!("   HR {h:.0}"))
-        .unwrap_or_default();
-    format!("{power_w:>4.0} W   {speed:>5.1} {unit}   {cadence}   {grade:+.1} %{ahead}{heart}")
-}
-
-/// The main line with the power keys' part on top of a trainer's power
-/// beside the total (spec 3.2 *Power source and the power keys*):
-/// "220 W (+100 keys)   …"; unchanged when it is 0.
-pub fn with_key_power(line: String, key_power_w: f64) -> String {
-    if key_power_w.abs() < 0.5 {
-        return line;
-    }
-    match line.find(" W") {
-        Some(i) => format!(
-            "{} ({key_power_w:+.0} keys){}",
-            &line[..i + 2],
-            &line[i + 2..]
-        ),
-        None => line,
-    }
-}
-
-/// The main line while the rider reverses (spec 3.2 *Negative watts
-/// reverse*): "REVERSE" after the power ("-75 W REVERSE   3.6 km/h …");
-/// unchanged at 0 W and more.
-pub fn with_reverse(line: String, power_w: f64) -> String {
-    if power_w > -0.5 {
-        return line;
-    }
-    // After the power and the keys' part.
-    let end = match (line.find(" keys)"), line.find(" W")) {
-        (Some(k), _) => k + " keys)".len(),
-        (None, Some(w)) => w + 2,
-        (None, None) => return line,
-    };
-    format!("{} REVERSE{}", &line[..end], &line[end..])
 }
 
 /// Colour of a profile bar of gradient band `band` (dimmed behind the
@@ -2126,83 +2068,6 @@ mod tests {
     #[test]
     fn time_format() {
         assert_eq!(super::format_time(3725.0), "1:02:05");
-    }
-
-    #[test]
-    fn the_keys_part_shows_beside_the_total() {
-        let line = super::main_line(220.0, 30.0, Some(90.0), 1.0, None, None, Units::Metric);
-        assert!(
-            super::with_key_power(line.clone(), 100.0).starts_with(" 220 W (+100 keys)   "),
-            "{}",
-            super::with_key_power(line.clone(), 100.0)
-        );
-        assert_eq!(super::with_key_power(line.clone(), 0.0), line);
-    }
-
-    /// Negative watts (spec 3.2 *Negative watts reverse*): the negative
-    /// total, the keys' negative part on a trainer and "REVERSE".
-    #[test]
-    fn negative_watts_show_reverse() {
-        let line = super::main_line(-75.0, 3.6, None, 0.0, None, None, Units::Metric);
-        assert!(line.starts_with(" -75 W "), "{line:?}");
-        let shown = super::with_reverse(line.clone(), -75.0);
-        assert!(
-            shown.starts_with(" -75 W REVERSE     3.6 km/h"),
-            "{shown:?}"
-        );
-        let trainer = super::with_key_power(
-            super::main_line(-100.0, 2.0, Some(80.0), 0.0, None, None, Units::Metric),
-            -250.0,
-        );
-        let shown = super::with_reverse(trainer, -100.0);
-        assert!(
-            shown.starts_with("-100 W (-250 keys) REVERSE "),
-            "{shown:?}"
-        );
-        assert_eq!(super::with_reverse(line.clone(), 0.0), line);
-        assert_eq!(super::with_reverse(line.clone(), 120.0), line);
-    }
-
-    #[test]
-    fn main_line_shows_the_gradient() {
-        assert_eq!(
-            super::main_line(330.0, 10.66, Some(86.0), 11.43, None, None, Units::Metric),
-            " 330 W    10.7 km/h   86 rpm   +11.4 %"
-        );
-        assert_eq!(
-            super::main_line(
-                0.0,
-                0.0,
-                None,
-                -0.02,
-                Some(0.01),
-                Some(142.0),
-                Units::Metric
-            ),
-            "   0 W     0.0 km/h   - rpm   +0.0 % (100 m +0.0 %)   HR 142"
-        );
-        assert!(
-            super::main_line(200.0, 35.0, None, -8.25, None, None, Units::Metric)
-                .ends_with("-8.2 %")
-        );
-        // The average over the next 100 m in brackets.
-        assert!(
-            super::main_line(
-                250.0,
-                14.0,
-                Some(80.0),
-                9.4,
-                Some(7.81),
-                None,
-                Units::Metric
-            )
-            .ends_with("+9.4 % (100 m +7.8 %)")
-        );
-        // 40 km/h = 24.9 mph.
-        assert_eq!(
-            super::main_line(250.0, 40.0, None, 0.0, None, None, Units::Imperial),
-            " 250 W    24.9 mph   - rpm   +0.0 %"
-        );
     }
 
     /// Spec 3.2 *Climbing next to the distance*: the climbing next to the
