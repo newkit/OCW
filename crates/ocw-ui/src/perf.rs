@@ -26,7 +26,8 @@ use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use clap::{Arg, Command};
 use ocw_client::perf::{
-    FrameSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions, VrStats,
+    FrameSample, LoadSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions,
+    VrStats,
 };
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 use ocw_render::perf_graph::{GRAPH_BARS, PerfGraph};
@@ -193,6 +194,23 @@ pub fn render_sample(c: &ocw_render::render_counts::RenderCounts) -> RenderSampl
     }
 }
 
+/// The frame's load as the recorder keeps it.
+pub fn load_sample(l: &ocw_render::frame_load::FrameLoad) -> LoadSample {
+    let mb = |b: u64| (b as f64 / (1024.0 * 1024.0)) as f32;
+    LoadSample([
+        l.main_ms,
+        l.prepare_ms,
+        l.passes_ms,
+        l.alloc_ms,
+        l.meshes as f32,
+        mb(l.mesh_bytes),
+        mb(l.image_bytes),
+        mb(l.slab_bytes),
+        mb(l.slab_copied_bytes),
+        l.entities as f32,
+    ])
+}
+
 /// The recorder's systems (Last): what reads its record runs after.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PerfSet;
@@ -215,9 +233,14 @@ impl Plugin for PerfPlugin {
         if !app.is_plugin_added::<ocw_render::render_counts::RenderCountsPlugin>() {
             app.add_plugins(ocw_render::render_counts::RenderCountsPlugin);
         }
+        if !app.is_plugin_added::<ocw_render::frame_load::FrameLoadPlugin>() {
+            app.add_plugins(ocw_render::frame_load::FrameLoadPlugin);
+        }
         app.configure_sets(
             Last,
-            PerfSet.after(ocw_render::render_counts::RenderCountsSet),
+            PerfSet
+                .after(ocw_render::render_counts::RenderCountsSet)
+                .after(ocw_render::frame_load::FrameLoadSet),
         )
         .add_systems(
             Last,
@@ -407,6 +430,10 @@ fn record_frame(world: &mut World) {
         .get_resource::<ocw_render::render_counts::RenderCounts>()
         .map(render_sample)
         .unwrap_or_default();
+    let load = world
+        .get_resource::<ocw_render::frame_load::FrameLoad>()
+        .map(load_sample)
+        .unwrap_or_default();
     let mut perf = world.resource_mut::<Perf>();
     let p = &mut *perf;
     let rec = &mut p.rec;
@@ -418,6 +445,7 @@ fn record_frame(world: &mut World) {
         view_km,
         riders,
         render,
+        load,
         ..FrameSample::default()
     };
     if let Some((cur, markers)) = stream {
@@ -437,6 +465,11 @@ fn record_frame(world: &mut World) {
         rec.mark(MarkerKind::Compile, c.ms, 0.0, Some(&label));
     }
     p.compiles = compiles;
+    for (what, ms) in ocw_render::frame_load::take_work() {
+        if ms >= WORK_MARK_MS {
+            rec.mark(MarkerKind::Work, ms, 0.0, Some(what));
+        }
+    }
     if uploads >= UPLOAD_MARK_BYTES {
         rec.mark(MarkerKind::Upload, 0.0, uploads as f32, None);
     }
@@ -941,8 +974,9 @@ fn register_commands(app: &mut App) {
                     let (ram, process, gpu) = memory_now();
                     let mb = |v: Option<f64>| v.map_or("?".to_string(), |v| format!("{v:.0} MB"));
                     let c = ocw_render::memory::census(world);
+                    let slabs = ocw_render::memory::slab_lines(&ocw_render::memory::slab_uses());
                     Ok(format!(
-                        "memory: RSS {}, VRAM {} (this process), GPU VRAM {} (all apps); {}",
+                        "memory: RSS {}, VRAM {} (this process), GPU VRAM {} (all apps); {}\n{slabs}",
                         mb(ram),
                         mb(process),
                         mb(gpu),

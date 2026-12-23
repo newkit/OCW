@@ -100,10 +100,78 @@ pub struct Census {
 static SLABS: AtomicU64 = AtomicU64::new(0);
 static SLAB_BYTES: AtomicU64 = AtomicU64::new(0);
 
+/// The slabs of one kind (vertex data of a stride, indices of a size).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlabUse {
+    /// "vertex 28", "index 2", …
+    pub kind: String,
+    pub slabs: u64,
+    pub bytes: u64,
+    /// The bytes meshes use in them; the rest is room.
+    pub used: u64,
+}
+
+/// The slabs by kind as last read (every [`SLAB_READ_FRAMES`] frames: the
+/// sum walks every mesh).
+static SLAB_USES: std::sync::Mutex<Vec<SlabUse>> = std::sync::Mutex::new(Vec::new());
+const SLAB_READ_FRAMES: u32 = 60;
+
+/// The mesh allocator's slabs by kind, largest first.
+pub fn slab_uses() -> Vec<SlabUse> {
+    SLAB_USES.lock().map(|u| u.clone()).unwrap_or_default()
+}
+
+/// Sums `(kind, bytes, used)` slabs by kind, largest first.
+fn sum_slabs(slabs: impl IntoIterator<Item = (String, u64, u64)>) -> Vec<SlabUse> {
+    let mut by: std::collections::BTreeMap<String, SlabUse> = Default::default();
+    for (kind, bytes, used) in slabs {
+        let s = by
+            .entry(kind.clone())
+            .or_insert_with(|| SlabUse { kind, ..default() });
+        s.slabs += 1;
+        s.bytes += bytes;
+        s.used += used;
+    }
+    let mut out: Vec<SlabUse> = by.into_values().collect();
+    out.sort_by_key(|s| std::cmp::Reverse(s.bytes));
+    out
+}
+
+/// One line per kind for the console.
+pub fn slab_lines(uses: &[SlabUse]) -> String {
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    uses.iter()
+        .map(|s| {
+            format!(
+                "{}: {} slabs, {:.1} MB, {:.1} MB used",
+                s.kind,
+                s.slabs,
+                mb(s.bytes),
+                mb(s.used)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The mesh allocator's slabs, read in the render world.
-fn read_slabs(allocator: Res<bevy::render::mesh::allocator::MeshAllocator>) {
+fn read_slabs(
+    allocator: Res<bevy::render::mesh::allocator::MeshAllocator>,
+    mut frames: Local<u32>,
+) {
+    use bevy::render::slab_allocator::SlabItemLayout;
     SLABS.store(allocator.slab_count() as u64, Relaxed);
     SLAB_BYTES.store(allocator.slabs_size(), Relaxed);
+    if (*frames).is_multiple_of(SLAB_READ_FRAMES) {
+        let uses = sum_slabs(allocator.slab_uses().into_iter().map(|(l, bytes, used)| {
+            let kind = format!("{:?} {}", l.class(), l.size()).to_lowercase();
+            (kind, bytes, used)
+        }));
+        if let Ok(mut u) = SLAB_USES.lock() {
+            *u = uses;
+        }
+    }
+    *frames = frames.wrapping_add(1);
 }
 
 fn count<A: Asset>(world: &World) -> usize {
