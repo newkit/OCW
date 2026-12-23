@@ -1,5 +1,6 @@
 use crate::surface::Surface;
 use std::f64::consts::TAU;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A sampled point on a route.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -55,6 +56,31 @@ pub struct Route {
     /// (route files, packages); for the virtual GPS track (spec §2.8) and
     /// the sun's place.
     geo: Option<crate::geo::Projection>,
+    /// The segment last sampled: a rider's next place is near it.
+    hint: Hint,
+}
+
+/// A segment index to start looking from. Only speeds the search up: any
+/// value gives the same answer, so threads may share it unordered.
+#[derive(Debug, Default)]
+struct Hint(AtomicUsize);
+
+impl Hint {
+    fn get(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, i: usize) {
+        if self.get() != i {
+            self.0.store(i, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Clone for Hint {
+    fn clone(&self) -> Self {
+        Self(AtomicUsize::new(self.get()))
+    }
 }
 
 /// Errors when constructing a route.
@@ -110,6 +136,7 @@ impl Route {
             road_width_m,
             surfaces: Vec::new(),
             geo: None,
+            hint: Hint::default(),
         })
     }
 
@@ -196,12 +223,28 @@ impl Route {
     /// right), averaged over ±8 m so the corners of the polyline do not jerk.
     pub fn curvature(&self, distance: f64) -> f64 {
         const WINDOW_M: i32 = 8;
+        const N: usize = 2 * WINDOW_M as usize;
+        // Each metre's direction once: the end of one step is the start of
+        // the next, and its segment is found from the one before.
+        let mut dirs = [[0.0; 2]; N + 1];
+        let mut i = self.hint.get();
+        for (j, dir) in (-WINDOW_M..=WINDOW_M).zip(&mut dirs) {
+            let d = self.normalize_distance(distance + f64::from(j));
+            i = self.segment_from(i, d);
+            *dir = self.direction_in(i, d);
+        }
         let (mut turn, mut weight) = (0.0, 0.0);
-        for j in -WINDOW_M..WINDOW_M {
-            let a = self.sample(distance + f64::from(j)).direction;
-            let b = self.sample(distance + f64::from(j + 1)).direction;
+        for (j, ends) in (-WINDOW_M..WINDOW_M).zip(dirs.windows(2)) {
+            let (a, b) = (ends[0], ends[1]);
             // x east, z south: east -> south (right) is a positive cross product.
-            let angle = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+            let cross = a[0] * b[1] - a[1] * b[0];
+            let dot = a[0] * b[0] + a[1] * b[1];
+            // Straight on: atan2 of ±0 is ±0.
+            let angle = if cross == 0.0 && dot > 0.0 {
+                cross
+            } else {
+                cross.atan2(dot)
+            };
             let w = 1.0 - (f64::from(j) + 0.5).abs() / f64::from(WINDOW_M);
             turn += angle * w;
             weight += w;
@@ -306,32 +349,68 @@ impl Route {
         }
     }
 
-    /// Samples the route at `distance` metres from the start.
-    pub fn sample(&self, distance: f64) -> RoutePoint {
-        let d = self.normalize_distance(distance);
-        // Index of the segment containing d.
-        let i = match self
+    /// Index of the segment containing the (normalised) distance `d`.
+    fn segment_at(&self, d: f64) -> usize {
+        match self
             .cumulative
             .binary_search_by(|c| c.partial_cmp(&d).expect("distances are finite"))
         {
             Ok(i) => i.min(self.points.len() - 2),
             Err(i) => i.saturating_sub(1).min(self.points.len() - 2),
+        }
+    }
+
+    /// [`Self::segment_at`] for a `d` near segment `i`: looked for among
+    /// the segments next to it, else searched. A `d` exactly at a point is
+    /// always searched, so the answer is the same (points may coincide).
+    fn segment_from(&self, i: usize, d: f64) -> usize {
+        const NEAR: usize = 16;
+        let c = &self.cumulative;
+        let last = c.len() - 1;
+        let i = i.min(last - 1);
+        let near = if c[i] < d {
+            let end = last.min(i + NEAR);
+            (d < c[end]).then(|| (i..end).find(|&k| d <= c[k + 1]))
+        } else {
+            let start = i.saturating_sub(NEAR);
+            (c[start] < d).then(|| (start..i).rev().find(|&k| c[k] < d))
         };
-        let (a, b) = (self.points[i], self.points[i + 1]);
+        match near.flatten() {
+            Some(k) if d < c[k + 1] => k,
+            _ => self.segment_at(d),
+        }
+    }
+
+    /// How far along segment `i` the distance `d` lies (0 – 1).
+    fn share_in(&self, i: usize, d: f64) -> f64 {
         let seg_len = self.cumulative[i + 1] - self.cumulative[i];
-        let t = if seg_len > 0.0 {
+        if seg_len > 0.0 {
             (d - self.cumulative[i]) / seg_len
         } else {
             0.0
-        };
+        }
+    }
+
+    /// Direction at distance `d` in segment `i`.
+    fn direction_in(&self, i: usize, d: f64) -> [f64; 2] {
+        let t = self.share_in(i, d);
+        let (da, db) = (self.vertex_direction[i], self.vertex_direction[i + 1]);
+        normalize([da[0] + (db[0] - da[0]) * t, da[1] + (db[1] - da[1]) * t]).unwrap_or(da)
+    }
+
+    /// Samples the route at `distance` metres from the start.
+    pub fn sample(&self, distance: f64) -> RoutePoint {
+        let d = self.normalize_distance(distance);
+        let i = self.segment_from(self.hint.get(), d);
+        self.hint.set(i);
+        let (a, b) = (self.points[i], self.points[i + 1]);
+        let t = self.share_in(i, d);
         let position = [
             a[0] + (b[0] - a[0]) * t,
             a[1] + (b[1] - a[1]) * t,
             a[2] + (b[2] - a[2]) * t,
         ];
-        let (da, db) = (self.vertex_direction[i], self.vertex_direction[i + 1]);
-        let direction =
-            normalize([da[0] + (db[0] - da[0]) * t, da[1] + (db[1] - da[1]) * t]).unwrap_or(da);
+        let direction = self.direction_in(i, d);
         let grade = self.vertex_grade[i] + (self.vertex_grade[i + 1] - self.vertex_grade[i]) * t;
         RoutePoint {
             position,

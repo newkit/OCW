@@ -25,7 +25,7 @@
 //!   rain. Other shelter (forests, buildings, cuttings) is open: the
 //!   package's land use would allow it, but there is no measured model.
 
-use ocw_world::Track;
+use ocw_world::{RoutePoint, Track};
 
 pub use ocw_weather::physics::{RelativeWind, WeatherPhysics};
 
@@ -51,7 +51,16 @@ pub struct AtRider {
 
 /// The weather at the rider in `state` on `track`.
 pub fn at_rider(w: &WeatherPhysics, track: &dyn Track, state: &RiderState) -> AtRider {
-    let p = track.sample(state.distance);
+    at_point(w, track, state, &track.sample(state.distance))
+}
+
+/// [`at_rider`] with the track's point at the rider's distance at hand.
+pub fn at_point(
+    w: &WeatherPhysics,
+    track: &dyn Track,
+    state: &RiderState,
+    p: &RoutePoint,
+) -> AtRider {
     let weather = if track.sheltered(state.distance) {
         w.sheltered()
     } else {
