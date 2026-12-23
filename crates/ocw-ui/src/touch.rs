@@ -50,7 +50,7 @@ use ocw_render::RideView;
 use ocw_render::camera::CameraOrbit;
 use ocw_render::menu::InputContext;
 use ocw_render::safe_area::SafeArea;
-use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, corner_row};
+use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, page_row};
 
 use crate::settings::UserSettings;
 
@@ -117,6 +117,11 @@ pub struct ConsoleButton {
     pub request: bool,
     /// The taps so far (tests, `touch` state).
     pub taps: u32,
+    /// The page has a *Devices* button for the row's next slot (HTML: the
+    /// browser's Bluetooth chooser wants a click on the page). Its touches
+    /// never reach the app; one that lands in the slot all the same does
+    /// not steer.
+    pub devices: bool,
 }
 
 /// The ride's touch state (shared by both apps).
@@ -218,13 +223,14 @@ fn button_rects(
     ui_scale: f32,
     boxes: Option<&ocw_render::hud::HudBoxes>,
     left_handed: bool,
-    console: bool,
+    page: &ConsoleButton,
 ) -> Vec<(CornerButton, Rect)> {
     let k = ui_scale.max(0.1);
     let avoid = boxes
         .map(|b| ocw_render::touch_hud::top_boxes(b, ui_off, k))
         .unwrap_or_default();
-    corner_row(ui_size / k, k, &avoid, left_handed, console)
+    let (console, devices) = (page.available, page.devices);
+    page_row(ui_size / k, k, &avoid, left_handed, console, devices)
         .into_iter()
         .map(|(b, r)| {
             let (min, max) = (r.min * k + ui_off, r.max * k + ui_off);
@@ -430,7 +436,7 @@ fn touch_steer(world: &mut World) {
     // The menu and hide buttons are tap targets, not steering: where
     // they were drawn in the last frame.
     let buttons_on = world.resource::<RideTouch>().buttons;
-    let console_on = world.resource::<ConsoleButton>().available;
+    let page_buttons = world.resource::<ConsoleButton>().clone();
     // (Below the HUD's boxes as they were before the menu opened, as the
     // renderer draws them: `ButtonAnchor`.)
     let boxes = match world.get_resource::<ocw_render::touch_hud::ButtonAnchor>() {
@@ -444,7 +450,7 @@ fn touch_steer(world: &mut World) {
             ui_scale,
             boxes.as_ref(),
             left_handed,
-            console_on,
+            &page_buttons,
         )
     } else {
         Vec::new()
@@ -552,6 +558,8 @@ fn touch_steer(world: &mut World) {
                     c.taps += 1;
                 }
             }
+            // (Pressed on the page.)
+            CornerButton::Devices => {}
             CornerButton::Hide => {
                 hidden = !hidden;
                 let word = if hidden { "hidden" } else { "shown" };
@@ -762,6 +770,7 @@ fn touch_steer(world: &mut World) {
             let c = world.resource::<ConsoleButton>();
             c.available.then_some(c.open)
         },
+        devices: page_buttons.available && page_buttons.devices,
         button_held: touch.button_fingers.last().map(|(_, b)| *b),
         power: power_band.map(|(a, b)| (share(a), share(b))),
         power_held: power.held.map(edge),
@@ -779,7 +788,7 @@ fn touch_steer(world: &mut World) {
             ui_scale,
             boxes.as_ref(),
             left_handed,
-            console_on,
+            &page_buttons,
         )
     } else {
         Vec::new()
@@ -1488,6 +1497,22 @@ mod tests {
         }
         app.update();
         assert_eq!(app.world().resource::<TouchHud>().console, Some(true));
+        // The page's Devices button has the next square; a touch the page
+        // did not take there does nothing in the ride.
+        app.world_mut().resource_mut::<ConsoleButton>().devices = true;
+        app.update();
+        assert!(app.world().resource::<TouchHud>().devices);
+        let (dx, dy) = button(&app, CornerButton::Devices);
+        assert!(
+            ((dx - x) - (x - hx)).abs() < 0.1 && dy == y,
+            "{hx} {x} {dx}"
+        );
+        let l0 = line(&app);
+        take(&mut app);
+        hold(&mut app, 2, dx, dy, 2);
+        app.update();
+        assert_eq!(line(&app), l0, "the slot never steers");
+        assert_eq!(take(&mut app), ThrottleKeys::default());
         // Left-handed: console, eye, ☰ from the left.
         crate::settings::save_setting(app.world_mut(), "controls.touch_hand", "left");
         app.update();

@@ -5,7 +5,9 @@
 //! (`ocw_ui::touch::ConsoleButton`); this is the browser side: the app
 //! offers it, keeps `open` in step with the page, carries out a tap and
 //! tells the page where the row is ([`LogRow`]) – the log's own buttons
-//! are HTML and stand on from the console button in the same line.
+//! are HTML and stand on from the console button in the same line. The
+//! page's *Devices* button (HTML too, `index.html`) has the row's next slot
+//! while the log is closed ([`LogRow::devices`], `window.ocwDevicesRow`).
 
 use bevy::math::Rect;
 use bevy::prelude::*;
@@ -19,6 +21,9 @@ use ocw_ui::touch::ConsoleButton;
 /// what the log's text starts (the row, or the bike computer where it
 /// moved below the row), the HUD's scale (the lines' width, the corners'
 /// radius, the icons), the side and whether the ride's menu covers it.
+/// `devices`: the box of the page's Devices button in the row (left, top,
+/// right, bottom; `None`: no such button on this page, or the log's
+/// buttons stand there).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub struct LogRow {
     pub left: f32,
@@ -30,6 +35,7 @@ pub struct LogRow {
     pub scale: f32,
     pub left_handed: bool,
     pub covered: bool,
+    pub devices: Option<[f32; 4]>,
 }
 
 impl LogRow {
@@ -72,6 +78,7 @@ impl LogRow {
             scale,
             left_handed,
             covered: false,
+            devices: None,
         }
     }
 
@@ -86,6 +93,7 @@ impl LogRow {
             limit: self.limit * s,
             text: self.text * s,
             scale: self.scale * s,
+            devices: self.devices.map(|b| b.map(|v| v * s)),
             ..self
         }
     }
@@ -97,6 +105,8 @@ pub trait PageLog {
     fn present(&self) -> bool;
     fn shown(&self) -> bool;
     fn set_shown(&mut self, on: bool);
+    /// The page has a Devices button for the row.
+    fn devices(&self) -> bool;
     /// Where the button row is now (`None`: not drawn). Called every
     /// frame: the page also learns from it that the app answers.
     fn reserve(&mut self, row: Option<LogRow>);
@@ -106,6 +116,7 @@ pub trait PageLog {
 /// tells the page where the row is.
 pub fn sync(button: &mut ConsoleButton, log: &mut impl PageLog, row: Option<LogRow>) {
     button.available = log.present();
+    button.devices = button.available && log.devices();
     if !button.available {
         button.request = false;
         return;
@@ -126,9 +137,13 @@ pub fn row_now(
     scale: f32,
     touch: &ocw_render::touch_hud::TouchHud,
 ) -> Option<LogRow> {
-    let (_, r) = buttons.iter().find(|(b, _)| *b == CornerButton::Console)?;
+    let at = |key| buttons.iter().find(|(b, _)| *b == key).map(|(_, r)| *r);
+    let r = &at(CornerButton::Console)?;
     Some(LogRow {
         covered: touch.menu_open,
+        devices: at(CornerButton::Devices)
+            .filter(|_| touch.console != Some(true))
+            .map(|d| [d.min.x, d.min.y, d.max.x, d.max.y]),
         ..LogRow::of(*r, ui, boxes, scale, touch.left_handed)
     })
 }
@@ -136,6 +151,7 @@ pub fn row_now(
 #[cfg(target_arch = "wasm32")]
 struct JsLog<'a> {
     log: Option<js_sys::Object>,
+    window: Option<web_sys::Window>,
     /// The row the page was told last.
     told: &'a mut Option<Option<LogRow>>,
 }
@@ -143,11 +159,21 @@ struct JsLog<'a> {
 #[cfg(target_arch = "wasm32")]
 impl<'a> JsLog<'a> {
     fn new(told: &'a mut Option<Option<LogRow>>) -> Self {
-        let log = web_sys::window()
-            .and_then(|w| js_sys::Reflect::get(&w, &"ocwLog".into()).ok())
+        let window = web_sys::window();
+        let log = window
+            .as_ref()
+            .and_then(|w| js_sys::Reflect::get(w, &"ocwLog".into()).ok())
             .filter(|l| l.is_object())
             .map(js_sys::Object::from);
-        Self { log, told }
+        Self { log, window, told }
+    }
+
+    /// The page's Devices button takes the row (`index.html`).
+    fn devices_row(&self) -> Option<js_sys::Function> {
+        use wasm_bindgen::JsCast;
+        let w = self.window.as_ref()?;
+        let f = js_sys::Reflect::get(w, &"ocwDevicesRow".into()).ok()?;
+        f.dyn_into().ok()
     }
 
     fn call(&self, name: &str) -> Option<wasm_bindgen::JsValue> {
@@ -171,6 +197,9 @@ impl PageLog for JsLog<'_> {
     fn set_shown(&mut self, on: bool) {
         self.call(if on { "show" } else { "hide" });
     }
+    fn devices(&self) -> bool {
+        self.devices_row().is_some()
+    }
     fn reserve(&mut self, row: Option<LogRow>) {
         use wasm_bindgen::JsCast;
         if *self.told == Some(row) {
@@ -178,12 +207,17 @@ impl PageLog for JsLog<'_> {
             return;
         }
         *self.told = Some(row);
+        let json: wasm_bindgen::JsValue = serde_json::to_string(&row)
+            .unwrap_or_else(|_| "null".into())
+            .into();
+        if let Some(f) = self.devices_row() {
+            let _ = f.call1(&wasm_bindgen::JsValue::NULL, &json);
+        }
         let Some(log) = self.log.as_ref() else { return };
         if let Ok(f) = js_sys::Reflect::get(log, &"reserve".into())
             && let Some(f) = f.dyn_ref::<js_sys::Function>()
         {
-            let json = serde_json::to_string(&row).unwrap_or_else(|_| "null".into());
-            let _ = f.call1(log, &json.into());
+            let _ = f.call1(log, &json);
         }
     }
 }
@@ -255,6 +289,7 @@ mod tests {
     struct Fake {
         present: bool,
         shown: bool,
+        devices: bool,
         row: Option<LogRow>,
     }
     impl PageLog for Fake {
@@ -266,6 +301,9 @@ mod tests {
         }
         fn set_shown(&mut self, on: bool) {
             self.shown = on;
+        }
+        fn devices(&self) -> bool {
+            self.devices
         }
         fn reserve(&mut self, row: Option<LogRow>) {
             self.row = row;
@@ -311,6 +349,70 @@ mod tests {
         assert!(!log.shown && !b.open);
         sync(&mut b, &mut log, None);
         assert_eq!(log.row, None, "no row drawn");
+    }
+
+    /// The page's Devices button gets the slot after the console button;
+    /// with the log open its buttons stand there, over the ride's menu the
+    /// row is covered, and a page without the button (opened from the
+    /// account page) reserves nothing.
+    #[test]
+    fn the_devices_button_has_the_next_slot_until_the_log_opens() {
+        let mut b = ConsoleButton::default();
+        let mut log = Fake {
+            present: true,
+            devices: true,
+            ..default()
+        };
+        sync(&mut b, &mut log, None);
+        assert!(b.devices);
+        log.devices = false;
+        sync(&mut b, &mut log, None);
+        assert!(!b.devices);
+        log.devices = true;
+        log.present = false;
+        sync(&mut b, &mut log, None);
+        assert!(!b.devices, "no log, no row to stand in");
+
+        for left_handed in [false, true] {
+            let at = ocw_render::touch_hud::page_row(
+                UI.size() / 0.75,
+                0.75,
+                &[],
+                left_handed,
+                true,
+                true,
+            );
+            let at: Vec<_> = at
+                .into_iter()
+                .map(|(b, r)| (b, Rect::from_corners(r.min * 0.75, r.max * 0.75)))
+                .collect();
+            let mut touch = TouchHud {
+                left_handed,
+                console: Some(false),
+                ..default()
+            };
+            let row = |touch: &TouchHud, at: &[_]| {
+                row_now(at, UI, &HudBoxes::default(), 0.75, touch).unwrap()
+            };
+            let r = row(&touch, &at);
+            let d = r.devices.expect("a slot");
+            let gap = if left_handed {
+                r.left - d[2]
+            } else {
+                d[0] - r.right
+            };
+            assert!((gap - 8.0).abs() < 0.01, "{gap}");
+            assert_eq!((d[1], d[3]), (r.top, r.bottom));
+            assert!((d[2] - d[0] - 48.0).abs() < 0.01);
+            assert_eq!(r.scaled(0.5).devices, Some(d.map(|v| v / 2.0)));
+            touch.console = Some(true);
+            assert_eq!(row(&touch, &at).devices, None, "the log is open");
+            touch.console = Some(false);
+            touch.menu_open = true;
+            assert!(row(&touch, &at).covered);
+            touch.menu_open = false;
+            assert_eq!(row(&touch, &at[..3]).devices, None);
+        }
     }
 
     #[test]

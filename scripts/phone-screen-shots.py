@@ -48,7 +48,9 @@ LOOKS = {
 }
 # name: (size, insets, what, rider, time). what: "tip" – the first ride with
 # its tip and the status box; "climb" – the navi's Climb screen on a climb;
-# "click" / "keys" – at a junction after a mouse click / with a key pressed.
+# "click" / "keys" – at a junction after a mouse click / with a key pressed;
+# "devices" – at the junction on the route's first metres, ridden by touch:
+# the page's Devices button.
 CASES = {
     "430-tip": ((430, 932), NOTCH, "tip", "ada", "2026-06-20 12:30"),
     "390-tip": ((390, 844), NOTCH, "tip", "bea", "2026-06-20 10:00"),
@@ -59,6 +61,10 @@ CASES = {
     "430-click": ((430, 932), NOTCH, "click", "bea", "2026-06-20 11:30"),
     "390-keys": ((390, 844), NOTCH, "keys", "dee", "2026-06-20 13:30"),
     "sideways-keys": ((932, 430), SIDE, "keys", "ada", "2026-06-20 14:30"),
+    "390-devices": ((390, 844), NOTCH, "devices", "ada", "2026-06-20 10:30"),
+    "430-devices": ((430, 932), NOTCH, "devices", "cy", "2026-06-20 15:00"),
+    "sideways-devices": ((844, 390), SIDE, "devices", "bea", "2026-06-20 12:00"),
+    "320-devices": ((320, 568), (0, 0, 0, 0), "devices", "dee", "2026-06-20 16:00"),
 }
 
 
@@ -165,6 +171,10 @@ def main():
         if what == "climb":
             say("set controls.touch_tip_seen on")
             say(f"teleport {a.climb_km}")
+        if what == "devices":
+            say("set controls.touch_tip_seen on")
+            pg.wait_for_timeout(6000)
+            say("teleport 0.06")
         if junction:
             say("set controls.touch_tip_seen on")
             end = time.monotonic() + 150
@@ -186,6 +196,14 @@ def main():
         print(json.dumps({"case": case, "hud": hud, "navi": m}, ensure_ascii=False), flush=True)
         top = hud.get("top_panel")
         check(f"{case}: the status box shows", bool(top), hud.get("text"))
+        if what == "devices":
+            b = pg.evaluate("(() => { const r = document.getElementById('ocw-devices-show').getBoundingClientRect();"
+                            " return [r.left, r.top, r.width, r.height]; })()")
+            boxes = {n: hud.get(n) for n in ("top_panel", "top_right", "profile", "junction_fan")}
+            boxes.update({f"chevron {i}": c for i, c in enumerate(hud.get("chevrons") or [])}, navi=m.get("rect"))
+            on = [n for n, r in boxes.items() if r and b[0] < r[0] + r[2] - 0.5 and r[0] < b[0] + b[2] - 0.5
+                  and b[1] < r[1] + r[3] - 0.5 and r[1] < b[1] + b[3] - 0.5]
+            check(f"{case}: the Devices button lies over nothing", b[2] > 0 and not on, {"button": b, "over": on, **boxes})
         if what == "tip":
             t = hud.get("touch_tip")
             check(f"{case}: the tip shows", bool(t))

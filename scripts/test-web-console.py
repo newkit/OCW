@@ -26,7 +26,13 @@ to 150 %, with a notch and without: one line, right of (left of) the console
 button, the row's height, line width and corners, inside the safe area, over
 none of the HUD's boxes, the row at the same place open and closed; each
 button does its work by touch; the text hidden leaves only the row; the open
-menu; the hidden controls; an app that stops answering; a crash.
+menu; the hidden controls; an app that stops answering; a crash. The page's
+Devices button (spec 3.2.3 *The Devices button in the row*) has the slot after
+the console button while the log is closed: the same size and lines, a name,
+over none of the HUD's boxes – the status box, the chevrons, the junction's
+arrows, the navi; a touch opens and closes its panel, and the panel's
++ Trainer asks for the Bluetooth chooser inside the rider's touch (a made-up
+navigator.bluetooth looks at navigator.userActivation).
 
 Pictures: OUT/web-console-<time>-<case>-{row,panel,start}.png.
 Exits 0 when every check passed, 2 without Playwright.
@@ -75,6 +81,19 @@ PREVIEW_LINE = """() => { const bar = document.getElementById('ocw-preview-bar')
   const range = document.createRange(); range.selectNodeContents(osm.querySelector('span'));
   return {box: rect(bar), credit: rect(range), text: osm.querySelector('span').textContent,
     lead: !bar.querySelector('.lead').hidden, cut: bar.scrollWidth > bar.clientWidth || bar.scrollHeight > bar.clientHeight}; }"""
+# The page's Devices button, its panel, and a made-up Web Bluetooth that
+# notes whether the chooser was asked for inside a touch or a click.
+DEVICES_BUTTON = """() => { const b = document.getElementById('ocw-devices-show'), c = getComputedStyle(b);
+  if (b.hidden || c.display === 'none' || c.visibility === 'hidden') return null;
+  const r = b.getBoundingClientRect(), e = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+  return {at: [r.left, r.top, r.right, r.bottom], label: b.getAttribute('aria-label'), text: b.innerText.trim(),
+    icon: b.querySelector('svg').getClientRects().length > 0, hit: !!e && b.contains(e), opacity: c.opacity,
+    expanded: b.getAttribute('aria-expanded'), border: parseFloat((c.boxShadow.match(/([\\d.]+)px inset/) || [])[1]),
+    radius: parseFloat(c.borderTopLeftRadius)}; }"""
+FAKE_BLUETOOTH = """window.__chooser = []; Object.defineProperty(navigator, 'bluetooth', {configurable: true, value: {
+  getAvailability: () => Promise.resolve(true), addEventListener() {}, removeEventListener() {},
+  requestDevice: () => { __chooser.push(navigator.userActivation.isActive);
+    return Promise.reject(new DOMException('User cancelled the requestDevice() chooser.', 'NotFoundError')); }}});"""
 # The log's buttons as the page draws them.
 LOG_BUTTONS = """() => { const p = document.getElementById('ocw-log');
   const box = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; };
@@ -131,6 +150,7 @@ def row_case(browser, root, base, check, lines, shots):
                                 " value: (d) => { __shared.push(d.title); return Promise.resolve(); }});"
                                 " try { for (const k of ['fullscreen', 'turn']) localStorage.setItem('ocw.tip.' + k, '1'); }"
                                 " catch (e) {}")
+            ctx.add_init_script(FAKE_BLUETOOTH)
             pg = ctx.new_page()
             pg.on("console", lambda m: lines.append(f"[row] {m.type}: {m.text[:300]}"))
             pg.on("pageerror", lambda e: lines.append(f"[row] PAGEERROR {e}"))
@@ -191,10 +211,32 @@ def row_case(browser, root, base, check, lines, shots):
                     overlap(r, [boxes[k][0], boxes[k][1], boxes[k][0] + boxes[k][2], boxes[k][1] + boxes[k][3]])
                     for r in before)]
                 check(f"{case}: the closed row is clear of the HUD", not on, [on, before, boxes.get("top_panel")])
+                # The page's Devices button in the row's next slot.
+                dev, con, k = pg.evaluate(DEVICES_BUTTON), before[2], boxes["ui_scale"]
+                check(f"{case}: the Devices button shows in the row, an icon with a name",
+                      dev and dev["icon"] and not dev["text"] and dev["label"] == "Devices" and dev["hit"]
+                      and dev["expanded"] == "false", dev)
+                if dev:
+                    d = dev["at"]
+                    gap = con[0] - d[2] if hand == "left" else d[0] - con[2]
+                    check(f"{case}: … the console button's size and lines, 8 px on",
+                          abs(gap - 8) < 0.6 and all(abs(d[i] - con[i]) < 0.6 for i in (1, 3))
+                          and abs((d[2] - d[0]) - (con[2] - con[0])) < 0.6 and abs(dev["border"] - 2 * k) < 0.1
+                          and abs(dev["radius"] - 10 * k) < 0.1, [con, dev, k])
+                    check(f"{case}: … inside the safe area", d[0] >= insets[3] + 11.5 and d[2] <= w - insets[1] - 11.5
+                          and d[1] >= insets[0] and d[3] <= h - insets[2], d)
+                    every = {n: corners(boxes.get(n)) for n in ("top_panel", "top_right", "touch_tip", "credit", "profile",
+                                                                "junction_fan", "voice_box", "voice_panel")}
+                    every.update({f"chevron {i}": corners(c) for i, c in enumerate(boxes.get("chevrons") or [])})
+                    every["navi"] = corners(ask("hudMap").get("rect"))
+                    on = [n for n, x in every.items() if x and overlap(d, x)]
+                    check(f"{case}: … over none of the HUD's boxes", not on, [on, d, every])
                 tap(before[2])
                 pg.wait_for_timeout(600)
                 check(f"{case}: the row stays where it is when the log opens", state()["shown"] and row() == before,
                       [before, row()])
+                check(f"{case}: with the log open its buttons have the Devices button's place",
+                      pg.evaluate(DEVICES_BUTTON) is None)
                 b, hl = pg.evaluate(LOG_BUTTONS), ask("hudLayout")
                 con, at, k = before[2], b["at"], hl["ui_scale"]
                 left = hand == "left"
@@ -241,9 +283,32 @@ def row_case(browser, root, base, check, lines, shots):
                 tap(button("size"))
                 tap(before[2])
                 check(f"{case}: the console button closes the log", not state()["shown"] and row() == before, row())
+                back = pg.evaluate(DEVICES_BUTTON)
+                check(f"{case}: … and the Devices button is back", bool(dev and back) and back["at"] == dev["at"], back)
             # Every button by touch, on the last size.
-            tap(row()[2])
             case = f"{w}x{h}"
+
+            def panel(pg=pg):
+                return json.loads(pg.evaluate("window.ocwDevicesPanel()"))
+
+            line = ask("steer").get("line_m")
+            tap(pg.evaluate(DEVICES_BUTTON)["at"], 700)
+            dev = pg.evaluate(DEVICES_BUTTON)
+            check(f"{case}: a touch on the Devices button opens its panel and does not steer", panel()["expanded"]
+                  and dev and dev["expanded"] == "true" and ask("steer").get("line_m") == line, [panel(), dev])
+            path = f"{base}-{case}-devices.png"
+            pg.screenshot(path=path)
+            shots.append(path)
+            n = pg.evaluate("__chooser.length")
+            tap(pg.evaluate("(() => { const r = document.querySelector('#ocw-devices button[data-kind=trainer]')"
+                            ".getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })()"), 700)
+            asked = pg.evaluate("__chooser")
+            check(f"{case}: + Trainer asks for the Bluetooth chooser inside the rider's touch",
+                  len(asked) == n + 1 and asked[-1] is True, asked)
+            tap(pg.evaluate(DEVICES_BUTTON)["at"], 700)
+            check(f"{case}: a second touch closes the panel, the button stays", panel()["collapsed"]
+                  and pg.evaluate(DEVICES_BUTTON)["at"] == dev["at"], panel())
+            tap(row()[2])
             tap(button("copy"), 900)
             clip = pg.evaluate("navigator.clipboard.readText()")
             check(f"{case}: copy copies and says so", "user agent:" in clip
@@ -270,6 +335,7 @@ def row_case(browser, root, base, check, lines, shots):
             tap(menu, 1200)
             check(f"{case}: over the open menu the log steps aside", ask("menu").get("open") and not pg.evaluate(
                 LOG_BUTTONS)["names"] and state()["shown"], state())
+            check(f"{case}: … and there is no Devices button either", pg.evaluate(DEVICES_BUTTON) is None)
             path = f"{base}-{case}-menu.png"
             pg.screenshot(path=path)
             shots.append(path)
@@ -280,6 +346,14 @@ def row_case(browser, root, base, check, lines, shots):
             check(f"{case}: with the controls hidden the log stays", ask("steer").get("controls_hidden")
                   and len(pg.evaluate(LOG_BUTTONS)["names"]) >= 4)
             tap(row()[1], 900)
+            # … so does the Devices button, with the log closed.
+            tap(row()[2])
+            tap(row()[1], 900)
+            dev, con = pg.evaluate(DEVICES_BUTTON), row()[2]
+            check(f"{case}: with the controls hidden the Devices button stays in the row", ask("steer").get(
+                "controls_hidden") and dev and dev["opacity"] == "1" and abs(dev["at"][1] - con[1]) < 0.6, [dev, con])
+            tap(row()[1], 900)
+            tap(row()[2])
             # Turned while it is open: the buttons go with the row.
             pg.set_viewport_size({"width": h, "height": w})
             pg.wait_for_timeout(1500)

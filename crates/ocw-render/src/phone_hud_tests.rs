@@ -578,3 +578,91 @@ fn the_tip_is_clear_of_the_zone_marks() {
         }
     }
 }
+
+/// Regression (2026-12-23): the page's *Devices* button lay over the right
+/// steering arrow and the junction's arrows of a phone. It has a slot in the
+/// button row now: on every phone from 320 px, both ways round, with and
+/// without a notch and for either hand, the slot is clear of the status box,
+/// the top-right column, the tip and the chevrons and inside the screen; the
+/// row's own buttons stand where they stand without it, frame after frame,
+/// also when the status box had to make room.
+#[test]
+fn the_devices_button_stands_clear_in_the_row() {
+    use crate::hud::HudTopRight;
+    let mut moved = 0;
+    for (w, h, dpr) in PHONES
+        .into_iter()
+        .chain([(320.0, 568.0, 2.0)])
+        .flat_map(|(w, h, d)| {
+            // Upright, sideways, sideways between a notch and its mirror.
+            [(w, h, d), (h, w, d), (h - 118.0, w - 21.0, d)]
+        })
+    {
+        for left_handed in [false, true] {
+            let what = format!("{w}×{h} left-handed {left_handed}");
+            let mut app = app(w, h, dpr, crate::status_line::tests::full_view());
+            let hud = |devices| TouchHud {
+                left_handed,
+                console: Some(false),
+                devices,
+                ..touch_hud(true, true)
+            };
+            *app.world_mut().resource_mut::<TouchHud>() = hud(false);
+            settle(&mut app);
+            settle(&mut app);
+            let row = |app: &App| {
+                let l = app.world().resource::<crate::touch_hud::TouchLayout>();
+                (l.buttons.clone(), l.console)
+            };
+            let (before, panel_before) = (row(&app), only::<HudTopPanel>(&mut app));
+            *app.world_mut().resource_mut::<TouchHud>() = hud(true);
+            settle(&mut app);
+            settle(&mut app);
+            for _ in 0..4 {
+                assert_eq!(row(&app), before, "{what}: the row moved");
+                app.update();
+            }
+            let k = app.world().resource::<UiScale>().0;
+            let ui = app.world().resource::<crate::hud_fit::HudLayout>().ui_px;
+            let layout = app
+                .world()
+                .resource::<crate::touch_hud::TouchLayout>()
+                .clone();
+            let in_ui =
+                |[x, y, bw, bh]: [f32; 4]| Rect::new(x / k, y / k, (x + bw) / k, (y + bh) / k);
+            let slot = in_ui(layout.devices.expect("a slot"));
+            assert!((slot.width() * k - 48.0).abs() < 0.1, "{what}: {slot:?}");
+            assert!(
+                slot.min.x >= 0.0 && slot.max.x <= ui.x && slot.max.y <= ui.y,
+                "{what}: {slot:?} of {ui}"
+            );
+            let panel = only::<HudTopPanel>(&mut app);
+            assert!(
+                !over(slot, panel),
+                "{what}: {slot:?} over the status box {panel:?}"
+            );
+            assert!(
+                panel.min.x >= 0.0 && panel.max.x <= ui.x,
+                "{what}: {panel:?}"
+            );
+            let column = only::<HudTopRight>(&mut app);
+            assert!(!over(slot, column), "{what}: {slot:?} {column:?}");
+            assert!(!over(panel, column), "{what}: {panel:?} {column:?}");
+            let tip = only::<TipPanel>(&mut app);
+            assert!(!over(slot, tip), "{what}: {slot:?} over the tip {tip:?}");
+            for b in layout
+                .buttons
+                .iter()
+                .chain(&layout.console)
+                .chain(&layout.chevrons)
+            {
+                assert!(!over(slot, in_ui(*b)), "{what}: {slot:?} {b:?}");
+            }
+            moved += usize::from((panel.min - panel_before.min).length() > 1.0);
+        }
+    }
+    assert!(
+        moved >= 2,
+        "the status box never had to make room ({moved})"
+    );
+}
