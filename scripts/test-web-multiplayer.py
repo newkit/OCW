@@ -385,10 +385,11 @@ def main():
         desktop = None
         if a.desktop:
             # Started now, it rides while the browser loads and rides; its
-            # screenshot comes after DELAY s, its network numbers 1 s
-            # before (`net.stats json` into its log).
+            # screenshot comes after DELAY s, its network numbers 5 s
+            # before (`net.stats json` into its log; a busy machine's game
+            # clock runs a little late).
             delay = a.desktop_seconds or (a.seconds + 90 if a.net_profile else max(10, a.seconds - 5))
-            extra = ["--at", f"{int(delay) - 1}=net.stats json",
+            extra = ["--at", f"{int(delay) - 5}=net.stats json",
                      # Its frame-time record (spec 11.4.2 S8).
                      "--perf-log", base + "-desktop-perf"]
             if a.overlay:

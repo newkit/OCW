@@ -288,6 +288,8 @@ struct Recovery {
     /// Network back → the first snapshot made after the drop (s): the
     /// ones that waited in the server's buffer come before it.
     fresh: Option<f64>,
+    /// The oldest snapshot that came after the drop: its age then (s).
+    oldest_s: f64,
     /// Network back → the first message (an input) at the server (s).
     input: Option<f64>,
     /// Snapshots that came during the drop.
@@ -337,6 +339,7 @@ fn drop_and_recover(
     let back = Instant::now();
     relay.set(PASS);
     let (mut snapshot, mut fresh, mut input) = (None, None, None);
+    let mut oldest_s = 0.0f64;
     let mut next_sample = back;
     while (snapshot.is_none() || fresh.is_none() || input.is_none())
         && back.elapsed().as_secs_f64() < wait_s
@@ -354,6 +357,8 @@ fn drop_and_recover(
         for m in c.receive() {
             if let Ok(S::Snapshot(s)) = decode_server(&m) {
                 snapshot.get_or_insert(t);
+                let age = server.ticks.load(Ordering::SeqCst) as f64 - s.server_tick as f64;
+                oldest_s = oldest_s.max(age * ocw_core::SIM_DT);
                 if s.server_tick > tick {
                     fresh.get_or_insert(t);
                 }
@@ -364,6 +369,7 @@ fn drop_and_recover(
     Recovery {
         snapshot,
         fresh,
+        oldest_s,
         input,
         leaked,
         status: c.status(),
@@ -414,8 +420,10 @@ fn measure_the_recovery_after_drops() {
     println!(
         "{rider:?}, {bots} others, one-way delay {delay} ms, {runs} runs per drop length (median / worst s)"
     );
-    println!("| Drop s | First snapshot | First fresh snapshot | First input | Lost connections |");
-    println!("|---|---|---|---|---|");
+    println!(
+        "| Drop s | First snapshot | First fresh snapshot | Oldest snapshot, age | First input | Lost connections |"
+    );
+    println!("|---|---|---|---|---|---|");
     for drop_s in lengths.split(',').map(|v| v.parse::<f64>().unwrap()) {
         let mut all = Vec::new();
         while all.len() < runs {
@@ -435,9 +443,10 @@ fn measure_the_recovery_after_drops() {
             .filter(|r| matches!(r.status, LinkStatus::Closed(_)))
             .count();
         println!(
-            "| {drop_s} | {} | {} | {} | {lost} of {} |",
+            "| {drop_s} | {} | {} | {} | {} | {lost} of {} |",
             col(|r| r.snapshot),
             col(|r| r.fresh),
+            col(|r| r.snapshot.map(|_| r.oldest_s)),
             col(|r| r.input),
             all.len()
         );
@@ -455,12 +464,24 @@ fn measure_the_recovery_after_drops() {
 /// machine). Before the fix it took up to the length of the drop.
 const RECOVERY_LIMIT_S: f64 = 2.0;
 
+/// The oldest snapshot that comes after a drop is no older than this when
+/// it arrives (about half a second; the client takes a state of its own
+/// rider more than 2 s old as it is, a jump back).
+const OLDEST_LIMIT_S: f64 = 1.0;
+
 /// Four drops of `drop_s`: the connection stays, and both sides hear each
 /// other again within the limit. 20 others ride along: their snapshots
 /// fill QUIC's window within 2 s, a lone rider's only after 5 s – that is
 /// why the test of 5 s alone used to fail now and then.
 fn both_sides_recover(rider: Rider, drop_s: f64) {
-    for r in drops((rider, 20), 4, drop_s, 15.0, Duration::from_millis(20)) {
+    let all = drops((rider, 20), 4, drop_s, 15.0, Duration::from_millis(20));
+    // What waited comes first: one snapshot of the last probe, not the
+    // oldest of a full buffer (1.4 s here, 4 s in a group of six). (The
+    // middle of the four: a busy machine may miss a probe.)
+    let mut ages: Vec<f64> = all.iter().map(|r| r.oldest_s).collect();
+    ages.sort_by(f64::total_cmp);
+    assert!(ages[1] <= OLDEST_LIMIT_S, "old snapshots first: {all:?}");
+    for r in all {
         // (One may have been on its way, or queued, when the drop began.)
         assert!(r.leaked <= 2, "got through the drop: {r:?}");
         assert!(matches!(r.status, LinkStatus::Connected { .. }), "{r:?}");
