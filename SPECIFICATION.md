@@ -6,6 +6,7 @@ Project Description and Technical Architecture
 Version 11.45 – December 2026
 | Version | Change |
 |---|---|
+| next | **The light's own geometry and an exact reference for global illumination: a column map of ground, buildings, bridges, tunnels and crowns made from the streamed tiles, a fast ray through it, and a path tracer's table of the indirect light at 12 real places** (realism plan stages GI1 and GI0, 2026-12-22) (4.6.6). A tile costs about 0.2 MB as 8 m cells and 0.15 – 0.33 MB per 125 m block of 1 m cells; one desktop core follows 1.1 – 2.2 million rays with their sun rays a second, the browser's engine 0.6 – 1.9. The map takes its colours from the renderer's own code, moved to `ocw_world::looks`. Today's flat ambient is right on open meadows, 2.2 – 3.5 times too dark over snow, 1.6 – 2.5 times over sand, 1.5 – 7 times too bright in a street's shade and 30 times in a tunnel. Nothing changes in the game yet |
 | next | **A check measures how far built roads flatten the climbs of the elevation data: `world-builder gradient-check`, measured on Black Forest north and Tenerife** (realism plan stage P11, 2026-12-22) (4.3 *Gradient fidelity*): the maximum grade over 50, 100 and 200 m on named and on all climbs, raw against built; every steep ramp by road class; the share of each smoothing step; an estimate for a smaller Gaussian on steep roads. Long climbs keep their grade (the named main-road climbs within 1 point over their steepest trusted 100 m); short steep ramps lose about 1.2 points on average. It only measures: no smoothing, limit or world changed |
 | next | **The server's tick and broadcast, the client's view and the riders' animation are benchmarked at 50, 200 and 500 riders (`make bench-tick`)** (realism plan stage T4b, 2026-12-22; 11.4 *Tick, broadcast and client-view benches*). Median and p95 µs per tick, per rider and per connection, into `test-output/bench/`, with a before / after comparison; nothing in the apps changes. |
 | next | **The physics model has a version number and a golden reference table: the server names the model in `Welcome.physics_model`, an app with another says "physics differs", and the bot verdict reports it** (realism plan stage T4a, 2026-12-22; 5.1 *Physics reference and model version*). Steady speeds over power × gradient × rider weight × altitude, with Martin et al. 1998 beside them; the physics itself is unchanged. |
@@ -3546,6 +3547,51 @@ Also: a build-out never stands in a zebra or a junction mouth (its taper moves a
 - **Q5 (decided 2026-12-11) – Guards and pit style per region:** grate in small setts in DE / CH / LI, alcorque in Andorra and Tenerife, as in the styles above; checked with a picture board per region first. Not chosen: (b) one style everywhere.
 - **Q6 (decided 2026-12-11) – Steering by hand: the build-out is the road edge, the island nose a kerb hit.** Slide along it, a wall hit above 30 degrees; the nose is a kerb hit with damage on and a push aside without. Not chosen: (b) nothing solid (as K3 Q7 today), (c) everything solid, a crash.
 - **Q7 (decided 2026-12-11) – Farm tracks and paths: the track bends round the trunk without a kerb, at least 2.0 m on tracks and 1.5 m on paths.** 25 % of the trunk cases; a grass or gravel ring of 0.6 m. Not chosen: (b) leave these trees out, (c) a pit and kerb as in town.
+
+#### 4.6.6 The light's geometry and the reference (global illumination, stages GI1 and GI0, v-next)
+
+The coming light grid (global illumination: indirect light from the sky and from what the sun lights) sends rays through a simple copy of the world, not through the render meshes. This section is that copy, the ray and the exact answers the grid is tested against. Pure code in `ocw_world::light`, no Bevy, also in the browser; the game does not use it yet.
+
+- **One source for the looks (`ocw_world::looks`).** The colours of ground, satellite map, seasons, houses, roofs, roads, bridges and plants, the houses' measures and the crowns' shapes moved there from `ocw-render`, which uses the same code (`pub use`). `ocw_render::light_look` gives the light the look a tile is drawn with (palette, region, season). So a colour change in the game changes the light too.
+- **The column map (`light::map`).** Square columns in two windows round the rider: 1 m cells in blocks of 125 m, 8 m cells in whole tiles beyond (each the mean of 4 × 4 points of the same shapes). A column has the ground's height at its corners (1/64 m), ground colour and kind (land, road, water), up to four solids one above the other – a block (house, fill, pier), a slab (a deck with air below), a void (the inside of a tunnel or a covered way) – with the colours of side, top and underside, and a crown layer (bottom, top, optical depth per metre, colour). So light comes under a bridge from its sides and into a tunnel from its mouth. The ground near the roads has the orthophoto corridor's mean colours, as drawn. Snow and wetness come at the hit (`SurfaceWeather`), so a change of weather rebuilds nothing; a change of season does.
+- **Built tile by tile:** `TileShapes::of` (the tile's things, once per tile), then `Around::far` and `Around::near` for the squares wanted; `LightMap::follow` / `missing` say which. A square looks 60 m into its neighbours, so borders have no seam.
+- **What it leaves out:** fences, railings, trunks, vines, field stands, street furniture, cars. Roofs are steps of a cell; a ray that leaves a roof or a steep road passes its steps as a slope.
+- **The ray (`LightMap::trace`):** distance, kind of surface, normal, colour, and how much light the crowns let through with their mean distance and colour; `light_through` for the way to the sun or the moon.
+- **The path tracer (`light::trace`):** sun or moon and sky, every bounce, crowns as a scattering medium, fixed seed. Sky: even, as today's ambient, or a clear sky of the same mean (CIE type 12), to see what the sky model of the next stage changes.
+
+*Costs (Ryzen 7 7840HS, a machine with other work on it; 108 tiles):*
+
+| What | Time | Memory |
+|---|---|---|
+| A tile's shapes, with the orthophoto | 25 – 175 ms, median 45 | 0.74 MB, most 1.05 (can go when the squares are made) |
+| A tile in 8 m cells | 12 – 30 ms | 140 – 250 KB |
+| A block of 1 m cells | 2 – 6 ms | 150 – 260 KB, most 330 (old town) |
+| The map, 9 tiles + 9 blocks (browser) | – | 2.8 – 4.2 MB, limit 6 MB |
+| The map, 9 tiles + 25 blocks (desktop) | – | about 5 – 8 MB, limit 12 MB |
+
+*Rays a second on one core* (`examples/light_rays.rs`, from grid points up to 30 m over the ground, evenly in all directions; "with sun" also follows a second ray to the sun from every hit): natively 1.4 – 3.4 million, with sun 1.1 (forest, gorge) – 2.2 million (meadow, sand, street); in V8 with SIMD 0.9 – 2.8 million, with sun 0.7 – 1.9 million, with the public browser build's size optimisation 0.6 – 1.7 million.
+
+*The reference* (`crates/ocw-world/tests/fixtures/light/`: `places.toml`, one cropped map per place, `reference.csv`; made by `world-builder light-places`, 65,536 paths per surface, noise below 0.4 % of today's value). Light on a white surface at the rider's height (1.2 m) from six sides, on the road, on walls and ceilings, without the direct sun, as a share of today's flat ambient (before the baked occlusion of houses and forests):
+
+| Place | today | up | down | east | west | south | north | road | walls, ceiling |
+|---|---|---|---|---|---|---|---|---|---|
+| Meadow, summer noon | 609 | 1.00 | 1.02 | 0.99 | 0.99 | 0.98 | 1.00 | 1.00 | – |
+| Snow field, January noon | 339 | 1.01 | 3.45 | 2.23 | 2.32 | 2.19 | 2.39 | 1.01 | – |
+| The same, full moon | 0.22 | 1.00 | 2.15 | 1.56 | 1.59 | 1.55 | 1.61 | 1.00 | – |
+| Bright sand (Las Teresitas) | 644 | 0.99 | 2.50 | 1.63 | 1.68 | 1.64 | 1.63 | 0.98 | – |
+| Narrow street, in the sun | 617 | 1.24 | 1.21 | 1.32 | 0.97 | 0.99 | 1.61 | 1.23 | 1.19 / 1.33 |
+| The same, in the morning shade | 305 | 0.68 | 0.14 | 0.34 | 0.37 | 0.35 | 0.46 | 0.63 | 0.37 / 0.39 |
+| Town square | 608 | 1.03 | 1.86 | 1.30 | 1.57 | 1.29 | 1.65 | 1.04 | 0.90 – 0.94, 8 m up 1.19 – 1.24 |
+| Forest road, summer | 617 | 0.71 | 0.28 | 0.58 | 0.40 | 0.28 | 0.51 | 0.69 | – |
+| Forest road, winter | 339 | 0.79 | 0.14 | 0.36 | 0.37 | 0.25 | 0.39 | 0.78 | – |
+| Under a bridge | 643 | 0.26 | 0.08 | 0.16 | 0.21 | 0.25 | 0.41 | 0.32 | ceiling 0.24 |
+| Gorge road | 634 | 0.77 | 0.98 | 0.85 | 0.72 | 0.65 | 0.86 | 0.76 | – |
+| Tunnel, some 12 m inside | 623 | 0.02 | 0.01 | 0.01 | 0.09 | 0.01 | 0.03 | 0.03 | 0.02 – 0.04, ceiling 0.03 |
+
+- With a clear sky instead of the even one the sides change by up to 20 % on the meadow and 40 % over snow and the shaded street loses up to a third: the light grid needs the sky model's directions, not only its mean.
+- The drawn ground is brighter than nature: the summer meadow sends back 17 % of the light (real grass about 10 %), so its green bounce will be strong; the beach is bright only where the orthophoto corridor reaches, the sand of Las Cañadas is drawn dark (7 %).
+
+**Tests (11.4):** `ocw_world::light::tests` – rays against flat ground, slopes, houses and random boxes computed by hand; light under a bridge and in a tunnel; crowns by their depth; a roof of steps does not shade itself; a white courtyard keeps all its light, a closed box is dark; snow; no seam between tiles and blocks; the memory limit; the same map on every platform (a checksum). `ortho::tests::a_cells_colour_is_the_photos_mean`. `tests/light_reference.rs` traces the places' maps again and finds the table's light.
 
 ### 4.7 Data Packages
 
