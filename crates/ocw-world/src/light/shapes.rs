@@ -22,7 +22,7 @@ use crate::looks::colour::{linear, mix3};
 use crate::looks::ground_map::{GroundColours, SatelliteMap};
 use crate::looks::house_style::{HouseLook, HouseSpec, house_specs};
 use crate::looks::plants::{
-    CrownForm, broadleaf_shape, cone_shape, crown_colour, crown_form, leaf_type, plant_look, twig,
+    CrownForm, broadleaf_shape, cone_shape, crown_colour, crown_form, plant_look, twig,
 };
 use crate::looks::surfaces;
 use crate::package::{TileKey, WorldPackage};
@@ -705,7 +705,6 @@ impl TileShapes {
                     }
                 }
             }
-            let _ = leaf_type;
             // The mean height of a cone over its foot is a third, of a ball
             // two thirds.
             let mean = (hi - lo) * if cone { 1.0 / 3.0 } else { 2.0 / 3.0 };
