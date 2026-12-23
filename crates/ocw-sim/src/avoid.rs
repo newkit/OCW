@@ -265,10 +265,13 @@ fn free_to_return(lane: f64, me: &Me, others: &[Other], caution: f64) -> bool {
         } else {
             f64::INFINITY
         };
-        gap < HOLD_GAP_M + RETURN_GAP_M || ttc < TTC_S * caution * 1.5
+        gap < HOLD_GAP_M + RETURN_GAP_M || ttc < TTC_S * caution * RETURN_TTC_SHARE
     })
 }
 
+/// Going back to the own line, the time to collision with a rider ahead
+/// in it must be this much longer than the one that starts a pass.
+pub const RETURN_TTC_SHARE: f64 = 1.5;
 /// Going back to the own line, keep at least this much more than the
 /// wheel gap to a rider ahead in it (m).
 pub const RETURN_GAP_M: f64 = 4.0;
@@ -288,6 +291,20 @@ fn alongside_near(lane: f64, me: &Me, others: &[Other]) -> bool {
 /// The extra room beside the own line a rider needs free alongside before
 /// going back to it (m; [`plan`]).
 pub const RETURN_ROOM_M: f64 = 1.0;
+
+/// Whether `o` can matter to [`plan`] for a rider at `speed` on a road of
+/// `grip`: near enough ahead, or alongside within a change of line. The
+/// plan among the others that do is the plan among everyone (with a metre
+/// to spare), so a rider in a big field looks at a few of them only.
+pub fn matters(o: &Other, speed: f64, grip: f64) -> bool {
+    let k = caution(grip);
+    let look = (LOOKAHEAD_S * speed).max(MIN_LOOKAHEAD_M) * k;
+    // Going back to the own line looks this long ahead (`free_to_return`).
+    let back = TTC_S * k * RETURN_TTC_SHARE * (speed - o.speed);
+    let later = o.ahead_m + (o.speed - speed) * CHANGE_S;
+    let reach = half_l() + o.half_length + 1.0;
+    o.ahead_m.max(later) >= -(reach + 1.0) && o.ahead_m.min(later) <= look.max(back) + reach
+}
 
 /// One tick of autodrive avoidance for `me` among `others`.
 pub fn plan(me: &Me, others: &[Other], overtake_left: bool, state: &mut AvoidState) -> Plan {
@@ -405,6 +422,58 @@ mod tests {
             grip: 1.0,
             gap: None,
         }
+    }
+
+    /// Realism plan O11: the plan among those who matter is the plan among
+    /// everyone within 80 m.
+    #[test]
+    fn those_who_do_not_matter_change_no_plan() {
+        let mut seed = 1u64;
+        let mut next = |lo: f64, hi: f64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            lo + (hi - lo) * ((seed >> 33) as f64 / (1u64 << 31) as f64)
+        };
+        let (mut kept, mut all_n, mut passes, mut returns) = (0, 0, 0, 0);
+        for _ in 0..40_000 {
+            let n = next(1.0, 14.0) as usize;
+            let all: Vec<Other> = (0..n)
+                .map(|_| {
+                    let (a, l) = (next(-80.0, 80.0), next(-2.4, 2.4));
+                    if next(0.0, 1.0) < 0.1 {
+                        Other::fallen(a, l)
+                    } else {
+                        Other::rider(a, l, next(-2.4, 2.4), next(-1.4, 20.0))
+                    }
+                })
+                .collect();
+            let me = Me {
+                lane_m: next(-2.4, 2.4),
+                grip: [1.0, 0.75, 0.3][next(0.0, 3.0) as usize],
+                road_width_m: next(3.0, 8.0),
+                ..me(next(-2.4, 2.4), next(0.0, 22.0))
+            };
+            let near: Vec<Other> = all
+                .iter()
+                .copied()
+                .filter(|o| matters(o, me.speed, me.grip))
+                .collect();
+            let start = AvoidState {
+                pass_m: (next(0.0, 1.0) < 0.5).then(|| next(-2.4, 2.4)),
+            };
+            let (mut a, mut b) = (start, start);
+            assert_eq!(
+                plan(&me, &all, true, &mut a),
+                plan(&me, &near, true, &mut b),
+                "{me:?} {all:?}"
+            );
+            assert_eq!(a, b);
+            kept += near.len();
+            all_n += all.len();
+            passes += usize::from(a.pass_m.is_some() && a != start);
+            returns += usize::from(a.pass_m.is_none() && start.pass_m.is_some());
+        }
+        assert!(kept * 3 < all_n * 2, "{kept} of {all_n}");
+        assert!(passes > 1000 && returns > 1000, "{passes} {returns}");
     }
 
     /// On a wet road (S6's grip) autodrive reacts earlier and holds back

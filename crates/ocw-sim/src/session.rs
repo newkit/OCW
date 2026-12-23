@@ -553,6 +553,90 @@ pub struct Session {
     /// (spec 4.6.2 Q6).
     leaf_map: Option<Arc<ocw_world::leaves::LeafMap>>,
     leaf_day: Option<Arc<ocw_sky::season::SeasonDay>>,
+    /// The lists [`Session::step`] fills, kept from tick to tick.
+    scratch: Scratch,
+}
+
+/// The lists of one [`Session::step`], empty between ticks: only their
+/// memory is kept.
+#[derive(Debug, Clone, Default)]
+struct Scratch {
+    /// Everyone at the start of the tick.
+    positions: Vec<Pos>,
+    /// Who rides which road edge that way, sorted: (edge, forward), index
+    /// in `positions`.
+    on_edge: Vec<((usize, bool), usize)>,
+    /// The others where the rider at hand rides ([`map_others`]).
+    mapped: Vec<(usize, f64)>,
+    /// Those near it, for autodrive's avoidance.
+    others: Vec<avoid::Other>,
+}
+
+/// Riders further along or behind than this (m) matter to nobody: neither
+/// to drafting ([`drafting::MAX_GAP_M`]) nor to autodrive's avoidance.
+const OTHERS_REACH_M: f64 = 80.0;
+
+/// The other riders where rider `id` at `d` rides, as (index in
+/// `positions`, distance along its path), in the order of `positions`: in
+/// free ride those within [`OTHERS_REACH_M`] on an edge step of its `path`
+/// (what [`RidePath::distance_of`] gives for each, found through
+/// `on_edge`), on a route everyone.
+fn map_others(
+    positions: &[Pos],
+    on_edge: &[((usize, bool), usize)],
+    id: RiderId,
+    d: f64,
+    path: Option<&RidePath>,
+    mapped: &mut Vec<(usize, f64)>,
+) {
+    mapped.clear();
+    let Some(path) = path else {
+        mapped.extend(
+            positions
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.id != id)
+                .map(|(i, p)| (i, p.distance)),
+        );
+        return;
+    };
+    // A path may ride an edge twice (a loop, two U-turns): then the first
+    // step that passes a rider counts, however far away, and the far ones
+    // go only after that.
+    let far = |m: f64| (m - d).abs() >= OTHERS_REACH_M;
+    let mut keys = path.edge_steps_near(d).map(|s| (s.edge, s.forward));
+    let repeats = keys.any({
+        let mut seen = [(usize::MAX, false); 16];
+        let mut n = 0;
+        move |k| {
+            let again = n == seen.len() || seen[..n].contains(&k);
+            if !again {
+                seen[n] = k;
+                n += 1;
+            }
+            again
+        }
+    });
+    for step in path.edge_steps_near(d) {
+        let key = (step.edge, step.forward);
+        let from = on_edge.partition_point(|(k, _)| *k < key);
+        for &(_, i) in on_edge[from..].iter().take_while(|(k, _)| *k == key) {
+            let p = &positions[i];
+            if p.id != id
+                && let Some((_, _, offset)) = p.at
+                && let Some(m) = step.distance_at(offset)
+                && (repeats || !far(m))
+            {
+                mapped.push((i, m));
+            }
+        }
+    }
+    // Stable, so the first step's stays.
+    mapped.sort_by_key(|(i, _)| *i);
+    if repeats {
+        mapped.dedup_by_key(|(i, _)| *i);
+        mapped.retain(|&(_, m)| !far(m));
+    }
 }
 
 impl Session {
@@ -576,6 +660,7 @@ impl Session {
             weather_physics: false,
             leaf_map: None,
             leaf_day: None,
+            scratch: Scratch::default(),
             route,
         }
     }
@@ -736,6 +821,15 @@ impl Session {
         match self.path(id) {
             Some(p) => p,
             None => &self.route,
+        }
+    }
+
+    /// [`Self::track`] with the rider at hand.
+    fn track_of<'a>(&'a self, r: &'a Rider) -> &'a dyn Track {
+        match (&r.off_road, &r.path) {
+            (Some(t), _) => t,
+            (None, Some(p)) => p,
+            (None, None) => &self.route,
         }
     }
 
@@ -2107,12 +2201,16 @@ impl Session {
             }
             _ => None,
         };
-        let before: Vec<(RiderId, f64)> = self
-            .riders
-            .iter()
-            .filter(|(_, r)| r.control != Control::Echo)
-            .map(|(id, r)| (*id, r.state.distance))
-            .collect();
+        // Where everyone was, for the event's progress.
+        let before: Vec<(RiderId, f64)> = match &self.event {
+            None => Vec::new(),
+            Some(_) => self
+                .riders
+                .iter()
+                .filter(|(_, r)| r.control != Control::Echo)
+                .map(|(id, r)| (*id, r.state.distance))
+                .collect(),
+        };
         // Collisions (spec §14 Phase 12): the model in force, autodrive
         // avoidance for every autodrive rider and bot, chaotic bots.
         let mode = self.collision_mode();
@@ -2122,11 +2220,17 @@ impl Session {
         let tick = self.tick;
         let loop_m = (self.free.is_none() && self.route.is_loop()).then(|| self.route.length());
         let session_weather = self.active_weather().copied();
-        let rider_weather = self.rider_weather.clone();
         // Drafting and avoidance use everyone's position at the start of
         // the tick (in free ride also where on the road graph they are).
         // Riders in god mode fly: they draft nobody and nobody drafts them.
-        let positions: Vec<Pos> = self
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let Scratch {
+            positions,
+            on_edge,
+            mapped,
+            others,
+        } = &mut scratch;
+        let everyone = self
             .riders
             .iter()
             .filter(|(_, r)| r.god.is_none() && r.control != Control::Echo)
@@ -2150,8 +2254,17 @@ impl Session {
                     target: r.avoid.pass_m.unwrap_or(lane),
                     fallen: r.crash.is_some(),
                 }
-            })
-            .collect();
+            });
+        positions.clear();
+        positions.extend(everyone);
+        on_edge.clear();
+        on_edge.extend(
+            positions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.at.map(|(edge, forward, _)| ((edge, forward), i))),
+        );
+        on_edge.sort_unstable();
         let mut edge_hits: Vec<(RiderId, f64, f64)> = Vec::new();
         // Skids on a slippery road (S6 grip → 12B): the wobble when a
         // slide begins and the falls, applied after the loop.
@@ -2192,7 +2305,7 @@ impl Session {
             // The rider's own weather (W6 (b)), else the session's.
             let weather = session_weather
                 .is_some()
-                .then(|| rider_weather.get(id).copied().or(session_weather))
+                .then(|| self.rider_weather.get(id).copied().or(session_weather))
                 .flatten();
             if rider.control == Control::Echo {
                 // The Echo rider follows its owner after the loop.
@@ -2318,25 +2431,12 @@ impl Session {
                 continue;
             }
             // The others where this rider rides: distance along its path.
-            let mapped: Vec<(&Pos, f64)> = positions
+            map_others(positions, on_edge, *id, d, rider.path.as_ref(), mapped);
+            let ahead = mapped
                 .iter()
-                .filter(|p| p.id != *id)
-                .filter_map(|p| {
-                    let mine = match &rider.path {
-                        Some(path) => {
-                            let (e, f, o) = p.at?;
-                            path.distance_of(e, f, o, d)?
-                        }
-                        None => p.distance,
-                    };
-                    Some((p, mine))
-                })
-                .collect();
-            let ahead: Vec<(f64, f64)> = mapped
-                .iter()
+                .map(|&(i, m)| (&positions[i], m))
                 .filter(|(p, _)| !p.fallen)
-                .map(|(p, m)| (*m, p.lateral))
-                .collect();
+                .map(|(p, m)| (m, p.lateral));
             let track: &dyn Track = match &rider.path {
                 Some(p) => p,
                 None => &self.route,
@@ -2344,12 +2444,14 @@ impl Session {
             // The riding line here (spec 5.2.1 *Riding line*): autodrive's
             // offset is from it; `ride::tick_in` adds it the same way.
             rider.line_m = ride::line(track, d);
+            // The track, the weather and the air where the rider is, once
+            // for the whole tick.
+            let mut here = ride::Here::at(weather.as_ref(), track, &rider.state);
             // Weather physics (spec §14 Phase 9, S6): in a crosswind the
             // shelter behind the others drifts downwind.
-            let drift = weather.as_ref().map(|w| {
-                let here = crate::weather::at_rider(w, track, &rider.state);
-                crate::weather::wake_drift(here.wind, rider.state.speed)
-            });
+            let drift = here
+                .air
+                .map(|a| crate::weather::wake_drift(a.wind, rider.state.speed));
             let drag = match (drafting, drift) {
                 (false, _) => 1.0,
                 (true, None) => drafting::drag_factor((d, rider.state.lateral_offset), ahead),
@@ -2357,7 +2459,7 @@ impl Session {
                     drafting::drag_factor_in_wind((d, rider.state.lateral_offset), ahead, drift)
                 }
             };
-            let grade = track.sample(d).grade;
+            let grade = here.point.grade;
             if let Control::Bot {
                 base_power_w,
                 steady,
@@ -2385,22 +2487,23 @@ impl Session {
                 && let Steering::Auto(lane) = rider.steering
             {
                 // Joining ghosts are avoided too: they become solid soon.
-                let others: Vec<avoid::Other> = mapped
-                    .iter()
-                    .filter_map(|(p, mine)| {
-                        let mut ahead_m = mine - d;
-                        if let Some(l) = loop_m {
-                            ahead_m -= l * (ahead_m / l).round();
-                        }
-                        (ahead_m.abs() < 80.0).then(|| {
-                            if p.fallen {
-                                avoid::Other::fallen(ahead_m, p.lateral)
-                            } else {
-                                avoid::Other::rider(ahead_m, p.lateral, p.target, p.speed)
-                            }
-                        })
-                    })
-                    .collect();
+                others.clear();
+                others.extend(mapped.iter().filter_map(|&(i, mine)| {
+                    let p = &positions[i];
+                    let mut ahead_m = mine - d;
+                    if let Some(l) = loop_m {
+                        ahead_m -= l * (ahead_m / l).round();
+                    }
+                    if ahead_m.abs() >= OTHERS_REACH_M {
+                        return None;
+                    }
+                    let other = if p.fallen {
+                        avoid::Other::fallen(ahead_m, p.lateral)
+                    } else {
+                        avoid::Other::rider(ahead_m, p.lateral, p.target, p.speed)
+                    };
+                    avoid::matters(&other, rider.state.speed, here.grip()).then_some(other)
+                }));
                 if chaotic
                     && matches!(rider.control, Control::Bot { .. })
                     && collisions::mistake_starts(*id, tick)
@@ -2430,10 +2533,10 @@ impl Session {
                         lane_m: line + lane,
                         limit_m: physics::lateral_limit(width),
                         road_width_m: width,
-                        grip: crate::weather::grip(weather.as_ref(), track, &rider.state),
+                        grip: here.grip(),
                         gap: avoid::GapAhead::on(track, d),
                     };
-                    let plan = avoid::plan(&me, &others, overtake_left, &mut rider.avoid);
+                    let plan = avoid::plan(&me, others, overtake_left, &mut rider.avoid);
                     steering = Steering::Auto(plan.target_m - line);
                     cap = plan.speed_cap;
                 }
@@ -2458,8 +2561,11 @@ impl Session {
             let (speed_before, heading_before) = (rider.state.speed, rider.state.heading);
             let slick =
                 crate::leaves::slick(leaves.as_ref(), weather.as_ref(), track, &rider.state);
-            let on_leaves = weather.as_ref().map(|w| crate::leaves::on_leaves(w, slick));
-            ride::tick_in(
+            // (Never slick in a tunnel, where the weather here is another.)
+            if let Some(air) = &mut here.air {
+                air.weather = crate::leaves::on_leaves(&air.weather, slick);
+            }
+            ride::tick_here(
                 &mut rider.state,
                 &fx.profile(&rider.effective),
                 fx.power(rider.input.power_w),
@@ -2467,7 +2573,7 @@ impl Session {
                 &mut rider.scraping,
                 track,
                 drag,
-                on_leaves.as_ref(),
+                &here,
                 SIM_DT,
             );
             let limit = if rider.wild {
@@ -2603,6 +2709,7 @@ impl Session {
                 abandons.push((*id, reason));
             }
         }
+        self.scratch = scratch;
         for (id, j) in joins {
             self.join_road(id, j);
         }
@@ -2680,18 +2787,18 @@ impl Session {
         if let Some(g) = &r.god {
             return Some([g.pose.pos[0], g.pose.pos[2]]);
         }
-        let p = self.track(id).sample(r.state.distance).position;
+        let p = self.track_of(r).sample(r.state.distance).position;
         Some([p[0], p[2]])
     }
 
     pub fn places(&self) -> Vec<[f64; 2]> {
         self.riders
-            .iter()
-            .map(|(id, r)| {
+            .values()
+            .map(|r| {
                 if let Some(g) = &r.god {
                     return [g.pose.pos[0], g.pose.pos[2]];
                 }
-                let p = self.track(*id).sample(r.state.distance).position;
+                let p = self.track_of(r).sample(r.state.distance).position;
                 [p[0], p[2]]
             })
             .collect()
@@ -3682,6 +3789,70 @@ mod tests {
             "{p:?}"
         );
         assert!(p.direction[0] > 0.99, "{p:?}");
+    }
+
+    /// Realism plan O11: the riders found through the edges they are on
+    /// are the ones the scan over everyone found, at the same distances.
+    #[test]
+    fn others_on_the_path_are_found_through_their_edges() {
+        let net = Arc::new(RoadNetwork::new(ocw_world::bench_kit::grid(5, 80.0)));
+        let start = FreeRideStart {
+            edge: 12,
+            offset_m: 5.0,
+            forward: true,
+        };
+        let mut s = Session::free_ride(net, start);
+        for i in 0..60 {
+            s.add_bot(format!("bot {i}"), 120.0 + f64::from(i % 9) * 30.0);
+        }
+        let mut found = 0;
+        for k in 0..60 * 50 {
+            s.step();
+            if k % 97 != 0 {
+                continue;
+            }
+            for id in s.bots().into_iter().skip(k % 5).step_by(11) {
+                let r = s.riders.get_mut(&id).unwrap();
+                r.path.as_mut().unwrap().u_turn(r.state.distance, 8.0);
+            }
+            let positions: Vec<Pos> = s
+                .riders
+                .iter()
+                .map(|(id, r)| Pos {
+                    id: *id,
+                    distance: r.state.distance,
+                    lateral: 0.0,
+                    at: r.path.as_ref().unwrap().locate(r.state.distance),
+                    speed: 0.0,
+                    target: 0.0,
+                    fallen: false,
+                })
+                .collect();
+            let mut on_edge: Vec<_> = positions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, p)| p.at.map(|(e, f, _)| ((e, f), i)))
+                .collect();
+            on_edge.sort_unstable();
+            let mut mapped = Vec::new();
+            for (id, r) in &s.riders {
+                let (d, path) = (r.state.distance, r.path.as_ref().unwrap());
+                map_others(&positions, &on_edge, *id, d, Some(path), &mut mapped);
+                let scan: Vec<(usize, f64)> = positions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.id != *id)
+                    .filter_map(|(i, p)| {
+                        let (e, f, o) = p.at?;
+                        Some((i, path.distance_of(e, f, o, d)?))
+                    })
+                    .filter(|(_, m)| (m - d).abs() < OTHERS_REACH_M)
+                    .collect();
+                assert_eq!(mapped, scan);
+                found += scan.len();
+            }
+        }
+        assert!(found > 5000, "{found}");
     }
 
     #[test]
