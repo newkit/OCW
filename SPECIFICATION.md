@@ -7436,6 +7436,20 @@ S1–S4 need no decision and no GPU: they can start at once and give most of the
 - **Reading them.** The times are those of the GPU at the clock it chose: with little to do it clocks down, so the same work takes longer (the atmosphere's tables, the same at every size: 0.48 ms at 1080p and 0.39 ms at 1440p in the valley on leela). Compare a pass between two builds at the same scene and size, uncapped, and look at a fixed pass such as `atmosphere_luts` to see whether the clock was the same. Builds on the CPU beside a run spoil its frame times, the pass times much less.
 - **What the GPU has left.** `make test-perf-gpu` rides each scene once without the frame cap at 1920 × 1080 and 2560 × 1440; `--size` takes several sizes, uncapped runs have baselines of their own (`…-uncapped.json`), and `--beside-work` shows the numbers of runs beside builds without a verdict.
 
+First numbers (2026-12-23, High, 40 s after 20 s of warm-up, one run each, beside builds – the frame times are therefore too long; GPU ms, median):
+
+| Machine, app | Scene | Size | GPU | shadow | opaque | transparent | sky | post | ui | compute | frame p50 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| leela, RX 7700S, desktop | town | 1080p | 4.45 | 0.78 | 2.52 | 0.09 | 0.42 | 0.08 | 0.03 | 0.29 | 6.7 |
+| | town | 1440p | 6.83 | 0.88 | 4.12 | 0.29 | 0.62 | 0.15 | 0.03 | 0.31 | 8.0 |
+| | valley | 1080p | 5.28 | 0.74 | 2.91 | 0.14 | 0.64 | 0.11 | 0.04 | 0.41 | 10.0 |
+| | valley | 1440p | 7.12 | 0.71 | 4.32 | 0.30 | 0.77 | 0.19 | 0.03 | 0.38 | 12.3 |
+| | forest | 1080p | 9.09 | 2.37 | 5.10 | 0.14 | 0.64 | 0.11 | 0.03 | 0.38 | 30.4 |
+| | forest | 1440p | 9.94 | 1.92 | 6.30 | 0.26 | 0.64 | 0.16 | 0.03 | 0.28 | 10.0 |
+| leela, Radeon 780M, browser (WebGPU) | hills | 1920 × 937 | 11.74 | 2.81 | 3.72 | 1.28 | 2.87 | 0.74 | 0.12 | 0.19 | 35.3 |
+
+The browser runs on leela's integrated GPU, the desktop on the separate one: the two do not compare. In the browser on WebGL 2 the status is *not available*. With the queries on and off the frame times on leela did not differ beyond the noise (town p50 7.4 and 6.5 ms with, 7.8 and 7.7 ms without). Metal and DirectX 12 are not measured yet.
+
 **What is needed from the user.** Which frame rates count as the target per platform (Q1); which machine and GPU are the reference for absolute numbers (Q2; what GPUs Win11Builder and Weela have); whether failed smoothness checks block merges (Q3); how long and how often soaks run (Q4), and permission to run them on the kiosk screens (marge's kiosk rides the public server and is the user's screen; leela's is stopped) and VR headset time on Weela (someone has to wake the Quest and keep it on); which network profiles matter (Q5); whether an in-app overlay is wanted (Q6).
 
 **Open questions (for the user).**

@@ -179,6 +179,13 @@ class Baselines(unittest.TestCase):
         self.assertIn("BESIDE OTHER WORK", pb.index_line("leela", "town", [busy], res))
         self.assertEqual(pb.evaluate([busy, run()], beside_work=True)["measured"], 1)
 
+    def test_a_busy_runs_chart_has_no_verdict(self):
+        perf = {"summary": run()["summary"], "verdict": "FAIL", "meta": {"busy": True}}
+        self.assertIn("beside other work", pb.title_line("t", perf))
+        self.assertNotIn("FAIL", pb.title_line("t", perf))
+        perf["meta"]["busy"] = False
+        self.assertIn("FAIL", pb.title_line("t", perf))
+
     def test_uncapped_runs_have_baselines_of_their_own(self):
         a = ("leela", "desktop", "high", "town", "2560x1440")
         self.assertEqual(pb.baseline_name(*a), "leela-desktop-high-town-2560x1440.json")

@@ -355,8 +355,10 @@ def title_line(title, perf):
     if not perf:
         return title
     s = perf["summary"]
+    # The app's own verdict does not know that the machine was busy.
+    verdict = "beside other work" if perf.get("meta", {}).get("busy") else perf["verdict"]
     return title + (f"\np50 {s['p50_ms']:.1f} ms · p99 {s['p99_ms']:.1f} ms · 1 % low {s['low1_fps']:.0f} fps · "
-                    f"{s['hitches_per_min']:.1f} hitches/min · {perf['verdict']}")
+                    f"{s['hitches_per_min']:.1f} hitches/min · {verdict}")
 
 
 def chart_pil(frames_json, out, title="", target_fps=60.0, perf=None):
@@ -445,11 +447,7 @@ def chart(frames_json, out, title="", target_fps=60.0, perf=None):
     ax.set_ylim(0, min(top * 1.1, 10 * period))
     ax.set_xlabel("time (s)")
     ax.set_ylabel("frame time (ms)")
-    if perf:
-        s = perf["summary"]
-        title += (f"\np50 {s['p50_ms']:.1f} ms · p99 {s['p99_ms']:.1f} ms · 1 % low {s['low1_fps']:.0f} fps · "
-                  f"{s['hitches_per_min']:.1f} hitches/min · {perf['verdict']}")
-    ax.set_title(title, fontsize=10)
+    ax.set_title(title_line(title, perf), fontsize=10)
     ax.legend(loc="upper right", fontsize=7, ncol=2)
     ax.grid(alpha=0.3)
     fig.tight_layout()
