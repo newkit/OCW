@@ -17,7 +17,7 @@ required-features = ["tools"]
 # JPEG / PNG decoding, BC compression). The app (ocw-render) does not
 # need them; it only reads the converted KTX2 files.
 default = ["tools"]
-tools = ["dep:image", "dep:texpresso", "dep:ureq", "dep:zip"]
+tools = ["dep:ctt", "dep:image", "dep:texpresso", "dep:texture2ddecoder", "dep:ureq", "dep:zip"]
 
 [dependencies]
 ocw-core.workspace = true
@@ -37,6 +37,8 @@ sha2.workspace = true
 ktx2.workspace = true
 image = { workspace = true, optional = true }
 texpresso = { workspace = true, optional = true }
+ctt = { workspace = true, optional = true }
+texture2ddecoder = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 # The workshop's posters (spec 14 Phase 4, 4P W-P3): vector drawing (the

@@ -71,6 +71,7 @@ pub mod slots;
 pub mod stable;
 pub mod unicorn;
 pub mod vehicles;
+pub mod web_set;
 pub mod workshop;
 
 use ocw_core::ProfileId;

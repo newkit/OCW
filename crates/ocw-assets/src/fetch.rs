@@ -143,10 +143,93 @@ pub fn source_maps(files: &[(&'static str, Vec<u8>)]) -> Result<SourceMaps, Stri
     })
 }
 
+/// The manifest's `mean` is what the converter computed.
+fn check_mean(m: &Material, made: Option<[f32; 3]>) -> Result<(), String> {
+    let (Some(want), Some(got)) = (m.mean, made) else {
+        return Ok(());
+    };
+    if want.iter().zip(got).all(|(w, g)| (w - g).abs() < 0.002) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: `mean` is {want:?}, the textures' is {got:?}: update assets/materials.toml",
+        m.id
+    ))
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The formats' PSNR against the sources (dB; albedo / roughness /
+/// normal), per material and on average, and the mean albedos.
+pub fn quality(m: &MaterialManifest, cache: &Path, only: &[String]) -> Result<String, String> {
+    use crate::ktx2::TexFormat as F;
+    use std::fmt::Write;
+    let mut report = Report::default();
+    let columns = [
+        ("bc3 1024", F::Bc3Srgb, 1024),
+        ("bc7 1024", F::Bc7Srgb, 1024),
+        ("bc5 1024", F::Bc5, 1024),
+        ("astc 768", F::Astc6x6Srgb, 768),
+        ("astc-n 768", F::Astc6x6, 768),
+        ("etc2 512", F::Etc2Srgb, 512),
+        ("eac 512", F::EacRg, 512),
+    ];
+    let mut out = String::from("material");
+    for (name, ..) in &columns {
+        let _ = write!(out, " | {name}");
+    }
+    out.push_str(" | mean\n");
+    let mut sums = vec![(0.0f64, 0.0f64); columns.len()];
+    let mut n = 0.0;
+    for mat in &m.materials {
+        if !only.is_empty() && !only.contains(&mat.id) {
+            continue;
+        }
+        let maps = source_maps(&sources(mat, cache, &mut report)?)?;
+        let _ = write!(out, "{}", mat.id);
+        for (i, (_, format, px)) in columns.iter().enumerate() {
+            let rgba = if matches!(format, F::Bc5 | F::Astc6x6 | F::EacRg) {
+                convert::stored_normals(&convert::normals(&maps, *px))
+            } else {
+                convert::stored_albedo(&convert::albedo_rough(&maps, *px))
+            };
+            let t = crate::ktx2::Texture {
+                format: *format,
+                width: *px,
+                height: *px,
+                layers: 1,
+                levels: vec![convert::encode_block(*format, &rgba, *px, *px)?],
+                metadata: vec![],
+            };
+            let (c, a) = convert::psnr(&t, &rgba);
+            sums[i].0 += c;
+            sums[i].1 += a.unwrap_or(0.0);
+            match a {
+                Some(a) => write!(out, " | {c:.1} / {a:.1}"),
+                None => write!(out, " | {c:.1}"),
+            }
+            .expect("a string");
+        }
+        let a = convert::albedo_rough(&maps, convert::SIZE);
+        let _ = writeln!(
+            out,
+            " | [{:.4}, {:.4}, {:.4}]",
+            a.mean(0),
+            a.mean(1),
+            a.mean(2)
+        );
+        n += 1.0;
+    }
+    out.push_str("average");
+    for (c, a) in sums {
+        let _ = write!(out, " | {:.1} / {:.1}", c / n, a / n);
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 /// Fetches and converts every material of `manifest` into `out`.
@@ -173,8 +256,10 @@ pub fn fetch(
         let files = sources(m, cache, &mut report)?;
         let maps = source_maps(&files).map_err(|e| format!("{}: {e}", m.id))?;
         let size = convert::SIZE;
-        let albedo = convert::encode_albedo(&convert::albedo_rough(&maps, size), &m.id);
-        let normal = convert::encode_normal(&convert::normals(&maps, size), &m.id);
+        let bc = crate::web_set::Family::Bc;
+        let albedo = convert::encode_albedo(&convert::albedo_rough(&maps, size), &m.id, bc)?;
+        let normal = convert::encode_normal(&convert::normals(&maps, size), &m.id, bc)?;
+        check_mean(m, crate::materials::mean_of(&albedo))?;
         write_atomic(&out.join(m.albedo_file()), &crate::ktx2::write(&albedo)?)?;
         write_atomic(&out.join(m.normal_file()), &crate::ktx2::write(&normal)?)?;
         write_atomic(&stamp_path, m.stamp().as_bytes())?;
@@ -192,6 +277,22 @@ pub fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A manifest whose far colour is not its textures' is refused.
+    #[test]
+    fn the_manifests_mean_is_checked() {
+        let m = MaterialManifest::parse(crate::materials::SHIPPED).unwrap();
+        let mut m = m.materials[0].clone();
+        m.mean = Some([0.1, 0.2, 0.05]);
+        assert!(check_mean(&m, Some([0.1005, 0.2, 0.05])).is_ok());
+        assert!(
+            check_mean(&m, Some([0.12, 0.2, 0.05]))
+                .unwrap_err()
+                .contains("mean")
+        );
+        m.mean = None;
+        assert!(check_mean(&m, Some([0.9, 0.2, 0.05])).is_ok());
+    }
 
     #[test]
     fn cache_names_are_safe_and_distinct() {

@@ -1,6 +1,6 @@
 //! The material library on the GPU (spec §4.6, Phase 8 T1/T2): the ground
 //! and road materials of `assets/materials/` (`scripts/fetch-materials.sh`)
-//! as two texture arrays each (albedo + roughness BC3, normal BC5).
+//! as two texture arrays each (albedo + roughness BC7, normal BC5).
 //!
 //! The library is looked for beside the binary, in the AppImage / macOS
 //! bundle layout, in the checkout and in `$OCW_MATERIALS`
@@ -8,6 +8,12 @@
 //! turns it off. Without it, or on a GPU without BC texture compression,
 //! the world keeps the flat land-use colours. The console command
 //! `materials` reports which library is in use and lists the credits.
+//!
+//! **The look and its textures are two things** (realism plan E1): the
+//! layers' sizes, mean colours and class mixes ([`MaterialLibrary::look_only`])
+//! are what the tiles are built for, the textures ([`Maps`]) can come later
+//! and go again ([`crate::material_stream`], the browser): the materials
+//! take them in place ([`sync_maps`]), no tile is built again.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{
@@ -16,15 +22,27 @@ use bevy::image::{
 };
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    Extent3d, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
-    TextureViewDescriptor, TextureViewDimension,
+    AstcBlock, AstcChannel, Extent3d, TextureDataOrder, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureUsages, TextureViewDescriptor, TextureViewDimension,
 };
 use clap::Command;
 use ocw_assets::ktx2::TexFormat;
-use ocw_assets::materials::{BUILDING_IDS, GEAR_IDS, GROUND_IDS, Library, Loaded, ROAD_IDS};
+use ocw_assets::materials::{
+    BUILDING_IDS, GEAR_IDS, GROUND_IDS, Library, Loaded, Material, MaterialManifest, ROAD_IDS,
+    UNKNOWN_MEAN,
+};
 
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
-use crate::ground::{ClassMix, GROUND_LAYERS, TerrainLook};
+use crate::ground::{ClassMix, GROUND_LAYERS, TerrainLook, TerrainMaterial};
+use crate::material_stream::MaterialStream;
+use crate::road_material::RoadMaterial;
+
+/// The two texture arrays of a use: albedo with roughness, and normals.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Maps {
+    pub albedo: Handle<Image>,
+    pub normal: Handle<Image>,
+}
 
 /// The ground of one region: the nine layer slots filled with the
 /// region's materials (`[[region]]` in `assets/materials.toml`; the first
@@ -33,13 +51,23 @@ use crate::ground::{ClassMix, GROUND_LAYERS, TerrainLook};
 pub struct GroundSet {
     pub id: String,
     pub time_zones: Vec<String>,
-    pub albedo: Handle<Image>,
-    pub normal: Handle<Image>,
-    /// Look with the layer sizes (textured).
+    /// `None`: not loaded (yet).
+    pub maps: Option<Maps>,
+    /// Look with the layer sizes, as textured
+    /// ([`GroundSet::look_now`]: as it is drawn now).
     pub look: TerrainLook,
     /// Mean albedo of the layers (linear RGB).
     pub means: [[f32; 3]; GROUND_LAYERS],
     pub mix: ClassMix,
+}
+
+impl GroundSet {
+    /// The look with or without the textures, as they are here now.
+    pub fn look_now(&self) -> TerrainLook {
+        let mut look = self.look;
+        look.mode.x = if self.maps.is_some() { 1.0 } else { 0.0 };
+        look
+    }
 }
 
 /// The loaded library (absent until loaded; [`MaterialState`] says why not).
@@ -47,8 +75,8 @@ pub struct GroundSet {
 pub struct MaterialLibrary {
     /// The default ground set first, then one per region.
     pub sets: Vec<GroundSet>,
-    pub road_albedo: Handle<Image>,
-    pub road_normal: Handle<Image>,
+    /// The road layers' textures (`None`: not loaded yet).
+    pub road: Option<Maps>,
     /// Repeat sizes of the road layers (m).
     pub road_sizes: [f32; ROAD_IDS.len()],
     /// Mean albedo of the road layers (linear RGB).
@@ -61,9 +89,139 @@ pub struct MaterialLibrary {
     pub gear: Option<GearLayers>,
     pub credits: Vec<String>,
     pub dir: String,
+    /// Whether the orthophoto corridor (spec §14 Phase 8 T7) is drawn with
+    /// it: its tile textures are BC3, 2.7 MB each and made on the CPU, so
+    /// only with the desktop's library.
+    pub corridor: bool,
+    /// The textures were given up for this ride
+    /// ([`crate::material_stream::make_way`]).
+    pub flat: bool,
 }
 
 impl MaterialLibrary {
+    /// The library of `manifest` without its textures: the sizes, mean
+    /// colours (`mean`) and class mixes everything is built for.
+    pub fn look_only(
+        manifest: &MaterialManifest,
+        mean: impl Fn(&Material) -> [f32; 3],
+    ) -> Result<Self, String> {
+        let find = |id: &str| {
+            manifest
+                .get(id)
+                .ok_or_else(|| format!("material `{id}` missing"))
+        };
+        let layer = |id: &str| find(id).map(|m| (m.size_m, mean(m)));
+        let road = ROAD_IDS
+            .iter()
+            .map(|id| layer(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ground = |id: &str, time_zones: Vec<String>, ids: Vec<String>, mix: ClassMix| {
+            let layers = ids
+                .iter()
+                .map(|id| layer(id))
+                .collect::<Result<Vec<_>, String>>()?;
+            let mut look = TerrainLook::default();
+            look.mode.x = 1.0;
+            for (i, (size, _)) in layers.iter().enumerate() {
+                look.set_size(i, *size);
+            }
+            Ok::<_, String>(GroundSet {
+                id: id.to_owned(),
+                time_zones,
+                maps: None,
+                look,
+                means: std::array::from_fn(|i| layers[i].1),
+                mix,
+            })
+        };
+        let mut sets = vec![ground(
+            "default",
+            Vec::new(),
+            GROUND_IDS.iter().map(|s| (*s).to_owned()).collect(),
+            crate::ground::default_mix(),
+        )?];
+        for r in &manifest.regions {
+            sets.push(ground(
+                &r.id,
+                r.time_zones.clone(),
+                GROUND_IDS.iter().map(|s| r.layer(s)).collect(),
+                crate::ground::region_mix(r),
+            )?);
+        }
+        let buildings = BUILDING_IDS
+            .iter()
+            .map(|id| layer(id))
+            .collect::<Result<Vec<_>, _>>();
+        let gear = GEAR_IDS
+            .iter()
+            .map(|id| layer(id))
+            .collect::<Result<Vec<_>, _>>();
+        let old = |what: &str, e: String| warn!("{what} without textures: {e}");
+        Ok(Self {
+            sets,
+            road: None,
+            road_sizes: std::array::from_fn(|i| road[i].0),
+            road_means: std::array::from_fn(|i| road[i].1),
+            buildings: buildings
+                .map_err(|e| old("houses", e))
+                .ok()
+                .map(|l| BuildingLayers {
+                    maps: None,
+                    sizes: std::array::from_fn(|i| l[i].0),
+                    means: std::array::from_fn(|i| l[i].1),
+                }),
+            gear: gear
+                .map_err(|e| old("riders and bikes", e))
+                .ok()
+                .map(|l| GearLayers {
+                    maps: None,
+                    sizes: std::array::from_fn(|i| l[i].0),
+                    means: std::array::from_fn(|i| l[i].1),
+                }),
+            credits: ocw_assets::materials::credits(manifest)
+                .iter()
+                .map(|c| c.line())
+                .collect(),
+            dir: String::new(),
+            corridor: false,
+            flat: false,
+        })
+    }
+
+    /// What tiles are built for: without splat weights once the textures
+    /// are given up.
+    pub fn splat_mix(&self, set: &GroundSet) -> Option<std::sync::Arc<ClassMix>> {
+        (!self.flat).then(|| std::sync::Arc::new(set.mix))
+    }
+
+    /// The slot of a pack's textures ([`ocw_assets::web_set::packs`]).
+    pub fn maps_mut(&mut self, pack: &str) -> Option<&mut Option<Maps>> {
+        use ocw_assets::web_set::{BUILDING_PACK, GEAR_PACK, ROAD_PACK, ground_pack};
+        match pack {
+            ROAD_PACK => Some(&mut self.road),
+            BUILDING_PACK => self.buildings.as_mut().map(|b| &mut b.maps),
+            GEAR_PACK => self.gear.as_mut().map(|g| &mut g.maps),
+            _ => self
+                .sets
+                .iter_mut()
+                .find(|s| ground_pack(&s.id) == pack)
+                .map(|s| &mut s.maps),
+        }
+    }
+
+    /// Every texture gone (their memory with the last material that lets
+    /// go of them, [`sync_maps`]); the look stays.
+    pub fn drop_maps(&mut self) {
+        self.road = None;
+        self.sets.iter_mut().for_each(|s| s.maps = None);
+        if let Some(b) = &mut self.buildings {
+            b.maps = None;
+        }
+        if let Some(g) = &mut self.gear {
+            g.maps = None;
+        }
+    }
+
     /// The ground set of a package with this time zone.
     pub fn set_for(&self, time_zone: Option<&str>) -> &GroundSet {
         time_zone
@@ -80,8 +238,7 @@ impl MaterialLibrary {
 /// order (`ocw_assets::materials::BUILDING_IDS`).
 #[derive(Clone)]
 pub struct BuildingLayers {
-    pub albedo: Handle<Image>,
-    pub normal: Handle<Image>,
+    pub maps: Option<Maps>,
     /// Repeat sizes (m).
     pub sizes: [f32; crate::house_style::LAYERS],
     /// Mean albedo (linear RGB).
@@ -93,69 +250,9 @@ pub struct BuildingLayers {
 /// carbon twill, saddle leather).
 #[derive(Clone)]
 pub struct GearLayers {
-    pub albedo: Handle<Image>,
-    pub normal: Handle<Image>,
+    pub maps: Option<Maps>,
     pub sizes: [f32; GEAR_IDS.len()],
     pub means: [[f32; 3]; GEAR_IDS.len()],
-}
-
-/// The gear layers of a library, if it has them all (an older library
-/// folder: none, with a warning).
-fn gear_layers(lib: &Library, images: &mut Assets<Image>) -> Option<GearLayers> {
-    let l = match layers(lib, &GEAR_IDS) {
-        Ok(l) => l,
-        Err(e) => {
-            warn!("riders and bikes without textures: {e} (run scripts/fetch-materials.sh)");
-            return None;
-        }
-    };
-    let albedo: Vec<_> = l.iter().map(|m| &m.albedo).collect();
-    let normal: Vec<_> = l.iter().map(|m| &m.normal).collect();
-    match (
-        array_image(&albedo, "gear albedo"),
-        array_image(&normal, "gear normal"),
-    ) {
-        (Ok(a), Ok(n)) => Some(GearLayers {
-            albedo: images.add(a),
-            normal: images.add(n),
-            sizes: std::array::from_fn(|i| l[i].material.size_m),
-            means: std::array::from_fn(|i| l[i].mean),
-        }),
-        (Err(e), _) | (_, Err(e)) => {
-            warn!("riders and bikes without textures: {e}");
-            None
-        }
-    }
-}
-
-/// The building layers of a library, if it has them all (an older library
-/// folder without the T4 materials: none, with a warning).
-fn building_layers(lib: &Library, images: &mut Assets<Image>) -> Option<BuildingLayers> {
-    let l = match layers(lib, &BUILDING_IDS) {
-        Ok(l) => l,
-        Err(e) => {
-            warn!("houses without textures: {e} (run scripts/fetch-materials.sh)");
-            return None;
-        }
-    };
-    let albedo: Vec<_> = l.iter().map(|m| &m.albedo).collect();
-    let normal: Vec<_> = l.iter().map(|m| &m.normal).collect();
-    let (a, n) = match (
-        array_image(&albedo, "building albedo"),
-        array_image(&normal, "building normal"),
-    ) {
-        (Ok(a), Ok(n)) => (a, n),
-        (Err(e), _) | (_, Err(e)) => {
-            warn!("houses without textures: {e}");
-            return None;
-        }
-    };
-    Some(BuildingLayers {
-        albedo: images.add(a),
-        normal: images.add(n),
-        sizes: std::array::from_fn(|i| l[i].material.size_m),
-        means: std::array::from_fn(|i| l[i].mean),
-    })
 }
 
 /// Whether the library is in use, and why not.
@@ -164,6 +261,8 @@ pub enum MaterialState {
     #[default]
     Pending,
     Loaded(String),
+    /// The look is in use, the textures come ([`crate::material_stream`]).
+    Streaming(String),
     Unavailable(String),
 }
 
@@ -175,6 +274,15 @@ impl Plugin for MaterialsPlugin {
             .add_systems(
                 PreUpdate,
                 load_library.run_if(|s: Res<MaterialState>| *s == MaterialState::Pending),
+            )
+            .add_systems(
+                Update,
+                (
+                    crate::material_stream::take_textures,
+                    crate::material_stream::make_way,
+                    sync_maps.run_if(resource_exists_and_changed::<MaterialLibrary>),
+                )
+                    .chain(),
             )
             .console_command(ConsoleCommand::new(
                 Permission::User,
@@ -189,6 +297,10 @@ fn materials_command(world: &mut World, _: &clap::ArgMatches) -> Result<String, 
     let mut out = match world.resource::<MaterialState>().clone() {
         MaterialState::Pending => "material library: not loaded yet".to_owned(),
         MaterialState::Loaded(d) => format!("material library: {d}"),
+        MaterialState::Streaming(d) => match world.get_resource::<MaterialStream>() {
+            Some(m) => format!("material library: {d}: {}", m.status()),
+            None => format!("material library: {d}"),
+        },
         MaterialState::Unavailable(why) => format!("material library: off ({why}); flat colours"),
     };
     if let Some(lib) = world.get_resource::<MaterialLibrary>() {
@@ -218,12 +330,28 @@ fn load_library(
     mut state: ResMut<MaterialState>,
     support: Option<Res<CompressedImageFormatSupport>>,
     mut images: ResMut<Assets<Image>>,
+    stream: Option<ResMut<MaterialStream>>,
 ) {
     let Some(support) = support else {
         // No render device (headless tests): stay flat.
         *state = MaterialState::Unavailable("no GPU".into());
         return;
     };
+    // The browser: the look now, the textures while riding.
+    if let Some(mut stream) = stream {
+        *state = match stream.start(support.0) {
+            Ok(lib) => {
+                info!("material library: {}", stream.status());
+                commands.insert_resource(lib);
+                MaterialState::Streaming("the page's texture set".into())
+            }
+            Err(why) => {
+                info!("material library off: {why}");
+                MaterialState::Unavailable(why)
+            }
+        };
+        return;
+    }
     if !support.0.contains(CompressedImageFormats::BC) {
         *state = MaterialState::Unavailable("the GPU has no BC texture compression".into());
         warn!("material library off: the GPU has no BC texture compression");
@@ -273,9 +401,18 @@ fn layers<'a>(lib: &'a Library, ids: &[&str]) -> Result<Vec<&'a Loaded>, String>
 
 /// The GPU format of a library texture format.
 pub fn gpu_format(f: TexFormat) -> TextureFormat {
+    let astc = |channel| TextureFormat::Astc {
+        block: AstcBlock::B6x6,
+        channel,
+    };
     match f {
         TexFormat::Bc3Srgb => TextureFormat::Bc3RgbaUnormSrgb,
+        TexFormat::Bc7Srgb => TextureFormat::Bc7RgbaUnormSrgb,
         TexFormat::Bc5 => TextureFormat::Bc5RgUnorm,
+        TexFormat::Astc6x6Srgb => astc(AstcChannel::UnormSrgb),
+        TexFormat::Astc6x6 => astc(AstcChannel::Unorm),
+        TexFormat::Etc2Srgb => TextureFormat::Etc2Rgba8UnormSrgb,
+        TexFormat::EacRg => TextureFormat::EacRg11Unorm,
         TexFormat::Rgba8Srgb => TextureFormat::Rgba8UnormSrgb,
         TexFormat::Rgba8 => TextureFormat::Rgba8Unorm,
     }
@@ -307,20 +444,61 @@ pub fn array_image(
             data.extend_from_slice(level);
         }
     }
-    Ok(Image {
+    let layers = textures.len() as u32;
+    Ok(maps_image(
+        first,
+        layers,
+        data,
+        TextureDataOrder::LayerMajor,
+        ANISOTROPY,
+        label,
+    ))
+}
+
+/// Anisotropic filtering of the library's textures; phones take less
+/// ([`crate::material_stream`]).
+pub const ANISOTROPY: u16 = 8;
+
+/// A pack as it is loaded (its levels hold all layers) as an image.
+pub fn pack_image(t: ocw_assets::ktx2::Texture, anisotropy: u16) -> Image {
+    let mut data = Vec::with_capacity(t.bytes());
+    for level in &t.levels {
+        data.extend_from_slice(level);
+    }
+    maps_image(
+        &t,
+        t.layers,
+        data,
+        TextureDataOrder::MipMajor,
+        anisotropy,
+        "material pack",
+    )
+}
+
+/// A texture array of `like`'s size and format: repeating, trilinear,
+/// anisotropic.
+fn maps_image(
+    like: &ocw_assets::ktx2::Texture,
+    layers: u32,
+    data: Vec<u8>,
+    data_order: TextureDataOrder,
+    anisotropy: u16,
+    label: &'static str,
+) -> Image {
+    Image {
         data: Some(data),
-        data_order: TextureDataOrder::LayerMajor,
+        data_order,
         texture_descriptor: TextureDescriptor {
             label: Some(label),
             size: Extent3d {
-                width: first.width,
-                height: first.height,
-                depth_or_array_layers: textures.len() as u32,
+                width: like.width,
+                height: like.height,
+                depth_or_array_layers: layers,
             },
-            mip_level_count: first.levels.len() as u32,
+            mip_level_count: like.levels.len() as u32,
             sample_count: 1,
             dimension: TextureDimension::D2,
-            format: gpu_format(first.format),
+            format: gpu_format(like.format),
             usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
             view_formats: &[],
         },
@@ -330,7 +508,7 @@ pub fn array_image(
             mag_filter: ImageFilterMode::Linear,
             min_filter: ImageFilterMode::Linear,
             mipmap_filter: ImageFilterMode::Linear,
-            anisotropy_clamp: 8,
+            anisotropy_clamp: anisotropy,
             ..default()
         }),
         texture_view_descriptor: Some(TextureViewDescriptor {
@@ -340,7 +518,7 @@ pub fn array_image(
         }),
         asset_usage: RenderAssetUsages::RENDER_WORLD,
         ..default()
-    })
+    }
 }
 
 /// The resource for a loaded library.
@@ -348,64 +526,115 @@ pub fn library_resource(
     lib: &Library,
     images: &mut Assets<Image>,
 ) -> Result<MaterialLibrary, String> {
-    let road = layers(lib, &ROAD_IDS)?;
-    fn albedo<'a>(l: &[&'a Loaded]) -> Vec<&'a ocw_assets::ktx2::Texture> {
-        l.iter().map(|m| &m.albedo).collect()
-    }
-    fn normal<'a>(l: &[&'a Loaded]) -> Vec<&'a ocw_assets::ktx2::Texture> {
-        l.iter().map(|m| &m.normal).collect()
-    }
-    let mut sets = Vec::new();
-    let mut ground_set = |id: &str,
-                          time_zones: Vec<String>,
-                          ids: Vec<String>,
-                          mix: ClassMix|
-     -> Result<GroundSet, String> {
-        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let ground = layers(lib, &refs)?;
-        let mut look = TerrainLook::default();
-        look.mode.x = 1.0;
-        for (i, m) in ground.iter().enumerate() {
-            look.set_size(i, m.material.size_m);
-        }
-        Ok(GroundSet {
-            id: id.to_owned(),
-            time_zones,
-            albedo: images.add(array_image(&albedo(&ground), "ground albedo")?),
-            normal: images.add(array_image(&normal(&ground), "ground normal")?),
-            look,
-            means: std::array::from_fn(|i| ground[i].mean),
-            mix,
+    let mut res = MaterialLibrary::look_only(&lib.manifest, |m| {
+        lib.get(&m.id).map_or(UNKNOWN_MEAN, |l| l.mean)
+    })?;
+    let mut maps = |ids: &[&str], labels: [&'static str; 2]| -> Result<Maps, String> {
+        let l = layers(lib, ids)?;
+        let albedo: Vec<_> = l.iter().map(|m| &m.albedo).collect();
+        let normal: Vec<_> = l.iter().map(|m| &m.normal).collect();
+        Ok(Maps {
+            albedo: images.add(array_image(&albedo, labels[0])?),
+            normal: images.add(array_image(&normal, labels[1])?),
         })
     };
-    sets.push(ground_set(
-        "default",
-        Vec::new(),
-        GROUND_IDS.iter().map(|s| (*s).to_owned()).collect(),
-        crate::ground::default_mix(),
-    )?);
-    for r in &lib.manifest.regions {
-        sets.push(ground_set(
-            &r.id,
-            r.time_zones.clone(),
-            GROUND_IDS.iter().map(|s| r.layer(s)).collect(),
-            crate::ground::region_mix(r),
-        )?);
-    }
-    Ok(MaterialLibrary {
-        sets,
-        road_albedo: images.add(array_image(&albedo(&road), "road albedo")?),
-        road_normal: images.add(array_image(&normal(&road), "road normal")?),
-        road_sizes: std::array::from_fn(|i| road[i].material.size_m),
-        road_means: std::array::from_fn(|i| road[i].mean),
-        buildings: building_layers(lib, images),
-        gear: gear_layers(lib, images),
-        credits: ocw_assets::materials::credits(&lib.manifest)
+    let ground = ["ground albedo", "ground normal"];
+    for set in &mut res.sets {
+        let region = lib.manifest.regions.iter().find(|r| r.id == set.id);
+        let ids: Vec<String> = GROUND_IDS
             .iter()
-            .map(|c| c.line())
-            .collect(),
-        dir: lib.dir.display().to_string(),
-    })
+            .map(|s| region.map_or_else(|| (*s).to_owned(), |r| r.layer(s)))
+            .collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        set.maps = Some(maps(&refs, ground)?);
+    }
+    res.road = Some(maps(&ROAD_IDS, ["road albedo", "road normal"])?);
+    // An older library folder may lack these (a warning, no textures).
+    let mut optional = |ids: &[&str], labels, what: &str| {
+        maps(ids, labels)
+            .map_err(|e| warn!("{what} without textures: {e} (run scripts/fetch-materials.sh)"))
+            .ok()
+    };
+    if let Some(b) = &mut res.buildings {
+        b.maps = optional(
+            &BUILDING_IDS,
+            ["building albedo", "building normal"],
+            "houses",
+        );
+    }
+    if let Some(g) = &mut res.gear {
+        g.maps = optional(
+            &GEAR_IDS,
+            ["gear albedo", "gear normal"],
+            "riders and bikes",
+        );
+    }
+    res.buildings = res.buildings.filter(|b| b.maps.is_some());
+    res.gear = res.gear.filter(|g| g.maps.is_some());
+    res.dir = lib.dir.display().to_string();
+    res.corridor = true;
+    Ok(res)
+}
+
+/// Puts `maps` (or none) into a material's two slots and says whether that
+/// changes anything.
+fn slots_differ(maps: Option<&Maps>, albedo: &Option<Handle<Image>>, textured: bool) -> bool {
+    match maps {
+        Some(m) => !textured || albedo.as_ref() != Some(&m.albedo),
+        None => textured,
+    }
+}
+
+/// The library's textures came or went: the ground of the loaded tiles and
+/// the roads take them in place (houses: `building_material`, riders and
+/// bikes: `gear`; tiles made later: `package`).
+pub(crate) fn sync_maps(
+    library: Res<MaterialLibrary>,
+    world: Option<Res<crate::package::PackageWorld>>,
+    tiles: Option<Res<crate::package::TileStreamer>>,
+    terrain: Option<ResMut<Assets<TerrainMaterial>>>,
+    roads: Option<ResMut<Assets<RoadMaterial>>>,
+) {
+    if let (Some(world), Some(tiles), Some(mut terrain)) = (world, tiles, terrain) {
+        for ((member, _), handle) in &tiles.terrain {
+            let tz = world
+                .set
+                .members()
+                .get(*member)
+                .and_then(|m| m.package())
+                .and_then(|p| p.time_zone.as_deref());
+            let maps = library.set_for(tz).maps.as_ref();
+            // A tile without splat weights cannot be textured.
+            let changes = terrain.get(handle).is_some_and(|m| {
+                let e = &m.extension;
+                (maps.is_none() || e.splat_a.is_some())
+                    && slots_differ(maps, &e.albedo, e.look.textured())
+            });
+            if changes && let Some(mut m) = terrain.get_mut(handle) {
+                let e = &mut m.extension;
+                e.look.mode.x = if maps.is_some() { 1.0 } else { 0.0 };
+                e.albedo = maps.map(|m| m.albedo.clone());
+                e.normal = maps.map(|m| m.normal.clone());
+                if library.flat {
+                    // Given up: the weights are of no more use.
+                    (e.splat_a, e.splat_b) = (None, None);
+                }
+            }
+        }
+    }
+    if let Some(mut roads) = roads {
+        let maps = library.road.as_ref();
+        let ids: Vec<_> = roads
+            .iter()
+            .filter(|(_, m)| slots_differ(maps, &m.extension.albedo, m.extension.look.mode.x > 0.5))
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            if let Some(mut m) = roads.get_mut(id) {
+                m.extension.set_library(&library);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -419,6 +648,7 @@ mod tests {
             format,
             width: size,
             height: size,
+            layers: 1,
             levels: (0..n)
                 .map(|i| vec![fill; format.level_bytes((size >> i).max(1), (size >> i).max(1))])
                 .collect(),
@@ -447,6 +677,74 @@ mod tests {
         let small = tex(TexFormat::Bc3Srgb, 4, 0);
         assert!(array_image(&[&a, &small], "t").is_err());
         assert_eq!(gpu_format(TexFormat::Bc5), TextureFormat::Bc5RgUnorm);
+    }
+
+    /// Every format of the texture sets is the same block on the GPU.
+    #[test]
+    fn gpu_formats_have_the_files_blocks() {
+        for f in TexFormat::ALL {
+            let g = gpu_format(f);
+            assert_eq!(g.block_dimensions(), (f.block_px(), f.block_px()), "{f:?}");
+            assert_eq!(
+                g.block_copy_size(None),
+                Some(f.block_bytes() as u32),
+                "{f:?}"
+            );
+            let srgb = matches!(
+                f,
+                TexFormat::Bc3Srgb
+                    | TexFormat::Bc7Srgb
+                    | TexFormat::Astc6x6Srgb
+                    | TexFormat::Etc2Srgb
+                    | TexFormat::Rgba8Srgb
+            );
+            assert_eq!(g.is_srgb(), srgb, "{f:?}");
+        }
+    }
+
+    /// A pack's levels hold all layers: the image is mip-major.
+    #[test]
+    fn a_pack_becomes_one_mip_major_array() {
+        let (a, b) = (
+            tex(TexFormat::Astc6x6, 12, 1),
+            tex(TexFormat::Astc6x6, 12, 2),
+        );
+        let t = Texture::stack(&[&a, &b], vec![]).unwrap();
+        let img = pack_image(t, 2);
+        assert_eq!(img.data_order, TextureDataOrder::MipMajor);
+        assert_eq!(img.texture_descriptor.size.depth_or_array_layers, 2);
+        let level0 = a.levels[0].len();
+        let data = img.data.unwrap();
+        assert!(data[..level0].iter().all(|x| *x == 1));
+        assert!(data[level0..2 * level0].iter().all(|x| *x == 2));
+    }
+
+    /// The look without the textures: the same sizes, means and mixes, not
+    /// textured until the maps come.
+    #[test]
+    fn the_look_comes_without_the_textures() {
+        let manifest = MaterialManifest::parse(ocw_assets::materials::SHIPPED).unwrap();
+        for m in &manifest.materials {
+            assert!(m.mean.is_some(), "{}: no `mean` in the manifest", m.id);
+        }
+        let mut lib = MaterialLibrary::look_only(&manifest, |m| m.mean.unwrap()).unwrap();
+        assert_eq!(lib.sets.len(), 1 + manifest.regions.len());
+        let set = lib.set_for(Some("Atlantic/Canary"));
+        assert_eq!(set.id, "volcanic");
+        assert!(set.look.textured() && !set.look_now().textured());
+        let maps = Maps {
+            albedo: Handle::default(),
+            normal: Handle::default(),
+        };
+        for p in ocw_assets::web_set::packs(&manifest) {
+            *lib.maps_mut(&p.id).expect("a slot per pack") = Some(maps.clone());
+        }
+        assert!(lib.maps_mut("ground-nowhere").is_none());
+        assert!(lib.set_for(None).look_now().textured());
+        assert!(lib.road.is_some() && lib.gear.as_ref().unwrap().maps.is_some());
+        lib.drop_maps();
+        assert!(lib.road.is_none() && lib.buildings.as_ref().unwrap().maps.is_none());
+        assert!(!lib.set_for(None).look_now().textured());
     }
 
     /// The road layers are the road surfaces' materials, in code order.

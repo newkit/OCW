@@ -32,6 +32,8 @@ import bevy_pbr::render::{
 };
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d_array};
 
+import ocw_render::maps;
+
 struct GearLook {
     // x: kind (KIND_*); y: garment (0 none, 1 jersey, 2 shorts, 3 helmet);
     // z: pattern (ocw_core::KitPattern wire number); w: flags (1 three
@@ -79,9 +81,9 @@ fn sample_albedo(slot: u32, uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f
 
 fn sample_normal(slot: u32, uv: vec2<f32>, layer: i32, gx: vec2<f32>, gy: vec2<f32>) -> vec2<f32> {
 @if(BINDLESS)
-    return textureSampleGrad(bindless_textures_2d_array[gear_indices[slot].normal], bindless_samplers_filtering[gear_indices[slot].albedo_sampler], uv, layer, gx, gy).xy * 2.0 - 1.0;
+    return maps::normal_xy(textureSampleGrad(bindless_textures_2d_array[gear_indices[slot].normal], bindless_samplers_filtering[gear_indices[slot].albedo_sampler], uv, layer, gx, gy));
 @else
-    return textureSampleGrad(normal_array, array_sampler, uv, layer, gx, gy).xy * 2.0 - 1.0;
+    return maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, layer, gx, gy));
 }
 
 const KIND_PLAIN: u32 = 0u;

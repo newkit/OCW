@@ -705,6 +705,31 @@ enum MaterialsCmd {
         manifest: PathBuf,
         dir: Option<PathBuf>,
     },
+    /// Write the browser app's texture set (`ocw_assets::web_set`): texture
+    /// arrays in ASTC, ETC2 / EAC and BC with an index and checksums.
+    Web {
+        #[arg(long, default_value = "assets/materials.toml")]
+        manifest: PathBuf,
+        #[arg(long, default_value = "assets/materials-web")]
+        out: PathBuf,
+        /// Download cache (default: $OCW_MATERIAL_CACHE or the user cache).
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// Only these format families (bc, astc, etc2; comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        families: Vec<String>,
+    },
+    /// How close every block format comes to the sources (PSNR per
+    /// material) and the mean albedos for the manifest.
+    Quality {
+        #[arg(long, default_value = "assets/materials.toml")]
+        manifest: PathBuf,
+        #[arg(long)]
+        cache: Option<PathBuf>,
+        /// Only these material ids (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+    },
     /// Print the credits (Markdown).
     Credits {
         #[arg(long, default_value = "assets/materials.toml")]
@@ -829,6 +854,76 @@ fn materials(cmd: MaterialsCmd) -> ExitCode {
                     for (f, sha) in files {
                         println!("{sha}  {f}");
                     }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        MaterialsCmd::Web {
+            manifest,
+            out,
+            cache,
+            families,
+        } => {
+            use ocw_assets::web_set::{Family, Tier};
+            let m = match read_manifest(&manifest) {
+                Ok(m) => m,
+                Err(c) => return c,
+            };
+            let wanted: Vec<Family> = Family::ALL
+                .into_iter()
+                .filter(|f| families.is_empty() || families.iter().any(|n| n == f.name()))
+                .collect();
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            let index = match ocw_assets::web_set::build(&m, &out, &cache, &wanted) {
+                Ok(i) => i,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mb = |b: u64| b as f64 / 1e6;
+            let total: u64 = index.files.iter().map(|f| f.bytes).sum();
+            println!(
+                "{}: {} files, {:.1} MB",
+                out.display(),
+                index.files.len(),
+                mb(total)
+            );
+            for f in wanted {
+                for t in [Tier::Full, Tier::Phone] {
+                    let packs = ["ground-default", "road", "building", "gear"];
+                    let each: Vec<String> = packs
+                        .iter()
+                        .map(|p| format!("{p} {:.1}", mb(index.bytes(&[p], f, t))))
+                        .collect();
+                    println!(
+                        "{:5} {:6} {:5.1} MB a place ({})",
+                        f.name(),
+                        t.name(),
+                        mb(index.bytes(&packs, f, t)),
+                        each.join(", ")
+                    );
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        MaterialsCmd::Quality {
+            manifest,
+            cache,
+            only,
+        } => {
+            let m = match read_manifest(&manifest) {
+                Ok(m) => m,
+                Err(c) => return c,
+            };
+            let cache = cache.unwrap_or_else(ocw_assets::fetch::default_cache);
+            match ocw_assets::fetch::quality(&m, &cache, &only) {
+                Ok(table) => {
+                    print!("{table}");
                     ExitCode::SUCCESS
                 }
                 Err(e) => {

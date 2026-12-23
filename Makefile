@@ -97,8 +97,8 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
 .PHONY: help test-colour test-colour-scripts test-look test-look-scripts test-web-update workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-room-image test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-web-riders-memory test-web-workshop-forward
-	clippy check run server materials deploy-test clean clean-test-output macos-app \
-	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
+	clippy check run server materials materials-web deploy-test clean clean-test-output macos-app \
+	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-bisect test-web-ios test-ride-phone-textures test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
 	test-hdr-shot test-perf test-perf-gpu test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
@@ -369,6 +369,9 @@ workshop-web-preview: ## The workshop app's public build into target/web-preview
 
 test-ride-phone-memory: web ## The full ride app's phone memory (spec 14 Phase 10, 10G *Phone memory budget*): headless WebKit as an iPhone (430 x 932 at 3, WebGL 2) on a short Hills ride - fails above 80 MB of GPU memory (the peak included) or 240 MB of wasm memory; pictures and samples into test-output/ride-memory/ (WebKit: a Debian machine, marge)
 	scripts/test-ride-phone-memory.py --out test-output/ride-memory --check
+
+test-ride-phone-textures: ## The material library's memory on a phone (spec 4.6 *The browser's texture set*): the ride of test-ride-phone-memory on the streamed Liechtenstein, Black Forest and Tenerife maps, 3 minutes each - fails when the textures are not drawn, take more than 6 MB, or the ride takes more than 80 MB of graphics memory with them (make materials-web web first)
+	scripts/test-ride-phone-memory.py --out test-output/ride-memory --seconds 180 --region liechtenstein --region blackforest --region tenerife --check
 
 test-web-riders-memory: web ## The browser ride's memory per other rider on a phone (spec 14 Phase 10, 10G *Other riders' memory*): headless WebKit as an iPhone 15 (390 x 844 at 3, WebGL 2, Low) with 0, 10, 20, 40 and again 0 in-page bots - fails above 0.6 MB of heap or 0.5 MB of GPU memory per rider at 40, more than 9 full avatars, or memory not given back when they left; samples into test-output/riders-memory/ (WebKit: a Debian machine, marge)
 	scripts/test-web-riders-memory.py --out test-output/riders-memory --check
@@ -796,6 +799,9 @@ wasm screenshot screenshot-wayland smoke video video-wayland:
 
 materials: ## Fetch the material library (pinned CC0 textures → KTX2) into assets/materials/ (spec §4.6)
 	scripts/fetch-materials.sh
+
+materials-web: ## The browser app's texture set (ASTC, ETC2, BC) from the same pins into assets/materials-web/ (spec 4.6); make web and web-preview put it into the page
+	scripts/fetch-materials.sh --web
 
 deploy-test: ## Build on MACHINE (default marge) and deploy for its kiosk (scripts/ocw-kiosk.sh)
 	scripts/deploy-test.sh $(or $(MACHINE),marge)

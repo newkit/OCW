@@ -137,6 +137,11 @@ pub struct Material {
     /// Packed ambient occlusion (R), roughness (G), metalness (B).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<SourceFile>,
+    /// Mean albedo (linear RGB, occlusion applied) as the converter
+    /// computes it: the far colour, also known where no texture is (the
+    /// browser before its textures arrive). `materials fetch` checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean: Option<[f32; 3]>,
 }
 
 impl Material {
@@ -185,7 +190,8 @@ impl Material {
 pub const TEXTURE_SIZE: u32 = 1024;
 /// Version of the conversion ([`crate::convert`] when built with the
 /// `tools` feature); a change re-converts every material.
-pub const CONVERTER_VERSION: u32 = 1;
+/// (2: the albedo in BC7, realism plan E1.)
+pub const CONVERTER_VERSION: u32 = 2;
 /// KTX2 metadata key of the mean albedo ("r g b", linear).
 pub const META_MEAN: &str = "OCWmeanLinearRGB";
 /// KTX2 metadata key of the material id.
@@ -363,6 +369,11 @@ impl MaterialManifest {
                 (None, None) => errors.push(format!("{id}: needs `roughness` or `arm`")),
                 (Some(_), Some(_)) => errors.push(format!("{id}: `roughness` and `arm` both set")),
                 _ => {}
+            }
+            if m.mean
+                .is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v)))
+            {
+                errors.push(format!("{id}: `mean` is no linear colour"));
             }
             if m.ao.is_some() && m.arm.is_some() {
                 errors.push(format!("{id}: `ao` and `arm` both set"));
@@ -585,11 +596,11 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
     let mut materials = Vec::new();
     for m in &manifest.materials {
         let load = |name: String,
-                    want: crate::ktx2::TexFormat|
+                    want: &[crate::ktx2::TexFormat]|
          -> Result<crate::ktx2::Texture, String> {
             let bytes = std::fs::read(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
             let t = crate::ktx2::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
-            if t.format != want {
+            if !want.contains(&t.format) || t.layers != 1 {
                 return Err(format!("{name}: {:?}, expected {want:?}", t.format));
             }
             if (t.width, t.height) != (TEXTURE_SIZE, TEXTURE_SIZE)
@@ -604,11 +615,13 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
             }
             Ok(t)
         };
-        let albedo = load(m.albedo_file(), crate::ktx2::TexFormat::Bc3Srgb);
-        let normal = load(m.normal_file(), crate::ktx2::TexFormat::Bc5);
+        // BC7; BC3 in a library of before realism plan E1.
+        use crate::ktx2::TexFormat::{Bc3Srgb, Bc5, Bc7Srgb};
+        let albedo = load(m.albedo_file(), &[Bc7Srgb, Bc3Srgb]);
+        let normal = load(m.normal_file(), &[Bc5]);
         match (albedo, normal) {
             (Ok(albedo), Ok(normal)) => {
-                let mean = mean_of(&albedo).unwrap_or([0.2, 0.2, 0.2]);
+                let mean = mean_of(&albedo).or(m.mean).unwrap_or(UNKNOWN_MEAN);
                 materials.push(Loaded {
                     material: m.clone(),
                     albedo,
@@ -632,6 +645,9 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
         Err(errors)
     }
 }
+
+/// The far colour of a material without a known mean.
+pub const UNKNOWN_MEAN: [f32; 3] = [0.2, 0.2, 0.2];
 
 /// The mean albedo stored by the converter.
 pub fn mean_of(t: &crate::ktx2::Texture) -> Option<[f32; 3]> {

@@ -33,8 +33,9 @@ scripts/remote.sh "$machine" run "${env}${cmd}"
 # whose `web` profile wrote into target/web/).
 files=(index.html ocw-voice.js ocw-gpu.js ocw-log.js ocw-xr.js ocw-profile.js ocw-net-worker.js ocw-room-wait.js ocw_web.js ocw_web_bg.wasm ocw_web_webgl2.js ocw_web_webgl2_bg.wasm
        ocw_web_webxr.js ocw_web_webxr_bg.wasm
-       livekit-client.umd.js livekit-client.LICENSE.txt sizes.txt)
-filters=(--include=/web/)
+       livekit-client.umd.js livekit-client.LICENSE.txt sizes.txt config.json)
+# (With the material library's texture set, spec 4.6, if the build has it.)
+filters=(--include=/web/ --include=/web/materials/ "--include=/web/materials/*")
 for f in "${files[@]}"; do filters+=("--include=/web/$f"); done
 filters+=(--exclude=*)
 mkdir -p target/web
