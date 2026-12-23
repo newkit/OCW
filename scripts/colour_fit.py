@@ -1,0 +1,925 @@
+#!/usr/bin/env python3
+"""The grade fitter (spec 11.4.5 *Fitting the grade*; realism plan C2a): turns
+the pictures the user graded by hand into one colour grade for the game.
+
+It works on the light before the tonemapper (`shot.hdr` captures of the
+reference shots, spec 11.4 *HDR capture*) and on the emulator of Bevy's
+tonemapping pass (scripts/hdr_shot.py), so no picture is rendered again.
+
+    colour_fit.py prepare --out DATA.npz [--weight W] RUN[=W]...
+        The fitting samples of the reference shots in each RUN (a folder of
+        `colour_grade.py render --hdr`), lined up with their edits; W is the
+        run's weight in the fit (default 1).
+    colour_fit.py fit DATA.npz --out DIR [--tonemapper T,...] [--key S,...]
+            [--carrier table|grading,...] [--exposure free|one] [--loo] [--jobs N]
+        One result file per combination, DIR/NAME.json, and the table of them.
+    colour_fit.py evaluate RESULT.json... --run RUN [--out DIR] [--pictures]
+        The score of the full pictures (colour_grade.score), and with
+        --pictures per shot today | fitted | the edit.
+    colour_fit.py apply RESULT.json CAPTURE.ocwhdr... --out DIR [--strength S,...]
+        The graded picture of any capture, beside today's.
+    colour_fit.py check RESULT.json...
+        Synthetic ramps (grey, skin, sky, leaves, asphalt, snow, ...) at five
+        strengths: crushed blacks, clipped whites, hue breaks, banding.
+    colour_fit.py bake RESULT.json OUT.ktx2 [--strength S]
+        The graded table for Bevy's `BlenderFilmic` slot.
+    colour_fit.py test-table OUT.ktx2
+        A table with a strong grade, for `make test-hdr-shot`.
+
+**The two carriers.** `grading` (A) sets Bevy's `ColorGrading` fields, which
+act before the tonemapper (all but `post_saturation`). `table` (B) puts the
+tonemapper *and* a grade of the finished picture (`display_grade`) into the
+64³ table Bevy samples for `Tonemapping::BlenderFilmic`: the grade costs the
+GPU nothing, and works where Bevy tonemaps inside the mesh shaders too.
+
+**What is fitted.** One colour part for all shots; the exposure is free per
+shot (`free`: what a grade by scene could reach) or the same for all (`one`).
+`--key` darkens the light by S stops in front of the tonemapper; the grade
+brings the brightness back behind it (or not, that is what is compared). The
+measure is `colour_grade`'s score, minimised by Gauss-Newton with
+reweighting (the score is a mean of absolute distances) on samples of the
+pictures. Restraints keep the grade usable for pictures nobody graded: the
+grey curve's slope stays between `SLOPE`, every curve is smooth, and a
+colour the edits do not show is left nearly alone.
+
+**The strength** (setting "Vivid color mode"): 0 is today's picture exactly –
+the caller then uses plain TonyMcMapface –, 1 the fitted one. The table
+blends texel by texel in Oklab between today's table and the graded one;
+`ColorGrading` blends its fields.
+
+numpy and Pillow; runs on a build machine.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import numpy as np  # noqa: E402
+
+import colour_grade as cg  # noqa: E402
+import hdr_shot  # noqa: E402
+
+TONEMAPPERS = ("TonyMcMapface", "AgX", "KhronosPbrNeutral")
+KEYS = (0.0, 0.5, 1.0, 1.5)
+CARRIERS = ("table", "grading")
+TODAY = "TonyMcMapface"
+# The output's slope against today's picture, in L* per L*: flatter is
+# crushed or washed out, steeper shows banding and noise.
+SLOPE = (0.4, 1.9)
+
+_luts = {}
+
+
+def lut_of(kind):
+    if kind not in _luts:
+        name = hdr_shot.TONEMAPPERS[kind]
+        _luts[kind] = hdr_shot.read_lut(hdr_shot.find_lut(name)) if name else None
+    return _luts[kind]
+
+
+def tonemapped(kind, rgb):
+    return np.clip(hdr_shot.tonemap(kind, rgb.astype(np.float32), lut_of(kind)), 0, 1)
+
+
+# --- Oklab -------------------------------------------------------------------------
+
+_M1 = np.array([[0.4122214708, 0.5363325363, 0.0514459929], [0.2119034982, 0.6806995451, 0.1073969566],
+                [0.0883024619, 0.2817188376, 0.6299787005]], np.float32)
+_M2 = np.array([[0.2104542553, 0.7936177850, -0.0040720468], [1.9779984951, -2.4285922050, 0.4505937099],
+                [0.0259040371, 0.7827717662, -0.8086757660]], np.float32)
+_M1I = np.linalg.inv(_M1.astype(np.float64)).astype(np.float32)
+_M2I = np.linalg.inv(_M2.astype(np.float64)).astype(np.float32)
+
+
+def to_oklab(rgb):
+    return np.cbrt(rgb @ _M1.T) @ _M2.T
+
+
+def from_oklab(lab):
+    v = lab @ _M2I.T
+    return v * v * v @ _M1I.T
+
+
+def _build_gamut(nl=129, nh=360):
+    """The largest Oklab chroma sRGB can show, by lightness and hue."""
+    L = np.linspace(0, 1, nl, dtype=np.float32)[:, None]
+    h = np.arange(nh, dtype=np.float32) * np.float32(2 * np.pi / nh)
+    lo, hi = np.zeros((nl, nh), np.float32), np.full((nl, nh), 0.4, np.float32)
+    for _ in range(18):
+        c = (lo + hi) / 2
+        rgb = from_oklab(np.stack([np.broadcast_to(L, c.shape), c * np.cos(h), c * np.sin(h)], -1))
+        inside = ((rgb >= -1e-5) & (rgb <= 1 + 1e-5)).all(-1)
+        lo, hi = np.where(inside, c, lo), np.where(inside, hi, c)
+    lo = np.maximum(lo, 1e-4)
+    return np.concatenate([lo, lo[:, :1]], 1)
+
+
+_gamut = None
+
+
+def max_chroma(L, h):
+    global _gamut
+    if _gamut is None:
+        _gamut = _build_gamut()
+    nl, nh = _gamut.shape[0] - 1, _gamut.shape[1] - 1
+    y = np.clip(L, 0, 1) * nl
+    x = (h / np.float32(2 * np.pi) % 1) * nh
+    i, j = np.minimum(y.astype(np.int32), nl - 1), np.minimum(x.astype(np.int32), nh - 1)
+    v, u = y - i, x - j
+    g = _gamut
+    return (g[i, j] * (1 - u) + g[i, j + 1] * u) * (1 - v) + (g[i + 1, j] * (1 - u) + g[i + 1, j + 1] * u) * v
+
+
+# --- curves -------------------------------------------------------------------------
+
+def curve(xk, yk, x):
+    """A smooth curve through the points (monotone cubic, Fritsch-Carlson: it
+    never overshoots them); flat outside."""
+    xk, yk = np.asarray(xk, np.float32), np.asarray(yk, np.float32)
+    h = np.diff(xk)
+    d = np.diff(yk) / h
+    m = np.zeros_like(yk)
+    same = d[1:] * d[:-1] > 0
+    w1, w2 = 2 * h[1:] + h[:-1], h[1:] + 2 * h[:-1]
+    m[1:-1][same] = (w1 + w2)[same] / (w1[same] / d[:-1][same] + w2[same] / d[1:][same])
+    m[0], m[-1] = d[0], d[-1]
+    x = np.clip(x, xk[0], xk[-1])
+    i = np.clip(np.searchsorted(xk, x, side="right") - 1, 0, len(h) - 1)
+    t = (x - xk[i]) / h[i]
+    t2, t3 = t * t, t * t * t
+    return ((2 * t3 - 3 * t2 + 1) * yk[i] + (t3 - 2 * t2 + t) * h[i] * m[i]
+            + (3 * t2 - 2 * t3) * yk[i + 1] + (t3 - t2) * h[i] * m[i + 1])
+
+
+def ring(values, h):
+    """A smooth closed curve through values at equal hue steps (periodic
+    cubic B-spline weights: it smooths, it cannot overshoot)."""
+    v = np.asarray(values, np.float32)
+    n = len(v)
+    x = (h / np.float32(2 * np.pi) % 1) * n
+    i = x.astype(np.int32)
+    t = x - i
+    a, b, c, d = v[(i - 1) % n], v[i % n], v[(i + 1) % n], v[(i + 2) % n]
+    return ((1 - t) ** 3 * a + (3 * t ** 3 - 6 * t ** 2 + 4) * b
+            + (-3 * t ** 3 + 3 * t ** 2 + 3 * t + 1) * c + t ** 3 * d) / 6
+
+
+# --- carrier B: a grade of the finished picture ----------------------------------------
+
+L_KNOTS = (0.0, 0.12, 0.22, 0.32, 0.42, 0.52, 0.62, 0.72, 0.82, 0.91, 1.0)
+GAIN_L_KNOTS = (0.0, 0.25, 0.4, 0.55, 0.7, 0.82, 0.92, 1.0)
+GAIN_C_KNOTS = (0.0, 0.03, 0.06, 0.1, 0.15, 0.22, 0.32)
+SECTORS = 12
+# Oklab chroma at which a hue counts half: a grey has none.
+HUE_FROM = 0.02
+# The share of the largest chroma from which colours are eased in.
+KNEE = 0.8
+
+
+def neutral_display():
+    return {"lightness": [0.0] * len(L_KNOTS), "gain_by_lightness": [0.0] * len(GAIN_L_KNOTS),
+            "gain_by_chroma": [0.0] * len(GAIN_C_KNOTS), "gain_by_hue": [0.0] * SECTORS,
+            "turn_by_hue": [0.0] * SECTORS, "tint": [0.0, 0.0]}
+
+
+def display_grade(rgb, g):
+    """The grade of a finished picture (linear sRGB 0 – 1), in Oklab:
+
+    - lightness: L + a smooth curve (`lightness` at `L_KNOTS`),
+    - chroma: × exp(`gain_by_lightness` + `gain_by_chroma` + `gain_by_hue`),
+    - hue: + `turn_by_hue` (radians, `SECTORS` steps from Oklab hue 0),
+    - tint: a and b shifted, nothing at black and white,
+    - what sRGB cannot show loses chroma, not hue or lightness, eased in from
+      `KNEE` of the largest chroma (never where the picture was there before)."""
+    lab = to_oklab(np.clip(rgb, 0, 1).astype(np.float32))
+    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
+    C = np.sqrt(a * a + b * b)
+    h = np.arctan2(b, a)
+    coloured = C * C / (C * C + np.float32(HUE_FROM ** 2))
+    L2 = np.clip(L + curve(L_KNOTS, g["lightness"], L), 0, 1)
+    gain = (curve(GAIN_L_KNOTS, g["gain_by_lightness"], L) + curve(GAIN_C_KNOTS, g["gain_by_chroma"], C)
+            + ring(g["gain_by_hue"], h) * coloured)
+    h2 = h + ring(g["turn_by_hue"], h) * coloured
+    C2 = C * np.exp(gain)
+    tint = np.clip(4 * L2 * (1 - L2), 0, 1)
+    a2 = C2 * np.cos(h2) + np.float32(g["tint"][0]) * tint
+    b2 = C2 * np.sin(h2) + np.float32(g["tint"][1]) * tint
+    C2 = np.sqrt(a2 * a2 + b2 * b2)
+    top = max_chroma(L2, np.arctan2(b2, a2))
+    t = C2 / top
+    knee = np.clip(C / max_chroma(L, h), KNEE, 0.999)
+    over = t > knee
+    eased = np.where(over, knee + (1 - knee) * (1 - np.exp(-(t - knee) / (1 - knee))), t)
+    k = np.where(over, eased / np.maximum(t, 1e-6), 1)
+    return np.clip(from_oklab(np.stack([L2, a2 * k, b2 * k], -1)), 0, 1)
+
+
+# --- carrier A: Bevy's ColorGrading -------------------------------------------------------
+
+def neutral_grading():
+    return {"global": {"exposure": 0.0, "temperature": 0.0, "tint": 0.0, "hue": 0.0, "post_saturation": 1.0,
+                       "midtones_range": [0.2, 0.7]},
+            **{s: dict(hdr_shot.NEUTRAL) for s in hdr_shot.SECTIONS}}
+
+
+# --- a look: tonemapper, key and carrier ----------------------------------------------------
+
+def look(tonemapper=TODAY, key=0.0, carrier="table", grade=None, exposure=0.0):
+    """`key`: stops the light is darkened by before everything; `exposure`:
+    the one exposure on top (shared by all scenes)."""
+    if grade is None:
+        grade = neutral_display() if carrier == "table" else neutral_grading()
+    return {"tonemapper": tonemapper, "key": key, "carrier": carrier, "exposure": exposure, "grade": grade}
+
+
+def shown(lk, light, scene_ev=0.0):
+    """The finished picture (linear 0 – 1) of linear light under a look at
+    full strength."""
+    x = light.astype(np.float32) * np.float32(2.0 ** (lk["exposure"] + scene_ev - lk["key"]))
+    if lk["carrier"] == "table":
+        return display_grade(tonemapped(lk["tonemapper"], x), lk["grade"])
+    return np.clip(hdr_shot.tone_mapping(x, lk["grade"], lk["tonemapper"], lut_of(lk["tonemapper"])), 0, 1)
+
+
+def blend_grading(grade, s):
+    """`ColorGrading` at strength s: its fields between neutral and `grade`,
+    factors by ratio."""
+    out = neutral_grading()
+    for k, v in grade["global"].items():
+        n = out["global"][k]
+        if k == "midtones_range":
+            # Where a section begins does nothing while the sections are
+            # neutral: it stays put, or the border would sweep over the picture.
+            out["global"][k] = list(v)
+        else:
+            out["global"][k] = v ** s if k == "post_saturation" else n + s * (v - n)
+    for sec in hdr_shot.SECTIONS:
+        for k, v in grade[sec].items():
+            out[sec][k] = s * v if k == "lift" else v ** s
+    return out
+
+
+def shown_at(lk, light, strength=1.0, scene_ev=0.0):
+    """The picture at a strength of "Vivid color mode" (0 today's, 1 full).
+    The scene's exposure goes along with it."""
+    if strength <= 0:
+        return tonemapped(TODAY, light)
+    if lk["carrier"] == "table":
+        # What `bake` does per texel; the scene's exposure acts before the
+        # table, on both ends of the blend.
+        light = light.astype(np.float32) * np.float32(2.0 ** (strength * scene_ev))
+        if strength >= 1:
+            return shown(lk, light)
+        a, b = to_oklab(tonemapped(TODAY, light)), to_oklab(shown(lk, light))
+        return np.clip(from_oklab(a + np.float32(strength) * (b - a)), 0, 1)
+    part = {**lk, "grade": blend_grading(lk["grade"], strength), "key": strength * lk["key"],
+            "exposure": strength * lk["exposure"]}
+    return shown(part, light, strength * scene_ev)
+
+
+# --- the table --------------------------------------------------------------------------------
+
+def table_light(n=64):
+    """The light at the texels of the `BlenderFilmic` slot [b, g, r, 3]."""
+    lo, hi = hdr_shot.FILMIC_EV
+    v = np.float32(0.18) * np.exp2(np.linspace(lo, hi, n, dtype=np.float32))
+    # The slot's darkest texel (2^-11 of mid-grey) takes everything below.
+    v[0] = 0
+    b, g, r = np.meshgrid(v, v, v, indexing="ij")
+    return np.stack([r, g, b], -1)
+
+
+def bake(lk, strength=1.0, n=64):
+    """The table of a look (carrier B, or any other) at a strength."""
+    return shown_at(lk, table_light(n), strength).astype(np.float32)
+
+
+# --- pictures ------------------------------------------------------------------------------------
+
+def light_of(path):
+    """(header, light [H, W, 3] with the lost pixels patched, lost [H, W])."""
+    header, rgba = hdr_shot.read(path)
+    light = np.fmax(rgba[..., :3].astype(np.float32), 0)
+    lost = ~np.isfinite(rgba[..., :3]).all(-1)
+    if lost.any():
+        light = patched(light, lost)
+    return header, light, lost
+
+
+def patched(light, lost):
+    """The lost (NaN) pixels take the mean of their neighbours."""
+    light, open_ = light.copy(), lost.copy()
+    light[lost] = 0
+    for _ in range(64):
+        ys, xs = np.nonzero(open_)
+        if not len(ys):
+            break
+        total, n = np.zeros((len(ys), 3), np.float32), np.zeros(len(ys), np.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                y, x = np.clip(ys + dy, 0, lost.shape[0] - 1), np.clip(xs + dx, 0, lost.shape[1] - 1)
+                ok = ~open_[y, x]
+                total[ok] += light[y[ok], x[ok]]
+                n += ok
+        done = n > 0
+        light[ys[done], xs[done]] = total[done] / n[done, None]
+        open_[ys[done], xs[done]] = False
+    return light
+
+
+def picture(linear, dithered=True):
+    """The 8-bit picture of a finished linear one, as the pass writes it."""
+    if dithered:
+        linear = hdr_shot.powsafe(linear, 1 / 2.2) + hdr_shot.dither(*linear.shape[:2])
+        linear = hdr_shot.powsafe(linear, 2.2)
+    return hdr_shot.srgb8(linear)
+
+
+def in_bands(fn, light, rows=270):
+    return np.concatenate([fn(light[y:y + rows]) for y in range(0, len(light), rows)])
+
+
+def scenes_of(run, only=()):
+    """The reference scenes a run has captures of."""
+    return [s for s in cg.load_scenes(only=only)
+            if s.get("reference") and (Path(run) / "hdr" / f"{s['name']}.ocwhdr").is_file()]
+
+
+def lined_up(run, scene):
+    """A shot's capture against its edit: (light, lost, target, mask, box)."""
+    _, light, lost = light_of(Path(run) / "hdr" / f"{scene['name']}.ocwhdr")
+    target = cg.load_picture(cg.ROOT / scene["reference"]["image"])
+    info = Path(run) / "run.json"
+    textured = info.is_file() and json.loads(info.read_text()).get("materials")
+    today = picture(in_bands(lambda x: tonemapped(TODAY, x), light))
+    _, _, mask, box, _ = cg.aligned_pair(today, target, scene["reference"], search=not textured)
+    return light, lost, target, mask, box
+
+
+def lost_in_target(lost, box, shape):
+    """The lost pixels' cells in the edit's frame, True = counts."""
+    from PIL import Image
+
+    grown = np.asarray(Image.fromarray(lost.astype(np.uint8) * 255).resize(
+        (shape[1], shape[0]), Image.BILINEAR,
+        box=(box[0] * lost.shape[1], box[1] * lost.shape[0],
+             min(lost.shape[1], box[2] * lost.shape[1]), min(lost.shape[0], box[3] * lost.shape[0]))))
+    return grown == 0
+
+
+# --- the fitting samples --------------------------------------------------------------------------
+
+BLOCK = 4          # cells along a block: the textures' grain averages out
+BLOCKS, BLOCK_PX = 1500, 16
+CELLS, CELL_PX = 2500, 5
+
+
+def sampled(light, target, mask, box, size, count, per, rng):
+    """`count` squares of `size` target pixels: their light at `per` random
+    places [count, per, 3], and the edit's Lab colour there."""
+    h, w = target.shape[0] // size, target.shape[1] // size
+    ok = mask[:h * size, :w * size].reshape(h, size, w, size).all((1, 3))
+    lin = cg.decode(target[:h * size, :w * size] / 255.0).reshape(h, size, w, size, 3).mean((1, 3))
+    ys, xs = np.nonzero(ok)
+    pick = rng.permutation(len(ys))[:count]
+    ys, xs = ys[pick], xs[pick]
+    # The places in the frame, one in each part of a grid over the square.
+    v = (ys[:, None] + rng.random((len(ys), per))) * size / target.shape[0]
+    u = (xs[:, None] + rng.random((len(ys), per))) * size / target.shape[1]
+    fy = np.clip(((box[1] + v * (box[3] - box[1])) * light.shape[0]).astype(int), 0, light.shape[0] - 1)
+    fx = np.clip(((box[0] + u * (box[2] - box[0])) * light.shape[1]).astype(int), 0, light.shape[1] - 1)
+    return light[fy, fx].astype(np.float16), cg.linear_to_lab(lin[ys, xs]).astype(np.float32)
+
+
+def prepare(runs):
+    """{"shots": [{name, run, weight, blocks, block_lab, cells, cell_lab, target}]}"""
+    shots = []
+    for run, weight in runs:
+        for scene in scenes_of(run):
+            light, lost, target, mask, box = lined_up(run, scene)
+            mask = mask & lost_in_target(lost, box, target.shape)
+            rng = np.random.default_rng(7)
+            f = max(1, round(max(target.shape[:2]) / cg.CELLS))
+            blocks, block_lab = sampled(light, target, mask, box, f * BLOCK, BLOCKS, BLOCK_PX, rng)
+            cells, cell_lab = sampled(light, target, mask, box, f, CELLS, CELL_PX, rng)
+            shots.append({"name": scene["name"], "run": Path(run).name, "weight": weight, "blocks": blocks,
+                          "block_lab": block_lab, "cells": cells, "cell_lab": cell_lab})
+            print(f"{Path(run).name}/{scene['name']}: {int(lost.sum())} lost pixels, box "
+                  f"{', '.join(f'{v:.3f}' for v in box)}", flush=True)
+    return shots
+
+
+def save_samples(path, shots):
+    out = {"index": np.array(json.dumps([{k: s[k] for k in ("name", "run", "weight")} for s in shots]))}
+    for i, s in enumerate(shots):
+        out.update({f"{i}_{k}": s[k] for k in ("blocks", "block_lab", "cells", "cell_lab")})
+    np.savez_compressed(path, **out)
+
+
+def load_samples(path):
+    with np.load(path) as z:
+        return [{**s, **{k: z[f"{i}_{k}"] for k in ("blocks", "block_lab", "cells", "cell_lab")}}
+                for i, s in enumerate(json.loads(str(z["index"])))]
+
+
+# --- the fit ----------------------------------------------------------------------------------------
+
+class Params:
+    """The free numbers of a look as one vector of comparable size."""
+
+    def __init__(self, tonemapper, key, carrier):
+        self.tonemapper, self.key, self.carrier = tonemapper, key, carrier
+        if carrier == "table":
+            # The black end of the curve stays black.
+            self.parts = [("lightness", len(L_KNOTS) - 1, 0.1), ("gain_by_lightness", len(GAIN_L_KNOTS), 0.3),
+                          ("gain_by_chroma", len(GAIN_C_KNOTS), 0.3), ("gain_by_hue", SECTORS, 0.3),
+                          ("turn_by_hue", SECTORS, 0.15), ("tint", 2, 0.005)]
+        else:
+            self.parts = [("mid", 5, 1), ("high", 5, 1), ("global", 5, 1)]
+        self.size = sum(n for _, n, _ in self.parts)
+
+    def split(self, p):
+        out, at = {}, 0
+        for name, n, scale in self.parts:
+            out[name] = p[at:at + n] * scale
+            at += n
+        return out
+
+    def look(self, p, exposure=0.0):
+        v = self.split(p)
+        if self.carrier == "table":
+            grade = {k: [float(x) for x in a] for k, a in v.items()}
+            grade["lightness"] = [0.0, *grade["lightness"]]
+            return look(self.tonemapper, self.key, "table", grade, exposure)
+        g = neutral_grading()
+
+        def section(a):
+            return {"saturation": float(np.exp(0.3 * a[0])), "contrast": float(np.exp(0.2 * a[1])),
+                    "gamma": float(np.exp(0.2 * a[2])), "gain": float(np.exp(0.3 * a[3])),
+                    "lift": float(0.03 * a[4])}
+        high = section(v["high"])
+        # Bevy blends the midtones into the highlights section at the border
+        # to the shadows too (hdr_shot.section_weights): with a border below
+        # black the shadows section is never used and nothing can jump.
+        g.update(shadows=dict(high), midtones=section(v["mid"]), highlights=high)
+        a = v["global"]
+        g["global"].update(temperature=float(0.01 * a[0]), tint=float(0.01 * a[1]), hue=float(0.05 * a[2]),
+                           post_saturation=float(np.exp(0.2 * a[3])),
+                           midtones_range=[-0.2, float(0.7 * np.exp(0.5 * a[4]))])
+        return look(self.tonemapper, self.key, "grading", g, exposure)
+
+
+RAMP = np.exp2(np.linspace(-9, 5, 57, dtype=np.float32))
+# Albedo-like colours the edits hardly show, held near a plain treatment.
+CHART = {"grey": (1.0, 1.0, 1.0), "skin light": (0.60, 0.36, 0.26), "skin dark": (0.17, 0.085, 0.05),
+         "sky": (0.30, 0.50, 0.95), "deep sky": (0.10, 0.24, 0.70), "leaves": (0.09, 0.16, 0.04),
+         "conifer": (0.035, 0.065, 0.03), "dry grass": (0.33, 0.27, 0.13), "asphalt": (0.105, 0.10, 0.095),
+         "snow": (0.86, 0.89, 0.93), "red": (0.60, 0.03, 0.03), "orange": (0.75, 0.22, 0.02),
+         "yellow": (0.85, 0.60, 0.03), "purple": (0.28, 0.03, 0.42), "blue": (0.03, 0.09, 0.50),
+         "turquoise": (0.02, 0.45, 0.42), "pink": (0.88, 0.12, 0.30)}
+
+
+def lab_of(linear):
+    return cg.linear_to_lab(linear.astype(np.float64))
+
+
+def restraints(lk, p, params):
+    """Residuals (squared in the sum) that keep a look usable everywhere."""
+    r = []
+    ev = lk["key"] - lk["exposure"]
+    today = lab_of(tonemapped(TODAY, np.repeat(RAMP[:, None], 3, 1)))[:, 0]
+    new = lab_of(shown(lk, np.repeat(RAMP[:, None], 3, 1)))[:, 0]
+    step = np.diff(today)
+    seen = step > 0.3
+    slope = np.diff(new)[seen] / step[seen]
+    r += [6 * np.maximum(0, SLOPE[0] - slope), 6 * np.maximum(0, slope - SLOPE[1])]
+    # The tail of the ramp ends below white: snow keeps its shape.
+    r.append(np.array([0.5 * max(0.0, new[-1] - 99.0), 0.02 * ev]))
+    v = params.split(p)
+    if params.carrier == "table":
+        full = np.concatenate([[0], v["lightness"]]) / 0.1
+        r += [0.35 * np.diff(full, 2), 0.05 * full]
+        for k, scale in (("gain_by_lightness", 0.3), ("gain_by_chroma", 0.3)):
+            r += [0.3 * np.diff(v[k] / scale, 2), 0.06 * v[k] / scale]
+        for k, scale in (("gain_by_hue", 0.3), ("turn_by_hue", 0.15)):
+            a = v[k] / scale
+            r += [0.3 * (np.roll(a, 1) - 2 * a + np.roll(a, -1)), 0.12 * a]
+        # Chroma after the gain still rises with chroma, hues keep their order.
+        c = np.linspace(0.005, 0.32, 40, dtype=np.float32)
+        out = np.log(c) + curve(GAIN_C_KNOTS, v["gain_by_chroma"], c)
+        r.append(3 * np.maximum(0, 0.45 - np.diff(out) / np.diff(np.log(c))))
+        h = np.linspace(0, 2 * np.pi, 73, dtype=np.float32)
+        r.append(3 * np.maximum(0, np.abs(np.diff(ring(v["turn_by_hue"], h)) / np.diff(h)) - 0.45))
+    else:
+        r.append(0.08 * p)
+    return np.concatenate([np.atleast_1d(x) for x in r])
+
+
+def lab_residual(got, want):
+    """The three parts of Delta E 2000 (its rotation term for blues left
+    out): their length is the distance."""
+    L1, a1, b1 = got.T
+    L2, a2, b2 = want.T
+    cm = (np.hypot(a1, b1) + np.hypot(a2, b2)) / 2
+    g = 1 + 0.5 * (1 - np.sqrt(cm ** 7 / (cm ** 7 + 25.0 ** 7)))
+    a1, a2 = a1 * g, a2 * g
+    c1, c2 = np.hypot(a1, b1), np.hypot(a2, b2)
+    d_c = c1 - c2
+    d_h = np.sign(a2 * b1 - a1 * b2) * np.sqrt(np.maximum(0, (a1 - a2) ** 2 + (b1 - b2) ** 2 - d_c ** 2))
+    lm, cm = (L1 + L2) / 2, (c1 + c2) / 2
+    s_l = 1 + 0.015 * (lm - 50) ** 2 / np.sqrt(20 + (lm - 50) ** 2)
+    return np.stack([(L1 - L2) / s_l, d_c / (1 + 0.045 * cm), d_h / (1 + 0.015 * cm)], -1)
+
+
+def shot_residuals(shot, lk, ev):
+    """(per block [N, 3], per picture statistic [9]) of a shot."""
+    def lab(px):
+        return cg.linear_to_lab(shown(lk, px, ev).astype(np.float64).mean(1))
+    stats, want = cg._lab_stats(lab(shot["cells"])), shot["stats"]
+    s = np.array([stats[k] - want[k] if stats[k] is not None and want[k] is not None else 0.0
+                  for k in cg.DISTANCE_KEYS])
+    return lab_residual(lab(shot["blocks"]), shot["block_lab"]), s
+
+
+def with_stats(shots):
+    return [{**s, "stats": cg._lab_stats(s["cell_lab"].astype(np.float64))} for s in shots]
+
+
+def objective(res):
+    """The score of residuals, as `colour_grade.score` weighs them."""
+    blocks, stats = res
+    return cg.W_DELTA_E * np.sqrt((blocks ** 2).sum(-1)).mean() + (1 - cg.W_DELTA_E) * np.abs(stats).mean()
+
+
+def fit(shots, tonemapper, key, carrier, exposure="free", steps=14, start=None, log=None):
+    """The look closest to the edits: (look, {shot: its exposure}, scores).
+    Two runs of one shot (with and without textures) share its exposure."""
+    params = Params(tonemapper, key, carrier)
+    names = list(dict.fromkeys(s["name"] for s in shots))
+    m = len(names)
+    p = np.zeros(params.size + 1 + m) if start is None else start.copy()
+    base = params.size
+    total_w = sum(s["weight"] for s in shots)
+
+    def parts(p):
+        lk = params.look(p[:base], float(p[base]))
+        return lk, [shot_residuals(s, lk, float(p[base + 1 + names.index(s["name"])])) for s in shots]
+
+    def rest(p, lk):
+        e = p[base + 1:]
+        return np.concatenate([restraints(lk, p[:base], params),
+                               0.12 * e, [3 * e.sum(), 0.1 * p[base]]])
+
+    def value(p):
+        lk, res = parts(p)
+        return (sum(s["weight"] * objective(r) for s, r in zip(shots, res)) / total_w
+                + (rest(p, lk) ** 2).sum() * LAMBDA)
+
+    def stacked(p, weights):
+        lk, res = parts(p)
+        out = [np.concatenate([(b * w[0][:, None]).ravel(), st * w[1]]) for (b, st), w in zip(res, weights)]
+        return np.concatenate([*out, math.sqrt(LAMBDA) * rest(p, lk)])
+
+    free = [i for i in range(len(p)) if exposure == "free" or i <= base]
+    damp, now = 1e-2, value(p)
+    for step in range(steps):
+        lk, res = parts(p)
+        weights = []
+        for s, (b, st) in zip(shots, res):
+            w = s["weight"] / total_w
+            d = np.sqrt((b ** 2).sum(-1))
+            weights.append((np.sqrt(w * cg.W_DELTA_E / len(d) / 2 / np.maximum(d, 0.5)),
+                            np.sqrt(w * (1 - cg.W_DELTA_E) / len(st) / 2 / np.maximum(np.abs(st), 0.2))))
+        r0 = stacked(p, weights)
+        J = np.empty((len(r0), len(free)))
+        for j, i in enumerate(free):
+            q = p.copy()
+            q[i] += 0.02
+            J[:, j] = (stacked(q, weights) - r0) / 0.02
+        A, g = J.T @ J, J.T @ r0
+        better = False
+        for _ in range(6):
+            q = p.copy()
+            q[free] -= np.linalg.solve(A + damp * (np.diag(np.diag(A)) + 1e-6 * np.eye(len(free))), g)
+            q[base + 1:] = np.clip(q[base + 1:], -1.6, 1.6)
+            new = value(q)
+            if new < now:
+                better = True
+                break
+            damp *= 6
+        if not better:
+            break
+        gained, p, now, damp = now - new, q, new, max(damp / 5, 1e-5)
+        if log:
+            print(f"  {log} step {step + 1}: {now:.3f}", flush=True)
+        if gained < 0.004:
+            break
+    lk, res = parts(p)
+    scores = {f"{s['run']}/{s['name']}": round(float(objective(r)), 3) for s, r in zip(shots, res)}
+    return lk, {n: round(float(p[base + 1 + i]), 3) for i, n in enumerate(names)}, scores, p
+
+
+LAMBDA = 0.05
+
+
+def best_exposure(shots, lk):
+    """The shot's own best exposure under a finished look, and its score."""
+    def at(ev):
+        return sum(s["weight"] * objective(shot_residuals(s, lk, ev)) for s in shots) / sum(s["weight"] for s in shots)
+    evs = np.arange(-1.6, 1.61, 0.2)
+    v = [at(e) for e in evs]
+    e = evs[int(np.argmin(v))]
+    fine = np.arange(e - 0.15, e + 0.151, 0.05)
+    v = [at(x) for x in fine]
+    return round(float(fine[int(np.argmin(v))]), 2), float(min(v))
+
+
+def result_name(tonemapper, key, carrier, exposure):
+    short = {"TonyMcMapface": "tony", "AgX": "agx", "KhronosPbrNeutral": "neutral"}[tonemapper]
+    return f"{short}-key{key:g}-{carrier}{'' if exposure == 'free' else '-one'}"
+
+
+def _fit_job(job):
+    path, kind, key, carrier, exposure, loo, out, steps = job
+    shots = with_stats(load_samples(path))
+    name = result_name(kind, key, carrier, exposure)
+    lk, evs, scores, p = fit(shots, kind, key, carrier, exposure, steps, log=name)
+    result = {"format": 1, "name": name, "fitted_with": exposure, "look": lk, "scene_exposure": evs,
+              "sample_scores": scores}
+    names = list(evs)
+    if loo:
+        result["left_out"] = {}
+        for n in names:
+            keep, away = [s for s in shots if s["name"] != n], [s for s in shots if s["name"] == n]
+            start = p.copy()
+            start[-len(names):] = 0
+            other, _, _, _ = fit(keep, kind, key, carrier, exposure, steps,
+                                 start=np.delete(start, len(start) - len(names) + names.index(n)))
+            row = {"look": other}
+            for s in away:
+                k = f"{s['run']}/{s['name']}"
+                ev, own = best_exposure([s], other)
+                row[k] = {"with_it": scores[k], "without_it": round(own, 3), "exposure": ev,
+                          "without_it_one_exposure": round(float(objective(shot_residuals(s, other, 0.0))), 3)}
+            result["left_out"][n] = row
+            print(f"  {name} without {n}: " + ", ".join(
+                f"{k} {v['with_it']:.2f} > {v['without_it']:.2f}" for k, v in row.items() if k != "look"), flush=True)
+    Path(out, f"{name}.json").write_text(json.dumps(result, indent=1) + "\n")
+    return result
+
+
+# --- the checks on ramps -----------------------------------------------------------------------------
+
+def checks(lk, strength=1.0):
+    """The synthetic ramps under a look: per colour the largest hue swing and
+    L* slope against today's picture, the darkest and brightest greys."""
+    fine = np.exp2(np.linspace(-10, 4, 449, dtype=np.float32))
+    out = {}
+    for name, albedo in CHART.items():
+        light = fine[:, None] * np.array(albedo, np.float32) / max(albedo)
+        a, b = lab_of(tonemapped(TODAY, light)), lab_of(shown_at(lk, light, strength))
+        ca, cb = np.hypot(a[:, 1], a[:, 2]), np.hypot(b[:, 1], b[:, 2])
+        hue = lambda v: np.degrees(np.unwrap(np.arctan2(v[:, 2], v[:, 1])))  # noqa: E731
+        ok = (cb > 5) & (ca > 2)
+        # Slopes over a quarter of a stop.
+        dl, dn = a[8:, 0] - a[:-8, 0], b[8:, 0] - b[:-8, 0]
+        mid = (a[8:, 0] > 2) & (a[8:, 0] < 95)
+        row = {"slope_min": float((dn / dl)[mid].min()), "slope_max": float((dn / dl)[mid].max()),
+               "chroma_gain_mid": float(cb[(a[:, 0] > 40) & (a[:, 0] < 60)].mean()
+                                        / max(1e-6, ca[(a[:, 0] > 40) & (a[:, 0] < 60)].mean()))}
+        if ok.sum() > 8:
+            turn = (hue(b) - hue(a))[ok]
+            row.update(hue_turn=float(turn[np.abs(turn).argmax()]),
+                       # Degrees per step of today's L*, where colours are seen.
+                       hue_break=float(np.abs(np.diff(hue(b)[ok])).max() / (14 / 448)))
+        if name == "grey":
+            row.update(black_from=float(a[np.argmax(b[:, 0] > 0.5), 0]), white=float(b[-1, 0]),
+                       tint=float(cb.max()))
+        out[name] = {k: round(v, 3) for k, v in row.items()}
+    # A clear sky from the horizon to the zenith: the steps between
+    # neighbouring 8-bit colours of today's sky.
+    t = np.linspace(0, 1, 2000, dtype=np.float32)[:, None]
+    sky = np.exp2(0.5 - 2.2 * t) * ((1 - t) * np.array([0.75, 0.85, 1.0], np.float32)
+                                    + t * np.array([0.22, 0.42, 1.0], np.float32))
+    s0, s1 = tonemapped(TODAY, sky), shown_at(lk, sky, strength)
+    code = lambda v: cg.encode(v.astype(np.float64)) * 255  # noqa: E731
+    d0, d1 = np.abs(np.diff(code(s0), axis=0)).max(), np.abs(np.diff(code(s1), axis=0)).max()
+    h = np.degrees(np.arctan2(*lab_of(s1)[:, :0:-1].T))
+    out["sky gradient"] = {"step_ratio": round(float(d1 / d0), 3),
+                           "hue_reversals": int((np.diff(np.sign(np.diff(np.round(h % 360, 1)[::50]))) != 0).sum())}
+    return out
+
+
+def table_error(lk, strength=1.0, seed=3):
+    """The table's error against the exact look on a colour chart, in 1/255:
+    mean and largest."""
+    rng = np.random.default_rng(seed)
+    level = np.exp2(rng.uniform(-9, 4, (60000, 1))).astype(np.float32)
+    light = level * (1 - rng.uniform(0, 0.95, (60000, 3)).astype(np.float32) * rng.uniform(0, 1, (60000, 1)).astype(np.float32))
+    table = hdr_shot.blender_filmic(light, bake(lk, strength).astype(np.float16).astype(np.float32))
+    d = np.abs(cg.encode(table.astype(np.float64)) - cg.encode(shown_at(lk, light, strength).astype(np.float64))) * 255
+    return {"mean": round(float(d.mean()), 3), "p99": round(float(np.percentile(d, 99)), 3),
+            "max": round(float(d.max()), 3)}
+
+
+# --- commands --------------------------------------------------------------------------------------------
+
+def load_result(path):
+    return json.loads(Path(path).read_text())
+
+
+def cmd_prepare(a):
+    runs = [(r.rsplit("=", 1)[0], float(r.rsplit("=", 1)[1])) if "=" in r else (r, 1.0) for r in a.runs]
+    save_samples(a.out, prepare(runs))
+    print(a.out)
+    return 0
+
+
+def cmd_fit(a):
+    from multiprocessing import Pool
+
+    Path(a.out).mkdir(parents=True, exist_ok=True)
+    jobs = [(a.data, t, k, c, a.exposure, a.loo, a.out, a.steps) for t in a.tonemapper.split(",")
+            for k in (float(v) for v in a.key.split(",")) for c in a.carrier.split(",")]
+    with Pool(min(a.jobs, len(jobs))) as pool:
+        results = pool.map(_fit_job, jobs, chunksize=1)
+    results.sort(key=lambda r: np.mean(list(r["sample_scores"].values())))
+    print("mean  " + "  ".join(results[0]["sample_scores"]))
+    for r in results:
+        v = list(r["sample_scores"].values())
+        print(f"{np.mean(v):5.2f}  {r['name']:<28} " + " ".join(f"{x:5.2f}" for x in v)
+              + "  EV " + " ".join(f"{x:+.2f}" for x in r["scene_exposure"].values()))
+    return 0
+
+
+def fitted_picture(lk, light, ev=0.0, strength=1.0):
+    if lk["carrier"] == "table":
+        # As the GPU draws it: through the baked table.
+        table = bake(lk, strength).astype(np.float16).astype(np.float32)
+        x = light * np.float32(2.0 ** (strength * ev))
+        return picture(in_bands(lambda v: hdr_shot.blender_filmic(v, table), x))
+    return picture(in_bands(lambda v: shown_at(lk, v, strength, ev), light))
+
+
+def cmd_evaluate(a):
+    out = Path(a.out) if a.out else None
+    if out:
+        out.mkdir(parents=True, exist_ok=True)
+    results = [load_result(p) for p in a.results]
+    rows = {r["name"]: {} for r in results}
+    today_row = {}
+    for scene in scenes_of(a.run, a.only):
+        light, lost, target, mask, box = lined_up(a.run, scene)
+        mask = mask & lost_in_target(lost, box, target.shape)
+        ref = {**scene["reference"], "crop": box}
+
+        def cut(img):
+            return cg.aligned_pair(img, target, ref, search=False)[0]
+        name = scene["name"]
+        today = cut(picture(in_bands(lambda x: tonemapped(TODAY, x), light)))
+        today_row[name] = cg.score(today, target, mask)
+        for r in results:
+            row = {}
+            for which in ("one", "scene"):
+                ev = 0.0 if which == "one" else r["scene_exposure"].get(name, 0.0)
+                img = cut(fitted_picture(r["look"], light, ev))
+                row[which] = {**cg.score(img, target, mask), "exposure": ev}
+                if a.pictures and out:
+                    stem = f"{name}-{r['name']}" + ("" if which == "one" else "-scene-exposure")
+                    cg.save_picture(out / f"{stem}.jpg", img)
+                    cg.save_picture(out / f"{stem}-joined.jpg", cg.joined([today, img, target], a.height))
+            rows[r["name"]][name] = row
+        if a.pictures and out:
+            cg.save_picture(out / f"{name}-today.jpg", today)
+            cg.save_picture(out / f"{name}-edit.jpg", np.asarray(target))
+        print(f"{name}: today {today_row[name]['score']:.2f}; " + ", ".join(
+            f"{r['name']} {rows[r['name']][name]['one']['score']:.2f} / {rows[r['name']][name]['scene']['score']:.2f}"
+            for r in results), flush=True)
+    report = {"run": str(a.run), "today": today_row, "fitted": rows}
+    if out:
+        (out / "scores.json").write_text(json.dumps(report, indent=1) + "\n")
+    mean = lambda f: float(np.mean([f(n) for n in today_row]))  # noqa: E731
+    print(f"{'mean score (dE2000)':<34} one exposure     exposure per scene")
+    print(f"{'today':<34} {mean(lambda n: today_row[n]['score']):5.2f} ({mean(lambda n: today_row[n]['de2000']['mean']):.2f})")
+    for k, row in rows.items():
+        print(f"{k:<34} " + "    ".join(
+            f"{mean(lambda n, w=w: row[n][w]['score']):5.2f} ({mean(lambda n, w=w: row[n][w]['de2000']['mean']):.2f})"
+            for w in ("one", "scene")))
+    return 0
+
+
+def cmd_apply(a):
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    r = load_result(a.result)
+    for path in a.captures:
+        _, light, _ = light_of(path)
+        name = Path(path).stem
+        pics = [picture(in_bands(lambda x: tonemapped(TODAY, x), light))]
+        cg.save_picture(out / f"{name}-today.jpg", pics[0])
+        numbers = {"today": cg.picture_stats(pics[0])}
+        for s in (float(v) for v in a.strength.split(",")):
+            pics.append(fitted_picture(r["look"], light, 0.0, s))
+            numbers[f"{s:g}"] = cg.picture_stats(pics[-1])
+            cg.save_picture(out / f"{name}-{r['name']}-{round(100 * s)}.jpg", pics[-1])
+        cg.save_picture(out / f"{name}-{r['name']}-joined.jpg", cg.joined(pics, a.height))
+        print(name, json.dumps({k: {m: v[m] for m in ("mean_L", "L_std", "black_point", "white_point", "mean_chroma")}
+                                for k, v in numbers.items()}), flush=True)
+    return 0
+
+
+def cmd_check(a):
+    for path in a.results:
+        r = load_result(path)
+        print(f"== {r['name']}")
+        if r["look"]["carrier"] == "table":
+            print("table against the exact grade (1/255):", table_error(r["look"]))
+        for s in (0.25, 0.5, 0.75, 1.0):
+            print(f"-- strength {s:g}")
+            for name, row in checks(r["look"], s).items():
+                print(f"{name:<13} " + "  ".join(f"{k} {v:g}" for k, v in row.items()))
+    return 0
+
+
+def cmd_bake(a):
+    hdr_shot.write_lut(a.out, bake(load_result(a.result)["look"], a.strength))
+    print(a.out)
+    return 0
+
+
+def test_look():
+    """A strong grade for tests: every part away from neutral."""
+    g = copy.deepcopy(neutral_display())
+    g["lightness"] = [0.0, -0.05, -0.08, -0.06, 0.0, 0.05, 0.06, 0.05, 0.03, 0.01, -0.01]
+    g["gain_by_lightness"] = [0.1, 0.4, 0.5, 0.5, 0.4, 0.2, 0.1, 0.0]
+    g["gain_by_chroma"] = [0.1, 0.1, 0.05, 0.0, -0.1, -0.15, -0.2]
+    g["gain_by_hue"] = [0.1 * math.sin(i) for i in range(SECTORS)]
+    g["turn_by_hue"] = [0.12 * math.cos(1.3 * i) for i in range(SECTORS)]
+    g["tint"] = [-0.004, 0.002]
+    return look(TODAY, 0.5, "table", g, 0.0)
+
+
+def cmd_test_table(a):
+    hdr_shot.write_lut(a.out, bake(test_look()))
+    print(a.out)
+    return 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def cmd(name, fn, text):
+        c = sub.add_parser(name, help=text)
+        c.set_defaults(fn=fn)
+        return c
+
+    c = cmd("prepare", cmd_prepare, "the fitting samples of runs with HDR captures")
+    c.add_argument("runs", nargs="+", metavar="RUN[=WEIGHT]")
+    c.add_argument("--out", required=True)
+    c = cmd("fit", cmd_fit, "fit looks to the edits")
+    c.add_argument("data")
+    c.add_argument("--out", required=True)
+    c.add_argument("--tonemapper", default=",".join(TONEMAPPERS))
+    c.add_argument("--key", default=",".join(f"{k:g}" for k in KEYS))
+    c.add_argument("--carrier", default=",".join(CARRIERS))
+    c.add_argument("--exposure", choices=("free", "one"), default="free")
+    c.add_argument("--loo", action="store_true", help="also leave out each shot in turn")
+    c.add_argument("--steps", type=int, default=14)
+    c.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    c = cmd("evaluate", cmd_evaluate, "score the full pictures")
+    c.add_argument("results", nargs="+")
+    c.add_argument("--run", required=True)
+    c.add_argument("--out")
+    c.add_argument("--only", action="append", default=[])
+    c.add_argument("--pictures", action="store_true")
+    c.add_argument("--height", type=int, default=900)
+    c = cmd("apply", cmd_apply, "grade any capture")
+    c.add_argument("result")
+    c.add_argument("captures", nargs="+")
+    c.add_argument("--out", required=True)
+    c.add_argument("--strength", default="1")
+    c.add_argument("--height", type=int, default=900)
+    c = cmd("check", cmd_check, "synthetic ramps")
+    c.add_argument("results", nargs="+")
+    c = cmd("bake", cmd_bake, "the graded table (KTX2)")
+    c.add_argument("result")
+    c.add_argument("out")
+    c.add_argument("--strength", type=float, default=1.0)
+    c = cmd("test-table", cmd_test_table, "a strongly graded table for make test-hdr-shot")
+    c.add_argument("out")
+    a = p.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -322,6 +322,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_flash_detect.py
 	python3 scripts/test_hdr_shot.py
 	python3 scripts/test_colour_grade.py
+	python3 scripts/test_colour_fit.py
 	python3 scripts/test_look_diff.py
 
 fmt: ## Format all code
@@ -685,10 +686,12 @@ test-screenshot: ## Headless smoke test on X11 (Xvfb); writes $(SCREENSHOT)
 test-screenshot-wayland: ## Headless smoke test on Wayland (weston); writes $(SCREENSHOT_WAYLAND)
 	.claude/skills/run-ocw/drive.sh shot-wayland $(SCREENSHOT_WAYLAND)
 
-test-hdr-shot: ## The HDR capture (spec 11.4) on a GPU or software Vulkan: known radiance round-trips, capture and screenshot are the same frame, the offline emulator makes the screenshot from the capture (max 1/255); writes $(HDR_SHOT_OUT)
+test-hdr-shot: ## The HDR capture (spec 11.4) on a GPU or software Vulkan: known radiance round-trips, capture and screenshot are the same frame, the offline emulator makes the screenshot from the capture (max 1/255), also through every tonemapper and grade of the fitter; writes $(HDR_SHOT_OUT)
 	mkdir -p $(HDR_SHOT_OUT)
-	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) $(CARGO) test -p ocw-render --test hdr_shot_gpu -- --ignored --test-threads=1
+	python3 scripts/colour_fit.py test-table $(HDR_SHOT_OUT)/table.ktx2
+	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) OCW_HDR_TABLE=$(abspath $(HDR_SHOT_OUT))/table.ktx2 $(CARGO) test -p ocw-render --test hdr_shot_gpu -- --ignored --test-threads=1
 	python3 scripts/hdr_shot.py compare $(HDR_SHOT_OUT)/synthetic.ocwhdr
+	python3 scripts/hdr_shot.py compare-all --table BlenderFilmic=$(HDR_SHOT_OUT)/table.ktx2 $(HDR_SHOT_OUT)/chart-*.ocwhdr
 
 test-smoke: test-screenshot test-screenshot-wayland test-relaunch ## Both desktop smoke tests (X11 and Wayland) and the relaunch test
 
@@ -725,6 +728,7 @@ test-colour: ## Colour reference test (spec 11.4.5): the shots the user graded r
 
 test-colour-scripts: ## Unit tests of the colour reference test (colour_grade.py; numpy and Pillow for the pixel tests)
 	python3 scripts/test_colour_grade.py
+	python3 scripts/test_colour_fit.py
 
 # The look-regression suite (spec 11.4 *Look suite*, realism plan T3): the
 # fixed shots of scripts/look-shots.toml rendered for two trees on one GPU

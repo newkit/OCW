@@ -96,14 +96,63 @@ class HdrShot(unittest.TestCase):
         self.assertLess(far.mean(), 0.02)
         self.assertTrue((d[far] > 0.98).all())
 
-    def test_what_it_cannot_do_is_refused(self):
-        px = np.zeros((1, 1, 4), np.float16)
-        h = header(1, 1)
-        h["color_grading"]["midtones"]["contrast"] = 1.1
-        with self.assertRaisesRegex(NotImplementedError, "midtones.contrast"):
-            hdr_shot.emulate(h, px)
+    def test_an_unknown_tonemapper_is_refused(self):
         with self.assertRaises(NotImplementedError):
-            hdr_shot.emulate(header(1, 1, tonemapping="AgX"), px)
+            hdr_shot.emulate(header(1, 1, tonemapping="AcesFitted"), np.zeros((1, 1, 4), np.float16))
+
+    def test_a_neutral_grade_changes_nothing(self):
+        rgb = np.exp2(np.random.default_rng(1).uniform(-8, 5, (500, 3))).astype(np.float32)
+        g = header(1, 1)["color_grading"]
+        np.testing.assert_allclose(hdr_shot.tone_mapping(rgb, g, "Linear"), rgb, rtol=1e-6, atol=2e-5)
+        # Each step by itself is neutral at its default too.
+        np.testing.assert_allclose(hdr_shot.hue_rotated(rgb, 0.0), rgb, rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(rgb @ hdr_shot.balance(0, 0).T, rgb, rtol=2e-3)
+        np.testing.assert_allclose(hdr_shot.sectional(rgb, g), rgb, rtol=1e-5, atol=1e-4)
+
+    def test_grading_of_known_values(self):
+        g = header(1, 1)["color_grading"]
+        # Gain, lift and gamma: (0.5 * 1.2 + 0.04) ^ (1 / 0.5).
+        for s in hdr_shot.SECTIONS:
+            g[s].update(gain=1.2, lift=0.04, gamma=0.5)
+        np.testing.assert_allclose(hdr_shot.sectional(np.full((1, 3), 0.5, np.float32), g), 0.64 ** 2, rtol=1e-5)
+        # A third of a turn takes red to green.
+        red = np.array([[0.8, 0.1, 0.1]], np.float32)
+        np.testing.assert_allclose(hdr_shot.hue_rotated(red, 2 * np.pi / 3), [[0.1, 0.8, 0.1]], atol=1e-5)
+        # Warmer: more red, less blue.
+        warm = np.ones(3) @ hdr_shot.balance(0.02, 0).T
+        self.assertGreater(warm[0], 1.01)
+        self.assertLess(warm[2], 0.99)
+
+    def test_the_sections_blend_as_in_bevy(self):
+        """The shader's own slip is kept: at the border of the shadows the
+        midtones blend with the highlights section."""
+        level = np.array([0.05, 0.15, 0.2, 0.45, 0.65, 0.7, 0.9], np.float32)
+        want = [[1, 0, 0], [0, 0.25, 0.75], [0, 0.5, 0.5], [0, 1, 0], [0, 0.75, 0.25], [0, 0.5, 0.5], [0, 0, 1]]
+        np.testing.assert_allclose(hdr_shot.section_weights(level, [0.2, 0.7]), want, atol=1e-6)
+
+    def test_pbr_neutral(self):
+        """Khronos' formula: below the compression a colour only loses its
+        toe, white never clips."""
+        got = hdr_shot.pbr_neutral(np.array([[0.5, 0.3, 0.2], [0.04, 0.04, 0.04], [50, 50, 50]], np.float32))
+        np.testing.assert_allclose(got[0], [0.46, 0.26, 0.16], atol=1e-6)
+        np.testing.assert_allclose(got[1], 6.25 * 0.04 ** 2, atol=1e-6)
+        self.assertTrue(0.95 < got[2, 0] < 1)
+
+    def test_the_log_tables_are_sampled_at_their_stops(self):
+        """A table that holds its texels' own light returns light."""
+        n = 64
+        v = 0.18 * np.exp2(np.linspace(-11, 12, n))
+        b, g, r = np.meshgrid(v, v, v, indexing="ij")
+        lut = np.stack([r, g, b], -1).astype(np.float32)
+        light = np.stack([v, v[::-1], np.full(n, v[30])], -1).astype(np.float32)
+        np.testing.assert_allclose(hdr_shot.blender_filmic(light, lut), light, rtol=2e-3)
+
+    def test_a_table_file_round_trips(self):
+        lut = np.random.default_rng(2).random((8, 8, 8, 3)).astype(np.float16).astype(np.float32)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "t.ktx2")
+            hdr_shot.write_lut(path, lut)
+            np.testing.assert_array_equal(hdr_shot.read_lut(path), lut)
 
     def test_difference_counts(self):
         a = np.zeros((2, 2, 3), np.uint8)
