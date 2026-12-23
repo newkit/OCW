@@ -8,6 +8,7 @@
 // Codes (`ocw_world::looks::bridge_look`).
 const STRUCTURE: u32 = 1u;
 const BEAM: u32 = 2u;
+const EDGE: u32 = 4u;
 const PAINTED: u32 = 14u;
 const GALVANISED: u32 = 13u;
 const TIMBER: u32 = 2u;
@@ -82,6 +83,8 @@ fn lay(layer: u32, beam: bool, uv: vec2<f32>, m: vec2<f32>) -> Laid {
         }
         l.uv = PANEL_JOINT + (q + vec2<f32>(f32(h & 1u), f32((h >> 1u) & 1u))) * 0.5;
         l.tone = l.tone * (0.965 + 0.07 * unit(pcg(h)));
+        // Wide weak stains, longer down than along.
+        l.tone = l.tone * (0.95 + 0.1 * noise(m * vec2<f32>(0.55, 0.16) + 31.0));
     } else if layer == TIMBER && beam {
         // One piece of wood: the inside of a single board, mirrored to and
         // fro round the member, no joint.
@@ -113,4 +116,46 @@ fn lay(layer: u32, beam: bool, uv: vec2<f32>, m: vec2<f32>) -> Laid {
 // border that follows the stones instead of a wide blend of both.
 fn border(other: f32, a: f32, b: f32) -> f32 {
     return smoothstep(0.0, 1.0, (other - 0.5) * 6.0 + (b - a) * 3.0 + 0.5);
+}
+
+// An arch's ring and a parapet's coping (m wide), its slabs (m long).
+const RING: f32 = 0.45;
+const COPING: f32 = 0.16;
+const SLAB: f32 = 0.9;
+
+struct Edge {
+    // The share of dressed stone: smoother and lighter than the rubble.
+    dressed: f32,
+    // The colour's factor.
+    tone: f32,
+}
+
+// A joint 2 cm wide, `d` from its middle, seen `aa` metres to the pixel.
+fn joint(d: f32, aa: f32) -> f32 {
+    return (1.0 - smoothstep(0.01, 0.01 + aa, abs(d))) * min(1.0, 0.02 / (0.5 * aa + 0.001));
+}
+
+// How a piece's set-off edge looks `at` metres from it, on a face at `m`.
+fn edge(layer: u32, coping: bool, at: f32, m: vec2<f32>, aa: f32) -> Edge {
+    var e: Edge;
+    e.dressed = 0.0;
+    e.tone = 1.0;
+    if layer == CONCRETE {
+        // Water runs down a deck's side and hangs at its lower edge.
+        let far = smoothstep(0.08, 0.35, aa);
+        let streak = mix(noise(vec2<f32>(m.x * 3.1, m.y * 0.4)), 0.5, far);
+        e.tone = 1.0 - 0.3 * (1.0 - smoothstep(0.0, 0.12 + 0.75 * streak, at));
+    } else if layer == STONE {
+        let width = select(RING, COPING, coping);
+        e.dressed = 1.0 - smoothstep(-aa, aa, at - width);
+        var line = joint(at - width, aa);
+        if coping {
+            let s = m.x / SLAB;
+            let to_joint = (0.5 - abs(fract(s) - 0.5)) * SLAB;
+            line = max(line, joint(to_joint, aa) * e.dressed);
+            e.tone = mix(1.0, 0.93 + 0.14 * unit(cell_hash(vec2<f32>(floor(s), 3.0))), e.dressed);
+        }
+        e.tone = e.tone * (1.0 - 0.55 * line);
+    }
+    return e;
 }

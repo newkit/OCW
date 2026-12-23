@@ -23,6 +23,8 @@ ssim_min = 0.97
 de_mean_max = 0.6
 de_p95_max = 1.0
 
+# The two bridges at the border of a built world: `teleport` takes the rider
+# through the U-turn, so no notice of it stands in the picture.
 # --- concrete: the CG-2's viaduct in Andorra, 208 m long and 22 m high
 
 [[region]]
@@ -31,8 +33,8 @@ title = "Andorra: the CG-2's concrete viaduct from the side"
 world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
 start = "11212,-475"
 date = "2026-06-15"
-camera = "70 4 38"
-at = ["25=camera.path add", "25.5=camera.path list"]
+camera = "-110 4 38"
+at = ["10=teleport 0.16"]
 presets = ["noon"]
 
 [[region]]
@@ -41,7 +43,8 @@ title = "Andorra: the concrete viaduct's parapet and deck side close by"
 world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
 start = "11212,-475"
 date = "2026-06-15"
-camera = "60 3 13"
+camera = "-120 3 13"
+at = ["10=teleport 0.16"]
 presets = ["noon"]
 
 [[region]]
@@ -51,7 +54,18 @@ world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
 start = "11212,-475"
 date = "2026-06-15"
 camera = "20 13 5"
+at = ["10=teleport 0.16"]
 presets = ["noon"]
+
+# Its underside stays dry.
+[[region]]
+name = "concrete-below"
+title = "Andorra: the concrete viaduct from below"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "11212,-475"
+date = "2026-06-15"
+at = ["10=teleport 0.16", "16=camera.path key 11236 2040 -469.5 335 28", "16.2=camera.path key 11236 2040 -469.5 335 28", "16.4=camera.path play --seconds 100000"]
+presets = ["noon", "rain"]
 
 # --- stone: three arches over the Enz in Bad Wildbad
 
@@ -62,7 +76,6 @@ world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
 start = "22826,1020"
 date = "2026-06-15"
 camera = "75 3 26"
-at = ["25=camera.path add", "25.5=camera.path list"]
 presets = ["noon"]
 
 [[region]]
@@ -83,7 +96,8 @@ date = "2026-06-15"
 camera = "25 13 5"
 presets = ["noon"]
 
-# --- timber: the covered bridge over the Rhine at Vaduz
+# --- timber: the covered bridge over the Rhine at Vaduz (the chase camera
+# stays above its roof, so the views are fixed ones)
 
 [[region]]
 name = "timber-side"
@@ -91,16 +105,16 @@ title = "Liechtenstein: the covered wooden bridge over the Rhine from the side"
 world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
 start = "-3196,2990"
 date = "2026-06-15"
-camera = "60 5 24"
+at = ["10=teleport 0.11", "16=camera.path key -3202.3 465.5 3013.2 17 -1", "16.2=camera.path key -3202.3 465.5 3013.2 17 -1", "16.4=camera.path play --seconds 100000"]
 presets = ["noon", "rain"]
 
 [[region]]
 name = "timber-near"
-title = "Liechtenstein: the covered bridge's boards, posts and beams close by"
+title = "Liechtenstein: the covered bridge's boards, posts and roof close by"
 world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
 start = "-3196,2990"
 date = "2026-06-15"
-camera = "50 2 10"
+at = ["10=teleport 0.11", "16=camera.path key -3197.6 465 2999.1 16 0", "16.2=camera.path key -3197.6 465 2999.1 16 0", "16.4=camera.path play --seconds 100000"]
 presets = ["noon"]
 
 [[region]]
@@ -109,10 +123,10 @@ title = "Liechtenstein: inside the covered bridge, behind the rider"
 world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
 start = "-3196,2990"
 date = "2026-06-15"
-camera = "12 6 5"
+at = ["10=teleport 0.11", "16=camera.path key -3199.7 465.9 2991.3 74 -4", "16.2=camera.path key -3199.7 465.9 2991.3 74 -4", "16.4=camera.path play --seconds 100000"]
 presets = ["noon"]
 
-# --- steel: a truss in Karlsruhe
+# --- steel: a truss in Karlsruhe in low sun
 
 [[region]]
 name = "steel-side"
@@ -121,7 +135,7 @@ world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
 start = "7400,-14247"
 date = "2026-06-15"
 camera = "75 4 22"
-presets = ["noon"]
+presets = ["evening"]
 
 [[region]]
 name = "steel-ride"
@@ -130,7 +144,7 @@ world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
 start = "7400,-14247"
 date = "2026-06-15"
 camera = "20 8 5"
-presets = ["noon"]
+presets = ["evening"]
 
 # --- a wide bend in concrete (the deck's texture is stretched there)
 
@@ -149,6 +163,11 @@ time = "noon"
 weather = "clear"
 
 [[preset]]
+name = "evening"
+time = "20:15"
+weather = "clear"
+
+[[preset]]
 name = "rain"
 time = "15:00"
 weather = "rain"
@@ -157,9 +176,9 @@ weather = "rain"
 
 [[video]]
 name = "ride-concrete"
-region = "concrete-side"
+region = "concrete-curve"
 preset = "noon"
-camera = "55 5 14"
+camera = "-55 5 14"
 seconds = 16
 warmup = 12
 power = 260
@@ -179,7 +198,7 @@ window = "1280x720"
 name = "ride-timber"
 region = "timber-side"
 preset = "noon"
-camera = "35 5 8"
+at = ["8=teleport 0.11", "10=camera.path key -3225 465.5 3005 350 0", "10.2=camera.path key -3150 465.5 2981 350 0", "11.6=camera.path play --seconds 13 --ease linear"]
 seconds = 12
 warmup = 12
 power = 220

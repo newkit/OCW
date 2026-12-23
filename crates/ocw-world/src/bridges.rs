@@ -647,8 +647,15 @@ pub struct BridgeMesh {
     pub uvs: Vec<[f32; 2]>,
     pub parts: Vec<BridgePart>,
     pub pieces: Vec<BridgePiece>,
+    /// Metres from the edge of its piece that is set off: a deck side's
+    /// bottom, an arch's line (square to it), a parapet's top; [`NO_EDGE`]
+    /// on all other pieces.
+    pub edges: Vec<f32>,
     pub indices: Vec<u32>,
 }
+
+/// A vertex of a piece without a set-off edge ([`BridgeMesh::edges`]).
+pub const NO_EDGE: f32 = -1.0;
 
 /// Kerb beyond the carriageway on each side of the deck (m).
 pub const KERB_M: f32 = 0.6;
@@ -759,6 +766,7 @@ impl BridgeMesh {
         self.uvs.push(uv);
         self.parts.push(piece.part());
         self.pieces.push(piece);
+        self.edges.push(NO_EDGE);
         (self.positions.len() - 1) as u32
     }
 
@@ -1286,6 +1294,12 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
             last = smooth.then_some(ids);
         }
     }
+    for i in 0..m.edges.len() {
+        if m.pieces[i] == BridgePiece::DeckSide {
+            // The band's rows: the top edge, the bottom one.
+            m.edges[i] = if i % 2 == 0 { b.deck_m } else { 0.0 };
+        }
+    }
     for (i, s) in [(0usize, -1.0f32), (n - 1, 1.0)] {
         let (c0, c1) = (
             b.points[i.saturating_sub(1).min(n - 2)],
@@ -1301,6 +1315,8 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
             [[u, t], [round, t], [round, f], [u, f]],
             BridgePiece::DeckEnd,
         );
+        let at = m.edges.len() - 4;
+        m.edges[at..].copy_from_slice(&[b.deck_m, b.deck_m, 0.0, 0.0]);
     }
     // Parapets or railings on both edges, along their runs (cut back at
     // junctions by the builder, [`Bridge::rails`]).
@@ -1316,6 +1332,7 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
             Railing::Parapet => {
                 for (line, run) in b.rail_lines(side, PARAPET_T_M / 2.0).iter().zip(&runs) {
                     let line: Vec<V3> = line.iter().map(|&p| lift(p, PARAPET_H_M / 2.0)).collect();
+                    let from = m.edges.len();
                     m.sweep(
                         &line,
                         Member {
@@ -1333,6 +1350,12 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
                             )
                         },
                     );
+                    for i in from..m.edges.len() {
+                        let p = m.positions[i];
+                        let y = b.deck_near(p[0], p[2]).map_or(p[1], |(_, y)| y);
+                        let top = p[1] - y > PARAPET_H_M / 2.0;
+                        m.edges[i] = if top { 0.0 } else { PARAPET_H_M };
+                    }
                 }
             }
             Railing::Rail => {
@@ -1454,7 +1477,21 @@ fn arches(m: &mut BridgeMesh, b: &Bridge, sides: &[DeckSide; 2]) {
                         [(p, nrm, [u, p[1]]), ([p[0], t, p[2]], nrm, [u, t])]
                     };
                     let rows = (row(p, s0, t0, u), row(q, s1, t1, u1));
-                    last = Some(m.band(last, rows.0, rows.1, BridgePiece::ArchWall));
+                    let old = last;
+                    let ids = m.band(last, rows.0, rows.1, BridgePiece::ArchWall);
+                    // The deck's bottom edge, square to this step's line.
+                    let square = u1 - u;
+                    let square = square / square.hypot(q[1] - p[1]).max(1e-6);
+                    for (id, high) in [(ids[1] - 2, t0 - p[1]), (ids[1], t1 - q[1])] {
+                        let high = high.max(0.0) * square;
+                        // Shared with the step before: between both.
+                        m.edges[id as usize] = match (old, id == ids[1]) {
+                            (Some(_), false) => (m.edges[id as usize] + high) / 2.0,
+                            _ => high,
+                        };
+                        m.edges[id as usize - 1] = 0.0;
+                    }
+                    last = Some(ids);
                 } else {
                     last = None;
                 }

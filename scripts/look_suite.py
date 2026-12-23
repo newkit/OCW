@@ -141,7 +141,7 @@ def scene_for(data: dict, region: dict, preset: dict, name: str, video: dict | N
     for t in rd.get("place_at", [4, 8]):
         at += place_cmds(region, preset, float(t))
     # A region's own commands (`at`, the scene harness's TIME=COMMAND).
-    at += region.get("at", []) if not video else []
+    at += (video or region).get("at", [])
     scene = {
         "name": name,
         "description": f"{region['title']}; {preset['name']} ({preset['time']}, {preset['weather']})",

@@ -40,13 +40,41 @@ impl Finish {
 /// colour's alpha as the share of rain and snow that reaches it.
 pub const STRUCTURE: u16 = 256;
 /// … and on a timber member, which is one piece of wood and no boarding.
+/// On stone: a parapet, whose set-off edge is its coping.
 pub const BEAM: u16 = 512;
+/// … and on a piece with a set-off edge: the second number is the distance
+/// from it in centimetres ([`edge_cm`]). A concrete deck's lower edge is
+/// darker and streaked, an arch's ring and a parapet's coping are dressed
+/// stone.
+pub const EDGE: u16 = 1024;
 
 /// A vertex's material code (exact in a 16-bit float, below 2048).
 pub fn code(piece: BridgePiece, finish: Finish) -> u16 {
     let n = finish.number();
-    let beam = finish == Finish::Layer(Layer::Timber) && is_member(piece);
-    n + 16 * n + STRUCTURE + if beam { BEAM } else { 0 }
+    let beam = finish == Finish::Layer(Layer::Timber) && is_member(piece)
+        || finish == Finish::Layer(Layer::Stone) && piece == BridgePiece::Parapet;
+    let flag = |on: bool, f: u16| if on { f } else { 0 };
+    n + 16 * n + STRUCTURE + flag(beam, BEAM) + flag(has_edge(piece, finish), EDGE)
+}
+
+/// Whether an edge of `piece` is set off from the rest of it.
+fn has_edge(piece: BridgePiece, finish: Finish) -> bool {
+    use BridgePiece::{ArchWall, DeckEnd, DeckSide, Parapet};
+    match finish {
+        Finish::Layer(Layer::Concrete) => matches!(piece, DeckSide | DeckEnd),
+        Finish::Layer(Layer::Stone) => matches!(piece, ArchWall | Parapet),
+        _ => false,
+    }
+}
+
+/// Vertex `i`'s distance from its piece's set-off edge in whole
+/// centimetres (at most 20 m, exact in a 16-bit float), 0 without one.
+pub fn edge_cm(m: &BridgeMesh, i: usize, finish: Finish) -> f32 {
+    if has_edge(m.pieces[i], finish) {
+        (m.edges[i] * 100.0).round().clamp(0.0, 2000.0)
+    } else {
+        0.0
+    }
 }
 
 fn is_member(piece: BridgePiece) -> bool {
@@ -89,7 +117,7 @@ pub fn paint(seed: u64) -> [f32; 3] {
 }
 
 /// A concrete parapet's tone beside the deck's.
-pub const PARAPET_TONE: f32 = 1.18;
+pub const PARAPET_TONE: f32 = 1.12;
 
 /// The colour (linear) of a piece: its material's, where a texture is drawn
 /// its mean; painted steel takes `paint`.
@@ -105,7 +133,11 @@ pub fn colour(piece: BridgePiece, material: BridgeMaterial, paint: [f32; 3]) -> 
         // A solid parapet is the bridge's own, not its railing's; one of
         // concrete is cast later than the deck and stays lighter.
         Finish::Layer(l) if piece == BridgePiece::Parapet => {
-            let lighter = if l == Layer::Concrete { PARAPET_TONE } else { 1.0 };
+            let lighter = if l == Layer::Concrete {
+                PARAPET_TONE
+            } else {
+                1.0
+            };
             c(material, BridgePart::Deck).map(|x| x * lighter)
         }
         Finish::Layer(_) => c(piece.material(material), piece.part()),
@@ -223,7 +255,7 @@ pub fn exposure(b: &Bridge, m: &BridgeMesh, i: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridges::{bridge_mesh, tests::bridge};
+    use crate::bridges::{Arch, DECK_TOP_BELOW_M, PARAPET_H_M, bridge_mesh, tests::bridge};
 
     /// Every piece of every material has a surface of the plan: never the
     /// ribbed metal sheet, never glass, plaster or brick; steel without a
@@ -272,7 +304,9 @@ mod tests {
         }
         let beam = |p, m| code(p, finish(p, m)) >= BEAM;
         assert!(beam(BridgePiece::Rail, Wood) && beam(BridgePiece::CoveredPost, Wood));
-        assert!(!beam(BridgePiece::Boards, Wood) && !beam(BridgePiece::Truss, Steel));
+        assert!(!beam(BridgePiece::Boards, Wood));
+        let member = |p, m| code(p, finish(p, m)) & BEAM != 0;
+        assert!(!member(BridgePiece::Truss, Steel) && !member(BridgePiece::DeckSide, Concrete));
     }
 
     #[test]
@@ -366,6 +400,61 @@ mod tests {
                 }
             }
             assert_eq!(inner > 0 && outer > 0, s == BridgeStructure::Covered);
+        }
+    }
+
+    /// A concrete deck's lower edge, an arch's line and a parapet's top are
+    /// at 0; the distances grow away from them and stay in the format.
+    #[test]
+    fn edges_are_measured_from_the_right_line() {
+        for material in [BridgeMaterial::Concrete, BridgeMaterial::Stone] {
+            let mut b = bridge(BridgeStructure::Arch, Railing::Parapet);
+            b.material = material;
+            let (len, deck) = (b.length_m(), b.points[0][1]);
+            b.arches = vec![Arch {
+                from_m: 0.5,
+                to_m: len - 0.5,
+                spring_y: deck - 8.0,
+                crown_y: deck - 2.0,
+            }];
+            let m = bridge_mesh(&b);
+            assert_eq!(m.edges.len(), m.positions.len());
+            let (mut rings, mut copings) = ([0, 0], [0, 0]);
+            for i in 0..m.positions.len() {
+                let (p, piece) = (m.positions[i], m.pieces[i]);
+                let f = finish(piece, material);
+                let cm = edge_cm(&m, i, f);
+                assert!(cm.fract() == 0.0 && (0.0..=2000.0).contains(&cm));
+                if code(piece, f) & EDGE == 0 {
+                    assert_eq!(cm, 0.0);
+                    continue;
+                }
+                let deck = b.deck_near(p[0], p[2]).unwrap().1;
+                match piece {
+                    BridgePiece::DeckSide | BridgePiece::DeckEnd => {
+                        let up = p[1] - (deck - DECK_TOP_BELOW_M - b.deck_m);
+                        assert!((cm / 100.0 - up).abs() < 0.02, "{cm} at {up}");
+                    }
+                    BridgePiece::Parapet => {
+                        let down = deck - DECK_TOP_BELOW_M + PARAPET_H_M - p[1];
+                        assert!((cm / 100.0 - down).abs() < 0.02, "{cm} at {down}");
+                        copings[usize::from(cm > 0.0)] += 1;
+                    }
+                    BridgePiece::ArchWall => {
+                        let up = deck - DECK_TOP_BELOW_M - b.deck_m - p[1];
+                        // On the arch or at the deck's bottom edge.
+                        if up > 0.02 {
+                            assert_eq!(cm, 0.0);
+                        }
+                        rings[usize::from(cm > 0.0)] += 1;
+                    }
+                    p => panic!("{p:?} has no edge"),
+                }
+            }
+            if material == BridgeMaterial::Stone {
+                assert!(rings[0] > 0 && rings[1] > 0, "{rings:?}");
+                assert!(copings[0] > 0 && copings[1] > 0, "{copings:?}");
+            }
         }
     }
 

@@ -122,13 +122,14 @@ fn fragment(
     let fw = fwidth(in.uv);
 
     let lcode = u32(in.uv_b.x + 0.5);
-    let fcode = u32(in.uv_b.y + 0.5);
     let lower = lcode % 16u;
     let upper = (lcode / 16u) % 16u;
     let kind = lcode / 256u;
     let is_structure = (kind & structure::STRUCTURE) != 0u;
     // Undersides of bridges stay dry; houses get all of it.
     let exposed = select(1.0, in.color.a, is_structure);
+    // A bridge has no windows: there it is a distance (`structure::edge`).
+    let fcode = select(u32(in.uv_b.y + 0.5), 0u, is_structure);
     let win = fcode % 16u;
     let storey_h = f32((fcode / 16u) % 64u) / 10.0;
     let levels = fcode / 1024u;
@@ -147,6 +148,14 @@ fn fragment(
     var albedo = tone;
     var rough = pbr_input.material.perceptual_roughness;
     var n = normalize(in.world_normal);
+    // The edge of a bridge's deck, arch or parapet.
+    var rim: structure::Edge;
+    rim.dressed = 0.0;
+    rim.tone = 1.0;
+    if (kind & structure::EDGE) != 0u && look.mode.x > 0.5 {
+        let aa = max(max(fw.x, fw.y), 0.004);
+        rim = structure::edge(layer, (kind & structure::BEAM) != 0u, in.uv_b.y * 0.01, in.uv, aa);
+    }
     // Glass is as smooth dry as wet: no water film on it.
     var pane_share = 0.0;
     if layer == 15u {
@@ -186,7 +195,7 @@ fn fragment(
                 nt = mix(nt, n2, k);
             }
             a = vec4<f32>(a.rgb * laid.tone, a.a);
-            nt = nt * laid.side;
+            nt = nt * laid.side * (1.0 - 0.75 * rim.dressed);
         }
         // The texture takes the face's colour: divided by its own mean.
         let mean = max(look.means[layer].rgb, vec3<f32>(0.02));
@@ -205,6 +214,13 @@ fn fragment(
         // GL normal maps: green up = image up = +v here (up the wall).
         let nw = normalize(n + look.mode.w * (tt * nt.x + bb * nt.y));
         n = normalize(mix(nw, n, t));
+    }
+
+    if is_structure {
+        // Dressed stone: a little greyer and lighter, its grain weak.
+        let grey = dot(tone, vec3<f32>(0.2126, 0.7152, 0.0722));
+        let cut = mix(tone, vec3<f32>(grey), 0.35) * 1.2;
+        albedo = mix(albedo, cut, 0.75 * rim.dressed) * rim.tone;
     }
 
     // Procedural façade: windows per bay and storey, one door.

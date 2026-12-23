@@ -3,8 +3,7 @@
  "worlds": {
   "liechtenstein": "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json",
   "blackforest": "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json",
-  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json",
-  "andorra": "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
  },
  "scenes": [
   {
@@ -85,23 +84,23 @@
    "rider": "cy"
   },
   {
-   "name": "ad-viaduct",
-   "description": "Andorra: on the CG-2's concrete viaduct (parapet, spec 4.8.6)",
-   "world": "andorra",
-   "near": "11212,-475",
+   "name": "bf-viaduct",
+   "description": "Black Forest north: a high concrete bridge from beside it (spec 4.8.6)",
+   "world": "blackforest",
+   "near": "25952,37036",
    "commands": [
-    "camera.orbit 60 6 13",
+    "camera.orbit -55 5 14",
     "time 2026-06-15 12:30"
    ],
    "rider": "bea"
   },
   {
-   "name": "li-covered",
-   "description": "Vaduz: the covered wooden bridge over the Rhine",
-   "world": "liechtenstein",
-   "near": "-3196,2990",
+   "name": "bf-truss",
+   "description": "Karlsruhe: on a steel truss bridge",
+   "world": "blackforest",
+   "near": "7400,-14247",
    "commands": [
-    "camera.orbit 50 4 12",
+    "camera.orbit 20 8 5",
     "time 2026-06-15 12:30"
    ],
    "rider": "cy"

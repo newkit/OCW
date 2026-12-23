@@ -40,8 +40,10 @@ pub fn bridge_arrays(bridges: &[(&Bridge, [f32; 3])]) -> MeshArrays {
             let [r, gr, bl] = bridge_look::colour(piece, material, paint);
             m.colors.push([r, gr, bl, bridge_look::exposure(b, &g, i)]);
             m.uvs.push(bridge_look::place(&g, i, finish));
-            m.uvs_b
-                .push([f32::from(bridge_look::code(piece, finish)), 0.0]);
+            m.uvs_b.push([
+                f32::from(bridge_look::code(piece, finish)),
+                bridge_look::edge_cm(&g, i, finish),
+            ]);
         }
         m.positions.extend_from_slice(&g.positions);
         m.normals.extend_from_slice(&g.normals);
@@ -512,7 +514,8 @@ mod tests {
                                 || at == [u, v + bridge_look::CONCRETE_FOOT_M]
                         );
                         let code = f32::from(bridge_look::code(g.pieces[i], f));
-                        assert_eq!(m.uvs_b[i], [code, 0.0], "no window");
+                        let edge = bridge_look::edge_cm(&g, i, f);
+                        assert_eq!(m.uvs_b[i], [code, edge]);
                         let [r, gr, bl, a] = m.colors[i];
                         assert_eq!(
                             [r, gr, bl],
@@ -547,12 +550,13 @@ mod tests {
     /// 16 a shader, the houses' material is under it).
     #[test]
     fn the_shader_knows_the_codes_and_binds_nothing_more() {
-        use bridge_look::{BEAM, Finish, STRUCTURE};
+        use bridge_look::{BEAM, EDGE, Finish, STRUCTURE};
         use ocw_world::looks::house_style::Layer;
         let wesl = include_str!("structure.wesl");
         for (name, n) in [
             ("STRUCTURE", STRUCTURE / 256),
             ("BEAM", BEAM / 256),
+            ("EDGE", EDGE / 256),
             ("PAINTED", Finish::PAINTED),
             ("GALVANISED", Finish::GALVANISED),
             ("TIMBER", Layer::Timber as u16),
