@@ -55,11 +55,16 @@ app_log=$out/ocw-desktop.log
 # monado-service watches its stdin with epoll, which fails on /dev/null (a
 # background job over ssh): "epoll_ctl(stdin) failed", "Failed to init ipc
 # main loop". Give it a pipe that stays open for the run.
+# Its socket and pid file are in the runtime directory: one of our own, or a
+# service systemd started for the account (no simulated headset) is in the way.
+runtime=$(mktemp -d)
+chmod 700 "$runtime"
+export XDG_RUNTIME_DIR=$runtime
 sleep 3600 | XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1 XRT_COMPOSITOR_LOG=debug "$service" > "$log" 2>&1 &
 svc=$!
-# The service ends at once when another one runs already (another run on this
-# machine); the app would borrow that one and lose the session with it.
-trap 'kill $svc 2>/dev/null || true; pkill -P $$ sleep 2>/dev/null || true' EXIT
+# A service that finds another one ends at once; the app would borrow that
+# one and lose the session with it.
+trap 'kill $svc 2>/dev/null || true; pkill -P $$ sleep 2>/dev/null || true; rm -rf "$runtime"' EXIT
 sleep 2
 if grep -q "already running" "$log"; then
   echo "test-vr-monado: another monado-service runs on this machine; try again when it is gone"
