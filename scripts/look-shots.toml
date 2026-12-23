@@ -1,0 +1,123 @@
+# The look-regression suite's fixed shots (spec 11.4 *Look suite*, realism
+# plan T3). Every region is shot in every preset (3 x 6 = 18 stills) and
+# one ride video is recorded; scripts/look_suite.py makes the scene file of
+# scripts/render-scenes.sh from it, scripts/look_diff.py compares two runs,
+# `make test-look BASE=REF HEAD=REF` does both trees on a GPU machine.
+#
+# Keep it fixed: a change here makes every earlier run incomparable. A new
+# region or preset is a new name; the worlds are pinned grid versions on
+# the files site (never `latest`), so both trees ride the same data.
+
+[render]
+# The picture: HUD-free (`hud = false`; drive.sh's FPS counter off too),
+# 1920 x 1080. A still is the last frame of a --capture run (drive.sh
+# video, OCW_CAPTURE_PNG=1: a lossless PNG): game time steps exactly
+# 1 / fps per frame, so the sun, the clouds, the rain, the trees' sway, the
+# rider and the camera are where they were in the other run, however fast
+# the machine draws; `warmup` seconds of game time before it (at 25 fps
+# that is 750 frames, enough wall time for the tiles of the warm cache).
+window = "1920x1080"
+hud = false
+fps = 25
+warmup = 30
+# Left out of every number of the diff (look_diff.py): the build label in
+# the lower right corner (always drawn, it names the commit) and the
+# capture's time stamp in the upper right one (the wall clock).
+mask = ["1700,1058,1920,1080", "1660,0,1920,48"]
+# Rider looks: a seeded random look per shot (the same in both runs of a
+# comparison, a different one in every shot; user rule 2026-11-25).
+seed = 20261222
+# Every shot: the virtual trainer at 0 W (the rider stands, so the camera
+# stands), no bots, no traffic, fixed weather, the High preset, the dynamic
+# render distance off.
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off",
+        "traffic ufo off"]
+# Commands that need the place (the time machine's presets are the sun at
+# the start): at these seconds of game time, each time.
+place_at = [4, 8]
+
+# The noise threshold (look_diff.py): two renders of the same tree on the
+# same machine stay inside it. Measured 2026-12-22 on leela (RX 7700S,
+# weston GL, release build), the 18 stills rendered twice: worst SSIM
+# 0.9830 (vaduz-golden: the trees' sway), mean dE 0.29, p95 dE 0.00 (most
+# pixels are identical); set with about twice that margin. A shot that
+# needs its own: [[noise_override]] with `shots` (a glob) and the keys.
+[noise]
+ssim_min = 0.97
+de_mean_max = 0.6
+de_p95_max = 1.0
+
+# --- regions: a streamed grid version, a start (frame metres x east, z
+# south of the grid's origin), the date and the camera (`camera.orbit` yaw,
+# pitch, distance). A start is flat or uphill, so the rider stands at 0 W
+# (checked with `rider.state`: Black Forest +2.6 %, Tenerife +3.4 %, Vaduz
+# 0 %; a start on -0.5 % rolled 2.5 m in 30 s, and the stills differed).
+
+[[region]]
+name = "bf"
+title = "Black Forest north: the Schwarzwaldhochstrasse below the Hornisgrinde (forest, meadows)"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "-12902,30167"
+date = "2026-06-15"
+camera = "200 9 14"
+
+[[region]]
+name = "tf"
+title = "Tenerife: Las Canadas del Teide (lava, broom, the volcano)"
+world = "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+start = "-10919,5333"
+date = "2026-06-15"
+camera = "150 9 14"
+
+[[region]]
+name = "vaduz"
+title = "Liechtenstein: a street in Vaduz (town: houses, lamps, the Rhine valley's slopes)"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-2430,2220"
+date = "2026-06-15"
+camera = "160 8 14"
+
+# --- presets: the time (a time-machine preset or HH:MM local time on the
+# region's date) and the weather (a preset, at once).
+
+[[preset]]
+name = "dawn"
+time = "sunrise"
+weather = "clear"
+
+[[preset]]
+name = "noon"
+time = "noon"
+weather = "clear"
+
+[[preset]]
+name = "golden"
+time = "golden-hour"
+weather = "clear"
+
+[[preset]]
+name = "overcast"
+time = "noon"
+weather = "overcast"
+
+[[preset]]
+name = "rain"
+time = "15:00"
+weather = "rain"
+
+[[preset]]
+name = "night"
+time = "23:30"
+weather = "clear"
+
+# --- the ride video (25 fps --capture, checked for flashes by drive.sh).
+[video]
+name = "ride-bf"
+region = "bf"
+preset = "noon"
+seconds = 20
+warmup = 10
+power = 320
+window = "1280x720"

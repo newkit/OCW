@@ -110,6 +110,7 @@ EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "pyt
            ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
            ("flash-detect", "python3 scripts/test_flash_detect.py"),
            ("colour-grade", "python3 scripts/test_colour_grade.py"),
+           ("look-diff", "python3 scripts/test_look_diff.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),
            ("merge-queue", "python3 scripts/test_merge_queue.py && python3 tools/build-dashboard/test_merge_queue_runner.py")]
 EXTRA_B = [("webxr", "cargo test -p ocw-web --features webxr --lib webxr")]
