@@ -491,6 +491,12 @@ pub struct Args {
     /// 10 s and at the exit (spec 11.4.2 S5; console `perf`).
     #[arg(long, value_name = "PATH")]
     pub perf_log: Option<PathBuf>,
+    /// Whether --perf-log also takes the GPU's time per pass (shadows,
+    /// opaque, transparent, sky, post …; timestamp queries, console `perf
+    /// gpu`): on (the default) or off, to compare a run without them
+    /// (spec 11.4.2 *GPU pass times*). Without --perf-log never.
+    #[arg(long, value_name = "on|off", value_parser = ["on", "off"], default_value = "on")]
+    pub gpu_times: String,
     /// What the frame-rate target of `perf` / --perf-log is for: desktop
     /// or kiosk (both 60 fps; spec 11.4.2 Q1). Default: desktop, a
     /// headset's own rate in VR.
@@ -1054,6 +1060,9 @@ fn main() -> AppExit {
     }
     if let Some(path) = &args.perf_log {
         app.insert_resource(ocw_ui::perf::PerfLog::new(path.clone()));
+        if args.gpu_times == "on" {
+            app.add_plugins(ocw_ui::perf::GpuTimesPlugin);
+        }
     }
     let exit = app.run();
     let surface_adapter = surface::restart_adapter();

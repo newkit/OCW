@@ -88,6 +88,57 @@ def render_medians(runs):
     return out
 
 
+# The GPU's pass groups (11.4.2 *GPU pass times*; ocw_client::perf::gpu).
+GPU_GROUPS = ["shadow", "prepass", "opaque", "transparent", "sky", "post", "ui", "compute", "other"]
+
+
+def gpu_medians(runs):
+    """The GPU's time per pass over the runs: the median of the runs' p50
+    and p95 by group and in all, the single passes' mean; or why there is
+    none (`status`, `why`). `frame_ms` is the mean frame: a GPU at its limit
+    hands frames out unevenly, so the median frame can be shorter than the
+    GPU's work. {} for runs from before the measure."""
+    got = [r["summary"]["gpu_times"] for r in runs if (r.get("summary") or {}).get("gpu_times")]
+    timed = [g for g in got if g.get("total")]
+    if not timed:
+        return {k: got[0][k] for k in ("status", "why") if got[0].get(k)} if got else {}
+    med = statistics.median
+    def stat(sts):  # noqa: E306
+        return {"p50": med(s["p50"] for s in sts), "p95": med(s["p95"] for s in sts), "max": max(s["max"] for s in sts)}
+    groups = {k: stat([g["groups"][k] for g in timed if k in g["groups"]])
+              for k in GPU_GROUPS if any(k in g["groups"] for g in timed)}
+    names = sorted({n for g in timed for n in g.get("passes", {})})
+    fps = [r["summary"].get("mean_fps") for r in runs if ((r.get("summary") or {}).get("gpu_times") or {}).get("total")]
+    fps = [f for f in fps if f]
+    return {
+        "status": "measured", "runs": len(timed), "total": stat([g["total"] for g in timed]), "groups": groups,
+        "passes": {n: med(g["passes"][n]["mean"] for g in timed if n in g["passes"]) for n in names},
+        "untimed": sorted({n for g in timed for n in g.get("untimed", [])}),
+        "frame_ms": med(1000 / f for f in fps) if fps else None,
+    }
+
+
+def upload_medians(runs):
+    """What the frames sent to the GPU (`summary.uploads`), the median of the
+    runs, with the MB a second; {} for older runs."""
+    got = [(r["summary"]["uploads"], r["summary"].get("counted_s") or 0) for r in runs if (r.get("summary") or {}).get("uploads")]
+    if not got:
+        return {}
+    out = {k: statistics.median(u[k] for u, _ in got) for k in ("frames", "mesh_mb", "texture_mb", "max_mb", "max_new_entities")}
+    for k in ("mesh", "texture"):
+        out[f"{k}_mb_s"] = statistics.median(u[f"{k}_mb"] / s if s else 0.0 for u, s in got)
+    return out
+
+
+def gpu_text(gpu):
+    """`GPU 7.90 ms (shadow 1.20, opaque 4.10 …)`, or why there is none."""
+    if not gpu:
+        return ""
+    if "total" not in gpu:
+        return f"GPU pass times {gpu['status']}" + (f" ({gpu['why']})" if gpu.get("why") else "")
+    return f"GPU {gpu['total']['p50']:.2f} ms (" + ", ".join(f"{k} {v['p50']:.2f}" for k, v in gpu["groups"].items()) + ")"
+
+
 def short_count(v):
     """1.23 M, 45.6 k, 789."""
     if v >= 1e6:
@@ -151,9 +202,15 @@ def regressions(runs, baseline):
     return out
 
 
-def evaluate(runs, baseline=None):
-    """The result of a set of runs: PASS, FAIL, REGRESSION or NOT MEASURED."""
+def evaluate(runs, baseline=None, beside_work=False):
+    """The result of a set of runs: PASS, FAIL, REGRESSION or NOT MEASURED.
+    `beside_work`: when every run was on a busy machine, their numbers
+    without a verdict (BESIDE OTHER WORK)."""
     measured = [r for r in runs if not r.get("meta", {}).get("busy")]
+    if not measured and beside_work and runs:
+        return {"status": "BESIDE OTHER WORK", "runs": len(runs), "measured": len(runs), "rules": [], "regressions": [],
+                "summary": median_summary(runs), "render": render_medians(runs), "gpu_times": gpu_medians(runs), "uploads": upload_medians(runs),
+                "baseline": False}
     if not measured:
         return {"status": "NOT MEASURED", "runs": len(runs), "measured": 0, "rules": [], "regressions": [], "summary": {}}
     rules = rule_results(measured)
@@ -171,6 +228,8 @@ def evaluate(runs, baseline=None):
         "regressions": regs,
         "summary": median_summary(measured),
         "render": render_medians(measured),
+        "gpu_times": gpu_medians(measured),
+        "uploads": upload_medians(measured),
         "baseline": bool(baseline),
     }
 
@@ -189,9 +248,10 @@ def result_meta(machine, app, scene, runs, kind):
     }
 
 
-def baseline_name(machine, app, preset, scene, window):
-    """`tests/perf-baselines/` file of a machine × app × preset × scene × size."""
-    parts = [machine, app, preset or "auto", scene, window or "any"]
+def baseline_name(machine, app, preset, scene, window, uncapped=False):
+    """`tests/perf-baselines/` file of a machine × app × preset × scene × size
+    (runs without the frame cap have baselines of their own)."""
+    parts = [machine, app, preset or "auto", scene, window or "any"] + (["uncapped"] if uncapped else [])
     safe = ["".join(ch if ch.isalnum() or ch in "-_." else "-" for ch in p.lower()) for p in parts]
     return "-".join(safe) + ".json"
 
@@ -223,12 +283,15 @@ def index_line(machine, scene, runs, result):
             f", {short_count(r['tris_main']['p50'])} / {short_count(r.get('tris_shadow', {}).get('p50', 0))} triangles, "
             f"{r['draws_main']['p50']:.0f} / {r.get('draws_shadow', {}).get('p50', 0):.0f} draws (main / shadow)"
         )
+    gpu = gpu_text(result.get("gpu_times"))
+    gpu = f", {gpu}" if gpu else ""
+    cap = ", uncapped" if meta.get("capped") is False and meta.get("gpu") == "real" else ""
     return (
         f"- {machine} {meta.get('app', '?')} {meta.get('preset', '?')} {scene} {meta.get('window', '')} "
-        f"({meta.get('gpu', '?')} GPU, {result['measured']} runs): "
+        f"({meta.get('gpu', '?')} GPU{cap}, {result['measured']} runs): "
         f"p50 {s.get('p50_ms', 0):.1f} ms, "
         f"p99 {s.get('p99_ms', 0):.1f} ms, 1 % low {s.get('low1_fps', 0):.0f} fps, "
-        f"{s.get('hitches_per_min', 0):.1f} hitches/min{counters}: **{result['status']}**"
+        f"{s.get('hitches_per_min', 0):.1f} hitches/min{counters}{gpu}: **{result['status']}**"
     )
 
 
@@ -257,6 +320,22 @@ def report_text(machine, scene, runs, result, baseline=None):
         lines.append("  render counters (median of the runs' p50 / p95, the largest max):")
         for k, st in render.items():
             lines.append(f"    {k:14} {st['p50']:12.0f} {st['p95']:12.0f} {st['max']:12.0f}")
+    up = result.get("uploads") or {}
+    if up:
+        lines.append(f"  uploads: meshes {up['mesh_mb_s']:.2f} MB/s, textures {up['texture_mb_s']:.2f} MB/s, largest frame {up['max_mb']:.1f} MB, "
+                     f"{up['frames']:.0f} frames over 0.25 MB; at most {up['max_new_entities']:.0f} new entities in a frame")
+    gpu = result.get("gpu_times") or {}
+    if gpu.get("total"):
+        lines.append("  GPU ms per pass (median of the runs' p50 / p95, the largest max):")
+        for k, st in [("total", gpu["total"]), *gpu["groups"].items()]:
+            lines.append(f"    {k:14} {st['p50']:12.2f} {st['p95']:12.2f} {st['max']:12.2f}")
+        if gpu.get("frame_ms"):
+            lines.append(f"    mean frame     {gpu['frame_ms']:12.2f}  (uncapped: near the total, the GPU is the limit)")
+        lines.append("  single passes (mean): " + ", ".join(f"{n} {v:.2f}" for n, v in gpu["passes"].items()))
+        if gpu["untimed"]:
+            lines.append("  not timed on this platform: " + ", ".join(gpu["untimed"]))
+    elif gpu:
+        lines.append(f"  {gpu_text(gpu)}")
     return "\n".join(lines)
 
 
@@ -283,8 +362,10 @@ def title_line(title, perf):
     if not perf:
         return title
     s = perf["summary"]
+    # The app's own verdict does not know that the machine was busy.
+    verdict = "beside other work" if perf.get("meta", {}).get("busy") else perf["verdict"]
     return title + (f"\np50 {s['p50_ms']:.1f} ms · p99 {s['p99_ms']:.1f} ms · 1 % low {s['low1_fps']:.0f} fps · "
-                    f"{s['hitches_per_min']:.1f} hitches/min · {perf['verdict']}")
+                    f"{s['hitches_per_min']:.1f} hitches/min · {verdict}")
 
 
 def chart_pil(frames_json, out, title="", target_fps=60.0, perf=None):
@@ -373,11 +454,7 @@ def chart(frames_json, out, title="", target_fps=60.0, perf=None):
     ax.set_ylim(0, min(top * 1.1, 10 * period))
     ax.set_xlabel("time (s)")
     ax.set_ylabel("frame time (ms)")
-    if perf:
-        s = perf["summary"]
-        title += (f"\np50 {s['p50_ms']:.1f} ms · p99 {s['p99_ms']:.1f} ms · 1 % low {s['low1_fps']:.0f} fps · "
-                  f"{s['hitches_per_min']:.1f} hitches/min · {perf['verdict']}")
-    ax.set_title(title, fontsize=10)
+    ax.set_title(title_line(title, perf), fontsize=10)
     ax.legend(loc="upper right", fontsize=7, ncol=2)
     ax.grid(alpha=0.3)
     fig.tight_layout()

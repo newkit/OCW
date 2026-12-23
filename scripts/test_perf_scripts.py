@@ -129,6 +129,71 @@ class Baselines(unittest.TestCase):
         self.assertNotIn("triangles", pb.index_line("marge", "valley", [run()], res))
         self.assertEqual(pb.short_count(45600), "45.6 k")
 
+    def test_the_gpu_times_are_medianed_or_say_why_there_are_none(self):
+        """11.4.2 *GPU pass times*: a run without them never reads as 0 ms."""
+        def timed(shadow, opaque):
+            st = lambda v: {"p50": v, "p95": v * 1.1, "max": v * 2, "frames": 900}  # noqa: E731
+            r = run()
+            r["meta"].update({"gpu": "real", "capped": False})
+            r["summary"]["gpu_times"] = {
+                "status": "measured", "frames": 900, "total": st(shadow + opaque + 1),
+                "groups": {"shadow": st(shadow), "opaque": st(opaque)},
+                "passes": {"main_opaque_pass_3d": {"mean": opaque, "max": 9.0, "frames": 900}},
+                "untimed": ["atmosphere_luts"]}
+            return r
+        runs = [timed(1.0, 4.0), timed(3.0, 5.0), timed(2.0, 9.0)]
+        for r in runs:
+            r["summary"]["mean_fps"] = 80.0
+        res = pb.evaluate(runs)
+        self.assertEqual(res["gpu_times"]["frame_ms"], 12.5)
+        self.assertEqual(res["gpu_times"]["groups"]["shadow"]["p50"], 2.0)
+        line = pb.index_line("leela", "town", runs, res)
+        self.assertIn("GPU 9.00 ms (shadow 2.00, opaque 5.00)", line)
+        self.assertIn("uncapped", line)
+        text = pb.report_text("leela", "town", runs, res)
+        self.assertIn("main_opaque_pass_3d 5.00", text)
+        self.assertIn("not timed on this platform: atmosphere_luts", text)
+        none = run()
+        none["summary"]["gpu_times"] = {"status": "not available", "why": "no timestamp queries", "frames": 0}
+        res = pb.evaluate([none])
+        text = pb.report_text("marge", "hills", [none], res)
+        self.assertIn("GPU pass times not available (no timestamp queries)", text)
+        self.assertNotIn("0.00 ms (", text)
+        # Runs of an older app: nothing about the GPU's times.
+        res = pb.evaluate([run()])
+        self.assertEqual(res["gpu_times"], {})
+        self.assertNotIn("GPU pass", pb.report_text("marge", "hills", [run()], res))
+
+    def test_the_uploads_are_shown_per_second(self):
+        r = run()
+        r["summary"].update({"counted_s": 40.0, "uploads": {
+            "frames": 12, "mesh_mb": 80.0, "texture_mb": 20.0, "max_mb": 11.0, "max_new_entities": 420}})
+        res = pb.evaluate([r])
+        self.assertEqual(res["uploads"]["mesh_mb_s"], 2.0)
+        self.assertIn("meshes 2.00 MB/s, textures 0.50 MB/s, largest frame 11.0 MB", pb.report_text("leela", "town", [r], res))
+        self.assertEqual(pb.evaluate([run()])["uploads"], {})
+
+    def test_runs_beside_other_work_show_numbers_but_no_verdict(self):
+        busy = run(p50=50.0, fails=("median",))
+        busy["meta"]["busy"] = True
+        self.assertEqual(pb.evaluate([busy])["status"], "NOT MEASURED")
+        res = pb.evaluate([busy], beside_work=True)
+        self.assertEqual((res["status"], res["rules"], res["summary"]["p50_ms"]), ("BESIDE OTHER WORK", [], 50.0))
+        self.assertIn("BESIDE OTHER WORK", pb.index_line("leela", "town", [busy], res))
+        self.assertEqual(pb.evaluate([busy, run()], beside_work=True)["measured"], 1)
+
+    def test_a_busy_runs_chart_has_no_verdict(self):
+        perf = {"summary": run()["summary"], "verdict": "FAIL", "meta": {"busy": True}}
+        self.assertIn("beside other work", pb.title_line("t", perf))
+        self.assertNotIn("FAIL", pb.title_line("t", perf))
+        perf["meta"]["busy"] = False
+        self.assertIn("FAIL", pb.title_line("t", perf))
+
+    def test_uncapped_runs_have_baselines_of_their_own(self):
+        a = ("leela", "desktop", "high", "town", "2560x1440")
+        self.assertEqual(pb.baseline_name(*a), "leela-desktop-high-town-2560x1440.json")
+        self.assertEqual(pb.baseline_name(*a, uncapped=True), "leela-desktop-high-town-2560x1440-uncapped.json")
+
     def test_the_chart_draws_without_matplotlib(self):
         try:
             import PIL  # noqa: F401
@@ -169,13 +234,26 @@ class Scenes(unittest.TestCase):
         self.assertEqual(self.tp.result_name("hills"), "hills")
         self.assertEqual(self.tp.result_name("hills", "off"), "hills-close-off")
         scene = next(s for s in self.scenes if s["name"] == "hills")
-        a = types.SimpleNamespace(uncapped=False, size="1280x720", gpu_kind="real", target_fps=60, preset="high", close="auto")
+        a = types.SimpleNamespace(uncapped=False, size="1280x720", gpu_kind="real", target_fps=60, preset="high", close="auto",
+                                  no_gpu_times=False)
         self.assertFalse(any("plants.close" in x for x in self.tp.app_args(scene, "/data", a, "/out/r1", 60)))
         a.close = "off"
         args = self.tp.app_args(scene, "/data", a, "/out/r1", 60)
         # At the start, and again once the settings' start values are applied.
         self.assertEqual(args[args.index("plants.close off") - 1], "--cmd")
         self.assertIn("2=plants.close off", args)
+
+    def test_the_gpu_times_can_be_left_out(self):
+        import types
+        scene = next(s for s in self.scenes if s["name"] == "hills")
+        a = types.SimpleNamespace(uncapped=True, size="2560x1440", gpu_kind="real", target_fps=60, preset="high",
+                                  no_gpu_times=False)
+        args = self.tp.app_args(scene, "/data", a, "/out/r1", 60)
+        self.assertNotIn("--gpu-times", args)
+        self.assertNotIn("--max-fps", args)
+        a.no_gpu_times = True
+        args = self.tp.app_args(scene, "/data", a, "/out/r1", 60)
+        self.assertEqual(args[args.index("--gpu-times") + 1], "off")
 
     def test_the_soak_events_scale_with_the_length(self):
         soak = next(s for s in self.scenes if s["name"] == "soak")
