@@ -1,0 +1,9 @@
+# Road traffic and parked cars on a lean ride (spec 4.7.5 *Road traffic on a lean network*), Liechtenstein's grid: free rides from a
+# start place, so only the road blocks around it are loaded. A town (Vaduz) and the country road Triesen - Balzers.
+#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-nogl-20261220/site 47898 --list scripts/two-pass/shots/lean-traffic-li.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:lt-vaduz:45:ada:--free-ride --start=-2531.8,2202.2 --power 180 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy
+shot:lt-vaduz-side:50:bea:--free-ride --start=-2687.9,1536.4 --power 160 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy --at 30=camera.aim+50+-10
+shot:lt-schaan:45:cy:--free-ride --start=-3384.4,-626.1 --power 200 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy
+shot:lt-country:45:dee:--free-ride --start=-2759.4,7927.0 --power 220 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy
+video:lt-vaduz-ride:40:bea:--free-ride --start=-2531.8,2202.2 --power 250 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy

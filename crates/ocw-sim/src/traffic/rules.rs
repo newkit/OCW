@@ -215,6 +215,14 @@ pub trait EdgeRules {
         let r = self.edge_rule(net, edge);
         PassRule::implied(net.edge(edge).class, r.speed)
     }
+
+    /// The network grew or dropped roads (a lean grid ride's blocks, spec
+    /// 4.7.5 *Road traffic on a lean network*): `net` is the new one,
+    /// `changed` the roads that came or went; every other index is the
+    /// same.
+    fn network_changed(&mut self, net: &RoadNetwork, changed: &[usize]) {
+        let _ = (net, changed);
+    }
 }
 
 /// Typical values by road class (no `TRFC` data).

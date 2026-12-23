@@ -1274,7 +1274,7 @@ pub struct ParkingArea {
 // ---------------------------------------------------------------------------
 
 /// The traffic data of a package (section `TRFC`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TrafficData {
     /// The package's main country (edges have their own).
     pub country: Country,
@@ -1285,9 +1285,214 @@ pub struct TrafficData {
     pub stops: Vec<BusStop>,
     pub bus_routes: Vec<BusRoute>,
     pub parking: Vec<ParkingArea>,
+    /// A grid zone's data block by block ([`TrafficBlocks`]; never
+    /// written, never compared). Where there are any, the rules come from
+    /// them, not from the lists above.
+    pub blocks: TrafficBlocks,
+}
+
+/// As the section is written: without [`TrafficData::blocks`].
+impl PartialEq for TrafficData {
+    fn eq(&self, o: &Self) -> bool {
+        self.country == o.country
+            && self.edges == o.edges
+            && self.controls == o.controls
+            && self.stops == o.stops
+            && self.bus_routes == o.bus_routes
+            && self.parking == o.parking
+    }
+}
+
+/// The traffic data of the `OCWBLK03` graph blocks a ride holds (spec
+/// 4.7.5 *Road traffic on a lean network*): one shared part per block, so
+/// a block comes and goes without touching the others' data.
+///
+/// **What a road's rules are does not depend on which blocks are loaded:**
+/// a block speaks only for the roads in it, and for the stops and car
+/// parks inside its box. Two riders far apart, the server and an app that
+/// has the whole zone read the same rules – and have the same parked
+/// cars – for every road they share.
+#[derive(Debug, Clone, Default)]
+pub struct TrafficBlocks {
+    map: BTreeMap<crate::grid::GridBlock, BlockTraffic>,
+}
+
+/// One block's part of [`TrafficBlocks`].
+#[derive(Debug, Clone)]
+pub struct BlockTraffic {
+    lo: [f64; 2],
+    hi: [f64; 2],
+    pub data: std::sync::Arc<TrafficData>,
+}
+
+impl BlockTraffic {
+    /// The part of the block in the box `rect` with graph `g` from the
+    /// `TRFC` it carries: the rules and controls of the block's own roads.
+    /// `pieces` names per road the zone's road it is (a piece of): a road
+    /// cut at a block line takes the whole road's rules where the block
+    /// carries them, and its first piece the controls along it.
+    pub fn of(
+        rect: ([f64; 2], [f64; 2]),
+        g: &RoadGraph,
+        pieces: &[(u64, u16, u16)],
+        data: &TrafficData,
+    ) -> Self {
+        let mut own = TrafficData {
+            country: data.country,
+            stops: data.stops.clone(),
+            bus_routes: data.bus_routes.clone(),
+            parking: data.parking.clone(),
+            ..Default::default()
+        };
+        for (i, e) in g.edges.iter().enumerate() {
+            let piece = pieces.get(i).filter(|p| p.2 > 1);
+            let whole = piece.map(|p| EdgeId(p.0));
+            if let Some(r) = data.get(e.id).or_else(|| data.get(whole?)) {
+                own.edges.insert(e.id, *r);
+            }
+            own.controls.extend(data.controls_on(e.id).iter().cloned());
+            if let (Some(w), Some(0)) = (whole, piece.map(|p| p.1)) {
+                let len = e.length_m() as f32;
+                own.controls.extend(
+                    data.controls_on(w)
+                        .iter()
+                        .filter(|c| c.along_m <= len)
+                        .map(|c| NodeControl { edge: e.id, ..*c }),
+                );
+            }
+        }
+        own.sort();
+        Self {
+            lo: rect.0,
+            hi: rect.1,
+            data: std::sync::Arc::new(own),
+        }
+    }
+
+    /// Whether `p` lies in the block's box (the line belongs to one block).
+    fn has(&self, p: [f32; 2]) -> bool {
+        let p = [f64::from(p[0]), f64::from(p[1])];
+        p[0] >= self.lo[0] && p[0] < self.hi[0] && p[1] >= self.lo[1] && p[1] < self.hi[1]
+    }
+
+    /// Whether `p` lies in the block or on its lines (a road's end).
+    fn touches(&self, p: [f64; 2]) -> bool {
+        const EDGE_M: f64 = 1.0;
+        p[0] >= self.lo[0] - EDGE_M
+            && p[0] <= self.hi[0] + EDGE_M
+            && p[1] >= self.lo[1] - EDGE_M
+            && p[1] <= self.hi[1] + EDGE_M
+    }
+}
+
+impl TrafficBlocks {
+    /// The parts of one block.
+    pub fn one(block: crate::grid::GridBlock, part: BlockTraffic) -> Self {
+        Self {
+            map: BTreeMap::from([(block, part)]),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// The blocks held.
+    pub fn blocks(&self) -> impl Iterator<Item = &crate::grid::GridBlock> {
+        self.map.keys()
+    }
+
+    /// Adds the blocks of `o` (one held already is replaced).
+    pub fn absorb(&mut self, o: Self) {
+        self.map.extend(o.map);
+    }
+
+    /// Drops the blocks whose box is one of `gone`.
+    pub fn drop_rects(&mut self, gone: &[([f64; 2], [f64; 2])]) {
+        self.map
+            .retain(|_, b| !gone.iter().any(|g| g.0 == b.lo && g.1 == b.hi));
+    }
+
+    /// The part that speaks for road `e`: the block holding it (a road
+    /// lies in one block, its ends at most on the block's lines).
+    fn of_edge(&self, e: &Edge) -> Option<&TrafficData> {
+        let p = *e.points.first()?;
+        self.map
+            .values()
+            .filter(|b| b.touches(p))
+            .map(|b| &*b.data)
+            .find(|d| d.edges.contains_key(&e.id))
+    }
 }
 
 impl TrafficData {
+    /// Only what a riding network reads: a grid zone's blocks where there
+    /// are any (sharing their data), else everything.
+    pub fn for_ride(this: &std::sync::Arc<Self>) -> std::sync::Arc<Self> {
+        if this.blocks.is_empty() || (this.edges.is_empty() && this.stops.is_empty()) {
+            return this.clone();
+        }
+        std::sync::Arc::new(Self {
+            country: this.country,
+            blocks: this.blocks.clone(),
+            ..Default::default()
+        })
+    }
+
+    /// The part that speaks for road `e` (a grid zone's block, else all).
+    fn part_of(&self, e: &Edge) -> Option<&Self> {
+        if self.blocks.is_empty() {
+            Some(self)
+        } else {
+            self.blocks.of_edge(e)
+        }
+    }
+
+    /// The bus stops on road `e`.
+    pub fn stops_of<'a>(&'a self, e: &Edge) -> impl Iterator<Item = &'a BusStop> + use<'a> {
+        let id = e.id;
+        let whole = self.blocks.is_empty().then_some(self.stops.as_slice());
+        whole
+            .unwrap_or_default()
+            .iter()
+            .chain(
+                self.blocks
+                    .map
+                    .values()
+                    .flat_map(|b| b.data.stops.iter().filter(|s| b.has(s.pos))),
+            )
+            .filter(move |s| s.edge == Some(id))
+    }
+
+    /// The car parks (a grid zone's: each block's inside its own box).
+    pub fn car_parks(&self) -> Vec<&ParkingArea> {
+        if self.blocks.is_empty() {
+            return self.parking.iter().collect();
+        }
+        self.blocks
+            .map
+            .values()
+            .flat_map(|b| b.data.parking.iter().filter(|p| b.has(p.pos)))
+            .collect()
+    }
+
+    /// The parts with bus routes (each with its own stops list).
+    pub fn bus_parts(&self) -> Vec<&Self> {
+        if self.blocks.is_empty() {
+            return vec![self];
+        }
+        self.blocks
+            .map
+            .values()
+            .map(|b| &*b.data)
+            .filter(|d| !d.bus_routes.is_empty())
+            .collect()
+    }
+
     /// The stored rules of an edge.
     pub fn get(&self, id: EdgeId) -> Option<&EdgeRules> {
         self.edges.get(&id)
@@ -1393,7 +1598,7 @@ impl<'a> RoadRules<'a> {
     /// The rules of an edge.
     pub fn edge(&self, e: &Edge) -> EdgeRules {
         self.data
-            .and_then(|d| d.get(e.id))
+            .and_then(|d| d.part_of(e)?.get(e.id))
             .copied()
             .unwrap_or_else(|| EdgeRules::implied(e.class, self.country, false))
     }
@@ -1405,8 +1610,10 @@ impl<'a> RoadRules<'a> {
     }
 
     /// The signals and signs on an edge (none without data).
-    pub fn controls_on(&self, id: EdgeId) -> &'a [NodeControl] {
-        self.data.map_or(&[], |d| d.controls_on(id))
+    pub fn controls_on(&self, e: &Edge) -> &'a [NodeControl] {
+        self.data
+            .and_then(|d| d.part_of(e))
+            .map_or(&[], |d| d.controls_on(e.id))
     }
 }
 
@@ -1672,6 +1879,7 @@ pub fn read_traffic(payload: &[u8]) -> Result<TrafficData, String> {
         stops,
         bus_routes,
         parking,
+        blocks: Default::default(),
     })
 }
 

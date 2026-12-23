@@ -42,14 +42,14 @@
 //!   meets them; for the riders they are solids ([`ParkedCars::solids`],
 //!   12B's walls) where a rider leaves the carriageway (wild mode).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use ocw_world::RoadNetwork;
 use ocw_world::graph::RoadClass;
 use ocw_world::obstacles::{ObstacleKind, Shape, Solid};
 use ocw_world::package::TileKey;
-use ocw_world::traffic::{ParkingKind, ParkingOrientation, ParkingPlace};
+use ocw_world::traffic::{ParkingArea, ParkingKind, ParkingOrientation, ParkingPlace};
 
 use super::routing::{key, unit_f};
 use super::rules::VehicleClass;
@@ -176,9 +176,13 @@ type TileState = (bool, u64);
 type Tiles = Vec<(TileKey, TileState)>;
 
 /// A placed cell and the tiles it was placed on.
+#[derive(Clone)]
 struct Placed {
     cars: Arc<[ParkedCar]>,
     tiles: Tiles,
+    /// The roads around it changed: its cars stand until it is placed
+    /// again.
+    stale: bool,
 }
 
 /// A spot of a cell before the car is set on the ground.
@@ -210,7 +214,7 @@ pub struct ParkedCars {
     /// The cells begun by [`Self::step`].
     placing: Mutex<BTreeMap<Cell, Placing>>,
     /// The car parks by the cell of their centre.
-    parks: BTreeMap<(i32, i32), Vec<usize>>,
+    parks: BTreeMap<Cell, Vec<ParkingArea>>,
 }
 
 impl std::fmt::Debug for ParkedCars {
@@ -234,13 +238,13 @@ impl ParkedCars {
     /// as route rides and old packages).
     pub fn new(net: Arc<RoadNetwork>) -> Option<Self> {
         let data = net.road_rules().data?;
-        let mut parks: BTreeMap<(i32, i32), Vec<usize>> = BTreeMap::new();
-        for (i, p) in data.parking.iter().enumerate() {
+        let mut parks: BTreeMap<Cell, Vec<ParkingArea>> = BTreeMap::new();
+        for p in data.car_parks() {
             if p.kind == ParkingKind::Surface && p.capacity > 0 {
                 parks
                     .entry(cell_of([f64::from(p.pos[0]), f64::from(p.pos[1])]))
                     .or_default()
-                    .push(i);
+                    .push(p.clone());
             }
         }
         Some(Self {
@@ -250,6 +254,63 @@ impl ParkedCars {
             placing: Mutex::new(BTreeMap::new()),
             parks,
             net,
+        })
+    }
+
+    /// These cars on `net`, the network grown or with blocks dropped (spec
+    /// 4.7.5 *Road traffic on a lean network*): every cell placed stays,
+    /// so nothing is placed again and no car moves; only cells near a road
+    /// that came (`changed`: [`RoadNetwork::changed_edges`]) are placed
+    /// again, their cars standing until then, and those near one that went,
+    /// far behind the riders, are forgotten.
+    pub fn regrown(&self, net: Arc<RoadNetwork>, changed: &[usize]) -> Option<Self> {
+        let next = Self::new(net)?;
+        let (mut near, mut gone) = (HashSet::new(), HashSet::new());
+        // A cell reads the roads within its slots' and cars' reach.
+        const REACH_M: f64 = CELL_M * 0.25 + 60.0;
+        for &e in changed {
+            let points = [&next.net, &self.net]
+                .into_iter()
+                .filter_map(|n| n.graph().edges.get(e))
+                .map(|x| &x.points)
+                .find(|p| !p.is_empty());
+            for w in points.map_or(&[][..], Vec::as_slice).windows(2) {
+                let lo = cell_of([
+                    w[0][0].min(w[1][0]) - REACH_M,
+                    w[0][1].min(w[1][1]) - REACH_M,
+                ]);
+                let hi = cell_of([
+                    w[0][0].max(w[1][0]) + REACH_M,
+                    w[0][1].max(w[1][1]) + REACH_M,
+                ]);
+                let set = if next.net.edge(e).is_tombstone() {
+                    &mut gone
+                } else {
+                    &mut near
+                };
+                for x in lo.0..=hi.0 {
+                    set.extend((lo.1..=hi.1).map(|z| (x, z)));
+                }
+            }
+        }
+        if let (Ok(old), Ok(mut new)) = (self.cells.lock(), next.cells.lock()) {
+            for (cell, p) in old.iter().filter(|(c, _)| !gone.contains(*c)) {
+                new.insert(
+                    *cell,
+                    Placed {
+                        stale: p.stale || near.contains(cell),
+                        ..p.clone()
+                    },
+                );
+            }
+        }
+        Some(next)
+    }
+
+    /// The cells placed now, and those of them to be placed again.
+    pub fn cells_placed(&self) -> (usize, usize) {
+        self.cells.lock().map_or((0, 0), |c| {
+            (c.len(), c.values().filter(|p| p.stale).count())
         })
     }
 
@@ -269,10 +330,7 @@ impl ParkedCars {
     fn placed(&self, cell: Cell) -> Option<Arc<[ParkedCar]>> {
         let m = self.cells.lock().ok()?;
         let p = m.get(&cell)?;
-        p.tiles
-            .iter()
-            .all(|(k, t)| self.tile_state(*k) == *t)
-            .then(|| p.cars.clone())
+        (!p.stale && p.tiles.iter().all(|(k, t)| self.tile_state(*k) == *t)).then(|| p.cars.clone())
     }
 
     /// The cars of cell `cell`, placed when first asked and again when the
@@ -350,6 +408,7 @@ impl ParkedCars {
                 Placed {
                     cars: cars.clone(),
                     tiles: p.tiles,
+                    stale: false,
                 },
             );
         }
@@ -631,14 +690,9 @@ impl ParkedCars {
             for k in 0..core.lanes[1] {
                 centres.push(-flip * super::lateral_offset(&core, w, k));
             }
-            let stops: Vec<f64> = data
-                .stops
-                .iter()
-                .filter(|s| s.edge == Some(edge.id))
-                .map(|s| f64::from(s.along_m))
-                .collect();
-            let controls: Vec<f64> = data
-                .controls_on(edge.id)
+            let stops: Vec<f64> = data.stops_of(edge).map(|s| f64::from(s.along_m)).collect();
+            let controls: Vec<f64> = rules
+                .controls_on(edge)
                 .iter()
                 .map(|c| f64::from(c.along_m))
                 .collect();
@@ -760,8 +814,7 @@ impl ParkedCars {
             }
         }
         // Surface car parks with their centre in this cell.
-        for &pi in self.parks.get(&cell).map_or(&[][..], Vec::as_slice) {
-            let p = &data.parking[pi];
+        for p in self.parks.get(&cell).map_or(&[][..], Vec::as_slice) {
             let c0 = [f64::from(p.pos[0]), f64::from(p.pos[1])];
             let dir = p
                 .edge

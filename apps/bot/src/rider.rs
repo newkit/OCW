@@ -181,6 +181,7 @@ impl BotRider {
             route_tracks: false,
             takes_route_edges: true,
             weather_cells: false,
+            traffic_edge_ids: true,
             rides_earth: true,
         };
         // Exactly the profile the server will use for this hello.

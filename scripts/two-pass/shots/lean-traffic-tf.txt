@@ -1,0 +1,8 @@
+# Road traffic and parked cars on a lean ride (spec 4.7.5 *Road traffic on a lean network*), Tenerife's grid: free rides from a
+# start place, so only the road blocks around it are loaded. Towns (Santa Cruz, La Orotava) and the country road TF-21.
+#   scripts/grid-world-shots.sh ocw-two-pass/tenerife-main-20261221/site 47899 --list scripts/two-pass/shots/lean-traffic-tf.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:lt-santacruz:45:cy:--free-ride --start=26035.7,-19357.0 --power 180 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy
+shot:lt-orotava:50:dee:--free-ride --start=-164.0,-11292.9 --power 200 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy --at 30=camera.aim+50+-10
+shot:lt-tf21:45:ada:--free-ride --start=1210.3,-7563.2 --power 280 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy
+video:lt-tf21-ride:40:cy:--free-ride --start=1210.3,-7563.2 --power 350 --at 0.5=time+2026-06-10+17:30 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 1.5=traffic+road+busy

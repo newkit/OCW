@@ -888,6 +888,7 @@ impl ClientCore {
             takes_route_edges: true,
             // It blends the regional weather's cells (spec 4.7.5 W6 (b)).
             weather_cells: true,
+            traffic_edge_ids: true,
             rides_earth: true,
         })))
     }
@@ -3936,7 +3937,19 @@ impl ClientCore {
                     .as_ref()
                     .is_none_or(|p| !Arc::ptr_eq(p.network(), &net))
                 {
-                    self.parked = ocw_sim::traffic::parked::ParkedCars::new(net).map(Arc::new);
+                    // Road blocks came or went (spec 4.7.5): the cars
+                    // stand where they stood.
+                    let grown = self
+                        .parked
+                        .as_ref()
+                        .filter(|p| p.network().fingerprint() == net.fingerprint())
+                        .map(|p| {
+                            let changed = net.changed_edges(p.network());
+                            p.regrown(net.clone(), &changed)
+                        });
+                    self.parked = grown
+                        .unwrap_or_else(|| ocw_sim::traffic::parked::ParkedCars::new(net))
+                        .map(Arc::new);
                     self.predictor.set_parked_cars(self.parked.clone());
                 }
             }
@@ -4034,7 +4047,8 @@ impl ClientCore {
         for p in fr.jumps.values_mut() {
             *p = re(p);
         }
-        fr.net = net;
+        fr.net = net.clone();
+        self.vehicles.grow(&net);
         true
     }
 
@@ -5376,6 +5390,8 @@ mod tests {
     use super::*;
 
     mod freeride_scenarios;
+    #[cfg(not(target_arch = "wasm32"))]
+    mod lean_traffic_tests;
     mod net_tests;
     mod off_road_tests;
     mod parity_tests;

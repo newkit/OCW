@@ -23,18 +23,25 @@
 //!   client's traffic clock. Its first update (joining, reconnecting, a
 //!   world switch) has `reset` and the current plans. A rider whose road
 //!   traffic went off gets one `reset` with nothing.
+//! - **On a lean network** (spec 4.7.5 *Road traffic on a lean network*):
+//!   the server holds the road blocks around its riders; when some come or
+//!   go the simulation, the parked cars and the live road events go on on
+//!   the grown network ([`GameServer::vehicles_on_grown_network`]). Every
+//!   app holds other blocks, so on a grid the routes name their roads by
+//!   id (`Hello.traffic_edge_ids`); an older app gets indices, and nothing
+//!   from a server whose indices are its own.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ocw_core::RiderId;
 use ocw_core::traffic::{DriverManners as CoreManners, RoadTraffic};
 use ocw_protocol::v1;
-use ocw_protocol::vehicles::{change_to_wire, spawn_to_wire};
+use ocw_protocol::vehicles::{Roads, change_to_wire, spawn_to_wire};
 use ocw_protocol::{encode, server_message};
 use ocw_sim::traffic::{
-    Bubble, DemandTime, DriverManners, Gust, Plan, Region, RiderEvent, RoadUser, TrafficConfig,
-    TrafficEvent, TrafficLevel, TrafficSim, parked::ParkedCars, world,
+    Bubble, DemandTime, DriverManners, Gust, Plan, PlanChange, Region, RiderEvent, RoadUser,
+    TrafficConfig, TrafficEvent, TrafficLevel, TrafficSim, parked::ParkedCars, world,
 };
 use ocw_world::RoadNetwork;
 
@@ -49,6 +56,17 @@ pub const BUBBLE_M: f64 = 1500.0;
 /// A bare update at least this often while a rider has vehicles (ticks of
 /// the traffic: 1 s), for the client's traffic clock.
 const HEARTBEAT_TICKS: u64 = 50;
+/// The vehicles of a session: up to four riders …
+const VEHICLES: usize = 500;
+/// … this many more for each further one …
+const VEHICLES_PER_RIDER: usize = 20;
+/// … and never more than this (the server's tick).
+const VEHICLES_MAX: usize = 1500;
+
+/// The most vehicles for `riders` connected riders.
+pub fn max_vehicles(riders: usize) -> usize {
+    (VEHICLES + VEHICLES_PER_RIDER * riders.saturating_sub(4)).min(VEHICLES_MAX)
+}
 
 /// The sim's level of the session's road traffic.
 pub fn level_of(l: RoadTraffic) -> TrafficLevel {
@@ -130,6 +148,15 @@ pub(crate) struct ServerVehicles {
     /// Each rider's encounters since their last update (spec 18E T7: the
     /// client's honks, pass-by whooshes and proximity cue).
     cues: BTreeMap<RiderId, Vec<v1::TrafficCue>>,
+    /// The connections that find a route's roads by id
+    /// (`Hello.traffic_edge_ids`).
+    by_id: BTreeSet<ConnectionId>,
+    /// Times the traffic went on on a grown network, and the longest one
+    /// took (ms).
+    grown: (u64, f64),
+    /// The traffic's share of the ticks since it started: how many, their
+    /// sum and the longest (ms).
+    cost: (u64, f64, f64),
 }
 
 /// At most this many cues wait for a rider's next update.
@@ -161,6 +188,16 @@ impl ServerVehicles {
 
     pub(crate) fn disconnect(&mut self, conn: ConnectionId) {
         self.interest.remove(&conn);
+        self.by_id.remove(&conn);
+    }
+
+    /// Whether `conn`'s client finds a route's roads by their ids.
+    pub(crate) fn finds_roads_by_id(&mut self, conn: ConnectionId, yes: bool) {
+        if yes {
+            self.by_id.insert(conn);
+        } else {
+            self.by_id.remove(&conn);
+        }
     }
 }
 
@@ -179,6 +216,72 @@ impl GameServer {
     /// traffic data (spec 18B).
     pub fn parked_cars(&self) -> Option<&Arc<ParkedCars>> {
         self.vehicles.run.as_ref().and_then(|r| r.parked.as_ref())
+    }
+
+    /// How often the traffic went on on a grown network (road blocks came
+    /// or went), and the longest one took (ms).
+    pub fn traffic_grown(&self) -> (u64, f64) {
+        self.vehicles.grown
+    }
+
+    /// What the road traffic costs a tick: the mean and the longest (ms;
+    /// nothing in the browser).
+    pub fn traffic_cost(&self) -> (f64, f64) {
+        let c = self.vehicles.cost;
+        (c.1 / c.0.max(1) as f64, c.2)
+    }
+
+    /// [`Self::vehicles_step`], its time taken.
+    pub(crate) fn vehicles_tick(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let t0 = std::time::Instant::now();
+        self.vehicles_step();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.vehicles.run.is_some() {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let c = &mut self.vehicles.cost;
+            *c = (c.0 + 1, c.1 + ms, c.2.max(ms));
+        }
+    }
+
+    /// The network came with or without some road blocks (spec 4.7.5
+    /// *Road traffic on a lean network*): the vehicles drive on, the
+    /// parked cars stand where they stood, the live road events are mapped
+    /// again. Only the roads that came or went cost anything.
+    fn vehicles_on_grown_network(&mut self, net: &Arc<RoadNetwork>) {
+        let Some(run) = self.vehicles.run.as_mut() else {
+            return;
+        };
+        // std's clock panics in the browser: nothing is measured there.
+        #[cfg(not(target_arch = "wasm32"))]
+        let t0 = std::time::Instant::now();
+        let changed = net.changed_edges(&run.net);
+        let left = run.sim.network_changed(net, &changed);
+        run.net = net.clone();
+        run.parked = match &run.parked {
+            Some(p) => p.regrown(net.clone(), &changed),
+            None => ParkedCars::new(net.clone()),
+        }
+        .map(Arc::new);
+        let parked = run.parked.clone();
+        self.session.set_parked_cars(parked);
+        self.road_events.map_again();
+        let now = self.clock.real(self.session_time_s());
+        if self.apply_live_road(now) {
+            self.live_road_broadcast();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        #[cfg(target_arch = "wasm32")]
+        let ms = 0.0;
+        let g = &mut self.vehicles.grown;
+        *g = (g.0 + 1, g.1.max(ms));
+        tracing::info!(
+            roads = changed.len(),
+            left,
+            ms,
+            "road traffic goes on on the grown network"
+        );
     }
 
     /// What connection `conn` was sent of the road traffic.
@@ -235,7 +338,7 @@ impl GameServer {
     /// Starts, stops or steps the road traffic (every physics tick, after
     /// the riders' step), and at broadcasts queues each connection's
     /// [`v1::TrafficUpdate`] as a directed message.
-    pub(crate) fn vehicles_tick(&mut self) {
+    fn vehicles_step(&mut self) {
         let rules = self.road_traffic();
         let on = rules.level.is_on();
         let net = if !on {
@@ -313,6 +416,14 @@ impl GameServer {
             let now = self.clock.real(self.session_time_s());
             self.apply_live_road(now);
         }
+        if self
+            .vehicles
+            .run
+            .as_ref()
+            .is_some_and(|r| !Arc::ptr_eq(&r.net, &net))
+        {
+            self.vehicles_on_grown_network(&net);
+        }
         // The riders: bubbles around the connected ones, every rider on
         // the road as a road user.
         let mut bubbles = Vec::new();
@@ -341,6 +452,10 @@ impl GameServer {
         }
         if run.sim.config().manners != manners {
             run.sim.set_manners(manners);
+        }
+        let max = max_vehicles(bubbles.len());
+        if run.sim.config().max_vehicles != max {
+            run.sim.set_max_vehicles(max);
         }
         let tick = run.sim.tick();
         let time = match run.time {
@@ -480,12 +595,25 @@ impl GameServer {
         let step_ms = run.sim.config().step_ms;
         let graph_hash = run.net.fingerprint();
         let server_tick = self.session.tick();
-        let positions: BTreeMap<u32, [f64; 2]> = run
-            .sim
-            .views(&run.net)
-            .iter()
-            .map(|v| (v.id, v.xz))
-            .collect();
+        let net = run.net.clone();
+        let mut positions: HashMap<u32, [f64; 2]> = HashMap::new();
+        // The vehicles by cells: a rider's are looked for near it.
+        let cell = |v: f64| (v / INTEREST_M).floor() as i32;
+        let mut near: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        for v in run.sim.views(&net) {
+            positions.insert(v.id, v.xz);
+            let k = (cell(v.xz[0]), cell(v.xz[1]));
+            near.entry(k).or_default().push(v.id);
+        }
+        let mut changes: HashMap<u32, Vec<&PlanChange>> = HashMap::new();
+        for ev in &pending {
+            if let TrafficEvent::Change(c) = ev {
+                changes.entry(c.id).or_default().push(c);
+            }
+        }
+        let by_id = net.roads_by_id();
+        let whole = net.whole_order();
+        let id_of = |e: u32| net.edge(e as usize).id.0;
         let mut plans: Option<BTreeMap<u32, Plan>> = None;
         let conns: Vec<(ConnectionId, RiderId)> =
             self.riders.iter().map(|(c, r)| (*c, *r)).collect();
@@ -496,6 +624,14 @@ impl GameServer {
         self.vehicles.cues.retain(|r, _| riding.contains(r));
         for (conn, rider) in conns {
             let Some(&centre) = centres.get(&rider) else {
+                continue;
+            };
+            let roads = if by_id && self.vehicles.by_id.contains(&conn) {
+                Roads::Ids(&id_of)
+            } else if whole {
+                Roads::Index
+            } else {
+                // An older app cannot tell which roads are meant.
                 continue;
             };
             let run = self.vehicles.run.as_ref().expect("checked");
@@ -533,22 +669,24 @@ impl GameServer {
             }
             u.despawns = gone;
             u.cues = self.vehicles.cues.remove(&rider).unwrap_or_default();
-            // The changes of the vehicles it keeps, in order.
-            for ev in &pending {
-                if let TrafficEvent::Change(c) = ev
-                    && interest.known.contains(&c.id)
-                {
-                    u.changes.push(change_to_wire(c, tick));
+            // The changes of the vehicles it keeps, each one's in order.
+            for id in &interest.known {
+                for c in changes.get(id).into_iter().flatten() {
+                    u.changes.push(change_to_wire(c, tick, roads));
                 }
             }
             // New in range: their plans now.
-            let new: Vec<u32> = positions
-                .keys()
+            let (cx, cz) = (cell(centre[0]), cell(centre[1]));
+            let mut new: Vec<u32> = (cx - 1..=cx + 1)
+                .flat_map(|x| (cz - 1..=cz + 1).map(move |z| (x, z)))
+                .filter_map(|k| near.get(&k))
+                .flatten()
                 .copied()
                 .filter(|id| {
                     !interest.known.contains(id) && dist(id).is_some_and(|d| d <= INTEREST_M)
                 })
                 .collect();
+            new.sort_unstable();
             if !new.is_empty() {
                 let plans = plans.get_or_insert_with(|| {
                     run.sim
@@ -559,7 +697,7 @@ impl GameServer {
                 });
                 for id in new {
                     if let Some(p) = plans.get(&id) {
-                        u.spawns.push(spawn_to_wire(p, tick));
+                        u.spawns.push(spawn_to_wire(p, tick, roads));
                         interest.known.insert(id);
                     }
                 }
