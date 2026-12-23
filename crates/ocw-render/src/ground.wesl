@@ -14,6 +14,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
 import ocw_render::lod_blend;
 
@@ -42,14 +43,6 @@ struct TerrainLook {
     // x, y: the sharp photo replaces the blurred one in the tint between
     // these distances (m); z: its share; w: the tint strength.
     ortho_blend: vec4<f32>,
-    // The weather: x wetness, y puddles, z snow cover, w wind sway.
-    weather: vec4<f32>,
-    // The season (spec §14 Phase 9, S8; `season::terrain_uniform`):
-    // 0 snow ramp a, b, grass green-up ramp a, b; 1 grass dormancy a, b,
-    // dryness a, b; 2 GDD a + b·alt, CDD a + b·alt; 3 on, maize share,
-    // frost lo, hi; 4-8 the cereal and maize calendars (lo, hi pairs);
-    // 9 the high pastures' brown ramp a, b, the region's tree line (m).
-    season: array<vec4<f32>, 10>,
     // The seasonal colours (linear, `season::palette_uniform`): the ground
     // palette, then the two russet tones of dormant alpine grass.
     season_colours: array<vec4<f32>, 12>,
@@ -163,7 +156,7 @@ fn season_colour(i: u32) -> vec3<f32> {
 
 // `season::grass_colour`: winter straw to lush green, dry in hot summers.
 fn season_grass(base: vec3<f32>, h: f32) -> vec3<f32> {
-    let s = look.season;
+    let s = world.season;
     let green = alt_ramp(s[0].z, s[0].w, h) * (1.0 - alt_ramp(s[1].x, s[1].y, h));
     let dry = alt_ramp(s[1].z, s[1].w, h);
     let c = retint(base, season_colour(0u), (1.0 - green) * 0.8, 0.65);
@@ -172,7 +165,7 @@ fn season_grass(base: vec3<f32>, h: f32) -> vec3<f32> {
 
 // `season::russet_share`: how alpine the grass is around the tree line.
 fn russet_share(h: f32) -> f32 {
-    let tl = look.season[9].z;
+    let tl = world.season[9].z;
     if tl <= 0.0 {
         return 0.0;
     }
@@ -188,7 +181,7 @@ fn alpine_grass(c: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     if share <= 0.0 {
         return c;
     }
-    let s = look.season;
+    let s = world.season;
     let green = alt_ramp(s[0].z, s[0].w, p.y) * (1.0 - alt_ramp(s[1].x, s[1].y, p.y));
     let dry = alt_ramp(s[1].z, s[1].w, p.y);
     let high_brown = alt_ramp(s[9].x, s[9].y, p.y);
@@ -212,7 +205,7 @@ fn crop_path(gdd: f32, cdd: f32, start: vec3<f32>, green: vec3<f32>, ripe: vec3<
     c = mix(c, stubble, ramp01(gdd, harvest));
     c = mix(c, season_colour(2u), ramp01(gdd, plough));
     c = mix(c, season_colour(3u), ramp01(gdd, sow));
-    let cut = ramp01(cdd, look.season[3].zw) * (1.0 - ramp01(gdd, harvest));
+    let cut = ramp01(cdd, world.season[3].zw) * (1.0 - ramp01(gdd, harvest));
     return mix(c, stubble, cut);
 }
 
@@ -220,7 +213,7 @@ fn crop_path(gdd: f32, cdd: f32, start: vec3<f32>, green: vec3<f32>, ripe: vec3<
 // `crop_a`: the colour map's alpha – the field's share of summer crops
 // (section VEGE, `package::colour_map_seasonal`; 1: not known, the patches).
 fn season_crop(base: vec3<f32>, p: vec3<f32>, crop_a: f32) -> vec3<f32> {
-    let s = look.season;
+    let s = world.season;
     let gdd = s[2].x + s[2].y * p.y;
     let cdd = max(s[2].z + s[2].w * p.y, 0.0);
     let cereal = crop_path(max(gdd, 0.0), cdd, season_colour(3u), season_colour(4u),
@@ -415,7 +408,7 @@ fn fragment(
                 s = sample_layer(i, pw, pdx.xz, pdy.xz, far);
             }
             var a = s.albedo.rgb;
-            if look.season[3].x > 0.5 {
+            if world.season[3].x > 0.5 {
                 if i == 0u {
                     a = season_grass(a, wp.y);
                 } else if i == 1u {
@@ -423,7 +416,7 @@ fn fragment(
                 }
             }
             a = a * look.material_tint[i].rgb;
-            if i == 0u && look.season[3].x > 0.5 {
+            if i == 0u && world.season[3].x > 0.5 {
                 a = alpine_grass(a, pp);
             }
             albedo = albedo + wi * a;
@@ -461,7 +454,7 @@ fn fragment(
             var photo = mix(low, o.rgb, smoothstep(b.x, b.y, dist) * b.z);
             // The photo is of one summer: the season recolours its meadows
             // and fields like the layers (S8), by the tile's splat weights.
-            if look.season[3].x > 0.5 && look.mode.x > 0.5 {
+            if world.season[3].x > 0.5 && look.mode.x > 0.5 {
                 let cells = look.mode.y;
                 let suv = (ouv * cells + 0.5) / (cells + 1.0);
                 let sw = textureSampleLevel(splat_a, splat_sampler, suv, 0.0);
@@ -479,9 +472,9 @@ fn fragment(
     // up (not on cliffs), in patches while it is thin: the weather's or the
     // season's climatological snow (S8, `season::lying_snow`), whichever
     // covers more.
-    let wx = look.weather;
+    let wx = world.weather;
     var film = wx.x;
-    let snow = max(wx.z, alt_ramp(look.season[0].x, look.season[0].y, in.world_position.y));
+    let snow = max(wx.z, season_snow(in.world_position.y));
     if wx.x > 0.0 || snow > 0.0 {
         let gp = pp;
         let up = normalize(in.world_normal).y;

@@ -583,7 +583,8 @@ pub fn measured(
 
 // --- Uniforms -----------------------------------------------------------------
 
-/// The terrain's season uniform (`ground.wesl`, `TerrainLook.season`):
+/// The season of every surface ([`crate::world_globals::WorldGlobals::season`];
+/// `ground.wesl`; roads, houses and trees take the snow ramp):
 /// - 0: snow ramp a, b; grass green-up ramp a, b
 /// - 1: grass dormancy ramp a, b; summer dryness ramp a, b
 /// - 2: growing degree days a + b · alt; cold degree days a + b · alt
@@ -613,12 +614,6 @@ pub fn terrain_uniform(r: Option<&SeasonRamps>, maize: f32, tree_line_m: f64) ->
     ]
 }
 
-/// The season uniform of the other surfaces (roads, buildings, trees): x,
-/// y the snow ramp (`clamp(x + y · alt)`), z on.
-pub fn surface_uniform(r: Option<&SeasonRamps>) -> Vec4 {
-    r.map_or(Vec4::ZERO, |r| Vec4::new(r.snow.a, r.snow.b, 1.0, 0.0))
-}
-
 /// The seasonal colours of the terrain uniform (`season_colours`): the
 /// [`ground_palette`], then the two russet tones of [`russet_palette`].
 pub fn palette_uniform() -> [Vec4; 12] {
@@ -635,20 +630,19 @@ pub struct SeasonPlugin;
 impl Plugin for SeasonPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(SeasonCache::new())
+            .init_resource::<crate::world_globals::WorldGlobals>()
             .add_systems(Update, sync_season);
         register_commands(app);
     }
 }
 
-/// Hands the season to every terrain, road, building and tree material
-/// (also to ones created later).
-fn sync_season(
+/// Hands the season to the terrain, the roads, the houses and the trees
+/// ([`crate::world_globals`]: no material changes; the ramps are made again
+/// every 25 m of climb).
+pub(crate) fn sync_season(
     view: Option<Res<RideView>>,
     mut cache: ResMut<SeasonCache>,
-    terrain: Option<ResMut<Assets<crate::ground::TerrainMaterial>>>,
-    roads: Option<ResMut<Assets<crate::road_material::RoadMaterial>>>,
-    buildings: Option<ResMut<Assets<crate::building_material::BuildingMaterial>>>,
-    trees: Option<ResMut<Assets<crate::see_through::SeeThroughMaterial>>>,
+    mut globals: ResMut<crate::world_globals::WorldGlobals>,
 ) {
     // Real weather's measured snow moves the snow line (S8).
     let observed = view
@@ -667,39 +661,7 @@ fn sync_season(
         ),
         None => (None, 0.0, 0.0),
     };
-    let t = terrain_uniform(ramps.as_ref(), maize, tree_line);
-    let s = surface_uniform(ramps.as_ref());
-    if let Some(mut assets) = terrain {
-        let stale: Vec<_> = assets
-            .iter()
-            .filter(|(_, m)| m.extension.look.season != t)
-            .map(|(id, _)| id)
-            .collect();
-        for id in stale {
-            if let Some(mut m) = assets.get_mut(id) {
-                m.extension.look.season = t;
-            }
-        }
-    }
-    macro_rules! sync {
-        ($assets:expr, $($field:ident).+) => {
-            if let Some(mut assets) = $assets {
-                let stale: Vec<_> = assets
-                    .iter()
-                    .filter(|(_, m)| m.extension.$($field).+ != s)
-                    .map(|(id, _)| id)
-                    .collect();
-                for id in stale {
-                    if let Some(mut m) = assets.get_mut(id) {
-                        m.extension.$($field).+ = s;
-                    }
-                }
-            }
-        };
-    }
-    sync!(roads, look.season);
-    sync!(buildings, look.season);
-    sync!(trees, season);
+    globals.season = terrain_uniform(ramps.as_ref(), maize, tree_line);
 }
 
 fn register_commands(app: &mut App) {
@@ -1000,7 +962,6 @@ mod tests {
     #[test]
     fn uniforms() {
         assert_eq!(terrain_uniform(None, 0.4, 1950.0), [Vec4::ZERO; 10]);
-        assert_eq!(surface_uniform(None), Vec4::ZERO);
         let m = vaduz();
         let r = m.day(15.0).ramps(455.0, None);
         let t = terrain_uniform(Some(&r), 0.4, 1950.0);
@@ -1012,8 +973,7 @@ mod tests {
         // The snow ramp: none in Vaduz, white in Malbun in January.
         let snow = |alt: f32| (t[0].x + t[0].y * alt).clamp(0.0, 1.0);
         assert!(snow(455.0) < 0.05 && snow(1600.0) > 0.9);
-        let s = surface_uniform(Some(&r));
-        assert_eq!((s.x, s.y, s.z), (r.snow.a, r.snow.b, 1.0));
+        assert_eq!((t[0].x, t[0].y), (r.snow.a, r.snow.b));
         assert_eq!(
             t[4],
             Vec4::new(

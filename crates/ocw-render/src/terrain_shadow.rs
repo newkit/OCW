@@ -32,6 +32,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use ocw_world::terrain_shadow::{HeightGrid, MAX_SIDE, MIN_CELL_M, ShadowLines, shadow_lines};
 
 use crate::package::PackageWorld;
+use crate::world_globals::{WithGlobals, WorldGlobals};
 
 /// The grid's finest cell (m): 50 m natively; 100 m in the browser,
 /// where the background tasks run on the page's thread (a quarter of the
@@ -46,7 +47,7 @@ pub const CELL_M: f64 = if cfg!(target_arch = "wasm32") {
 /// the sun takes about a minute of the day for it.
 pub const RECOMPUTE_DEG: f32 = 0.25;
 
-/// `terrain_shadow.wesl`'s uniform (binding 120 of each material).
+/// The terrain shadow's part of the world globals ([`crate::world_globals`]).
 #[derive(Clone, Copy, Debug, ShaderType, Reflect, PartialEq)]
 pub struct TerrainShadowUniform {
     /// uv = grid xz · scale.xy + scale.zw.
@@ -86,32 +87,26 @@ pub fn frame_vec4(f: &ocw_world::world_set::Frame) -> Vec4 {
     Vec4::new(c as f32, s as f32, f.offset[0] as f32, f.offset[1] as f32)
 }
 
-/// A material extension with the terrain shadow's bindings (120 – 122).
+/// A material extension with the terrain shadow's texture (bindings 121 –
+/// 122; the transform is in [`crate::world_globals`], 120).
 pub trait TerrainShadowed: MaterialExtension {
-    fn terrain_shadow(&self) -> (&TerrainShadowUniform, &Option<Handle<Image>>);
-    fn set_terrain_shadow(&mut self, u: TerrainShadowUniform, map: Option<Handle<Image>>);
+    fn terrain_shadow_map(&self) -> &Option<Handle<Image>>;
+    fn set_terrain_shadow_map(&mut self, map: Option<Handle<Image>>);
 }
 
-/// Implements [`TerrainShadowed`] for an extension with the fields
-/// `terrain_shadow` and `terrain_shadow_map`.
+/// Implements [`TerrainShadowed`] for an extension with the field
+/// `terrain_shadow_map`.
 #[macro_export]
 macro_rules! terrain_shadowed {
     ($t:ty) => {
         impl $crate::terrain_shadow::TerrainShadowed for $t {
-            fn terrain_shadow(
-                &self,
-            ) -> (
-                &$crate::terrain_shadow::TerrainShadowUniform,
-                &Option<bevy::prelude::Handle<bevy::prelude::Image>>,
-            ) {
-                (&self.terrain_shadow, &self.terrain_shadow_map)
+            fn terrain_shadow_map(&self) -> &Option<bevy::prelude::Handle<bevy::prelude::Image>> {
+                &self.terrain_shadow_map
             }
-            fn set_terrain_shadow(
+            fn set_terrain_shadow_map(
                 &mut self,
-                u: $crate::terrain_shadow::TerrainShadowUniform,
                 map: Option<bevy::prelude::Handle<bevy::prelude::Image>>,
             ) {
-                self.terrain_shadow = u;
                 self.terrain_shadow_map = map;
             }
         }
@@ -142,8 +137,10 @@ pub struct TerrainShadowMap {
     pub off: bool,
     /// What wet surfaces mirror of the ambient light (`wet.reflection`).
     pub wet: crate::wet::Reflection,
-    /// Counts the changes of the texture or the uniform ([`sync`]).
+    /// Counts the changes of the texture or the uniform (the proxy casters).
     pub generation: u64,
+    /// Counts the textures made ([`sync`]).
+    textures: u64,
     /// Milliseconds of the last grid build and line computation (`terrain.shadow`).
     pub grid_ms: f32,
     pub lines_ms: f32,
@@ -247,6 +244,7 @@ impl Plugin for TerrainShadowPlugin {
         bevy::shader::load_shader_library!(app, "terrain_shadow.wesl");
         crate::wet::register(app);
         app.init_resource::<TerrainShadowMap>()
+            .init_resource::<crate::world_globals::WorldGlobals>()
             .add_systems(Update, update_map)
             .add_systems(Update, (sun_sees_proxies, update_proxy).after(update_map))
             .add_systems(
@@ -258,7 +256,12 @@ impl Plugin for TerrainShadowPlugin {
                     sync::<crate::building_material::BuildingExtension>,
                     sync::<crate::road_material::RoadExtension>,
                     sync::<crate::water::WaterExtension>,
-                ),
+                    share_uniform,
+                )
+                    // The texture (its bind groups) and its transform (in
+                    // the globals) must change in the same frame: the
+                    // touched materials' events go out in this one.
+                    .before(bevy::asset::AssetEventSystems),
             );
         register_command(app);
     }
@@ -352,10 +355,12 @@ fn update_map(
     let Some(world) = world else {
         if map.grid.is_some() || map.uniform.params.x > 0.0 {
             let (off, wet, generation) = (map.off, map.wet, map.generation + 1);
+            let textures = map.textures;
             *map = TerrainShadowMap {
                 off,
                 wet,
                 generation,
+                textures,
                 image: map.image.clone(),
                 ..default()
             };
@@ -444,39 +449,43 @@ fn update_map(
             None => images.add(image),
         };
         map.image = Some(handle);
+        map.textures += 1;
         map.shown_frame = map.lines_frame;
         map.uniform = map.framed(uniform_for(&lines, base, !map.off));
         map.generation += 1;
     }
 }
 
-type Ext<E> = ExtendedMaterial<StandardMaterial, E>;
+type Ext<E> = ExtendedMaterial<StandardMaterial, WithGlobals<E>>;
 
-/// Hands the map to every material of kind `E`: all of them when the
-/// texture or the uniform changed (the texture is replaced in place, and a
-/// touched material takes the new one into its bind group), else only new
-/// ones (their copy differs).
+/// Hands the texture's transform to the materials.
+pub(crate) fn share_uniform(map: Res<TerrainShadowMap>, mut globals: ResMut<WorldGlobals>) {
+    globals.shadow = map.uniform;
+}
+
+/// Hands the texture to every material of kind `E`: all of them when a new
+/// one was made (it is replaced in place, and a touched material takes the
+/// new one into its bind group), else only new ones.
 fn sync<E: TerrainShadowed>(
     map: Res<TerrainShadowMap>,
     mats: Option<ResMut<Assets<Ext<E>>>>,
     mut seen: Local<u64>,
 ) {
     let Some(mut mats) = mats else { return };
-    let all = *seen != map.generation;
-    *seen = map.generation;
-    let want = map.uniform;
+    let all = *seen != map.textures;
+    *seen = map.textures;
     let image = map.image.clone();
     let stale: Vec<_> = mats
         .iter()
         .filter(|(_, m)| {
-            let (u, h) = m.extension.terrain_shadow();
-            all || *u != want || h.as_ref().map(|h| h.id()) != image.as_ref().map(|h| h.id())
+            let h = m.extension.terrain_shadow_map();
+            all || h.as_ref().map(|h| h.id()) != image.as_ref().map(|h| h.id())
         })
         .map(|(id, _)| id)
         .collect();
     for id in stale {
         if let Some(mut m) = mats.get_mut(id) {
-            m.extension.set_terrain_shadow(want, image.clone());
+            m.extension.set_terrain_shadow_map(image.clone());
         }
     }
 }

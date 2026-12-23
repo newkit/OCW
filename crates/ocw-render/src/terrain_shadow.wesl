@@ -24,25 +24,8 @@ import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
     shadows,
 };
+import ocw_render::world_globals::world;
 
-struct TerrainShadow {
-    // uv = world xz * scale.xy + scale.zw (texel centres on the nodes).
-    scale: vec4<f32>,
-    // x: on (1) / off (0); y: the height the texture's lines count from
-    // (m); z: strength (0 … 1); w: `wet.reflection` (`wet_mode`).
-    params: vec4<f32>,
-    // The drawn metres → the metres the shadow grid was built in (cos,
-    // sin, shift x, shift z; spec 4.7.5 E3 part 2): the identity, but
-    // after a rebase at a zone seam until the grid is built again.
-    grid: vec4<f32>,
-    // The drawn metres → the session's (as `grid`): the world-space
-    // patterns (ground layers, noise, ripples) are made there, so they
-    // stay where they were when the ride frame rebases.
-    pattern: vec4<f32>,
-}
-
-@group(constants::MATERIAL_BIND_GROUP) @binding(120)
-var<uniform> terrain_shadow: TerrainShadow;
 @group(constants::MATERIAL_BIND_GROUP) @binding(121)
 var terrain_shadow_map: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(122)
@@ -65,16 +48,16 @@ fn turn_xz(f: vec4<f32>, d: vec2<f32>) -> vec2<f32> {
 
 // A point of the drawn metres where the world-space patterns take it.
 fn pattern_xz(p: vec2<f32>) -> vec2<f32> {
-    return frame_xz(terrain_shadow.pattern, p);
+    return frame_xz(world.shadow.pattern, p);
 }
 
 // A direction (x, z) into the patterns' metres, and back.
 fn pattern_dir(d: vec2<f32>) -> vec2<f32> {
-    return turn_xz(terrain_shadow.pattern, d);
+    return turn_xz(world.shadow.pattern, d);
 }
 
 fn pattern_back(d: vec2<f32>) -> vec2<f32> {
-    let f = terrain_shadow.pattern;
+    let f = world.shadow.pattern;
     return vec2<f32>(f.x * d.x - f.y * d.y, f.y * d.x + f.x * d.y);
 }
 
@@ -93,23 +76,23 @@ fn pattern_back3(d: vec3<f32>) -> vec3<f32> {
 // `wet::Reflection`): 0 up to the sky's brightness, 1 all of it (Bevy's
 // own), 2 none.
 fn wet_mode() -> u32 {
-    return u32(terrain_shadow.params.w + 0.5);
+    return u32(world.shadow.params.w + 0.5);
 }
 
 // How much of the sun a point sees past the mountains (0 … 1).
 fn terrain_sun(p: vec3<f32>) -> f32 {
-    if terrain_shadow.params.x < 0.5 {
+    if world.shadow.params.x < 0.5 {
         return 1.0;
     }
-    let uv = frame_xz(terrain_shadow.grid, p.xz) * terrain_shadow.scale.xy + terrain_shadow.scale.zw;
+    let uv = frame_xz(world.shadow.grid, p.xz) * world.shadow.scale.xy + world.shadow.scale.zw;
     if uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 {
         return 1.0;
     }
     let t = textureSampleLevel(terrain_shadow_map, terrain_shadow_sampler, uv, 0.0).xy;
-    let line = t.x + terrain_shadow.params.y;
+    let line = t.x + world.shadow.params.y;
     let soft = max(t.y, MIN_SOFT_M);
     let v = smoothstep(line - soft, line + soft, p.y + BIAS_M);
-    return mix(1.0, v, terrain_shadow.params.z);
+    return mix(1.0, v, world.shadow.params.z);
 }
 
 // The sun's direct light on this fragment without any shadow (Bevy's own

@@ -135,6 +135,7 @@ pub mod workshop_decor;
 pub mod workshop_floor;
 pub mod workshop_strip;
 pub mod world;
+pub mod world_globals;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -633,6 +634,9 @@ impl Plugin for OcwRenderPlugins {
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
+        // The values every world material shares (11.4.2 *World globals*):
+        // before any of them too.
+        app.add_plugins(world_globals::WorldGlobalsPlugin);
         // What the app holds (`perf memory`, the world-switch tests).
         app.add_plugins(memory::MemoryPlugin);
         app.add_plugins(upload_pace::UploadPacePlugin);

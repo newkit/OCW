@@ -343,6 +343,7 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
         .init_asset::<Mesh>()
         .init_asset::<SeeThroughMaterial>()
         .init_resource::<ClosePlants>()
+        .init_resource::<crate::world_globals::WorldGlobals>()
         .insert_resource(crate::quality::RenderQuality(QualityPreset::of(
             QualityLevel::High,
         )))
@@ -384,7 +385,7 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
     assert_eq!(cm.members, vec![0]);
     assert!(w.get::<Mesh3d>(child).is_some(), "built in the frame");
     assert_eq!(w.get::<ChildOf>(child).unwrap().parent(), chunk);
-    // The materials: the close one marked, both with the camera and radii.
+    // The materials: the close one marked; the camera and radii for both.
     let mats = w.resource::<Assets<SeeThroughMaterial>>();
     let close_mat = &w
         .get::<MeshMaterial3d<SeeThroughMaterial>>(child)
@@ -392,12 +393,10 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
         .0;
     assert_eq!(mats.get(close_mat).unwrap().extension.close_side.x, 1.0);
     assert_eq!(mats.get(&material).unwrap().extension.close_side.x, 0.0);
-    for h in [&material, close_mat] {
-        assert_eq!(
-            mats.get(h).unwrap().extension.close,
-            Vec4::new(eye.x, eye.z, 70.0, 40.0)
-        );
-    }
+    assert_eq!(
+        w.resource::<crate::world_globals::WorldGlobals>().close,
+        Vec4::new(eye.x, eye.z, 70.0, 40.0)
+    );
     // What the shader then draws: the tree at 30 m close, at 120 m basic.
     assert_eq!(basic_share(30.0, state.r_m, BAND_M), 0.0);
     assert_eq!(basic_share(120.0, state.r_m, BAND_M), 1.0);
@@ -409,8 +408,10 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
     assert!(w.get::<CloseChild>(chunk).is_none());
     assert!(w.get_entity(child).is_err());
     assert_eq!(w.resource::<ClosePlants>().r_m, 0.0);
-    let mats = w.resource::<Assets<SeeThroughMaterial>>();
-    assert_eq!(mats.get(&material).unwrap().extension.close.z, 0.0);
+    assert_eq!(
+        w.resource::<crate::world_globals::WorldGlobals>().close.z,
+        0.0
+    );
 }
 
 /// The frame of a jump draws the basic models everywhere: the new place

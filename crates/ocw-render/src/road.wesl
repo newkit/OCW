@@ -39,6 +39,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
+import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
 
 // The vertex colour's alpha is the half width over this (m; ocw-render
@@ -89,11 +90,6 @@ struct RoadLook {
     // alligator crack pattern is drawn; y damage drawn up to (m); z the
     // road.damage override (0 auto, 1 … 7 a grade, 8 none).
     detail: vec4<f32>,
-    // The weather: x wetness, y puddles, z snow cover, w wind sway.
-    weather: vec4<f32>,
-    // The season (spec §14 Phase 9, S8): x, y the climatological snow
-    // ramp over the altitude; z on.
-    season: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -1078,7 +1074,7 @@ fn fragment(
     // the hollows (the low spots of a noise relief, the worn wheel ruts,
     // the edges) as dark mirrors. Snow lies on the verges only (roads are
     // cleared, spec 9C).
-    let wetness = look.weather.x;
+    let wetness = world.weather.x;
     // The water film on the surface (`wet::lit`).
     var film = wetness;
     if kind == 1u || kind == 5u {
@@ -1091,7 +1087,7 @@ fn fragment(
         rough = mix(rough, select(0.2, 0.42, kind == 2u), wetness);
         rough = max(rough, wet_rough * (1.0 - hole.cover));
         N = normalize(mix(N, geo_n, wetness * 0.6));
-        let pud = look.weather.y;
+        let pud = world.weather.y;
         if pud > 0.0 && (kind == 0u || kind == 4u) {
             var hollow = vnoise(terrain_shadow::pattern_xz(wp.xz) / 3.1) * 0.65 + vnoise(terrain_shadow::pattern_xz(wp.xz) / 0.9 + vec2<f32>(7.3, 1.9)) * 0.35;
             if kind == 0u {
@@ -1116,7 +1112,7 @@ fn fragment(
             N = normalize(mix(N, geo_n, water));
         }
     }
-    let snow = max(look.weather.z, clamp(look.season.x + look.season.y * wp.y, 0.0, 1.0));
+    let snow = max(world.weather.z, season_snow(wp.y));
     if snow > 0.0 && kind == 2u {
         let s = snow * (0.55 + 0.45 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 0.8));
         albedo = mix(albedo, vec3<f32>(0.86, 0.89, 0.93), s);

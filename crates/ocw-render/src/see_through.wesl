@@ -13,24 +13,16 @@ import bevy_pbr::render::{
 };
 import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
+import ocw_render::world_globals::{world, season_snow};
 
 struct SeeThroughFade {
-    // xyz: the rider's head; w: gap before it where the sight fade ends
-    // (negative = no focus).
-    focus: vec4<f32>,
     // x: near fade radius, y/z: sight radius at the eye/at the focus,
     // w: ramp width.
     shape: vec4<f32>,
-    // The weather: x / z wind direction, y sway amount (0-1), w snow.
-    wind: vec4<f32>,
-    // x: 0 = height above the foot in uv.x, 1 = local y + y.
+    // x: 0 = height above the foot in uv.x, 1 = local y + y; z, w: a wet
+    // road darkens it by the share z and gives it the roughness w (the
+    // ground detail; z 0: not).
     sway: vec4<f32>,
-    // The season (spec §14 Phase 9, S8): x, y the climatological snow
-    // ramp over the altitude; z on.
-    season: vec4<f32>,
-    // The close level of the plants (spec 4.6.1 T2): x, y the camera
-    // across the ground, z the close radius, w the shadow radius.
-    close: vec4<f32>,
     // x: 0 the basic models, 1 the close ones; y / z the bands.
     close_side: vec4<f32>,
 }
@@ -38,11 +30,11 @@ struct SeeThroughFade {
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> see_through: SeeThroughFade;
 
-fn see_through_keep(p: vec3<f32>, eye: vec3<f32>, fade: SeeThroughFade) -> f32 {
-    let shape = fade.shape;
+// `focus`: xyz the rider's head, w the gap before it where the sight fade
+// ends (negative = no focus).
+fn see_through_keep(p: vec3<f32>, eye: vec3<f32>, focus: vec4<f32>, shape: vec4<f32>) -> f32 {
     let ramp = max(shape.w, 1e-3);
     var keep = clamp((distance(p, eye) - shape.x) / ramp, 0.0, 1.0);
-    let focus = fade.focus;
     if focus.w >= 0.0 {
         let to_focus = focus.xyz - eye;
         let len = length(to_focus);
@@ -79,7 +71,7 @@ fn bayer4(frag_xy: vec2<f32>) -> f32 {
 // basic).
 fn close_share(foot: vec2<f32>, r: f32, band: f32) -> f32 {
     let b = max(band, 1e-3);
-    return clamp((distance(foot, see_through.close.xy) - (r - b)) / b, 0.0, 1.0);
+    return clamp((distance(foot, world.close.xy) - (r - b)) / b, 0.0, 1.0);
 }
 
 // Whether this pixel of a tree belongs to the other level: the basic
@@ -126,11 +118,11 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         height = vertex.uv.x;
     }
 }
-    let amount = see_through.wind.y;
+    let amount = world.wind.y;
     if amount > 0.0 {
         let phase = globals.time * (1.3 + 0.8 * amount) + dot(terrain_shadow::pattern_xz(wp.xz), vec2<f32>(0.021, 0.034));
         let d = sway_offset(height, 9.0, amount, phase);
-        wp = vec4<f32>(wp.x + see_through.wind.x * d, wp.y - 0.08 * d * d, wp.z + see_through.wind.z * d, wp.w);
+        wp = vec4<f32>(wp.x + world.wind.x * d, wp.y - 0.08 * d * d, wp.z + world.wind.z * d, wp.w);
     }
     // The Earth's curvature (spec 4.7.4 Q12).
     wp = lod_blend::curved(wp);
@@ -157,11 +149,11 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
 @if(VERTEX_UVS_B) {
-    if close_hidden(in.uv_b, in.position.xy, see_through.close.z, see_through.close_side.y) {
+    if close_hidden(in.uv_b, in.position.xy, world.close.z, see_through.close_side.y) {
         discard;
     }
 }
-    var keep = see_through_keep(in.world_position.xyz, view.world_position, see_through);
+    var keep = see_through_keep(in.world_position.xyz, view.world_position, world.focus, see_through.shape);
     // A vertex alpha below 1 is the share of the pixels a part covers: the
     // see-through crown of twigs of a bare tree and thinning autumn crowns
     // (`flora::crown_form`), the same in the near and the far model.
@@ -178,10 +170,17 @@ fn fragment(
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     );
+    // The ground detail darkens and shines on a wet road
+    // (`ground_detail::wet_look`).
+    if see_through.sway.z > 0.0 {
+        let wet = world.weather.x;
+        let c = pbr_input.material.base_color;
+        pbr_input.material.base_color = vec4<f32>(c.rgb * (1.0 - see_through.sway.z * wet), c.a);
+        pbr_input.material.perceptual_roughness = 1.0 + (see_through.sway.w - 1.0) * wet;
+    }
     // Snow on the crowns' upper sides (spec §14 Phase 9, S4): the
     // weather's or the season's (S8), whichever covers more.
-    let clim = clamp(see_through.season.x + see_through.season.y * in.world_position.y, 0.0, 1.0);
-    let snow = max(see_through.wind.w, clim);
+    let snow = max(world.wind.w, season_snow(in.world_position.y));
     if snow > 0.0 {
         let up = normalize(in.world_normal).y;
         let s = smoothstep(0.05, 0.45, up) * snow * 0.85;
