@@ -938,7 +938,8 @@ fn a_finished_tile_leaves_no_junction_surfaces_behind() {
     let kept = PackageJunctions::new(&pkg).unwrap();
     for key in pkg.tiles.keys() {
         let built = crate::package::build_now(&set, (0, *key), &look).expect("built");
-        let same = crate::package::build_tile_meshes_with(&pkg, *key, None, &look, Some(&kept));
+        let same = crate::package::build_tile_meshes_with(&pkg, *key, None, &look, Some(&kept))
+            .expect("built");
         assert_eq!(built.roads.positions, same.roads.positions);
     }
     assert!(kept.set.made() > 0, "the tiles have junction surfaces");

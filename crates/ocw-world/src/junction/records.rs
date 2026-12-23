@@ -7,7 +7,7 @@
 //! dense graph blocks holds 40 000 rules and 25 000 places. Decoded they
 //! took 84 MB, and the copy with the part's numbers 61 to 110 MB more
 //! (Black Forest north); as bytes they take 46 MB, shared by every part
-//! that holds the block, and a part's own list 12 bytes a record.
+//! that holds the block, and a part's own list 16 bytes a record.
 
 use std::borrow::Cow;
 use std::sync::Arc;

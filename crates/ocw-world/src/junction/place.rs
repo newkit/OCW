@@ -342,7 +342,8 @@ impl PlaceSurface {
     /// The surface of `p`'s points at `heights` (in the order of
     /// [`StoredPlace::points`]).
     pub fn with_heights(p: &StoredPlace, heights: &[f32]) -> Option<Self> {
-        let triangles = mesh(p)?;
+        let mut triangles = mesh(p)?;
+        triangles.shrink_to_fit();
         let pts = p.points();
         if heights.len() != pts.len() {
             return None;
@@ -677,6 +678,9 @@ impl PlaceSurface {
                 tris.push([centre, ring[q], ring[(q + 1) % ring.len()]]);
             }
         }
+        // (A drawn surface is kept: without the room it grew by.)
+        verts.shrink_to_fit();
+        tris.shrink_to_fit();
         for v in &mut verts {
             v[1] = height([v[0], v[2]], v[1]);
         }
@@ -818,7 +822,7 @@ pub struct Places {
     junctions: Arc<JunctionIndex>,
     /// The places decoded from the package's bytes.
     recs: super::slots::Slots<StoredPlace>,
-    surfaces: super::slots::Slots<Option<PlaceSurface>>,
+    surfaces: super::slots::Slots<Option<Arc<PlaceSurface>>>,
     /// The surfaces as drawn and ridden ([`PlaceSurface::refined`]).
     drawn: super::slots::Slots<Option<Arc<PlaceSurface>>>,
     index: Arc<PlaceIndex>,
@@ -881,19 +885,26 @@ impl Places {
     pub fn drawn(
         &self,
         i: usize,
-        make: impl FnOnce(&PlaceSurface) -> PlaceSurface,
+        make: impl FnOnce(&PlaceSurface) -> Option<PlaceSurface>,
     ) -> Option<&Arc<PlaceSurface>> {
         self.drawn
             .get(i)?
-            .get_or_init(|| self.surface(i).map(|f| Arc::new(make(f))))
+            .get_or_init(|| {
+                let field = self.field(i)?;
+                Some(make(field).map_or_else(|| field.clone(), Arc::new))
+            })
             .as_ref()
     }
 
     /// The surface of place `i`.
     pub fn surface(&self, i: usize) -> Option<&PlaceSurface> {
+        self.field(i).map(|f| &**f)
+    }
+
+    fn field(&self, i: usize) -> Option<&Arc<PlaceSurface>> {
         self.surfaces
             .get(i)?
-            .get_or_init(|| PlaceSurface::of(self.place(i)?))
+            .get_or_init(|| PlaceSurface::of(self.place(i)?).map(Arc::new))
             .as_ref()
     }
 

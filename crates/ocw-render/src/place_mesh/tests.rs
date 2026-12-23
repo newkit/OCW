@@ -812,7 +812,7 @@ fn places_of_a_package() {
             }),
         ),
     ] {
-        if let Some(i) = recs.iter().position(pick) {
+        if let Some(i) = recs.iter().position(|r| pick(r)) {
             let r = &recs[i];
             let d = pj.set.place_surface(&g, i);
             eprintln!(
@@ -1424,7 +1424,7 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
     // The main road's strips (the side road's raw strip starts flat across
     // the main road at the T – the place draws it there).
     let strip_refs: Vec<&RoadStrip> = strips[..2].iter().collect();
-    let surfaces = deck_surfaces(&g, &pj, key, &strip_refs);
+    let surfaces = deck_surfaces(&g, &pj, key, &strip_refs, &[&bridge]);
     let settled =
         settled_deck(&bridge, &surfaces, &own_strips(&bridge, &strip_refs)).expect("settled");
     let after = drawn(&|p| on_deck(&near, p));

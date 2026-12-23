@@ -90,19 +90,47 @@ const STRIP_OWNER: u32 = 1 << 30;
 /// surfaces and places ([`DECK_SURFACE_BELOW_M`]).
 pub const DECK_STRIP_BELOW_M: f32 = 0.3;
 
+/// A bridge looks at the road surfaces within this of its own width (m:
+/// the kerb and the railings' probes, a metre beyond it at most).
+const DECK_NEAR_M: f32 = 3.0;
+
+/// The box of `points`.
+fn box_of(points: impl Iterator<Item = Vec2>) -> [Vec2; 2] {
+    points.fold([Vec2::INFINITY, Vec2::NEG_INFINITY], |[lo, hi], p| {
+        [lo.min(p), hi.max(p)]
+    })
+}
+
 /// The drawn road surfaces near tile `key` a deck may carry: the stored
 /// places (as drawn, [`ocw_world::junction::JunctionSet::place_shown`]),
 /// the junction surfaces of the vertices of the edges reaching the tile
 /// and its neighbours (not those a place takes in) and the road strips
 /// `strips` (the package's, of the tile and its neighbours), lifted as
-/// drawn.
+/// drawn. Only those that come within [`DECK_NEAR_M`] of the box of one of
+/// the bridges `decks`: a surface elsewhere is never asked for, and is not
+/// made.
 pub fn deck_surfaces(
     g: &ocw_world::graph::RoadGraph,
     pj: &crate::junction_mesh::PackageJunctions,
     key: TileKey,
     strips: &[&ocw_world::package::RoadStrip],
+    decks: &[&Bridge],
 ) -> crate::carriageways::Carriageways {
     let lift = crate::ROAD_SURFACE_LIFT_M;
+    let boxes: Vec<[Vec2; 2]> = decks
+        .iter()
+        .map(|b| {
+            let r = Vec2::splat(b.width_m / 2.0 + DECK_NEAR_M);
+            let [lo, hi] = box_of(b.points.iter().map(|p| Vec2::new(p[0], p[2])));
+            [lo - r, hi + r]
+        })
+        .collect();
+    let near = |[lo, hi]: [Vec2; 2]| {
+        boxes
+            .iter()
+            .any(|[a, b]| lo.cmple(*b).all() && hi.cmpge(*a).all())
+    };
+    let v2 = |p: [f64; 2]| Vec2::new(p[0] as f32, p[1] as f32);
     let mut out = crate::carriageways::Carriageways::default();
     for (k, s) in strips.iter().enumerate() {
         let n = s.points.len();
@@ -110,6 +138,10 @@ pub fn deck_surfaces(
             continue;
         }
         let half = s.width_m / 2.0;
+        let [lo, hi] = box_of(s.points.iter().map(|p| Vec2::new(p[0], p[2])));
+        if !near([lo - half, hi + half]) {
+            continue;
+        }
         let edges: Vec<[bevy::math::Vec3; 2]> = (0..n)
             .map(|i| {
                 let (a, c) = (s.points[i.saturating_sub(1)], s.points[(i + 1).min(n - 1)]);
@@ -140,6 +172,9 @@ pub fn deck_surfaces(
     }
     let placed = pj.set.has_places();
     for v in vertices {
+        if pj.set.stored_box(g, v).is_some_and(|b| !near(b.map(v2))) {
+            continue;
+        }
         if let Some(p) = pj.set.own_patch(g, v) {
             if placed && pj.set.patch_place(p.vertex).is_some() {
                 continue;
@@ -148,6 +183,13 @@ pub fn deck_surfaces(
         }
     }
     for i in places {
+        let away = pj
+            .set
+            .place_scan(i as usize)
+            .is_some_and(|p| !near([p.lo, p.hi].map(v2)));
+        if away {
+            continue;
+        }
         if let Some(sf) = pj.set.place_shown(g, i as usize) {
             out.add_mesh(&sf.vertices, &sf.triangles, lift, u32::MAX - i);
         }
@@ -336,7 +378,7 @@ pub fn tile_bridge_arrays(
 ) -> MeshArrays {
     let strips = strips_around(pkg, key);
     let surfaces = match (pj, pkg.graph.as_deref()) {
-        (Some(pj), Some(g)) if !own.is_empty() => deck_surfaces(g, pj, key, &strips),
+        (Some(pj), Some(g)) if !own.is_empty() => deck_surfaces(g, pj, key, &strips, own),
         _ => Default::default(),
     };
     let settled: Vec<Option<Bridge>> = own
@@ -494,6 +536,40 @@ mod tests {
             bridge_colour(BridgeMaterial::Concrete, BridgePart::Deck),
             bridge_colour(BridgeMaterial::Concrete, BridgePart::Railing)
         );
+    }
+
+    /// The Black Forest's start of 2026-12-23: a tile with one bridge made
+    /// the junction surfaces of its nine tiles. Only those that reach the
+    /// bridge are made, and they are all there.
+    #[test]
+    fn a_bridge_asks_for_the_junction_surfaces_near_it_only() {
+        use ocw_world::junction::section::{FLAG_SETTLED, JunctionIndex};
+        use ocw_world::junction::{JunctionSet, fixtures};
+        let g = fixtures::crossing([0.05, -0.04, 0.10, 0.0]);
+        let index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), FLAG_SETTLED);
+        let index = std::sync::Arc::new(index);
+        let surfaces = |x: f32| {
+            let mut pj = crate::junction_mesh::PackageJunctions::of_graph(&g, 1000.0);
+            pj.set = JunctionSet::with_index(&g, Some(index.clone()));
+            let mut b = bridge(BridgeMaterial::Stone);
+            for (k, p) in b.points.iter_mut().enumerate() {
+                *p = [x + 5.0 * k as f32, 0.0, 0.0];
+            }
+            let out = deck_surfaces(&g, &pj, TileKey { x: 0, z: 0 }, &[], &[&b]);
+            (out.is_empty(), pj.set.made())
+        };
+        // (The roads' four ends are asked for: they have no surface.)
+        assert_eq!(surfaces(60.0), (true, 4), "60 m from the crossing");
+        assert_eq!(surfaces(-2.0), (false, 5), "on it");
+        // The box known without the surface is the surface's.
+        let set = JunctionSet::with_index(&g, Some(index.clone()));
+        let [lo, hi] = set.stored_box(&g, 0).expect("stored");
+        assert_eq!(set.made(), 0);
+        let p = set.own_patch(&g, 0).expect("a surface");
+        for k in 0..2 {
+            assert!((lo[k] - p.min[k]).abs() < 0.01, "{lo:?} {:?}", p.min);
+            assert!((hi[k] - p.max[k]).abs() < 0.01, "{hi:?} {:?}", p.max);
+        }
     }
 
     #[test]

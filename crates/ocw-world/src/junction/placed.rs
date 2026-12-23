@@ -167,7 +167,8 @@ impl JunctionSet {
                         })
                     })
                     .collect();
-                field.refined(&zones, |p, h| self.hand_over_height(g, &lines, p, h))
+                (!zones.is_empty())
+                    .then(|| field.refined(&zones, |p, h| self.hand_over_height(g, &lines, p, h)))
             })
             .cloned()
     }

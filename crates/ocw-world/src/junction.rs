@@ -537,7 +537,7 @@ pub struct Patch {
     /// The triangles of each sector between outline points `k` and `k + 1`
     /// (the star's quads, cut where they cross the through road's
     /// carriageway edge, §4.8.8 Q7).
-    sectors: Vec<Vec<u32>>,
+    sectors: lists::Lists,
     /// How far each outline point is lifted (m, negative: lowered) from
     /// the height field so that the sides between the mouths run smoothly
     /// (J5, §4.8.8 Rule); the surface follows it, fading out inward over
@@ -1090,9 +1090,9 @@ impl Patch {
             return None;
         }
         // The sector's triangles, then its neighbours' (on a spoke).
-        let ns = self.sectors.len();
+        let ns = self.sectors.count();
         for kk in [k, (k + ns - 1) % ns.max(1), (k + 1) % ns.max(1)] {
-            for &ti in self.sectors.get(kk).into_iter().flatten() {
+            for &ti in self.sectors.get(kk) {
                 let tri = self.triangles[ti as usize].map(|i| self.vertices[i as usize]);
                 if let Some(h) = tri_height(tri, p, 1e-7) {
                     return Some(h);
@@ -1442,7 +1442,7 @@ fn assemble(g: &RoadGraph, site: &Site, arms: Vec<Arm>) -> Result<Patch, &'stati
         outline: Vec::new(),
         angles: Vec::new(),
         chains: Vec::new(),
-        sectors: Vec::new(),
+        sectors: lists::Lists::default(),
         lift: Vec::new(),
         cells: None,
         vertices: Vec::new(),
@@ -2633,9 +2633,11 @@ fn plane(patch: &mut Patch) -> Result<(), &'static str> {
         }
     }
     patch.cells = Some(plane_mesh::CellIndex::of(&verts, &tris, lo, hi));
+    verts.shrink_to_fit();
+    tris.shrink_to_fit();
     patch.vertices = verts;
     patch.triangles = tris;
-    patch.sectors = Vec::new();
+    patch.sectors = lists::Lists::default();
     Ok(())
 }
 
@@ -2919,10 +2921,14 @@ fn mesh(patch: &mut Patch) {
             t.swap(1, 2);
         }
     }
-    let mut sectors = vec![Vec::new(); n];
-    for (ti, &k) in sector.iter().enumerate() {
-        sectors[k].push(ti as u32);
-    }
+    let sectors = lists::Lists::new(n, |put| {
+        for (ti, &k) in sector.iter().enumerate() {
+            put(k, ti as u32);
+        }
+    });
+    // The room the cuts left over goes back: a patch is kept.
+    verts.shrink_to_fit();
+    tris.shrink_to_fit();
     patch.vertices = verts;
     patch.triangles = tris;
     patch.sectors = sectors;
@@ -4325,6 +4331,39 @@ impl JunctionSet {
     /// first member only): every patch once.
     pub fn own_patch(&self, g: &RoadGraph, v: usize) -> Option<&Patch> {
         self.patch(g, v).filter(|p| p.is_at(v))
+    }
+
+    /// The box (x, z) of the stored junction surface at vertex `v`, from its
+    /// record: no surface is made for it (making those of a tile and its
+    /// neighbours to look under one bridge took 50 MB, spec 10G *Where a
+    /// phone's memory goes*). `None`: not known without making it.
+    pub fn stored_box(&self, g: &RoadGraph, v: usize) -> Option<[P2; 2]> {
+        let rule = self.stored.as_ref()?.get(v as u32)?;
+        let section::StoredRule::Patch(p) = &*rule else {
+            return None;
+        };
+        let c = if p.members.len() > 1 {
+            let own = p.members.iter().filter(|m| !p.run_on.contains(m));
+            let (mut c, mut k) = ([0.0, 0.0], 0.0);
+            for &m in own {
+                c = add(c, *g.vertices.get(m as usize)?);
+                k += 1.0;
+            }
+            if k == 0.0 {
+                return None;
+            }
+            mul(c, 1.0 / k)
+        } else {
+            *g.vertices.get(v)?
+        };
+        let first = [[f64::INFINITY; 2], [f64::NEG_INFINITY; 2]];
+        Some(p.outline.iter().fold(first, |[lo, hi], o| {
+            let q = add(c, o.d.map(f64::from));
+            [
+                [lo[0].min(q[0]), lo[1].min(q[1])],
+                [hi[0].max(q[0]), hi[1].max(q[1])],
+            ]
+        }))
     }
 
     /// The road surface plan's surface at vertex `v` ([`plan::plan_patch`]).
@@ -5830,6 +5869,7 @@ impl JunctionSet {
 pub mod alongside;
 pub mod beside;
 pub mod fixtures;
+pub mod lists;
 pub mod place;
 pub mod placed;
 pub mod plan;

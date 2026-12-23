@@ -694,7 +694,7 @@ fn golden_tenerife_knot_and_split() {
     let mut b = Vec::new();
     ocw_world::junction::section::write_junctions(&index, &mut b);
     let back = ocw_world::junction::section::read_junctions(&b).unwrap();
-    assert_eq!(back.places, recs);
+    assert_eq!(back.places, recs.clone().into());
     let stored = JunctionSet::with_index(&g, Some(std::sync::Arc::new(back)));
     for (pi, rec) in recs.iter().enumerate() {
         let surf = PlaceSurface::of(rec).unwrap();
