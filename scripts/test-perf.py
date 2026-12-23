@@ -28,7 +28,8 @@ is not measured) and a line per scene in `index.md`.
 The render counters (11.4.2 *Render counters*): every run's perf.json has
 the triangles, draw calls (main view / shadow maps), plants in view and the
 GPU memory per frame (`--perf-log` takes them); `SCENE.txt` lists their
-medians.
+medians. `--close off|on` forces the close plant level (`plants.close`, spec
+4.6.1 T2) and names the results `SCENE-close-off` / `SCENE-close-on`.
 
 The GPU's time per pass (11.4.2 *GPU pass times*) is in every run's
 perf.json (`gpu_times`), or why there is none; `--no-gpu-times` leaves the
@@ -170,6 +171,8 @@ def app_args(scene, data, a, run_dir, seconds, extra_at=(), graph=False):
     elif a.gpu_kind == "real":
         args += ["--no-vsync"]
     cmds = [f"quality {a.preset}"] + [sub(c) for c in scene["cmds"]]
+    if getattr(a, "close", "auto") != "auto":
+        cmds.append(f"plants.close {a.close}")
     if graph:
         cmds.append("perf graph on")
     for c in cmds:
@@ -188,6 +191,12 @@ def grid_dir(scene):
     variable its `grid_env` names when set."""
     path = os.environ.get(scene.get("grid_env", ""), "") or scene["grid"]
     return os.path.expanduser(path)
+
+
+def result_name(name, close="auto"):
+    """A scene's result name: `NAME`, or `NAME-close-off` / `-close-on` with
+    the close plant level forced (spec 4.6.1 T2)."""
+    return name if close == "auto" else f"{name}-close-{close}"
 
 
 def run_app(a, args, log_path, timeout, riders=None):
@@ -253,6 +262,8 @@ def main(argv=None):
     p.add_argument("--preset", default="high")
     p.add_argument("--gpu", choices=["auto", "real", "software"], default="auto")
     p.add_argument("--uncapped", action="store_true", help="no frame cap (A/B comparisons)")
+    p.add_argument("--close", choices=["auto", "on", "off"], default="auto",
+                   help="the close plant level (`plants.close`, spec 4.6.1 T2): the preset's (auto), or forced on / off (results NAME-close-on / -off)")
     p.add_argument("--app", default=os.path.join(ROOT, "target/release/ocw-desktop"))
     p.add_argument("--data", default=os.environ.get("OCW_WORLD_DATA", os.path.expanduser("~/src/OCW/data")))
     p.add_argument("--scenes", default=os.path.join(HERE, "perf-scenes.toml"))
@@ -281,11 +292,11 @@ def main(argv=None):
     results = []
     sizes = [s.strip() for s in a.size.split(",") if s.strip()]
     for a.size, scene in [(s, x) for x in scenes(a.scenes) for s in sizes]:
-        base_name = scene["name"]
-        name = base_name if len(sizes) == 1 else f"{base_name}-{a.size}"
-        if not any(fnmatch.fnmatch(base_name, g) for g in wanted):
+        if not any(fnmatch.fnmatch(scene["name"], g) for g in wanted):
             continue
-        if (base_name == "soak") != a.soak:
+        base_name = result_name(scene["name"], a.close)
+        name = base_name if len(sizes) == 1 else f"{base_name}-{a.size}"
+        if (scene["name"] == "soak") != a.soak:
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):
             print(f"{name}: no package {scene['package']} under {a.data}: skipped")
@@ -316,7 +327,7 @@ def main(argv=None):
                 args += ["--video-dir", a.out]
             t0 = time.time()
             code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
-                           riders=scene_riders(base_name))
+                           riders=scene_riders(scene["name"]))
             perf_path = os.path.join(run_dir, "perf.json")
             if not os.path.exists(perf_path):
                 print(f"{name} run {r}: no perf.json (exit {code}), see {run_dir}/app.log")
@@ -376,7 +387,7 @@ def main(argv=None):
             os.makedirs(pic_dir, exist_ok=True)
             secs = 28
             args = app_args(scene, a.data, a, pic_dir, secs, [(secs - 3, f"screenshot {shot}")], graph=True)
-            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(base_name))
+            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(scene["name"]))
             if os.path.exists(shot):
                 with open(index, "a") as f:
                     f.write(f"  - [{name}-graph.jpg]({name}-graph.jpg): the scene with the performance graph on (not measured)\n")

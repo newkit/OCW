@@ -1930,6 +1930,31 @@ mod tests {
         }
     }
 
+    /// Every layout of a field screen (spec 3.2 H3: 1, 2, 4, 6, 8 fields)
+    /// fits the navi's column where the map does; the panel grows up where
+    /// eight fields need more than the map's height.
+    #[test]
+    fn every_layout_fits_the_navi() {
+        use crate::navi_config::LAYOUTS;
+        use crate::navi_screens::fields_height;
+        for (pw, ph) in SIZES {
+            for scale in [1.0f32, 1.25] {
+                let win = Vec2::new(pw, ph) / scale;
+                let (profile, _, above) = hud_boxes(win.x, win.y);
+                let fan = fan_rect(win, Some(profile));
+                let fit = fit_map(win, fan, Some(profile), &above).unwrap();
+                for n in LAYOUTS {
+                    let h = fields_height(fit.map.x, n);
+                    assert!(
+                        h.max(fit.map.y) <= fit.max_h,
+                        "{pw}×{ph} at {scale}, {n} fields: {h} of {}",
+                        fit.max_h
+                    );
+                }
+            }
+        }
+    }
+
     fn local_rider(distance: f64) -> crate::RiderView {
         crate::RiderView {
             id: ocw_core::RiderId(1),

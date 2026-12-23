@@ -809,7 +809,13 @@ fn open_close(
         );
     }
     let idx = index.get();
-    if let Some(idx) = &idx {
+    // The tiles the download pages offer, from the index the app shipped
+    // with. What can be ridden is the server's list (`GlobeMarks::areas`),
+    // so Where to ride never draws these.
+    if let Some(idx) = idx
+        .as_ref()
+        .filter(|_| view.purpose != GlobePurpose::StartPoint)
+    {
         let built = materials.add(flat(BUILT, AlphaMode::Opaque));
         for w in &idx.worlds {
             let t = mesh::tiles(w, LIFT_TILES, 8);
@@ -1214,6 +1220,15 @@ fn input(
             [] => pointer.pinch = None,
         }
         for f in t.iter_just_released() {
+            // A tap shorter than a frame (a slow device, a stall) was never
+            // among the fingers down: its press counts here.
+            if t.just_pressed(f.id())
+                && t.iter().next().is_none()
+                && let Some(p) = local(f.start_position(), r)
+            {
+                pointer.gesture.press(p);
+                area_press(&view, &mut pointer, vp, p);
+            }
             let at = [
                 f64::from(f.position().x - r[0]),
                 f64::from(f.position().y - r[1]),

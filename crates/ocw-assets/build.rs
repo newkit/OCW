@@ -40,7 +40,14 @@ fn main() {
         "/// Every model file of the manifest: (path in artwork/3dmodels, bytes).\n\
          pub static FILES: &[(&str, &[u8])] = &[\n",
     );
+    // The close plant models (spec 4.6.1, T1; Q3: the desktop first, the
+    // browser later if a measurement allows) are not embedded in the
+    // browser build: the library reports them missing there.
+    let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
     for f in &files {
+        if wasm && f.starts_with("flora/close/") {
+            continue;
+        }
         assert!(
             !f.contains("..") && !f.starts_with('/') && !f.contains('\\'),
             "manifest file `{f}`: a plain path below artwork/3dmodels"

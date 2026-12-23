@@ -301,6 +301,11 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
                 Some(p) => w.near = Some(p),
                 None => bad(),
             },
+            // `at=LAT,LON`: the same in degrees (a package's picked start).
+            ("at", Some(w)) => match ocw_worldstore::stream::grid::parse_lat_lon(value) {
+                Some(p) => w.at = Some(p),
+                None => bad(),
+            },
             // `lean=0`: the whole zone's graph as before (A/B).
             ("lean", Some(w)) => w.lean = value != "0",
             ("tiles", Some(w)) => match value.parse::<i32>() {
@@ -1706,7 +1711,11 @@ pub fn start() {
         );
     }
     // World → Change world: the page's server's streamed worlds (3.2.1).
-    app.insert_resource(ui::world_list_source(page.join_info()));
+    let trust = world
+        .clone()
+        .unwrap_or_else(|| world::WorldOptions::new(""))
+        .list_trust();
+    app.insert_resource(ui::world_list_source(page.join_info(), trust));
     // Its globe's place and road names (spec 4.7.5 E4).
     app.insert_resource(ocw_ui::globe_names::NameFetch(Box::new(
         browser::FarViewFetch,

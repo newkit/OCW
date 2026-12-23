@@ -85,6 +85,15 @@ impl FarViewPlan {
         }
     }
 
+    /// A longer index of the same version (an earth ride reads the far
+    /// view's lists as it moves, spec 4.7.5 *E4e – built*): what is held,
+    /// waited for or failed stays; the wanted set is worked out again at
+    /// the next update.
+    pub fn set_index(&mut self, index: LodIndex) {
+        self.index = index;
+        self.at = None;
+    }
+
     /// The URL (or path) of a tile's file.
     pub fn url(&self, e: &LodEntry) -> String {
         join(&self.base, &e.path)

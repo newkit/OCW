@@ -61,7 +61,7 @@ impl Category {
             "terrain" | "water" => Self::Terrain,
             "far terrain" | "far view" => Self::Far,
             "roads" | "road overlays" | "bridges" | "lamps" | "obstacles" => Self::Roads,
-            "plants near" | "plants far" | "ground detail" => Self::Plants,
+            "plants near" | "plants far" | "plants close" | "ground detail" => Self::Plants,
             k if k.starts_with("houses") => Self::Buildings,
             _ => Self::Other,
         }

@@ -80,7 +80,7 @@ else
   cat "$ocw_d/gc.log"; echo "FAIL gc: cleanup rules"; fail=1
 fi
 rm -f "$ocw_d/gc.log"
-check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 13 "gc: --help lists the thresholds"
+check "$(scripts/remote-gc.sh --help | grep -c 'OCW_GC_[A-Z_]*')" 15 "gc: --help lists the thresholds"
 
 # remote.sh's tree copy (v2.63): the snapshot taken at invocation, the
 # content-based rsync without source mtimes, the slot/sync handshake and the
@@ -493,6 +493,70 @@ done
   done
   check "$(printf '%s' "$ps" | grep -c "ReadLine")" 1 "windows wrapper: the handshake only when asked for"
   check "$(printf '%s' "$ps" | grep -c "kind = 'merge'")" 1 "windows wrapper: the marker names the run class"
+  # The fixed checkouts build without incremental data on Windows too: the
+  # lines of remote.sh that decide it, then the wrapper they end up in.
+  incr() { # CHECKOUT_NAME BRANCH -> how often the wrapper turns incremental off
+    ( checkout_name=$1 branch=$2
+      eval "$(awk '/^incr_sh=""/ { p = 1 } p { print } p && /^\[ "\$incremental_off" = 1 \]/ { exit }' scripts/remote.sh)"
+      run_windows cargo test | grep -c "env:CARGO_INCREMENTAL='0'" )
+  }
+  check "$(incr "" HEAD)/$(incr HEAD b)/$(incr merge b)" 1/1/1 "regression: windows wrapper: OCW-HEAD and the merge checkout build without incremental data"
+  check "$(incr "" b)/$(incr x b)" 0/0 "windows wrapper: agents' checkouts keep incremental builds"
+  [ "$fail" = 0 ]
+) || fail=1
+
+# No new jobs on a full disk (spec 11.2): pick-machine.sh and remote.sh's
+# warning against a made-up /api/status served from a file (curl and Python
+# both read file://).
+(
+  d=$(mktemp -d)
+  trap 'rm -rf "$d"' EXIT
+  mkdir "$d/api"
+  for n in marge leela ocw-ibg-build; do
+    printf '[[machine]]\nname = "%s"\nos = "linux"\nhost = "%s.invalid"\n' "$n" "$n"
+  done >"$d/machines.toml"
+  status() { # FREE_GB JOBS, for marge, leela and ocw-ibg-build (- = unknown)
+    python3 - "$@" >"$d/api/status" <<'EOF'
+import json, sys
+ms = []
+for n, free, jobs in zip(("marge", "leela", "ocw-ibg-build"), sys.argv[1::2], sys.argv[2::2]):
+    m = {"name": n, "online": True, "enabled": True, "queue": {"used": int(jobs), "waiting": 0, "total": 2}}
+    if free != "-":
+        m["disk_free"] = int(free) * 1024 ** 3
+    ms.append(m)
+print(json.dumps({"machines": ms}))
+EOF
+  }
+  export OCW_DASHBOARD_URL="file://$d" OCW_REMOTE_CONFIG="$d" OCW_BUILD_LOG=0
+  unset OCW_MIN_FREE_GB OCW_DISK_FULL
+  P() { scripts/pick-machine.sh "$@" 2>"$d/err"; }
+  status 100 2 90 0 80 1
+  check "$(P)" leela "pick disk: all have room: the fewest jobs"
+  status 100 2 10 0 80 1
+  check "$(P -v)" ocw-ibg-build "pick disk: a low machine is not picked"
+  check "$(grep -c '^leela: .*10 GB free – skipped: disk low (under 25 GB)' "$d/err")" 1 "pick disk: -v says why"
+  check "$(grep -c '^marge: .*100 GB free$' "$d/err")" 1 "pick disk: -v prints the free space"
+  check "$(OCW_MIN_FREE_GB=5 P)" leela "pick disk: OCW_MIN_FREE_GB"
+  status 8 0 20 3 12 1
+  check "$(P)" leela "pick disk: all low: the most free space"
+  check "$(grep -c "every candidate's disk is low.*taking leela" "$d/err")" 1 "pick disk: all low: warns without -v"
+  status - 2 10 0 - 3
+  check "$(P)" marge "pick disk: unknown free space counts as room"
+  check "$(OCW_DASHBOARD_URL=file://$d/none P)" marge "pick disk: no dashboard: the first candidate"
+  # A small machine without a GPU (paris): any normal job, never pictures,
+  # perf runs or world builds. (The status names it like the third one here.)
+  printf '[[machine]]\nname = "marge"\nos = "linux"\nhost = "marge.invalid"\nram_gb = 32\n[[machine]]\nname = "ocw-ibg-build"\nos = "linux"\nhost = "x.invalid"\nram_gb = 16\nno_gpu = true\n' >"$d/machines.toml"
+  status 100 3 100 9 100 0
+  small() { P -v "$@" marge ocw-ibg-build; }
+  check "$(small)" ocw-ibg-build "pick small: a normal job goes there"
+  check "$(small --no-slow-link)/$(grep -c '^ocw-ibg-build: left out (no GPU)' "$d/err")" marge/1 "pick small: no pictures without a GPU"
+  check "$(small --long)" marge "pick small: no perf runs without a GPU"
+  check "$(small --heavy)/$(grep -c '^ocw-ibg-build: left out (16 GB of memory)' "$d/err")" marge/1 "pick small: no world builds with 16 GB"
+  status 100 0 10 0 80 0
+  warn() { python3 scripts/disk_room.py warn "$1" 2>&1; }
+  check "$(warn leela | grep -c "^remote.sh: warning: leela's disk is low (10 GB free")" 1 "disk warning: a low machine"
+  check "$(warn marge)" "" "disk warning: silent with room"
+  check "$(grep -c 'disk_room.py" warn "$machine" || true' scripts/remote.sh)" 1 "disk warning: remote.sh run calls it and goes on"
   [ "$fail" = 0 ]
 ) || fail=1
 
@@ -893,6 +957,7 @@ EOS
     d=$c/tasks; mkdir -p "$d"
     msh=$(awk '/^read -r -d .. marker_sh/ { p = 1; next } p && /^EOF/ { exit } p' scripts/remote.sh | tr '\n' ' ')
     msh=${msh//\/tmp\/ocw-tasks/$d}
+    want_ni=$(($(nice) + 10)); [ "$want_ni" -gt 19 ] && want_ni=19  # a build machine may run this test niced itself
     run_sh="ocw_meta='\"slots\":1'; $msh ocw_mark running 1; sleep 60 & echo \$! >$c/child; wait \$!"
     setsid bash -c "$(prio_wrap "$run_sh")" </dev/null >/dev/null 2>&1 &
     lead=$!
@@ -900,7 +965,7 @@ EOS
     child=$(cat "$c/child" 2>/dev/null || echo 0)
     mk=$(find "$d" -name '*.json' | head -1)
     check "$(basename "${mk:-none}" | cut -d- -f1)" "$lead" "run: the task marker keeps the PID of the shell ssh started (exec in place)"
-    check "$(ps -o ni= -p "$lead" | tr -d ' ')/$(ps -o ni= -p "$child" | tr -d ' ')" 10/10 "run: the shell and its children run at nice 10"
+    check "$(ps -o ni= -p "$lead" | tr -d ' ')/$(ps -o ni= -p "$child" | tr -d ' ')" "$want_ni/$want_ni" "run: the shell and its children run 10 nicer than the caller (at most 19)"
     if command -v ionice >/dev/null; then
       check "$(ionice -p "$child" 2>/dev/null)" idle "run: the children's I/O class is idle"
     fi
@@ -916,7 +981,7 @@ EOS
 # A daemon a job starts must not keep the slot: the lock fd is closed for the
 # job (`{ CMD } 9>&-` in remote.sh), so the slot is free when the job's shell ends.
 if command -v flock >/dev/null; then
-  grep -q '} 9>&-"' scripts/remote.sh && echo "ok   slot: remote.sh runs the job with the lock fd closed" ||
+  grep -q '^} 9>&- )' scripts/remote.sh && echo "ok   slot: remote.sh runs the job with the lock fd closed" ||
     { echo "FAIL slot: remote.sh does not close fd 9 for the job"; fail=1; }
   take=$(awk '/^read -r -d .. slot_take_flock/ { f = 1; next } f && /^EOF/ { exit } f' scripts/remote.sh | tr '\n' ' ')
   sl=$(mktemp -d)

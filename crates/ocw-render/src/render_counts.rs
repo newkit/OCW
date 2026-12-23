@@ -21,10 +21,10 @@
 //!   world finished last (one frame behind with pipelined rendering).
 //! - *Plants* are the plant instances of the chunks in the main view by
 //!   [`PlantLevel`] (a chunk entity carries [`PlantInstances`]): the near
-//!   models, the far ones and a close level (none today – a later close
-//!   tree level puts `PlantInstances { level: Close, .. }` on its entities
-//!   and is counted with no change here). In the cross-fade band a chunk's
-//!   near and far meshes both count.
+//!   models, the far ones and the close level (`close_plants`: its meshes
+//!   count the trees within the close radius; the chunk's near mesh still
+//!   counts them too). In the cross-fade band a chunk's near and far meshes
+//!   both count.
 //! - *GPU memory* is the vendored `bevy_render`'s sum of the textures and
 //!   buffers the app made (`render_resource::gpu_allocated`).
 //!
@@ -51,8 +51,8 @@ pub enum PlantLevel {
     Near,
     /// The far models.
     Far,
-    /// A close level nearer than the near models (detailed close trees; a
-    /// later stage).
+    /// The close level nearer than the near models (detailed close trees,
+    /// `close_plants`).
     Close,
 }
 

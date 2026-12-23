@@ -92,6 +92,8 @@ pub fn stage(what: &str) {
 pub const RIDE_STAGES_S: f64 = 30.0;
 pub const STAGE_STEP: u64 = 8 << 20;
 
+use ocw_worldstore::world_list::{NO_ROAD_NEAR, START_REACH_M};
+
 /// The memory the stage lines watch: the wasm memory (never shrinks),
 /// natively the heap's peak.
 fn memory_mark() -> u64 {
@@ -164,6 +166,9 @@ pub struct WorldOptions {
     /// `?near=X,Z`: where the ride starts (package metres; the join info's
     /// `world_start`, spec 4.7.4 *The browser's lean grid ride*).
     pub near: Option<[f64; 2]>,
+    /// `?at=LAT,LON`: where the ride starts, in degrees (a place picked in
+    /// a world whose metres are not known before it is open).
+    pub at: Option<(f64, f64)>,
     /// A grid zone's free ride loads only the graph blocks around the
     /// rider (`?lean=0`: the whole zone, as before).
     pub lean: bool,
@@ -200,6 +205,7 @@ impl WorldOptions {
             far_view: None,
             library: None,
             near: None,
+            at: None,
             lean: true,
         }
     }
@@ -216,6 +222,30 @@ impl WorldOptions {
             Some(r) => Some(r.clone()),
             None => pkg.routes.first().map(|r| r.name.clone()),
         }
+    }
+
+    /// Which grid roots the world list takes: those this page would ride.
+    pub fn list_trust(&self) -> ocw_worldstore::world_list::ListTrust {
+        use ocw_world::manifest::UnsignedPolicy;
+        ocw_worldstore::world_list::ListTrust {
+            trust: self.trust_store(),
+            now_unix_s: 0,
+            policy: if self.allow_unsigned {
+                UnsignedPolicy::Warn
+            } else {
+                UnsignedPolicy::Refuse
+            },
+        }
+    }
+
+    /// Where a free ride starts in the metres of `pkg`: `?near=`, `?at=`,
+    /// or the place an earth's spec names (`#LAT,LON`).
+    pub fn start_place(&self, pkg: &WorldPackage) -> Option<[f64; 2]> {
+        self.near.or_else(|| {
+            let named = || ocw_worldstore::stream::grid::source_of(&self.spec)?.start;
+            let (lat, lon) = self.at.or_else(named)?;
+            Some(pkg.projection().project(lat, lon))
+        })
     }
 
     /// Where a lean grid ride loads its first graph blocks (spec 4.7.4
@@ -595,6 +625,18 @@ pub fn world_ride_on(
             );
             None
         }
+        // A ride with a server that names no route: the page's own pick
+        // (the first route of the land read) is only a guess – a lean ride
+        // has read the roads around the start, not the whole route (an
+        // earth room, spec 4.7.5 *E4e – built*). When it does not fit, the
+        // ride starts at `near` and follows the server's course.
+        (Some(n), Some(r)) if opts.shared && opts.route.is_none() && r.resolve(&net).is_err() => {
+            warn!(
+                "world: the first route {n:?} of {} does not fit the roads read: riding the server's course from its Welcome",
+                pkg.name
+            );
+            None
+        }
         (n, _) => n,
     };
     if let Some(route_name) = route_name {
@@ -636,8 +678,15 @@ pub fn world_ride_on(
     }
     // `?near=` (the session's start, or a lean ride's place): the road
     // nearest to it.
-    let (edge, offset_m, forward) = opts
-        .near
+    let place = opts.start_place(pkg);
+    // A place the rider picked is where the ride starts, or it says why
+    // not: never a road far away (a shared ride's place is the server's).
+    if let Some(p) = place.filter(|_| !opts.shared)
+        && net.nearest_within(p, START_REACH_M).is_none()
+    {
+        return Err(NO_ROAD_NEAR.into());
+    }
+    let (edge, offset_m, forward) = place
         .and_then(|p| net.start_near(p))
         .or_else(|| net.random_start(1))
         .ok_or("the road graph is empty")?;
@@ -760,9 +809,16 @@ pub fn course_tiles(
         Some(route) => (route_points(graph, route, 200.0)?, rings),
         None if opts.route.is_some() && !opts.free_ride => return None,
         None => {
-            let (edge, offset, _) = RoadNetwork::random_start_in(graph, 1)?;
-            let p = ocw_world::network::EdgeGeometry::new(&graph.edges[edge]).point_at(offset);
-            (vec![[p[0], p[2]]], rings.max(FREE_RIDE_RINGS))
+            let p = match opts.start_place(pkg) {
+                Some(p) => p,
+                None => {
+                    let (edge, offset, _) = RoadNetwork::random_start_in(graph, 1)?;
+                    let p =
+                        ocw_world::network::EdgeGeometry::new(&graph.edges[edge]).point_at(offset);
+                    [p[0], p[2]]
+                }
+            };
+            (vec![p], rings.max(FREE_RIDE_RINGS))
         }
     };
     let size = f64::from(pkg.tile_size_m);
@@ -2498,6 +2554,76 @@ pub(crate) mod tests {
             ..options()
         };
         assert!(course_tiles(&pkg, &moon, 2).is_none());
+    }
+
+    /// A picked start in the page's address (`at=LAT,LON`, `near=X,Z`): the
+    /// ride starts on the road there, never somewhere else (2026-12-21:
+    /// "when I select a starting point, it should be directly there").
+    #[test]
+    fn a_picked_start_is_where_the_ride_starts() {
+        let pkg = package();
+        let picked = |near, at| {
+            world_ride(
+                &pkg,
+                None,
+                &WorldOptions {
+                    route: None,
+                    free_ride: true,
+                    near,
+                    at,
+                    ..options()
+                },
+                "Ada",
+            )
+        };
+        let p = [2600.0, 540.0];
+        for ride in [
+            picked(Some(p), None),
+            picked(None, Some(pkg.projection().unproject(p))),
+        ] {
+            let s = ride.unwrap().start;
+            assert!((s[0] - p[0]).hypot(s[1] - p[1]) < 60.0, "{s:?}");
+        }
+        // No road there: said, not a random start.
+        let far = pkg.projection().unproject([2600.0, 9000.0]);
+        let e = picked(None, Some(far)).err().unwrap();
+        assert!(e.contains("No road within 3 km"), "{e}");
+    }
+
+    /// An earth room's page (spec 4.7.5 *E4e – built*): a shared ride
+    /// that names no route picks the first route of the land read; when
+    /// that route runs beyond the roads read (a lean ride's blocks around
+    /// the start) the ride starts anyway and follows the server's course –
+    /// it failed with "route … does not fit the road graph" at Vaduz.
+    #[test]
+    fn a_shared_ride_without_a_route_rides_on_when_the_first_route_does_not_fit() {
+        let mut pkg = package();
+        pkg.routes[0].steps.push(RouteStep::Edge {
+            id: EdgeId(99),
+            from_m: 0.0,
+            to_m: 100.0,
+        });
+        let shared = WorldOptions {
+            route: None,
+            shared: true,
+            ..options()
+        };
+        let ride = world_ride(&pkg, None, &shared, "Ada").unwrap();
+        assert!(matches!(ride.course, Course::FreeRide { .. }));
+        // Alone, or with the route named, it is still an error.
+        let alone = WorldOptions {
+            route: None,
+            ..options()
+        };
+        assert!(world_ride(&pkg, None, &alone, "Ada").is_err());
+        let named = WorldOptions {
+            shared: true,
+            ..options()
+        };
+        assert!(world_ride(&pkg, None, &named, "Ada").is_err());
+        // A route that fits is still ridden in a shared ride.
+        let fits = world_ride(&package(), None, &shared, "Ada").unwrap();
+        assert!(matches!(fits.course, Course::RouteRide { .. }));
     }
 
     #[test]
