@@ -96,6 +96,8 @@ TODAY = "TonyMcMapface"
 # The output's slope against today's picture, in L* per L*: flatter is
 # crushed or washed out, steeper shows banding and noise.
 SLOPE = (0.5, 1.9)
+# The largest chroma gain (as a logarithm) of colours below L* 20 or so.
+DARK_GAIN = 0.3
 
 _luts = {}
 
@@ -647,6 +649,12 @@ def restraints(lk, p, params):
         for k, scale in (("gain_by_hue", 0.3), ("turn_by_hue", 0.15)):
             a = v[k] / scale
             r += [0.3 * (np.roll(a, 1) - 2 * a + np.roll(a, -1)), 0.12 * a]
+        # The edits have hardly a dark pixel: what they say there would paint
+        # tree trunks red by moonlight.
+        dark = np.array([0.0, 0.1, 0.2, 0.3], np.float32)
+        gain = (curve(GAIN_L_KNOTS, v["gain_by_lightness"], dark)[:, None]
+                + curve(GAIN_C_KNOTS, v["gain_by_chroma"], np.array([0.03, 0.06, 0.1], np.float32)))
+        r.append(5 * np.maximum(0, gain - DARK_GAIN).ravel())
         # Chroma after the gain still rises with chroma, hues keep their order.
         c = np.linspace(0.005, 0.32, 40, dtype=np.float32)
         out = np.log(c) + curve(GAIN_C_KNOTS, v["gain_by_chroma"], c)
@@ -1061,14 +1069,14 @@ def cmd_distance(a):
     looks = [load_result(p) for p in a.results]
     first = looks[0]
     print(f"dE2000 from {first['name']}: mean over the samples, then per kind of surface")
-    for other in looks[1:]:
+    for path, other in zip(a.results[1:], looks[1:]):
         de, kind = [], []
         for s in shots:
             px = s["blocks"].astype(np.float32)[:, 0]
             de.append(cg.ciede2000(lab_of(shown(first["look"], px)), lab_of(shown(other["look"], px))))
             kind.append(s["block_kind"])
         de, kind = np.concatenate(de), np.concatenate(kind)
-        print(f"{other['name']:<28} {de.mean():5.2f}  " + "  ".join(
+        print(f"{Path(path).parent.name + '/' + other['name']:<40} {de.mean():5.2f}  " + "  ".join(
             f"{KINDS[k]} {de[kind == k].mean():.2f}" for k in np.unique(kind)))
     return 0
 

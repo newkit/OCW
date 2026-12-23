@@ -179,6 +179,18 @@ class Fit(unittest.TestCase):
         self.assertGreater(evs["shot-0"], evs["shot-2"])
         self.assertLess(np.mean(list(scores.values())), 0.8)
 
+    def test_dark_colours_are_held_back(self):
+        """A strong chroma gain in the darks costs, the same gain in the
+        mid-tones does not."""
+        params = cf.Params(cf.TODAY, 0.0, "table")
+        at = len(cf.L_KNOTS) - 1
+        dark, mid = np.zeros(params.size), np.zeros(params.size)
+        dark[at:at + 2], mid[at + 3:at + 5] = 3, 3
+
+        def cost(p):
+            return float((cf.restraints(params.look(p), p, params) ** 2).sum())
+        self.assertGreater(cost(dark), 5 * cost(mid))
+
     def test_the_checks_see_a_crushed_and_a_clean_look(self):
         clean = cf.checks(cf.look())
         self.assertAlmostEqual(clean["grey"]["slope_min"], 1, places=2)
