@@ -134,57 +134,14 @@ impl OrthoCorridor {
         tile_size: f32,
         cells: usize,
     ) -> Option<Result<Vec<PhotoCell>, String>> {
-        let tile = self.tiles.get(&key)?;
-        Some(self.weights(key)?.and_then(|weights| {
-            let px = self.chunk_px(tile_size) as usize;
-            let n = self.tile_px(tile_size) as usize;
-            let mut sums = vec![[0u64; 4]; cells * cells];
-            let table: Vec<u64> = (0..=255)
-                .map(|v| {
-                    (f64::from(crate::light::weather::linear([v; 3])[0]) * 65_535.0).round() as u64
-                })
-                .collect();
-            for (&(cx, cz), bytes) in &tile.chunks {
-                let rgb = decode_chunk(bytes, px)
-                    .map_err(|e| format!("orthophoto chunk {cx} {cz}: {e}"))?;
-                let (x0, z0) = (usize::from(cx) * px, usize::from(cz) * px);
-                for (row, line) in rgb.chunks_exact(px * 3).enumerate() {
-                    let k = ((z0 + row) * cells / n).min(cells - 1) * cells;
-                    for (col, p) in line.as_chunks::<3>().0.iter().enumerate() {
-                        let s = &mut sums[k + ((x0 + col) * cells / n).min(cells - 1)];
-                        for (sum, v) in s.iter_mut().zip(p) {
-                            *sum += table[usize::from(*v)];
-                        }
-                        s[3] += 1;
-                    }
-                }
+        let mut sums = PhotoSums::new(cells);
+        loop {
+            match sums.step(self, key, tile_size)? {
+                Ok(true) => {}
+                Ok(false) => return Some(Ok(sums.cells())),
+                Err(e) => return Some(Err(e)),
             }
-            let corners = usize::from(self.weight_cells) + 1;
-            let per = (corners - 1) as f32 / cells as f32;
-            let weight = |i: usize, k: usize| {
-                let (fx, fz) = ((i as f32 + 0.5) * per, (k as f32 + 0.5) * per);
-                let (x, z) = (
-                    (fx as usize).min(corners - 2),
-                    (fz as usize).min(corners - 2),
-                );
-                let (tx, tz) = (fx - x as f32, fz - z as f32);
-                let w = |a: usize, b: usize| f32::from(weights[(z + b) * corners + x + a]);
-                ((w(0, 0) * (1.0 - tx) + w(1, 0) * tx) * (1.0 - tz)
-                    + (w(0, 1) * (1.0 - tx) + w(1, 1) * tx) * tz)
-                    / 255.0
-            };
-            Ok(sums
-                .iter()
-                .enumerate()
-                .map(|(at, s)| {
-                    if s[3] == 0 {
-                        return ([0.0; 3], 0.0);
-                    }
-                    let mean = |j: usize| (s[j] / s[3]) as f32 / 65_535.0;
-                    ([mean(0), mean(1), mean(2)], weight(at % cells, at / cells))
-                })
-                .collect())
-        }))
+        }
     }
 
     /// Encoded bytes of all chunks.
@@ -199,6 +156,106 @@ impl OrthoCorridor {
     /// Number of stored chunks.
     pub fn chunk_count(&self) -> usize {
         self.tiles.values().map(|t| t.chunks.len()).sum()
+    }
+}
+
+/// [`OrthoCorridor::cell_colours`] chunk by chunk.
+#[derive(Debug, Clone)]
+pub struct PhotoSums {
+    /// Squares per tile side.
+    cells: usize,
+    /// The colours' sums and the pixels, per square.
+    sums: Vec<[u64; 4]>,
+    weights: Vec<u8>,
+    table: Vec<u64>,
+    next: usize,
+}
+
+impl PhotoSums {
+    pub fn new(cells: usize) -> Self {
+        Self {
+            cells,
+            sums: vec![[0; 4]; cells * cells],
+            weights: Vec::new(),
+            table: (0..=255)
+                .map(|v| {
+                    (f64::from(crate::light::weather::linear([v; 3])[0]) * 65_535.0).round() as u64
+                })
+                .collect(),
+            next: 0,
+        }
+    }
+
+    /// Takes in the next chunk of tile `key`; whether there was one. `None`
+    /// without the tile.
+    pub fn step(
+        &mut self,
+        o: &OrthoCorridor,
+        key: TileKey,
+        tile_size: f32,
+    ) -> Option<Result<bool, String>> {
+        let tile = o.tiles.get(&key)?;
+        if self.next == 0 {
+            match o.weights(key)? {
+                Ok(w) => self.weights = w,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+        let Some((&(cx, cz), bytes)) = tile.chunks.iter().nth(self.next) else {
+            return Some(Ok(false));
+        };
+        self.next += 1;
+        let (px, n) = (
+            o.chunk_px(tile_size) as usize,
+            o.tile_px(tile_size) as usize,
+        );
+        let rgb = match decode_chunk(bytes, px) {
+            Ok(rgb) => rgb,
+            Err(e) => return Some(Err(format!("orthophoto chunk {cx} {cz}: {e}"))),
+        };
+        let cells = self.cells;
+        let (x0, z0) = (usize::from(cx) * px, usize::from(cz) * px);
+        for (row, line) in rgb.chunks_exact(px * 3).enumerate() {
+            let k = ((z0 + row) * cells / n).min(cells - 1) * cells;
+            for (col, p) in line.as_chunks::<3>().0.iter().enumerate() {
+                let s = &mut self.sums[k + ((x0 + col) * cells / n).min(cells - 1)];
+                for (sum, v) in s.iter_mut().zip(p) {
+                    *sum += self.table[usize::from(*v)];
+                }
+                s[3] += 1;
+            }
+        }
+        Some(Ok(true))
+    }
+
+    /// The colours and weights of the squares.
+    pub fn cells(&self) -> Vec<PhotoCell> {
+        let cells = self.cells;
+        let corners = self.weights.len().isqrt();
+        let per = corners.saturating_sub(1) as f32 / cells as f32;
+        let weight = |i: usize, k: usize| {
+            let (fx, fz) = ((i as f32 + 0.5) * per, (k as f32 + 0.5) * per);
+            let (x, z) = (
+                (fx as usize).min(corners - 2),
+                (fz as usize).min(corners - 2),
+            );
+            let (tx, tz) = (fx - x as f32, fz - z as f32);
+            let w = |a: usize, b: usize| f32::from(self.weights[(z + b) * corners + x + a]);
+            ((w(0, 0) * (1.0 - tx) + w(1, 0) * tx) * (1.0 - tz)
+                + (w(0, 1) * (1.0 - tx) + w(1, 1) * tx) * tz)
+                / 255.0
+        };
+        self.sums
+            .iter()
+            .enumerate()
+            .map(|(at, s)| {
+                if s[3] == 0 {
+                    return ([0.0; 3], 0.0);
+                }
+                let mean = |j: usize| (s[j] / s[3]) as f32 / 65_535.0;
+                ([mean(0), mean(1), mean(2)], weight(at % cells, at / cells))
+            })
+            .collect()
     }
 }
 

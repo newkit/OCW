@@ -10,6 +10,8 @@ use super::trace::*;
 use super::weather::*;
 use crate::package::TileKey;
 
+mod grid;
+
 const GREY: [u8; 3] = [128; 3];
 const RED: [u8; 3] = [200, 40, 40];
 const BLUE: [u8; 3] = [40, 40, 200];
