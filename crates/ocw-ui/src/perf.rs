@@ -10,11 +10,15 @@
 //!   ground detail, far terrain, vegetation, upload – with their time),
 //! - the pipeline cache's compile log (`ocw_render::switches::take_compiles`),
 //! - estimated update bytes for distinct renderable images and meshes
-//!   totalling at least [`UPLOAD_MARK_BYTES`] in a frame,
+//!   totalling at least [`UPLOAD_MARK_BYTES`] in a frame (the marker's label
+//!   says *meshes*, *textures* or both),
 //! - the ride: snapshots arrived and own corrections (`ClientCore`'s
 //!   network measure), a jump of the drawn place (teleport, restart), a new
 //!   route or world, the world clock jumping (the time machine), the
 //!   weather's kind changing, the menu opening.
+//!
+//! The GPU's time per pass (spec 11.4.2 *GPU pass times*) is taken only in
+//! an app that adds [`GpuTimesPlugin`] at its start: a perf run.
 //!
 //! The app says what it is with [`PerfContext`] (the desktop's kiosk, a
 //! headset's rate) and how memory is read and a report saved with
@@ -24,7 +28,10 @@ use std::path::PathBuf;
 
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
+use bevy::render::ExtractSchedule;
+use bevy::render::diagnostic::gpu_frames;
 use clap::{Arg, Command};
+use ocw_client::perf::gpu::GpuState;
 use ocw_client::perf::{
     FrameSample, LoadSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions,
     VrStats,
@@ -191,6 +198,74 @@ pub fn render_sample(c: &ocw_render::render_counts::RenderCounts) -> RenderSampl
         plants_far: c.plants_far,
         plants_close: c.plants_close,
         gpu_mb: (c.gpu_bytes as f64 / (1024.0 * 1024.0)) as f32,
+    }
+}
+
+/// Takes the GPU's time per pass with timestamp queries (spec 11.4.2 *GPU
+/// pass times*). They cost a little in every frame, so an app adds it only
+/// when a perf run asks (`--perf-log`, the page's `gputimes=1`), after the
+/// render plugins and [`crate::profile::ProfilePlugin`], which uses the same
+/// queries.
+pub struct GpuTimesPlugin;
+
+impl Plugin for GpuTimesPlugin {
+    fn build(&self, app: &mut App) {
+        use bevy::render::diagnostic::RenderDiagnosticsPlugin;
+        app.init_resource::<Perf>();
+        app.world_mut().resource_mut::<Perf>().rec.gpu.state =
+            GpuState::NotAvailable("nothing is drawn by a GPU here".into());
+        if app.get_sub_app(bevy::render::RenderApp).is_none() {
+            return;
+        }
+        if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
+            app.add_plugins(RenderDiagnosticsPlugin);
+        }
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            // The number of the frame being handed to the renderer: its
+            // times come back with it.
+            render.add_systems(
+                ExtractSchedule,
+                |perf: bevy::render::Extract<Option<Res<Perf>>>| {
+                    if let Some(p) = perf.as_ref() {
+                        gpu_frames::set_app_frame(p.rec.current_frame().saturating_sub(1));
+                    }
+                },
+            );
+        }
+        app.add_systems(
+            Last,
+            take_gpu_times
+                .in_set(PerfSet)
+                .after(record_frame)
+                .before(write_log),
+        );
+    }
+
+    fn finish(&self, app: &mut App) {
+        let Some(device) = app
+            .world()
+            .get_resource::<bevy::render::renderer::RenderDevice>()
+        else {
+            return;
+        };
+        let state = gpu_state(device.features());
+        app.world_mut().resource_mut::<Perf>().rec.gpu.state = state;
+    }
+}
+
+/// Whether a device with these features can time its passes.
+pub fn gpu_state(features: bevy::render::settings::WgpuFeatures) -> GpuState {
+    if features.contains(bevy::render::settings::WgpuFeatures::TIMESTAMP_QUERY) {
+        GpuState::On
+    } else {
+        GpuState::NotAvailable("this GPU, driver or browser has no timestamp queries".into())
+    }
+}
+
+fn take_gpu_times(mut perf: ResMut<Perf>) {
+    for f in gpu_frames::take() {
+        perf.rec
+            .gpu_times(f.app_frame, &f.passes, &f.untimed, f.total_ms);
     }
 }
 
@@ -470,8 +545,13 @@ fn record_frame(world: &mut World) {
             rec.mark(MarkerKind::Work, ms, 0.0, Some(what));
         }
     }
-    if uploads >= UPLOAD_MARK_BYTES {
-        rec.mark(MarkerKind::Upload, 0.0, uploads as f32, None);
+    if uploads.total() >= UPLOAD_MARK_BYTES {
+        rec.mark(
+            MarkerKind::Upload,
+            0.0,
+            uploads.total() as f32,
+            Some(uploads.label()),
+        );
     }
     if let Some((snaps, corr, last_m)) = net {
         if let Some(prev) = p.snapshots
@@ -539,15 +619,15 @@ fn record_frame(world: &mut World) {
 
 /// Estimate changed image data and mesh vertex attributes once per asset.
 /// This does not measure GPU traffic or transfer duration.
-fn upload_bytes(world: &mut World) -> usize {
+fn upload_bytes(world: &mut World) -> Uploads {
     world.resource_scope::<Perf, _>(|world, mut perf| {
         let perf = &mut *perf;
         let images = updated_assets(world, &mut perf.images);
         let meshes = updated_assets(world, &mut perf.meshes);
-        let mut total = 0usize;
+        let mut up = Uploads::default();
         if let Some(assets) = world.get_resource::<Assets<Image>>() {
             for id in images {
-                total += assets
+                up.textures += assets
                     .get(id)
                     .filter(|i| {
                         i.asset_usage
@@ -561,7 +641,7 @@ fn upload_bytes(world: &mut World) -> usize {
         // extraction (`try_attributes` fails): nothing to count, no panic.
         if let Some(assets) = world.get_resource::<Assets<Mesh>>() {
             for id in meshes {
-                total += assets
+                up.meshes += assets
                     .get(id)
                     .filter(|m| {
                         m.asset_usage
@@ -571,8 +651,33 @@ fn upload_bytes(world: &mut World) -> usize {
                     .map_or(0, |attrs| attrs.map(|(_, v)| v.get_bytes().len()).sum());
             }
         }
-        total
+        up
     })
+}
+
+/// A frame's estimated uploads (bytes).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Uploads {
+    meshes: usize,
+    textures: usize,
+}
+
+impl Uploads {
+    fn total(self) -> usize {
+        self.meshes + self.textures
+    }
+
+    /// What most of the bytes are; both when neither is under a quarter.
+    fn label(self) -> &'static str {
+        let quarter = self.total() / 4;
+        if self.textures < quarter {
+            "meshes"
+        } else if self.meshes < quarter {
+            "textures"
+        } else {
+            "meshes and textures"
+        }
+    }
 }
 
 /// Match Bevy's extract_render_asset. Several edits (e.g. one for each
@@ -916,8 +1021,8 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("perf")
-            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive), counters [on|off|auto|kinds] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows; kinds: the last frame's triangles / meshes by mesh kind)")
-            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "memory", "counters"]))
+            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive), counters [on|off|auto|kinds] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows; kinds: the last frame's triangles / meshes by mesh kind), gpu (the GPU's time per pass, taken in a run with --perf-log)")
+            .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "memory", "counters", "gpu"]))
             .arg(Arg::new("arg")),
         |world, m| {
             let action = m.get_one::<String>("action").map_or("summary", String::as_str);
@@ -982,6 +1087,16 @@ fn register_commands(app: &mut App) {
                         mb(gpu),
                         ocw_render::memory::census_line(&c)
                     ))
+                }
+                "gpu" => {
+                    let (_, opts) = meta_and_options(world);
+                    let s = world.resource::<Perf>().rec.summary(&opts);
+                    let g = s.gpu_times.unwrap_or_default();
+                    let passes = g
+                        .passes
+                        .iter()
+                        .map(|(n, p)| format!("\n  {n}: {:.3} ms (max {:.2})", p.mean, p.max));
+                    Ok(format!("{}{}", g.line(), passes.collect::<String>()))
                 }
                 "counters" if arg == Some("kinds") => Ok(format!(
                     "render counters by kind (triangles/meshes): {}",
@@ -1230,10 +1345,14 @@ mod tests {
         world.write_message(AssetEvent::Added { id: mesh.id() });
         world.write_message(AssetEvent::Modified { id: mesh.id() });
         // One RGBA pixel and three 12-byte positions, each counted once.
-        assert_eq!(upload_bytes(world), 4 + 36);
-        assert_eq!(upload_bytes(world), 0);
+        let up = |meshes, textures| Uploads { meshes, textures };
+        assert_eq!(upload_bytes(world), up(36, 4));
+        assert_eq!(upload_bytes(world), up(0, 0));
         world.write_message(AssetEvent::Modified { id: live.id() });
-        assert_eq!(upload_bytes(world), 4);
+        assert_eq!(upload_bytes(world), up(0, 4));
+        assert_eq!(up(36, 4).label(), "meshes");
+        assert_eq!(up(4, 36).label(), "textures");
+        assert_eq!(up(30, 40).label(), "meshes and textures");
     }
 
     /// A mesh or image kept only for the render world (its data gone from
@@ -1294,6 +1413,32 @@ mod tests {
                 PathBuf::from("out/frames.json")
             )
         );
+    }
+
+    /// The GPU's times (spec 11.4.2 *GPU pass times*): not asked for in a
+    /// normal ride, and without a GPU or its timestamp queries the console
+    /// and the files say so.
+    #[test]
+    fn gpu_times_are_asked_for_and_say_when_there_are_none() {
+        use bevy::render::settings::WgpuFeatures;
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = app();
+        app.update();
+        let line = |app: &mut App| run_line(app, "perf gpu").join("\n");
+        assert!(line(&mut app).contains("GPU pass times: not asked"));
+        app.add_plugins(GpuTimesPlugin);
+        app.update();
+        app.update();
+        let out = line(&mut app);
+        assert!(out.contains("not available (nothing is drawn"), "{out}");
+        let v = perf_json(app.world());
+        assert_eq!(v["summary"]["gpu_times"]["status"], "not available");
+        assert!(v["summary"]["gpu_times"].get("total").is_none());
+        assert_eq!(gpu_state(WgpuFeatures::TIMESTAMP_QUERY), GpuState::On);
+        assert!(matches!(
+            gpu_state(WgpuFeatures::empty()),
+            GpuState::NotAvailable(_)
+        ));
     }
 
     /// The render counters (spec 11.4.2 *Render counters*): their entity
