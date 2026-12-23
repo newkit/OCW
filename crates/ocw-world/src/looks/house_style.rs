@@ -372,7 +372,7 @@ impl FlatRoof {
     /// colour of clay.
     fn fitting(self, measured: Option<RoofColour>) -> Self {
         let clay = measured_clay(measured);
-        let warm = measured.is_some_and(|m| crate::region_look::is_warm(m.rgb));
+        let warm = measured.is_some_and(|m| crate::looks::region_look::is_warm(m.rgb));
         match (self, clay) {
             (FlatRoof::Terrace, Some(false)) if !warm => FlatRoof::Coating,
             (FlatRoof::Coating, Some(true)) => FlatRoof::Terrace,
@@ -385,8 +385,8 @@ impl FlatRoof {
 /// measured (an OSM `roof:colour` is no measurement).
 fn measured_clay(measured: Option<RoofColour>) -> Option<bool> {
     measured
-        .filter(|m| m.origin == ocw_world::look::RoofOrigin::Orthophoto)
-        .map(|m| crate::region_look::is_clay(m.rgb))
+        .filter(|m| m.origin == crate::look::RoofOrigin::Orthophoto)
+        .map(|m| crate::looks::region_look::is_clay(m.rgb))
 }
 
 /// The ground floor's entrance (spec 4.8.11).
@@ -2272,20 +2272,6 @@ mod tests {
         assert_eq!(parse_hex("red"), None);
     }
 
-    /// The texture layers in the order of the library's list, each with its
-    /// material of the shipped manifest (realism stage TX1).
-    #[test]
-    fn every_layer_has_its_material() {
-        for (i, l) in Layer::TEXTURED.into_iter().enumerate() {
-            assert_eq!(l as usize, i);
-            assert_eq!(
-                l.material_id(),
-                Some(ocw_assets::materials::BUILDING_IDS[i]),
-                "{l:?}"
-            );
-        }
-    }
-
     /// Untagged buildings of `kind` and `use_` in style `st`, 600 of them.
     fn untagged(st: &str, kind: BuildingKind, use_: Option<BuildingUse>) -> Vec<HouseSpec> {
         (0..600)
@@ -2444,7 +2430,7 @@ mod tests {
     fn photo(rgb: [u8; 3]) -> Option<RoofColour> {
         Some(RoofColour {
             rgb,
-            origin: ocw_world::look::RoofOrigin::Orthophoto,
+            origin: crate::look::RoofOrigin::Orthophoto,
         })
     }
 

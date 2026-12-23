@@ -2469,7 +2469,7 @@ mod tests {
             Building {
                 kind: BuildingKind::House,
                 outline: vec![[x, z], [x + 12.0, z], [x + 12.0, z + 9.0], [x, z + 9.0]],
-                ..building(if i % 3 == 0 {
+                ..building(if i.is_multiple_of(3) {
                     Roof::Flat
                 } else {
                     Roof::Gabled { height_m: 3.0 }
