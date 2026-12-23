@@ -106,7 +106,7 @@ class HdrShot(unittest.TestCase):
         np.testing.assert_allclose(hdr_shot.tone_mapping(rgb, g, "Linear"), rgb, rtol=1e-6, atol=2e-5)
         # Each step by itself is neutral at its default too.
         np.testing.assert_allclose(hdr_shot.hue_rotated(rgb, 0.0), rgb, rtol=1e-4, atol=1e-4)
-        np.testing.assert_allclose(rgb @ hdr_shot.balance(0, 0).T, rgb, rtol=2e-3)
+        np.testing.assert_allclose(hdr_shot.balance(0, 0), np.eye(3), atol=1e-3)
         np.testing.assert_allclose(hdr_shot.sectional(rgb, g), rgb, rtol=1e-5, atol=1e-4)
 
     def test_grading_of_known_values(self):
