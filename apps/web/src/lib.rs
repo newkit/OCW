@@ -417,7 +417,11 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // The server's room (spec 6.2 *Rooms*), read below.
             ("room", _) if room_value(value).is_some() || value == "main" => {}
             // The GPU's time per pass (11.4.2), read below.
-            ("gputimes", "0" | "1") => {}
+            ("gputimes", _) => {
+                if !matches!(value.as_str(), "0" | "1") {
+                    bad();
+                }
+            }
             // The bisect switches (10G), read below; the page log's
             // `log=1` (ocw-log.js).
             (k, _) if bisect::KEYS.contains(&k) => {}
