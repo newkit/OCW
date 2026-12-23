@@ -1168,6 +1168,8 @@ case "$action" in
     echo "$priority (source: $prio_source)${how:+: $how}" ;;
   run)
     refuse_disabled
+    # A full disk refuses nothing for a machine named here: one warning line.
+    PYTHONDONTWRITEBYTECODE=1 python3 "$ocw_root/scripts/disk_room.py" warn "$machine" || true
     run_class_of "$@"
     prio_check
     log_start
