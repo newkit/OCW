@@ -280,19 +280,32 @@ fn encode_chain(
     next: impl Fn(&mut Plane),
     stored: impl Fn(&Plane) -> Vec<u8>,
 ) -> Result<Texture, String> {
-    let mut levels = Vec::new();
-    let mut p = plane.clone();
-    for i in 0..full_chain(plane.width, plane.height) {
-        if i > 0 {
-            p = p.half();
-            next(&mut p);
-        }
-        levels.push(encode_block(format, &stored(&p), p.width, p.height)?);
+    let mut planes = vec![plane.clone()];
+    for i in 1..full_chain(plane.width, plane.height) {
+        let mut p = planes[i as usize - 1].half();
+        next(&mut p);
+        planes.push(p);
     }
+    encode_levels(&planes, format, metadata, stored)
+}
+
+/// A texture of finished levels, largest first; `stored` turns one into
+/// the RGBA8 the encoders take.
+pub fn encode_levels(
+    planes: &[Plane],
+    format: TexFormat,
+    metadata: Vec<(String, String)>,
+    stored: impl Fn(&Plane) -> Vec<u8>,
+) -> Result<Texture, String> {
+    let first = planes.first().ok_or("a texture without levels")?;
+    let levels = planes
+        .iter()
+        .map(|p| encode_block(format, &stored(p), p.width, p.height))
+        .collect::<Result<_, _>>()?;
     Ok(Texture {
         format,
-        width: plane.width,
-        height: plane.height,
+        width: first.width,
+        height: first.height,
         layers: 1,
         levels,
         metadata,
