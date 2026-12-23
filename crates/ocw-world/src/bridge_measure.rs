@@ -107,8 +107,8 @@ pub fn measure(b: &Bridge) -> Measured {
         box_triangles: box_triangles(b),
         ..Default::default()
     };
-    for t in m.indices.chunks_exact(3) {
-        let t = [t[0], t[1], t[2]].map(|i| i as usize);
+    for t in m.indices.as_chunks::<3>().0 {
+        let t = t.map(|i| i as usize);
         let p = t.map(|i| m.positions[i]);
         let Some(metres) = metres_per_unit(p, t.map(|i| m.uvs[i])) else {
             continue;
@@ -534,10 +534,12 @@ mod tests {
             let m = bridge_mesh(&b);
             let tris: Vec<([P; 3], [f32; 3])> = m
                 .indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .filter(|t| closed(m.pieces[t[0] as usize]))
                 .map(|t| {
-                    let t = [t[0], t[1], t[2]].map(|i| i as usize);
+                    let t = t.map(|i| i as usize);
                     (t.map(|i| m.positions[i].map(f64::from)), m.normals[t[0]])
                 })
                 .collect();
