@@ -65,6 +65,17 @@ Remove-Item $done -ErrorAction SilentlyContinue
 # -EnvVars sets it.
 $audio = if ($env:OCW_AUDIO -eq 'on') { 'on' } else { 'off' }
 if (-not ($EnvVars | Where-Object { $_ -like 'OCW_AUDIO=*' })) { $EnvVars = @("OCW_AUDIO=$audio") + $EnvVars }
+# A run's own empty config, data and activities folders, but for those the
+# caller names (spec 11.4): never the build user's settings, rides and photos.
+$folders = Join-Path $env:TEMP "$name-folders"
+if (-not ($EnvVars | Where-Object { $_ -like 'OCW_HOME=*' })) {
+    foreach ($f in @(@('OCW_CONFIG_DIR', 'config'), @('OCW_DATA_DIR', 'data'), @('OCW_ACTIVITIES_DIR', 'Activities\OCW'))) {
+        if ($EnvVars | Where-Object { $_ -like "$($f[0])=*" }) { continue }
+        $own = Join-Path $folders $f[1]
+        New-Item -ItemType Directory -Force $own | Out-Null
+        $EnvVars += "$($f[0])=$own"
+    }
+}
 $sets = ($EnvVars | Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*=' } | ForEach-Object { "set `"$_`"" }) -join "`r`n"
 @"
 @echo off
@@ -102,4 +113,5 @@ try {
 } finally {
     schtasks /delete /tn $name /f 2>$null | Out-Null
     Remove-Item $wrapper, $done -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force -LiteralPath $folders -ErrorAction SilentlyContinue
 }

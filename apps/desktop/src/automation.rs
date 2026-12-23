@@ -11,9 +11,7 @@
 //! exactly one frame's worth per frame ([`crate::audio::record`]).
 
 use bevy::prelude::*;
-use ocw_render::capture::{
-    CaptureAction, CaptureRun, CaptureSet, FrameCapture, FrameCapturePlugin,
-};
+use ocw_render::capture::{CaptureAction, CaptureRun, FrameCapture, FrameCapturePlugin};
 
 use crate::Args;
 use crate::audio::GameAudio;
@@ -39,7 +37,7 @@ impl Plugin for AutomationPlugin {
                 seconds: args.capture_seconds,
             }))
             .init_resource::<CaptureSound>()
-            .add_systems(PostUpdate, capture_sound.before(CaptureSet));
+            .add_systems(PostUpdate, capture_sound);
         }
     }
 }
