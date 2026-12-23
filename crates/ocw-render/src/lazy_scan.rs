@@ -15,8 +15,9 @@ use bevy::prelude::*;
 /// least 20 m beyond what is drawn, so none is missed in view.
 pub const RESCAN_M: f32 = 10.0;
 
-/// Counts the chunks that ever came, by kind (component hooks): a new one
-/// asks for a pass. Without the resource (a bare test app) every frame
+/// Counts the chunks that ever came, by kind (component hooks), and the
+/// plant chunks that went (one gone leaves its place under a phone's
+/// `PlantCap` to another): each asks for a pass. Without the resource (a bare test app) every frame
 /// passes.
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChunksCome {
@@ -24,7 +25,7 @@ pub struct ChunksCome {
     pub ground: u64,
 }
 
-/// The `on_add` hook of `vegetation::LazyPlants`.
+/// The `on_add` and `on_remove` hook of `vegetation::LazyPlants`.
 pub fn plants_came(mut world: DeferredWorld, _: HookContext) {
     if let Some(mut c) = world.get_resource_mut::<ChunksCome>() {
         c.plants += 1;

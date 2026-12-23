@@ -287,7 +287,7 @@ pub fn resident_plant_bytes(p: &TilePlants) -> usize {
 /// when a camera comes within `build_m` of `centre` and takes it away
 /// beyond `drop_m`.
 #[derive(Component)]
-#[component(on_add = crate::lazy_scan::plants_came)]
+#[component(on_add = crate::lazy_scan::plants_came, on_remove = crate::lazy_scan::plants_came)]
 pub struct LazyPlants {
     pub plants: std::sync::Arc<NearPlants>,
     /// [`NearPlants::centre`] (entity-relative).

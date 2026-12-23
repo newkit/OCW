@@ -198,7 +198,7 @@ fn smoke() {
     assert_eq!(lines.len(), 3);
     assert_eq!(r.view.riders.len(), 8, "every rider is in the view");
     // The frames use the last one's memory (realism plan O7): with 50
-    // riders a frame took 160 allocations before, now a handful whatever
+    // riders a frame took 83 allocations before, now a handful whatever
     // the number of riders.
     let mut r = Ride::new(50);
     let mut s = Samples::default();
