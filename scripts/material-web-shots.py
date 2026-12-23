@@ -164,7 +164,7 @@ def main():
 
                 riding = until(lambda st: (st.get("frames") or 0) > 30 and not st.get("status"), 240)
                 commands(["view auto off", "traffic road off", "traffic air off", "hud off", "weather clear",
-                          "key.hold Down on", *s["commands"], "time pause"])
+                          *s["commands"], "time pause"])
                 # The road, the ground, the houses and the gear.
                 want = 4 if state == "textured" else 0
                 have = until(lambda st: len(((st["heap"] or {}).get("materials") or {}).get("packs") or []) >= want, 120)
@@ -173,14 +173,21 @@ def main():
                 # whatever the bike rolled while the page was loading.
                 pg.keyboard.press("Shift")
                 pg.wait_for_timeout(int(a.settle * 1000))
-                commands(["teleport 0.02"])
-                pg.wait_for_timeout(2500)
+                def place():
+                    """Back to the start; where the rider is then (m). (Not
+                    braking: the brake key held at a standstill reverses.)"""
+                    commands(["teleport 0.02"])
+                    pg.wait_for_timeout(800)
+                    return round(json.loads(pg.evaluate("window.ocw.netStats()")).get("distance_m") or 0, 1)
+
+                at = [place()]
                 st = read()
                 heap = st["heap"] or {}
                 r = {"scene": s["name"], "state": state, "riding": riding, "textures": have,
                      "materials": heap.get("materials"), "guard": heap.get("guard"), "canvas": st["canvas"],
                      "mb": {k: round((heap.get(k) or 0) / 1e6, 1) for k in
                             ("wasm", "live", "gpu_buffers", "gpu_textures")}, "gl": st["gl"],
+                     "distance_m": at,
                      "errors": [x for x in lines if re.search(r"PAGEERROR|panicked|wgpu error|Validation|INVALID_", x) and "openid-configuration" not in x][:5]}
                 r["samplers"] = pg.evaluate("window.__samplers()")
                 if r["samplers"]["programs"] and r["samplers"]["programs"][0][1] > 16:
@@ -190,10 +197,15 @@ def main():
                     r["frames"] = pg.evaluate(FRAMES_JS, a.frames)
                 if not a.no_landscape:
                     pg.set_viewport_size({"width": h, "height": w})
-                    pg.wait_for_timeout(4000)
+                    pg.wait_for_timeout(2000)
+                    r["distance_m"].append(place())
                     pg.screenshot(path=os.path.join(a.out, f"{s['name']}-{state}-land.jpg"), type="jpeg", quality=92)
                 with open(os.path.join(a.out, f"{s['name']}-{state}.log"), "w") as f:
                     f.write("\n".join(lines) + "\n")
+                if state == "flat":
+                    flat_at = r["distance_m"]
+                elif any(abs(x - y) > 0.5 for x, y in zip(flat_at, r["distance_m"])):
+                    r["errors"].append(f"not the same place: {flat_at} and {r['distance_m']} m")
                 failed |= bool(r["errors"]) or not riding or not have
                 report.append(r)
                 print(json.dumps(r), flush=True)
