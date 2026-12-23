@@ -11,7 +11,7 @@
 //! `species x z ground_y scale` for up to N plants (default 5) of each, the
 //! tiles in key order (with `--near` those nearest X, Z first); stops when
 //! every species has N. With `--road M` only plants at most M m from a road's
-//! centre line, and after each the nearest point of that line and the road's
+//! centre line, and after each the nearest point of that line (x z y) and the road's
 //! direction there (deg, 0 = north, 90 = east): for a rider beside a trunk.
 
 use std::collections::BTreeMap;
@@ -27,7 +27,7 @@ fn nearest_road(
     key: ocw_world::TileKey,
     at: [f64; 2],
     most: f64,
-) -> Option<([f64; 2], f64)> {
+) -> Option<([f64; 3], f64)> {
     let mut best = (most, None);
     for s in &pkg.tiles.get(&key)?.roads {
         for w in s.points.windows(2) {
@@ -40,7 +40,8 @@ fn nearest_road(
             let off = (q[0] - at[0]).hypot(q[1] - at[1]);
             if off < best.0 {
                 let yaw = d[0].atan2(-d[1]).to_degrees().rem_euclid(360.0);
-                best = (off, Some((q, yaw)));
+                let y = f64::from(w[0][1]) + f64::from(w[1][1] - w[0][1]) * t;
+                best = (off, Some(([q[0], y, q[1]], yaw)));
             }
         }
     }
@@ -144,7 +145,7 @@ fn main() -> ExitCode {
                 let Some((q, yaw)) = nearest_road(&pkg, key, at, m) else {
                     continue;
                 };
-                beside = format!(" {:.1} {:.1} {yaw:.0}", q[0], q[1]);
+                beside = format!(" {:.1} {:.1} {:.2} {yaw:.0}", q[0], q[2], q[1]);
             }
             *n += 1;
             println!(
