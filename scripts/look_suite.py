@@ -112,9 +112,11 @@ def place_cmds(region: dict, preset: dict, at: float) -> list[str]:
 
 
 def shots(data: dict) -> list[dict]:
-    """Every still: region x preset, as `{name, region, preset}`."""
+    """Every still: region x preset (a region's `presets` names the ones it
+    is shot in, default all), as `{name, region, preset}`."""
     return [{"name": f"{r['name']}-{p['name']}", "region": r, "preset": p}
-            for r in data["region"] for p in data["preset"]]
+            for r in data["region"] for p in data["preset"]
+            if p["name"] in r.get("presets", [p["name"]])]
 
 
 def scene_for(data: dict, region: dict, preset: dict, name: str, video: dict | None = None) -> dict:

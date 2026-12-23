@@ -235,6 +235,13 @@ impl Bridge {
         out
     }
 
+    /// Whether the courses of its deck sides and parapets lie level (cut
+    /// stone, as in the arch walls and piers under them) instead of
+    /// following the deck's slope (formwork, beams and boards).
+    pub fn level_courses(&self) -> bool {
+        self.material == BridgeMaterial::Stone
+    }
+
     /// Length along the deck (horizontal).
     pub fn length_m(&self) -> f32 {
         self.points
@@ -489,7 +496,8 @@ pub fn apply_bridge_rails(t: &mut Bridges, records: BridgeRailRecords) {
 
 // --- Geometry ---------------------------------------------------------------
 
-/// The parts of a bridge, for colours and materials (`ocw-render`).
+/// The parts of a bridge, for colours (`ocw-render`); what a face is in
+/// detail: [`BridgePiece`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BridgePart {
     /// Deck top beside the road, kerbs, sides and underside.
@@ -505,12 +513,116 @@ pub enum BridgePart {
     Roof,
 }
 
-/// Triangles of a bridge: per-vertex position, normal and part.
+/// What a face of a bridge is, for its texture (spec 4.8.6 *Texture
+/// coordinates*). Every vertex of a [`BridgeMesh`] names its piece; the
+/// comments say how its coordinates (u, v), both in metres, run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BridgePiece {
+    /// The deck's top beside and under the road: u along the bridge's
+    /// centre line, v across from it.
+    DeckTop,
+    /// The deck's sides: u along that side's own edge; v up from the deck's
+    /// bottom edge, on a stone bridge ([`Bridge::level_courses`]) the
+    /// package height.
+    DeckSide,
+    /// The faces at the deck's two ends: u goes on round the corner from
+    /// the left side, v as on the sides.
+    DeckEnd,
+    /// The deck's underside, as [`Self::DeckTop`].
+    Underside,
+    /// A solid parapet. Its sides: u along, starting as the deck's side
+    /// does there, v up from its foot (stone: the package height); its top:
+    /// u along, v across.
+    Parapet,
+    /// A thin rail: u along it, v around it.
+    Rail,
+    /// A railing's post: u up along it, v around it.
+    Post,
+    /// Piers and abutments: u around them, v the package height; their
+    /// tops and bottoms: along and across the bridge.
+    Pier,
+    Abutment,
+    /// An arch's side walls: u as the deck's side above, v the package
+    /// height.
+    ArchWall,
+    /// An arch's underside: u across the bridge, v along the arch.
+    ArchUnderside,
+    /// Truss chords, posts and diagonals: u along the member, v around it.
+    Truss,
+    /// A suspension bridge's towers: u up along them, v around them.
+    Tower,
+    /// Its main cables and hangers: u along, v around.
+    Cable,
+    /// A covered bridge's board walls: u along the bridge, v up.
+    Boards,
+    /// Its posts: u up along them, v around them.
+    CoveredPost,
+    /// Its roof, from above and below: u along the eave, v up the slope.
+    Roof,
+}
+
+impl BridgePiece {
+    pub const ALL: &'static [Self] = &[
+        Self::DeckTop,
+        Self::DeckSide,
+        Self::DeckEnd,
+        Self::Underside,
+        Self::Parapet,
+        Self::Rail,
+        Self::Post,
+        Self::Pier,
+        Self::Abutment,
+        Self::ArchWall,
+        Self::ArchUnderside,
+        Self::Truss,
+        Self::Tower,
+        Self::Cable,
+        Self::Boards,
+        Self::CoveredPost,
+        Self::Roof,
+    ];
+
+    /// The part it belongs to (its colour without textures).
+    pub fn part(self) -> BridgePart {
+        match self {
+            Self::DeckTop | Self::DeckSide | Self::DeckEnd | Self::Underside => BridgePart::Deck,
+            Self::Parapet | Self::Rail | Self::Post | Self::Boards => BridgePart::Railing,
+            Self::Pier => BridgePart::Pier,
+            Self::Abutment => BridgePart::Abutment,
+            Self::ArchWall | Self::ArchUnderside => BridgePart::Arch,
+            Self::Truss | Self::Tower | Self::Cable | Self::CoveredPost => BridgePart::Frame,
+            Self::Roof => BridgePart::Roof,
+        }
+    }
+
+    /// The material this piece is made of on a bridge the map gives
+    /// `bridge` ([`Bridge::material`]): the bridge's own, except thin rails
+    /// and cables, which nobody builds of concrete or stone. A
+    /// [`Self::Roof`] is wood here and takes the region's roof covering
+    /// where there is one.
+    pub fn material(self, bridge: BridgeMaterial) -> BridgeMaterial {
+        use BridgeMaterial::{Concrete, Steel, Stone, Wood};
+        match (self, bridge) {
+            (Self::Rail | Self::Post | Self::Truss, Concrete | Stone) => Steel,
+            (Self::Tower, Concrete) => Steel,
+            (Self::Cable, _) => Steel,
+            (Self::Boards | Self::CoveredPost, Concrete | Stone) => Wood,
+            (Self::Roof, _) => Wood,
+            _ => bridge,
+        }
+    }
+}
+
+/// Triangles of a bridge: per vertex its position, normal, texture
+/// coordinates in metres (one unit = 1 m), part and piece. Neighbouring
+/// faces share their vertices where normal and coordinates are the same.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BridgeMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
     pub parts: Vec<BridgePart>,
+    pub pieces: Vec<BridgePiece>,
     pub indices: Vec<u32>,
 }
 
@@ -555,77 +667,361 @@ fn norm(a: V3) -> V3 {
     }
 }
 
+/// Bends up to this sharp are drawn smooth (shared normals, mitred
+/// members); a sharper one stays an edge (cosine of 30°).
+const CREASE_COS: f32 = 0.866;
+
+/// A vertex to come: position, normal, texture coordinates.
+type Vertex = (V3, V3, [f32; 2]);
+
+/// How the coordinate v of a [`Member`] runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Courses {
+    /// Around the member (rails, posts, beams, cables).
+    Around,
+    /// An upright wall: up from its foot, following its slope.
+    Follow,
+    /// An upright wall: the package height, level on a slope too.
+    Level,
+}
+
+/// A member of rectangular section swept along a line ([`BridgeMesh::sweep`]).
+#[derive(Debug, Clone, Copy)]
+struct Member {
+    /// Across and up (m).
+    w: f32,
+    h: f32,
+    courses: Courses,
+    piece: BridgePiece,
+    /// u at the line's start.
+    u0: f32,
+    /// An upright wall's outer side is its right one (its top's v starts
+    /// there).
+    outer_right: bool,
+    /// Whether the start's and the end's face are drawn (`false`: hidden
+    /// in another member).
+    caps: [bool; 2],
+}
+
+impl Member {
+    fn new(piece: BridgePiece, w: f32, h: f32, u0: f32) -> Self {
+        Self {
+            w,
+            h,
+            courses: Courses::Around,
+            piece,
+            u0,
+            outer_right: true,
+            caps: [true, true],
+        }
+    }
+}
+
+/// One straight stretch of a [`Member`].
+struct Stretch {
+    from: V3,
+    axis: V3,
+    side: V3,
+    up: V3,
+    /// The horizontal direction (the axis itself where it is upright).
+    flat: V3,
+    len: f32,
+}
+
 impl BridgeMesh {
-    /// A quad (a, b, c, d around its edge) facing `normal` (flat shaded).
-    fn quad(&mut self, q: [V3; 4], normal: V3, part: BridgePart) {
-        let base = self.positions.len() as u32;
-        let facing = dot(cross(sub(q[1], q[0]), sub(q[2], q[0])), normal) >= 0.0;
-        for p in q {
-            self.positions.push(p);
-            self.normals.push(normal);
-            self.parts.push(part);
-        }
-        if facing {
-            self.indices
-                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    fn vertex(&mut self, (p, n, uv): Vertex, piece: BridgePiece) -> u32 {
+        self.positions.push(p);
+        self.normals.push(n);
+        self.uvs.push(uv);
+        self.parts.push(piece.part());
+        self.pieces.push(piece);
+        (self.positions.len() - 1) as u32
+    }
+
+    /// The two triangles of the quad a, b, c, d (vertices around its edge),
+    /// wound to face its normals.
+    fn face(&mut self, [a, b, c, d]: [u32; 4]) {
+        let p = |i: u32| self.positions[i as usize];
+        let n = [a, b, c, d]
+            .iter()
+            .fold([0.0; 3], |s, &i| add(s, self.normals[i as usize]));
+        if dot(cross(sub(p(b), p(a)), sub(p(c), p(a))), n) >= 0.0 {
+            self.indices.extend([a, b, c, a, c, d]);
         } else {
-            self.indices
-                .extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+            self.indices.extend([a, c, b, a, d, c]);
         }
     }
 
-    /// A box between two points: a beam of `w` × `h` (across × up) whose
-    /// axis runs from `a` to `b` (both on its centreline).
-    pub fn beam(&mut self, a: V3, b: V3, w: f32, h: f32, part: BridgePart) {
-        let axis = norm(sub(b, a));
-        let up0 = if axis[1].abs() > 0.95 {
-            [1.0, 0.0, 0.0]
-        } else {
-            [0.0, 1.0, 0.0]
+    /// A flat quad (a, b, c, d around its edge) facing `normal`.
+    fn quad(&mut self, q: [V3; 4], normal: V3, uv: [[f32; 2]; 4], piece: BridgePiece) {
+        let v = [0, 1, 2, 3].map(|k| self.vertex((q[k], normal, uv[k]), piece));
+        self.face(v);
+    }
+
+    /// The next quad of a band: from the row `a` (or the vertices `last` of
+    /// the quad before it) to the row `b`; returns `b`'s vertices.
+    fn band(
+        &mut self,
+        last: Option<[u32; 2]>,
+        a: [Vertex; 2],
+        b: [Vertex; 2],
+        piece: BridgePiece,
+    ) -> [u32; 2] {
+        let a = last.unwrap_or_else(|| a.map(|v| self.vertex(v, piece)));
+        let b = b.map(|v| self.vertex(v, piece));
+        self.face([a[0], a[1], b[1], b[0]]);
+        b
+    }
+
+    /// A straight member from `a` to `b` (both on its centre line).
+    fn beam(&mut self, a: V3, b: V3, member: Member) {
+        self.sweep(&[a, b], member);
+    }
+
+    /// A member along the centre line `line`: one closed body, its section
+    /// cut on the bisector at every bend, so no end faces hide inside it.
+    /// At a bend sharper than [`CREASE_COS`], or where a stretch is too
+    /// short for the cut, two bodies with end faces meet instead.
+    fn sweep(&mut self, line: &[V3], m: Member) {
+        let mut stretches: Vec<Stretch> = Vec::with_capacity(line.len());
+        let Some(&first) = line.first() else {
+            return;
         };
-        let side = norm(cross(axis, up0));
-        let up = norm(cross(side, axis));
-        let (s, u) = (scale(side, w / 2.0), scale(up, h / 2.0));
-        let corner = |p: V3, i: f32, j: f32| add(add(p, scale(s, i)), scale(u, j));
-        let faces: [(f32, f32, f32, f32, V3); 4] = [
-            (1.0, -1.0, 1.0, 1.0, side),
-            (-1.0, -1.0, -1.0, 1.0, scale(side, -1.0)),
-            (-1.0, 1.0, 1.0, 1.0, up),
-            (-1.0, -1.0, 1.0, -1.0, scale(up, -1.0)),
-        ];
-        for (i0, j0, i1, j1, n) in faces {
-            self.quad(
-                [
-                    corner(a, i0, j0),
-                    corner(b, i0, j0),
-                    corner(b, i1, j1),
-                    corner(a, i1, j1),
-                ],
-                n,
-                part,
-            );
+        let mut from = first;
+        for &to in &line[1..] {
+            let d = sub(to, from);
+            let len = dot(d, d).sqrt();
+            if len < 1e-4 {
+                continue;
+            }
+            let axis = scale(d, 1.0 / len);
+            let up0 = if axis[1].abs() > 0.95 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let side = norm(cross(axis, up0));
+            stretches.push(Stretch {
+                from,
+                axis,
+                side,
+                up: norm(cross(side, axis)),
+                flat: if axis[0].hypot(axis[2]) > 1e-3 {
+                    norm([axis[0], 0.0, axis[2]])
+                } else {
+                    axis
+                },
+                len,
+            });
+            from = to;
         }
-        for (p, n) in [(a, scale(axis, -1.0)), (b, axis)] {
-            self.quad(
+        let end = from;
+        let n = stretches.len();
+        if n == 0 {
+            return;
+        }
+        let upright = m.courses != Courses::Around;
+        // The section's corners: bottom left, bottom right, top right, top
+        // left; square to a stretch's axis …
+        let square = |p: V3, s: &Stretch| {
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0f32)].map(|(i, j)| {
+                add(
+                    add(p, scale(s.side, i * m.w / 2.0)),
+                    scale(s.up, j * m.h / 2.0),
+                )
+            })
+        };
+        // … or cut where stretches `k - 1` and `k` meet: on their bisector,
+        // for an upright wall on the vertical plane through it (so its
+        // courses are not squeezed where the slope changes).
+        let mitre = |k: usize| {
+            let (s, t) = (&stretches[k - 1], &stretches[k]);
+            let plane = if upright {
+                norm(add(s.flat, t.flat))
+            } else {
+                norm(add(s.axis, t.axis))
+            };
+            let cut = |q: V3, s: &Stretch| {
+                let off = dot(sub(q, t.from), plane) / dot(s.axis, plane);
+                sub(q, scale(s.axis, off))
+            };
+            let (a, b) = (square(t.from, s), square(t.from, t));
+            [0, 1, 2, 3].map(|c| scale(add(cut(a[c], s), cut(b[c], t)), 0.5))
+        };
+        // Joint k: between stretches k - 1 and k.
+        let mut joined: Vec<bool> = (0..=n)
+            .map(|k| {
+                k > 0 && k < n && {
+                    let (s, t) = (&stretches[k - 1], &stretches[k]);
+                    dot(s.axis, t.axis) >= CREASE_COS
+                        && dot(s.side, t.side) >= CREASE_COS
+                        && dot(s.flat, t.flat) >= CREASE_COS
+                }
+            })
+            .collect();
+        // The section at both ends of every stretch.
+        let rings = loop {
+            let rings: Vec<[[V3; 4]; 2]> = stretches
+                .iter()
+                .enumerate()
+                .map(|(k, s)| {
+                    let to = stretches.get(k + 1).map_or(end, |t| t.from);
+                    [(k, s.from), (k + 1, to)]
+                        .map(|(j, p)| if joined[j] { mitre(j) } else { square(p, s) })
+                })
+                .collect();
+            // Stretches too short for the cuts at their ends.
+            let folded: Vec<usize> = (0..n)
+                .filter(|&k| {
+                    let (s, [a, b]) = (&stretches[k], &rings[k]);
+                    (joined[k] || joined[k + 1])
+                        && (0..4).any(|c| dot(sub(b[c], a[c]), s.axis) < 0.2 * s.len)
+                })
+                .collect();
+            if folded.is_empty() {
+                break rings;
+            }
+            for k in folded {
+                (joined[k], joined[k + 1]) = (false, false);
+            }
+        };
+        // The four long faces: two corners, the outward normal, v at both
+        // corners (upright walls' sides: below).
+        let (w, h) = (m.w, m.h);
+        let top = |corner_right: bool| {
+            if corner_right == m.outer_right {
+                0.0
+            } else {
+                w
+            }
+        };
+        // (corners, normal: side or up and its sign, v)
+        let faces: [([usize; 2], bool, f32, [f32; 2]); 4] = match m.courses {
+            Courses::Around => [
+                ([0, 3], true, -1.0, [0.0, h]),
+                ([3, 2], false, 1.0, [h, h + w]),
+                ([2, 1], true, 1.0, [h + w, 2.0 * h + w]),
+                ([1, 0], false, -1.0, [2.0 * h + w, 2.0 * (h + w)]),
+            ],
+            Courses::Follow | Courses::Level => {
+                let base = if m.courses == Courses::Follow { h } else { 0.0 };
                 [
-                    corner(p, -1.0, -1.0),
-                    corner(p, 1.0, -1.0),
-                    corner(p, 1.0, 1.0),
-                    corner(p, -1.0, 1.0),
-                ],
-                n,
-                part,
-            );
+                    ([0, 3], true, -1.0, [0.0, h]),
+                    ([3, 2], false, 1.0, [base + top(false), base + top(true)]),
+                    ([1, 2], true, 1.0, [0.0, h]),
+                    ([0, 1], false, -1.0, [-top(false), -top(true)]),
+                ]
+            }
+        };
+        for (corners, is_side, sign, v) in faces {
+            let wall = upright && is_side;
+            let normal = |s: &Stretch| scale(if is_side { s.side } else { s.up }, sign);
+            let mut last: Option<([u32; 2], f32)> = None;
+            // u at the current stretch's start point.
+            let mut start = m.u0;
+            for k in 0..n {
+                let s = &stretches[k];
+                let cos = dot(s.axis, s.flat);
+                let row = rings[k].map(|r| corners.map(|c| r[c]));
+                // Metres along the stretch from its start point: on a wall
+                // per corner, measured level or along the slope; else along
+                // the axis, the mean of the face's two edges.
+                let along = |p: [V3; 2]| {
+                    if wall {
+                        let per = if m.courses == Courses::Level {
+                            1.0
+                        } else {
+                            cos
+                        };
+                        p.map(|q| dot(sub(q, s.from), s.flat) / per)
+                    } else {
+                        let t = p.map(|q| dot(sub(q, s.from), s.axis));
+                        [(t[0] + t[1]) / 2.0; 2]
+                    }
+                };
+                if !joined[k] {
+                    last = None;
+                }
+                let first = along(row[0]);
+                if let Some((_, u)) = last {
+                    start = u - (first[0] + first[1]) / 2.0;
+                }
+                let v_at = |p: [V3; 2], cut: bool| {
+                    if !wall {
+                        v
+                    } else if m.courses == Courses::Level {
+                        [p[0][1], p[1][1]]
+                    } else if cut {
+                        [0.0, p[1][1] - p[0][1]]
+                    } else {
+                        [0.0, h / cos]
+                    }
+                };
+                let normal_at = |j: usize| {
+                    if joined[j] {
+                        norm(add(normal(&stretches[j - 1]), normal(&stretches[j])))
+                    } else {
+                        normal(s)
+                    }
+                };
+                let vertices = |e: usize| {
+                    let (t, v) = (along(row[e]), v_at(row[e], joined[k + e]));
+                    let nrm = normal_at(k + e);
+                    [0, 1].map(|c| (row[e][c], nrm, [start + t[c], v[c]]))
+                };
+                let (a, b) = (vertices(0), vertices(1));
+                let ids = self.band(last.map(|l| l.0), a, b, m.piece);
+                last = Some((ids, (b[0].2[0] + b[1].2[0]) / 2.0));
+                start += if wall && m.courses == Courses::Level {
+                    s.len * cos
+                } else {
+                    s.len
+                };
+            }
+        }
+        // The end faces.
+        let mut u = m.u0;
+        for (k, s) in stretches.iter().enumerate() {
+            for (e, &ring) in rings[k].iter().enumerate() {
+                if joined[k + e] || (k + e == 0 && !m.caps[0]) || (k + e == n && !m.caps[1]) {
+                    continue;
+                }
+                let foot = |c: usize| {
+                    if m.courses == Courses::Level {
+                        ring[c][1]
+                    } else {
+                        0.0
+                    }
+                };
+                let u = u + e as f32 * s.len;
+                self.quad(
+                    ring,
+                    scale(s.axis, if e == 0 { -1.0 } else { 1.0 }),
+                    [
+                        [u, foot(0)],
+                        [u + w, foot(1)],
+                        [u + w, foot(1) + h],
+                        [u, foot(0) + h],
+                    ],
+                    m.piece,
+                );
+            }
+            u += s.len;
         }
     }
 
-    /// An upright box: footprint corners (x, z) from `bottom` to `top`.
-    fn block(&mut self, corners: [[f32; 2]; 4], bottom: f32, top: f32, part: BridgePart) {
-        let c: Vec<[f32; 2]> = corners.to_vec();
+    /// An upright box: footprint corners (x, z) from `bottom` to `top`; u
+    /// around it from `u0`, v the height.
+    fn block(&mut self, c: [[f32; 2]; 4], [bottom, top]: [f32; 2], u0: f32, piece: BridgePiece) {
         let mid = [
             c.iter().map(|p| p[0]).sum::<f32>() / 4.0,
             c.iter().map(|p| p[1]).sum::<f32>() / 4.0,
         ];
+        let length = |i: usize| {
+            let (p, q) = (c[i], c[(i + 1) % 4]);
+            (q[0] - p[0]).hypot(q[1] - p[1])
+        };
+        let mut u = u0;
         for i in 0..4 {
             let (p, q) = (c[i], c[(i + 1) % 4]);
             let e = [q[0] - p[0], 0.0, q[1] - p[1]];
@@ -638,6 +1034,7 @@ impl BridgeMesh {
             if dot(n, out) < 0.0 {
                 n = scale(n, -1.0);
             }
+            let next = u + length(i);
             self.quad(
                 [
                     [p[0], bottom, p[1]],
@@ -646,13 +1043,16 @@ impl BridgeMesh {
                     [p[0], top, p[1]],
                 ],
                 n,
-                part,
+                [[u, bottom], [next, bottom], [next, top], [u, top]],
+                piece,
             );
+            u = next;
         }
-        let ring = |y: f32| c.iter().map(|p| [p[0], y, p[1]]).collect::<Vec<_>>();
-        let (t, b) = (ring(top), ring(bottom));
-        self.quad([t[0], t[1], t[2], t[3]], [0.0, 1.0, 0.0], part);
-        self.quad([b[0], b[1], b[2], b[3]], [0.0, -1.0, 0.0], part);
+        let (a, b) = (length(0), length(1));
+        let flat = [[u0, 0.0], [u0 + a, 0.0], [u0 + a, b], [u0, b]];
+        for (y, up) in [(top, 1.0), (bottom, -1.0)] {
+            self.quad(c.map(|p| [p[0], y, p[1]]), [0.0, up, 0.0], flat, piece);
+        }
     }
 }
 
@@ -664,7 +1064,6 @@ pub(crate) fn frame(points: &[[f32; 3]], i: usize) -> (V3, V3) {
     (points[i], [-d[2], 0.0, d[0]])
 }
 
-/// Deck heights of the bottom of the deck along the bridge.
 /// The truss sides and a covered bridge's posts and walls stand this far
 /// inside the deck's edge (their centre line; m).
 pub const TRUSS_INSET_M: f32 = 0.15;
@@ -690,7 +1089,115 @@ pub fn deck_bottom(b: &Bridge, along: f32) -> f32 {
     b.at(along).0[1] - DECK_TOP_BELOW_M - b.deck_m
 }
 
-/// The geometry of a bridge (see [`BridgePart`] for its pieces).
+/// One side of the deck: its top edge as drawn, the texture coordinate u
+/// along it and its smooth normals.
+struct DeckSide {
+    /// The edge's points (one per deck point), at the deck's top.
+    edge: Vec<V3>,
+    /// Metres along the edge at each point: level on a bridge with level
+    /// courses, else along its slope.
+    u: Vec<f32>,
+    /// Per stretch between two points: the normals at its start and end
+    /// (the same at a joint unless it is sharper than [`CREASE_COS`]).
+    normals: Vec<[V3; 2]>,
+    /// Deck metres at each point ([`Bridge::length_m`]'s measure).
+    along: Vec<f32>,
+}
+
+impl DeckSide {
+    fn new(b: &Bridge, side: f32, along: &[f32], u0: f32) -> Self {
+        let n = b.points.len();
+        let half = b.width_m / 2.0 + KERB_M;
+        let frames: Vec<(V3, V3)> = (0..n).map(|i| frame(&b.points, i)).collect();
+        let edge: Vec<V3> = frames
+            .iter()
+            .map(|(c, r)| {
+                add(
+                    add(*c, scale(*r, side * half)),
+                    [0.0, -DECK_TOP_BELOW_M, 0.0],
+                )
+            })
+            .collect();
+        let mut u = vec![u0; n];
+        // Each stretch's own normal: square to the wall as drawn, outwards.
+        let mut walls = Vec::with_capacity(n - 1);
+        for i in 0..n - 1 {
+            let d = sub(edge[i + 1], edge[i]);
+            let flat = d[0].hypot(d[2]);
+            u[i + 1] = u[i]
+                + if b.level_courses() {
+                    flat
+                } else {
+                    flat.hypot(d[1])
+                };
+            let out = scale(frames[i].1, side);
+            walls.push(if flat < 1e-4 {
+                out
+            } else {
+                let w = [-d[2] / flat, 0.0, d[0] / flat];
+                if dot(w, out) < 0.0 { scale(w, -1.0) } else { w }
+            });
+        }
+        let joint = |i: usize, own: V3| {
+            if i == 0 || i == n - 1 || dot(walls[i - 1], walls[i]) < CREASE_COS {
+                own
+            } else {
+                norm(add(walls[i - 1], walls[i]))
+            }
+        };
+        let normals = walls
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| [joint(i, w), joint(i + 1, w)])
+            .collect();
+        Self {
+            edge,
+            u,
+            normals,
+            along: along.to_vec(),
+        }
+    }
+
+    /// The stretch `along` metres along the deck and the place in it (0–1).
+    fn at(&self, along: f32) -> (usize, f32) {
+        let last = self.along.len() - 2;
+        let i = (0..last)
+            .find(|&i| self.along[i + 1] >= along)
+            .unwrap_or(last);
+        let len = self.along[i + 1] - self.along[i];
+        let t = if len > 1e-6 {
+            ((along - self.along[i]) / len).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (i, t)
+    }
+
+    fn u_at(&self, along: f32) -> f32 {
+        let (i, t) = self.at(along);
+        self.u[i] + (self.u[i + 1] - self.u[i]) * t
+    }
+
+    fn normal_at(&self, along: f32) -> V3 {
+        let (i, t) = self.at(along);
+        let [a, b] = self.normals[i];
+        norm(add(scale(a, 1.0 - t), scale(b, t)))
+    }
+}
+
+/// Where a bridge's textures start (m along it): from its way and edge, so
+/// that two bridges beside each other do not look alike and the same
+/// bridge always looks the same.
+fn texture_start(b: &Bridge) -> f32 {
+    let h = (b.osm_way as u64 ^ b.edge.0.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    // 0 – 15.9 m in steps of 1/16 m.
+    (h >> 56) as f32 / 16.0
+}
+
+/// The geometry of a bridge (see [`BridgePiece`] for its pieces and their
+/// texture coordinates). The coordinates follow [`Bridge::material`]
+/// ([`Bridge::level_courses`]): a caller that draws the bridge in another
+/// material sets it before.
 pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
     let mut m = BridgeMesh::default();
     let n = b.points.len();
@@ -699,53 +1206,60 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
     }
     let half = b.width_m / 2.0 + KERB_M;
     let up = [0.0, 1.0, 0.0];
-    // Deck: top (kerbs and under the road), sides, underside, end caps.
+    let u0 = texture_start(b);
+    let level = b.level_courses();
+    // Metres along the centre line: level (the railings' and piers'
+    // measure) and along its slope (the texture's).
     let mut along = vec![0.0f32; n];
+    let mut centre_u = vec![u0; n];
     for i in 1..n {
-        let (p, q) = (b.points[i - 1], b.points[i]);
-        along[i] = along[i - 1] + (q[0] - p[0]).hypot(q[2] - p[2]);
+        let d = sub(b.points[i], b.points[i - 1]);
+        let flat = d[0].hypot(d[2]);
+        along[i] = along[i - 1] + flat;
+        centre_u[i] = centre_u[i - 1] + flat.hypot(d[1]);
     }
-    let edge = |i: usize, side: f32, dy: f32| {
-        let (c, r) = frame(&b.points, i);
-        add(
-            add(c, scale(r, side * half)),
-            [0.0, dy - DECK_TOP_BELOW_M, 0.0],
-        )
-    };
+    let sides = [
+        DeckSide::new(b, -1.0, &along, u0),
+        DeckSide::new(b, 1.0, &along, u0),
+    ];
+    // Deck: top (kerbs and under the road), underside, sides, end caps.
+    let bottom = |p: V3| add(p, [0.0, -b.deck_m, 0.0]);
+    let (mut tops, mut unders) = (None, None);
     for i in 0..n - 1 {
-        let (top, bot) = (0.0, -b.deck_m);
-        m.quad(
-            [
-                edge(i, -1.0, top),
-                edge(i, 1.0, top),
-                edge(i + 1, 1.0, top),
-                edge(i + 1, -1.0, top),
-            ],
-            up,
-            BridgePart::Deck,
-        );
-        m.quad(
-            [
-                edge(i, -1.0, bot),
-                edge(i, 1.0, bot),
-                edge(i + 1, 1.0, bot),
-                edge(i + 1, -1.0, bot),
-            ],
-            [0.0, -1.0, 0.0],
-            BridgePart::Deck,
-        );
-        for side in [-1.0f32, 1.0] {
-            let (_, r) = frame(&b.points, i);
-            m.quad(
+        let row = |j: usize, dy: f32, normal: V3| {
+            [(0usize, -half), (1, half)].map(|(k, v)| {
+                let p = add(sides[k].edge[j], [0.0, dy, 0.0]);
+                (p, normal, [centre_u[j], v])
+            })
+        };
+        let (a, c) = (row(i, 0.0, up), row(i + 1, 0.0, up));
+        tops = Some(m.band(tops, a, c, BridgePiece::DeckTop));
+        let down = [0.0, -1.0, 0.0];
+        let (a, c) = (row(i, -b.deck_m, down), row(i + 1, -b.deck_m, down));
+        unders = Some(m.band(unders, a, c, BridgePiece::Underside));
+    }
+    // v of a point of a side's top and bottom edge.
+    let side_v = |top: V3| {
+        if level {
+            [top[1], top[1] - b.deck_m]
+        } else {
+            [b.deck_m, 0.0]
+        }
+    };
+    for s in &sides {
+        let mut last = None;
+        for i in 0..n - 1 {
+            let row = |j: usize, normal: V3| {
+                let (top, v) = (s.edge[j], side_v(s.edge[j]));
                 [
-                    edge(i, side, top),
-                    edge(i + 1, side, top),
-                    edge(i + 1, side, bot),
-                    edge(i, side, bot),
-                ],
-                scale(r, side),
-                BridgePart::Deck,
-            );
+                    (top, normal, [s.u[j], v[0]]),
+                    (bottom(top), normal, [s.u[j], v[1]]),
+                ]
+            };
+            let [a, c] = s.normals[i];
+            let ids = m.band(last, row(i, a), row(i + 1, c), BridgePiece::DeckSide);
+            let smooth = s.normals.get(i + 1).is_some_and(|next| next[0] == c);
+            last = smooth.then_some(ids);
         }
     }
     for (i, s) in [(0usize, -1.0f32), (n - 1, 1.0)] {
@@ -754,55 +1268,60 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
             b.points[(i + 1).min(n - 1).max(1)],
         );
         let dir = norm([c1[0] - c0[0], 0.0, c1[2] - c0[2]]);
+        let (l, r) = (sides[0].edge[i], sides[1].edge[i]);
+        let (u, [t, f]) = (sides[0].u[i], side_v(l));
+        let round = u + s * 2.0 * half;
         m.quad(
-            [
-                edge(i, -1.0, 0.0),
-                edge(i, 1.0, 0.0),
-                edge(i, 1.0, -b.deck_m),
-                edge(i, -1.0, -b.deck_m),
-            ],
+            [l, r, bottom(r), bottom(l)],
             scale(dir, s),
-            BridgePart::Deck,
+            [[u, t], [round, t], [round, f], [u, f]],
+            BridgePiece::DeckEnd,
         );
     }
     // Parapets or railings on both edges, along their runs (cut back at
     // junctions by the builder, [`Bridge::rails`]).
-    for side in 0..2usize {
-        let lift = |p: V3, dy: f32| add(p, [0.0, dy - DECK_TOP_BELOW_M, 0.0]);
+    let lift = |p: V3, dy: f32| add(p, [0.0, dy - DECK_TOP_BELOW_M, 0.0]);
+    for (side, deck_side) in sides.iter().enumerate() {
+        // The runs [`Bridge::rail_lines`] makes a line of.
+        let runs: Vec<[f32; 2]> = b
+            .rail_runs(side)
+            .into_iter()
+            .filter(|r| r[1] - r[0] >= 1e-3)
+            .collect();
         match b.railing {
             Railing::Parapet => {
-                for line in b.rail_lines(side, PARAPET_T_M / 2.0) {
-                    for w in line.windows(2) {
-                        m.beam(
-                            lift(w[0], PARAPET_H_M / 2.0),
-                            lift(w[1], PARAPET_H_M / 2.0),
-                            PARAPET_T_M,
-                            PARAPET_H_M,
-                            BridgePart::Railing,
-                        );
-                    }
+                for (line, run) in b.rail_lines(side, PARAPET_T_M / 2.0).iter().zip(&runs) {
+                    let line: Vec<V3> = line.iter().map(|&p| lift(p, PARAPET_H_M / 2.0)).collect();
+                    m.sweep(
+                        &line,
+                        Member {
+                            courses: if level {
+                                Courses::Level
+                            } else {
+                                Courses::Follow
+                            },
+                            outer_right: side == 1,
+                            ..Member::new(
+                                BridgePiece::Parapet,
+                                PARAPET_T_M,
+                                PARAPET_H_M,
+                                deck_side.u_at(run[0]),
+                            )
+                        },
+                    );
                 }
             }
             Railing::Rail => {
-                for line in b.rail_lines(side, 0.1) {
-                    for w in line.windows(2) {
-                        for h in [RAIL_H_M, RAIL_H_M * 0.5] {
-                            m.beam(
-                                lift(w[0], h),
-                                lift(w[1], h),
-                                0.07,
-                                0.07,
-                                BridgePart::Railing,
-                            );
-                        }
+                for (line, run) in b.rail_lines(side, 0.1).iter().zip(&runs) {
+                    for h in [RAIL_H_M, RAIL_H_M * 0.5] {
+                        let line: Vec<V3> = line.iter().map(|&p| lift(p, h)).collect();
+                        let u = deck_side.u_at(run[0]);
+                        m.sweep(&line, Member::new(BridgePiece::Rail, 0.07, 0.07, u));
                     }
                 }
                 let off = if side == 0 { -1.0 } else { 1.0 } * (half - 0.1);
-                for [from, to] in b.rail_runs(side) {
+                for [from, to] in runs {
                     let len = to - from;
-                    if len < 1e-3 {
-                        continue;
-                    }
                     let posts = (len / 2.0).ceil().max(1.0) as usize;
                     for k in 0..=posts {
                         let s = from + len * k as f32 / posts as f32;
@@ -810,9 +1329,12 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
                         m.beam(
                             foot,
                             add(foot, [0.0, RAIL_H_M, 0.0]),
-                            0.08,
-                            0.08,
-                            BridgePart::Railing,
+                            Member {
+                                // Its foot stands on the deck (a run's end
+                                // posts may stand half over the deck's end).
+                                caps: [k == 0 || k == posts, true],
+                                ..Member::new(BridgePiece::Post, 0.08, 0.08, u0 + s)
+                            },
                         );
                     }
                 }
@@ -838,9 +1360,9 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
         if top - foot > 0.1 {
             m.block(
                 [p(l0, -1.0), p(l1, -1.0), p(l1, 1.0), p(l0, 1.0)],
-                foot,
-                top,
-                BridgePart::Abutment,
+                [foot, top],
+                u0 + s,
+                BridgePiece::Abutment,
             );
         }
     }
@@ -855,220 +1377,273 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
         if top - foot > 0.1 {
             m.block(
                 [p(-hl, -hw), p(hl, -hw), p(hl, hw), p(-hl, hw)],
-                foot,
-                top,
-                BridgePart::Pier,
+                [foot, top],
+                u0 + pier.along_m,
+                BridgePiece::Pier,
             );
         }
     }
-    // Arches: spandrel walls on both faces and the arch underside.
+    arches(&mut m, b, &sides);
+    // Structure above the deck.
+    match b.structure {
+        BridgeStructure::Truss => truss(&mut m, b, u0),
+        BridgeStructure::Suspension => suspension(&mut m, b, u0),
+        BridgeStructure::Covered => covered(&mut m, b, u0),
+        BridgeStructure::Beam | BridgeStructure::Arch => {}
+    }
+    m
+}
+
+/// Arches: spandrel walls on both faces and the arch underside.
+fn arches(m: &mut BridgeMesh, b: &Bridge, sides: &[DeckSide; 2]) {
+    let half = b.width_m / 2.0 + KERB_M;
+    // Per side: u where the arch before ended.
+    let mut ended: [Option<(f32, f32)>; 2] = [None, None];
     for a in &b.arches {
         let span = (a.to_m - a.from_m).max(0.1);
         let steps = ((span / 1.0).ceil() as usize).clamp(8, 48);
-        let curve = |u: f32| a.underside_y(u);
-        for j in 0..steps {
-            let (u0, u1) = (j as f32 / steps as f32, (j + 1) as f32 / steps as f32);
-            let (s0, s1) = (a.from_m + span * u0, a.from_m + span * u1);
-            let ((c0, d0), (c1, d1)) = (b.at(s0), b.at(s1));
-            let (r0, r1) = ([-d0[1], 0.0, d0[0]], [-d1[1], 0.0, d1[0]]);
-            let (y0, y1) = (curve(u0), curve(u1));
-            let (t0, t1) = (deck_bottom(b, s0), deck_bottom(b, s1));
-            for side in [-1.0f32, 1.0] {
-                let q = |c: V3, r: V3, y: f32| {
-                    let h = add(c, scale(r, side * half));
-                    [h[0], y, h[2]]
-                };
-                if t0 > y0 + 0.01 || t1 > y1 + 0.01 {
-                    m.quad(
-                        [q(c0, r0, y0), q(c1, r1, y1), q(c1, r1, t1), q(c0, r0, t0)],
-                        scale(r0, side),
-                        BridgePart::Arch,
-                    );
-                }
-            }
-            // Underside of the arch, facing down and in.
-            let w = |c: V3, r: V3, side: f32, y: f32| {
-                let h = add(c, scale(r, side * half));
-                [h[0], y, h[2]]
+        let at = |j: usize| {
+            let f = j as f32 / steps as f32;
+            let s = a.from_m + span * f;
+            let (c, d) = b.at(s);
+            (s, c, [-d[1], 0.0, d[0]], a.underside_y(f))
+        };
+        let point = |c: V3, r: V3, side: f32, y: f32| {
+            let h = add(c, scale(r, side * half));
+            [h[0], y, h[2]]
+        };
+        for (k, side) in [(0usize, -1.0f32), (1, 1.0)] {
+            // On from the arch before, else as the deck's side above.
+            let mut u = match ended[k] {
+                Some((s, u)) if (s - a.from_m).abs() < 0.01 => u,
+                _ => sides[k].u_at(a.from_m),
             };
-            let tangent = norm([c1[0] - c0[0], y1 - y0, c1[2] - c0[2]]);
-            let mut nrm = norm(cross(r0, tangent));
+            let mut last = None;
+            for j in 0..steps {
+                let ((s0, c0, r0, y0), (s1, c1, r1, y1)) = (at(j), at(j + 1));
+                let (t0, t1) = (deck_bottom(b, s0), deck_bottom(b, s1));
+                let (p, q) = (point(c0, r0, side, y0), point(c1, r1, side, y1));
+                let u1 = u + (q[0] - p[0]).hypot(q[2] - p[2]);
+                if t0 > y0 + 0.01 || t1 > y1 + 0.01 {
+                    let row = |p: V3, s: f32, t: f32, u: f32| {
+                        let nrm = sides[k].normal_at(s);
+                        [(p, nrm, [u, p[1]]), ([p[0], t, p[2]], nrm, [u, t])]
+                    };
+                    let rows = (row(p, s0, t0, u), row(q, s1, t1, u1));
+                    last = Some(m.band(last, rows.0, rows.1, BridgePiece::ArchWall));
+                } else {
+                    last = None;
+                }
+                u = u1;
+            }
+            ended[k] = Some((a.to_m, u));
+        }
+        // Underside of the arch, facing down and in.
+        let mut v = 0.0;
+        for j in 0..steps {
+            let ((_, c0, r0, y0), (_, c1, r1, y1)) = (at(j), at(j + 1));
+            let d = [c1[0] - c0[0], y1 - y0, c1[2] - c0[2]];
+            let v1 = v + dot(d, d).sqrt();
+            let mut nrm = norm(cross(r0, norm(d)));
             if nrm[1] > 0.0 {
                 nrm = scale(nrm, -1.0);
             }
             m.quad(
                 [
-                    w(c0, r0, -1.0, y0),
-                    w(c0, r0, 1.0, y0),
-                    w(c1, r1, 1.0, y1),
-                    w(c1, r1, -1.0, y1),
+                    point(c0, r0, -1.0, y0),
+                    point(c0, r0, 1.0, y0),
+                    point(c1, r1, 1.0, y1),
+                    point(c1, r1, -1.0, y1),
                 ],
                 nrm,
-                BridgePart::Arch,
+                [[-half, v], [half, v], [half, v1], [-half, v1]],
+                BridgePiece::ArchUnderside,
+            );
+            v = v1;
+        }
+    }
+}
+
+/// The truss sides stand on the railings' line and follow their runs: cut
+/// back at junctions with them (decision 2026-12-20: no wall on a road
+/// surface, [`crate::bridge_clip`]).
+fn truss(m: &mut BridgeMesh, b: &Bridge, u0: f32) {
+    let half = b.width_m / 2.0 + KERB_M;
+    let h = truss_height(b.length_m());
+    let member = |w: f32, u: f32| Member::new(BridgePiece::Truss, w, w, u);
+    for (si, side) in [(0usize, -1.0f32), (1, 1.0)] {
+        for [from, to] in b.rail_runs(si) {
+            let run = to - from;
+            if run < 1e-3 {
+                continue;
+            }
+            let bays = (run / h).round().max(1.0) as usize;
+            let u = |k: usize| u0 + from + run * k as f32 / bays as f32;
+            let nodes: Vec<V3> = (0..=bays)
+                .map(|k| {
+                    b.side_point(
+                        from + run * k as f32 / bays as f32,
+                        side * (half - TRUSS_INSET_M),
+                    )
+                })
+                .collect();
+            let node = |k: usize, top: bool| add(nodes[k], [0.0, if top { h } else { 0.0 }, 0.0]);
+            for top in [true, false] {
+                let chord: Vec<V3> = (0..=bays).map(|k| node(k, top)).collect();
+                m.sweep(&chord, member(0.3, u(0)));
+            }
+            // The posts and diagonals end inside the chords; only the end
+            // posts reach half their width past the chords' ends.
+            for k in 0..=bays {
+                m.beam(
+                    node(k, false),
+                    node(k, true),
+                    Member {
+                        caps: [k == 0 || k == bays; 2],
+                        ..member(0.25, u(k))
+                    },
+                );
+            }
+            for k in 0..bays {
+                let (a, c) = if k % 2 == 0 {
+                    (node(k, false), node(k + 1, true))
+                } else {
+                    (node(k, true), node(k + 1, false))
+                };
+                m.beam(
+                    a,
+                    c,
+                    Member {
+                        caps: [false; 2],
+                        ..member(0.2, u(k))
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// A suspension bridge's towers, main cables and hangers.
+fn suspension(m: &mut BridgeMesh, b: &Bridge, u0: f32) {
+    let half = b.width_m / 2.0 + KERB_M;
+    let len = b.length_m();
+    let tower = suspension_tower_m(len);
+    let ends = SUSPENSION_TOWERS_AT.map(|f| len * f);
+    for side in [-1.0f32, 1.0] {
+        let beside = |s: f32, dy: f32| {
+            let (c, d) = b.at(s);
+            let r = [-d[1], 0.0, d[0]];
+            add(add(c, scale(r, side * (half + 0.2))), [0.0, dy, 0.0])
+        };
+        for &s in &ends {
+            m.beam(
+                beside(s, -b.deck_m),
+                beside(s, tower),
+                Member::new(BridgePiece::Tower, 0.6, 0.6, u0 + s),
+            );
+        }
+        // The main cable sags to just above the deck in the middle.
+        let segs = 16;
+        let s_at = |j: usize| ends[0] + (ends[1] - ends[0]) * (j as f32 / segs as f32);
+        let cable = |j: usize| {
+            let u = j as f32 / segs as f32;
+            let sag = tower * (1.0 - 4.0 * u * (1.0 - u)) + 1.0;
+            beside(s_at(j), sag.min(tower))
+        };
+        let line: Vec<V3> = (0..=segs).map(cable).collect();
+        m.sweep(&line, Member::new(BridgePiece::Cable, 0.12, 0.12, u0));
+        for (j, &p) in line.iter().enumerate().take(segs) {
+            let deck = b.at(s_at(j)).0[1];
+            if p[1] - deck > 0.5 {
+                m.beam(
+                    [p[0], deck, p[2]],
+                    p,
+                    Member {
+                        // Its top ends inside the main cable.
+                        caps: [true, false],
+                        ..Member::new(BridgePiece::Cable, 0.04, 0.04, u0 + s_at(j))
+                    },
+                );
+            }
+        }
+    }
+}
+
+/// A covered bridge's posts, board walls and gable roof.
+fn covered(m: &mut BridgeMesh, b: &Bridge, u0: f32) {
+    let half = b.width_m / 2.0 + KERB_M;
+    let (wall, roof) = (COVERED_WALL_M, 1.4f32);
+    // Posts and board walls along the railings' runs (cut back at
+    // junctions with them, [`crate::bridge_clip`]).
+    for (si, side) in [(0usize, -1.0f32), (1, 1.0)] {
+        let runs: Vec<[f32; 2]> = b
+            .rail_runs(si)
+            .into_iter()
+            .filter(|r| r[1] - r[0] >= 1e-3)
+            .collect();
+        for &[from, to] in &runs {
+            let run = to - from;
+            let posts = (run / 3.0).ceil().max(1.0) as usize;
+            for k in 0..=posts {
+                let s = from + run * k as f32 / posts as f32;
+                let foot = b.side_point(s, side * (half - TRUSS_INSET_M));
+                m.beam(
+                    foot,
+                    add(foot, [0.0, wall, 0.0]),
+                    Member {
+                        caps: [k == 0 || k == posts, true],
+                        ..Member::new(BridgePiece::CoveredPost, 0.2, 0.2, u0 + s)
+                    },
+                );
+            }
+        }
+        // Board walls from the deck to 1.2 m (open above).
+        for (line, run) in b.rail_lines(si, TRUSS_INSET_M).iter().zip(&runs) {
+            let line: Vec<V3> = line.iter().map(|&p| add(p, [0.0, 0.6, 0.0])).collect();
+            m.sweep(
+                &line,
+                Member {
+                    courses: Courses::Follow,
+                    outer_right: si == 1,
+                    ..Member::new(BridgePiece::Boards, 0.08, 1.2, u0 + run[0])
+                },
             );
         }
     }
-    // Structure above the deck.
-    match b.structure {
-        BridgeStructure::Truss => {
-            // The truss sides stand on the railings' line and follow their
-            // runs: cut back at junctions with them (decision 2026-12-20:
-            // no wall on a road surface, [`crate::bridge_clip`]).
-            let h = truss_height(len);
-            for (si, side) in [(0usize, -1.0f32), (1, 1.0)] {
-                for [from, to] in b.rail_runs(si) {
-                    let run = to - from;
-                    if run < 1e-3 {
-                        continue;
-                    }
-                    let bays = (run / h).round().max(1.0) as usize;
-                    let node = |k: usize, top: bool| {
-                        let p = b.side_point(
-                            from + run * k as f32 / bays as f32,
-                            side * (half - TRUSS_INSET_M),
-                        );
-                        add(p, [0.0, if top { h } else { 0.0 }, 0.0])
-                    };
-                    for k in 0..bays {
-                        m.beam(
-                            node(k, true),
-                            node(k + 1, true),
-                            0.3,
-                            0.3,
-                            BridgePart::Frame,
-                        );
-                        m.beam(
-                            node(k, false),
-                            node(k + 1, false),
-                            0.3,
-                            0.3,
-                            BridgePart::Frame,
-                        );
-                        m.beam(node(k, false), node(k, true), 0.25, 0.25, BridgePart::Frame);
-                        let (a, c) = if k % 2 == 0 {
-                            (node(k, false), node(k + 1, true))
-                        } else {
-                            (node(k, true), node(k + 1, false))
-                        };
-                        m.beam(a, c, 0.2, 0.2, BridgePart::Frame);
-                    }
-                    m.beam(
-                        node(bays, false),
-                        node(bays, true),
-                        0.25,
-                        0.25,
-                        BridgePart::Frame,
-                    );
-                }
-            }
-        }
-        BridgeStructure::Suspension => {
-            let tower = suspension_tower_m(len);
-            let ends = SUSPENSION_TOWERS_AT.map(|f| len * f);
-            for side in [-1.0f32, 1.0] {
-                let top_at = |s: f32| {
-                    let (c, d) = b.at(s);
-                    let r = [-d[1], 0.0, d[0]];
-                    add(add(c, scale(r, side * (half + 0.2))), [0.0, tower, 0.0])
-                };
-                for &s in &ends {
-                    let t = top_at(s);
-                    m.beam(
-                        [t[0], b.at(s).0[1] - b.deck_m, t[2]],
-                        t,
-                        0.6,
-                        0.6,
-                        BridgePart::Frame,
-                    );
-                }
-                // The main cable sags to just above the deck in the middle.
-                let segs = 16;
-                let cable = |u: f32| {
-                    let s = ends[0] + (ends[1] - ends[0]) * u;
-                    let (c, d) = b.at(s);
-                    let r = [-d[1], 0.0, d[0]];
-                    let sag = tower * (1.0 - 4.0 * u * (1.0 - u)) + 1.0;
-                    add(
-                        add(c, scale(r, side * (half + 0.2))),
-                        [0.0, sag.min(tower), 0.0],
-                    )
-                };
-                for j in 0..segs {
-                    let (u0, u1) = (j as f32 / segs as f32, (j + 1) as f32 / segs as f32);
-                    m.beam(cable(u0), cable(u1), 0.12, 0.12, BridgePart::Frame);
-                    let p = cable(u0);
-                    let deck = b.at(ends[0] + (ends[1] - ends[0]) * u0).0[1];
-                    if p[1] - deck > 0.5 {
-                        m.beam([p[0], deck, p[2]], p, 0.04, 0.04, BridgePart::Frame);
-                    }
-                }
-            }
-        }
-        BridgeStructure::Covered => {
-            let (wall, roof) = (COVERED_WALL_M, 1.4f32);
-            // Posts and board walls along the railings' runs (cut back at
-            // junctions with them, [`crate::bridge_clip`]).
-            for (si, side) in [(0usize, -1.0f32), (1, 1.0)] {
-                for [from, to] in b.rail_runs(si) {
-                    let run = to - from;
-                    if run < 1e-3 {
-                        continue;
-                    }
-                    let posts = (run / 3.0).ceil().max(1.0) as usize;
-                    for k in 0..=posts {
-                        let foot = b.side_point(
-                            from + run * k as f32 / posts as f32,
-                            side * (half - TRUSS_INSET_M),
-                        );
-                        m.beam(
-                            foot,
-                            add(foot, [0.0, wall, 0.0]),
-                            0.2,
-                            0.2,
-                            BridgePart::Frame,
-                        );
-                    }
-                }
-                // Board walls from the deck to 1.2 m (open above).
-                for line in b.rail_lines(si, TRUSS_INSET_M) {
-                    for w in line.windows(2) {
-                        m.beam(
-                            add(w[0], [0.0, 0.6, 0.0]),
-                            add(w[1], [0.0, 0.6, 0.0]),
-                            0.08,
-                            1.2,
-                            BridgePart::Railing,
-                        );
-                    }
-                }
-            }
-            // Gable roof.
+    // Gable roof: u along the eave, v up the slope.
+    let n = b.points.len();
+    let reach = half + 0.5;
+    let slope = reach.hypot(roof);
+    for side in [-1.0f32, 1.0] {
+        let rows: Vec<[V3; 2]> = (0..n)
+            .map(|i| {
+                let (c, r) = frame(&b.points, i);
+                [
+                    add(add(c, scale(r, side * reach)), [0.0, wall, 0.0]),
+                    add(c, [0.0, wall + roof, 0.0]),
+                ]
+            })
+            .collect();
+        let normal = |i: usize| {
+            let (_, r) = frame(&b.points, i);
+            norm(add(scale(r, side * roof), [0.0, reach, 0.0]))
+        };
+        // Its underside too, so the roof is solid from below.
+        for face in [1.0f32, -1.0] {
+            let mut u = u0;
+            let mut last = None;
             for i in 0..n - 1 {
-                let (c0, r0) = frame(&b.points, i);
-                let (c1, r1) = frame(&b.points, i + 1);
-                let eave = |c: V3, r: V3, s: f32| {
-                    add(add(c, scale(r, s * (half + 0.5))), [0.0, wall, 0.0])
+                let d = sub(rows[i + 1][0], rows[i][0]);
+                let u1 = u + dot(d, d).sqrt();
+                let row = |j: usize, u: f32| {
+                    let nrm = scale(normal(j), face);
+                    [(rows[j][0], nrm, [u, 0.0]), (rows[j][1], nrm, [u, slope])]
                 };
-                let ridge = |c: V3| add(c, [0.0, wall + roof, 0.0]);
-                for s in [-1.0f32, 1.0] {
-                    let nrm = norm(add(scale(r0, s * roof), [0.0, half + 0.5, 0.0]));
-                    m.quad(
-                        [eave(c0, r0, s), eave(c1, r1, s), ridge(c1), ridge(c0)],
-                        nrm,
-                        BridgePart::Roof,
-                    );
-                    // Underside, so the roof is solid from below too.
-                    m.quad(
-                        [eave(c0, r0, s), eave(c1, r1, s), ridge(c1), ridge(c0)],
-                        scale(nrm, -1.0),
-                        BridgePart::Roof,
-                    );
-                }
+                last = Some(m.band(last, row(i, u), row(i + 1, u1), BridgePiece::Roof));
+                u = u1;
             }
         }
-        BridgeStructure::Beam | BridgeStructure::Arch => {}
     }
-    m
 }
 
 #[cfg(test)]

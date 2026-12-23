@@ -12,6 +12,7 @@ pub mod bench_kit;
 pub mod bike_signs;
 pub mod border;
 pub mod bridge_clip;
+pub mod bridge_measure;
 pub mod bridges;
 pub mod buildings;
 pub mod cached_area;
