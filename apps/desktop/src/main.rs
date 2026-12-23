@@ -1027,7 +1027,6 @@ fn main() -> AppExit {
             photos::PhotosPlugin,
             restart::RestartPlugin,
             surface::SurfaceGuardPlugin,
-            graphics_memory::GraphicsMemoryPlugin,
             video::VideoPlugin,
             worlds::WorldsPlugin,
             menu::MenuPlugin,
@@ -1039,6 +1038,7 @@ fn main() -> AppExit {
             workshop::WorkshopPlugin,
         ))
         // The streamed world (spec 4.7.4 S-1).
+        .add_plugins(graphics_memory::GraphicsMemoryPlugin)
         .add_plugins(world_stream::WorldStreamPlugin)
         // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
         .add_plugins(photo_wall::PhotoWallPlugin)
