@@ -326,6 +326,7 @@ impl Plugin for PackagePlugin {
         crate::lod_blend::plugin(app);
         crate::far_view::plugin(app);
         crate::ground_detail::register(app);
+        app.add_plugins(crate::tree_path::TreePathPlugin);
         app.init_resource::<crate::close_plants::ClosePlants>()
             .add_systems(
                 PostUpdate,
@@ -1762,7 +1763,7 @@ pub(crate) struct PackageMaterials {
     pub(crate) vertex_coloured: Handle<StandardMaterial>,
     /// Trees: the same, but see-through for the camera (they fade out where
     /// they block the view instead of moving it).
-    trees: Handle<SeeThroughMaterial>,
+    pub(crate) trees: Handle<SeeThroughMaterial>,
     pub(crate) water: Handle<crate::water::WaterMaterial>,
 }
 
@@ -1771,16 +1772,19 @@ fn setup_materials(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut tree_materials: ResMut<Assets<SeeThroughMaterial>>,
     mut water: ResMut<Assets<crate::water::WaterMaterial>>,
+    mut paths: ResMut<crate::tree_path::TreeMaterials>,
 ) {
     let vertex_coloured = StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 1.0,
         ..default()
     };
+    let trees = tree_materials.add(crate::see_through::with_crown_alpha(
+        crate::see_through::swaying(see_through(vertex_coloured.clone()), None),
+    ));
+    paths.prepare(&mut tree_materials, &trees);
     commands.insert_resource(PackageMaterials {
-        trees: tree_materials.add(crate::see_through::with_crown_alpha(
-            crate::see_through::swaying(see_through(vertex_coloured.clone()), None),
-        )),
+        trees,
         vertex_coloured: materials.add(vertex_coloured),
         water: water.add(crate::water::water_material()),
     });
@@ -2705,7 +2709,7 @@ pub(crate) fn upload_tiles(
         };
         if no_far_plants {
             for chunk in &mut t.plants.chunks {
-                chunk.far = MeshArrays::default();
+                chunk.far = crate::tree_path::TreeArrays::default();
                 chunk.far_plants = 0;
             }
         }
@@ -3060,12 +3064,13 @@ fn upload_tile(
                 // built from the recipes (spec 14 Phase 10, 10G) – also when
                 // the tile was built for one and the range is unlimited now
                 // (its far mesh left out, B7).
-                if (lazy_far_trees.is_some() || chunk.far.indices.is_empty())
+                if (lazy_far_trees.is_some() || chunk.far.mesh.indices.is_empty())
                     && chunk.far_plants > 0
                     && !near.plants.is_empty()
                 {
                     c.spawn((
                         far_count,
+                        crate::tree_path::FarTrees,
                         crate::vegetation::LazyPlants::far(
                             near.clone(),
                             materials.trees.clone(),
@@ -3078,14 +3083,13 @@ fn upload_tile(
                         crate::quality::far_tree_range(None),
                         crate::quality::TileTrees,
                     ));
-                } else if !chunk.far.indices.is_empty() {
+                } else if !chunk.far.mesh.indices.is_empty() {
                     c.spawn((
                         far_count,
-                        Mesh3d(crate::mesh_kind::add(
-                            meshes,
-                            chunk.far.mesh(),
-                            "plants far",
-                        )),
+                        crate::tree_path::FarTrees,
+                        chunk
+                            .far
+                            .components(meshes, materials.trees.clone(), "plants far"),
                         MeshMaterial3d(materials.trees.clone()),
                         at,
                         CameraInteraction::SeeThrough,
@@ -5041,7 +5045,7 @@ mod tests {
                 .plants
                 .chunks
                 .iter()
-                .map(|c| c.near.build().positions.len() + c.far.positions.len())
+                .map(|c| c.near.build().positions.len() + c.far.vertices())
                 .sum::<usize>()
                 + m.houses.mid.as_ref().map_or(0, |p| p.mesh.positions.len())
                 + m.terrain.positions.len();
@@ -5216,7 +5220,7 @@ mod tests {
             };
             let (nv, nb, nmax) = built(&pl.chunks);
             let (dv, db, dmax) = built(&pl.details);
-            let fv: usize = pl.chunks.iter().map(|c| c.far.positions.len()).sum();
+            let fv: usize = pl.chunks.iter().map(|c| c.far.vertices()).sum();
             rows.push((kept, key, [nv, fv, dv], nb + db, [nmax, dmax], pl.trees()));
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.0));
