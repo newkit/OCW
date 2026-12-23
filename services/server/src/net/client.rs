@@ -38,6 +38,27 @@ pub struct ClientOptions {
     /// window) keeps its rider. `None`: never (tests: a page that died
     /// while its transport lives on).
     pub heartbeat: Option<Duration>,
+    /// Ask a silent path at a steady pace whether it is back (spec 6.2
+    /// *After a drop*, [`super::probe`]). Off (tests): as the apps
+    /// up to 0.2.16.
+    pub probe_silent_path: bool,
+}
+
+impl ClientOptions {
+    /// Puts the options into a client's transport settings.
+    fn apply(&self, config: &mut quinn::ClientConfig) {
+        if self.stream_window.is_none() && self.probe_silent_path {
+            return;
+        }
+        let mut t = super::tls::transport_config(self.datagrams);
+        if let Some(w) = self.stream_window {
+            t.stream_receive_window(w.into());
+        }
+        if !self.probe_silent_path {
+            t.congestion_controller_factory(Arc::new(quinn::congestion::CubicConfig::default()));
+        }
+        config.transport_config(Arc::new(t));
+    }
 }
 
 impl Default for ClientOptions {
@@ -47,6 +68,7 @@ impl Default for ClientOptions {
             stall: None,
             stream_window: None,
             heartbeat: Some(Duration::from_secs_f64(crate::wire::HEARTBEAT_EVERY_S)),
+            probe_silent_path: true,
         }
     }
 }
@@ -93,11 +115,7 @@ impl NetClient {
         options: ClientOptions,
     ) -> Result<Self, String> {
         let mut config = trust.client_config(addr, options.datagrams)?;
-        if let Some(w) = options.stream_window {
-            let mut t = super::tls::transport_config(options.datagrams);
-            t.stream_receive_window(w.into());
-            config.transport_config(Arc::new(t));
-        }
+        options.apply(&mut config);
         let runtime = runtime()?;
         // Quinn spawns its drivers on the current runtime.
         let _rt = runtime.enter();
@@ -130,7 +148,8 @@ impl NetClient {
         options: ClientOptions,
     ) -> Result<Self, String> {
         let (url, addr) = webtransport::resolve_url(url)?;
-        let config = trust.client_config_for(addr, options.datagrams, webtransport::ALPN)?;
+        let mut config = trust.client_config_for(addr, options.datagrams, webtransport::ALPN)?;
+        options.apply(&mut config);
         let runtime = runtime()?;
         let _rt = runtime.enter();
         let endpoint = client_endpoint(addr)?;
@@ -336,7 +355,10 @@ where
             }
             match read_frame(&mut recv).await {
                 Ok(Some(bytes)) => {
-                    answered.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let first = !answered.swap(true, std::sync::atomic::Ordering::Relaxed);
+                    if first && crate::wire::welcome_probes(&bytes) {
+                        super::probe::peer_probes(conn.quic());
+                    }
                     if in_tx.send(bytes).is_err() {
                         return "client stopped".to_owned();
                     }
@@ -367,6 +389,9 @@ where
                 None => Some(out_rx.recv().await),
             };
             let bytes = match next {
+                Some(Some(bytes)) if !sent_any && options.probe_silent_path => {
+                    crate::wire::hello_that_probes(bytes)
+                }
                 Some(Some(bytes)) => bytes,
                 // The NetClient was dropped.
                 Some(None) => break,

@@ -526,6 +526,7 @@ impl ClientVehicles {
                 line,
                 doors,
                 parked: false,
+                stand: None,
                 road: Some(p.road),
             });
         }

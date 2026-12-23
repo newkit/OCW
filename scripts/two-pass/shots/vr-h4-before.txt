@@ -1,0 +1,8 @@
+# The VR bike computer before H4 (spec 3.2 *VR (H4)*), the same places,
+# riders and times as vr-h4.txt; the left eye at the Quest 1's pixels.
+shot:map-head-day:30:ada:--route Vaduz+-+Malbun --power 260 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-06-20+10:30 --at 6=vr+look-down+26
+shot:ride-close-day:30:bea:--route Vaduz+-+Malbun --power 280 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 6=vr+look-down+52+0.35
+shot:status-close-day:30:eli:--route Vaduz+-+Malbun --power 250 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-06-20+16:00 --at 2=ride.damage+on --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52 --at 6=vr+look-down+52+0.35
+shot:ride-head-night:30:cy:--route Vaduz+-+Malbun --power 300 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-09-10+23:00 --at 6=vr+look-down+26
+shot:map-close-night:30:fay:--route Vaduz+-+Malbun --power 220 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-09-10+23:00 --at 6=vr+look-down+39+0.35
+shot:ride-head-tt:30:gus:--route Vaduz+-+Malbun --power 320 --vr-sim --vr-sim-eye 1440x1600 --at 1=time+2026-06-20+10:30 --at 6=vr+look-down+30

@@ -366,6 +366,11 @@ impl GroundMap {
         }
     }
 
+    /// The tile (x, z) lies in, on the map or not.
+    pub fn tile_of(&self, p: [f64; 2]) -> TileKey {
+        TileKey::containing(p, self.tile_size_m)
+    }
+
     pub fn has_tile(&self, key: TileKey) -> bool {
         self.tiles.read().is_ok_and(|t| t.contains_key(&key))
     }

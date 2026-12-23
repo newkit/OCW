@@ -143,6 +143,17 @@ impl Profile {
         }
     }
 
+    /// A LAN that is gone for 5 s every 2 minutes (6.2 *After a drop*):
+    /// a Wi-Fi hand-over, a router's hiccup.
+    pub fn drop_5s() -> Self {
+        Self {
+            name: "drop-5s",
+            latency_s: 0.020,
+            outages: (1..30).map(|i| (f64::from(i) * 120.0, 5.0)).collect(),
+            ..Self::lan()
+        }
+    }
+
     /// A LAN with one outage of `len_s` starting at `at_s`.
     pub fn outage(at_s: f64, len_s: f64) -> Self {
         Self {
@@ -154,7 +165,7 @@ impl Profile {
     }
 
     /// The named profiles (`lan`, `home-wifi`, `mobile-4g`,
-    /// `transatlantic`, `bad`, `reference`, `reordering`).
+    /// `transatlantic`, `bad`, `reference`, `reordering`, `drop-5s`).
     pub fn named(name: &str) -> Option<Self> {
         Some(match name {
             "lan" => Self::lan(),
@@ -164,6 +175,7 @@ impl Profile {
             "bad" => Self::bad(),
             "reference" => Self::reference(),
             "reordering" => Self::reordering(),
+            "drop-5s" => Self::drop_5s(),
             _ => return None,
         })
     }
@@ -469,6 +481,7 @@ mod tests {
             "bad",
             "reference",
             "reordering",
+            "drop-5s",
         ] {
             assert_eq!(Profile::named(n).unwrap().name, n);
         }

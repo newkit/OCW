@@ -57,6 +57,7 @@ pub mod media;
 pub mod memory;
 pub mod menu;
 pub mod mesh_kind;
+pub mod navi_bar;
 pub mod navi_config;
 pub mod navi_map;
 pub mod navi_screens;

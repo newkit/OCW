@@ -36,10 +36,6 @@ pub const STEER_SEND_INTERVAL_S: f64 = 0.05;
 /// off the road) waits for the server before wild mode comes back (3 s at
 /// 10 Hz: the server found no road).
 pub const REJOIN_WAIT_SNAPSHOTS: u32 = 30;
-/// The junction overlay appears within this distance, or within
-/// [`JUNCTION_LOOKAHEAD_S`] of riding, whichever is larger (spec §2.2.1).
-pub const JUNCTION_LOOKAHEAD_M: f64 = 150.0;
-pub const JUNCTION_LOOKAHEAD_S: f64 = 10.0;
 /// The prediction locks a junction this much before the server's lock
 /// point (m, plus [`LOCK_LEAD_S`] of riding), so a choice made at the
 /// last moment still reaches the server before its own lock (spec 2.2.1,
@@ -61,6 +57,8 @@ pub fn lock_lead_m(speed: f64) -> f64 {
 pub const GHOST_LATERAL_M: f64 = 1.0;
 /// Parked cars are drawn up to this far from the rider (m; spec 18B).
 pub const PARKED_VIEW_M: f64 = 400.0;
+/// Spots of parked cars looked at in one frame at most (the nearest first).
+const PARKED_NEW_SPOTS: usize = 8;
 /// "Road closed" signs are drawn up to this far from the rider (m; spec
 /// 18D, 18L): the closure notice starts at 1.5 km.
 pub const CLOSURE_SIGN_VIEW_M: f64 = 1500.0;
@@ -889,6 +887,8 @@ impl ClientCore {
             takes_route_edges: true,
             // It blends the regional weather's cells (spec 4.7.5 W6 (b)).
             weather_cells: true,
+            // The native transport says so itself (`NetClient`).
+            probes_silent_path: false,
             rides_earth: true,
         })))
     }
@@ -2713,7 +2713,7 @@ impl ClientCore {
     pub fn junction_active(&self) -> bool {
         let st = self.predictor.state();
         self.open_junction().is_some_and(|(j, at, _, chosen)| {
-            at - st.distance <= JUNCTION_LOOKAHEAD_M.max(JUNCTION_LOOKAHEAD_S * st.speed)
+            at - st.distance <= ocw_render::junction::lookahead_m(st.speed)
                 && !self.junction_fixed(&j, at, chosen)
         })
     }
@@ -3029,7 +3029,7 @@ impl ClientCore {
             return Some(junction_view(&fr.net, j, *chosen, at - d, fixed));
         }
         let (j, at) = fr.own.as_ref()?.next_junction()?;
-        if at - d > JUNCTION_LOOKAHEAD_M.max(JUNCTION_LOOKAHEAD_S * st.speed) {
+        if at - d > ocw_render::junction::lookahead_m(st.speed) {
             return None;
         }
         let i = freeride::exit_index(&j, fr.choice.as_ref());
@@ -3959,7 +3959,7 @@ impl ClientCore {
         let Some(p) = &self.parked else {
             return Vec::new();
         };
-        p.near(centre, PARKED_VIEW_M)
+        p.near_drawn(centre, PARKED_VIEW_M, PARKED_NEW_SPOTS)
             .into_iter()
             .map(|c| ocw_render::traffic::VehicleView {
                 id: c.id,
@@ -3975,6 +3975,7 @@ impl ClientCore {
                 line: 0,
                 doors: false,
                 parked: true,
+                stand: Some(c.stand),
                 road: None,
             })
             .collect()

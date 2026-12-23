@@ -2392,6 +2392,7 @@ impl GameServer {
             rejoin_token,
             resumed,
             ride_restart: true,
+            probes_silent_path: true,
             compact_snapshots: hello.compact_snapshots,
             input_ack: true,
             world_grid: self.world_grid.clone(),
@@ -3940,6 +3941,7 @@ mod tests {
             route_tracks: true,
             takes_route_edges: false,
             weather_cells: false,
+            probes_silent_path: false,
             rides_earth: false,
         })))
     }
@@ -3966,6 +3968,7 @@ mod tests {
                 route_tracks: true,
                 takes_route_edges: false,
                 weather_cells: false,
+                probes_silent_path: false,
                 rides_earth: false,
             }))),
         );
@@ -6585,6 +6588,7 @@ mod tests {
                 route_tracks: true,
                 takes_route_edges: false,
                 weather_cells: false,
+                probes_silent_path: false,
                 rides_earth: false,
             };
             let conn = server.connect();

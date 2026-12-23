@@ -1052,8 +1052,9 @@ def land_spec(root: Path = ROOT) -> list:
     spec = root / "SPECIFICATION.md"
     text = spec.read_text(encoding="utf-8")
     out, given = spec_version.renumber(text)
-    if not given:
+    if out == text:
         return []
+    given = given or ["no new row"]  # only rows that landed with another branch: dropped
     spec.write_text(out, encoding="utf-8")
     git("commit", "-q", "-m", "Spec: version numbers at landing (%s)" % ", ".join(given), "--", "SPECIFICATION.md",
         cwd=root)
