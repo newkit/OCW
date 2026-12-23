@@ -15,12 +15,14 @@
 //! map and cascades, MSAA, particles, the view distance, and the
 //! visibility ranges of the trees and houses already loaded.
 
-use bevy::camera::visibility::VisibilityRange;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{NoAutoAabb, VisibilityRange};
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::prelude::*;
 use bevy::render::view::Msaa;
 
 use crate::camera::FollowCamera;
+use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
 
 /// A quality level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
@@ -50,7 +52,7 @@ pub enum QualityLevel {
     /// no shadow maps at all, no far trees (the near models only, to
     /// [`crate::vegetation::NEAR_FADE_M`]), a 2.4 km view (the 3 × 3 near
     /// tiles), the roads in full only within [`HEADSET_ROAD_NEAR_M`] and
-    /// simplified beyond (`road_mesh::far_road_mesh`), no ground detail,
+    /// simplified beyond (`crate::road_far`), no ground detail,
     /// at most [`HEADSET_MAX_RIDERS`] other riders – for two eyes at 72 Hz
     /// with the browser's overhead (WebGL 2 on a mobile GPU). Chosen by
     /// `auto` in an immersive session on the Quest 2 / 3 / Pro, a Pico or
@@ -108,9 +110,13 @@ impl std::fmt::Display for QualityLevel {
 /// The other riders the `headset` level draws.
 pub const HEADSET_MAX_RIDERS: usize = 4;
 
+/// No level draws a simplified road nearer to the camera than this (m): the
+/// road being ridden and everything a rider reads on it is the full one.
+pub const ROAD_FAR_LEAST_M: f32 = 290.0;
+
 /// The `headset` level draws a tile's roads in full only while the
 /// middle of its roads is nearer than this (m), simplified beyond
-/// (`road_mesh::far_road_mesh`): more than half a tile's diagonal, so the
+/// (`crate::road_far`): more than half a tile's diagonal, so the
 /// tile under the rider always has its full roads.
 pub const HEADSET_ROAD_NEAR_M: f32 = 1_100.0;
 
@@ -178,7 +184,9 @@ pub struct QualityPreset {
     pub sun_shadows: bool,
     /// A tile's roads are drawn in full only within this distance of the
     /// camera (m, to the middle of the tile's roads), simplified beyond
-    /// (`road_mesh::far_road_mesh`); `None`: in full everywhere.
+    /// ([`crate::road_far`]); `None`: in full everywhere. Half a tile's
+    /// diagonal (707 m) less is the nearest a simplified road can be: always
+    /// more than [`ROAD_FAR_LEAST_M`].
     pub road_near_m: Option<f32>,
     /// The close level of the plants (spec 4.6.1 *Close plant models*,
     /// T2): the detailed models of `artwork/3dmodels/flora/close/` drawn
@@ -247,7 +255,7 @@ impl QualityPreset {
                 max_riders: None,
                 rider_lights: 4,
                 sun_shadows: true,
-                road_near_m: None,
+                road_near_m: Some(2_000.0),
                 close_plants: Some(CLOSE_PLANTS_HIGH),
             },
             QualityLevel::Medium => Self {
@@ -269,7 +277,7 @@ impl QualityPreset {
                 max_riders: None,
                 rider_lights: 3,
                 sun_shadows: true,
-                road_near_m: None,
+                road_near_m: Some(1_500.0),
                 close_plants: Some(CLOSE_PLANTS_MEDIUM),
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
@@ -301,7 +309,7 @@ impl QualityPreset {
                 max_riders: None,
                 rider_lights: 2,
                 sun_shadows: true,
-                road_near_m: None,
+                road_near_m: Some(1_100.0),
                 close_plants: None,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
@@ -326,7 +334,7 @@ impl QualityPreset {
                 // WebGL 2 and phones: few lights per cluster.
                 rider_lights: 2,
                 sun_shadows: true,
-                road_near_m: None,
+                road_near_m: Some(1_100.0),
                 close_plants: None,
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
@@ -353,7 +361,7 @@ impl QualityPreset {
                 max_riders: Some(QUEST1_MAX_RIDERS),
                 rider_lights: 1,
                 sun_shadows: true,
-                road_near_m: None,
+                road_near_m: Some(1_000.0),
                 close_plants: None,
             },
             // A standalone headset (14I *The headset level*; the Quest 3
@@ -721,25 +729,56 @@ pub struct HouseLod(pub u8);
 #[derive(Component, Debug, Clone, Copy)]
 pub struct TileTrees;
 
-/// A tile's road meshes in the road level of detail
-/// ([`QualityPreset::road_near_m`]): `Near` the full meshes (roads and
-/// overlays), `Far` the simplified ones (`road_mesh::far_road_mesh`).
+/// A tile's road meshes by distance (spec 4.5 *Roads by distance*,
+/// [`QualityPreset::road_near_m`]): `Near` the full meshes (roads and
+/// overlays), `Far` the simplified ones ([`crate::road_far`]), `FarOverlay`
+/// the crossings and stop lines over those.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoadLod {
     Near,
     Far,
+    FarOverlay,
+}
+
+/// The box all road meshes of a tile share. A range counts from the middle
+/// of a mesh's box; with boxes of their own – the far mesh has no skirts,
+/// the overlays lie at a few junctions only – the levels would switch at
+/// different distances and a tile near the line would show both or none.
+#[derive(Bundle, Debug, Clone)]
+pub struct RoadBounds(Aabb, NoAutoAabb);
+
+impl RoadBounds {
+    /// Around all of `meshes`.
+    pub fn of(meshes: [&crate::package::MeshArrays; 3]) -> Self {
+        let all = || {
+            meshes
+                .iter()
+                .flat_map(|m| &m.positions)
+                .copied()
+                .map(Vec3::from)
+        };
+        let lo = all().reduce(Vec3::min).unwrap_or(Vec3::ZERO);
+        let hi = all().reduce(Vec3::max).unwrap_or(Vec3::ZERO);
+        Self(Aabb::from_min_max(lo, hi), NoAutoAabb)
+    }
+
+    pub fn aabb(&self) -> Aabb {
+        self.0
+    }
 }
 
 /// The visibility range of a tile's road meshes of `lod` for a preset:
 /// without a road level of detail the full meshes everywhere and the far
 /// ones never; with one the full meshes up to it, the far ones beyond
-/// (abrupt: at that distance the two differ by a pixel or two).
+/// (abrupt: at that distance the two differ by less than a pixel). The
+/// headsets' levels, which pay per draw, leave out the far overlays.
 pub fn road_range(preset: &QualityPreset, lod: RoadLod) -> VisibilityRange {
     let (start, end) = match (preset.road_near_m, lod) {
         (None, RoadLod::Near) => (0.0, ENDLESS_M),
-        (None, RoadLod::Far) => (ENDLESS_M, ENDLESS_M),
+        (None, _) => (ENDLESS_M, ENDLESS_M),
         (Some(m), RoadLod::Near) => (0.0, m),
-        (Some(m), RoadLod::Far) => (m, ENDLESS_M),
+        (Some(_), RoadLod::FarOverlay) if preset.level.is_headset_level() => (ENDLESS_M, ENDLESS_M),
+        (Some(m), _) => (m, ENDLESS_M),
     };
     VisibilityRange {
         start_margin: start..start,
@@ -799,12 +838,65 @@ pub fn tree_range(preset: &QualityPreset) -> VisibilityRange {
     far_tree_range(preset.tree_view_m)
 }
 
+/// `road.lod`: which level the roads are drawn in, for before / after
+/// pictures and for finding a fault (visual only).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RoadLodMode {
+    /// By distance, as the preset says.
+    #[default]
+    Auto,
+    /// The full meshes at every distance (the look without levels).
+    Full,
+    /// The far meshes at every distance, under the rider too.
+    Far,
+}
+
+impl RoadLodMode {
+    /// The names `road.lod` takes.
+    pub const NAMES: [&'static str; 3] = ["auto", "full", "far"];
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "full" => Some(Self::Full),
+            "far" => Some(Self::Far),
+            _ => None,
+        }
+    }
+
+    /// `preset` with this mode's road distance.
+    pub fn on(self, preset: &QualityPreset) -> QualityPreset {
+        QualityPreset {
+            road_near_m: match self {
+                Self::Auto => preset.road_near_m,
+                Self::Full => None,
+                Self::Far => Some(0.0),
+            },
+            ..*preset
+        }
+    }
+}
+
 pub struct QualityPlugin;
 
 impl Plugin for QualityPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RenderQuality>()
+            .init_resource::<RoadLodMode>()
             .add_systems(PostUpdate, apply_quality);
+        app.console_command(ConsoleCommand::new(
+            Permission::User,
+            clap::Command::new("road.lod")
+                .about("The roads' level of detail: by distance as the quality level says (auto), the full or the far meshes at every distance (for before / after pictures): road.lod [auto|full|far]")
+                .arg(clap::Arg::new("mode").value_parser(RoadLodMode::NAMES)),
+            |world, m| {
+                if let Some(v) = m.get_one::<String>("mode") {
+                    let mode = RoadLodMode::parse(v).ok_or_else(|| format!("unknown mode {v}"))?;
+                    *world.resource_mut::<RoadLodMode>() = mode;
+                }
+                Ok(format!("road detail: {:?}", world.resource::<RoadLodMode>()))
+            },
+        ));
     }
 }
 
@@ -825,7 +917,10 @@ pub fn apply_quality(
     mut houses: Query<(Ref<HouseLod>, &mut VisibilityRange)>,
     trees: Query<(Entity, Ref<TileTrees>, Has<VisibilityRange>)>,
     cap: Option<Res<ShadowMapCap>>,
-    mut roads: Query<(Ref<RoadLod>, &mut VisibilityRange), Without<HouseLod>>,
+    (road_mode, mut roads): (
+        Option<Res<RoadLodMode>>,
+        Query<(Ref<RoadLod>, &mut VisibilityRange), Without<HouseLod>>,
+    ),
 ) {
     let q = quality.0;
     let cap = cap.as_deref().copied().unwrap_or_default();
@@ -875,9 +970,11 @@ pub fn apply_quality(
             }
         }
     }
+    let new_mode = road_mode.as_ref().is_some_and(|m| m.is_changed());
+    let on_roads = road_mode.map(|m| *m).unwrap_or_default().on(&q);
     for (lod, mut range) in &mut roads {
-        if changed || lod.is_added() {
-            let want = road_range(&q, *lod);
+        if changed || new_mode || lod.is_added() {
+            let want = road_range(&on_roads, *lod);
             if *range != want {
                 *range = want;
             }
@@ -1003,46 +1100,128 @@ mod tests {
         for l in QualityLevel::NAMED {
             assert_eq!(QualityPreset::of(l).sun_shadows, l != QualityLevel::Headset);
         }
-        // The 3 × 3 near tiles, and their roads in full within more than
-        // half a tile's diagonal (the tile under the rider always).
+        // The 3 × 3 near tiles.
         assert_eq!(stream_radius_for(s.view_m), 1);
         assert!(s.view_m.unwrap() <= 3_000.0 && s.view_m.unwrap() >= 2_000.0);
         let near = s.road_near_m.unwrap();
-        assert!(near > 0.5 * 1000.0 * std::f32::consts::SQRT_2 + 300.0);
         assert!(near < s.view_m.unwrap());
         assert!(s.summary().contains("roads in full to 1.1 km"));
         assert!(s.rider_lights < q.rider_lights);
     }
 
-    /// The road level of detail (14I): full meshes within the level's
-    /// distance and simplified beyond – one or the other at every
-    /// distance; without it (every other level) the full meshes only.
+    /// The roads by distance (spec 4.5): on every level full meshes within
+    /// its distance and simplified ones beyond – one or the other at every
+    /// distance, the crossings with them –, never simplified near the
+    /// camera; the finer levels keep the full ones farther.
     #[test]
     fn road_ranges_show_one_level_at_every_distance() {
-        let h = QualityPreset::of(QualityLevel::Headset);
-        for d in [0.0, 200.0, 1_099.0, 1_101.0, 2_000.0, 9_000.0] {
-            let near = road_range(&h, RoadLod::Near).is_visible_at_all(d);
-            let far = road_range(&h, RoadLod::Far).is_visible_at_all(d);
-            assert!(near != far, "{d} m: near {near}, far {far}");
-            assert_eq!(near, d < HEADSET_ROAD_NEAR_M, "{d}");
-        }
-        for l in QualityLevel::NAMED
-            .into_iter()
-            .filter(|l| *l != QualityLevel::Headset)
-        {
+        let want = [
+            (QualityLevel::High, 2_000.0),
+            (QualityLevel::Medium, 1_500.0),
+            (QualityLevel::Vr, 1_100.0),
+            (QualityLevel::Low, 1_100.0),
+            (QualityLevel::Quest1, 1_000.0),
+            (QualityLevel::Headset, HEADSET_ROAD_NEAR_M),
+        ];
+        assert_eq!(want.len(), QualityLevel::NAMED.len());
+        for (l, m) in want {
             let p = QualityPreset::of(l);
-            assert_eq!(p.road_near_m, None);
-            for d in [0.0, 1_500.0, 50_000.0] {
-                assert!(
-                    road_range(&p, RoadLod::Near).is_visible_at_all(d),
-                    "{l} {d}"
-                );
-                assert!(
-                    !road_range(&p, RoadLod::Far).is_visible_at_all(d),
-                    "{l} {d}"
-                );
+            assert_eq!(p.road_near_m, Some(m), "{l}");
+            assert!(
+                m - 500.0 * std::f32::consts::SQRT_2 > ROAD_FAR_LEAST_M,
+                "{l}"
+            );
+            for d in [0.0, 200.0, m - 0.01, m, m + 0.01, 9_000.0, 50_000.0] {
+                let at = |lod| road_range(&p, lod).is_visible_at_all(d);
+                assert_eq!(at(RoadLod::Near), d < m, "{l} {d}");
+                assert_eq!(at(RoadLod::Far), d >= m, "{l} {d}");
+                let over = d >= m && !l.is_headset_level();
+                assert_eq!(at(RoadLod::FarOverlay), over, "{l} {d}");
             }
         }
+        // `road.lod`: the full meshes or the far ones everywhere.
+        let p = QualityPreset::of(QualityLevel::High);
+        for (mode, near) in [(RoadLodMode::Full, true), (RoadLodMode::Far, false)] {
+            let q = mode.on(&p);
+            for d in [0.0, 1_500.0, 50_000.0] {
+                assert_eq!(road_range(&q, RoadLod::Near).is_visible_at_all(d), near);
+                assert_eq!(road_range(&q, RoadLod::Far).is_visible_at_all(d), !near);
+            }
+        }
+        assert_eq!(RoadLodMode::Auto.on(&p), p);
+        for (n, m) in
+            RoadLodMode::NAMES
+                .iter()
+                .zip([RoadLodMode::Auto, RoadLodMode::Full, RoadLodMode::Far])
+        {
+            assert_eq!(RoadLodMode::parse(n), Some(m));
+        }
+        assert_eq!(RoadLodMode::parse("near"), None);
+    }
+
+    /// The tile's road meshes share one box, so near and far switch at the
+    /// same camera distance (each with its own box a tile near the line
+    /// showed both levels or none): through Bevy's own visibility systems,
+    /// a camera moving over the line in small steps sees exactly one.
+    #[test]
+    fn a_tile_near_the_line_shows_exactly_one_road() {
+        use crate::package::MeshArrays;
+        use bevy::camera::visibility::{VisibilityPlugin, VisibleEntityRanges};
+        let square = |x: f32, z: f32, y: f32| MeshArrays {
+            positions: vec![[0.0, y, 0.0], [x, 0.0, 0.0], [x, 0.0, z]],
+            indices: vec![0, 2, 1],
+            ..Default::default()
+        };
+        // The skirts of the near one reach 20 m down; few overlays.
+        let parts = [
+            square(900.0, 900.0, -20.0),
+            square(880.0, 890.0, 0.0),
+            square(60.0, 40.0, 0.0),
+        ];
+        let bounds = RoadBounds::of([&parts[0], &parts[1], &parts[2]]);
+        assert_eq!(bounds.aabb().center, Vec3::new(450.0, -10.0, 450.0).into());
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::transform::TransformPlugin,
+            VisibilityPlugin,
+            bevy::camera::visibility::VisibilityRangePlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+        let p = QualityPreset::of(QualityLevel::Low);
+        let lods = [RoadLod::Near, RoadLod::Far, RoadLod::FarOverlay];
+        let e = lods.map(|lod| {
+            app.world_mut()
+                .spawn((
+                    Transform::default(),
+                    Visibility::default(),
+                    road_range(&p, lod),
+                    bounds.clone(),
+                    lod,
+                ))
+                .id()
+        });
+        let cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), Transform::default()))
+            .id();
+        let mut seen = [0; 2];
+        for i in 0..80 {
+            let d = p.road_near_m.unwrap() - 20.0 + i as f32 * 0.5;
+            app.world_mut()
+                .get_mut::<Transform>(cam)
+                .unwrap()
+                .translation = Vec3::new(450.0 + d, -10.0, 450.0);
+            app.update();
+            let r = app.world().resource::<VisibleEntityRanges>();
+            let v = e.map(|e| r.entity_is_in_range_of_view(e, cam));
+            assert!(v[0] != v[1], "{d} m: {v:?}");
+            assert_eq!(v[1], v[2], "{d} m: the crossings with the far road");
+            seen[usize::from(v[1])] += 1;
+        }
+        assert_eq!(seen, [40, 40]);
     }
 
     /// VR: cheaper than Medium where the GPU pays per pixel and view
@@ -1399,6 +1578,18 @@ mod tests {
             w.get(far_roads),
             Some(&road_range(&headset, RoadLod::Far))
         ));
+        // `road.lod full`: the full roads everywhere, and back.
+        for mode in [RoadLodMode::Full, RoadLodMode::Auto] {
+            app.insert_resource(mode);
+            app.update();
+            let w = app.world();
+            for (e, lod) in [(near_roads, RoadLod::Near), (far_roads, RoadLod::Far)] {
+                assert!(same_range(
+                    w.get(e),
+                    Some(&road_range(&mode.on(&headset), lod))
+                ));
+            }
+        }
         let late = app.world_mut().spawn(TileTrees).id();
         app.update();
         let w = app.world();
