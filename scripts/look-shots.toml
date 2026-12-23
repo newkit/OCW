@@ -93,11 +93,11 @@ presets = ["noon"]
 
 [[region]]
 name = "bridge-stone"
-title = "Black Forest north: the stone arches In der Emisau in the Murg valley (arches, stone parapets)"
+title = "Black Forest north: a stone bridge of three arches over a river and a road (arches, stone parapets)"
 world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
-start = "-539,18204"
+start = "22826,1020"
 date = "2026-06-15"
-camera = "90 4 30"
+camera = "90 4 35"
 presets = ["noon"]
 
 [[region]]
