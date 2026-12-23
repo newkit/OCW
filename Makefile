@@ -92,6 +92,7 @@ APPIMAGETOOL_URL ?= https://github.com/AppImage/appimagetool/releases/download/c
 SCREENSHOT ?= /tmp/ocw.jpg
 SCREENSHOT_WAYLAND ?= /tmp/ocw-wayland.jpg
 VIDEO ?= /tmp/ocw.mp4
+HDR_SHOT_OUT ?= target/hdr-shot
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
@@ -99,7 +100,7 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
-	test-perf test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
+	test-hdr-shot test-perf test-perf-gpu test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
 help: ## Show this help
@@ -319,6 +320,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_two_pass.py
 	python3 scripts/test_ocw_kiosk_macos.py
 	python3 scripts/test_flash_detect.py
+	python3 scripts/test_hdr_shot.py
 	python3 scripts/test_colour_grade.py
 	python3 scripts/test_look_diff.py
 
@@ -432,8 +434,11 @@ test-web: web ## Headless Chromium on WebGPU: load the web app, ride, screenshot
 test-web-echo: web ## The echo test page (spec 7.1.14) in headless Chromium with a fake microphone (a test file: speech-like bursts, one clipped): the microphone opens with the page, level in dBFS, peak hold, clip and speaking lamps, waveform, the threshold, record and play back, the server test without a server and with a simulated Echo bot (round trip), desktop and iPhone portrait; into test-output/web-echo/
 	scripts/test-web-echo.py --out test-output/web-echo
 
-test-web-xr: web-xr ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/
-	scripts/test-web-xr.py --out test-output/web-xr
+# A published map for XR_STREAMED=1 (signed with the web preview's key).
+XR_STREAMED ?=
+XR_STREAMED_WORLD ?= https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json%2332N
+test-web-xr: $(if $(XR_STREAMED),web-preview-xr,web-xr) ## Headless Chromium with the Immersive Web Emulation Runtime (iwer, Quest 1 profile): Enter VR, a stereo frame of the test route, head tracking, the copy into a framebuffer, exit (14I W1); eyes and the emulated view into test-output/web-xr/; XR_STREAMED=1: the same on a published streamed map with the preview build (needs the internet; never part of check)
+	scripts/test-web-xr.py --out test-output/web-xr$(if $(XR_STREAMED),-streamed --dir target/web-preview-xr --query 'world=$(XR_STREAMED_WORLD)&free=1&bots=0')
 
 test-web-webgl2: web ## Headless Chromium without WebGPU: the page falls back to the WebGL 2 build (ride, menus, fps); then WebGPU High vs WebGL 2 Low, same view, and the Graphics page (B7); the GPU choice and the WebGPU fallback (test-web-gpu); into test-output/web/
 	scripts/test-web.py --out test-output/web --gpu webgl2
@@ -680,6 +685,11 @@ test-screenshot: ## Headless smoke test on X11 (Xvfb); writes $(SCREENSHOT)
 test-screenshot-wayland: ## Headless smoke test on Wayland (weston); writes $(SCREENSHOT_WAYLAND)
 	.claude/skills/run-ocw/drive.sh shot-wayland $(SCREENSHOT_WAYLAND)
 
+test-hdr-shot: ## The HDR capture (spec 11.4) on a GPU or software Vulkan: known radiance round-trips, capture and screenshot are the same frame, the offline emulator makes the screenshot from the capture (max 1/255); writes $(HDR_SHOT_OUT)
+	mkdir -p $(HDR_SHOT_OUT)
+	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) $(CARGO) test -p ocw-render --test hdr_shot_gpu -- --ignored --test-threads=1
+	python3 scripts/hdr_shot.py compare $(HDR_SHOT_OUT)/synthetic.ocwhdr
+
 test-smoke: test-screenshot test-screenshot-wayland test-relaunch ## Both desktop smoke tests (X11 and Wayland) and the relaunch test
 
 test-relaunch: ## The desktop app stays in the foreground across its restarts (adapter retry, R): same process, exit code, Ctrl+C, no leftover (X11, Xvfb; spec 3.2 *Launch and restart*)
@@ -705,6 +715,10 @@ PERF_MACHINE ?= $(or $(MACHINE),$(shell hostname -s))
 test-perf: ## Frame-rate tests on the fixed scenes (spec 11.4.2 S6): 3 runs each with the frame-time recorder, the rules and the baselines (tests/perf-baselines/); into test-output/perf/DATE/; MACHINE=name, PERF_ARGS=...
 	$(CARGO) build --release -p ocw-desktop
 	scripts/test-perf.py --machine $(PERF_MACHINE) $(PERF_ARGS)
+
+test-perf-gpu: ## What the GPU has left (spec 11.4.2 GPU pass times): each scene once for 45 s without the frame cap at 1080p and 1440p, the GPU's ms per pass; waits at most 2 min for a quiet machine, else marks the run; MACHINE=name, PERF_ARGS="--only town"
+	$(CARGO) build --release -p ocw-desktop
+	scripts/test-perf.py --machine $(PERF_MACHINE) --uncapped --size 1920x1080,2560x1440 --runs 1 --seconds 45 --max-wait 120 --beside-work --no-pictures $(PERF_ARGS)
 
 test-colour: ## Colour reference test (spec 11.4.5): the shots the user graded rendered on a GPU machine and measured against the edits; into test-output/colour/RUN/; COLOUR_ARGS="--before DIR --only 'snow-*' --machine M"
 	scripts/test-colour.sh $(COLOUR_ARGS)

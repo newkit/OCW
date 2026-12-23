@@ -1,0 +1,15 @@
+# Parked cars at the kerb and in a car park (spec 18B): the rider stopped beside them, the chase camera turned towards them.
+# Ridden from the pieces of blackforest-north-cb-20261220 (a free ride on the streamed grid has no road traffic yet, spec 10.59):
+# park1 on pieces/r2c2.ocwpkg, the others on pieces/r1c2.ocwpkg, e.g. with the lines of one piece in LIST:
+#   scripts/grid-world-shots.sh ocw-two-pass/blackforest-north-cb-20261220/pieces/r1c2.ocwpkg 0 --list LIST
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:parked-kerb-r:80:ada:--free-ride --start=22872.2,979.9 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+70+-12
+shot:parked-kerb-l:80:bea:--free-ride --start=22872.2,979.9 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+-70+-12
+shot:parked-park1-r:80:cy:--free-ride --start=15394.3,-25949.5 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+70+-12
+shot:parked-park1-l:80:dee:--free-ride --start=15394.3,-25949.5 --power 0 --at 0.5=time+pause --at 0.5=time+2026-06-21+12:00 --at 0.5=weather+clear --at 1.2=hud.profile+off --at 25=traffic+road+normal --at 30=camera.aim+-70+-12
+shot:parked-street1-r:50:cy:--free-ride --start=13003.3,12948.0 --power 0 --at 5=time+pause --at 6=time+2026-06-21+12:00 --at 7=weather+clear --at 8=hud.profile+off --at 20=traffic+road+normal --at 25=camera.aim+55+-10
+shot:parked-street1-l:50:dee:--free-ride --start=13003.3,12948.0 --power 0 --at 5=time+pause --at 6=time+2026-06-21+12:00 --at 7=weather+clear --at 8=hud.profile+off --at 20=traffic+road+normal --at 25=camera.aim+-55+-10
+shot:parked-street2-r:50:ada:--free-ride --start=26558.7,15250.8 --power 0 --at 5=time+pause --at 6=time+2026-06-21+12:00 --at 7=weather+clear --at 8=hud.profile+off --at 20=traffic+road+normal --at 25=camera.aim+55+-10
+shot:parked-street2-l:50:bea:--free-ride --start=26558.7,15250.8 --power 0 --at 5=time+pause --at 6=time+2026-06-21+12:00 --at 7=weather+clear --at 8=hud.profile+off --at 20=traffic+road+normal --at 25=camera.aim+-55+-10
+shot:parked-street3-r:50:cy:--free-ride --start=22543.9,-240.6 --power 0 --at 5=time+pause --at 6=time+2026-06-21+12:00 --at 7=weather+clear --at 8=hud.profile+off --at 20=traffic+road+normal --at 25=camera.aim+55+-10
+shot:parked-street3-l:50:dee:--free-ride --start=22543.9,-240.6 --power 0 --at 5=time+pause --at 6=time+2026-06-21+12:00 --at 7=weather+clear --at 8=hud.profile+off --at 20=traffic+road+normal --at 25=camera.aim+-55+-10

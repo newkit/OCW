@@ -172,6 +172,9 @@ fn assemble_keyed(
             .map_err(|e| format!("block {}: {e}", f.block.name()))?;
         had_graph |= sp.base().graph.is_some();
         let graph = sp.base().graph.as_deref().cloned().unwrap_or_default();
+        if let Some(t) = block_traffic(&sp, &frame, &f.block, &graph, &f.cut) {
+            sp.set_block_traffic(f.block, t);
+        }
         let junctions = sp.take_graph_parts();
         part.add(f.block, &BlockGraph { graph, info: f.cut }, junctions)?;
         match package.as_mut() {
@@ -224,6 +227,25 @@ pub struct PartBlock {
     pub details: bool,
 }
 
+/// The road traffic data of keyed block `block` for its own roads (`None`:
+/// an older block, or a zone without `TRFC`).
+fn block_traffic(
+    package: &StreamedPackage,
+    frame: &crate::geo::UtmFrame,
+    block: &super::GridBlock,
+    graph: &crate::graph::RoadGraph,
+    cut: &super::cut::CutInfo,
+) -> Option<crate::traffic::BlockTraffic> {
+    let k = cut.keyed.as_ref()?;
+    let t = package.traffic()?;
+    Some(crate::traffic::BlockTraffic::of(
+        block.rect_in(frame),
+        graph,
+        &k.pieces,
+        t,
+    ))
+}
+
 /// Reads block `bytes` (already checked against its SHA-256) of `zone`.
 pub fn read_part_block(zone: &ZoneEntry, bytes: &[u8]) -> Result<PartBlock, String> {
     let frame = zone.frame()?;
@@ -238,7 +260,11 @@ pub fn read_part_block(zone: &ZoneEntry, bytes: &[u8]) -> Result<PartBlock, Stri
     let mut package = StreamedPackage::from_parts(f.header, f.sections)
         .map_err(|e| format!("block {}: {e}", f.block.name()))?;
     let graph = package.base().graph.as_deref().cloned().unwrap_or_default();
+    let traffic = block_traffic(&package, &frame, &f.block, &graph, &f.cut);
     let junctions = package.take_road_parts();
+    if let Some(t) = traffic {
+        package.set_block_traffic(f.block, t);
+    }
     Ok(PartBlock {
         block: f.block,
         package,

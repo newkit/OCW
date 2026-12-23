@@ -118,6 +118,9 @@ bevy_egui = "=0.43.1"
 # collision shapes come from parry3d, Apache-2.0). Only in ocw-render, for
 # visuals on the client; builds for wasm32 too.
 avian3d = { version = "=0.8.0", default-features = false, features = ["3d", "parry-f32", "xpbd_joints"] }
+# Counts the allocations of the per-frame benches (a counting allocator needs
+# `unsafe`, which the workspace forbids; tests only).
+stats_alloc = "0.1.10"
 # Bevy's own math and glTF crates (both MIT OR Apache-2.0), for the
 # Bevy-free asset crate ocw-assets (spec §8): no `import` feature (no image
 # decoding, no file access).
@@ -169,6 +172,10 @@ tikv-jemallocator = { version = "0.5", features = ["background_threads"] }
 # aws-lc-rs / CMake toolchain; rcgen (MIT OR Apache-2.0) for the dev
 # certificate; bytes (MIT) for datagrams.
 quinn = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+# The type quinn's own `congestion::Controller` trait names but quinn does
+# not re-export (`RttEstimator`; MIT OR Apache-2.0, quinn's own crate): the
+# same version as quinn's.
+quinn-proto = { version = "0.11", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 bytes = "1"

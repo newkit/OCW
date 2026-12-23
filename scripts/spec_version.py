@@ -11,10 +11,12 @@ gives the real number:
       (consecutive, the topmost next row the highest; the next rows move to
       the top of the table in their order), `v-next` in the body becomes the
       topmost next row's number, the header line becomes
-      "Version X.YY – Month YYYY". Without next rows nothing changes.
+      "Version X.YY – Month YYYY". Without next rows nothing changes. A row
+      that is in the table already (a branch built on a branch that landed
+      first brings its rows along) is dropped, not numbered again.
   spec_version.py lint [--strict] SPECIFICATION.md
       branch mode: next rows are fine, `v-next` needs a next row;
-      --strict (merges and main): no next row and no `v-next` left.
+      --strict (merges and main): no next row, no `v-next` left, no row twice.
   spec_version.py merge-driver BASE OURS THEIRS [MARKER_SIZE]
       git merge driver for SPECIFICATION.md: the version table is merged as
       a union (rows of both sides, no conflict when both add rows at the top),
@@ -78,8 +80,40 @@ def _inc(v: tuple) -> tuple:
     return (v[0] + 1, 0) if v[1] >= 99 else (v[0], v[1] + 1)
 
 
+def drop_repeats(rows: list) -> list:
+    """(rows without repeats, {repeat's own text: the number it has}). A
+    branch built on another branch brings that branch's `| next |` rows along;
+    when the other branch lands first they are in the table twice, once with
+    the number. A row whose text already has a number goes; of rows with the
+    same text and two numbers the lowest (the landing) stays."""
+    first = {}  # text after the number -> its lowest number
+    for r in rows:
+        m = NUM_ROW.match(r)
+        if m:
+            k = r[m.end():]
+            first[k] = min(first.get(k, _key(m)), _key(m))
+    out, had = [], {}
+    for r in rows:
+        m = NUM_ROW.match(r)
+        if m:
+            if _key(m) == first[r[m.end():]]:
+                out.append(r)
+            continue
+        if NEXT_ROW.match(r):
+            rest = NEXT_ROW.sub("", r, count=1)
+            v = first.get(rest)
+            if v is None and _has_vnext(rest):  # v-next in the row became its number
+                v = next((n for k, n in first.items() if _sub_vnext(rest, "v" + _fmt(n)) == k), None)
+            if v is not None:
+                had[r] = v
+                continue
+        out.append(r)
+    return out, had
+
+
 def renumber(text: str, today: datetime.date = None):
-    """(new text, the numbers given, top first). Unchanged without next rows."""
+    """(new text, the numbers given, top first). Unchanged without next rows.
+    Rows that are in the table already are dropped (`drop_repeats`)."""
     lines = text.split("\n")
     span = table_span(lines)
     if not span:
@@ -90,7 +124,12 @@ def renumber(text: str, today: datetime.date = None):
     if not nxt:
         return text, []
     nums = [_key(m) for m in (NUM_ROW.match(r) for r in rows) if m]
-    v = max(nums) if nums else (0, 0)
+    v = max(nums) if nums else (0, 0)  # also above a repeat's number: no number is used twice
+    rows, had = drop_repeats(rows)
+    nxt = [r for r in rows if NEXT_ROW.match(r)]
+    if not nxt:  # every next row had landed before
+        lines[a:b] = rows
+        return _sub_vnext("\n".join(lines), "v" + _fmt(max(had.values()))), []
     given = []
     for _ in nxt:
         v = _inc(v)
@@ -180,6 +219,11 @@ def lint(text: str, strict: bool = False) -> list:
                     "before landing") for n in nxt]
         out += [(n, "`v-next` on main: run `scripts/spec_version.py renumber --write SPECIFICATION.md` before landing")
                 for n in refs]
+        seen = {}
+        for i in range(a, b):
+            m = NUM_ROW.match(lines[i])
+            if m and seen.setdefault(lines[i][m.end():], _fmt(_key(m))) != _fmt(_key(m)):
+                out.append((i + 1, "version row %s repeats row %s" % (_fmt(_key(m)), seen[lines[i][m.end():]])))
     elif refs and not nxt:
         out += [(n, "`v-next` without a `| next |` version row") for n in refs]
     if not HEADER.search(text):
@@ -273,11 +317,11 @@ def main(argv=None) -> int:
         text = a.spec.read_text(encoding="utf-8")
         day = datetime.date.fromisoformat(a.date) if a.date else None
         out, given = renumber(text, day)
-        if not given:
-            print("%s: no `| next |` rows" % a.spec)
-            return 0
         if a.write and out != text:
             a.spec.write_text(out, encoding="utf-8")
+        if not given:
+            print("%s: no %s`| next |` rows" % (a.spec, "new " if out != text else ""))
+            return 0
         print("%s: %s %s" % (a.spec, "numbered" if a.write else "would number", ", ".join(given)))
         return 0
     if a.cmd == "lint":

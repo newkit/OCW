@@ -168,11 +168,16 @@ fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::time::TimeUpdateStrategy;
     use ocw_xr::controllers::{Input, InputValue};
 
+    const FRAME: std::time::Duration = std::time::Duration::from_millis(20);
+
+    /// An app whose every frame is 20 ms of its time, however long it took.
     fn app() -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
             .init_resource::<VrSession>();
         plugin(&mut app);
         app
@@ -303,15 +308,15 @@ mod tests {
             s.set(Input::LeftGrip, InputValue::Value(1.0));
             s.set(Input::RightGrip, InputValue::Value(1.0));
         });
-        // MinimalPlugins' time advances by real time: hold long enough.
-        let start = std::time::Instant::now();
-        while start.elapsed().as_secs_f32() < 0.8 {
+        // Held for 0.6 s of the app's time: 30 of the test's frames, on a
+        // busy machine too.
+        let held = (1..=40).find(|_| {
             app.update();
-            if app.world().resource::<VrSession>().recentre_now {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(app.world().resource::<VrSession>().recentre_now);
+            app.world().resource::<VrSession>().recentre_now
+        });
+        assert!(
+            held.is_some_and(|n| (30..=31).contains(&n)),
+            "recentred after {held:?} frames"
+        );
     }
 }

@@ -33,11 +33,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use clap::{Arg, Command};
 use ocw_audio::cues::Cue;
 use ocw_audio::mixer::MixerMsg;
 use ocw_audio::spatial::Listener;
-use ocw_client::photographer::{self as ph, Limits, Photographer, Taken};
+use ocw_client::photographer::{self as ph, Limits, Photographer, PlanJob, Planning, Taken};
 use ocw_render::RideView;
 use ocw_render::camera::CameraObstacles;
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
@@ -138,6 +139,35 @@ pub struct RidePhotographer {
     /// generation, tiles version).
     landmarks: Arc<Vec<Landmark>>,
     landmarks_key: Option<(usize, u64, u64)>,
+    /// Where the planning rounds are scored off the frame (realism plan
+    /// O16): `None` on a task of the async compute pool (the desktop);
+    /// `Some(ms)`: a few candidates a frame for about that long (the
+    /// browser, whose task pool runs on the page's thread – a task there
+    /// would score the whole round between two frames).
+    pub stepped_ms: Option<f64>,
+    /// The round being scored.
+    planner: Option<Planner>,
+    /// Candidate poses the last frame scored on the frame (tests, perf;
+    /// 0 when the round runs on a task).
+    pub frame_candidates: usize,
+}
+
+/// The browser's budget for the photographer's planning a frame (ms).
+pub const STEPPED_MS: f64 = 1.5;
+
+/// A planning round off the frame.
+enum Planner {
+    Task(u64, Task<PlanJob>),
+    Steps(Box<PlanJob>),
+}
+
+impl Planner {
+    fn round(&self) -> u64 {
+        match self {
+            Self::Task(r, _) => *r,
+            Self::Steps(j) => j.round,
+        }
+    }
 }
 
 impl RidePhotographer {
@@ -146,9 +176,12 @@ impl RidePhotographer {
             // One spot ahead scored a frame (a round's dozen in one frame
             // froze the browser for 0.2 – 0.6 s every 5 s; 10G *Draws by
             // kind*).
+            // The rounds scored off the frame (realism plan O16; a round
+            // in one frame stalled it 34 – 220 ms on the desktop, 0.2 –
+            // 0.6 s in the browser, every 5 s).
             photographer: {
                 let mut p = Photographer::new(Limits::scaled(scale), seed);
-                p.spots_per_frame = Some(1);
+                p.planning = Planning::Handoff;
                 p
             },
             enabled: true,
@@ -165,6 +198,9 @@ impl RidePhotographer {
             drone_phase: None,
             landmarks: Arc::new(Vec::new()),
             landmarks_key: None,
+            stepped_ms: cfg!(target_arch = "wasm32").then_some(STEPPED_MS),
+            planner: None,
+            frame_candidates: 0,
         }
     }
 
@@ -335,6 +371,54 @@ pub fn conditions(view: &RideView) -> Conditions {
     c
 }
 
+/// The round being scored off the frame: a task's result once it is
+/// ready, or (the browser) the next slice of candidates and the result
+/// once all are scored.
+fn poll_planner(world: &mut World, scene: &Arc<WorldScene>) -> Option<ph::PlanResult> {
+    let mut r = world.resource_mut::<RidePhotographer>();
+    let budget = r.stepped_ms.unwrap_or(STEPPED_MS);
+    match r.planner.as_mut()? {
+        Planner::Task(_, task) => {
+            let job = check_ready(task)?;
+            r.planner = None;
+            Some(job.result())
+        }
+        Planner::Steps(job) => {
+            let n = job.step_for(scene.as_ref(), budget);
+            let done = job.done().then(|| job.result());
+            r.frame_candidates = n;
+            if done.is_some() {
+                r.planner = None;
+            }
+            done
+        }
+    }
+}
+
+/// A new round handed out by the photographer: on a task with the frame's
+/// scene (the desktop), or kept to be scored a few candidates a frame
+/// (the browser).
+fn start_planner(world: &mut World, scene: &Arc<WorldScene>) {
+    let mut r = world.resource_mut::<RidePhotographer>();
+    let Some(mut job) = r.photographer.take_job() else {
+        return;
+    };
+    r.planner = Some(match r.stepped_ms {
+        Some(_) => Planner::Steps(Box::new(job)),
+        None => {
+            let scene = scene.clone();
+            let round = job.round;
+            Planner::Task(
+                round,
+                AsyncComputeTaskPool::get().spawn(async move {
+                    job.run(scene.as_ref());
+                    job
+                }),
+            )
+        }
+    });
+}
+
 fn run(world: &mut World) {
     let Some(hooks) = world.get_resource::<PhotographerHooks>().copied() else {
         return;
@@ -352,7 +436,9 @@ fn run(world: &mut World) {
         .get_resource::<ViewFrustum>()
         .copied()
         .unwrap_or_default();
-    let scene = WorldScene::of(world);
+    // Shared with the planning task (a snapshot: the task never reads the
+    // world).
+    let scene = Arc::new(WorldScene::of(world));
     let cond = world
         .get_resource::<RideView>()
         .map(conditions)
@@ -371,7 +457,7 @@ fn run(world: &mut World) {
             // riders are drawn at (spec 2.11, v4.38) – unless this rider
             // hides them (Q5).
             let remote = if show_others {
-                client.remote_shots().scenes(remote_t, &scene, head)
+                client.remote_shots().scenes(remote_t, scene.as_ref(), head)
             } else {
                 Vec::new()
             };
@@ -408,10 +494,18 @@ fn run(world: &mut World) {
     };
     let mut own_scene = None;
     let mut events = ph::Events::default();
+    world.resource_mut::<RidePhotographer>().frame_candidates = 0;
     if enabled && !f.flying {
+        let started = bevy::platform::time::Instant::now();
+        // The round off the frame: given back once scored.
+        if let Some(result) = poll_planner(world, &scene) {
+            world
+                .resource_mut::<RidePhotographer>()
+                .photographer
+                .deliver(t, result);
+        }
         // The client's track is borrowed from the world: the photographer
         // runs on a copy and is put back.
-        let started = bevy::platform::time::Instant::now();
         let ((scene_now, ev), p) = {
             let world_ref: &World = world;
             let client = crate::client(world_ref).expect("checked");
@@ -427,15 +521,16 @@ fn run(world: &mut World) {
                 f.d,
                 f.lateral,
                 f.speed,
-                &scene,
+                scene.as_ref(),
                 &cond,
                 &in_view,
             );
             (r, p)
         };
         world.resource_mut::<RidePhotographer>().photographer = p;
-        // Its planning tick (every 5 s) can take long: a marker for the
-        // frame-time recorder (spec 11.4.2 S5).
+        start_planner(world, &scene);
+        // Its work in the frame (the browser's slices of a round): a
+        // marker for the frame-time recorder (spec 11.4.2 S5).
         crate::perf::mark_work(
             world,
             "photographer",
@@ -450,6 +545,18 @@ fn run(world: &mut World) {
             .resource_mut::<RidePhotographer>()
             .photographer
             .stop(t);
+    }
+    // A round the photographer dropped (a U-turn, it showed, stopped): its
+    // task is dropped (cancelled) too.
+    {
+        let mut r = world.resource_mut::<RidePhotographer>();
+        let pending = r.photographer.pending();
+        if r.planner
+            .as_ref()
+            .is_some_and(|p| Some(p.round()) != pending)
+        {
+            r.planner = None;
+        }
     }
     let phase = own_scene.as_ref().and_then(|s| s.drone).map(|d| d.phase);
     if world.resource::<RidePhotographer>().drone_phase != phase {
@@ -1019,6 +1126,83 @@ mod tests {
         let r = app.world().resource::<RidePhotographer>();
         assert!(r.enabled && !r.others);
         assert!(r.sent().is_some(), "the own shot shared with the others");
+    }
+
+    /// Realism plan O16 (regression; the perf scenes' hitches every 5 s,
+    /// 34 – 220 ms on the desktop): the photographer's planning round ran
+    /// in the frame of its tick. Through the app, as the rider rides: with
+    /// `photographer now` the round is scored on the task – the drawn
+    /// ground is read thousands of times, but never on the app's thread
+    /// in a frame – and the plan comes. In the browser's mode a frame
+    /// scores a slice of the round (here one candidate) and the plan is
+    /// the same.
+    #[test]
+    fn no_frame_runs_the_photographers_planning() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let plan_of = |stepped: Option<f64>| {
+            let main = std::thread::current().id();
+            let on_frame = Arc::new(AtomicUsize::new(0));
+            let total = Arc::new(AtomicUsize::new(0));
+            let mut app = app();
+            {
+                let (on_frame, total) = (on_frame.clone(), total.clone());
+                app.insert_resource(ocw_render::Ground(Arc::new(move |_, _| {
+                    total.fetch_add(1, Ordering::Relaxed);
+                    if std::thread::current().id() == main {
+                        on_frame.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Some(0.0)
+                })));
+            }
+            app.world_mut()
+                .resource_mut::<RidePhotographer>()
+                .stepped_ms = stepped;
+            joined(&mut app);
+            run(&mut app, "photographer now");
+            let (mut most_reads, mut most_candidates, mut frames) = (0, 0, 0);
+            while app
+                .world()
+                .resource::<RidePhotographer>()
+                .photographer
+                .plan()
+                .is_none()
+                && frames < 6000
+            {
+                let before = on_frame.load(Ordering::Relaxed);
+                app.update();
+                frames += 1;
+                most_reads = most_reads.max(on_frame.load(Ordering::Relaxed) - before);
+                most_candidates = most_candidates
+                    .max(app.world().resource::<RidePhotographer>().frame_candidates);
+            }
+            let r = app.world().resource::<RidePhotographer>();
+            let plan = r.photographer.plan().cloned().expect("a plan");
+            (
+                plan,
+                most_reads,
+                most_candidates,
+                total.load(Ordering::Relaxed),
+                frames,
+            )
+        };
+        let (task, reads, candidates, total, _) = plan_of(None);
+        assert!(total > 1000, "the round read the ground {total} times");
+        assert!(reads <= 10, "a frame read the ground {reads} times");
+        assert_eq!(candidates, 0, "nothing scored on the frame");
+        let (stepped, _, candidates, _, frames) = plan_of(Some(0.0));
+        assert_eq!(candidates, 1, "a candidate a frame");
+        assert!(frames > 26, "spread over {frames} frames");
+        // The same pick (the two rides' riders differ by float noise).
+        assert_eq!(stepped.shot.pose.kind, task.shot.pose.kind);
+        assert_eq!(stepped.shot.pose.is_drone(), task.shot.pose.is_drone());
+        assert_eq!(stepped.flight_s, task.flight_s);
+        assert!(
+            (stepped.at_m - task.at_m).abs() < 1e-3,
+            "{} {}",
+            stepped.at_m,
+            task.at_m
+        );
+        assert!((stepped.shot.score.total - task.shot.score.total).abs() < 1e-6);
     }
 
     /// Rides up to 9000 frames (3 min): whether the own photographer

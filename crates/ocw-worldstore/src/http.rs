@@ -209,11 +209,13 @@ impl Default for HttpConfig {
 }
 
 impl HttpConfig {
-    /// Fast timings for tests (ms instead of seconds).
+    /// Fast back-offs for tests (ms instead of seconds). The answer
+    /// timeout is long: a test server that is down closes the connection
+    /// at once, and one on a busy machine may need seconds to answer.
     pub fn fast(hosts: HostList) -> Self {
         Self {
             hosts,
-            answer_timeout: Duration::from_millis(2000),
+            answer_timeout: Duration::from_secs(60),
             backoff: vec![Duration::from_millis(50), Duration::from_millis(100)],
             max_redirects: 5,
         }

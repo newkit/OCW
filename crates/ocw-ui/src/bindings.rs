@@ -411,7 +411,9 @@ pub fn next_navi_screen(world: &mut World) {
 }
 
 /// LB tapped ([`ocw_client::bindings::TAP_LB`]): down and up within
-/// [`ocw_client::bindings::TAP_S`], the right stick at rest meanwhile.
+/// [`ocw_client::bindings::TAP_S`], the right stick at rest and RB up
+/// meanwhile (in VR both are the grips: held together they recentre, and
+/// a recentre begun and dropped must not change the navi's screen).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct LbTap {
     held_s: Option<f64>,
@@ -419,12 +421,13 @@ pub struct LbTap {
 }
 
 impl LbTap {
-    /// One frame: LB held on a pad, a right stick off its centre, `dt`.
-    pub fn step(&mut self, held: bool, stick: bool, dt: f64) -> bool {
+    /// One frame: LB held on a pad, something used with it (a right stick
+    /// off its centre, RB), `dt`.
+    pub fn step(&mut self, held: bool, with: bool, dt: f64) -> bool {
         match (held, self.held_s) {
             (true, t) => {
                 self.held_s = Some(t.map_or(0.0, |t| t + dt));
-                self.spoilt |= stick;
+                self.spoilt |= with;
                 false
             }
             (false, Some(t)) => {
@@ -478,8 +481,10 @@ pub fn map_keys(
     };
     let tapped = lb.step(
         pads.iter().any(|p| p.pressed(GamepadButton::LeftTrigger)),
-        pads.iter()
-            .any(|p| p.right_stick().length() > ocw_client::input::STICK_DEAD_ZONE * 2.0),
+        pads.iter().any(|p| {
+            p.right_stick().length() > ocw_client::input::STICK_DEAD_ZONE * 2.0
+                || p.pressed(GamepadButton::RightTrigger)
+        }),
         time.map_or(0.0, |t| t.delta_secs_f64()),
     ) && on("LB").is_none();
     let tapped = tapped.then(|| on(ocw_client::bindings::TAP_LB)).flatten();
@@ -1162,8 +1167,9 @@ mod tests {
         assert_eq!(PHOTO_LINE, "screenshot");
     }
 
-    /// A tap on LB is the navi's next screen: held long or with the right
-    /// stick moved (the camera's zoom) it is not.
+    /// A tap on LB is the navi's next screen: held long, with the right
+    /// stick moved (the camera's zoom) or with RB (both grips in VR: the
+    /// recentring) it is not.
     #[test]
     fn a_short_lb_press_without_the_stick_is_a_tap() {
         let mut t = LbTap::default();

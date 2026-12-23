@@ -52,9 +52,11 @@ pub mod kin;
 pub mod live;
 pub mod parked;
 pub mod plan;
+pub mod regrow;
 pub mod routing;
 pub mod rules;
 pub mod signals;
+pub mod stand;
 pub mod world;
 
 #[cfg(test)]
@@ -62,11 +64,15 @@ mod bus_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+mod stand_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_around;
 #[cfg(test)]
 mod tests_junctions;
+#[cfg(test)]
+mod tests_regrow;
 
 use ocw_world::RoadNetwork;
 use ocw_world::graph::{RoadClass, VertexId};
@@ -436,6 +442,9 @@ struct Entry {
     origin: bool,
     /// Vehicles per second now.
     rate: f64,
+    /// The bubble it feeds, and in a rider's sight (nothing appears).
+    bubble: Option<usize>,
+    seen: bool,
     /// A vehicle arrived but found no room at the rim: it enters as soon
     /// as there is (arrivals are delayed, never lost, so an edge carries
     /// its demand – spec 18E T11's counted daily totals).
@@ -456,6 +465,14 @@ pub struct TrafficSim {
     rebubble: bool,
     /// The bounding box of each edge (min x, min z, max x, max z).
     bounds: Vec<[f64; 4]>,
+    /// The roads by place, the bubbles by place, the riders' shares of the
+    /// vehicles and when the bubbles were last looked at ([`regrow`]).
+    edge_cells: regrow::EdgeCells,
+    bubble_grid: regrow::BubbleGrid,
+    shares: regrow::Shares,
+    bubbled_at: Tick,
+    /// Where a rider appeared since (a join, a teleport): filled close by.
+    arrived: Vec<Bubble>,
     curves: Curves,
     fingerprint: u64,
     tick: Tick,
@@ -495,6 +512,10 @@ pub struct TrafficSim {
     lines: Vec<bus::BusLine>,
     line_counts: bus::LineCounts,
     bus_spans: Vec<Vec<(f64, f64)>>,
+    /// The lines being joined anew on a grown network, and whether it
+    /// changed again since ([`regrow`]).
+    line_build: Option<bus::LineBuild>,
+    lines_stale: bool,
     bus_seen: std::collections::BTreeMap<(u32, u32), (f64, u32)>,
     bus_clock: Option<(u8, u32)>,
     bus_fill: bool,
@@ -522,29 +543,11 @@ impl TrafficSim {
         let rules: Vec<EdgeRule> = (0..n).map(|e| source.edge_rule(net, e)).collect();
         let passing: Vec<PassRule> = (0..n).map(|e| source.passing(net, e)).collect();
         let (lines, line_counts) = bus::lines_of(net, &rules, cfg.seed);
-        let bounds = net
-            .graph()
-            .edges
-            .iter()
-            .map(|e| {
-                e.points.iter().fold(
-                    [
-                        f64::INFINITY,
-                        f64::INFINITY,
-                        f64::NEG_INFINITY,
-                        f64::NEG_INFINITY,
-                    ],
-                    |b, p| {
-                        [
-                            b[0].min(p[0]),
-                            b[1].min(p[1]),
-                            b[2].max(p[0]),
-                            b[3].max(p[1]),
-                        ]
-                    },
-                )
-            })
-            .collect();
+        let bounds: Vec<[f64; 4]> = net.graph().edges.iter().map(regrow::bounds_of).collect();
+        let mut edge_cells = regrow::EdgeCells::default();
+        for (e, b) in bounds.iter().enumerate() {
+            edge_cells.add(e as u32, b);
+        }
         Self {
             cfg,
             source,
@@ -553,6 +556,11 @@ impl TrafficSim {
             live: Vec::new(),
             rebubble: false,
             bounds,
+            edge_cells,
+            bubble_grid: Default::default(),
+            shares: Default::default(),
+            bubbled_at: 0,
+            arrived: Vec::new(),
             curves: Curves::new(net),
             fingerprint: net.fingerprint(),
             tick: 0,
@@ -581,6 +589,8 @@ impl TrafficSim {
             gusts: Vec::new(),
             lane_k: Vec::new(),
             bus_spans: vec![Vec::new(); lines.len()],
+            line_build: None,
+            lines_stale: false,
             lines,
             line_counts,
             bus_seen: Default::default(),
@@ -630,6 +640,11 @@ impl TrafficSim {
     pub fn set_level(&mut self, level: TrafficLevel) {
         self.cfg.level = level;
         self.rates_at = None;
+    }
+
+    /// No more vehicles than this at once from now on.
+    pub fn set_max_vehicles(&mut self, n: usize) {
+        self.cfg.max_vehicles = n;
     }
 
     pub fn set_manners(&mut self, manners: DriverManners) {
@@ -1138,11 +1153,22 @@ impl TrafficSim {
             } else {
                 veh.stuck_s = 0.0;
             }
-            if !ok || veh.stuck_s > STUCK_S {
-                gone.push(i);
-                continue;
-            }
             let st = veh.f.route[veh.pos.step];
+            if !ok || veh.stuck_s > STUCK_S {
+                // Nothing vanishes in a rider's sight: at the end of its
+                // way it stands there until nobody sees it.
+                let g = net.geometry(st.edge as usize);
+                let along = if st.forward {
+                    veh.pos.s
+                } else {
+                    g.length() - veh.pos.s
+                };
+                let p = g.point_at(along);
+                if !regrow::in_sight(bubbles, [p[0], p[2]]) {
+                    gone.push(i);
+                    continue;
+                }
+            }
             let len = kin::step_len(net, &st);
             let lanes = self.rules[st.edge as usize].lanes_in(st.forward).max(1);
             veh.lane = veh.lane.min(lanes - 1);
@@ -1163,7 +1189,11 @@ impl TrafficSim {
         for (i, v) in self.vehicles.iter().enumerate() {
             if u64::from(v.f.id) % per_s == self.tick % per_s && !gone.contains(&i) {
                 let p = self.view(net, v).xz;
-                if !routing::inside(bubbles, p, self.cfg.margin_m + 50.0) {
+                // By place in the bubbles of the last look (at most half a
+                // second old), then all of them.
+                if !self.bubble_grid.inside(p, self.cfg.margin_m)
+                    && !routing::inside(bubbles, p, self.cfg.margin_m + 50.0)
+                {
                     gone.push(i);
                 }
             }
@@ -1179,6 +1209,10 @@ impl TrafficSim {
                 self.stats.despawned += 1;
             }
         }
+        if self.tick.is_multiple_of(per_s) {
+            self.recount_shares(net);
+        }
+        self.build_lines(net);
         self.update_bubbles(net, bubbles);
         self.spawn(net, bubbles, time);
         self.spawn_buses(net, bubbles, time);
@@ -1619,16 +1653,28 @@ impl TrafficSim {
             let line = &self.lines[b.line as usize];
             let from = b.base + v.f.route.len();
             let more = self.line_steps(net, line, from, factor);
-            if more.is_empty() {
+            if !more.is_empty() {
+                let n = v.f.route.len();
+                routing::link_turn(net, &mut v.f.route, &more[0]);
+                let mut ext = vec![v.f.route[n - 1]];
+                ext.extend_from_slice(&more);
+                v.f.route.extend_from_slice(&more);
+                return ext;
+            }
+            // The end of its line (or of the part that is loaded): it
+            // serves its stops until there, and the block beyond may come.
+            if !regrow::near_ways_end(net, v) {
+                return more;
+            }
+            let p =
+                net.graph().vertices[net.end_vertex(last.edge as usize, last.forward).0 as usize];
+            if !regrow::in_sight(bubbles, p) {
                 v.final_route = true;
                 return more;
             }
-            let n = v.f.route.len();
-            routing::link_turn(net, &mut v.f.route, &more[0]);
-            let mut ext = vec![v.f.route[n - 1]];
-            ext.extend_from_slice(&more);
-            v.f.route.extend_from_slice(&more);
-            return ext;
+            // In a rider's sight it drives on, out of service.
+            v.bus = None;
+            v.shift_to = 0.0;
         }
         let lim = routing::WalkLimits {
             bubbles,
@@ -1642,7 +1688,7 @@ impl TrafficSim {
             v.f.route.len() as u64,
             0xE7,
         );
-        let more = routing::walk(
+        let mut more = routing::walk(
             net,
             &self.rules,
             v.f.class,
@@ -1652,8 +1698,10 @@ impl TrafficSim {
             &lim,
         );
         if more.is_empty() {
-            v.final_route = true;
-            return more;
+            more = self.at_ways_end(net, v, bubbles, factor);
+            if more.is_empty() {
+                return more;
+            }
         }
         // The last step's turn now leads into the first new step; the
         // client gets the corrected step with the extension.
@@ -1736,29 +1784,45 @@ impl TrafficSim {
 
     /// Recomputes the active edges and the entries when the bubbles moved.
     fn update_bubbles(&mut self, net: &RoadNetwork, bubbles: &[Bubble]) {
-        let moved = std::mem::take(&mut self.rebubble)
+        let changed = std::mem::take(&mut self.rebubble);
+        let moved = changed
             || bubbles.len() != self.bubbles.len()
             || bubbles.iter().zip(&self.bubbles).any(|(a, b)| {
                 let (dx, dz) = (a.center[0] - b.center[0], a.center[1] - b.center[1]);
                 dx * dx + dz * dz > 25.0 * 25.0 || (a.radius - b.radius).abs() > 1.0
             });
-        if !moved {
+        // Many riders move at every moment: twice a second is enough.
+        let soon = self.tick < self.bubbled_at + u64::from(500 / self.cfg.step_ms.max(1));
+        if !moved || (soon && !changed && bubbles.len() == self.bubbles.len()) {
             return;
         }
+        self.bubbled_at = self.tick;
+        // Where a rider appeared: nobody has seen the roads there yet.
+        if self.any_filled {
+            let new = bubbles
+                .iter()
+                .filter(|b| {
+                    self.bubbles.iter().all(|o| {
+                        let (dx, dz) = (o.center[0] - b.center[0], o.center[1] - b.center[1]);
+                        dx * dx + dz * dz > b.radius * b.radius
+                    })
+                })
+                .copied();
+            self.arrived.extend(new);
+        }
         self.bubbles = bubbles.to_vec();
-        self.active.clear();
-        for (e, b) in self.bounds.iter().enumerate() {
-            if self.rules[e].access.is_none() {
-                continue;
-            }
-            let hit = bubbles.iter().any(|bb| {
-                let cx = bb.center[0].clamp(b[0], b[2]);
-                let cz = bb.center[1].clamp(b[1], b[3]);
-                let (dx, dz) = (cx - bb.center[0], cz - bb.center[1]);
-                dx * dx + dz * dz <= bb.radius * bb.radius
-            });
-            if hit {
-                self.active.push(e as u32);
+        let grid = regrow::BubbleGrid::new(regrow::thinned(bubbles), self.cfg.margin_m);
+        self.shares = regrow::Shares::new(grid.bubbles());
+        let was = std::mem::take(&mut self.active);
+        let mut active = self.edge_cells.near(grid.bubbles(), &self.bounds);
+        active.retain(|&e| !self.rules[e as usize].access.is_none());
+        self.active = active;
+        if !self.arrived.is_empty() {
+            // Left behind by a jump: filled again when a rider is back.
+            for e in was {
+                if self.active.binary_search(&e).is_err() {
+                    self.filled[e as usize] = false;
+                }
             }
         }
         self.entries.clear();
@@ -1772,7 +1836,7 @@ impl TrafficSim {
                     continue;
                 }
                 let start = if forward { edge.from } else { edge.to };
-                let outside = !routing::inside(bubbles, verts[start.0 as usize], 0.0);
+                let outside = !grid.inside(verts[start.0 as usize], 0.0);
                 if outside || routing::terminal(net, start) {
                     // Appear where the edge comes within half the margin.
                     let g = net.geometry(e as usize);
@@ -1782,18 +1846,23 @@ impl TrafficSim {
                         .map(|j| if forward { j } else { n - 1 - j })
                         .find(|&j| {
                             let p = g.points[j];
-                            routing::inside(bubbles, [p[0], p[2]], self.cfg.margin_m * 0.5)
+                            grid.inside([p[0], p[2]], self.cfg.margin_m * 0.5)
                         })
                         .map_or(0.0, |j| {
                             let c = g.cumulative[j];
                             if forward { c } else { len - c }
                         });
+                    let s = s.min((len - 1.0).max(0.0));
+                    let p = g.point_at(if forward { s } else { len - s });
+                    let p = [p[0], p[2]];
                     self.entries.push(Entry {
                         edge: e,
                         forward,
-                        s: s.min((len - 1.0).max(0.0)),
+                        s,
                         origin: !outside,
                         rate: 0.0,
+                        bubble: grid.find(p, self.cfg.margin_m),
+                        seen: regrow::in_sight(bubbles, p),
                         pending: false,
                     });
                 }
@@ -1801,12 +1870,20 @@ impl TrafficSim {
         }
         self.rates_at = None;
         self.need_fill = true;
+        let mut on = vec![bus::Within::None; self.bounds.len()];
+        if !self.lines.is_empty() {
+            for &e in &self.active {
+                on[e as usize] = grid.holds(&self.bounds[e as usize]);
+            }
+        }
         self.bus_spans = self
             .lines
             .iter()
-            .map(|l| bus::spans(net, l, bubbles))
+            .map(|l| bus::spans_in(net, l, |e| on[e], |p| grid.inside(p, 0.0)))
             .collect();
         self.bus_fill = true;
+        self.bubble_grid = grid;
+        self.recount_shares(net);
     }
 
     /// Spawns vehicles at the entries (by the demand of the hour) and
@@ -1835,6 +1912,7 @@ impl TrafficSim {
             let all = !self.any_filled;
             self.fill(net, bubbles, time, all);
             self.any_filled = true;
+            self.arrived.clear();
         }
         let dt = self.dt();
         for k in 0..self.entries.len() {
@@ -1842,6 +1920,9 @@ impl TrafficSim {
                 break;
             }
             let en = self.entries[k];
+            if en.seen {
+                continue;
+            }
             let p = en.rate * dt;
             let u = unit_f(key(
                 self.cfg.seed,
@@ -1862,6 +1943,14 @@ impl TrafficSim {
                 self.entries[k].pending = true;
                 continue;
             }
+            if !self
+                .shares
+                .room(en.bubble, self.vehicles.len(), self.cfg.max_vehicles)
+            {
+                self.entries[k].pending = true;
+                continue;
+            }
+            self.shares.add(en.bubble);
             self.entries[k].pending = false;
             let road = net.edge(en.edge as usize).class;
             let u2 = unit_f(key(self.cfg.seed, self.tick, u64::from(en.edge), 0xC1A55));
@@ -1914,13 +2003,19 @@ impl TrafficSim {
                         let near_rider = bubbles.iter().any(|b| {
                             let (dx, dz) = (pt[0] - b.center[0], pt[2] - b.center[1]);
                             dx * dx + dz * dz < (0.6 * b.radius) * (0.6 * b.radius)
+                                && !regrow::arrived_at(&self.arrived, b)
                         });
-                        if routing::inside(bubbles, [pt[0], pt[2]], 0.0)
+                        let bubble = self.bubble_grid.find([pt[0], pt[2]], 0.0);
+                        if bubble.is_some()
+                            && self
+                                .shares
+                                .room(bubble, self.vehicles.len(), self.cfg.max_vehicles)
                             && (all || !near_rider)
                             && at < len - 2.0
                             && !self.user_near(net, e, forward, at, 30.0)
                         {
                             let road = net.edge(e).class;
+                            self.shares.add(bubble);
                             self.spawn_walker(
                                 net,
                                 bubbles,

@@ -197,57 +197,65 @@ impl WorldRules {
             .zip(&world)
             .map(|(e, w)| edge_rule(w, e.class))
             .collect();
-        let mut controls = BTreeMap::new();
-        let mut controlled = BTreeSet::new();
-        let mut signalled = BTreeSet::new();
-        for (i, e) in graph.edges.iter().enumerate() {
-            if rules[i].access.is_none() {
-                continue;
-            }
-            let len = net.geometry(i).length() as f32;
-            for c in rr.controls_on(e.id) {
-                let ctrl = match c.kind {
-                    ControlKind::Signals => Control::Signals,
-                    ControlKind::Stop => Control::Stop,
-                    ControlKind::GiveWay => Control::GiveWay,
-                    // Lights at a crossing along the road: not a junction.
-                    ControlKind::CrossingSignals => continue,
-                };
-                // The nearer end: arriving there forward (at `to`) or
-                // backward (at `from`).
-                let at_to = c.along_m * 2.0 >= len;
-                let dist = if at_to { len - c.along_m } else { c.along_m };
-                if !c.at_junction && dist > SIGN_REACH_M {
-                    continue;
-                }
-                if !c.applies.includes(at_to) {
-                    continue;
-                }
-                let vertex = if at_to { e.to } else { e.from };
-                if net.edges_at(vertex).len() <= 2 {
-                    // A bend or a road end: nothing to give way to.
-                    continue;
-                }
-                controlled.insert(vertex.0);
-                if ctrl == Control::Signals {
-                    signalled.insert(vertex.0);
-                }
-                // The strictest of several (signals over a sign).
-                let key = (vertex.0, i as u32, at_to);
-                let old = controls.get(&key).copied();
-                if old.is_none_or(|o| strictness(ctrl) > strictness(o)) {
-                    controls.insert(key, ctrl);
-                }
-            }
-        }
-        Self {
+        let mut out = Self {
             world,
             rules,
-            controls,
-            controlled,
-            signalled,
+            controls: BTreeMap::new(),
+            controlled: BTreeSet::new(),
+            signalled: BTreeSet::new(),
             from_data: rr.data.is_some(),
             country: rr.country,
+        };
+        for i in 0..graph.edges.len() {
+            out.add_controls(rr, net, i);
+        }
+        out
+    }
+
+    /// The signals and signs of edge `i` at the junctions it leads to.
+    fn add_controls(&mut self, rr: &wt::RoadRules<'_>, net: &RoadNetwork, i: usize) {
+        if self.rules[i].access.is_none() {
+            return;
+        }
+        let e = net.edge(i);
+        let marks = rr.controls_on(e);
+        if marks.is_empty() {
+            return;
+        }
+        let len = net.geometry(i).length() as f32;
+        for c in marks {
+            let ctrl = match c.kind {
+                ControlKind::Signals => Control::Signals,
+                ControlKind::Stop => Control::Stop,
+                ControlKind::GiveWay => Control::GiveWay,
+                // Lights at a crossing along the road: not a junction.
+                ControlKind::CrossingSignals => continue,
+            };
+            // The nearer end: arriving there forward (at `to`) or
+            // backward (at `from`).
+            let at_to = c.along_m * 2.0 >= len;
+            let dist = if at_to { len - c.along_m } else { c.along_m };
+            if !c.at_junction && dist > SIGN_REACH_M {
+                continue;
+            }
+            if !c.applies.includes(at_to) {
+                continue;
+            }
+            let vertex = if at_to { e.to } else { e.from };
+            if net.edges_at(vertex).len() <= 2 {
+                // A bend or a road end: nothing to give way to.
+                continue;
+            }
+            self.controlled.insert(vertex.0);
+            if ctrl == Control::Signals {
+                self.signalled.insert(vertex.0);
+            }
+            // The strictest of several (signals over a sign).
+            let key = (vertex.0, i as u32, at_to);
+            let old = self.controls.get(&key).copied();
+            if old.is_none_or(|o| strictness(ctrl) > strictness(o)) {
+                self.controls.insert(key, ctrl);
+            }
         }
     }
 
@@ -320,6 +328,52 @@ impl EdgeRules for WorldRules {
     fn passing(&self, _net: &RoadNetwork, edge: usize) -> PassRule {
         let w = &self.world[edge];
         PassRule::new(w.country, w.urban, w.no_overtaking)
+    }
+
+    /// The rules of the roads that came or went, and the controls at the
+    /// junctions they meet others in.
+    fn network_changed(&mut self, net: &RoadNetwork, changed: &[usize]) {
+        let rr = net.road_rules();
+        let edges = &net.graph().edges;
+        for e in &edges[self.rules.len().min(edges.len())..] {
+            let w = rr.edge(e);
+            self.rules.push(edge_rule(&w, e.class));
+            self.world.push(w);
+        }
+        self.from_data = rr.data.is_some();
+        let mut vertices = BTreeSet::new();
+        for &i in changed {
+            let e = &edges[i];
+            let w = rr.edge(e);
+            self.rules[i] = edge_rule(&w, e.class);
+            self.world[i] = w;
+            if !e.is_tombstone() {
+                vertices.extend([e.from.0, e.to.0]);
+            }
+        }
+        // A gone road's junctions are found by its arrivals (its slot does
+        // not name them any more).
+        let gone: BTreeSet<u32> = changed
+            .iter()
+            .filter(|&&i| edges[i].is_tombstone())
+            .map(|&i| i as u32)
+            .collect();
+        vertices.extend(
+            self.controls
+                .keys()
+                .filter(|k| gone.contains(&k.1))
+                .map(|k| k.0),
+        );
+        self.controls.retain(|k, _| !vertices.contains(&k.0));
+        self.controlled.retain(|v| !vertices.contains(v));
+        self.signalled.retain(|v| !vertices.contains(v));
+        let again: BTreeSet<usize> = vertices
+            .iter()
+            .flat_map(|&v| net.edges_at(VertexId(v)).iter().copied())
+            .collect();
+        for i in again {
+            self.add_controls(&rr, net, i);
+        }
     }
 }
 

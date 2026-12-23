@@ -323,6 +323,7 @@ impl PieceGrid {
                 stops: Vec::new(),
                 bus_routes: Vec::new(),
                 parking: self.parking.clone(),
+                blocks: Default::default(),
             };
             // As the builder lists them: nodes in the extract's (id) order,
             // then the ways by id.

@@ -55,13 +55,13 @@ fn idle(app: &mut App) -> bool {
     drawn == known && s.building.is_empty() && s.ready.is_empty() && s.stale.is_empty()
 }
 
-/// Until nothing has been built for some frames (the ground detail looks
-/// only every few frames).
+/// Until nothing has been built for some frames (new chunks are skipped in
+/// their first).
 fn settle(app: &mut App) {
     let mut quiet = 0;
     until(app, "the ride settles", |app| {
         quiet = if idle(app) { quiet + 1 } else { 0 };
-        quiet > 3 * crate::ground_detail::SCAN_EVERY as usize
+        quiet > QUIET_FRAMES
     });
 }
 
@@ -191,7 +191,7 @@ fn watch(app: &mut App, kinds: &[&str]) -> (Vec<String>, usize) {
                 .all(|(id, e)| s.loaded.get(id).is_some_and(|n| n != e))
         };
         quiet = if swapped && idle(app) { quiet + 1 } else { 0 };
-        quiet > 3 * crate::ground_detail::SCAN_EVERY as usize
+        quiet > QUIET_FRAMES
     });
     (wrong, most)
 }
@@ -281,7 +281,7 @@ fn a_second_date_change_during_the_handover_leaves_no_gap() {
             assert_eq!(now.get(c), Some(&1), "{c:?}");
         }
         quiet = if idle(app) { quiet + 1 } else { 0 };
-        quiet > 3 * crate::ground_detail::SCAN_EVERY as usize
+        quiet > QUIET_FRAMES
     });
     assert_eq!(tiles(&mut app), (3, 3));
     assert_eq!(count::<crate::tile_swap::IncomingTile>(&mut app), 0);
