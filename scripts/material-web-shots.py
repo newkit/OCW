@@ -59,13 +59,9 @@ PROGRAMS_JS = """
     return {limit, programs: Object.entries(out).sort((a, b) => b[1] - a[1]).slice(0, 12)};
   };
 })();"""
-# Made-up riders: name, the frame's paint, body, jersey.
-RIDERS = {
-    "ada": ("Ada Rider", "#1565C0", "--body b --hair ponytail --skin 4", "--pattern chevrons --jersey #00838F --second #FFFFFF"),
-    "bea": ("Bea Climber", "#6A1B9A", "--body b-athletic --hair bun --skin 10", "--pattern sash --jersey #F9A825 --second #212121"),
-    "cy": ("Cy Paceline", "#C62828", "--body a --hair short --skin 8", "--pattern stripes --jersey #2E7D32 --second #FFFFFF"),
-    "dee": ("Dee Sprinter", "#FDD835", "--body c --hair short --skin 2", "--pattern band --jersey #283593 --second #FF7043"),
-}
+# Made-up riders (names only: signed out, the browser app gives every rider
+# the plain default look, spec 14 Phase 10 Q5).
+RIDERS = {"ada": "Ada Rider", "bea": "Bea Climber", "cy": "Cy Paceline", "dee": "Dee Sprinter"}
 FRAMES_JS = """(s) => new Promise((done) => {
   const t = []; let last = performance.now(); const end = last + s * 1000;
   const f = () => { const n = performance.now(); t.push(n - last); last = n;
@@ -144,7 +140,7 @@ def main():
                 pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
                 q = {"gpu": "webgl2", "quality": a.quality, "memory": a.memory, "bots": 0, "power": 0,
                      "world": conf["worlds"][s["world"]], "trust-root": root_key, "materials": option,
-                     "name": RIDERS[s["rider"]][0]}
+                     "name": RIDERS[s["rider"]]}
                 q.update({"route": s["route"]} if "route" in s else {"free": 1, "near": s["near"]})
                 pg.goto(root + "?" + urllib.parse.urlencode(q))
 
@@ -168,8 +164,7 @@ def main():
 
                 riding = until(lambda st: (st.get("frames") or 0) > 30 and not st.get("status"), 240)
                 commands(["view auto off", "traffic road off", "traffic air off", "hud off", "weather clear",
-                          f"workshop.paint {RIDERS[s['rider']][1]}", "workshop.apply",
-                          f"character {RIDERS[s['rider']][2]}", f"kit.design {RIDERS[s['rider']][3]}", "key.hold Down on", *s["commands"], "time pause"])
+                          "key.hold Down on", *s["commands"], "time pause"])
                 # The road, the ground, the houses and the gear.
                 want = 4 if state == "textured" else 0
                 have = until(lambda st: len(((st["heap"] or {}).get("materials") or {}).get("packs") or []) >= want, 120)
