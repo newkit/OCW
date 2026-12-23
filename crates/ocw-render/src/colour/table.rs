@@ -188,13 +188,17 @@ fn texels(image: &Image) -> Result<Vec<Rgb>, String> {
     let data = image.data.as_deref().ok_or("the table's values are gone")?;
     match d.format {
         TextureFormat::Rgba16Float => Ok(data
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|p| [0, 2, 4].map(|i| f16::from_le_bytes([p[i], p[i + 1]]).to_f32()))
             .collect()),
         TextureFormat::Rgb9e5Ufloat => Ok(data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|p| {
-                let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                let v = u32::from_le_bytes(*p);
                 let scale = ((v >> 27) as f32 - 24.0).exp2();
                 [0, 9, 18].map(|s| ((v >> s) & 0x1FF) as f32 * scale)
             })
