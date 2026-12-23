@@ -239,3 +239,13 @@ fn shrinking_keeps_the_mean() {
         assert!((mean(&img.shrunk(n, n)) - mean(&img)).abs() < 1e-4, "{n}");
     }
 }
+
+/// The stored picture is the same on every platform (the rounding to
+/// sRGB once was not): a drawn bark's fingerprint, found on Linux and macOS.
+#[test]
+fn a_drawn_bark_is_the_same_everywhere() {
+    let m = PlantManifest::parse(crate::plants::SHIPPED).unwrap();
+    let p = m.get("date_palm_bark").unwrap();
+    let img = bark::date_palm(512, f64::from(p.size_m), 5);
+    assert_eq!(&fingerprint(p, &img, 256)[..16], "2e43b6b1b2516df6");
+}
