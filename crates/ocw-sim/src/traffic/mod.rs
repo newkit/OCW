@@ -1661,7 +1661,11 @@ impl TrafficSim {
                 v.f.route.extend_from_slice(&more);
                 return ext;
             }
-            // The end of its line (or of the part that is loaded).
+            // The end of its line (or of the part that is loaded): it
+            // serves its stops until there, and the block beyond may come.
+            if !regrow::near_ways_end(net, v) {
+                return more;
+            }
             let p =
                 net.graph().vertices[net.end_vertex(last.edge as usize, last.forward).0 as usize];
             if !regrow::in_sight(bubbles, p) {

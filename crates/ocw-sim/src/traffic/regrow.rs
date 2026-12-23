@@ -326,6 +326,13 @@ const ROUTES_A_TICK: usize = 2;
 /// The metres before a route's end where the vehicle decides how to go on.
 const DECIDE_M: f64 = 80.0;
 
+/// Whether the vehicle is so close to the end of its route that it decides
+/// how to go on.
+pub(super) fn near_ways_end(net: &RoadNetwork, v: &super::Vehicle) -> bool {
+    let last = v.f.route.len() - 1;
+    v.pos.step >= last && super::kin::step_len(net, &v.f.route[last]) - v.pos.s <= DECIDE_M
+}
+
 impl TrafficSim {
     /// The network grew or dropped blocks (`net`:
     /// [`RoadNetwork::regrown`] of the one before, `changed`:
@@ -499,11 +506,10 @@ impl TrafficSim {
         bubbles: &[Bubble],
         factor: f64,
     ) -> Vec<Step> {
-        let last = v.f.route.len() - 1;
-        let st = v.f.route[last];
-        if v.pos.step < last || super::kin::step_len(net, &st) - v.pos.s > DECIDE_M {
+        if !near_ways_end(net, v) {
             return Vec::new();
         }
+        let st = v.f.route[v.f.route.len() - 1];
         let (e, back) = (st.edge as usize, !st.forward);
         let end = net.end_vertex(e, st.forward);
         let p = net.graph().vertices[end.0 as usize];

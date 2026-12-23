@@ -2157,6 +2157,27 @@ pub(crate) mod tests {
         assert!(client_changes >= 5, "{client_changes} for {st:?}");
         assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
         assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
+        // The rider stops: this ride was a hundred times faster than any
+        // car, now they come from both sides (a minute and a half).
+        for _ in 0..4500 {
+            let mut out = server.tick();
+            out.extend(
+                server
+                    .take_directed()
+                    .into_iter()
+                    .filter(|(c, _)| *c == conn)
+                    .map(|(_, b)| b),
+            );
+            let mut c = app
+                .world_mut()
+                .resource_mut::<crate::connection::ClientState>();
+            for b in &out {
+                if !matches!(ocw_protocol::decode_server(b), Ok(S::Snapshot(_))) {
+                    c.0.on_server_message(b, 0.0);
+                }
+            }
+        }
+        let s = app.world().resource::<DesktopStream>();
         // The road traffic went on on every network, and the app has the
         // server's cars near the rider at the end of the ride, on roads
         // that came during it.

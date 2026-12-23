@@ -147,7 +147,9 @@ fn traffic_goes_on_over_blocks_that_come_and_go() {
                     None => assert!(dist(*p, me) > 590.0, "{id} appeared at {p:?}, rider {x}"),
                     Some(o) => {
                         assert!(dist(*o, *p) < 6.0, "{id} jumped {o:?} -> {p:?}");
-                        crossed += usize::from(o[0] < 8000.0 && p[0] >= 8000.0);
+                        for line in [8000.0, 16000.0] {
+                            crossed += usize::from((o[0] < line) != (p[0] < line));
+                        }
                     }
                 }
             }
@@ -168,7 +170,10 @@ fn traffic_goes_on_over_blocks_that_come_and_go() {
     }
     assert!(changes >= 3, "two blocks came, one went: {changes}");
     assert!(fewest >= 5, "at one time only {fewest} vehicles");
-    assert!(crossed > 5, "over the first block line: {crossed}");
+    assert!(
+        crossed > 5,
+        "over the block lines: {crossed}, fewest {fewest}"
+    );
 }
 
 /// Beside a rider at a dead end nothing comes out of nowhere and nothing
@@ -413,7 +418,18 @@ fn buses_stay_on_their_lines_when_a_block_comes() {
     while on_line(&sim).is_empty() {
         assert_eq!(run(&mut sim, &net, t, 50), 0, "no land there yet");
         t += 50;
-        assert!(t < 36_000, "no bus in an hour");
+        assert!(
+            t < 36_000,
+            "no bus in an hour: {:?}, lines {:?}, spans {:?}, {} vehicles, seen {:?}",
+            sim.line_counts,
+            sim.lines
+                .iter()
+                .map(|l| (l.length, l.stops.len(), l.base_min, l.steps.len()))
+                .collect::<Vec<_>>(),
+            sim.bus_spans,
+            sim.vehicles.len(),
+            sim.bus_seen,
+        );
     }
     let (ids, before) = (on_line(&sim), length(&sim));
     add(&mut part, &blocks, &names[1]);
