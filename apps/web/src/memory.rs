@@ -298,6 +298,19 @@ pub fn install_limits(app: &mut App, mode: MemoryMode) {
     }
 }
 
+/// Lets the table of the Blender Filmic tonemapping go, which nothing here
+/// uses (every view has Bevy's default, TonyMcMapface, or none): 2 MB of
+/// graphics memory and 2 MB of heap for the whole visit. The small AgX
+/// table stays: views without a table bind it.
+pub fn drop_unused_tonemapping(app: &mut App) {
+    if let Some(mut luts) = app
+        .world_mut()
+        .get_resource_mut::<bevy::core_pipeline::tonemapping::TonemappingLuts>()
+    {
+        luts.blender_filmic = luts.agx.clone();
+    }
+}
+
 /// The graphics memory left under the limit, every frame: the material
 /// library's textures load and stay by it, not by the guard's steps – they
 /// are a small fixed part (about 1 % of what the guard counts) and cutting
@@ -651,6 +664,31 @@ mod tests {
             install_limits(&mut app, mode);
             assert_eq!(app.world().contains_resource::<GpuLimit>(), there);
         }
+    }
+
+    /// The table no view uses leaves the page before anything is drawn; the
+    /// two that views bind stay.
+    #[test]
+    fn the_unused_tonemapping_table_goes() {
+        use bevy::core_pipeline::tonemapping::{Tonemapping, TonemappingLuts, TonemappingPlugin};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<bevy::shader::Shader>()
+            .add_plugins(TonemappingPlugin);
+        let blender = app
+            .world()
+            .resource::<TonemappingLuts>()
+            .blender_filmic
+            .id();
+        drop_unused_tonemapping(&mut app);
+        app.update();
+        app.update();
+        let luts = app.world().resource::<TonemappingLuts>();
+        let images = app.world().resource::<Assets<Image>>();
+        assert!(!images.contains(blender));
+        assert!(images.contains(&luts.agx) && images.contains(&luts.tony_mc_mapface));
+        assert_eq!(Tonemapping::default(), Tonemapping::TonyMcMapface);
     }
 
     #[test]

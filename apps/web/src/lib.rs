@@ -941,6 +941,7 @@ pub fn app_with_settings(
     // Bevy allocates the point lights' shadow cube (1024² × 6, 24 MB) even
     // though no light of ours casts a point shadow: phones take a tiny one.
     memory::install_limits(&mut app, memory);
+    memory::drop_unused_tonemapping(&mut app);
     app.insert_resource(memory::AheadCap(memory.ahead_cap()));
     if let Some(size) = memory.photo_size() {
         app.insert_resource(size);
