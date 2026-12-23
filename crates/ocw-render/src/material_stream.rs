@@ -541,6 +541,13 @@ mod tests {
         let look = |app: &App| {
             let m = app.world().resource::<Assets<RoadMaterial>>();
             let e = &m.get(&handle).unwrap().extension;
+            // The colour of a surface is there before its picture and stays
+            // when it goes (realism stage TX1c).
+            let lib = app.world().resource::<MaterialLibrary>();
+            let [r, g, b] = lib.road_tints[0];
+            assert!(r < 0.5, "asphalt is darker than its picture");
+            assert_eq!(e.look.tints[0], Vec4::new(r, g, b, 1.0));
+            assert_eq!(e.look.tints[1], Vec4::ONE, "worn asphalt");
             (e.look.mode.x, e.albedo.is_some(), e.look.sizes[0].x)
         };
         let (textured, maps, size) = look(&app);
