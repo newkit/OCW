@@ -4,38 +4,13 @@
 //! bridge's look: a material library can replace it (textures per
 //! material and part) without touching the geometry.
 
-use ocw_world::bridges::{Bridge, BridgeMaterial, BridgePart, bridge_mesh};
+use ocw_world::bridges::{Bridge, bridge_mesh};
 use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::package::MeshArrays;
 use bevy::math::Vec2;
 
-fn lin(r: f32, g: f32, b: f32) -> [f32; 4] {
-    let c = bevy::color::Color::srgb(r, g, b).to_linear();
-    [c.red, c.green, c.blue, 1.0]
-}
-
-/// Plain colour (linear RGBA) of a bridge part of a material: the hook for
-/// the material library.
-pub fn bridge_colour(material: BridgeMaterial, part: BridgePart) -> [f32; 4] {
-    let base = match material {
-        BridgeMaterial::Concrete => (0.66, 0.65, 0.62),
-        BridgeMaterial::Stone => (0.58, 0.54, 0.47),
-        BridgeMaterial::Steel => (0.36, 0.40, 0.43),
-        BridgeMaterial::Wood => (0.47, 0.33, 0.21),
-    };
-    let (r, g, b) = match part {
-        // Railings of concrete bridges are steel; the rest is the material.
-        BridgePart::Railing if material == BridgeMaterial::Concrete => (0.55, 0.57, 0.58),
-        BridgePart::Frame if material == BridgeMaterial::Concrete => (0.36, 0.40, 0.43),
-        BridgePart::Roof => (0.40, 0.26, 0.18),
-        // Supports a little darker (weathered, damp).
-        BridgePart::Pier | BridgePart::Abutment => (base.0 * 0.88, base.1 * 0.88, base.2 * 0.88),
-        BridgePart::Arch => (base.0 * 0.92, base.1 * 0.92, base.2 * 0.92),
-        _ => base,
-    };
-    lin(r, g, b)
-}
+pub use ocw_world::looks::surfaces::bridge_colour;
 
 /// The meshes of `bridges`, in package metres.
 pub fn bridge_arrays(bridges: &[&Bridge]) -> MeshArrays {
@@ -418,7 +393,9 @@ pub fn own_bridges<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_world::bridges::{BridgeSource, BridgeStructure, Pier, Railing};
+    use ocw_world::bridges::{
+        BridgeMaterial, BridgePart, BridgeSource, BridgeStructure, Pier, Railing,
+    };
     use ocw_world::graph::EdgeId;
 
     fn bridge(material: BridgeMaterial) -> Bridge {

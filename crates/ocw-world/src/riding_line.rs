@@ -153,6 +153,21 @@ impl RoadLayout {
     }
 }
 
+/// The easing window: every [`SMOOTH_STEP_M`] over ±[`SMOOTH_M`].
+const N: i32 = (SMOOTH_M / SMOOTH_STEP_M) as i32;
+pub(crate) const WINDOW: usize = 2 * N as usize + 1;
+
+/// The lines over an easing window averaged with triangular weights.
+pub(crate) fn eased(lines: &[f64; WINDOW]) -> f64 {
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for (k, line) in (-N..=N).zip(lines) {
+        let w = f64::from(N + 1 - k.abs());
+        sum += w * line;
+        weights += w;
+    }
+    sum / weights
+}
+
 /// The riding line at `distance` on `track` (m from the centreline,
 /// positive = right): [`Track::line_layout`]'s line, averaged with
 /// triangular weights over ±[`SMOOTH_M`] around [`LOOKAHEAD_M`] ahead so
@@ -164,17 +179,18 @@ pub fn riding_line(track: &dyn Track, distance: f64) -> f64 {
     if here.kind == WayKind::None {
         return 0.0;
     }
-    let n = (SMOOTH_M / SMOOTH_STEP_M).round() as i32;
     let centre = distance + LOOKAHEAD_M;
-    let (mut sum, mut weights) = (0.0, 0.0);
-    for k in -n..=n {
-        let w = f64::from(n + 1 - k.abs());
-        let at = track.line_layout(centre + f64::from(k) * SMOOTH_STEP_M);
-        sum += w * at.line();
-        weights += w;
-    }
+    let place = |k: i32| centre + f64::from(k) * SMOOTH_STEP_M;
+    let smooth = track.eased_line(place(-N), place(N)).unwrap_or_else(|| {
+        let (mut at, mut lines) = ([0.0; WINDOW], [0.0; WINDOW]);
+        for (k, at) in (-N..=N).zip(&mut at) {
+            *at = place(k);
+        }
+        track.lines_at(&at, &mut lines);
+        eased(&lines)
+    });
     let cap = here.cap();
-    let line = (sum / weights).clamp(-cap, cap);
+    let line = smooth.clamp(-cap, cap);
     // Through the gap of a "Road closed" barrier on the road (spec 18D /
     // 18L, [`crate::closure_gates`]).
     match track.line_gate(distance) {

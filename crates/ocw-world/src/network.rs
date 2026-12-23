@@ -623,6 +623,11 @@ impl RoadNetwork {
         self.closure_gates.get()
     }
 
+    /// Whether any barrier's gap is in force ([`Self::closure_gates`]).
+    pub fn has_closure_gates(&self) -> bool {
+        self.closure_gates.any()
+    }
+
     /// The shared handle of the barriers' gaps (the collisions read the
     /// boards through it).
     pub fn closure_gate_handle(&self) -> crate::closure_gates::GateHandle {
