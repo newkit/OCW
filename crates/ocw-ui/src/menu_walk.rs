@@ -1602,7 +1602,7 @@ pub fn check_vr_computer(app: &mut App) -> Vec<String> {
             ],
         ),
         ("RIDE 2/3", &["Speed", "W per kg", "Cadence", "Heart rate"]),
-        ("OWN 1 3/3", &["Power 3 s", "Heart rate"]),
+        ("OWN 1 · 3/3", &["Power 3 s", "Heart rate"]),
         // Hidden: speed and power stay on the unit.
         ("", &["Speed", "Power"]),
         (
