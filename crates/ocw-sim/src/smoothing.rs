@@ -56,6 +56,32 @@ pub const OWN_SNAP_AFTER_S: f64 = 1.0;
 pub const OWN_MIN_SNAP_M: f64 = 0.5;
 pub const OWN_MAX_BLEND_M: f64 = 5.0;
 
+/// After a drop (spec 6.2.1 *The group rides on in a drop*) everybody may
+/// be metres from where the client rode them on to: until this long after
+/// the server is heard again (s), and until the offset is under
+/// [`WIDE_END_M`], errors up to [`WIDE_MAX_BLEND_M`] are blended instead
+/// of drawn at once …
+pub const WIDE_S: f64 = 3.0;
+pub const WIDE_END_M: f64 = 0.25;
+pub const WIDE_MAX_BLEND_M: f64 = 40.0;
+/// … the own rider's by at most this share of its speed (the others' by
+/// [`ALONG_CAP_SHARE`] as always): nobody is drawn riding backwards.
+pub const OWN_WIDE_CAP_SHARE: f64 = 0.15;
+/// The correction's floor for a rider drawn ahead of its place (m/s): a
+/// standing rider does not visibly roll back.
+pub const WIDE_BACK_MIN_MPS: f64 = 0.05;
+
+/// The correction speed's cap after a drop at `speed` for a rider drawn
+/// `off_m` from its place (positive: ahead of it); `share` of the speed.
+pub fn wide_cap(speed: f64, off_m: f64, share: f64) -> f64 {
+    let floor = if off_m > 0.0 {
+        WIDE_BACK_MIN_MPS
+    } else {
+        ALONG_CAP_MIN_MPS
+    };
+    (share * speed.abs()).max(floor)
+}
+
 /// The own rider's correction speed cap at `speed` (m/s).
 pub fn own_cap(speed: f64) -> f64 {
     (OWN_CAP_SHARE * speed.abs()).max(OWN_CAP_MIN_MPS)
@@ -152,6 +178,8 @@ pub struct VisualOffset {
     pub along: OffsetBlend,
     pub lateral: OffsetBlend,
     pub heading: OffsetBlend,
+    /// Opened wide after a drop until then (s; [`WIDE_S`]).
+    wide_until: Option<f64>,
 }
 
 /// What [`VisualOffset::correct`] did.
@@ -162,6 +190,18 @@ pub enum Correction {
 }
 
 impl VisualOffset {
+    /// The server is heard again at `t` after a drop: larger errors are
+    /// blended for a while ([`WIDE_S`]).
+    pub fn open_wide(&mut self, t: f64) {
+        self.wide_until = Some(t + WIDE_S);
+    }
+
+    /// Still wide at `t` (see [`WIDE_S`]).
+    pub fn wide(&self, t: f64) -> bool {
+        self.wide_until
+            .is_some_and(|u| t < u || self.along.offset(t).abs() > WIDE_END_M)
+    }
+
     /// The drawn place moved by (`along`, `lateral`, `heading`) at `t`
     /// although the rider did not (old guess minus new truth): blended
     /// away, or a snap above [`snap_threshold_m`] at `speed`.
@@ -170,12 +210,17 @@ impl VisualOffset {
     /// does not step).
     pub fn correct(&mut self, t: f64, delta: [f64; 3], rate: [f64; 3], speed: f64) -> Correction {
         let total = self.along.offset(t) + delta[0];
-        if total.abs() > snap_threshold_m(speed) {
+        let (most, cap) = if self.wide(t) {
+            (WIDE_MAX_BLEND_M, wide_cap(speed, total, ALONG_CAP_SHARE))
+        } else {
+            (snap_threshold_m(speed), along_cap(speed))
+        };
+        if total.abs() > most {
             self.clear();
             return Correction::Snapped;
         }
         self.along
-            .add_with_rate(t, delta[0], rate[0], ALONG_TAU_S, along_cap(speed));
+            .add_with_rate(t, delta[0], rate[0], ALONG_TAU_S, cap);
         self.lateral
             .add_with_rate(t, delta[1], rate[1], LATERAL_TAU_S, LATERAL_CAP_MPS);
         self.heading
@@ -196,11 +241,17 @@ impl VisualOffset {
     ) -> Correction {
         // The correction itself decides (an offset still decaying – a path
         // swap's swerve, P3 – is not a reason to snap).
-        if delta[0].abs() > own_snap_threshold_m(speed) {
+        let along = self.along.offset(t) + delta[0];
+        let wide = self.wide(t);
+        let far = if wide {
+            along.abs() > WIDE_MAX_BLEND_M
+        } else {
+            delta[0].abs() > own_snap_threshold_m(speed)
+        };
+        if far {
             self.clear();
             return Correction::Snapped;
         }
-        let along = self.along.offset(t) + delta[0];
         let lateral = self.lateral.offset(t) + delta[1];
         let tau = if along.abs() < OWN_BAND_ALONG_M && lateral.abs() < OWN_BAND_LATERAL_M {
             OWN_BAND_TAU_S
@@ -208,7 +259,13 @@ impl VisualOffset {
             OWN_TAU_S
         };
         let cap = own_cap(speed);
-        self.along.add_with_rate(t, delta[0], rate[0], tau, cap);
+        let along_cap = if wide {
+            wide_cap(speed, along, OWN_WIDE_CAP_SHARE)
+        } else {
+            cap
+        };
+        self.along
+            .add_with_rate(t, delta[0], rate[0], tau, along_cap);
         self.lateral.add_with_rate(t, delta[1], rate[1], tau, cap);
         self.heading
             .add_with_rate(t, delta[2], rate[2], tau, f64::INFINITY);
@@ -377,5 +434,42 @@ mod tests {
         assert!(worst_rate(&o.lateral, 0.0, 3.0) <= 1.0 + 1e-6);
         assert!(o.at(0.0).1 == 0.8 && o.at(1.5).1.abs() < 0.04);
         assert!(o.at(1.0).2.abs() < 0.001);
+    }
+
+    /// 6.2.1 *The group rides on in a drop*: for 3 s after a drop, and until
+    /// it is blended away, an error of metres is ridden off at a share of
+    /// the speed instead of drawn at once; then the old limits hold again.
+    #[test]
+    fn after_a_drop_metres_are_blended() {
+        let v = 11.1;
+        for own in [false, true] {
+            let mut o = VisualOffset::default();
+            let correct = |o: &mut VisualOffset, t: f64, d: f64| {
+                if own {
+                    o.correct_own(t, [d, 0.0, 0.0], [0.0; 3], v)
+                } else {
+                    o.correct(t, [d, 0.0, 0.0], [0.0; 3], v)
+                }
+            };
+            assert_eq!(correct(&mut o, 1.0, 12.0), Correction::Snapped);
+            o.open_wide(10.0);
+            assert_eq!(correct(&mut o, 10.0, 12.0), Correction::Blended);
+            let share = if own {
+                OWN_WIDE_CAP_SHARE
+            } else {
+                ALONG_CAP_SHARE
+            };
+            // Drawn ahead of its place: slower for a while, never backwards.
+            let worst = worst_rate(&o.along, 10.0, 25.0);
+            assert!(worst <= share * v * 1.01, "{worst}");
+            assert!(o.wide(14.0), "still metres to go");
+            assert!(!o.wide(30.0));
+            assert_eq!(correct(&mut o, 30.0, 12.0), Correction::Snapped);
+            o.open_wide(40.0);
+            assert_eq!(correct(&mut o, 40.0, 41.0), Correction::Snapped);
+        }
+        // A standing rider drawn too far ahead hardly rolls back.
+        assert_eq!(wide_cap(0.0, 2.0, 0.15), WIDE_BACK_MIN_MPS);
+        assert_eq!(wide_cap(0.0, -2.0, 0.15), ALONG_CAP_MIN_MPS);
     }
 }

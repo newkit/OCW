@@ -630,6 +630,11 @@ impl ClientCore {
         let input_tick = if input_tick > 0 {
             let said = input_tick as i64 - server_tick as i64;
             let off = match self.sync.ack_offset {
+                // After a drop the first inputs that reach the server may
+                // be seconds old (they waited in QUIC's buffer), and the
+                // server takes the relation from them: not a slower
+                // network, the one before the drop holds.
+                Some(used) if used > said && self.recovering(now_s) => used,
                 Some(used) if (said - used).abs() < ACK_HYSTERESIS_STEPS => used,
                 _ => said,
             };

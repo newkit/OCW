@@ -69,6 +69,17 @@ fn steer(rate: f64, off: f64, slow: f64, fast: f64) -> f64 {
     rate + (want - rate).clamp(-RATE_SLEW, RATE_SLEW)
 }
 
+/// Without a snapshot the clocks keep a rate for this long, then run at
+/// real time (s): a rate of a few percent held through a drop of 25 s
+/// would move them by a second.
+const RATE_HOLD_S: f64 = 1.0;
+
+/// How far a clock at `rate` runs in `dt` seconds without a snapshot.
+fn ran(dt: f64, rate: f64) -> f64 {
+    let held = dt.min(RATE_HOLD_S);
+    held * rate + (dt - held)
+}
+
 /// The playback clock (see the module docs). All times in seconds: the
 /// client's clock for arrivals and `now`, the server's (tick × 20 ms) for
 /// the playback.
@@ -152,14 +163,14 @@ impl PlaybackClock {
 
     /// The server time the others are drawn at, at client time `now_s`.
     pub fn playback_s(&self, now_s: f64) -> f64 {
-        self.p0 + (now_s - self.t0) * self.rate
+        self.p0 + ran(now_s - self.t0, self.rate)
     }
 
     /// The server's time now as the playback sees it (s): the estimate of
     /// [`Self::server_now_s`] followed without a step (up to [`MAX_RATE`]
     /// off real time) – what is drawn "in the present" (6.2.1 Q3).
     pub fn present_s(&self, now_s: f64) -> f64 {
-        self.n0 + (now_s - self.t0) * self.now_rate
+        self.n0 + ran(now_s - self.t0, self.now_rate)
     }
 
     pub fn present_tick(&self, now_s: f64) -> f64 {
@@ -473,5 +484,14 @@ mod tests {
             c.on_snapshot(i * 2, at, at);
         }
         assert!((c.target_s() - 0.07).abs() < 0.011, "{}", c.target_s());
+    }
+
+    /// A drop: a rate off 1 is held for a second only, then the clocks run
+    /// at real time (25 s at 2 % would be half a second).
+    #[test]
+    fn a_silent_link_runs_at_real_time() {
+        assert_eq!(ran(0.5, 1.02), 0.5 * 1.02);
+        assert!((ran(25.0, 1.02) - 25.02).abs() < 1e-9);
+        assert!((ran(25.0, 0.95) - 24.95).abs() < 1e-9);
     }
 }

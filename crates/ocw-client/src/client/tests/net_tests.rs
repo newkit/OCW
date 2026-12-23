@@ -453,15 +453,20 @@ fn after_a_one_second_outage_the_others_are_back_within_half_a_second() {
     }
 }
 
-/// N5 / R5: a 3 s outage – the others roll out to a stand in the 2nd
-/// second (no data after 2 s) and, with an error the cap cannot remove
-/// within a second, are drawn at their place at once when it ends.
+/// A 3 s outage: the others ride on with the server's physics (spec 6.2.1
+/// *The group rides on in a drop*) and are where the server has them when
+/// it ends. Before, they rolled out to a stand in the 2nd second and were
+/// put 15 – 17 m ahead at its end.
 #[test]
-fn a_three_second_outage_rolls_out_and_snaps_back() {
-    let r = net_run_at(lost(30), 5, 20.0, Bunch::Far);
-    assert!(r.longest_stop_s > 0.8 && r.longest_stop_s < 1.2, "{r:?}");
-    assert!(r.snapped > 0, "{r:?}");
-    assert!(r.recovered_s.is_some_and(|s| s <= 0.5), "{r:?}");
+fn a_three_second_outage_is_ridden_through() {
+    for bunch in [Bunch::Near, Bunch::Far] {
+        let r = net_run_at(lost(30), 5, 20.0, bunch);
+        let what = format!("outage 3 s, {bunch:?}");
+        smooth(&r, &what);
+        assert!(r.recovered_s.is_some_and(|s| s <= 0.5), "{what}: {r:?}");
+        assert_eq!(r.snapped, 0, "{what}: {r:?}");
+        assert!(r.guessed_max_s > 2.8, "{what}: {r:?}");
+    }
 }
 
 /// N2: reordered datagrams (10 % swaps) and duplicates (5 %): the older

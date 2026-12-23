@@ -10,6 +10,7 @@
 pub mod air;
 pub mod avoid;
 pub mod build;
+pub mod bunch;
 pub mod collide;
 pub mod damage;
 pub mod drafting;

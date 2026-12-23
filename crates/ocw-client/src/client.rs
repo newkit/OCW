@@ -24,6 +24,7 @@ use ocw_world::{Junction, RidePath, RoadNetwork, Route, RoutePlan, RouteState, T
 
 use crate::event::{EventClient, GhostKey, GhostOutcome};
 
+mod silence;
 mod steer_device;
 mod steer_log;
 mod sync;
@@ -265,6 +266,11 @@ pub struct ClientCore {
     /// Latest known state of the other riders, advanced every physics tick
     /// (for predicting the local rider's drafting).
     others_now: Vec<(RiderId, RiderState)>,
+    /// The others ridden on while the server is not heard (spec 6.2.1
+    /// *The group rides on in a drop*), and until when after it snapshots
+    /// that waited in a buffer may come.
+    silence: Option<silence::Silence>,
+    recovering_until: Option<f64>,
     /// Others flying in god mode in the last snapshot (out of the
     /// collisions, spec §14 Phase 13).
     flying_others: Vec<RiderId>,
@@ -525,6 +531,8 @@ impl ClientCore {
             others_now_age_s: 0.0,
             present_w: BTreeMap::new(),
             others_now: Vec::new(),
+            silence: None,
+            recovering_until: None,
             flying_others: Vec::new(),
             predict_rider_contacts: true,
             names: BTreeMap::new(),
@@ -1801,6 +1809,8 @@ impl ClientCore {
         self.playback.reset();
         self.others_offset.clear();
         self.present_w.clear();
+        self.silence = None;
+        self.recovering_until = None;
     }
 
     /// How rider `id` may be guessed when its data stops (6.2.1 R3): not
@@ -1871,6 +1881,9 @@ impl ClientCore {
     /// at its weight).
     fn update_weights(&mut self, now_s: f64) {
         let p = self.playback.playback_tick(now_s);
+        // After a drop a rider may be metres from where it was ridden on
+        // to: the weight follows as slowly as the offset does.
+        let share = if self.recovering(now_s) { 0.1 } else { 1.0 };
         let next: BTreeMap<RiderId, (f64, f64, f64)> = self
             .others_at(p)
             .into_iter()
@@ -1881,7 +1894,7 @@ impl ClientCore {
                 } else {
                     to
                 };
-                (id, (now_s, from, to))
+                (id, (now_s, from, from + (to - from) * share))
             })
             .collect();
         self.present_w = next;
@@ -1971,7 +1984,7 @@ impl ClientCore {
             }
         }
         self.others_offset
-            .retain(|id, o| after.0.contains_key(id) && o.active(now_s));
+            .retain(|id, o| after.0.contains_key(id) && (o.active(now_s) || o.wide(now_s)));
         done
     }
 
@@ -2013,6 +2026,7 @@ impl ClientCore {
         }
         let read_s = now_s;
         self.clock_s = read_s;
+        self.end_silence(read_s);
         self.stats.snapshots += 1;
         self.stats.last_snapshot_tick = s.server_tick;
         // Read a frame late (see `arrival`): the prediction extrapolates
@@ -2037,7 +2051,9 @@ impl ClientCore {
             Some((at, _)) if at > now_s - 1.0 => at,
             _ => now_s - late_s,
         };
-        let age_s = self.snapshot_age_s + late_s;
+        // The first ones after a drop may have waited in QUIC's buffer.
+        let waited_s = self.late_after_drop(s.server_tick, now_s, read_s);
+        let age_s = self.snapshot_age_s + late_s.max(waited_s);
         self.stats.extrapolated_ticks
             [((age_s.max(0.0) / ocw_core::SIM_DT).round() as usize).min(4)] += 1;
         self.last_snapshot_at = Some((s.server_tick, now_s));
@@ -2330,8 +2346,11 @@ impl ClientCore {
             }
         }
         if own_seen {
-            // A snap (teleport, large error) must not be interpolated.
-            if self.predictor.last_error().abs() > ocw_sim::prediction::SNAP_THRESHOLD_M {
+            // A snap (teleport, large error) must not be interpolated; a
+            // large error blended after a drop is no snap (`draw_moved`).
+            if self.predictor.last_error().abs() > ocw_sim::prediction::SNAP_THRESHOLD_M
+                && self.sync.own_offset.at(read_s).0 == 0.0
+            {
                 self.prev_state = self.predictor.state();
             }
         }
@@ -2364,7 +2383,9 @@ impl ClientCore {
             Some((at, _)) if at > read_s - 1.0 => at,
             _ => read_s,
         };
-        self.playback.on_snapshot(s.server_tick, arrival_s, read_s);
+        if waited_s == 0.0 {
+            self.playback.on_snapshot(s.server_tick, arrival_s, read_s);
+        }
         self.others.set_keep(keep.clone());
         self.insert_others(s.server_tick, others, read_s);
         self.update_weights(read_s);
@@ -3530,8 +3551,11 @@ impl ClientCore {
                 }
             }
         }
-        // Moved on as the others' guess (6.2.1 R3): at their speed for
-        // [`GUESS_S`] after their snapshot, then rolling out to a stand.
+        // While the server is silent the group rides on as it does there.
+        self.ride_others_on(&me, weather.as_ref());
+        // The rest moved on as the others' guess (6.2.1 R3): at their
+        // speed for [`GUESS_S`] after their snapshot, then rolling out to
+        // a stand.
         let ease = |age: f64| {
             let u = ((age - ocw_sim::interpolation::GUESS_S) / ocw_sim::interpolation::ROLL_OUT_S)
                 .clamp(0.0, 1.0);
@@ -3542,7 +3566,10 @@ impl ClientCore {
             ease(self.others_now_age_s + ocw_core::SIM_DT),
         );
         self.others_now_age_s += ocw_core::SIM_DT;
-        for (_, o) in &mut self.others_now {
+        for (id, o) in &mut self.others_now {
+            if self.silence.as_ref().is_some_and(|s| s.rides(*id)) {
+                continue;
+            }
             if after < before {
                 o.speed = if before > 0.0 {
                     o.speed * after / before
@@ -5377,6 +5404,7 @@ mod tests {
 
     use super::*;
 
+    mod drop_tests;
     mod freeride_scenarios;
     mod net_tests;
     mod off_road_tests;

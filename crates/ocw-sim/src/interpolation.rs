@@ -15,8 +15,10 @@
 //! [`GUESS_S`] of full guessing the speed eases to 0 over [`ROLL_OUT_S`]
 //! (the rider rolls out, it never freezes in mid-pedal), and a rider
 //! without data for [`NO_DATA_S`] stands and is marked as without data.
+//! While the whole link is silent the client rides the group on instead
+//! ([`SnapshotBuffer::ride_on`], [`crate::bunch`]) and the riders are drawn there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use ocw_core::{RiderId, SIM_DT};
 
@@ -24,6 +26,9 @@ use crate::physics::RiderState;
 
 /// Snapshots kept (3.2 s at 10 Hz).
 const MAX_SNAPSHOTS: usize = 32;
+/// Ticks of the group ridden on that are kept (2 s; the playback is at
+/// most a delay behind the newest).
+const MAX_RIDDEN: usize = 100;
 
 /// Full extrapolation for this long after the newest data (s; 6.2.1 Q4).
 pub const GUESS_S: f64 = 1.0;
@@ -99,6 +104,9 @@ pub struct SnapshotBuffer {
     /// T2: far riders come only every few snapshots of a split one; a
     /// compact client keeps a rider until it is told it left).
     keep: std::collections::BTreeSet<RiderId>,
+    /// The group ridden on by the client since the newest snapshot, by
+    /// server tick ([`Self::ride_on`]).
+    ridden: VecDeque<(f64, BTreeMap<RiderId, RiderState>)>,
 }
 
 impl SnapshotBuffer {
@@ -144,6 +152,9 @@ impl SnapshotBuffer {
             }
         }
         self.snapshots.insert(tick, states);
+        if newest.is_none_or(|n| tick > n) {
+            self.ridden.clear();
+        }
         while self.snapshots.len() > MAX_SNAPSHOTS {
             self.snapshots.pop_first();
         }
@@ -152,6 +163,37 @@ impl SnapshotBuffer {
         } else {
             Inserted::InOrder
         }
+    }
+
+    /// The server is silent and the client rides the group on (spec 6.2.1
+    /// *The group rides on in a drop*): where `states` are at server tick
+    /// `tick`. From the first such tick on these riders are drawn there
+    /// instead of rolling out; the next newer snapshot ends it.
+    pub fn ride_on(&mut self, tick: f64, states: BTreeMap<RiderId, RiderState>) {
+        self.ridden.push_back((tick, states));
+        while self.ridden.len() > MAX_RIDDEN {
+            self.ridden.pop_front();
+        }
+    }
+
+    /// Rider `id` ridden on, at `tick` (`None`: not ridden on, or before).
+    fn ridden_at(&self, id: RiderId, tick: f64) -> Option<RiderState> {
+        let i = self.ridden.partition_point(|(t, _)| *t <= tick);
+        let (ta, a) = self.ridden.get(i.checked_sub(1)?)?;
+        let a = a.get(&id)?;
+        Some(
+            match self
+                .ridden
+                .get(i)
+                .and_then(|(tb, b)| Some((*tb, b.get(&id)?)))
+            {
+                Some((tb, b)) => lerp(a, b, (tick - ta) / (tb - ta), (tb - ta) * SIM_DT),
+                None => RiderState {
+                    distance: a.distance + a.speed * (tick - ta) * SIM_DT,
+                    ..*a
+                },
+            },
+        )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -270,7 +312,9 @@ impl SnapshotBuffer {
                         state: match guess(id) {
                             Guess::Hold => sa,
                             Guess::Extrapolate { max_distance } => {
-                                extrapolate(&sa, prev.as_ref(), ahead, max_distance)
+                                self.ridden_at(id, playback_tick).unwrap_or_else(|| {
+                                    extrapolate(&sa, prev.as_ref(), ahead, max_distance)
+                                })
                             }
                         },
                         guessed_s: ahead,
@@ -542,6 +586,35 @@ mod tests {
         b.insert(50, [(RiderId(1), a)], 0.0);
         assert!(!b.sample(149.0, go)[&RiderId(1)].no_data());
         assert!(b.sample(150.0, go)[&RiderId(1)].no_data());
+    }
+
+    /// 6.2.1 *The group rides on in a drop*: a rider the client rides on is
+    /// drawn there instead of rolling out, still *no data* after 2 s; one
+    /// it does not ride on rolls out; the next snapshot ends it.
+    #[test]
+    fn a_rider_ridden_on_is_drawn_there_until_the_next_snapshot() {
+        let at = |distance: f64| RiderState {
+            distance,
+            speed: 10.0,
+            ..Default::default()
+        };
+        let mut b = SnapshotBuffer::default();
+        b.insert(50, [(RiderId(1), at(0.0)), (RiderId(2), at(0.0))], 0.0);
+        for i in 1..=500_u32 {
+            let d = f64::from(i) * 10.0 * SIM_DT;
+            b.ride_on(50.0 + f64::from(i), [(RiderId(1), at(d))].into());
+        }
+        let got = b.sample(540.5, go);
+        assert!((got[&RiderId(1)].state.distance - 98.1).abs() < 1e-6);
+        assert_eq!(got[&RiderId(1)].state.speed, 10.0);
+        assert!(got[&RiderId(1)].no_data());
+        assert!((got[&RiderId(2)].state.distance - 15.0).abs() < 1e-9);
+        // A held rider stays where it was heard last.
+        let held = b.sample_one(RiderId(1), 540.0, &|_| Guess::Hold).unwrap();
+        assert_eq!(held.state.distance, 0.0);
+        b.insert(545, [(RiderId(1), at(90.0)), (RiderId(2), at(90.0))], 0.0);
+        let got = b.sample(550.0, go);
+        assert!((got[&RiderId(1)].state.distance - 91.0).abs() < 1e-6);
     }
 
     /// Braking: the speed never goes below 0; a held rider (crashed,
