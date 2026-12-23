@@ -116,6 +116,7 @@ pub mod touch_hud;
 // Road vehicles: the view type, the models and the debug boxes (spec 18E
 // T5, T7).
 pub mod traffic;
+pub mod tree_path;
 pub mod tunnel;
 pub mod tunnel_cut;
 pub mod tunnel_mesh;

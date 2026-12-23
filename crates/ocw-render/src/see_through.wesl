@@ -2,6 +2,9 @@
 // fragments right in front of the lens or between the camera and the rider
 // are discarded in an ordered 4 × 4 dither (screen-door transparency).
 // `see_through_keep` mirrors `see_through::keep` in Rust.
+//
+// `TREE_SOLID` is the same without any test (`tree_path.wesl`): the vertex
+// stage leaves out the trees that need one.
 
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput, FragmentOutput, decompress_vertex},
@@ -14,6 +17,7 @@ import bevy_pbr::render::{
 import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
 import ocw_render::world_globals::{world, season_snow};
+import ocw_render::tree_path;
 
 struct SeeThroughFade {
     // x: near fade radius, y/z: sight radius at the eye/at the focus,
@@ -23,7 +27,8 @@ struct SeeThroughFade {
     // road darkens it by the share z and gives it the roughness w (the
     // ground detail; z 0: not).
     sway: vec4<f32>,
-    // x: 0 the basic models, 1 the close ones; y / z the bands.
+    // x: 0 the basic models, 1 the close ones; y / z the bands; w: 1 only
+    // the trees the solid pipeline leaves out (`tree_path.wesl`).
     close_side: vec4<f32>,
 }
 
@@ -53,33 +58,12 @@ fn see_through_keep(p: vec3<f32>, eye: vec3<f32>, focus: vec4<f32>, shape: vec4<
     return keep;
 }
 
-// Ordered dither threshold in (0, 1) for a pixel (4 × 4 Bayer matrix).
-fn bayer4(frag_xy: vec2<f32>) -> f32 {
-    var m = array<f32, 16>(
-        0.0, 8.0, 2.0, 10.0,
-        12.0, 4.0, 14.0, 6.0,
-        3.0, 11.0, 1.0, 9.0,
-        15.0, 7.0, 13.0, 5.0,
-    );
-    let c = vec2<u32>(floor(frag_xy)) % 4u;
-    return (m[c.y * 4u + c.x] + 0.5) / 16.0;
-}
-
-// The close level of the plants (spec 4.6.1 T2; `close_plants::basic_share`):
-// how much of the tree with its foot at `foot` (across the ground) the
-// basic model draws at radius `r` over the band `band` (0 all close, 1 all
-// basic).
-fn close_share(foot: vec2<f32>, r: f32, band: f32) -> f32 {
-    let b = max(band, 1e-3);
-    return clamp((distance(foot, world.close.xy) - (r - b)) / b, 0.0, 1.0);
-}
-
 // Whether this pixel of a tree belongs to the other level: the basic
 // model shows where the share reaches the pixel's threshold, the close
 // one where it does not: exactly complementary pixels.
 fn close_hidden(foot: vec2<f32>, frag_xy: vec2<f32>, r: f32, band: f32) -> bool {
-    let share = close_share(foot, r, band);
-    let t = bayer4(frag_xy);
+    let share = tree_path::close_share(foot, r, band);
+    let t = tree_path::bayer4(frag_xy);
     if see_through.close_side.x > 0.5 {
         return share >= t;
     }
@@ -107,11 +91,31 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_NORMALS)
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
-    // The tree's foot across the ground (the close level): the vertex's
-    // place before the sway plus its offset to the foot.
+    // The tree's foot across the ground, and whether this pipeline draws
+    // the tree (`tree_path.wesl`).
     var foot = vec2<f32>(1.0e6, 1.0e6);
-@if(VERTEX_UVS_B)
-    foot = wp.xz + vertex.uv_b;
+    var hidden = false;
+    var tested = false;
+    var alpha = 1.0;
+@if(VERTEX_UVS_B) {
+    let f = tree_path::foot_of(vertex.uv_b, world_from_local);
+    if f.close > 0.5 {
+        foot = f.at;
+    }
+    let share = tree_path::basic_share(f, world.close.z, see_through.close_side.y);
+    var eps = vec2<f32>(0.0, 0.0);
+@if(!TREE_SOLID)
+    eps = vec2<f32>(tree_path::EPS_SHARE, tree_path::EPS_M);
+    hidden = tree_path::level_hidden(share, see_through.close_side.x);
+    tested = tree_path::in_band(share, eps.x)
+        || tree_path::in_sight(f, view.world_position, world.focus, see_through.shape, eps.y);
+}
+@if(VERTEX_COLORS)
+    alpha = vertex.color.a;
+@if(TREE_SOLID)
+    let drawn = tree_path::drawn_solid(hidden, tested, alpha);
+@else
+    let drawn = tree_path::drawn_tested(hidden, tested, alpha, see_through.close_side.w);
     var height = vertex.position.y + see_through.sway.y;
 @if(VERTEX_UVS_A) {
     if see_through.sway.x < 0.5 {
@@ -127,7 +131,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // The Earth's curvature (spec 4.7.4 Q12).
     wp = lod_blend::curved(wp);
     out.world_position = wp;
-    out.position = position_world_to_clip(wp.xyz);
+    out.position = select(tree_path::NOWHERE, position_world_to_clip(wp.xyz), drawn);
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)
@@ -148,11 +152,12 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-@if(VERTEX_UVS_B) {
+@if(VERTEX_UVS_B && !TREE_SOLID) {
     if close_hidden(in.uv_b, in.position.xy, world.close.z, see_through.close_side.y) {
         discard;
     }
 }
+@if(!TREE_SOLID) {
     var keep = see_through_keep(in.world_position.xyz, view.world_position, world.focus, see_through.shape);
     // A vertex alpha below 1 is the share of the pixels a part covers: the
     // see-through crown of twigs of a bare tree and thinning autumn crowns
@@ -160,9 +165,10 @@ fn fragment(
 @if(VERTEX_COLORS) {
     keep = min(keep, in.color.a);
 }
-    if keep < bayer4(in.position.xy) {
+    if keep < tree_path::bayer4(in.position.xy) {
         discard;
     }
+}
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     pbr_input.material.base_color = alpha_discard(
