@@ -6815,6 +6815,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocw-heap-map"
+version = "0.2.16"
+dependencies = [
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ocw-map"
 version = "0.2.16"
 dependencies = [
@@ -7082,6 +7089,7 @@ dependencies = [
  "ocw-core",
  "ocw-devices",
  "ocw-fit",
+ "ocw-heap-map",
  "ocw-protocol",
  "ocw-render",
  "ocw-server",

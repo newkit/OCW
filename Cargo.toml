@@ -38,6 +38,7 @@ members = [
     "apps/portrait",
     "crates/ocw-account-api",
     "crates/ocw-test-issuer",
+    "crates/ocw-heap-map",
 ]
 
 [workspace.package]
@@ -49,6 +50,7 @@ publish = false
 
 [workspace.dependencies]
 ocw-core = { path = "crates/ocw-core" }
+ocw-heap-map = { path = "crates/ocw-heap-map" }
 ocw-sim = { path = "crates/ocw-sim" }
 ocw-protocol = { path = "crates/ocw-protocol" }
 ocw-devices = { path = "crates/ocw-devices" }
