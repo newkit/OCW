@@ -634,7 +634,8 @@ pub fn map_index(
     Vec<crate::junction::place::StoredPlace>,
 ) {
     let mut rules = Vec::new();
-    for (w, rule) in &ix.rules {
+    for r in ix.rules.iter() {
+        let (w, rule) = &*r;
         if !keep_rule(*w) {
             continue;
         }
@@ -672,12 +673,12 @@ pub fn map_index(
         }
     }
     let mut places = Vec::new();
-    for place in &ix.places {
-        if !keep_place(place) {
+    for place in ix.places.iter() {
+        if !keep_place(&place) {
             continue;
         }
         let mapped = (|| {
-            let mut p = place.clone();
+            let mut p = place.clone().into_owned();
             for m in &mut p.members {
                 m.edge = fe(m.edge, None)?;
             }
@@ -734,8 +735,8 @@ pub(crate) fn block_records(
             flags: ix.flags,
             fingerprint: 0,
             vertex_count: 0,
-            rules,
-            places,
+            rules: rules.into(),
+            places: places.into(),
         }
     });
     let minis = minis.map(|m| {

@@ -211,7 +211,7 @@ fn corner() -> WorldPackage {
 fn package(graph: RoadGraph, places: Vec<StoredPlace>) -> WorldPackage {
     let junctions = (!places.is_empty()).then(|| {
         let mut index = JunctionIndex::of_set(&graph, &JunctionSet::new(&graph), 0);
-        index.places = places;
+        index.places = places.into();
         Arc::new(JunctionData {
             index: Some(Arc::new(index)),
             ..Default::default()

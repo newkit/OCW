@@ -48,7 +48,8 @@ use std::sync::Arc;
 use super::GridBlock;
 use super::cut::{BlockGraph, CUT_POINT};
 use crate::graph::{RoadGraph, VertexId};
-use crate::junction::section::{JunctionData, JunctionIndex, MiniRoundabouts, StoredRule};
+use crate::junction::records::{NO_NAME, Names};
+use crate::junction::section::{JunctionData, JunctionIndex, MiniRoundabouts};
 
 /// How the protocol names a part's vertices and edges (spec 4.7.4 *The
 /// browser's lean grid ride*, 4.7.5 E1): by vertex key for `OCWBLK03`
@@ -689,11 +690,8 @@ impl GraphPart {
             });
         }
         let n = &self.numbering;
-        let mut rules: Vec<(u32, StoredRule)> = Vec::new();
-        let mut places = Vec::new();
+        let mut index: Option<JunctionIndex> = None;
         let mut minis: Vec<u32> = Vec::new();
-        let mut flags = None;
-        let mut any_index = false;
         let mut any_minis = false;
         for rec in &self.junctions {
             let j = &rec.data;
@@ -712,32 +710,53 @@ impl GraphPart {
                 }
             };
             if let Some(ix) = &j.index {
-                any_index = true;
-                flags.get_or_insert(ix.flags);
-                let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
-                rules.extend(r);
-                places.extend(p);
+                // The block's records as they are, with the part's names
+                // beside them (spec 10G *Where a phone's memory goes*).
+                let names = rec.tables.as_ref().map(|(keys, ids)| {
+                    Arc::new(Names {
+                        vertices: (0..keys.len() as u32)
+                            .map(|w| fv(w).unwrap_or(NO_NAME))
+                            .collect(),
+                        edges: (0..ids.len() as u32)
+                            .map(|w| fe(w, None).unwrap_or(NO_NAME))
+                            .collect(),
+                    })
+                });
+                let renamed =
+                    names.and_then(|n| Some((ix.rules.renamed(&n)?, ix.places.renamed(&n)?)));
+                let (rules, places) = renamed.unwrap_or_else(|| {
+                    let (r, p) = super::keyed::map_index(ix, |_| true, |_| true, fv, fe);
+                    (r.into(), p.into())
+                });
+                match index.as_mut() {
+                    Some(i) => {
+                        i.rules.append(rules);
+                        i.places.append(places);
+                    }
+                    None => {
+                        index = Some(JunctionIndex {
+                            flags: ix.flags,
+                            fingerprint,
+                            vertex_count: g.vertices.len() as u32,
+                            rules,
+                            places,
+                        });
+                    }
+                }
             }
             if let Some(m) = &j.mini_roundabouts {
                 any_minis = true;
                 minis.extend(m.vertices.iter().filter_map(|&w| fv(w)));
             }
         }
-        rules.sort_by_key(|r| r.0);
-        rules.dedup_by_key(|r| r.0);
+        if let Some(i) = index.as_mut() {
+            i.rules.sort(true);
+        }
         minis.sort_unstable();
         minis.dedup();
         let count = g.vertices.len() as u32;
         Some(JunctionData {
-            index: any_index.then(|| {
-                Arc::new(JunctionIndex {
-                    flags: flags.unwrap_or(0),
-                    fingerprint,
-                    vertex_count: count,
-                    rules,
-                    places,
-                })
-            }),
+            index: index.map(Arc::new),
             strip_edges: None,
             mini_roundabouts: any_minis.then_some(MiniRoundabouts {
                 vertex_count: count,

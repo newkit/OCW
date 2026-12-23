@@ -2369,8 +2369,8 @@ impl WorldPackage {
                     (Some(x), Some(y)) => {
                         let mut x = Arc::unwrap_or_clone(x);
                         let y = Arc::unwrap_or_clone(y);
-                        x.rules.extend(y.rules);
-                        x.rules.sort_by_key(|r| r.0);
+                        x.rules.append(y.rules);
+                        x.rules.sort(false);
                         Some(Arc::new(x))
                     }
                     (x, y) => x.or(y),

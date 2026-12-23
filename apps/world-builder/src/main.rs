@@ -3574,7 +3574,7 @@ fn junctions_of(
         return index;
     }
     let mut i = (*index).clone();
-    i.places = places;
+    i.places = places.into();
     std::sync::Arc::new(i)
 }
 

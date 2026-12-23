@@ -222,7 +222,7 @@ fn junction_rules_are_stored_and_joined_by_vertex_key() {
         let rules: BTreeSet<u64> = ix
             .rules
             .iter()
-            .map(|(v, _)| n.vertex_key(VertexId(*v)).unwrap())
+            .map(|r| n.vertex_key(VertexId(r.0)).unwrap())
             .collect();
         assert_eq!(rules, want_rules, "order reversed: {order}");
         let minis: BTreeSet<u64> = j

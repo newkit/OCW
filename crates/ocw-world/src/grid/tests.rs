@@ -452,8 +452,9 @@ fn package() -> WorldPackage {
                     (1, StoredRule::Mitre),
                     (4, StoredRule::Mitre),
                     (5, StoredRule::Mitre),
-                ],
-                places: Vec::new(),
+                ]
+                .into(),
+                places: Default::default(),
             })),
             strip_edges: Some(StripEdges {
                 fingerprint: fp,

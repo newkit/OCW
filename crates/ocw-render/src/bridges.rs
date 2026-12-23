@@ -141,7 +141,7 @@ pub fn deck_surfaces(
     let placed = pj.set.has_places();
     for v in vertices {
         if let Some(p) = pj.set.own_patch(g, v) {
-            if placed && pj.set.patch_place(g, p.vertex).is_some() {
+            if placed && pj.set.patch_place(p.vertex).is_some() {
                 continue;
             }
             out.add_mesh(&p.vertices, &p.triangles, lift, v as u32);

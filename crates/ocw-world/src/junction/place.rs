@@ -42,11 +42,11 @@
 //!     it) – the height f32 (m)
 //! ```
 
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 use super::plane_mesh::{CellIndex, inside, triangulate_with_holes};
+use super::section::JunctionIndex;
 use super::{P2, tri_height};
-use crate::graph::RoadGraph;
 use crate::package::Bytes;
 
 /// Place flag: made by cutting a larger place.
@@ -755,95 +755,155 @@ pub fn hand_over_weight(t: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The places of a package with their surfaces made at their first use,
-/// and per edge the places it is a member of – the lookups of the ridden
-/// and the drawn height ([`Places::height_on`]).
+/// Which solved places run on which edges and take in which junction
+/// surfaces: shared by every set of the same graph.
 #[derive(Debug, Default)]
-pub struct Places {
-    surfaces: Vec<OnceLock<Option<PlaceSurface>>>,
-    /// The surfaces as drawn and ridden ([`PlaceSurface::refined`]).
-    drawn: Vec<OnceLock<Option<std::sync::Arc<PlaceSurface>>>>,
-    /// Per edge: (place, member).
-    by_edge: Vec<Vec<(u32, u32)>>,
+pub struct PlaceIndex {
+    /// The edges with a place, growing, and where each one's runs start.
+    edges: Vec<(u32, u32)>,
+    /// (place, member), edge after edge.
+    runs: Vec<(u32, u32)>,
     /// The solved places' junction surfaces (JNCT patch vertex → place).
     by_surface: std::collections::HashMap<u32, u32>,
 }
 
-impl Places {
-    pub fn new(g: &RoadGraph, places: &[StoredPlace]) -> Self {
-        let mut by_edge = vec![Vec::new(); g.edges.len()];
+impl PlaceIndex {
+    pub fn new(places: &super::records::StoredPlaces) -> Self {
+        let mut runs: Vec<(u32, (u32, u32))> = Vec::new();
         let mut by_surface = std::collections::HashMap::new();
-        for (i, p) in places.iter().enumerate() {
-            if !p.solved() {
+        for i in 0..places.len() {
+            let Some(p) = places.scan(i).filter(|p| p.solved) else {
                 continue;
-            }
-            for (k, m) in p.members.iter().enumerate() {
-                if let Some(v) = by_edge.get_mut(m.edge as usize) {
-                    v.push((i as u32, k as u32));
-                }
+            };
+            for (k, &e) in p.members.iter().enumerate() {
+                runs.push((e, (i as u32, k as u32)));
             }
             for &v in &p.surfaces {
                 by_surface.entry(v).or_insert(i as u32);
             }
         }
+        // Stable: an edge's runs in the places' order.
+        runs.sort_by_key(|r| r.0);
+        let mut edges: Vec<(u32, u32)> = Vec::new();
+        for (i, r) in runs.iter().enumerate() {
+            if edges.last().is_none_or(|e| e.0 != r.0) {
+                edges.push((r.0, i as u32));
+            }
+        }
         Self {
-            surfaces: (0..places.len()).map(|_| OnceLock::new()).collect(),
-            drawn: (0..places.len()).map(|_| OnceLock::new()).collect(),
-            by_edge,
+            edges,
+            runs: runs.into_iter().map(|r| r.1).collect(),
             by_surface,
         }
     }
 
     /// The places (and members) edge `ei` is a member of (solved places).
     pub fn on_edge(&self, ei: usize) -> &[(u32, u32)] {
-        self.by_edge.get(ei).map_or(&[], Vec::as_slice)
+        let Ok(k) = self.edges.binary_search_by_key(&ei, |e| e.0 as usize) else {
+            return &[];
+        };
+        let end = self
+            .edges
+            .get(k + 1)
+            .map_or(self.runs.len(), |e| e.1 as usize);
+        &self.runs[self.edges[k].1 as usize..end]
+    }
+}
+
+/// The places of a package with their surfaces made at their first use,
+/// and per edge the places it is a member of – the lookups of the ridden
+/// and the drawn height ([`Places::height_on`]).
+#[derive(Debug, Clone)]
+pub struct Places {
+    junctions: Arc<JunctionIndex>,
+    /// The places decoded from the package's bytes.
+    recs: super::slots::Slots<StoredPlace>,
+    surfaces: super::slots::Slots<Option<PlaceSurface>>,
+    /// The surfaces as drawn and ridden ([`PlaceSurface::refined`]).
+    drawn: super::slots::Slots<Option<Arc<PlaceSurface>>>,
+    index: Arc<PlaceIndex>,
+}
+
+impl Places {
+    /// The places of `junctions`, with their lookups `index` over the same
+    /// ones.
+    pub fn new(junctions: Arc<JunctionIndex>, index: Arc<PlaceIndex>) -> Self {
+        let n = junctions.places.len();
+        Self {
+            junctions,
+            recs: super::slots::Slots::new(n),
+            surfaces: super::slots::Slots::new(n),
+            drawn: super::slots::Slots::new(n),
+            index,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.junctions.places.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.junctions.places.is_empty()
+    }
+
+    /// Place `i` as stored, decoded at its first use.
+    pub fn place(&self, i: usize) -> Option<&StoredPlace> {
+        let places = &self.junctions.places;
+        match places.as_slice() {
+            Some(v) => v.get(i),
+            None => Some(self.recs.get(i)?.get_or_init(|| places.at(i).into_owned())),
+        }
+    }
+
+    /// Place `i`'s centre (package metres), without decoding it.
+    pub fn centre(&self, i: usize) -> Option<P2> {
+        self.junctions.places.centre(i)
+    }
+
+    /// How many surfaces are made (tests).
+    pub fn made(&self) -> usize {
+        self.surfaces.made()
+    }
+
+    /// The places (and members) edge `ei` is a member of (solved places).
+    pub fn on_edge(&self, ei: usize) -> &[(u32, u32)] {
+        self.index.on_edge(ei)
     }
 
     /// The solved place that takes in the junction surface of the JNCT
     /// patch at vertex `v`.
     pub fn of_surface(&self, v: u32) -> Option<usize> {
-        self.by_surface.get(&v).map(|&i| i as usize)
+        self.index.by_surface.get(&v).map(|&i| i as usize)
     }
 
     /// Place `i`'s surface as drawn and ridden: `make` turns the solved
     /// field into it ([`PlaceSurface::refined`]), at its first use.
     pub fn drawn(
         &self,
-        places: &[StoredPlace],
         i: usize,
         make: impl FnOnce(&PlaceSurface) -> PlaceSurface,
-    ) -> Option<&std::sync::Arc<PlaceSurface>> {
+    ) -> Option<&Arc<PlaceSurface>> {
         self.drawn
             .get(i)?
-            .get_or_init(|| {
-                self.surface(places, i)
-                    .map(|f| std::sync::Arc::new(make(f)))
-            })
+            .get_or_init(|| self.surface(i).map(|f| Arc::new(make(f))))
             .as_ref()
     }
 
     /// The surface of place `i`.
-    pub fn surface(&self, places: &[StoredPlace], i: usize) -> Option<&PlaceSurface> {
+    pub fn surface(&self, i: usize) -> Option<&PlaceSurface> {
         self.surfaces
             .get(i)?
-            .get_or_init(|| PlaceSurface::of(&places[i]))
+            .get_or_init(|| PlaceSurface::of(self.place(i)?))
             .as_ref()
     }
 
     /// The place surface's height on edge `ei` at `s` (m from its `from`
     /// vertex) and `p` (x, z): the place of [`Places::place_on`], blended
     /// from `strip` at its mouths.
-    pub fn height_on(
-        &self,
-        places: &[StoredPlace],
-        ei: usize,
-        s: f64,
-        p: P2,
-        strip: impl Fn() -> f64,
-    ) -> Option<f64> {
-        self.place_on(places, ei, s, p).and_then(|(i, m)| {
-            let surf = self.surface(places, i)?;
-            surf.height_on(&places[i], m, s, p, &strip)
+    pub fn height_on(&self, ei: usize, s: f64, p: P2, strip: impl Fn() -> f64) -> Option<f64> {
+        self.place_on(ei, s, p).and_then(|(i, m)| {
+            let surf = self.surface(i)?;
+            surf.height_on(self.place(i)?, m, s, p, &strip)
         })
     }
 
@@ -851,16 +911,12 @@ impl Places {
     /// where the runs of two places overlap (a short road between two
     /// junctions in both), the one `s` lies deeper in – furthest from its
     /// run's ends – then the first. The drawing takes the same.
-    pub fn place_on(
-        &self,
-        places: &[StoredPlace],
-        ei: usize,
-        s: f64,
-        p: P2,
-    ) -> Option<(usize, usize)> {
+    pub fn place_on(&self, ei: usize, s: f64, p: P2) -> Option<(usize, usize)> {
         let mut best: Option<(f64, usize, usize)> = None;
-        for &(i, m) in self.by_edge.get(ei)? {
-            let pl = &places[i as usize];
+        for &(i, m) in self.on_edge(ei) {
+            let Some(pl) = self.place(i as usize) else {
+                continue;
+            };
             let mb = &pl.members[m as usize];
             let (s0, s1) = (f64::from(mb.s0), f64::from(mb.s1));
             if s < s0 - 1e-6 || s > s1 + 1e-6 {
@@ -870,7 +926,7 @@ impl Places {
             if best.is_some_and(|b| depth <= b.0) {
                 continue;
             }
-            let Some(surf) = self.surface(places, i as usize) else {
+            let Some(surf) = self.surface(i as usize) else {
                 continue;
             };
             if surf.height_at(p).is_some() {
@@ -919,9 +975,9 @@ fn put_ring(b: &mut Vec<u8>, r: &PlaceRing, compact: bool) {
 }
 
 /// The places' block of `JNCT` layout 6 (after the rules).
-pub fn write_places(places: &[StoredPlace], b: &mut Vec<u8>) {
+pub fn write_places(places: &super::records::StoredPlaces, b: &mut Vec<u8>) {
     b.extend((places.len() as u32).to_le_bytes());
-    for p in places {
+    for p in places.iter() {
         let mut r = Vec::new();
         let solved = p.solved();
         let compact = p
@@ -1038,111 +1094,213 @@ fn get_ring(q: &mut Bytes, len: usize, compact: bool) -> Result<PlaceRing, Strin
     Ok(r)
 }
 
-/// The places' block (after the rules of a layout 6 section).
-pub(super) fn read_places(r: &mut Bytes) -> Result<Vec<StoredPlace>, String> {
+/// The places' block (after the rules of a layout 6 section): where each
+/// record lies in the section (start, length), each decoded once to check
+/// it.
+pub(super) fn read_places(r: &mut Bytes) -> Result<Vec<(u32, u32)>, String> {
     let count = r.u32()? as usize;
     let mut out = Vec::with_capacity(count.min(1 << 20));
     for _ in 0..count {
-        let len = r.u32()? as usize;
-        let rec = r.take(len)?;
-        let mut q = Bytes::new(rec);
-        let flags = q.u8()?;
-        let compact = flags & PLACE_CM != 0;
-        let mm = flags & PLACE_MM != 0;
-        let flags = flags & !(PLACE_CM | PLACE_MM);
-        let centre = [q.f64()?, q.f64()?];
-        let arms = u16_of(&mut q)?;
-        let mut p = StoredPlace {
-            flags,
-            centre,
-            arms,
-            ..Default::default()
-        };
-        for _ in 0..u16_of(&mut q)? {
-            let edge = q.u32()?;
-            let (s0, s1) = (q.f32()?, q.f32()?);
-            let f = q.u8()?;
-            p.members.push(PlaceMember {
-                edge,
-                s0,
-                s1,
-                inner: f & 1 != 0,
-                open: [f & 2 != 0, f & 4 != 0],
-            });
-        }
-        for _ in 0..u16_of(&mut q)? {
-            p.surfaces.push(q.u32()?);
-        }
-        for _ in 0..u16_of(&mut q)? {
-            let n = q.u8()?;
-            let mut edges = Vec::with_capacity(usize::from(n));
-            for _ in 0..n {
-                edges.push(q.u32()?);
-            }
-            let row = [get_f32x2(&mut q)?, get_f32x2(&mut q)?];
-            let out = get_f32x2(&mut q)?;
-            p.mouths.push(PlaceMouth { edges, row, out });
-        }
-        for _ in 0..u16_of(&mut q)? {
-            p.sides.push(PlaceSide {
-                edge: q.u32()?,
-                left: q.u8()? != 0,
-                // Older worlds' sidewalks and kerbs: none while they are
-                // off (spec 4.8.10 W2d).
-                sidewalk_m: crate::road_dress::sidewalk_used(q.f32()?),
-                kerb_m: crate::road_dress::kerb_used(q.f32()?),
-            });
-        }
-        let (no, nh, np) = (u16_of(&mut q)?, u16_of(&mut q)?, u16_of(&mut q)?);
-        for _ in 0..no {
-            p.outer.push(get_ring(&mut q, len, compact)?);
-        }
-        for _ in 0..nh {
-            p.holes.push(get_ring(&mut q, len, compact)?);
-        }
-        for _ in 0..np {
-            p.painted.push(get_ring(&mut q, len, compact)?);
-        }
-        let ni = q.u32()? as usize;
-        if ni > len {
-            return Err("place points truncated".into());
-        }
-        for _ in 0..ni {
-            p.inner.push(get_pt(&mut q, compact)?);
-        }
-        if flags & PLACE_SOLVED != 0 {
-            let n = p.point_count();
-            let mut hs = Vec::with_capacity(n.min(len));
-            if mm {
-                let base = q.f32()?;
-                for _ in 0..n {
-                    hs.push(mm_value(base, u16_of(&mut q)?));
-                }
-            } else {
-                for _ in 0..n {
-                    hs.push(q.f32()?);
-                }
-            }
-            p.heights = hs;
-        }
-        let tags_ok = p
-            .outer
-            .iter()
-            .chain(&p.holes)
-            .chain(&p.painted)
-            .flat_map(|r| &r.tags)
-            .all(|t| match t {
-                PieceTag::Mouth(n) => usize::from(*n) < p.mouths.len(),
-                PieceTag::Side(n) => usize::from(*n) < p.sides.len(),
-                _ => true,
-            });
-        if !tags_ok {
-            return Err("place piece names no mouth or side".into());
-        }
-        // Fields of newer builders after these are skipped.
-        out.push(p);
+        let len = r.u32()?;
+        let at = r.position() as u32;
+        read_place(r.take(len as usize)?)?;
+        out.push((at, len));
     }
     Ok(out)
+}
+
+/// The place in the record `rec` (without its length).
+pub(super) fn read_place(rec: &[u8]) -> Result<StoredPlace, String> {
+    let len = rec.len();
+    let mut q = Bytes::new(rec);
+    let flags = q.u8()?;
+    let compact = flags & PLACE_CM != 0;
+    let mm = flags & PLACE_MM != 0;
+    let flags = flags & !(PLACE_CM | PLACE_MM);
+    let centre = [q.f64()?, q.f64()?];
+    let arms = u16_of(&mut q)?;
+    let mut p = StoredPlace {
+        flags,
+        centre,
+        arms,
+        ..Default::default()
+    };
+    for _ in 0..u16_of(&mut q)? {
+        let edge = q.u32()?;
+        let (s0, s1) = (q.f32()?, q.f32()?);
+        let f = q.u8()?;
+        p.members.push(PlaceMember {
+            edge,
+            s0,
+            s1,
+            inner: f & 1 != 0,
+            open: [f & 2 != 0, f & 4 != 0],
+        });
+    }
+    for _ in 0..u16_of(&mut q)? {
+        p.surfaces.push(q.u32()?);
+    }
+    for _ in 0..u16_of(&mut q)? {
+        let n = q.u8()?;
+        let mut edges = Vec::with_capacity(usize::from(n));
+        for _ in 0..n {
+            edges.push(q.u32()?);
+        }
+        let row = [get_f32x2(&mut q)?, get_f32x2(&mut q)?];
+        let out = get_f32x2(&mut q)?;
+        p.mouths.push(PlaceMouth { edges, row, out });
+    }
+    for _ in 0..u16_of(&mut q)? {
+        p.sides.push(PlaceSide {
+            edge: q.u32()?,
+            left: q.u8()? != 0,
+            // Older worlds' sidewalks and kerbs: none while they are
+            // off (spec 4.8.10 W2d).
+            sidewalk_m: crate::road_dress::sidewalk_used(q.f32()?),
+            kerb_m: crate::road_dress::kerb_used(q.f32()?),
+        });
+    }
+    let (no, nh, np) = (u16_of(&mut q)?, u16_of(&mut q)?, u16_of(&mut q)?);
+    for _ in 0..no {
+        p.outer.push(get_ring(&mut q, len, compact)?);
+    }
+    for _ in 0..nh {
+        p.holes.push(get_ring(&mut q, len, compact)?);
+    }
+    for _ in 0..np {
+        p.painted.push(get_ring(&mut q, len, compact)?);
+    }
+    let ni = q.u32()? as usize;
+    if ni > len {
+        return Err("place points truncated".into());
+    }
+    for _ in 0..ni {
+        p.inner.push(get_pt(&mut q, compact)?);
+    }
+    if flags & PLACE_SOLVED != 0 {
+        let n = p.point_count();
+        let mut hs = Vec::with_capacity(n.min(len));
+        if mm {
+            let base = q.f32()?;
+            for _ in 0..n {
+                hs.push(mm_value(base, u16_of(&mut q)?));
+            }
+        } else {
+            for _ in 0..n {
+                hs.push(q.f32()?);
+            }
+        }
+        p.heights = hs;
+    }
+    let tags_ok = p
+        .outer
+        .iter()
+        .chain(&p.holes)
+        .chain(&p.painted)
+        .flat_map(|r| &r.tags)
+        .all(|t| match t {
+            PieceTag::Mouth(n) => usize::from(*n) < p.mouths.len(),
+            PieceTag::Side(n) => usize::from(*n) < p.sides.len(),
+            _ => true,
+        });
+    if !tags_ok {
+        return Err("place piece names no mouth or side".into());
+    }
+    // Fields of newer builders after these are skipped.
+    Ok(p)
+}
+
+/// Where a place lies and what it takes in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceScan {
+    pub solved: bool,
+    pub centre: P2,
+    /// The box of its outer rings (package metres; `lo` > `hi`: none).
+    pub lo: P2,
+    pub hi: P2,
+    /// Its members' edges, in their order.
+    pub members: Vec<u32>,
+    /// The junction surfaces (vertices) it takes in.
+    pub surfaces: Vec<u32>,
+}
+
+impl PlaceScan {
+    pub fn of(p: &StoredPlace) -> Self {
+        let mut s = Self {
+            solved: p.solved(),
+            centre: p.centre,
+            lo: [f64::INFINITY; 2],
+            hi: [f64::NEG_INFINITY; 2],
+            members: p.members.iter().map(|m| m.edge).collect(),
+            surfaces: p.surfaces.clone(),
+        };
+        for q in p.outer.iter().flat_map(|r| &r.pts) {
+            s.enter(*q);
+        }
+        s
+    }
+
+    /// The offset `q` from the centre into the box.
+    fn enter(&mut self, q: [f32; 2]) {
+        for (k, q) in q.into_iter().enumerate() {
+            let a = self.centre[k] + f64::from(q);
+            self.lo[k] = self.lo[k].min(a);
+            self.hi[k] = self.hi[k].max(a);
+        }
+    }
+}
+
+/// The centre of the place in the record `rec`.
+pub(super) fn centre_of(rec: &[u8]) -> Option<P2> {
+    let mut q = Bytes::new(rec.get(1..)?);
+    Some([q.f64().ok()?, q.f64().ok()?])
+}
+
+/// [`PlaceScan::of`] the place in the record `rec` (one [`read_place`]
+/// reads) without decoding it; `None` when it names a vertex or an edge
+/// `names` does not have.
+pub(super) fn scan_place(rec: &[u8], names: Option<&super::records::Names>) -> Option<PlaceScan> {
+    let edge = |e: u32| names.map_or(Some(e), |n| n.edge(e));
+    let vertex = |v: u32| names.map_or(Some(v), |n| n.vertex(v));
+    let mut q = Bytes::new(rec);
+    let flags = q.u8().ok()?;
+    let mut s = PlaceScan {
+        solved: flags & PLACE_SOLVED != 0,
+        centre: [q.f64().ok()?, q.f64().ok()?],
+        lo: [f64::INFINITY; 2],
+        hi: [f64::NEG_INFINITY; 2],
+        members: Vec::new(),
+        surfaces: Vec::new(),
+    };
+    u16_of(&mut q).ok()?;
+    for _ in 0..u16_of(&mut q).ok()? {
+        s.members.push(edge(q.u32().ok()?)?);
+        q.take(9).ok()?;
+    }
+    for _ in 0..u16_of(&mut q).ok()? {
+        s.surfaces.push(vertex(q.u32().ok()?)?);
+    }
+    for _ in 0..u16_of(&mut q).ok()? {
+        for _ in 0..q.u8().ok()? {
+            edge(q.u32().ok()?)?;
+        }
+        q.take(24).ok()?;
+    }
+    for _ in 0..u16_of(&mut q).ok()? {
+        edge(q.u32().ok()?)?;
+        q.take(9).ok()?;
+    }
+    let outer = u16_of(&mut q).ok()?;
+    q.take(4).ok()?;
+    for _ in 0..outer {
+        for _ in 0..q.u32().ok()? {
+            s.enter(get_pt(&mut q, flags & PLACE_CM != 0).ok()?);
+            if q.u8().ok()? < 2 {
+                q.take(2).ok()?;
+            }
+        }
+    }
+    Some(s)
 }
 
 #[cfg(test)]

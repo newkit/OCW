@@ -2157,14 +2157,14 @@ fn build_task(set: &Arc<WorldSet>, id: TileId, look: &TileLook) -> Task<Option<T
 }
 
 /// The meshes of a tile, built on this thread.
-fn build_now(set: &WorldSet, (i, key): TileId, look: &TileLook) -> Option<TileMeshes> {
+pub(crate) fn build_now(set: &WorldSet, (i, key): TileId, look: &TileLook) -> Option<TileMeshes> {
     let pkg = set.members()[i].package()?.clone();
-    let junctions = crate::junction_mesh::package_junctions(&pkg);
+    let junctions = crate::junction_mesh::work_junctions(&pkg);
     if set.has_seams() {
         let keep = |q: [f64; 2]| set.draws(i, q);
-        build_tile_meshes_with(&pkg, key, Some(&keep), look, junctions.as_deref())
+        build_tile_meshes_with(&pkg, key, Some(&keep), look, junctions.as_ref())
     } else {
-        build_tile_meshes_with(&pkg, key, None, look, junctions.as_deref())
+        build_tile_meshes_with(&pkg, key, None, look, junctions.as_ref())
     }
 }
 

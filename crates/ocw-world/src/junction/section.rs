@@ -74,9 +74,11 @@
 //! A tile whose strip count differs from the tile's strips is ignored
 //! (matched by geometry).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::records::{Names, Rules, StoredPlaces};
 use super::{JunctionSet, VertexRule};
 use crate::graph::RoadGraph;
 use crate::package::{Bytes, TileKey};
@@ -166,9 +168,9 @@ pub struct JunctionIndex {
     pub fingerprint: u64,
     pub vertex_count: u32,
     /// By growing vertex.
-    pub rules: Vec<(u32, StoredRule)>,
+    pub rules: Rules,
     /// The places (spec 4.8.10 W2c (2b-3); layout 6, empty in layout 5).
-    pub places: Vec<super::place::StoredPlace>,
+    pub places: StoredPlaces,
 }
 
 impl JunctionIndex {
@@ -201,8 +203,8 @@ impl JunctionIndex {
             flags,
             fingerprint: g.fingerprint(),
             vertex_count: g.vertices.len() as u32,
-            rules,
-            places: Vec::new(),
+            rules: rules.into(),
+            places: Default::default(),
         }
     }
 
@@ -212,11 +214,11 @@ impl JunctionIndex {
     }
 
     /// The rule stored for vertex `v` (`None`: no junction surface).
-    pub fn get(&self, v: u32) -> Option<&StoredRule> {
-        self.rules
-            .binary_search_by_key(&v, |r| r.0)
-            .ok()
-            .map(|i| &self.rules[i].1)
+    pub fn get(&self, v: u32) -> Option<Cow<'_, StoredRule>> {
+        Some(match self.rules.find(v)? {
+            Cow::Borrowed(r) => Cow::Borrowed(&r.1),
+            Cow::Owned(r) => Cow::Owned(r.1),
+        })
     }
 
     /// The profiles are reconciled and the terrain settled (J2).
@@ -232,7 +234,7 @@ impl JunctionIndex {
     pub fn patches(&self) -> usize {
         self.rules
             .iter()
-            .filter(|r| matches!(r.1, StoredRule::Patch(_)))
+            .filter(|r| matches!(&r.1, StoredRule::Patch(_)))
             .count()
     }
 }
@@ -533,7 +535,8 @@ pub fn write_junctions(i: &JunctionIndex, b: &mut Vec<u8>) {
     b.extend(i.fingerprint.to_le_bytes());
     b.extend(i.vertex_count.to_le_bytes());
     b.extend((i.rules.len() as u32).to_le_bytes());
-    for (v, rule) in &i.rules {
+    for rule in i.rules.iter() {
+        let (v, rule) = &*rule;
         let mut r = Vec::new();
         r.extend(v.to_le_bytes());
         match rule {
@@ -613,94 +616,22 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
     let fingerprint = r.u64()?;
     let vertex_count = r.u32()?;
     let count = r.u32()? as usize;
+    // Each record is decoded once to check it; kept are the bytes (spec
+    // 10G *Where a phone's memory goes*).
     let mut rules = Vec::with_capacity(count.min(payload.len() / 6 + 1));
     let mut last: Option<u32> = None;
     for _ in 0..count {
-        let len = u16::from_le_bytes(r.arr()?) as usize;
-        let mut q = Bytes::new(r.take(len)?);
-        let v = q.u32()?;
+        let len = u16::from_le_bytes(r.arr()?);
+        let at = r.position() as u32;
+        let rec = r.take(usize::from(len))?;
+        let v = Bytes::new(rec).u32()?;
         if last.is_some_and(|l| v <= l) {
             return Err("junction records out of order".into());
         }
         last = Some(v);
-        let rule = match q.u8()? {
-            1 => StoredRule::Mitre,
-            3 => StoredRule::Member(q.u32()?),
-            kind @ (0 | 2) => {
-                let n = q.u8()? as usize;
-                let mut arms = Vec::with_capacity(n);
-                for _ in 0..n {
-                    arms.push(StoredArm {
-                        edge: q.u32()?,
-                        at_from: q.u8()? & 1 != 0,
-                        mouth_m: q.f64()?,
-                        along: q.f64()?,
-                    });
-                }
-                let m = u16::from_le_bytes(q.arr()?) as usize;
-                let mut outline = Vec::with_capacity(m);
-                for _ in 0..m {
-                    let d = [q.f32()?, q.f32()?];
-                    let mouth = match q.u8()? {
-                        255 => None,
-                        k if (k as usize) < n => Some(k),
-                        _ => return Err("junction outline names no arm".into()),
-                    };
-                    outline.push(StoredPoint { d, mouth });
-                }
-                let (mut members, mut inner, mut run_on) = (Vec::new(), Vec::new(), Vec::new());
-                if kind == 2 {
-                    for _ in 0..q.u8()? {
-                        members.push(q.u32()?);
-                    }
-                    for _ in 0..q.u8()? {
-                        inner.push(q.u32()?);
-                    }
-                    for _ in 0..q.u8()? {
-                        run_on.push(q.u32()?);
-                    }
-                    if members.first() != Some(&v) {
-                        return Err("junction cluster without its vertex".into());
-                    }
-                }
-                // W2 (spec 4.8.10): the trailing `plan` byte, where written.
-                let by_plan = q.u8().is_ok_and(|b| b & 1 != 0);
-                // W2b: the holes, where written (after their marker; bytes
-                // of a newer builder that do not read as holes are skipped).
-                let mut loops = |mark: u8| -> Result<Vec<Vec<[f32; 2]>>, String> {
-                    if q.u8()? != mark {
-                        return Err(String::new());
-                    }
-                    let mut holes = Vec::new();
-                    for _ in 0..q.u8()? {
-                        let k = u16::from_le_bytes(q.arr()?) as usize;
-                        let mut h = Vec::with_capacity(k);
-                        for _ in 0..k {
-                            h.push([q.f32()?, q.f32()?]);
-                        }
-                        holes.push(h);
-                    }
-                    Ok(holes)
-                };
-                let holes = loops(HOLES_MARK).unwrap_or_default();
-                // W2c (2): the painted islands, after the holes.
-                let painted = loops(PAINTED_MARK).unwrap_or_default();
-                StoredRule::Patch(StoredPatch {
-                    arms,
-                    outline,
-                    members,
-                    inner,
-                    run_on,
-                    by_plan,
-                    holes,
-                    painted,
-                })
-            }
-            // A kind from a newer builder: no surface here.
-            _ => continue,
-        };
-        // Fields of newer builders after these are skipped.
-        rules.push((v, rule));
+        if read_rule(rec)?.is_some() {
+            rules.push((at, u32::from(len)));
+        }
     }
     let places = if version == JUNCTIONS_VERSION_PLACES {
         super::place::read_places(&mut r)?
@@ -708,13 +639,137 @@ pub fn read_junctions(payload: &[u8]) -> Result<JunctionIndex, String> {
         Vec::new()
     };
     r.finish("junctions section")?;
+    let bytes = Arc::new(payload.to_vec());
     Ok(JunctionIndex {
         flags,
         fingerprint,
         vertex_count,
-        rules,
-        places,
+        rules: Rules::packed(bytes.clone(), rules),
+        places: StoredPlaces::packed(bytes, places),
     })
+}
+
+/// The rule in the record `rec` (without its length), with its vertex;
+/// `None`: of a kind from a newer builder.
+pub(super) fn read_rule(rec: &[u8]) -> Result<Option<(u32, StoredRule)>, String> {
+    let mut q = Bytes::new(rec);
+    let v = q.u32()?;
+    let rule = match q.u8()? {
+        1 => StoredRule::Mitre,
+        3 => StoredRule::Member(q.u32()?),
+        kind @ (0 | 2) => {
+            let n = q.u8()? as usize;
+            let mut arms = Vec::with_capacity(n);
+            for _ in 0..n {
+                arms.push(StoredArm {
+                    edge: q.u32()?,
+                    at_from: q.u8()? & 1 != 0,
+                    mouth_m: q.f64()?,
+                    along: q.f64()?,
+                });
+            }
+            let m = u16::from_le_bytes(q.arr()?) as usize;
+            let mut outline = Vec::with_capacity(m);
+            for _ in 0..m {
+                let d = [q.f32()?, q.f32()?];
+                let mouth = match q.u8()? {
+                    255 => None,
+                    k if (k as usize) < n => Some(k),
+                    _ => return Err("junction outline names no arm".into()),
+                };
+                outline.push(StoredPoint { d, mouth });
+            }
+            let (mut members, mut inner, mut run_on) = (Vec::new(), Vec::new(), Vec::new());
+            if kind == 2 {
+                for _ in 0..q.u8()? {
+                    members.push(q.u32()?);
+                }
+                for _ in 0..q.u8()? {
+                    inner.push(q.u32()?);
+                }
+                for _ in 0..q.u8()? {
+                    run_on.push(q.u32()?);
+                }
+                if members.first() != Some(&v) {
+                    return Err("junction cluster without its vertex".into());
+                }
+            }
+            // W2 (spec 4.8.10): the trailing `plan` byte, where written.
+            let by_plan = q.u8().is_ok_and(|b| b & 1 != 0);
+            // W2b: the holes, where written (after their marker; bytes
+            // of a newer builder that do not read as holes are skipped).
+            let mut loops = |mark: u8| -> Result<Vec<Vec<[f32; 2]>>, String> {
+                if q.u8()? != mark {
+                    return Err(String::new());
+                }
+                let mut holes = Vec::new();
+                for _ in 0..q.u8()? {
+                    let k = u16::from_le_bytes(q.arr()?) as usize;
+                    let mut h = Vec::with_capacity(k);
+                    for _ in 0..k {
+                        h.push([q.f32()?, q.f32()?]);
+                    }
+                    holes.push(h);
+                }
+                Ok(holes)
+            };
+            let holes = loops(HOLES_MARK).unwrap_or_default();
+            // W2c (2): the painted islands, after the holes.
+            let painted = loops(PAINTED_MARK).unwrap_or_default();
+            StoredRule::Patch(StoredPatch {
+                arms,
+                outline,
+                members,
+                inner,
+                run_on,
+                by_plan,
+                holes,
+                painted,
+            })
+        }
+        // A kind from a newer builder: no surface here.
+        _ => return Ok(None),
+    };
+    // Fields of newer builders after these are skipped.
+    Ok(Some((v, rule)))
+}
+
+/// The bytes of an arm and of an outline point in a record.
+const ARM_BYTES: usize = 21;
+const POINT_BYTES: usize = 9;
+
+/// The vertex of the rule in the record `rec` (one [`read_rule`] reads),
+/// renamed; `None` when the rule names a vertex or an edge `names` does
+/// not have.
+pub(super) fn rule_named(rec: &[u8], names: Option<&Names>) -> Option<u32> {
+    let mut q = Bytes::new(rec);
+    let v = q.u32().ok()?;
+    let Some(n) = names else { return Some(v) };
+    match q.u8().ok()? {
+        3 => {
+            n.vertex(q.u32().ok()?)?;
+        }
+        kind @ (0 | 2) => {
+            for _ in 0..q.u8().ok()? {
+                n.edge(Bytes::new(q.take(ARM_BYTES).ok()?).u32().ok()?)?;
+            }
+            let m = usize::from(u16::from_le_bytes(q.arr().ok()?));
+            q.take(m * POINT_BYTES).ok()?;
+            if kind == 2 {
+                for _ in 0..q.u8().ok()? {
+                    n.vertex(q.u32().ok()?)?;
+                }
+                for _ in 0..q.u8().ok()? {
+                    n.edge(q.u32().ok()?)?;
+                }
+                for _ in 0..q.u8().ok()? {
+                    n.vertex(q.u32().ok()?)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    n.vertex(v)
 }
 
 pub fn write_strip_edges(s: &StripEdges, b: &mut Vec<u8>) {

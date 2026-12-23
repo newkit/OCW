@@ -427,8 +427,8 @@ fn graph_package(mut g: ocw_world::graph::RoadGraph, no_surface: bool) -> WorldP
             flags: 0,
             fingerprint: g.fingerprint(),
             vertex_count: g.vertices.len() as u32,
-            rules: Vec::new(),
-            places: Vec::new(),
+            rules: Default::default(),
+            places: Default::default(),
         };
         pkg.junctions = Some(Arc::new(ocw_world::junction::section::JunctionData {
             index: Some(Arc::new(index)),

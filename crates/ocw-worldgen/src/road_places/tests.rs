@@ -690,7 +690,7 @@ fn golden_tenerife_knot_and_split() {
         Some(i) => (*i).clone(),
         None => ocw_world::junction::section::JunctionIndex::of_set(&g, &js, 0),
     };
-    index.places = recs.clone();
+    index.places = recs.clone().into();
     let mut b = Vec::new();
     ocw_world::junction::section::write_junctions(&index, &mut b);
     let back = ocw_world::junction::section::read_junctions(&b).unwrap();
@@ -891,7 +891,7 @@ fn the_stored_place_is_ridden_as_drawn() {
     use ocw_world::junction::section::{JunctionIndex, read_junctions, write_junctions};
     let (g, js, _, rec, _) = solved_t();
     let mut index = JunctionIndex::of_set(&g, &js, 0);
-    index.places = vec![rec.clone()];
+    index.places = vec![rec.clone()].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let back = read_junctions(&b).unwrap();
@@ -937,12 +937,12 @@ fn the_stored_place_is_ridden_as_drawn() {
 
 /// Whether the place the junction set rides at `q` on edge `e` is `pi`.
 fn place_on_is(js: &JunctionSet, g: &RoadGraph, e: usize, s: f64, q: P2, pi: usize) -> bool {
-    js.place_runs(g, e)
+    js.place_runs(e)
         .iter()
         .filter(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
         .count()
         <= 1
-        && js.place_runs(g, e).iter().any(|r| r.place == pi)
+        && js.place_runs(e).iter().any(|r| r.place == pi)
         && js
             .place_surface(g, pi)
             .is_some_and(|m| m.height_at(q).is_some())
@@ -960,7 +960,7 @@ fn the_solved_t_is_drawn_as_ridden_and_its_strips_end_at_the_mouths() {
     use ocw_world::junction::section::{JunctionIndex, read_junctions, write_junctions};
     let (g, js, _, rec, _) = solved_t();
     let mut index = JunctionIndex::of_set(&g, &js, 0);
-    index.places = vec![rec.clone()];
+    index.places = vec![rec.clone()].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let stored =
@@ -1003,7 +1003,7 @@ fn the_solved_t_is_drawn_as_ridden_and_its_strips_end_at_the_mouths() {
             .expect("cut");
         assert_eq!(pieces.len(), 1, "edge {ei}");
         let p = &pieces[0];
-        let run = stored.place_runs(&g, ei)[0];
+        let run = stored.place_runs(ei)[0];
         let ed = &g.edges[ei];
         let cum = ocw_world::junction::cumulative_lengths(&ed.points);
         let end = if p.junction_end[0] {

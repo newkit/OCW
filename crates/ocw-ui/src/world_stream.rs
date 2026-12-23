@@ -113,8 +113,8 @@ pub fn lamp_tiles(
     // The junctions only when a tile is placed (the renderer's, cached).
     let junctions = std::cell::OnceCell::new();
     let (placed, dropped) = o.sync_streamed_lamps(&wanted, |key| {
-        let j = junctions.get_or_init(|| ocw_render::junction_mesh::package_junctions(pkg));
-        ocw_render::street_lamps::placed_lamps(pkg, key, j.as_deref())
+        let j = junctions.get_or_init(|| ocw_render::junction_mesh::work_junctions(pkg));
+        ocw_render::street_lamps::placed_lamps(pkg, key, j.as_ref())
     });
     if placed + dropped > 0 {
         debug!(

@@ -930,7 +930,7 @@ impl RoadNetwork {
     fn carrier_height(&self, edge: usize, s: f64, p: [f64; 2]) -> Option<f64> {
         let (g, js) = (&self.graph, &self.junctions);
         let in_run = |e: usize, s: f64| {
-            js.place_runs(g, e)
+            js.place_runs(e)
                 .into_iter()
                 .find(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6)
         };
@@ -939,7 +939,7 @@ impl RoadNetwork {
         }
         let run = in_run(edge, s)?;
         let own = self.geometry(edge).point_at(s)[1];
-        js.stored_places()[run.place]
+        js.stored_place(run.place)?
             .members
             .iter()
             .map(|m| m.edge as usize)

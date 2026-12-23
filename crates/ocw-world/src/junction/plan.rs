@@ -1115,7 +1115,7 @@ const CLEAR_M: f64 = 0.01;
 /// beyond it – as W2's surfaces ([`plan_patch`]).
 pub(super) fn union_surface(
     g: &RoadGraph,
-    adjacency: &[Vec<usize>],
+    adjacency: &super::slots::EdgesAt,
     members: &[u32],
     inner: &[usize],
     cap: &dyn Fn(usize, bool) -> f64,

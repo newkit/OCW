@@ -176,7 +176,7 @@ fn t_place(g: &RoadGraph) -> StoredPlace {
 /// The T's junctions with its place stored (JNCT layout 6).
 fn t_junctions(g: &RoadGraph) -> PackageJunctions {
     let mut index = JunctionIndex::of_set(g, &JunctionSet::new(g), 0);
-    index.places = vec![t_place(g)];
+    index.places = vec![t_place(g)].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let mut pj = PackageJunctions::of_graph(g, SIZE);
@@ -564,7 +564,7 @@ fn a_mouth_row_in_line_with_a_way_split_meets_its_strip() {
     // The field: level with the flat roads.
     place.heights = place.points().iter().map(|_| 0.0f32).collect();
     let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
-    index.places = vec![place];
+    index.places = vec![place].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     let mut pj = PackageJunctions::of_graph(&g, SIZE);
@@ -711,7 +711,7 @@ fn places_of_a_package() {
                         if let Some(rh) = pj.set.place_height(&g, m.edge as usize, s, q)
                             && pj
                                 .set
-                                .place_runs(&g, m.edge as usize)
+                                .place_runs(m.edge as usize)
                                 .iter()
                                 .filter(|x| s >= x.s0 && s <= x.s1)
                                 .count()
@@ -786,7 +786,7 @@ fn places_of_a_package() {
     eprintln!("overlapping runs: {sharing} places give {dropped} triangles to a deeper place");
     let taken = (0..g.vertices.len())
         .filter_map(|v| pj.set.own_patch(&g, v))
-        .filter(|p| pj.set.patch_place(&g, p.vertex).is_some())
+        .filter(|p| pj.set.patch_place(p.vertex).is_some())
         .count();
     eprintln!("junction surfaces taken in by drawn places (not drawn): {taken}");
     // The golden places: the knot 2359 and the split at vertex 14490.
@@ -865,7 +865,7 @@ fn t_junctions_with(g: &RoadGraph, f: impl Fn(&mut StoredPlace)) -> PackageJunct
     let mut index = JunctionIndex::of_set(g, &JunctionSet::new(g), 0);
     let mut p = t_place(g);
     f(&mut p);
-    index.places = vec![p];
+    index.places = vec![p].into();
     let mut b = Vec::new();
     write_junctions(&index, &mut b);
     PackageJunctions::of_index(g, SIZE, Arc::new(read_junctions(&b).unwrap()))

@@ -595,7 +595,7 @@ pub fn shaped_roads(
     let places_of = |e: usize| -> Vec<u32> {
         let mut v: Vec<u32> = pj
             .set
-            .place_runs(g, e)
+            .place_runs(e)
             .iter()
             .map(|r| r.place as u32)
             .collect();
