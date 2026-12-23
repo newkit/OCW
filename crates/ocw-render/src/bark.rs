@@ -11,7 +11,7 @@
 //! **Scale.** Round the wood a picture has to fit a whole number of times,
 //! else its two edges meet in a line; that number is chosen for the wood's
 //! girth ([`repeats`]), and the picture is as much higher as it is wider, at
-//! most a third off its real size and never stretched one way. A whole
+//! most 1.4 times off its real size and never stretched one way. A whole
 //! picture round a branch would be far too fine: thinner wood takes the part
 //! of the picture its girth has in reality, at the real size, and the line
 //! lies on its underside. So a level limb shows the bark of its trunk.
@@ -127,7 +127,10 @@ pub fn repeats(r_m: f32, size_m: f32) -> f32 {
     if k < WHOLE_FROM {
         k
     } else {
-        k.round().clamp(1.0, MAX_REPEATS)
+        // (The number that leaves the picture nearest its size, as a ratio.)
+        let n = k.floor().max(1.0);
+        let up = k > (n * (n + 1.0)).sqrt();
+        (n + f32::from(u8::from(up))).min(MAX_REPEATS)
     }
 }
 

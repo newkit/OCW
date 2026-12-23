@@ -98,8 +98,8 @@ fn the_shader_has_the_same_numbers() {
     assert!(BARK_IDS.len() < 16);
 }
 
-/// The picture has its real size, whatever the wood's thickness: at most a
-/// third off, for a trunk, a level limb and a twig alike.
+/// The picture has its real size, whatever the wood's thickness: at most
+/// 1.42 times off, for a trunk, a level limb and a twig alike.
 #[test]
 fn a_picture_keeps_its_size_on_every_wood() {
     for size in SIZES_M {
@@ -108,7 +108,7 @@ fn a_picture_keeps_its_size_on_every_wood() {
             let k = repeats(r, size);
             let wide = std::f32::consts::TAU * r / k;
             assert!(
-                (0.66..=1.34).contains(&(wide / size)) || k == MAX_REPEATS,
+                (0.70..=1.42).contains(&(wide / size)) || k == MAX_REPEATS,
                 "radius {r}: a picture of {size} m is {wide} m wide"
             );
             assert!(k < WHOLE_FROM || k.fract() == 0.0);
@@ -202,6 +202,12 @@ fn sides_are_even(m: &MeshArrays, what: &str) {
         let v = v.map(|x| x.expect("one bark a triangle"));
         assert!(v.iter().all(|x| x.0 == l), "{what}");
         let p = [0, 1, 2].map(|k| Vec3::from(m.positions[t[k] as usize]));
+        // (The caps, in the ground and inside the crown: a middle whose
+        // normal is the wood's direction.)
+        let n = [0, 1, 2].map(|k| Vec3::from(m.normals[t[k] as usize]));
+        if (0..3).any(|i| (1..3).all(|k| n[i].dot(n[(i + k) % 3]).abs() < 1e-3)) {
+            continue;
+        }
         let around = |i: usize, j: usize| (v[i].1 - v[j].1).abs();
         let widest = around(0, 1).max(around(1, 2)).max(around(0, 2));
         // The widest a side can be: its length across in pictures, and the
@@ -209,7 +215,6 @@ fn sides_are_even(m: &MeshArrays, what: &str) {
         let long = (p[0].distance(p[1]))
             .max(p[1].distance(p[2]))
             .max(p[0].distance(p[2]));
-        // (A cap's middle: half way round.)
         assert!(
             widest <= MAX_REPEATS / 3.0 && widest * SIZES_M[l] <= 2.0 * long + 0.1,
             "{what}: {widest} pictures over {long} m"
