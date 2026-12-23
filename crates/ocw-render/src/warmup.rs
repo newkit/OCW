@@ -343,6 +343,8 @@ pub fn specimen_mesh(s: &Specimen) -> Mesh {
         // trees' are packed, their feet are not.
         colors: if has(Color) {
             vec![[0.6, 0.6, 0.6, if s.is_tree() { 1.0 } else { 3.0 }]; 4]
+        } else if has(PackedColor) {
+            vec![[0.6, 0.6, 0.6, 1.0]; 4]
         } else {
             Vec::new()
         },
