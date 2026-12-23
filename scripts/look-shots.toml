@@ -79,6 +79,45 @@ start = "-2430,2220"
 date = "2026-06-15"
 camera = "160 8 14"
 
+# Bridges (spec 4.8.6), one per material: shot at noon only (`presets`, the
+# names of the presets a region is shot in; without it: all).
+
+[[region]]
+name = "bridge-covered"
+title = "Liechtenstein: the covered wooden bridge over the Rhine at Vaduz (posts, board walls, roof)"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-3196,2990"
+date = "2026-06-15"
+camera = "90 4 40"
+presets = ["noon"]
+
+[[region]]
+name = "bridge-stone"
+title = "Black Forest north: a stone bridge of three arches over a river and a road (arches, stone parapets)"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "22826,1020"
+date = "2026-06-15"
+camera = "90 4 35"
+presets = ["noon"]
+
+[[region]]
+name = "bridge-truss"
+title = "Black Forest north: a steel truss bridge in Karlsruhe (chords, posts, diagonals, rails)"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "7400,-14247"
+date = "2026-06-15"
+camera = "90 4 30"
+presets = ["noon"]
+
+[[region]]
+name = "bridge-viaduct"
+title = "Andorra: the CG-2's concrete viaduct, 208 m long and 22 m high (deck, parapets, piers)"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "11212,-475"
+date = "2026-06-15"
+camera = "90 4 55"
+presets = ["noon"]
+
 # --- presets: the time (a time-machine preset or HH:MM local time on the
 # region's date) and the weather (a preset, at once).
 

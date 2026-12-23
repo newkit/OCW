@@ -256,7 +256,10 @@ class ShotList(unittest.TestCase):
         stills = [s for s in scenes if s.get("still")]
         self.assertGreaterEqual(len(data["region"]), 3)
         self.assertGreaterEqual(len(data["preset"]), 5)
-        self.assertEqual(len(stills), len(data["region"]) * len(data["preset"]))
+        presets = {p["name"] for p in data["preset"]}
+        for r in data["region"]:
+            self.assertLessEqual(set(r.get("presets", presets)), presets, r["name"])
+        self.assertEqual(len(stills), sum(len(r.get("presets", presets)) for r in data["region"]))
         weathers = {p["weather"] for p in data["preset"]}
         self.assertTrue({"clear", "overcast", "rain"} <= weathers, weathers)
         videos = [s for s in scenes if not s.get("still")]
