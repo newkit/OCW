@@ -59,6 +59,7 @@ pub mod navi_bar;
 pub mod navi_config;
 pub mod navi_map;
 pub mod navi_screens;
+pub mod navi_unit;
 pub mod net_overlay;
 pub mod night_sky;
 pub mod obstacles;

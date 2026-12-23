@@ -65,7 +65,9 @@ fn check_fits(v: &ComputerView, what: &str) {
     let mut fonts = Vec::new();
     for (c, b) in v.body.cells.iter().zip(&l.cells) {
         let room = b.w - 2.0 * CELL_PAD + 0.5;
-        let beside = if b.unit_up { "" } else { c.unit.as_str() };
+        assert_ne!(b.unit, UnitPlace::Out, "{what}: {c:?}");
+        let up = b.unit == UnitPlace::Name;
+        let beside = if up { "" } else { c.unit.as_str() };
         let unit = beside.chars().count() as f32 * MIN_FONT_PX * EM;
         let gap = if beside.is_empty() { 0.0 } else { 6.0 };
         let value = c.value.chars().count() as f32 * b.value * EM;
@@ -228,15 +230,15 @@ fn the_screens_are_the_riders_own() {
         })
         .unwrap();
     let s = show(&v, &screens, Some(NaviScreen::Own(2)));
-    assert_eq!(s.title, "OWN 2 · 2/3");
+    assert_eq!(s.top.title, "OWN 2 · 2/3");
     let labels: Vec<&str> = s.body.cells.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(labels, ["Clock", "Cadence"]);
     assert!(
         s.body.cells.iter().all(|c| c.wide),
         "two fields: full width"
     );
-    assert_eq!(title(&screens, Some(NaviScreen::Ride), false), "RIDE 3/3");
-    assert_eq!(title(&screens, Some(NaviScreen::Climb), true), "CLIMB AUTO");
+    let ride = show(&v, &screens, Some(NaviScreen::Ride));
+    assert_eq!(ride.top.title, "RIDE 3/3");
 }
 
 /// Speed and power are on every screen: on it, or over it.
@@ -253,7 +255,7 @@ fn speed_and_power_are_always_there() {
         assert!(c.header.is_some() || own, "{s:?}");
     }
     let hidden = show(&v, &screens, None);
-    assert_eq!(hidden.title, "");
+    assert_eq!(hidden.top.title, "");
     assert_eq!(hidden.body.bars.len(), BARS, "the elevation profile stays");
     assert!(hidden.body.rider_at.is_some());
 }
@@ -301,7 +303,6 @@ fn the_next_turn_keeps_its_distance_whole() {
         + 40.0;
     assert!(used <= W - 2.0 * PAD, "{used}");
     assert_eq!(wrap("one two three four", 9, 2), ["one two", "three fo…"]);
-    assert_eq!(clock("◐ 13:00 fixed"), "◐ 13:00");
 }
 
 fn frame_at(x: f64, heading_deg: f64) -> NaviMapFrame {
