@@ -1418,8 +1418,8 @@ pub fn update_screens(
     // In VR the screens are on the bike computer (H4), whether or not the
     // window has room for the navi. The slim bar counts as the navi: N and
     // the switches go on.
-    let visible = show.0
-        && (info.rect.is_some() || info.bar.is_some() || vr.is_some_and(|v| v.shown));
+    let visible =
+        show.0 && (info.rect.is_some() || info.bar.is_some() || vr.is_some_and(|v| v.shown));
     screens.update(now_s, visible, hit, climb, rider_m);
     let screen = screens.shown(visible);
     let from = FieldSource {
