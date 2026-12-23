@@ -243,15 +243,17 @@ fn a_bare_crown_draws_the_bark_only() {
         .unwrap();
     let mut m = MeshArrays::default();
     assert!(draw_close(&mut m, &model, Species::Beech, &a, &bare));
-    // (Every ring closed by a vertex of its own, for the bark's picture.)
+    // (Every ring closed by a vertex of its own, for the bark's picture, and
+    // a few more rings on the foot.)
     let rings = |model: &Model| -> usize {
         let mut woods = model.nodes[0].primitives.iter();
         let wood = woods.find(|p| model.materials[p.material].name == "bark");
         let tubes = crate::bark::wood_tubes(wood.unwrap()).unwrap();
         tubes.iter().map(|t| t.rings).sum()
     };
-    assert_eq!(m.positions.len(), bark.positions.len() + rings(&model));
-    assert_eq!(m.indices.len(), bark.indices.len());
+    let more = m.positions.len() - bark.positions.len() - rings(&model);
+    assert!(more <= 90, "{more}");
+    assert!(m.indices.len() - bark.indices.len() <= 6 * more);
     let bc = bark_colour(Species::Beech);
     for c in &m.colors {
         for k in 0..3 {
@@ -263,7 +265,8 @@ fn a_bare_crown_draws_the_bark_only() {
     let spruce = close_model(Species::NorwaySpruce, 0.5).unwrap();
     let mut s = MeshArrays::default();
     draw_close(&mut s, &spruce, Species::NorwaySpruce, &a, &bare);
-    assert_eq!(s.positions.len(), spruce.vertices() + rings(&spruce));
+    let more = s.positions.len() - spruce.vertices() - rings(&spruce);
+    assert!(more <= 90, "{more}");
     // Thinning in autumn: fewer pixels (vertex alpha), a smaller crown.
     let thin = PlantLook {
         leaves: 0.3,

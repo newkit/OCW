@@ -15,7 +15,8 @@
 //! much lower ([`Piece::pictures`]): its plates are bigger on the thick foot
 //! and smaller towards the crown, as on a real tree. (A trunk's rings are
 //! metres apart, a basic model has only two: between them the height is an
-//! even one, up to a half off the width.) A whole
+//! even one, up to a half off the width; a close trunk's spreading foot gets
+//! rings between.) A whole
 //! picture round a branch would be far too fine: thinner wood takes the part
 //! of the picture its girth has in reality, at the real size, and the line
 //! lies on its underside. So a level limb shows the bark of its trunk.
@@ -298,6 +299,17 @@ pub fn wood_tubes(p: &Primitive) -> Option<Vec<WoodTube>> {
     (first == p.positions.len() && p.normals.len() == first && !out.is_empty()).then_some(out)
 }
 
+/// A close trunk's foot spreads up to this height (m).
+const FLARE_M: f32 = 4.0;
+
+/// In how many steps the wood between the radii `ra` and `rb` is drawn on a
+/// foot: a side is two triangles, the lower with its picture as wide as the
+/// lower ring, the other as the upper one, so the rings may not differ much.
+fn foot_rings(ra: f32, rb: f32) -> usize {
+    let ratio = (ra / rb.max(1e-3)).max(rb / ra.max(1e-3));
+    ((ratio.ln() / 1.2f32.ln()).ceil() as usize).clamp(1, 5)
+}
+
 /// Draws the wood `p` of a close model with its bark into `m`: every ring
 /// with its first vertex again at its end, so no picture runs backwards
 /// over the last side. `place` gives a vertex of `p` (position, normal,
@@ -333,17 +345,39 @@ pub fn draw_wood(
         let stands = p.positions[t.first..][..t.sides].iter().any(low);
         let piece = wrap.piece(radius, len, stands);
         let mid = t.first + (t.rings / 2) * t.sides;
-        // The pictures up to each ring.
-        let mut up = vec![0.0; t.rings];
-        for k in 1..t.rings {
-            up[k] = up[k - 1] + piece.pictures(radii[k - 1], radii[k], along[k] - along[k - 1]);
+        // The rings drawn: those of the file, and on a trunk's spreading foot
+        // some between them (on the same flat sides).
+        let mut rings = Vec::with_capacity(t.rings + 4);
+        for k in 0..t.rings - 1 {
+            let n = if stands && along[k] < FLARE_M {
+                foot_rings(radii[k], radii[k + 1])
+            } else {
+                1
+            };
+            rings.extend((0..n).map(|i| (k, i as f32 / n as f32)));
+        }
+        rings.push((t.rings - 2, 1.0));
+        let at = |v: &[f32], (k, f): (usize, f32)| v[k] + (v[k + 1] - v[k]) * f;
+        // The pictures up to each.
+        let mut up = vec![0.0; rings.len()];
+        for i in 1..rings.len() {
+            let (a, b) = (rings[i - 1], rings[i]);
+            let len = at(&along, b) - at(&along, a);
+            up[i] = up[i - 1] + piece.pictures(at(&radii, a), at(&radii, b), len);
         }
         let start = seam((0..t.sides).map(|j| p.normals[mid + j][1]));
         let b = m.positions.len() as u32;
-        for (k, up) in up.iter().enumerate() {
+        for ((k, f), up) in rings.iter().zip(&up) {
             for j in 0..=t.sides {
                 let v = t.first + k * t.sides + (start + j) % t.sides;
-                let (pos, normal, height, colour) = place(v);
+                let (mut pos, mut normal, mut height, mut colour) = place(v);
+                if *f > 0.0 {
+                    let (p1, n1, h1, c1) = place(v + t.sides);
+                    pos = pos.lerp(p1, *f);
+                    normal = normal.lerp(n1, *f).normalize_or(normal);
+                    height += (h1 - height) * f;
+                    colour = std::array::from_fn(|i| colour[i] + (c1[i] - colour[i]) * f);
+                }
                 m.positions.push(pos.to_array());
                 m.normals.push(normal.to_array());
                 m.uvs
@@ -352,7 +386,7 @@ pub fn draw_wood(
             }
         }
         let n = t.sides as u32 + 1;
-        for k in 0..t.rings as u32 - 1 {
+        for k in 0..rings.len() as u32 - 1 {
             for j in 0..t.sides as u32 {
                 let a = b + k * n + j;
                 m.indices.extend([a, a + 1, a + n, a + 1, a + 1 + n, a + n]);
