@@ -216,6 +216,12 @@ pub struct TileBuildPace {
     /// dropped (1: 5 × 5 tiles stay meshed around a 3 × 3 ring; 0: only
     /// the wanted ones – a phone's 9 tiles' meshes instead of up to 25).
     pub keep_margin: i32,
+    /// Frames after a tile's upload in which no tile beyond the urgent ring
+    /// is started: its meshes are on the heap twice more until the GPU has
+    /// taken them (as assets and as wgpu's staging copies, 40 MB in a town),
+    /// and the next build's most came on top (spec 10G *Where a phone's
+    /// memory goes*).
+    pub settle_frames: u32,
 }
 
 impl Default for TileBuildPace {
@@ -224,6 +230,7 @@ impl Default for TileBuildPace {
             urgent_ring: URGENT_RING,
             max_pending: MAX_PENDING_TILES,
             keep_margin: 1,
+            settle_frames: 0,
         }
     }
 }
@@ -235,8 +242,10 @@ impl TileBuildPace {
         urgent_ring: 0,
         max_pending: 1,
         keep_margin: 0,
+        settle_frames: 4,
     };
 }
+
 /// Loads the tiles of member `i` of the world set again (verified), for
 /// neighbours that come into range. Runs on a background task.
 pub type PackageLoader = Arc<dyn Fn(usize) -> Result<WorldPackage, String> + Send + Sync>;
@@ -1884,6 +1893,9 @@ pub(crate) struct TileStreamer {
     /// average of [`tile_bytes`]; admitted at least as
     /// [`DEFAULT_TILE_COST`]).
     tile_cost: u64,
+    /// Frames until the next tile may start
+    /// ([`TileBuildPace::settle_frames`]).
+    settle: u32,
 }
 
 /// What a phone's memory guard leaves for new world content (bytes the
@@ -2474,12 +2486,18 @@ fn stream_tiles(
         .copied()
         .chain(streamer.ready.iter().map(|(id, _)| *id))
         .collect();
+    // The last tile's upload still on the heap: only urgent ones start.
+    let settling = streamer.settle > 0;
+    streamer.settle = streamer.settle.saturating_sub(1);
     let start = tiles_to_build(
         &rings,
         |id| streamer.loaded.contains_key(&id),
         &streamer.stale,
         &pending,
-        pace,
+        TileBuildPace {
+            max_pending: if settling { 0 } else { pace.max_pending },
+            ..pace
+        },
     );
     // A phone's memory (B7 *A tile crossing on a phone*): beyond the
     // rider's own tile only what the guard's budget leaves room for.
@@ -2744,8 +2762,8 @@ pub(crate) fn upload_tiles(
     // there too, the old one until then ([`crate::tile_swap`]): a few at a
     // time, the next ones wait here; where memory is short, at once.
     let both = crate::tile_swap::room_for_both(headroom.and_then(|h| h.0), streamer.tile_cost);
-    let max_swaps =
-        crate::tile_swap::MAX_SWAPS.min(pace.as_deref().copied().unwrap_or_default().max_pending);
+    let pace = pace.as_deref().copied().unwrap_or_default();
+    let max_swaps = crate::tile_swap::MAX_SWAPS.min(pace.max_pending);
     for i in 0..urgent.max(1) {
         let is_urgent = i < urgent;
         let next = streamer.ready.iter().position(|(id, _)| {
@@ -2804,6 +2822,7 @@ pub(crate) fn upload_tiles(
             id,
             t,
         );
+        streamer.settle = pace.settle_frames;
         // Spawned when the commands are applied: gone again if a world
         // switch came in between (`late`).
         if let Some(&e) = streamer.loaded.get(&id) {
@@ -5096,6 +5115,28 @@ mod tests {
         until(&mut app, "the next tile with room", |app| {
             loaded(app).contains(&3)
         });
+    }
+
+    /// A phone starts the next tile only when the last one's upload is off
+    /// the heap, some frames later; a desktop at once.
+    #[test]
+    fn a_phone_lets_a_tile_s_upload_go_before_the_next_build() {
+        for (pace, frames) in [(TileBuildPace::PHONE, 4), (TileBuildPace::default(), 0)] {
+            let mut app = stream_app(forest_row(6));
+            app.insert_resource(StreamRadius(1)).insert_resource(pace);
+            ride_to(&mut app, 50.0);
+            // The desktop's urgent ring has the neighbour at once.
+            let mut quiet = 0;
+            until(&mut app, "the second tile started", |app| {
+                let s = app.world().resource::<TileStreamer>();
+                let on_its_way = s.building.len() + s.ready.len();
+                if s.loaded.len() == 1 && on_its_way == 0 {
+                    quiet += 1;
+                }
+                s.loaded.len() + on_its_way >= 2
+            });
+            assert!(quiet >= frames && (frames > 0 || quiet == 0), "{quiet}");
+        }
     }
 
     /// The late helpers on their own: an insert into a despawned entity, a
