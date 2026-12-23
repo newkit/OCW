@@ -240,9 +240,10 @@ name = "Asphalt"
 group = "road"
 size_m = 2.0
 mean = [0.1792, 0.1812, 0.1854]
-# The picture is bleached concrete-grey; a road in use is dark (the flat
-# look's asphalt), darker than the worn one.
-colour = [0.0397, 0.0397, 0.0470]
+# The picture is bleached concrete-grey; a road in use is dark (as bright as
+# the flat look's asphalt), darker than the worn one, and a neutral grey: in
+# daylight more blue than this reads as violet.
+colour = [0.0395, 0.0404, 0.0395]
 license = "CC0-1.0"
 author = "Lennart Demes (ambientCG)"
 title = "Asphalt 015"
@@ -456,9 +457,9 @@ name = "Concrete"
 group = "building"
 size_m = 2.7
 mean = [0.2619, 0.2330, 0.1591]
-# The picture is yellowish; weathered concrete is a neutral grey (the flat
-# look's).
-colour = [0.3547, 0.3547, 0.3303]
+# The picture is yellowish; weathered concrete is a neutral mid grey, as
+# bright as the picture.
+colour = [0.2350, 0.2350, 0.2190]
 license = "CC0-1.0"
 author = "Dario Barresi, Charlotte Baglioni (Poly Haven)"
 title = "Concrete Wall 008"

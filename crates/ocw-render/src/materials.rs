@@ -902,10 +902,10 @@ mod tests {
         }
     }
 
-    /// The colours that were wrong with the textures (realism stage TX1c),
-    /// and are the flat look's now: asphalt (it was bleached to a pale
-    /// grey), concrete (yellow); a forest's ground is dark and green-brown
-    /// (it was beige).
+    /// The colours that were wrong with the textures (realism stage TX1c):
+    /// asphalt (bleached to a pale grey) is as bright as in the flat look
+    /// and a neutral grey, concrete (yellow) a neutral grey as bright as its
+    /// picture; a forest's ground is dark and green-brown (it was beige).
     #[test]
     fn asphalt_concrete_and_the_forest_floor_have_true_colours() {
         use ocw_world::RoadSurface;
@@ -916,7 +916,10 @@ mod tests {
             ocw_world::graph::RoadClass::Secondary,
             RoadSurface::Asphalt,
         );
-        assert!(same(asphalt, [r, g, b]), "{asphalt:?}");
+        assert!((luma(asphalt) / luma([r, g, b]) - 1.0).abs() < 0.03);
+        // No violet: never less green than red or blue.
+        assert!(asphalt[1] >= asphalt[0] && asphalt[1] >= asphalt[2]);
+        assert!(asphalt[2] > 0.95 * asphalt[1] && asphalt[0] > 0.95 * asphalt[1]);
         // White lines stand out from it as they do in the flat look.
         let white = luma(ocw_world::road_dress::MarkingStyle::default().line_colour);
         assert!(white / luma(asphalt) > 0.99 * white / luma([r, g, b]));
@@ -926,7 +929,8 @@ mod tests {
 
         let layer = crate::house_style::Layer::Concrete;
         let concrete = lib.buildings.as_ref().unwrap().colours[layer as usize];
-        assert!(same(concrete, layer.fallback_colour()), "{concrete:?}");
+        let picture = lib.buildings.as_ref().unwrap().means[layer as usize];
+        assert!((luma(concrete) / luma(picture) - 1.0).abs() < 0.03);
         // Neutral, a little warm.
         assert!(concrete[2] < concrete[1] && concrete[2] > 0.9 * concrete[0]);
 
