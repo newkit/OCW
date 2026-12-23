@@ -313,7 +313,7 @@ shorts_color = "#212121"
 
 [[scene]]
 name = "worn-road-tf"
-description = "Worn asphalt on the TF-82 in the west of Tenerife: a lighter grey, the lines clear"
+description = "Worn asphalt on the TF-82 in the west of Tenerife: the cracks and the lines"
 args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-26510,-6590"]
 at = [
     "1=camera.orbit 150 14 3",
