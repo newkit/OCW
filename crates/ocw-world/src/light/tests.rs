@@ -168,6 +168,21 @@ fn a_roof_of_steps_does_not_shade_itself() {
             assert_eq!(lit(x, y, [1.0, 0.8, 0.0]), 0.0, "{x}");
         }
     }
+    // Rays from outside meet the slope, also at the steps' risers, and what
+    // they meet is in the light.
+    let mut rng = Rng::new(3);
+    let sun = Vec3::new(-0.3, 1.0, 0.2).normalize();
+    for _ in 0..500 {
+        let o = Vec3::new(5.0, 2.0 + 25.0 * rng.unit(), 30.0 + 40.0 * rng.unit());
+        let to = Vec3::new(41.0 + 8.0 * rng.unit(), 0.0, 45.0 + 10.0 * rng.unit());
+        let to = to + Vec3::Y * (to.x - 40.0 + 5.5);
+        let d = (to - o).normalize();
+        let h = m.trace(o, d, 200.0, Crowns::Shade).hit.unwrap();
+        if h.kind == HitKind::Roof {
+            let p = o + d * h.t + h.normal * 0.01;
+            assert_eq!(m.light_through(p, sun, 200.0), 1.0, "{o} {d} {h:?}");
+        }
+    }
     // The ground beside the wall.
     assert_eq!(lit(39.5, 0.0, [1.0, 1.5, 0.0]), 0.0);
     assert_eq!(lit(39.5, 0.0, [-1.0, 1.5, 0.0]), 1.0);

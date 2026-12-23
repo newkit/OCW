@@ -594,57 +594,76 @@ impl March {
         t1: f32,
     ) -> Option<Hit> {
         let s = &c.solids[usize::from(first)];
-        let hit = if s.next == 0 && s.kind == SolidKind::Block {
+        let y0 = self.y(t0);
+        let before = self.roof;
+        if s.next == 0 && s.kind == SolidKind::Block {
             // A house: the commonest.
-            let y0 = self.y(t0);
-            let t = (s.hi - self.o.y) * self.inv.y;
-            let roof = self.roof;
             self.roof = s.hi;
-            if self.face == 0 {
-                self.climbs = self.d.y > 0.0 && y0 >= s.hi && y0 < s.hi + ON_ROOF_M;
+            self.void = None;
+            if self.goes_through(s.hi, before, y0, c) {
+                return None;
             }
             if y0 < s.hi {
-                if self.climbs && roof > f32::NEG_INFINITY && self.climbs_over(s.hi - roof, c) {
-                    self.void = None;
-                    return None;
-                }
-                Some(self.block_side(c, s, roof, t0))
-            } else if self.d.y < 0.0 && t < t1 {
+                return Some(self.block_side(c, s, before, t0));
+            }
+            let t = (s.hi - self.o.y) * self.inv.y;
+            if self.d.y < 0.0 && t < t1 {
                 // The ground may stand over a low block.
-                match self.falls(g, t0, t) {
+                return match self.falls(g, t0, t) {
                     Some(tg) => Some(self.on_ground(c, at, g, tg)),
                     None => Some(self.top_of(s, t.max(t0))),
-                }
-            } else {
-                self.climbs &= self.face == 0 || y0 < s.hi + ON_ROOF_M;
-                self.falls(g, t0, t1).map(|t| self.on_ground(c, at, g, t))
+                };
             }
-        } else {
-            let mut list = [Solid::default(); MAX_CHAIN];
-            let n = c.chain(at, &mut list);
-            let list = &list[..n];
-            let hit = self.spans(c, at, list, g, t0, t1);
-            let y1 = self.y(t1);
-            self.void = list
-                .iter()
-                .find(|s| s.kind == SolidKind::Void && y1 > s.lo && y1 < s.hi)
-                .copied();
-            self.roof = list
-                .iter()
-                .filter(|s| s.kind == SolidKind::Block)
-                .map(|s| s.hi)
-                .fold(f32::NEG_INFINITY, f32::max);
-            return hit;
-        };
-        self.void = None;
+            return self.falls(g, t0, t1).map(|t| self.on_ground(c, at, g, t));
+        }
+        let mut list = [Solid::default(); MAX_CHAIN];
+        let mut n = c.chain(at, &mut list);
+        let top = list[..n]
+            .iter()
+            .filter(|s| s.kind == SolidKind::Block)
+            .map(|s| s.hi)
+            .fold(f32::NEG_INFINITY, f32::max);
+        if self.goes_through(top, before, y0, c) {
+            // The block is not in the way, the rest is.
+            let mut kept = 0;
+            for i in 0..n {
+                if list[i].kind != SolidKind::Block {
+                    list[kept] = list[i];
+                    kept += 1;
+                }
+            }
+            n = kept;
+        }
+        let list = &list[..n];
+        let hit = self.spans(c, at, list, g, t0, t1);
+        self.roof = top;
+        let y1 = self.y(t1);
+        self.void = list
+            .iter()
+            .find(|s| s.kind == SolidKind::Void && y1 > s.lo && y1 < s.hi)
+            .copied();
         hit
     }
 
-    /// Whether the ray rises faster than a roof that goes up `step` metres
-    /// from cell to cell.
-    fn climbs_over(&self, step: f32, c: &Columns) -> bool {
+    /// Whether the ray, at height `y`, starts on or climbs through the steps
+    /// of a sloping roof or road whose top is `hi` here and `before` in the
+    /// cell before.
+    #[inline(always)]
+    fn goes_through(&mut self, hi: f32, before: f32, y: f32, c: &Columns) -> bool {
+        let deep = ROOF_STEP_CELLS * c.cell_m;
+        if self.face == 0 {
+            // On it, or on the riser of a step (a hit there is a hit on the
+            // slope).
+            self.climbs = self.d.y > 0.0 && y < hi + ON_ROOF_M && y > hi - deep;
+            return self.climbs && y < hi;
+        }
+        if y >= hi {
+            self.climbs &= y < hi + ON_ROOF_M;
+            return false;
+        }
         let along = self.d.x.abs().max(self.d.z.abs());
-        step < ROOF_STEP_CELLS * c.cell_m && self.d.y * c.cell_m > step * along
+        let step = hi - before;
+        self.climbs && step < deep && self.d.y * c.cell_m > step * along
     }
 
     fn top_of(&self, s: &Solid, t: f32) -> Hit {
@@ -661,8 +680,13 @@ impl March {
     fn block_side(&self, c: &Columns, s: &Solid, roof: f32, t: f32) -> Hit {
         let y = self.y(t);
         if roof > f32::NEG_INFINITY && y > s.hi - ROOF_STEP_CELLS * c.cell_m && self.face != 0 {
-            // Up the slope of a roof.
-            return self.top_of(s, t);
+            // Up the slope of a roof: a hit on it, just inside its cell.
+            let across = if self.face == 1 {
+                self.inv.x
+            } else {
+                self.inv.z
+            };
+            return self.top_of(s, t + (across.abs() * 1e-3).min(0.02));
         }
         Hit {
             t,
