@@ -59,7 +59,7 @@ fn a_code_comes_back_whole() {
                 (1023 - i) as f32 / ALONG_PER_PICTURE,
             );
             let code = encode(layer, around, along);
-            assert!(code >= LAYER_STEP && code < 16_777_216.0);
+            assert!((LAYER_STEP..16_777_216.0).contains(&code));
             assert_eq!(decode(code), Some((layer, around, along)));
         }
     }
@@ -313,7 +313,7 @@ fn no_two_trees_wear_the_same_bark() {
         .map(|i| {
             let i = i as f32;
             let a = PlantAt {
-                turn: (i * 0.618).fract() * 6.28,
+                turn: (i * 0.618).fract() * std::f32::consts::TAU,
                 hue: (i * 0.317).fract(),
                 shade: (i * 0.713).fract(),
                 pick: (i * 0.441).fract(),
