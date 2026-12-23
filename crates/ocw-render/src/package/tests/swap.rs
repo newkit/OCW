@@ -39,7 +39,7 @@ fn ride(quality: QualityPreset) -> App {
     // The real plants of the ground detail (without the renderer's plugin).
     app.init_asset::<GroundPlantMaterial>();
     let (simple, real) = {
-        let mut m = app
+        let m = app
             .world_mut()
             .resource_mut::<Assets<GroundPlantMaterial>>();
         (m.reserve_handle(), m.reserve_handle())
@@ -134,16 +134,18 @@ fn drawn(app: &mut App) -> HashMap<Chunk, usize> {
         &LazyGround,
         Option<&RealPlants>,
         Has<bevy::mesh::MeshTag>,
+        Has<MeshMaterial3d<GroundPlantMaterial>>,
         Option<&InheritedVisibility>,
     )>();
-    for (g, l, real, room, v) in q.iter(w) {
+    for (g, l, real, room, solid, v) in q.iter(w) {
         // The simple bits never make room for plants that are not there.
         let there = real
             .and_then(|r| r.child)
             .is_some_and(|c| w.get::<Mesh3d>(c).is_some());
         assert!(!room || there, "a chunk without its plants");
-        if within(g.translation().distance(eye), range) && l.bits > 0 {
-            let on = real.is_some() && v.is_some_and(|v| v.get());
+        // (A chunk without a solid mesh has no plants in this season.)
+        if within(g.translation().distance(eye), range) {
+            let on = l.built.is_some() && (real.is_some() || !solid) && v.is_some_and(|v| v.get());
             add(at("real plants", g.translation()), usize::from(on));
         }
     }
@@ -185,10 +187,8 @@ fn watch(app: &mut App, kinds: &[&str]) -> (Vec<String>, usize) {
         let n = before.iter().filter(|((kind, _), _)| kind == k).count();
         assert!(n > 0, "the scene has no {k}");
     }
-    assert!(
-        before.values().all(|n| *n == 1),
-        "all drawn once before: {before:?}"
-    );
+    let wrong: Vec<_> = before.iter().filter(|(_, n)| **n != 1).collect();
+    assert!(wrong.is_empty(), "all drawn once before: {wrong:?}");
     let old: Vec<(TileId, Entity)> = {
         let s = app.world().resource::<TileStreamer>();
         s.loaded.iter().map(|(id, e)| (*id, *e)).collect()
@@ -256,7 +256,7 @@ fn assert_no_gap(wrong: &[String]) {
 fn a_season_change_never_leaves_a_frame_without_plants() {
     let mut app = ride(QualityPreset::of(QualityLevel::High));
     set_day(&mut app, 6, 21);
-    let mut kinds = vec!["near plants", "far plants", "ground detail"];
+    let mut kinds = vec!["near plants", "far plants", "ground detail", "real plants"];
     if !cfg!(target_arch = "wasm32") {
         kinds.push("close tree");
     }

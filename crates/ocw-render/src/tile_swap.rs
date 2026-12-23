@@ -85,7 +85,7 @@ pub(crate) fn nearest(eyes: &[Vec3], at: Vec3) -> f32 {
 /// Shows each rebuilt tile whose plants, close trees and ground detail near
 /// the cameras all have their meshes, and despawns its old one (after the
 /// systems that build them, in the same frame).
-#[allow(clippy::too_many_arguments)] // a Bevy system
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system
 pub(crate) fn finish_swaps(
     mut commands: Commands,
     mut streamer: ResMut<TileStreamer>,

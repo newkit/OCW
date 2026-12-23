@@ -571,6 +571,16 @@ function build(recipe) {
       out.U.push(y, 0)
       out.V.push(...s.V[i])
     })
+    // The scale across and up can turn a steep leaf over: wound again so
+    // that every front is where its normals point.
+    out.I = []
+    const at = (a, i) => [a[i * 3], a[i * 3 + 1], a[i * 3 + 2]]
+    for (let i = 0; i < s.I.length; i += 3) {
+      const [a, b, c] = [s.I[i], s.I[i + 1], s.I[i + 2]]
+      const n = cross(sub(at(out.P, b), at(out.P, a)), sub(at(out.P, c), at(out.P, a)))
+      const want = add(add(at(out.N, a), at(out.N, b)), at(out.N, c))
+      out.I.push(...(dot(n, want) < 0 ? [a, c, b] : [a, b, c]))
+    }
     vertices += s.P.length
     prims.push(out)
     mats.push({ name, color: SLOTS[name].color ?? recipe.colour, roughness: SLOTS[name].roughness })

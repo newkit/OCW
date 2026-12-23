@@ -218,7 +218,7 @@ impl Kind {
 
     /// Size range (m: the radius of stones and patches, the height of
     /// plants, the length of twigs and leaves).
-    fn size(self) -> (f32, f32) {
+    pub(crate) fn size(self) -> (f32, f32) {
         match self {
             Kind::Gravel => (0.012, 0.03),
             Kind::Pebble => (0.025, 0.08),

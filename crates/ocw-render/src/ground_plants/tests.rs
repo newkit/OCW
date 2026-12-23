@@ -207,6 +207,32 @@ fn a_real_plant_stands_where_its_bit_does_and_on_the_slope() {
     }
 }
 
+/// The bits keep their distance from the road's edge ([`Kind::band`]); the
+/// largest real plant at the nearest place does not reach over the edge
+/// line (0.15 m in from the edge) either.
+#[test]
+fn no_real_plant_leans_over_the_road() {
+    for (kind, plant) in PAIRS {
+        let size = kind.size().1;
+        for i in 0..30 {
+            let b = Bit {
+                size,
+                ..bit(kind, plant, i)
+            };
+            let reach = real_mesh(&[b], b.pos)
+                .positions
+                .iter()
+                .map(|p| Vec2::new(p[0], p[2]).length())
+                .fold(0.0, f32::max);
+            let near = kind.band().0;
+            assert!(
+                reach - near < 0.15,
+                "{plant:?}: reaches {reach} m, stands {near} m off the road"
+            );
+        }
+    }
+}
+
 /// Only the plants are marked, and without the mark the mesh is the old
 /// one: nothing changes where the real plants are off.
 #[test]

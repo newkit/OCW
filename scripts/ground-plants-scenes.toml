@@ -1,16 +1,17 @@
 # The real plants beside the road (spec 4.6.2 *Real plants near the camera*,
-# realism plan G1): every place before (`ground_plants off`, the simple bits)
-# and after (`auto`), same rider, camera and time. The rider stands (0 W).
+# realism plan G1): a meadow, a forest's edge, open heights, Tenerife,
+# autumn, snow and a vineyard at a rider's height, near. The rider stands
+# (0 W), so two builds show the same picture:
 #
-#   scripts/render-scenes.sh --scenes scripts/ground-plants-scenes.toml --out OUT
+#   OCW_APP=BUILD scripts/render-scenes.sh --scenes scripts/ground-plants-scenes.toml --out OUT
 
 [[scene]]
-name = "meadow-before"
-description = "Liechtenstein, Vaduz - Malbun km 11: a meadow verge in June, before"
+name = "meadow"
+description = "Liechtenstein, Vaduz - Malbun km 11: a meadow verge in June"
 world = "liechtenstein"
 args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants off"]
-at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Ada Rider"
@@ -31,38 +32,12 @@ hair = 3
 """
 
 [[scene]]
-name = "meadow-after"
-description = "Liechtenstein, Vaduz - Malbun km 11: a meadow verge in June, after"
-world = "liechtenstein"
-args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants auto"]
-at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2026-06-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-15 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
-shot = 18
-riders = """
-active = "Ada Rider"
-
-[[rider]]
-name = "Ada Rider"
-weight_kg = 58.0
-height_cm = 168.0
-ftp_w = 260
-bike = "road"
-frame_color = "#C62828"
-jersey_color = "#FDD835"
-helmet_color = "#ECEFF1"
-kit = "chevrons"
-body_build = "slim"
-skin = 2
-hair = 3
-"""
-
-[[scene]]
-name = "forest-ferns-before"
-description = "Black Forest, Baden-Baden - Mummelsee km 7: the forest's edge with ferns and bilberry in July, before"
+name = "forest-ferns"
+description = "Black Forest, Baden-Baden - Mummelsee km 7: the forest's edge with ferns and bilberry in July"
 world = "blackforest-north"
 args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants off"]
-at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Bea Climber"
@@ -83,38 +58,12 @@ hair = 5
 """
 
 [[scene]]
-name = "forest-ferns-after"
-description = "Black Forest, Baden-Baden - Mummelsee km 7: the forest's edge with ferns and bilberry in July, after"
-world = "blackforest-north"
-args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants auto"]
-at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-07-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-10 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
-shot = 18
-riders = """
-active = "Bea Climber"
-
-[[rider]]
-name = "Bea Climber"
-weight_kg = 88.0
-height_cm = 164.0
-ftp_w = 260
-bike = "gravel"
-frame_color = "#26C6DA"
-jersey_color = "#212121"
-helmet_color = "#EF6C00"
-kit = "chevrons"
-body_build = "strong"
-skin = 3
-hair = 5
-"""
-
-[[scene]]
-name = "heights-before"
-description = "Black Forest, Titisee - Feldberg km 12 (1230 m): the open heights with heather in August, before"
+name = "heights"
+description = "Black Forest, Titisee - Feldberg km 12 (1230 m): the open heights with heather in August"
 world = "blackforest"
 args = ["--world", "{world}", "--route-file", "{world_dir}/titisee-feldberg.route", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants off"]
-at = ["1=time pause", "2=teleport 12", "3=camera.orbit 60 8 5.5", "4=time 2026-08-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-08-10 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 12", "3=camera.orbit 60 8 5.5", "4=time 2026-08-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-08-10 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Cem Roller"
@@ -135,38 +84,12 @@ hair = 2
 """
 
 [[scene]]
-name = "heights-after"
-description = "Black Forest, Titisee - Feldberg km 12 (1230 m): the open heights with heather in August, after"
-world = "blackforest"
-args = ["--world", "{world}", "--route-file", "{world_dir}/titisee-feldberg.route", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants auto"]
-at = ["1=time pause", "2=teleport 12", "3=camera.orbit 60 8 5.5", "4=time 2026-08-10 11:00", "5=time pause", "5=weather clear", "8=time 2026-08-10 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
-shot = 18
-riders = """
-active = "Cem Roller"
-
-[[rider]]
-name = "Cem Roller"
-weight_kg = 74.0
-height_cm = 186.0
-ftp_w = 260
-bike = "gravel"
-frame_color = "#7CB342"
-jersey_color = "#1565C0"
-helmet_color = "#212121"
-kit = "chevrons"
-body_build = "slim"
-skin = 4
-hair = 2
-"""
-
-[[scene]]
-name = "tenerife-dry-before"
-description = "Tenerife, Buenavista - Masca km 9: a dry verge, before"
+name = "tenerife-dry"
+description = "Tenerife, Buenavista - Masca km 9: a dry verge"
 world = "tenerife"
 args = ["--world", "{world}", "--route", "Buenavista - Masca - Santiago del Teide", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants off"]
-at = ["1=time pause", "2=teleport 9", "3=camera.orbit 60 8 5.5", "4=time 2026-06-20 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-20 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 9", "3=camera.orbit 60 8 5.5", "4=time 2026-06-20 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-20 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Ada Rider"
@@ -187,38 +110,12 @@ hair = 3
 """
 
 [[scene]]
-name = "tenerife-dry-after"
-description = "Tenerife, Buenavista - Masca km 9: a dry verge, after"
-world = "tenerife"
-args = ["--world", "{world}", "--route", "Buenavista - Masca - Santiago del Teide", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants auto"]
-at = ["1=time pause", "2=teleport 9", "3=camera.orbit 60 8 5.5", "4=time 2026-06-20 11:00", "5=time pause", "5=weather clear", "8=time 2026-06-20 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
-shot = 18
-riders = """
-active = "Ada Rider"
-
-[[rider]]
-name = "Ada Rider"
-weight_kg = 58.0
-height_cm = 168.0
-ftp_w = 260
-bike = "road"
-frame_color = "#C62828"
-jersey_color = "#FDD835"
-helmet_color = "#ECEFF1"
-kit = "chevrons"
-body_build = "slim"
-skin = 2
-hair = 3
-"""
-
-[[scene]]
-name = "autumn-before"
-description = "Black Forest, Baden-Baden - Mummelsee km 7 on 30 October, before"
+name = "autumn"
+description = "Black Forest, Baden-Baden - Mummelsee km 7 on 30 October"
 world = "blackforest-north"
 args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants off"]
-at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-10-30 12:00", "5=time pause", "5=weather clear", "8=time 2026-10-30 12:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-10-30 12:00", "5=time pause", "5=weather clear", "8=time 2026-10-30 12:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Bea Climber"
@@ -239,38 +136,12 @@ hair = 5
 """
 
 [[scene]]
-name = "autumn-after"
-description = "Black Forest, Baden-Baden - Mummelsee km 7 on 30 October, after"
-world = "blackforest-north"
-args = ["--world", "{world}", "--route", "Baden-Baden - Mummelsee", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants auto"]
-at = ["1=time pause", "2=teleport 7", "3=camera.orbit 60 8 5.5", "4=time 2026-10-30 12:00", "5=time pause", "5=weather clear", "8=time 2026-10-30 12:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
-shot = 18
-riders = """
-active = "Bea Climber"
-
-[[rider]]
-name = "Bea Climber"
-weight_kg = 88.0
-height_cm = 164.0
-ftp_w = 260
-bike = "gravel"
-frame_color = "#26C6DA"
-jersey_color = "#212121"
-helmet_color = "#EF6C00"
-kit = "chevrons"
-body_build = "strong"
-skin = 3
-hair = 5
-"""
-
-[[scene]]
-name = "snow-before"
-description = "Liechtenstein, Vaduz - Malbun km 11 in lying snow, before"
+name = "snow"
+description = "Liechtenstein, Vaduz - Malbun km 11 in lying snow"
 world = "liechtenstein"
 args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants off"]
-at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2027-01-25 12:00", "5=time pause", "5=weather snow snowcover=0.7", "8=time 2027-01-25 12:00", "9=time pause", "9=weather snow snowcover=0.7", "16=ground_plants", "16=ground_detail"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2027-01-25 12:00", "5=time pause", "5=weather snow snowcover=0.7", "8=time 2027-01-25 12:00", "9=time pause", "9=weather snow snowcover=0.7"]
 shot = 18
 riders = """
 active = "Ada Rider"
@@ -291,64 +162,12 @@ hair = 3
 """
 
 [[scene]]
-name = "snow-after"
-description = "Liechtenstein, Vaduz - Malbun km 11 in lying snow, after"
-world = "liechtenstein"
-args = ["--world", "{world}", "--route", "Vaduz - Malbun", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants auto"]
-at = ["1=time pause", "2=teleport 11", "3=camera.orbit 60 8 5.5", "4=time 2027-01-25 12:00", "5=time pause", "5=weather snow snowcover=0.7", "8=time 2027-01-25 12:00", "9=time pause", "9=weather snow snowcover=0.7", "16=ground_plants", "16=ground_detail"]
-shot = 18
-riders = """
-active = "Ada Rider"
-
-[[rider]]
-name = "Ada Rider"
-weight_kg = 58.0
-height_cm = 168.0
-ftp_w = 260
-bike = "road"
-frame_color = "#C62828"
-jersey_color = "#FDD835"
-helmet_color = "#ECEFF1"
-kit = "chevrons"
-body_build = "slim"
-skin = 2
-hair = 3
-"""
-
-[[scene]]
-name = "vineyard-before"
-description = "Black Forest, a road between the Ortenau vineyards in July, before"
+name = "vineyard"
+description = "Black Forest, a road between the Ortenau vineyards in July"
 world = "blackforest-north"
 args = ["--world", "{world}", "--free-ride", "--start", "1780,-60780", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants off"]
-at = ["1=time pause", "3=camera.orbit 60 8 5.5", "4=time 2026-07-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-15 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
-shot = 18
-riders = """
-active = "Cem Roller"
-
-[[rider]]
-name = "Cem Roller"
-weight_kg = 74.0
-height_cm = 186.0
-ftp_w = 260
-bike = "gravel"
-frame_color = "#7CB342"
-jersey_color = "#1565C0"
-helmet_color = "#212121"
-kit = "chevrons"
-body_build = "slim"
-skin = 4
-hair = 2
-"""
-
-[[scene]]
-name = "vineyard-after"
-description = "Black Forest, a road between the Ortenau vineyards in July, after"
-world = "blackforest-north"
-args = ["--world", "{world}", "--free-ride", "--start", "1780,-60780", "--no-neighbours", "--bots", "0", "--power", "0", "--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--window", "1920x1080"]
-cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "ground_plants auto"]
-at = ["1=time pause", "3=camera.orbit 60 8 5.5", "4=time 2026-07-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-15 11:00", "9=time pause", "9=weather clear", "16=ground_plants", "16=ground_detail"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off"]
+at = ["1=time pause", "3=camera.orbit 60 8 5.5", "4=time 2026-07-15 11:00", "5=time pause", "5=weather clear", "8=time 2026-07-15 11:00", "9=time pause", "9=weather clear"]
 shot = 18
 riders = """
 active = "Cem Roller"

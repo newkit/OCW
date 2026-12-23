@@ -98,9 +98,10 @@ fn ground_plants_load_and_keep_the_contract() {
                 }
             }
         }
-        // As tall as the simple bit it stands in for, or nearly.
+        // As tall as the simple bit it stands in for, or nearly (the
+        // simple fern's fronds droop to under half their length).
         assert!(
-            (0.7..=1.25).contains(&(top / size)),
+            (0.55..=1.25).contains(&(top / size)),
             "{id}: {top} m for a bit of {size} m"
         );
         assert!(
