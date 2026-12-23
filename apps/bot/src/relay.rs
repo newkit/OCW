@@ -2,7 +2,7 @@
 //! clients – `ocw-bot`, the desktop app, the browser over WebTransport –
 //! and `ocw-server`, in userspace (no root, unlike `tc netem`), with the
 //! named network profiles of `ocw_server::netsim` (`lan`, `home-wifi`,
-//! `mobile-4g`, `transatlantic`, `bad`, `reference`, `reordering`).
+//! `mobile-4g`, `transatlantic`, `bad`, `reference`, `reordering`, `drop-5s`).
 //!
 //! Every UDP packet goes as a *datagram* of the profile: delayed with
 //! jitter, lost at random or in Gilbert–Elliott bursts, swapped with its

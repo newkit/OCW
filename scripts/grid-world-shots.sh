@@ -22,7 +22,8 @@
 #        does not trust it already (a made-up test root)
 # SHOT = MODE:NAME:SECONDS:RIDER:ARGS (ARGS: more ocw-desktop arguments,
 # split on spaces; `+` stands for a space inside one argument), MODE shot
-# or video (Wayland, headless weston), RIDER ada|bea|cy|dee. Writes
+# or video (Wayland, headless weston), RIDER ada|bea|cy|dee|eli|fay|gus
+# (the last three on a gravel, a mountain and a time-trial bike). Writes
 # $OUT/NAME.jpg|.mp4 and .log (OUT: OCW_SHOTS_OUT, default
 # test-output/grid-worlds/<the site's run name>). The app is built here
 # (release) unless OCW_APP names one. Run it through remote.sh, e.g.
@@ -178,6 +179,67 @@ hair_color = "#3E2723"
 glasses = 1
 kit_second = "#26C6DA"
 shorts_color = "#263238"
+E
+    ;;
+    eli) cat > "$2/riders.toml" <<'E'
+active = "Eli Gravel"
+
+[[rider]]
+name = "Eli Gravel"
+weight_kg = 79.0
+height_cm = 184.0
+ftp_w = 270
+bike = "gravel"
+frame_color = "#6D4C41"
+jersey_color = "#26A69A"
+helmet_color = "#FFEB3B"
+kit = "stripes"
+skin = 5
+hair = 4
+hair_color = "#4E342E"
+kit_second = "#ECEFF1"
+shorts_color = "#37474F"
+E
+    ;;
+    fay) cat > "$2/riders.toml" <<'E'
+active = "Fay Trail"
+
+[[rider]]
+name = "Fay Trail"
+weight_kg = 60.0
+height_cm = 165.0
+ftp_w = 220
+bike = "mtb"
+frame_color = "#F57C00"
+jersey_color = "#3949AB"
+helmet_color = "#D81B60"
+kit = "chevrons"
+body_build = "slim"
+skin = 1
+hair = 2
+hair_color = "#8D6E63"
+kit_second = "#FFCA28"
+shorts_color = "#212121"
+E
+    ;;
+    gus) cat > "$2/riders.toml" <<'E'
+active = "Gus Aero"
+
+[[rider]]
+name = "Gus Aero"
+weight_kg = 72.0
+height_cm = 178.0
+ftp_w = 320
+bike = "tt"
+frame_color = "#ECEFF1"
+jersey_color = "#D32F2F"
+helmet_color = "#212121"
+kit = "band"
+skin = 8
+hair = 1
+hair_color = "#1B1B1B"
+kit_second = "#FFFFFF"
+shorts_color = "#1E1E22"
 E
     ;;
   esac

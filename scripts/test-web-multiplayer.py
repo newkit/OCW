@@ -33,7 +33,7 @@ thread takes over (the fallback);
 With `--net-profile NAME` (spec 6.2.1 N12, 11.4.2 S8) every client – the
 bots, the browser and the desktop app (`--desktop`) – reaches the server
 through `ocw-bot relay` with that network profile (lan, home-wifi,
-mobile-4g, transatlantic, bad, reference, reordering; one relay for QUIC,
+mobile-4g, transatlantic, bad, reference, reordering, drop-5s; one relay for QUIC,
 one for WebTransport). The browser's and the desktop's network numbers
 (`window.ocw.netStats().net`, `net.stats json`) are checked with `ocw-bot
 net-verdict` against the profile's thresholds and kept as
@@ -213,7 +213,7 @@ def record_video(cdp, base, seconds):
 
 # The network profiles of the relay (ocw_server::netsim, spec 11.4.2 Q5,
 # 6.2.1).
-PROFILES = ("lan", "home-wifi", "mobile-4g", "transatlantic", "bad", "reference", "reordering")
+PROFILES = ("lan", "home-wifi", "mobile-4g", "transatlantic", "bad", "reference", "reordering", "drop-5s")
 
 # The desktop rider's profile in these runs (a made-up rider with its own
 # look, not the default one: the pictures vary the riders, CLAUDE.md).
@@ -385,10 +385,11 @@ def main():
         desktop = None
         if a.desktop:
             # Started now, it rides while the browser loads and rides; its
-            # screenshot comes after DELAY s, its network numbers 1 s
-            # before (`net.stats json` into its log).
+            # screenshot comes after DELAY s, its network numbers 5 s
+            # before (`net.stats json` into its log; a busy machine's game
+            # clock runs a little late).
             delay = a.desktop_seconds or (a.seconds + 90 if a.net_profile else max(10, a.seconds - 5))
-            extra = ["--at", f"{int(delay) - 1}=net.stats json",
+            extra = ["--at", f"{int(delay) - 5}=net.stats json",
                      # Its frame-time record (spec 11.4.2 S8).
                      "--perf-log", base + "-desktop-perf"]
             if a.overlay:

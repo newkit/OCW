@@ -40,8 +40,9 @@
 //
 // The reference space (14I Q8 (a)): local-floor, so the real floor is the
 // road; `local` when the browser has no floor (the app puts the head at the
-// start at the rider's seated eye point). The controller's squeeze, or the
-// headset's own recentring (the space's reset event), recentres.
+// start at the rider's seated eye point). The headset's own recentring (the
+// space's reset event) recentres, both grips held do (the app), and a squeeze
+// where the app has no controllers to read.
 //
 // How the app is stepped: Bevy's loop (winit) draws in the window's
 // requestAnimationFrame, but a session's frames – the only ones whose
@@ -463,8 +464,9 @@
         console.log(`ocw-xr: the session is ${session.visibilityState} (frame ${st.frames})`);
         event("visibility", session.visibilityState);
       });
-      // Recentre (14I Q8): the controller's squeeze, or the headset's own
-      // recentring (the reference space is reset).
+      // Recentre (14I Q8): the headset's own recentring (the reference
+      // space is reset), or a squeeze – the app takes it only without
+      // controllers it reads (one grip is the bike computer's next screen).
       session.addEventListener("squeeze", () => event("recentre", "squeeze"));
       if (space.addEventListener) space.addEventListener("reset", () => event("recentre", "reset"));
       pairPanel().hidden = true;
@@ -1053,6 +1055,14 @@
     gl.disable(gl.SCISSOR_TEST);
     gl.disable(gl.RASTERIZER_DISCARD);
     gl.colorMask(true, true, true, true);
+    // The app's own GPU readbacks (the ride photo) leave wgpu's pack state
+    // behind – its buffer bound, the picture's row length set – and every
+    // readPixels into an array of ours would fail: the self-check blind for
+    // the rest of the ride (streamed maps, 2026-12-22).
+    const pack = [gl.PACK_ROW_LENGTH, gl.PACK_SKIP_ROWS, gl.PACK_SKIP_PIXELS].map((p) => [p, gl.getParameter(p)]);
+    const packBuffer = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    for (const [p] of pack) gl.pixelStorei(p, 0);
     const f = st.testFbo;
     const small = gl.createFramebuffer();
     const rb = gl.createRenderbuffer();
@@ -1075,6 +1085,8 @@
       return px;
     } finally {
       restoreState(gl, saved);
+      for (const [p, v] of pack) gl.pixelStorei(p, v);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, packBuffer);
       gl.deleteFramebuffer(small);
       gl.deleteRenderbuffer(rb);
     }

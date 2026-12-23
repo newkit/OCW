@@ -115,6 +115,7 @@ TESTS_B = [
 EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py"),
            ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
            ("flash-detect", "python3 scripts/test_flash_detect.py"),
+           ("hdr-shot", "python3 scripts/test_hdr_shot.py"),
            ("colour-grade", "python3 scripts/test_colour_grade.py"),
            ("look-diff", "python3 scripts/test_look_diff.py"),
            ("spec-version", "python3 scripts/test_spec_version.py"),
@@ -1052,8 +1053,9 @@ def land_spec(root: Path = ROOT) -> list:
     spec = root / "SPECIFICATION.md"
     text = spec.read_text(encoding="utf-8")
     out, given = spec_version.renumber(text)
-    if not given:
+    if out == text:
         return []
+    given = given or ["no new row"]  # only rows that landed with another branch: dropped
     spec.write_text(out, encoding="utf-8")
     git("commit", "-q", "-m", "Spec: version numbers at landing (%s)" % ", ".join(given), "--", "SPECIFICATION.md",
         cwd=root)

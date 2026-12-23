@@ -873,6 +873,7 @@ pub fn cut_package_on(
                     Vec::new()
                 },
                 parking: if bus { t.parking.clone() } else { Vec::new() },
+                blocks: Default::default(),
             })
         });
         p.aero = pkg.aero.clone().filter(|_| aero_block == Some(block));

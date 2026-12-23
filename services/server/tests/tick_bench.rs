@@ -210,7 +210,14 @@ fn smoke() {
 #[test]
 #[ignore = "a bench: make bench-tick"]
 fn bench() {
-    for riders in [50, 200, 500] {
+    // Other numbers of riders: `BENCH_RIDERS=800,1200` (where does a
+    // broadcast tick reach the 20 ms of a tick?).
+    let riders: Vec<u32> = std::env::var("BENCH_RIDERS").map_or(vec![50, 200, 500], |v| {
+        v.split(',')
+            .map(|n| n.trim().parse().expect("BENCH_RIDERS: numbers"))
+            .collect()
+    });
+    for riders in riders {
         // Bots and one client (the local server's shape): a minute of
         // riding first, so the paths are through their junctions.
         let mut b = Bench::new(riders - 1, 1);

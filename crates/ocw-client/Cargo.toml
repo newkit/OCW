@@ -56,6 +56,7 @@ spade = "2.15"
 # The schema's field lists and random looks for the remote-parity table
 # (spec 11.4.3 T1).
 ocw-protocol = { workspace = true, features = ["testkit"] }
+stats_alloc.workspace = true
 
 [lints]
 workspace = true

@@ -1537,6 +1537,127 @@ pub fn set_up_navi(app: &mut App, via: Via) -> Vec<String> {
     out
 }
 
+/// The bike computer in VR after [`set_up_navi`] and a restart (spec 3.2
+/// H4): a tap on the left grip shows exactly the chosen screens in their
+/// order with the chosen fields, also without room for the navi in the
+/// window; grips pressed together (a recentring begun) and the grips in the
+/// menu change nothing. Returns the problems.
+pub fn check_vr_computer(app: &mut App) -> Vec<String> {
+    use bevy::time::TimeUpdateStrategy;
+    use ocw_render::navi_map::ShowMap;
+    use ocw_render::vr::computer::{self, ScreenDraws};
+    if !app.world().contains_resource::<AssetServer>() {
+        app.add_plugins(AssetPlugin::default());
+    }
+    app.init_asset::<Image>()
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_resource::<ocw_render::navi_map::NaviMapInfo>()
+        .init_resource::<ShowMap>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(20),
+        ));
+    ocw_render::navi_screens::add(app);
+    app.add_systems(Update, ocw_render::navi_screens::update_screens);
+    computer::plugin(app);
+    add_vr_controllers(app);
+    app.world_mut().resource_mut::<VrSession>().shown = true;
+    for _ in 0..200 {
+        app.update();
+        if app
+            .world()
+            .get_resource::<ocw_render::RideView>()
+            .is_some_and(|v| v.local().is_some())
+        {
+            break;
+        }
+    }
+    let grip = |i: Input| move |s: &mut ControllerState| s.set(i, InputValue::Value(1.0));
+    let both = |s: &mut ControllerState| {
+        s.set(Input::LeftGrip, InputValue::Value(1.0));
+        s.set(Input::RightGrip, InputValue::Value(1.0));
+    };
+    // What the unit shows: its title and the fields' names.
+    let shows = |app: &mut App| {
+        app.update();
+        let v = app.world().resource::<ScreenDraws>().0.view.clone();
+        v.map_or((String::new(), Vec::new()), |v| {
+            let names = v.body.cells.iter().map(|c| c.label.clone()).collect();
+            (v.title, names)
+        })
+    };
+    let mut out = Vec::new();
+    app.world_mut().resource_mut::<ShowMap>().0 = false;
+    app.update();
+    let want: [(&str, &[&str]); 5] = [
+        (
+            "TOTALS 1/3",
+            &[
+                "Distance",
+                "Climbed",
+                "Avg speed",
+                "Avg power",
+                "Energy",
+                "Clock",
+            ],
+        ),
+        ("RIDE 2/3", &["Speed", "W per kg", "Cadence", "Heart rate"]),
+        ("OWN 1 · 3/3", &["Power 3 s", "Heart rate"]),
+        // Hidden: speed and power stay on the unit.
+        ("", &["Speed", "Power"]),
+        (
+            "TOTALS 1/3",
+            &[
+                "Distance",
+                "Climbed",
+                "Avg speed",
+                "Avg power",
+                "Energy",
+                "Clock",
+            ],
+        ),
+    ];
+    let mut check = |app: &mut App, what: &str, (title, names): (&str, &[&str])| {
+        let (t, n) = shows(app);
+        if t != title || n != names {
+            out.push(format!("{what}: {t:?} with {n:?}, not {title:?} {names:?}"));
+        }
+    };
+    for (i, w) in want.into_iter().enumerate() {
+        vr_press(app, grip(Input::LeftGrip));
+        check(app, &format!("left grip, press {}", i + 1), w);
+    }
+    // Both grips, let go before the recentring; then held long enough.
+    for frames in [3, 40] {
+        app.world_mut().resource_mut::<VrSession>().recentre_now = false;
+        // The left one a little before the right one.
+        let mut s = ControllerState::at_rest(true);
+        grip(Input::LeftGrip)(&mut s);
+        for _ in 0..frames {
+            app.world_mut().resource_mut::<VrSession>().controllers = Some(s);
+            app.update();
+            both(&mut s);
+        }
+        vr_press(app, |_| ());
+        check(app, &format!("both grips for {frames} frames"), want[4]);
+        let asked = app.world().resource::<VrSession>().recentre_now;
+        if asked != (frames == 40) {
+            check(
+                app,
+                &format!("recentred {asked} after {frames} frames"),
+                ("-", &[]),
+            );
+        }
+    }
+    // In the menu the grips switch its tabs.
+    vr_press(app, |s| s.set(Input::Menu, InputValue::Button(true)));
+    vr_press(app, grip(Input::LeftGrip));
+    check(app, "a grip in the menu", want[4]);
+    vr_press(app, |s| s.set(Input::Menu, InputValue::Button(true)));
+    check(app, "the menu closed", want[4]);
+    out
+}
+
 /// What N shows after [`set_up_navi`], in the same app or after a restart
 /// with its saved settings: exactly the chosen screens in their order with
 /// the chosen fields, then the hidden navi. Returns the problems.

@@ -4,7 +4,16 @@
     scripts/test-web-xr.py [--out test-output/web-xr] [--dir target/web]
                            [--chromium chromium] [--size 1280x720]
 
-Needs the WebXR build (`make web-xr`: target/web/ocw_web_webxr.js). Headless
+Needs the WebXR build (`make web-xr`: target/web/ocw_web_webxr.js). That
+build trusts developer keys only: it refuses the published maps ("unknown
+root key"). For a published (streamed) map use the preview build, which
+trusts the web preview's key:
+
+    make web-preview-xr
+    scripts/test-web-xr.py --dir target/web-preview-xr \\
+        --query 'world=https://ocw-files.newk.it/worlds/grid/NAME/root.json%2332N&free=1&bots=0'
+
+(`make test-web-xr XR_STREAMED=1`; it needs the internet). Headless
 Chromium has no headset, so the page gets the **Immersive Web Emulation
 Runtime** (iwer 2.7.0, MIT, Meta – the runtime inside the Immersive Web
 Emulator extension 2.x; `scripts/fetch-iwer.sh`) injected before it loads,
@@ -88,7 +97,13 @@ only inside the XR frame, read by the test itself at the end of each frame –
   c. the same with projection layers: the ride arrives through them;
   d. the same, starting on the opaque framebuffer (`xrlayer=webgl`): the
      page switches to the projection layer by itself;
-  e. a broken projection layer: back to the opaque framebuffer.
+  e. a broken projection layer: back to the opaque framebuffer;
+  f. the GPU pack state as the app's own readback (the ride photo of a
+     streamed ride) leaves it: the page still reads its picture.
+
+Each state is waited for as the page reports it (app started, offered, the
+world drawn, entered, the verdict), with generous limits; a state that
+never comes is named on stderr and in the summary ("never").
 
 OUT/web-xr-<time>.json / .log: the summary, the console. Exits 0 when all
 of it holds.
@@ -115,6 +130,14 @@ import web_browser  # noqa: E402  (scripts/web_browser.py: the pinned browser)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RENDER_ERRORS = ("Caught rendering error", "Quitting the application", "panicked at")
+# A world the build's trust roots do not cover (ocw-world `VerifyError`).
+REFUSED = "unknown root key"
+REFUSED_HELP = ("the build in {dir} refuses this world (unknown root key). `make web-xr` trusts developer keys"
+                " only; the published maps are signed with the web preview's key. Use the preview build:"
+                " `make web-preview-xr`, then --dir target/web-preview-xr (or `make test-web-xr XR_STREAMED=1`).")
+# The longest each state is waited for (s). They are limits, not pauses: a
+# wait ends as soon as the page reports the state.
+STARTED_S, OFFERED_S, DRAWN_S, ENTERED_S, VERDICT_S, ENDED_S = 240, 60, 300, 120, 120, 60
 
 
 def test_web():
@@ -158,7 +181,62 @@ HEADSETS = {
     "quest3-layers": ("noattach", "ok", ""),
     "quest3-switch": ("noattach", "ok", "&xrlayer=webgl"),
     "broken-layers": ("ok", "broken", ""),
+    "after-a-readback": ("ok", False, ""),
 }
+
+
+def headset_ride(run, a, name, first, lines):
+    """One ride into the fake headset, each state waited for as the page
+    reports it: (why a state never came or None, the seconds to each)."""
+    t0, t = time.time(), {}
+    world = "world=" in a.query
+    offered = lambda: run.page_xr().get("state") == "offered"  # noqa: E731
+
+    def drawn():
+        # Enter VR is open (`prepared_s`), the eyes' view is warm, and it is
+        # the world asked for.
+        return run.page_xr().get("prepared_s") is not None and run.xr().get("warm_ready") \
+            and (not world or any("world load: session started" in s for s in lines[first:]))
+
+    def judged():
+        page = run.page_xr()
+        health = page.get("health") or {}
+        status = any("ocw-xr: status {" in s for s in lines[first:])
+        return bool(health.get("judged")) and health.get("picture") == "ok" and status
+
+    steps = [("app", "the app started", lambda: run.ticking, STARTED_S),
+             ("offered", "offered (Enter VR on the page)", offered, OFFERED_S)]
+    for key, what, cond, limit in steps:
+        why = run.reach(what, cond, limit)
+        if why:
+            return why, t
+        t[key] = round(time.time() - t0, 1)
+    for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+        run.js(f"window.ocw.console({json.dumps(line)})")
+    why = run.reach("the world drawn (the headset view prepared)", drawn, DRAWN_S)
+    if why:
+        return why, t
+    t["drawn"] = round(time.time() - t0, 1)
+    run.click("ocw-xr-enter")
+    if name == "quest3-no-layers":
+        # Nothing can arrive: the page ends the session itself.
+        steps = [("ended", "ended by the page", lambda: run.page_xr().get("state") == "ended", VERDICT_S)]
+    else:
+        steps = [("entered", "entered (frames from the headset)",
+                  lambda: (run.page_xr().get("frames") or 0) > 30, ENTERED_S),
+                 ("verdict", "a lit picture in the headset (the page's verdict and a status line)",
+                  judged, VERDICT_S)]
+    for key, what, cond, limit in steps:
+        why = run.reach(what, cond, limit)
+        if why:
+            return why, t
+        t[key] = round(time.time() - t0, 1)
+    if name != "quest3-no-layers":
+        run.js("window.ocwHeadset.picture()")
+        why = run.reach("the headset's picture read", lambda: run.js("window.ocwHeadset.png"), 30)
+        if why:
+            return why, t
+    return None, t
 
 
 def headset_cases(run, cdp, root, a, iwer, base, s, checks, lines):
@@ -166,31 +244,26 @@ def headset_cases(run, cdp, root, a, iwer, base, s, checks, lines):
     fake = open(os.path.join(HERE, "web_xr_headset.js"), encoding="utf-8").read()
     s["headset"] = {}
     for name, (opaque, layers, extra) in HEADSETS.items():
-        cfg = "window.ocwFakeHeadset = " + json.dumps({"opaque": opaque, "layers": layers}) + ";\n"
+        cfg = "window.ocwFakeHeadset = " + json.dumps(
+            {"opaque": opaque, "layers": layers, "pack": name == "after-a-readback"}) + ";\n"
         script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
                           {"source": emulator_script(iwer, a.eye_height, "metaQuest3") + cfg + fake})["identifier"]
         run.ticking = False
         first = len(lines)
         cdp.call("Page.navigate", {"url": f"{root}?xr=1&{a.query}{extra}"})
-        run.until(lambda: run.ticking, 120)
-        run.until(lambda: run.page_xr().get("state") == "offered", 30)
-        for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
-            run.js(f"window.ocw.console({json.dumps(line)})")
-        run.wait(4.0)
-        run.click("ocw-xr-enter")
-        run.until(lambda: run.page_xr().get("frames", 0) > 30 or run.page_xr().get("state") == "ended", 60)
-        # Long enough for the page's own verdict (8 s) and two status lines.
-        run.wait(14.0)
-        run.js("window.ocwHeadset.picture()")
-        run.until(lambda: run.js("window.ocwHeadset.png") or run.page_xr().get("state") == "ended", 10)
+        never, t = headset_ride(run, a, name, first, lines)
         page = run.page_xr()
         got = run.json("({frames: ocwHeadset.frames, got: ocwHeadset.got, lit: ocwHeadset.lit,"
                        " way: ocwHeadset.way})") or {}
         png = run.js("window.ocwHeadset.png") or ""
         r = {"headset_got": got, "state": page.get("state"), "output": page.get("output"),
              "tried": page.get("tried"), "failed": page.get("failed"), "health": page.get("health"),
+             "seconds": t, "never": never, "memory": run.memory(),
              "log": [t for t in lines[first:] if "ocw-xr:" in t][:40]}
         s["headset"][name] = r
+        if never:
+            s.setdefault("never", []).append(f"headset {name}: {never}")
+            print(f"headset {name}: {never}", file=sys.stderr)
         if png.startswith("data:image/png;base64,"):
             path = f"{base}-headset-{name}.png"
             with open(path, "wb") as f:
@@ -199,10 +272,10 @@ def headset_cases(run, cdp, root, a, iwer, base, s, checks, lines):
         s["shots"]["page_" + name] = run.shot(f"{base}-page-{name}.jpg")
         if run.page_xr().get("state") == "running":
             run.click("ocw-xr-enter")
-        run.until(lambda: run.page_xr().get("state") == "ended", 30)
+        run.until(lambda: run.page_xr().get("state") == "ended", ENDED_S)
         cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
         health = r["health"] or {}
-        arrived = (got.get("lit") or 0) > 0.2 and r["state"] == "running" and not r["failed"] \
+        arrived = not never and (got.get("lit") or 0) > 0.2 and r["state"] == "running" and not r["failed"] \
             and health.get("picture") == "ok"
         status = any("ocw-xr: status {" in t for t in r["log"])
         if name == "quest3-no-layers":
@@ -210,9 +283,14 @@ def headset_cases(run, cdp, root, a, iwer, base, s, checks, lines):
             checks["headset_quest3_failure_is_reported"] = (got.get("got") or 0) == 0 and r["state"] == "ended" \
                 and "0x8cd7" in (r["failed"] or "") and health.get("picture") == "not delivered" and status \
                 and any('"draw":"0x506","drawStatus":"0x8cd7"' in t for t in r["log"]) \
+                and not never \
                 and not any("the headset's picture: ok" in t for t in r["log"])
         else:
             checks["headset_gets_the_ride_" + name.replace("-", "_")] = arrived and status
+        if name == "after-a-readback":
+            checks["self_check_reads_after_the_apps_readback"] = health.get("picture") == "ok" \
+                and (health.get("lit") or 0) > 0.2 and not never \
+                and not any("not read back" in t for t in r["log"])
         if name == "quest3-switch":
             checks["headset_switches_to_the_projection_layer"] = r["tried"] == ["webgl", "projection"] \
                 and got.get("way") == "projection"
@@ -303,9 +381,13 @@ def difference(a, b):
     return round(s / (len(a) / step), 2)
 
 
+class Refused(Exception):
+    """The build does not trust the world's key."""
+
+
 class Run:
-    def __init__(self, tw, cdp, lines):
-        self.tw, self.cdp, self.lines = tw, cdp, lines
+    def __init__(self, tw, cdp, lines, build_dir):
+        self.tw, self.cdp, self.lines, self.build_dir = tw, cdp, lines, build_dir
         self.seen = 0
         self.t0 = time.time()
         self.errors = []
@@ -319,6 +401,9 @@ class Run:
                 self.lines.append(f"{now:7.2f} s  {text}")
                 if "local server running" in text:
                     self.ticking = True
+                if REFUSED in text:
+                    self.seen = len(self.cdp.events)
+                    raise Refused(REFUSED_HELP.format(dir=self.build_dir) + " The app: " + text[:300])
                 if any(k in text for k in RENDER_ERRORS):
                     self.errors.append(text[:400])
             elif e["method"] == "Runtime.exceptionThrown":
@@ -343,6 +428,37 @@ class Run:
                 return v
             self.wait(0.2)
         return None
+
+    def reach(self, what, cond, timeout):
+        """Waits for the state `cond` sees: None, or why it never came. A
+        session that ended for a reason of its own ends the wait at once."""
+        end = time.time() + timeout
+        while True:
+            if cond():
+                return None
+            # (Only once this page's app runs: not the page before.)
+            page = self.page_xr()
+            if self.ticking and page.get("state") == "ended" and page.get("failed"):
+                why = f"the session ended first ({page['failed']})"
+                break
+            if time.time() >= end:
+                why = f"not within {timeout} s"
+                break
+            self.wait(0.2)
+        x = self.xr()
+        return (f"never {what}: {why}; page state {page.get('state')!r}, prepared_s {page.get('prepared_s')},"
+                f" frames {page.get('frames')}, picture {(page.get('health') or {}).get('picture')!r},"
+                f" app {x.get('state')!r}, warm_ready {x.get('warm_ready')},"
+                f" tiles in flight {x.get('tiles_in_flight')}, pipelines pending {x.get('pipelines_pending')}")
+
+    def memory(self):
+        """The page's memory (bytes → MB): the app's heap and wasm memory,
+        what it put on the GPU, the JavaScript heap."""
+        m = self.json("(() => { const h = window.ocw && window.ocw.heap ? JSON.parse(window.ocw.heap()) : {};"
+                      " return {live: h.live, peak: h.peak, wasm: h.wasm, gpu_meshes: h.gpu_meshes,"
+                      " gpu_buffers: h.gpu_buffers, gpu_textures: h.gpu_textures,"
+                      " js_heap: performance.memory ? performance.memory.usedJSHeapSize : null}; })()") or {}
+        return {k + "_mb": round(v / 1e6, 1) for k, v in m.items() if isinstance(v, (int, float))}
 
     def js(self, expr):
         return self.cdp.eval(expr)
@@ -494,7 +610,9 @@ def measure(run, cdp, a, url, iwer, base, w, h):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--dir", default="target/web")
+    p.add_argument("--dir", default="target/web",
+                   help="the build served (default target/web, `make web-xr`: developer keys only; the published maps"
+                        " need target/web-preview-xr, `make web-preview-xr`)")
     p.add_argument("--out", default="test-output/web-xr")
     p.add_argument("--chromium", default=None,
                    help="the browser (default: OCW_BROWSER, else the pinned Chromium of `make deps-browser`,"
@@ -552,10 +670,10 @@ def main():
     log = open(base + ".log", "w")
     proc, cdp = tw.start_browser(a.chromium, flags, log)
     lines = []
-    s = {"url": url, "ok": False, "browser": web_browser.describe(a.chromium), "checks": {},
+    s = {"url": url, "ok": False, "browser": web_browser.describe(a.chromium), "checks": {}, "memory": None,
          "emulator": "iwer 2.7.0 (Immersive Web Emulation Runtime), oculusQuest1, stereo", "shots": {}}
     checks = s["checks"]
-    run = Run(tw, cdp, lines)
+    run = Run(tw, cdp, lines, a.dir)
     try:
         targets = cdp.call("Target.getTargets", session=False)["targetInfos"]
         page = next(t for t in targets if t["type"] == "page")
@@ -682,6 +800,7 @@ def main():
         s["timing"] = {k: x.get(k) for k in ("fps", "gap_ms_p50", "gap_ms_p95", "work_ms_p50", "work_ms_p95",
                                              "longest_gap_ms", "late", "frames", "framebuffer")}
         s["timing"]["page"] = run.page_xr()
+        s["memory"] = run.memory()
         checks["frames_counted"] = (x.get("frames") or 0) > 100 and x.get("fps") is not None
         # The warm-up eye (the Quest 3 of 2026-12-09 compiled ~25 pipelines
         # at Enter VR): it drew before the session; what the session still
@@ -1055,8 +1174,10 @@ def main():
     log.close()
     with open(base + ".json", "w") as f:
         json.dump(s, f, indent=2)
-    print(json.dumps({k: s.get(k) for k in ("ok", "checks", "timing", "head", "ipd_m", "shots", "error",
-                                           "errors")}, indent=2))
+    print(json.dumps({k: s.get(k) for k in ("ok", "checks", "timing", "memory", "head", "ipd_m", "shots", "never",
+                                           "error", "errors")}, indent=2))
+    for name, r in (s.get("headset") or {}).items():
+        print(f"headset {name}: seconds {r['seconds']}, memory {r['memory']}")
     sys.exit(0 if s["ok"] else 1)
 
 

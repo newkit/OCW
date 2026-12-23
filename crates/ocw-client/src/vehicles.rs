@@ -13,6 +13,12 @@
 //! error above [`SNAP_M`] (a vehicle that was somewhere else entirely)
 //! is taken at once.
 //!
+//! On a lean grid ride (spec 4.7.5 *Road traffic on a lean network*) the
+//! app holds only the road blocks around its rider, in its own order: a
+//! route's roads come by their ids, and a vehicle is driven on the part of
+//! its route that is loaded ([`Way`]); when blocks come or go
+//! ([`ClientVehicles::grow`]) every vehicle drives on.
+//!
 //! Road traffic is a desktop thing (Q9 (b)): the browser's client is made
 //! with [`ClientVehicles::set_shown`] off and ignores the updates.
 
@@ -22,8 +28,11 @@ use std::sync::{Arc, Mutex};
 use ocw_protocol::v1;
 use ocw_protocol::vehicles::{change_from_wire, spawn_from_wire};
 use ocw_render::traffic::{Indicator, RoadUnder, VehicleCue, VehicleCueKind, VehicleView};
-use ocw_sim::traffic::{Curves, EdgeRule, Motion, PlanFollower, Tick, lateral_offset, world};
+use ocw_sim::traffic::{
+    Curves, EdgeRule, Motion, PlanChange, PlanFollower, Step, Tick, lateral_offset, world,
+};
 use ocw_world::RoadNetwork;
+use ocw_world::graph::EdgeId;
 
 /// A correction is blended out over about this long (s).
 pub const BLEND_S: f64 = 0.3;
@@ -92,11 +101,83 @@ pub struct VehicleStats {
     pub cues: u64,
 }
 
+/// A vehicle's whole route as the server sent it, where its roads came by
+/// their ids: the follower has only the stretch around the vehicle that is
+/// loaded here.
+#[derive(Debug, Clone, Default)]
+struct Way {
+    steps: Vec<Step>,
+    /// The roads' ids (empty: the server's indices are this app's).
+    ids: Vec<u64>,
+    /// The number of the first step ([`ocw_sim::traffic::Plan::base`]).
+    base: u32,
+    /// The state the server sent last, for a vehicle that met the end of
+    /// the loaded land here and not on the server.
+    sent: Option<PlanChange>,
+    /// Its place is not loaded here: not driven, not drawn.
+    hidden: bool,
+    /// The follower's route ends where the loaded land does.
+    cut: bool,
+}
+
+impl Way {
+    /// A longer route (it replaces the last step, [`PlanChange::extend`]).
+    fn extend(&mut self, steps: &[Step], ids: &[u64]) {
+        if steps.is_empty() {
+            return;
+        }
+        self.steps.pop();
+        self.steps.extend_from_slice(steps);
+        if !self.ids.is_empty() {
+            self.ids.pop();
+            self.ids.extend_from_slice(ids);
+            // One entry a step, whatever came.
+            self.ids.resize(self.steps.len(), 0);
+        }
+    }
+
+    /// Puts the loaded stretch around the follower's place into `f`: the
+    /// way back as far as it is loaded, and ahead. `step`: the vehicle's
+    /// step since its spawn.
+    fn fit(&mut self, f: &mut PlanFollower, step: u32, net: &RoadNetwork) {
+        if self.ids.is_empty() {
+            return;
+        }
+        let at = (step.saturating_sub(self.base) as usize).min(self.steps.len() - 1);
+        let find = |k: usize| net.edge_index(EdgeId(self.ids[k])).map(|e| e as u32);
+        self.hidden = find(at).is_none();
+        if self.hidden {
+            return;
+        }
+        // A little behind is enough: a long vehicle's rear.
+        const BEHIND: usize = 4;
+        let mut first = at;
+        while first > 0 && at - first < BEHIND && find(first - 1).is_some() {
+            first -= 1;
+        }
+        f.route.clear();
+        for k in first..self.steps.len() {
+            let Some(edge) = find(k) else {
+                break;
+            };
+            f.route.push(Step {
+                edge,
+                ..self.steps[k]
+            });
+        }
+        self.cut = first + f.route.len() < self.steps.len();
+        f.base = self.base + first as u32;
+        f.pos.step = at - first;
+    }
+}
+
 struct Inner {
     net: Arc<RoadNetwork>,
     curves: Curves,
     rules: BTreeMap<usize, EdgeRule>,
     followers: Vec<PlanFollower>,
+    /// The followers' whole routes, by vehicle.
+    ways: BTreeMap<u32, Way>,
     blends: BTreeMap<u32, Blend>,
     dt: f64,
     /// Traffic tick minus the session's tick (the server's clock).
@@ -137,6 +218,7 @@ impl Inner {
             net,
             rules: BTreeMap::new(),
             followers: Vec::new(),
+            ways: BTreeMap::new(),
             blends: BTreeMap::new(),
             dt: 0.02,
             offset: 0,
@@ -153,10 +235,49 @@ impl Inner {
 
     /// Drives every follower to `tick`.
     fn advance(&mut self, tick: Tick) {
-        let (net, curves, dt) = (&*self.net, &self.curves, self.dt);
+        for i in 0..self.followers.len() {
+            self.drive(i, tick);
+        }
+    }
+
+    /// Drives follower `i` to `tick` (one whose place is not loaded waits).
+    fn drive(&mut self, i: usize, tick: Tick) {
+        let f = &mut self.followers[i];
+        if f.tick < tick && self.ways.get(&f.id).is_none_or(|w| !w.hidden) {
+            f.advance_to(&self.net, &self.curves, tick, self.dt);
+        }
+    }
+
+    /// The vehicles on `net`, this network grown or with blocks dropped:
+    /// each route's roads are found again. A vehicle that had come to the
+    /// end of the loaded land goes on from the state the server sent last.
+    fn grow(&mut self, net: Arc<RoadNetwork>) {
+        self.curves.grow(&net);
+        let changed = net.changed_edges(&self.net);
+        for e in &changed {
+            self.rules.remove(e);
+        }
+        self.net = net;
         for f in &mut self.followers {
-            if f.tick < tick {
-                f.advance_to(net, curves, tick, dt);
+            let Some(w) = self.ways.get_mut(&f.id) else {
+                continue;
+            };
+            let (was_hidden, was_cut) = (w.hidden, w.cut);
+            let step = f.base + f.pos.step as u32;
+            // Braking for the end of the land: not what the server does.
+            let short = was_cut && f.pos.step + 3 >= f.route.len();
+            let now = f.tick;
+            match w.sent.clone().filter(|_| was_hidden || short) {
+                Some(sent) => {
+                    w.fit(f, sent.step, &self.net);
+                    if !w.hidden {
+                        f.apply(&sent);
+                        if !was_hidden {
+                            f.advance_to(&self.net, &self.curves, now, self.dt);
+                        }
+                    }
+                }
+                None => w.fit(f, step, &self.net),
             }
         }
     }
@@ -190,6 +311,9 @@ impl Inner {
     /// the next tick; `off`: the correction being blended out (x, z).
     fn place(&mut self, i: usize, frac: f64, off: [f64; 2]) -> Option<Placed> {
         let f = &self.followers[i];
+        if self.ways.get(&f.id).is_some_and(|w| w.hidden) {
+            return None;
+        }
         let (lane, shift, class) = (f.lane, f.shift, f.class);
         let ended = f.ended || f.motion == Motion::Stopped;
         // Within the tick: on along the way at the speed.
@@ -345,6 +469,16 @@ impl ClientVehicles {
         }
     }
 
+    /// The network the client rides grew or dropped road blocks
+    /// ([`RoadNetwork::regrown`], spec 4.7.5): the vehicles drive on on it.
+    pub fn grow(&mut self, net: &Arc<RoadNetwork>) {
+        if let Some(inner) = self.inner.as_mut().and_then(|m| m.get_mut().ok())
+            && !Arc::ptr_eq(&inner.net, net)
+        {
+            inner.grow(net.clone());
+        }
+    }
+
     /// Forgets every vehicle (a world change, a new session).
     pub fn clear(&mut self) {
         self.inner = None;
@@ -401,13 +535,16 @@ impl ClientVehicles {
                 at_s: now_s,
             });
         }
+        let same_world = |i: &Inner| i.net.fingerprint() == net.fingerprint();
         let fresh = u.reset
             || self
                 .inner
                 .as_ref()
-                .is_none_or(|m| !m.lock().is_ok_and(|i| Arc::ptr_eq(&i.net, net)));
+                .is_none_or(|m| !m.lock().is_ok_and(|i| same_world(&i)));
         if fresh {
             self.inner = Some(Mutex::new(Inner::new(net.clone())));
+        } else {
+            self.grow(net);
         }
         let Some(m) = self.inner.as_mut() else {
             return;
@@ -426,22 +563,28 @@ impl ClientVehicles {
         for id in &u.despawns {
             if let Ok(i) = inner.index(*id) {
                 inner.followers.remove(i);
+                inner.ways.remove(id);
                 inner.blends.remove(id);
                 self.stats.despawns += 1;
             }
         }
         for c in &u.changes {
-            let Some(c) = change_from_wire(c, u.tick) else {
+            let Some((mut c, ids)) = change_from_wire(c, u.tick) else {
                 continue;
             };
             let Ok(i) = inner.index(c.id) else {
                 continue;
             };
-            inner.followers[i].advance_to(&inner.net, &inner.curves, now_tick, inner.dt);
+            inner.drive(i, now_tick);
             let before = inner.xz(i);
+            if let Some(w) = inner.ways.get_mut(&c.id) {
+                let extend = std::mem::take(&mut c.extend);
+                w.extend(&extend, &ids);
+                w.fit(&mut inner.followers[i], c.step, &inner.net);
+                w.sent = Some(c.clone());
+            }
             inner.followers[i].apply(&c);
-            let net = inner.net.clone();
-            inner.followers[i].advance_to(&net, &inner.curves, now_tick, inner.dt);
+            inner.drive(i, now_tick);
             let after = inner.xz(i);
             self.stats.changes += 1;
             if let (Some(b), Some(a)) = (before, after) {
@@ -464,21 +607,57 @@ impl ClientVehicles {
             }
         }
         for s in &u.spawns {
-            let Some(p) = spawn_from_wire(s, u.tick) else {
+            let Some((p, ids)) = spawn_from_wire(s, u.tick) else {
                 continue;
             };
-            if p.route
-                .iter()
-                .any(|st| st.edge as usize >= net.graph().edges.len())
-            {
-                continue;
-            }
             let mut f = PlanFollower::new(&p);
-            f.advance_to(&inner.net, &inner.curves, now_tick, inner.dt);
-            match inner.index(p.id) {
-                Ok(i) => inner.followers[i] = f,
-                Err(i) => inner.followers.insert(i, f),
+            inner.ways.remove(&p.id);
+            if ids.is_empty() {
+                // By index: right only where everyone numbers alike.
+                if !net.whole_order()
+                    || p.route.iter().any(|st| {
+                        net.graph()
+                            .edges
+                            .get(st.edge as usize)
+                            .is_none_or(|e| e.is_tombstone())
+                    })
+                {
+                    self.stats.foreign += 1;
+                    continue;
+                }
+            } else {
+                let mut w = Way {
+                    steps: p.route.clone(),
+                    ids,
+                    base: p.base,
+                    sent: Some(PlanChange {
+                        id: p.id,
+                        tick: p.tick,
+                        step: p.base,
+                        s: p.s,
+                        v: p.v,
+                        lane: p.lane,
+                        motion: p.motion,
+                        shift: p.shift,
+                        doors: p.doors,
+                        extend: Vec::new(),
+                    }),
+                    ..Way::default()
+                };
+                w.fit(&mut f, p.base, &inner.net);
+                inner.ways.insert(p.id, w);
             }
+            let i = match inner.index(p.id) {
+                Ok(i) => {
+                    inner.followers[i] = f;
+                    i
+                }
+                Err(i) => {
+                    inner.followers.insert(i, f);
+                    i
+                }
+            };
+            inner.drive(i, now_tick);
             inner.blends.remove(&p.id);
             self.stats.spawns += 1;
         }
@@ -526,6 +705,7 @@ impl ClientVehicles {
                 line,
                 doors,
                 parked: false,
+                stand: None,
                 road: Some(p.road),
             });
         }

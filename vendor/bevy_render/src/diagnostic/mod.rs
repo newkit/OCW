@@ -3,6 +3,7 @@
 //! For more info, see [`RenderDiagnosticsPlugin`].
 
 mod erased_render_asset_diagnostic_plugin;
+pub mod gpu_frames;
 pub(crate) mod internal;
 mod mesh_allocator_diagnostic_plugin;
 mod render_asset_diagnostic_plugin;
@@ -58,8 +59,9 @@ use crate::renderer::RenderDevice;
 ///     ```
 ///
 /// # Supported platforms
-/// Timestamp queries and pipeline statistics are currently supported only on Vulkan and DX12.
-/// On other platforms (Metal, WebGPU, WebGL2) only CPU time will be recorded.
+/// Timestamps inside passes and encoders are supported only on Vulkan and DX12; with the OCW
+/// patch Metal and WebGPU time passes at their boundaries ([`gpu_frames`]). WebGL2 records only
+/// CPU time. Pipeline statistics are turned off (OCW patch).
 #[derive(Default)]
 pub struct RenderDiagnosticsPlugin;
 

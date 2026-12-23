@@ -175,18 +175,78 @@ fn project(net: &RoadNetwork, e: usize, forward: bool, p: [f64; 2]) -> (f64, f64
 /// the core's edge rules (a step needs a lane in its direction); `seed`
 /// picks each line's headway and phase.
 pub fn lines_of(net: &RoadNetwork, rules: &[EdgeRule], seed: u64) -> (Vec<BusLine>, LineCounts) {
-    let mut c = LineCounts::default();
-    let Some(data) = net.road_rules().data else {
-        return (Vec::new(), c);
-    };
+    let mut b = LineBuild::default();
+    while !b.step(net, rules, seed, usize::MAX) {}
+    (b.lines, b.counts)
+}
+
+/// [`lines_of`] a few routes at a time: a region has hundreds, joined
+/// anew when road blocks come, and no tick has the time for all of them
+/// (Tenerife's 454: 0.1 s).
+#[derive(Debug, Default)]
+pub struct LineBuild {
+    pub lines: Vec<BusLine>,
+    pub counts: LineCounts,
+    /// The next route: its part (a grid zone's bus network lies in one of
+    /// its blocks), its number there, and the routes of the parts before.
+    part: usize,
+    route: usize,
+    first: usize,
+}
+
+impl LineBuild {
+    /// Makes the lines of up to `routes` more routes; `true`: all are made.
+    pub fn step(
+        &mut self,
+        net: &RoadNetwork,
+        rules: &[EdgeRule],
+        seed: u64,
+        routes: usize,
+    ) -> bool {
+        let parts = net.road_rules().data.map(TrafficData::bus_parts);
+        let Some(part) = parts.as_ref().and_then(|p| p.get(self.part)) else {
+            return true;
+        };
+        let from = self.route;
+        let to = part.bus_routes.len().min(from.saturating_add(routes));
+        lines_of_part(
+            net,
+            part,
+            (self.first, from..to),
+            rules,
+            seed,
+            &mut self.lines,
+            &mut self.counts,
+        );
+        self.route = to;
+        if to >= part.bus_routes.len() {
+            self.first += part.bus_routes.len();
+            self.part += 1;
+            self.route = 0;
+        }
+        false
+    }
+}
+
+/// The lines of the `routes` of one part (its first route is route `first`).
+fn lines_of_part(
+    net: &RoadNetwork,
+    data: &TrafficData,
+    (first, routes): (usize, std::ops::Range<usize>),
+    rules: &[EdgeRule],
+    seed: u64,
+    out: &mut Vec<BusLine>,
+    c: &mut LineCounts,
+) {
     // The relations of each line number: a line's variants (branches,
     // short runs) share its headway, each direction's together.
     let mut variants: std::collections::BTreeMap<&str, u32> = Default::default();
     for r in &data.bus_routes {
         *variants.entry(r.reference.trim()).or_default() += 1;
     }
-    let mut out = Vec::new();
-    for (ri, route) in data.bus_routes.iter().enumerate() {
+    for ri in routes {
+        let route = &data.bus_routes[ri];
+        let ri = first + ri;
         c.routes += 1;
         let reference = route.reference.trim();
         let h = key(
@@ -210,7 +270,7 @@ pub fn lines_of(net: &RoadNetwork, rules: &[EdgeRule], seed: u64) -> (Vec<BusLin
         let night = reference.len() >= 2
             && reference.starts_with('N')
             && reference[1..].starts_with(|ch: char| ch.is_ascii_digit());
-        let pieces = pieces_of(net, rules, route, &mut c);
+        let pieces = pieces_of(net, rules, route, c);
         let mut kept = 0;
         let mut offset = 0.0;
         let mut lines: Vec<BusLine> = Vec::new();
@@ -241,7 +301,7 @@ pub fn lines_of(net: &RoadNetwork, rules: &[EdgeRule], seed: u64) -> (Vec<BusLin
                 offset_m: piece_at,
                 night,
             };
-            line.stops = stops_of(net, data, route, &line, &mut c, &mut placed);
+            line.stops = stops_of(net, data, route, &line, c, &mut placed);
             kept += 1;
             lines.push(line);
         }
@@ -254,7 +314,6 @@ pub fn lines_of(net: &RoadNetwork, rules: &[EdgeRule], seed: u64) -> (Vec<BusLin
         c.pieces += lines.len();
         out.extend(lines);
     }
-    (out, c)
 }
 
 /// The route's last stop's name, or what its name says after "=>".
@@ -306,18 +365,11 @@ fn pieces_of(
             continue;
         }
         // A gap: the quickest legal way from the end of the last step.
-        let joined =
-            routing::shortest_route(net, rules, VehicleClass::Bus, last, begin).filter(|r| {
-                r.iter()
-                    .skip(1)
-                    .map(|&(x, _)| net.geometry(x).length())
-                    .sum::<f64>()
-                    <= MAX_GAP_M
-            });
+        let joined = routing::short_way(net, rules, VehicleClass::Bus, last, begin, MAX_GAP_M);
         match joined {
             Some(r) => {
                 c.joined += 1;
-                cur.extend(r.into_iter().skip(1));
+                cur.extend(r);
                 cur.push((e, forward));
             }
             None => {
@@ -533,9 +585,51 @@ pub fn next_stop(net: &RoadNetwork, line: &BusLine, p: [f64; 2]) -> Option<(usiz
 /// The parts of `line` inside the bubbles (line metres, merged over gaps
 /// under 50 m).
 pub fn spans(net: &RoadNetwork, line: &BusLine, bubbles: &[super::Bubble]) -> Vec<(f64, f64)> {
+    spans_in(
+        net,
+        line,
+        |_| Within::Partly,
+        |p| routing::inside(bubbles, p, 0.0),
+    )
+}
+
+/// How much of a road lies in the bubbles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Within {
+    None,
+    /// To be looked at point by point.
+    Partly,
+    All,
+}
+
+/// The parts of `line` where `inside` says so (as [`spans`]); `road`: what
+/// is known of a whole road (a region's lines have hundreds of thousands
+/// of points, most of them well inside or far outside).
+pub fn spans_in(
+    net: &RoadNetwork,
+    line: &BusLine,
+    road: impl Fn(usize) -> Within,
+    inside: impl Fn([f64; 2]) -> bool,
+) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     let mut open: Option<f64> = None;
     for (k, &(e, forward)) in line.steps.iter().enumerate() {
+        match road(e) {
+            Within::None => {
+                if let Some(a) = open.take() {
+                    match out.last_mut() {
+                        Some(last) if a - last.1 < 50.0 => last.1 = line.start[k],
+                        _ => out.push((a, line.start[k])),
+                    }
+                }
+                continue;
+            }
+            Within::All => {
+                open.get_or_insert(line.start[k]);
+                continue;
+            }
+            Within::Partly => {}
+        }
         let g = net.geometry(e);
         let len = g.length();
         let n = g.points.len();
@@ -548,7 +642,7 @@ pub fn spans(net: &RoadNetwork, line: &BusLine, bubbles: &[super::Bubble]) -> Ve
                 } else {
                     len - g.cumulative[idx]
                 };
-            let inside = routing::inside(bubbles, [p[0], p[2]], 0.0);
+            let inside = inside([p[0], p[2]]);
             match (inside, open) {
                 (true, None) => open = Some(x),
                 (false, Some(a)) => {
@@ -766,7 +860,13 @@ impl super::TrafficSim {
                     let crossing = x1 >= a && x1 - SCHEDULE_MPS < a && x1 < b;
                     let inside = fill && x1 >= a && x1 < b;
                     let at = if crossing {
-                        a.min(line.length - 30.0)
+                        let at = a.min(line.length - 30.0);
+                        // A line that starts in a rider's sight: its bus
+                        // does not come out of nowhere.
+                        if !first && self.sees_line(net, line, at, bubbles) {
+                            continue;
+                        }
+                        at
                     } else if inside {
                         let (k, s) = line.locate(x1);
                         let g = net.geometry(line.steps[k].0);
@@ -819,6 +919,17 @@ impl super::TrafficSim {
                     })
             });
         }
+    }
+
+    /// Whether a rider sees the place `x` metres along `line`.
+    fn sees_line(
+        &self,
+        net: &RoadNetwork,
+        line: &BusLine,
+        x: f64,
+        bubbles: &[super::Bubble],
+    ) -> bool {
+        super::regrow::in_sight(bubbles, place(net, line, x).0)
     }
 
     /// Spawns the bus of departure `d` of line `li` at `at` metres along

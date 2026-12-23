@@ -379,9 +379,15 @@ fn apply_sky(
         if transform.rotation != t.rotation {
             transform.rotation = t.rotation;
         }
-        sun.illuminance = key.lux * daylight * direct;
-        sun.color = key.colour;
-        sun.shadow_maps_enabled = key.shadows && daylight > 0.0 && cl.is_none_or(|c| c.shadows);
+        // Written only when they change (realism plan O7), as everything
+        // below: a paused sky in steady weather marks nothing as changed.
+        let lux = key.lux * daylight * direct;
+        let shadows = key.shadows && daylight > 0.0 && cl.is_none_or(|c| c.shadows);
+        if sun.illuminance != lux || sun.color != key.colour || sun.shadow_maps_enabled != shadows {
+            sun.illuminance = lux;
+            sun.color = key.colour;
+            sun.shadow_maps_enabled = shadows;
+        }
         // The atmosphere draws a sun disc at the light: not at the moon
         // (it has its own disc, `night_sky`).
         let want = if key.moon {
@@ -401,8 +407,12 @@ fn apply_sky(
     let ambient_rgb = greyed(light.ambient_rgb, grey, 0.0);
     let ambient_now = (light.ambient + moonlight.ambient) * diffuse;
     if let Some(mut a) = ambient {
-        a.brightness = ambient_now + flash * crate::weather::FLASH_AMBIENT;
-        a.color = linear(ambient_rgb);
+        let brightness = ambient_now + flash * crate::weather::FLASH_AMBIENT;
+        let color = linear(ambient_rgb);
+        if a.brightness != brightness || a.color != color {
+            a.brightness = brightness;
+            a.color = color;
+        }
     }
     // Grey fog and plain sky under clouds, darker in a storm.
     // The fog's colour: with the atmosphere its horizon as drawn (distant
@@ -488,7 +498,9 @@ fn apply_sky(
         target_ev,
         time.delta_secs(),
     );
-    exposure.0 = Some(ev);
+    if exposure.0 != Some(ev) {
+        exposure.0 = Some(ev);
+    }
     if let Some(scene) = scene.as_deref_mut() {
         let (key_lux, key_rgb) = if key.moon {
             (moonlight.lux, Vec3::from(moonlight.rgb))
@@ -541,7 +553,10 @@ fn apply_sky(
             a.aerial_view_lut_max_distance = aerial_m;
         }
         if let Some(mut fog) = fog {
-            fog.color = srgb(fog_srgb);
+            let colour = srgb(fog_srgb);
+            if fog.color != colour {
+                fog.color = colour;
+            }
             if fog.directional_light_color != glow_colour
                 || fog.directional_light_exponent != glow_exponent
             {
@@ -550,7 +565,11 @@ fn apply_sky(
             }
         }
         match cam_exposure {
-            Some(mut x) => x.ev100 = ev,
+            Some(mut x) => {
+                if x.ev100 != ev {
+                    x.ev100 = ev;
+                }
+            }
             None => {
                 commands.entity(e).insert(Exposure { ev100: ev });
             }
@@ -1140,6 +1159,26 @@ impl GlowMaterials {
     }
 }
 
+/// An avatar's lamps in a frame.
+#[derive(Clone, Copy)]
+struct LampState {
+    look: LampLook,
+    on: bool,
+    /// Where the avatar is.
+    at: GlobalTransform,
+}
+
+/// What [`bike_lamps`] keeps between frames.
+#[derive(Default)]
+struct LampScratch {
+    index: crate::riders::ViewIndex,
+    states: bevy::ecs::entity::EntityHashMap<LampState>,
+    /// The look of the lamps of an avatar without a rider in the view.
+    fallback: Option<LampLook>,
+    /// The last frame found (and left) every lamp dark.
+    dark: bool,
+}
+
 /// Per frame: which riders' lamps are on (each by its own place), which
 /// of them get real lights (the budget), and every lamp's look.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
@@ -1165,66 +1204,69 @@ fn bike_lamps(
         ),
         Without<BikeLamp>,
     >,
+    new_lamps: Query<(), Or<(Added<BikeLamp>, Added<crate::riders::BikeLens>)>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut glows: Local<GlowMaterials>,
+    mut scratch: Local<LampScratch>,
 ) {
-    use std::collections::HashMap;
+    let scratch = &mut *scratch;
     let light = view
         .as_ref()
         .and_then(|v| v.sky.as_ref())
         .map(|s| s.sky.light);
     let sky_on = lamps_on(settings.lights, light.as_ref());
+    let riders = view.as_ref().map_or(&[][..], |v| &v.riders);
     // Each rider by its own place: in a tunnel the lights go on, as
     // cyclists switch them on there (the tunnels are known on the local
     // rider's track: for the riders on it).
-    let on_of: HashMap<ocw_core::RiderId, bool> = view
-        .as_ref()
-        .map(|v| {
-            let local_track = v
-                .local()
-                .map(|l| v.track(l.id) as *const dyn ocw_world::Track);
-            v.riders
-                .iter()
-                .map(|r| {
-                    let same = local_track
-                        .is_some_and(|t| std::ptr::addr_eq(t, v.track(r.id) as *const _));
-                    let daylight = match tunnels.as_deref() {
-                        Some(t) if same => {
-                            crate::tunnel::daylight_share(&t.stretches, r.state.distance)
-                        }
-                        _ => 1.0,
-                    };
-                    (
-                        r.id,
-                        rider_lamps_on(settings.lights, light.as_ref(), daylight),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    // Every bike has lamps (Q3, changed 2026-11-19): the fitted light set
-    // (the upgrade) or its default ones, as bright as the part says.
-    let looks: HashMap<ocw_core::RiderId, LampLook> = view
-        .as_ref()
-        .map(|v| {
-            v.riders
-                .iter()
-                .map(|r| (r.id, lamp_look(&bike_lights(r.bike, &r.parts))))
-                .collect()
-        })
-        .unwrap_or_default();
-    let fallback = lamp_look(&default_lights(ocw_core::ProfileId::Road));
-    // The avatar's lamps' look and whether they are on.
-    let state_of = |avatar: Entity| {
-        avatars.get(avatar).ok().map(|(_, a, g)| {
-            (
-                looks.get(&a.id).copied().unwrap_or(fallback),
-                on_of.get(&a.id).copied().unwrap_or(sky_on),
-                a.is_local,
-                *g,
-            )
-        })
+    let local_track = view.as_ref().and_then(|v| {
+        v.local()
+            .map(|l| v.track(l.id) as *const dyn ocw_world::Track)
+    });
+    let on = |v: &RideView, r: &crate::RiderView| {
+        let daylight = match tunnels.as_deref() {
+            Some(t)
+                if !t.stretches.is_empty()
+                    && local_track
+                        .is_some_and(|l| std::ptr::addr_eq(l, v.track(r.id) as *const _)) =>
+            {
+                crate::tunnel::daylight_share(&t.stretches, r.state.distance)
+            }
+            _ => 1.0,
+        };
+        rider_lamps_on(settings.lights, light.as_ref(), daylight)
     };
+    scratch.index.fill(riders);
+    let (index, states) = (&scratch.index, &mut scratch.states);
+    let fallback = *scratch
+        .fallback
+        .get_or_insert_with(|| lamp_look(&default_lights(ocw_core::ProfileId::Road)));
+    // Per avatar: its lamps' look and whether they are on.
+    states.clear();
+    states.extend(avatars.iter().map(|(e, a, g)| {
+        let rider = view
+            .as_deref()
+            .and_then(|v| Some((v, &riders[index.get(a.id)?])));
+        let on = rider.map_or(sky_on, |(v, r)| on(v, r));
+        // Every bike has lamps (Q3, changed 2026-11-19): the fitted light
+        // set (the upgrade) or its default ones, as bright as the part
+        // says (asked only of lamps that are on).
+        let look = match rider {
+            Some((_, r)) if on => lamp_look(&bike_lights(r.bike, &r.parts)),
+            _ => fallback,
+        };
+        let state = LampState { look, on, at: *g };
+        (e, state)
+    }));
+    // By day nothing is on: all lamps and lenses are dark already since
+    // the first such frame (new ones are looked at when they come).
+    let dark = states.values().all(|s| !s.on);
+    if dark && scratch.dark && new_lamps.is_empty() {
+        return;
+    }
+    scratch.dark = dark;
+    let states = &scratch.states;
+    let state_of = |avatar: Entity| states.get(&avatar);
     // The light budget: the own rider's lamps and the nearest others'.
     let camera = cameras
         .iter()
@@ -1239,7 +1281,7 @@ fn bike_lamps(
     let distance = |p: Vec3| camera.map_or(0.0, |c| p.distance(c));
     let candidates: Vec<(Entity, bool, f32)> = avatars
         .iter()
-        .filter(|(_, a, _)| a.id != GHOST_ID && on_of.get(&a.id).copied().unwrap_or(sky_on))
+        .filter(|(e, a, _)| a.id != GHOST_ID && state_of(*e).is_some_and(|s| s.on))
         .map(|(e, a, g)| (e, a.is_local, distance(g.translation())))
         .collect();
     let budget = quality.map_or(crate::quality::QualityPreset::default().rider_lights, |q| {
@@ -1249,11 +1291,11 @@ fn bike_lamps(
     let mut materials = materials;
     for (lamp, mut v, mut t, g, spot, material) in &mut lamps {
         let state = state_of(lamp.avatar);
-        let shown = state.is_some_and(|(_, on, _, ag)| {
-            on && match lamp.kind {
+        let shown = state.is_some_and(|s| {
+            s.on && match lamp.kind {
                 LampKind::Beam | LampKind::RearLight => lit.contains(&lamp.avatar),
                 LampKind::Pool => {
-                    !lit.contains(&lamp.avatar) && distance(ag.translation()) <= POOL_VIEW_M
+                    !lit.contains(&lamp.avatar) && distance(s.at.translation()) <= POOL_VIEW_M
                 }
                 LampKind::FrontGlow | LampKind::RearGlow => true,
             }
@@ -1266,7 +1308,7 @@ fn bike_lamps(
         if *v != want {
             *v = want;
         }
-        let Some((look, _, _, ag)) = state else {
+        let Some(LampState { look, at: ag, .. }) = state else {
             continue;
         };
         if !shown {
@@ -1337,7 +1379,7 @@ fn bike_lamps(
     for (lens, mut m) in &mut lenses {
         let state = state_of(lens.avatar);
         let h = match (state, materials.as_deref_mut()) {
-            (Some((look, true, _, _)), Some(assets)) => glows.get(
+            (Some(LampState { look, on: true, .. }), Some(assets)) => glows.get(
                 assets,
                 if lens.rear { look.rear } else { look.front },
                 GlowKind::Lens,
@@ -2397,6 +2439,110 @@ mod tests {
                 .iter()
                 .all(|(v, _)| *v == Visibility::Hidden)
         );
+    }
+
+    /// A steady state writes nothing (realism plan O7): under a paused sky,
+    /// with the exposure settled, no light, fog, lamp or camera counts as
+    /// changed – by day and by night –, and the next change is written.
+    #[test]
+    fn a_steady_sky_writes_nothing() {
+        #[derive(Resource, Default)]
+        struct Written(Vec<&'static str>);
+        #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+        fn watch(
+            mut out: ResMut<Written>,
+            sun: Query<(), Or<(Changed<DirectionalLight>, Changed<SunDisk>)>>,
+            fog: Query<(), Changed<DistanceFog>>,
+            exposure: Query<(), Changed<Exposure>>,
+            lamps: Query<
+                (),
+                (
+                    With<BikeLamp>,
+                    Or<(Changed<Visibility>, Changed<Transform>, Changed<SpotLight>)>,
+                ),
+            >,
+            ambient: Res<GlobalAmbientLight>,
+            clear: Res<ClearColor>,
+            state: Res<ExposureState>,
+        ) {
+            out.0.clear();
+            for (what, changed) in [
+                ("sun", !sun.is_empty()),
+                ("fog", !fog.is_empty()),
+                ("exposure", !exposure.is_empty()),
+                ("lamps", !lamps.is_empty()),
+                ("ambient", ambient.is_changed()),
+                ("clear colour", clear.is_changed()),
+                ("exposure state", state.is_changed()),
+            ] {
+                if changed {
+                    out.0.push(what);
+                }
+            }
+        }
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        view.sky = Some(sky_at("noon"));
+        view.riders.push(rider_view(1, &["lights.set"]));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(100),
+            ))
+            .insert_resource(view)
+            .insert_resource(GlobalAmbientLight::default())
+            .insert_resource(ClearColor::default())
+            .init_resource::<Written>()
+            .add_plugins(crate::console::ConsoleCorePlugin)
+            .add_plugins(SkyPlugin)
+            .add_systems(Last, watch);
+        app.world_mut().resource_mut::<SkySettings>().mode = SkyMode::Simple;
+        app.world_mut()
+            .spawn((Sun, DirectionalLight::default(), Transform::default()));
+        app.world_mut().spawn((
+            FollowCamera,
+            DistanceFog::default(),
+            Transform::default(),
+            GlobalTransform::default(),
+        ));
+        let rider = app
+            .world_mut()
+            .spawn((
+                Avatar {
+                    id: ocw_core::RiderId(1),
+                    is_local: true,
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        anchor(&mut app, rider);
+        for time in ["noon", "night", "noon"] {
+            app.world_mut().resource_mut::<RideView>().sky = Some(sky_at(time));
+            app.update();
+            let first = app.world().resource::<Written>().0.clone();
+            assert!(
+                first.contains(&"sun") && first.contains(&"fog"),
+                "{first:?}"
+            );
+            assert!(first.contains(&"lamps"), "{time}: {first:?}");
+            // The exposure eases for a while.
+            for _ in 0..1200 {
+                app.update();
+            }
+            let still = &app.world().resource::<Written>().0;
+            assert!(still.is_empty(), "{time}: {still:?} written");
+            // Left as the light says.
+            let lit = {
+                let w = app.world_mut();
+                let mut q = w.query::<(&BikeLamp, &Visibility)>();
+                q.iter(w)
+                    .filter(|(l, _)| l.kind != LampKind::Pool)
+                    .all(|(_, v)| (*v == Visibility::Inherited) == (time == "night"))
+            };
+            assert!(lit, "{time}");
+        }
     }
 
     /// The legacy fog is the default (decided by the user 2026-11-17);

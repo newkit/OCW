@@ -2404,6 +2404,7 @@ impl WorldPackage {
                 a.stops.extend(b.stops);
                 a.bus_routes.extend(b.bus_routes);
                 a.parking.extend(b.parking);
+                a.blocks.absorb(b.blocks);
                 self.traffic = Some(Arc::new(a));
             }
             (a, b) => self.traffic = a.or(b),
@@ -2482,6 +2483,11 @@ impl StreamedPackage {
             l.edges.retain(|id, _| live.contains(id));
             out.layers = n - l.edges.len();
         }
+        if let Some(t) = self.base.traffic.as_mut()
+            && !t.blocks.is_empty()
+        {
+            Arc::make_mut(t).blocks.drop_rects(gone);
+        }
         out
     }
 
@@ -2540,6 +2546,13 @@ impl StreamedPackage {
                 mine.edges.entry(*id).or_insert(*v);
             }
         }
+        if let Some(t) = o.traffic.as_ref().filter(|t| !t.blocks.is_empty()) {
+            let mine = self
+                .base
+                .traffic
+                .get_or_insert_with(|| crate::traffic::TrafficData::for_ride(t));
+            Arc::make_mut(mine).blocks.absorb(t.blocks.clone());
+        }
     }
 
     /// Adds another part of the same package (the grid's blocks joined
@@ -2578,7 +2591,8 @@ impl StreamedPackage {
 
     /// Takes a graph block's road network parts out of its package – the
     /// graph, the stored junction rules (returned) and the road traffic's
-    /// rules (dropped: a lean grid ride runs no traffic) – so the rest
+    /// rules (dropped here; an `OCWBLK03` block's come back as its own
+    /// part, [`Self::set_block_traffic`]) – so the rest
     /// (places, tunnels, regions …) can be absorbed into a part's base
     /// (spec 4.7.4 *The browser's lean grid ride*,
     /// [`crate::grid::part::GraphPart`]).
@@ -2587,6 +2601,47 @@ impl StreamedPackage {
         self.base.traffic = None;
         self.edge_ids = None;
         self.base.junctions.take()
+    }
+
+    /// The `TRFC` of the package (a graph block's, before
+    /// [`Self::take_road_parts`]).
+    pub fn traffic(&self) -> Option<&Arc<crate::traffic::TrafficData>> {
+        self.base.traffic.as_ref()
+    }
+
+    /// Gives the package of keyed graph block `block` its road traffic
+    /// data as the block's own part (spec 4.7.5 *Road traffic on a lean
+    /// network*; [`crate::traffic::TrafficBlocks`]), beside whatever `TRFC`
+    /// lists it still has.
+    pub fn set_block_traffic(
+        &mut self,
+        block: crate::grid::GridBlock,
+        part: crate::traffic::BlockTraffic,
+    ) {
+        let country = part.data.country;
+        let t = self.base.traffic.get_or_insert_with(|| {
+            Arc::new(crate::traffic::TrafficData {
+                country,
+                ..Default::default()
+            })
+        });
+        Arc::make_mut(t)
+            .blocks
+            .absorb(crate::traffic::TrafficBlocks::one(block, part));
+    }
+
+    /// Drops the zone's joined `TRFC` lists where the base has them block
+    /// by block (a game server that rides, never cuts the zone again).
+    pub fn slim_traffic(&mut self) {
+        if let Some(t) = self.base.traffic.as_mut() {
+            *t = crate::traffic::TrafficData::for_ride(t);
+        }
+    }
+
+    /// Drops the road traffic's data (the browser shows no road traffic,
+    /// spec 14 Phase 18 Q9 (b)).
+    pub fn drop_traffic(&mut self) {
+        self.base.traffic = None;
     }
 
     /// Takes a keyed graph block's graph and junction records out of its

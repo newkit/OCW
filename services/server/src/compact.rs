@@ -12,7 +12,8 @@
 //!   [`MAX_PART_BYTES`] goes as several snapshots of the same tick (`part`
 //!   / `parts`), the riders nearest the receiver first; riders farther
 //!   than [`FAR_M`] come only every [`FAR_EVERY`]th snapshot (each at
-//!   least once a second, round-robin by rider id).
+//!   least once a second, round-robin by rider id); made by
+//!   the module `fanout`.
 //! - **O1 / O2 – inputs.** The redundant inputs of the samples are
 //!   applied in seq order (each once, [`InputLog`] counts them), and the
 //!   client tick of the newest input applied is noted: the own rider's
@@ -30,9 +31,6 @@ use prost::Message;
 /// datagram of the first packets (1,200 bytes less the headers) and the
 /// browser's WebTransport datagram (Chromium ~1,150 less the session id).
 pub const MAX_PART_BYTES: usize = 1100;
-/// What the `ServerMessage` around a snapshot adds (its oneof tag and
-/// length; bytes).
-const WRAPPER_BYTES: usize = 4;
 /// Riders farther than this from the receiver (m) come at a lower rate
 /// when a snapshot has to be split (spec 6.3's interest management).
 pub const FAR_M: f64 = 500.0;
@@ -117,38 +115,50 @@ impl Compact {
 
     /// The `RiderInfo`s to send this tick: every rider whose info changed
     /// (or is new) and a `left` for every rider gone. `updates`: the full
-    /// updates of the riders everybody sees (no Echo riders).
-    pub fn changed_infos(&mut self, updates: &[v1::RiderUpdate]) -> Vec<v1::RiderInfo> {
+    /// updates of the riders everybody sees (no Echo riders); `account`:
+    /// a signed-in rider's account (an update carries it once a second
+    /// only).
+    pub fn changed_infos<'a>(
+        &mut self,
+        updates: &[v1::RiderUpdate],
+        account: impl Fn(RiderId) -> Option<&'a str>,
+    ) -> Vec<v1::RiderInfo> {
         let mut out = Vec::new();
         let now: BTreeSet<RiderId> = updates.iter().map(|u| RiderId(u.rider_id)).collect();
-        let gone: Vec<RiderId> = self
-            .infos
-            .keys()
-            .filter(|id| !now.contains(id))
-            .copied()
-            .collect();
-        for id in gone {
-            self.infos.remove(&id);
-            out.push(v1::RiderInfo {
-                rider_id: id.0,
-                left: true,
-                ..Default::default()
-            });
-        }
+        self.infos.retain(|id, _| {
+            let here = now.contains(id);
+            if !here {
+                out.push(v1::RiderInfo {
+                    rider_id: id.0,
+                    left: true,
+                    ..Default::default()
+                });
+            }
+            here
+        });
         for u in updates {
-            let mut info = ocw_protocol::rider_info(u);
-            // The account comes once a second in the full snapshot: an
-            // empty one is "not in this snapshot", not a change.
             let id = RiderId(u.rider_id);
-            if info.account_id.is_empty()
-                && let Some(old) = self.infos.get(&id)
-            {
-                info.account_id.clone_from(&old.account_id);
+            let old = self.infos.get(&id);
+            // No account: "not known now", not a change.
+            let account_id = account(id)
+                .filter(|a| !a.is_empty())
+                .or(old.map(|i| i.account_id.as_str()))
+                .unwrap_or_default();
+            if old.is_some_and(|i| {
+                i.display_name == u.display_name
+                    && i.bike_profile == u.bike_profile
+                    && i.look == u.look
+                    && i.build_hash == u.build_hash
+                    && i.account_id == account_id
+            }) {
+                continue;
             }
-            if self.infos.get(&id) != Some(&info) {
-                self.infos.insert(id, info.clone());
-                out.push(info);
-            }
+            let info = v1::RiderInfo {
+                account_id: account_id.to_owned(),
+                ..ocw_protocol::rider_info(u)
+            };
+            self.infos.insert(id, info.clone());
+            out.push(info);
         }
         out
     }
@@ -288,61 +298,6 @@ fn weather_key(w: &v1::SessionWeather) -> Vec<u8> {
     w.encode_to_vec()
 }
 
-/// The parts of a compact snapshot for one receiver (spec 6.2.1 T2):
-/// `base` with `riders` (the receiver's own first, then by distance from
-/// it), one piece when it fits [`MAX_PART_BYTES`], else as many parts as
-/// needed, each a valid `Snapshot` of the same tick; the riders farther
-/// than [`FAR_M`] only every [`FAR_EVERY`]th snapshot, round-robin.
-/// `dist`: each rider's distance from the receiver (m).
-pub fn split(
-    base: &v1::Snapshot,
-    mut riders: Vec<v1::RiderUpdate>,
-    dist: impl Fn(&v1::RiderUpdate) -> f64,
-) -> Vec<v1::Snapshot> {
-    let whole = v1::Snapshot {
-        riders: riders.clone(),
-        ..base.clone()
-    };
-    if whole.encoded_len() + WRAPPER_BYTES <= MAX_PART_BYTES {
-        return vec![whole];
-    }
-    let round = base.server_tick / u64::from(ocw_core::TICKS_PER_BROADCAST);
-    let mut keyed: Vec<(f64, v1::RiderUpdate)> = riders.drain(..).map(|u| (dist(&u), u)).collect();
-    keyed.retain(|(d, u)| *d <= FAR_M || (round + u64::from(u.rider_id)).is_multiple_of(FAR_EVERY));
-    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
-    // The session's state (clock, weather, traffic …) goes in the first
-    // part only; the others carry the tick and their riders.
-    let bare = v1::Snapshot {
-        server_tick: base.server_tick,
-        human_riders: base.human_riders,
-        collisions: base.collisions,
-        chaotic_bots: base.chaotic_bots,
-        damage: base.damage,
-        traffic: base.traffic,
-        ..Default::default()
-    };
-    let mut parts: Vec<v1::Snapshot> = Vec::new();
-    let mut cur = v1::Snapshot {
-        riders: Vec::new(),
-        ..base.clone()
-    };
-    for (_, u) in keyed {
-        // The rider's bytes, its field tag and length, and the part number.
-        let len = u.encoded_len() + 3;
-        if !cur.riders.is_empty() && cur.encoded_len() + len + WRAPPER_BYTES + 6 > MAX_PART_BYTES {
-            parts.push(std::mem::replace(&mut cur, bare.clone()));
-        }
-        cur.riders.push(u);
-    }
-    parts.push(cur);
-    let n = parts.len() as u32;
-    for (i, p) in parts.iter_mut().enumerate() {
-        p.part = i as u32;
-        p.parts = n;
-    }
-    parts
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,84 +315,28 @@ mod tests {
     }
 
     #[test]
-    fn a_small_snapshot_goes_in_one_piece() {
-        let base = v1::Snapshot {
-            server_tick: 100,
-            ..Default::default()
-        };
-        let parts = split(
-            &base,
-            (1..=10).map(|i| update(i, i * 100)).collect(),
-            |_| 0.0,
-        );
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].parts, 0, "unsplit: no part numbers");
-        assert_eq!(parts[0].riders.len(), 10);
-    }
-
-    #[test]
-    fn a_large_snapshot_is_split_nearest_first_and_far_riders_take_turns() {
-        let base = v1::Snapshot {
-            server_tick: 1000,
-            ..Default::default()
-        };
-        // 100 riders: 60 within 500 m, 40 farther.
-        let riders: Vec<v1::RiderUpdate> = (1..=100).map(|i| update(i, i * 1000)).collect();
-        let dist = |u: &v1::RiderUpdate| f64::from(u.rider_id) * 10.0 - 100.0;
-        let mut seen: BTreeMap<u32, u32> = BTreeMap::new();
-        for k in 0..10u64 {
-            let b = v1::Snapshot {
-                server_tick: base.server_tick + k * 5,
-                ..base.clone()
-            };
-            let parts = split(&b, riders.clone(), dist);
-            assert!(parts.len() > 1);
-            let mut last = f64::NEG_INFINITY;
-            for (i, p) in parts.iter().enumerate() {
-                assert_eq!(p.part, i as u32);
-                assert_eq!(p.parts, parts.len() as u32);
-                assert_eq!(p.server_tick, b.server_tick);
-                assert!(
-                    p.encoded_len() <= MAX_PART_BYTES + 40,
-                    "{}",
-                    p.encoded_len()
-                );
-                for u in &p.riders {
-                    let d = dist(u);
-                    assert!(d >= last, "nearest first");
-                    last = d;
-                    *seen.entry(u.rider_id).or_default() += 1;
-                }
-            }
-            // Every near rider in every snapshot.
-            for i in 1..=60 {
-                assert!(
-                    parts
-                        .iter()
-                        .any(|p| p.riders.iter().any(|u| u.rider_id == i))
-                );
-            }
-        }
-        // The far ones twice a second (10 snapshots = 1 s).
-        for i in 61..=100 {
-            assert_eq!(seen[&i], 2, "rider {i}");
-        }
-    }
-
-    #[test]
     fn infos_go_once_per_change_and_say_when_a_rider_left() {
         let mut c = Compact::default();
         let mut a = update(1, 0);
         a.display_name = "Ada Rider".into();
         let mut b = update(2, 0);
         b.display_name = "Bea Climber".into();
-        assert_eq!(c.changed_infos(&[a.clone(), b.clone()]).len(), 2);
-        assert!(c.changed_infos(&[a.clone(), b.clone()]).is_empty());
+        assert_eq!(c.changed_infos(&[a.clone(), b.clone()], |_| None).len(), 2);
+        assert!(
+            c.changed_infos(&[a.clone(), b.clone()], |_| None)
+                .is_empty()
+        );
         b.build_hash = 7;
-        let ch = c.changed_infos(&[a.clone(), b.clone()]);
+        let ch = c.changed_infos(&[a.clone(), b.clone()], |_| None);
         assert_eq!(ch.len(), 1);
         assert_eq!(ch[0].build_hash, 7);
-        let ch = c.changed_infos(std::slice::from_ref(&a));
+        // The account is told once it is known, and stays.
+        let both = [a.clone(), b.clone()];
+        let ch = c.changed_infos(&both, |id| (id.0 == 1).then_some("acc-1"));
+        assert_eq!(ch.len(), 1);
+        assert_eq!(ch[0].account_id, "acc-1");
+        assert!(c.changed_infos(&both, |_| None).is_empty());
+        let ch = c.changed_infos(std::slice::from_ref(&a), |_| None);
         assert_eq!(ch.len(), 1);
         assert!(ch[0].left && ch[0].rider_id == 2);
     }

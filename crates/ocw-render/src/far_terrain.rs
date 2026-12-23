@@ -248,31 +248,9 @@ pub const SEA_PLANE_Y: f32 = -0.05;
 /// Half-size of the sea plane beyond the package's tiles (m).
 const SEA_MARGIN_M: f32 = 100_000.0;
 
+pub use ocw_world::looks::season::{CANOPY, measured_tree_cover, tree_cover};
+
 const ROCK: [f32; 3] = [0.5, 0.48, 0.44];
-/// The tree crowns seen from afar (sRGB): the mean crown colour of
-/// `package::tree_arrays`, shaded (their sides and shadows).
-pub const CANOPY: [f32; 3] = [0.11, 0.25, 0.11];
-
-/// How much of the ground the trees of a land class hide from afar
-/// (their chance per cell, `package::tree_density`, seen at a slant).
-pub fn tree_cover(class: LandClass) -> f32 {
-    (crate::package::tree_density(class).0 * 1.1).min(0.95)
-}
-
-/// [`tree_cover`] where the package measured the tree cover density
-/// (`density` 0 … 100 %, spec §14 Phase 8 T3): the chance of the near
-/// trees there (`ocw_world::trees::chance_with_density`), seen the same.
-pub fn measured_tree_cover(class: LandClass, density: Option<u8>) -> f32 {
-    match density {
-        Some(d) => {
-            (ocw_world::trees::chance_with_density(class, crate::package::tree_density(class).0, d)
-                * 1.1)
-                .min(0.95)
-        }
-        None => tree_cover(class),
-    }
-}
-
 /// Samples of the package grid per far grid step: the largest divisor of
 /// the cells per side not above [`FAR_SPACING_M`] (so the far vertices are
 /// package samples and the borders of neighbouring far tiles agree).

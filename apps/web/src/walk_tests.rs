@@ -161,6 +161,12 @@ fn the_navi_shows_what_the_menu_was_told_to() {
                 .into_iter()
                 .map(|p| format!("after the reload: {p}")),
         );
+        // The VR bike computer with the same settings (H4).
+        problems.extend(
+            menu_walk::check_vr_computer(&mut start())
+                .into_iter()
+                .map(|p| format!("in VR: {p}")),
+        );
         assert!(problems.is_empty(), "{via:?}: {problems:#?}");
     }
 }

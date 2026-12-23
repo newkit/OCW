@@ -102,6 +102,9 @@ pub struct OrthoTile {
     pub chunks: BTreeMap<(u8, u8), Vec<u8>>,
 }
 
+/// A mean colour (linear) of the photo and its weight (0 – 1).
+pub type PhotoCell = ([f32; 3], f32);
+
 impl OrthoCorridor {
     /// Pixels per chunk side.
     pub fn chunk_px(&self, tile_size: f32) -> u32 {
@@ -118,6 +121,70 @@ impl OrthoCorridor {
     pub fn weights(&self, key: TileKey) -> Option<Result<Vec<u8>, String>> {
         let t = self.tiles.get(&key)?;
         Some(decode_weights(&t.weights, u32::from(self.weight_cells) + 1))
+    }
+
+    /// The photo's mean colour (linear) and weight (0 – 1) in each of
+    /// `cells` × `cells` squares of tile `key`, row-major along +z: what
+    /// the drawn ground sends back near the roads (the materials only add
+    /// detail, `ocw_render::ortho::apply`). The same on every platform (the
+    /// decoder's plain code, whole-number sums). `None` without the tile.
+    pub fn cell_colours(
+        &self,
+        key: TileKey,
+        tile_size: f32,
+        cells: usize,
+    ) -> Option<Result<Vec<PhotoCell>, String>> {
+        let tile = self.tiles.get(&key)?;
+        Some(self.weights(key)?.and_then(|weights| {
+            let px = self.chunk_px(tile_size) as usize;
+            let n = self.tile_px(tile_size) as usize;
+            let mut sums = vec![[0u64; 4]; cells * cells];
+            let table: Vec<u64> = (0..=255)
+                .map(|v| {
+                    (f64::from(crate::light::weather::linear([v; 3])[0]) * 65_535.0).round() as u64
+                })
+                .collect();
+            for (&(cx, cz), bytes) in &tile.chunks {
+                let rgb = decode_chunk(bytes, px)
+                    .map_err(|e| format!("orthophoto chunk {cx} {cz}: {e}"))?;
+                let (x0, z0) = (usize::from(cx) * px, usize::from(cz) * px);
+                for (row, line) in rgb.chunks_exact(px * 3).enumerate() {
+                    let k = ((z0 + row) * cells / n).min(cells - 1) * cells;
+                    for (col, p) in line.as_chunks::<3>().0.iter().enumerate() {
+                        let s = &mut sums[k + ((x0 + col) * cells / n).min(cells - 1)];
+                        for (sum, v) in s.iter_mut().zip(p) {
+                            *sum += table[usize::from(*v)];
+                        }
+                        s[3] += 1;
+                    }
+                }
+            }
+            let corners = usize::from(self.weight_cells) + 1;
+            let per = (corners - 1) as f32 / cells as f32;
+            let weight = |i: usize, k: usize| {
+                let (fx, fz) = ((i as f32 + 0.5) * per, (k as f32 + 0.5) * per);
+                let (x, z) = (
+                    (fx as usize).min(corners - 2),
+                    (fz as usize).min(corners - 2),
+                );
+                let (tx, tz) = (fx - x as f32, fz - z as f32);
+                let w = |a: usize, b: usize| f32::from(weights[(z + b) * corners + x + a]);
+                ((w(0, 0) * (1.0 - tx) + w(1, 0) * tx) * (1.0 - tz)
+                    + (w(0, 1) * (1.0 - tx) + w(1, 1) * tx) * tz)
+                    / 255.0
+            };
+            Ok(sums
+                .iter()
+                .enumerate()
+                .map(|(at, s)| {
+                    if s[3] == 0 {
+                        return ([0.0; 3], 0.0);
+                    }
+                    let mean = |j: usize| (s[j] / s[3]) as f32 / 65_535.0;
+                    ([mean(0), mean(1), mean(2)], weight(at % cells, at / cells))
+                })
+                .collect())
+        }))
     }
 
     /// Encoded bytes of all chunks.
@@ -338,6 +405,23 @@ pub fn quantise_weights(w: &[f32]) -> Vec<u8> {
     w.iter()
         .map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8)
         .collect()
+}
+
+/// A chunk's pixels (RGB bytes), `px` × `px`.
+fn decode_chunk(bytes: &[u8], px: usize) -> Result<Vec<u8>, String> {
+    use zune_jpeg::zune_core::{
+        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+    };
+    // Without the processor's vector code: it may round another way.
+    let options = DecoderOptions::default()
+        .set_use_unsafe(false)
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+    let rgb = d.decode().map_err(|e| e.to_string())?;
+    if d.dimensions() != Some((px, px)) || rgb.len() != px * px * 3 {
+        return Err("wrong size".into());
+    }
+    Ok(rgb)
 }
 
 /// Encodes `corners × corners` weight bytes: each predicted from its
@@ -566,6 +650,49 @@ pub(crate) mod tests {
             sources: vec![0, 1],
             tiles,
         }
+    }
+
+    /// The light's geometry takes the photo's means (global illumination,
+    /// stage GI1): a chunk of sand and wood, weights 0 – 1 from west to
+    /// east.
+    #[test]
+    fn a_cells_colour_is_the_photos_mean() {
+        let key = TileKey { x: 0, z: 0 };
+        let mut tile = OrthoTile {
+            weights: encode_weights(&[0, 255, 0, 255], 2),
+            chunks: BTreeMap::new(),
+        };
+        let jpeg = include_bytes!("../tests/fixtures/ortho-chunk.jpg");
+        tile.chunks.insert((1, 0), jpeg.to_vec());
+        let mut c = OrthoCorridor {
+            pixel_m: 0.5,
+            half_width_m: 50.0,
+            chunks: 2,
+            weight_cells: 1,
+            encoding: OrthoEncoding::Jpeg,
+            sources: vec![0],
+            tiles: [(key, tile)].into(),
+        };
+        let cells = c.cell_colours(key, 16.0, 4).unwrap().unwrap();
+        // The north-east quarter only.
+        for (at, (rgb, w)) in cells.iter().enumerate() {
+            let want = match (at % 4, at / 4) {
+                (2, 0 | 1) => [0xC8, 0xB4, 0x78],
+                (3, 0 | 1) => [0x3C, 0x64, 0x28],
+                _ => {
+                    assert_eq!(*w, 0.0);
+                    continue;
+                }
+            };
+            assert!((w - (at % 4) as f32 / 4.0 - 0.125).abs() < 1e-6, "{w}");
+            for (got, want) in crate::light::weather::bytes(*rgb).iter().zip(want) {
+                assert!(got.abs_diff(want) <= 3, "{at}: {rgb:?}");
+            }
+        }
+        assert!(c.cell_colours(TileKey { x: 1, z: 0 }, 16.0, 4).is_none());
+        // Another size than the tile says is refused.
+        c.pixel_m = 0.25;
+        assert!(c.cell_colours(key, 16.0, 4).unwrap().is_err());
     }
 
     /// Spec 4.7.4 S-1: the desktop finds each tile's record in the section

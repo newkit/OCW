@@ -24,8 +24,8 @@
 //! | X | West | wild mode | – |
 //! | Y | North | back to the route | – |
 //! | left / right trigger | LT2 / RT2 (analog) | stop / faster (as before; *proposal*: free them for the Strava recording and the camera) | the laser pointer's click (stage 2) |
-//! | left / right grip | LB / RB | – | previous / next tab |
-//! | **both grips held 0.6 s** | – | **recentre the view** | – |
+//! | left / right grip | LB / RB | **left, a short press: the bike computer's next screen** (the navi's pad button, spec 3.2 *VR (H4)*); right: a photo | previous / next tab |
+//! | **both grips held 0.6 s** | – | **recentre the view** (the left grip with the right one is never the next screen) | – |
 //!
 //!
 //! **Sticks everywhere** (spec 14I, decided 2026-12-20, v-next): every VR

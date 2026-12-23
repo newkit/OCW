@@ -71,6 +71,8 @@ pub mod log_ring;
 pub mod menu;
 // The menu walk of spec 11.4.3 T6 (keys, pad, touch; both platforms).
 pub mod menu_walk;
+#[cfg(test)]
+mod navi_bar_tests;
 pub mod net;
 // The frame-time recorder, `perf`, the performance graph (spec 11.4.2 S5).
 pub mod perf;
@@ -207,6 +209,8 @@ pub struct ViewExtrasSet;
 /// Orders the sets (every shared plugin calls it; idempotent).
 pub(crate) fn configure_sets(app: &mut App) {
     app.configure_sets(Update, ViewExtrasSet.after(RideViewSet));
+    // The navi's layout follows this frame's junction.
+    app.configure_sets(Update, ocw_render::navi_map::MapFitSet.after(RideViewSet));
 }
 
 /// The game time now (s).

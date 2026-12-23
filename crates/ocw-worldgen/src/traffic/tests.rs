@@ -449,7 +449,7 @@ fn round_trip_and_old_packages() {
     let r = rules.edge(&main);
     assert_eq!(r.limit(true), SpeedLimit::Kmh(80));
     assert_eq!(r.oneway, Oneway::No);
-    assert!(rules.controls_on(main.id).is_empty());
+    assert!(rules.controls_on(&main).is_empty());
     // The same edge from TRFC.
     let with = RoadRules::of(&back);
     assert_eq!(with.edge(&main), rules_of(&pkg, &main));

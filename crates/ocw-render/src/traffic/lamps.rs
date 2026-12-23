@@ -243,6 +243,7 @@ mod tests {
             line: 0,
             doors: false,
             parked: false,
+            stand: None,
             road: None,
         }
     }
