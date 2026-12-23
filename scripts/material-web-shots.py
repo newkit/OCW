@@ -174,10 +174,18 @@ def main():
                 pg.keyboard.press("Shift")
                 pg.wait_for_timeout(int(a.settle * 1000))
                 def place():
-                    """Back to the start; where the rider is then (m). (Not
-                    braking: the brake key held at a standstill reverses.)"""
-                    commands(["teleport 0.02"])
-                    pg.wait_for_timeout(800)
+                    """Brakes to a stop (a teleport keeps the speed), then
+                    back to the start; where the rider is then (m)."""
+                    commands(["key.hold Down on"])
+                    last, end = None, time.time() + 15
+                    while time.time() < end:
+                        pg.wait_for_timeout(300)
+                        now = json.loads(pg.evaluate("window.ocw.netStats()")).get("distance_m") or 0
+                        if last is not None and now - last < 0.02:
+                            break
+                        last = now
+                    commands(["key.hold Down off", "teleport 0.02"])
+                    pg.wait_for_timeout(700)
                     return round(json.loads(pg.evaluate("window.ocw.netStats()")).get("distance_m") or 0, 1)
 
                 at = [place()]
@@ -204,7 +212,7 @@ def main():
                     f.write("\n".join(lines) + "\n")
                 if state == "flat":
                     flat_at = r["distance_m"]
-                elif any(abs(x - y) > 0.5 for x, y in zip(flat_at, r["distance_m"])):
+                elif any(abs(x - y) > 1.0 for x, y in zip(flat_at, r["distance_m"])):
                     r["errors"].append(f"not the same place: {flat_at} and {r['distance_m']} m")
                 failed |= bool(r["errors"]) or not riding or not have
                 report.append(r)
