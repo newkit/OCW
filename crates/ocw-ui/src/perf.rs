@@ -916,7 +916,7 @@ fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("perf")
-            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive), counters [on|off|auto] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows)")
+            .about("The frame-time recorder (spec 11.4.2 S5): summary (default), start, stop, save PATH (perf.json and frames.json; a folder or a .json file), report (Save performance report), graph [on|off] (the performance graph, setting display.perf_graph), memory (RSS, VRAM, entities, assets and the worlds still alive), counters [on|off|auto|kinds] (the render counters' triangles, meshes and plants: auto while --perf-log writes or the graph shows; kinds: the last frame's triangles / meshes by mesh kind)")
             .arg(Arg::new("action").value_parser(["summary", "start", "stop", "save", "report", "graph", "memory", "counters"]))
             .arg(Arg::new("arg")),
         |world, m| {
@@ -983,12 +983,16 @@ fn register_commands(app: &mut App) {
                         ocw_render::memory::census_line(&c)
                     ))
                 }
+                "counters" if arg == Some("kinds") => Ok(format!(
+                    "render counters by kind (triangles/meshes): {}",
+                    ocw_render::render_counts::kinds_line(&ocw_render::render_counts::by_kind(world))
+                )),
                 "counters" => {
                     let asked = match arg {
                         Some("on") => Some(true),
                         Some("off") => Some(false),
                         Some("auto") | None => None,
-                        Some(o) => return Err(format!("perf counters on|off|auto, not {o}")),
+                        Some(o) => return Err(format!("perf counters on|off|auto|kinds, not {o}")),
                     };
                     world.resource_mut::<CountersAsked>().0 = asked;
                     let c = world
@@ -1319,6 +1323,11 @@ mod tests {
         assert!(!on(&app));
         assert!(
             out.iter().any(|l| l.contains("render counters off")),
+            "{out:?}"
+        );
+        let out = run_line(&mut app, "perf counters kinds");
+        assert!(
+            out.iter().any(|l| l.contains("render counters by kind")),
             "{out:?}"
         );
         run_line(&mut app, "perf counters auto");

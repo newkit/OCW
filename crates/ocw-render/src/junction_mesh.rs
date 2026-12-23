@@ -757,6 +757,12 @@ pub fn tile_carriageways(
 /// The road meshes of a shaped tile (all strips together, as the renderer
 /// draws them, plus the patches).
 pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
+    shaped_meshes_far(t, ctx, false)
+}
+
+/// [`shaped_meshes`], with the roads as drawn from afar if `far`
+/// (`RoadMeshes::far`, `crate::road_far`).
+pub fn shaped_meshes_far(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, far: bool) -> RoadMeshes {
     let rows: Vec<Option<&crate::road_mesh::Rows>> = t.rows.iter().map(|r| r.as_deref()).collect();
     let bands: Vec<Option<&[[f32; 2]]>> = t.bands.iter().map(|b| b.as_deref()).collect();
     let (ways, first_patch, first_place) = tile_carriageways(t, &rows);
@@ -786,6 +792,10 @@ pub fn shaped_meshes(t: &ShapedTile<'_>, ctx: &RoadContext<'_>) -> RoadMeshes {
     }
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
+    }
+    if far {
+        out.make_far();
+        crate::road_seams::stitch(&mut out.far);
     }
     // The seams between the strips, the junction surfaces and the places
     // closed: the same vertices on both sides (no hairline cracks, bug
