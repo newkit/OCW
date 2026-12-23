@@ -154,6 +154,19 @@ pub fn shadows_drawn(world: &World, preset: &QualityPreset) -> Result<usize, &'s
     Ok(cap.limit(preset.shadow_map_px))
 }
 
+/// The memory of the card that draws (spec 11.4.2 *The card's memory*):
+/// set by the desktop's reading; missing in a browser and without a renderer.
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsCard(pub ocw_client::graphics_memory::GraphicsMemory);
+
+/// Its line with a newline before it; empty without a [`GraphicsCard`].
+pub fn graphics_memory_line(world: &World) -> String {
+    world
+        .get_resource::<GraphicsCard>()
+        .map(|c| format!("\n{}", c.0.line()))
+        .unwrap_or_default()
+}
+
 /// The console's `gpu`: "gpu: WebGL2 – adapter …; quality: …".
 pub fn gpu_text(world: &World) -> String {
     let api = world
@@ -175,7 +188,11 @@ pub fn gpu_text(world: &World) -> String {
         GpuApi::Native => "native".to_string(),
         other => format!("{} (browser build)", other.name()),
     };
-    format!("gpu: {what} – adapter {adapter}\n{}", describe(world))
+    format!(
+        "gpu: {what} – adapter {adapter}{}\n{}",
+        graphics_memory_line(world),
+        describe(world)
+    )
 }
 
 #[cfg(test)]
