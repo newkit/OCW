@@ -2344,7 +2344,6 @@ mod tests {
     #[test]
     fn a_streamed_world_loads_rides_and_streams_tiles() {
         use crate::world::WorldStream;
-        use ocw_render::package::PackageWorld;
         let store = std::sync::Arc::new(ocw_worldstore::stream::MemoryStore::default());
         let mut app = world_app(store.clone());
         app.update();

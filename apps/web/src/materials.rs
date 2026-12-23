@@ -81,9 +81,10 @@ pub fn install(app: &mut App, options: &MaterialsOptions, memory: MemoryMode, fe
     else {
         return;
     };
-    if let Some(limit) = crate::memory::gpu_limit(memory) {
-        app.insert_resource(crate::memory::GpuLimit(limit))
-            .add_systems(First, crate::memory::texture_room);
+    // The limit itself is there with or without the textures
+    // (`memory::install_limits`).
+    if crate::memory::gpu_limit(memory).is_some() {
+        app.add_systems(First, crate::memory::texture_room);
     }
     let mut stream = MaterialStream::new(tier_for(options, memory));
     stream.only = options.only;

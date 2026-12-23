@@ -286,6 +286,18 @@ pub fn gpu_limit(mode: MemoryMode) -> Option<u64> {
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct GpuLimit(pub u64);
 
+/// The visit's limits: the guard and the graphics memory's, whatever the
+/// page draws (a visit without the material library had no [`GpuLimit`]
+/// until 2026-12-23).
+pub fn install_limits(app: &mut App, mode: MemoryMode) {
+    if let Some(guard) = MemoryGuard::for_mode(mode) {
+        app.insert_resource(guard);
+    }
+    if let Some(limit) = gpu_limit(mode) {
+        app.insert_resource(GpuLimit(limit));
+    }
+}
+
 /// The graphics memory left under the limit, every frame: the material
 /// library's textures load and stay by it, not by the guard's steps – they
 /// are a small fixed part (about 1 % of what the guard counts) and cutting
@@ -628,6 +640,17 @@ mod tests {
             room_left(mb(200), mb(300), gpu_limit(MemoryMode::Normal)),
             mb(200)
         );
+    }
+
+    /// Every phone visit has its limits, with or without the textures; a
+    /// desktop has none.
+    #[test]
+    fn a_phone_s_limits_do_not_depend_on_the_textures() {
+        for (mode, there) in [(MemoryMode::Saver, true), (MemoryMode::Normal, false)] {
+            let mut app = App::new();
+            install_limits(&mut app, mode);
+            assert_eq!(app.world().contains_resource::<GpuLimit>(), there);
+        }
     }
 
     #[test]
