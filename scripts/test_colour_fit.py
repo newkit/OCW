@@ -5,6 +5,7 @@ part on real tonemappers; what is missing is skipped."""
 import os
 import sys
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -178,6 +179,22 @@ class Fit(unittest.TestCase):
         self.assertLess(de.mean(), 0.7)
         self.assertGreater(evs["shot-0"], evs["shot-2"])
         self.assertLess(np.mean(list(scores.values())), 0.8)
+
+    def test_the_committed_looks(self):
+        """The looks the app compares (realism plan C2b): plain numbers, a
+        grade that keeps greys grey and in order, and today at strength 0."""
+        light = np.exp2(np.random.default_rng(4).uniform(-8, 3, (500, 3))).astype(np.float32)
+        paths = sorted((Path(cf.__file__).parent / "colour-looks").glob("*.json"))
+        self.assertEqual({cf.load_result(p)["look"]["tonemapper"] for p in paths}, set(cf.TONEMAPPERS))
+        for path in paths:
+            r = cf.load_result(path)
+            self.assertEqual((r["format"], r["name"]), (1, path.stem))
+            np.testing.assert_array_equal(cf.shown_at(r["look"], light, 0), cf.tonemapped(cf.TODAY, light))
+            grey = cf.checks(r["look"])["grey"]
+            self.assertGreater(grey["slope_min"], 0.2, path.stem)
+            self.assertLess(grey["slope_max"], 2.6, path.stem)
+            self.assertLess(grey["tint"], 2.5, path.stem)
+            self.assertLess(cf.table_error(r["look"])["dE2000 p99"], 3.5, path.stem)
 
     def test_dark_colours_are_held_back(self):
         """A strong chroma gain in the darks costs, the same gain in the

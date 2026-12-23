@@ -1035,6 +1035,9 @@ def cmd_evaluate(a):
             row = {}
             for which in ("one", "scene"):
                 ev = 0.0 if which == "one" else r["scene_exposure"].get(name, 0.0)
+                if which == "scene" and ev == 0.0:
+                    row[which] = row["one"]
+                    continue
                 img = cut(fitted_picture(r["look"], light, ev))
                 row[which] = {**cg.score(img, target, mask), "exposure": ev,
                               "kinds": by_kind(img, target, mask, kinds)}
