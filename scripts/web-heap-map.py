@@ -183,10 +183,12 @@ def main():
             def snap(step):
                 m = json.loads(pg.evaluate(phone.SAMPLE_JS))
                 s = pg.evaluate("window.ocwHeapMap.now()")
-                s.update(step=step, wasm=m.get("wasm"), heap=m.get("live"), gpu=m.get("gpu"), net=m.get("net"))
+                s.update(step=step, wasm=m.get("wasm"), heap=m.get("live"), gpu=m.get("gpu"), net=m.get("net"),
+                         kinds=m.get("kinds"), tiles=m.get("tiles"), guard=m.get("guard"), materials=(m.get("materials") or {}).get("bytes"))
                 snaps.append(s)
                 print(f"{region} {step}: wasm {(m.get('wasm') or 0) / MB:.0f} MB, live {(m.get('live') or 0) / MB:.0f} MB, "
-                      f"sampled {s['total'] / MB:.0f} MB, frames {m.get('frames')}, at {(m.get('net') or {}).get('distance_m')} m", flush=True)
+                      f"sampled {s['total'] / MB:.0f} MB, "
+                      f"graphics {((m.get('gpu') or {}).get('total') or 0) / MB:.0f} MB (peak {((m.get('gpu') or {}).get('peak') or 0) / MB:.0f}), frames {m.get('frames')}, at {(m.get('net') or {}).get('distance_m')} m", flush=True)
 
             pg.goto(root + "?" + q)
             try:
