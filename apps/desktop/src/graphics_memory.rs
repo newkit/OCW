@@ -278,9 +278,7 @@ mod system {
         }
 
         fn cards(&self) -> Vec<Card> {
-            use windows::Win32::Graphics::Dxgi::{
-                CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
-            };
+            use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
             // SAFETY: no arguments; the factory counts its own references.
             let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
                 return Vec::new();
@@ -291,7 +289,6 @@ mod system {
                 .map_while(|i| unsafe { factory.EnumAdapters1(i) }.ok())
                 // SAFETY: fills a description of its own.
                 .filter_map(|a| unsafe { a.GetDesc1() }.ok())
-                .filter(|d| d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
                 .map(|d| Card {
                     which: Which::Pci {
                         vendor: d.VendorId,
@@ -718,11 +715,9 @@ mod tests {
             let m = read(&(&info).into(), &system::readers(a.clone()));
             println!("  {} ({:?}, {:?} bytes)", m.line(), from.elapsed(), m.bytes);
             for r in system::readers(a) {
-                println!(
-                    "  {}: {:?} bytes",
-                    r.source(),
-                    memory_of(&(&info).into(), &r.cards())
-                );
+                let cards = r.cards();
+                let bytes = memory_of(&(&info).into(), &cards);
+                println!("  {}: {bytes:?} bytes of {cards:?}", r.source());
             }
         }
     }
