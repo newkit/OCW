@@ -28,12 +28,13 @@
 //! yet, and the ring's extra vertex would cost for nothing.
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use ocw_assets::materials::BARK_IDS;
 use ocw_assets::model::Primitive;
 use ocw_world::flora::Species;
 
 use crate::flora::PlantAt;
-use crate::materials::MaterialLibrary;
+use crate::materials::{Maps, MaterialLibrary};
 use crate::package::MeshArrays;
 use crate::see_through::SeeThroughMaterial;
 
@@ -345,19 +346,153 @@ pub struct BarkSwitch(pub Option<bool>);
 /// (0: no picture, the wood stays plain).
 pub type BarkLook = [Vec4; 16];
 
-/// The look for a library ([`BarkLook`]).
-pub fn look(library: Option<&MaterialLibrary>, on: bool) -> BarkLook {
+/// `plants.bark_colours`: the wood in its species' own colour, as at every
+/// distance (the rule), or in the colour the picture's maker names for the
+/// real tree – only to compare the two.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BarkColours {
+    #[default]
+    Trees,
+    Pictures,
+}
+
+/// The tree each picture is of, in [`BARK_IDS`] order.
+const PICTURED: [Species; BARK_IDS.len()] = [
+    Species::NorwaySpruce,
+    Species::Beech,
+    Species::ScotsPine,
+    Species::Oak,
+    Species::Birch,
+    Species::Larch,
+    Species::CanaryPine,
+    Species::DatePalm,
+    Species::SlenderPalm,
+];
+
+/// The bark pictures as texture arrays: those of [`BARK_IDS`] the library
+/// has, in that order.
+#[derive(Clone)]
+pub struct BarkLayers {
+    pub maps: Maps,
+    /// Mean albedo of each picture (linear RGB); `None`: not in the library.
+    pub means: [Option<[f32; 3]>; BARK_IDS.len()],
+    /// The bark's colour on the real tree (linear RGB), as its maker has it.
+    pub colours: [Option<[f32; 3]>; BARK_IDS.len()],
+}
+
+/// The bark pictures of the library. They are read only where they are
+/// drawn (25 MB of the card's memory): on Low and in the headset levels
+/// never, and changing to such a level gives them back.
+#[derive(Resource, Default)]
+pub struct BarkPictures {
+    pub layers: Option<BarkLayers>,
+    load: Option<Task<Result<Read, String>>>,
+    /// The library folder without bark that can be read.
+    without: Option<String>,
+}
+
+/// The read pictures: albedo and normals, the means, the colours.
+struct Read {
+    images: [Image; 2],
+    means: [Option<[f32; 3]>; BARK_IDS.len()],
+    colours: [Option<[f32; 3]>; BARK_IDS.len()],
+}
+
+/// Reads the bark pictures of a library folder.
+fn read(dir: &std::path::Path) -> Result<Read, String> {
+    let lib = ocw_assets::materials::load_library_of(dir, |m| BARK_IDS.contains(&m.id.as_str()))
+        .map_err(|e| e.join("; "))?;
+    let found = BARK_IDS.map(|id| lib.get(id));
+    let layers: Vec<_> = found.iter().flatten().collect();
+    if layers.is_empty() {
+        return Err("not in this library (run scripts/fetch-materials.sh)".into());
+    }
+    let albedo: Vec<_> = layers.iter().map(|l| &l.albedo).collect();
+    let normal: Vec<_> = layers.iter().map(|l| &l.normal).collect();
+    Ok(Read {
+        images: [
+            crate::materials::array_image(&albedo, "bark albedo")?,
+            crate::materials::array_image(&normal, "bark normal")?,
+        ],
+        means: found.map(|l| l.map(|l| l.mean)),
+        colours: found.map(|l| l.map(|l| l.material.colour.unwrap_or(l.mean))),
+    })
+}
+
+/// Reads the pictures (beside the frames) when there are trees and a level
+/// that draws bark, and lets them go when there is none.
+pub(crate) fn load_bark(
+    library: Option<Res<MaterialLibrary>>,
+    switch: Res<BarkSwitch>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
+    trees: Option<Res<Assets<SeeThroughMaterial>>>,
+    mut pictures: ResMut<BarkPictures>,
+    images: Option<ResMut<Assets<Image>>>,
+) {
+    let level = quality.as_deref().map(|q| q.0).unwrap_or_default();
+    // (Switched off for a comparison they stay.)
+    let wanted =
+        BARK && (level.bark || switch.0 == Some(true)) && trees.is_some_and(|t| !t.is_empty());
+    let dir = library
+        .as_deref()
+        .filter(|l| wanted && !l.flat && !l.dir.is_empty())
+        .map(|l| l.dir.as_str());
+    let (Some(dir), Some(mut images)) = (dir, images) else {
+        if pictures.layers.is_some() || pictures.load.is_some() {
+            *pictures = BarkPictures::default();
+        }
+        return;
+    };
+    if pictures.layers.is_some() || pictures.without.as_deref() == Some(dir) {
+        return;
+    }
+    let Some(task) = &mut pictures.load else {
+        let dir = std::path::PathBuf::from(dir);
+        pictures.load = Some(AsyncComputeTaskPool::get().spawn(async move { read(&dir) }));
+        return;
+    };
+    let Some(done) = check_ready(task) else {
+        return;
+    };
+    pictures.load = None;
+    match done {
+        Ok(r) => {
+            let [albedo, normal] = r.images.map(|i| images.add(i));
+            pictures.layers = Some(BarkLayers {
+                maps: Maps { albedo, normal },
+                means: r.means,
+                colours: r.colours,
+            });
+        }
+        Err(e) => {
+            info!("trunks without bark pictures: {e}");
+            pictures.without = Some(dir.to_owned());
+        }
+    }
+}
+
+/// The look for the pictures there are ([`BarkLook`]).
+pub fn look(bark: Option<&BarkLayers>, colours: BarkColours) -> BarkLook {
     let mut look = [Vec4::ZERO; 16];
-    let Some(bark) = library.and_then(|l| l.bark.as_ref()).filter(|_| on) else {
+    let Some(bark) = bark else {
         return look;
     };
     look[0] = Vec4::new(1.0, FADE_M[0], FADE_M[1], NORMAL_STRENGTH);
     let mut slot = 0.0;
-    for (l, mean) in look[1..].iter_mut().zip(&bark.means) {
-        if let Some([r, g, b]) = *mean {
-            slot += 1.0;
-            *l = Vec4::new(r, g, b, slot);
-        }
+    for (i, l) in look[1..=BARK_IDS.len()].iter_mut().enumerate() {
+        let Some(mean) = bark.means[i] else {
+            continue;
+        };
+        slot += 1.0;
+        // The picture is divided by this and multiplied by the wood's colour.
+        let by = match (colours, bark.colours[i]) {
+            (BarkColours::Pictures, Some(real)) => {
+                let own = crate::flora::bark_colour(PICTURED[i]);
+                std::array::from_fn(|k| mean[k] * own[k] / real[k])
+            }
+            _ => mean,
+        };
+        *l = Vec3::from(by).extend(slot);
     }
     look
 }
@@ -366,8 +501,9 @@ pub fn look(library: Option<&MaterialLibrary>, on: bool) -> BarkLook {
 /// library comes or goes, the quality level or the switch changes, or a
 /// material is new. A material that has them already is not touched.
 pub(crate) fn sync_bark(
-    library: Option<Res<MaterialLibrary>>,
+    pictures: Res<BarkPictures>,
     switch: Res<BarkSwitch>,
+    colours: Res<BarkColours>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     materials: Option<ResMut<Assets<SeeThroughMaterial>>>,
 ) {
@@ -376,12 +512,9 @@ pub(crate) fn sync_bark(
     };
     let level = quality.as_deref().map(|q| q.0).unwrap_or_default();
     let on = BARK && switch.0.unwrap_or(level.bark);
-    let library = library.as_deref();
-    let look = look(library, on);
-    let maps = library
-        .and_then(|l| l.bark.as_ref())
-        .filter(|_| on)
-        .map(|b| &b.maps);
+    let bark = pictures.layers.as_ref().filter(|_| on);
+    let look = look(bark, *colours);
+    let maps = bark.map(|b| &b.maps);
     let albedo = maps.map(|m| m.albedo.clone());
     let stale: Vec<_> = materials
         .iter()
@@ -415,8 +548,9 @@ fn register_commands(app: &mut App) {
                 return Ok(format!("bark: {v} from the next frame"));
             }
             let pictures = world
-                .get_resource::<MaterialLibrary>()
-                .and_then(|l| l.bark.as_ref())
+                .resource::<BarkPictures>()
+                .layers
+                .as_ref()
                 .map_or(0, |b| b.means.iter().flatten().count());
             let level = world
                 .get_resource::<crate::quality::RenderQuality>()
@@ -424,11 +558,22 @@ fn register_commands(app: &mut App) {
                 .unwrap_or_default();
             let on = world.resource::<BarkSwitch>().0.unwrap_or(level.bark);
             Ok(format!(
-                "bark {}: {pictures} of {} pictures in the library, drawn up to {} m",
+                "bark {}: {pictures} of {} pictures loaded, drawn up to {} m",
                 if on && BARK { "on" } else { "off" },
                 BARK_IDS.len(),
                 FADE_M[1]
             ))
+        },
+    ));
+    app.console_command(ConsoleCommand::new(
+        Permission::User,
+        clap::Command::new("plants.bark_colours")
+            .about("The wood's colour under the bark pictures, to compare: trees (the species' own, as at every distance: the rule) or pictures (what the picture's maker names for the real tree)")
+            .arg(clap::Arg::new("of").value_parser(["trees", "pictures"]).required(true)),
+        |world, m| {
+            let of = m.get_one::<String>("of").is_some_and(|v| v == "pictures");
+            world.insert_resource(if of { BarkColours::Pictures } else { BarkColours::Trees });
+            Ok("bark colours: from the next frame".into())
         },
     ));
 }
@@ -437,12 +582,16 @@ pub struct BarkPlugin;
 
 impl Plugin for BarkPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BarkSwitch>().add_systems(
-            Update,
-            sync_bark
-                .after(crate::materials::sync_maps)
-                .after(crate::close_plants::close_plants),
-        );
+        app.init_resource::<BarkSwitch>()
+            .init_resource::<BarkColours>()
+            .init_resource::<BarkPictures>()
+            .add_systems(
+                Update,
+                (load_bark, sync_bark)
+                    .chain()
+                    .after(crate::materials::sync_maps)
+                    .after(crate::close_plants::close_plants),
+            );
         register_commands(app);
     }
 }

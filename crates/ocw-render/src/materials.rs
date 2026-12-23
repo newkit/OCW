@@ -28,8 +28,8 @@ use bevy::render::render_resource::{
 use clap::Command;
 use ocw_assets::ktx2::TexFormat;
 use ocw_assets::materials::{
-    BARK_IDS, BUILDING_IDS, GEAR_IDS, GROUND_IDS, Library, Loaded, Material, MaterialManifest,
-    ROAD_IDS, UNKNOWN_MEAN,
+    BUILDING_IDS, GEAR_IDS, GROUND_IDS, Library, Loaded, Material, MaterialManifest, ROAD_IDS,
+    UNKNOWN_MEAN,
 };
 
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
@@ -127,9 +127,6 @@ pub struct MaterialLibrary {
     /// The rider and bike layers (Phase 8 T6; `None`: an older library,
     /// riders and bikes keep their procedural detail only).
     pub gear: Option<GearLayers>,
-    /// The bark of the plants' wood ([`crate::bark`]; `None`: a library
-    /// without it, trunks and branches keep their plain colours).
-    pub bark: Option<BarkLayers>,
     pub credits: Vec<String>,
     pub dir: String,
     /// Whether the orthophoto corridor (spec §14 Phase 8 T7) is drawn with
@@ -226,7 +223,6 @@ impl MaterialLibrary {
                     sizes: std::array::from_fn(|i| l[i].size),
                     means: std::array::from_fn(|i| l[i].mean),
                 }),
-            bark: None,
             credits: ocw_assets::materials::credits(manifest)
                 .iter()
                 .map(|c| c.line())
@@ -269,7 +265,6 @@ impl MaterialLibrary {
         if let Some(g) = &mut self.gear {
             g.maps = None;
         }
-        self.bark = None;
     }
 
     /// The ground set of a package with this time zone.
@@ -305,15 +300,6 @@ pub struct GearLayers {
     pub maps: Option<Maps>,
     pub sizes: [f32; GEAR_IDS.len()],
     pub means: [[f32; 3]; GEAR_IDS.len()],
-}
-
-/// The bark pictures as texture arrays: those of [`BARK_IDS`] the library
-/// has, in that order.
-#[derive(Clone)]
-pub struct BarkLayers {
-    pub maps: Maps,
-    /// Mean albedo of each picture (linear RGB); `None`: not in the library.
-    pub means: [Option<[f32; 3]>; BARK_IDS.len()],
 }
 
 /// Whether the library is in use, and why not.
@@ -426,7 +412,9 @@ fn load_library(
         return;
     };
     let t = std::time::Instant::now();
-    match ocw_assets::materials::load_library(&dir) {
+    // (The plants' pictures: `crate::bark`, where they are drawn.)
+    let own = |m: &Material| m.group != ocw_assets::materials::Group::Plant;
+    match ocw_assets::materials::load_library_of(&dir, own) {
         Ok(lib) => match library_resource(&lib, &mut images) {
             Ok(res) => {
                 info!(
@@ -629,16 +617,6 @@ pub fn library_resource(
             ["gear albedo", "gear normal"],
             "riders and bikes",
         );
-    }
-    let means = BARK_IDS.map(|id| lib.get(id).map(|l| l.mean));
-    let ids: Vec<&str> = (BARK_IDS.into_iter())
-        .filter(|id| lib.get(id).is_some())
-        .collect();
-    if ids.is_empty() {
-        info!("trunks without bark pictures: not in this library");
-    } else {
-        res.bark = optional(&ids, ["bark albedo", "bark normal"], "trunks")
-            .map(|maps| BarkLayers { maps, means });
     }
     res.buildings = res.buildings.filter(|b| b.maps.is_some());
     res.gear = res.gear.filter(|g| g.maps.is_some());

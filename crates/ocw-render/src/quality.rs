@@ -316,7 +316,7 @@ impl QualityPreset {
                 sun_shadows: true,
                 road_near_m: Some(1_100.0),
                 close_plants: None,
-                bark: true,
+                bark: false,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
             // the rider's surroundings, no MSAA.

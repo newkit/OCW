@@ -405,21 +405,15 @@ fn a_chunks_near_mesh_carries_it() {
     assert_eq!(m.uvs_b.len(), m.positions.len());
 }
 
-fn library(
-    means: [Option<[f32; 3]>; BARK_IDS.len()],
-    images: &mut Assets<Image>,
-) -> MaterialLibrary {
-    let manifest =
-        ocw_assets::materials::MaterialManifest::parse(ocw_assets::materials::SHIPPED).unwrap();
-    let mut lib = MaterialLibrary::look_only(&manifest, |m| m.mean.unwrap()).unwrap();
-    lib.bark = Some(crate::materials::BarkLayers {
-        maps: crate::materials::Maps {
+fn layers(means: [Option<[f32; 3]>; BARK_IDS.len()], images: &mut Assets<Image>) -> BarkLayers {
+    BarkLayers {
+        maps: Maps {
             albedo: images.add(Image::default()),
             normal: images.add(Image::default()),
         },
         means,
-    });
-    lib
+        colours: means.map(|m| m.map(|m| m.map(|c| c * 0.5))),
+    }
 }
 
 /// A picture the library lacks leaves its layer plain and the others at
@@ -428,15 +422,27 @@ fn library(
 fn a_missing_picture_leaves_its_trees_plain() {
     let mut means = [Some([0.2, 0.1, 0.05]); BARK_IDS.len()];
     means[1] = None;
-    let lib = library(means, &mut Assets::default());
-    let l = look(Some(&lib), true);
+    let bark = layers(means, &mut Assets::default());
+    let l = look(Some(&bark), BarkColours::Trees);
     assert_eq!(l[0].x, 1.0);
     assert_eq!(l[1], Vec4::new(0.2, 0.1, 0.05, 1.0));
     assert_eq!(l[2], Vec4::ZERO, "beech");
     assert_eq!(l[3].w, 2.0, "pine: the second picture there is");
     assert_eq!(l[BARK_IDS.len()].w, BARK_IDS.len() as f32 - 1.0);
-    assert_eq!(look(Some(&lib), false), [Vec4::ZERO; 16]);
-    assert_eq!(look(None, true), [Vec4::ZERO; 16]);
+    assert_eq!(look(None, BarkColours::Trees), [Vec4::ZERO; 16]);
+    // In the pictures' own colours the wood's colour times the picture over
+    // the uniform is the picture's colour on the real tree.
+    let p = look(Some(&bark), BarkColours::Pictures);
+    for (i, sp) in PICTURED.into_iter().enumerate() {
+        assert_eq!(layer_of(sp), Some(i));
+        let (Some(mean), Some(real)) = (bark.means[i], bark.colours[i]) else {
+            continue;
+        };
+        for k in 0..3 {
+            let drawn = mean[k] / p[i + 1][k] * bark_colour(sp)[k];
+            assert!((drawn - real[k]).abs() < 1e-5, "{sp:?}");
+        }
+    }
 }
 
 /// Through the app: the tree materials take the pictures when the library
@@ -450,6 +456,8 @@ fn the_tree_materials_take_the_bark() {
         .init_asset::<Image>()
         .init_asset::<SeeThroughMaterial>()
         .init_resource::<BarkSwitch>()
+        .init_resource::<BarkColours>()
+        .init_resource::<BarkPictures>()
         .add_systems(Update, sync_bark);
     let add = |app: &mut App| {
         let m = crate::see_through::see_through(StandardMaterial::default());
@@ -470,12 +478,12 @@ fn the_tree_materials_take_the_bark() {
     };
     let trees = add(&mut app);
     app.update();
-    assert!(!shown(&app, &trees), "no library");
-    let lib = {
+    assert!(!shown(&app, &trees), "no pictures");
+    let bark = {
         let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-        library([Some([0.2; 3]); BARK_IDS.len()], &mut images)
+        layers([Some([0.2; 3]); BARK_IDS.len()], &mut images)
     };
-    app.insert_resource(lib);
+    app.world_mut().resource_mut::<BarkPictures>().layers = Some(bark);
     app.update();
     assert!(shown(&app, &trees));
     let close = add(&mut app);
@@ -504,4 +512,164 @@ fn the_tree_materials_take_the_bark() {
     app.insert_resource(BarkSwitch(Some(false)));
     app.update();
     assert!(!shown(&app, &trees) && !shown(&app, &close));
+}
+
+/// Through the app: the pictures are read from the library's folder only
+/// where a level draws them, and given back when it does not.
+#[test]
+fn low_and_the_headsets_never_load_the_pictures() {
+    use crate::quality::{QualityLevel, QualityPreset, RenderQuality};
+    use ocw_assets::ktx2::{TexFormat, Texture, full_chain, write};
+    use ocw_assets::materials::{
+        LIBRARY_MANIFEST, META_MEAN, MaterialManifest, SHIPPED, TEXTURE_SIZE,
+    };
+    let dir = std::env::temp_dir().join(format!("ocw-bark-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(LIBRARY_MANIFEST), SHIPPED).unwrap();
+    let plants = dir.join(ocw_assets::plants::PLANT_MANIFEST);
+    std::fs::write(plants, ocw_assets::plants::SHIPPED).unwrap();
+    let manifest = MaterialManifest::shipped().unwrap();
+    let beech = manifest.get("beech_bark").unwrap();
+    let files = [
+        (beech.albedo_file(), TexFormat::Bc7Srgb),
+        (beech.normal_file(), TexFormat::Bc5),
+    ];
+    for (name, format) in files {
+        let n = TEXTURE_SIZE;
+        let level = |i| vec![0u8; format.level_bytes((n >> i).max(1), (n >> i).max(1))];
+        let t = Texture {
+            format,
+            width: n,
+            height: n,
+            layers: 1,
+            levels: (0..full_chain(n, n)).map(level).collect(),
+            metadata: vec![(META_MEAN.into(), "0.3 0.2 0.1".into())],
+        };
+        std::fs::write(dir.join(name), write(&t).unwrap()).unwrap();
+    }
+    let mut lib = MaterialLibrary::look_only(&MaterialManifest::parse(SHIPPED).unwrap(), |m| {
+        m.mean.unwrap()
+    })
+    .unwrap();
+    lib.dir = dir.display().to_string();
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>()
+        .init_asset::<SeeThroughMaterial>()
+        .init_resource::<BarkSwitch>()
+        .init_resource::<BarkPictures>()
+        .insert_resource(lib)
+        .add_systems(Update, load_bark);
+    let set = |app: &mut App, level| {
+        app.insert_resource(RenderQuality(QualityPreset::of(level)));
+        app.update();
+        let p = app.world().resource::<BarkPictures>();
+        (p.layers.is_some(), p.load.is_some())
+    };
+    assert_eq!(
+        set(&mut app, QualityLevel::High),
+        (false, false),
+        "no trees"
+    );
+    app.world_mut()
+        .resource_mut::<Assets<SeeThroughMaterial>>()
+        .add(crate::see_through::see_through(StandardMaterial::default()));
+    for level in [
+        QualityLevel::Low,
+        QualityLevel::Quest1,
+        QualityLevel::Headset,
+        QualityLevel::Vr,
+    ] {
+        assert_eq!(set(&mut app, level), (false, false), "{level:?}");
+    }
+    for level in [QualityLevel::High, QualityLevel::Medium] {
+        assert_eq!(set(&mut app, level), (false, true), "{level:?}");
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !set(&mut app, level).0 {
+            assert!(std::time::Instant::now() < end, "never read");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let p = app.world().resource::<BarkPictures>();
+        let means = p.layers.as_ref().unwrap().means;
+        assert_eq!(means.iter().flatten().count(), 1);
+        assert!(means[1].is_some(), "the beech's");
+        // Another level: the memory is given back.
+        assert_eq!(set(&mut app, QualityLevel::Low), (false, false));
+        app.update();
+        assert!(app.world().resource::<Assets<Image>>().is_empty());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// How wide and how high a picture is on the wood in metres, measured on the
+/// triangles whose middles are between two heights (the median).
+fn picture_m(m: &MeshArrays, base: Vec3, low: f32, high: f32) -> Option<(f32, f32)> {
+    let (mut wide, mut tall) = (Vec::new(), Vec::new());
+    for t in m.indices.chunks(3) {
+        let c = [0, 1, 2].map(|k| decode(m.uvs[t[k] as usize][1]));
+        let [Some(a), Some(b), Some(c)] = c else {
+            continue;
+        };
+        let p = [0, 1, 2].map(|k| Vec3::from(m.positions[t[k] as usize]) - base);
+        let mid = (p[0] + p[1] + p[2]) / 3.0;
+        // (The trunk only: not the limbs, not the caps.)
+        if mid.y < low || mid.y > high || Vec2::new(mid.x, mid.z).length() > 1.5 {
+            continue;
+        }
+        let (e, f) = (p[1] - p[0], p[2] - p[0]);
+        let n = e.cross(f);
+        if n.normalize_or_zero().y.abs() > 0.5 {
+            continue;
+        }
+        // The gradients of the picture's two directions on the triangle.
+        let grad = |de: f32, df: f32| (de * f.cross(n) + df * n.cross(e)) / n.length_squared();
+        let (u, v) = (grad(b.1 - a.1, c.1 - a.1), grad(b.2 - a.2, c.2 - a.2));
+        if u.length() > 1e-4 && v.length() > 1e-4 {
+            wide.push(1.0 / u.length());
+            tall.push(1.0 / v.length());
+        }
+    }
+    wide.sort_by(f32::total_cmp);
+    tall.sort_by(f32::total_cmp);
+    (!wide.is_empty()).then(|| (wide[wide.len() / 2], tall[tall.len() / 2]))
+}
+
+/// The size in metres on the trunks themselves, the basic and the close
+/// models: at breast height as in reality (at most 1.5 times off, the sides'
+/// flat chords included), and not much wider on the thick foot.
+#[test]
+fn a_picture_has_its_size_in_metres_on_the_trunks() {
+    for sp in Species::ALL {
+        let Some(l) = layer_of(sp) else {
+            continue;
+        };
+        for scale in [0.8, 1.0, 1.3] {
+            let a = PlantAt {
+                scale,
+                ..at(0.0, 0.0)
+            };
+            let mut kinds = vec![("basic", drawn(sp, &a, &BARE, Detail::Near))];
+            if has_close(sp) {
+                let mut m = MeshArrays::default();
+                let model = close_model(sp, a.pick).unwrap();
+                assert!(draw_close(&mut m, &model, sp, &a, &PlantLook::SUMMER));
+                kinds.push(("close", m));
+            }
+            for (kind, m) in kinds {
+                let up = picture_m(&m, a.base, 0.8, 4.0);
+                let foot = picture_m(&m, a.base, -0.5, 0.8);
+                println!(
+                    "{sp:?} {kind} × {scale}: real {} m, trunk {up:?}, foot {foot:?}",
+                    SIZES_M[l]
+                );
+                if let Some((wide, tall)) = up {
+                    for x in [wide, tall] {
+                        let off = (x / SIZES_M[l]).max(SIZES_M[l] / x);
+                        assert!(off < 1.6, "{sp:?} {kind} × {scale}: {x} m");
+                    }
+                }
+            }
+        }
+    }
 }
