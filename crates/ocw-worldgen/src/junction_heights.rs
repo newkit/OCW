@@ -42,6 +42,8 @@
 //! (`world-builder junction-steps`), which evaluates the same pairs on a
 //! finished package.
 
+mod reground;
+
 use std::collections::{BTreeMap, HashMap};
 
 use ocw_world::graph::RoadGraph;
@@ -72,6 +74,10 @@ pub const MAX_STEP_M: f64 = 2.0;
 /// it differs by at most this much (m) between the two centre lines
 /// wherever the profiles make a step.
 pub const LEVEL_GROUND_M: f64 = 1.0;
+/// From this step on (m), on ground level across, the roads' own heights
+/// contradict each other and are loose near the rows ([`Level::over`]).
+/// Under it the roads give the difference up within their caps.
+pub const LOOSE_STEP_M: f64 = 1.0;
 /// One row per this much of the minor road (m; half a profile step).
 pub const ROW_STEP_M: f64 = 2.5;
 /// The rows hold the two heights within this of each other (m).
@@ -346,9 +352,8 @@ pub fn minor_of(g: &RoadGraph, a: usize, b: usize) -> usize {
 pub struct Level {
     pub a: (usize, f64),
     pub b: (usize, f64),
-    /// The step here was over [`MAX_STEP_M`], on level ground: the roads'
-    /// own heights near it are loose
-    /// ([`crate::surface_solve::LOOSE_M`]).
+    /// The step here was over [`LOOSE_STEP_M`], on level ground: the roads'
+    /// own heights near it count no more ([`reground`]).
     pub over: bool,
 }
 
@@ -376,6 +381,50 @@ fn pos_dir(points: &[P2], cum: &[f64], s: f64) -> (P2, P2) {
     let d = sub(b, a);
     let l = d[0].hypot(d[1]).max(1e-12);
     ([a[0] + d[0] * t, a[1] + d[1] * t], [d[0] / l, d[1] / l])
+}
+
+/// Whether a road at `p` (direction `dir`, half width `ha`) lies beside
+/// another one's surface where its nearest point there, at `sb`, is the
+/// other's end: its cross section reaches the band before the end. A road
+/// that only goes on from that end does not touch it, however near – the
+/// street before and the street after a 1.3 m edge between two junctions
+/// are one street, and levelling its last 6 m with the junction's height
+/// made a flat step in the climb (Punta de la Carretera, 2026-12-23).
+/// `true` where the nearest point is not an end.
+fn abreast_of_end(p: P2, dir: P2, ha: f64, pb: &[P2], sb: f64, cum: &[f64], hb: f64) -> bool {
+    let lb = *cum.last().unwrap_or(&0.0);
+    let (end, out) = if sb <= 1e-6 {
+        let (q, d) = pos_dir(pb, cum, 0.0);
+        (q, [-d[0], -d[1]])
+    } else if sb >= lb - 1e-6 {
+        pos_dir(pb, cum, lb)
+    } else {
+        return true;
+    };
+    // The cross section p + t·n, |t| <= ha, in the end's frame (along the
+    // road out of its end, across it): where it is before the end and
+    // within the band.
+    let r = sub(p, end);
+    let n = [-dir[1], dir[0]];
+    let across = [-out[1], out[0]];
+    let dot = |a: P2, b: P2| a[0] * b[0] + a[1] * b[1];
+    let (mut lo, mut hi) = (-ha, ha);
+    // c + t·k <= m
+    let mut keep = |c: f64, k: f64, m: f64| {
+        if k.abs() < 1e-9 {
+            if c > m {
+                hi = f64::NEG_INFINITY;
+            }
+        } else if k > 0.0 {
+            hi = hi.min((m - c) / k);
+        } else {
+            lo = lo.max((m - c) / k);
+        }
+    };
+    keep(dot(r, out), dot(n, out), TOUCH_M);
+    keep(dot(r, across), dot(n, across), hb + TOUCH_M);
+    keep(-dot(r, across), -dot(n, across), hb + TOUCH_M);
+    lo <= hi
 }
 
 /// Every pair of roads of `g` whose bands touch (as the place grouping
@@ -468,6 +517,9 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
                 let Some(shared) = shared else {
                     continue;
                 };
+                if !abreast_of_end(p, dir, half(a), &g.edges[b].points, sb, &cum[b], half(b)) {
+                    continue;
+                }
                 let reach = half(a) + half(b) + TOUCH_M + RUN_MARGIN_M;
                 if shared
                     .iter()
@@ -519,8 +571,9 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
     all
 }
 
-/// Marks the pairs whose step is over [`MAX_STEP_M`] on ground that is
-/// level across ([`Pair::level_ground`]).
+/// Marks the pairs whose step is over [`LOOSE_STEP_M`] on ground that is
+/// level across ([`Pair::level_ground`]); how many of them over
+/// [`MAX_STEP_M`] are levelled for it.
 fn mark_level_ground(
     g: &RoadGraph,
     pairs: &mut [Pair],
@@ -529,7 +582,7 @@ fn mark_level_ground(
     let mut n = 0;
     for p in pairs
         .iter_mut()
-        .filter(|p| p.real.is_none() && p.max_dh() > MAX_STEP_M)
+        .filter(|p| p.real.is_none() && p.max_dh() > LOOSE_STEP_M)
     {
         let major = &g.edges[p.major];
         let cum = cum_of(&major.points);
@@ -537,7 +590,7 @@ fn mark_level_ground(
             let (pb, _) = pos_dir(&major.points, &cum, s.s_major);
             matches!((ground(s.at), ground(pb)), (Some(a), Some(b)) if (a - b).abs() <= LEVEL_GROUND_M)
         });
-        n += usize::from(p.verdict() == Verdict::Level);
+        n += usize::from(p.max_dh() > MAX_STEP_M && p.verdict() == Verdict::Level);
     }
     n
 }
@@ -556,7 +609,7 @@ pub fn levels(pairs: &[Pair]) -> Vec<Level> {
                 out.push(Level {
                     a: (p.minor, s.s_minor),
                     b: (p.major, s.s_major),
-                    over: s.dh.abs() > MAX_STEP_M,
+                    over: p.level_ground && s.dh.abs() > LOOSE_STEP_M,
                 });
                 last = s.s_minor;
             }
@@ -663,7 +716,7 @@ pub fn solve(
     );
     let mut ps = pairs(&base_g, &layer, walls);
     let level_ground = mark_level_ground(&base_g, &mut ps, ground);
-    let rows = levels(&ps);
+    let mut rows = levels(&ps);
     if rows.is_empty() {
         *graph = base_g;
         return Outcome {
@@ -673,7 +726,22 @@ pub fn solve(
             ..Default::default()
         };
     }
-    let base_profiles: Vec<Vec<f64>> = base_g.edges.iter().map(|e| e.profile.clone()).collect();
+    let mut base_profiles: Vec<Vec<f64>> = base_g.edges.iter().map(|e| e.profile.clone()).collect();
+    // Where two roads' own heights contradict each other, the ground's: for
+    // the solve and for its bound, and the steps left between them.
+    let loose = reground::stretches(graph, &rows, ground);
+    if !loose.is_empty() {
+        let mut own: Vec<Vec<f64>> = graph.edges.iter().map(|e| e.profile.clone()).collect();
+        reground::reground(graph, &mut own, &loose, &rows, ground);
+        reground::reground(graph, &mut base_profiles, &loose, &rows, ground);
+        for (e, (p, b)) in own.into_iter().zip(&base_profiles).enumerate() {
+            graph.edges[e].profile = p;
+            base_g.edges[e].profile.clone_from(b);
+        }
+        let mut again = pairs(&base_g, &layer, walls);
+        mark_level_ground(&base_g, &mut again, ground);
+        rows = levels(&again);
+    }
     let stats = surface_solve(
         graph,
         &Inputs {

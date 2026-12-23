@@ -570,7 +570,7 @@ fn rows_of(
         squares.push(SquareDef {
             lin,
             target: m.ref_v[v],
-            weight: m.data_v(v),
+            weight: m.weight_v[v].max(1.0),
         });
     }
     sink.flush(rows, squares);

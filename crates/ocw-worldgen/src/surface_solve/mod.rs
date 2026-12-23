@@ -207,16 +207,6 @@ pub const RAMP_RISE_MARGIN: f64 = 1.25;
 /// (change of grade per metre: 15 points per 5 m, a kerb-side transition
 /// of 10 m from level to the class grade; [`ramp_change`]).
 pub const RAMP_CHANGE_FULL: f64 = 0.03;
-/// How far from a level row over 2 m on level ground its roads' own heights
-/// are loose (m along the roads) …
-pub const LOOSE_M: f64 = 40.0;
-/// … and what they weigh there. Two profiles over 2 m apart on level ground
-/// cannot both be right; at full weight, and capped to it as a through road
-/// ([`MAIN_CAP_M`]), each road returned to its own within two samples of the
-/// row, at the steepest its class allows (Punta de la Carretera: 27 %
-/// between two halves of a street that climbs 10 %). At a hundredth and
-/// without the cap the deviation fades over some 30 m instead of 10.
-pub const LOOSE_WEIGHT: f64 = 0.01;
 /// The smoothness weight of the deviation (relative to the class weight).
 pub const SMOOTH_WEIGHT: f64 = 10.0;
 /// The weight of a patch height point (relative to a path's own profile).
@@ -288,7 +278,7 @@ pub fn is_major(c: RoadClass) -> bool {
 }
 
 /// The classes capped along their whole length (Q2: the main road).
-fn capped_class(c: RoadClass) -> bool {
+pub(crate) fn capped_class(c: RoadClass) -> bool {
     matches!(
         c,
         RoadClass::Trunk | RoadClass::Primary | RoadClass::Secondary | RoadClass::Tertiary
@@ -662,10 +652,10 @@ impl Stats {
 // --- geometry of the samples -------------------------------------------------
 
 /// The samples of one edge: arc lengths and positions.
-struct Samples {
-    arcs: Vec<f64>,
-    pos: Vec<[f64; 2]>,
-    len: f64,
+pub(crate) struct Samples {
+    pub(crate) arcs: Vec<f64>,
+    pub(crate) pos: Vec<[f64; 2]>,
+    pub(crate) len: f64,
 }
 
 fn seg_len(a: [f64; 2], b: [f64; 2]) -> f64 {
@@ -673,7 +663,7 @@ fn seg_len(a: [f64; 2], b: [f64; 2]) -> f64 {
     (dx * dx + dz * dz).sqrt()
 }
 
-fn samples_of(points: &[[f64; 2]], n: usize) -> Samples {
+pub(crate) fn samples_of(points: &[[f64; 2]], n: usize) -> Samples {
     let len: f64 = points.windows(2).map(|w| seg_len(w[0], w[1])).sum();
     let arcs: Vec<f64> = (0..n)
         .map(|i| {
@@ -881,9 +871,6 @@ struct Model<'a> {
     /// Per cycle or foot path near a dip: the samples (first, last) whose
     /// intervals keep the dip's ramp grade ([`DIP_GRADE`]).
     ramps_of: BTreeMap<usize, Vec<(usize, usize)>>,
-    /// The stretches of an edge (m along it) whose own profile's height is
-    /// contradicted by a level row ([`loose_stretches`]).
-    loose_of: BTreeMap<usize, Vec<(f64, f64)>>,
     /// Per upper road of a dip: the samples (first, last) capped.
     dip_caps_of: BTreeMap<usize, Vec<(usize, usize)>>,
     ties: &'a [Tie],
@@ -1210,14 +1197,10 @@ impl Model<'_> {
             if !deck {
                 let mut lin = Lin::default();
                 lin.add(node, 1.0);
-                let loose = self.loose_of.get(&e).is_some_and(|v| {
-                    v.iter()
-                        .any(|&(a, b)| (a..=b).contains(&self.samples[e].arcs[i]))
-                });
                 sq.push(SquareDef {
                     lin,
                     target: r[i],
-                    weight: if loose { LOOSE_WEIGHT * w } else { w },
+                    weight: w,
                 });
             }
             if d0 < MIN_INTERVAL_M || d1 < MIN_INTERVAL_M {
@@ -1671,28 +1654,6 @@ impl Model<'_> {
             .is_some_and(|v| v.iter().any(|&(a, b)| i + 1 >= a && i < b.max(a + 1)))
     }
 
-    /// Whether sample `i` of edge `e` lies on a stretch whose own height is
-    /// loose ([`loose_stretches`]).
-    fn loose(&self, e: usize, i: usize) -> bool {
-        self.loose_of.get(&e).is_some_and(|v| {
-            v.iter()
-                .any(|&(a, b)| (a..=b).contains(&self.samples[e].arcs[i]))
-        })
-    }
-
-    /// The weight of vertex `v`'s own height: loose where every road there
-    /// is.
-    fn data_v(&self, v: usize) -> f64 {
-        let w = self.weight_v[v].max(1.0);
-        let loose = !self.loose_of.is_empty()
-            && !self.adj[v].is_empty()
-            && self.adj[v].iter().all(|&e| {
-                self.g.edges[e].from.0 as usize == v && self.loose(e, 0)
-                    || self.g.edges[e].to.0 as usize == v && self.loose(e, self.n(e) - 1)
-            });
-        if loose { LOOSE_WEIGHT * w } else { w }
-    }
-
     fn capped(&self, e: usize, i: usize) -> bool {
         let edge = &self.g.edges[e];
         if edge.bridge || edge.tunnel {
@@ -1704,10 +1665,6 @@ impl Model<'_> {
             .is_some_and(|v| v.iter().any(|&(a, b)| i >= a && i <= b))
         {
             return true;
-        }
-        // Its own height is no more the measure there.
-        if self.loose(e, i) && !capped_class(edge.class) {
-            return false;
         }
         let s = &self.samples[e];
         let (near_from, near_to) = (s.arcs[i] <= SIDE_FREE_M, s.len - s.arcs[i] <= SIDE_FREE_M);
@@ -2005,68 +1962,6 @@ fn dip_zones(g: &RoadGraph, samples: &[Samples], clearances: &[Clearance]) -> (R
     (ramps, caps)
 }
 
-/// The stretches whose own profile's height is contradicted by a level row
-/// over [`crate::junction_heights::MAX_STEP_M`] on level ground
-/// ([`crate::junction_heights::Level::over`]): within [`LOOSE_M`] of such a
-/// row along roads no heavier than its own two, structures aside. There the
-/// height weighs [`LOOSE_WEIGHT`], the shape (the change of grade) as ever.
-fn loose_stretches(
-    g: &RoadGraph,
-    samples: &[Samples],
-    adj: &[Vec<usize>],
-    levels: &[crate::junction_heights::Level],
-) -> BTreeMap<usize, Vec<(f64, f64)>> {
-    let mut out: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
-    let ne = g.edges.len();
-    for l in levels.iter().filter(|l| l.over && l.a.0 < ne && l.b.0 < ne) {
-        for (e, s) in [l.a, l.b] {
-            let most = class_weight(g.edges[e].class);
-            out.entry(e).or_default().push((s - LOOSE_M, s + LOOSE_M));
-            let ends = |e: usize| (g.edges[e].from.0 as usize, g.edges[e].to.0 as usize);
-            let mut left: BTreeMap<usize, f64> = BTreeMap::new();
-            let mut open = vec![
-                (ends(e).0, LOOSE_M - s),
-                (ends(e).1, LOOSE_M - (samples[e].len - s)),
-            ];
-            while let Some((v, m)) = open.pop() {
-                if m <= 0.0 || left.get(&v).is_some_and(|&x| x >= m) {
-                    continue;
-                }
-                left.insert(v, m);
-                for &f in &adj[v] {
-                    let edge = &g.edges[f];
-                    if f == e || edge.bridge || edge.tunnel || class_weight(edge.class) > most {
-                        continue;
-                    }
-                    let len = samples[f].len;
-                    let (from, to) = ends(f);
-                    if from == v {
-                        out.entry(f).or_default().push((0.0, m));
-                        open.push((to, m - len));
-                    }
-                    if to == v {
-                        out.entry(f).or_default().push((len - m, len));
-                        open.push((from, m - len));
-                    }
-                }
-            }
-        }
-    }
-    // One stretch each where they overlap.
-    for v in out.values_mut() {
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut one: Vec<(f64, f64)> = Vec::new();
-        for &(a, b) in v.iter() {
-            match one.last_mut() {
-                Some(x) if a <= x.1 => x.1 = x.1.max(b),
-                _ => one.push((a, b)),
-            }
-        }
-        *v = one;
-    }
-    out
-}
-
 /// No junction surfaces.
 static NO_PLAN: SurfacePlan = SurfacePlan {
     junctions: Vec::new(),
@@ -2122,7 +2017,6 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
     let inclines_of: BTreeMap<usize, bool> =
         inputs.inclines.iter().map(|i| (i.edge, i.rising)).collect();
     let (ramps_of, dip_caps_of) = dip_zones(g, &samples, inputs.clearances);
-    let loose_of = loose_stretches(g, &samples, &adj, inputs.levels);
     let mut model = Model {
         g,
         refs,
@@ -2140,7 +2034,6 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
         decks_of,
         inclines_of,
         ramps_of,
-        loose_of,
         dip_caps_of,
         ties: inputs.ties,
         targets: inputs.targets,
