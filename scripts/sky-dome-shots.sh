@@ -22,7 +22,8 @@ print('args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--po
 print('cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]')
 print('pick = false')
 for p in conf["places"]:
-    at, t = ["3=key.hold Down on"], 26.0
+    # The simple sky once before the pictures: its pipelines take a while.
+    at, t = ["3=key.hold Down on", "18=sky.mode simple", "26=sky.mode atmosphere"], 28.0
     for s in p["shots"]:
         at += [f"{t}=time {s['time']}", f"{t + 0.5}=time pause", f"{t + 0.5}=weather {s['weather']} wind=0",
                f"{t + 0.6}=camera.look {s['look']}"]
