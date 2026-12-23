@@ -84,6 +84,9 @@ pub struct SessionConfig {
     /// The world's memory for this visit (page option `memory`; `None`:
     /// by the device, `crate::memory`).
     pub memory: Option<crate::memory::MemoryMode>,
+    /// The material library's textures (the page configuration's folder,
+    /// the page option `materials`; `crate::materials`).
+    pub materials: crate::materials::MaterialsOptions,
     /// The signed-in rider's access token for a remote ride's hello (spec
     /// §9.1; this tab's, from the account's sign-in).
     pub access_token: Option<String>,
@@ -130,6 +133,7 @@ impl Default for SessionConfig {
             xr_quality: None,
             touch: None,
             memory: None,
+            materials: Default::default(),
             access_token: None,
             voice_off: None,
             net_reader: Default::default(),

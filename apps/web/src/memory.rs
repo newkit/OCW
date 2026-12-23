@@ -282,6 +282,8 @@ pub fn guard_memory(world: &mut World) {
         .copied()
         .unwrap_or_default();
     world.insert_resource(MemoryGuard::plant_cap(step, caps));
+    // The surfaces' textures go first: nothing is built again without them.
+    ocw_render::material_stream::drop_textures(world, "short of memory");
     let cut = MemoryGuard::cut(step);
     if cut != ocw_render::quality::MemoryCut::default() {
         world.insert_resource(cut);
@@ -306,7 +308,8 @@ pub fn guard_memory(world: &mut World) {
         used as f64 / 1048576.0,
         guard.budget as f64 / 1048576.0,
         match step {
-            GuardStep::Shrink => "fewer world tiles kept, a shorter road ahead, smaller shadows",
+            GuardStep::Shrink =>
+                "flat surfaces, fewer world tiles kept, a shorter road ahead, smaller shadows",
             GuardStep::Least => "only the tiles around the rider and a few ahead",
             GuardStep::Bare => "no tiles ahead, no far plants, no ground detail",
             GuardStep::Over => "over its budget after every step",

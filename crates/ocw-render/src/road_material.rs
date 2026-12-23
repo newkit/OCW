@@ -331,27 +331,28 @@ impl RoadExtension {
     /// The road material of a marking style, textured with the library's
     /// road layers if there is one.
     pub fn new(lib: Option<&MaterialLibrary>, style: &MarkingStyle) -> Self {
-        let mut look = RoadLook::of_style(style);
-        let Some(lib) = lib else {
-            return Self {
-                look,
-                albedo: None,
-                normal: None,
-                terrain_shadow: Default::default(),
-                terrain_shadow_map: None,
-            };
-        };
-        look.mode.x = 1.0;
-        for (i, s) in lib.road_sizes.iter().enumerate() {
-            look.sizes[i / 4][i % 4] = *s;
-        }
-        Self {
-            look,
-            albedo: Some(lib.road_albedo.clone()),
-            normal: Some(lib.road_normal.clone()),
+        let mut ext = Self {
+            look: RoadLook::of_style(style),
+            albedo: None,
+            normal: None,
             terrain_shadow: Default::default(),
             terrain_shadow_map: None,
+        };
+        if let Some(lib) = lib {
+            ext.set_library(lib);
         }
+        ext
+    }
+
+    /// Takes the library's sizes and its textures as they are now (they
+    /// can come later and go again, `materials::sync_maps`).
+    pub fn set_library(&mut self, lib: &MaterialLibrary) {
+        for (i, s) in lib.road_sizes.iter().enumerate() {
+            self.look.sizes[i / 4][i % 4] = *s;
+        }
+        self.look.mode.x = if lib.road.is_some() { 1.0 } else { 0.0 };
+        self.albedo = lib.road.as_ref().map(|m| m.albedo.clone());
+        self.normal = lib.road.as_ref().map(|m| m.normal.clone());
     }
 
     pub fn of_library(lib: &MaterialLibrary) -> Self {

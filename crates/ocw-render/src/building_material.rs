@@ -136,7 +136,7 @@ impl BuildingLook {
     /// With the library's building layers: textured, their sizes and means.
     pub fn with_library(mut self, lib: &MaterialLibrary) -> Self {
         if let Some(b) = &lib.buildings {
-            self.mode.x = 1.0;
+            self.mode.x = if b.maps.is_some() { 1.0 } else { 0.0 };
             for i in 0..LAYERS {
                 self.sizes[i / 4][i % 4] = b.sizes[i];
                 let m = b.means[i];
@@ -170,23 +170,26 @@ pub struct BuildingExtension {
 
 impl BuildingExtension {
     pub fn new(styles: &BuildingStyles, lib: Option<&MaterialLibrary>) -> Self {
-        let look = BuildingLook::new(styles);
-        match lib.and_then(|l| l.buildings.as_ref().map(|b| (l, b))) {
-            Some((l, b)) => Self {
-                look: look.with_library(l),
-                albedo: Some(b.albedo.clone()),
-                normal: Some(b.normal.clone()),
-                terrain_shadow: Default::default(),
-                terrain_shadow_map: None,
-            },
-            None => Self {
-                look,
-                albedo: None,
-                normal: None,
-                terrain_shadow: Default::default(),
-                terrain_shadow_map: None,
-            },
+        let mut ext = Self {
+            look: BuildingLook::new(styles),
+            albedo: None,
+            normal: None,
+            terrain_shadow: Default::default(),
+            terrain_shadow_map: None,
+        };
+        if let Some(l) = lib {
+            ext.set_library(l);
         }
+        ext
+    }
+
+    /// Takes the library's layers and its textures as they are now; the
+    /// weather, the season and the shadow stay.
+    pub fn set_library(&mut self, lib: &MaterialLibrary) {
+        self.look = self.look.with_library(lib);
+        let maps = lib.buildings.as_ref().and_then(|b| b.maps.as_ref());
+        self.albedo = maps.map(|m| m.albedo.clone());
+        self.normal = maps.map(|m| m.normal.clone());
     }
 }
 
@@ -247,7 +250,10 @@ fn sync_house_material(
         .as_deref()
         .and_then(|v| v.sky.as_ref())
         .map_or(0.0, |s| night_factor(s.sky.sun.elevation_deg));
-    let textured = library.as_deref().is_some_and(|l| l.buildings.is_some());
+    let textured = library
+        .as_deref()
+        .and_then(|l| l.buildings.as_ref())
+        .is_some_and(|b| b.maps.is_some());
     let Some(mut house) = house else {
         let mut ext = BuildingExtension::new(styles, library.as_deref());
         ext.look.set_night(night);
@@ -266,10 +272,12 @@ fn sync_house_material(
         });
         return;
     };
-    if house.textured != textured || (house.night - night).abs() > 0.02 {
+    // The library came, or its textures came or went.
+    let changed = library.as_ref().is_some_and(|l| l.is_changed());
+    if changed || house.textured != textured || (house.night - night).abs() > 0.02 {
         if let Some(mut m) = materials.get_mut(&house.handle) {
-            if house.textured != textured {
-                m.extension = BuildingExtension::new(styles, library.as_deref());
+            if changed && let Some(lib) = library.as_deref() {
+                m.extension.set_library(lib);
             }
             m.extension.look.set_night(night);
         }

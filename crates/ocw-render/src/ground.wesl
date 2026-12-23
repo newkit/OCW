@@ -16,6 +16,7 @@ import bevy_pbr::render::{
 import ocw_render::terrain_shadow;
 import ocw_render::wet;
 import ocw_render::lod_blend;
+import ocw_render::maps;
 
 struct TunnelCut {
     // x: number of pieces; y: wall height; z: crown height (m).
@@ -265,8 +266,8 @@ fn sample_layer(layer: u32, p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, far: f32
     let uv2 = rot(p) / m + vec2<f32>(0.37, 0.71);
     let a1 = textureSampleGrad(albedo_array, array_sampler, uv1, i32(layer), dx / s, dy / s);
     let a2 = textureSampleGrad(albedo_array, array_sampler, uv2, i32(layer), rot(dx) / m, rot(dy) / m);
-    let n1 = textureSampleGrad(normal_array, array_sampler, uv1, i32(layer), dx / s, dy / s).xy * 2.0 - 1.0;
-    let n2 = rot_back(textureSampleGrad(normal_array, array_sampler, uv2, i32(layer), rot(dx) / m, rot(dy) / m).xy * 2.0 - 1.0);
+    let n1 = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv1, i32(layer), dx / s, dy / s));
+    let n2 = rot_back(maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv2, i32(layer), rot(dx) / m, rot(dy) / m)));
     let k = mix(0.3, 0.8, far);
     // The macro sample mostly varies the brightness of the detail.
     let lum1 = dot(a1.rgb, vec3<f32>(0.3, 0.5, 0.2)) + 1e-3;

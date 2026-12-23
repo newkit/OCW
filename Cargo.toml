@@ -129,6 +129,13 @@ gltf = { version = "1.4.1", default-features = false, features = ["utils", "name
 # compression (texpresso, MIT), zip reading of pinned archives (MIT).
 ktx2 = "0.5"
 texpresso = { version = "2.0", features = ["rayon"] }
+# The other block formats of the material library (realism plan E1; only
+# `ocw-assets`' tools): BC7 with BC7F of Basis Universal (Apache-2.0), ASTC
+# with Arm's astcenc (Apache-2.0), ETC2 / EAC with etcpak (BSD-3-Clause),
+# built from their C++ sources in the pinned crates (no prebuilt ISPC).
+ctt = { version = "=0.7.0", default-features = false, features = ["encoder-bc7f", "encoder-astcenc", "encoder-etcpak", "rayon"] }
+# Decoders of every block format (pure Rust), for the converter's checks.
+texture2ddecoder = "=0.1.2"
 zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 raw-window-handle = "0.6"
 # Same major version as Bevy's winit backend (window icon).

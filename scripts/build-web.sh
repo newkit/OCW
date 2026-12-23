@@ -12,7 +12,11 @@
 #   choice and the WebGPU watchdog, B7), ocw-log.js (the page log, 10G),
 #   ocw-xr.js (the WebXR session, 14I), ocw-profile.js (the VR profile),
 #   ocw-net-worker.js (WebTransport read off the render thread, 10G),
-#   ocw-room-wait.js (waiting for a ride's room, spec 6.2)
+#   ocw-room-wait.js (waiting for a ride's room, spec 6.2),
+#   materials/ (the material library's texture set, spec 4.6 *The browser's
+#   texture set*: assets/materials-web/, made by
+#   `scripts/fetch-materials.sh --web`; --preview makes it, the other
+#   builds take it when it is there; without it the surfaces stay flat)
 #
 #   scripts/build-web.sh            the `web-release` profile (release, size-optimised)
 #   scripts/build-web.sh --preview  the public preview (B8a, `make web-preview`)
@@ -189,16 +193,28 @@ cp apps/web/web/manifest.webmanifest artwork/logos/ocw-256.png artwork/logos/ocw
 # the brand font is never part of the site).
 mkdir -p "$out/fonts"
 cp crates/ocw-render/assets/fonts/Oswald-Bold.ttf "$out/fonts/"
+# The material library's textures: linked where the file system can.
+if [ $preview = 1 ]; then
+  scripts/fetch-materials.sh --web
+fi
+materials_key=
+if [ -f assets/materials-web/index.json ]; then
+  mkdir -p "$out/materials"
+  cp -rl assets/materials-web/. "$out/materials/" 2>/dev/null || cp -r assets/materials-web/. "$out/materials/"
+  materials_key='  "materials": "materials/",\n'
+else
+  echo "note: no assets/materials-web/ (scripts/fetch-materials.sh --web): the page draws flat surfaces"
+fi
 # The page configuration (B8a): the dev server's page keeps every option
 # (no server / voice / sign-in keys); the preview's site assembly
 # (scripts/web-preview-site.py) writes its own with the worlds and rides.
 if [ $preview = 1 ]; then
-  printf '{\n  "channel": "preview",\n  "worlds": "worlds/",\n  "server": "",\n  "voice": "",\n  "signin": ""\n}\n' > "$out/config.json"
+  printf '{\n  "channel": "preview",\n  "worlds": "worlds/",\n'"$materials_key"'  "server": "",\n  "voice": "",\n  "signin": ""\n}\n' > "$out/config.json"
   # Voice with the public server (spec 11.5): the site rides together on
   # it with voice, so the preview needs LiveKit's JS SDK too (required).
   scripts/fetch-livekit-client.sh "$out"
 else
-  printf '{\n  "channel": "dev",\n  "worlds": "worlds/"\n}\n' > "$out/config.json"
+  printf '{\n  "channel": "dev",\n'"$materials_key"'  "worlds": "worlds/"\n}\n' > "$out/config.json"
   # Voice (B5): LiveKit's JS SDK, pinned and hash-checked; without it the
   # page rides on, voice says "unavailable".
   scripts/fetch-livekit-client.sh "$out" ||

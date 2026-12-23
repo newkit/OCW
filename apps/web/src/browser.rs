@@ -317,6 +317,28 @@ impl ocw_ui::far_view::LodFetch for FarViewFetch {
     }
 }
 
+/// A file of the material library's texture set (`crate::materials`), its
+/// SHA-256 checked by the browser (`integrity`); `index.json` is
+/// revalidated, the packs carry their hash in their name.
+pub(crate) fn fetch_material(
+    url: String,
+    integrity: Option<String>,
+    request: ocw_render::material_stream::Request,
+    inbox: ocw_render::material_stream::Inbox,
+) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let cache = integrity
+            .is_none()
+            .then_some(web_sys::RequestCache::NoCache);
+        let r = get_checked(&url, None, cache, integrity.as_deref()).await;
+        let r = r.and_then(|resp| match resp.status {
+            200 => Ok(resp.body),
+            s => Err(format!("{url}: HTTP {s}")),
+        });
+        inbox.put(request, r);
+    });
+}
+
 /// `fetch()` with `Range: bytes=a-b`.
 pub struct BrowserFetch;
 
@@ -331,11 +353,25 @@ async fn get(
     range: Option<Range<u64>>,
     cache: Option<web_sys::RequestCache>,
 ) -> Result<HttpResponse, String> {
+    get_checked(url, range, cache, None).await
+}
+
+/// [`get`]; with an `integrity` (`sha256-…`) the browser refuses other
+/// bytes.
+async fn get_checked(
+    url: &str,
+    range: Option<Range<u64>>,
+    cache: Option<web_sys::RequestCache>,
+    integrity: Option<&str>,
+) -> Result<HttpResponse, String> {
     let window = web_sys::window().ok_or("no window")?;
     let init = RequestInit::new();
     init.set_method("GET");
     if let Some(c) = cache {
         init.set_cache(c);
+    }
+    if let Some(i) = integrity {
+        init.set_integrity(i);
     }
     let headers = Headers::new().map_err(js)?;
     if let Some(r) = &range {

@@ -83,6 +83,7 @@ pub mod heap;
 #[cfg(test)]
 mod input_effect;
 pub mod loading;
+pub mod materials;
 pub mod memory;
 #[cfg(test)]
 mod memory_report;
@@ -404,6 +405,11 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             // `saver` after a page died in a ride, ocw-gpu.js).
             ("memory", _) => match memory::MemoryMode::parse(value) {
                 Some(m) => config.memory = m,
+                None => bad(),
+            },
+            // The material library's textures (`materials`).
+            ("materials", _) => match config.materials.parse(value) {
+                Some(m) => config.materials = m,
                 None => bad(),
             },
             // Who reads the WebTransport connections (10G *B3 worker*).
@@ -815,6 +821,11 @@ pub fn app_with_settings(
             info!("shadow map: {n}² at most (shadowmap={n}; 1 cascade on WebGL 2)")
         });
     }
+    let material_options = config.materials.clone();
+    #[cfg(target_arch = "wasm32")]
+    let fetch_material = browser::fetch_material;
+    #[cfg(not(target_arch = "wasm32"))]
+    let fetch_material: materials::FetchFn = |_, _, _, _| {};
     let switches = bisect.render_switches(cfg!(feature = "webgl2"));
     ocw_render::switches::install(&switches);
     app.insert_resource(switches);
@@ -872,6 +883,10 @@ pub fn app_with_settings(
         info!("Open Cycling World {} starting", build_id())
     })
     .add_plugins(OcwRenderPlugins)
+    // The material library's textures over the network, while riding.
+    .add_plugins(move |app: &mut App| {
+        materials::install(app, &material_options, memory, fetch_material);
+    })
     // Phones: smaller shadow maps (the iPhone's memory, v5.42).
     .insert_resource(ocw_render::quality::ShadowMapCap(shadow_cap))
     .insert_resource(memory.tile_pace())
@@ -1600,6 +1615,7 @@ pub fn page_heap() -> String {
         "ecs": gpu_memory::ecs(),
         "trace": heap::trace_marks(),
         "guard": memory::guard_json(),
+        "materials": materials::report_json(),
         "net_by_stage": heap::net_by_stage(),
         "probes": heap::probes(),
         "rider": world::rider_at(),

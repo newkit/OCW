@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""The browser's material library on a phone's screen, flat and textured
+(spec 4.6 *The browser's texture set*).
+
+    make materials-web web && scripts/material-web-shots.py
+        [--engine webkit|chromium] [--only GLOB,...] [--materials on]
+        [--size 402x874] [--out DIR] [--frames SECONDS] [--memory phone]
+        [--no-landscape] [--dir target/web]
+
+Rides every scene of scripts/material-web-shots.toml twice on WebGL 2 at Low
+in the phone's memory mode: with `materials=off` (the flat colours of
+before) and with `--materials`; saves SCENE-{flat,textured}[-land].jpg from
+the same place, camera, time and rider, and OUT/report.json: the format
+that was chosen, its MB, the page's memory, and with `--frames` the frame
+times (requestAnimationFrame; Chromium without its frame rate limit).
+
+webkit: Playwright's WebKit as an iPhone (`make deps-webkit`; on a Mac with
+Apple's GPU, whose ASTC an iPhone has too). chromium: the pinned headless
+Chromium on the machine's GPU. Exits 1 when a page reported an error or the
+textures did not come. The worlds stream from the files site.
+"""
+import argparse
+import fnmatch
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import web_browser  # noqa: E402
+
+VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
+ROOTS = os.path.join(HERE, "../crates/ocw-worldstore/keys/preview-roots.json")
+FRAMES_JS = """(s) => new Promise((done) => {
+  const t = []; let last = performance.now(); const end = last + s * 1000;
+  const f = () => { const n = performance.now(); t.push(n - last); last = n;
+    if (n < end) requestAnimationFrame(f); else { t.sort((a, b) => a - b);
+      const at = (q) => Math.round(t[Math.floor(q * (t.length - 1))] * 100) / 100;
+      done({n: t.length, mean: Math.round(t.reduce((a, b) => a + b, 0) / t.length * 100) / 100,
+            p50: at(0.5), p95: at(0.95), p99: at(0.99)}); } };
+  requestAnimationFrame(f); })"""
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, file))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def playwright():
+    try:
+        from playwright.sync_api import sync_playwright
+        return sync_playwright
+    except ImportError:
+        py = os.path.join(VENV, "bin", "python")
+        if os.environ.get("OCW_PLAYWRIGHT_REEXEC") or not os.path.exists(py):
+            sys.exit("material-web-shots: no Playwright here – run `make deps-webkit` first")
+        env = dict(os.environ, OCW_PLAYWRIGHT_REEXEC="1")
+        sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]], env=env))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--engine", default="webkit", choices=["webkit", "chromium"])
+    p.add_argument("--only", default="*")
+    p.add_argument("--materials", default="on", help="the page option of the textured run")
+    p.add_argument("--size", default="402x874")
+    p.add_argument("--dir", default="target/web")
+    p.add_argument("--out", default="test-output/material-web")
+    p.add_argument("--frames", type=float, default=0.0)
+    p.add_argument("--memory", default="phone")
+    p.add_argument("--quality", default="low")
+    p.add_argument("--no-landscape", action="store_true")
+    p.add_argument("--settle", type=float, default=15.0)
+    a = p.parse_args()
+    sync_playwright = playwright()
+    ios = load("test_web_ios", "test-web-ios.py")
+    riders = load("road_lod_shots", "road-lod-shots.py")
+    with open(os.path.join(HERE, "material-web-shots.toml"), "rb") as f:
+        conf = tomllib.load(f)
+    with open(ROOTS) as f:
+        root_key = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', f.read()).group(1)
+    scenes = [s for s in conf["scene"] if any(fnmatch.fnmatch(s["name"], g) for g in a.only.split(","))]
+    os.makedirs(a.out, exist_ok=True)
+    httpd = ios.web_serve().server(a.dir, stats={})
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    root = f"http://127.0.0.1:{httpd.server_address[1]}/"
+    w, h = (int(v) for v in a.size.split("x"))
+    report, failed = [], False
+    with sync_playwright() as pw:
+        if a.engine == "webkit":
+            browser = web_browser.mute_browser(pw.webkit.launch())
+        else:
+            browser = web_browser.mute_browser(pw.chromium.launch(
+                executable_path=web_browser.find(), env=web_browser.browser_env(),
+                args=["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--use-angle=vulkan",
+                      "--enable-features=Vulkan", "--disable-frame-rate-limit", "--disable-gpu-vsync",
+                      *web_browser.MUTE_FLAGS]))
+        device = {k: v for k, v in pw.devices["iPhone 15"].items() if k != "default_browser_type"}
+        device.update(viewport={"width": w, "height": h}, screen={"width": w, "height": h})
+        for s in scenes:
+            for state, option in (("flat", "off"), ("textured", a.materials)):
+                ctx = browser.new_context(**device)
+                ctx.add_init_script(ios.GL_TRACK)
+                ctx.add_init_script("try { localStorage.setItem('ocw-riders', "
+                                    + json.dumps(riders.riders_toml(s["rider"])) + "); } catch (e) {}")
+                pg = ctx.new_page()
+                lines = []
+                pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
+                pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
+                q = {"gpu": "webgl2", "quality": a.quality, "memory": a.memory, "bots": 0, "power": 0,
+                     "world": conf["worlds"][s["world"]], "trust-root": root_key, "materials": option,
+                     "name": riders.RIDERS[s["rider"]][0]}
+                q.update({"route": s["route"]} if "route" in s else {"free": 1, "near": s["near"]})
+                pg.goto(root + "?" + urllib.parse.urlencode(q))
+
+                def read():
+                    return json.loads(pg.evaluate(ios.STATE_JS))
+
+                def until(ok, longest):
+                    end = time.time() + longest
+                    while time.time() < end:
+                        pg.wait_for_timeout(500)
+                        if ok(read()):
+                            return True
+                    return False
+
+                def commands(cmds):
+                    for c in cmds:
+                        pg.evaluate("(c) => window.ocw.console(c)", c)
+
+                riding = until(lambda st: (st.get("frames") or 0) > 30 and not st.get("status"), 240)
+                commands(["view auto off", "traffic road off", "traffic air off", "hud off", "weather clear",
+                          *s["commands"], "time pause"])
+                # The road, the ground, the houses and the gear.
+                want = 4 if state == "textured" else 0
+                have = until(lambda st: len(((st["heap"] or {}).get("materials") or {}).get("packs") or []) >= want, 120)
+                until(lambda st: not (st["heap"] or {}).get("tiles_in_flight"), 60)
+                pg.wait_for_timeout(int(a.settle * 1000))
+                st = read()
+                heap = st["heap"] or {}
+                r = {"scene": s["name"], "state": state, "riding": riding, "textures": have,
+                     "materials": heap.get("materials"), "guard": heap.get("guard"), "canvas": st["canvas"],
+                     "mb": {k: round((heap.get(k) or 0) / 1e6, 1) for k in
+                            ("wasm", "live", "gpu_buffers", "gpu_textures")}, "gl": st["gl"],
+                     "errors": [x for x in lines if re.search(r"PAGEERROR|panicked|wgpu error|Validation|INVALID_", x)][:5]}
+                pg.screenshot(path=os.path.join(a.out, f"{s['name']}-{state}.jpg"), type="jpeg", quality=92)
+                if a.frames:
+                    r["frames"] = pg.evaluate(FRAMES_JS, a.frames)
+                if not a.no_landscape:
+                    pg.set_viewport_size({"width": h, "height": w})
+                    pg.wait_for_timeout(4000)
+                    pg.screenshot(path=os.path.join(a.out, f"{s['name']}-{state}-land.jpg"), type="jpeg", quality=92)
+                with open(os.path.join(a.out, f"{s['name']}-{state}.log"), "w") as f:
+                    f.write("\n".join(lines) + "\n")
+                failed |= bool(r["errors"]) or not riding or not have
+                report.append(r)
+                print(json.dumps(r), flush=True)
+                ctx.close()
+        browser.close()
+    httpd.shutdown()
+    with open(os.path.join(a.out, "report.json"), "w") as f:
+        json.dump(report, f, indent=1)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
