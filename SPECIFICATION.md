@@ -3730,7 +3730,7 @@ The coming light grid (global illumination: indirect light from the sky and from
 - The WebAssembly numbers are for `ocw-world` built at `opt-level = 3`; the size-optimised preview build is 2.5 – 3.5 times slower. GI3 should build this crate at 3 for the browser (the example grew by 15 KB).
 
 - Memory: 9.6 MB on the desktop, 2.2 MB in the browser, the texture's copy included, beside the column map (4 – 7 and 3 – 4 MB, whose own limits of 12 and 6 MB stay).
-- Native builds and WebAssembly give the same grid: every texel after a 20 m ride to each of the 12 places is identical on x86-64 and in V8, on Apple silicon 99.9 % are, the farthest off by 0.4 %. Stated tolerance: 0.5 %.
+- Native builds and WebAssembly give the same grid: after a 20 m ride to each of the 12 places over 99.9 % of the texels are identical on x86-64, on Apple silicon and in V8, the farthest off by 0.4 %. Stated tolerance: 0.5 %.
 
 **Tests (11.4):** `light::tests::grid` – open ground by hand; no light through floor, walls and ceiling of a closed chamber; a house keeps its two sides apart; standing still nothing changes; time and weather change it no faster than the limit; a cloud costs no ray; the same grid however the work is cut and by however many threads; ridden there or started there; flat light until it is filled; a new map origin moves nothing; the texture shows what the probes hold; memory limits. `tests/light_grid.rs` – the 12 reference places, started there and after the ride. `examples/light_grid.rs` measures accuracy and costs, `examples/light.mjs` runs it in a browser's engine.
 
