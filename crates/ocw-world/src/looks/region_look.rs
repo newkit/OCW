@@ -1,5 +1,5 @@
 //! The region's measured look in the renderer (spec §14 Phase 8 T3): the
-//! package's palette, seasonal tint maps and roof colours (`ocw_world::look`)
+//! package's palette, seasonal tint maps and roof colours (`crate::look`)
 //! fed into the T1/T2 tint hooks of the ground materials.
 //!
 //! - **Near:** each ground layer is tinted towards the measured colour of
@@ -21,10 +21,10 @@
 //!
 //! Everything here is pure and unit-tested; `package.rs` calls it.
 
-use ocw_world::landuse::LandClass;
-use ocw_world::look::{Palette, PaletteKey, RegionLook, RoofColour, RoofOrigin, Season};
+use crate::landuse::LandClass;
+use crate::look::{Palette, PaletteKey, RegionLook, RoofColour, RoofOrigin, Season};
 
-use crate::ground::{ClassMix, GROUND_LAYERS};
+use super::ground::{ClassMix, GROUND_LAYERS};
 
 /// How far the near layers move towards the measured colour, in chroma
 /// (the texture keeps its own variation) …
@@ -92,7 +92,7 @@ pub fn desaturate(c: [f32; 3], k: f32) -> [f32; 3] {
     c.map(|v| v + (l - v) * k.clamp(0.0, 1.0))
 }
 
-/// Where the grass is russet (`russet`, 0 … 1: [`crate::season::russet_amount`]
+/// Where the grass is russet (`russet`, 0 … 1: [`super::season::russet_amount`]
 /// of a class whose grass turns alpine) the satellite colour weighs this
 /// much less again: the composites' dormant high pastures are a bright
 /// beige (haze and the light on dry grass from above), which pulled the
@@ -136,12 +136,7 @@ pub use ocw_sky::season::BUCKET_DAYS;
 
 /// sRGB (0–255) to linear.
 pub fn lin(c: u8) -> f32 {
-    let c = f32::from(c) / 255.0;
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
+    super::colour::to_linear(f32::from(c) / 255.0)
 }
 
 fn lin3(c: [u8; 3]) -> [f32; 3] {
@@ -168,7 +163,7 @@ pub fn tint_towards(from: [f32; 3], to: [f32; 3], chroma: f32, luma_k: f32) -> [
 /// and how strongly; `None`: the layer stays neutral (snow, the
 /// gravel of yards and car parks).
 fn layer_keys(layer: usize) -> (&'static [PaletteKey], f32) {
-    use crate::ground::*;
+    use super::ground::*;
     use LandClass::*;
     match layer {
         MEADOW => (&[PaletteKey::Land(Meadow), PaletteKey::Land(Default)], 1.0),
@@ -184,7 +179,7 @@ fn layer_keys(layer: usize) -> (&'static [PaletteKey], f32) {
 
 /// The land class whose season a layer follows.
 fn layer_class(layer: usize) -> Option<LandClass> {
-    use crate::ground::*;
+    use super::ground::*;
     use LandClass::*;
     match layer {
         MEADOW => Some(Meadow),
@@ -206,7 +201,7 @@ pub fn layer_tints(
 ) -> [[f32; 3]; GROUND_LAYERS] {
     std::array::from_fn(|layer| {
         let (keys, strength) = layer_keys(layer);
-        let stone = matches!(layer, crate::ground::ROCK | crate::ground::SCREE);
+        let stone = matches!(layer, super::ground::ROCK | super::ground::SCREE);
         let chroma = if stone { ROCK_CHROMA } else { 1.0 };
         keys.iter()
             .find_map(|k| palette.colour(*k))
@@ -353,14 +348,14 @@ pub fn blend_maps(maps: &[(Vec<[u8; 3]>, f32)]) -> Option<Vec<[u8; 3]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ground::{FOREST_FLOOR, MEADOW, SNOW, default_mix};
-    use ocw_world::look::{PaletteEntry, SeasonInfo, SeasonalTints};
+    use crate::look::{PaletteEntry, SeasonInfo, SeasonalTints};
+    use crate::looks::ground::{FOREST_FLOOR, MEADOW, SNOW, default_mix};
 
     /// Regression (spec 4.6.3, v6.72): the satellite's beige of the dormant
     /// high pastures pulled the russet grass back to tan from afar.
     #[test]
     fn the_satellite_does_not_pull_russet_grass_back_to_beige() {
-        let russet = crate::season::RUSSET_SRGB[0];
+        let russet = crate::looks::season::RUSSET_SRGB[0];
         let beige = [200, 184, 150];
         let l = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         let with = far_colour_alpine(russet, Some(beige), 1.0, 1.0);
@@ -438,7 +433,7 @@ mod tests {
         );
         // Snow and unmeasured layers neutral.
         assert_eq!(t[SNOW], [1.0; 3]);
-        assert_eq!(t[crate::ground::ROCK], [1.0; 3]);
+        assert_eq!(t[crate::looks::ground::ROCK], [1.0; 3]);
         // Meadow falls back to the default class.
         let only_default = palette(&[(PaletteKey::Land(LandClass::Default), [90, 140, 60])]);
         assert_eq!(layer_tints(&only_default, &means)[MEADOW], t[MEADOW]);

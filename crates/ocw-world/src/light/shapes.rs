@@ -1,0 +1,806 @@
+//! The things of one streamed tile the light meets, from the sources the
+//! renderer draws them from: the terrain, the land use's colours of the
+//! day, the road strips, the houses with their looks, the plants of the
+//! day, the bridges, the tunnels and the water. Prepared once per tile
+//! ([`TileShapes::of`]), then made into far and near columns
+//! ([`super::raster`]).
+//!
+//! Left out (too thin or too low for the light): fences, railings, trunks,
+//! vines, field stands, street furniture.
+
+use std::sync::Arc;
+
+use ocw_sky::season::SeasonDay;
+
+use super::weather::bytes;
+use crate::bridges::{Bridge, BridgePart, BridgeStructure, DECK_TOP_BELOW_M, KERB_M};
+use crate::buildings::{Building, RoofShape};
+use crate::flora::{Habit, Species};
+use crate::graph::RoadGraph;
+use crate::landuse::LandClass;
+use crate::looks::colour::{linear, mix3};
+use crate::looks::ground_map::{GroundColours, SatelliteMap};
+use crate::looks::house_style::{HouseLook, HouseSpec, house_specs};
+use crate::looks::plants::{
+    CrownForm, broadleaf_shape, cone_shape, crown_colour, crown_form, plant_look, twig,
+};
+use crate::looks::surfaces;
+use crate::package::{TileKey, WorldPackage};
+use crate::tunnels::{self, SectionKind, TunnelSections};
+
+/// The colours of the day the renderer draws a tile with
+/// (`ocw_render::package::TileLook::light` gives them).
+#[derive(Debug, Clone, Default)]
+pub struct LightLook {
+    /// Colour per land class (sRGB), by class code; `None`: the plain
+    /// colours without materials.
+    pub palette: Option<Vec<[f32; 3]>>,
+    /// Road colour per surface (linear); `None`: by category.
+    pub road_colours: Option<Vec<[f32; 3]>>,
+    /// Blend of the package's seasonal satellite maps (the far colours).
+    pub season_weights: Vec<(usize, f32)>,
+    pub house: HouseLook,
+    pub season: Option<Arc<SeasonDay>>,
+    /// The ground near the roads has the orthophoto's colours
+    /// (`display.orthophoto`).
+    pub photo: bool,
+}
+
+/// A straight piece of a road or stream on the ground: from `a` to `b` (x,
+/// height, z), `half` wide to each side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Strip {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub half: f32,
+    pub colour: [u8; 3],
+    pub water: bool,
+}
+
+/// A house, or a part of one.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct House {
+    pub outline: Vec<[f32; 2]>,
+    pub holes: Vec<Vec<[f32; 2]>>,
+    /// Foot of the walls where the house does not stand on the ground.
+    pub lo: Option<f32>,
+    pub eave: f32,
+    pub rise: f32,
+    /// From the eaves to the ridge (m, level).
+    pub inset: f32,
+    /// The ridge's direction of a gabled roof (its slopes go down to the
+    /// sides only).
+    pub ridge: Option<[f32; 2]>,
+    pub wall: [u8; 3],
+    pub roof: [u8; 3],
+}
+
+/// A piece of something long with a flat top: a bridge's deck, a roof on
+/// posts, a tunnel. Its cross-section is `half` wide to each side of a – b.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Span {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub half: f32,
+    /// Bottom below the axis at both ends; `None`: solid to the ground.
+    pub down: Option<[f32; 2]>,
+    /// How the piece is shaped.
+    pub form: Form,
+    pub side: [u8; 3],
+    pub top: [u8; 3],
+    pub under: [u8; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Form {
+    /// A deck; in the middle (this far to each side) a road of this colour.
+    Deck { road: f32, colour: [u8; 3] },
+    /// A wall or block over its whole width.
+    Plain,
+    /// The void of a tube with walls and a vault or a flat ceiling this
+    /// high; `lining`: its shell where it stands out of the ground.
+    Tube {
+        ceiling: Ceiling,
+        /// The shell's walls left and right (a gallery has one).
+        walls: [bool; 2],
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Ceiling {
+    Vault,
+    Flat(f32),
+    /// Open to the sky (a cutting).
+    None,
+}
+
+/// A plant's crown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Crown {
+    pub x: f32,
+    pub z: f32,
+    /// Lowest and highest point (absolute).
+    pub lo: f32,
+    pub hi: f32,
+    pub r: f32,
+    /// Optical depth per metre.
+    pub density: f32,
+    pub cone: bool,
+    pub colour: [u8; 3],
+}
+
+/// The things of one tile (x and z in metres from its corner).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileShapes {
+    pub key: TileKey,
+    pub(crate) size: f32,
+    /// Terrain vertices per side, their heights.
+    pub(crate) n: usize,
+    pub(crate) heights: Vec<f32>,
+    /// Land-use cells per side; colours near and far (`None`: as near).
+    pub(crate) cells: usize,
+    pub(crate) near: Vec<[u8; 3]>,
+    pub(crate) far: Option<Vec<[u8; 3]>>,
+    /// Water level per land-use cell (NaN: no water); empty without water.
+    pub(crate) water: Vec<f32>,
+    pub(crate) strips: Vec<Strip>,
+    pub(crate) houses: Vec<House>,
+    pub(crate) spans: Vec<Span>,
+    pub(crate) crowns: Vec<Crown>,
+}
+
+/// Farthest anything of a tile reaches over its border (m): the neighbours
+/// a square needs.
+pub const REACH_M: f32 = 60.0;
+
+/// Optical depth of a plant's crown in full leaf, from above, as the mean
+/// over its footprint: leaf area index times 0.5 for leaves turned any way
+/// (beech and spruce let some 3 % of the light through, pine and larch a
+/// quarter; the bare twigs as the drawn crowns, `TWIG_OPACITY`).
+pub fn crown_depth(sp: Species) -> f32 {
+    use Species::*;
+    match sp {
+        NorwaySpruce | SilverFir | DouglasFir => 3.5,
+        Beech | Chestnut | Laurel => 3.2,
+        SycamoreMaple | Lime | Oak | Unknown => 2.6,
+        ScotsPine | CanaryPine | Larch | Birch | Eucalyptus | Willow | Ash => 1.5,
+        DatePalm | SlenderPalm | Banana => 1.0,
+        _ => 2.0,
+    }
+}
+
+impl TileShapes {
+    /// The things of tile `key` of `pkg` (a streamed tile with its block's
+    /// tunnels; `graph`: the roads the tunnels belong to) in `look`.
+    /// `None`: the tile is not there.
+    pub fn of(
+        pkg: &WorldPackage,
+        key: TileKey,
+        graph: Option<&RoadGraph>,
+        look: &LightLook,
+    ) -> Option<Self> {
+        let tile = pkg.tiles.get(&key)?;
+        let o = key.origin(f64::from(pkg.tile_size_m));
+        let mut s = Self {
+            key,
+            size: pkg.tile_size_m,
+            n: pkg.samples as usize,
+            heights: tile.heights.clone(),
+            cells: 1,
+            near: vec![[105, 120, 80]],
+            far: None,
+            water: Vec::new(),
+            strips: Vec::new(),
+            houses: Vec::new(),
+            spans: Vec::new(),
+            crowns: Vec::new(),
+        };
+        s.colours(pkg, look);
+        s.roads(pkg, graph, look, o);
+        s.buildings(pkg, look, o);
+        for b in pkg.bridges.iter().filter_map(|b| b.get(&key)).flatten() {
+            s.bridge(b, look, o);
+        }
+        if let Some(g) = graph {
+            s.tunnels(pkg, g, look, o);
+        }
+        s.plants(pkg, look, o);
+        s.spans.shrink_to_fit();
+        s.strips.shrink_to_fit();
+        s.houses.shrink_to_fit();
+        s.crowns.shrink_to_fit();
+        Some(s)
+    }
+
+    /// Bytes in memory.
+    pub fn bytes(&self) -> usize {
+        let houses: usize = self
+            .houses
+            .iter()
+            .map(|h| (h.outline.len() + h.holes.iter().map(Vec::len).sum::<usize>()) * 8)
+            .sum();
+        std::mem::size_of::<Self>()
+            + self.heights.capacity() * 4
+            + self.near.capacity() * 3
+            + self.far.as_ref().map_or(0, |f| f.capacity() * 3)
+            + self.water.capacity() * 4
+            + self.strips.capacity() * std::mem::size_of::<Strip>()
+            + self.houses.capacity() * std::mem::size_of::<House>()
+            + houses
+            + self.spans.capacity() * std::mem::size_of::<Span>()
+            + self.crowns.capacity() * std::mem::size_of::<Crown>()
+    }
+
+    /// What the tile has: strips, houses, spans, crowns.
+    pub fn counts(&self) -> [usize; 4] {
+        [
+            self.strips.len(),
+            self.houses.len(),
+            self.spans.len(),
+            self.crowns.len(),
+        ]
+    }
+
+    /// The drawn terrain's height at (x, z) from the tile's corner
+    /// ([`WorldPackage::surface_height`]).
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let last = (self.n - 1) as f32;
+        let s = self.size / last;
+        let (fx, fz) = ((x / s).clamp(0.0, last), (z / s).clamp(0.0, last));
+        let (i, k) = ((fx as usize).min(self.n - 2), (fz as usize).min(self.n - 2));
+        let (a, b) = (fx - i as f32, fz - k as f32);
+        let h = |i: usize, k: usize| self.heights[k * self.n + i];
+        let (h10, h01) = (h(i + 1, k), h(i, k + 1));
+        if a + b <= 1.0 {
+            let h00 = h(i, k);
+            h00 + a * (h10 - h00) + b * (h01 - h00)
+        } else {
+            let h11 = h(i + 1, k + 1);
+            h11 + (1.0 - a) * (h01 - h11) + (1.0 - b) * (h10 - h11)
+        }
+    }
+
+    fn colours(&mut self, pkg: &WorldPackage, look: &LightLook) {
+        let (Some(tile), Some((lu, cells))) = (
+            pkg.tiles.get(&self.key),
+            crate::trees::tile_landuse(pkg, self.key),
+        ) else {
+            return;
+        };
+        let n = cells as usize;
+        self.cells = n;
+        let satellite = SatelliteMap::of_tile(pkg, self.key, &look.season_weights);
+        let season = look.season.as_deref();
+        let all = |satellite: Option<&SatelliteMap>| -> Vec<[u8; 3]> {
+            let palette = look.palette.as_deref();
+            let mut g = GroundColours::new(pkg, tile, lu, cells, palette, satellite, season)
+                .without_canopy();
+            (0..n * n)
+                .map(|i| g.cell(i % n, i / n).0)
+                .map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
+                .collect()
+        };
+        self.near = all(None);
+        self.far = satellite.as_ref().map(|s| all(Some(s)));
+        let photo = pkg.look.ortho.as_ref().filter(|_| look.photo);
+        if let Some(Ok(photo)) = photo.and_then(|o| o.cell_colours(self.key, self.size, n)) {
+            for ground in [Some(&mut self.near), self.far.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                for (c, (rgb, w)) in ground.iter_mut().zip(&photo) {
+                    if *w > 0.0 {
+                        *c = bytes(mix3(super::weather::linear(*c), *rgb, *w));
+                    }
+                }
+            }
+        }
+        if lu.water.is_empty() {
+            return;
+        }
+        // A cell is under water where its class says so and a vertex near
+        // it has a level.
+        let mut level = vec![f32::NAN; self.n * self.n];
+        for &(i, l) in &lu.water {
+            if let Some(v) = level.get_mut(i as usize) {
+                *v = l;
+            }
+        }
+        let per = (self.n - 1) as f32 / n as f32;
+        let mut water = vec![f32::NAN; n * n];
+        let mut any = false;
+        for (at, w) in water.iter_mut().enumerate() {
+            if lu.classes[at] != LandClass::Water {
+                continue;
+            }
+            let v = |c: usize| (((c as f32 + 0.5) * per) as usize).min(self.n - 2);
+            let (i, k) = (v(at % n), v(at / n));
+            let l = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                .iter()
+                .map(|(a, b)| level[(k + b) * self.n + i + a])
+                .fold(f32::NAN, f32::max);
+            if l.is_finite() {
+                *w = l;
+                any = true;
+            }
+        }
+        if any {
+            self.water = water;
+        }
+    }
+
+    fn roads(
+        &mut self,
+        pkg: &WorldPackage,
+        graph: Option<&RoadGraph>,
+        look: &LightLook,
+        o: [f64; 2],
+    ) {
+        let own = pkg.tiles.get(&self.key).map_or(&[][..], |t| &t.roads);
+        let tunnels = match (graph, pkg.look.tunnels.as_ref()) {
+            (Some(g), Some(t)) => {
+                tunnels::surface_strips(g, t, self.key, f64::from(self.size), own)
+            }
+            _ => Vec::new(),
+        };
+        for r in own.iter().chain(&tunnels) {
+            let colour = road_colour(look, r.class, r.surface);
+            for w in r.points.windows(2) {
+                self.strips.push(Strip {
+                    a: local(w[0], o),
+                    b: local(w[1], o),
+                    half: r.width_m / 2.0,
+                    colour,
+                    water: false,
+                });
+            }
+        }
+        // The rivers' and streams' ribbons.
+        let water = bytes3(surfaces::water_colour());
+        let lines = pkg.look.water_lines.as_ref();
+        for l in lines
+            .and_then(|w| w.tiles.get(&self.key))
+            .into_iter()
+            .flatten()
+        {
+            for w in l.points.windows(2) {
+                self.strips.push(Strip {
+                    a: local([w[0][0], w[0][1], w[0][2]], o),
+                    b: local([w[1][0], w[1][1], w[1][2]], o),
+                    half: (w[0][3] + w[1][3]) / 4.0,
+                    colour: water,
+                    water: true,
+                });
+            }
+        }
+    }
+
+    fn buildings(&mut self, pkg: &WorldPackage, look: &LightLook, o: [f64; 2]) {
+        let Some(list) = pkg.buildings.as_ref().and_then(|b| b.get(&self.key)) else {
+            return;
+        };
+        let none = Vec::new();
+        let roofs = pkg
+            .look
+            .roofs
+            .as_ref()
+            .and_then(|r| r.get(&self.key))
+            .unwrap_or(&none);
+        let specs = house_specs(pkg, list, roofs, &look.house);
+        for (i, b) in list.iter().enumerate() {
+            if !(b.parts.cover && !b.parts.is_empty()) {
+                self.house(b, &specs.specs[i], o);
+            }
+            for (p, s) in b.parts.list.iter().zip(&specs.parts[i]) {
+                self.house(p, s, o);
+            }
+        }
+    }
+
+    fn house(&mut self, b: &Building, s: &HouseSpec, o: [f64; 2]) {
+        let ring = |r: &Vec<[f32; 2]>| -> Vec<[f32; 2]> {
+            r.iter()
+                .map(|p| {
+                    [
+                        (f64::from(p[0]) - o[0]) as f32,
+                        (f64::from(p[1]) - o[1]) as f32,
+                    ]
+                })
+                .collect()
+        };
+        let outline = ring(&b.outline);
+        if outline.len() < 3 {
+            return;
+        }
+        let area = crate::looks::house_style::outline_area(&outline);
+        let around: f32 = sides(&outline).map(|(a, b)| dist(a, b)).sum();
+        // A square's middle is at area × 2 / outline; a gabled roof's ridge
+        // half the short side from the eaves.
+        let mut inset = (2.0 * area / around.max(1.0)).max(0.5);
+        let mut ridge = None;
+        if s.shape == RoofShape::Gabled && outline.len() == 4 {
+            let (a, c) = (dist(outline[0], outline[1]), dist(outline[1], outline[2]));
+            let (p, q, short) = if a >= c {
+                (outline[0], outline[1], c)
+            } else {
+                (outline[1], outline[2], a)
+            };
+            let l = dist(p, q).max(1e-3);
+            ridge = Some([(q[0] - p[0]) / l, (q[1] - p[1]) / l]);
+            inset = (short / 2.0).max(0.5);
+        }
+        self.houses.push(House {
+            holes: b.holes.iter().map(ring).collect(),
+            lo: (s.canopy || b.tags.min_height_m.is_some_and(|h| h > 0.0)).then_some(s.wall_bottom),
+            eave: s.eave_y,
+            rise: s.roof_h.max(0.0),
+            inset,
+            ridge,
+            // The windows' share of a wall is glass in its frame; from
+            // outside it is about as bright as the wall's shaded half, and
+            // the light keeps the wall's colour.
+            wall: bytes(s.upper.colour),
+            roof: bytes(s.roof.colour),
+            outline,
+        });
+    }
+
+    fn bridge(&mut self, b: &Bridge, look: &LightLook, o: [f64; 2]) {
+        if b.points.len() < 2 {
+            return;
+        }
+        let part = |p: BridgePart| bytes3(surfaces::bridge_colour(b.material, p));
+        let half = b.width_m / 2.0 + KERB_M;
+        // The strips on it are the road; without one near, asphalt.
+        let mid = local(b.points[b.points.len() / 2], o);
+        let road = self
+            .strips
+            .iter()
+            .filter(|s| !s.water)
+            .map(|s| (s.across(mid[0], mid[2]), s))
+            .filter(|((d, _, y), s)| *d < s.half && (y - mid[1]).abs() < 1.5)
+            .min_by(|a, b| a.0.0.total_cmp(&b.0.0))
+            .map_or_else(
+                || {
+                    road_colour(
+                        look,
+                        crate::graph::RoadClass::Residential,
+                        crate::road_surface::RoadSurface::Asphalt,
+                    )
+                },
+                |(_, s)| s.colour,
+            );
+        let deck = Form::Deck {
+            road: b.width_m / 2.0,
+            colour: road,
+        };
+        let mut along = 0.0;
+        for w in b.points.windows(2) {
+            let len = (w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]);
+            // In pieces under an arch, whose underside is curved.
+            let pieces = if b.arches.is_empty() {
+                1
+            } else {
+                (len / 1.5).ceil().max(1.0) as usize
+            };
+            for k in 0..pieces {
+                let at = |f: f32| -> ([f32; 3], f32) {
+                    let p: [f32; 3] = std::array::from_fn(|j| w[0][j] + (w[1][j] - w[0][j]) * f);
+                    let s = along + len * f;
+                    // Down to the arch where there is one.
+                    let down = b
+                        .arches
+                        .iter()
+                        .filter(|a| s >= a.from_m && s <= a.to_m && a.to_m > a.from_m)
+                        .map(|a| p[1] - a.underside_y((s - a.from_m) / (a.to_m - a.from_m)))
+                        .fold(b.deck_m, f32::max);
+                    (p, down + DECK_TOP_BELOW_M)
+                };
+                let (p, d0) = at(k as f32 / pieces as f32);
+                let (q, d1) = at((k + 1) as f32 / pieces as f32);
+                self.spans.push(Span {
+                    a: local(p, o),
+                    b: local(q, o),
+                    half,
+                    down: Some([d0, d1]),
+                    form: deck,
+                    side: part(BridgePart::Deck),
+                    top: part(BridgePart::Deck),
+                    under: part(if b.arches.is_empty() {
+                        BridgePart::Deck
+                    } else {
+                        BridgePart::Arch
+                    }),
+                });
+            }
+            along += len;
+        }
+        // What carries it: blocks up to the deck.
+        let mut block = |s: f32, l: [f32; 2], half: f32, p: BridgePart| {
+            let (c, d) = b.at(s);
+            let end = |l: f32| local([c[0] + d[0] * l, c[1] - 0.05, c[2] + d[1] * l], o);
+            self.spans.push(Span {
+                a: end(l[0]),
+                b: end(l[1]),
+                half,
+                down: None,
+                form: Form::Plain,
+                side: part(p),
+                top: part(p),
+                under: part(p),
+            });
+        };
+        for (s, l) in [(0.0, [-1.0, 1.2]), (along, [-1.2, 1.0])] {
+            block(s, l, half + 0.3, BridgePart::Abutment);
+        }
+        for p in &b.piers {
+            block(
+                p.along_m,
+                [-0.7, 0.7],
+                (half * 0.75).max(1.0),
+                BridgePart::Pier,
+            );
+        }
+        if b.structure == BridgeStructure::Covered {
+            // Its board walls and the roof over them.
+            let roof = |p: [f32; 3], up: f32| [p[0], p[1] + up, p[2]];
+            let wall = crate::bridges::COVERED_WALL_M;
+            for w in b.points.windows(2) {
+                let (p, q) = (local(w[0], o), local(w[1], o));
+                self.spans.push(Span {
+                    a: roof(p, wall + 1.4),
+                    b: roof(q, wall + 1.4),
+                    half: half + 0.4,
+                    down: Some([1.4; 2]),
+                    form: Form::Plain,
+                    side: part(BridgePart::Roof),
+                    top: part(BridgePart::Roof),
+                    under: part(BridgePart::Roof),
+                });
+                let l = dist([p[0], p[2]], [q[0], q[2]]).max(1e-3);
+                let right = [-(q[2] - p[2]) / l, (q[0] - p[0]) / l];
+                for s in [-1.0, 1.0] {
+                    let off = |p: [f32; 3]| {
+                        let m = s * (half - 0.3);
+                        [p[0] + right[0] * m, p[1] + wall, p[2] + right[1] * m]
+                    };
+                    self.spans.push(Span {
+                        a: off(p),
+                        b: off(q),
+                        half: 0.5,
+                        down: Some([wall; 2]),
+                        form: Form::Plain,
+                        side: part(BridgePart::Frame),
+                        top: part(BridgePart::Frame),
+                        under: part(BridgePart::Frame),
+                    });
+                }
+            }
+        }
+    }
+
+    fn tunnels(&mut self, pkg: &WorldPackage, graph: &RoadGraph, look: &LightLook, o: [f64; 2]) {
+        let size = f64::from(self.size);
+        let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+        for e in graph.edges.iter().filter(|e| e.tunnel) {
+            let near =
+                |p: &[f64; 2]| (0..2).all(|j| p[j] > o[j] - 20.0 && p[j] < o[j] + size + 20.0);
+            if !e.points.iter().any(near) {
+                continue;
+            }
+            let samples = tunnels::probe(e, &ground);
+            let secs = TunnelSections::sections_of(pkg.look.tunnels.as_ref(), e, &samples);
+            let road = road_colour(
+                look,
+                e.class,
+                crate::road_surface::RoadSurface::of_class(e.class),
+            );
+            for w in samples.windows(2) {
+                // The piece belongs to the tile its middle is in.
+                let mid = [(w[0].p[0] + w[1].p[0]) / 2.0, (w[0].p[1] + w[1].p[1]) / 2.0];
+                if TileKey::containing(mid, size) != self.key || w[1].s - w[0].s > 3.0 {
+                    continue;
+                }
+                let s = (w[0].s + w[1].s) / 2.0;
+                let kind = secs
+                    .iter()
+                    .find(|c| s >= c.from && s <= c.to)
+                    .map_or(SectionKind::Open, |c| c.kind);
+                // The painted band up to 1.6 m of some 4 m of wall.
+                let bored = 0.4 * surfaces::TUNNEL_BAND + 0.6 * surfaces::TUNNEL_CONCRETE;
+                let (ceiling, walls, wall, under) = match kind {
+                    SectionKind::Bored => {
+                        // The soot over the lanes.
+                        let v = surfaces::TUNNEL_CONCRETE * 0.6;
+                        (Ceiling::Vault, [true; 2], bored, v)
+                    }
+                    SectionKind::Box => (
+                        Ceiling::Flat(tunnels::BOX_ROOF_M as f32),
+                        [true; 2],
+                        bored,
+                        surfaces::TUNNEL_CONCRETE,
+                    ),
+                    SectionKind::Gallery { hill_right } => (
+                        Ceiling::Flat(tunnels::GALLERY_ROOF_M as f32),
+                        [!hill_right, hill_right],
+                        surfaces::GALLERY_CONCRETE,
+                        surfaces::GALLERY_CONCRETE,
+                    ),
+                    SectionKind::Open => (
+                        Ceiling::None,
+                        [false; 2],
+                        surfaces::GALLERY_CONCRETE,
+                        surfaces::GALLERY_CONCRETE,
+                    ),
+                };
+                let at = |x: &tunnels::AxisSample| {
+                    local([x.p[0] as f32, x.road_y as f32, x.p[1] as f32], o)
+                };
+                self.spans.push(Span {
+                    a: at(&w[0]),
+                    b: at(&w[1]),
+                    half: w[0].half as f32,
+                    down: None,
+                    form: Form::Tube { ceiling, walls },
+                    side: bytes([wall; 3]),
+                    top: road,
+                    under: bytes([under; 3]),
+                });
+            }
+        }
+    }
+
+    fn plants(&mut self, pkg: &WorldPackage, look: &LightLook, o: [f64; 2]) {
+        use crate::flora::GridTrees;
+        use crate::trees::hash;
+        let Some(tile) = pkg.tiles.get(&self.key) else {
+            return;
+        };
+        let season = look.season.as_deref();
+        let gt = GridTrees::of_tile(pkg, self.key);
+        let mut put = |sp: Species, scale: f32, foot: [f32; 3]| {
+            let h = sp.height_m() * scale;
+            if h < 1.5 {
+                return;
+            }
+            let bits = GridTrees::bits(foot[0], foot[2]);
+            let jitter = hash(bits.0, bits.1, 14) * 2.0 - 1.0;
+            let p = plant_look(season, sp, f64::from(foot[1]), jitter);
+            let (shade, hue) = (hash(bits.0, bits.1, 11), hash(bits.0, bits.1, 15));
+            let mut r = sp.crown_radius_m() * scale;
+            let mut depth = crown_depth(sp);
+            let mut colour = crown_colour(sp, &p, shade, hue);
+            let (lo, hi, cone);
+            if let Some((start, wide)) = cone_shape(sp, &p) {
+                (lo, hi, cone) = (start * h, h, true);
+                r *= wide;
+                if sp == Species::Larch {
+                    depth *= p.leaves.max(0.25);
+                    if p.leaves < 0.12 {
+                        colour = twig();
+                    }
+                }
+            } else {
+                let (_, middle, wide, tall, _, _) = broadleaf_shape(sp);
+                (lo, hi, cone) = match sp {
+                    // The pines carry theirs high up.
+                    Species::ScotsPine | Species::CanaryPine => (0.5 * h, h, false),
+                    _ => (
+                        (middle - tall).max(0.05) * h,
+                        ((middle + tall) * h).min(h),
+                        false,
+                    ),
+                };
+                r *= wide;
+                if !matches!(sp.habit(), Habit::Conifer) {
+                    match crown_form(sp, &p) {
+                        CrownForm::Twigs { opacity } => {
+                            depth = -(1.0 - opacity).ln();
+                            colour = twig();
+                        }
+                        CrownForm::Leaves { size, opacity } => {
+                            r *= size;
+                            depth *= opacity;
+                        }
+                    }
+                }
+            }
+            // The mean height of a cone over its foot is a third, of a ball
+            // two thirds.
+            let mean = (hi - lo) * if cone { 1.0 / 3.0 } else { 2.0 / 3.0 };
+            self.crowns.push(Crown {
+                x: (f64::from(foot[0]) - o[0]) as f32,
+                z: (f64::from(foot[2]) - o[1]) as f32,
+                lo: foot[1] + lo,
+                hi: foot[1] + hi,
+                r,
+                density: depth / mean.max(0.3),
+                cone,
+                colour: bytes(colour),
+            });
+        };
+        for ((foot, s), class) in crate::trees::classed_tree_sites(pkg, tile) {
+            let foot: [f32; 3] = foot;
+            let (sp, scale) = gt.tree(pkg, class, foot, s);
+            put(sp, scale, foot);
+        }
+        for (foot, t) in crate::plantings::mapped_trees(pkg, self.key) {
+            let (sp, scale) = gt.mapped(pkg, foot, &t);
+            put(sp, scale, foot);
+        }
+        for p in crate::plantings::tile_rows(pkg, self.key).1 {
+            put(p.species, p.scale * 0.8, p.pos);
+        }
+    }
+}
+
+impl Strip {
+    /// Distance of (x, z) from the axis, how far along (0 – 1) and the
+    /// axis' height there.
+    #[inline]
+    pub(crate) fn across(&self, x: f32, z: f32) -> (f32, f32, f32) {
+        let (d, t, _) = axis(self.a, self.b, x, z);
+        (d.abs(), t, self.a[1] + (self.b[1] - self.a[1]) * t)
+    }
+}
+
+/// (x, z) against the axis a – b: how far to its right (negative: left; at
+/// the ends the straight distance), how far along (0 – 1), and by how much
+/// (m) it lies beyond an end.
+#[inline]
+pub(crate) fn axis(a: [f32; 3], b: [f32; 3], x: f32, z: f32) -> (f32, f32, f32) {
+    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+    let len = (dx * dx + dz * dz).sqrt().max(1e-6);
+    let (ux, uz) = (dx / len, dz / len);
+    let (px, pz) = (x - a[0], z - a[2]);
+    let s = px * ux + pz * uz;
+    let side = pz * ux - px * uz;
+    let beyond = (-s).max(s - len).max(0.0);
+    let d = if beyond > 0.0 {
+        side.hypot(beyond).copysign(side)
+    } else {
+        side
+    };
+    (d, (s / len).clamp(0.0, 1.0), beyond)
+}
+
+fn local(p: [f32; 3], o: [f64; 2]) -> [f32; 3] {
+    [
+        (f64::from(p[0]) - o[0]) as f32,
+        p[1],
+        (f64::from(p[2]) - o[1]) as f32,
+    ]
+}
+
+fn bytes3(c: [f32; 4]) -> [u8; 3] {
+    bytes([c[0], c[1], c[2]])
+}
+
+fn road_colour(
+    look: &LightLook,
+    class: crate::graph::RoadClass,
+    surface: crate::road_surface::RoadSurface,
+) -> [u8; 3] {
+    let own = look
+        .road_colours
+        .as_ref()
+        .and_then(|c| c.get(surface as usize).copied());
+    match own {
+        Some(c) => bytes(c),
+        None => bytes3(surfaces::road_colour(class, surface)),
+    }
+}
+
+pub(crate) fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+/// The sides of a ring.
+pub(crate) fn sides(r: &[[f32; 2]]) -> impl Iterator<Item = ([f32; 2], [f32; 2])> + '_ {
+    (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()]))
+}
+
+/// The colour of the ground's `rgb` (sRGB 0 – 1) in linear light.
+pub(crate) fn lin(c: [u8; 3]) -> [f32; 3] {
+    linear(c.map(|v| f32::from(v) / 255.0))
+}
