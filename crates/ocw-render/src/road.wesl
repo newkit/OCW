@@ -51,6 +51,8 @@ struct RoadLook {
     // x: textured; y, z: fade start, end (m); w: normal strength.
     mode: vec4<f32>,
     sizes: array<vec4<f32>, 2>,
+    // What each layer's picture is multiplied by (`RoadLook::tints`).
+    tints: array<vec4<f32>, 8>,
     // width, dash, gap; w: double-line gap.
     centre: vec4<f32>,
     // width, dash, gap; w: edge line inset.
@@ -843,7 +845,7 @@ fn fragment(
         // GL normal maps: green up = image up = -v.
         let nw = normalize(geo_n + look.mode.w * (T * nt.x - B * nt.y));
         let t = smoothstep(look.mode.y, look.mode.z, dist);
-        albedo = mix(a.rgb, albedo, t);
+        albedo = mix(a.rgb * look.tints[lay].rgb, albedo, t);
         rough = mix(clamp(a.a, 0.3, 1.0), rough, t);
         N = normalize(mix(nw, N, t));
     }
@@ -918,8 +920,10 @@ fn fragment(
         albedo = albedo * (0.94 + 0.12 * vnoise(terrain_shadow::pattern_xz(wp.xz) / 9.0));
         if concrete {
             // Concrete is a lighter, cooler grey than asphalt.
-            let l = dot(albedo, vec3<f32>(0.3, 0.59, 0.11));
-            albedo = mix(albedo, vec3<f32>(1.7 * l + 0.05), 0.75);
+            // (Its tone is the asphalt picture's own, not the tinted one.)
+            let own = albedo / look.tints[lay].rgb;
+            let l = dot(own, vec3<f32>(0.3, 0.59, 0.11));
+            albedo = mix(own, vec3<f32>(1.7 * l + 0.05), 0.75);
         }
     }
     // Unpaved roads (gravel, dirt): two ruts, darker and compacted, the

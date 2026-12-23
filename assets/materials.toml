@@ -17,6 +17,11 @@
 # `mean` the mean albedo (linear RGB, occlusion applied), the colour far away
 # and before a texture is loaded (`ocw-assets materials quality` prints it,
 # `materials fetch` checks it).
+# `colour` (optional, linear RGB): the mean colour the surface is drawn in
+# where the picture's own is wrong for it. The picture is multiplied by
+# colour / mean as it is drawn (nothing is converted or packed again), near
+# and far, on every platform. Without it: `mean`. Not for meadow and
+# farmland, whose pictures the season colours first.
 #
 # Licences checked on 2026-11-13 on each asset's page: ambientCG ("All assets
 # are released under the Creative Commons CC0 license") and Poly Haven
@@ -63,6 +68,8 @@ name = "Forest floor (spruce needles)"
 group = "ground"
 size_m = 1.5
 mean = [0.1892, 0.1012, 0.0451]
+# The picture is dry, sunlit litter; under trees it is a dark brown.
+colour = [0.0980, 0.0760, 0.0420]
 license = "CC0-1.0"
 author = "Rob Tuytel (Poly Haven)"
 title = "Forest Leaves 04"
@@ -151,6 +158,8 @@ name = "Wetland (damp moss and grass)"
 group = "ground"
 size_m = 2.1
 mean = [0.3258, 0.3021, 0.1096]
+# The picture is pale and yellow; damp moss is a dark green.
+colour = [0.0780, 0.1180, 0.0360]
 license = "CC0-1.0"
 author = "Lennart Demes (ambientCG)"
 title = "Ground 037"
@@ -231,6 +240,9 @@ name = "Asphalt"
 group = "road"
 size_m = 2.0
 mean = [0.1792, 0.1812, 0.1854]
+# The picture is bleached concrete-grey; a road in use is dark (the flat
+# look's asphalt), darker than the worn one.
+colour = [0.0397, 0.0397, 0.0470]
 license = "CC0-1.0"
 author = "Lennart Demes (ambientCG)"
 title = "Asphalt 015"
@@ -444,6 +456,9 @@ name = "Concrete"
 group = "building"
 size_m = 2.7
 mean = [0.2619, 0.2330, 0.1591]
+# The picture is yellowish; weathered concrete is a neutral grey (the flat
+# look's).
+colour = [0.3547, 0.3547, 0.3303]
 license = "CC0-1.0"
 author = "Dario Barresi, Charlotte Baglioni (Poly Haven)"
 title = "Concrete Wall 008"
