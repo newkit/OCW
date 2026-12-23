@@ -1,15 +1,21 @@
 //! The HDR capture against a real renderer (spec 11.4 *HDR capture*): needs
 //! a GPU or a software Vulkan driver, so it is ignored by default and runs
 //! with `make test-hdr-shot`, which then compares the first capture with
-//! its screenshot through the offline emulator (`scripts/hdr_shot.py`).
+//! its screenshot through the offline emulator (`scripts/hdr_shot.py`), and
+//! the graded charts too: they prove the emulator's port of Bevy's colour
+//! grading and tonemappers, and a graded table in the `BlenderFilmic` slot
+//! (spec 11.4.5 *Fitting the grade*).
 
 use std::path::PathBuf;
 
 use bevy::app::PluginsState;
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::{Hdr, RenderTarget, ScalingMode};
-use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping, TonemappingLuts};
+use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection};
 use bevy::window::ExitCondition;
 use half::f16;
 use ocw_render::camera::FollowCamera;
@@ -275,5 +281,165 @@ fn a_second_capture_of_the_frame_fails_cleanly() {
     assert_eq!(ended.iter().filter(|(_, r)| r.is_ok()).count(), 1);
     for (path, r) in ended {
         assert_eq!(path.exists(), r.is_ok(), "{r:?}");
+    }
+}
+
+/// Light of every hue and strength, one colour per pixel: hue across, 2^-12
+/// to 2^7 down, the saturation in bands from grey to nearly pure.
+fn chart() -> Image {
+    let mut data = Vec::with_capacity((SIZE.x * SIZE.y * 8) as usize);
+    for y in 0..SIZE.y {
+        let level = 2f32.powf(-12.0 + 19.0 * y as f32 / (SIZE.y - 1) as f32);
+        let depth = [0.0, 0.3, 0.6, 0.9, 0.99][(y % 5) as usize];
+        for x in 0..SIZE.x {
+            let hue = x as f32 / SIZE.x as f32 * std::f32::consts::TAU;
+            for shift in [0.0, 2.0944, 4.1888] {
+                let v = level * (1.0 + depth * (hue + shift).cos());
+                data.extend(f16::from_f32(v).to_le_bytes());
+            }
+            data.extend(f16::ONE.to_le_bytes());
+        }
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width: SIZE.x,
+            height: SIZE.y,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::nearest();
+    image
+}
+
+/// The grades of the charts: every field of `ColorGrading` away from its
+/// default, alone or together.
+fn grades() -> Vec<(&'static str, ColorGrading)> {
+    let section = |saturation, contrast, gamma, gain, lift| ColorGradingSection {
+        saturation,
+        contrast,
+        gamma,
+        gain,
+        lift,
+    };
+    let global = ColorGradingGlobal::default;
+    vec![
+        ("plain", ColorGrading::default()),
+        (
+            "global",
+            ColorGrading {
+                global: ColorGradingGlobal {
+                    exposure: -0.7,
+                    temperature: 0.02,
+                    tint: -0.015,
+                    hue: 0.2,
+                    post_saturation: 1.3,
+                    ..global()
+                },
+                ..default()
+            },
+        ),
+        (
+            "sections",
+            ColorGrading {
+                global: global(),
+                shadows: section(1.4, 1.1, 1.2, 0.9, 0.01),
+                midtones: section(1.2, 1.3, 0.9, 1.1, -0.02),
+                highlights: section(0.8, 0.9, 1.1, 1.05, 0.03),
+            },
+        ),
+        (
+            "all",
+            ColorGrading {
+                global: ColorGradingGlobal {
+                    exposure: 0.4,
+                    temperature: -0.01,
+                    tint: 0.01,
+                    hue: -0.15,
+                    post_saturation: 1.15,
+                    midtones_range: 0.12..1.4,
+                },
+                shadows: section(1.2, 1.2, 1.0, 1.0, -0.01),
+                midtones: section(1.5, 1.1, 1.1, 1.2, 0.0),
+                highlights: section(1.1, 1.0, 1.0, 0.9, 0.0),
+            },
+        ),
+    ]
+}
+
+/// Captures of a colour chart through each tonemapper the grade fitter
+/// knows, plain and graded, as `chart-TONEMAPPER-GRADE.ocwhdr` with their
+/// screenshots; `make test-hdr-shot` holds the emulator against them. With
+/// `OCW_HDR_TABLE=FILE.ktx2` the `BlenderFilmic` slot has that table.
+#[test]
+#[ignore = "needs a GPU or a software Vulkan driver (make test-hdr-shot)"]
+fn graded_charts_for_the_emulator() {
+    let d = out_dir();
+    let mut app = app(Tonemapping::TonyMcMapface, DebandDither::Enabled);
+    let world = app.world_mut();
+    if let Some(table) = std::env::var_os("OCW_HDR_TABLE") {
+        let slot = world.resource::<TonemappingLuts>().blender_filmic.id();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        let sampler = images.get(slot).unwrap().sampler.clone();
+        let image = Image::from_buffer(
+            &std::fs::read(table).unwrap(),
+            ImageType::Extension("ktx2"),
+            CompressedImageFormats::NONE,
+            false,
+            sampler,
+            RenderAssetUsages::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            image.texture_descriptor.dimension,
+            TextureDimension::D3,
+            "a 3D table"
+        );
+        images.insert(slot, image).unwrap();
+    }
+    let texture = world.resource_mut::<Assets<Image>>().add(chart());
+    let material = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(StandardMaterial {
+            base_color_texture: Some(texture),
+            unlit: true,
+            ..default()
+        });
+    let quad = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Rectangle::new(COLUMNS as f32, ROWS as f32));
+    world.spawn((
+        Mesh3d(quad),
+        MeshMaterial3d(material),
+        Transform::from_xyz(COLUMNS as f32 / 2.0, -(ROWS as f32) / 2.0, 1.0),
+    ));
+    let camera = world
+        .query_filtered::<Entity, With<FollowCamera>>()
+        .single(world)
+        .unwrap();
+    for tonemapping in [
+        Tonemapping::TonyMcMapface,
+        Tonemapping::AgX,
+        Tonemapping::KhronosPbrNeutral,
+        Tonemapping::BlenderFilmic,
+    ] {
+        for (name, grading) in grades() {
+            app.world_mut()
+                .entity_mut(camera)
+                .insert((tonemapping, grading));
+            // The pipeline of these flags compiles in the background.
+            for _ in 0..60 {
+                step(&mut app);
+            }
+            let hdr = d.join(format!("chart-{tonemapping:?}-{name}.ocwhdr"));
+            request(app.world_mut(), &hdr, &hdr.with_extension("png")).unwrap();
+            assert_eq!(wait(&mut app, 1), [(hdr.clone(), Ok(()))]);
+            let values = hdr_values(&hdr);
+            let brightest = values.iter().map(|v| v.max_element()).fold(0.0, f32::max);
+            assert!(brightest > 100.0, "the chart is not in the picture");
+        }
     }
 }
