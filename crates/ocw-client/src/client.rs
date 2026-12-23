@@ -61,6 +61,8 @@ pub fn lock_lead_m(speed: f64) -> f64 {
 pub const GHOST_LATERAL_M: f64 = 1.0;
 /// Parked cars are drawn up to this far from the rider (m; spec 18B).
 pub const PARKED_VIEW_M: f64 = 400.0;
+/// Spots of parked cars looked at in one frame at most (the nearest first).
+const PARKED_NEW_SPOTS: usize = 8;
 /// "Road closed" signs are drawn up to this far from the rider (m; spec
 /// 18D, 18L): the closure notice starts at 1.5 km.
 pub const CLOSURE_SIGN_VIEW_M: f64 = 1500.0;
@@ -3952,7 +3954,7 @@ impl ClientCore {
         let Some(p) = &self.parked else {
             return Vec::new();
         };
-        p.near(centre, PARKED_VIEW_M)
+        p.near_drawn(centre, PARKED_VIEW_M, PARKED_NEW_SPOTS)
             .into_iter()
             .map(|c| ocw_render::traffic::VehicleView {
                 id: c.id,
@@ -3968,6 +3970,7 @@ impl ClientCore {
                 line: 0,
                 doors: false,
                 parked: true,
+                stand: Some(c.stand),
                 road: None,
             })
             .collect()
