@@ -245,6 +245,8 @@ fn the_server_holds_the_blocks_near_its_riders() {
             back = true;
             break;
         }
+        // Real time for the thread that reads it.
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(
         back,
@@ -346,7 +348,10 @@ fn the_server_opens_only_the_blocks_around_its_start() {
     let bot = s.session().bots()[0];
     assert!(s.session_mut_for_tests().teleport_to(bot, 6000.0, 500.0));
     let mut came = false;
-    for tick in 0..(50 * 20) {
+    // The block is read by another thread: the ticks leave it real time (up
+    // to 30 s), else a fast machine is through them before the file is read
+    // (Windows, 2026-12-23).
+    for tick in 0..(50 * 60) {
         let sample = encode(&client_message(C::Sample(v1::SensorSample {
             seq: tick + 1,
             power_w: Some(150.0),
@@ -359,6 +364,7 @@ fn the_server_opens_only_the_blocks_around_its_start() {
             came = true;
             break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(came, "block 776 read: {}", feed.status_line().unwrap());
     let _ = s.tick();
