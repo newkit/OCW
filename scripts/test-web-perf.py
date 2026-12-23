@@ -270,7 +270,8 @@ def main(argv=None):
     p.add_argument("--strict", action="store_true")
     p.add_argument("--busy-max", type=float, default=float(os.environ.get("OCW_PERF_BUSY", "1.0")),
                    help="cores in use above which the machine counts as busy (as make test-perf)")
-    p.add_argument("--max-wait", type=float, default=1800.0, help="give up waiting for a quiet machine after (s): the run is then not measured")
+    p.add_argument("--max-wait", type=float, default=float(os.environ.get("OCW_PERF_MAX_WAIT", "600")),
+                   help="wait at most this long for a quiet machine (s, default 600), then run beside the other work (not measured)")
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (a busy run is marked, not measured)")
     p.add_argument("--python", default=None, help="WebKit: a Python with Playwright (default: make deps-webkit's venv)")
     a = p.parse_args(argv)

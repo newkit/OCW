@@ -173,6 +173,32 @@ class Scenes(unittest.TestCase):
         self.assertAlmostEqual(short[0][0], 48.0)
         self.assertTrue(all(0 < t < 1800 for t, _ in full))
 
+    def test_a_busy_machine_is_waited_for_ten_minutes_then_run_beside(self):
+        """`wait_quiet` (2026-12-23: runs held a build slot for hours): at
+        most `--max-wait` (default 10 minutes), then the run goes ahead,
+        marked as taken beside other work; a quiet machine at once."""
+        tp = self.tp
+        self.assertEqual(tp.MAX_WAIT_S, 600.0)
+        now = [0.0]
+        slept = []
+        def sleep(s):
+            slept.append(s)
+            now[0] += s
+        saved = (tp.others_running, tp.busy_cores)
+        try:
+            tp.others_running, tp.busy_cores = (lambda: "cargo"), (lambda: 0.0)
+            lines = []
+            self.assertFalse(tp.wait_quiet(1.0, tp.MAX_WAIT_S, log=lines.append, sleep=sleep, clock=lambda: now[0]))
+            self.assertAlmostEqual(now[0], 600.0)
+            self.assertTrue(all(s <= 30.0 for s in slept))
+            self.assertIn("taken beside other work", lines[-1])
+            tp.others_running = lambda: None
+            now[0], slept[:] = 0.0, []
+            self.assertTrue(tp.wait_quiet(1.0, tp.MAX_WAIT_S, log=lines.append, sleep=sleep, clock=lambda: now[0]))
+            self.assertEqual(slept, [])
+        finally:
+            tp.others_running, tp.busy_cores = saved
+
 
 if __name__ == "__main__":
     unittest.main()
