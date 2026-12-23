@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::licence::{self, Obligation};
+use crate::plants::{PLANT_MANIFEST, PlantManifest};
 
 /// File name of the manifest in the repository (`assets/`).
 pub const SOURCE_MANIFEST: &str = "materials.toml";
@@ -81,6 +82,22 @@ pub const BUILDING_IDS: [&str; 11] = [
 /// (metals, rubber, lycra, plastics, the patterns) is procedural.
 pub const GEAR_IDS: [&str; 3] = ["jersey_knit", "carbon_weave", "saddle_leather"];
 
+/// Bark (realism plan TX14, TX4a), in the order of the renderer's texture
+/// layers; new ones are appended. They are entries of `assets/plants.toml`
+/// ([`crate::plants`]), not of `materials.toml`: they are made from their
+/// sources, not converted as they are.
+pub const BARK_IDS: [&str; 9] = [
+    "spruce_bark",
+    "beech_bark",
+    "pine_bark",
+    "oak_bark",
+    "birch_bark",
+    "larch_bark",
+    "canary_pine_bark",
+    "date_palm_bark",
+    "slender_palm_bark",
+];
+
 /// Interior materials (spec 14 Phase 4, 4O): the workshop's oak floor. The
 /// renderer draws it from the copy shipped in the binary
 /// ([`crate::oak_floor`]), made from this entry's pinned sources.
@@ -97,6 +114,8 @@ pub enum Group {
     Gear,
     /// Rooms (spec 14 Phase 4, 4O: the workshop's floor).
     Interior,
+    /// Bark ([`BARK_IDS`]).
+    Plant,
 }
 
 /// One pinned source file.
@@ -301,7 +320,7 @@ pub struct MaterialManifest {
     pub regions: Vec<Region>,
 }
 
-fn is_sha256(s: &str) -> bool {
+pub(crate) fn is_sha256(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -321,6 +340,15 @@ impl MaterialManifest {
         } else {
             Err(errors)
         }
+    }
+
+    /// The shipped materials with the shipped plants' ([`BARK_IDS`]): what
+    /// an app knows before any texture is loaded.
+    pub fn shipped() -> Result<Self, Vec<String>> {
+        let mut m = Self::parse(SHIPPED)?;
+        let plants = PlantManifest::parse(crate::plants::SHIPPED)?;
+        m.materials.extend(plants.materials());
+        Ok(m)
     }
 
     /// Back to TOML (the library folder's copy).
@@ -539,14 +567,15 @@ pub fn credits(m: &MaterialManifest) -> Vec<Credit> {
 }
 
 /// `CREDITS.md` of a library folder.
-pub fn credits_markdown(m: &MaterialManifest) -> String {
+pub fn credits_markdown(m: &MaterialManifest, plants: &[Credit]) -> String {
     let mut s = String::from(
         "# Material credits\n\nTiling PBR materials of Open Cycling World (spec §4.6, §13). \
          Converted to KTX2 (resized, compressed, ambient occlusion baked into the albedo) \
-         by `ocw-assets materials fetch` from the pinned sources in `assets/materials.toml`.\n\n\
+         by `ocw-assets materials fetch` from the pinned sources in `assets/materials.toml` \
+         and `assets/plants.toml`.\n\n\
          | Material | Source asset | Author | Licence | Page |\n|---|---|---|---|---|\n",
     );
-    for c in credits(m) {
+    for c in credits(m).iter().chain(plants) {
         s.push_str(&format!(
             "| {} | {} | {} | {} | {} |\n",
             c.what, c.title, c.author, c.licence, c.source
@@ -615,10 +644,19 @@ impl Library {
 
 /// Loads (and checks) a library folder: the manifest copy and both
 /// textures of every material, all the same size with a full mip chain.
+/// The plants' materials whose textures are there come after them; one
+/// that is missing (a library of before them) is left out.
 pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
     let text = std::fs::read_to_string(dir.join(LIBRARY_MANIFEST))
         .map_err(|e| vec![format!("{}: {e}", dir.join(LIBRARY_MANIFEST).display())])?;
-    let manifest = MaterialManifest::parse(&text)?;
+    let mut manifest = MaterialManifest::parse(&text)?;
+    if let Ok(text) = std::fs::read_to_string(dir.join(PLANT_MANIFEST)) {
+        let made = |m: &Material| {
+            dir.join(m.albedo_file()).is_file() && dir.join(m.normal_file()).is_file()
+        };
+        let plants = PlantManifest::parse(&text)?.materials();
+        manifest.materials.extend(plants.into_iter().filter(made));
+    }
     let mut errors = Vec::new();
     let mut materials = Vec::new();
     for m in &manifest.materials {
@@ -871,7 +909,7 @@ mod tests {
         assert_eq!(canary.layer("meadow"), "meadow");
         assert!(m.region_for(Some("Europe/Vaduz")).is_none());
         assert!(m.region_for(None).is_none());
-        let md = credits_markdown(&m);
+        let md = credits_markdown(&m, &[]);
         assert_eq!(md.matches("| CC0-1.0 |").count(), m.materials.len());
         assert!(md.contains("ambientCG") && md.contains("Poly Haven"));
     }

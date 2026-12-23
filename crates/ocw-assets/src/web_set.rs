@@ -291,6 +291,7 @@ mod build {
     use crate::convert;
     use crate::fetch;
     use crate::materials::{CREDITS_FILE, Material, credits_markdown, sha256_hex};
+    use crate::plants::{Plant, PlantManifest};
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -299,14 +300,23 @@ mod build {
 
     /// Writes the web set of `manifest` into `out` (sources from `cache`);
     /// returns its index. A folder made from the same pins is left alone.
+    /// The packs of `plants` are in it too (the app ignores packs it does
+    /// not know).
     pub fn build(
         manifest: &MaterialManifest,
+        plants: &PlantManifest,
         out: &Path,
         cache: &Path,
         families: &[Family],
     ) -> Result<WebIndex, String> {
         let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-        let packs = packs(manifest);
+        let mut packs = packs(manifest);
+        let pictures: Vec<&Plant> = plants
+            .plants
+            .iter()
+            .filter(|p| plants.packs.iter().any(|k| k.plants.contains(&p.id)))
+            .collect();
+        packs.extend(plants.web_packs());
         let used: Vec<&Material> = manifest
             .materials
             .iter()
@@ -315,6 +325,9 @@ mod build {
         let mut stamp = format!("web set {WEB_CONVERTER} families {families:?} packs {packs:?}\n");
         for m in &used {
             stamp.push_str(&format!("{}\n{}", m.id, m.stamp()));
+        }
+        for p in &pictures {
+            stamp.push_str(&crate::plantbake::stamp(plants, p));
         }
         let stamp = sha256_hex(stamp.as_bytes());
         let stamp_path = out.join("stamp");
@@ -346,6 +359,17 @@ mod build {
                 }
             }
             eprintln!("encoded {}", m.id);
+        }
+        for p in &pictures {
+            let img = crate::plantbake::paint(plants, p, cache, &mut report)?;
+            for (fi, family) in families.iter().enumerate() {
+                for (si, px) in family.sizes().into_iter().enumerate() {
+                    let (a, n) = crate::plantbake::textures(p, &img, px, *family)?;
+                    made.insert((p.id.clone(), fi, si, 0), a);
+                    made.insert((p.id.clone(), fi, si, 1), n);
+                }
+            }
+            eprintln!("encoded {}", p.id);
         }
         let mut index = WebIndex {
             version: INDEX_VERSION,
@@ -398,7 +422,8 @@ mod build {
             }
         }
         let credits = out.join(CREDITS_FILE);
-        std::fs::write(&credits, credits_markdown(manifest)).map_err(|e| io(&credits, e))?;
+        let text = credits_markdown(manifest, &plants.credits());
+        std::fs::write(&credits, text).map_err(|e| io(&credits, e))?;
         std::fs::write(&index_path, index.to_json()).map_err(|e| io(&index_path, e))?;
         std::fs::write(&stamp_path, stamp).map_err(|e| io(&stamp_path, e))?;
         Ok(index)

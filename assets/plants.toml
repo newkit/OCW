@@ -1,0 +1,257 @@
+# The plant pictures (spec 4.6 *Plant pictures*, realism plan TX14): bark
+# tiles, sheets of leaf and needle sprays, closed crown patterns.
+#
+# The pictures are not in git. `scripts/fetch-materials.sh` downloads the
+# pinned sources once into the material cache, checks their SHA-256 and makes
+# the pictures of every `shipped` pack into the material library; with
+# `--web` into the browser's set. `cargo run -p ocw-assets -- plants bake`
+# makes them all (into target/plants/), also those the app does not draw
+# yet. The same input gives the same picture.
+#
+# `size_m` is the real width of the whole picture. For bark it was set
+# against real trunks (cracks per 10 cm, `ocw-assets plants pictures` counts
+# them); the notes say where it is a guess. `mean` is the picture's mean
+# colour (linear RGB; a sheet's: of what is covered), checked by the bake.
+# `colour`: a bark's colour on the real tree where the picture's is wrong;
+# the picture is multiplied by colour / mean. Sheets and patterns are
+# neutral: the crown's colour comes from the species and the season.
+#
+# Every source needs `license`, `author` and `source` (the page where the
+# licence was checked); those drawn by our own code say so with `own_work`
+# (the generator and its version).
+# Licences checked on 2026-12-23: ambientCG ("All assets are released under
+# the Creative Commons CC0 license") and Poly Haven (each page: "CC0").
+
+[[plant]]
+id = "spruce_bark"
+name = "Norway spruce"
+kind = "bark"
+size_m = 1.2
+# The size is the page's ("ca. 1.2 m"): scales of 3 cm.
+mean = [0.1817, 0.1271, 0.0776]
+colour = [0.105, 0.078, 0.058]
+species = ["norway_spruce", "silver_fir", "douglas_fir"]
+recipe = { make = "photo", saturation = 0.45, flatten = 0.8, cap = 1.7, heal = [[0.117, 0.260, 0.055, 0.150, 0.617, 0.714], [0.682, 0.370, 0.055, 0.120, 0.054, 0.627], [0.422, 0.660, 0.060, 0.120, 0.308, 0.245], [0.912, 0.325, 0.075, 0.170, 0.811, 0.545], [0.930, 0.765, 0.060, 0.170, 0.794, 0.094], [0.892, 0.025, 0.060, 0.150, 0.843, 0.928], [0.117, 0.675, 0.055, 0.120, 0.626, 0.227], [0.120, 0.972, 0.050, 0.080, 0.555, 0.854], [0.546, 0.398, 0.034, 0.034, 0.223, 0.553], [0.728, 0.375, 0.034, 0.034, 0.041, 0.574], [0.993, 0.708, 0.034, 0.034, 0.773, 0.257], [0.791, 0.833, 0.034, 0.034, 0.961, 0.160], [0.321, 0.908, 0.034, 0.034, 0.441, 0.070], [0.983, 0.293, 0.034, 0.034, 0.783, 0.694]] }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Lennart Demes (ambientCG)"
+title = "Bark 014"
+source = "https://ambientcg.com/view?id=Bark014"
+archive = "https://ambientcg.com/get?file=Bark014_1K-JPG.zip"
+[plant.source.files]
+albedo = { file = "Bark014_1K-JPG_Color.jpg", sha256 = "da297aff93460d294a6a7b2976fbf1029de27127a66ba56a3cf0ef21ac77c493" }
+normal = { file = "Bark014_1K-JPG_NormalGL.jpg", sha256 = "04c449835e79c8829190ea07af41efec46655e347da4048c49b3b0f0d8538a2e" }
+roughness = { file = "Bark014_1K-JPG_Roughness.jpg", sha256 = "a7e174d0e65de45a397fecf23d0a62a228bf3589fcf79eb0428b231db5e26a05" }
+ao = { file = "Bark014_1K-JPG_AmbientOcclusion.jpg", sha256 = "92ece37c217aa0609a02327a860520bfd3145cabe82bef1cf9fad601d3b86f15" }
+
+[[plant]]
+id = "beech_bark"
+name = "Beech"
+kind = "bark"
+size_m = 1.4
+# No size on the page: a guess.
+mean = [0.089, 0.0941, 0.0572]
+colour = [0.2, 0.195, 0.17]
+species = ["beech", "sycamore_maple", "fruit_tree"]
+recipe = { make = "photo", saturation = 0.25, flatten = 1.0, heal = [[0.475, 0.920, 0.070, 0.160, 0.001, 0.318], [0.635, 0.875, 0.130, 0.220, 0.993, 0.742], [0.275, 0.865, 0.110, 0.130, 0.997, 0.354], [0.855, 0.970, 0.130, 0.160, 0.967, 0.322]] }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Lennart Demes (ambientCG)"
+title = "Bark 005"
+source = "https://ambientcg.com/view?id=Bark005"
+archive = "https://ambientcg.com/get?file=Bark005_1K-JPG.zip"
+[plant.source.files]
+albedo = { file = "Bark005_1K-JPG_Color.jpg", sha256 = "960ce15cfe228c94b5b2199a60f0f676e34d1c6db2f00bb79740252e86f06705" }
+normal = { file = "Bark005_1K-JPG_NormalGL.jpg", sha256 = "87dda0e86ebf15587c8c8eacb4e5c98f8c27cc729ae6468cc33550de0bce942b" }
+roughness = { file = "Bark005_1K-JPG_Roughness.jpg", sha256 = "a550927c1159c0abd1b881ef53dc0bd307bad2e0e1ab548f522d631f8a9fb76e" }
+ao = { file = "Bark005_1K-JPG_AmbientOcclusion.jpg", sha256 = "e6920d44b7af9ad44bed718828b9f05a44830c09519e5e36e1128e609e0e9e8d" }
+
+[[plant]]
+id = "pine_bark"
+name = "Scots pine"
+kind = "bark"
+size_m = 2.0
+# The size is the page's.
+mean = [0.1254, 0.0792, 0.0479]
+colour = [0.14, 0.1, 0.072]
+species = ["scots_pine", "mountain_pine"]
+recipe = { make = "photo", saturation = 0.35, flatten = 0.8, cap = 1.7 }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Dimitrios Savva (Poly Haven)"
+title = "Pine Bark"
+source = "https://polyhaven.com/a/pine_bark"
+[plant.source.files]
+albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/pine_bark/pine_bark_diff_1k.jpg", sha256 = "89ddfbff0388d30caff902ba600cdf75eb1e651ca71ece6594b5a9b27abb47ab" }
+normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/pine_bark/pine_bark_nor_gl_1k.jpg", sha256 = "666e5f175a010f12577687dd8029125bff99110e6a97958afb295b34266437db" }
+arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/pine_bark/pine_bark_arm_1k.jpg", sha256 = "1ba20ec25c9f43327d6aa0ea809917854cff553ad7f21fb548e853a5b5ec701a" }
+
+[[plant]]
+id = "oak_bark"
+name = "Oak"
+kind = "bark"
+size_m = 1.4
+# No size on the page.
+mean = [0.2421, 0.1868, 0.0836]
+colour = [0.135, 0.113, 0.087]
+species = ["oak", "ash", "lime", "alder", "willow", "chestnut"]
+recipe = { make = "photo", saturation = 0.35, flatten = 0.8, contrast = 1.35 }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Lennart Demes (ambientCG)"
+title = "Bark 012"
+source = "https://ambientcg.com/view?id=Bark012"
+archive = "https://ambientcg.com/get?file=Bark012_1K-JPG.zip"
+[plant.source.files]
+albedo = { file = "Bark012_1K-JPG_Color.jpg", sha256 = "772d7a35b1d93bce6de7ad8adeabfb6cc126ba52d07b7c9103ed9a7e65dac577" }
+normal = { file = "Bark012_1K-JPG_NormalGL.jpg", sha256 = "516a7c92605277d05c7fcdc8fb468572ccdba10a661da1212a10c57977d449b6" }
+roughness = { file = "Bark012_1K-JPG_Roughness.jpg", sha256 = "65bba089b8b7589e0dd6107fe418faaaa2ededcd610de4f9c9897bde763356a9" }
+ao = { file = "Bark012_1K-JPG_AmbientOcclusion.jpg", sha256 = "4f695890ad517325cc00659e6e66fa9388ee6470d525b78476c643d6c4c1e3b7" }
+
+[[plant]]
+id = "birch_bark"
+name = "Silver birch"
+kind = "bark"
+size_m = 1.2
+mean = [0.5631, 0.5399, 0.4977]
+species = ["birch"]
+recipe = { make = "birch", seed = 11 }
+own_work = "ocw-assets plants bake, version 1"
+
+[[plant]]
+id = "larch_bark"
+name = "Larch"
+kind = "bark"
+size_m = 1.1
+# No size on the page.
+mean = [0.2007, 0.1682, 0.1117]
+colour = [0.146, 0.11, 0.088]
+species = ["larch"]
+recipe = { make = "photo", saturation = 0.6, flatten = 0.9, contrast = 1.35, cap = 1.7 }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Lennart Demes (ambientCG)"
+title = "Bark 002"
+source = "https://ambientcg.com/view?id=Bark002"
+archive = "https://ambientcg.com/get?file=Bark002_1K-JPG.zip"
+[plant.source.files]
+albedo = { file = "Bark002_1K-JPG_Color.jpg", sha256 = "2c149035a03f1b56001ba444d5c22ad97a191a1fe3a2b90e1fdaf5a8415ca55a" }
+normal = { file = "Bark002_1K-JPG_NormalGL.jpg", sha256 = "e3a8e0b28ca156c9c4ab89343b55394bbef590b8b8f532be9a95aaebd286377e" }
+roughness = { file = "Bark002_1K-JPG_Roughness.jpg", sha256 = "2e2e898aec606742456bb83dd6b54079cfd26b3a88c145db9cc0cde75a6e21bf" }
+ao = { file = "Bark002_1K-JPG_AmbientOcclusion.jpg", sha256 = "c9eb76535ddabf3eab1f11be6d46e4866bacd5ed8229910a5e4e3471ba36db37" }
+
+[[plant]]
+id = "canary_pine_bark"
+name = "Canary Island pine"
+kind = "bark"
+size_m = 2.0
+mean = [0.1273, 0.0802, 0.049]
+colour = [0.14, 0.072, 0.045]
+species = ["canary_pine"]
+recipe = { make = "photo", saturation = 0.8, flatten = 0.8, contrast = 1.15, cap = 2.0 }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Dimitrios Savva (Poly Haven)"
+title = "Pine Bark"
+source = "https://polyhaven.com/a/pine_bark"
+[plant.source.files]
+albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/pine_bark/pine_bark_diff_1k.jpg", sha256 = "89ddfbff0388d30caff902ba600cdf75eb1e651ca71ece6594b5a9b27abb47ab" }
+normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/pine_bark/pine_bark_nor_gl_1k.jpg", sha256 = "666e5f175a010f12577687dd8029125bff99110e6a97958afb295b34266437db" }
+arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/pine_bark/pine_bark_arm_1k.jpg", sha256 = "1ba20ec25c9f43327d6aa0ea809917854cff553ad7f21fb548e853a5b5ec701a" }
+
+[[plant]]
+id = "date_palm_bark"
+name = "Canary Island date palm"
+kind = "bark"
+size_m = 1.2
+mean = [0.1894, 0.1498, 0.1106]
+species = ["date_palm"]
+recipe = { make = "date_palm", seed = 5 }
+own_work = "ocw-assets plants bake, version 1"
+
+[[plant]]
+id = "slender_palm_bark"
+name = "Slender palm"
+kind = "bark"
+size_m = 1.3
+# The size is the page's.
+mean = [0.3401, 0.2862, 0.2323]
+species = ["slender_palm"]
+recipe = { make = "photo", saturation = 0.7, flatten = 0.8, heal = [[0.04, 0.16, 0.32, 0.54, 0.36, 0.0]] }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Dimitrios Savva, Rico Cilliers (Poly Haven)"
+title = "Palm Tree Bark"
+source = "https://polyhaven.com/a/palm_tree_bark"
+[plant.source.files]
+albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/palm_tree_bark/palm_tree_bark_diff_1k.jpg", sha256 = "38da1d987ea88af120cedd66ad7d2f26ea3351d23c061e7d22bebc37ed22d9ef" }
+normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/palm_tree_bark/palm_tree_bark_nor_gl_1k.jpg", sha256 = "37fb300d7db0b3c6de701d533c6fdf0ec7a1028f244813eee63c9a63a867257d" }
+arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/palm_tree_bark/palm_tree_bark_arm_1k.jpg", sha256 = "382a67953ce3cf3dd1d75de0ff20743b455dce0ffc516a1a1fbdbd74bae6f929" }
+
+[[plant]]
+id = "leaves_spruce"
+name = "Spruce branches"
+kind = "sheet"
+size_m = 1.6
+mean = [0.3, 0.3, 0.2999]
+recipe = { make = "spruce_sprays", seed = 21 }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Rob Tuytel, Rico Cilliers (Poly Haven)"
+title = "Fir Sapling Medium"
+source = "https://polyhaven.com/a/fir_sapling_medium"
+[plant.source.files]
+albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fir_sapling_medium/fir_sapling_medium_twigs_diff_2k.jpg", sha256 = "6b2abdb5d0bf01d44aea517a1010a41cc63b891ffc7daba3972180e57a8d0b7f" }
+normal = { file = "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fir_sapling_medium/fir_sapling_medium_twigs_nor_gl_2k.jpg", sha256 = "874596561e6fa69ae6fc381e77180298441bd469b3918bb493436ea829ccd815" }
+alpha = { file = "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fir_sapling_medium/fir_sapling_medium_twigs_alpha_2k.jpg", sha256 = "69c1a0ab17e57ef3b74913ba883b853e1c7a9409a9a43743cce1dd756a7adfee" }
+roughness = { file = "https://dl.polyhaven.org/file/ph-assets/Models/jpg/2k/fir_sapling_medium/fir_sapling_medium_twigs_rough_2k.jpg", sha256 = "6e56fc3f066e1d45348bf5d8db9c03c957f5cd3f6778196fd7698b746c8dd02d" }
+
+[[plant]]
+id = "leaves_beech"
+name = "Beech branches"
+kind = "sheet"
+size_m = 1.24
+mean = [0.3, 0.3, 0.3]
+recipe = { make = "beech_sprays", seed = 31 }
+[[plant.source]]
+license = "CC0-1.0"
+author = "Lennart Demes (ambientCG)"
+title = "Leaf Set 024"
+source = "https://ambientcg.com/view?id=LeafSet024"
+archive = "https://ambientcg.com/get?file=LeafSet024_1K-JPG.zip"
+[plant.source.files]
+albedo = { file = "LeafSet024_1K-JPG_Color.jpg", sha256 = "f5c6cbf36de217af8ae06cf5d7badd035e04c341594aa618abacc2a9d8dbb8c8" }
+normal = { file = "LeafSet024_1K-JPG_NormalGL.jpg", sha256 = "b184bc151c22381c1b9e377de496fd4e55bd1dcfbbe5717cbbdb0fc7456add12" }
+alpha = { file = "LeafSet024_1K-JPG_Opacity.jpg", sha256 = "1b8e15edfc3b28f7f7607097499768cc7110345a3611d9b75d4bf70c54faef0b" }
+roughness = { file = "LeafSet024_1K-JPG_Roughness.jpg", sha256 = "b68cb9e409bfeffec98ee27e01ebc1aa1beda07ffe0c144a17892d9fbc6e28ab" }
+
+[[plant]]
+id = "crown_leaf"
+name = "Leaf pattern"
+kind = "pattern"
+size_m = 2.4
+mean = [0.3, 0.3, 0.3]
+recipe = { make = "crown", seed = 41, of = "leaves_beech", turn = 60.0 }
+
+[[plant]]
+id = "crown_needle"
+name = "Needle pattern"
+kind = "pattern"
+size_m = 2.6
+mean = [0.2998, 0.2998, 0.2998]
+recipe = { make = "crown", seed = 51, of = "leaves_spruce", turn = 28.0 }
+
+# The texture arrays the app loads as one.
+[[pack]]
+id = "bark"
+# In the order of the renderer's layers (`BARK_IDS`); new ones at the end.
+shipped = true
+plants = ["spruce_bark", "beech_bark", "pine_bark", "oak_bark", "birch_bark", "larch_bark", "canary_pine_bark", "date_palm_bark", "slender_palm_bark"]
+
+[[pack]]
+id = "leaves"
+plants = ["leaves_spruce", "leaves_beech"]
+
+[[pack]]
+id = "crowns"
+plants = ["crown_leaf", "crown_needle"]
