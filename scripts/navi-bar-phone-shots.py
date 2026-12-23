@@ -134,7 +134,8 @@ def main():
                 return False
 
         try:
-            pg.goto(url + "&safe-insets=" + ",".join(map(str, insets)))
+            page = url + "&safe-insets=" + ",".join(map(str, insets))
+            pg.goto(page)
             pg.wait_for_function(riding, timeout=300000)
             pg.evaluate("window.ocw.console('account signin google')")
             for _ in range(120):
@@ -142,7 +143,9 @@ def main():
                     break
                 pg.wait_for_timeout(500)
             check(f"{case}: signed in", signed_in())
+            # (again: the page forgets the safe-insets test option on the way back)
             pg.wait_for_load_state()
+            pg.goto(page)
             pg.wait_for_function(riding, timeout=300000)
         except Exception as e:  # noqa: BLE001
             check(f"{case}: the ride starts", False, e)
