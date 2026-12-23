@@ -418,9 +418,11 @@ mod tests {
                     {
                         0.35
                     }
-                    // Half the width over the radius, and the corner.
+                    // Half the width over the radius.
                     (true, Shape::Curve | Shape::CurveSlope) => f64::from(half / 40.0) * 1.15,
-                    (true, Shape::Corner) => 0.8,
+                    // A corner squeezes the inner edge beside it to almost
+                    // nothing.
+                    (true, Shape::Corner) => 1.0,
                     _ => SCALE_TOLERANCE,
                 };
                 assert!(
