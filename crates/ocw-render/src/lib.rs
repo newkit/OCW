@@ -21,6 +21,7 @@ pub mod camera_stick;
 pub mod capture;
 pub mod carriageways;
 pub mod close_plants;
+pub mod colour;
 pub mod completion;
 pub mod console;
 pub mod damage_hud;
@@ -742,6 +743,8 @@ impl Plugin for OcwRenderPlugins {
             shader_ready::ShaderLibraryPlugin,
             // `shot.hdr`: the picture before the tonemapper (spec 11.4).
             hdr_shot::HdrShotPlugin,
+            // The colour look of the ride views, `look.*` (spec 11.4.5).
+            colour::ColourPlugin,
         ));
     }
 }

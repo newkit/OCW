@@ -339,6 +339,19 @@ pub(crate) fn fetch_material(
     });
 }
 
+/// A colour table for `look.table` (`ocw_render::colour`): the address is
+/// relative to the page.
+pub(crate) fn fetch_colour_table(url: String, inbox: ocw_render::colour::TableInbox) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let r = get(&url, None, Some(web_sys::RequestCache::NoCache)).await;
+        let r = r.and_then(|resp| match resp.status {
+            200 => Ok(resp.body),
+            s => Err(format!("HTTP {s}")),
+        });
+        inbox.put(url, r);
+    });
+}
+
 /// `fetch()` with `Range: bytes=a-b`.
 pub struct BrowserFetch;
 

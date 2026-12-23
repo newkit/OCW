@@ -5,7 +5,7 @@
     make materials-web web && scripts/material-web-shots.py
         [--engine webkit|chromium] [--only GLOB,...] [--materials on]
         [--size 402x874] [--out DIR] [--frames SECONDS] [--memory phone]
-        [--no-landscape] [--dir target/web] [--gpu webgl2]
+        [--no-landscape] [--dir target/web] [--gpu webgl2] [--table FILE.ktx2]
 
 Rides every scene of scripts/material-web-shots.json twice at Low
 in the phone's memory mode: with `materials=off` (the flat colours of
@@ -13,6 +13,10 @@ before) and with `--materials`; saves SCENE-{flat,textured}[-land].jpg from
 the same place, camera, time and rider, and OUT/report.json: the format
 that was chosen, its MB, the page's memory, the texture units of its shader programs, and with `--frames` the frame
 times (requestAnimationFrame; Chromium without its frame rate limit).
+
+With --table the pair is another one: today's colours and the same with a
+graded tonemapper table (`look.table`, spec 11.4.5 *Looks in the app*),
+SCENE-{today,table}.jpg, both with `--materials`.
 
 webkit: Playwright's WebKit as an iPhone (`make deps-webkit`; on a Mac with
 Apple's GPU, whose ASTC an iPhone has too). chromium: the pinned headless
@@ -25,6 +29,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -105,7 +110,13 @@ def main():
     p.add_argument("--quality", default="low")
     p.add_argument("--no-landscape", action="store_true")
     p.add_argument("--settle", type=float, default=15.0)
+    p.add_argument("--table", metavar="FILE.ktx2", help="today's colours against this colour table")
     a = p.parse_args()
+    states = [("flat", "off"), ("textured", a.materials)]
+    if a.table:
+        states = [("today", a.materials), ("table", a.materials)]
+        os.makedirs(os.path.join(a.dir, "looks"), exist_ok=True)
+        shutil.copy(a.table, os.path.join(a.dir, "looks", "table.ktx2"))
     sync_playwright = playwright()
     ios = load("test_web_ios", "test-web-ios.py")
     with open(os.path.join(HERE, "material-web-shots.json")) as f:
@@ -131,7 +142,7 @@ def main():
         device = {k: v for k, v in pw.devices["iPhone 15"].items() if k != "default_browser_type"}
         device.update(viewport={"width": w, "height": h}, screen={"width": w, "height": h})
         for s in scenes:
-            for state, option in (("flat", "off"), ("textured", a.materials)):
+            for state, option in states:
                 ctx = browser.new_context(**device)
                 ctx.add_init_script(ios.GL_TRACK)
                 ctx.add_init_script(PROGRAMS_JS)
@@ -167,9 +178,11 @@ def main():
                 commands(["view auto off", "traffic road off", "traffic air off", "hud off", "weather clear",
                           *s["commands"], "time pause"])
                 # The road, the ground, the houses and the gear.
-                want = 4 if state == "textured" else 0
+                want = 4 if option != "off" else 0
                 have = until(lambda st: len(((st["heap"] or {}).get("materials") or {}).get("packs") or []) >= want, 120)
                 until(lambda st: not (st["heap"] or {}).get("tiles_in_flight"), 60)
+                if state == "table":
+                    commands(["look.table looks/table.ktx2"])
                 # (A key: the sound hint goes.) Back to the start of the ride,
                 # whatever the bike rolled while the page was loading.
                 pg.keyboard.press("Shift")
@@ -211,7 +224,9 @@ def main():
                     pg.screenshot(path=os.path.join(a.out, f"{s['name']}-{state}-land.jpg"), type="jpeg", quality=92)
                 with open(os.path.join(a.out, f"{s['name']}-{state}.log"), "w") as f:
                     f.write("\n".join(lines) + "\n")
-                if state == "flat":
+                if state == "table" and not any("table looks/table.ktx2 at 100 %" in x for x in lines):
+                    r["errors"].append("the colour table did not load")
+                if state == states[0][0]:
                     flat_at = r["distance_m"]
                 elif any(abs(x - y) > 1.0 for x, y in zip(flat_at, r["distance_m"])):
                     r["errors"].append(f"not the same place: {flat_at} and {r['distance_m']} m")
