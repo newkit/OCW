@@ -96,11 +96,11 @@
   },
   {
    "name": "bf-truss",
-   "description": "Karlsruhe: on a steel truss bridge",
+   "description": "Karlsruhe: a steel truss bridge from the side",
    "world": "blackforest",
    "near": "7400,-14247",
    "commands": [
-    "camera.orbit 20 8 5",
+    "camera.orbit 75 4 22",
     "time 2026-06-15 12:30"
    ],
    "rider": "cy"

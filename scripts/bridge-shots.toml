@@ -184,22 +184,25 @@ warmup = 12
 power = 260
 window = "1280x720"
 
+# Past the stone and the timber bridge at walking pace, on fixed paths: the
+# rider is over the stone one before a video starts, and the chase camera
+# stays above a covered bridge's roof.
 [[video]]
-name = "ride-stone"
+name = "past-stone"
 region = "stone-side"
 preset = "noon"
-camera = "75 3 22"
+at = ["10=camera.path key 22821.4 285.8 1047.9 348 0", "10.2=camera.path key 22839 285.8 1044.1 348 0", "11.6=camera.path play --seconds 13 --ease linear"]
 seconds = 12
 warmup = 12
-power = 220
+power = 0
 window = "1280x720"
 
 [[video]]
-name = "ride-timber"
+name = "past-timber"
 region = "timber-side"
 preset = "noon"
-at = ["8=teleport 0.11", "10=camera.path key -3225 465.5 3005 350 0", "10.2=camera.path key -3150 465.5 2981 350 0", "11.6=camera.path play --seconds 13 --ease linear"]
+at = ["8=teleport 0.11", "10=camera.path key -3212 465.5 3016 350 0", "10.2=camera.path key -3193 465.5 3010 350 0", "11.6=camera.path play --seconds 13 --ease linear"]
 seconds = 12
 warmup = 12
-power = 220
+power = 0
 window = "1280x720"
