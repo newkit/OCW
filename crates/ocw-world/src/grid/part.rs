@@ -433,6 +433,31 @@ impl GraphPart {
         if self.blocks.is_empty() {
             self.numbering.keyed = true;
         }
+        // Room for exactly what is new: grown by pushing, the lists end up
+        // to twice as long as they are full, for the whole ride (spec 10G
+        // *Where a phone's memory goes*).
+        {
+            let new_v = (k.keys.iter())
+                .filter(|&key| {
+                    !self.numbering.key_of.contains_key(key)
+                        && !self.retired_vertices.contains_key(key)
+                })
+                .count();
+            let new_e = (g.edges.iter())
+                .filter(|e| {
+                    !self.edge_by_id.contains_key(&e.id.0)
+                        && !self.retired_edges.contains_key(&e.id.0)
+                })
+                .count();
+            let graph = Arc::make_mut(&mut self.graph);
+            graph.vertices.reserve_exact(new_v);
+            graph.edges.reserve_exact(new_e);
+            self.numbering.keys.reserve_exact(new_v);
+            self.degree.reserve_exact(new_v);
+            self.have.reserve_exact(new_v);
+            self.vertex_refs.reserve_exact(new_v);
+            self.edge_refs.reserve_exact(new_e);
+        }
         let mut held = Held::default();
         let mut local = Vec::with_capacity(n);
         for lv in 0..n {
