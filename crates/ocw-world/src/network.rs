@@ -895,6 +895,11 @@ impl RoadNetwork {
         &self.graph
     }
 
+    /// [`Self::graph`], shared.
+    pub fn shared_graph(&self) -> std::sync::Arc<RoadGraph> {
+        self.graph.clone()
+    }
+
     /// The junction surfaces of the graph (spec §4.8.8).
     pub fn junctions(&self) -> &crate::junction::JunctionSet {
         &self.junctions
@@ -1383,12 +1388,19 @@ impl RoadNetwork {
         cand.sort_unstable();
         let r2 = radius * radius;
         let mut best: Option<(f64, usize, f64, f64)> = None;
-        for i in cand {
-            let i = i as usize;
-            // The polyline first: most candidates are farther.
-            if polyline_d2(&self.graph.edges[i].points, p) > r2 + 1.0 {
-                continue;
-            }
+        // The polylines first (as [`Self::nearest`]): the dense geometry,
+        // which stays once made, only of those as near as the nearest.
+        let coarse: Vec<f64> = cand
+            .iter()
+            .map(|&i| polyline_d2(&self.graph.edges[i as usize].points, p))
+            .collect();
+        let least = coarse.iter().copied().fold(f64::INFINITY, f64::min);
+        if least > r2 + 1.0 {
+            return None;
+        }
+        let near = least + 1e-6 * (1.0 + least);
+        for (i, _) in cand.iter().zip(&coarse).filter(|(_, d)| **d <= near) {
+            let i = *i as usize;
             let g = self.geometry(i);
             for (k, w) in g.points.windows(2).enumerate() {
                 let (a, b) = ([w[0][0], w[0][2]], [w[1][0], w[1][2]]);
@@ -2016,6 +2028,14 @@ pub(crate) mod tests {
         assert_eq!(n.geometry_made(), 0);
         let (e, s) = n.nearest([50.0, 3.0]).unwrap();
         assert!(n.geometry_made() < g.edges.len(), "{}", n.geometry_made());
+        // (Within a reach that holds every road, too: only the nearest's.)
+        let m = RoadNetwork::new(g.clone());
+        let (e2, s2, d2, _) = m.nearest_within([50.0, 3.0], 5000.0).unwrap();
+        assert!(
+            (e2, s2) == (e, s) && (d2 - 3.0).abs() < 1e-9,
+            "{e2} {s2} {d2}"
+        );
+        assert_eq!(m.geometry_made(), 1);
         assert_eq!(*n.geometry(2), EdgeGeometry::new(&g.edges[2]));
         // Brute force over every edge's dense points.
         let mut best = (f64::INFINITY, 0, 0.0);

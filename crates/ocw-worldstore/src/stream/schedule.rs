@@ -93,12 +93,12 @@ pub fn junction_fan(
 ) -> Vec<[f64; 2]> {
     let step = step_m.max(10.0);
     let mut out: Vec<[f64; 2]> = Vec::new();
-    let point = |e: usize, s: f64| {
-        let p = net.geometry(e).point_at(s);
-        [p[0], p[2]]
-    };
+    // The roads' own centrelines: the dense geometry with its heights stays
+    // once made, 8 MB for the roads ahead in the Black Forest (spec 10G
+    // *Where a phone's memory goes*).
+    let point = |e: usize, s: f64| net.edge(e).point_at(s);
     // The rest of the rider's edge.
-    let len = net.geometry(edge).length();
+    let len = net.edge(edge).length_m();
     let rest = if forward { len - offset_m } else { offset_m }.max(0.0);
     let mut s = 0.0;
     while s <= rest.min(reach_m) {
@@ -138,8 +138,7 @@ pub fn junction_fan(
                 continue;
             }
             let fwd = net.start_vertex(e, true) == v;
-            let g = net.geometry(e);
-            let len = g.length();
+            let len = net.edge(e).length_m();
             let mut s = step - (d % step);
             while s <= len && d + s <= reach_m {
                 let at = if fwd { s } else { len - s };
@@ -440,6 +439,9 @@ pub(crate) mod tests {
         // Nearest first: the rider's point leads.
         assert_eq!(pts[0], [1000.0, 0.0]);
         // Riding west instead: the side road, not the Y.
+        // It leaves no dense geometry of the roads ahead behind (8 MB in the
+        // Black Forest, spec 10G *Where a phone's memory goes*).
+        assert_eq!(net.geometry_made(), 0);
         let back = junction_fan(&net, 0, 1000.0, false, 3000.0, STEP_M);
         assert!(
             back.iter()
