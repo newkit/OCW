@@ -214,17 +214,37 @@ pub const SAVER_REACH_M: f64 = 300.0;
 /// … of the minimal mode and after the guard's last step (m).
 pub const MINIMAL_REACH_M: f64 = 200.0;
 
+/// The GPU as the phone counts it: everything the renderer allocated
+/// (render targets and shadow maps too), at least the meshes and textures
+/// summed (75 of 79 MB on the iPhone of 2026-12-19).
+fn gpu_now() -> u64 {
+    let g = crate::gpu_memory::GpuMemory::now();
+    (g.slab_bytes.max(g.mesh_bytes) + g.image_bytes)
+        .max(bevy::render::render_resource::gpu_allocated().total_bytes())
+}
+
+/// Of [`gpu_limit`], what new tiles leave free: the material library's
+/// textures (at most 6 MB, spec 4.6 *The browser's texture set*) come after
+/// the first tiles, and a mesh slab that grows is there twice for a moment.
+pub const GPU_RESERVE: u64 = 8 << 20;
+
+/// The room for new world content: the guard's ([`MemoryGuard::headroom`]),
+/// and no more than what `gpu` (with the tiles on their way) leaves of the
+/// graphics memory's `limit`. Since the page's heap is far below the
+/// guard's budget the guard no longer cuts the world, and the neighbours of
+/// a dense tile would pass the limit (Black Forest, 2026-12-23: 102 MB).
+pub fn room_left(guard_room: u64, gpu: u64, limit: Option<u64>) -> u64 {
+    match limit {
+        Some(l) => guard_room.min(l.saturating_sub(GPU_RESERVE).saturating_sub(gpu)),
+        None => guard_room,
+    }
+}
+
 /// What the guard counts now ([`MemoryGuard::used`]) and the tile builds
 /// running will add (`ocw_render::package::tile_build_bytes`): the
 /// projected total (spec 14 Phase 10 B7 *A tile crossing on a phone*).
 fn projected_now() -> Option<u64> {
-    let g = crate::gpu_memory::GpuMemory::now();
-    // The GPU as the phone counts it: everything the renderer allocated
-    // (render targets and shadow maps too), at least the meshes and
-    // textures summed (75 of 79 MB on the iPhone of 2026-12-19).
-    let gpu = (g.slab_bytes.max(g.mesh_bytes) + g.image_bytes)
-        .max(bevy::render::render_resource::gpu_allocated().total_bytes());
-    MemoryGuard::used(crate::heap::live(), crate::wasm_memory_bytes(), gpu)
+    MemoryGuard::used(crate::heap::live(), crate::wasm_memory_bytes(), gpu_now())
         .map(|u| u + ocw_render::package::tile_build_bytes())
 }
 
@@ -240,7 +260,10 @@ pub fn headroom(world: &mut World) {
     let Some(projected) = projected_now() else {
         return;
     };
-    let room = ocw_render::package::MemoryHeadroom(Some(guard.headroom(projected)));
+    let limit = world.get_resource::<GpuLimit>().map(|l| l.0);
+    let gpu = gpu_now() + ocw_render::package::tile_build_bytes();
+    let left = room_left(guard.headroom(projected), gpu, limit);
+    let room = ocw_render::package::MemoryHeadroom(Some(left));
     if world.get_resource::<ocw_render::package::MemoryHeadroom>() != Some(&room) {
         world.insert_resource(room);
     }
@@ -589,6 +612,22 @@ mod tests {
 
     fn device(json: &str) -> DeviceInfo {
         DeviceInfo::from_json(json)
+    }
+
+    /// The Black Forest's start of 2026-12-23: 200 MB left under the
+    /// guard's budget, but the graphics memory nearly full – no neighbour
+    /// tile then; without a limit the guard's room counts alone.
+    #[test]
+    fn new_tiles_stay_under_the_graphics_memory_s_limit() {
+        let mb = |n: u64| n << 20;
+        let limit = gpu_limit(MemoryMode::Saver);
+        assert_eq!(room_left(mb(200), mb(60), limit), mb(12));
+        assert_eq!(room_left(mb(200), mb(75), limit), 0);
+        assert_eq!(room_left(mb(5), mb(20), limit), mb(5));
+        assert_eq!(
+            room_left(mb(200), mb(300), gpu_limit(MemoryMode::Normal)),
+            mb(200)
+        );
     }
 
     #[test]
