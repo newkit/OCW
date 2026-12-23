@@ -5,7 +5,7 @@ headlessly with the run-ocw skill's drive.sh (screenshots and short videos).
 Run it through scripts/render-scenes.sh (picks a Python with tomllib, 3.11+);
 `--help` lists the options, the README section "Scene harness" explains the
 scene file. Every scene runs with its own empty config and data directories
-(OCW_CONFIG_DIR, OCW_DATA_DIR: no user settings, devices, ghosts or saved
+(OCW_CONFIG_DIR, OCW_DATA_DIR, OCW_ACTIVITIES_DIR: no user settings, devices, ghosts or saved
 rides leak in) and the virtual trainer.
 """
 
@@ -184,6 +184,7 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
         env = dict(os.environ)
         env["OCW_CONFIG_DIR"] = f"{tmp}/config"
         env["OCW_DATA_DIR"] = f"{tmp}/data"
+        env["OCW_ACTIVITIES_DIR"] = f"{tmp}/Activities/OCW"
         env["OCW_WORLD_CACHE"] = f"{tmp}/worlds"
         os.makedirs(env["OCW_CONFIG_DIR"])
         if scene.get("riders"):

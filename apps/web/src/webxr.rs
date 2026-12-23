@@ -453,15 +453,12 @@ fn take_inbox(mut xr: ResMut<WebXr>, menu: Option<Res<MenuView>>) {
     let menu_open = menu.is_some_and(|m| m.open);
     for (name, detail) in events {
         // A new anchor at the next frame (the page's Recentre, the
-        // controller's squeeze, the headset's own); the session's state
-        // stays. With the menu open the grips switch its tabs: no recentre.
+        // headset's own, a squeeze without buttons to read); the session's
+        // state stays.
         if name == "recentre" {
-            if detail == "squeeze" && menu_open {
-                continue;
+            if xr.page_recentre(&detail, menu_open) {
+                info!("xr: recentred ({detail})");
             }
-            xr.anchor = None;
-            xr.recentres += 1;
-            info!("xr: recentred ({detail})");
             continue;
         }
         // The browser's user agent (the headset, 14I W3).
@@ -1212,6 +1209,21 @@ fn place_controllers(
     }
 }
 
+impl WebXr {
+    /// The page's recentre event: whether it recentres. A squeeze does not
+    /// with controllers whose grips the app reads: there one grip is the
+    /// bike computer's next screen (left; spec 3.2 *VR (H4)*) or the photo
+    /// (right), in the menu its tabs, and both held 0.6 s recentre.
+    fn page_recentre(&mut self, detail: &str, menu_open: bool) -> bool {
+        if detail == "squeeze" && (menu_open || !self.pads.is_empty()) {
+            return false;
+        }
+        self.anchor = None;
+        self.recentres += 1;
+        true
+    }
+}
+
 /// `window.ocw.xr()`'s JSON.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system
 fn publish(
@@ -1227,6 +1239,7 @@ fn publish(
     controllers: Query<(&XrController, &InheritedVisibility)>,
     log: Option<Res<VrLog>>,
     pointer: Option<Res<ocw_render::vr::pointer::VrPointer>>,
+    screen: Option<Res<ocw_render::vr::computer::ScreenDraws>>,
 ) {
     let log = log.map(|l| {
         serde_json::json!({
@@ -1314,7 +1327,14 @@ fn publish(
         "menu_panel": ui_cams.iter().any(|(c, _)| c.is_active),
         "log": log,
         "computer": computer,
-        "computer_screen": {"shown": vr.shown, "link": vr.link, "frame": vr.frame},
+        "computer_screen": {
+            "shown": vr.shown,
+            "link": vr.link,
+            "frame": vr.frame,
+            "title": screen.as_ref().and_then(|s| s.0.view.as_ref()).map(|v| v.top.title.as_str()),
+            "pictures": screen.as_ref().map(|s| s.0.pictures),
+            "frames": screen.as_ref().map(|s| s.0.frames),
+        },
         "controllers_shown": controllers_shown,
         "pads": pads,
         "pointer": pointer.map(|p| p.line()),
@@ -1432,6 +1452,48 @@ mod tests {
             .world_mut()
             .query_filtered::<&Camera, With<FollowCamera>>();
         q.single(app.world()).unwrap().is_active
+    }
+
+    /// Spec 3.2 H4: on the Quest a tap on one grip is the bike computer's
+    /// next screen (or the photo), not a recentre as before; both grips
+    /// held recentre; without readable controllers a squeeze still does.
+    #[test]
+    fn one_grip_does_not_recentre_on_the_quest() {
+        let mut xr = WebXr::default();
+        assert!(xr.page_recentre("squeeze", false), "no controllers");
+        assert!(!xr.page_recentre("squeeze", true), "the menu's tabs");
+        let hand = |hand, squeeze: f32| XrPad {
+            hand,
+            grip: None,
+            buttons: [0.0, squeeze, 0.0, 0.0, 0.0, 0.0, 0.0],
+            axes: [0.0; 4],
+            aim: None,
+        };
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(50),
+            ))
+            .init_resource::<WebXr>()
+            .init_resource::<VrSession>()
+            .add_systems(Update, vr_session);
+        ocw_render::vr::controllers::plugin(&mut app);
+        app.world_mut().resource_mut::<WebXr>().state = XrState::Running;
+        let mut squeeze = |left: f32, right: f32, frames: usize| {
+            for _ in 0..frames {
+                let mut xr = app.world_mut().resource_mut::<WebXr>();
+                xr.pads = vec![hand(xr::Hand::Left, left), hand(xr::Hand::Right, right)];
+                app.update();
+            }
+            let mut xr = app.world_mut().resource_mut::<WebXr>();
+            assert!(!xr.page_recentre("squeeze", false), "controllers");
+            xr.recentres
+        };
+        assert_eq!(squeeze(1.0, 0.0, 4), 0, "the left grip alone");
+        assert_eq!(squeeze(0.0, 0.0, 2), 0);
+        assert_eq!(squeeze(1.0, 1.0, 16), 1, "both, 0.8 s");
+        let mut xr = app.world_mut().resource_mut::<WebXr>();
+        assert!(xr.page_recentre("reset", false), "the headset's own");
     }
 
     /// Spec 14I (decided 2026-12-20; regression: on the Quest the Change

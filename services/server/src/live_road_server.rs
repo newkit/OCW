@@ -41,6 +41,11 @@ pub(crate) struct RoadEvents {
 }
 
 impl RoadEvents {
+    /// The network's roads came or went: the records are mapped anew.
+    pub(crate) fn map_again(&mut self) {
+        self.made_of = None;
+    }
+
     fn edge_events(&self) -> Vec<EdgeEvent> {
         self.events.iter().map(|(e, ..)| *e).collect()
     }
@@ -195,7 +200,7 @@ impl GameServer {
         }
     }
 
-    fn live_road_broadcast(&mut self) {
+    pub(crate) fn live_road_broadcast(&mut self) {
         if self.road_wish.is_empty() {
             return;
         }

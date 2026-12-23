@@ -31,7 +31,12 @@ param(
 $ErrorActionPreference = "Stop"
 # A test run: no sound on a real speaker, no real microphone (spec 11.4).
 if ($env:OCW_AUDIO -ne 'on') { $env:OCW_AUDIO = 'off' }
-New-Item -ItemType Directory -Force -Path $Out | Out-Null
+# The app's own empty config, data and activities folders (spec 11.4).
+$folders = Join-Path $env:TEMP "ocw-relaunch-$PID"
+$env:OCW_CONFIG_DIR = Join-Path $folders 'config'
+$env:OCW_DATA_DIR = Join-Path $folders 'data'
+$env:OCW_ACTIVITIES_DIR = Join-Path $folders 'Activities\OCW'
+New-Item -ItemType Directory -Force -Path $Out, $env:OCW_CONFIG_DIR, $env:OCW_DATA_DIR, $env:OCW_ACTIVITIES_DIR | Out-Null
 $exePath = (Resolve-Path $Exe).Path
 $name = [IO.Path]::GetFileNameWithoutExtension($exePath)
 $fails = New-Object System.Collections.Generic.List[string]
@@ -96,6 +101,7 @@ function Invoke-Scenario([string]$label, [string[]]$appArgs, [int]$expectCode, [
 
 Invoke-Scenario "adapter-reset-exit7" @("--relaunch-test", "adapter,reset,exit:7") 7 3
 Invoke-Scenario "reset-kill" @("--relaunch-test", "reset") 0 2 -KillAfterRestart
+Remove-Item -Recurse -Force -LiteralPath $folders -ErrorAction SilentlyContinue
 foreach ($f in $fails) { "     $f" }
 if ($fails.Count -gt 0) { "relaunch test: $($fails.Count) failure(s)"; exit 1 }
 "relaunch test: passed"

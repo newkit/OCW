@@ -860,7 +860,10 @@ pub fn map_json() -> String {
 /// flight (north-up round the unicorn, spec 3.2 Q7) and the point it is
 /// centred on; the workout panel's box beside it (CSS px, spec 3.2 Q1;
 /// `null` without a workout); the navi's screen (`null` hidden), whether
-/// it switched to it by itself, and a field screen's text (3.2 H2).
+/// it switched to it by itself, and a field screen's text (3.2 H2); the row
+/// over it (title, clock, lights of the gradient lit; 3.2 *One device*); the
+/// slim bar's box in the navi's place and its values (an upright phone at
+/// a junction).
 pub fn map_view_json(
     info: &ocw_render::navi_map::NaviMapInfo,
     navi: Option<&ocw_render::navi_screens::NaviShown>,
@@ -881,6 +884,14 @@ pub fn map_view_json(
         "screen": navi.and_then(|n| n.screen).map(|s| s.word()),
         "screen_auto": navi.is_some_and(|n| n.automatic),
         "screen_text": navi.map_or("", |n| n.text.as_str()),
+        "title": navi.map_or("", |n| n.top.title.as_str()),
+        "clock": navi.map_or("", |n| n.top.clock.as_str()),
+        "lights": navi.map_or(0, |n| n.top.lights.lit),
+        "bar": info.bar.map(|b| b.screen),
+        "bar_text": navi.map_or_else(String::new, |n| {
+            let fields: Vec<String> = n.bar.iter().map(|f| f.text()).collect();
+            fields.join(" | ")
+        }),
     })
     .to_string()
 }
@@ -933,6 +944,11 @@ pub fn hud_layout_view_json(
         "voice_shape": format!("{:?}", voice.shape).to_lowercase(),
         "voice_rows": voice.rows,
         "profile": boxes.profile,
+        // The small lines in the top panel (the credits) and the lower
+        // left box (the echo test, the voice notices).
+        "credit": boxes.credit,
+        "voice_box": boxes.voice_box,
+        "junction_fan": boxes.junction_fan,
         // The touch steering's first-ride tip, the slot of the page's
         // screen tip (portrait) and the chevrons (spec 3.2.3).
         "touch_tip": boxes.touch_tip,
@@ -940,6 +956,8 @@ pub fn hud_layout_view_json(
         "chevrons": touch.chevrons,
         // The menu button and the hide button (☰, the eye).
         "buttons": touch.buttons,
+        // The console button beside them.
+        "console_button": touch.console,
         // The bands of the faster / slower marks and feedback.
         "zone_bands": touch.zone_bands,
         "big_lines": boxes.big_lines,
@@ -1703,6 +1721,20 @@ mod tests {
         assert_eq!(none["flight"], true);
         assert_eq!(none["centre"], serde_json::json!([12.5, -40.0]));
         assert!(none["workout"].is_null());
+        // The row over the screen.
+        let navi = ocw_render::navi_screens::NaviShown {
+            top: ocw_render::navi_unit::TopRow {
+                title: "MAP 1/5".into(),
+                clock: "☼ 14:00".into(),
+                lights: ocw_render::navi_unit::Lights::at(Some(0.05)),
+            },
+            ..Default::default()
+        };
+        let top: serde_json::Value =
+            serde_json::from_str(&map_view_json(&info, Some(&navi), None)).unwrap();
+        assert_eq!(top["title"], "MAP 1/5");
+        assert_eq!(top["clock"], "☼ 14:00");
+        assert_eq!(top["lights"], 3);
         let w = ocw_render::workout::WorkoutPanelInfo {
             screen: Some([12.0, 200.0, 320.0, 190.0]),
             ..Default::default()
@@ -1711,6 +1743,21 @@ mod tests {
             serde_json::from_str(&map_view_json(&info, None, Some(&w))).unwrap();
         assert_eq!(v["workout"], serde_json::json!([12.0, 200.0, 320.0, 190.0]));
         assert_eq!(v["workout_compact"], false);
+        // The slim bar in the navi's place (an upright phone).
+        assert!(v["bar"].is_null());
+        let info = ocw_render::navi_map::NaviMapInfo {
+            bar: Some(ocw_render::navi_map::NaviBar {
+                screen: [250.0, 700.0, 170.0, 38.0],
+                fit: ocw_render::navi_bar::BarFit {
+                    rect: Rect::new(314.0, 806.0, 528.0, 854.0),
+                    cells: 3,
+                },
+            }),
+            ..Default::default()
+        };
+        let b: serde_json::Value = serde_json::from_str(&map_view_json(&info, None, None)).unwrap();
+        assert_eq!(b["shown"], false);
+        assert_eq!(b["bar"], serde_json::json!([250.0, 700.0, 170.0, 38.0]));
     }
 
     /// The browser's session and UI without a window: the menu by keys,

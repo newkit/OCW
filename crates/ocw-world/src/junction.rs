@@ -3463,6 +3463,17 @@ impl JunctionSet {
         h + self.lean_at(g, ei, s) * dot(sub(p, c), side_pos(fwd))
     }
 
+    /// Whether the end vertices or stored places of edge `ei` draw a
+    /// junction surface at `p`, `s` metres along the edge (the parked cars
+    /// keep off it, spec 14 Phase 18, 18B).
+    pub fn in_junction(&self, g: &RoadGraph, ei: usize, s: f64, p: P2) -> bool {
+        let e = &g.edges[ei];
+        self.place_height(g, ei, s, p).is_some()
+            || [e.from, e.to]
+                .iter()
+                .any(|v| self.patch_height(g, v.0 as usize, p).is_some())
+    }
+
     /// Whether the rules come from a stored index.
     pub fn is_stored(&self) -> bool {
         self.stored.is_some()

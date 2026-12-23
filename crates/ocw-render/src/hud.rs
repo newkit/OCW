@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use ocw_core::{RiderId, mps_to_kmh};
-use ocw_world::{AVERAGE_AHEAD_M, ElevationProfile, GradeBand, ProfileSpec, RidePath, Track};
+use ocw_world::{ElevationProfile, GradeBand, ProfileSpec, RidePath, Track};
 
 use crate::RideView;
 
@@ -328,6 +328,8 @@ pub fn top_panel_left(ui_w: f32, panel_w: f32, room: f32) -> f32 {
 /// centres it as far as that leaves room ([`top_panel_left`]). On a
 /// narrow compact HUD (a phone in portrait, [`crate::hud_fit`]) the panel
 /// takes the whole width and the column moves below it, on the right.
+/// While the page's log is open, what stands where its buttons go moves
+/// below the row ([`below_log_buttons`]).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: disjoint UI queries
 fn fit_top_panel(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -339,6 +341,9 @@ fn fit_top_panel(
     mut column: Query<&mut Node, (With<HudTopRight>, Without<HudTopPanel>)>,
     mut width: ResMut<TopPanelWidth>,
     status: Option<Res<crate::status_line::HudStatus>>,
+    scale: Option<Res<UiScale>>,
+    touch: Option<Res<crate::touch_hud::TouchHud>>,
+    touch_layout: Option<Res<crate::touch_hud::TouchLayout>>,
 ) {
     /// The status line's widest row with the panel's padding (UI px).
     fn needed(status: Option<&crate::status_line::HudStatus>) -> f32 {
@@ -376,6 +381,34 @@ fn fit_top_panel(
         let pw = (p.size().x * p.inverse_scale_factor()).min(max);
         top_panel_left(ui_px, pw, room).round()
     });
+    // The console button while the page's log is open (UI px).
+    let log_open = touch
+        .as_deref()
+        .filter(|t| t.console == Some(true) && !t.menu_open);
+    let console = log_open
+        .zip(touch_layout.as_deref().and_then(|l| l.console))
+        .map(|(t, [x, y, bw, bh])| {
+            let k = scale.as_deref().map_or(1.0, |s| s.0).max(0.1);
+            let min = (Vec2::new(x, y) - crate::safe_area::ui_offset(Some(w), safe.as_deref())) / k;
+            (
+                Rect::from_corners(min, min + Vec2::new(bw, bh) / k),
+                k,
+                t.left_handed,
+            )
+        });
+    let make_room = |home: Rect| {
+        console
+            .and_then(|(c, k, left_handed)| below_log_buttons(home, c, k, left_handed))
+            .unwrap_or(home.min.y)
+    };
+    let panel_top = match panel_size.single() {
+        Ok(p) if !narrow => {
+            let size = p.size() * p.inverse_scale_factor();
+            let min = Vec2::new(left, TOP_MARGIN_PX);
+            make_room(Rect::from_corners(min, min + size)).round()
+        }
+        _ => TOP_MARGIN_PX,
+    };
     for mut n in &mut panel {
         let want = Val::Px(max);
         if n.max_width != want {
@@ -385,9 +418,18 @@ fn fit_top_panel(
         if n.left != want {
             n.left = want;
         }
+        let want = px(panel_top);
+        if n.top != want {
+            n.top = want;
+        }
     }
     let top = match (narrow, panel_size.single()) {
-        (true, Ok(p)) => column_top_below(p.size().y * p.inverse_scale_factor()),
+        (true, Ok(p)) => {
+            let top = column_top_below(p.size().y * p.inverse_scale_factor());
+            let size = r.size() * r.inverse_scale_factor();
+            let right = ui_px - TOP_MARGIN_PX;
+            make_room(Rect::new(right - size.x, top, right, top + size.y))
+        }
         _ => TOP_MARGIN_PX,
     };
     for mut n in &mut column {
@@ -396,6 +438,24 @@ fn fit_top_panel(
             n.top = want;
         }
     }
+}
+
+/// The top (UI px) of a box of the HUD that moves below the button row
+/// while the page's log is open, because its place `home` is where the log
+/// buttons go – on from the console button `console` to the screen's edge
+/// ([`crate::touch_hud::log_strip`]); `None` where it is not in the way.
+/// The row stays where it is, so the finger that opened the log can close
+/// it. Decided by `home`, never by where the box is now, so it does not
+/// jump back and forth.
+pub fn below_log_buttons(
+    home: Rect,
+    console: Rect,
+    ui_scale: f32,
+    left_handed: bool,
+) -> Option<f32> {
+    let strip = crate::touch_hud::log_strip(console, ui_scale, left_handed);
+    let hit = home.width() > 0.0 && home.height() > 0.0 && !strip.intersect(home).is_empty();
+    hit.then_some(console.max.y + 6.0)
 }
 
 /// Where the top-right column starts (UI px) below a top panel `panel_h`
@@ -421,6 +481,13 @@ pub struct HudBoxes {
     pub profile: Option<[f32; 4]>,
     /// The touch steering's first-ride tip (`crate::touch_hud`).
     pub touch_tip: Option<[f32; 4]>,
+    /// The small lines in the top panel (the providers' credits).
+    pub credit: Option<[f32; 4]>,
+    /// The box of the echo test and the voice notices, lower left
+    /// (`crate::voice`).
+    pub voice_box: Option<[f32; 4]>,
+    /// The junction fan's panel (`crate::junction`), near a junction.
+    pub junction_fan: Option<[f32; 4]>,
     /// The big line's and the small lines' count.
     pub big_lines: usize,
     pub small_lines: usize,
@@ -453,6 +520,9 @@ fn measure_hud(
         Has<HudTopRight>,
         Has<ProfilePanel>,
         Has<crate::touch_hud::TipPanel>,
+        Has<HudSmallText>,
+        Has<crate::voice::Panel>,
+        Has<crate::junction::Overlay>,
     )>,
     big: Query<&Text, (With<HudText>, Without<HudSmallText>)>,
     small: Query<&Text, (With<HudSmallText>, Without<HudText>)>,
@@ -490,8 +560,11 @@ fn measure_hud(
             break;
         }
     }
-    for (c, t, v, top, right, profile, tip) in &nodes {
-        if !(top || right || profile || tip) || !v.get() || c.size().x <= 0.0 {
+    for (c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+        if !(top || right || profile || tip || credit || voice || fan)
+            || !v.get()
+            || c.size().x <= 0.0
+        {
             continue;
         }
         let inv = c.inverse_scale_factor();
@@ -504,6 +577,12 @@ fn measure_hud(
             out.top_right = r;
         } else if tip {
             out.touch_tip = r;
+        } else if credit {
+            out.credit = r;
+        } else if voice {
+            out.voice_box = r;
+        } else if fan {
+            out.junction_fan = r;
         } else {
             out.profile = r;
         }
@@ -786,64 +865,6 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
                 HudSmallText,
             ));
         });
-}
-
-/// The large HUD line: power, speed, cadence, road gradient (at the rider
-/// and, in brackets, the average over the next 100 m), heart rate.
-pub fn main_line(
-    power_w: f64,
-    speed_kmh: f64,
-    cadence_rpm: Option<f64>,
-    grade_percent: f64,
-    ahead_percent: Option<f64>,
-    heart_rate_bpm: Option<f64>,
-    units: Units,
-) -> String {
-    let (speed, unit) = units.speed(speed_kmh);
-    let cadence = cadence_rpm.map_or_else(|| "- rpm".into(), |c| format!("{c:.0} rpm"));
-    // Avoid "-0.0 %" on the flat.
-    let tidy = |g: f64| if g.abs() < 0.05 { 0.0 } else { g };
-    let grade = tidy(grade_percent);
-    let ahead = ahead_percent
-        .map(|a| format!(" ({:.0} m {:+.1} %)", AVERAGE_AHEAD_M, tidy(a)))
-        .unwrap_or_default();
-    let heart = heart_rate_bpm
-        .map(|h| format!("   HR {h:.0}"))
-        .unwrap_or_default();
-    format!("{power_w:>4.0} W   {speed:>5.1} {unit}   {cadence}   {grade:+.1} %{ahead}{heart}")
-}
-
-/// The main line with the power keys' part on top of a trainer's power
-/// beside the total (spec 3.2 *Power source and the power keys*):
-/// "220 W (+100 keys)   …"; unchanged when it is 0.
-pub fn with_key_power(line: String, key_power_w: f64) -> String {
-    if key_power_w.abs() < 0.5 {
-        return line;
-    }
-    match line.find(" W") {
-        Some(i) => format!(
-            "{} ({key_power_w:+.0} keys){}",
-            &line[..i + 2],
-            &line[i + 2..]
-        ),
-        None => line,
-    }
-}
-
-/// The main line while the rider reverses (spec 3.2 *Negative watts
-/// reverse*): "REVERSE" after the power ("-75 W REVERSE   3.6 km/h …");
-/// unchanged at 0 W and more.
-pub fn with_reverse(line: String, power_w: f64) -> String {
-    if power_w > -0.5 {
-        return line;
-    }
-    // After the power and the keys' part.
-    let end = match (line.find(" keys)"), line.find(" W")) {
-        (Some(k), _) => k + " keys)".len(),
-        (None, Some(w)) => w + 2,
-        (None, None) => return line,
-    };
-    format!("{} REVERSE{}", &line[..end], &line[end..])
 }
 
 /// Colour of a profile bar of gradient band `band` (dimmed behind the
@@ -1611,6 +1632,11 @@ impl KeyHelp {
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HudDetails(pub bool);
 
+/// A made-up credit line in the top panel (`dev.hud_credit TEXT`, tests and
+/// pictures: a real one needs a weather provider's data).
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct FakeCredit(pub Option<String>);
+
 /// F1 and "?" toggle the key help (not while the console or the menu is
 /// open).
 fn key_help_keys(
@@ -1669,6 +1695,7 @@ fn update_hud(
     touch: Option<Res<crate::touch_hud::TouchHud>>,
     details: Option<Res<HudDetails>>,
     help: Option<ResMut<KeyHelp>>,
+    fake_credit: Option<Res<FakeCredit>>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut big: Query<(&mut Text, &mut Node), (With<HudText>, Without<HudSmallText>)>,
     mut small: Query<(&mut Text, &mut Node), (With<HudSmallText>, Without<HudText>)>,
@@ -1749,7 +1776,13 @@ fn update_hud(
             format!("{keys} | {} | F1: keys", app_keys.0)
         }
     });
-    let lines = small_lines(&view, keys, details, compact);
+    let mut lines = small_lines(&view, keys, details, compact);
+    if let Some(c) = fake_credit.as_deref().and_then(|c| c.0.as_deref()) {
+        if !lines.is_empty() {
+            lines.push('\n');
+        }
+        lines.push_str(c);
+    }
     let (_, lines) = panel_text(panel_px(&panel, &windows), "", &lines);
     set_text(&mut small, &mut small_node, &lines);
 }
@@ -1886,6 +1919,88 @@ mod tests {
         assert!((top_panel_max_px(2560.0, 345.0, 1.0 / 1.5) - 1440.67).abs() < 0.01);
         // Never narrower than its minimum (the text wraps).
         assert_eq!(top_panel_max_px(400.0, 380.0, 1.0), TOP_PANEL_MIN_PX);
+    }
+
+    /// The page's log is open (its buttons stand on from the console
+    /// button in the button row): the bike computer of a phone held
+    /// sideways, and the top-right column of an upright one, make room
+    /// below the row; the row itself stays where it was before and after.
+    #[test]
+    fn the_hud_makes_room_for_the_log_buttons_and_the_row_stays() {
+        use crate::touch_hud::{CornerButton, corner_row, log_strip};
+        let hit = |a: Rect, b: Rect| !a.intersect(b).is_empty();
+        for (w, h) in [
+            (320.0f32, 568.0f32),
+            (360.0, 640.0),
+            (375.0, 667.0),
+            (390.0, 844.0),
+            (402.0, 874.0),
+            (430.0, 932.0),
+        ] {
+            for sideways in [false, true] {
+                for (size, left_handed) in [0.75f32, 1.0, 1.5]
+                    .into_iter()
+                    .flat_map(|s| [(s, false), (s, true)])
+                {
+                    let css = if sideways {
+                        Vec2::new(h, w)
+                    } else {
+                        Vec2::new(w, h)
+                    };
+                    let l = crate::hud_fit::HudLayout::of(css, size);
+                    let (ui, k) = (l.ui_px, l.ui_scale(size));
+                    let case = format!("{css} HUD {size} left-handed {left_handed}");
+                    // The two rows of a phone's status line.
+                    let pw = if l.narrow {
+                        ui.x - 2.0 * TOP_MARGIN_PX
+                    } else {
+                        500.0f32.min(ui.x * 0.94)
+                    };
+                    let left = top_panel_left(ui.x, pw, ui.x - 2.0 * TOP_MARGIN_PX);
+                    let panel = Rect::new(left, TOP_MARGIN_PX, left + pw, TOP_MARGIN_PX + 85.0);
+                    let col_top = if l.narrow {
+                        column_top_below(85.0)
+                    } else {
+                        TOP_MARGIN_PX
+                    };
+                    let column =
+                        Rect::new(ui.x - 72.0, col_top, ui.x - TOP_MARGIN_PX, col_top + 20.0);
+                    let home = if l.narrow { column } else { panel };
+                    let avoid = |r: Rect| if l.narrow { [panel, r] } else { [r, r] };
+                    let row = corner_row(ui, k, &avoid(home), left_handed, true);
+                    for (b, r) in &row {
+                        assert!(!hit(*r, panel) && !hit(*r, home), "{case}: {b:?}");
+                    }
+                    let console = row[2].1;
+                    assert_eq!(row[2].0, CornerButton::Console);
+                    let strip = log_strip(console, k, left_handed);
+                    let Some(top) = below_log_buttons(home, console, k, left_handed) else {
+                        assert!(!hit(strip, home), "{case}");
+                        continue;
+                    };
+                    let moved = Rect::new(home.min.x, top, home.max.x, top + home.height());
+                    // Clear of the whole line, not only of the buttons.
+                    assert!(moved.min.y >= console.max.y + 5.9, "{case}: {moved:?}");
+                    assert!(!hit(strip, moved), "{case}");
+                    assert_eq!(
+                        corner_row(ui, k, &avoid(moved), left_handed, true),
+                        row,
+                        "{case}: the row must not move"
+                    );
+                }
+            }
+        }
+        // The user's phone held sideways: the bike computer does move.
+        let l = crate::hud_fit::HudLayout::of(Vec2::new(874.0, 402.0), 1.0);
+        let left = top_panel_left(l.ui_px.x, 500.0, l.ui_px.x - 24.0);
+        let home = Rect::new(left, 12.0, left + 500.0, 97.0);
+        let row = corner_row(l.ui_px, l.fit, &[home], false, true);
+        assert_eq!(below_log_buttons(home, row[2].1, l.fit, false), Some(86.0));
+        assert_eq!(
+            below_log_buttons(Rect::default(), row[2].1, l.fit, false),
+            None,
+            "nothing there (an empty column)"
+        );
     }
 
     /// The status line stands centred at the top (H1, 2026-12-21): its
@@ -2126,83 +2241,6 @@ mod tests {
     #[test]
     fn time_format() {
         assert_eq!(super::format_time(3725.0), "1:02:05");
-    }
-
-    #[test]
-    fn the_keys_part_shows_beside_the_total() {
-        let line = super::main_line(220.0, 30.0, Some(90.0), 1.0, None, None, Units::Metric);
-        assert!(
-            super::with_key_power(line.clone(), 100.0).starts_with(" 220 W (+100 keys)   "),
-            "{}",
-            super::with_key_power(line.clone(), 100.0)
-        );
-        assert_eq!(super::with_key_power(line.clone(), 0.0), line);
-    }
-
-    /// Negative watts (spec 3.2 *Negative watts reverse*): the negative
-    /// total, the keys' negative part on a trainer and "REVERSE".
-    #[test]
-    fn negative_watts_show_reverse() {
-        let line = super::main_line(-75.0, 3.6, None, 0.0, None, None, Units::Metric);
-        assert!(line.starts_with(" -75 W "), "{line:?}");
-        let shown = super::with_reverse(line.clone(), -75.0);
-        assert!(
-            shown.starts_with(" -75 W REVERSE     3.6 km/h"),
-            "{shown:?}"
-        );
-        let trainer = super::with_key_power(
-            super::main_line(-100.0, 2.0, Some(80.0), 0.0, None, None, Units::Metric),
-            -250.0,
-        );
-        let shown = super::with_reverse(trainer, -100.0);
-        assert!(
-            shown.starts_with("-100 W (-250 keys) REVERSE "),
-            "{shown:?}"
-        );
-        assert_eq!(super::with_reverse(line.clone(), 0.0), line);
-        assert_eq!(super::with_reverse(line.clone(), 120.0), line);
-    }
-
-    #[test]
-    fn main_line_shows_the_gradient() {
-        assert_eq!(
-            super::main_line(330.0, 10.66, Some(86.0), 11.43, None, None, Units::Metric),
-            " 330 W    10.7 km/h   86 rpm   +11.4 %"
-        );
-        assert_eq!(
-            super::main_line(
-                0.0,
-                0.0,
-                None,
-                -0.02,
-                Some(0.01),
-                Some(142.0),
-                Units::Metric
-            ),
-            "   0 W     0.0 km/h   - rpm   +0.0 % (100 m +0.0 %)   HR 142"
-        );
-        assert!(
-            super::main_line(200.0, 35.0, None, -8.25, None, None, Units::Metric)
-                .ends_with("-8.2 %")
-        );
-        // The average over the next 100 m in brackets.
-        assert!(
-            super::main_line(
-                250.0,
-                14.0,
-                Some(80.0),
-                9.4,
-                Some(7.81),
-                None,
-                Units::Metric
-            )
-            .ends_with("+9.4 % (100 m +7.8 %)")
-        );
-        // 40 km/h = 24.9 mph.
-        assert_eq!(
-            super::main_line(250.0, 40.0, None, 0.0, None, None, Units::Imperial),
-            " 250 W    24.9 mph   - rpm   +0.0 %"
-        );
     }
 
     /// Spec 3.2 *Climbing next to the distance*: the climbing next to the

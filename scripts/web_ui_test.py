@@ -507,7 +507,7 @@ class UiTest:
                    m.get("shown") and m.get("flight") and abs(c[0] - pos[0]) < 30 and abs(c[1] - pos[2]) < 30,
                    (m.get("shown"), m.get("flight"), c, pos, m.get("banner")))
         self.check("unicorn: the map's banner gives the height and the speed",
-                   " up " in (m.get("banner") or "") and "heading" in (m.get("banner") or ""), m.get("banner"))
+                   " up " in (m.get("banner") or "") and "° " in (m.get("banner") or ""), m.get("banner"))
         self.shot("unicorn-flight")
         self.key("i")
         g = self.wait_god(lambda g: g.get("panel") and g.get("crosshair"), timeout=3.0)

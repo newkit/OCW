@@ -2343,6 +2343,8 @@ impl GameServer {
         let rejoin_token = self.new_rejoin_token();
         self.rejoin_tokens.insert(conn, rejoin_token.clone());
         self.compact.set(conn, hello.compact_snapshots);
+        self.vehicles
+            .finds_roads_by_id(conn, hello.traffic_edge_ids);
         if hello.weather_cells {
             self.cell_clients.insert(conn);
         } else {
@@ -2392,6 +2394,7 @@ impl GameServer {
             rejoin_token,
             resumed,
             ride_restart: true,
+            probes_silent_path: true,
             compact_snapshots: hello.compact_snapshots,
             input_ack: true,
             world_grid: self.world_grid.clone(),
@@ -3939,6 +3942,8 @@ mod tests {
             route_tracks: true,
             takes_route_edges: false,
             weather_cells: false,
+            probes_silent_path: false,
+            traffic_edge_ids: false,
             rides_earth: false,
         })))
     }
@@ -3965,6 +3970,8 @@ mod tests {
                 route_tracks: true,
                 takes_route_edges: false,
                 weather_cells: false,
+                probes_silent_path: false,
+                traffic_edge_ids: false,
                 rides_earth: false,
             }))),
         );
@@ -6584,6 +6591,8 @@ mod tests {
                 route_tracks: true,
                 takes_route_edges: false,
                 weather_cells: false,
+                probes_silent_path: false,
+                traffic_edge_ids: false,
                 rides_earth: false,
             };
             let conn = server.connect();

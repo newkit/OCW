@@ -61,6 +61,7 @@ pub fn keep_package_wide(pkg: &mut WorldPackage, whole: &WorldPackage) {
             stops: t.stops.clone(),
             bus_routes: t.bus_routes.clone(),
             parking: t.parking.clone(),
+            blocks: Default::default(),
         })
     });
     pkg.aero = whole.aero.clone();

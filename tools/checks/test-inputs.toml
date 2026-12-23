@@ -147,7 +147,7 @@ why = "tree scan: reads the sources of every crate"
 
 [[always]]
 crate = "ocw-desktop"
-filter = "binary(no_sound_in_test_runs)"
+filter = "binary(no_sound_in_test_runs) | binary(own_folders_in_test_runs)"
 why = "tree scan: reads scripts/, the Makefile and .claude/skills"
 
 [[always]]

@@ -9,6 +9,7 @@
 //! | `lan`, `home-wifi` | no other rider steps more than 0.1 m in a frame beyond its own movement; no stop; no own correction > 0.25 m (`home-wifi`: one a minute); no snap; delay ≤ 150 ms |
 //! | `reference`, `reordering`, `transatlantic`, `mobile-4g` | no step over 0.3 m; no stop; no own snap; the drawn speed within 10 % of the steps at p99; delay ≤ 250 ms (`mobile-4g`: 300 ms, the R2 bound, for its outage); own corrections > 0.25 m at most 3 a minute (`transatlantic`, `mobile-4g`), 1 a minute otherwise |
 //! | `bad` (the limit of 6.3) | no own snap, no snap of the others, no stop ("no snap, no freeze") |
+//! | `drop-5s` (the network gone for 5 s) | no own snap; the others stand without data and are drawn at their place after it |
 
 use serde_json::Value;
 
@@ -33,7 +34,7 @@ pub struct Limits {
 }
 
 /// The profiles the relay runs know.
-pub const PROFILES: [&str; 7] = [
+pub const PROFILES: [&str; 8] = [
     "lan",
     "home-wifi",
     "reference",
@@ -41,6 +42,7 @@ pub const PROFILES: [&str; 7] = [
     "transatlantic",
     "mobile-4g",
     "bad",
+    "drop-5s",
 ];
 
 /// The thresholds of `profile` (None: an unknown profile).
@@ -82,6 +84,16 @@ pub fn limits(profile: &str) -> Option<Limits> {
             max_jump_m: None,
             large_corrections_per_min: None,
             no_others_snap: true,
+            p99_speed_dev_pct: None,
+            max_delay_ms: None,
+            ..everyday
+        },
+        // Without data for 5 s the others roll out to a stand and are drawn
+        // at their place when it is over (R5): only the own ride is judged.
+        "drop-5s" => Limits {
+            max_jump_m: None,
+            no_stops: false,
+            large_corrections_per_min: None,
             p99_speed_dev_pct: None,
             max_delay_ms: None,
             ..everyday

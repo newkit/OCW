@@ -163,14 +163,15 @@ impl Start {
 pub struct VrUnavailable(pub String);
 
 /// After the app's plugins: the VR plugins and the console command;
-/// `look_down_deg`: `--vr-look-down`.
-pub fn add(app: &mut App, start: Start, look_down_deg: f32) {
+/// `look_down_deg`: `--vr-look-down`; `sim_eye`: `--vr-sim-eye`.
+pub fn add(app: &mut App, start: Start, look_down_deg: f32, sim_eye: Option<UVec2>) {
     register_console(app);
     let running = !matches!(start, Start::Off | Start::Unavailable(_));
     match start {
         Start::Off => {}
         Start::Sim => {
-            app.insert_resource(VrConfig::sim()).add_plugins(PcVrPlugin);
+            let cfg = sim_eye.map_or_else(VrConfig::sim, VrConfig::sim_with_eye);
+            app.insert_resource(cfg).add_plugins(PcVrPlugin);
             // Both eyes on the monitor, unless the setting says otherwise.
             app.insert_resource(VrMirror::Both);
             vr_quality(app);
@@ -222,7 +223,7 @@ pub(crate) fn register_console(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("vr")
-            .about("VR (spec §14 Phase 11): status, recentre (key C, both grips), mirror [eye|both|chase] (what the monitor shows), reconnect, computer size PERCENT | tilt DEG (the bike computer), look-down DEG (screenshots), pads on|off (--vr-sim: controllers at rest, for the VR pages' controls), aim U V|off (--vr-sim: the laser pointer of a simulated right hand at the menu panel's U V, 0–1 from the top left), trigger VALUE (--vr-sim: the right trigger, 0–1)")
+            .about("VR (spec §14 Phase 11): status, recentre (key C, both grips), mirror [eye|both|chase] (what the monitor shows), reconnect, computer size PERCENT | tilt DEG (the bike computer), look-down DEG [NEARER] (screenshots: the view turned down, leaning in by NEARER m), pads on|off (--vr-sim: controllers at rest, for the VR pages' controls), aim U V|off (--vr-sim: the laser pointer of a simulated right hand at the menu panel's U V, 0–1 from the top left), trigger VALUE (--vr-sim: the right trigger, 0–1)")
             .arg(
                 Arg::new("action")
                     .value_parser([
@@ -247,7 +248,7 @@ pub(crate) fn register_console(app: &mut App) {
             match action {
                 // Shared with the browser's `vr computer` (WebXR).
                 "computer" => ocw_render::vr::computer::command(world, value, amount),
-                "look-down" => look_down_command(world, value),
+                "look-down" => look_down_command(world, value, amount),
                 "aim" | "trigger" => pointer_command(world, action, value, amount),
                 _ => vr_command(world, action, value),
             }
@@ -310,15 +311,23 @@ fn pointer_command(
     Ok(said)
 }
 
-/// `vr look-down DEG`: the view turned down (screenshots of the bike
-/// computer).
-fn look_down_command(world: &mut World, value: Option<&str>) -> Result<String, String> {
+/// `vr look-down DEG [NEARER]`: the view turned down, and leaning in by
+/// NEARER metres (screenshots of the bike computer).
+fn look_down_command(
+    world: &mut World,
+    value: Option<&str>,
+    nearer: Option<&str>,
+) -> Result<String, String> {
     let Some(mut state) = world.get_resource_mut::<VrState>() else {
         return Ok("VR is off".into());
     };
     if let Some(v) = value {
         let deg: f32 = v.trim_end_matches('°').parse().map_err(|_| "degrees")?;
         state.look_down_deg = deg.clamp(-90.0, 90.0);
+        state.look_nearer_m = nearer
+            .map_or(Ok(0.0), str::parse::<f32>)
+            .map_err(|_| "metres nearer")?
+            .clamp(0.0, 1.0);
     }
     Ok(format!(
         "looking down {:.0}° (0: the head as tracked)",
@@ -464,7 +473,7 @@ mod tests {
     fn app(start: Start) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, ConsoleCorePlugin));
-        add(&mut app, start, 0.0);
+        add(&mut app, start, 0.0, None);
         app
     }
 

@@ -1,9 +1,11 @@
 //! The HUD's navigation map (spec §3.2 *Navigation map*): a bike
 //! computer's map screen in the lower right corner, both apps.
 //!
-//! - **The device:** a rounded dark bezel; on top the next-turn banner
-//!   ("↱ 250 m Street name": the turn arrow, the distance, the street);
-//!   below it the map screen, heading-up with the rider's arrow fixed in
+//! - **The device:** a rounded dark bezel; on top the screen's title with
+//!   the place's clock and the lights of the gradient
+//!   ([`crate::navi_unit::TopRow`], as on the bike computer in VR), under
+//!   them the next-turn banner ("↱ 250 m Street name": the turn arrow, the
+//!   distance, the street); below it the map screen, heading-up with the rider's arrow fixed in
 //!   the lower third, the compass needle, the scale bar and the zoom.
 //! - **The map:** land use as soft fills, water, buildings as small blocks
 //!   close in, roads by class (main roads wider), the route bold (route
@@ -67,6 +69,7 @@ use ocw_map::view::{NaviView, bearing, smooth_heading};
 
 use crate::RideView;
 use crate::hud::{HudPanel, LookAhead, ShowHud, Units};
+use crate::navi_unit;
 use crate::safe_area::SafeArea;
 
 pub struct NaviMapPlugin;
@@ -76,16 +79,19 @@ impl Plugin for NaviMapPlugin {
         embedded_asset!(app, "navi_map.wesl");
         app.add_plugins(UiMaterialPlugin::<NaviMapMaterial>::default());
         add_logic(app);
-        app.add_systems(Startup, spawn_device).add_systems(
-            Update,
-            (
-                fit_device.in_set(MapFitSet),
-                crate::navi_screens::update_screens,
-                crate::navi_screens::draw_screens,
-                update_map,
-            )
-                .chain(),
-        );
+        app.add_systems(Startup, (spawn_device, crate::navi_bar::spawn))
+            .add_systems(
+                Update,
+                (
+                    fit_device.in_set(MapFitSet),
+                    crate::navi_screens::update_screens,
+                    crate::navi_bar::draw,
+                    crate::navi_screens::draw_screens,
+                    crate::navi_screens::draw_top,
+                    update_map,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -101,13 +107,18 @@ pub fn add_logic(app: &mut App) {
         .init_resource::<MapZoom>()
         .init_resource::<NaviMapLabels>()
         .init_resource::<NaviMapInfo>()
+        .init_resource::<NaviMapFrame>()
+        .init_resource::<MapViewer>()
         .init_resource::<MapAvoidRects>();
     crate::navi_screens::add(app);
 }
 
-/// The layout system for the field screens' system test.
-#[cfg(test)]
-pub(crate) fn add_fit(app: &mut App) {
+/// The layout system alone with a bare device, for headless tests (no
+/// images, no drawing).
+pub fn add_fit(app: &mut App) {
+    app.add_systems(Startup, |mut commands: Commands| {
+        commands.spawn((Node::default(), Device));
+    });
     app.add_systems(Update, fit_device.in_set(MapFitSet));
 }
 
@@ -142,6 +153,9 @@ pub struct NaviMapInfo {
     /// The hidden navi's tab on a touch screen (window px, as `rect`):
     /// a tap on it shows the navi again (spec 3.2 H2).
     pub tab: Option<[f32; 4]>,
+    /// The slim bar in the navi's place (an upright phone whose junction
+    /// picker takes the navi's room; `rect` is `None` then).
+    pub bar: Option<NaviBar>,
     /// The banner as text ("↱ 250 m Street name").
     pub banner: String,
     /// The zoom: the level shown (1 … 7) and whether auto.
@@ -163,6 +177,79 @@ pub struct NaviMapInfo {
     /// The widest a field screen may grow to the left (UI px; the Status
     /// screen).
     pub max_w: f32,
+}
+
+/// A second screen that draws this map (the bike computer in VR, spec 3.2
+/// *VR (H4)*): it needs the ring textures for a map of this size, also
+/// while the navi itself is hidden.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct MapViewer {
+    /// The other screen's map (map points); `None`: no other screen.
+    pub size: Option<[f32; 2]>,
+    /// The texels per map point × 4 it wants (4 to 6).
+    pub density4: u32,
+}
+
+/// The map as drawn this frame, for a second screen ([`MapViewer`]): the
+/// ring textures and where they are, the pose, the look.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct NaviMapFrame {
+    pub base: Handle<Image>,
+    pub route: Handle<Image>,
+    /// Changes when the textures' content does.
+    pub rev: u64,
+    /// The rider (or unicorn) and the map's up; the arrow's bearing (rad).
+    pub at: [f64; 2],
+    pub heading: f64,
+    pub arrow: f64,
+    pub anchor_uv: [f32; 2],
+    pub m_per_px: f64,
+    pub shade: Shade,
+    /// The ring: metres per texel, its side (texels) and the window of
+    /// tiles it holds (absolute texels: min, max; `None`: empty yet).
+    pub m_per_texel: f64,
+    pub ring_texels: f64,
+    pub window: Option<([f64; 2], [f64; 2])>,
+    /// The passes the route crosses (indices into [`NaviMapLabels`]).
+    pub crossed: std::collections::BTreeSet<usize>,
+}
+
+impl NaviMapFrame {
+    /// The material's uniform that draws the ring textures in `view`.
+    pub fn params(&self, view: &NaviView) -> NaviMapParams {
+        let mt = self.m_per_texel.max(1e-6);
+        let (ax, ay) = view.texel_axes(mt);
+        let ring = self.ring_texels.max(1.0);
+        let rt = [view.rider[0] / mt, view.rider[1] / mt];
+        let (lo, hi) = self.window.unwrap_or((rt, rt));
+        let g = Palette::of(self.shade).ground;
+        let ground = Color::srgb_u8(g[0], g[1], g[2]).to_linear();
+        NaviMapParams {
+            ring: Vec4::new(
+                rt[0].rem_euclid(ring) as f32,
+                rt[1].rem_euclid(ring) as f32,
+                ring as f32,
+                1.0,
+            ),
+            axes: Vec4::new(ax[0] as f32, ax[1] as f32, ay[0] as f32, ay[1] as f32),
+            anchor: Vec4::new(
+                view.anchor_uv[0],
+                view.anchor_uv[1],
+                (lo[0] - rt[0]) as f32,
+                (lo[1] - rt[1]) as f32,
+            ),
+            window: Vec4::new((hi[0] - rt[0]) as f32, (hi[1] - rt[1]) as f32, 0.0, 0.0),
+            ground: Vec4::new(ground.red, ground.green, ground.blue, 1.0),
+        }
+    }
+}
+
+/// The slim bar's place ([`crate::navi_bar`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NaviBar {
+    /// On the window (logical px: left, top, width, height).
+    pub screen: [f32; 4],
+    pub fit: crate::navi_bar::BarFit,
 }
 
 /// Marks a HUD node the map keeps clear of (the top panel, the top-right
@@ -190,7 +277,8 @@ pub const BEZEL_BORDER: f32 = 2.0;
 pub const BANNER_H: f32 = 44.0;
 pub const BANNER_GAP: f32 = 4.0;
 /// The map screen's preferred and least width (UI px); its height is
-/// [`MAP_ASPECT`] × the width (a portrait screen, as on a bike computer).
+/// [`MAP_ASPECT`] × the width (a portrait screen, as on a bike computer),
+/// a little less in a short column ([`map_height`]).
 pub const MAP_W: f32 = 240.0;
 pub const MAP_MIN_W: f32 = 120.0;
 pub const MAP_ASPECT: f32 = 1.1;
@@ -215,15 +303,28 @@ pub struct MapFit {
     pub max_w: f32,
 }
 
-/// The device's extra width and height around the map screen.
+/// The top row and the gap under it.
+const TOP_ROW: f32 = crate::navi_screens::TOP_H + BANNER_GAP;
+
+/// The device's extra width and height around the map screen: the bezel,
+/// the top row and the banner.
 pub fn bezel_extra() -> Vec2 {
     let side = 2.0 * (BEZEL_PAD + BEZEL_BORDER);
-    Vec2::new(side, side + BANNER_H + BANNER_GAP)
+    Vec2::new(side, side + TOP_ROW + BANNER_H + BANNER_GAP)
+}
+
+/// The height of a map screen `w` wide with `room` for it: [`MAP_ASPECT`] ×
+/// the width, or up to the top row's height less where the column is short
+/// – the navi shows wherever it did without that row, as wide. `None`: no
+/// room.
+fn map_height(w: f32, room: f32) -> Option<f32> {
+    let full = (w * MAP_ASPECT).floor();
+    (room >= full - TOP_ROW).then(|| full.min(room.floor()))
 }
 
 /// Where the boxes of `above` end over the column from `left` to `right`
 /// (UI px, with the gap).
-fn top_limit(above: &[Rect], left: f32, right: f32, bottom: f32) -> f32 {
+pub(crate) fn top_limit(above: &[Rect], left: f32, right: f32, bottom: f32) -> f32 {
     above
         .iter()
         .filter(|r| r.max.x + GAP_PX > left && r.min.x < right && r.min.y < bottom)
@@ -272,8 +373,7 @@ pub fn fit_map(
     while w >= MAP_MIN_W {
         let left = right - w - extra.x;
         let top_limit = top_limit(above, left, right, bottom);
-        let h = (w * MAP_ASPECT).floor();
-        if bottom - top_limit >= h + extra.y {
+        if let Some(h) = map_height(w, bottom - top_limit - extra.y) {
             let size = Vec2::new(w, h) + extra;
             let min = Vec2::new(right - size.x, bottom - size.y);
             return Some(MapFit {
@@ -322,8 +422,7 @@ pub fn fit_map_compact(
     while w >= MAP_MIN_W {
         let left = right - w - extra.x;
         let top_limit = top_limit(above, left, right, bottom);
-        let h = (w * MAP_ASPECT).floor();
-        if bottom - top_limit >= h + extra.y {
+        if let Some(h) = map_height(w, bottom - top_limit - extra.y) {
             let size = Vec2::new(w, h) + extra;
             let min = Vec2::new(right - size.x, bottom - size.y);
             return Some(MapFit {
@@ -416,6 +515,21 @@ fn icon_image(px: u32, rgba: Vec<u8>) -> Image {
     )
 }
 
+/// The rider's arrow and the compass needle for the bike computer in VR.
+pub fn arrow_icon() -> Image {
+    icon_image(ICON_PX, rider_arrow(ICON_PX, [255, 120, 30, 255]))
+}
+
+/// The banner's arrow for a turn of `deg` ([`navi_unit::turn_deg`]): bent
+/// at the junction, round for a turn back.
+pub fn turn_icon(deg: i32) -> Image {
+    icon_image(ICON_PX, turn_arrow(f64::from(deg), ICON_PX, [255; 4]))
+}
+
+pub fn compass_icon() -> Image {
+    icon_image(ICON_PX, compass(ICON_PX))
+}
+
 /// Copies a tile's texels into slot `slot` of a ring image's data
 /// (`None`: clears it).
 pub fn write_slot(data: &mut [u8], side: u32, ring: &Ring, slot: usize, tile: Option<&[u8]>) {
@@ -491,8 +605,11 @@ const ICON_PX: u32 = 64;
 const COMPASS_PX: f32 = 24.0;
 const BEZEL: Color = Color::srgb(0.09, 0.10, 0.11);
 const BEZEL_EDGE: Color = Color::srgb(0.27, 0.29, 0.32);
-const BANNER_DAY: Color = Color::srgb(0.05, 0.36, 0.25);
-const BANNER_NIGHT: Color = Color::srgb(0.04, 0.20, 0.15);
+/// The banner's arrow, its gaps, and the street's font and least font.
+const TURN_PX: f32 = 36.0;
+const TURN_GAP: f32 = 6.0;
+const STREET_FONT: f32 = 12.5;
+const STREET_FONT_MIN: f32 = 11.0;
 /// The scale bar's longest length (UI px).
 const SCALE_MAX_PX: f64 = 70.0;
 
@@ -516,7 +633,7 @@ fn spawn_device(
         rider_arrow(ICON_PX, Palette::of(Shade::Day).rider_dot),
     ));
     let needle = images.add(icon_image(ICON_PX, compass(ICON_PX)));
-    let turn = images.add(icon_image(ICON_PX, turn_arrow(0.0, ICON_PX, [255; 4])));
+    let turn = images.add(turn_icon(0));
     let text = |size: f32, c: Color| {
         (
             Text::new(""),
@@ -548,40 +665,49 @@ fn spawn_device(
             Pickable::IGNORE,
         ))
         .with_children(|d| {
+            crate::navi_screens::spawn_top(d);
             d.spawn((
                 Node {
                     height: px(BANNER_H),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
-                    column_gap: px(6),
-                    padding: UiRect::axes(px(6), px(2)),
+                    column_gap: px(TURN_GAP),
+                    padding: UiRect::axes(px(TURN_GAP), px(2)),
                     border_radius: BorderRadius::all(px(9)),
                     overflow: Overflow::clip(),
                     ..default()
                 },
-                BackgroundColor(BANNER_DAY),
+                BackgroundColor(navi_unit::TURN_DAY),
                 BannerBox,
                 Pickable::IGNORE,
             ))
             .with_children(|b| {
                 b.spawn((
                     Node {
-                        width: px(36),
-                        height: px(36),
+                        width: px(TURN_PX),
+                        height: px(TURN_PX),
                         flex_shrink: 0.0,
                         ..default()
                     },
                     ImageNode::new(turn),
                     BannerIcon,
                 ));
+                // It takes the room beside the arrow and asks for none: a
+                // long street never makes the device wider than its map.
                 b.spawn(Node {
                     flex_direction: FlexDirection::Column,
                     overflow: Overflow::clip(),
+                    width: px(0),
+                    flex_grow: 1.0,
                     ..default()
                 })
                 .with_children(|c| {
                     c.spawn((text(19.0, Color::WHITE), BannerDistance));
-                    c.spawn((text(12.5, Color::srgb(0.86, 0.93, 0.89)), BannerStreet));
+                    c.spawn((
+                        text(STREET_FONT, navi_unit::STREET),
+                        TextLayout::no_wrap(),
+                        BannerStreet,
+                    ));
                 });
             });
             d.spawn((
@@ -775,9 +901,11 @@ fn fit_device(
     view: Option<Res<RideView>>,
     mut info: ResMut<NaviMapInfo>,
     mut rects: ResMut<MapAvoidRects>,
-    (layout, touch): (
+    (layout, touch, time, mut calm): (
         Option<Res<crate::hud_fit::HudLayout>>,
         Option<Res<crate::touch_hud::TouchHud>>,
+        Res<Time>,
+        Local<crate::navi_bar::Calm>,
     ),
     mut tab: Query<
         &mut Node,
@@ -819,16 +947,42 @@ fn fit_device(
     let want =
         show.0 && hud.as_ref().is_none_or(|h| h.0) && view.as_deref().is_some_and(map_wanted);
     // A phone (the compact HUD): the smaller navi (spec 3.2 H2).
-    let compact = layout.is_some_and(|l| l.compact);
-    let fit = want
-        .then(|| {
-            if compact {
-                fit_map_compact(win, fan_rect(win, left), left, &above)
+    let compact = layout.as_ref().is_some_and(|l| l.compact);
+    let upright = layout.is_some_and(|l| l.narrow) && win.y > win.x;
+    let mut bar = None;
+    let fit = match view.as_deref().filter(|_| want) {
+        None => None,
+        Some(_) if !compact => fit_map(win, fan_rect(win, left), left, &above),
+        Some(v) => {
+            let fan = fan_rect(win, left);
+            let fit = fit_map_compact(win, fan, left, &above);
+            if fit.is_some() || !upright {
+                fit
+            } else if calm.step(
+                v.junction.is_some(),
+                || crate::navi_bar::picker_in_s(v),
+                time.delta_secs_f64(),
+            ) {
+                bar = crate::navi_bar::fit_bar(win, fan, &above);
+                None
             } else {
-                fit_map(win, fan_rect(win, left), left, &above)
+                // No picker: its place is free.
+                fit_map_compact(win, Rect::from_corners(win, win), left, &above)
             }
-        })
-        .flatten();
+        }
+    };
+    let bar = bar.map(|fit| NaviBar {
+        screen: [
+            fit.rect.min.x * scale + off.x,
+            fit.rect.min.y * scale + off.y,
+            fit.rect.width() * scale,
+            fit.rect.height() * scale,
+        ],
+        fit,
+    });
+    if info.bar != bar {
+        info.bar = bar;
+    }
     // Hidden on a touch screen: its tab, where the navi's corner is.
     let tab_on = !show.0
         && hud.is_none_or(|h| h.0)
@@ -1176,10 +1330,15 @@ fn update_map(
     )>,
     mut texts: ParamSet<(
         Query<&mut Text, (With<BannerDistance>, Without<Label>)>,
-        Query<&mut Text, (With<BannerStreet>, Without<Label>)>,
+        Query<(&mut Text, &mut TextFont), (With<BannerStreet>, Without<Label>)>,
         Query<&mut Text, (With<ScaleText>, Without<Label>)>,
         Query<&mut Text, (With<ZoomText>, Without<Label>)>,
     )>,
+    (viewer, mut frame, navi): (
+        Res<MapViewer>,
+        ResMut<NaviMapFrame>,
+        Res<crate::navi_screens::NaviShown>,
+    ),
     (mut banner_bg, banner_icon, arrow_image, mut scale_ink): (
         Query<&mut BackgroundColor, (With<BannerBox>, Without<Dot>, Without<Label>)>,
         Query<(&ImageNode, &ChildOf), With<BannerIcon>>,
@@ -1188,7 +1347,8 @@ fn update_map(
     ),
 ) {
     let Some(view) = view else { return };
-    if info.rect.is_none() {
+    let on_navi = info.rect.is_some();
+    if !on_navi && viewer.size.is_none() {
         return;
     }
     let Ok(mat_node) = screen.single() else {
@@ -1201,8 +1361,15 @@ fn update_map(
     let (rider, rider_bearing) = (pose.at, pose.arrow);
     let Some(local) = view.local() else { return };
     let dt = time.delta_secs_f64();
-    let size = Vec2::new(info.map[0].max(1.0), info.map[1].max(1.0));
-    let imperial = units.is_some_and(|u| *u == Units::Imperial);
+    // The navi's map, or the other screen's while the navi is hidden; the
+    // textures reach as far as the larger one needs.
+    let own = Vec2::from(info.map).max(Vec2::ONE);
+    let size = match viewer.size {
+        Some(v) if !on_navi => Vec2::from(v).max(Vec2::ONE),
+        _ => own,
+    };
+    let units = units.map_or(Units::Metric, |u| *u);
+    let imperial = units == Units::Imperial;
     // The source (the world set's loaded packages).
     let key = cache.source.as_ref().and_then(|s| s.0);
     let now_key = world.as_ref().map(|w| {
@@ -1282,11 +1449,16 @@ fn update_map(
         size: [size.x, size.y],
         anchor_uv,
     };
-    let d4 = density4(
+    let mut d4 = density4(
         windows.single().ok(),
         ui_scale.as_ref().map_or(1.0, |s| s.0),
     );
-    let reach_pts = f64::from(nview.reach_px());
+    let mut reach_pts = f64::from(nview.reach_px());
+    if let Some(v) = viewer.size {
+        d4 = d4.max(viewer.density4.clamp(4, 6));
+        let other = NaviView { size: v, ..nview };
+        reach_pts = reach_pts.max(f64::from(other.reach_px()));
+    }
     let n = slots_for(reach_pts * f64::from(d4) / 4.0 * 1.25);
     let want = Look {
         level,
@@ -1359,6 +1531,7 @@ fn update_map(
         }
     }
     info.tiles_drawn += drawn;
+    let mut rev = frame.rev + drawn;
     // Swap when the back buffer has what the map shows.
     if let Some(b) = &cache.back
         && b.ring.complete_within(rider, reach_for(b, mpp) + 2.0)
@@ -1397,6 +1570,7 @@ fn update_map(
     if cache.route_dirty || cache.route_ring.as_ref().is_none_or(|r| r.n != fring.n) {
         cache.route_ring = Some(Ring::new(fring.n, fring.m_per_texel));
         cache.route_dirty = false;
+        rev += 1;
         // A full redraw: every slot cleared first.
         if let Some(h) = &cache.route_image
             && let Some(mut img) = images.get_mut(h)
@@ -1413,6 +1587,7 @@ fn update_map(
             && let Some(mut img) = images.get_mut(&h)
             && let Some(data) = img.data.as_mut()
         {
+            rev += 1;
             for s in stale {
                 write_slot(data, route_side, rring, s, None);
             }
@@ -1431,32 +1606,22 @@ fn update_map(
         }
     }
     // The material: the front texture turned heading-up.
-    let mt = flook.m_per_texel();
-    let (ax, ay) = nview.texel_axes(mt);
-    let ring_size = f64::from(fring.size_texels());
-    let rt = [rider[0] / mt, rider[1] / mt];
-    let (lo, hi) = fring
-        .window_texels()
-        .unwrap_or(([rt[0], rt[1]], [rt[0], rt[1]]));
-    let g = pal.ground;
-    let ground = Color::srgb_u8(g[0], g[1], g[2]).to_linear();
-    let params = NaviMapParams {
-        ring: Vec4::new(
-            rt[0].rem_euclid(ring_size) as f32,
-            rt[1].rem_euclid(ring_size) as f32,
-            ring_size as f32,
-            1.0,
-        ),
-        axes: Vec4::new(ax[0] as f32, ax[1] as f32, ay[0] as f32, ay[1] as f32),
-        anchor: Vec4::new(
-            anchor_uv[0],
-            anchor_uv[1],
-            (lo[0] - rt[0]) as f32,
-            (lo[1] - rt[1]) as f32,
-        ),
-        window: Vec4::new((hi[0] - rt[0]) as f32, (hi[1] - rt[1]) as f32, 0.0, 0.0),
-        ground: Vec4::new(ground.red, ground.green, ground.blue, 1.0),
+    *frame = NaviMapFrame {
+        base: fimage.clone(),
+        route: cache.route_image.clone().unwrap_or_default(),
+        rev,
+        at: rider,
+        heading,
+        arrow: rider_bearing,
+        anchor_uv,
+        m_per_px: cache.mpp,
+        shade,
+        m_per_texel: flook.m_per_texel(),
+        ring_texels: f64::from(fring.size_texels()),
+        window: fring.window_texels(),
+        crossed: cache.route_passes.clone(),
     };
+    let params = frame.params(&nview);
     if let Some(mut m) = materials.get_mut(&mat_node.0) {
         m.params = params;
         if m.base != fimage {
@@ -1623,30 +1788,31 @@ fn update_map(
         set(&mut t, &zoom_label);
     }
     // The banner: the next turn; in flight the height and the speed.
-    let b = match &view.flight {
-        Some(f) => flight_banner(f, imperial),
-        None => make_banner(&view, imperial),
-    };
+    let b = navi_unit::turn(&view, units);
     if let Ok(mut t) = texts.p0().single_mut() {
         set(&mut t, b.distance.as_deref().unwrap_or(""));
     }
-    if let Ok(mut t) = texts.p1().single_mut() {
-        set(&mut t, &b.street);
+    if let Ok((mut t, mut f)) = texts.p1().single_mut() {
+        let (street, size) = street_line(
+            &b.street,
+            view.flight.is_some(),
+            crate::navi_screens::screen_width(navi.screen, &info),
+        );
+        set(&mut t, &street);
+        if f.font_size != FontSize::Px(size) {
+            f.font_size = size.into();
+        }
     }
-    let turn_key = (b.angle_deg.unwrap_or(0.0) / 5.0).round() as i32;
+    let turn_key = navi_unit::turn_deg(&b);
     if let Ok((icon, parent)) = banner_icon.single() {
         if cache.turn_key != Some(turn_key)
             && let Some(mut i) = images.get_mut(&icon.image)
         {
             cache.turn_key = Some(turn_key);
-            i.data = Some(turn_arrow(f64::from(turn_key) * 5.0, ICON_PX, [255; 4]));
+            i.data = turn_icon(turn_key).data;
         }
         if let Ok(mut bg) = banner_bg.get_mut(parent.parent()) {
-            let c = if shade == Shade::Night {
-                BANNER_NIGHT
-            } else {
-                BANNER_DAY
-            };
+            let c = navi_unit::turn_ground(shade == Shade::Night);
             if bg.0 != c {
                 bg.0 = c;
             }
@@ -1671,8 +1837,24 @@ fn update_map(
     }
 }
 
+/// The street on the banner of a screen `width` UI px wide, on one line
+/// beside the arrow: smaller where it is long, cut with "…" where even that
+/// is too wide (as on the unit in VR). In flight ("54 km/h, 080° E") the
+/// speed alone rather than half a heading. The text and its font.
+pub fn street_line(street: &str, flight: bool, width: f32) -> (String, f32) {
+    let room = width - 3.0 * TURN_GAP - TURN_PX;
+    let chars = street.chars().count().max(1) as f32;
+    let font = (room / (chars * navi_unit::EM)).clamp(STREET_FONT_MIN, STREET_FONT);
+    let font = (font * 2.0).floor() / 2.0;
+    let text = navi_unit::fit(street, navi_unit::chars_in(room, font));
+    match street.split_once(',') {
+        Some((speed, _)) if flight && text != street => street_line(speed, false, width),
+        _ => (text, font),
+    }
+}
+
 /// The banner in Unicorn flight: the height above the ground and the
-/// speed with the compass heading ("120 m up", "54 km/h, heading 080 E").
+/// speed with the compass heading ("120 m up", "54 km/h, 080° E").
 pub fn flight_banner(f: &crate::FlightView, imperial: bool) -> Banner {
     let units = if imperial {
         Units::Imperial
@@ -1691,7 +1873,7 @@ pub fn flight_banner(f: &crate::FlightView, imperial: bool) -> Banner {
         angle_deg: None,
         distance: Some(height),
         street: format!(
-            "{speed:.0} {unit}, heading {deg:03.0} {}",
+            "{speed:.0} {unit}, {deg:03.0}° {}",
             crate::hud::compass(deg)
         ),
     }
@@ -1866,15 +2048,289 @@ mod tests {
                     "{what}: bottom"
                 );
                 assert!(fit.map.x >= MAP_MIN_W, "{what}");
-                assert!((fit.map.y - (fit.map.x * MAP_ASPECT).floor()).abs() < 0.5);
+                let full = (fit.map.x * MAP_ASPECT).floor();
+                assert!(fit.map.y <= full && fit.map.y >= full - TOP_ROW, "{what}");
                 if pw >= 1920.0 && scale <= 1.25 {
                     assert_eq!(fit.map.x, MAP_W, "{what}: full size");
+                    assert_eq!(fit.map.y, full, "{what}: full size");
                 }
             }
         }
         // No room: hidden rather than overlapping.
         let win = Vec2::new(400.0, 300.0);
         assert!(fit_map(win, fan_rect(win, None), None, &[]).is_none());
+    }
+
+    /// The top row takes no navi away: where a column had just room for the
+    /// device without it, the device is as wide and as high, its map lower.
+    #[test]
+    fn the_top_row_hides_no_navi() {
+        for (win, phone) in [
+            (Vec2::new(1280.0, 720.0), false),
+            (Vec2::new(520.0, 1100.0), true),
+        ] {
+            let fan = fan_rect(win, None);
+            let right = win.x - RIGHT_PX;
+            let fit = |top: f32| {
+                let above = [Rect::new(right - 400.0, 0.0, right, top)];
+                if phone {
+                    fit_map_compact(win, fan, None, &above)
+                } else {
+                    fit_map(win, fan, None, &above)
+                }
+            };
+            let free = fit(0.0).unwrap();
+            let bottom = free.rect.max.y;
+            assert_eq!(free.map.y, (free.map.x * MAP_ASPECT).floor());
+            // The box above ends where the device without the row began.
+            let tight = fit(free.rect.min.y + TOP_ROW - GAP_PX).unwrap();
+            assert_eq!(tight.map.x, free.map.x, "{win}: as wide");
+            assert_eq!(tight.map.y, free.map.y - TOP_ROW, "{win}");
+            assert_eq!(tight.rect.max.y, bottom);
+            assert_eq!(tight.rect.min.y, free.rect.min.y + TOP_ROW, "{win}");
+        }
+    }
+
+    /// The device as laid out by the UI, with the window's own fit, at its
+    /// largest and on the smallest phone, by a street with a long name
+    /// (2026-12-23, "Avenida del Mayorazgo de Franchy": the banner made the
+    /// device wider than its map, a black strip stood beside it): on every
+    /// screen it is as wide as the screen in it, and every text is inside.
+    #[test]
+    fn a_long_street_does_not_widen_the_device() {
+        use crate::navi_screens::{
+            FieldsPanel, NaviScreen, NaviScreens, draw_screens, draw_top, screen_width,
+            update_screens,
+        };
+        let street = "Avenida del Mayorazgo de Franchy";
+        for (w, h, map) in [(1920.0, 1080.0, 240.0), (320.0, 568.0, 121.0)] {
+            let mut view = crate::status_line::tests::full_view();
+            view.junction = Some(junction_view(120.0, 0));
+            view.junction.as_mut().unwrap().exits[0].name = street.into();
+            view.sky = Some(crate::sky::SkyView {
+                sky: ocw_sky::Sky::at(1_782_907_200_000, &ocw_sky::Zone::utc(), (47.1, 9.5), 0.0),
+                hud: String::new(),
+            });
+            if w < 500.0 {
+                // The smallest phone has the full navi between junctions
+                // only: the off-road part ahead is what its banner names.
+                view.junction = None;
+                view.route = Route::from_points(
+                    "long",
+                    street,
+                    (0..400).map(|i| [f64::from(i) * 20.0, 0.0, 0.0]).collect(),
+                    false,
+                    6.0,
+                )
+                .unwrap();
+            }
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                bevy::asset::AssetPlugin::default(),
+                bevy::window::WindowPlugin {
+                    primary_window: Some(Window {
+                        resolution: bevy::window::WindowResolution::new(w as u32, h as u32),
+                        ..default()
+                    }),
+                    ..default()
+                },
+                bevy::input::InputPlugin,
+                bevy::transform::TransformPlugin,
+                bevy::image::ImagePlugin::default(),
+                bevy::picking::DefaultPickingPlugins,
+                bevy::text::TextPlugin,
+                bevy::ui::UiPlugin,
+                crate::font::UiFontPlugin,
+                crate::hud_fit::HudFitPlugin,
+            ))
+            .init_asset::<NaviMapMaterial>()
+            .init_asset::<TextureAtlasLayout>()
+            .init_resource::<LookAhead>()
+            .insert_resource(view)
+            .add_systems(
+                Startup,
+                (spawn_device, move |mut c: Commands| {
+                    // What the renderer would work out from the window.
+                    let mut camera = Camera::default();
+                    camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+                        physical_size: UVec2::new(w as u32, h as u32),
+                        scale_factor: 1.0,
+                    });
+                    c.spawn((Camera2d, camera));
+                }),
+            )
+            .add_systems(
+                Update,
+                (
+                    fit_device,
+                    update_screens,
+                    draw_screens,
+                    draw_top,
+                    update_map,
+                )
+                    .chain(),
+            );
+            add_logic(&mut app);
+            app.finish();
+            for s in NaviScreen::DEFAULT {
+                app.world_mut().resource_mut::<NaviScreens>().choose(s);
+                for _ in 0..12 {
+                    app.update();
+                }
+                let world = app.world_mut();
+                let what = format!("{w}×{h} {s:?}");
+                let info = world.resource::<NaviMapInfo>().clone();
+                assert!((info.map[0] - map).abs() < 1.5, "{what}: {info:?}");
+                let rect = |c: &ComputedNode, t: &UiGlobalTransform| {
+                    let k = c.inverse_scale_factor();
+                    Rect::from_center_size(t.translation * k, c.size() * k)
+                };
+                let mut q =
+                    world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Device>>();
+                let device = q.single(world).map(|(c, t)| rect(c, t)).unwrap();
+                let wide = screen_width(Some(s), &info) + bezel_extra().x;
+                assert!((device.width() - wide).abs() < 2.7, "{what}: {device:?}");
+                // The screen fills it: no strip beside it.
+                let mut q = world.query::<(
+                    &ComputedNode,
+                    &UiGlobalTransform,
+                    Has<Screen>,
+                    Has<FieldsPanel>,
+                )>();
+                let inner = q
+                    .iter(world)
+                    .filter(|(c, _, map, fields)| (*map || *fields) && c.size().x > 0.0)
+                    .map(|(c, t, ..)| rect(c, t))
+                    .collect::<Vec<_>>();
+                assert_eq!(inner.len(), 1, "{what}");
+                assert!(
+                    (device.width() - inner[0].width() - bezel_extra().x).abs() < 2.7,
+                    "{what}: {device:?} {inner:?}"
+                );
+                // The rows over it, laid out: inside the device.
+                let mut q = world.query::<(
+                    &Text,
+                    &ComputedNode,
+                    &UiGlobalTransform,
+                    Has<BannerStreet>,
+                    Has<BannerDistance>,
+                    Has<crate::navi_screens::ScreenTitle>,
+                    Has<crate::navi_screens::ScreenClock>,
+                )>();
+                let mut texts = 0;
+                for (t, c, tf, street_line, distance, title, clock) in q.iter(world) {
+                    if !(street_line || distance || title || clock) || t.0.is_empty() {
+                        continue;
+                    }
+                    texts += 1;
+                    let r = rect(c, tf);
+                    assert!(
+                        r.min.x >= device.min.x && r.max.x <= device.max.x - BEZEL_PAD,
+                        "{what}: {:?} {r:?} in {device:?}",
+                        t.0
+                    );
+                    if street_line {
+                        assert!(t.0.starts_with("Avenida"), "{what}: {:?}", t.0);
+                    }
+                }
+                assert!(texts >= 3, "{what}: {texts} texts");
+            }
+        }
+    }
+
+    /// The clock's next minute changes one text: no tile and no route of the
+    /// map is drawn again, the ring textures stay the same.
+    #[test]
+    fn a_minute_does_not_redraw_the_map() {
+        use crate::navi_screens::{
+            NaviScreens, ScreenClock, draw_screens, draw_top, update_screens,
+        };
+        let mut view = crate::status_line::tests::full_view();
+        let sky = |minute: i64| crate::sky::SkyView {
+            sky: ocw_sky::Sky::at(
+                1_782_907_200_000 + minute * 60_000,
+                &ocw_sky::Zone::utc(),
+                (47.1, 9.5),
+                0.0,
+            ),
+            hud: String::new(),
+        };
+        view.sky = Some(sky(0));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<NaviMapMaterial>()
+            .init_resource::<LookAhead>()
+            .insert_resource(view)
+            .add_systems(Startup, spawn_device)
+            .add_systems(
+                Update,
+                (update_screens, draw_screens, draw_top, update_map).chain(),
+            );
+        add_logic(&mut app);
+        app.insert_resource(NaviMapInfo {
+            rect: Some([0.0, 0.0, 254.0, 350.0]),
+            map: [240.0, 264.0],
+            max_h: 500.0,
+            max_w: 400.0,
+            ..default()
+        });
+        let clock = |app: &mut App| {
+            let w = app.world_mut();
+            let mut q = w.query_filtered::<&Text, With<ScreenClock>>();
+            q.single(w).unwrap().0.clone()
+        };
+        let drawn = |app: &App| {
+            let w = app.world();
+            let (i, f) = (w.resource::<NaviMapInfo>(), w.resource::<NaviMapFrame>());
+            (i.tiles_drawn, f.rev, f.base.id(), f.route.id())
+        };
+        assert_eq!(
+            app.world().resource::<NaviScreens>().shown(true),
+            Some(crate::navi_screens::NaviScreen::Map)
+        );
+        for _ in 0..400 {
+            app.update();
+        }
+        let before = drawn(&app);
+        assert!(before.0 > 0, "the map is there");
+        assert_eq!(clock(&mut app), "☼ 12:00");
+        for minute in 1..=3 {
+            app.world_mut().resource_mut::<RideView>().sky = Some(sky(minute));
+            for _ in 0..20 {
+                app.update();
+            }
+            assert_eq!(clock(&mut app), format!("☼ 12:0{minute}"));
+            assert_eq!(drawn(&app), before, "minute {minute}");
+        }
+    }
+
+    /// The street is on one line at every width of the navi.
+    #[test]
+    fn the_street_fits_the_banner() {
+        for w in [120.0f32, 139.0, 156.0, 240.0, 340.0] {
+            for street in [
+                "",
+                "Bergstrasse",
+                "Carretera General de Puerto de la Cruz a Las Arenas",
+                "54 km/h, 080° E",
+            ] {
+                let (text, font) = street_line(street, false, w);
+                let wide = text.chars().count() as f32 * font * navi_unit::EM;
+                assert!(wide <= w - 54.0 + 0.1, "{w}: {text:?} at {font}");
+                assert!((STREET_FONT_MIN..=STREET_FONT).contains(&font));
+                assert!(text == street || text.ends_with('…'));
+            }
+        }
+        assert_eq!(
+            street_line("Bergstrasse", false, 156.0),
+            ("Bergstrasse".into(), 12.5)
+        );
+        // In flight: the heading goes as a whole.
+        let flight = |w| street_line("54 km/h, 080° E", true, w).0;
+        assert_eq!(flight(240.0), "54 km/h, 080° E");
+        assert_eq!(flight(121.0), "54 km/h");
     }
 
     /// The Status screen (spec 3.2 H2: the damage details left the top
@@ -1886,7 +2342,7 @@ mod tests {
     #[test]
     fn the_status_screen_fits_the_navi() {
         use crate::damage_hud::tests::{fresh, hurt};
-        use crate::navi_screens::{status_height, status_width};
+        use crate::navi_screens::{StatusParts, status_height, status_width};
         let device =
             "Virtual trainer 200 W | trainer SIM +1.9 % (difficulty 50 %) | lean steering | keys"
                 .len();
@@ -1903,7 +2359,9 @@ mod tests {
                 }
                 for (name, v) in cases {
                     let what = format!("{pw}×{ph} at {scale}, {name}");
-                    let h = status_height(w, Some(&v), device).max(fit.map.y);
+                    let parts = StatusParts::fitting(w, fit.max_h, Some(&v), device);
+                    assert_eq!(parts, StatusParts::ALL, "{what}: everything shows");
+                    let h = status_height(w, Some(&v), device, parts).max(fit.map.y);
                     assert!(h <= fit.max_h, "{what}: {h} of {}", fit.max_h);
                     let size = Vec2::new(w, h) + bezel_extra();
                     let r = Rect::from_corners(fit.rect.max - size, fit.rect.max);
@@ -1916,6 +2374,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// On a phone held sideways the Status screen has no height for
+    /// everything while damage is on: it leaves parts out, it cuts none off.
+    #[test]
+    fn a_short_status_screen_leaves_parts_out() {
+        use crate::damage_hud::tests::{fresh, hurt};
+        use crate::navi_screens::{StatusParts, status_height};
+        // The room of 932 × 430 and of 844 × 390 (UI px).
+        let mut one = fresh();
+        one.rider.word = "hurt".into();
+        one.rider_effect = Some("-6 % power".into());
+        one.labels = vec!["rear wheel buckled: +23 % rolling resistance".into()];
+        for room in [205.0, 225.0, 260.0, 300.0, 600.0] {
+            for v in [fresh(), one.clone()] {
+                let p = StatusParts::fitting(200.0, room, Some(&v), 80);
+                let h = status_height(200.0, Some(&v), 80, p);
+                assert!(h <= room, "{room}: {p:?} {h}");
+            }
+        }
+        let p = |room| StatusParts::fitting(200.0, room, Some(&hurt()), 80);
+        assert_eq!(p(1000.0), StatusParts::ALL);
+        assert!(!p(100.0).device && !p(100.0).groups && !p(100.0).weather);
+        assert_eq!(
+            StatusParts::fitting(200.0, 100.0, None, 80),
+            StatusParts::ALL
+        );
     }
 
     /// Every layout of a field screen (spec 3.2 H3: 1, 2, 4, 6, 8 fields)
@@ -2053,7 +2538,7 @@ mod tests {
         assert_eq!(v.to_screen(fly.at), [120.0, 132.0]);
         let b = flight_banner(view.flight.as_ref().unwrap(), false);
         assert_eq!(b.distance.as_deref(), Some("90 m up"));
-        assert_eq!(b.street, "54 km/h, heading 270 W");
+        assert_eq!(b.street, "54 km/h, 270° W");
         assert_eq!(
             flight_banner(view.flight.as_ref().unwrap(), true)
                 .distance

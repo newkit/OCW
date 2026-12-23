@@ -1,0 +1,5 @@
+# What the bike computer costs (spec 3.2 *H4 – built*): the draw calls per
+# frame in the recorder's log (`calls_other` in frames.json: the UI passes),
+# the pictures in the console log; run with the app before and after.
+shot:counts-ride:30:bea:--route Vaduz+-+Malbun --power 280 --vr-sim --vr-sim-eye 1440x1600 --perf-log target/h4-perf/ride --at 0.5=set+display.navi_auto+off --at 3=hud.navi+ride --at 14=vr+computer --at 20=vr+computer
+shot:counts-map:30:bea:--route Vaduz+-+Malbun --power 280 --vr-sim --vr-sim-eye 1440x1600 --perf-log target/h4-perf/map --at 0.5=set+display.navi_auto+off --at 3=hud.navi+map --at 14=vr+computer --at 20=vr+computer

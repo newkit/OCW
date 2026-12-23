@@ -142,7 +142,7 @@ pub enum CornerButton {
     Hide,
     /// The console (a terminal box, right of the eye): opens / closes the
     /// browser page's log panel. Only where the app offers it
-    /// ([`TouchHud::console`], the browser app); [`console_button`] places it.
+    /// ([`TouchHud::console`], the browser app); [`corner_row`] places it.
     Console,
 }
 
@@ -163,6 +163,13 @@ pub const CORNER_MARGIN_PX: f32 = 12.0;
 /// from the right edge (UI px).
 const CHEV_BOTTOM: f32 = 0.36;
 const CHEV_RIGHT: f32 = 36.0;
+
+/// The left and the right chevron's boxes in a UI area of `ui` UI px.
+pub fn chevron_rects(ui: Vec2) -> [Rect; 2] {
+    let top = ui.y * (1.0 - CHEV_BOTTOM) - CHEV_H;
+    let at = |left: f32| Rect::new(left, top, left + CHEV_W, top + CHEV_H);
+    [at(CHEV_LEFT), at(ui.x - CHEV_RIGHT - CHEV_W)]
+}
 
 /// The menu and hide buttons' rectangles (min, max; UI px inside the UI
 /// area `ui` UI px large at `ui_scale`): a row ☰, eye at the top left –
@@ -187,13 +194,50 @@ pub fn corner_buttons(
         let mirrored: Vec<Rect> = avoid.iter().map(|r| flip(*r)).collect();
         return corner_buttons(ui, ui_scale, &mirrored, false).map(|(b, r)| (b, flip(r)));
     }
+    let [menu, hide, _] = row_of(ui, ui_scale, avoid, 2);
+    [(CornerButton::Menu, menu), (CornerButton::Hide, hide)]
+}
+
+/// The whole row: [`corner_buttons`], and with `console` (the app has a
+/// page log) the console button as the next square after the eye, the
+/// same size and gap: ☰, eye, console (`left_handed`, mirrored: console,
+/// eye, ☰). The row keeps clear of `avoid` with all its buttons.
+pub fn corner_row(
+    ui: Vec2,
+    ui_scale: f32,
+    avoid: &[Rect],
+    left_handed: bool,
+    console: bool,
+) -> Vec<(CornerButton, Rect)> {
+    if !console {
+        return corner_buttons(ui, ui_scale, avoid, left_handed).to_vec();
+    }
+    let flip = |r: Rect| {
+        if left_handed {
+            Rect::new(ui.x - r.max.x, r.min.y, ui.x - r.min.x, r.max.y)
+        } else {
+            r
+        }
+    };
+    let avoid: Vec<Rect> = avoid.iter().map(|r| flip(*r)).collect();
+    let [menu, hide, console] = row_of(ui, ui_scale, &avoid, 3);
+    vec![
+        (CornerButton::Menu, flip(menu)),
+        (CornerButton::Hide, flip(hide)),
+        (CornerButton::Console, flip(console)),
+    ]
+}
+
+/// Three squares of a row of `n` buttons that keeps clear of `avoid`
+/// (right-handed).
+fn row_of(ui: Vec2, ui_scale: f32, avoid: &[Rect], n: u8) -> [Rect; 3] {
     let k = ui_scale.max(0.1);
     let (side, gap, margin) = (
         CORNER_BUTTON_PX / k,
         CORNER_GAP_PX / k,
         CORNER_MARGIN_PX / k,
     );
-    let w = 2.0 * side + gap;
+    let w = f32::from(n) * (side + gap) - gap;
     let mut left = margin;
     let mut top = margin;
     let mut sorted: Vec<Rect> = avoid.to_vec();
@@ -210,32 +254,29 @@ pub fn corner_buttons(
     }
     // Never off the UI area (a tiny window).
     top = top.min((ui.y - side - margin).max(0.0));
-    [
-        (
-            CornerButton::Menu,
-            Rect::new(left, top, left + side, top + side),
-        ),
-        (
-            CornerButton::Hide,
-            Rect::new(left + side + gap, top, left + w, top + side),
-        ),
-    ]
+    [0.0, 1.0, 2.0].map(|i| {
+        let x = left + i * (side + gap);
+        Rect::new(x, top, x + side, top + side)
+    })
 }
 
-/// The console button's rectangle: the next square in the row after the
-/// eye `hide` (right of it; left of it when `left_handed`), same size
-/// and gap, so the row reads ☰, eye, console (mirrored: console, eye, ☰).
-/// Never off the UI area `ui` (UI px).
-pub fn console_button(hide: Rect, ui: Vec2, ui_scale: f32, left_handed: bool) -> Rect {
-    let k = ui_scale.max(0.1);
-    let (side, gap) = (CORNER_BUTTON_PX / k, CORNER_GAP_PX / k);
-    let x = if left_handed {
-        hide.min.x - gap - side
+/// The least the page's log buttons take beside the console button (CSS
+/// px): the row's gap, five buttons of 36 px and four gaps of 4 px
+/// (`fitButtons` in `apps/web/web/ocw-log.js`).
+pub const LOG_BUTTONS_MIN_PX: f32 = CORNER_GAP_PX + 5.0 * 36.0 + 4.0 * 4.0;
+
+/// Where the page's log buttons stand while the log is open (UI px): on
+/// from the console button `console`, away from the corner. The HUD's top
+/// panel and the top-right column make room there
+/// ([`crate::hud::HudTopPanel`]); the row itself never moves.
+pub fn log_strip(console: Rect, ui_scale: f32, left_handed: bool) -> Rect {
+    let w = LOG_BUTTONS_MIN_PX / ui_scale.max(0.1);
+    let (a, b) = if left_handed {
+        (console.min.x - w, console.min.x)
     } else {
-        hide.max.x + gap
+        (console.max.x, console.max.x + w)
     };
-    let x = x.clamp(0.0, (ui.x - side).max(0.0));
-    Rect::new(x, hide.min.y, x + side, hide.max.y)
+    Rect::new(a, console.min.y, b, console.max.y)
 }
 
 /// The rectangles the corner buttons and the first-ride tip keep below
@@ -364,6 +405,8 @@ pub struct TouchLayout {
     pub chevrons: Vec<[f32; 4]>,
     /// The menu button, then the hide button (while they show).
     pub buttons: Vec<[f32; 4]>,
+    /// The console button beside them (while it shows).
+    pub console: Option<[f32; 4]>,
     /// The bands of the faster / slower zones' marks and feedback (just
     /// inside each zone's line, over the width; while the marks show):
     /// the page keeps its banner out of them.
@@ -836,17 +879,18 @@ fn spawn(mut commands: Commands) {
 /// offset and scale.
 fn buttons_now(
     left_handed: bool,
+    console: bool,
     layout: &crate::hud_fit::HudLayout,
     scale: Option<&UiScale>,
     boxes: Option<&crate::hud::HudBoxes>,
     window: Option<&Window>,
     safe: Option<&crate::safe_area::SafeArea>,
-) -> ([(CornerButton, Rect); 2], Vec<Rect>, Vec2, f32) {
+) -> (Vec<(CornerButton, Rect)>, Vec<Rect>, Vec2, f32) {
     let k = scale.map_or(1.0, |s| s.0).max(0.1);
     let off = crate::safe_area::ui_offset(window, safe);
     let avoid = boxes.map(|b| top_boxes(b, off, k)).unwrap_or_default();
     (
-        corner_buttons(layout.ui_px, k, &avoid, left_handed),
+        corner_row(layout.ui_px, k, &avoid, left_handed, console),
         avoid,
         off,
         k,
@@ -906,19 +950,15 @@ fn place_buttons(
     if !hud.buttons {
         return;
     }
-    let (two, _, _, k) = buttons_now(
+    let (rects, _, _, k) = buttons_now(
         hud.left_handed,
+        hud.console.is_some(),
         &layout,
         scale.as_deref(),
         boxes.0.as_ref(),
         windows.single().ok(),
         safe.as_deref(),
     );
-    let mut rects = two.to_vec();
-    let console = console_button(two[1].1, layout.ui_px, k, hud.left_handed);
-    if hud.console.is_some() {
-        rects.push((CornerButton::Console, console));
-    }
     for (mut n, mut bg, key) in &mut keys {
         let Some((_, r)) = rects.iter().find(|(b, _)| *b == key.0) else {
             // The console button of an app without one.
@@ -950,11 +990,17 @@ fn place_buttons(
             n.display = show(hud.hidden);
         }
     }
-    // The note sits beyond the last button of the row.
-    let hide = rects.last().map_or(two[1].1, |(_, r)| *r);
+    // The note sits beyond the last button of the row – below the row
+    // while the page's log buttons stand there.
+    let hide = rects.last().map_or(Rect::default(), |(_, r)| *r);
+    let log_open = hud.console == Some(true);
     for mut n in &mut toast {
         let display = show(hud.toast.is_some() && !hud.menu_open);
-        let (left, right, top, max) = toast_place(layout.ui_px, hide, k, hud.left_handed);
+        let (left, right, top, max) = if log_open {
+            toast_below(layout.ui_px, rects[0].1, k, hud.left_handed)
+        } else {
+            toast_place(layout.ui_px, hide, k, hud.left_handed)
+        };
         let (left, right, top, max) = (
             left.map_or(Val::Auto, px),
             right.map_or(Val::Auto, px),
@@ -1010,6 +1056,27 @@ pub fn toast_place(
     }
 }
 
+/// [`toast_place`] below the row, from its corner button `menu` on.
+fn toast_below(
+    ui: Vec2,
+    menu: Rect,
+    ui_scale: f32,
+    left_handed: bool,
+) -> (Option<f32>, Option<f32>, f32, f32) {
+    let top = menu.max.y + CORNER_GAP_PX / ui_scale.max(0.1);
+    let edge = if left_handed {
+        ui.x - menu.max.x
+    } else {
+        menu.min.x
+    };
+    let max = (ui.x - 2.0 * edge).max(1.0);
+    if left_handed {
+        (None, Some(edge), top, max)
+    } else {
+        (Some(edge), None, top, max)
+    }
+}
+
 /// Where the feedback box goes (UI px: left, top) for a step at the share
 /// `x` of the width: over the touched place, just inside the zone's line
 /// – below the HUD's top panel, above the height profile.
@@ -1035,7 +1102,7 @@ pub fn zone_label_side(left_handed: bool) -> (Val, Val) {
 }
 
 /// Shows and places the faster / slower zones' marks, glow and feedback.
-#[allow(clippy::type_complexity)] // Bevy queries
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // Bevy queries
 fn place_power(
     hud: Res<TouchHud>,
     layout: Res<crate::hud_fit::HudLayout>,
@@ -1047,10 +1114,16 @@ fn place_power(
     >,
     mut flash: Query<&mut Node, (With<FlashBox>, Without<ZoneTick>, Without<ZoneLabel>)>,
     mut flash_text: Query<&mut Text, With<FlashText>>,
+    navi: Option<Res<crate::navi_map::NaviMapInfo>>,
+    mut navi_was: Local<bool>,
 ) {
-    if !hud.is_changed() && !layout.is_changed() {
+    // On an upright phone the navi (or its slim bar) stands where the
+    // lower zone's word is: the word goes to the left.
+    let navi = layout.narrow && navi.is_some_and(|n| n.rect.is_some() || n.bar.is_some());
+    if !hud.is_changed() && !layout.is_changed() && *navi_was == navi {
         return;
     }
+    *navi_was = navi;
     let show = |on: bool| if on { Display::Flex } else { Display::None };
     let ui = layout.ui_px;
     let marks = hud.hints().then_some(hud.power).flatten();
@@ -1068,7 +1141,7 @@ fn place_power(
         n.display = show(marks.is_some());
         // At the right edge – at the left with left-handed buttons, which
         // sit at the top right over the faster mark's place.
-        let (left, right) = zone_label_side(hud.left_handed);
+        let (left, right) = zone_label_side(hud.left_handed || (navi && l.0 == PowerEdge::Bottom));
         n.left = left;
         n.right = right;
         if let Some(band) = marks {
@@ -1119,6 +1192,7 @@ fn place_tip(
     }
     let (rects, avoid, off, k) = buttons_now(
         hud.left_handed,
+        hud.console.is_some(),
         &layout,
         scale.as_deref(),
         boxes.0.as_ref(),
@@ -1141,22 +1215,8 @@ fn place_tip(
         let size = r.size() * k;
         [min.x, min.y, size.x, size.y]
     };
-    let chev_top = ui.y * (1.0 - CHEV_BOTTOM) - CHEV_H;
     let chevrons = if hud.hints() {
-        vec![
-            window(Rect::new(
-                CHEV_LEFT,
-                chev_top,
-                CHEV_LEFT + CHEV_W,
-                chev_top + CHEV_H,
-            )),
-            window(Rect::new(
-                ui.x - CHEV_RIGHT - CHEV_W,
-                chev_top,
-                ui.x - CHEV_RIGHT,
-                chev_top + CHEV_H,
-            )),
-        ]
+        chevron_rects(ui).map(window).to_vec()
     } else {
         Vec::new()
     };
@@ -1167,8 +1227,12 @@ fn place_tip(
             .map(window),
         chevrons,
         buttons: buttons
-            .map(|b| b.iter().map(|(_, r)| window(*r)).collect())
+            .map(|b| b.iter().take(2).map(|(_, r)| window(*r)).collect())
             .unwrap_or_default(),
+        console: buttons
+            .and_then(|b| b.get(2))
+            .filter(|_| !hud.menu_open)
+            .map(|(_, r)| window(*r)),
         zone_bands: hud
             .hints()
             .then_some(hud.power)
@@ -1234,8 +1298,10 @@ fn update(
     for (mut c, b) in &mut bars {
         c.0 = Color::WHITE.with_alpha(chevron_alpha(&hud, b.0));
     }
+    // No tip while the page's log is open: its buttons and text take that
+    // place; it is back when the log closes.
     for mut n in &mut tip_box {
-        n.display = show(hud.hints() && hud.tip.is_some());
+        n.display = show(hud.hints() && hud.tip.is_some() && hud.console != Some(true));
     }
     if let (Ok(mut t), Some(tip)) = (tip_text.single_mut(), &hud.tip)
         && t.0 != *tip
@@ -1290,19 +1356,6 @@ mod tests {
         ]
     }
 
-    fn chevron_rects(ui: Vec2) -> [Rect; 2] {
-        let chev_top = ui.y * (1.0 - CHEV_BOTTOM) - CHEV_H;
-        [
-            Rect::new(CHEV_LEFT, chev_top, CHEV_LEFT + CHEV_W, chev_top + CHEV_H),
-            Rect::new(
-                ui.x - CHEV_RIGHT - CHEV_W,
-                chev_top,
-                ui.x - CHEV_RIGHT,
-                chev_top + CHEV_H,
-            ),
-        ]
-    }
-
     /// A top panel as the HUD lays it out: over the width on a narrow
     /// screen, else over the left 60 %; up to a third of the height.
     fn top_panel(ui: Vec2, share: f32) -> Rect {
@@ -1319,8 +1372,10 @@ mod tests {
     fn the_console_button_is_third_in_the_row() {
         for (ui, scale) in sizes() {
             for left in [false, true] {
-                let r = corner_buttons(ui, scale, &[], left);
-                let c = console_button(r[1].1, ui, scale, left);
+                let r = corner_row(ui, scale, &[], left, true);
+                assert_eq!(r[..2], corner_buttons(ui, scale, &[], left), "{ui}");
+                assert_eq!(r[2].0, CornerButton::Console);
+                let c = r[2].1;
                 assert!((c.width() * scale - CORNER_BUTTON_PX).abs() < 0.01, "{ui}");
                 assert!(c.width() * scale >= 44.0 && c.height() * scale >= 44.0);
                 assert_eq!((c.min.y, c.max.y), (r[1].1.min.y, r[1].1.max.y));
@@ -1675,6 +1730,12 @@ mod tests {
         app.update();
         assert_eq!(display::<Chevron>(&mut app), [Display::Flex; 2]);
         assert_eq!(display::<TipBox>(&mut app), [Display::Flex]);
+        // The tip makes room for the page's log while it is open.
+        for (open, tip) in [(Some(true), Display::None), (None, Display::Flex)] {
+            app.world_mut().resource_mut::<TouchHud>().console = open;
+            app.update();
+            assert_eq!(display::<TipBox>(&mut app), [tip], "{open:?}");
+        }
         assert_eq!(display::<ButtonsRoot>(&mut app), [Display::Flex]);
         // ☰ and the eye; the console button only where the app has one.
         assert_eq!(shown_keys(&mut app), (2, 1));

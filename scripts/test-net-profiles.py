@@ -34,8 +34,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT = "reference,home-wifi,mobile-4g,transatlantic,bad,reordering"
 # Mobile 4G's first 1 s outage is at 120 s of the relay's clock: moved to
-# ~60 s into the run (the browser rides from ~25 s on).
-CLOCK_OFFSET = {"mobile-4g": 60.0}
+# ~60 s into the run (the browser rides from ~25 s on), the 5 s drop too.
+CLOCK_OFFSET = {"mobile-4g": 60.0, "drop-5s": 60.0}
 
 
 def fmt(v, digits=2):

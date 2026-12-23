@@ -498,17 +498,26 @@ mod tests {
             egui::TextureOptions::LINEAR,
         );
         layer.made_in = Some(old.clone());
+        // At the level the view asks for: nothing is queued for the
+        // decoders in the first frame (a sharper tile of theirs, made in the
+        // new context, would be a right one in the second).
+        let view = crate::map::MapView::fit([0.0, 0.0], [100.0, 100.0], [200.0, 200.0]);
+        let ts = layer.pkg.tile_size_m;
+        let level = aerial_level(view.m_per_px, f64::from(ts), layer.ortho().tile_px(ts));
         layer.textures.insert(
-            (TileKey { x: 0, z: 0 }, 64),
+            (TileKey { x: 0, z: 0 }, level),
             Entry {
                 texture,
                 bytes: 16,
                 used: 0,
             },
         );
-        let view = crate::map::MapView::fit([0.0, 0.0], [100.0, 100.0], [200.0, 200.0]);
         let kept = layer.frame(&old, &view, [200.0, 200.0]);
         assert_eq!(kept.tiles.len(), 1, "the same context keeps its tile");
+        assert!(
+            layer.queue.is_none() && layer.in_flight.is_empty(),
+            "the decoders have nothing to do"
+        );
         let fresh = layer.frame(&new, &view, [200.0, 200.0]);
         assert!(fresh.tiles.is_empty(), "no tile of the old context");
         assert_eq!(layer.kept(), 0);

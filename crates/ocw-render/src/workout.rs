@@ -483,7 +483,7 @@ fn place_panel(
     if view.junction.is_some() {
         boxes.push(crate::navi_map::fan_rect(win, *column_rect));
     }
-    if let Some(r) = map.and_then(|m| m.rect) {
+    if let Some(r) = map.and_then(|m| m.rect.or(m.bar.map(|b| b.screen))) {
         let [x, y, w, h] = r.map(|v| v / scale);
         boxes.push(Rect::new(x, y, x + w, y + h));
     }

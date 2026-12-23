@@ -44,6 +44,7 @@ mod holes_cmd;
 mod incremental_cmd;
 mod junction_steps_cmd;
 mod lod_cmd;
+mod parked_cmd;
 mod patch_cmd;
 #[cfg(test)]
 mod place_kerbs_tests;
@@ -1272,6 +1273,24 @@ enum Cmd {
         /// Also report street lamps and buildings on the road surfaces.
         #[arg(long)]
         others: bool,
+    },
+    /// How the parked cars stand (spec 14 Phase 18, 18B): every spot of
+    /// the world placed as the game does and its tyres held against the
+    /// drawn roads, verges and terrain; before and after the ground check,
+    /// what moved and what is left out and why. Exits 1 if a tyre is more
+    /// than 2 cm off the ground.
+    ParkedCheck {
+        #[arg(long)]
+        world: PathBuf,
+        /// List this many of the worst cars, before and after.
+        #[arg(long, default_value_t = 10)]
+        list: usize,
+        /// Only report (exit 0 with cases).
+        #[arg(long)]
+        report_only: bool,
+        /// Threads at most (1: the placing times as in the game).
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
     },
     /// No wall, railing or pillar on a road surface (the world-building
     /// rule of 2026-12-20): every bridge structure (railings, truss sides,
@@ -7764,6 +7783,12 @@ fn main() {
             }
             plants_cmd::run(&world, list, report_only)
         }
+        Cmd::ParkedCheck {
+            world,
+            list,
+            report_only,
+            threads,
+        } => parked_cmd::run(&world, list, report_only, threads),
         Cmd::WallsCheck {
             world,
             list,

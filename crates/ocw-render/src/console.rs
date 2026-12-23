@@ -860,6 +860,21 @@ fn register_builtin_commands(app: &mut App) {
         },
     ))
     .console_command(ConsoleCommand::new(
+        Dev,
+        Command::new("dev.hud_credit")
+            .about("A made-up credit line in the HUD's top panel, as real weather has one (tests, pictures); without a text: none")
+            .arg(Arg::new("text").num_args(0..).trailing_var_arg(true)),
+        |world, m| {
+            let text = m
+                .get_many::<String>("text")
+                .map(|t| t.cloned().collect::<Vec<_>>().join(" "))
+                .filter(|t| !t.is_empty());
+            let said = text.clone().unwrap_or_else(|| "none".into());
+            world.insert_resource(crate::hud::FakeCredit(text));
+            Ok(format!("HUD credit: {said}"))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
         User,
         Command::new("hud.map")
             .about("Show or hide the navigation map (bottom right; setting display.map)")

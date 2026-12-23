@@ -79,6 +79,12 @@ pub fn silence_reason(timeout: Duration) -> String {
 /// disconnected. (Snapshots do not wait here: [`SnapshotSlot`].)
 const OUTBOUND_QUEUE: usize = 256;
 
+/// How often a snapshot looks whether the one before it has left.
+const DATAGRAMS_LEFT_POLL: Duration = Duration::from_millis(10);
+/// How long a snapshot waits for the one before it (see [`OneAtATime`]):
+/// longer than two probes.
+const STUCK_FOR: Duration = Duration::from_secs(2);
+
 /// The newest snapshot for one client (spec 6.2.1 T3, *latest wins*): the
 /// parts of one server tick; a newer tick replaces what is still unsent,
 /// so a stalled stream or a dead path never releases a burst of old
@@ -112,6 +118,12 @@ impl SnapshotSlot {
         self.replaced.load(Ordering::Relaxed)
     }
 
+    /// Takes the snapshot, if there is one.
+    fn try_take(&self) -> Option<Vec<Vec<u8>>> {
+        let mut slot = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+        (!slot.is_empty()).then(|| std::mem::take(&mut *slot))
+    }
+
     /// Waits for a snapshot and takes it.
     async fn take(&self) -> Vec<Vec<u8>> {
         loop {
@@ -123,6 +135,36 @@ impl SnapshotSlot {
         }
     }
 }
+
+/// Hands one snapshot at a time to QUIC: the next one waits in its
+/// [`SnapshotSlot`] until the datagrams before it have left – at once in a
+/// normal ride. On a dead path one leaves with every probe
+/// ([`super::probe`]), so after a drop the first one is about half a
+/// second old, not the oldest of a full buffer (up to 4 s, spec 6.2 *After
+/// a drop*).
+struct OneAtATime {
+    /// The space of the empty send buffer.
+    empty: usize,
+    /// Since when nothing has left.
+    stuck: Option<std::time::Instant>,
+}
+
+impl OneAtATime {
+    /// Whether the next snapshot still waits, with `space` in the send
+    /// buffer. Only for [`STUCK_FOR`]: a path that is not probed any more
+    /// (a peer that does not probe itself, after 10 s) would keep one
+    /// snapshot until the end of the drop. There every snapshot goes to
+    /// QUIC, whose small buffer drops the oldest.
+    fn waits(&mut self, space: usize, now: std::time::Instant) -> bool {
+        if space >= self.empty {
+            self.stuck = None;
+            return false;
+        }
+        let since = *self.stuck.get_or_insert(now);
+        now.saturating_duration_since(since) < STUCK_FOR
+    }
+}
+
 /// A client must open its stream (and say Hello) within this time: as
 /// long as the clients wait for the `Welcome` (`ocw_client::join::
 /// CONNECT_TIMEOUT_S`), so a slow cold start over the internet is not
@@ -721,6 +763,9 @@ impl NetServer {
                             peer.conn.quic().local_ip(),
                             peer.conn.remote_address(),
                         );
+                        if crate::wire::hello_probes(&bytes) {
+                            super::probe::peer_probes(peer.conn.quic());
+                        }
                         tracing::info!(remote = %peer.conn.remote_address(), ?id, %room, "client bound to its room");
                         peer.bound = Some((room, id));
                     }
@@ -1188,9 +1233,24 @@ where
     // one too large for a datagram (an older client's full snapshot of a
     // big field, a peer without datagrams) goes on the stream, unless the
     // stream is full (then it is dropped: a newer one comes).
+    // After a drop the first one out is then at most a probe old (6.2
+    // *After a drop*), not the oldest of several seconds.
+    let mut gate = OneAtATime {
+        empty: conn.quic().datagram_send_buffer_space(),
+        stuck: None,
+    };
     let snapshot_writer = async {
         loop {
-            for bytes in snapshots.take().await {
+            let mut parts = snapshots.take().await;
+            while gate.waits(
+                conn.quic().datagram_send_buffer_space(),
+                std::time::Instant::now(),
+            ) && conn.close_reason().is_none()
+            {
+                tokio::time::sleep(DATAGRAMS_LEFT_POLL).await;
+                parts = snapshots.try_take().unwrap_or(parts);
+            }
+            for bytes in parts {
                 if !conn.try_datagram(&bytes) {
                     let _ = to_stream.try_send(bytes);
                 }
@@ -1212,6 +1272,45 @@ where
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// Spec 6.2 *After a drop*: a snapshot waits for the one before it,
+    /// but not on a path that lets nothing out any more.
+    #[test]
+    fn a_snapshot_waits_for_the_one_before_it_but_not_for_ever() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut gate = OneAtATime {
+            empty: 8000,
+            stuck: None,
+        };
+        assert!(!gate.waits(8000, at(0)), "a normal ride: at once");
+        // A dead path with a probe every 0.4 s: always one at a time.
+        for i in 0..50 {
+            assert!(gate.waits(7500, at(400 * i + 10)));
+            assert!(gate.waits(7500, at(400 * i + 390)));
+            assert!(!gate.waits(8000, at(400 * i + 400)));
+        }
+        // Not probed any more: 2 s, then every snapshot goes to QUIC …
+        assert!(gate.waits(7500, at(30_000)));
+        assert!(gate.waits(7500, at(31_990)));
+        assert!(!gate.waits(7500, at(32_000)));
+        assert!(!gate.waits(900, at(39_000)));
+        // … until its buffer was empty again.
+        assert!(!gate.waits(8000, at(40_000)));
+        assert!(gate.waits(7500, at(40_100)));
+    }
+
+    #[test]
+    fn the_snapshot_slot_gives_the_newest_once() {
+        let slot = SnapshotSlot::default();
+        assert!(slot.try_take().is_none());
+        slot.put(vec![vec![1]]);
+        slot.put(vec![vec![2], vec![3]]);
+        slot.put(Vec::new());
+        assert_eq!(slot.try_take(), Some(vec![vec![2], vec![3]]));
+        assert!(slot.try_take().is_none());
+        assert_eq!(slot.replaced(), 1);
+    }
 
     #[test]
     fn a_connection_is_silent_after_the_timeout_and_never_with_the_rule_off() {

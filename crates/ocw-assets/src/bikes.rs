@@ -1954,9 +1954,11 @@ pub fn build_with(
     let crank = m.add(Node::new(CRANK, Some(root), f.bb));
     let mut p = Parts::new();
     let l = d.crank;
+    // The axle ends half a millimetre outside the arms' faces (0.075): in
+    // one plane with them the two flicker through each other.
     p.slot("metal").tube(
-        f.bb - Vec3::X * 0.075,
-        f.bb + Vec3::X * 0.075,
+        f.bb - Vec3::X * 0.0755,
+        f.bb + Vec3::X * 0.0755,
         0.011,
         0.011,
         8,
@@ -2476,6 +2478,115 @@ pub fn rig(profile: ProfileId) -> BikeRig {
 mod tests {
     use super::*;
     use crate::stable::Stable;
+
+    /// The area (m²) two triangles that face the same way share in one
+    /// plane (within 0.1 mm), else 0.
+    fn shared_plane_area(a: &[Vec3; 3], b: &[Vec3; 3]) -> f32 {
+        let normal = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+        let n = normal(a);
+        if n == Vec3::ZERO
+            || n.dot(normal(b)) < 0.9999
+            || b.iter().any(|p| (*p - a[0]).dot(n).abs() > 1e-4)
+        {
+            return 0.0;
+        }
+        // `b` cut off at the three edges of `a`.
+        let mut poly = b.to_vec();
+        for k in 0..3 {
+            let inside = n.cross(a[(k + 1) % 3] - a[k]).normalize_or_zero();
+            let side = |p: Vec3| (p - a[k]).dot(inside);
+            let mut cut = Vec::new();
+            for i in 0..poly.len() {
+                let (p, q) = (poly[i], poly[(i + 1) % poly.len()]);
+                let (dp, dq) = (side(p), side(q));
+                if dp >= 0.0 {
+                    cut.push(p);
+                }
+                if (dp >= 0.0) != (dq >= 0.0) {
+                    cut.push(p + (q - p) * (dp / (dp - dq)));
+                }
+            }
+            poly = cut;
+        }
+        (1..poly.len().saturating_sub(1))
+            .map(|i| (poly[i] - poly[0]).cross(poly[i + 1] - poly[0]).length() * 0.5)
+            .sum()
+    }
+
+    /// Regression (2026-12-23, seen in a close-up): the crank axle's round
+    /// end lay in the plane of the crank arm's face and was cut into teeth
+    /// that flicker while the cranks turn. No two faces of different
+    /// material of a bike's cranks, axle and pedals share a plane – every
+    /// bike as shipped and with every crankset and pedal.
+    #[test]
+    fn no_two_crank_faces_share_a_plane() {
+        // The check itself: a square's half over another's.
+        let t = |x: f32, z: f32| {
+            [
+                Vec3::new(x, 0.0, z),
+                Vec3::new(x, 1.0, z),
+                Vec3::new(x + 1.0, 0.0, z),
+            ]
+        };
+        assert!((shared_plane_area(&t(0.0, 0.0), &t(0.0, 0.0)) - 0.5).abs() < 1e-5);
+        assert!((shared_plane_area(&t(0.0, 0.0), &t(0.5, 0.0)) - 0.125).abs() < 1e-5);
+        assert_eq!(shared_plane_area(&t(0.0, 0.0), &t(0.0, 0.0005)), 0.0);
+        assert_eq!(shared_plane_area(&t(0.0, 0.0), &t(2.0, 0.0)), 0.0);
+
+        let faces = |m: &Model| -> Vec<(usize, [Vec3; 3])> {
+            [CRANK, PEDAL[0], PEDAL[1]]
+                .iter()
+                .flat_map(|name| {
+                    let i = m.node(name).unwrap_or_else(|| panic!("no {name}"));
+                    let world = m.world(i);
+                    m.nodes[i].primitives.iter().flat_map(move |p| {
+                        p.indices.chunks(3).map(move |t| {
+                            let at = |k: usize| {
+                                world.transform_point3(Vec3::from(p.positions[t[k] as usize]))
+                            };
+                            (p.material, [at(0), at(1), at(2)])
+                        })
+                    })
+                })
+                .collect()
+        };
+        let mut bad = std::collections::BTreeSet::new();
+        let mut check = |what: String, m: &Model| {
+            let f = faces(m);
+            assert!(f.len() > 100, "{what}");
+            for (i, (ma, a)) in f.iter().enumerate() {
+                for (mb, b) in &f[i + 1..] {
+                    // More than a hundredth of a square millimetre.
+                    if ma != mb && shared_plane_area(a, b) > 1e-8 {
+                        bad.insert(format!(
+                            "{what}: {} and {} near {}",
+                            m.materials[*ma].name, m.materials[*mb].name, a[0]
+                        ));
+                    }
+                }
+            }
+        };
+        for p in ProfileId::ALL {
+            check(format!("{p:?} shipped"), crate::shipped::bike_model(p));
+            for v in VARIANTS
+                .iter()
+                .filter(|v| matches!(v.slot, "crankset" | "pedals" | "frameset"))
+            {
+                let m = build_with(
+                    p,
+                    crate::shipped::rider_model(),
+                    crate::shipped::rider_low_model(),
+                    &[v.id],
+                );
+                check(format!("{p:?} {}", v.id), &m);
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "{}",
+            bad.into_iter().collect::<Vec<_>>().join("\n")
+        );
+    }
 
     #[test]
     fn frames_are_built_from_their_geometry() {

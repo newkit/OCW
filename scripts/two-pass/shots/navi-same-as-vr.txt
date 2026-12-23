@@ -1,0 +1,45 @@
+# The navi on the screen and the bike computer in VR are the same device
+# (spec 3.2 *One device*): the five screens on the desktop at two sizes, on a
+# phone upright and sideways and on the unit in VR, at the same place with
+# the same rider and power, by day and at night.
+#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-cb-20261220/site 47931 --list scripts/two-pass/shots/navi-same-as-vr.txt
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:fhd-map-day:28:ada:--route Vaduz+-+Malbun --power 260 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+map
+shot:qhd-map-day:28:ada:--route Vaduz+-+Malbun --power 260 --window 2560x1440 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+map
+shot:up-map-day:28:ada:--route Vaduz+-+Malbun --power 260 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+map
+shot:side-map-day:28:ada:--route Vaduz+-+Malbun --power 260 --window 932x430 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+map
+shot:vr-map-day:28:ada:--route Vaduz+-+Malbun --power 260 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+10:30 --at 3=hud.navi+map --at 6=vr+look-down+52+0.35
+shot:fhd-ride-day:28:bea:--route Vaduz+-+Malbun --power 280 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+ride
+shot:qhd-ride-day:28:bea:--route Vaduz+-+Malbun --power 280 --window 2560x1440 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+ride
+shot:up-ride-day:28:bea:--route Vaduz+-+Malbun --power 280 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+ride
+shot:side-ride-day:28:bea:--route Vaduz+-+Malbun --power 280 --window 932x430 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+ride
+shot:vr-ride-day:28:bea:--route Vaduz+-+Malbun --power 280 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+ride --at 6=vr+look-down+52+0.35
+shot:fhd-climb-day:28:cy:--route Vaduz+-+Malbun --power 300 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+climb
+shot:qhd-climb-day:28:cy:--route Vaduz+-+Malbun --power 300 --window 2560x1440 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+climb
+shot:up-climb-day:28:cy:--route Vaduz+-+Malbun --power 300 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+climb
+shot:side-climb-day:28:cy:--route Vaduz+-+Malbun --power 300 --window 932x430 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+climb
+shot:vr-climb-day:28:cy:--route Vaduz+-+Malbun --power 300 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-07-01+14:00 --at 2=teleport+2.4 --at 3=hud.navi+climb --at 6=vr+look-down+52+0.35
+shot:fhd-totals-day:28:dee:--route Vaduz+-+Malbun --power 210 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=teleport+2.4 --at 3=hud.navi+totals
+shot:qhd-totals-day:28:dee:--route Vaduz+-+Malbun --power 210 --window 2560x1440 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=teleport+2.4 --at 3=hud.navi+totals
+shot:up-totals-day:28:dee:--route Vaduz+-+Malbun --power 210 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=teleport+2.4 --at 3=hud.navi+totals
+shot:side-totals-day:28:dee:--route Vaduz+-+Malbun --power 210 --window 932x430 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=teleport+2.4 --at 3=hud.navi+totals
+shot:vr-totals-day:28:dee:--route Vaduz+-+Malbun --power 210 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=teleport+2.4 --at 3=hud.navi+totals --at 6=vr+look-down+52+0.12
+shot:fhd-status-day:28:eli:--route Vaduz+-+Malbun --power 250 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52
+shot:qhd-status-day:28:eli:--route Vaduz+-+Malbun --power 250 --window 2560x1440 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52
+shot:up-status-day:28:eli:--route Vaduz+-+Malbun --power 250 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52
+shot:side-status-day:28:eli:--route Vaduz+-+Malbun --power 250 --window 932x430 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52
+shot:vr-status-day:28:eli:--route Vaduz+-+Malbun --power 250 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-06-20+16:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52 --at 6=vr+look-down+52+0.12
+shot:fhd-map-night:28:ada:--route Vaduz+-+Malbun --power 260 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+map
+shot:qhd-map-night:28:ada:--route Vaduz+-+Malbun --power 260 --window 2560x1440 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+map
+shot:up-map-night:28:ada:--route Vaduz+-+Malbun --power 260 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+map
+shot:side-map-night:28:ada:--route Vaduz+-+Malbun --power 260 --window 932x430 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+map
+shot:vr-map-night:28:ada:--route Vaduz+-+Malbun --power 260 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 3=hud.navi+map --at 6=vr+look-down+52+0.35
+shot:fhd-ride-night:28:bea:--route Vaduz+-+Malbun --power 280 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+ride
+shot:up-ride-night:28:bea:--route Vaduz+-+Malbun --power 280 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+ride
+shot:vr-ride-night:28:bea:--route Vaduz+-+Malbun --power 280 --vr-sim --vr-sim-eye 1440x1600 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+ride --at 6=vr+look-down+52+0.35
+shot:fhd-climb-night:28:cy:--route Vaduz+-+Malbun --power 300 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+climb
+shot:up-climb-night:28:cy:--route Vaduz+-+Malbun --power 300 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+climb
+shot:fhd-totals-night:28:dee:--route Vaduz+-+Malbun --power 210 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+totals
+shot:up-totals-night:28:dee:--route Vaduz+-+Malbun --power 210 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=teleport+2.4 --at 3=hud.navi+totals
+shot:fhd-status-night:28:eli:--route Vaduz+-+Malbun --power 250 --window 1920x1080 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52
+shot:up-status-night:28:eli:--route Vaduz+-+Malbun --power 250 --window 430x932 --at 0.5=set+display.navi_auto+off --at 1=time+2026-09-10+23:00 --at 2=ride.damage+on --at 3=hud.navi+status --at 4=dev.damage+rear_wheel+45 --at 5=dev.damage+rider+52

@@ -55,10 +55,25 @@ app_log=$out/ocw-desktop.log
 # monado-service watches its stdin with epoll, which fails on /dev/null (a
 # background job over ssh): "epoll_ctl(stdin) failed", "Failed to init ipc
 # main loop". Give it a pipe that stays open for the run.
+# Its socket and pid file are in the runtime directory: one of our own, or a
+# service systemd started for the account (no simulated headset) is in the way.
+runtime=$(mktemp -d)
+# The app's own empty config, data and activities (spec 11.4).
+folders=$(mktemp -d)
+. scripts/lib-test-folders.sh
+own_test_folders "$folders"
+chmod 700 "$runtime"
+export XDG_RUNTIME_DIR=$runtime
 sleep 3600 | XRT_COMPOSITOR_NULL=1 SIMULATED_ENABLE=1 XRT_COMPOSITOR_LOG=debug "$service" > "$log" 2>&1 &
 svc=$!
-trap 'kill $svc 2>/dev/null || true; pkill -P $$ sleep 2>/dev/null || true' EXIT
+# A service that finds another one ends at once; the app would borrow that
+# one and lose the session with it.
+trap 'kill $svc 2>/dev/null || true; pkill -P $$ sleep 2>/dev/null || true; rm -rf "$runtime" "$folders"' EXIT
 sleep 2
+if grep -q "already running" "$log"; then
+  echo "test-vr-monado: another monado-service runs on this machine; try again when it is gone"
+  exit 1
+fi
 code=0
 XR_RUNTIME_JSON=$runtime_json xvfb-run -a -s "-screen 0 1280x720x24" \
   target/debug/ocw-desktop --vr --virtual --no-audio --random-start false --record false \
@@ -73,6 +88,8 @@ grep -q "VR: session ended for the exit" "$app_log" || { echo "the session was n
 grep -q "VR: .*Monado" "$app_log" || { echo "no OpenXR session with Monado (see $app_log)"; fail=1; }
 grep -q "VR is off" "$app_log" && { grep "VR is off" "$app_log"; fail=1; }
 grep -qE "frame [0-9.]+ ms" "$app_log" || { echo "no frame statistics from vr status"; fail=1; }
+# "frame 0.0 ms" is printed without a session too: frames must have been shown.
+grep -qE "submitted: [1-9][0-9]* shown" "$app_log" || { echo "no frame was shown in the headset"; fail=1; }
 [ -f "$out/mirror.jpg" ] || { echo "no mirror screenshot"; fail=1; }
 grep -q "screenshot of the left eye" "$app_log" || { echo "the screenshot was not the left eye"; fail=1; }
 if [ "$fail" = 0 ]; then

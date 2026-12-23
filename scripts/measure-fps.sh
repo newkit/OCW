@@ -36,14 +36,17 @@ done
 [ -x "$app" ] || { echo "$app missing: build it first" >&2; exit 1; }
 [ -r /dev/dri/renderD128 ] || { echo "no GPU render node: the numbers would be software Vulkan" >&2; exit 1; }
 log=$(mktemp)
+folders=$(mktemp -d)  # the app's own empty config, data and activities (spec 11.4)
 runtime=$(mktemp -d); chmod 700 "$runtime"
 socket="ocw-fps-$$"
 XDG_RUNTIME_DIR=$runtime weston --backend=headless --renderer=gl --socket="$socket" \
   --width="${size%x*}" --height="${size#*x}" --idle-time=0 >/dev/null 2>&1 &
 weston_pid=$!
-trap 'kill $weston_pid 2>/dev/null || true; rm -rf "$runtime" "$log"' EXIT
+trap 'kill $weston_pid 2>/dev/null || true; rm -rf "$runtime" "$log" "$folders"' EXIT
 for _ in $(seq 50); do [ -S "$runtime/$socket" ] && break; sleep 0.1; done
 status=0
+. scripts/lib-test-folders.sh
+own_test_folders "$folders"
 timeout $((seconds + 60)) env -u DISPLAY XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY="$socket" \
   WGPU_BACKEND=vulkan RUST_LOG=info,wgpu=warn,naga=warn \
   "$app" --virtual --window "$size" --no-vsync --log-fps 5 --record false \

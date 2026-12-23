@@ -15,6 +15,10 @@
 //             "ok"       XRWebGLBinding with a projection layer: one texture
 //                        per eye, handed out inside the frame
 //             "broken"   getViewSubImage throws
+//     pack: true         at the start of each XR frame the pack state is left
+//                        as the app's own GPU readback leaves it (a buffer
+//                        bound, a row length set): the page must still read
+//                        its picture
 //   window.ocwHeadset    {frames, got, lit, way}; picture() → a PNG data
 //                        URL of the next frame's textures side by side
 (() => {
@@ -30,12 +34,13 @@
     const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING), read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
     const tex = gl.getParameter(gl.TEXTURE_BINDING_2D), scissor = gl.isEnabled(gl.SCISSOR_TEST);
     const clear = gl.getParameter(gl.COLOR_CLEAR_VALUE), mask = gl.getParameter(gl.COLOR_WRITEMASK);
-    const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    const pack = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING), row = gl.getParameter(gl.PACK_ROW_LENGTH);
     try { return fn(); } finally {
       P.bindFramebuffer.call(gl, gl.DRAW_FRAMEBUFFER, draw);
       P.bindFramebuffer.call(gl, gl.READ_FRAMEBUFFER, read);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+      gl.pixelStorei(gl.PACK_ROW_LENGTH, row);
       if (scissor) gl.enable(gl.SCISSOR_TEST);
       gl.clearColor(clear[0], clear[1], clear[2], clear[3]);
       gl.colorMask(mask[0], mask[1], mask[2], mask[3]);
@@ -67,6 +72,7 @@
     attach(gl, fb, tex);
     const px = new Uint8Array(w * h * 4);
     gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    gl.pixelStorei(gl.PACK_ROW_LENGTH, 0);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
     gl.deleteFramebuffer(fb);
     return px;
@@ -150,6 +156,13 @@
           });
           target = {gl, textures: [e.tex], w, h, fb: e.fb};
         }
+      }
+      if (cfg.pack && target) {
+        const gl = target.gl;
+        const b = H.packBuffer || (H.packBuffer = gl.createBuffer());
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, b);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, 16, gl.STREAM_READ);
+        gl.pixelStorei(gl.PACK_ROW_LENGTH, 2560);
       }
       H.active = true;
       try {

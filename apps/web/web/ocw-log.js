@@ -42,10 +42,18 @@
 //   status's class "error": too old, no WebGPU / WebGL 2, the module did
 //   not load, a renderer failure, the ride stopped after crashes) or the
 //   loading screen stays for 45 s.
-// Its buttons: Copy (the clipboard, else the text selected for the
-// phone's own Copy), Share (the share sheet: a .txt file, else the text),
-// Download (.txt), Clear, the size (▾ / ▴: the normal panel or only this
-// button row, so the ride shows again; kept for the page session), Hide.
+// Its buttons are icons that stand in one line with the ride's top-left
+// row (☰, the eye, the console button), on from the console button and
+// drawn like it: copy (the clipboard, else the text selected for the
+// phone's own Copy), share (the share sheet: a .txt file, else the text),
+// download (.txt), clear, and hide / show the log's text (kept for the
+// page session). The row is the app's: it says where it is
+// (ocwLog.reserve), and the console button closes the log. They are HTML
+// all the same: copy and share need a real tap in the page, and they must
+// work while the app is not there. Without a row – before the app draws
+// it, on a desktop, after a crash – they stand at the page's edge with a
+// close button of their own; they get that button in the row too when the
+// app stops answering.
 //
 //   window.ocwLog.lines()        this page load's lines (strings)
 //   window.ocwLog.tail(n, back)  JSON: the n lines ending `back` before the
@@ -55,6 +63,8 @@
 //   window.ocwLog.report()       Promise → the whole text (header, previous, this load)
 //   window.ocwLog.header()       Promise → the environment header
 //   window.ocwLog.show() / hide() / offer(why) / clear()
+//   window.ocwLog.reserve(json)  the app's button row (or "null"); alive()
+//                                every frame: the app answers
 //   window.ocwLog.state()        JSON for the tests
 //   window.ocwLog.scrub(text)    the redaction (tests)
 //
@@ -560,31 +570,59 @@
   }
 
   // The panel: built when it is first shown.
-  var panel = null, body = null, note = null, offerBtn = null, shown = false, offered = "", barOnly = false, pending = [];
-  var CSS = "#ocw-log{position:fixed;z-index:60;left:calc(6px + var(--safe-left,0px));right:calc(6px + var(--safe-right,0px));"
-    + "--log-top:max(calc(6px + var(--safe-top,0px)),var(--ocw-log-top,0px));"
-    + "top:var(--log-top);height:min(58vh,calc(100% - 6px - var(--log-top) - var(--safe-bottom,0px)));"
-    + "display:flex;flex-direction:column;box-sizing:border-box;background:rgba(10,13,18,.93);color:#e5e9f0;"
-    + "border:1px solid rgba(136,192,208,.55);border-radius:8px;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
-    + "-webkit-user-select:text;user-select:text;touch-action:auto;-webkit-text-size-adjust:100%}"
-    + "#ocw-log.baronly{height:auto}#ocw-log.baronly .bar{border-bottom:0}#ocw-log.baronly .body,#ocw-log.baronly .note{display:none}"
-    + "#ocw-log[hidden],#ocw-log-offer[hidden]{display:none}"
-    + "#ocw-log .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px;border-bottom:1px solid rgba(136,192,208,.3)}"
-    + "#ocw-log .bar b{font:600 14px system-ui,sans-serif;margin-right:auto;padding-left:4px}"
-    + "@media (max-width:430px){#ocw-log .bar b{display:none}#ocw-log .bar{justify-content:space-between;gap:4px}}"
-    + "#ocw-log button,#ocw-log-offer{font:600 14px system-ui,sans-serif;min-height:40px;min-width:40px;padding:0 10px;"
-    + "border-radius:6px;border:0;background:#88c0d0;color:#10141a;cursor:pointer}"
-    + "#ocw-log button.plain{background:rgba(34,42,53,.9);color:#e5e9f0;border:1px solid rgba(98,112,132,.8)}"
-    + "#ocw-log .note{padding:0 10px;color:#a3d9a5;font:13px system-ui,sans-serif;min-height:0}"
+  var panel = null, bar = null, box = null, body = null, note = null, offerBtn = null, shown = false, offered = "", barOnly = false, pending = [];
+  // The app draws its row in linear light, the page blends in sRGB: black
+  // at 0.45 there is 0.24 here, the white border's 0.3 about 0.48.
+  var CSS = "#ocw-log{position:fixed;z-index:60;left:0;top:0;right:0;bottom:0;pointer-events:none;color:#e5e9f0;"
+    + "font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;-webkit-text-size-adjust:100%}"
+    + "#ocw-log[hidden],#ocw-log [hidden],#ocw-log-offer[hidden]{display:none!important}"
+    + "#ocw-log.away{display:none}"
+    + "#ocw-log .bar{position:absolute;display:flex;pointer-events:auto;-webkit-user-select:none;user-select:none;touch-action:manipulation}"
+    + "#ocw-log .bar.left{flex-direction:row-reverse}"
+    + "#ocw-log .bar button{box-sizing:border-box;flex:none;height:100%;margin:0;padding:0;display:flex;align-items:center;"
+    + "justify-content:center;border:0;--line:rgba(255,255,255,.48);border-radius:10px;background:rgba(0,0,0,.24);"
+    + "color:rgba(255,255,255,.9);cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}"
+    + "#ocw-log .bar.edge button{background:rgba(10,13,18,.82)}"
+    + "@media (hover:hover){#ocw-log .bar button:hover{--line:rgba(255,255,255,.75)}}"
+    + "#ocw-log .bar button:active{background:rgba(0,0,0,.6)}"
+    + "#ocw-log .bar button:focus-visible{outline:2px solid #88c0d0;outline-offset:1px}"
+    + "#ocw-log .bar svg{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}"
+    + "#ocw-log .box{position:absolute;pointer-events:auto;box-sizing:border-box;display:flex;flex-direction:column;"
+    + "background:rgba(10,13,18,.93);border:1px solid rgba(136,192,208,.55);border-radius:8px;"
+    + "-webkit-user-select:text;user-select:text;touch-action:auto}"
+    // The text hidden: only the buttons, and for a moment their answer.
+    + "#ocw-log.baronly .box{background:none;border:0;pointer-events:none;height:auto!important}#ocw-log.baronly .body{display:none}"
+    + "#ocw-log .note{padding:6px 10px 0;color:#a3d9a5;font:13px/1.35 system-ui,sans-serif}#ocw-log .note:empty{display:none}"
+    + "#ocw-log.baronly .note{align-self:flex-start;padding:6px 10px;border-radius:8px;background:rgba(10,13,18,.82)}"
+    + "#ocw-log.baronly .box.left .note{align-self:flex-end}"
     + "#ocw-log .note.err{color:#ebcb8b}"
-    + "#ocw-log .body{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;margin:0;padding:6px 10px 10px;"
+    + "#ocw-log .body{flex:1;min-height:0;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;margin:0;padding:6px 10px 10px;"
     + "white-space:pre-wrap;word-break:break-word}"
     + "#ocw-log .h{color:#c3cbd8}#ocw-log .sec{color:#88c0d0;margin-top:8px}"
     + "#ocw-log .E,#ocw-log .x{color:#ffb4a8}#ocw-log .W{color:#ebcb8b}#ocw-log .D{color:#8f9bb0}#ocw-log .P{color:#a3be8c}"
     + "#ocw-log .prev{opacity:.8}"
-    + "#ocw-log textarea{flex:1;margin:6px;font:inherit;background:#10141a;color:#e5e9f0;border:1px solid #4c566a;border-radius:6px}"
+    + "#ocw-log textarea{flex:1;min-height:120px;margin:6px;font:inherit;background:#10141a;color:#e5e9f0;border:1px solid #4c566a;"
+    + "border-radius:6px;pointer-events:auto;-webkit-user-select:text;user-select:text}"
     + "#ocw-log-offer{position:fixed;z-index:59;left:50%;transform:translateX(-50%);bottom:calc(18px + var(--safe-bottom,0px));"
-    + "pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,.5)}";
+    + "font:600 14px system-ui,sans-serif;min-height:40px;min-width:40px;padding:0 10px;border-radius:6px;border:0;"
+    + "background:#88c0d0;color:#10141a;cursor:pointer;pointer-events:auto;box-shadow:0 2px 8px rgba(0,0,0,.5)}";
+  // The buttons' icons (28 × 28, the row's line width).
+  var ICONS = {
+    copy: '<rect x="9.5" y="9.5" width="13.5" height="14.5" rx="2.5"/><path d="M5 18.5V6.75a2.5 2.5 0 0 1 2.5-2.5H17.5"/>',
+    share: '<path d="M14 17V4M9.5 8.25L14 4l4.5 4.25M10 12H6.5v12h15V12H18"/>',
+    download: '<path d="M14 4v12.5M9 12l5 4.75L19 12M5 19.5V24h18v-4.5"/>',
+    clear: '<path d="M5 8h18M11 7.5V4.5h6v3M7.5 8.5l1 15.5h11l1-15.5M12 13v6.5M16 13v6.5"/>',
+    hideText: '<path d="M6.5 17.5L14 10l7.5 7.5"/>',
+    showText: '<path d="M6.5 10.5L14 18l7.5-7.5"/>',
+    close: '<path d="M7.5 7.5l13 13M20.5 7.5l-13 13"/>',
+  };
+  function icon(b, name) {
+    b.innerHTML = '<svg viewBox="0 0 28 28" aria-hidden="true">' + ICONS[name] + "</svg>";
+  }
+  function named(b, name) {
+    b.title = name;
+    b.setAttribute("aria-label", name);
+  }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -618,16 +656,17 @@
       var done = function () { say("Copied – paste it into a message or an e-mail."); };
       var fallback = function () {
         // The text selected in a box: the phone's own Copy, or execCommand.
-        var ta = panel.querySelector("textarea") || el("textarea");
+        var ta = box.querySelector("textarea") || el("textarea");
         ta.value = text;
         ta.setAttribute("readonly", "");
-        if (!ta.parentNode) panel.insertBefore(ta, body);
+        if (!ta.parentNode) box.insertBefore(ta, body);
         ta.hidden = false;
         ta.focus();
         ta.select();
         try { ta.setSelectionRange(0, text.length); } catch (e) { /* select() did it */ }
         var ok = false;
         try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+        ta.hidden = ok;
         if (ok) done(); else say("The text is selected below: press and hold it, then Copy.", true);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -637,7 +676,7 @@
   }
   function share() {
     report().then(function (text) {
-      if (!navigator.share) { say("This browser cannot share – use Copy or Download.", true); return; }
+      if (!navigator.share) { say("This browser cannot share – use Copy.", true); return; }
       var data = {title: "Open Cycling World log", text: text};
       try {
         var f = new File([text], fileName(), {type: "text/plain"});
@@ -645,7 +684,7 @@
       } catch (e) { /* the text then */ }
       navigator.share(data).then(function () { say("Shared."); }, function (e) {
         if (e && e.name === "AbortError") return;
-        say("Sharing failed (" + (e && e.name || e) + ") – use Copy or Download.", true);
+        say("Sharing failed (" + (e && e.name || e) + ") – use Copy.", true);
       });
     });
   }
@@ -704,46 +743,141 @@
     var h = headerEl;
     header().then(function (t) { if (h.textContent !== t) h.textContent = t; });
   }, 3000);
-  // The size: the normal panel, or only the button row (the ride shows
-  // again; the log keeps being collected, Copy / Share / Download still
-  // take all of it). Kept for the page session (KEY_SIZE).
-  var sizeBtn = null;
+  // The text shown, or only the buttons (the ride shows again; the log
+  // keeps being collected, copy / share / download still take all of it).
+  // Kept for the page session (KEY_SIZE).
+  var btn = {};
   function setBarOnly(on) {
     barOnly = !!on;
     if (on) sset(KEY_SIZE, "bar"); else sdel(KEY_SIZE);
-    if (panel) panel.className = barOnly ? "baronly" : "";
-    if (sizeBtn) {
-      sizeBtn.textContent = barOnly ? "▴" : "▾";
-      sizeBtn.setAttribute("aria-label", barOnly ? "Show the log text" : "Hide the log text, keep the buttons");
-      sizeBtn.setAttribute("aria-pressed", barOnly ? "true" : "false");
-    }
+    if (!panel) return;
+    panel.classList.toggle("baronly", barOnly);
+    icon(btn.size, barOnly ? "showText" : "hideText");
+    named(btn.size, barOnly ? "Show the log text" : "Hide the log text");
+    btn.size.setAttribute("aria-expanded", barOnly ? "false" : "true");
   }
+
+  // The app's button row (reserve): the console button's box in CSS px,
+  // where the room beside it ends (limit), where the text may start, the
+  // HUD's scale, the side of the corner; null while it draws none.
+  var row = null;
+  // The app answers (alive, every frame): the ticks of TICK_MS since. A
+  // page that stands still for a long frame does not tick either.
+  var TICK_MS = 500, STALE_TICKS = 6;
+  var ticks = 0, seenApp = false, canvasLost = false;
+  function appGone() { return !seenApp || ticks >= STALE_TICKS; }
+  function inset(side) {
+    var v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--safe-" + side));
+    return isFinite(v) ? v : 0;
+  }
+  // The buttons in `avail` px: as wide and as far apart as the row's (48
+  // and 8 px), down to 36 and 4; then download goes (the share sheet saves
+  // a file too), then copy – never both ways to get the text out.
+  var FULL_W = 48, MIN_W = 36, FULL_GAP = 8, MIN_GAP = 4;
+  function fitButtons(avail, names) {
+    var left = names.slice();
+    var go = names.indexOf("share") >= 0 ? ["download", "copy", "clear"] : ["download", "clear"];
+    var room = function (w, g) { return left.length * w + (left.length - 1) * g; };
+    while (go.length && room(MIN_W, MIN_GAP) > avail) {
+      var i = left.indexOf(go.shift());
+      if (i >= 0) left.splice(i, 1);
+    }
+    var min = room(MIN_W, MIN_GAP), t = (avail - min) / (room(FULL_W, FULL_GAP) - min);
+    t = Math.max(0, Math.min(1, t));
+    return {names: left, w: MIN_W + t * (FULL_W - MIN_W), gap: MIN_GAP + t * (FULL_GAP - MIN_GAP)};
+  }
+  function layout() {
+    if (!panel || !shown) return;
+    var gone = appGone();
+    var inRow = !!row && !canvasLost;
+    // Over the ride's open menu only ☰ stays; the log comes back with the
+    // row (at once when the app is gone).
+    panel.classList.toggle("away", inRow && row.covered && !gone);
+    var W = document.documentElement.clientWidth || innerWidth, H = innerHeight;
+    var st = inset("top"), sr = inset("right"), sb = inset("bottom"), sl = inset("left");
+    var close = !inRow || gone;
+    var names = ["copy", "share", "download", "clear", "size", "close"].filter(function (n) {
+      return (n !== "share" || navigator.share) && (n !== "close" || close);
+    });
+    var left = inRow && row.left_handed;
+    var top = st + 12, h = FULL_W, start = sl + 12, avail = W - sr - 12 - start, text = top + h;
+    // The HUD's scale without a row: as the app picks it for this screen.
+    var k = Math.max(0.75, Math.min(1, Math.min(W - sl - sr, H - st - sb) / 540));
+    if (inRow) {
+      k = row.scale;
+      top = row.top;
+      h = row.bottom - row.top;
+      start = left ? W - (row.left - FULL_GAP) : row.right + FULL_GAP;
+      avail = left ? row.left - FULL_GAP - row.limit : row.limit - start;
+      text = row.text;
+    }
+    var fit = fitButtons(avail, names);
+    bar.className = "bar" + (left ? " left" : "") + (inRow ? "" : " edge");
+    bar.style.top = top + "px";
+    bar.style.height = h + "px";
+    bar.style.left = left ? "auto" : start + "px";
+    bar.style.right = left ? start + "px" : "auto";
+    bar.style.gap = fit.gap + "px";
+    var size = Math.min(28 * k, Math.min(fit.w, h) - 4 * k - 4);
+    for (var n in btn) {
+      var b = btn[n];
+      b.hidden = fit.names.indexOf(n) < 0;
+      b.style.width = fit.w + "px";
+      // A shadow, not a border: a border is cut to whole pixels.
+      b.style.boxShadow = "inset 0 0 0 " + 2 * k + "px var(--line)";
+      b.style.borderRadius = 10 * k + "px";
+      b.firstChild.style.width = b.firstChild.style.height = size + "px";
+    }
+    box.className = "box" + (left ? " left" : "");
+    box.style.top = text + 6 + "px";
+    box.style.left = sl + 12 + "px";
+    box.style.right = sr + 12 + "px";
+    box.style.height = Math.max(80, Math.min(0.58 * H, H - sb - 6 - (text + 6))) + "px";
+  }
+  setInterval(function () {
+    if (document.hidden) return;
+    ticks++;
+    layout();
+  }, TICK_MS);
+  // A turned phone: a row of an app that is gone is not there any more.
+  addEventListener("resize", function () {
+    if (appGone()) row = null;
+    layout();
+  });
   function build() {
     style();
     panel = el("section");
     panel.id = "ocw-log";
     panel.setAttribute("aria-label", "Log");
-    var bar = el("div", "bar");
-    bar.appendChild(el("b", "", "Log"));
-    var buttons = [["Copy", copy, ""], ["Share", share, ""], ["Download", download, "plain"],
-      ["Clear", function () { clear(); say("Cleared."); }, "plain"],
-      ["▾", function () { setBarOnly(!barOnly); }, "plain"],
-      ["Hide", hide, "plain"]];
+    bar = el("div", "bar");
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "Log");
+    var buttons = [["copy", copy, "Copy the log"], ["share", share, "Share the log"],
+      ["download", download, "Download the log as a text file"],
+      ["clear", function () { clear(); say("Cleared."); }, "Clear the log"],
+      ["size", function () { setBarOnly(!barOnly); layout(); }, ""],
+      ["close", hide, "Close the log"]];
     for (var i = 0; i < buttons.length; i++) {
-      var b = el("button", buttons[i][2], buttons[i][0]);
+      var b = el("button");
       b.type = "button";
-      b.setAttribute("data-log", buttons[i][0] === "▾" ? "size" : buttons[i][0].toLowerCase());
-      if (buttons[i][0] === "Share" && !navigator.share) b.hidden = true;
-      if (buttons[i][0] === "▾") sizeBtn = b;
+      b.setAttribute("data-log", buttons[i][0]);
       b.onclick = buttons[i][1];
+      btn[buttons[i][0]] = b;
+      if (buttons[i][0] !== "size") {
+        icon(b, buttons[i][0]);
+        named(b, buttons[i][2]);
+      }
       bar.appendChild(b);
     }
     panel.appendChild(bar);
-    setBarOnly(sget(KEY_SIZE) === "bar");
+    box = el("div", "box");
     note = el("div", "note");
-    panel.appendChild(note);
+    note.setAttribute("role", "status");
+    box.appendChild(note);
     body = el("div", "body");
-    panel.appendChild(body);
+    box.appendChild(body);
+    panel.appendChild(box);
+    setBarOnly(sget(KEY_SIZE) === "bar");
     // Touches in the panel stay in the panel (the ride's steering, the
     // page's blocked gestures).
     ["pointerdown", "touchstart", "touchmove", "wheel", "keydown"].forEach(function (t) {
@@ -763,13 +897,22 @@
     sset(KEY_SHOW, "1");
     panel.hidden = false;
     if (offerBtn) offerBtn.hidden = true;
+    layout();
     render();
   }
   function hide() {
     shown = false;
     sdel(KEY_SHOW);
-    if (panel) panel.hidden = true;
+    if (panel) {
+      panel.hidden = true;
+      note.textContent = "";
+      var ta = box.querySelector("textarea");
+      if (ta) ta.remove();
+    }
     if (offerBtn && offered) offerBtn.hidden = false;
+    // Opened from the crash panel: back to it.
+    if (crashBehind && crashBox) crashBox.hidden = false;
+    crashBehind = false;
     var c = document.getElementById("ocw-canvas");
     if (c) c.focus();
   }
@@ -804,7 +947,7 @@
   // an uncaught error or rejection, a lost WebGL context, and on the next
   // load after the page died in a step. No personal data: the scrubbed
   // lines, no tokens, no names.
-  var crashBox = null, crashNow = null;
+  var crashBox = null, crashNow = null, crashBehind = false;
   var CRASH_CSS = "#ocw-crash{position:fixed;z-index:61;left:calc(10px + var(--safe-left,0px));right:calc(10px + var(--safe-right,0px));"
     + "top:calc(10px + var(--safe-top,0px));max-height:calc(100% - 20px - var(--safe-top,0px) - var(--safe-bottom,0px));overflow:auto;"
     + "box-sizing:border-box;padding:12px 14px;background:rgba(40,14,14,.95);color:#fbeaea;border:2px solid #ff8a7a;border-radius:10px;"
@@ -891,7 +1034,9 @@
         else fallback();
       });
     });
-    mk("Show log", "plain", function () { show(); });
+    // (The log's buttons would lie under this panel: it comes back when the
+    // log closes.)
+    mk("Show log", "plain", function () { crashBehind = true; crashBox.hidden = true; show(); });
     mk("Close", "plain", function () { crashBox.hidden = true; });
     crashBox.appendChild(row);
     crashBox.appendChild(note);
@@ -906,6 +1051,9 @@
     add("page", "crash panel: " + title + (stepNow ? " (at: " + stepNow + ")" : ""));
     writeStep("");
     crashShow(c);
+    // No console button to close the log with, until the app answers again.
+    ticks = STALE_TICKS;
+    layout();
   }
   var PANICKED = /panicked at|RuntimeError: unreachable|unreachable executed/;
   listeners.push(function (line) {
@@ -922,9 +1070,14 @@
   });
   addEventListener("webglcontextlost", function (e) {
     add("uncaught", "WebGL context lost" + (e && e.statusMessage ? ": " + e.statusMessage : "") + " – the browser took the graphics (memory?)");
+    canvasLost = true;
     crashed("The graphics were lost (the browser took the WebGL context – often memory)", "webglcontextlost");
   }, true);
-  addEventListener("webglcontextrestored", function () { add("page", "WebGL context restored"); }, true);
+  addEventListener("webglcontextrestored", function () {
+    canvasLost = false;
+    add("page", "WebGL context restored");
+    layout();
+  }, true);
   if (crashedBefore) {
     var r = crashedBefore;
     add("page", "the last visit ended unexpectedly at: " + r.step + " (+" + (r.t / 1000).toFixed(1) + " s, " + crashMemory(r.mem) + ")");
@@ -1001,12 +1154,25 @@
     show: show,
     hide: hide,
     isShown: function () { return shown; },
-    // The app's console button row ends `px` CSS px from the top: the panel
-    // starts below it, so the button that opened it can close it (10G).
-    reserve: function (px) {
-      var v = Math.max(0, Math.round(Number(px) || 0));
-      if (document.documentElement) document.documentElement.style.setProperty("--ocw-log-top", v ? v + "px" : "0px");
+    // The app's button row (10G *The console button*), as JSON: {left, top,
+    // right, bottom} of the console button in CSS px, limit (where the
+    // room beside it ends), text (the text may start below), scale (the
+    // HUD's), left_handed, covered (the ride's menu is open); "null"
+    // while it draws none. Called when it changes; alive() every frame.
+    reserve: function (json) {
+      try { row = JSON.parse(json); } catch (e) { row = null; }
+      ticks = 0;
+      seenApp = true;
+      layout();
     },
+    alive: function () {
+      var was = appGone();
+      ticks = 0;
+      seenApp = true;
+      if (was) layout();
+    },
+    // The buttons that fit into `avail` px (tests).
+    fit: function (avail, names) { return JSON.stringify(fitButtons(avail, names)); },
     offer: offer,
     clear: clear,
     scrub: scrub,
@@ -1021,6 +1187,7 @@
     simulateKill: function () { writeStep(""); killTest = true; },
     state: function () {
       return JSON.stringify({lines: lines.length, dropped: dropped, shown: shown, built: !!panel, size: barOnly ? "bar" : "normal", offered: offered,
+        in_row: !!row && !canvasLost, app_gone: appGone(), row: row,
         previous: previous ? previous.lines.length : 0, previous_ended: previous ? previous.ended : null,
         previous_pulse: previous && previous.pulse ? previous.pulse : null, early_ms: EARLY_MS,
         rendered: body ? body.childNodes.length : 0, share: !!navigator.share, clipboard: !!(navigator.clipboard && navigator.clipboard.writeText)});
