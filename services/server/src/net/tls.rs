@@ -85,14 +85,17 @@ pub(crate) fn transport_config(datagrams: bool) -> quinn::TransportConfig {
     // A short network drop (Wi-Fi roaming, a DNS / router hiccup of a few
     // seconds, spec 6.2 *Rejoin*) is ridden out: the connection lives on
     // through IDLE_TIMEOUT without a packet; keep-alives every
-    // KEEP_ALIVE keep idle (paused) connections and NAT bindings open
-    // and refill the path at once when it is back. The peers take the
-    // shorter of their two idle timeouts.
+    // KEEP_ALIVE keep idle (paused) connections and NAT bindings open.
+    // The peers take the shorter of their two idle timeouts.
     t.max_idle_timeout(Some(
         quinn::IdleTimeout::try_from(IDLE_TIMEOUT).expect("valid timeout"),
     ));
     t.keep_alive_interval(Some(KEEP_ALIVE));
     t.datagram_send_buffer_size(DATAGRAM_SEND_BUFFER);
+    // When it is back both sides hear each other within about half a
+    // second: QUIC alone asks a silent path ever more rarely, and holds
+    // the keep-alives back with everything else (spec 6.2 *After a drop*).
+    t.congestion_controller_factory(Arc::new(super::probe::ProbingConfig::default()));
     if !datagrams {
         // Tells the peer we accept no datagrams: it falls back to the stream.
         t.datagram_receive_buffer_size(None);

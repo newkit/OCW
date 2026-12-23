@@ -888,6 +888,8 @@ impl ClientCore {
             takes_route_edges: true,
             // It blends the regional weather's cells (spec 4.7.5 W6 (b)).
             weather_cells: true,
+            // The native transport says so itself (`NetClient`).
+            probes_silent_path: false,
             rides_earth: true,
         })))
     }

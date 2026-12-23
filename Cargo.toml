@@ -169,6 +169,10 @@ tikv-jemallocator = { version = "0.5", features = ["background_threads"] }
 # aws-lc-rs / CMake toolchain; rcgen (MIT OR Apache-2.0) for the dev
 # certificate; bytes (MIT) for datagrams.
 quinn = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+# The type quinn's own `congestion::Controller` trait names but quinn does
+# not re-export (`RttEstimator`; MIT OR Apache-2.0, quinn's own crate): the
+# same version as quinn's.
+quinn-proto = { version = "0.11", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 bytes = "1"
