@@ -3,7 +3,9 @@
 //! motor roads with and without a record, the roads cut at block lines,
 //! signals and signs, stops, bus routes and car parks and in how many
 //! blocks they lie. `cargo run --release -p ocw-world --example trfc_probe
-//! -- DIR…`.
+//! -- DIR…`. With `OCW_PROBE_NEAR=X,Z,R` it also lists the streets of 120 m
+//! and more within R metres with kerb parking mapped, and the residential
+//! and main ones (where to stand for pictures).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,12 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(p);
         }
     }
+}
+
+fn near() -> Option<[f64; 3]> {
+    let v = std::env::var("OCW_PROBE_NEAR").ok()?;
+    let p: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+    p.try_into().ok()
 }
 
 fn main() {
@@ -82,6 +90,30 @@ fn main() {
                 }
                 parked_roads +=
                     usize::from(r.is_some_and(|r| r.parking.iter().any(|p| p.has_cars())));
+            }
+            if let Some(near) = near() {
+                for e in g.edges.iter().filter(|e| e.length_m() > 120.0) {
+                    let m = e.points[e.points.len() / 2];
+                    let d = (m[0] - near[0]).hypot(m[1] - near[1]);
+                    let cars = own
+                        .data
+                        .get(e.id)
+                        .is_some_and(|r| r.parking.iter().any(|p| p.has_cars()));
+                    let class = format!("{:?}", e.class);
+                    if d < near[2]
+                        && (cars
+                            || ["Residential", "Secondary", "Primary", "Tertiary"]
+                                .contains(&class.as_str()))
+                    {
+                        println!(
+                            "  near {d:.0} m: {class} {:?} {:.0} m, parking mapped {cars}, middle {:.1},{:.1}",
+                            e.name.as_deref().unwrap_or("-"),
+                            e.length_m(),
+                            m[0],
+                            m[1]
+                        );
+                    }
+                }
             }
             for (name, n) in [
                 ("signals and signs", t.controls.len()),
