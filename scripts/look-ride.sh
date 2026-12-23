@@ -2,11 +2,11 @@
 # The ride video of the colour looks (spec 11.4.5 *Looks in the app*,
 # realism plan C2b): scripts/look-ride-scenes.toml in today's colours and
 # with a table, on a GPU build machine (run it there, `scripts/remote.sh
-# MACHINE run scripts/look-ride.sh TABLE.ktx2 OUT`): OUT/SCENE-{today,table,
-# joined}.mp4 without metadata.
+# MACHINE run scripts/look-ride.sh TABLE.ktx2 OUT [FROM_S]`): 15 s from FROM_S
+# on as OUT/SCENE-{today,table,joined}.mp4 without metadata.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-table=$(realpath "${1:?a table (KTX2)}") out=${2:?an output folder}
+table=$(realpath "${1:?a table (KTX2)}") out=${2:?an output folder} from=${3:-20}
 export OCW_PROFILE=release OCW_AUDIO=off OCW_TEST_OUTPUT=off OCW_FPS=0 OCW_SCENES_MATERIALS=on
 export OCW_SCENES_WORLD_CACHE=${OCW_SCENES_WORLD_CACHE:-$HOME/.cache/ocw-look/worlds}
 mkdir -p "$out" "$OCW_SCENES_WORLD_CACHE"
@@ -18,7 +18,7 @@ x264=(-an -c:v libx264 -preset slow -pix_fmt yuv420p -map_metadata -1 -map_chapt
 for f in "$out"/today/*.mp4; do
   n=$(basename "$f" .mp4)
   for look in today table; do
-    ffmpeg -loglevel error -y -i "$out/$look/$n.mp4" -vf "crop=iw:ih-96:0:48" "${x264[@]}" -crf 23 "$out/$n-$look.mp4"
+    ffmpeg -loglevel error -y -ss "$from" -t 15 -i "$out/$look/$n.mp4" -vf "crop=iw:ih-96:0:48" "${x264[@]}" -crf 23 "$out/$n-$look.mp4"
   done
   ffmpeg -loglevel error -y -i "$out/$n-today.mp4" -i "$out/$n-table.mp4" -filter_complex \
     "[0]scale=960:-2,pad=iw+4:ih:0:0:white[a];[1]scale=960:-2[b];[a][b]hstack" "${x264[@]}" -crf 21 "$out/$n-joined.mp4"

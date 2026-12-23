@@ -1,6 +1,6 @@
 # The ride video of the colour looks (spec 11.4.5 *Looks in the app*),
 # rendered by scripts/look-ride.sh: out of the forest into Triesenberg,
-# 15 s, 1920x1080 between two rows of 48 px that the script cuts off (time
+# 15 s cut out of 60, 1920x1080 between two rows of 48 px that the script cuts off (time
 # stamp, build label). The format is the scene harness's (scripts/scenes.toml).
 
 [defaults]
@@ -9,20 +9,20 @@ cmds = ["set display.quality high", "view auto off", "traffic road off", "traffi
 
 [[scene]]
 name = "forest-to-village"
-description = "Vaduz - Malbun from km 4.1 (teleported there once the route is loaded: before, the notice \"Off the route\" stays): the last trees, then the houses of Triesenberg, a July afternoon"
+description = "Vaduz - Malbun from km 3.4 (after a teleport the notice \"Off the route\" stays until the first junction, so the ride begins further down): the last trees, then the houses of Triesenberg, a July afternoon"
 args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--route", "Vaduz - Malbun", "--power", "0"]
 at = [
     "3=key.hold Down on",
     "4=time 2026-07-05 16:30",
     "5=time pause",
     "5=weather clear",
-    "13=teleport 4.12",
+    "13=teleport 3.4",
     "16=key.hold Down off",
     "16=sim.power 1200",
 ]
-video = 15
-warmup = 24
-max_video_mb = 40
+video = 60
+warmup = 50
+max_video_mb = 400
 riders = '''
 active = "Juna Larch"
 
