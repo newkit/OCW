@@ -19,8 +19,8 @@
 //! such as wet leaves, add their own share). Nothing on grades 1 – 2
 //! (excellent, good): `road_feel` does not keep those strips.
 
-use ocw_world::road_feel::{Feature, FeatureKind};
-use ocw_world::{RoadSurface, Track};
+use ocw_world::road_feel::{Feature, FeatureKind, RoadFeelMap};
+use ocw_world::{RoadSurface, RoutePoint, Track};
 
 use crate::physics::RiderState;
 
@@ -93,19 +93,26 @@ pub fn rolling_extra(grade: u8, surface: RoadSurface) -> f64 {
 /// The wheel's place (x, z, home metres): the centre line at the rider's
 /// distance moved by the lateral offset.
 pub fn wheel(track: &dyn Track, state: &RiderState) -> [f64; 2] {
-    let p = track
-        .sample(state.distance)
-        .offset_position(state.lateral_offset);
+    wheel_at(&track.sample(state.distance), state.lateral_offset)
+}
+
+/// [`wheel`] with the centre line's point at hand.
+pub fn wheel_at(point: &RoutePoint, lateral_offset: f64) -> [f64; 2] {
+    let p = point.offset_position(lateral_offset);
     [p[0], p[2]]
 }
 
 /// The extra rolling resistance under the rider (0 on good roads, off the
 /// road, without damage data).
 pub fn rolling_extra_at(track: &dyn Track, state: &RiderState) -> f64 {
-    let Some(map) = track.road_feel() else {
-        return 0.0;
-    };
-    map.at(wheel(track, state))
+    track
+        .road_feel()
+        .map_or(0.0, |map| rolling_extra_on(map, wheel(track, state)))
+}
+
+/// The extra rolling resistance with the wheel at `wheel`.
+pub fn rolling_extra_on(map: &RoadFeelMap, wheel: [f64; 2]) -> f64 {
+    map.at(wheel)
         .map_or(0.0, |f| rolling_extra(f.grade, f.surface))
 }
 
