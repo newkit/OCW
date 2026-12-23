@@ -4590,9 +4590,17 @@ mod tests {
     }
 
     /// Updates until the world around the camera is built (tiles, far
-    /// terrain, no tile, ground or plant build left), then a few frames
-    /// more so the dropped handles leave their stores; what the app holds.
+    /// terrain, every ground and plant mesh) and the dropped handles have
+    /// left their stores; what the app holds then.
+    ///
+    /// Built means: nothing in flight for [`QUIET_FRAMES`] frames in a row.
+    /// One such frame says little – chunks just spawned have no build yet
+    /// (the first pass skips them, the next comes some frames later), and
+    /// between two batches of builds there is none either. The wait
+    /// mostly ended there, with none of the 748 ground chunks built (105
+    /// meshes), and sometimes after all of them (417).
     fn settled(app: &mut App, what: &str) -> crate::memory::Census {
+        let mut quiet = 0;
         until(app, what, |app| {
             let (drawn, known) = tiles(app);
             let w = app.world_mut();
@@ -4602,16 +4610,20 @@ mod tests {
                     .iter(w)
                     .count()
                 + w.query::<&crate::vegetation::LazyBuild>().iter(w).count();
-            known >= 3
+            let built = known >= 3
                 && drawn == known
                 && building == 0
-                && count::<crate::far_terrain::FarTile>(app) > 0
+                && count::<crate::far_terrain::FarTile>(app) > 0;
+            quiet = if built { quiet + 1 } else { 0 };
+            quiet >= QUIET_FRAMES
         });
-        for _ in 0..8 {
-            app.update();
-        }
         crate::memory::census(app.world_mut())
     }
+
+    /// Frames without a build after which none is to come: more than the
+    /// passes over the ground and plant chunks are apart (4), with the
+    /// frame a new chunk is skipped in, and enough for the dropped handles.
+    const QUIET_FRAMES: u32 = 12;
 
     /// The world-switch leak (spec 11.4.2 S9 *World switch frees the old
     /// world*; 8.6 GB RSS after a switch and back, v8.27): switching away
