@@ -95,6 +95,7 @@ fn camera_and_weather_change_no_material() {
         .add_systems(
             Update,
             (
+                crate::building_material::sync_house_material,
                 crate::weather::sync_surfaces,
                 crate::season::sync_season,
                 crate::water::follow_wind,

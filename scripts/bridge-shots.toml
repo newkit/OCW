@@ -1,0 +1,186 @@
+# The bridges' own shot list (spec 4.8.6 *Materials*, realism plan TX2b), in
+# the look suite's format (scripts/look-shots.toml says what the keys mean):
+# every material close by, at riding distance and from the side, one bridge
+# in rain, a wide bend, and rides past them for the flash check.
+#
+#   scripts/test-look.sh --shots scripts/bridge-shots.toml --base REF --head REF
+
+[render]
+window = "1920x1080"
+hud = false
+fps = 25
+warmup = 30
+mask = ["1700,1058,1920,1080", "1660,0,1920,48"]
+seed = 20261223
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0",
+        "--real-weather", "false", "--random-start", "false"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off",
+        "traffic ufo off"]
+place_at = [4, 8]
+
+[noise]
+ssim_min = 0.97
+de_mean_max = 0.6
+de_p95_max = 1.0
+
+# --- concrete: the CG-2's viaduct in Andorra, 208 m long and 22 m high
+
+[[region]]
+name = "concrete-side"
+title = "Andorra: the CG-2's concrete viaduct from the side"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "11212,-475"
+date = "2026-06-15"
+camera = "70 4 38"
+at = ["25=camera.where", "25=rider.state"]
+presets = ["noon"]
+
+[[region]]
+name = "concrete-near"
+title = "Andorra: the concrete viaduct's parapet and deck side close by"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "11212,-475"
+date = "2026-06-15"
+camera = "60 3 13"
+presets = ["noon"]
+
+[[region]]
+name = "concrete-ride"
+title = "Andorra: on the concrete viaduct, behind the rider"
+world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
+start = "11212,-475"
+date = "2026-06-15"
+camera = "20 13 5"
+presets = ["noon"]
+
+# --- stone: three arches over the Enz in Bad Wildbad
+
+[[region]]
+name = "stone-side"
+title = "Black Forest north: a stone bridge of three arches over a river and a road"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "22826,1020"
+date = "2026-06-15"
+camera = "75 3 26"
+at = ["25=camera.where", "25=rider.state"]
+presets = ["noon"]
+
+[[region]]
+name = "stone-near"
+title = "Black Forest north: the stone bridge's arch and parapet close by"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "22826,1020"
+date = "2026-06-15"
+camera = "55 0 13"
+presets = ["noon"]
+
+[[region]]
+name = "stone-ride"
+title = "Black Forest north: on the stone bridge, behind the rider"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "22826,1020"
+date = "2026-06-15"
+camera = "25 13 5"
+presets = ["noon"]
+
+# --- timber: the covered bridge over the Rhine at Vaduz
+
+[[region]]
+name = "timber-side"
+title = "Liechtenstein: the covered wooden bridge over the Rhine from the side"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-3196,2990"
+date = "2026-06-15"
+camera = "60 5 24"
+presets = ["noon", "rain"]
+
+[[region]]
+name = "timber-near"
+title = "Liechtenstein: the covered bridge's boards, posts and beams close by"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-3196,2990"
+date = "2026-06-15"
+camera = "50 2 10"
+presets = ["noon"]
+
+[[region]]
+name = "timber-ride"
+title = "Liechtenstein: inside the covered bridge, behind the rider"
+world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
+start = "-3196,2990"
+date = "2026-06-15"
+camera = "12 6 5"
+presets = ["noon"]
+
+# --- steel: a truss in Karlsruhe
+
+[[region]]
+name = "steel-side"
+title = "Karlsruhe: a steel truss from the side"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "7400,-14247"
+date = "2026-06-15"
+camera = "75 4 22"
+presets = ["noon"]
+
+[[region]]
+name = "steel-ride"
+title = "Karlsruhe: on the steel truss, behind the rider"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "7400,-14247"
+date = "2026-06-15"
+camera = "20 8 5"
+presets = ["noon"]
+
+# --- a wide bend in concrete (the deck's texture is stretched there)
+
+[[region]]
+name = "concrete-curve"
+title = "Black Forest north: a high curved concrete bridge"
+world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
+start = "25952,37036"
+date = "2026-06-15"
+camera = "-70 6 32"
+presets = ["noon"]
+
+[[preset]]
+name = "noon"
+time = "noon"
+weather = "clear"
+
+[[preset]]
+name = "rain"
+time = "15:00"
+weather = "rain"
+
+# --- rides (25 fps, checked for flashes by drive.sh)
+
+[[video]]
+name = "ride-concrete"
+region = "concrete-side"
+preset = "noon"
+camera = "55 5 14"
+seconds = 16
+warmup = 12
+power = 260
+window = "1280x720"
+
+[[video]]
+name = "ride-stone"
+region = "stone-side"
+preset = "noon"
+camera = "75 3 22"
+seconds = 12
+warmup = 12
+power = 220
+window = "1280x720"
+
+[[video]]
+name = "ride-timber"
+region = "timber-side"
+preset = "noon"
+camera = "35 5 8"
+seconds = 12
+warmup = 12
+power = 220
+window = "1280x720"

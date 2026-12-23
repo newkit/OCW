@@ -34,7 +34,7 @@
 use std::collections::BTreeMap;
 
 use crate::graph::EdgeId;
-use crate::package::{Bytes, TileKey};
+use crate::package::{Bytes, TileKey, WorldPackage};
 
 pub const BRIDGES_TAG: &[u8; 4] = b"BRDG";
 const BRIDGES_VERSION: u32 = 1;
@@ -301,6 +301,26 @@ impl Bridge {
 
 /// Bridges by tile (the tile of the deck's middle point).
 pub type Bridges = BTreeMap<TileKey, Vec<Bridge>>;
+
+/// The bridges whose decks may reach into tile `key`: those of its tile and
+/// the eight around it (a bridge belongs to the tile of its middle).
+pub fn bridges_near(pkg: &WorldPackage, key: TileKey) -> Vec<&Bridge> {
+    let Some(t) = &pkg.bridges else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            if let Some(v) = t.get(&TileKey {
+                x: key.x + dx,
+                z: key.z + dz,
+            }) {
+                out.extend(v.iter());
+            }
+        }
+    }
+    out
+}
 
 pub fn write_bridges(t: &Bridges, b: &mut Vec<u8>) {
     b.extend(BRIDGES_VERSION.to_le_bytes());
@@ -597,7 +617,8 @@ impl BridgePiece {
 
     /// The material this piece is made of on a bridge the map gives
     /// `bridge` ([`Bridge::material`]): the bridge's own, except thin rails
-    /// and cables, which nobody builds of concrete or stone. A
+    /// and cables, which nobody builds of concrete or stone, and the massive
+    /// piers and abutments of steel and wooden bridges (concrete). A
     /// [`Self::Roof`] is wood here and takes the region's roof covering
     /// where there is one.
     pub fn material(self, bridge: BridgeMaterial) -> BridgeMaterial {
@@ -606,6 +627,9 @@ impl BridgePiece {
             (Self::Rail | Self::Post | Self::Truss, Concrete | Stone) => Steel,
             (Self::Tower, Concrete) => Steel,
             (Self::Cable, _) => Steel,
+            // A block of 1.4 m and one in the ground: never timber or
+            // steel sheet.
+            (Self::Pier | Self::Abutment, Steel | Wood) => Concrete,
             (Self::Boards | Self::CoveredPost, Concrete | Stone) => Wood,
             (Self::Roof, _) => Wood,
             _ => bridge,

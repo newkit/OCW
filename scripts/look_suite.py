@@ -135,9 +135,13 @@ def scene_for(data: dict, region: dict, preset: dict, name: str, video: dict | N
     cmds = list(rd.get("cmds", []))
     if not rd.get("hud", False):
         cmds += ["hud off", "hud.profile off"]
-    at = [f"1=camera.orbit {region['camera']}"] if not video else []
+    # A video rides with the chase camera, or with its own `camera`.
+    orbit = video.get("camera") if video else region.get("camera")
+    at = [f"1=camera.orbit {orbit}"] if orbit else []
     for t in rd.get("place_at", [4, 8]):
         at += place_cmds(region, preset, float(t))
+    # A region's own commands (`at`, the scene harness's TIME=COMMAND).
+    at += region.get("at", []) if not video else []
     scene = {
         "name": name,
         "description": f"{region['title']}; {preset['name']} ({preset['time']}, {preset['weather']})",
@@ -159,8 +163,9 @@ def scene_for(data: dict, region: dict, preset: dict, name: str, video: dict | N
 
 def all_scenes(data: dict, only: list[str] | None = None, video: bool = True) -> list[dict]:
     out = [scene_for(data, s["region"], s["preset"], s["name"]) for s in shots(data)]
-    v = data.get("video")
-    if video and v:
+    # `[video]`, or `[[video]]` for several.
+    videos = data.get("video") or []
+    for v in (videos if isinstance(videos, list) else [videos]) if video else []:
         region = next(r for r in data["region"] if r["name"] == v["region"])
         preset = next(p for p in data["preset"] if p["name"] == v["preset"])
         out.append(scene_for(data, region, preset, v["name"], v))

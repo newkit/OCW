@@ -13,11 +13,12 @@ use std::sync::Arc;
 use ocw_sky::season::SeasonDay;
 
 use super::weather::bytes;
-use crate::bridges::{Bridge, BridgePart, BridgeStructure, DECK_TOP_BELOW_M, KERB_M};
+use crate::bridges::{Bridge, BridgePiece, BridgeStructure, DECK_TOP_BELOW_M, KERB_M};
 use crate::buildings::{Building, RoofShape};
 use crate::flora::{Habit, Species};
 use crate::graph::RoadGraph;
 use crate::landuse::LandClass;
+use crate::looks::bridge_look;
 use crate::looks::colour::{linear, mix3};
 use crate::looks::ground_map::{GroundColours, SatelliteMap};
 use crate::looks::house_style::{HouseLook, HouseSpec, house_specs};
@@ -198,8 +199,9 @@ impl TileShapes {
         s.colours(pkg, look);
         s.roads(pkg, graph, look, o);
         s.buildings(pkg, look, o);
+        let near = crate::bridges::bridges_near(pkg, key);
         for b in pkg.bridges.iter().filter_map(|b| b.get(&key)).flatten() {
-            s.bridge(b, look, o);
+            s.bridge(b, &near, look, o);
         }
         if let Some(g) = graph {
             s.tunnels(pkg, g, look, o);
@@ -445,11 +447,17 @@ impl TileShapes {
         });
     }
 
-    fn bridge(&mut self, b: &Bridge, look: &LightLook, o: [f64; 2]) {
+    fn bridge(&mut self, b: &Bridge, near: &[&Bridge], look: &LightLook, o: [f64; 2]) {
         if b.points.len() < 2 {
             return;
         }
-        let part = |p: BridgePart| bytes3(surfaces::bridge_colour(b.material, p));
+        // The colours the renderer draws its pieces in.
+        let material = bridge_look::drawn_material(b, bridge_look::STONE_ON_SMALL_BRIDGES);
+        let paint = bridge_look::paint(bridge_look::paint_seed(b, near));
+        let part = |p: BridgePiece| {
+            let [r, g, b] = bridge_look::colour(p, material, paint);
+            bytes3([r, g, b, 1.0])
+        };
         let half = b.width_m / 2.0 + KERB_M;
         // The strips on it are the road; without one near, asphalt.
         let mid = local(b.points[b.points.len() / 2], o);
@@ -504,19 +512,19 @@ impl TileShapes {
                     half,
                     down: Some([d0, d1]),
                     form: deck,
-                    side: part(BridgePart::Deck),
-                    top: part(BridgePart::Deck),
+                    side: part(BridgePiece::DeckSide),
+                    top: part(BridgePiece::DeckTop),
                     under: part(if b.arches.is_empty() {
-                        BridgePart::Deck
+                        BridgePiece::Underside
                     } else {
-                        BridgePart::Arch
+                        BridgePiece::ArchUnderside
                     }),
                 });
             }
             along += len;
         }
         // What carries it: blocks up to the deck.
-        let mut block = |s: f32, l: [f32; 2], half: f32, p: BridgePart| {
+        let mut block = |s: f32, l: [f32; 2], half: f32, p: BridgePiece| {
             let (c, d) = b.at(s);
             let end = |l: f32| local([c[0] + d[0] * l, c[1] - 0.05, c[2] + d[1] * l], o);
             self.spans.push(Span {
@@ -531,14 +539,14 @@ impl TileShapes {
             });
         };
         for (s, l) in [(0.0, [-1.0, 1.2]), (along, [-1.2, 1.0])] {
-            block(s, l, half + 0.3, BridgePart::Abutment);
+            block(s, l, half + 0.3, BridgePiece::Abutment);
         }
         for p in &b.piers {
             block(
                 p.along_m,
                 [-0.7, 0.7],
                 (half * 0.75).max(1.0),
-                BridgePart::Pier,
+                BridgePiece::Pier,
             );
         }
         if b.structure == BridgeStructure::Covered {
@@ -553,9 +561,9 @@ impl TileShapes {
                     half: half + 0.4,
                     down: Some([1.4; 2]),
                     form: Form::Plain,
-                    side: part(BridgePart::Roof),
-                    top: part(BridgePart::Roof),
-                    under: part(BridgePart::Roof),
+                    side: part(BridgePiece::Roof),
+                    top: part(BridgePiece::Roof),
+                    under: part(BridgePiece::Roof),
                 });
                 let l = dist([p[0], p[2]], [q[0], q[2]]).max(1e-3);
                 let right = [-(q[2] - p[2]) / l, (q[0] - p[0]) / l];
@@ -570,9 +578,9 @@ impl TileShapes {
                         half: 0.5,
                         down: Some([wall; 2]),
                         form: Form::Plain,
-                        side: part(BridgePart::Frame),
-                        top: part(BridgePart::Frame),
-                        under: part(BridgePart::Frame),
+                        side: part(BridgePiece::Boards),
+                        top: part(BridgePiece::Boards),
+                        under: part(BridgePiece::Boards),
                     });
                 }
             }

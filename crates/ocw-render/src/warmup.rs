@@ -66,8 +66,12 @@ pub enum SpecimenMaterial {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Attr {
     Normal,
-    /// Vertex colours (as the houses have them: codes in the alpha).
+    /// Vertex colours (as the houses have them: codes in the alpha, 32-bit
+    /// floats).
     Color,
+    /// Vertex colours within 0 – 1 (as the bridges have them), packed in 16
+    /// bits: another vertex layout, so another pipeline.
+    PackedColor,
     Uv0,
     Uv1,
 }
@@ -81,7 +85,7 @@ pub struct Specimen {
     pub attrs: &'static [Attr],
 }
 
-use Attr::{Color, Normal, Uv0, Uv1};
+use Attr::{Color, Normal, PackedColor, Uv0, Uv1};
 
 /// What the world draws that the start may not have shown yet, measured
 /// in headless Chromium on WebGL 2 (Black Forest north grid, 4 minutes
@@ -94,6 +98,11 @@ pub const SPECIMENS: &[Specimen] = &[
         name: "houses",
         material: SpecimenMaterial::House,
         attrs: &[Normal, Color, Uv0, Uv1],
+    },
+    Specimen {
+        name: "bridges",
+        material: SpecimenMaterial::House,
+        attrs: &[Normal, PackedColor, Uv0, Uv1],
     },
     Specimen {
         name: "water",
@@ -254,6 +263,8 @@ pub fn specimen_mesh(s: &Specimen) -> Mesh {
         // colour within 0 – 1 would be packed – the same shader defs).
         colors: if has(Color) {
             vec![[0.6, 0.6, 0.6, 3.0]; 4]
+        } else if has(PackedColor) {
+            vec![[0.6, 0.6, 0.6, 1.0]; 4]
         } else {
             Vec::new()
         },
@@ -489,7 +500,7 @@ pub(crate) mod tests {
                     "{:?}",
                     match a {
                         Attr::Normal => Mesh::ATTRIBUTE_NORMAL,
-                        Attr::Color => Mesh::ATTRIBUTE_COLOR,
+                        Attr::Color | Attr::PackedColor => Mesh::ATTRIBUTE_COLOR,
                         Attr::Uv0 => Mesh::ATTRIBUTE_UV_0,
                         Attr::Uv1 => Mesh::ATTRIBUTE_UV_1,
                     }

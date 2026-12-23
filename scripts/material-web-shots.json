@@ -3,7 +3,8 @@
  "worlds": {
   "liechtenstein": "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json",
   "blackforest": "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json",
-  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json"
+  "tenerife": "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json",
+  "andorra": "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
  },
  "scenes": [
   {
@@ -82,6 +83,39 @@
     "time 2026-06-10 13:00"
    ],
    "rider": "cy"
+  },
+  {
+   "name": "ad-viaduct",
+   "description": "Andorra: on the CG-2's concrete viaduct (parapet, spec 4.8.6)",
+   "world": "andorra",
+   "near": "11212,-475",
+   "commands": [
+    "camera.orbit 60 6 13",
+    "time 2026-06-15 12:30"
+   ],
+   "rider": "bea"
+  },
+  {
+   "name": "li-covered",
+   "description": "Vaduz: the covered wooden bridge over the Rhine",
+   "world": "liechtenstein",
+   "near": "-3196,2990",
+   "commands": [
+    "camera.orbit 50 4 12",
+    "time 2026-06-15 12:30"
+   ],
+   "rider": "cy"
+  },
+  {
+   "name": "bf-arches",
+   "description": "Bad Wildbad: a stone bridge of three arches",
+   "world": "blackforest",
+   "near": "22826,1020",
+   "commands": [
+    "camera.orbit 65 3 20",
+    "time 2026-06-15 12:30"
+   ],
+   "rider": "dee"
   }
  ]
 }

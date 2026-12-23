@@ -1,0 +1,116 @@
+// The surfaces of bridges (spec 4.8.6 *Materials*; walls and portals later),
+// drawn by the house shader (`building.wesl`): a mesh whose material code is
+// 256 or more (`bridge_look::STRUCTURE`). A house's wall is short enough to
+// repeat a 2 m picture; a viaduct is not. So each picture is laid anew where
+// its own joints hide the cut: concrete by formwork panel, timber by board;
+// rubble has no joints and is two layings that meet along the stones.
+
+// Codes (`ocw_world::looks::bridge_look`).
+const STRUCTURE: u32 = 1u;
+const BEAM: u32 = 2u;
+const PAINTED: u32 = 14u;
+const GALVANISED: u32 = 13u;
+const TIMBER: u32 = 2u;
+const STONE: u32 = 6u;
+const CONCRETE: u32 = 7u;
+
+// The concrete picture: two by two formwork panels, their joints at these
+// fractions of it and half a picture further.
+const PANEL_JOINT: vec2<f32> = vec2<f32>(0.2642, 0.2886);
+// The timber picture: this many boards one above the other, the first joint
+// at this fraction of a board.
+const BOARDS: f32 = 14.0;
+const BOARD_JOINT: f32 = 0.465;
+// A board is this many pictures long (4.7 m).
+const BOARD_LENGTH: f32 = 3.0;
+
+struct Laid {
+    // Where in the picture, and a second place for `other` of it.
+    uv: vec2<f32>,
+    uv2: vec2<f32>,
+    // The picture is mirrored where negative (its normals too).
+    side: vec2<f32>,
+    // 0 … 1: how far along to the second place (0: only the first).
+    other: f32,
+    // The colour's factor, about 1.
+    tone: f32,
+}
+
+fn pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+
+fn cell_hash(c: vec2<f32>) -> u32 {
+    return pcg((bitcast<u32>(i32(c.x)) * 2654435761u) ^ pcg(bitcast<u32>(i32(c.y)) + 40503u));
+}
+
+fn unit(v: u32) -> f32 {
+    return f32(v >> 8u) / 16777216.0;
+}
+
+// Smooth noise, 0 … 1, one cell per unit.
+fn noise(p: vec2<f32>) -> f32 {
+    let c = floor(p);
+    let f = p - c;
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = mix(unit(cell_hash(c)), unit(cell_hash(c + vec2<f32>(1.0, 0.0))), w.x);
+    let b = mix(unit(cell_hash(c + vec2<f32>(0.0, 1.0))), unit(cell_hash(c + vec2<f32>(1.0, 1.0))), w.x);
+    return mix(a, b, w.y);
+}
+
+// How the picture of `layer` lies at `uv` (in pictures, v down) on a face
+// at `m` (metres).
+fn lay(layer: u32, beam: bool, uv: vec2<f32>, m: vec2<f32>) -> Laid {
+    var l: Laid;
+    l.uv = uv;
+    l.uv2 = uv;
+    l.side = vec2<f32>(1.0);
+    l.other = 0.0;
+    // Lighter and darker places of 5 to 10 m.
+    l.tone = 0.93 + 0.14 * noise(m / 7.0);
+    if layer == CONCRETE {
+        // One of the four panels, half of them mirrored.
+        let p = (uv - PANEL_JOINT) * 2.0;
+        let cell = floor(p);
+        let h = cell_hash(cell);
+        var q = p - cell;
+        if (h & 4u) != 0u {
+            q.x = 1.0 - q.x;
+            l.side.x = -1.0;
+        }
+        l.uv = PANEL_JOINT + (q + vec2<f32>(f32(h & 1u), f32((h >> 1u) & 1u))) * 0.5;
+        l.tone = l.tone * (0.965 + 0.07 * unit(pcg(h)));
+    } else if layer == TIMBER && beam {
+        // One piece of wood: the inside of a single board, mirrored to and
+        // fro round the member, no joint.
+        let y = uv.y * BOARDS / 1.2;
+        let t = y - floor(y);
+        l.side.y = select(1.0, -1.0, t > 0.5);
+        l.uv.y = (BOARD_JOINT + 5.2 + 0.6 * (1.0 - abs(2.0 * t - 1.0))) / BOARDS;
+    } else if layer == TIMBER {
+        // Every board from another place of its row.
+        let row = floor(uv.y * BOARDS - BOARD_JOINT);
+        let from = uv.x / BOARD_LENGTH + unit(cell_hash(vec2<f32>(row, 7.0)));
+        let h = cell_hash(vec2<f32>(floor(from), row));
+        l.uv.x = uv.x + unit(h);
+        l.tone = l.tone * (0.92 + 0.16 * unit(pcg(h)));
+    } else if layer == STONE {
+        // Two of four layings, from place to place.
+        let n = 4.0 * noise(uv * 0.45);
+        let i = floor(n);
+        let a = cell_hash(vec2<f32>(i, 11.0));
+        let b = cell_hash(vec2<f32>(i + 1.0, 11.0));
+        l.uv = uv + vec2<f32>(unit(a), unit(pcg(a)));
+        l.uv2 = uv + vec2<f32>(unit(b), unit(pcg(b)));
+        l.other = n - i;
+    }
+    return l;
+}
+
+// The share of the second laying at brightnesses `a` and `b`: a narrow
+// border that follows the stones instead of a wide blend of both.
+fn border(other: f32, a: f32, b: f32) -> f32 {
+    return smoothstep(0.0, 1.0, (other - 0.5) * 6.0 + (b - a) * 3.0 + 0.5);
+}

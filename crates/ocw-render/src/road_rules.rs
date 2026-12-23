@@ -2340,7 +2340,7 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
                 };
                 (
                     Who::Bridge(edge_index.get(&b.edge.0).copied().unwrap_or(u32::MAX)),
-                    crate::bridges::bridge_arrays(&[s.as_ref().unwrap_or(b)]),
+                    crate::bridges::bridge_arrays(&[(s.as_ref().unwrap_or(b), [0.0; 3])]),
                 )
             })
             .collect();

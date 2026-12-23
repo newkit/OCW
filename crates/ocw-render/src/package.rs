@@ -2929,11 +2929,13 @@ fn upload_tile(
                 }
             }
             if !t.bridges.indices.is_empty() {
-                c.spawn((
-                    Mesh3d(crate::mesh_kind::add(meshes, t.bridges.mesh(), "bridges")),
-                    MeshMaterial3d(mat.clone()),
-                    CameraInteraction::Solid,
-                ));
+                // With the houses' material (realism plan TX2b).
+                let mesh = Mesh3d(crate::mesh_kind::add(meshes, t.bridges.mesh(), "bridges"));
+                match house {
+                    Some(h) => c.spawn((mesh, MeshMaterial3d(h.clone()))),
+                    None => c.spawn((mesh, MeshMaterial3d(mat.clone()))),
+                }
+                .insert(CameraInteraction::Solid);
             }
             // One box for the tile's road meshes: their ranges switch at the
             // same distance, to the same point.
@@ -3430,14 +3432,9 @@ mod tests {
         assert!(min_y < 5.0 - 1.5);
     }
 
-    /// Spec §4.8.6: a bridge of the `BRDG` section is drawn with its tile,
-    /// and the road strip on its deck has no skirt or shoulder hanging
-    /// below it; off the deck the road stands on a wall where the ground
-    /// falls away, and a cutting gets a narrow verge (Phase 8 T5).
-    #[test]
-    fn bridges_are_drawn_and_their_strips_have_no_skirt() {
+    /// `p` with a concrete bridge of 40 m on its road.
+    fn with_bridge(mut p: WorldPackage) -> WorldPackage {
         use ocw_world::bridges::{Bridge, BridgeMaterial, BridgeSource, BridgeStructure, Railing};
-        let mut p = package();
         let key = TileKey { x: 0, z: 0 };
         p.bridges = Some(BTreeMap::from([(
             key,
@@ -3457,7 +3454,17 @@ mod tests {
                 rails: None,
             }],
         )]));
-        let t = build_tile_meshes(&p, key).unwrap();
+        p
+    }
+
+    /// Spec §4.8.6: a bridge of the `BRDG` section is drawn with its tile,
+    /// and the road strip on its deck has no skirt or shoulder hanging
+    /// below it; off the deck the road stands on a wall where the ground
+    /// falls away, and a cutting gets a narrow verge (Phase 8 T5).
+    #[test]
+    fn bridges_are_drawn_and_their_strips_have_no_skirt() {
+        let key = TileKey { x: 0, z: 0 };
+        let t = build_tile_meshes(&with_bridge(package()), key).unwrap();
         assert!(!t.bridges.indices.is_empty());
         // Points 3 … 7 lie on the deck: nothing of the road hangs below it.
         let on_deck: Vec<f32> = t
@@ -4210,6 +4217,54 @@ mod tests {
         for part in houses.near.into_iter().chain(houses.mid).chain(houses.far) {
             assert_eq!(attr_set(&part.mesh.mesh()), spec("houses"));
         }
+        // The bridges, in their formats too: other than the houses'.
+        let layout = |m: &Mesh| {
+            m.attributes()
+                .map(|(a, _)| (a.id, a.format))
+                .collect::<Vec<_>>()
+        };
+        let bridges = build_tile_meshes(&with_bridge(package()), key)
+            .unwrap()
+            .bridges
+            .mesh();
+        let find =
+            |name: &str| specimen_mesh(SPECIMENS.iter().find(|s| s.name == name).expect(name));
+        assert_eq!(layout(&bridges), layout(&find("bridges")));
+        assert_ne!(layout(&bridges), layout(&find("houses")));
+    }
+
+    /// The bridges are drawn with the houses' one material (realism plan
+    /// TX2b): no material of their own, and their mesh is the same with and
+    /// without the library's textures.
+    #[test]
+    fn bridges_are_drawn_with_the_house_material() {
+        let mut app = stream_app(with_bridge(landuse_package()));
+        app.init_asset::<BuildingMaterial>();
+        let house = app
+            .world_mut()
+            .resource_mut::<Assets<BuildingMaterial>>()
+            .add(BuildingMaterial {
+                base: default(),
+                extension: crate::building_material::BuildingExtension::new(
+                    &crate::house_style::STYLES,
+                    None,
+                )
+                .into(),
+            });
+        app.insert_resource(HouseMaterial {
+            handle: house.clone(),
+            textured: false,
+            night: 0.0,
+        });
+        // A structure: the only meshes with this material that are neither
+        // a house's level nor moved to their chunk.
+        until(&mut app, "the bridge", |app| {
+            let w = app.world_mut();
+            w.query_filtered::<&MeshMaterial3d<BuildingMaterial>, Without<crate::quality::HouseLod>>()
+                .iter(w)
+                .any(|m| m.0 == house)
+        });
+        assert_eq!(app.world().resource::<Assets<BuildingMaterial>>().len(), 1);
     }
 
     #[test]
