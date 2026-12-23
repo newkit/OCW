@@ -771,13 +771,25 @@ fn to_world(f: Frame, v: vec3<f32>) -> vec3<f32> {
     return a * f.w1 + b * f.w2 + c * cross(f.w1, f.w2) / max(s, 1e-12);
 }
 
-// Mikkelsen's bump mapping from the height's screen derivatives.
+// Mikkelsen's bump mapping from the height's screen derivatives. (Seen
+// exactly edge-on there is no slope to take and nothing to normalise: the
+// normal stays.)
 fn bump(n: vec3<f32>, f: Frame, dhx: f32, dhy: f32) -> vec3<f32> {
     let r1 = cross(f.w2, n);
     let r2 = cross(n, f.w1);
     let det = dot(f.w1, r1);
     let g = sign(det) * (dhx * r1 + dhy * r2);
-    return normalize(abs(det) * n - g);
+    let b = abs(det) * n - g;
+    if dot(b, b) <= 0.0 {
+        return n;
+    }
+    return normalize(b);
+}
+
+// A unit vector across the unit normal `n` (Rust twin: gear::any_tangent).
+fn any_tangent(n: vec3<f32>) -> vec3<f32> {
+    let a = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.7);
+    return normalize(cross(n, a));
 }
 
 struct Detail {
@@ -1042,6 +1054,20 @@ fn fragment(
     var rough = pbr_input.material.perceptual_roughness;
     var albedo = look.base.rgb;
 
+@if(STANDARD_MATERIAL_ANISOTROPY) {
+    // Every pixel of a brushed metal's pipeline is lit with a tangent
+    // frame, the flat faces too, which have no brushing: without one (Bevy
+    // leaves T and B zero when a mesh has no tangents) the highlight's
+    // distribution is a division by zero as soon as the half vector is
+    // behind the face, and that times no light is not a number: black
+    // pixels on pedals, brake blocks and mechs; short of it the highlight
+    // was far too bright. With strength 0 any frame gives the plain
+    // highlight; the brushed branches below set their own.
+    pbr_input.anisotropy_strength = 0.0;
+    pbr_input.anisotropy_T = any_tangent(n);
+    pbr_input.anisotropy_B = cross(n, pbr_input.anisotropy_T);
+}
+
     // The design's colours (garments).
     if garment != 0u {
         var w = vec4<f32>(1.0, 0.0, 0.0, 0.0);
@@ -1201,8 +1227,6 @@ fn fragment(
                     pbr_input.anisotropy_B = normalize(cross(n, t));
                 }
             }
-        } else {
-            pbr_input.anisotropy_strength = 0.0;
         }
     } else if kind == KIND_FLAKE {
         // The "newk it" paint (spec 14 Phase 15, *The "newk it" bike*; Rust:
