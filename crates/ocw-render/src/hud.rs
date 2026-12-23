@@ -702,8 +702,8 @@ fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead>) {
 #[derive(Component)]
 struct HudText;
 
-#[derive(Component)]
-struct HudSmallText;
+#[derive(Component, Clone, Copy)]
+pub(crate) struct HudSmallText;
 
 /// The "REC" indicator row (top right, only while recording).
 #[derive(Component)]
@@ -914,7 +914,11 @@ pub fn profile_bars(profile: &ElevationProfile) -> Vec<Option<ProfileBarView>> {
 /// descending ahead).
 pub fn profile_caption(profile: &ElevationProfile, ahead_m: f64) -> String {
     let (up, down) = profile.ahead_gain_loss();
-    format!("next {:.1} km  +{up:.0} m  -{down:.0} m", ahead_m / 1000.0)
+    format!(
+        "next {:.1} km  +{up:.0} m  {} m",
+        ahead_m / 1000.0,
+        ocw_core::rounded(-down, 0)
+    )
 }
 
 fn spawn_profile(parent: &mut ChildSpawnerCommands) {
@@ -1322,10 +1326,10 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
         format!("{:.5}° {h}", r.abs())
     }
     format!(
-        "{}  {}  {:.0} m",
+        "{}  {}  {} m",
         coord(lat, 'N', 'S'),
         coord(lon, 'E', 'W'),
-        altitude_m
+        ocw_core::rounded(altitude_m, 0)
     )
 }
 
@@ -1514,9 +1518,9 @@ pub fn flight_line(f: &crate::FlightView, units: Units) -> String {
     let (speed, unit) = units.speed(mps_to_kmh(f.speed_mps));
     let heading = ocw_sim::god::heading_deg(f.yaw);
     format!(
-        "{}  {:.0} m  ({:.0} m above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
+        "{}  {} m  ({:.0} m above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
         if f.leaving { "Landing" } else { "Flying" },
-        f.pos[1],
+        ocw_core::rounded(f.pos[1], 0),
         f.height_m.max(0.0),
         f.scale,
         compass(heading)
@@ -1701,9 +1705,9 @@ fn update_hud(
     mut small: Query<(&mut Text, &mut Node), (With<HudSmallText>, Without<HudText>)>,
 ) {
     let compact = layout.is_some_and(|l| l.compact);
-    // The keys are left out while the touch hints show: the rider steers
-    // by touch (a phone has no keys; a key brings them back).
-    let touching = touch.is_some_and(|t| t.shown);
+    // The keys are left out while the rider steers by touch and on a phone
+    // without a keyboard in use (a key brings them back).
+    let key_hints = touch.is_none_or(|t| t.key_hints());
     let details = details.is_some_and(|d| d.0);
     let (Ok((mut big, mut big_node)), Ok((mut small, mut small_node))) =
         (big.single_mut(), small.single_mut())
@@ -1768,7 +1772,7 @@ fn update_hud(
     } else {
         rk.plain.as_str()
     };
-    let keys = (help_shown && !touching).then(|| {
+    let keys = (help_shown && key_hints).then(|| {
         if rk.pad_active {
             // A pad is the active device: its camera line (spec 3.2.6 C4).
             rk.pad.clone()
