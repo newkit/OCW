@@ -1,0 +1,428 @@
+//! Bark on trunks and branches (spec 4.6.1 *Bark*, realism plan TX4a): the
+//! material library's bark pictures ([`BARK_IDS`]) wrapped round the wood of
+//! the near and the close plant models.
+//!
+//! **Where a vertex lies on the bark** is one number in the otherwise unused
+//! `TEXCOORD_0.y` ([`encode`]): which picture, how far round the trunk and
+//! how far along it, both counted in pictures. 0 (every number below
+//! [`LAYER_STEP`]) is *no bark*: crowns, leaves, small plants and the far
+//! models are drawn as they were, and no vertex got bigger.
+//!
+//! **Scale.** Along the wood a picture always has its real size. Round it a
+//! picture has to fit a whole number of times, else its two edges meet in a
+//! line; that number is chosen for the wood's girth ([`repeats`]), at most a
+//! third off the real size. Wood thinner than that takes a part of the
+//! picture, and the line lies on its underside. So a level limb shows the
+//! bark of its trunk at the same scale.
+//!
+//! **Colour.** The picture is divided by its own mean and multiplied by the
+//! trunk's colour of today (`bark_colour`): it brings the detail, never the
+//! colour, and beyond [`FADE_M`] the plain colour is all there is.
+//!
+//! **Variety.** Every tree starts its picture at another place round the
+//! trunk and at another height ([`Wrap::of`]).
+//!
+//! The browser draws the wood plain ([`BARK`]): its texture set has no bark
+//! yet, and the ring's extra vertex would cost for nothing.
+
+use bevy::prelude::*;
+use ocw_assets::materials::BARK_IDS;
+use ocw_assets::model::Primitive;
+use ocw_world::flora::Species;
+
+use crate::flora::PlantAt;
+use crate::materials::MaterialLibrary;
+use crate::package::MeshArrays;
+use crate::see_through::SeeThroughMaterial;
+
+/// Whether this build's wood carries bark.
+pub const BARK: bool = !cfg!(target_arch = "wasm32");
+
+/// [`encode`]: the along steps, the around steps and the layer, from the
+/// lowest digits up. All of it is a whole number below 2²⁴, which a 32-bit
+/// float holds exactly.
+pub const ALONG_STEPS: f32 = 1024.0;
+pub const LAYER_STEP: f32 = 1024.0 * 1024.0;
+/// A picture's part each step is.
+pub const AROUND_PER_PICTURE: f32 = 128.0;
+pub const ALONG_PER_PICTURE: f32 = 32.0;
+/// The most pictures round a trunk.
+pub const MAX_REPEATS: f32 = 6.0;
+/// Wood with less girth than this share of a picture takes a part of one.
+pub const WHOLE_FROM: f32 = 0.75;
+/// The girth that counts is this far along the wood (m), or at its middle.
+pub const GIRTH_AT_M: f32 = 1.5;
+
+/// The bark pictures fade to the plain colour between these distances (m).
+/// Before the near models go ([`crate::vegetation::NEAR_FADE_M`]), and
+/// where a picture's details are smaller than a pixel.
+pub const FADE_M: [f32; 2] = [50.0, 110.0];
+/// How much of the pictures' relief is drawn.
+pub const NORMAL_STRENGTH: f32 = 0.9;
+
+/// The real width of a picture (m), in [`BARK_IDS`] order: the meshes are
+/// made without the library, so it is known here (a test compares it with
+/// the library's list).
+pub const SIZES_M: [f32; BARK_IDS.len()] = [1.2, 1.0, 2.0, 1.5, 1.0, 2.0, 2.0, 1.0, 1.0];
+
+/// The bark of a species (index in [`BARK_IDS`]); `None`: no wood to see.
+pub fn layer_of(sp: Species) -> Option<usize> {
+    use Species::*;
+    Some(match sp {
+        NorwaySpruce | SilverFir | DouglasFir => 0,
+        // Smooth bark.
+        Beech | Laurel | Eucalyptus => 1,
+        ScotsPine => 2,
+        // Ridged bark.
+        Oak | Ash | SycamoreMaple | Alder | Willow | Lime | Chestnut | FruitTree
+        | SubtropicalFruit | FayaHeath | Unknown => 3,
+        Birch => 4,
+        Larch => 5,
+        CanaryPine => 6,
+        DatePalm => 7,
+        // Rings of leaf scars.
+        SlenderPalm | DragonTree => 8,
+        MountainPine | GreenAlder | Broom | Tabaiba | Cardon | PricklyPear | Agave | Banana => {
+            return None;
+        }
+    })
+}
+
+/// A vertex's place on the bark `layer`: `around` and `along` in pictures.
+pub fn encode(layer: usize, around: f32, along: f32) -> f32 {
+    let q = |v: f32, per: f32| (v * per).round().clamp(0.0, ALONG_STEPS - 1.0);
+    (layer + 1) as f32 * LAYER_STEP
+        + q(around, AROUND_PER_PICTURE) * ALONG_STEPS
+        + q(along, ALONG_PER_PICTURE)
+}
+
+/// What a vertex carries: the layer, around and along (`bark.wesl`'s
+/// `decode`); `None`: no bark.
+pub fn decode(code: f32) -> Option<(usize, f32, f32)> {
+    let layer = (code / LAYER_STEP).floor();
+    if layer < 1.0 {
+        return None;
+    }
+    let rest = code - layer * LAYER_STEP;
+    let around = (rest / ALONG_STEPS).floor();
+    let along = rest - around * ALONG_STEPS;
+    Some((
+        layer as usize - 1,
+        around / AROUND_PER_PICTURE,
+        along / ALONG_PER_PICTURE,
+    ))
+}
+
+/// How many pictures of `size_m` go round wood of the radius `r_m`: a whole
+/// number, or its girth's part of one picture.
+pub fn repeats(r_m: f32, size_m: f32) -> f32 {
+    let k = std::f32::consts::TAU * r_m / size_m;
+    if k < WHOLE_FROM {
+        k
+    } else {
+        k.round().clamp(1.0, MAX_REPEATS)
+    }
+}
+
+/// How a plant's bark is laid on its wood.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wrap {
+    layer: usize,
+    size_m: f32,
+    /// The plant's own start round and along the wood (0 – 1 pictures).
+    start: Vec2,
+}
+
+fn fract_hash(x: f32) -> f32 {
+    let v = (x * 12.9898 + 4.137).sin() * 43_758.547;
+    v - v.floor()
+}
+
+impl Wrap {
+    /// Of a plant of `sp` at `at`; `None`: plain (no bark, or not in this
+    /// build). The same for its basic and its close model.
+    pub fn of(sp: Species, at: &PlantAt) -> Option<Self> {
+        if BARK { Self::laid(sp, at) } else { None }
+    }
+
+    fn laid(sp: Species, at: &PlantAt) -> Option<Self> {
+        let layer = layer_of(sp)?;
+        Some(Self {
+            layer,
+            size_m: SIZES_M[layer],
+            start: Vec2::new(
+                fract_hash(at.turn + 3.0 * at.pick),
+                fract_hash(at.hue + 5.0 * at.shade + 7.0 * at.pick),
+            ),
+        })
+    }
+
+    /// For one piece of wood: `radius_m` its radius where it counts
+    /// ([`GIRTH_AT_M`]), `length_m` how long it is (another start for each).
+    pub fn piece(&self, radius_m: f32, length_m: f32) -> Piece {
+        let own = fract_hash(length_m);
+        let start = |v: f32| (v + own).fract();
+        Piece {
+            wrap: *self,
+            around: repeats(radius_m, self.size_m),
+            start: Vec2::new(start(self.start.x), start(self.start.y)),
+        }
+    }
+}
+
+/// One piece of wood with its bark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    wrap: Wrap,
+    /// Pictures round it.
+    around: f32,
+    start: Vec2,
+}
+
+impl Piece {
+    /// The code of a vertex at the share `turn` (0 – 1) round the wood and
+    /// `along_m` along it.
+    pub fn code(&self, turn: f32, along_m: f32) -> f32 {
+        encode(
+            self.wrap.layer,
+            self.start.x + turn * self.around,
+            self.start.y + along_m / self.wrap.size_m,
+        )
+    }
+}
+
+/// The radius that counts of wood with the radii `ra` … `rb` over `len` m.
+pub fn girth_radius(ra: f32, rb: f32, len: f32) -> f32 {
+    let t = (GIRTH_AT_M / len.max(1e-3)).min(0.5);
+    ra + (rb - ra) * t
+}
+
+/// The vertex of a ring its bark starts at: the lowest side, where the line
+/// of a part of a picture is least seen. `heights`: the normals' y.
+pub fn seam(heights: impl Iterator<Item = f32>) -> usize {
+    heights
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(0, |(j, _)| j)
+}
+
+/// A tube of a close model's wood: `rings` rings of `sides` vertices each,
+/// from vertex `first` on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WoodTube {
+    pub first: usize,
+    pub sides: usize,
+    pub rings: usize,
+}
+
+/// The tubes a close model's wood is made of (`tools/plantgen`'s
+/// `woodMesh`: ring after ring, two triangles a side); `None` for any other
+/// mesh, which is then drawn plain.
+pub fn wood_tubes(p: &Primitive) -> Option<Vec<WoodTube>> {
+    let mut out = Vec::new();
+    let (mut at, mut first) = (0, 0);
+    while at < p.indices.len() {
+        // The first triangle: a vertex, the next one round, the one above.
+        let t = p.indices.get(at..at + 3)?;
+        let sides = (t[2] as usize).checked_sub(t[0] as usize)?;
+        if t[0] as usize != first || sides < 3 {
+            return None;
+        }
+        let row = |k: usize| {
+            (0..sides).flat_map(move |j| {
+                let (a, b) = (first + k * sides + j, first + k * sides + (j + 1) % sides);
+                [a, b, a + sides, b, b + sides, a + sides]
+            })
+        };
+        let mut rings = 1;
+        while p
+            .indices
+            .get(at..at + 6 * sides)
+            .is_some_and(|is| is.iter().map(|i| *i as usize).eq(row(rings - 1)))
+        {
+            rings += 1;
+            at += 6 * sides;
+        }
+        if rings < 2 {
+            return None;
+        }
+        out.push(WoodTube {
+            first,
+            sides,
+            rings,
+        });
+        first += sides * rings;
+    }
+    (first == p.positions.len() && p.normals.len() == first && !out.is_empty()).then_some(out)
+}
+
+/// Draws the wood `p` of a close model with its bark into `m`: every ring
+/// with its first vertex again at its end, so no picture runs backwards
+/// over the last side. `place` gives a vertex of `p` (position, normal,
+/// height above the foot, colour), `scale` is the plant's.
+pub fn draw_wood(
+    m: &mut MeshArrays,
+    p: &Primitive,
+    tubes: &[WoodTube],
+    wrap: &Wrap,
+    scale: f32,
+    place: impl Fn(usize) -> (Vec3, Vec3, f32, [f32; 4]),
+) {
+    for t in tubes {
+        // Each ring's middle and radius, and how far along it is.
+        let mut along = Vec::with_capacity(t.rings);
+        let mut radii = Vec::with_capacity(t.rings);
+        let (mut len, mut last) = (0.0, None);
+        for k in 0..t.rings {
+            let v = &p.positions[t.first + k * t.sides..][..t.sides];
+            let n = t.sides as f32;
+            let c = v.iter().map(|q| Vec3::from(*q)).sum::<Vec3>() / n;
+            let r = v.iter().map(|q| Vec3::from(*q).distance(c)).sum::<f32>() / n;
+            len += last.map_or(0.0, |l: Vec3| l.distance(c)) * scale;
+            last = Some(c);
+            along.push(len);
+            radii.push(r * scale);
+        }
+        let want = GIRTH_AT_M.min(len / 2.0);
+        let k = along.iter().position(|a| *a >= want).unwrap_or(0).max(1);
+        let s = (want - along[k - 1]) / (along[k] - along[k - 1]).max(1e-6);
+        let piece = wrap.piece(radii[k - 1] + (radii[k] - radii[k - 1]) * s, len);
+        let mid = t.first + (t.rings / 2) * t.sides;
+        let start = seam((0..t.sides).map(|j| p.normals[mid + j][1]));
+        let b = m.positions.len() as u32;
+        for (k, along_m) in along.iter().enumerate() {
+            for j in 0..=t.sides {
+                let v = t.first + k * t.sides + (start + j) % t.sides;
+                let (pos, normal, height, colour) = place(v);
+                m.positions.push(pos.to_array());
+                m.normals.push(normal.to_array());
+                m.uvs
+                    .push([height, piece.code(j as f32 / t.sides as f32, *along_m)]);
+                m.colors.push(colour);
+            }
+        }
+        let n = t.sides as u32 + 1;
+        for k in 0..t.rings as u32 - 1 {
+            for j in 0..t.sides as u32 {
+                let a = b + k * n + j;
+                m.indices.extend([a, a + 1, a + n, a + 1, a + 1 + n, a + n]);
+            }
+        }
+    }
+}
+
+/// `plants.bark`: whether the bark pictures are drawn (`None`: as the
+/// quality level has it).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BarkSwitch(pub Option<bool>);
+
+/// The bark in the tree material's uniform (`see_through.wesl`): x drawn (1)
+/// or not, y / z where it fades out (m), w the relief; then per layer its
+/// picture's mean colour and, in w, its place in the texture array + 1
+/// (0: no picture, the wood stays plain).
+pub type BarkLook = [Vec4; 16];
+
+/// The look for a library ([`BarkLook`]).
+pub fn look(library: Option<&MaterialLibrary>, on: bool) -> BarkLook {
+    let mut look = [Vec4::ZERO; 16];
+    let Some(bark) = library.and_then(|l| l.bark.as_ref()).filter(|_| on) else {
+        return look;
+    };
+    look[0] = Vec4::new(1.0, FADE_M[0], FADE_M[1], NORMAL_STRENGTH);
+    let mut slot = 0.0;
+    for (l, mean) in look[1..].iter_mut().zip(&bark.means) {
+        if let Some([r, g, b]) = *mean {
+            slot += 1.0;
+            *l = Vec4::new(r, g, b, slot);
+        }
+    }
+    look
+}
+
+/// Gives the tree materials the bark pictures as they are here now: when the
+/// library comes or goes, the quality level or the switch changes, or a
+/// material is new. A material that has them already is not touched.
+pub(crate) fn sync_bark(
+    library: Option<Res<MaterialLibrary>>,
+    switch: Res<BarkSwitch>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
+    materials: Option<ResMut<Assets<SeeThroughMaterial>>>,
+) {
+    let Some(mut materials) = materials else {
+        return;
+    };
+    let level = quality.as_deref().map(|q| q.0).unwrap_or_default();
+    let on = BARK && switch.0.unwrap_or(level.bark);
+    let library = library.as_deref();
+    let look = look(library, on);
+    let maps = library
+        .and_then(|l| l.bark.as_ref())
+        .filter(|_| on)
+        .map(|b| &b.maps);
+    let albedo = maps.map(|m| m.albedo.clone());
+    let stale: Vec<_> = materials
+        .iter()
+        .filter(|(_, m)| m.extension.bark != look || m.extension.bark_albedo != albedo)
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        if let Some(mut m) = materials.get_mut(id) {
+            m.extension.bark = look;
+            m.extension.bark_albedo = albedo.clone();
+            m.extension.bark_normal = maps.map(|m| m.normal.clone());
+        }
+    }
+}
+
+/// `plants.bark [on|off|auto]`.
+fn register_commands(app: &mut App) {
+    use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
+    app.console_command(ConsoleCommand::new(
+        Permission::User,
+        clap::Command::new("plants.bark")
+            .about("The bark pictures on trunks and branches (spec 4.6.1): on, off or auto (the quality level's); without an argument: what is drawn")
+            .arg(clap::Arg::new("state").value_parser(["on", "off", "auto"])),
+        |world, m| {
+            if let Some(v) = m.get_one::<String>("state") {
+                world.insert_resource(BarkSwitch(match v.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => None,
+                }));
+                return Ok(format!("bark: {v} from the next frame"));
+            }
+            let pictures = world
+                .get_resource::<MaterialLibrary>()
+                .and_then(|l| l.bark.as_ref())
+                .map_or(0, |b| b.means.iter().flatten().count());
+            let level = world
+                .get_resource::<crate::quality::RenderQuality>()
+                .map(|q| q.0)
+                .unwrap_or_default();
+            let on = world.resource::<BarkSwitch>().0.unwrap_or(level.bark);
+            Ok(format!(
+                "bark {}: {pictures} of {} pictures in the library, drawn up to {} m",
+                if on && BARK { "on" } else { "off" },
+                BARK_IDS.len(),
+                FADE_M[1]
+            ))
+        },
+    ));
+}
+
+pub struct BarkPlugin;
+
+impl Plugin for BarkPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<BarkSwitch>().add_systems(
+            Update,
+            sync_bark
+                .after(crate::materials::sync_maps)
+                .after(crate::close_plants::close_plants),
+        );
+        register_commands(app);
+    }
+}
+
+#[cfg(test)]
+mod tests;

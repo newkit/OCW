@@ -18,6 +18,8 @@ import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
 import ocw_render::world_globals::{world, season_snow};
 import ocw_render::tree_path;
+import ocw_render::bark;
+import ocw_render::maps;
 
 struct SeeThroughFade {
     // x: near fade radius, y/z: sight radius at the eye/at the focus,
@@ -30,10 +32,20 @@ struct SeeThroughFade {
     // x: 0 the basic models, 1 the close ones; y / z the bands; w: 1 only
     // the trees the solid pipeline leaves out (`tree_path.wesl`).
     close_side: vec4<f32>,
+    // The bark (`bark::BarkLook`): [0] x drawn, y / z the fade out (m), w
+    // the relief; [layer] its picture's mean colour, w its place in the
+    // array + 1 (0: none).
+    bark: array<vec4<f32>, 16>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> see_through: SeeThroughFade;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var bark_albedo: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var bark_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var bark_normal: texture_2d_array<f32>;
 
 // `focus`: xyz the rider's head, w the gap before it where the sight fade
 // ends (negative = no focus).
@@ -133,7 +145,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.world_position = wp;
     out.position = select(tree_path::NOWHERE, position_world_to_clip(wp.xyz), drawn);
 @if(VERTEX_UVS_A)
-    out.uv = vertex.uv;
+    out.uv = bark::decode(vertex.uv.y);
 @if(VERTEX_UVS_B)
     out.uv_b = foot;
 @if(VERTEX_TANGENTS)
@@ -176,6 +188,36 @@ fn fragment(
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     );
+    // The bark on the wood near the camera: the picture divided by its own
+    // mean gives the detail, the vertex colour stays the colour.
+@if(VERTEX_UVS_A) {
+    // (Derivatives in uniform control flow.)
+    let wp = in.world_position.xyz;
+    let dp1 = dpdx(wp);
+    let dp2 = dpdy(wp);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    let layer = bark::layer_of(in.uv);
+    let mode = see_through.bark[0];
+    let away = distance(wp, view.world_position.xyz);
+    if layer > 0u && layer < 16u && mode.x > 0.5 && away < mode.z {
+        let l = see_through.bark[layer];
+        if l.w > 0.5 {
+            let slot = i32(l.w - 0.5);
+            // (The image's rows run down, the bark's go up the trunk.)
+            let flip = vec2<f32>(1.0, -1.0);
+            let uv = in.uv * flip;
+            let a = textureSampleGrad(bark_albedo, bark_sampler, uv, slot, duv1 * flip, duv2 * flip);
+            let xy = maps::normal_xy(textureSampleGrad(bark_normal, bark_sampler, uv, slot, duv1 * flip, duv2 * flip));
+            let t = 1.0 - smoothstep(mode.y, mode.z, away);
+            let c = pbr_input.material.base_color;
+            let detail = clamp(c.rgb * a.rgb / max(l.rgb, vec3<f32>(0.02)), vec3<f32>(0.0), vec3<f32>(1.0));
+            pbr_input.material.base_color = vec4<f32>(mix(c.rgb, detail, t), c.a);
+            pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, clamp(a.a, 0.5, 1.0), t);
+            pbr_input.N = bark::relief(normalize(pbr_input.N), xy * mode.w * t, dp1, dp2, duv1, duv2);
+        }
+    }
+}
     // The ground detail darkens and shines on a wet road
     // (`ground_detail::wet_look`).
     if see_through.sway.z > 0.0 {

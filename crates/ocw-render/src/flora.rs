@@ -13,12 +13,14 @@
 //! tabaibas in the dry season; colours per species ([`crown_colour`]):
 //! beech copper, maple yellow and orange, larch gold, ash dull yellow-green.
 //! Vertex `uv.x` is the height above the foot: the tree material sways with
-//! it in the wind (spec §14 Phase 9 S4).
+//! it in the wind (spec §14 Phase 9 S4); `uv.y` is the place on the bark
+//! ([`crate::bark::encode`]), 0 on everything that has none.
 
 use bevy::prelude::*;
 use ocw_sky::season::{LeafType, SeasonDay, Timing};
 use ocw_world::flora::Species;
 
+use crate::bark::Wrap;
 use crate::package::MeshArrays;
 use ocw_world::looks::colour::{lin3, mix3, shade3};
 /// The looks of the species (pure, shared with the light geometry).
@@ -194,32 +196,64 @@ pub fn tube(
     foot_y: f32,
     colour: [f32; 3],
 ) {
+    wood(m, a, b, ra, rb, seg, foot_y, colour, None);
+}
+
+/// [`tube`] with the bark `wrap` on it: each ring's first vertex again at
+/// its end, so no picture runs backwards over the last side.
+#[allow(clippy::too_many_arguments)]
+fn wood(
+    m: &mut MeshArrays,
+    a: Vec3,
+    b: Vec3,
+    ra: f32,
+    rb: f32,
+    seg: u32,
+    foot_y: f32,
+    colour: [f32; 3],
+    wrap: Option<&Wrap>,
+) {
     let colour = rgba(colour);
     let d = (b - a).normalize_or(Vec3::Y);
     let u = d.any_orthonormal_vector();
     // (u, v) turn like the lathe's rings (+x towards +z about +y).
     let v = u.cross(d);
+    let side = |j: u32| {
+        let t = j as f32 / seg as f32 * std::f32::consts::TAU;
+        u * t.cos() + v * t.sin()
+    };
+    let len = a.distance(b);
+    let bark = wrap.map(|w| w.piece(crate::bark::girth_radius(ra, rb, len), len));
+    let code = |turn: f32, along: f32| bark.map_or(0.0, |b| b.code(turn, along));
+    // The vertices of a ring, and the side it starts at.
+    let (ring, first) = match bark {
+        Some(_) => (
+            seg + 1,
+            crate::bark::seam((0..seg).map(|j| side(j).y)) as u32,
+        ),
+        None => (seg, 0),
+    };
     let start = m.positions.len() as u32;
     // Caps' centres.
-    for (p, nrm) in [(a, -d), (b, d)] {
+    for (p, nrm, along) in [(a, -d, 0.0), (b, d, len)] {
         m.positions.push(p.to_array());
-        m.uvs.push([p.y - foot_y, 0.0]);
+        m.uvs.push([p.y - foot_y, code(0.5, along)]);
         m.normals.push(nrm.to_array());
         m.colors.push(colour);
     }
-    for (p, r) in [(a, ra), (b, rb)] {
-        for j in 0..seg {
-            let t = j as f32 / seg as f32 * std::f32::consts::TAU;
-            let off = u * t.cos() + v * t.sin();
+    for (p, r, along) in [(a, ra, 0.0), (b, rb, len)] {
+        for j in 0..ring {
+            let off = side((first + j) % seg);
             m.positions.push((p + off * r).to_array());
-            m.uvs.push([p.y - foot_y, 0.0]);
+            m.uvs
+                .push([p.y - foot_y, code(j as f32 / seg as f32, along)]);
             m.normals.push(off.to_array());
             m.colors.push(colour);
         }
     }
-    let (ca, cb, ra0, rb0) = (start, start + 1, start + 2, start + 2 + seg);
+    let (ca, cb, ra0, rb0) = (start, start + 1, start + 2, start + 2 + ring);
     for j in 0..seg {
-        let (j1, j0) = ((j + 1) % seg, j);
+        let (j1, j0) = ((j + 1) % ring, j);
         m.indices
             .extend([ra0 + j0, rb0 + j0, ra0 + j1, ra0 + j1, rb0 + j0, rb0 + j1]);
         // (Outward: see the lathe's winding.)
@@ -370,12 +404,29 @@ pub fn plant(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook, de
     if crate::flora_files::try_draw(m, sp, at, look, detail) {
         return;
     }
-    generate(m, sp, at, look, detail);
+    // (The far models are drawn beyond the bark's reach.)
+    let wrap = match detail {
+        Detail::Near => Wrap::of(sp, at),
+        Detail::Far => None,
+    };
+    generate_with(m, sp, at, look, detail, wrap.as_ref());
 }
 
 /// The generator of the plants (what the files in
-/// `artwork/3dmodels/flora/` were exported from).
+/// `artwork/3dmodels/flora/` were exported from): without bark.
 pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook, detail: Detail) {
+    generate_with(m, sp, at, look, detail, None);
+}
+
+/// [`generate`] with the bark `wrap` on the plant's wood.
+fn generate_with(
+    m: &mut MeshArrays,
+    sp: Species,
+    at: &PlantAt,
+    look: &PlantLook,
+    detail: Detail,
+    wrap: Option<&Wrap>,
+) {
     use Species::*;
     let s = at.scale;
     let base = at.base;
@@ -391,7 +442,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
     match sp {
         NorwaySpruce | SilverFir | DouglasFir | Larch => {
             let trunk_top = if near { 0.55 * h } else { 0.3 * h };
-            tube(
+            wood(
                 m,
                 base,
                 base + Vec3::Y * trunk_top * s,
@@ -400,6 +451,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                 if near { 5 } else { 4 },
                 foot,
                 bark,
+                wrap,
             );
             let (start, larch_k) = cone_shape(sp, look).unwrap_or((0.1, 1.0));
             let flat_top = sp == SilverFir && at.pick > 0.55;
@@ -456,7 +508,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
         ScotsPine | CanaryPine => {
             // A tall bare trunk, the crown of tufts up high.
             let trunk_top = if sp == CanaryPine { 0.92 } else { 0.85 };
-            tube(
+            wood(
                 m,
                 base,
                 base + Vec3::new(0.3 * (at.pick - 0.5), trunk_top * h, 0.0) * s,
@@ -465,6 +517,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                 if near { 6 } else { 4 },
                 foot,
                 bark,
+                wrap,
             );
             if !near {
                 blob(
@@ -491,7 +544,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                 };
                 let reach = r * (0.75 - 0.45 * k) * (0.7 + 0.5 * h01(at.pick, i));
                 let c = Vec3::new(reach * a.cos(), y, reach * a.sin());
-                tube(
+                wood(
                     m,
                     base + Vec3::Y * (y - 0.6) * s,
                     base + c * s,
@@ -500,6 +553,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                     3,
                     foot,
                     bark,
+                    wrap,
                 );
                 if sp == CanaryPine {
                     // Long hanging needles: a drooping tuft.
@@ -547,7 +601,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
             if sp == Tabaiba && near {
                 for i in 0..5 {
                     let a = turn + i as f32 * 1.26;
-                    tube(
+                    wood(
                         m,
                         base,
                         base + Vec3::new(0.5 * r * a.cos(), 0.75 * h, 0.5 * r * a.sin()) * s,
@@ -556,6 +610,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                         3,
                         foot,
                         bark,
+                        wrap,
                     );
                 }
             }
@@ -653,7 +708,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
             }
             if near && at.pick > 0.85 {
                 // The flower stalk, once in a lifetime.
-                tube(
+                wood(
                     m,
                     base,
                     base + Vec3::Y * 5.5 * s,
@@ -662,6 +717,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                     4,
                     foot,
                     lin3(0.45, 0.40, 0.25),
+                    wrap,
                 );
             }
         }
@@ -670,7 +726,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
             let lean = Vec3::new(0.04 * (at.pick - 0.5) * h, 0.0, 0.04 * (at.hue - 0.5) * h);
             let top = base + (Vec3::Y * h + lean) * s;
             let (r0, r1) = (sp.trunk_radius_m(), if slender { 0.16 } else { 0.4 });
-            tube(
+            wood(
                 m,
                 base,
                 top,
@@ -679,6 +735,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                 if near { 7 } else { 4 },
                 foot,
                 bark,
+                wrap,
             );
             // The crown: fronds radiating and arching.
             let fronds = match (slender, near) {
@@ -728,7 +785,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
         DragonTree => {
             let fork = 0.45 * h;
             let top = base + Vec3::Y * fork * s;
-            tube(
+            wood(
                 m,
                 base,
                 top,
@@ -737,18 +794,19 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                 if near { 7 } else { 5 },
                 foot,
                 bark,
+                wrap,
             );
             let branches = if near { 5 } else { 3 };
             for i in 0..branches {
                 let a = turn + i as f32 * std::f32::consts::TAU / branches as f32;
                 let d = Vec3::new(a.cos(), 0.0, a.sin());
                 let mid = top + (d * 0.4 * r + Vec3::Y * 0.22 * h) * s;
-                tube(m, top, mid, 0.3 * s, 0.22 * s, 4, foot, bark);
+                wood(m, top, mid, 0.3 * s, 0.22 * s, 4, foot, bark, wrap);
                 let ends: &[f32] = if near { &[-0.45, 0.45] } else { &[0.0] };
                 for &e in ends {
                     let d2 = Vec3::new((a + e).cos(), 0.0, (a + e).sin());
                     let tip = mid + (d2 * 0.55 * r + Vec3::Y * 0.2 * h) * s;
-                    tube(m, mid, tip, 0.2 * s, 0.14 * s, 4, foot, bark);
+                    wood(m, mid, tip, 0.2 * s, 0.14 * s, 4, foot, bark, wrap);
                     // A tuft of stiff blue-green leaves at the tip.
                     blob(
                         m,
@@ -767,7 +825,7 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
         Banana => {
             // Banana plants are only drawn near (plantations).
             let top = base + Vec3::Y * 0.6 * h * s;
-            tube(m, base, top, 0.14 * s, 0.1 * s, 4, foot, bark);
+            wood(m, base, top, 0.14 * s, 0.1 * s, 4, foot, bark, wrap);
             let n = if near { 6 } else { 4 };
             for i in 0..n {
                 let a = turn + i as f32 * 2.39996;
@@ -792,12 +850,13 @@ pub fn generate(m: &mut MeshArrays, sp: Species, at: &PlantAt, look: &PlantLook,
                 );
             }
         }
-        _ => broadleaf(m, sp, at, look, detail, crown, bark),
+        _ => broadleaf(m, sp, at, look, detail, crown, bark, wrap),
     }
 }
 
 /// A broadleaf tree: a trunk and a lumpy crown that grows with its
 /// leaves; bare (and while thin) its branches show.
+#[allow(clippy::too_many_arguments)]
 fn broadleaf(
     m: &mut MeshArrays,
     sp: Species,
@@ -806,6 +865,7 @@ fn broadleaf(
     detail: Detail,
     crown: [f32; 3],
     bark: [f32; 3],
+    wrap: Option<&Wrap>,
 ) {
     let s = at.scale;
     let base = at.base;
@@ -826,7 +886,7 @@ fn broadleaf(
         } else {
             Vec3::ZERO
         };
-        tube(
+        wood(
             m,
             base,
             base + (Vec3::Y * (cy * 0.9) + lean) * s,
@@ -836,6 +896,7 @@ fn broadleaf(
             if near { 6 } else { 4 },
             foot,
             bark,
+            wrap,
         );
     }
     if leaves < 0.5 {
@@ -847,7 +908,17 @@ fn broadleaf(
             let reach = rx * r * (0.9 - 0.3 * k as f32 / n as f32);
             let from = base + Vec3::Y * y0 * s;
             let to = base + Vec3::new(reach * a.cos(), y0 + ry * h * 1.1, reach * a.sin()) * s;
-            tube(m, from, to, 0.012 * h * s, 0.003 * h * s, 3, foot, twig());
+            wood(
+                m,
+                from,
+                to,
+                0.012 * h * s,
+                0.003 * h * s,
+                3,
+                foot,
+                twig(),
+                wrap,
+            );
         }
     }
     // The crown is the same in both details (spec 4.6.1, the bug of

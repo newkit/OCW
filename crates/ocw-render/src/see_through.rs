@@ -47,6 +47,7 @@ pub struct SeeThroughPlugin;
 impl Plugin for SeeThroughPlugin {
     fn build(&self, app: &mut App) {
         bevy::shader::load_shader_library!(app, "tree_path.wesl");
+        bevy::shader::load_shader_library!(app, "bark.wesl");
         embedded_asset!(app, "see_through.wesl");
         embedded_asset!(app, "see_through_prepass.wesl");
         app.add_plugins(MaterialPlugin::<SeeThroughMaterial>::default())
@@ -82,6 +83,14 @@ pub struct SeeThroughFade {
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
+    /// The bark on the wood ([`crate::bark::look`]): all 0 = none.
+    #[uniform(100)]
+    pub bark: crate::bark::BarkLook,
+    #[texture(101, dimension = "2d_array")]
+    #[sampler(102)]
+    pub bark_albedo: Option<Handle<Image>>,
+    #[texture(103, dimension = "2d_array")]
+    pub bark_normal: Option<Handle<Image>>,
     /// Drawn by the pipeline without any discard ([`crate::tree_path`]).
     pub solid: bool,
 }
@@ -137,6 +146,9 @@ impl Default for SeeThroughFade {
                 0.0,
             ),
             terrain_shadow_map: None,
+            bark: [Vec4::ZERO; 16],
+            bark_albedo: None,
+            bark_normal: None,
             solid: false,
         }
     }
@@ -326,7 +338,7 @@ mod tests {
     /// the close level's test (spec 4.6.1 T2).
     #[test]
     fn the_tree_shaders_declare_what_they_call() {
-        const BUILT_IN: [&str; 22] = [
+        const BUILT_IN: [&str; 29] = [
             "select",
             "if",
             "clamp",
@@ -349,11 +361,24 @@ mod tests {
             "vec4",
             "vec2",
             "array",
+            "dpdx",
+            "dpdy",
+            "cross",
+            "inverseSqrt",
+            "textureSampleGrad",
+            "u32",
+            "i32",
         ];
         let main = include_str!("see_through.wesl");
         let prepass = include_str!("see_through_prepass.wesl");
         let paths = include_str!("tree_path.wesl");
-        for (file, src) in [("main", main), ("prepass", prepass), ("paths", paths)] {
+        let bark = include_str!("bark.wesl");
+        for (file, src) in [
+            ("main", main),
+            ("prepass", prepass),
+            ("paths", paths),
+            ("bark", bark),
+        ] {
             let code: String = src
                 .lines()
                 .map(|l| l.split("//").next().unwrap_or(""))
@@ -376,9 +401,10 @@ mod tests {
                     .any(|s| s.trim_start().starts_with("import") && s.contains(name));
                 assert!(declared || imported, "{file}: `{name}` is not declared");
             }
-            assert!(called > 3, "{file}: {called} calls");
+            assert!(called > 3 || file == "bark", "{file}: {called} calls");
         }
-        // The same uniform, field by field.
+        // The same uniform, field by field (the shadows leave out the bark
+        // at its end).
         let fields = |src: &str| -> Vec<String> {
             let from = src.find("struct SeeThroughFade {").unwrap();
             let body = &src[from..from + src[from..].find('}').unwrap()];

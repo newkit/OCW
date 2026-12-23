@@ -132,6 +132,7 @@ pub fn draw_close(
     let rot = Quat::from_rotation_y(-at.turn);
     let s = at.scale;
     let shade = model.shade_scale();
+    let wrap = crate::bark::Wrap::of(sp, at);
     for p in &model.nodes[0].primitives {
         let mat = &model.materials[p.material];
         let is_crown = mat.name == slot;
@@ -151,6 +152,27 @@ pub fn draw_close(
         } else {
             Vec3::ZERO
         };
+        // The wood with its bark.
+        if mat.name == "bark"
+            && let Some(wrap) = &wrap
+            && let Some(tubes) = crate::bark::wood_tubes(p)
+        {
+            crate::bark::draw_wood(m, p, &tubes, wrap, s, |v| {
+                let q = Vec3::from(p.positions[v]);
+                let h = p.uvs.get(v).map_or(q.y, |uv| uv[0]);
+                let c = p
+                    .colors
+                    .get(v)
+                    .map_or([1.0; 4], |c| ocw_assets::model::shaded(*c, shade));
+                (
+                    at.base + rot * (q * s),
+                    rot * Vec3::from(p.normals[v]),
+                    h * s,
+                    [tint[0] * c[0], tint[1] * c[1], tint[2] * c[2], alpha],
+                )
+            });
+            continue;
+        }
         let b = m.positions.len() as u32;
         for v in 0..p.positions.len() {
             let q = Vec3::from(p.positions[v]);
@@ -164,7 +186,7 @@ pub fn draw_close(
             m.normals.push((rot * Vec3::from(p.normals[v])).to_array());
             let uv = p.uvs.get(v).copied().unwrap_or([q.y, 0.0]);
             let h = if size < 1.0 { q.y } else { uv[0] };
-            m.uvs.push([h * s, uv[1]]);
+            m.uvs.push([h * s, 0.0]);
             let c = p
                 .colors
                 .get(v)
