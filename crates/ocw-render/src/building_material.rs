@@ -218,7 +218,7 @@ impl Plugin for BuildingMaterialPlugin {
 /// Makes the shared material, gives it the library's textures once they
 /// are loaded, and lights the windows at night (changed only when the
 /// night factor moves by 2 %: a changed material is uploaded again).
-fn sync_house_material(
+pub(crate) fn sync_house_material(
     mut commands: Commands,
     house: Option<ResMut<HouseMaterial>>,
     library: Option<Res<MaterialLibrary>>,

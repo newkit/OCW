@@ -5,6 +5,7 @@
 //! ([`crate::light`]) reads its reflectances from the same functions, so the
 //! light bounces off the colours the rider sees.
 
+pub mod bridge_look;
 pub mod colour;
 pub mod ground;
 pub mod ground_map;

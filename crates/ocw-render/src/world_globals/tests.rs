@@ -67,6 +67,33 @@ fn one_declaration_of_the_binding() {
     assert!(readers >= 7, "{readers}");
 }
 
+/// Every shader of this crate parses, without a GPU. A reserved word (`from`
+/// as a variable, TX2b) otherwise shows only as an error in the app's log
+/// and as houses and bridges that are not drawn.
+#[test]
+fn every_shader_parses() {
+    let mut open = vec![std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src"
+    ))];
+    let mut parsed = 0;
+    while let Some(dir) = open.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else if path.extension().is_some_and(|x| x == "wesl") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if let Err(e) = text.parse::<wgsl_parse::syntax::TranslationUnit>() {
+                    panic!("{}: {e}", path.display());
+                }
+                parsed += 1;
+            }
+        }
+    }
+    assert!(parsed >= 15, "{parsed}");
+}
+
 /// Regression (realism plan O5): while the camera moved every tree
 /// material was changed in every frame, and in a weather change every road,
 /// terrain, house and tree material: cloned, uploaded and bound again, and
@@ -95,6 +122,7 @@ fn camera_and_weather_change_no_material() {
         .add_systems(
             Update,
             (
+                crate::building_material::sync_house_material,
                 crate::weather::sync_surfaces,
                 crate::season::sync_season,
                 crate::water::follow_wind,

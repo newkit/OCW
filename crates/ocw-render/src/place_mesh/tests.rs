@@ -1386,7 +1386,7 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
             keep: &|_| true,
             key,
         };
-        let m = bridge_arrays(&[b]);
+        let m = bridge_arrays(&[(b, [0.0; 3])]);
         let mut f = Vec::new();
         concrete(&c, &[(Who::Bridge(0), &m)], &mut f);
         f
