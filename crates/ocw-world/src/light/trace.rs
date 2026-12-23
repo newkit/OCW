@@ -46,12 +46,14 @@ pub enum Sky {
     Even([f32; 3]),
     /// A clear sky: brighter around the sun and at the horizon (the CIE's
     /// clear sky, S 011 type 12), scaled so that an open level surface gets
-    /// the same light as from `Even(mean)`; bluer away from the sun than
-    /// near it.
+    /// the same light as from `Even(mean)`. `overcast` (0 – 1): how much of
+    /// it is the CIE's overcast sky instead, three times as bright overhead
+    /// as at the horizon and the same all round.
     Clear {
         mean: [f32; 3],
         sun: Vec3,
         scale: f32,
+        overcast: f32,
     },
 }
 
@@ -79,18 +81,50 @@ impl Sky {
             mean,
             sun,
             scale: n as f32 / sum,
+            overcast: 0.0,
+        }
+    }
+
+    /// [`Sky::clear`] with clouds: `overcast` of 1 is a closed cover.
+    pub fn cloudy(mean: [f32; 3], sun: Vec3, overcast: f32) -> Self {
+        match Self::clear(mean, sun) {
+            Sky::Clear {
+                mean, sun, scale, ..
+            } => Sky::Clear {
+                mean,
+                sun,
+                scale,
+                overcast: overcast.clamp(0.0, 1.0),
+            },
+            even => even,
+        }
+    }
+
+    /// How bright direction `d` (upwards) is, as a share of the mean.
+    #[inline]
+    pub fn shape(&self, d: Vec3) -> f32 {
+        match *self {
+            Sky::Even(_) => 1.0,
+            Sky::Clear {
+                sun,
+                scale,
+                overcast,
+                ..
+            } => {
+                let grey = (1.0 + 2.0 * d.y.max(0.0)) * (3.0 / 7.0);
+                if overcast >= 1.0 {
+                    return grey;
+                }
+                let blue = clear(d, sun) * scale;
+                blue + (grey - blue) * overcast
+            }
         }
     }
 
     /// The radiance from direction `d` (upwards).
     pub fn towards(&self, d: Vec3) -> [f32; 3] {
-        match *self {
-            Sky::Even(c) => c,
-            Sky::Clear { mean, sun, scale } => {
-                let k = clear(d, sun) * scale;
-                mean.map(|c| c * k)
-            }
-        }
+        let k = self.shape(d);
+        self.mean().map(|c| c * k)
     }
 
     /// The light on open level ground.

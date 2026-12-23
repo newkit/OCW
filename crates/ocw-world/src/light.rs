@@ -20,6 +20,11 @@
 //!   put them on – live, the map stays as built.
 //! - [`trace`]: the reference: a path tracer over the map (many bounces, a
 //!   fixed seed), what the light grid is tested against.
+//! - [`grid`]: the **light grid** (GI2): probes around the rider in two or
+//!   three levels, which of them to measure next, and what the graphics
+//!   card gets ([`texels`]).
+//! - [`probe`]: one probe measured: its rays, and the grid's light read
+//!   back for the further bounces.
 //! - [`places`]: the test places' maps and the reference table.
 //!
 //! Positions in the map are metres from its [`map::LightMap::origin`] (east,
@@ -30,15 +35,19 @@
 //! 3.5), the same numbers on every platform.
 
 pub mod columns;
+pub mod grid;
 pub mod map;
 pub mod places;
+pub mod probe;
 pub mod raster;
 pub mod ray;
 pub mod shapes;
+pub mod texels;
 pub mod trace;
 pub mod weather;
 
 pub use columns::{Columns, GroundKind, Solid, SolidKind};
+pub use grid::{GridSpec, LightGrid};
 pub use map::LightMap;
 pub use ray::{Crowns, Hit, HitKind, Seen};
 pub use shapes::{LightLook, TileShapes};
