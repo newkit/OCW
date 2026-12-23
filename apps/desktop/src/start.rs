@@ -29,7 +29,7 @@ use crate::config::{self, ConfigFiles};
 
 /// The option that decides the start, if one does (`None`: ask).
 pub fn decided_by(args: &Args) -> Option<&'static str> {
-    let flags: [(bool, &'static str); 19] = [
+    let flags: [(bool, &'static str); 20] = [
         (args.server.is_some(), "--server"),
         // A ride in the headset (or `vr.enabled`): the question would wait
         // on a panel the rider may not see yet – ride locally (the first
@@ -42,6 +42,7 @@ pub fn decided_by(args: &Args) -> Option<&'static str> {
         (args.route_gpx.is_some(), "--route-gpx"),
         (args.free_ride, "--free-ride"),
         (args.start.is_some(), "--start"),
+        (args.start_at.is_some(), "--start-at"),
         (args.workout.is_some(), "--workout"),
         (args.screenshot.is_some(), "--screenshot"),
         (args.capture.is_some(), "--capture"),

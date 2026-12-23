@@ -402,6 +402,9 @@ pub fn lean_start(args: &crate::Args, spec: &str) -> Option<ocw_worldstore::stre
         ocw_worldstore::stream::grid::source_of(spec).is_some_and(|s| s.start.is_some());
     let at = match args.start {
         Some((x, z)) => LeanAt::Local([x, z]),
+        None if args.start_at.is_some() => {
+            args.start_at.map(|(lat, lon)| LeanAt::LatLon(lat, lon))?
+        }
         None if earth_start => LeanAt::Middle,
         None => return None,
     };
