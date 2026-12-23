@@ -731,6 +731,10 @@ pub struct TouchPresence {
     shown: bool,
     last_touch: Option<(f64, Pos)>,
     mouse_moved_px: f32,
+    /// A phone or tablet ([`TouchFacts::touch_first`]).
+    touch_first: bool,
+    /// A key or a gamepad was used since the last touch.
+    keys: bool,
 }
 
 impl TouchPresence {
@@ -738,6 +742,7 @@ impl TouchPresence {
     pub fn new(facts: TouchFacts) -> Self {
         Self {
             shown: facts.touch_first(),
+            touch_first: facts.touch_first(),
             ..Self::default()
         }
     }
@@ -745,6 +750,7 @@ impl TouchPresence {
     /// A real touch at `pos`.
     pub fn touch(&mut self, now: f64, pos: Pos) {
         self.shown = true;
+        self.keys = false;
         self.last_touch = Some((now, pos));
         self.mouse_moved_px = 0.0;
     }
@@ -759,6 +765,15 @@ impl TouchPresence {
     /// A key or a gamepad button / stick beyond its dead zone.
     pub fn key(&mut self) {
         self.shown = false;
+        self.keys = true;
+    }
+
+    /// Hints that name keys make no sense: a phone or tablet on which no
+    /// key was pressed since the last touch – whether or not the touch
+    /// hints show (a mouse click hides them, `controls.touch_steer off`
+    /// too).
+    pub fn no_keyboard(&self) -> bool {
+        self.touch_first && !self.keys
     }
 
     /// A mouse click at `pos` (if known).
@@ -1447,6 +1462,30 @@ mod tests {
         let out = steer.update(&zones, Some((&f, &angles)), &mut r, dt);
         assert_eq!(out.exit, None);
         assert!(out.right_held && r.line > 0.0);
+    }
+
+    /// Hints that name keys: not on a phone before a key was pressed, also
+    /// when a click or the setting took the touch hints away; on a desktop
+    /// or a laptop with a touch screen as the touch hints say.
+    #[test]
+    fn a_phone_has_no_keyboard_until_a_key_is_pressed() {
+        let mut p = TouchPresence::new(TouchFacts {
+            max_touch_points: 5,
+            coarse_pointer: true,
+            ipad_as_mac: false,
+        });
+        assert!(p.no_keyboard());
+        p.click(1.0, None);
+        assert!(!p.shown(TouchSetting::Auto) && p.no_keyboard(), "a click");
+        assert!(!p.shown(TouchSetting::Off) && p.no_keyboard(), "off");
+        p.key();
+        assert!(!p.no_keyboard(), "a keyboard in use");
+        p.touch(2.0, LEFT);
+        assert!(p.no_keyboard(), "touched again");
+        let mut laptop = TouchPresence::default();
+        assert!(!laptop.no_keyboard());
+        laptop.touch(1.0, LEFT);
+        assert!(!laptop.no_keyboard());
     }
 
     #[test]

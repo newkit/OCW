@@ -210,7 +210,7 @@ impl Field {
                 compass(w.wind_from_deg),
                 w.wind_from_deg.round().rem_euclid(360.0)
             ),
-            Self::Temperature => format!("{:.0} °C", w.temperature_c),
+            Self::Temperature => format!("{:.0} °C", crate::state::whole_degrees(w.temperature_c)),
         }
     }
 
