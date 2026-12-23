@@ -145,6 +145,11 @@ pub struct Material {
     /// browser before its textures arrive). `materials fetch` checks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mean: Option<[f32; 3]>,
+    /// The mean colour the surface is drawn in (linear RGB) where the
+    /// picture's own is wrong for it: the picture gives the detail, this
+    /// the colour ([`Material::picture_tint`]). Without it: `mean`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<[f32; 3]>,
 }
 
 impl Material {
@@ -161,6 +166,20 @@ impl Material {
             }
         }
         v
+    }
+
+    /// The mean colour the material is drawn in, near and far, with its
+    /// picture (of mean `mean`) or without.
+    pub fn base_colour(&self, mean: [f32; 3]) -> [f32; 3] {
+        self.colour.unwrap_or(mean)
+    }
+
+    /// What the picture of mean `mean` is multiplied by to be drawn in
+    /// [`Material::base_colour`]: exactly 1 without a `colour`.
+    pub fn picture_tint(&self, mean: [f32; 3]) -> [f32; 3] {
+        self.colour.map_or([1.0; 3], |c| {
+            std::array::from_fn(|k| c[k] / mean[k].max(1e-3))
+        })
     }
 
     /// File names of the converted textures.
@@ -377,6 +396,11 @@ impl MaterialManifest {
                 .is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v)))
             {
                 errors.push(format!("{id}: `mean` is no linear colour"));
+            }
+            if m.colour
+                .is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v)))
+            {
+                errors.push(format!("{id}: `colour` is no linear colour"));
             }
             if m.ao.is_some() && m.arm.is_some() {
                 errors.push(format!("{id}: `ao` and `arm` both set"));
@@ -745,7 +769,7 @@ mod tests {
                 .iter()
                 .any(|e| e.contains("twice"))
         );
-        assert!(MaterialManifest::parse(&format!("{}\ncolour = 1", entry(OK))).is_err());
+        assert!(MaterialManifest::parse(&format!("{}\ntone = 1", entry(OK))).is_err());
     }
 
     /// The pure part of the fetch: the hash check.
@@ -871,6 +895,65 @@ mod tests {
             assert_eq!(x.source, format!("https://{asset}"), "{id}");
             assert_eq!(x.size_m, size, "{id}");
         }
+    }
+
+    /// A `colour` is what the surface is drawn in, its picture multiplied
+    /// for it; without one the picture stays as it is.
+    #[test]
+    fn a_colour_tints_the_picture() {
+        let mean = [0.2, 0.1, 0.05];
+        let m = MaterialManifest::parse(&entry(OK)).unwrap();
+        let plain = &m.materials[0];
+        assert_eq!(plain.base_colour(mean), mean);
+        assert_eq!(plain.picture_tint(mean), [1.0; 3]);
+        let text = entry(&format!("{OK}\ncolour = [0.1, 0.1, 0.1]"));
+        let m = MaterialManifest::parse(&text).unwrap();
+        let c = &m.materials[0];
+        assert_eq!(c.base_colour(mean), [0.1; 3]);
+        let t = c.picture_tint(mean);
+        for k in 0..3 {
+            assert!((t[k] * mean[k] - 0.1).abs() < 1e-6);
+        }
+        assert_eq!(c.stamp(), plain.stamp(), "nothing is converted again");
+        assert_eq!(MaterialManifest::parse(&m.to_toml()).unwrap(), m);
+        let bad = entry(&format!("{OK}\ncolour = [1.4, 0.1, 0.1]"));
+        let errs = MaterialManifest::parse(&bad).unwrap_err();
+        assert!(errs[0].contains("`colour`"), "{errs:?}");
+    }
+
+    /// The materials drawn in another colour than their picture's (realism
+    /// stage TX1c) are these and no others; above all not the worn, cracked
+    /// asphalt (decided 2026-12-23: picture, colour and size stay), and not
+    /// meadow and farmland, whose pictures the season colours first.
+    #[test]
+    fn only_the_wrong_pictures_are_tinted() {
+        let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
+        let tinted = m.materials.iter().filter(|x| x.colour.is_some());
+        let ids: Vec<_> = tinted.map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, ["forest_floor", "wetland", "asphalt", "concrete"]);
+        let worn = m.get("asphalt_worn").unwrap();
+        assert_eq!(worn.mean, Some([0.0929, 0.0915, 0.0815]));
+        assert_eq!(worn.size_m, 3.0);
+        let pins: Vec<_> = worn
+            .files()
+            .iter()
+            .map(|(r, f)| (*r, f.sha256.clone()))
+            .collect();
+        let want = [
+            (
+                "albedo",
+                "1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed",
+            ),
+            (
+                "normal",
+                "42a1c381b53204e83a982db2864479a30bc127bbdeebb1006f8ee51bff099df3",
+            ),
+            (
+                "arm",
+                "56bd8e591a3db579846fcb5185f60b0651e0bd4ea85c3529c339e6746243c9cf",
+            ),
+        ];
+        assert_eq!(pins, want.map(|(r, h)| (r, h.to_owned())));
     }
 
     /// The rider and bike textures (Phase 8 T6) are pinned CC0 sources

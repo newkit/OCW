@@ -666,7 +666,7 @@ impl TileLook {
             near_tint: None,
             season_weights: Vec::new(),
             house: crate::house_style::HouseLook {
-                means: lib.buildings.as_ref().map(|b| b.means),
+                means: lib.buildings.as_ref().map(|b| b.colours),
             },
             season: None,
             snow: ocw_sky::season::Ramp::default(),
@@ -2859,12 +2859,7 @@ fn upload_tile(
     if let (Some(lib), Some(splat)) = (library, t.splat.take()) {
         let e = &mut terrain_mat.extension;
         let ground = lib.set_for(member.package().and_then(|p| p.time_zone.as_deref()));
-        e.look = ground.look_now();
-        if let Some(tint) = t.near_tint {
-            for (slot, c) in e.look.material_tint.iter_mut().zip(tint) {
-                *slot = Vec4::new(c[0], c[1], c[2], 1.0);
-            }
-        }
+        e.look = ground.look_tinted(t.near_tint);
         e.look.mode.y = splat.cells as f32;
         e.look.tile.x = member.package().map_or(1000.0, |p| p.tile_size_m);
         let (a, b) = splat.images();
