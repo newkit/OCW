@@ -3478,8 +3478,9 @@ Open: the Black Forest's species shares from BWI 4 by growth area, Liechtenstein
 | | 1440p | 8.7 – 11.5 → 7.4 – 8.6 | 5.0 – 6.9 → 4.1 – 5.0 | 1.9 – 2.2 → 1.4 – 1.5 |
 | Streamed Black Forest | 1440p | 8.2 – 10.0 → 7.2 – 8.1 | 5.3 – 6.7 → 4.5 – 5.2 | 0.71 – 0.74 → 0.60 – 0.65 |
 
-- **Inside one run**, `plants.test auto` and `all` in turn every 4 s (8 times each, so the machine's load is the same for both; medians): summer 15 – 26 % off the whole frame, winter with bare crowns 7 – 22 %.
+- **Inside one run**, `plants.test auto` and `all` in turn every 4 s (8 times each, so the machine's load is the same for both; medians): on leela summer 15 – 26 % off the whole frame, winter with bare crowns 7 – 22 %; on marge (RX Vega, an older card) in summer at 1440p 25 – 29 %, the main pass 25 – 29 %, the shadows 47 – 59 %.
 - **More is not to be had here:** with no tree tested at all (wrong pictures, measured only) the summer frame was 17 – 25 % shorter, and with no trees drawn 22 – 31 %. What is left of the forest's main pass is ground, road and sky.
+- **Nothing visible changes:** the look suite's 22 stills are the same (worst SSIM 0.977, rain). `scripts/tree-path-scenes.toml` shows the places where the test is needed (the rider seen through the wood in summer, autumn and winter, the band, a long line of sight, two rides): for every still there is a before / after pair with SSIM 0.991 – 1.000; where single pairs differ more, the before build differs from itself as much, because the camera does not come to rest at quite the same place in every run. The flash checks of three rides found no tree that flashes.
 - **What it costs:** in the forest 8 – 11 % more triangles in the main pass and 46 – 69 % more in the shadow passes (the twins; folded away in the vertex stage), 1 – 2 % more draws in the main pass and 5 – 7 % in the shadows; CPU time and graphics memory are unchanged within the scatter.
 
 #### 4.6.2 Near-field ground detail (planned and built 2026-11-17, v4.72)
