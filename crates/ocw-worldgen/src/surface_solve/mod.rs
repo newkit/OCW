@@ -136,6 +136,10 @@ pub const CONNECTOR_MAX_M: f64 = 100.0;
 /// ramp needs, [`ramp_change`]; on paths and tracks, which follow their
 /// terrain, the curvature gives way too).
 pub const CONNECTOR_YIELD: f64 = 1e-4;
+/// … except that its grade limit weighs this much: ten times its change of
+/// grade into a junction, so it bends at its ends before it gets steeper
+/// than its class in the middle, still far below every road it joins.
+pub const CONNECTOR_GRADE_YIELD: f64 = 1e-3;
 /// A side road at a junction without a surface is followed this far at
 /// most onto the through road's carriageway (m; R1, W2c (1)) …
 pub const MAX_ON_ROAD_M: f64 = 15.0;
@@ -203,10 +207,11 @@ pub const RAMP_CHANGE_FULL: f64 = 0.03;
 /// are loose (m along the roads) …
 pub const LOOSE_M: f64 = 40.0;
 /// … and what they weigh there. Two profiles over 2 m apart on level ground
-/// cannot both be right; at full weight each road returned to its own
-/// within two samples of the row, at the steepest its class allows (Punta
-/// de la Carretera: 27 % between two halves of a street that climbs 10 %).
-/// At a hundredth the deviation fades over some 30 m instead of 10.
+/// cannot both be right; at full weight, and capped to it as a through road
+/// ([`MAIN_CAP_M`]), each road returned to its own within two samples of the
+/// row, at the steepest its class allows (Punta de la Carretera: 27 %
+/// between two halves of a street that climbs 10 %). At a hundredth and
+/// without the cap the deviation fades over some 30 m instead of 10.
 pub const LOOSE_WEIGHT: f64 = 0.01;
 /// The smoothness weight of the deviation (relative to the class weight).
 pub const SMOOTH_WEIGHT: f64 = 10.0;
@@ -1655,6 +1660,28 @@ impl Model<'_> {
             .is_some_and(|v| v.iter().any(|&(a, b)| i + 1 >= a && i < b.max(a + 1)))
     }
 
+    /// Whether sample `i` of edge `e` lies on a stretch whose own height is
+    /// loose ([`loose_stretches`]).
+    fn loose(&self, e: usize, i: usize) -> bool {
+        self.loose_of.get(&e).is_some_and(|v| {
+            v.iter()
+                .any(|&(a, b)| (a..=b).contains(&self.samples[e].arcs[i]))
+        })
+    }
+
+    /// The weight of vertex `v`'s own height: loose where every road there
+    /// is.
+    fn data_v(&self, v: usize) -> f64 {
+        let w = self.weight_v[v].max(1.0);
+        let loose = !self.loose_of.is_empty()
+            && !self.adj[v].is_empty()
+            && self.adj[v].iter().all(|&e| {
+                self.g.edges[e].from.0 as usize == v && self.loose(e, 0)
+                    || self.g.edges[e].to.0 as usize == v && self.loose(e, self.n(e) - 1)
+            });
+        if loose { LOOSE_WEIGHT * w } else { w }
+    }
+
     fn capped(&self, e: usize, i: usize) -> bool {
         let edge = &self.g.edges[e];
         if edge.bridge || edge.tunnel {
@@ -1666,6 +1693,10 @@ impl Model<'_> {
             .is_some_and(|v| v.iter().any(|&(a, b)| i >= a && i <= b))
         {
             return true;
+        }
+        // Its own height is no more the measure there.
+        if self.loose(e, i) && !capped_class(edge.class) {
+            return false;
         }
         let s = &self.samples[e];
         let (near_from, near_to) = (s.arcs[i] <= SIDE_FREE_M, s.len - s.arcs[i] <= SIDE_FREE_M);
@@ -2178,15 +2209,7 @@ fn model<'a>(g: &'a RoadGraph, inputs: &Inputs<'a>) -> Option<Model<'a>> {
             if model.connector[e] && !r.is_empty() && grade_limit(edge.class).is_some() {
                 let len = model.samples[e].len;
                 let level: f64 = mouth_of.get(&e).map_or(0.0, |m| m[0] + m[1]);
-                // Its own profile's rise, or what the solve before the level
-                // rows made of it where that is more.
-                let climb = |h: &[f64]| (h[h.len() - 1] - h[0]).abs();
-                let before = model
-                    .base
-                    .map(|b| &b[e])
-                    .filter(|b| b.len() == r.len())
-                    .map_or(0.0, |b| climb(b));
-                ramp_change(edge.class, len, len - level, climb(r).max(before))
+                ramp_change(edge.class, len, len - level, r[r.len() - 1] - r[0])
             } else {
                 change_limit(edge.class)
             }

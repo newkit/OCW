@@ -570,7 +570,7 @@ fn rows_of(
         squares.push(SquareDef {
             lin,
             target: m.ref_v[v],
-            weight: m.weight_v[v].max(1.0),
+            weight: m.data_v(v),
         });
     }
     sink.flush(rows, squares);
@@ -880,6 +880,13 @@ pub(super) fn prepare_sel<'b>(
             // ramp needs (`ramp_change`) – except on paths and tracks,
             // which follow their terrain: held, a chain of them through a
             // gorge's short tunnels left it by 80 m (Teno, Tenerife).
+            Owner::Edge(e)
+                if m.connector[e as usize]
+                    && r.kind == Kind::Grade
+                    && grade_limit(g.edges[e as usize].class).is_some() =>
+            {
+                class_weight(g.edges[e as usize].class) * CONNECTOR_GRADE_YIELD
+            }
             Owner::Edge(e)
                 if m.connector[e as usize]
                     && (matches!(r.kind, Kind::Grade | Kind::Junction)
