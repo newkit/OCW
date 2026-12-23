@@ -209,7 +209,10 @@ impl BundleComponentStatus for SpawnBundleStatus {
 /// [`World`]: crate::world::World
 #[derive(Default)]
 pub struct Edges {
-    insert_bundle: SparseArray<BundleId, ArchetypeAfterBundleInsert>,
+    /// OCW: boxed. The array has a slot for every bundle up to the highest
+    /// inserted one, in every archetype (about 1,000 × 1,000, nearly all
+    /// empty): 4 bytes a slot on wasm, not 32.
+    insert_bundle: SparseArray<BundleId, Box<ArchetypeAfterBundleInsert>>,
     remove_bundle: SparseArray<BundleId, Option<ArchetypeId>>,
     take_bundle: SparseArray<BundleId, Option<ArchetypeId>>,
 }
@@ -233,7 +236,7 @@ impl Edges {
         &self,
         bundle_id: BundleId,
     ) -> Option<&ArchetypeAfterBundleInsert> {
-        self.insert_bundle.get(bundle_id)
+        self.insert_bundle.get(bundle_id).map(|b| &**b)
     }
 
     /// Caches the target archetype when inserting a bundle into the source archetype.
@@ -253,13 +256,13 @@ impl Edges {
         added.extend(existing);
         self.insert_bundle.insert(
             bundle_id,
-            ArchetypeAfterBundleInsert {
+            Box::new(ArchetypeAfterBundleInsert {
                 archetype_id,
                 bundle_status: bundle_status.into(),
                 required_components: required_components.into(),
                 added_len,
                 inserted: added.into(),
-            },
+            }),
         );
     }
 

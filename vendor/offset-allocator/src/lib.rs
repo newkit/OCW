@@ -66,7 +66,11 @@ where
     used_bins: [u8; NUM_TOP_BINS],
     bin_indices: [Option<NI::NonMax>; NUM_LEAF_BINS],
 
+    /// OCW: grows as nodes are first used (published: `max_allocs` nodes
+    /// and free indices made at once, 4 MB per allocator).
     nodes: Vec<Node<NI>>,
+    /// OCW: the indices given back, the last one on top; below them the
+    /// never used ones, `nodes.len()..max_allocs` ascending, not stored.
     free_nodes: Vec<NI::NonMax>,
     free_offset: u32,
 }
@@ -178,14 +182,8 @@ where
 
         self.bin_indices.iter_mut().for_each(|index| *index = None);
 
-        self.nodes = vec![Node::default(); self.max_allocs as usize];
-
-        // Freelist is a stack. Nodes in inverse order so that [0] pops first.
-        self.free_nodes = (0..self.max_allocs)
-            .map(|i| {
-                NI::NonMax::try_from(NI::from_u32(self.max_allocs - i - 1)).unwrap_or_default()
-            })
-            .collect();
+        self.nodes = vec![];
+        self.free_nodes = vec![];
 
         // Start state: Whole storage as one big node
         // Algorithm will split remainders and push them back as smaller nodes
@@ -364,7 +362,7 @@ where
             self.free_offset + 1
         );
         self.free_offset += 1;
-        self.free_nodes[self.free_offset as usize] = node_index;
+        self.free_nodes.push(node_index);
 
         // Insert the (combined) free node to bin
         let combined_node_index = self.insert_node_into_bin(size, offset);
@@ -396,8 +394,14 @@ where
 
         // Take a freelist node and insert on top of the bin linked list (next = old top)
         let top_node_index = self.bin_indices[bin_index as usize];
-        let free_offset = self.free_offset;
-        let node_index = self.free_nodes[free_offset as usize];
+        let node_index = match self.free_nodes.pop() {
+            Some(i) => i,
+            None => {
+                let i = NI::from_u32(self.nodes.len() as u32);
+                self.nodes.push(Node::default());
+                NI::NonMax::try_from(i).unwrap_or_default()
+            }
+        };
         self.free_offset -= 1;
         debug!(
             "Getting node {} from freelist[{}]",
@@ -470,7 +474,7 @@ where
             self.free_offset + 1
         );
         self.free_offset += 1;
-        self.free_nodes[self.free_offset as usize] = node_index;
+        self.free_nodes.push(node_index);
 
         self.free_storage -= node.data_size;
         debug!(

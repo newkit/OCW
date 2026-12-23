@@ -252,6 +252,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # budget and compile log. Unset, it behaves exactly like 0.20.1.
 [patch.crates-io]
 bevy_render = { path = "vendor/bevy_render" }
+# Memory of the app's own machinery (vendor/README.md; spec 14 Phase 10,
+# 10G *Where a phone's memory goes*): archetype edges as boxes, font
+# atlases that start small and grow, mesh allocators' tables as used.
+bevy_ecs = { path = "vendor/bevy_ecs" }
+bevy_text = { path = "vendor/bevy_text" }
+offset-allocator = { path = "vendor/offset-allocator" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -107,18 +107,6 @@ track_location = []
 name = "bevy_ecs"
 path = "src/lib.rs"
 
-[[example]]
-name = "change_detection"
-path = "examples/change_detection.rs"
-
-[[example]]
-name = "events"
-path = "examples/events.rs"
-
-[[example]]
-name = "resources"
-path = "examples/resources.rs"
-
 [dependencies.arrayvec]
 version = "0.7.4"
 default-features = false

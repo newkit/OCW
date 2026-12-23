@@ -1,7 +1,8 @@
 use bevy_asset::{Assets, Handle, RenderAssetUsages};
 use bevy_image::{prelude::*, ImageSampler, ToExtents};
-use bevy_math::{UVec2, Vec2};
+use bevy_math::{URect, UVec2, Vec2};
 use bevy_platform::collections::HashMap;
+use guillotiere::{size2, AtlasAllocator};
 use swash::scale::Scaler;
 use wgpu_types::{Extent3d, TextureDimension, TextureFormat};
 
@@ -9,6 +10,89 @@ use crate::{FontSmoothing, GlyphAtlasInfo, GlyphAtlasLocation, TextError};
 
 /// Padding in pixels between glyph textures and the font atlas edges.
 const GLYPH_ATLAS_PADDING: u32 = 2;
+
+/// OCW: a font atlas starts this large at least (published: 512) and is
+/// doubled in place up to [`MAX_ATLAS`] before another one is made: most
+/// font sizes of an app draw a few letters, and an atlas is held twice (the
+/// image here, the texture on the GPU).
+const FIRST_ATLAS: u32 = 64;
+/// OCW: see [`FIRST_ATLAS`].
+const MAX_ATLAS: u32 = 512;
+
+/// OCW: `bevy_image`'s `DynamicTextureAtlasBuilder` with [`Self::grow`].
+/// The rectangles given out stay where they are when the atlas grows.
+pub struct GrowingAtlasBuilder {
+    atlas_allocator: AtlasAllocator,
+    padding: u32,
+}
+
+impl GrowingAtlasBuilder {
+    /// A builder for an atlas of `size` with `padding` between its glyphs
+    /// and at its edges.
+    pub fn new(size: UVec2, padding: u32) -> Self {
+        Self {
+            // Padding at the right and bottom left out.
+            atlas_allocator: AtlasAllocator::new(size2(
+                (size.x - padding) as i32,
+                (size.y - padding) as i32,
+            )),
+            padding,
+        }
+    }
+
+    /// Room for a glyph of `size`, without its padding.
+    fn allocate(&mut self, size: UVec2) -> Option<URect> {
+        let r = self
+            .atlas_allocator
+            .allocate(size2(
+                (size.x + self.padding) as i32,
+                (size.y + self.padding) as i32,
+            ))?
+            .rectangle;
+        // The padding is at the top and left of each room.
+        Some(URect::new(
+            r.min.x as u32 + self.padding,
+            r.min.y as u32 + self.padding,
+            r.max.x as u32,
+            r.max.y as u32,
+        ))
+    }
+
+    /// Makes `image` and its `layout` `size` large, the glyphs where they
+    /// were.
+    fn grow(&mut self, layout: &mut TextureAtlasLayout, image: &mut Image, size: UVec2) {
+        let old = image.size();
+        if let Some(data) = &mut image.data {
+            let (from, to) = (old.x as usize * 4, size.x as usize * 4);
+            let mut grown = vec![0; to * size.y as usize];
+            for (a, b) in data.chunks_exact(from).zip(grown.chunks_exact_mut(to)) {
+                b[..from].copy_from_slice(a);
+            }
+            *data = grown;
+        }
+        image.texture_descriptor.size = size.to_extents();
+        layout.size = size;
+        self.atlas_allocator.grow(size2(
+            (size.x - self.padding) as i32,
+            (size.y - self.padding) as i32,
+        ));
+    }
+}
+
+/// Copies `glyph` (RGBA) to `rect` of `atlas`; `false`: one has no pixels
+/// here.
+fn place_glyph(atlas: &mut Image, rect: URect, glyph: &Image) -> bool {
+    let width = atlas.width() as usize * 4;
+    let (Some(to), Some(from)) = (&mut atlas.data, &glyph.data) else {
+        return false;
+    };
+    let row = rect.width() as usize * 4;
+    for (y, line) in from.chunks_exact(row.max(1)).enumerate() {
+        let at = (rect.min.y as usize + y) * width + rect.min.x as usize * 4;
+        to[at..at + row].copy_from_slice(line);
+    }
+    true
+}
 
 /// Key identifying a glyph
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,7 +115,7 @@ pub struct GlyphCacheKey {
 /// find that glyphs raster in a [`TextureAtlas`] through its corresponding [`GlyphAtlasLocation`].
 pub struct FontAtlas {
     /// Used to update the [`TextureAtlasLayout`].
-    pub dynamic_texture_atlas_builder: DynamicTextureAtlasBuilder,
+    pub dynamic_texture_atlas_builder: GrowingAtlasBuilder,
     /// A mapping between subpixel-offset glyphs and their [`GlyphAtlasLocation`].
     pub glyph_to_atlas_index: HashMap<GlyphCacheKey, GlyphAtlasLocation>,
     /// The layout for the font atlas.
@@ -62,10 +146,7 @@ impl FontAtlas {
         Self {
             texture_atlas: TextureAtlasLayout::new_empty(size),
             glyph_to_atlas_index: HashMap::default(),
-            dynamic_texture_atlas_builder: DynamicTextureAtlasBuilder::new(
-                size,
-                GLYPH_ATLAS_PADDING,
-            ),
+            dynamic_texture_atlas_builder: GrowingAtlasBuilder::new(size, GLYPH_ATLAS_PADDING),
             texture,
         }
     }
@@ -103,11 +184,24 @@ impl FontAtlas {
             .get_mut(&self.texture)
             .ok_or(TextError::MissingAtlasTexture)?;
 
-        if let Ok(glyph_index) = self.dynamic_texture_atlas_builder.add_texture(
-            &mut self.texture_atlas,
-            texture,
-            &mut atlas_texture,
-        ) {
+        let glyph = texture.size();
+        let rect = loop {
+            if let Some(r) = self.dynamic_texture_atlas_builder.allocate(glyph) {
+                break Some(r);
+            }
+            // Full: twice as large, up to the size a new atlas would have.
+            let size = self.texture_atlas.size * 2;
+            if size.max_element() > MAX_ATLAS {
+                break None;
+            }
+            self.dynamic_texture_atlas_builder.grow(
+                &mut self.texture_atlas,
+                &mut atlas_texture,
+                size,
+            );
+        };
+        if let Some(rect) = rect.filter(|r| place_glyph(&mut atlas_texture, *r, texture)) {
+            let glyph_index = self.texture_atlas.add_texture(rect);
             self.glyph_to_atlas_index.insert(
                 key,
                 GlyphAtlasLocation {
@@ -164,11 +258,11 @@ pub fn add_glyph_to_atlas(
             .height
             .max(glyph_texture.width());
         // Returns the smallest power-of-two atlas size that fits the glyph and its
-        // required padding, with a minimum size of 512 pixels.
+        // required padding (OCW: from 64 pixels, grown as glyphs come).
         let containing = glyph_max_size
             .saturating_add(GLYPH_ATLAS_PADDING * 2)
             .next_power_of_two()
-            .max(512);
+            .max(FIRST_ATLAS);
 
         let mut new_atlas = FontAtlas::new(textures, UVec2::splat(containing), font_smoothing);
 

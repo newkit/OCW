@@ -1016,8 +1016,6 @@ dependencies = [
 [[package]]
 name = "bevy_ecs"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c546460b4e5dbe72a5e8fce733e9306f747d9a74fd0cd67842ee10831d09aa3"
 dependencies = [
  "arrayvec",
  "bevy_ecs_macros",
@@ -2008,8 +2006,6 @@ dependencies = [
 [[package]]
 name = "bevy_text"
 version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acee0f4cd88beed48dd1bce01759bc00fc68f9294d34fae4f5f63d881e50fea6"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -2023,6 +2019,7 @@ dependencies = [
  "bevy_platform",
  "bevy_reflect",
  "bevy_utils",
+ "guillotiere",
  "parley",
  "serde",
  "smallvec",
@@ -6609,6 +6606,7 @@ dependencies = [
  "gltf",
  "image",
  "ktx2",
+ "miniz_oxide 0.8.9",
  "ocw-core",
  "serde",
  "serde_json",
@@ -6874,6 +6872,7 @@ dependencies = [
  "image",
  "ocw-assets",
  "ocw-core",
+ "ocw-heap-map",
  "ocw-map",
  "ocw-sim",
  "ocw-sky",
@@ -7214,8 +7213,6 @@ dependencies = [
 [[package]]
 name = "offset-allocator"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e234d535da3521eb95106f40f0b73483d80bfb3aacf27c40d7e2b72f1a3e00a2"
 dependencies = [
  "log",
  "nonmax",
