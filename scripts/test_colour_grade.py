@@ -80,7 +80,7 @@ class Files(unittest.TestCase):
         self.assertEqual({f"{n}.jpg" for n in with_target}, {f.name for f in cg.REFERENCES.glob("*.jpg")})
         for name, ref in with_target.items():
             with self.subTest(name):
-                self.assertLessEqual(set(ref), {"image", "crop", "hud", "original"})
+                self.assertLessEqual(set(ref), {"image", "crop", "hud", "original", "areas"})
                 self.assertEqual(ref["image"], f"tests/colour-reference/{name}.jpg")
                 for box in [ref.get("crop", [0, 0, 1, 1]), *ref.get("hud", [])]:
                     self.assertTrue(0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1, box)

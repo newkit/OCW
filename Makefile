@@ -100,7 +100,7 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 	clippy check run server materials materials-web deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-bisect test-web-ios test-ride-phone-textures test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
-	test-hdr-shot test-perf test-perf-gpu test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
+	test-hdr-shot fit-colour test-perf test-perf-gpu test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
 help: ## Show this help
@@ -322,6 +322,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_flash_detect.py
 	python3 scripts/test_hdr_shot.py
 	python3 scripts/test_colour_grade.py
+	python3 scripts/test_colour_fit.py
 	python3 scripts/test_look_diff.py
 
 fmt: ## Format all code
@@ -688,10 +689,12 @@ test-screenshot: ## Headless smoke test on X11 (Xvfb); writes $(SCREENSHOT)
 test-screenshot-wayland: ## Headless smoke test on Wayland (weston); writes $(SCREENSHOT_WAYLAND)
 	.claude/skills/run-ocw/drive.sh shot-wayland $(SCREENSHOT_WAYLAND)
 
-test-hdr-shot: ## The HDR capture (spec 11.4) on a GPU or software Vulkan: known radiance round-trips, capture and screenshot are the same frame, the offline emulator makes the screenshot from the capture (max 1/255); writes $(HDR_SHOT_OUT)
+test-hdr-shot: ## The HDR capture (spec 11.4) on a GPU or software Vulkan: known radiance round-trips, capture and screenshot are the same frame, the offline emulator makes the screenshot from the capture (max 1/255), also through every tonemapper and grade of the fitter; writes $(HDR_SHOT_OUT)
 	mkdir -p $(HDR_SHOT_OUT)
-	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) $(CARGO) test -p ocw-render --test hdr_shot_gpu -- --ignored --test-threads=1
+	python3 scripts/colour_fit.py test-table $(HDR_SHOT_OUT)/table.ktx2
+	OCW_HDR_OUT=$(abspath $(HDR_SHOT_OUT)) OCW_HDR_TABLE=$(abspath $(HDR_SHOT_OUT))/table.ktx2 $(CARGO) test -p ocw-render --test hdr_shot_gpu -- --ignored --test-threads=1
 	python3 scripts/hdr_shot.py compare $(HDR_SHOT_OUT)/synthetic.ocwhdr
+	python3 scripts/hdr_shot.py compare-all --table BlenderFilmic=$(HDR_SHOT_OUT)/table.ktx2 $(HDR_SHOT_OUT)/chart-*.ocwhdr
 
 test-smoke: test-screenshot test-screenshot-wayland test-relaunch ## Both desktop smoke tests (X11 and Wayland) and the relaunch test
 
@@ -726,8 +729,12 @@ test-perf-gpu: ## What the GPU has left (spec 11.4.2 GPU pass times): each scene
 test-colour: ## Colour reference test (spec 11.4.5): the shots the user graded rendered on a GPU machine and measured against the edits; into test-output/colour/RUN/; COLOUR_ARGS="--before DIR --only 'snow-*' --machine M"
 	scripts/test-colour.sh $(COLOUR_ARGS)
 
+fit-colour: ## Fit the colour grade to the user's graded pictures (spec 11.4.5): captures the reference shots on a GPU build machine, fits, scores and draws the previews → test-output/colour-fit/; COLOUR_FIT_ARGS="--reuse RUN" fits again without new captures
+	scripts/fit-colour.sh $(COLOUR_FIT_ARGS)
+
 test-colour-scripts: ## Unit tests of the colour reference test (colour_grade.py; numpy and Pillow for the pixel tests)
 	python3 scripts/test_colour_grade.py
+	python3 scripts/test_colour_fit.py
 
 # The look-regression suite (spec 11.4 *Look suite*, realism plan T3): the
 # fixed shots of scripts/look-shots.toml rendered for two trees on one GPU
