@@ -280,10 +280,10 @@ impl Session {
         avoid::overtake_left(self.free.as_ref().is_some_and(|(n, _)| n.keep_left))
     }
 
-    /// The road's grip under rider `id` (S6; 1 = dry, also with the
+    /// The road's grip under rider `r` (S6; 1 = dry, also with the
     /// weather physics off): the crash thresholds scale with it.
-    fn grip_of(&self, id: RiderId, r: &Rider) -> f64 {
-        crate::weather::grip(self.active_weather(), self.track(id), &r.state)
+    fn grip_of(&self, r: &Rider) -> f64 {
+        crate::weather::grip(self.active_weather(), self.track_of(r), &r.state)
     }
 
     /// The body of a rider in the frame.
@@ -292,7 +292,7 @@ impl Session {
         let (pos, road) = match frame {
             Frame::Path { .. } => ([st.distance, st.lateral_offset], [1.0, 0.0]),
             Frame::World => {
-                let p = self.track(id).sample(st.distance);
+                let p = self.track_of(r).sample(st.distance);
                 let at = p.offset_position(st.lateral_offset);
                 ([at[0], at[2]], p.direction)
             }
@@ -308,7 +308,7 @@ impl Session {
             mass: r.effective.rider_mass_kg + r.effective.bike_mass_kg,
             fallen: r.crash.is_some(),
             manual: matches!(r.steering, Steering::Lean(_)) || r.wild || mistaking,
-            grip: self.grip_of(id, r),
+            grip: self.grip_of(r),
         }
     }
 
@@ -346,21 +346,17 @@ impl Session {
                 }
             }
         }
-        let ids: Vec<RiderId> = self
+        let bodies: Vec<Body> = self
             .riders
             .iter()
             .filter(|(_, r)| self.collides(r))
-            .map(|(id, _)| *id)
+            .map(|(id, r)| self.body(*id, r, frame))
             .collect();
-        if ids.len() >= 2 {
-            let bodies: Vec<Body> = ids
-                .iter()
-                .map(|id| self.body(*id, &self.riders[id], frame))
-                .collect();
+        if bodies.len() >= 2 {
             let out = collide::resolve(&bodies, frame, mode, self.tick);
-            for (id, resp) in ids.iter().zip(&out) {
+            for (body, resp) in bodies.iter().zip(&out) {
                 if resp.touched() {
-                    self.apply_response(*id, resp);
+                    self.apply_response(body.id, resp);
                 }
             }
         }
@@ -443,7 +439,7 @@ impl Session {
                 mass,
                 fallen: false,
                 manual: true,
-                grip: self.grip_of(id, r),
+                grip: self.grip_of(r),
             };
             let resp = self.world.resolve(
                 &body,
@@ -471,7 +467,7 @@ impl Session {
             return;
         };
         let mass = r.effective.rider_mass_kg + r.effective.bike_mass_kg;
-        let grip = self.grip_of(id, r);
+        let grip = self.grip_of(r);
         if let Some(resp) = collide::edge_hit(speed, heading, mass, grip, mode) {
             self.apply_response(id, &resp);
         }
