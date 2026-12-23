@@ -97,7 +97,7 @@ camera = "25 13 5"
 presets = ["noon"]
 
 # --- timber: the covered bridge over the Rhine at Vaduz (the chase camera
-# stays above its roof, so the views are fixed ones)
+# stays above its roof, so the views are fixed ones and a close-up)
 
 [[region]]
 name = "timber-side"
@@ -123,7 +123,7 @@ title = "Liechtenstein: inside the covered bridge, behind the rider"
 world = "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json"
 start = "-3196,2990"
 date = "2026-06-15"
-at = ["10=teleport 0.11", "16=camera.path key -3199.7 465.9 2991.3 74 -4", "16.2=camera.path key -3199.7 465.9 2991.3 74 -4", "16.4=camera.path play --seconds 100000"]
+at = ["10=teleport 0.11", "16=camera.closeup face 14 8 3.0"]
 presets = ["noon"]
 
 # --- steel: a truss in Karlsruhe in low sun

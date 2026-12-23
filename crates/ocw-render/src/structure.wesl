@@ -144,7 +144,7 @@ fn edge(layer: u32, coping: bool, at: f32, m: vec2<f32>, aa: f32) -> Edge {
         // Water runs down a deck's side and hangs at its lower edge.
         let far = smoothstep(0.08, 0.35, aa);
         let streak = mix(noise(vec2<f32>(m.x * 3.1, m.y * 0.4)), 0.5, far);
-        e.tone = 1.0 - 0.3 * (1.0 - smoothstep(0.0, 0.12 + 0.75 * streak, at));
+        e.tone = 1.0 - 0.36 * (1.0 - smoothstep(0.0, 0.15 + 0.95 * streak, at));
     } else if layer == STONE {
         let width = select(RING, COPING, coping);
         e.dressed = 1.0 - smoothstep(-aa, aa, at - width);

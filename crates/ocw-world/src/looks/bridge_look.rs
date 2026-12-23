@@ -116,8 +116,16 @@ pub fn paint(seed: u64) -> [f32; 3] {
     super::colour::lin3(r, g, b)
 }
 
-/// A concrete parapet's tone beside the deck's.
+/// A concrete parapet is a little lighter than the deck, and greyer: this
+/// share of its colour is grey.
 pub const PARAPET_TONE: f32 = 1.12;
+pub const PARAPET_GREY: f32 = 0.7;
+
+/// A concrete parapet's colour beside a deck of `deck`.
+fn parapet_colour(deck: [f32; 3]) -> [f32; 3] {
+    let grey = 0.2126 * deck[0] + 0.7152 * deck[1] + 0.0722 * deck[2];
+    deck.map(|x| (x + (grey - x) * PARAPET_GREY) * PARAPET_TONE)
+}
 
 /// The colour (linear) of a piece: its material's, where a texture is drawn
 /// its mean; painted steel takes `paint`.
@@ -131,14 +139,14 @@ pub fn colour(piece: BridgePiece, material: BridgeMaterial, paint: [f32; 3]) -> 
         // As the railings of a concrete bridge always were.
         Finish::Galvanised => c(BridgeMaterial::Concrete, BridgePart::Railing),
         // A solid parapet is the bridge's own, not its railing's; one of
-        // concrete is cast later than the deck and stays lighter.
+        // concrete is cast later than the deck and keeps apart from it.
         Finish::Layer(l) if piece == BridgePiece::Parapet => {
-            let lighter = if l == Layer::Concrete {
-                PARAPET_TONE
+            let deck = c(material, BridgePart::Deck);
+            if l == Layer::Concrete {
+                parapet_colour(deck)
             } else {
-                1.0
-            };
-            c(material, BridgePart::Deck).map(|x| x * lighter)
+                deck
+            }
         }
         Finish::Layer(_) => c(piece.material(material), piece.part()),
     }
@@ -313,10 +321,10 @@ mod tests {
     fn a_concrete_parapet_is_concrete_and_its_rails_are_steel() {
         let c = |p| colour(p, BridgeMaterial::Concrete, [0.0; 3]);
         let (parapet, deck) = (c(BridgePiece::Parapet), c(BridgePiece::DeckSide));
-        for i in 0..3 {
-            assert!((parapet[i] / deck[i] - PARAPET_TONE).abs() < 1e-3);
-            assert!(parapet[i] < 1.0, "it packs");
-        }
+        // Lighter and greyer, and it packs.
+        let warm = |c: [f32; 3]| c[0] / c[2];
+        assert!(parapet[1] > 1.1 * deck[1] && warm(parapet) < warm(deck) - 0.05);
+        assert!(parapet.iter().all(|x| *x < 1.0));
         assert_ne!(c(BridgePiece::Rail), c(BridgePiece::Parapet));
         // Only painted steel takes the paint.
         let red = [1.0, 0.0, 0.0];
