@@ -277,6 +277,15 @@ fn cells_find_what_a_scan_finds() {
             );
         }
     }
+    // A road wholly inside is: each of its points.
+    let mut all = 0;
+    for (e, b) in g.edges.iter().zip(&bounds) {
+        if by.holds(b) == super::bus::Within::All {
+            all += 1;
+            assert!(e.points.iter().all(|p| routing::inside(&bubbles, *p, 0.0)));
+        }
+    }
+    assert!(all > 100, "{all}");
     // A bunch of fifty has a few bubbles, and covers what fifty did.
     let bunch: Vec<Bubble> = (0..50)
         .map(|i| Bubble {
@@ -321,4 +330,101 @@ fn riders_far_apart_share_the_vehicles() {
     let one = Shares::new(&bubbles[..2]);
     assert!(one.room(Some(0), max - 1, max));
     assert!(!one.room(Some(0), max, max));
+}
+
+/// Buses drive on when a block comes: the lines are joined anew over the
+/// next ticks, longer by the new block's roads, the buses keep their ids
+/// and go on over the block line.
+#[test]
+fn buses_stay_on_their_lines_when_a_block_comes() {
+    use ocw_world::graph::EdgeId;
+    use ocw_world::traffic::{
+        BusRoute, BusStop, Country, EdgeRules as WorldEdge, Side, TrafficData,
+    };
+    let (names, blocks) = strip();
+    let mut part = GraphPart::new();
+    add(&mut part, &blocks, &names[0]);
+    // The main road's roads (the strip makes three a kilometre).
+    let road = |i: u32| EdgeId(5000 + 3 * u64::from(i));
+    let mut data = TrafficData {
+        country: Country::Li,
+        ..Default::default()
+    };
+    for b in blocks.values() {
+        for e in &b.graph.edges {
+            data.edges
+                .insert(e.id, WorldEdge::implied(e.class, Country::Li, false));
+        }
+    }
+    let stops: Vec<u32> = [1, 3, 5, 9, 11, 13].to_vec();
+    for &i in &stops {
+        data.stops.push(BusStop {
+            osm_node: 9000 + i64::from(i),
+            pos: [1000.0 * i as f32 + 1000.0, 4000.0],
+            name: format!("Ada Square {i}"),
+            edge: Some(road(i)),
+            along_m: 500.0,
+            side: Side::Right,
+        });
+    }
+    for k in 0..4 {
+        data.bus_routes.push(BusRoute {
+            osm_relation: 700 + k,
+            reference: format!("{}", 7 + k),
+            name: "Bus: West => East".into(),
+            legs: (0..23).map(|i| (road(i), true)).collect(),
+            stops: (0..stops.len() as u32).collect(),
+        });
+    }
+    data.sort();
+    let mut net = net_of(&part, None).with_traffic(Some(std::sync::Arc::new(data)), Country::Li);
+    let mut sim = TrafficSim::new(
+        &net,
+        super::world::rules_for(&net),
+        cfg(3, 100, TrafficLevel::Normal),
+    );
+    let bubble = Bubble {
+        center: [7300.0, 4000.0],
+        radius: 1500.0,
+    };
+    let length = |s: &TrafficSim| s.lines.iter().map(|l| l.length).fold(0.0, f64::max);
+    let run = |s: &mut TrafficSim, net: &RoadNetwork, from: u32, n: u32| {
+        let mut over = 0;
+        for t in from..from + n {
+            let time = DemandTime::weekday_at(12.0).plus_seconds(t / 10);
+            s.step(net, &[bubble], &[], &time);
+            over += s
+                .views(net)
+                .iter()
+                .filter(|v| v.class == VehicleClass::Bus && v.xz[0] > 8050.0)
+                .count();
+        }
+        over
+    };
+    // Until a bus is on its way in the first block.
+    let mut t = 0;
+    let on_line = |s: &TrafficSim| -> Vec<u32> {
+        s.vehicles
+            .iter()
+            .filter(|v| v.bus.is_some())
+            .map(|v| v.f.id)
+            .collect()
+    };
+    while on_line(&sim).is_empty() {
+        assert_eq!(run(&mut sim, &net, t, 50), 0, "no land there yet");
+        t += 50;
+        assert!(t < 36_000, "no bus in an hour");
+    }
+    let (ids, before) = (on_line(&sim), length(&sim));
+    add(&mut part, &blocks, &names[1]);
+    let next = net_of(&part, Some(&net));
+    let changed = next.changed_edges(&net);
+    assert_eq!(sim.network_changed(&next, &changed), 0);
+    net = next;
+    let mut over = run(&mut sim, &net, t, 10);
+    assert!(length(&sim) > before + 4000.0, "the line goes on");
+    let now = on_line(&sim);
+    assert!(ids.iter().all(|id| now.contains(id)), "{ids:?} {now:?}");
+    over += run(&mut sim, &net, t + 10, 3000);
+    assert!(over > 0, "a bus drove into the new block");
 }

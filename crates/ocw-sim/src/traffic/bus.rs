@@ -175,25 +175,64 @@ fn project(net: &RoadNetwork, e: usize, forward: bool, p: [f64; 2]) -> (f64, f64
 /// the core's edge rules (a step needs a lane in its direction); `seed`
 /// picks each line's headway and phase.
 pub fn lines_of(net: &RoadNetwork, rules: &[EdgeRule], seed: u64) -> (Vec<BusLine>, LineCounts) {
-    let mut c = LineCounts::default();
-    let Some(data) = net.road_rules().data else {
-        return (Vec::new(), c);
-    };
-    let mut out = Vec::new();
-    // A grid zone's bus network lies in one of its blocks.
-    let mut first = 0;
-    for part in data.bus_parts() {
-        lines_of_part(net, part, first, rules, seed, &mut out, &mut c);
-        first += part.bus_routes.len();
-    }
-    (out, c)
+    let mut b = LineBuild::default();
+    while !b.step(net, rules, seed, usize::MAX) {}
+    (b.lines, b.counts)
 }
 
-/// The lines of one part's routes (the first of them route `first`).
+/// [`lines_of`] a few routes at a time: a region has hundreds, joined
+/// anew when road blocks come, and no tick has the time for all of them
+/// (Tenerife's 454: 0.1 s).
+#[derive(Debug, Default)]
+pub struct LineBuild {
+    pub lines: Vec<BusLine>,
+    pub counts: LineCounts,
+    /// The next route: its part (a grid zone's bus network lies in one of
+    /// its blocks), its number there, and the routes of the parts before.
+    part: usize,
+    route: usize,
+    first: usize,
+}
+
+impl LineBuild {
+    /// Makes the lines of up to `routes` more routes; `true`: all are made.
+    pub fn step(
+        &mut self,
+        net: &RoadNetwork,
+        rules: &[EdgeRule],
+        seed: u64,
+        routes: usize,
+    ) -> bool {
+        let parts = net.road_rules().data.map(TrafficData::bus_parts);
+        let Some(part) = parts.as_ref().and_then(|p| p.get(self.part)) else {
+            return true;
+        };
+        let from = self.route;
+        let to = part.bus_routes.len().min(from.saturating_add(routes));
+        lines_of_part(
+            net,
+            part,
+            (self.first, from..to),
+            rules,
+            seed,
+            &mut self.lines,
+            &mut self.counts,
+        );
+        self.route = to;
+        if to >= part.bus_routes.len() {
+            self.first += part.bus_routes.len();
+            self.part += 1;
+            self.route = 0;
+        }
+        false
+    }
+}
+
+/// The lines of the `routes` of one part (its first route is route `first`).
 fn lines_of_part(
     net: &RoadNetwork,
     data: &TrafficData,
-    first: usize,
+    (first, routes): (usize, std::ops::Range<usize>),
     rules: &[EdgeRule],
     seed: u64,
     out: &mut Vec<BusLine>,
@@ -205,7 +244,8 @@ fn lines_of_part(
     for r in &data.bus_routes {
         *variants.entry(r.reference.trim()).or_default() += 1;
     }
-    for (ri, route) in data.bus_routes.iter().enumerate() {
+    for ri in routes {
+        let route = &data.bus_routes[ri];
         let ri = first + ri;
         c.routes += 1;
         let reference = route.reference.trim();
@@ -545,18 +585,51 @@ pub fn next_stop(net: &RoadNetwork, line: &BusLine, p: [f64; 2]) -> Option<(usiz
 /// The parts of `line` inside the bubbles (line metres, merged over gaps
 /// under 50 m).
 pub fn spans(net: &RoadNetwork, line: &BusLine, bubbles: &[super::Bubble]) -> Vec<(f64, f64)> {
-    spans_in(net, line, |p| routing::inside(bubbles, p, 0.0))
+    spans_in(
+        net,
+        line,
+        |_| Within::Partly,
+        |p| routing::inside(bubbles, p, 0.0),
+    )
 }
 
-/// The parts of `line` where `inside` says so (as [`spans`]).
+/// How much of a road lies in the bubbles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Within {
+    None,
+    /// To be looked at point by point.
+    Partly,
+    All,
+}
+
+/// The parts of `line` where `inside` says so (as [`spans`]); `road`: what
+/// is known of a whole road (a region's lines have hundreds of thousands
+/// of points, most of them well inside or far outside).
 pub fn spans_in(
     net: &RoadNetwork,
     line: &BusLine,
+    road: impl Fn(usize) -> Within,
     inside: impl Fn([f64; 2]) -> bool,
 ) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     let mut open: Option<f64> = None;
     for (k, &(e, forward)) in line.steps.iter().enumerate() {
+        match road(e) {
+            Within::None => {
+                if let Some(a) = open.take() {
+                    match out.last_mut() {
+                        Some(last) if a - last.1 < 50.0 => last.1 = line.start[k],
+                        _ => out.push((a, line.start[k])),
+                    }
+                }
+                continue;
+            }
+            Within::All => {
+                open.get_or_insert(line.start[k]);
+                continue;
+            }
+            Within::Partly => {}
+        }
         let g = net.geometry(e);
         let len = g.length();
         let n = g.points.len();

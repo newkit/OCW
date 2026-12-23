@@ -512,6 +512,10 @@ pub struct TrafficSim {
     lines: Vec<bus::BusLine>,
     line_counts: bus::LineCounts,
     bus_spans: Vec<Vec<(f64, f64)>>,
+    /// The lines being joined anew on a grown network, and whether it
+    /// changed again since ([`regrow`]).
+    line_build: Option<bus::LineBuild>,
+    lines_stale: bool,
     bus_seen: std::collections::BTreeMap<(u32, u32), (f64, u32)>,
     bus_clock: Option<(u8, u32)>,
     bus_fill: bool,
@@ -585,6 +589,8 @@ impl TrafficSim {
             gusts: Vec::new(),
             lane_k: Vec::new(),
             bus_spans: vec![Vec::new(); lines.len()],
+            line_build: None,
+            lines_stale: false,
             lines,
             line_counts,
             bus_seen: Default::default(),
@@ -1183,7 +1189,11 @@ impl TrafficSim {
         for (i, v) in self.vehicles.iter().enumerate() {
             if u64::from(v.f.id) % per_s == self.tick % per_s && !gone.contains(&i) {
                 let p = self.view(net, v).xz;
-                if !routing::inside(bubbles, p, self.cfg.margin_m + 50.0) {
+                // By place in the bubbles of the last look (at most half a
+                // second old), then all of them.
+                if !self.bubble_grid.inside(p, self.cfg.margin_m)
+                    && !routing::inside(bubbles, p, self.cfg.margin_m + 50.0)
+                {
                     gone.push(i);
                 }
             }
@@ -1202,6 +1212,7 @@ impl TrafficSim {
         if self.tick.is_multiple_of(per_s) {
             self.recount_shares(net);
         }
+        self.build_lines(net);
         self.update_bubbles(net, bubbles);
         self.spawn(net, bubbles, time);
         self.spawn_buses(net, bubbles, time);
@@ -1855,19 +1866,16 @@ impl TrafficSim {
         }
         self.rates_at = None;
         self.need_fill = true;
+        let mut on = vec![bus::Within::None; self.bounds.len()];
+        if !self.lines.is_empty() {
+            for &e in &self.active {
+                on[e as usize] = grid.holds(&self.bounds[e as usize]);
+            }
+        }
         self.bus_spans = self
             .lines
             .iter()
-            .map(|l| {
-                // A line on none of the active roads is nowhere near.
-                if l.steps
-                    .iter()
-                    .all(|&(e, _)| self.active.binary_search(&(e as u32)).is_err())
-                {
-                    return Vec::new();
-                }
-                bus::spans_in(net, l, |p| grid.inside(p, 0.0))
-            })
+            .map(|l| bus::spans_in(net, l, |e| on[e], |p| grid.inside(p, 0.0)))
             .collect();
         self.bus_fill = true;
         self.bubble_grid = grid;

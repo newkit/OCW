@@ -197,6 +197,22 @@ impl BubbleGrid {
             .find(|&i| routing::inside(&self.bubbles[i..=i], p, margin))
     }
 
+    /// How much of a road with the box `b` lies in the bubbles (`All`: its
+    /// whole box in one of them).
+    pub(super) fn holds(&self, b: &[f64; 4]) -> bus::Within {
+        let mid = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+        let all = |i: &u32| {
+            let o = &self.bubbles[*i as usize];
+            let dx = (o.center[0] - b[0]).abs().max((o.center[0] - b[2]).abs());
+            let dz = (o.center[1] - b[1]).abs().max((o.center[1] - b[3]).abs());
+            dx * dx + dz * dz < o.radius * o.radius
+        };
+        match self.map.get(&(cell(mid[0]), cell(mid[1]))) {
+            Some(near) if near.iter().any(all) => bus::Within::All,
+            _ => bus::Within::Partly,
+        }
+    }
+
     pub(super) fn inside(&self, p: [f64; 2], margin: f64) -> bool {
         self.find(p, margin).is_some()
     }
@@ -304,6 +320,9 @@ impl Shares {
     }
 }
 
+/// Bus routes joined anew in one tick.
+const ROUTES_A_TICK: usize = 2;
+
 /// The metres before a route's end where the vehicle decides how to go on.
 const DECIDE_M: f64 = 80.0;
 
@@ -379,26 +398,42 @@ impl TrafficSim {
             v.final_route = false;
             v.ctrl_for.1 = usize::MAX;
         }
-        self.regrow_lines(net);
+        // One still being joined is of the network before: begun anew.
+        self.line_build = None;
+        self.lines_stale = true;
         self.rebubble = true;
         self.rates_at = None;
         gone.len()
     }
 
-    /// The bus lines on the grown network, the buses on them kept: each
+    /// The bus lines on a network that grew: joined anew over the next
+    /// ticks, [`ROUTES_A_TICK`] routes each, then taken at once. The old
+    /// ones serve until then (their roads keep their indices).
+    pub(super) fn build_lines(&mut self, net: &RoadNetwork) {
+        if self.line_build.is_none() {
+            if !std::mem::take(&mut self.lines_stale) {
+                return;
+            }
+            self.line_build = Some(Default::default());
+        }
+        if let Some(b) = &mut self.line_build
+            && b.step(net, &self.base, self.cfg.seed, ROUTES_A_TICK)
+            && let Some(b) = self.line_build.take()
+        {
+            self.take_lines(b);
+        }
+    }
+
+    /// The new bus lines, the buses on the old ones kept: each
     /// goes on on the line of its relation that has its road; one whose
     /// line is not there any more drives on as other traffic does.
-    fn regrow_lines(&mut self, net: &RoadNetwork) {
-        let has = net
-            .road_rules()
-            .data
-            .is_some_and(|d| d.bus_parts().iter().any(|p| !p.bus_routes.is_empty()));
-        if !has && self.lines.is_empty() {
+    fn take_lines(&mut self, b: bus::LineBuild) {
+        if b.lines.is_empty() && self.lines.is_empty() {
             return;
         }
-        let (lines, counts) = bus::lines_of(net, &self.base, self.cfg.seed);
-        let old = std::mem::replace(&mut self.lines, lines);
-        self.line_counts = counts;
+        let old = std::mem::replace(&mut self.lines, b.lines);
+        self.line_counts = b.counts;
+        self.rebubble = true;
         self.bus_spans = vec![Vec::new(); self.lines.len()];
         for v in &mut self.vehicles {
             let Some(b) = v.bus.as_deref_mut() else {
