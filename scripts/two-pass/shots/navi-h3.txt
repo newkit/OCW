@@ -1,0 +1,15 @@
+# The navi's settings and its chosen fields (spec 3.2 H3) on Liechtenstein's
+# grid, the riders varied:
+#   scripts/grid-world-shots.sh ocw-two-pass/liechtenstein-2pass/site 47897 --list scripts/two-pass/shots/navi-h3.txt
+# settings-page and navi-ride-6 also run on a build without H3 (the before pictures).
+# MODE:NAME:SECONDS:RIDER:ARGS
+shot:settings-page:24:ada:--route Vaduz+-+Malbun --power 260 --at 1=time+2026-06-20+10:30 --at 12=menu+open --at 13=menu+tap+6 --at 14=menu+tap+5 --at 15=menu+tap+1 --at 16=menu+tap+3
+shot:navi-ride-6:30:bea:--route Vaduz+-+Malbun --power 280 --at 1=time+2026-07-01+14:00 --at 1=set+display.navi_auto+off --at 3=hud.navi+ride --no-ant --ble-sim Made-up+HR+0002:-58:142 --at 4=hr.scan --at 9=hr.pair+1
+shot:settings-list:24:cy:--route Vaduz+-+Malbun --power 300 --at 1=time+2026-06-20+16:00 --at 2=set+display.navi_screens+ride,map,totals,climb,status:off,own1 --at 12=menu+navi --at 13=menu+tap+1
+shot:settings-screen:24:dee:--route Vaduz+-+Malbun --power 210 --at 1=time+2026-09-10+11:00 --at 2=set+display.navi_ride+power_3s,heart_rate,cadence,gradient --at 12=menu+navi --at 13=menu+tap+1 --at 14=menu+tap+2
+shot:settings-fields:24:ada:--route Vaduz+-+Malbun --power 260 --at 1=time+2026-06-20+10:30 --at 12=menu+navi --at 13=menu+tap+1 --at 14=menu+tap+2 --at 15=menu+tap+4
+shot:settings-values:24:bea:--route Vaduz+-+Malbun --power 280 --at 1=time+2026-07-01+14:00 --at 12=menu+navi --at 13=menu+tap+1 --at 14=menu+tap+2 --at 15=menu+tap+4 --at 16=menu+tap+2 --at 17=menu+tap+2
+shot:navi-ride-4:30:bea:--route Vaduz+-+Malbun --power 280 --at 1=time+2026-07-01+14:00 --at 1=set+display.navi_auto+off --at 2=set+display.navi_ride+power_3s,heart_zone,power_kg,to_go --at 3=hud.navi+ride --no-ant --ble-sim Made-up+HR+0002:-58:142 --at 4=hr.scan --at 9=hr.pair+1
+shot:navi-own-1:30:cy:--route Vaduz+-+Malbun --power 300 --at 1=time+2026-06-20+16:00 --at 1=set+display.navi_auto+off --at 2=set+display.navi_own1+power_3s --at 2=set+display.navi_screens+own1,map,ride,climb,totals,status --at 3=hud.navi+own1 --no-ant --ble-sim Made-up+HR+0002:-58:156 --at 4=hr.scan --at 9=hr.pair+1
+shot:navi-own-2:30:dee:--route Vaduz+-+Malbun --power 210 --at 1=time+2026-09-10+11:00 --at 1=set+display.navi_auto+off --at 2=set+display.navi_own1+speed,heart_rate --at 2=set+display.navi_screens+map,ride,climb,totals,status,own1 --at 3=hud.navi+own1 --no-ant --ble-sim Made-up+HR+0002:-58:118 --at 4=hr.scan --at 9=hr.pair+1
+shot:navi-own-8:30:ada:--route Vaduz+-+Malbun --power 260 --at 1=time+2026-06-20+10:30 --at 1=set+display.navi_auto+off --at 2=set+display.navi_own2+power_3s,power_norm,heart_rate,cadence_avg,altitude,lap_time,wind,riders --at 2=set+display.navi_screens+map,ride,totals,own2 --at 3=hud.navi+own2 --no-ant --ble-sim Made-up+HR+0002:-58:131 --at 4=hr.scan --at 9=hr.pair+1

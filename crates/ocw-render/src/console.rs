@@ -880,7 +880,7 @@ fn register_builtin_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         User,
         Command::new("hud.navi")
-            .about("The navi's screens: next (as N: after the last the navi hides), map, ride, climb, totals, status or 1 - 5; without a word the one shown")
+            .about("The navi's screens: next (as N: after the last the navi hides), a screen that is on (map, ride, climb, totals, status, own1 - own8) or its number; without a word the one shown")
             .arg(Arg::new("screen")),
         |world, m| {
             use crate::navi_map::ShowMap;
@@ -890,9 +890,10 @@ fn register_builtin_commands(app: &mut App) {
                 None => visible,
                 Some("next") => world.resource_mut::<NaviScreens>().press(visible),
                 Some(s) => {
-                    let s = NaviScreen::parse(s).ok_or_else(|| {
-                        format!("hud.navi: next, map, ride, climb, totals, status or 1-5, not {s}")
-                    })?;
+                    let s = world
+                        .resource::<NaviScreens>()
+                        .find(s)
+                        .map_err(|e| format!("hud.navi: {e}"))?;
                     world.resource_mut::<NaviScreens>().choose(s);
                     true
                 }
@@ -922,6 +923,62 @@ fn register_builtin_commands(app: &mut App) {
                 s.auto = a;
             }
             Ok(format!("navi switches automatically: {}", s.auto.word()))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
+        Command::new("hud.navi.screens")
+            .about("The navi's screens in their order with commas, NAME:off for one N leaves out: map, ride, climb, totals, status, own1 - own8 (setting display.navi_screens)")
+            .arg(Arg::new("screens")),
+        |world, m| {
+            use crate::navi_screens::NaviScreens;
+            let mut s = world.resource_mut::<NaviScreens>();
+            if let Some(list) = m.get_one::<String>("screens") {
+                s.configure(|c| c.set_screens(list))?;
+            }
+            Ok(format!(
+                "navi screens: {}",
+                crate::navi_config::screens_text(s.config().screens())
+            ))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
+        Command::new("hud.navi.fields")
+            .about("What the navi's screen ride, totals or own1 - own8 shows: 1, 2, 4, 6 or 8 values with commas (settings display.navi_ride, display.navi_totals, display.navi_own1 - 8)")
+            .arg(Arg::new("screen").required(true))
+            .arg(Arg::new("fields")),
+        |world, m| {
+            use crate::navi_screens::{NaviScreen, NaviScreens};
+            let word = m.get_one::<String>("screen").expect("required");
+            let screen = NaviScreen::parse(word)
+                .ok_or_else(|| format!("ride, totals or own1 - own8, not {word}"))?;
+            let mut s = world.resource_mut::<NaviScreens>();
+            if let Some(list) = m.get_one::<String>("fields") {
+                s.configure(|c| c.set_fields(screen, list))?;
+            }
+            Ok(format!(
+                "navi screen {}: {}",
+                screen.word(),
+                crate::navi_config::fields_text(s.config().fields(screen))
+            ))
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        User,
+        Command::new("hud.navi.max_hr")
+            .about("The maximum heart rate the navi's heart rate zone is worked out from (bpm; setting display.navi_max_heart_rate)")
+            .arg(Arg::new("bpm").value_parser(clap::value_parser!(u32).range(120..=220))),
+        |world, m| {
+            use crate::navi_screens::NaviScreens;
+            let mut s = world.resource_mut::<NaviScreens>();
+            if let Some(bpm) = m.get_one::<u32>("bpm") {
+                s.configure(|c| c.max_heart_rate = *bpm);
+            }
+            Ok(format!(
+                "maximum heart rate {} bpm",
+                s.config().max_heart_rate
+            ))
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -1677,6 +1734,9 @@ mod tests {
                 "hud.map.zoom",
                 "hud.navi",
                 "hud.navi.auto",
+                "hud.navi.fields",
+                "hud.navi.max_hr",
+                "hud.navi.screens",
                 "hud.photo_preview",
                 "hud.profile",
                 "hud.units",

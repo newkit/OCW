@@ -21,7 +21,13 @@ use crate::session::SessionConfig;
 /// The browser app's plugins as `app_with_settings` adds them (no page:
 /// no renderer, no Web Audio, no WebTransport), with the account.
 fn app() -> App {
+    app_with(crate::settings::WebSettings::default())
+}
+
+/// [`app`] with the page's settings (as the page's start reads them).
+fn app_with(settings: crate::settings::WebSettings) -> App {
     let mut app = App::new();
+    app.insert_resource(settings);
     app.add_plugins((MinimalPlugins, ConsoleCorePlugin))
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(20),
@@ -131,6 +137,32 @@ fn the_laser_pointer_selects_in_the_browser_menu() {
     let mut app = app();
     let problems = menu_walk::vr_laser(&mut app);
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Spec 3.2 H3: the navi's screens and fields set in the menu by each
+/// device – N then shows exactly those, also after a reload of the page.
+#[test]
+fn the_navi_shows_what_the_menu_was_told_to() {
+    use crate::settings::WebSettings;
+    use ocw_ui::settings::memory::MemoryStore;
+    for via in Via::ALL {
+        let mem = MemoryStore::default();
+        let start = || {
+            let (ws, warnings) = WebSettings::load(Some(Box::new(mem.clone())));
+            assert!(warnings.is_empty(), "{warnings:?}");
+            app_with(ws)
+        };
+        let mut first = start();
+        let mut problems = menu_walk::set_up_navi(&mut first, via);
+        problems.extend(menu_walk::check_navi(&mut first));
+        drop(first);
+        problems.extend(
+            menu_walk::check_navi(&mut start())
+                .into_iter()
+                .map(|p| format!("after the reload: {p}")),
+        );
+        assert!(problems.is_empty(), "{via:?}: {problems:#?}");
+    }
 }
 
 /// The commands not run without arguments in the walk, and why (the

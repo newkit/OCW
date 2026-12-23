@@ -22,13 +22,17 @@ use ocw_client::menu::model::Page as MenuPage;
 use ocw_client::menu::pages::Page;
 use ocw_client::menu::streamed::{ListState, PickPlace, RoadNear, StartPick};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
+use ocw_worldstore::globe_blocks::RoadHere;
+use ocw_worldstore::world_list::{START_REACH_M, locate};
+
+use crate::globe_roads::GlobeRoads;
 
 use crate::globe::{GlobeMarks, GlobePurpose, GlobeView};
 use crate::world_list::StreamedWorldsMenu;
 
 /// A picked point snaps to a road at most this far away (m); farther, the
 /// ride still starts on the nearest road, but its name is not shown.
-pub const SNAP_REACH_M: f64 = 3000.0;
+pub const SNAP_REACH_M: f64 = START_REACH_M;
 /// Roads are drawn on the globe below this camera altitude (km).
 pub const ROADS_BELOW_KM: f64 = 30.0;
 /// At most this many road pieces are drawn.
@@ -39,7 +43,7 @@ pub(crate) fn build(app: &mut App) {
         .init_resource::<GlobeMarks>()
         .add_systems(
         Update,
-        (take_picks, frame_on_open, sync_marks, forget_on_close).chain(),
+        (take_picks, snap_again, frame_on_open, sync_marks, forget_on_close).chain(),
     )
     .console_command(ConsoleCommand::new(
         Permission::User,
@@ -89,6 +93,19 @@ pub fn snap(world: &World, lat: f64, lon: f64) -> Option<RoadNear> {
     })
 }
 
+/// The road nearest (lat, lon) in the listed world there, as far as the
+/// globe has read its graph blocks (another world than the ridden one,
+/// which knows its roads by name).
+fn road_read(world: &World, lat: f64, lon: f64) -> RoadHere {
+    let read = || {
+        let worlds = world.resource::<StreamedWorldsMenu>().0.globe_worlds();
+        let (i, _) = locate(worlds, lat, lon)?;
+        let blocks = &world.get_resource::<GlobeRoads>()?.blocks;
+        Some(blocks.road_near(&worlds[i], lat, lon, START_REACH_M))
+    };
+    read().unwrap_or(RoadHere::Unknown)
+}
+
 /// Picks a start point at (lat, lon): the page's rows and the globe's pin
 /// follow it.
 pub fn pick_at(world: &mut World, lat: f64, lon: f64) -> StartPick {
@@ -99,10 +116,30 @@ pub fn pick_at(world: &mut World, lat: f64, lon: f64) -> StartPick {
     };
     let mut p = StartPick::at(&worlds, listed, lat, lon);
     let road = snap(world, lat, lon);
-    if let PickPlace::Built { road: r, xz, .. } = &mut p.place
-        && xz.is_some()
-    {
-        *r = road;
+    if let PickPlace::Built { road: r, title, .. } = &mut p.place {
+        if road.is_some() {
+            *r = road;
+        } else {
+            match road_read(world, lat, lon) {
+                RoadHere::At {
+                    lat,
+                    lon,
+                    distance_m,
+                } => {
+                    *r = Some(RoadNear {
+                        name: None,
+                        distance_m,
+                        lat,
+                        lon,
+                    });
+                }
+                RoadHere::None => {
+                    let title = std::mem::take(title);
+                    p.place = PickPlace::NoRoad { title };
+                }
+                RoadHere::Unknown => {}
+            }
+        }
     }
     info!(lat, lon, place = ?p.place, "start point picked");
     let snapped = match &p.place {
@@ -129,6 +166,25 @@ fn take_picks(world: &mut World) {
     let picks = std::mem::take(&mut world.resource_mut::<GlobeView>().picks);
     for (lat, lon) in picks {
         pick_at(world, lat, lon);
+    }
+}
+
+/// A pick follows the roads the globe reads around it (another world's:
+/// they come after the click).
+fn snap_again(world: &mut World, mut seen: Local<u64>) {
+    let rev = world
+        .get_resource::<GlobeRoads>()
+        .map_or(0, |r| r.blocks.revision());
+    if std::mem::replace(&mut *seen, rev) == rev {
+        return;
+    }
+    let pick = world.resource::<StreamedWorldsMenu>().0.pick.clone();
+    if let Some(p) = pick
+        && matches!(p.place, PickPlace::Built { .. })
+        && snap(world, p.lat, p.lon).is_none()
+        && road_read(world, p.lat, p.lon) != RoadHere::Unknown
+    {
+        pick_at(world, p.lat, p.lon);
     }
 }
 
@@ -204,7 +260,7 @@ fn frame_on_open(world: &mut World, mut state: Local<Option<(GlobeCamera, bool)>
 /// What [`sync_marks`] last made the marks for.
 #[derive(Default)]
 struct MarksFor {
-    specs: Vec<String>,
+    worlds: Option<u64>,
     roads_at: Option<(f64, f64, i32)>,
 }
 
@@ -215,7 +271,7 @@ fn sync_marks(world: &mut World, mut made: Local<MarksFor>) {
         .get_resource::<GlobeView>()
         .is_some_and(|v| v.shown && v.purpose == GlobePurpose::StartPoint);
     if !showing {
-        if !made.specs.is_empty() || made.roads_at.is_some() {
+        if made.worlds.is_some() || made.roads_at.is_some() {
             *made = MarksFor::default();
             let mut marks = world.resource_mut::<GlobeMarks>();
             marks.areas.clear();
@@ -225,20 +281,20 @@ fn sync_marks(world: &mut World, mut made: Local<MarksFor>) {
         return;
     }
     // The built areas.
-    let (specs, rings) = {
+    let (listed, rings) = {
         let m = &world.resource::<StreamedWorldsMenu>().0;
-        let specs: Vec<String> = m.globe_worlds().iter().map(|w| w.spec.clone()).collect();
-        let rings = (specs != made.specs).then(|| {
+        let listed = Some(m.revision);
+        let rings = (listed != made.worlds).then(|| {
             m.globe_worlds()
                 .iter()
                 .filter_map(|w| w.area.as_ref())
                 .flat_map(|a| a.rings())
                 .collect::<Vec<_>>()
         });
-        (specs, rings)
+        (listed, rings)
     };
     if let Some(rings) = rings {
-        made.specs = specs;
+        made.worlds = listed;
         let mut marks = world.resource_mut::<GlobeMarks>();
         marks.areas = rings;
         marks.revision += 1;
@@ -362,7 +418,11 @@ mod tests {
         ]
     }
 
-    fn opened(_: &mut World, spec: &str, start: Option<[f64; 2]>) -> Result<String, String> {
+    fn opened(
+        _: &mut World,
+        spec: &str,
+        start: Option<ocw_worldstore::world_list::StartAt>,
+    ) -> Result<String, String> {
         Ok(format!("{spec} {start:?}"))
     }
 

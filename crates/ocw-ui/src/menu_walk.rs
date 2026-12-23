@@ -18,6 +18,7 @@ use ocw_client::menu::model::{Action, ItemKind, Page, Platform};
 use ocw_client::menu::pages::{self as sub, Activate};
 use ocw_render::console::{ConsoleState, Permission};
 use ocw_render::menu::{MenuFit, MenuPointer, MenuPointerEvent, MenuTouch, MenuView};
+use ocw_render::navi_screens::NaviScreen;
 
 use crate::menu::{MenuState, sub_rows};
 use ocw_render::vr::VrSession;
@@ -207,6 +208,12 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         | P::WorldDetail
         | P::Photographer => Walk,
         P::Performance => Walk,
+        P::NaviList
+        | P::NaviScreen(_)
+        | P::NaviFields(_)
+        | P::NaviPick(..)
+        | P::NaviPickGroup(..)
+        | P::NaviReset => Walk,
         P::Vr | P::NaviScreens | P::Accessibility | P::Hud | P::Camera => Walk,
         P::Folders => only_desktop("the browser has no folders"),
         P::RiderList => Walk,
@@ -326,6 +333,12 @@ pub fn all_pages() -> Vec<Page> {
         P::Performance,
         P::Vr,
         P::NaviScreens,
+        P::NaviList,
+        P::NaviScreen(NaviScreen::Ride),
+        P::NaviFields(NaviScreen::Ride),
+        P::NaviPick(NaviScreen::Ride, 0),
+        P::NaviPickGroup(NaviScreen::Ride, 0, 0),
+        P::NaviReset,
         P::RiderList,
         P::Account,
         P::UnicornControls,
@@ -663,6 +676,63 @@ impl Driver {
         }
         true
     }
+
+    /// Confirms the item called `name` (its number and value aside),
+    /// turning a paged list to it.
+    fn pick(&mut self, app: &mut App, name: &str) -> bool {
+        self.find(app, name).is_some_and(|i| self.select(app, i))
+    }
+
+    /// The item called `name` on the page shown or another one of its list
+    /// (first back to the list's start, then on).
+    fn find(&mut self, app: &mut App, name: &str) -> Option<usize> {
+        let mut turn = "Previous (";
+        for _ in 0..40 {
+            let labels = menu(app).labels();
+            let called = |l: &String| {
+                let l = l.split(':').next().unwrap_or_default();
+                l == name || l.split_once(". ").is_some_and(|(_, l)| l == name)
+            };
+            if let Some(i) = labels.iter().position(called) {
+                return Some(i);
+            }
+            let item = |t: &str| labels.iter().position(|l| l.starts_with(t));
+            if item(turn).is_none() {
+                turn = "Next (";
+            }
+            if !self.select(app, item(turn)?) {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Steps the value row called `name`: ← / →, or a tap on its arrow.
+    fn step(&mut self, app: &mut App, name: &str, dir: i8) {
+        let Some(i) = self.find(app, name) else {
+            panic!("no {name:?}: {:?}", menu(app).labels());
+        };
+        if self.via == Via::Touch {
+            self.pointer(app, MenuPointerEvent::Step(i, dir));
+            return;
+        }
+        for _ in 0..menu(app).item_count() {
+            if menu(app).focus() == i {
+                break;
+            }
+            self.nav(app, Dir::Down);
+        }
+        let x = f32::from(dir);
+        match self.via {
+            Via::Keys if dir < 0 => self.key(app, KeyCode::ArrowLeft),
+            Via::Keys => self.key(app, KeyCode::ArrowRight),
+            Via::Vr => self.vr(app, |s| {
+                s.set(Input::LeftStick, InputValue::Stick([0.95 * x, 0.0]))
+            }),
+            _ if dir < 0 => self.button(app, GamepadButton::DPadLeft),
+            _ => self.button(app, GamepadButton::DPadRight),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -747,7 +817,10 @@ fn steps(app: &App) -> (Vec<Step>, Vec<String>) {
                         Step::Open(Page::ConfirmRegionCancel)
                     }
                     Some(
-                        Activate::Command(line) | Activate::Run(line) | Activate::CommandBack(line),
+                        Activate::Command(line)
+                        | Activate::Run(line)
+                        | Activate::CommandBack(line)
+                        | Activate::CommandBackTwo(line),
                     ) => {
                         lines.push(line.clone());
                         Step::Stay
@@ -1122,8 +1195,10 @@ fn laser_drag_somewhere(app: &mut App, out: &mut Vec<String>, depth: usize) -> b
     false
 }
 
-/// The deepest page stack a walk follows (the deepest page is six down).
-const MAX_DEPTH: usize = 12;
+/// The deepest page stack a walk follows: the deepest page (a value of a
+/// navi field) is nine down, and each Settings tab before its own counts
+/// too.
+const MAX_DEPTH: usize = 16;
 
 fn visit(app: &mut App, d: &mut Driver, w: &mut Walk, depth: usize) {
     let Some(page) = menu(app).page() else {
@@ -1399,6 +1474,150 @@ pub fn console_walk(make: &dyn Fn() -> App, skip: &[(&str, &'static str)]) -> Ve
             app = make();
         }
         out.push(r);
+    }
+    out
+}
+
+/// The navi's settings through an app's menu by one device (spec 3.2 H3):
+/// Map, Climb and Status off, Ride with four fields and power per kg in
+/// the second, Totals first, an own screen with two fields. The settings
+/// are then in the app's store; [`check_navi`] looks at the navi. Returns
+/// the problems.
+pub fn set_up_navi(app: &mut App, via: Via) -> Vec<String> {
+    let mut d = Driver::new(app, via);
+    let mut out = Vec::new();
+    d.open(app);
+    let mut go = |app: &mut App, d: &mut Driver, item: &str| {
+        if !d.pick(app, item) {
+            out.push(format!(
+                "{via:?}: no {item:?} on {:?}: {:?}",
+                menu(app).page(),
+                menu(app).labels()
+            ));
+        }
+    };
+    for item in [
+        "Settings",
+        "Display",
+        "HUD",
+        "Navi screens",
+        "Screens and fields",
+    ] {
+        go(app, &mut d, item);
+    }
+    for screen in ["Map", "Climb", "Status"] {
+        go(app, &mut d, screen);
+        go(app, &mut d, "Shown");
+        d.back(app);
+    }
+    go(app, &mut d, "Totals");
+    // From the fourth place to the first.
+    for _ in 0..3 {
+        d.step(app, "Place", -1);
+    }
+    d.back(app);
+    go(app, &mut d, "Ride");
+    d.step(app, "Layout", -1);
+    for item in ["Fields", "Field 2", "Power", "Power per kg"] {
+        go(app, &mut d, item);
+    }
+    d.back(app);
+    d.back(app);
+    go(app, &mut d, "Add own screen");
+    d.step(app, "Layout", -1);
+    app.world_mut()
+        .resource_mut::<MenuState>()
+        .queue(Action::Close);
+    for _ in 0..3 {
+        app.update();
+    }
+    if menu(app).is_open() {
+        out.push(format!("{via:?}: the menu stayed open"));
+    }
+    out
+}
+
+/// What N shows after [`set_up_navi`], in the same app or after a restart
+/// with its saved settings: exactly the chosen screens in their order with
+/// the chosen fields, then the hidden navi. Returns the problems.
+pub fn check_navi(app: &mut App) -> Vec<String> {
+    use ocw_render::navi_map::{NaviMapInfo, ShowMap};
+    use ocw_render::navi_screens::{NaviShown, update_screens};
+    // The walk's apps have no window: the navi's model runs as if there
+    // were room for it.
+    app.insert_resource(NaviMapInfo {
+        rect: Some([0.0, 0.0, 254.0, 326.0]),
+        ..default()
+    })
+    .init_resource::<ShowMap>();
+    ocw_render::navi_screens::add(app);
+    app.add_systems(Last, update_screens);
+    for _ in 0..200 {
+        app.update();
+        if app
+            .world()
+            .get_resource::<ocw_render::RideView>()
+            .is_some_and(|v| v.local().is_some())
+        {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    // Hidden, then N: the first screen.
+    app.world_mut().resource_mut::<ShowMap>().0 = false;
+    let screens: [(Option<NaviScreen>, &[&str]); 5] = [
+        (
+            Some(NaviScreen::Totals),
+            &[
+                "Distance",
+                "Climbed",
+                "Avg speed",
+                "Avg power",
+                "Energy",
+                "Clock",
+            ],
+        ),
+        (
+            Some(NaviScreen::Ride),
+            &["Speed", "W per kg", "Cadence", "Heart rate"],
+        ),
+        (Some(NaviScreen::Own(1)), &["Power 3 s", "Heart rate"]),
+        (None, &[]),
+        (
+            Some(NaviScreen::Totals),
+            &[
+                "Distance",
+                "Climbed",
+                "Avg speed",
+                "Avg power",
+                "Energy",
+                "Clock",
+            ],
+        ),
+    ];
+    for (n, (screen, labels)) in screens.into_iter().enumerate() {
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::KeyN);
+        }
+        app.update();
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::KeyN);
+            keys.clear();
+        }
+        app.update();
+        let shown = app.world().resource::<NaviShown>();
+        let fields: Vec<&str> = shown.text.split(" | ").filter(|t| !t.is_empty()).collect();
+        let fits = fields.len() == labels.len()
+            && fields.iter().zip(labels).all(|(f, l)| f.starts_with(l));
+        if shown.screen != screen || !fits {
+            out.push(format!(
+                "N pressed {} times: {:?} with {fields:?}, not {screen:?} with {labels:?}",
+                n + 1,
+                shown.screen
+            ));
+        }
     }
     out
 }

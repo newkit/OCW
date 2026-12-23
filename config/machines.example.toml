@@ -84,6 +84,8 @@ connect_timeout_s = 10
 # nice           nice value of low / background (optional, 0-19; 15 / 19)
 # sccache_size   size of the shared compiler cache when sccache is installed
 #                there (`make deps-sccache`; optional, default "30G")
+# no_gpu         true = no GPU reachable (optional, default false): pick-machine.sh
+#                never takes it for pictures, videos or perf runs
 # slow_link      true = a slow link to deb (optional, default false; e.g.
 #                ~20 MB/s up, ~100 Mbit/s down): `scripts/pick-machine.sh
 #                --no-slow-link` leaves the machine out, for runs whose
