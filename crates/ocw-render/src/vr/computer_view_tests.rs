@@ -172,8 +172,8 @@ fn every_screen_fits() {
     }
 }
 
-/// On the Ride screen the speed is as large as the power: its long unit
-/// stands behind the label instead of making the number small.
+/// On the Ride screen the speed is as large as its cell allows: its long
+/// unit stands behind the label instead of making the number small.
 #[test]
 fn the_speed_is_not_small_on_the_ride_screen() {
     let v = full_view();
@@ -185,7 +185,11 @@ fn the_speed_is_not_small_on_the_ride_screen() {
     };
     let (speed, cell) = at("Speed");
     assert_eq!(speed.label(cell), "Speed km/h");
-    assert!(speed.value >= at("Power").0.value * 0.9, "{speed:?}");
+    let chars = cell.value.chars().count() as f32;
+    let widest = (speed.w - 2.0 * CELL_PAD) / (chars * EM);
+    assert!(speed.value >= widest - 1.0, "{speed:?}");
+    // One character more than the power, no more difference than that.
+    assert!(speed.value >= at("Power").0.value * 0.8, "{speed:?}");
 }
 
 /// Every value there is, on own screens of one to eight fields.
