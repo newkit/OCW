@@ -12,7 +12,7 @@
 //! connection task ◀──outbound── NetServer::broadcast ◀── GameServer::tick
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -895,19 +895,20 @@ impl NetServer {
         let mut kept = Vec::new();
         // Each connection's messages together (the parts of a snapshot
         // are one tick's, spec 6.2.1 T3), in their order.
-        let mut by_conn: Vec<(ConnectionId, Vec<Vec<u8>>)> = Vec::new();
+        let mut by_conn: BTreeMap<ConnectionId, Vec<Vec<u8>>> = BTreeMap::new();
         for (conn, bytes) in messages {
             if Some(conn) == keep {
                 kept.push(bytes);
             } else {
-                match by_conn.iter_mut().find(|(c, _)| *c == conn) {
-                    Some((_, list)) => list.push(bytes),
-                    None => by_conn.push((conn, vec![bytes])),
-                }
+                by_conn.entry(conn).or_default().push(bytes);
             }
         }
-        for (conn, list) in by_conn {
-            if let Some(peer) = self.peers.values().find(|p| p.id() == Some(conn)) {
+        if by_conn.is_empty() {
+            return kept;
+        }
+        // One pass over the peers, not a search for each connection.
+        for peer in self.peers.values() {
+            if let Some(list) = peer.id().and_then(|id| by_conn.remove(&id)) {
                 deliver_all(peer, list);
             }
         }
