@@ -180,6 +180,47 @@ pub struct QualityPreset {
     /// camera (m, to the middle of the tile's roads), simplified beyond
     /// (`road_mesh::far_road_mesh`); `None`: in full everywhere.
     pub road_near_m: Option<f32>,
+    /// The close level of the plants (spec 4.6.1 *Close plant models*,
+    /// T2): the detailed models of `artwork/3dmodels/flora/close/` drawn
+    /// in place of the basic ones near the camera (`None`: off). Desktop
+    /// only ([`close_plants_for`]: never in the browser).
+    pub close_plants: Option<ClosePlantLevel>,
+}
+
+/// How the close plant models are drawn (spec 4.6.1, Q2 and T2): up to
+/// `range_m` from the camera (to a tree's foot, across the ground), at
+/// most the nearest `max_trees`, and their own shadows only within
+/// `shadow_m` (the basic model casts beyond).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClosePlantLevel {
+    pub range_m: f32,
+    pub max_trees: usize,
+    pub shadow_m: f32,
+}
+
+/// High's close level (Q2: 60 – 80 m, ~300 trees, shadows within ~40 m).
+pub const CLOSE_PLANTS_HIGH: ClosePlantLevel = ClosePlantLevel {
+    range_m: 70.0,
+    max_trees: 300,
+    shadow_m: 40.0,
+};
+/// Medium's: nearer, fewer.
+pub const CLOSE_PLANTS_MEDIUM: ClosePlantLevel = ClosePlantLevel {
+    range_m: 50.0,
+    max_trees: 150,
+    shadow_m: 25.0,
+};
+
+/// The close level `preset` draws on this build: the preset's on the
+/// desktop, never in the browser (Q3: the close files are not in the
+/// wasm build).
+pub fn close_plants_for(preset: &QualityPreset) -> Option<ClosePlantLevel> {
+    close_plants_on(preset, cfg!(target_arch = "wasm32"))
+}
+
+/// [`close_plants_for`] on the browser (`wasm`) or the desktop.
+pub fn close_plants_on(preset: &QualityPreset, wasm: bool) -> Option<ClosePlantLevel> {
+    if wasm { None } else { preset.close_plants }
 }
 
 impl QualityPreset {
@@ -207,6 +248,7 @@ impl QualityPreset {
                 rider_lights: 4,
                 sun_shadows: true,
                 road_near_m: None,
+                close_plants: Some(CLOSE_PLANTS_HIGH),
             },
             QualityLevel::Medium => Self {
                 level,
@@ -228,6 +270,7 @@ impl QualityPreset {
                 rider_lights: 3,
                 sun_shadows: true,
                 road_near_m: None,
+                close_plants: Some(CLOSE_PLANTS_MEDIUM),
             },
             // VR (Phase 11): each eye costs about a flat frame, at 72–90 Hz.
             // One cascade over the near road (v4.70: every eye draws its own
@@ -259,6 +302,7 @@ impl QualityPreset {
                 rider_lights: 2,
                 sun_shadows: true,
                 road_near_m: None,
+                close_plants: None,
             },
             // WebGL 2 and phones: one cascade (WebGL 2 has no more) over
             // the rider's surroundings, no MSAA.
@@ -283,6 +327,7 @@ impl QualityPreset {
                 rider_lights: 2,
                 sun_shadows: true,
                 road_near_m: None,
+                close_plants: None,
             },
             // The Quest 1 in WebXR (14I W3): Low's one cascade at half the
             // map over the nearest 40 m, no MSAA, half Low's view (4 km)
@@ -309,6 +354,7 @@ impl QualityPreset {
                 rider_lights: 1,
                 sun_shadows: true,
                 road_near_m: None,
+                close_plants: None,
             },
             // A standalone headset (14I *The headset level*; the Quest 3
             // of 2026-12-09: 5 fps with Low, the far plants 170 MB / 3.7 M
@@ -340,6 +386,7 @@ impl QualityPreset {
                 rider_lights: 0,
                 sun_shadows: false,
                 road_near_m: Some(HEADSET_ROAD_NEAR_M),
+                close_plants: None,
             },
         }
     }

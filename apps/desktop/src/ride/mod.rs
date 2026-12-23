@@ -39,6 +39,7 @@ pub mod setup;
 pub mod streamed;
 pub mod world;
 
+use ocw_worldstore::world_list::StartAt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -681,11 +682,16 @@ fn ask_server(world: &mut World, choice: &RideChoice) -> Result<String, String> 
     // point on the globe*): the server starts it on the road nearest it.
     let start = match choice {
         RideChoice::World {
-            mode: WorldMode::FreeRide {
-                start: Some((x, z)),
-            },
+            mode: WorldMode::FreeRide { start: Some(at) },
             ..
-        } => Some([*x, *z]),
+        } => match *at {
+            StartAt::Local(p) => Some(p),
+            StartAt::LatLon(..) => {
+                return Err(
+                    "a shared ride cannot start at a picked place of this older world".into(),
+                );
+            }
+        },
         _ => None,
     };
     world
@@ -1486,7 +1492,12 @@ fn register_commands(app: &mut App) {
         choice::command(),
         |world, m| {
             let choice = RideChoice::from_switch(&SwitchArgs::from_matches(m))?;
-            begin_switch(world, choice)
+            let done = begin_switch(world, choice);
+            if let Err(e) = &done {
+                // A menu row asked for it: never without a word.
+                ocw_ui::world_list::say(world, format!("This ride did not start: {e}"));
+            }
+            done
         },
     ))
     // Tab completion (spec §2.9): the test routes and the loaded package's
@@ -1679,8 +1690,10 @@ mod tests {
     }
 
     fn update_until(app: &mut App, done: impl Fn(&World) -> bool) -> bool {
+        // Returns as soon as it is done; the limit only ends a real hang. (10 s
+        // were too short for two streaming joins on a busy Windows machine.)
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(10) {
+        while start.elapsed() < Duration::from_secs(60) {
             app.update();
             if done(app.world()) {
                 return true;
@@ -2309,7 +2322,7 @@ mod tests {
             }
             server.shutdown();
         });
-        let (addr, fp) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (addr, fp) = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         (addr, fp, stop, thread)
     }
 
@@ -5206,15 +5219,19 @@ mod tests {
             .iter()
             .position(|i| i.starts_with(RIDE_FROM_HERE))
             .unwrap_or_else(|| panic!("{items:?}"));
-        for _ in 0..at {
-            menu(&mut app, "down");
-        }
+        let focus = |app: &App| {
+            app.world()
+                .resource::<crate::menu::MenuState>()
+                .menu
+                .focus()
+        };
+        assert_eq!(focus(&app), at, "the pick's row has the focus");
         menu(&mut app, "select");
         assert_eq!(
             app.world().resource::<crate::menu::MenuState>().menu.page(),
             Some(ocw_client::menu::model::Page::ConfirmSwitch)
         );
-        menu(&mut app, "up");
+        assert_eq!(menu_items(&app)[focus(&app)], "Ride now");
         menu(&mut app, "select");
         app.update();
         assert_eq!(
@@ -5223,6 +5240,249 @@ mod tests {
                 "ride.switch --world \"https://files.invalid/worlds/grid/v1/root.json#32N\" --free-ride --start 3000,-2000"
             ]
         );
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// The map server of 2026-12-21: an old package of Andorra in the
+    /// catalogue, `grid/latest` naming the Black Forest, `versions.json`
+    /// naming both grids.
+    fn live_site() -> Vec<(String, Vec<u8>)> {
+        let root = |v: &str, name: &str, zone: &str, e0: i32, n0: i32, blocks: &str| {
+            format!(
+                r#"{{"signed": {{"format": 1, "version": "{v}", "created_unix_s": 1, "source": "t",
+                "zones": [{{"zone": "{zone}", "easting0": {e0}, "northing0": {n0},
+                  "name": "{name}", "origin": [42.5, 1.5], "tile_size_m": 1000, "samples": 101,
+                  "blocks": [{blocks}]}}], "manifests": []}}}}"#
+            )
+        };
+        let z = "0".repeat(64);
+        let catalogue = format!(
+            r#"{{"signed": {{"format": 1, "generated_unix_s": 9, "worlds": [
+                {{"id": "europe/andorra", "name": "Andorra", "version": 27,
+                  "region": {{"bounds": [42.4276, 1.412368, 42.65717, 1.787481]}},
+                  "package": {{"path": "pkg/a.ocwpkg", "size": 1, "sha256": "{z}"}},
+                  "manifest": {{"path": "pkg/a.json", "size": 1, "sha256": "{z}"}}}}]}}}}"#
+        );
+        let bf = root(
+            "bf",
+            "Black Forest",
+            "32N",
+            454_000,
+            5_414_000,
+            "\"32N/448/5408/16\"",
+        );
+        let ad = root(
+            "ad",
+            "Andorra",
+            "31N",
+            378_000,
+            4_708_000,
+            "\"31N/368/4696/8\", \"31N/376/4696/8\", \"31N/368/4704/8\", \"31N/376/4704/8\"",
+        );
+        let versions = r#"{"versions": [{"version": "bf", "created_unix_s": 2, "path": "bf/root.json"},
+            {"version": "ad", "created_unix_s": 1, "path": "ad/root.json"}]}"#;
+        [
+            ("catalogue.json", catalogue.as_str()),
+            ("grid/latest", "bf\n"),
+            ("grid/versions.json", versions),
+            ("grid/bf/root.json", &bf),
+            ("grid/ad/root.json", &ad),
+        ]
+        .map(|(p, b)| {
+            (
+                format!("https://files.invalid/worlds/{p}"),
+                b.as_bytes().to_vec(),
+            )
+        })
+        .to_vec()
+    }
+
+    /// The report of 2026-12-21 (Andorra: "random start"; the Black
+    /// Forest: "does nothing") where the rider saw it: a click, a tap and
+    /// Enter on the globe pick the point, *Ride from here* takes the
+    /// focus, and Enter, Enter start the ride at that point of the grid –
+    /// in both regions.
+    #[test]
+    fn a_pick_by_mouse_touch_or_keys_starts_the_ride_there() {
+        use bevy::input::touch::{TouchInput, TouchPhase};
+        use ocw_ui::globe::GlobeView;
+        let (mut app, rides) = app("live-pick");
+        ocw_ui::globe::input_plugin(&mut app);
+        app.add_message::<TouchInput>()
+            .init_resource::<Touches>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_systems(PreUpdate, bevy::input::touch::touch_screen_input_system)
+            .insert_resource(ocw_ui::world_list::memory_source(
+                "https://files.invalid/worlds/catalogue.json",
+                live_site(),
+                streamed::open_for_tests,
+            ));
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: bevy::window::WindowResolution::new(1280, 720),
+                    ..default()
+                },
+                bevy::window::PrimaryWindow,
+            ))
+            .id();
+        let places = [
+            ("ad", "31N", 42.5450, 1.5150, [378_000.0, 4_708_000.0]),
+            ("bf", "32N", 48.8800, 8.4000, [454_000.0, 5_414_000.0]),
+        ];
+        let mut rode = 0;
+        for how in ["mouse", "touch", "tap", "keys"] {
+            for (v, zone, lat, lon, [e, n]) in places {
+                run(&mut app, "menu worlds");
+                assert!(update_until(&mut app, list_loaded));
+                // The app moves the globe itself when the page opens.
+                for _ in 0..3 {
+                    app.update();
+                }
+                let rect = {
+                    let mut g = app.world_mut().resource_mut::<GlobeView>();
+                    assert!(g.shown);
+                    let c = g.globe.take_over();
+                    (c.lat, c.lon, c.altitude_km) = (lat, lon, 12.0);
+                    g.rect.expect("placed beside the page")
+                };
+                app.update();
+                let at = Vec2::new(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+                match how {
+                    "mouse" => {
+                        app.world_mut()
+                            .get_mut::<Window>(window)
+                            .unwrap()
+                            .set_cursor_position(Some(at));
+                        app.world_mut()
+                            .resource_mut::<ButtonInput<MouseButton>>()
+                            .press(MouseButton::Left);
+                        app.update();
+                        let mut b = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+                        b.clear();
+                        b.release(MouseButton::Left);
+                        app.update();
+                        app.world_mut()
+                            .resource_mut::<ButtonInput<MouseButton>>()
+                            .clear();
+                    }
+                    "touch" => {
+                        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                            app.world_mut().write_message(TouchInput {
+                                phase,
+                                position: at,
+                                window,
+                                force: None,
+                                id: 1,
+                            });
+                            app.update();
+                        }
+                    }
+                    // Shorter than a frame (a slow device).
+                    "tap" => {
+                        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+                            app.world_mut().write_message(TouchInput {
+                                phase,
+                                position: at,
+                                window,
+                                force: None,
+                                id: 2,
+                            });
+                        }
+                        app.update();
+                    }
+                    _ => {
+                        for k in [KeyCode::Tab, KeyCode::Enter, KeyCode::Tab] {
+                            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                            keys.press(k);
+                            app.update();
+                            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                            keys.release(k);
+                            keys.clear();
+                            app.update();
+                        }
+                    }
+                }
+                app.update();
+                app.update();
+                let what = format!("{how} {v}: {:?}", menu_items(&app));
+                menu(&mut app, "select");
+                assert_eq!(
+                    app.world().resource::<crate::menu::MenuState>().menu.page(),
+                    Some(ocw_client::menu::model::Page::ConfirmSwitch),
+                    "{what}"
+                );
+                menu(&mut app, "select");
+                app.update();
+                let opened = app.world().resource::<streamed::Opened>().0.clone();
+                rode += 1;
+                assert_eq!(opened.len(), rode, "{what}: {opened:?}");
+                let line = opened.last().unwrap();
+                let start = line
+                    .strip_prefix(&format!(
+                        "ride.switch --world \"https://files.invalid/worlds/grid/{v}/root.json#{zone}\" --free-ride --start "
+                    ))
+                    .unwrap_or_else(|| panic!("{what}: {line}"));
+                let (x, z) = crate::parse_xz(start).unwrap();
+                let p = ocw_world::geo::UtmFrame {
+                    zone: ocw_world::geo::UtmZone::parse(zone).unwrap(),
+                    easting0: e,
+                    northing0: n,
+                }
+                .project(lat, lon);
+                assert!(
+                    (x - p[0]).hypot(z - p[1]) < 100.0,
+                    "{what}: {line}, not {p:?}"
+                );
+            }
+        }
+        let _ = std::fs::remove_dir_all(&rides);
+    }
+
+    /// *Ride from here* that cannot start says why on the screen (it was
+    /// a line in the console's log: "does nothing"): on a shared ride of
+    /// another host, and while another ride loads.
+    #[test]
+    fn a_ride_that_cannot_start_says_why_on_the_screen() {
+        let (mut app, rides) = app("says-why");
+        app.insert_resource(ocw_ui::world_list::memory_source(
+            "https://files.invalid/worlds/catalogue.json",
+            live_site(),
+            streamed::open,
+        ));
+        let said = |app: &App| {
+            app.world()
+                .resource::<RideView>()
+                .app_message
+                .clone()
+                .unwrap_or_default()
+        };
+        let line = "world.open \"/no/such/world.ocwpkg\" --start 1,2";
+        // A load in progress.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.world_mut().resource_mut::<Pending>().0 = Some((Mutex::new(rx), None));
+        run(&mut app, line);
+        app.update();
+        assert!(
+            said(&app).contains("another ride is being loaded"),
+            "{}",
+            said(&app)
+        );
+        app.world_mut().resource_mut::<Pending>().0 = None;
+        // Hosting: the host's own switch is somewhere else.
+        app.world_mut().resource_mut::<Args>().server = Some("127.0.0.1:9".into());
+        run(
+            &mut app,
+            "world.open \"/no/such/world.ocwpkg\" --at 42.5,1.5",
+        );
+        app.update();
+        assert!(
+            said(&app).starts_with("This ride did not start: "),
+            "{}",
+            said(&app)
+        );
+        assert!(!said(&app).contains("another ride"), "{}", said(&app));
         let _ = std::fs::remove_dir_all(&rides);
     }
 
@@ -5394,7 +5654,6 @@ mod tests {
             app.world().resource::<crate::menu::MenuState>().menu.page(),
             Some(ocw_client::menu::model::Page::ConfirmSwitch)
         );
-        menu(&mut app, "up");
         let log = menu(&mut app, "select");
         app.update();
         let log = format!(

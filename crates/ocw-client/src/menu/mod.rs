@@ -33,6 +33,7 @@ pub mod history;
 pub mod inplace;
 pub mod join;
 pub mod model;
+pub mod navi;
 pub mod pages;
 // World → Where to ride (spec 4.7.5 E6).
 pub mod offline_area;

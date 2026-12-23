@@ -32,7 +32,7 @@
 # The run builds a detached worktree at origin/main
 # (.claude/worktrees/win-catchup of the main checkout, reused, `git lfs pull`
 # for the model files), which remote.sh syncs to the machine's OCW-HEAD
-# checkout (detached builds; never cleaned, so it stays warm) with one
+# checkout (detached builds; only a size cap on its target/, so it stays warm) with one
 # cargo job and without sccache (the settings the Windows runs proved with:
 # the MSVC linker runs out of memory with more), at most 8 h. The worktree is
 # forced onto the commit (local changes dropped) and verified; a failure aborts
@@ -130,7 +130,7 @@ case "$cmd" in
     echo "windows-catchup: cargo test --workspace on $machine at $main for ${#todo[@]} merge(s); log $D/run-$main.log"
     t0=$(date +%s)
     (cd "$WT" && OCW_REMOTE_DIR= OCW_REMOTE_CHECKOUT= OCW_REMOTE_JOBS=1 OCW_SCCACHE=0 OCW_AUDIO=off OCW_REMOTE_LABEL="Windows catch-up ${main:0:8}" \
-      timeout 8h scripts/remote.sh "$machine" run 'cargo test --workspace') >"$D/run-$main.log" 2>&1
+      timeout 8h scripts/remote.sh "$machine" run 'cargo test --workspace --no-fail-fast') >"$D/run-$main.log" 2>&1
     rc=$?
     secs=$(($(date +%s) - t0))
     git -C "$WT" checkout -q -f -- . 2>/dev/null || true # Cargo.lock etc. copied back from the machine

@@ -8,6 +8,20 @@
 
 import bevy_pbr::prepass::io as prepass_io;
 
+// The material's uniform (`see_through.wesl`).
+struct SeeThroughFade {
+    focus: vec4<f32>,
+    shape: vec4<f32>,
+    wind: vec4<f32>,
+    sway: vec4<f32>,
+    season: vec4<f32>,
+    close: vec4<f32>,
+    close_side: vec4<f32>,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100)
+var<uniform> see_through: SeeThroughFade;
+
 // Ordered dither threshold in (0, 1) for a pixel (4 × 4 Bayer matrix).
 fn bayer4(frag_xy: vec2<f32>) -> f32 {
     var m = array<f32, 16>(
@@ -20,12 +34,34 @@ fn bayer4(frag_xy: vec2<f32>) -> f32 {
     return (m[c.y * 4u + c.x] + 0.5) / 16.0;
 }
 
+// The close level's shadows (spec 4.6.1 T2): the close model casts within
+// the shadow radius, the basic one beyond, in complementary dither pixels
+// (`see_through.wesl`'s `close_hidden` with the shadow radius). The foot
+// is the vertex's offset to it from its place (no sway in this pass).
+fn close_shadow(in: prepass_io::VertexOutput) {
+@if(VERTEX_UVS_B) {
+    let foot = in.world_position.xz + in.uv_b;
+    let b = max(see_through.close_side.z, 1e-3);
+    let r = see_through.close.w;
+    let share = clamp((distance(foot, see_through.close.xy) - (r - b)) / b, 0.0, 1.0);
+    let t = bayer4(in.position.xy);
+    if see_through.close_side.x > 0.5 {
+        if share >= t {
+            discard;
+        }
+    } else if share < t {
+        discard;
+    }
+}
+}
+
 // The share of a part's shadow that is cast (its vertex alpha). No
 // cross-fade dither of the visibility ranges here: it would be measured
 // from the light's view, not the camera's, and swap the near trees' shadows
 // for the far models' (as the shadow pass without a fragment shader, both
 // levels cast theirs).
 fn crown_shadow(in: prepass_io::VertexOutput) {
+    close_shadow(in);
 @if(VERTEX_COLORS) {
     if in.color.a < bayer4(in.position.xy) {
         discard;

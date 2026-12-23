@@ -101,6 +101,7 @@ impl Args {
             && self.route_gpx.is_none()
             && !self.free_ride
             && self.start.is_none()
+            && self.start_at.is_none()
     }
 }
 
@@ -294,6 +295,15 @@ pub struct Args {
     /// for --screenshot / --capture runs; see --random-start).
     #[arg(long, value_name = "X,Z", value_parser = parse_xz, allow_hyphen_values = true)]
     pub start: Option<(f64, f64)>,
+    /// Free ride start: the road nearest LAT,LON degrees (a place in a
+    /// world whose metres are not known before it is open).
+    #[arg(long, value_name = "LAT,LON", value_parser = parse_lat_lon, allow_hyphen_values = true, conflicts_with = "start")]
+    pub start_at: Option<(f64, f64)>,
+    /// The start was picked in the app (a ride switch): without a road
+    /// within `START_REACH_M` the ride does not load, instead of starting
+    /// somewhere else.
+    #[arg(skip)]
+    pub start_picked: bool,
     /// Structured workout to ride in ERG mode (spec §2.8): a `.toml`
     /// workout, or an imported `.erg` / `.mrc` file. Loaded and started at
     /// once; the workout clock starts when you pedal.
@@ -624,6 +634,11 @@ fn parse_xz(s: &str) -> Result<(f64, f64), String> {
     let (x, z) = s.split_once(',').ok_or("expected X,Z")?;
     let p = |v: &str| v.trim().parse::<f64>().map_err(|e| format!("{v}: {e}"));
     Ok((p(x)?, p(z)?))
+}
+
+fn parse_lat_lon(s: &str) -> Result<(f64, f64), String> {
+    ocw_worldstore::stream::grid::parse_lat_lon(s)
+        .ok_or_else(|| "expected LAT,LON in degrees".into())
 }
 
 /// This binary's build id (version, commit, profile; see `build_id`), shown

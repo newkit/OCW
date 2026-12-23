@@ -58,6 +58,12 @@ Before running, the script looks there:
     test-output/checks/passes/. --force runs everything (and records it).
 Exit 0 only if every part passed (or the tree was already checked).
 
+Full disks (spec 11.2 *No new jobs on a full disk*, scripts/disk_room.py): a
+machine whose checkouts' disk is low gets no part and is not the merge lane
+while another has room (--machines is taken as given). A failed check whose
+every failed part ran out of disk space exits 75 (a machine problem, not a
+test failure; the merge queue runs it once more elsewhere).
+
 --nightly (stage 2, P2 (c); scripts/check-nightly.sh runs it at origin/main):
 the full check without skipping, on the least busy of marge, leela and
 ocw-ibg-build (on equal load the `heavy = true` machine; both test halves there) plus the Mac's parts (lint, wasm) when it is online, in
@@ -81,11 +87,11 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_fingerprints as cf  # noqa: E402
+import disk_room  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -125,15 +131,23 @@ DOC_PATHS = re.compile(r"^(?:[^/]+\.md|docs/.+)$")
 # The Linux build machines, in the fixed order that breaks ties (ocw-ibg-build, the
 # big 32-core builder with a slow link to deb, comes last: a merge check only
 # ever sends it the tree delta and gets a small summary back; its warm
-# OCW-merge checkout starts cold once, so it is the third choice).
-LINUX = ("marge", "leela", "ocw-ibg-build")
+# OCW-merge checkout starts cold once, so it is the third choice; paris, 8
+# threads and 16 GB without a GPU, comes last on equal load).
+LINUX = ("marge", "leela", "ocw-ibg-build", "paris")
 MAC = "macos"
-PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux", "ocw-ibg-build": "linux"}
+PLATFORMS = {MAC: "macos", "marge": "linux", "leela": "linux", "ocw-ibg-build": "linux", "paris": "linux"}
 
 
 def platform(machine: str) -> str:
     return PLATFORMS.get(machine, "linux")
 DASHBOARD = os.environ.get("OCW_DASHBOARD_URL", "http://127.0.0.1:8765")
+
+# A check that failed only because a disk was full (EX_TEMPFAIL).
+EXIT_MACHINE = 75
+# os error 112 is Windows' ERROR_DISK_FULL; on Linux it is "Host is down".
+DISK_FULL = re.compile(r"No space left on device|not enough space on the disk|(?<!Host is down )\(os error 112\)")
+# The line the merge queue reads the full machines from.
+MACHINE_PROBLEM = "merge-check: machine-problem disk-full:"
 
 SPEC_LINT = ("python3 tools/build-dashboard/spec_questions.py lint SPECIFICATION.md"
              " && python3 scripts/spec_version.py lint SPECIFICATION.md")
@@ -463,11 +477,7 @@ def record_passes(results_rows: list, covers: dict, rdir: Path, fps, meta: dict)
 
 
 def dashboard_status():
-    try:
-        with urllib.request.urlopen(DASHBOARD + "/api/status", timeout=5) as r:
-            return {m["name"]: m for m in json.load(r).get("machines", [])}
-    except Exception:
-        return None
+    return disk_room.dashboard_status(DASHBOARD)
 
 
 def remote_enabled(machine: str) -> bool:
@@ -494,7 +504,10 @@ def heavy_machines(names=LINUX, flag=config_flag) -> tuple:
 def available(status, enabled=remote_enabled, heavy=()):
     """(Mac usable or not, Linux machines least busy first; on equal load a
     `heavy` machine first, else the fixed order). Without the dashboard: the
-    enabled machines, the Mac only if it answers."""
+    enabled machines, the Mac only if it answers. Machines with a low disk
+    are left out while another has room; if all Linux ones are low, only the
+    one with the most free space. The Mac with a low disk takes parts only
+    when there is no Linux machine."""
     lin = []
     for n in LINUX:
         m = (status or {}).get(n)
@@ -506,10 +519,14 @@ def available(status, enabled=remote_enabled, heavy=()):
     m = (status or {}).get(MAC)
     if status is not None and m and m.get("online") and m.get("enabled") is not False and enabled(MAC):
         mac = load(m) == 0  # its slot is free (the Mac takes one build at a time)
-    return mac, [n for *_, n in sorted(lin)]
+    names = [n for *_, n in sorted(lin)]
+    if names:
+        names = disk_room.with_room(names, status)[0]
+        mac = mac and not disk_room.low(MAC, status)
+    return mac, names
 
 
-VOICE_HOSTS = ["marge", "ocw-ibg-build"]  # machines with the voice toolchain (clang-21; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
+VOICE_HOSTS = ["marge", "ocw-ibg-build", "paris"]  # machines with the voice toolchain (clang-21, on paris since 2026-12-22; ocw-ibg-build passed find-clang and the voice clippy 2026-12-19); the Mac cannot build voice yet
 
 
 def plan(mac: bool, linux: list) -> dict:
@@ -527,7 +544,7 @@ def plan(mac: bool, linux: list) -> dict:
 
 def plan_base(mac: bool, linux: list) -> dict:
     if not linux and not mac:
-        raise RuntimeError("no build machine available (marge, leela, ocw-ibg-build, macos)")
+        raise RuntimeError("no build machine available (marge, leela, ocw-ibg-build, paris, macos)")
     if not linux:
         return {MAC: ["lint", "wasm", "tests-a", "tests-b"]}
     # One Linux machine (the least busy, linux[0]) takes both test halves;
@@ -571,13 +588,39 @@ def linux_candidates(status, enabled=remote_enabled) -> list:
     return out
 
 
+def merge_busy(status, machine: str) -> bool:
+    ms = (((status or {}).get(machine) or {}).get("queue") or {}).get("merge_slot") or {}
+    return bool(ms.get("busy"))
+
+
 def merge_lane(status, enabled=remote_enabled) -> list:
     """The one machine whose merge slot every merge check uses (decision
     2026-12-20, "yes" to one merge at a time; spec 11.2 *One merge lane*):
     marge, or leela while marge is disabled or offline. One lane means one
     merge checks at a time: parallel merge checks made each other merge main
-    again and check again (31 checks for 5 landings on 2026-12-20)."""
-    return linux_candidates(status, enabled)[:1]
+    again and check again (31 checks for 5 landings on 2026-12-20).
+    While marge's disk is low the lane is the next machine with room (all
+    low: the most free one). A busy merge slot keeps the lane where it is,
+    so a change of the disks never starts a second merge check beside a
+    running one."""
+    cands = linux_candidates(status, enabled)
+    if not any(disk_room.low(n, status) for n in cands):
+        return cands[:1]
+    busy = [n for n in cands if merge_busy(status, n)]
+    return busy[:1] or disk_room.with_room(cands, status)[0][:1]
+
+
+def lane_note(status, lane: list, enabled=remote_enabled):
+    """What to say when a low disk decides the lane (None: it does not)."""
+    cands = linux_candidates(status, enabled)
+    if not lane or not cands or not disk_room.low(cands[0], status):
+        return None
+    head = cands[0]
+    said = "%s's disk is low (%s, %s)" % (head, disk_room.gb(head, status), disk_room.under())
+    if lane[0] != head:
+        return "%s: the merge lane falls back to %s (%s)" % (said, lane[0], disk_room.gb(lane[0], status))
+    why = "its merge check still runs" if merge_busy(status, head) else "no other machine has more room – free space there"
+    return "%s: the merge lane stays there, %s" % (said, why)
 
 
 def merge_slot_free(status, candidates, me: str, exclude=()) -> list:
@@ -657,6 +700,7 @@ class Claims:
         self.lock = threading.Lock()
         self.taken = {}
         self.expected = None
+        self.noted = None  # the last lane_note() said
 
     def close(self):
         if self.waiting:
@@ -670,8 +714,12 @@ class Claims:
         while True:
             with self.lock:
                 status = self.status_fn()
-                cands = [c for c in (self.lane(status) if status is not None else self.candidates)
-                         if (not only or c in only)]
+                lane = self.lane(status) if status is not None else self.candidates
+                cands = [c for c in lane if (not only or c in only)]
+                note = lane_note(status, lane, lambda n: True) if status is not None else None
+                if note and note != self.noted:
+                    self.noted = note
+                    print("merge-check: " + note, flush=True)
                 if status is None:
                     free = [c for c in cands if c not in self.taken.values()]
                 else:
@@ -729,9 +777,8 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
     merge slots free (decision 2026-12-18; spec 11.2 *Faster merges*): the
     Mac's group (if any) starts at once; the group with the test halves waits
     for the first free merge slot of marge or leela, the lint and wasm group
-    (when the Mac is not free) for the next one. The voice clippy is in the
-    group that lands on marge (so the second group
-    waits for marge when the first one took leela). pl is the provisional
+    (when the Mac is not free) for the next one. With one group (the one merge
+    lane) the voice clippy goes with it. pl is the provisional
     plan (machine -> parts, Linux names are placeholders)."""
     cands = merge_lane(status)
     waiting = Waiting(branch, cands) if cands else None
@@ -753,7 +800,10 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
         finally:
             if i == 0:
                 first_done.set()
-        names = parts + (["voice"] if voice and (m in VOICE_HOSTS or i == 0 and not any(h in cands for h in VOICE_HOSTS)) else [])
+        # one group (the one merge lane): the voice clippy goes wherever that group lands,
+        # also when the lane moved off marge while this check waited
+        names = parts + (["voice"] if voice and (len(lin_groups) == 1 or m in VOICE_HOSTS
+                                                 or i == 0 and not any(h in cands for h in VOICE_HOSTS)) else [])
         print("merge-check: %s takes %s (first free merge slot)" % (m, " + ".join(names)), flush=True)
         run_machine(m, names, all_parts, True, logdir, tag, results)
 
@@ -761,18 +811,6 @@ def dynamic_threads(pl: dict, linux: list, branch: str, status, all_parts, logdi
         first_done.wait()
         linux_group(i, parts)
 
-    def voice_group():
-        # one Linux group only (the Mac took lint and wasm) and it did not land on
-        # marge: the voice clippy runs as its own group on marge's merge slot
-        first_done.wait()
-        if any(h in claims.taken.values() for h in VOICE_HOSTS):
-            return
-        m = claims.take("voice group", only=[h for h in VOICE_HOSTS if h in cands])
-        print("merge-check: %s takes voice (first free merge slot)" % m, flush=True)
-        run_machine(m, ["voice"], all_parts, True, logdir, tag, results)
-
-    if voice and len(lin_groups) == 1 and any(h in cands for h in VOICE_HOSTS):
-        threads.append(threading.Thread(target=voice_group))
     for i, parts in enumerate(lin_groups):
         threads.append(threading.Thread(target=linux_group if i == 0 else after_first, args=(i, parts)))
     if MAC in pl:
@@ -931,6 +969,45 @@ def part_rows(results: dict) -> list:
     return rows
 
 
+def disk_full_parts(rows: list, results: dict) -> set:
+    """{(part, machine)} of the failed parts that ran out of disk space: a
+    failed step's output says so, or, for a part without a failed step line
+    (the sync failed, the run was killed), the run's log."""
+    out = set()
+    for r in rows:
+        if r["exit"] == 0:
+            continue
+        res = results[r["machine"]]
+        failed = ["%s/%s" % (r["part"], s["step"]) for s in r["steps"] if s["exit"] != 0]
+        text = "\n".join((res.get("texts") or {}).get(k, "") for k in failed) if failed else run_log(res)
+        if DISK_FULL.search(text):
+            out.add((r["part"], r["machine"]))
+    return out
+
+
+def run_log(res: dict) -> str:
+    try:
+        return Path(res["log"]).read_text(errors="replace")
+    except (KeyError, OSError):
+        return ""
+
+
+def verdict(rows: list, results: dict):
+    """(exit code, full parts, full machines): 0 passed, EXIT_MACHINE when
+    every failure is a full disk, else 1."""
+    full = disk_full_parts(rows, results)
+    failed = {(r["part"], r["machine"]) for r in rows if r["exit"] != 0}
+    # a run that failed although its parts passed counts on its own
+    lone = {m for m, r in results.items() if r["exit"] != 0 and not any(f[1] == m for f in failed)}
+    lone_full = {m for m in lone if DISK_FULL.search(run_log(results[m]))}
+    machines = sorted({m for _, m in full} | lone_full)
+    if rows and not failed and not lone:
+        return 0, full, machines
+    if machines and failed == full and lone == lone_full:
+        return EXIT_MACHINE, full, machines
+    return 1, full, machines
+
+
 def spec_lint_merge_slot(merging: bool, machine: str) -> bool:
     """Whether a docs-only (spec lint) run takes the machine's merge slot: yes for a merge on a
     Linux machine (the Mac has no merge slot), no for a branch's own check."""
@@ -1017,11 +1094,19 @@ def check(a) -> int:
         linux = [n for n in names if n != MAC]
     else:
         mac, linux = available(status, heavy=heavy_machines() if a.nightly else ())
+        for n in (linux_candidates(status) + [MAC]) if status else []:
+            if disk_room.low(n, status):
+                taken = n in linux or n == MAC and mac
+                print("merge-check: %s's disk is low (%s, %s): %s" % (n, disk_room.gb(n, status), disk_room.under(),
+                      "the most free one, taken although low – free space there" if taken else "gets no part"), flush=True)
         if a.merge and not a.nightly and status is not None:
             # one merge lane: the test halves, the voice clippy and (when the Mac
             # is not free) lint and wasm all go to the lane's machine
             lane = merge_lane(status)
             linux = [n for n in linux if n in lane] or linux[:1]
+            note = lane_note(status, lane)
+            if note:
+                print("merge-check: " + note, flush=True)
     all_parts = parts(members)
     if kind == "spec-lint":
         machine = MAC if mac else (linux[0] if linux else None)
@@ -1084,18 +1169,26 @@ def check(a) -> int:
         claims.close()
     wall = round(time.time() - t0)
     rows = part_rows(results)
-    rc = 0 if rows and all(r["exit"] == 0 for r in rows) and all(r["exit"] == 0 for r in results.values()) else 1
+    rc, full, full_machines = verdict(rows, results)
 
     print("\nmerge-check summary (tree %s, %s):" % (tree[:12], kind))
     for r in rows:
-        print("  %-9s %-12s %-5s %8s   %s" % (r["part"], r["machine"], "ok" if r["exit"] == 0 else "FAIL",
+        state = "ok" if r["exit"] == 0 else "DISK" if (r["part"], r["machine"]) in full else "FAIL"
+        print("  %-9s %-12s %-5s %8s   %s" % (r["part"], r["machine"], state,
                                              fmt(r["seconds"]) if r["seconds"] is not None else "?",
                                              "  ".join("%s %s%s" % (s["step"], fmt(s["seconds"]), "" if s["exit"] == 0 else " FAIL")
                                                        for s in r["steps"])))
     for m, r in results.items():
         if r["exit"] != 0:
             print("  %s: exit %d, log %s" % (m, r["exit"], r["log"]))
-    print("  wall time %s: %s" % (fmt(wall), "PASS" if rc == 0 else "FAIL"))
+    for m in full_machines:
+        parts_full = sorted(p for p, n in full if n == m)
+        print("  MACHINE PROBLEM: %s's disk is full (no space left)%s: not a test failure – free space there"
+              % (m, " in " + ", ".join(parts_full) if parts_full else ""))
+    if rc == EXIT_MACHINE:
+        print("%s %s" % (MACHINE_PROBLEM, " ".join(full_machines)))
+    print("  wall time %s: %s" % (fmt(wall), "PASS" if rc == 0 else
+                                  "NOT CHECKED (machine problem, exit %d)" % rc if rc == EXIT_MACHINE else "FAIL"))
 
     if a.nightly:
         kind = "nightly"
@@ -1103,7 +1196,9 @@ def check(a) -> int:
     bugs = []
     if fps is not None:
         texts = {(m, k): t for m, r in results.items() for k, t in (r.get("texts") or {}).items()}
-        bugs = skip_bugs(rows, covers, texts, rdir, {"tree": tree, "head": head, "branch": branch, "time": now,
+        # a full disk is no test result: no skip bug, no dropped pass
+        tested = [r for r in rows if (r["part"], r["machine"]) not in full]
+        bugs = skip_bugs(tested, covers, texts, rdir, {"tree": tree, "head": head, "branch": branch, "time": now,
                                                      "kind": kind, "logs": {m: r["log"] for m, r in results.items()}})
         if bugs:
             p = append_skip_bugs(bugs, rdir)
@@ -1126,7 +1221,7 @@ def check(a) -> int:
     if not a.only:
         rec = {"tree": tree, "exit": rc, "kind": kind, "base": base, "why": why, "head": head, "branch": branch,
                "dirty": dirty, "merge": merge, "time": now,
-               "seconds": wall, "parts": rows,
+               "seconds": wall, "parts": rows, "disk_full": full_machines,
                "runs": [{k: v for k, v in r.items() if k not in ("steps", "texts")} for r in results.values()]}
         print("  record: %s" % write_record(rec, rdir))
     return rc
