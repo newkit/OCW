@@ -8,8 +8,8 @@ const ROWS: u32 = 2u;
 const GUTTER: f32 = 0.0078125;
 const NEUTRAL: f32 = 0.4;
 // Roughness: up to the first no paint (glass, steel), from the second on
-// all paint.
-const BARE: vec2<f32> = vec2<f32>(0.22, 0.34);
+// all paint, between them part of both.
+const BARE: vec2<f32> = vec2<f32>(0.16, 0.42);
 // The least of its colour the paint keeps, however much glass and steel add.
 const PAINT_LEAST: f32 = 0.25;
 // A door this wide (m) has two leaves, one the mirror of the other.
@@ -90,9 +90,10 @@ struct Look {
 // the picture's mean: the paint makes up for it (twin: `joinery::colour_of`).
 fn colour(texel: vec4<f32>, tone: vec3<f32>, bare: f32) -> Look {
     var o: Look;
-    let painted = smoothstep(BARE.x, BARE.y, texel.a);
+    let painted = saturate((texel.a - BARE.x) / (BARE.y - BARE.x));
     let paint = max(tone - bare, PAINT_LEAST * tone);
-    o.albedo = mix(texel.rgb, min(texel.rgb / NEUTRAL * paint, vec3<f32>(1.0)), painted);
+    let own = max(texel.rgb - painted * NEUTRAL, vec3<f32>(0.0)) * min(4.0 * (1.0 - painted), 1.0);
+    o.albedo = min((texel.rgb - own) / NEUTRAL * paint, vec3<f32>(1.0)) + own;
     o.bare = 1.0 - painted;
     return o;
 }

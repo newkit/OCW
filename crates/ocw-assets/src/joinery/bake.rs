@@ -92,7 +92,7 @@ impl Spot {
         Self {
             h: -0.012,
             g: 0.045,
-            rough: 0.08,
+            rough: 0.12,
             bare: true,
         }
     }
@@ -415,7 +415,7 @@ fn blurred(v: &[f64], w: usize, h: usize, r: usize, down: bool) -> Vec<f64> {
 /// How much of a texel is paint, by its roughness (the shader's rule).
 fn painted(rough: f64) -> f64 {
     let (a, b) = (f64::from(BARE[0]), f64::from(BARE[1]));
-    smooth((rough - a) / (b - a))
+    ((rough - a) / (b - a)).clamp(0.0, 1.0)
 }
 
 /// A drawn cell: colour with roughness, and unit normals; [`CELL_W`] ×
@@ -450,7 +450,7 @@ fn draw(sheet: &str, cell: usize) -> Option<Drawn> {
         let rough = if s.bare {
             s.rough
         } else {
-            s.rough.clamp(0.42, 0.9)
+            s.rough.clamp(f64::from(BARE[1]), 0.9)
         };
         let g = if s.bare { s.g } else { s.g * shade };
         let p = painted(rough);

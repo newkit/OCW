@@ -27,9 +27,9 @@ pub const CELLS: usize = COLUMNS * ROWS;
 pub const GUTTER: f32 = 1.0 / 128.0;
 /// Mean of the paint's lightness over a cell (linear).
 pub const NEUTRAL: f32 = 0.4;
-/// Roughness of the smoothest paint and the roughest bare place: between
-/// them the shader mixes.
-pub const BARE: [f32; 2] = [0.22, 0.34];
+/// Roughness of the roughest bare place and of the smoothest paint: between
+/// them a texel is part of both (the smaller sizes, a leaf far away).
+pub const BARE: [f32; 2] = [0.16, 0.42];
 
 /// The shutters' cells ([`crate::joinery::SHEET_IDS`]'s first sheet), by the
 /// names of `ocw_world`'s `ShutterKind`; further cells are empty.
@@ -63,12 +63,13 @@ pub fn paint_tone(tone: [f32; 3], bare: f32) -> [f32; 3] {
 /// The shader's twin (`joinery.wesl`): the colour of a texel (linear RGB
 /// and roughness) on a leaf of colour `tone`.
 pub fn colour_of(texel: [f32; 4], tone: [f32; 3], bare: f32) -> [f32; 3] {
-    let t = ((texel[3] - BARE[0]) / (BARE[1] - BARE[0])).clamp(0.0, 1.0);
-    let painted = t * t * (3.0 - 2.0 * t);
+    let painted = ((texel[3] - BARE[0]) / (BARE[1] - BARE[0])).clamp(0.0, 1.0);
     let paint = paint_tone(tone, bare);
     std::array::from_fn(|c| {
-        let p = (texel[c] / NEUTRAL * paint[c]).min(1.0);
-        texel[c] + (p - texel[c]) * painted
+        // What the glass and steel of the texel bring to it; the rest is
+        // paint. Linear, so that a mean of texels has the mean colour.
+        let own = (texel[c] - painted * NEUTRAL).max(0.0) * (4.0 * (1.0 - painted)).min(1.0);
+        ((texel[c] - own) / NEUTRAL * paint[c]).min(1.0) + own
     })
 }
 
