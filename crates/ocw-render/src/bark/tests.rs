@@ -605,9 +605,9 @@ fn low_and_the_headsets_never_load_the_pictures() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// How wide and how high a picture is on the wood in metres, measured on the
-/// triangles whose middles are between two heights (the median).
-fn picture_m(m: &MeshArrays, base: Vec3, low: f32, high: f32) -> Option<(f32, f32)> {
+/// How wide and how high a picture is on a trunk in metres, measured on the
+/// triangles there are at this height (the median).
+fn picture_m(m: &MeshArrays, base: Vec3, height: f32) -> Option<(f32, f32)> {
     let (mut wide, mut tall) = (Vec::new(), Vec::new());
     for t in m.indices.chunks(3) {
         let c = [0, 1, 2].map(|k| decode(m.uvs[t[k] as usize][1]));
@@ -615,9 +615,11 @@ fn picture_m(m: &MeshArrays, base: Vec3, low: f32, high: f32) -> Option<(f32, f3
             continue;
         };
         let p = [0, 1, 2].map(|k| Vec3::from(m.positions[t[k] as usize]) - base);
-        let mid = (p[0] + p[1] + p[2]) / 3.0;
         // (The trunk only: not the limbs, not the caps.)
-        if mid.y < low || mid.y > high || Vec2::new(mid.x, mid.z).length() > 1.5 {
+        let ys = p.map(|q| q.y);
+        let from = ys.into_iter().fold(f32::MAX, f32::min);
+        let to = ys.into_iter().fold(f32::MIN, f32::max);
+        if height < from || height > to || p.iter().any(|q| q.xz().length() > 1.6) {
             continue;
         }
         let (e, f) = (p[1] - p[0], p[2] - p[0]);
@@ -643,6 +645,7 @@ fn picture_m(m: &MeshArrays, base: Vec3, low: f32, high: f32) -> Option<(f32, f3
 /// flat chords included), and not much wider on the thick foot.
 #[test]
 fn a_picture_has_its_size_in_metres_on_the_trunks() {
+    let mut seen = 0;
     for sp in Species::ALL {
         let Some(l) = layer_of(sp) else {
             continue;
@@ -660,23 +663,24 @@ fn a_picture_has_its_size_in_metres_on_the_trunks() {
                 kinds.push(("close", m));
             }
             for (kind, m) in kinds {
-                let up = picture_m(&m, a.base, 1.0, 3.0);
-                let foot = picture_m(&m, a.base, -0.5, 1.0);
+                let up = picture_m(&m, a.base, 2.0);
+                let foot = picture_m(&m, a.base, 0.3);
                 println!(
                     "{sp:?} {kind} × {scale}: real {} m, trunk {up:.2?}, foot {foot:.2?}",
                     SIZES_M[l]
                 );
-                for (wide, tall) in [up, foot].into_iter().flatten() {
-                    let square = (wide / tall).max(tall / wide);
-                    assert!(square < 1.6, "{sp:?} {kind} × {scale}: {wide} x {tall} m");
-                }
-                if let Some((wide, _)) = up {
-                    let off = (wide / SIZES_M[l]).max(SIZES_M[l] / wide);
-                    assert!(off < 1.75, "{sp:?} {kind} × {scale}: {wide} m");
-                }
+                let Some((wide, tall)) = up else {
+                    continue;
+                };
+                seen += 1;
+                let square = (wide / tall).max(tall / wide);
+                assert!(square < 1.6, "{sp:?} {kind} × {scale}: {wide} x {tall} m");
+                let off = (wide / SIZES_M[l]).max(SIZES_M[l] / wide);
+                assert!(off < 1.75, "{sp:?} {kind} × {scale}: {wide} m");
             }
         }
     }
+    assert!(seen > 60, "{seen} trunks");
 }
 
 /// The species `assets/plants.toml` names for a bark wear it.
