@@ -385,6 +385,18 @@ impl MeshArrays {
             .map(|u| f32::from(crate::road_mesh::decode_b(u[0]).0))
     }
 
+    /// Gives back the room the arrays grew by (up to as much again as they
+    /// hold): the meshes of a tile wait finished while the rest of it is
+    /// built (spec 10G *Where a phone's memory goes*).
+    pub fn shrink_to_fit(&mut self) {
+        self.positions.shrink_to_fit();
+        self.normals.shrink_to_fit();
+        self.colors.shrink_to_fit();
+        self.uvs.shrink_to_fit();
+        self.uvs_b.shrink_to_fit();
+        self.indices.shrink_to_fit();
+    }
+
     /// The bytes of the arrays' data.
     pub fn bytes(&self) -> usize {
         self.positions.len() * 12
@@ -411,16 +423,6 @@ impl MeshArrays {
         if self.colors.iter().all(|c| *c == [1.0; 4]) {
             self.colors = Vec::new();
         }
-    }
-
-    /// Frees the arrays' spare capacity (meshes kept until uploaded).
-    pub fn shrink_to_fit(&mut self) {
-        self.positions.shrink_to_fit();
-        self.normals.shrink_to_fit();
-        self.colors.shrink_to_fit();
-        self.uvs.shrink_to_fit();
-        self.uvs_b.shrink_to_fit();
-        self.indices.shrink_to_fit();
     }
 
     /// The mesh for the GPU only (`RenderAssetUsages::RENDER_WORLD`: no
@@ -1630,6 +1632,66 @@ pub fn build_tile_meshes_with(
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
 ) -> Option<TileMeshes> {
+    let roads = tile_road_part(pkg, key, keep, look, junctions)?;
+    build_tile_on_roads(pkg, key, keep, look, roads)
+}
+
+/// What of a tile is made with the junction surfaces: its first half.
+pub(crate) struct TileRoadPart {
+    roads: crate::road_mesh::RoadMeshes,
+    terrain: MeshArrays,
+    lamps: crate::street_lamps::TileLamps,
+    bridges: MeshArrays,
+}
+
+/// A tile's roads and what fits itself to them (the ground, the lamps, the
+/// bridges): all that asks for a junction surface. They are let go after
+/// it, before the houses and plants are made ([`build_now`]): in a town
+/// both take as much as the tile itself (spec 10G *Where a phone's memory
+/// goes*).
+pub(crate) fn tile_road_part(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    look: &TileLook,
+    junctions: Option<&crate::junction_mesh::PackageJunctions>,
+) -> Option<TileRoadPart> {
+    let tile = pkg.tiles.get(&key)?;
+    let near = crate::bridges::bridges_near(pkg, key);
+    let own = crate::bridges::own_bridges(pkg, key, keep);
+    let mut roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
+    for m in [&mut roads.roads, &mut roads.overlays, &mut roads.far] {
+        m.shrink_to_fit();
+    }
+    let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
+    // The lamps stand on the ground as drawn (spec 4.6.1).
+    let ground = TileGround::new(pkg, key, Some(&terrain));
+    let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
+    // Each deck settled under the road surfaces drawn on it (no concrete
+    // on a road, 2026-12-21).
+    let bridges = crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own);
+    Some(TileRoadPart {
+        roads,
+        terrain,
+        lamps,
+        bridges,
+    })
+}
+
+/// The rest of a tile, on its roads and ground.
+pub(crate) fn build_tile_on_roads(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    look: &TileLook,
+    part: TileRoadPart,
+) -> Option<TileMeshes> {
+    let TileRoadPart {
+        roads,
+        terrain,
+        lamps,
+        bridges,
+    } = part;
     let tile = pkg.tiles.get(&key)?;
     let mut classed: Vec<(TreeSite, Option<LandClass>)> =
         ocw_world::trees::classed_tree_sites(pkg, tile)
@@ -1661,12 +1723,8 @@ pub fn build_tile_meshes_with(
         None => (None, Vec::new()),
     };
     let satellite = SatelliteMap::of_tile(pkg, key, &look.season_weights);
-    let near = crate::bridges::bridges_near(pkg, key);
-    let own = crate::bridges::own_bridges(pkg, key, keep);
-    let roads = tile_road_meshes(pkg, tile, &near, look.road_colours.as_deref(), junctions);
-    let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
-    // The plants, the fields' stands, the lamps and the obstacles stand
-    // on the ground as drawn (spec §4.6.1).
+    // The plants, the fields' stands and the obstacles stand on the ground
+    // as drawn, like the lamps (spec 4.6.1).
     let ground = TileGround::new(pkg, key, Some(&terrain));
     // Houses (spec §14 Phase 8 T4): the style of each on its site (the
     // drawn ground and the nearest road, spec 4.8.11), then its meshes in
@@ -1699,7 +1757,6 @@ pub fn build_tile_meshes_with(
         !look.lazy_far_plants,
     );
     plants.crowns.shrink_to_fit();
-    let lamps = crate::street_lamps::tile_lamps(pkg, key, keep, &ground, junctions);
     let obstacles = crate::obstacles::tile_obstacle_meshes(pkg, key, keep, &ground);
     let ground_detail =
         crate::ground_detail::tile_detail(pkg, key, keep, &terrain, &solid, look.season.clone());
@@ -1741,9 +1798,7 @@ pub fn build_tile_meshes_with(
         crowns: crate::flight_world::TreeCrowns::from_crowns(plants.crowns.clone()),
         plants,
         houses,
-        // Each deck settled under the road surfaces drawn on it (no
-        // concrete on a road, 2026-12-21).
-        bridges: crate::bridges::tile_bridge_arrays(pkg, junctions, key, &own),
+        bridges,
         solid,
         near_tint: look.near_tint,
         lamps,
@@ -2156,16 +2211,18 @@ fn build_task(set: &Arc<WorldSet>, id: TileId, look: &TileLook) -> Task<Option<T
     AsyncComputeTaskPool::get().spawn(async move { build_now(&set, id, &look) })
 }
 
-/// The meshes of a tile, built on this thread.
-pub(crate) fn build_now(set: &WorldSet, (i, key): TileId, look: &TileLook) -> Option<TileMeshes> {
+/// The meshes of a tile, built on this thread (public for
+/// `tests/tile_build_memory.rs`).
+#[doc(hidden)]
+pub fn build_now(set: &WorldSet, (i, key): TileId, look: &TileLook) -> Option<TileMeshes> {
     let pkg = set.members()[i].package()?.clone();
+    let kept = |q: [f64; 2]| set.draws(i, q);
+    let keep: Keep = if set.has_seams() { Some(&kept) } else { None };
     let junctions = crate::junction_mesh::work_junctions(&pkg);
-    if set.has_seams() {
-        let keep = |q: [f64; 2]| set.draws(i, q);
-        build_tile_meshes_with(&pkg, key, Some(&keep), look, junctions.as_ref())
-    } else {
-        build_tile_meshes_with(&pkg, key, None, look, junctions.as_ref())
-    }
+    let roads = tile_road_part(&pkg, key, keep, look, junctions.as_ref());
+    // The surfaces made for this tile go before its houses and plants come.
+    drop(junctions);
+    build_tile_on_roads(&pkg, key, keep, look, roads?)
 }
 
 /// An urgent tile (after a jump) in this frame: natively the frame waits

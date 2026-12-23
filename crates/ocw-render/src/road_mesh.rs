@@ -634,7 +634,7 @@ fn meshes_owned(
     let ways = match ctx.clip {
         Some(c) => c.ways,
         None => {
-            own_ways = strip_carriageways(strips, rows);
+            own_ways = strip_carriageways(strips, rows, 0);
             &own_ways
         }
     };
@@ -726,12 +726,14 @@ pub(crate) fn strip_edges(s: &RoadStrip, rows: Option<&Rows>) -> Vec<[Vec3; 2]> 
 }
 
 /// The carriageways of `strips` (owners: their indices), for cutting
-/// back the side dress ([`Clip`]).
+/// back the side dress ([`Clip`]); with room for `more` triangles.
 pub fn strip_carriageways(
     strips: &[RoadStrip],
     rows: &[Option<&Rows>],
+    more: usize,
 ) -> crate::carriageways::Carriageways {
     let mut c = crate::carriageways::Carriageways::default();
+    c.reserve(more + strips.iter().map(|s| 2 * s.points.len()).sum::<usize>());
     for (i, s) in strips.iter().enumerate() {
         if s.points.len() >= 2 {
             c.add_edges(&strip_edges(s, rows.get(i).copied().flatten()), i as u32);

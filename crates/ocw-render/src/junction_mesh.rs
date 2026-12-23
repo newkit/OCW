@@ -775,7 +775,16 @@ pub fn tile_carriageways(
     rows: &[Option<&crate::road_mesh::Rows>],
 ) -> (crate::carriageways::Carriageways, u32, u32) {
     let lift = crate::ROAD_SURFACE_LIFT_M;
-    let mut ways = crate::road_mesh::strip_carriageways(&t.strips, rows);
+    let surfaces = t
+        .patches
+        .iter()
+        .map(|(p, _)| p.triangles.len())
+        .sum::<usize>()
+        + t.places
+            .iter()
+            .map(|d| d.surface.triangles.len())
+            .sum::<usize>();
+    let mut ways = crate::road_mesh::strip_carriageways(&t.strips, rows, surfaces);
     let first_patch = t.strips.len() as u32;
     for (k, (p, _)) in t.patches.iter().enumerate() {
         ways.add_mesh(&p.vertices, &p.triangles, lift, first_patch + k as u32);
@@ -827,6 +836,8 @@ pub fn shaped_meshes_far(t: &ShapedTile<'_>, ctx: &RoadContext<'_>, far: bool) -
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
+    // (Before the seams' own tables: they are the build's largest moment.)
+    drop(ways);
     if far {
         out.make_far();
         crate::road_seams::stitch(&mut out.far);

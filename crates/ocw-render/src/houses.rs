@@ -2230,6 +2230,7 @@ pub fn tile_houses(
         for &j in list {
             draw(j, Lod::Near, &mut mesh, origin);
         }
+        mesh.shrink_to_fit();
         out.near.push(HousePart {
             origin: origin.to_array(),
             mesh,
@@ -2248,7 +2249,8 @@ pub fn tile_houses(
             draw(j, Lod::Far, &mut far, centre);
         }
     }
-    let part = |mesh: MeshArrays| {
+    let part = |mut mesh: MeshArrays| {
+        mesh.shrink_to_fit();
         (!mesh.indices.is_empty()).then(|| HousePart {
             origin: centre.to_array(),
             mesh,

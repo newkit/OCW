@@ -60,6 +60,8 @@ chrono = { workspace = true, features = ["wasmbind"] }
 # Reads the PNG text chunks back in the tests (already in the tree via image).
 png = "0.18"
 stats_alloc.workspace = true
+# `tests/tile_build_memory.rs`: the most a tile's build holds at once.
+ocw-heap-map.workspace = true
 # `tests/shipped_assets.rs` loads every model with Bevy's own glTF loader
 # (the app reads them with ocw-assets and has no glTF loader or scenes).
 bevy = { workspace = true, features = ["bevy_gltf", "scene", "bevy_animation"] }

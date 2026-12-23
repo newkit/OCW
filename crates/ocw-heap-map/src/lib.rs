@@ -156,9 +156,86 @@ unsafe impl<A: GlobalAlloc> GlobalAlloc for HeapMap<A> {
     }
 }
 
+/// `A` with its bytes counted: what is allocated now and the most that ever
+/// was (for tests that ask how much a piece of work holds at once).
+pub struct Peak<A> {
+    inner: A,
+    live: AtomicI64,
+    peak: AtomicI64,
+}
+
+impl<A> Peak<A> {
+    pub const fn new(inner: A) -> Self {
+        Self {
+            inner,
+            live: AtomicI64::new(0),
+            peak: AtomicI64::new(0),
+        }
+    }
+
+    /// Runs `work`: its result, the bytes it left allocated and the most it
+    /// held at once above what there was before.
+    pub fn during<T>(&self, work: impl FnOnce() -> T) -> (T, i64, i64) {
+        let before = self.live.load(Relaxed);
+        self.peak.store(before, Relaxed);
+        let out = work();
+        let left = self.live.load(Relaxed) - before;
+        (out, left, self.peak.load(Relaxed) - before)
+    }
+
+    fn add(&self, bytes: i64) {
+        let live = self.live.fetch_add(bytes, Relaxed) + bytes;
+        self.peak.fetch_max(live, Relaxed);
+    }
+}
+
+// SAFETY: every call goes to `inner` with the arguments it came with; the
+// wrapper only counts bytes.
+#[allow(unsafe_code)]
+unsafe impl<A: GlobalAlloc> GlobalAlloc for Peak<A> {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        self.add(l.size() as i64);
+        unsafe { self.inner.alloc(l) }
+    }
+
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        self.add(l.size() as i64);
+        unsafe { self.inner.alloc_zeroed(l) }
+    }
+
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        self.add(-(l.size() as i64));
+        unsafe { self.inner.dealloc(p, l) }
+    }
+
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, size: usize) -> *mut u8 {
+        // The old block is there until the new one holds its bytes.
+        self.add(size as i64);
+        let q = unsafe { self.inner.realloc(p, l, size) };
+        self.add(-(l.size() as i64));
+        q
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_peak_is_the_most_held_at_once() {
+        let a = Peak::new(std::alloc::System);
+        let l = Layout::from_size_align(1000, 8).unwrap();
+        #[allow(unsafe_code)]
+        let (kept, left, peak) = a.during(|| unsafe {
+            let (p, q) = (a.alloc(l), a.alloc(l));
+            a.dealloc(p, l);
+            q
+        });
+        assert_eq!((left, peak), (1000, 2000));
+        #[allow(unsafe_code)]
+        let ((), left, peak) = a.during(|| unsafe { a.dealloc(kept, l) });
+        assert_eq!((left, peak), (-1000, 0));
+    }
 
     /// Big blocks always, small ones once per period, each found again
     /// when it is freed.
