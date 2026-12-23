@@ -1,5 +1,5 @@
 {
- "about": "The browser's material library on a phone, flat and textured (spec 4.6), for scripts/material-web-shots.py and test-ride-phone-memory.py: fixed places in the streamed worlds of the files site, the bike standing still. JSON: also read by the Mac's Python 3.9. near: where the free ride starts (X,Z in the grid's metres), else a route; commands: console commands once the ride is on.",
+ "about": "The browser's material library on a phone, flat and textured (spec 4.6), for scripts/material-web-shots.py and test-ride-phone-memory.py: fixed places in the streamed worlds of the files site, the rider put back to the start and braking before each picture. JSON: also read by the Mac's Python 3.9. near: where the free ride starts (X,Z in the grid's metres), else a route; commands: console commands once the ride is on.",
  "worlds": {
   "liechtenstein": "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json",
   "blackforest": "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json",
@@ -23,7 +23,7 @@
    "world": "liechtenstein",
    "near": "-2430,2220",
    "commands": [
-    "camera.orbit 20 8 9",
+    "camera.orbit 160 9 5",
     "time 2026-06-10 15:30"
    ],
    "rider": "bea"
@@ -34,29 +34,29 @@
    "world": "liechtenstein",
    "near": "-4150,-5600",
    "commands": [
-    "camera.orbit 60 14 8",
+    "camera.orbit 150 14 5",
     "time 2026-06-10 11:00"
    ],
    "rider": "cy"
   },
   {
    "name": "bf-village",
-   "description": "Karlsbad, Black Forest north: a village street",
+   "description": "Black Forest north: a village street and its houses",
    "world": "blackforest",
-   "near": "9922,-5069",
+   "near": "2001,45648",
    "commands": [
-    "camera.orbit 25 9 9",
+    "camera.orbit 205 10 5",
     "time 2026-06-10 16:00"
    ],
    "rider": "dee"
   },
   {
    "name": "bf-meadow",
-   "description": "Black Forest north: the verge and the meadow",
+   "description": "Karlsbad, Black Forest north: a gravel track between fields",
    "world": "blackforest",
-   "near": "2001,45648",
+   "near": "9922,-5069",
    "commands": [
-    "camera.orbit 70 16 7",
+    "camera.orbit 155 14 5",
     "time 2026-06-10 11:30"
    ],
    "rider": "ada"
@@ -67,7 +67,7 @@
    "world": "tenerife",
    "route": "Las Cañadas (TF-21)",
    "commands": [
-    "camera.orbit 70 12 8",
+    "camera.orbit 150 12 5",
     "time 2026-06-10 11:00"
    ],
    "rider": "bea"
@@ -78,7 +78,7 @@
    "world": "tenerife",
    "route": "Masca - Santiago del Teide",
    "commands": [
-    "camera.orbit 40 10 9",
+    "camera.orbit 205 10 5",
     "time 2026-06-10 13:00"
    ],
    "rider": "cy"

@@ -59,9 +59,13 @@ PROGRAMS_JS = """
     return {limit, programs: Object.entries(out).sort((a, b) => b[1] - a[1]).slice(0, 12)};
   };
 })();"""
-# Made-up riders and their frames' paint.
-RIDERS = {"ada": ("Ada Rider", "#1565C0"), "bea": ("Bea Climber", "#6A1B9A"), "cy": ("Cy Paceline", "#C62828"),
-          "dee": ("Dee Sprinter", "#FDD835")}
+# Made-up riders: name, the frame's paint, body, jersey.
+RIDERS = {
+    "ada": ("Ada Rider", "#1565C0", "--body b --hair ponytail --skin 4", "--pattern chevrons --jersey #00838F --second #FFFFFF"),
+    "bea": ("Bea Climber", "#6A1B9A", "--body b-athletic --hair bun --skin 10", "--pattern sash --jersey #F9A825 --second #212121"),
+    "cy": ("Cy Paceline", "#C62828", "--body a --hair short --skin 8", "--pattern stripes --jersey #2E7D32 --second #FFFFFF"),
+    "dee": ("Dee Sprinter", "#FDD835", "--body c --hair short --skin 2", "--pattern band --jersey #283593 --second #FF7043"),
+}
 FRAMES_JS = """(s) => new Promise((done) => {
   const t = []; let last = performance.now(); const end = last + s * 1000;
   const f = () => { const n = performance.now(); t.push(n - last); last = n;
@@ -164,12 +168,18 @@ def main():
 
                 riding = until(lambda st: (st.get("frames") or 0) > 30 and not st.get("status"), 240)
                 commands(["view auto off", "traffic road off", "traffic air off", "hud off", "weather clear",
-                          f"workshop.paint {RIDERS[s['rider']][1]}", "workshop.apply", *s["commands"], "time pause"])
+                          f"workshop.paint {RIDERS[s['rider']][1]}", "workshop.apply",
+                          f"character {RIDERS[s['rider']][2]}", f"kit.design {RIDERS[s['rider']][3]}", "key.hold Down on", *s["commands"], "time pause"])
                 # The road, the ground, the houses and the gear.
                 want = 4 if state == "textured" else 0
                 have = until(lambda st: len(((st["heap"] or {}).get("materials") or {}).get("packs") or []) >= want, 120)
                 until(lambda st: not (st["heap"] or {}).get("tiles_in_flight"), 60)
+                # (A key: the sound hint goes.) Back to the start of the ride,
+                # whatever the bike rolled while the page was loading.
+                pg.keyboard.press("Shift")
                 pg.wait_for_timeout(int(a.settle * 1000))
+                commands(["teleport 0.02"])
+                pg.wait_for_timeout(2500)
                 st = read()
                 heap = st["heap"] or {}
                 r = {"scene": s["name"], "state": state, "riding": riding, "textures": have,
