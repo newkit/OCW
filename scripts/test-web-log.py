@@ -240,10 +240,14 @@ def main():
               in body)
         check(f"{phone}: timestamps relative to the page's start (+s.mmm)", body.strip().split("\n")[1].startswith("+"),
               body.strip().split("\n")[1:3])
+        # (The uncaught error also opened the crash panel over the log.)
+        if pg.evaluate("(() => { const c = document.getElementById('ocw-crash'); return !!c && !c.hidden; })()"):
+            pg.click("#ocw-crash button[data-crash=close]")
+            pg.wait_for_timeout(300)
         shown = panel_text(pg)
         check(f"{phone}: the panel shows the header and the lines", "user agent:" in shown and "ocw-web: GPU API" in shown,
               shown[:200])
-        box = pg.evaluate("(() => { const r = document.getElementById('ocw-log').getBoundingClientRect();"
+        box = pg.evaluate("(() => { const r = document.querySelector('#ocw-log .box').getBoundingClientRect();"
                           " return [r.left, r.top, r.width, r.height, innerWidth, innerHeight]; })()")
         check(f"{phone}: the panel fits the phone's screen", box[0] >= 0 and box[1] >= 0 and box[0] + box[2] <= box[4] + 0.5
               and box[1] + box[3] <= box[5] + 0.5, box)
@@ -279,17 +283,16 @@ def main():
         vis = """() => { const q = (s) => { const e = document.querySelector('#ocw-log ' + s);
             return !!e && e.getClientRects().length > 0; };
             return {body: q('.body'), note: q('.note'), copy: q('button[data-log=copy]'),
-                    size: q('button[data-log=size]'), hide: q('button[data-log=hide]')}; }"""
+                    size: q('button[data-log=size]'), band: getComputedStyle(document.querySelector('#ocw-log .box')).backgroundColor}; }"""
         v0 = pg.evaluate(vis)
         check(f"{phone}: normal size shows the log text and the buttons",
               v0["body"] and v0["copy"] and state(pg)["size"] == "normal", v0)
         pg.click("#ocw-log button[data-log=size]")
         pg.wait_for_timeout(300)
         v1 = pg.evaluate(vis)
-        h1 = pg.evaluate("document.getElementById('ocw-log').getBoundingClientRect().height")
         check(f"{phone}: the size button hides the body and keeps the buttons",
-              not v1["body"] and not v1["note"] and v1["copy"] and v1["size"] and v1["hide"]
-              and state(pg)["size"] == "bar" and h1 < 120, {"vis": v1, "height": h1})
+              not v1["body"] and v1["copy"] and v1["size"] and v1["band"] == "rgba(0, 0, 0, 0)"
+              and state(pg)["size"] == "bar", v1)
         check(f"{phone}: the size button says what it does (aria-label)",
               "Show" in (pg.get_attribute("#ocw-log button[data-log=size]", "aria-label") or ""))
         shot(pg, phone, "bar-only")
@@ -342,13 +345,19 @@ def main():
         check(f"{phone}: Clear empties both loads", st["previous"] == 0 and cleared == 0, {"state": st, "start lines": cleared})
         wait_ride(pg, phone)
         shot(pg, phone, "reload")
-        pg.click("#ocw-log button[data-log=hide]")
         st = state(pg)
-        check(f"{phone}: Hide hides the panel", not st["shown"] and pg.evaluate("document.getElementById('ocw-log').hidden"), st)
+        # The ride's row is there: its console button closes the log.
+        check(f"{phone}: in the ride's row the log has no close button of its own", st["in_row"] and not st["app_gone"]
+              and not pg.evaluate(vis.replace("data-log=copy", "data-log=close"))["copy"], st)
+        con = json.loads(pg.evaluate("window.ocw.steer()"))["console_button"]
+        pg.touchscreen.tap((con[0] + con[2]) / 2, (con[1] + con[3]) / 2)
+        pg.wait_for_timeout(800)
+        st = state(pg)
+        check(f"{phone}: the console button closes the log", not st["shown"] and pg.evaluate("document.getElementById('ocw-log').hidden"), st)
         pg.goto(root + "?route=hills&bots=1&touch=on&gpu=webgl2&quality=low")
         pg.wait_for_timeout(2000)
         st = state(pg)
-        check(f"{phone}: after Hide a load without ?log=1 keeps it hidden and unbuilt", not st["shown"] and not st["built"], st)
+        check(f"{phone}: after closing it a load without ?log=1 keeps it hidden and unbuilt", not st["shown"] and not st["built"], st)
         # A page the browser killed (iOS, out of memory) ends without
         # pagehide: the test's init script swallows this load's pagehide
         # (Playwright cannot go on with a crashed page).
@@ -423,6 +432,9 @@ def main():
         check(f"{phone} {case}: the log has the cause ({cause})", cause in text,
               [ln for ln in text.split("\n") if " E " in ln or " W " in ln or " ! " in ln][:4])
         shot(pg, phone, case + "-log")
+        if st["offered"]:
+            pg.click("#ocw-log button[data-log=close]")
+            check(f"{phone} {case}: without the app the log has a close button", not state(pg)["shown"], state(pg))
         ctx.close()
 
     # Every text the loading screen showed (sampled every 50 ms).

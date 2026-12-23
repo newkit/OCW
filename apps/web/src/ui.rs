@@ -952,6 +952,8 @@ pub fn hud_layout_view_json(
         "chevrons": touch.chevrons,
         // The menu button and the hide button (☰, the eye).
         "buttons": touch.buttons,
+        // The console button beside them.
+        "console_button": touch.console,
         // The bands of the faster / slower marks and feedback.
         "zone_bands": touch.zone_bands,
         "big_lines": boxes.big_lines,

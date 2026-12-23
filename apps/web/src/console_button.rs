@@ -1,36 +1,116 @@
 //! The console button of the ride's top-left row (spec 14 Phase 10, 10G
 //! *The console button*): a third button right of ☰ and the eye that
-//! opens and closes the page's log panel (`window.ocwLog`,
-//! `web/ocw-log.js`). The button itself is drawn and hit-tested by the
-//! shared touch HUD (`ocw_ui::touch::ConsoleButton`); this is the
-//! browser side: the app offers it, keeps `open` in step with the panel
-//! (the panel also closes by its own Hide) and carries out a tap.
+//! opens and closes the page's log (`window.ocwLog`, `web/ocw-log.js`).
+//! The button itself is drawn and hit-tested by the shared touch HUD
+//! (`ocw_ui::touch::ConsoleButton`); this is the browser side: the app
+//! offers it, keeps `open` in step with the page, carries out a tap and
+//! tells the page where the row is ([`LogRow`]) – the log's own buttons
+//! are HTML and stand on from the console button in the same line.
 
+use bevy::math::Rect;
 use bevy::prelude::*;
+use ocw_render::hud::HudBoxes;
+use ocw_render::touch_hud::{CORNER_GAP_PX, CORNER_MARGIN_PX, CornerButton};
 use ocw_ui::touch::ConsoleButton;
 
-/// What the page's log panel can do.
+/// The app's button row as the page needs it for the log's buttons (CSS
+/// px): the console button's box, where the room beside it ends (the next
+/// box of the HUD in the row's way, else the safe area's margin), below
+/// what the log's text starts (the row, or the bike computer where it
+/// moved below the row), the HUD's scale (the lines' width, the corners'
+/// radius, the icons), the side and whether the ride's menu covers it.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct LogRow {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub limit: f32,
+    pub text: f32,
+    pub scale: f32,
+    pub left_handed: bool,
+    pub covered: bool,
+}
+
+impl LogRow {
+    /// The row with the console button at `button` in the UI area `ui`
+    /// (window px, the safe area) at the HUD scale `scale`.
+    pub fn of(button: Rect, ui: Rect, boxes: &HudBoxes, scale: f32, left_handed: bool) -> Self {
+        let rect = |[x, y, w, h]: [f32; 4]| Rect::new(x, y, x + w, y + h);
+        let mut limit = if left_handed {
+            ui.min.x + CORNER_MARGIN_PX
+        } else {
+            ui.max.x - CORNER_MARGIN_PX
+        };
+        // (The column's printed lines and the voice status panel, not its
+        // whole box: that is as wide as its widest line.)
+        let column = boxes.top_right_lines.iter().copied();
+        for r in column.chain(boxes.voice_panel).chain(boxes.top_panel) {
+            let r = rect(r);
+            if r.max.y <= button.min.y || r.min.y >= button.max.y {
+                continue;
+            }
+            if left_handed && r.max.x <= button.min.x {
+                limit = limit.max(r.max.x + CORNER_GAP_PX);
+            } else if !left_handed && r.min.x >= button.max.x {
+                limit = limit.min(r.min.x - CORNER_GAP_PX);
+            }
+        }
+        // The bike computer right below the row stays in sight.
+        let text = boxes
+            .top_panel
+            .map(rect)
+            .filter(|p| p.min.y >= button.max.y && p.min.y < button.max.y + button.height())
+            .map_or(button.max.y, |p| p.max.y);
+        Self {
+            left: button.min.x,
+            top: button.min.y,
+            right: button.max.x,
+            bottom: button.max.y,
+            limit,
+            text,
+            scale,
+            left_handed,
+            covered: false,
+        }
+    }
+
+    /// In CSS px, where the window's logical px are not (`s` CSS px each,
+    /// [`crate::pointer_scale::css_per_logical`]).
+    pub fn scaled(self, s: f32) -> Self {
+        Self {
+            left: self.left * s,
+            top: self.top * s,
+            right: self.right * s,
+            bottom: self.bottom * s,
+            limit: self.limit * s,
+            text: self.text * s,
+            scale: self.scale * s,
+            ..self
+        }
+    }
+}
+
+/// What the page's log can do.
 pub trait PageLog {
     /// There is a page log (`window.ocwLog`).
     fn present(&self) -> bool;
     fn shown(&self) -> bool;
     fn set_shown(&mut self, on: bool);
-    /// Where the panel starts (CSS px from the top): below the button row.
-    fn reserve(&mut self, px: f32);
+    /// Where the button row is now (`None`: not drawn). Called every
+    /// frame: the page also learns from it that the app answers.
+    fn reserve(&mut self, row: Option<LogRow>);
 }
 
-/// Offers the button, mirrors the panel's state and toggles it on a tap.
-///
-/// `row_bottom` is the button row's lower edge (CSS px from the top; 0
-/// while the row is not drawn): the panel keeps below it, so the button
-/// that opened the panel can also close it.
-pub fn sync(button: &mut ConsoleButton, log: &mut impl PageLog, row_bottom: f32) {
+/// Offers the button, mirrors the log's state, toggles it on a tap and
+/// tells the page where the row is.
+pub fn sync(button: &mut ConsoleButton, log: &mut impl PageLog, row: Option<LogRow>) {
     button.available = log.present();
     if !button.available {
         button.request = false;
         return;
     }
-    log.reserve(row_bottom);
+    log.reserve(row);
     if std::mem::take(&mut button.request) {
         let on = !log.shown();
         log.set_shown(on);
@@ -38,31 +118,50 @@ pub fn sync(button: &mut ConsoleButton, log: &mut impl PageLog, row_bottom: f32)
     button.open = log.shown();
 }
 
-#[cfg(target_arch = "wasm32")]
-struct JsLog(Option<js_sys::Object>);
+/// The console button's box in `buttons` (window px) as the page's row.
+pub fn row_now(
+    buttons: &[(CornerButton, Rect)],
+    ui: Rect,
+    boxes: &HudBoxes,
+    scale: f32,
+    touch: &ocw_render::touch_hud::TouchHud,
+) -> Option<LogRow> {
+    let (_, r) = buttons.iter().find(|(b, _)| *b == CornerButton::Console)?;
+    Some(LogRow {
+        covered: touch.menu_open,
+        ..LogRow::of(*r, ui, boxes, scale, touch.left_handed)
+    })
+}
 
 #[cfg(target_arch = "wasm32")]
-impl JsLog {
-    fn new() -> Self {
+struct JsLog<'a> {
+    log: Option<js_sys::Object>,
+    /// The row the page was told last.
+    told: &'a mut Option<Option<LogRow>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<'a> JsLog<'a> {
+    fn new(told: &'a mut Option<Option<LogRow>>) -> Self {
         let log = web_sys::window()
             .and_then(|w| js_sys::Reflect::get(&w, &"ocwLog".into()).ok())
             .filter(|l| l.is_object())
             .map(js_sys::Object::from);
-        Self(log)
+        Self { log, told }
     }
 
     fn call(&self, name: &str) -> Option<wasm_bindgen::JsValue> {
         use wasm_bindgen::JsCast;
-        let log = self.0.as_ref()?;
+        let log = self.log.as_ref()?;
         let f = js_sys::Reflect::get(log, &name.into()).ok()?;
         f.dyn_ref::<js_sys::Function>()?.call0(log).ok()
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-impl PageLog for JsLog {
+impl PageLog for JsLog<'_> {
     fn present(&self) -> bool {
-        self.0.is_some()
+        self.log.is_some()
     }
     fn shown(&self) -> bool {
         self.call("isShown")
@@ -72,27 +171,64 @@ impl PageLog for JsLog {
     fn set_shown(&mut self, on: bool) {
         self.call(if on { "show" } else { "hide" });
     }
-    fn reserve(&mut self, px: f32) {
+    fn reserve(&mut self, row: Option<LogRow>) {
         use wasm_bindgen::JsCast;
-        let Some(log) = self.0.as_ref() else { return };
+        if *self.told == Some(row) {
+            self.call("alive");
+            return;
+        }
+        *self.told = Some(row);
+        let Some(log) = self.log.as_ref() else { return };
         if let Ok(f) = js_sys::Reflect::get(log, &"reserve".into())
             && let Some(f) = f.dyn_ref::<js_sys::Function>()
         {
-            let _ = f.call1(log, &f64::from(px).into());
+            let json = serde_json::to_string(&row).unwrap_or_else(|_| "null".into());
+            let _ = f.call1(log, &json.into());
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn page_console(mut button: ResMut<ConsoleButton>, touch: Res<ocw_ui::touch::RideTouch>) {
-    let mut log = JsLog::new();
+#[allow(clippy::too_many_arguments)] // a Bevy system
+fn page_console(
+    mut button: ResMut<ConsoleButton>,
+    touch: Res<ocw_ui::touch::RideTouch>,
+    hud: Res<ocw_render::touch_hud::TouchHud>,
+    show: Option<Res<ocw_render::hud::ShowHud>>,
+    boxes: Option<Res<HudBoxes>>,
+    scale: Option<Res<UiScale>>,
+    safe: Option<Res<ocw_render::safe_area::SafeArea>>,
+    css: Option<Res<crate::pointer_scale::CanvasCss>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut told: Local<Option<Option<LogRow>>>,
+) {
+    let window = windows.single().ok();
+    let row = window
+        // (`hud off` draws no row.)
+        .filter(|_| show.is_none_or(|s| s.0))
+        .and_then(|w| {
+            let (off, size) = ocw_render::safe_area::ui_area(w, safe.as_deref());
+            let buttons: Vec<_> = touch
+                .buttons_at
+                .iter()
+                .map(|(b, r)| (*b, Rect::new(r.min.x, r.min.y, r.max.x, r.max.y)))
+                .collect();
+            row_now(
+                &buttons,
+                Rect::from_corners(off, off + size),
+                boxes.as_deref().unwrap_or(&HudBoxes::default()),
+                scale.map_or(1.0, |s| s.0),
+                &hud,
+            )
+        })
+        .map(|r| {
+            r.scaled(crate::pointer_scale::css_per_logical(
+                window,
+                css.as_deref().and_then(|c| c.0),
+            ))
+        });
     let mut next = button.clone();
-    let row_bottom = touch
-        .buttons_at
-        .iter()
-        .find(|(b, _)| *b == ocw_render::touch_hud::CornerButton::Console)
-        .map_or(0.0, |(_, r)| r.max.y);
-    sync(&mut next, &mut log, row_bottom);
+    sync(&mut next, &mut JsLog::new(&mut told), row);
     if *button != next {
         *button = next;
     }
@@ -113,12 +249,13 @@ impl Plugin for ConsoleButtonPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ocw_render::touch_hud::{LOG_BUTTONS_MIN_PX, TouchHud, corner_row};
 
     #[derive(Default)]
     struct Fake {
         present: bool,
         shown: bool,
-        reserved: f32,
+        row: Option<LogRow>,
     }
     impl PageLog for Fake {
         fn present(&self) -> bool {
@@ -130,9 +267,19 @@ mod tests {
         fn set_shown(&mut self, on: bool) {
             self.shown = on;
         }
-        fn reserve(&mut self, px: f32) {
-            self.reserved = px;
+        fn reserve(&mut self, row: Option<LogRow>) {
+            self.row = row;
         }
+    }
+
+    const UI: Rect = Rect {
+        min: Vec2::ZERO,
+        max: Vec2::new(402.0, 760.0),
+    };
+
+    fn row() -> LogRow {
+        let button = Rect::new(124.0, 100.0, 172.0, 148.0);
+        LogRow::of(button, UI, &HudBoxes::default(), 0.75, false)
     }
 
     #[test]
@@ -142,40 +289,149 @@ mod tests {
             request: true,
             ..default()
         };
-        sync(&mut b, &mut Fake::default(), 0.0);
+        sync(&mut b, &mut Fake::default(), None);
         assert!(!b.available && !b.request);
     }
 
     #[test]
-    fn a_tap_opens_and_the_next_closes_the_panel() {
+    fn a_tap_opens_and_the_next_closes_the_log() {
         let mut log = Fake {
             present: true,
             ..default()
         };
         let mut b = ConsoleButton::default();
-        sync(&mut b, &mut log, 60.0);
+        sync(&mut b, &mut log, Some(row()));
         assert!(b.available && !b.open);
-        assert_eq!(log.reserved, 60.0, "the panel keeps below the row");
+        assert_eq!(log.row, Some(row()), "the page knows the row");
         b.request = true;
-        sync(&mut b, &mut log, 60.0);
+        sync(&mut b, &mut log, Some(row()));
         assert!(log.shown && b.open && !b.request);
         b.request = true;
-        sync(&mut b, &mut log, 60.0);
+        sync(&mut b, &mut log, Some(row()));
         assert!(!log.shown && !b.open);
+        sync(&mut b, &mut log, None);
+        assert_eq!(log.row, None, "no row drawn");
     }
 
     #[test]
-    fn the_panels_own_hide_shows_in_the_button() {
+    fn a_log_the_page_closed_shows_in_the_button() {
         let mut log = Fake {
             present: true,
             shown: true,
             ..default()
         };
         let mut b = ConsoleButton::default();
-        sync(&mut b, &mut log, 60.0);
+        sync(&mut b, &mut log, Some(row()));
         assert!(b.open);
         log.shown = false;
-        sync(&mut b, &mut log, 60.0);
+        sync(&mut b, &mut log, Some(row()));
         assert!(!b.open);
+    }
+
+    /// Phones from 320 to 430 px wide, upright and sideways, with and
+    /// without a notch, both hands, HUD sizes 75 to 150 %: the page gets a
+    /// row inside the safe area whose room ends at the margin or before
+    /// the next box of the HUD.
+    #[test]
+    fn the_page_gets_the_room_beside_the_row() {
+        for (w, h) in [
+            (320.0f32, 568.0f32),
+            (360.0, 640.0),
+            (375.0, 667.0),
+            (390.0, 844.0),
+            (402.0, 874.0),
+            (430.0, 932.0),
+        ] {
+            for (size, off) in [
+                (Vec2::new(w, h), Vec2::ZERO),
+                (Vec2::new(w, h - 93.0), Vec2::new(0.0, 59.0)),
+                (Vec2::new(h, w), Vec2::ZERO),
+                (Vec2::new(h - 118.0, w - 21.0), Vec2::new(59.0, 0.0)),
+            ] {
+                for hud in [0.75f32, 1.0, 1.5] {
+                    for left_handed in [false, true] {
+                        let k = ocw_render::hud_fit::HudLayout::of(size, hud).ui_scale(hud);
+                        let ui = Rect::from_corners(off, off + size);
+                        let at: Vec<_> = corner_row(size / k, k, &[], left_handed, true)
+                            .into_iter()
+                            .map(|(b, r)| (b, Rect::from_corners(r.min * k + off, r.max * k + off)))
+                            .collect();
+                        let touch = TouchHud {
+                            left_handed,
+                            console: Some(true),
+                            ..default()
+                        };
+                        let case = format!("{size} {hud} left-handed {left_handed}");
+                        let r = row_now(&at, ui, &HudBoxes::default(), k, &touch).unwrap();
+                        assert!((r.bottom - r.top - 48.0).abs() < 0.01, "{case}: {r:?}");
+                        assert!((r.right - r.left - 48.0).abs() < 0.01, "{case}: {r:?}");
+                        assert_eq!(r.scale, k, "{case}");
+                        let room = if left_handed {
+                            assert!((r.limit - ui.min.x - 12.0).abs() < 0.01, "{case}: {r:?}");
+                            r.left - r.limit
+                        } else {
+                            assert!((ui.max.x - r.limit - 12.0).abs() < 0.01, "{case}: {r:?}");
+                            r.limit - r.right
+                        };
+                        // Always room for three buttons of 36 px, from
+                        // 390 px on for all five.
+                        assert!(room >= 8.0 + 3.0 * 36.0 + 2.0 * 4.0, "{case}: {room}");
+                        if size.x >= 390.0 {
+                            assert!(room >= LOG_BUTTONS_MIN_PX, "{case}: {room}");
+                        }
+                        // A box of the HUD further along the row ends the
+                        // room before it, one above or below does not.
+                        let x = if left_handed {
+                            r.left - 110.0
+                        } else {
+                            r.right + 90.0
+                        };
+                        for (y, near) in [(r.top + 10.0, true), (r.bottom, false)] {
+                            let boxes = HudBoxes {
+                                top_right_lines: vec![[x, y, 20.0, 15.0]],
+                                ..default()
+                            };
+                            let l = row_now(&at, ui, &boxes, k, &touch).unwrap().limit;
+                            let want = match (near, left_handed) {
+                                (false, _) => r.limit,
+                                (true, false) => r.limit.min(x - 8.0),
+                                (true, true) => r.limit.max(x + 28.0),
+                            };
+                            assert_eq!(l, want, "{case}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The text starts below the row, and below the bike computer where
+    /// that moved below the row; the open menu covers the row; a canvas
+    /// whose logical px are not the page's is converted.
+    #[test]
+    fn the_text_starts_below_the_row_and_the_bike_computer() {
+        assert_eq!(row().text, 148.0);
+        let button = Rect::new(124.0, 12.0, 172.0, 60.0);
+        let boxes = HudBoxes {
+            top_panel: Some([190.0, 65.0, 370.0, 58.0]),
+            ..default()
+        };
+        let r = LogRow::of(button, UI, &boxes, 0.75, false);
+        assert_eq!((r.text, r.limit), (123.0, 390.0));
+        let touch = TouchHud {
+            menu_open: true,
+            ..default()
+        };
+        let at = [(CornerButton::Console, button)];
+        let r = row_now(&at, UI, &HudBoxes::default(), 0.75, &touch).unwrap();
+        assert!(r.covered);
+        assert!(row_now(&[], UI, &HudBoxes::default(), 0.75, &touch).is_none());
+        let half = r.scaled(0.5);
+        assert_eq!((half.left, half.bottom, half.scale), (62.0, 30.0, 0.375));
+        let json = serde_json::to_string(&Some(r)).unwrap();
+        assert!(
+            json.contains("\"left\":124.0") && json.contains("\"covered\":true"),
+            "{json}"
+        );
     }
 }
