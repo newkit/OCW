@@ -11,7 +11,7 @@ Rides every scene of scripts/material-web-shots.toml twice on WebGL 2 at Low
 in the phone's memory mode: with `materials=off` (the flat colours of
 before) and with `--materials`; saves SCENE-{flat,textured}[-land].jpg from
 the same place, camera, time and rider, and OUT/report.json: the format
-that was chosen, its MB, the page's memory, and with `--frames` the frame
+that was chosen, its MB, the page's memory, the texture units of its shader programs, and with `--frames` the frame
 times (requestAnimationFrame; Chromium without its frame rate limit).
 
 webkit: Playwright's WebKit as an iPhone (`make deps-webkit`; on a Mac with
@@ -38,6 +38,28 @@ import web_browser  # noqa: E402
 
 VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
 ROOTS = os.path.join(HERE, "../crates/ocw-worldstore/keys/preview-roots.json")
+# The texture units each shader program uses (WebGL 2 guarantees 16 per
+# fragment shader): its active samplers, by their names in the shader.
+PROGRAMS_JS = """
+(() => {
+  const P = WebGL2RenderingContext.prototype, link = P.linkProgram, seen = window.__programs = [];
+  P.linkProgram = function (p) { seen.push([this, p]); return link.call(this, p); };
+  window.__samplers = () => {
+    const T = new Set([0x8B5E, 0x8B5F, 0x8B60, 0x8B62, 0x8DC1, 0x8DC4, 0x8DC5, 0x8DCA, 0x8DCB, 0x8DCC, 0x8DCF, 0x8DD2, 0x8DD3, 0x8DD4, 0x8DD7]);
+    const out = {}; let limit = 0;
+    for (const [gl, p] of seen) {
+      if (!gl.isProgram(p) || !gl.getProgramParameter(p, gl.LINK_STATUS)) continue;
+      limit = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
+      const names = [];
+      for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+        const u = gl.getActiveUniform(p, i);
+        if (T.has(u.type)) for (let k = 0; k < u.size; k++) names.push(u.name);
+      }
+      if (names.length) out[names.sort().join(" ")] = names.length;
+    }
+    return {limit, programs: Object.entries(out).sort((a, b) => b[1] - a[1]).slice(0, 12)};
+  };
+})();"""
 FRAMES_JS = """(s) => new Promise((done) => {
   const t = []; let last = performance.now(); const end = last + s * 1000;
   const f = () => { const n = performance.now(); t.push(n - last); last = n;
@@ -110,6 +132,7 @@ def main():
             for state, option in (("flat", "off"), ("textured", a.materials)):
                 ctx = browser.new_context(**device)
                 ctx.add_init_script(ios.GL_TRACK)
+                ctx.add_init_script(PROGRAMS_JS)
                 ctx.add_init_script("try { localStorage.setItem('ocw-riders', "
                                     + json.dumps(riders.riders_toml(s["rider"])) + "); } catch (e) {}")
                 pg = ctx.new_page()
@@ -152,6 +175,9 @@ def main():
                      "mb": {k: round((heap.get(k) or 0) / 1e6, 1) for k in
                             ("wasm", "live", "gpu_buffers", "gpu_textures")}, "gl": st["gl"],
                      "errors": [x for x in lines if re.search(r"PAGEERROR|panicked|wgpu error|Validation|INVALID_", x)][:5]}
+                r["samplers"] = pg.evaluate("window.__samplers()")
+                if r["samplers"]["programs"] and r["samplers"]["programs"][0][1] > 16:
+                    r["errors"].append("a shader program uses more than 16 texture units")
                 pg.screenshot(path=os.path.join(a.out, f"{s['name']}-{state}.jpg"), type="jpeg", quality=92)
                 if a.frames:
                     r["frames"] = pg.evaluate(FRAMES_JS, a.frames)

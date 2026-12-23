@@ -3,7 +3,7 @@
 budget*, decision 2026-12-19, D3 (a); 11.4).
 
     scripts/test-ride-phone-memory.py [--out test-output/ride-memory] [--dir target/web]
-        [--seconds 25] [--check]
+        [--seconds 25] [--check] [--region NAME ... [--materials on,off]]
 
 Headless WebKit as an iPhone (430 x 932 CSS px at 3, touch, a Firefox-iOS
 user agent, the WebGL 2 build) rides the Hills route with one bot, sampling
@@ -12,6 +12,12 @@ the wasm memory and the GPU memory the renderer allocated
 the peak). `--check` (`make test-ride-phone-memory`) exits 1 unless the peak
 stays within the budget: wasm <= 240 MB, GPU <= 80 MB (MB = 2^20 bytes). The
 workshop app's budget (150 / 60 MB) is checked by diag-workshop-memory.py.
+`--region` (`make test-ride-phone-textures`; needs the texture set in the
+page, `make materials-web`) rides a streamed world of the files site instead
+(scripts/material-web-shots.toml [worlds], at 400 W, `--seconds`), once per
+`--materials` value, and reports what the material library adds; with
+`--check` its textures must be there at the end of the ride and the memory
+guard must not have stepped in (4.6 *The browser's texture set*).
 Pictures (one per file) and samples.json go to --out with index.md lines.
 
 Needs Playwright's WebKit (`make deps-webkit`; a Debian machine: marge, Fedora's
@@ -22,10 +28,13 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
+import tomllib
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -38,7 +47,9 @@ UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.
 SAMPLE_JS = """() => {
   const o = window.ocw || {};
   const j = (f) => { try { return f ? JSON.parse(f()) : null; } catch (e) { return String(e); } };
-  return JSON.stringify({wasm: o.wasmMemory ? o.wasmMemory() : null, gpu: j(o.gpuAllocated), frames: window.ocwFrames || 0});
+  const h = j(o.heap) || {};
+  return JSON.stringify({materials: h.materials || null, guard: h.guard || null, tiles: h.tiles_meshed, live: h.live,
+    kinds: h.gpu_kinds || null, textures: h.gpu_textures, net: j(o.netStats), wasm: o.wasmMemory ? o.wasmMemory() : null, gpu: j(o.gpuAllocated), frames: window.ocwFrames || 0});
 }"""
 
 
@@ -60,12 +71,48 @@ def verdict(samples):
     return not problems, text + ("" if not problems else " - " + "; ".join(problems))
 
 
+# Where the regions' free rides start: roads the pictures show too.
+REGION_START = {"liechtenstein": "-2430,2220", "blackforest": "9922,-5069", "tenerife": None}
+REGION_ROUTE = {"tenerife": "Las Cañadas (TF-21)"}
+
+
+def region_query(name, materials):
+    """The page options of a phone's ride on a streamed region."""
+    with open(os.path.join(HERE, "material-web-shots.toml"), "rb") as f:
+        world = tomllib.load(f)["worlds"][name]
+    with open(os.path.join(ROOT, "crates/ocw-worldstore/keys/preview-roots.json")) as f:
+        root = re.search(r'"public_key"\s*:\s*"([0-9a-fA-F]{64})"', f.read()).group(1)
+    q = {"world": world, "trust-root": root, "gpu": "webgl2", "quality": "low", "bots": 1, "power": 400,
+         "touch": "on", "name": "Ines Climber", "materials": materials}
+    q.update({"free": 1, "near": REGION_START[name]} if REGION_START[name] else {"route": REGION_ROUTE[name]})
+    return urllib.parse.urlencode(q)
+
+
+def textures_verdict(samples):
+    """(ok, text): the textures are drawn at the end of the ride and the
+    memory guard let the ride be."""
+    end = next((s for s in reversed(samples) if s.get("materials") or s.get("guard")), {})
+    m, g = end.get("materials") or {}, end.get("guard") or {}
+    problems = []
+    if m.get("stopped"):
+        problems.append(f"the textures went: {m['stopped']}")
+    if len(m.get("packs") or []) < 4:
+        problems.append(f"only {m.get('packs')} drawn")
+    if g.get("stage"):
+        problems.append(f"the memory guard stepped to {g['stage']}")
+    text = (f"textures {m.get('family')} {(m.get('bytes') or 0) / MB:.1f} MB, guard at "
+            f"{(g.get('used') or 0) / MB:.0f} of {(g.get('budget') or 0) / MB:.0f} MB")
+    return not problems, text + ("" if not problems else " - " + "; ".join(problems))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="test-output/ride-memory")
     ap.add_argument("--dir", default="target/web")
     ap.add_argument("--seconds", type=float, default=25)
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--region", action="append", choices=sorted(REGION_START))
+    ap.add_argument("--materials", default="on", help="page option values, one ride each")
     a = ap.parse_args()
     try:
         from playwright.sync_api import sync_playwright
@@ -87,7 +134,20 @@ def main():
     h = ws.server(directory, stats={})
     threading.Thread(target=h.serve_forever, daemon=True).start()
     root = f"http://127.0.0.1:{h.server_address[1]}/"
-    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    rides = [("", "route=hills&bots=1&touch=on&name=Ines%20Climber")]
+    if a.region:
+        rides = [(f"{r}-{m}", region_query(r, m)) for r in a.region for m in a.materials.split(",")]
+    good = True
+    for label, query in rides:
+        good &= ride(sync_playwright, mute_browser, root, label, query, a)
+    h.shutdown()
+    if a.check:
+        sys.exit(0 if good else 1)
+
+
+def ride(sync_playwright, mute_browser, root, label, query, a):
+    """One ride: samples, the picture, the verdict (True: within budget)."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + (f"-{label}" if label else "")
     samples, lines = [], []
     t0 = time.time()
     with sync_playwright() as pw:
@@ -107,9 +167,12 @@ def main():
             samples.append(m)
             g = m.get("gpu") if isinstance(m.get("gpu"), dict) else {}
             print(f"{step}: wasm {(m.get('wasm') or 0) / MB:.1f} MB gpu {g.get('total', 0) / MB:.1f} MB "
-                  f"(peak {g.get('peak', 0) / MB:.1f}) frames {m.get('frames')}", flush=True)
+                  f"(peak {g.get('peak', 0) / MB:.1f}) frames {m.get('frames')} tiles {m.get('tiles')} "
+                  f"textures {((m.get('materials') or {}).get('bytes') or 0) / MB:.1f} MB guard "
+                  f"{((m.get('guard') or {}).get('used') or 0) / MB:.0f} MB stage {(m.get('guard') or {}).get('stage')} "
+                  f"at {(m.get('net') or {}).get('distance_m')} m", flush=True)
 
-        pg.goto(root + "?route=hills&bots=1&touch=on&name=Ines%20Climber")
+        pg.goto(root + "?" + query)
         try:
             pg.wait_for_function("() => window.ocwGpu && document.getElementById('ocw-status').hidden"
                                  " && window.ocwFrames > 20", timeout=180000)
@@ -124,15 +187,18 @@ def main():
         pg.screenshot(path=os.path.join(a.out, name), type="jpeg", quality=88)
         ctx.close()
         browser.close()
-    h.shutdown()
     ok, text = verdict(samples)
+    if label and not label.endswith("-off"):
+        there, more = textures_verdict(samples)
+        ok, text = ok and there, f"{text}; {more}"
+    if label:
+        text = f"{label}: {text}"
     with open(os.path.join(a.out, f"ride-memory-{stamp}-samples.json"), "w") as f:
         json.dump({"samples": samples, "verdict": text, "ok": ok, "log": lines[-200:]}, f, indent=1)
     with open(os.path.join(a.out, "index.md"), "a") as f:
-        f.write(f"| {name} | The full ride app on the Hills route, WebKit as an iPhone (430 x 932 at 3, WebGL 2): {text} |\n")
+        f.write(f"| {name} | The full ride app on {label or 'the Hills route'}, WebKit as an iPhone (430 x 932 at 3, WebGL 2): {text} |\n")
     print(f"phone budget: {'ok' if ok else 'FAILED'} - {text}")
-    if a.check:
-        sys.exit(0 if ok else 1)
+    return ok
 
 
 if __name__ == "__main__":
