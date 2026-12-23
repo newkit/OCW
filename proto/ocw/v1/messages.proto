@@ -718,6 +718,13 @@ message Hello {
   // transport. Absent: an app up to 0.2.16 or a browser, whose own
   // transport must be heard first after a long drop.
   bool probes_silent_path = 19;
+  // The client finds the roads of the vehicles' routes by their ids
+  // (TrafficRoute.edge_ids; spec 4.7.5 *Road traffic on a lean network*).
+  // Absent: an older client. It gets the routes by edge index, which is
+  // right while the server holds its world's roads in the world's order,
+  // and no vehicles from a server that opened only the blocks around its
+  // start.
+  bool traffic_edge_ids = 20;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1285,12 +1292,18 @@ enum TrafficMotion {
 
 // A route of graph edges, in parallel packed arrays (one entry a step).
 message TrafficRoute {
-  // edge index × 2, + 1 when driven from its `to` to its `from`.
+  // edge index × 2, + 1 when driven from its `to` to its `from`. With
+  // edge_ids only the direction (0 or 1).
   repeated uint32 edges = 1 [packed = true];
   // The driver's desired speed on the step (m/s), exactly the server's.
   repeated float speeds = 2 [packed = true];
   // The radius of the turn at the step's end into the next (m).
   repeated float turn_r = 3 [packed = true];
+  // The roads' stable ids (Edge.id), on a grid zone of keyed blocks for a
+  // client that says Hello.traffic_edge_ids: each side numbers the blocks
+  // it has loaded in its own order. A road the client has not loaded is
+  // one the vehicle reaches later. Empty: by index (`edges`).
+  repeated fixed64 edge_ids = 4 [packed = true];
 }
 
 // A vehicle's plan (ocw_sim::traffic::Plan): everything the client's

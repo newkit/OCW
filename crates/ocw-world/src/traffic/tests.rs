@@ -580,7 +580,7 @@ fn rules_without_data_follow_the_class() {
         SpeedLimit::Kmh(90)
     );
     assert!(!rr.edge(&edge(RoadClass::Cycleway)).has_traffic());
-    assert!(rr.controls_on(EdgeId(1)).is_empty());
+    assert!(rr.controls_on(&edge(RoadClass::Primary)).is_empty());
     // Without TRFC every road keeps the class's demand (T11).
     assert_eq!(rr.edge(&edge(RoadClass::Primary)).flow, 1.0);
 }

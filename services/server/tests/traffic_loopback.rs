@@ -184,13 +184,13 @@ impl Follow {
                 self.followers.remove(id);
             }
             for c in &u.changes {
-                let c = change_from_wire(c, u.tick).unwrap();
+                let (c, _) = change_from_wire(c, u.tick).unwrap();
                 if let Some(f) = self.followers.get_mut(&c.id) {
                     f.apply(&c);
                 }
             }
             for s in &u.spawns {
-                let p = spawn_from_wire(s, u.tick).unwrap();
+                let (p, _) = spawn_from_wire(s, u.tick).unwrap();
                 self.followers.insert(p.id, PlanFollower::new(&p));
             }
         }

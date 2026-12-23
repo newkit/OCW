@@ -32,40 +32,75 @@ fn motion_from_wire(kind: i32, a: f32, target: f32) -> Motion {
     }
 }
 
+/// How a route's roads are named on the wire.
+#[derive(Clone, Copy)]
+pub enum Roads<'a> {
+    /// By the sender's edge index: both sides hold the same graph.
+    Index,
+    /// By the edges' stable ids (`TrafficRoute.edge_ids`): the id of an
+    /// edge index.
+    Ids(&'a dyn Fn(u32) -> u64),
+}
+
+/// The edge of a received step whose road came by its id ([`Route::ids`]).
+pub const EDGE_BY_ID: u32 = u32::MAX;
+
+/// A received route.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Route {
+    /// The steps; with `ids` every edge is [`EDGE_BY_ID`].
+    pub steps: Vec<Step>,
+    /// The roads' stable ids, one a step (empty: the steps' indices hold).
+    pub ids: Vec<u64>,
+}
+
 /// A route as packed arrays.
-pub fn route_to_wire(route: &[Step]) -> v1::TrafficRoute {
+pub fn route_to_wire(route: &[Step], roads: Roads) -> v1::TrafficRoute {
     v1::TrafficRoute {
         edges: route
             .iter()
-            .map(|s| s.edge * 2 + u32::from(!s.forward))
+            .map(|s| match roads {
+                Roads::Index => s.edge * 2 + u32::from(!s.forward),
+                Roads::Ids(_) => u32::from(!s.forward),
+            })
             .collect(),
+        edge_ids: match roads {
+            Roads::Index => Vec::new(),
+            Roads::Ids(id) => route.iter().map(|s| id(s.edge)).collect(),
+        },
         speeds: route.iter().map(|s| s.speed).collect(),
         turn_r: route.iter().map(|s| s.turn_r).collect(),
     }
 }
 
 /// A received route (`None` when its arrays differ in length).
-pub fn route_from_wire(r: &v1::TrafficRoute) -> Option<Vec<Step>> {
-    if r.speeds.len() != r.edges.len() || r.turn_r.len() != r.edges.len() {
+pub fn route_from_wire(r: &v1::TrafficRoute) -> Option<Route> {
+    let by_id = !r.edge_ids.is_empty();
+    if r.speeds.len() != r.edges.len()
+        || r.turn_r.len() != r.edges.len()
+        || (by_id && r.edge_ids.len() != r.edges.len())
+    {
         return None;
     }
-    Some(
-        r.edges
+    Some(Route {
+        ids: r.edge_ids.clone(),
+        steps: r
+            .edges
             .iter()
             .zip(&r.speeds)
             .zip(&r.turn_r)
             .map(|((&e, &speed), &turn_r)| Step {
-                edge: e / 2,
+                edge: if by_id { EDGE_BY_ID } else { e / 2 },
                 forward: e % 2 == 0,
                 speed,
                 turn_r,
             })
             .collect(),
-    )
+    })
 }
 
 /// A plan for an update at `update_tick`.
-pub fn spawn_to_wire(p: &Plan, update_tick: Tick) -> v1::TrafficSpawn {
+pub fn spawn_to_wire(p: &Plan, update_tick: Tick, roads: Roads) -> v1::TrafficSpawn {
     let (motion, accel, target) = motion_to_wire(p.motion);
     let d = p.driver;
     v1::TrafficSpawn {
@@ -74,7 +109,7 @@ pub fn spawn_to_wire(p: &Plan, update_tick: Tick) -> v1::TrafficSpawn {
         look: p.look,
         age: age(update_tick, p.tick),
         driver: vec![d.accel, d.decel, d.lateral, d.headway, d.gap],
-        route: Some(route_to_wire(&p.route)),
+        route: Some(route_to_wire(&p.route, roads)),
         base: p.base,
         s: p.s,
         v: p.v,
@@ -90,17 +125,18 @@ pub fn spawn_to_wire(p: &Plan, update_tick: Tick) -> v1::TrafficSpawn {
     }
 }
 
-/// A received plan (`None`: malformed or an unknown vehicle class).
-pub fn spawn_from_wire(m: &v1::TrafficSpawn, update_tick: Tick) -> Option<Plan> {
+/// A received plan and its roads' ids ([`Route::ids`]; `None`: malformed
+/// or an unknown vehicle class).
+pub fn spawn_from_wire(m: &v1::TrafficSpawn, update_tick: Tick) -> Option<(Plan, Vec<u64>)> {
     let class = VehicleClass::from_index(m.class as usize)?;
     let [accel, decel, lateral, headway, gap] = m.driver[..] else {
         return None;
     };
-    let route = route_from_wire(m.route.as_ref()?)?;
+    let Route { steps: route, ids } = route_from_wire(m.route.as_ref()?)?;
     if route.is_empty() {
         return None;
     }
-    Some(Plan {
+    let plan = Plan {
         id: m.id,
         class,
         look: m.look,
@@ -125,11 +161,12 @@ pub fn spawn_from_wire(m: &v1::TrafficSpawn, update_tick: Tick) -> Option<Plan> 
         },
         line: m.line,
         doors: m.doors,
-    })
+    };
+    Some((plan, ids))
 }
 
 /// A change for an update at `update_tick`.
-pub fn change_to_wire(c: &PlanChange, update_tick: Tick) -> v1::TrafficChange {
+pub fn change_to_wire(c: &PlanChange, update_tick: Tick, roads: Roads) -> v1::TrafficChange {
     let (motion, accel, target) = motion_to_wire(c.motion);
     v1::TrafficChange {
         id: c.id,
@@ -141,7 +178,7 @@ pub fn change_to_wire(c: &PlanChange, update_tick: Tick) -> v1::TrafficChange {
         motion,
         accel,
         target,
-        extend: (!c.extend.is_empty()).then(|| route_to_wire(&c.extend)),
+        extend: (!c.extend.is_empty()).then(|| route_to_wire(&c.extend, roads)),
         shift_at: c.shift.at,
         shift_to: c.shift.to,
         shift_rate: c.shift.rate,
@@ -149,13 +186,17 @@ pub fn change_to_wire(c: &PlanChange, update_tick: Tick) -> v1::TrafficChange {
     }
 }
 
-/// A received change (`None`: a malformed route extension).
-pub fn change_from_wire(m: &v1::TrafficChange, update_tick: Tick) -> Option<PlanChange> {
-    let extend = match &m.extend {
+/// A received change and the ids of its extension's roads (`None`: a
+/// malformed route extension).
+pub fn change_from_wire(
+    m: &v1::TrafficChange,
+    update_tick: Tick,
+) -> Option<(PlanChange, Vec<u64>)> {
+    let Route { steps: extend, ids } = match &m.extend {
         Some(r) => route_from_wire(r)?,
-        None => Vec::new(),
+        None => Route::default(),
     };
-    Some(PlanChange {
+    let change = PlanChange {
         id: m.id,
         tick: update_tick.saturating_sub(u64::from(m.age)),
         step: m.step,
@@ -170,7 +211,8 @@ pub fn change_from_wire(m: &v1::TrafficChange, update_tick: Tick) -> Option<Plan
             rate: m.shift_rate,
         },
         doors: m.doors,
-    })
+    };
+    Some((change, ids))
 }
 
 #[cfg(test)]
@@ -228,7 +270,7 @@ mod tests {
         let p = plan();
         let u = v1::TrafficUpdate {
             tick: 1000,
-            spawns: vec![spawn_to_wire(&p, 1000)],
+            spawns: vec![spawn_to_wire(&p, 1000, Roads::Index)],
             changes: vec![change_to_wire(
                 &PlanChange {
                     id: 42,
@@ -247,6 +289,7 @@ mod tests {
                     doors: true,
                 },
                 1000,
+                Roads::Index,
             )],
             despawns: vec![5, 6],
             reset: true,
@@ -263,10 +306,11 @@ mod tests {
         let Ok(v1::server_message::Msg::Traffic(back)) = decode_server(&bytes) else {
             panic!("a traffic update");
         };
-        let q = spawn_from_wire(&back.spawns[0], back.tick).unwrap();
+        let (q, ids) = spawn_from_wire(&back.spawns[0], back.tick).unwrap();
+        assert!(ids.is_empty(), "by index");
         assert_eq!(q, p, "the plan keeps every bit");
         assert_eq!(q.driver.headway.to_bits(), p.driver.headway.to_bits());
-        let c = change_from_wire(&back.changes[0], back.tick).unwrap();
+        let (c, _) = change_from_wire(&back.changes[0], back.tick).unwrap();
         assert_eq!((c.tick, c.step, c.motion), (995, 4, Motion::Stopped));
         assert_eq!(c.extend, p.route);
         assert_eq!((c.shift.at, c.shift.to, c.shift.rate), (-0.3, 0.0, 0.5));
@@ -278,19 +322,19 @@ mod tests {
     #[test]
     fn malformed_plans_are_dropped() {
         let p = plan();
-        let mut m = spawn_to_wire(&p, 1000);
+        let mut m = spawn_to_wire(&p, 1000, Roads::Index);
         m.class = 99;
         assert!(spawn_from_wire(&m, 1000).is_none(), "unknown class");
-        let mut m = spawn_to_wire(&p, 1000);
+        let mut m = spawn_to_wire(&p, 1000, Roads::Index);
         m.driver.pop();
         assert!(spawn_from_wire(&m, 1000).is_none(), "driver incomplete");
-        let mut m = spawn_to_wire(&p, 1000);
+        let mut m = spawn_to_wire(&p, 1000, Roads::Index);
         m.route.as_mut().unwrap().speeds.pop();
         assert!(
             spawn_from_wire(&m, 1000).is_none(),
             "arrays of other lengths"
         );
-        let mut m = spawn_to_wire(&p, 1000);
+        let mut m = spawn_to_wire(&p, 1000, Roads::Index);
         m.route = None;
         assert!(spawn_from_wire(&m, 1000).is_none(), "no route");
     }
@@ -300,15 +344,38 @@ mod tests {
     #[test]
     fn a_spawn_is_small() {
         let mut p = plan();
-        let two = prost::Message::encoded_len(&spawn_to_wire(&p, 1000));
+        let two = prost::Message::encoded_len(&spawn_to_wire(&p, 1000, Roads::Index));
         assert!(two < 135, "{two} bytes");
         let step = p.route[1];
         p.route.extend(std::iter::repeat_n(step, 10));
-        let twelve = prost::Message::encoded_len(&spawn_to_wire(&p, 1000));
+        let twelve = prost::Message::encoded_len(&spawn_to_wire(&p, 1000, Roads::Index));
         assert!(
             twelve - two <= 10 * 12,
             "{} bytes a step",
             (twelve - two) / 10
         );
+    }
+
+    /// On a keyed grid the roads come by their ids (spec 4.7.5 *Road
+    /// traffic on a lean network*): direction, speeds and turns the same,
+    /// no index; arrays of other lengths are dropped.
+    #[test]
+    fn routes_name_their_roads_by_id() {
+        let p = plan();
+        let id = |e: u32| 0xA000_0000_0000_0000 + u64::from(e);
+        let m = spawn_to_wire(&p, 1000, Roads::Ids(&id));
+        assert_eq!(m.route.as_ref().unwrap().edges, vec![0, 1]);
+        let (q, ids) = spawn_from_wire(&m, 1000).unwrap();
+        assert_eq!(ids, vec![id(7), id(1234)]);
+        for (a, b) in p.route.iter().zip(&q.route) {
+            assert_eq!(b.edge, EDGE_BY_ID);
+            assert_eq!(
+                (a.forward, a.speed, a.turn_r),
+                (b.forward, b.speed, b.turn_r)
+            );
+        }
+        let mut short = m;
+        short.route.as_mut().unwrap().edge_ids.pop();
+        assert!(spawn_from_wire(&short, 1000).is_none());
     }
 }

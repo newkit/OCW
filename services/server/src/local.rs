@@ -460,6 +460,7 @@ mod tests {
                 takes_route_edges: false,
                 weather_cells: false,
                 probes_silent_path: false,
+                traffic_edge_ids: false,
                 rides_earth: false,
             }))))
             .unwrap();
@@ -504,6 +505,7 @@ mod tests {
             takes_route_edges: false,
             weather_cells: false,
             probes_silent_path: false,
+            traffic_edge_ids: false,
             rides_earth: false,
         }))));
         let welcome = s.drain();
@@ -553,6 +555,7 @@ mod tests {
             takes_route_edges: false,
             weather_cells: false,
             probes_silent_path: false,
+            traffic_edge_ids: false,
             rides_earth: false,
         })))
     }

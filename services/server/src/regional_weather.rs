@@ -850,6 +850,7 @@ mod tests {
                 display_name: name.into(),
                 weather_cells: cells,
                 probes_silent_path: false,
+                traffic_edge_ids: false,
                 compact_snapshots: compact,
                 route_tracks: true,
                 takes_route_edges: true,

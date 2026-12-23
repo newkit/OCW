@@ -285,7 +285,8 @@ pub struct RoadNetwork {
     /// Each edge's dense geometry, made when first asked for (spec §14
     /// Phase 10 B2: made for every edge at once it took ~100 MB on
     /// Tenerife's 9,000 km of roads; a ride needs a few hundred edges).
-    geometry: Vec<std::sync::OnceLock<EdgeGeometry>>,
+    /// Shared: a grown network ([`Self::regrown`]) keeps what was made.
+    geometry: Vec<std::sync::OnceLock<std::sync::Arc<EdgeGeometry>>>,
     by_id: HashMap<EdgeId, usize>,
     /// Default rule 4 on equal roads: right (right-hand traffic) or left.
     pub keep_left: bool,
@@ -370,6 +371,14 @@ pub trait TileFeed: Send + Sync + std::fmt::Debug {
         _net: &RoadNetwork,
     ) -> Option<RoadNetwork> {
         None
+    }
+    /// Whether the network's road indices are those of the zone loaded
+    /// whole (also with blocks dropped since: their slots stay). `false`:
+    /// only the blocks around a start were opened, the rest came in the
+    /// order of the ride – another holder of the zone numbers its roads
+    /// otherwise (spec 4.7.5 *Road traffic on a lean network*).
+    fn whole_order(&self) -> bool {
+        true
     }
     /// How far the room's riders may spread (spec 4.7.5 W5 (c)): no
     /// graph block beyond it is read.
@@ -480,7 +489,28 @@ impl RoadNetwork {
         graph: impl Into<std::sync::Arc<RoadGraph>>,
         pkg: &crate::WorldPackage,
     ) -> Self {
-        let mut n = Self::new(graph);
+        self.regrown_on(Self::new(graph), pkg)
+    }
+
+    /// The network bare on `graph`, its edge index made too: a worker's
+    /// part of [`Self::regrown_on`], so the frame does not pay for it.
+    pub fn prepared(graph: impl Into<std::sync::Arc<RoadGraph>>) -> Self {
+        let n = Self::new(graph);
+        n.edge_grid.get_or_init(|| EdgeGrid::of(&n.graph));
+        n
+    }
+
+    /// [`Self::regrown`] on a network made before ([`Self::prepared`]).
+    pub fn regrown_on(&self, mut n: Self, pkg: &crate::WorldPackage) -> Self {
+        // A road that stays keeps its dense geometry: nobody makes it again
+        // in the tick or frame after a block came.
+        for (e, g) in self.geometry.iter().enumerate() {
+            if let Some(g) = g.get()
+                && n.graph.edges.get(e).is_some_and(|x| !x.is_tombstone())
+            {
+                let _ = n.geometry[e].set(g.clone());
+            }
+        }
         n.keep_left = self.keep_left;
         n.package = self.package.clone();
         n.obstacles = self.obstacles.clone();
@@ -488,12 +518,30 @@ impl RoadNetwork {
         n.leaves = self.leaves.clone();
         n.ground = self.ground.clone();
         n.woods = self.woods.clone();
-        n.traffic = self.traffic.clone();
+        // A grid's traffic rules come and go with its blocks (spec 4.7.5
+        // *Road traffic on a lean network*).
+        n.traffic = match &pkg.traffic {
+            Some(t) if !t.blocks.is_empty() => Some(crate::traffic::TrafficData::for_ride(t)),
+            _ => self.traffic.clone(),
+        };
         n.traffic_country = self.traffic_country;
         n.closure_gates = self.closure_gates.clone();
         n.cached_area = self.cached_area.clone();
         n.tile_feed = self.tile_feed.clone();
         n.with_package_junctions(pkg)
+    }
+
+    /// The roads that came or went between `old` and this network, a
+    /// [`Self::regrown`] of it (by edge index; every other road's index and
+    /// geometry are the same in both).
+    pub fn changed_edges(&self, old: &RoadNetwork) -> Vec<usize> {
+        let (a, b) = (&old.graph.edges, &self.graph.edges);
+        (0..b.len())
+            .filter(|&e| match a.get(e) {
+                Some(o) => o.is_tombstone() != b[e].is_tombstone(),
+                None => !b[e].is_tombstone(),
+            })
+            .collect()
     }
 
     /// Whether every edge of `edges` is a live road here with the same id
@@ -534,6 +582,18 @@ impl RoadNetwork {
             Some(n) => n.wire_vertex(v),
             None => v.0,
         }
+    }
+
+    /// Whether the wire names this network's roads by their stable ids (a
+    /// grid zone of keyed blocks: every holder has its own part of them).
+    pub fn roads_by_id(&self) -> bool {
+        self.numbering.as_ref().is_some_and(|n| n.keyed)
+    }
+
+    /// Whether road indices mean the same to everyone on this world
+    /// ([`TileFeed::whole_order`]).
+    pub fn whole_order(&self) -> bool {
+        self.tile_feed.as_ref().is_none_or(|f| f.whole_order())
     }
 
     /// The vertex the wire's number `w` names here (`None`: not in this
@@ -641,8 +701,13 @@ impl RoadNetwork {
     /// country of its time zone ([`crate::traffic::RoadRules::of`]).
     pub fn with_traffic_of(self, package: &crate::WorldPackage) -> Self {
         let country = crate::traffic::RoadRules::of(package).country;
-        self.with_driving_side_of(package)
-            .with_traffic(package.traffic.clone(), country)
+        self.with_driving_side_of(package).with_traffic(
+            package
+                .traffic
+                .as_ref()
+                .map(crate::traffic::TrafficData::for_ride),
+            country,
+        )
     }
 
     /// The same network with the driving side of its package's world
@@ -892,7 +957,8 @@ impl RoadNetwork {
     }
 
     pub fn geometry(&self, i: usize) -> &EdgeGeometry {
-        self.geometry[i].get_or_init(|| EdgeGeometry::new(&self.graph.edges[i]))
+        self.geometry[i]
+            .get_or_init(|| std::sync::Arc::new(EdgeGeometry::new(&self.graph.edges[i])))
     }
 
     /// How many edges' dense geometry was made so far.

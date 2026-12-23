@@ -1235,7 +1235,16 @@ impl LeanZone {
     ) -> Result<Vec<ocw_world::grid::assemble::PartBlock>, String> {
         blocks
             .iter()
-            .map(|b| ocw_world::grid::assemble::read_part_block(&self.zone, b))
+            .map(|b| {
+                let mut b = ocw_world::grid::assemble::read_part_block(&self.zone, b)?;
+                if cfg!(target_arch = "wasm32") {
+                    // The browser shows no road traffic (spec 14 Phase 18
+                    // Q9 (b)) and spares the memory, as it skips a
+                    // package's `TRFC`.
+                    b.package.drop_traffic();
+                }
+                Ok(b)
+            })
             .collect()
     }
 }

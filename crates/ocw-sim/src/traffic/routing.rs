@@ -249,3 +249,68 @@ pub fn shortest_route(
     }
     None
 }
+
+/// The quickest legal way from the end of `from` to vertex `to` of at most
+/// `max_m` metres (without `from`), as [`shortest_route`] but looking only
+/// at the roads within `max_m` of its start: a gap in a bus line costs the
+/// neighbourhood, not the region.
+pub fn short_way(
+    net: &RoadNetwork,
+    rules: &[EdgeRule],
+    class: VehicleClass,
+    from: (usize, bool),
+    to: VertexId,
+    max_m: f64,
+) -> Option<Vec<(usize, bool)>> {
+    let verts = &net.graph().vertices;
+    let start = verts[net.end_vertex(from.0, from.1).0 as usize];
+    let near = |v: VertexId| {
+        let p = verts[v.0 as usize];
+        (p[0] - start[0]).hypot(p[1] - start[1]) <= max_m
+    };
+    if !rules[from.0].allows(class, from.1) || !near(to) {
+        return None;
+    }
+    let state = |e: usize, f: bool| e * 2 + usize::from(!f);
+    let time =
+        |e: usize| net.edge(e).length_m() / rules[e].speed.min(class.traits().top_speed).max(1.0);
+    // Per state: (time, metres after `from`, the state before).
+    let mut best: std::collections::HashMap<usize, (f64, f64, usize)> = Default::default();
+    let mut heap = BinaryHeap::new();
+    let s0 = state(from.0, from.1);
+    best.insert(s0, (0.0, 0.0, usize::MAX));
+    heap.push(Node {
+        cost: 0.0,
+        state: s0,
+    });
+    while let Some(Node { cost: c, state: s }) = heap.pop() {
+        let (known, metres, _) = best[&s];
+        if c > known {
+            continue;
+        }
+        let (e, f) = (s / 2, s.is_multiple_of(2));
+        let v = net.end_vertex(e, f);
+        if v == to {
+            let mut out = Vec::new();
+            let mut k = s;
+            while k != s0 {
+                out.push((k / 2, k.is_multiple_of(2)));
+                k = best[&k].2;
+            }
+            out.reverse();
+            return Some(out);
+        }
+        for (x, xf) in exits(net, rules, class, v, Some(e)) {
+            let m = metres + net.edge(x).length_m();
+            if m > max_m || !near(net.end_vertex(x, xf)) {
+                continue;
+            }
+            let (t, nc) = (state(x, xf), c + time(x));
+            if best.get(&t).is_none_or(|b| nc < b.0) {
+                best.insert(t, (nc, m, s));
+                heap.push(Node { cost: nc, state: t });
+            }
+        }
+    }
+    None
+}

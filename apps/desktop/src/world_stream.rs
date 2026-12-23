@@ -1999,6 +1999,9 @@ pub(crate) mod tests {
             ocw_server::ServerConfig {
                 bots: 0,
                 voice: None,
+                // Cars all the way (spec 4.7.5 *Road traffic on a lean
+                // network*).
+                road_traffic: ocw_core::traffic::RoadTraffic::Busy,
                 ..Default::default()
             },
         );
@@ -2154,6 +2157,47 @@ pub(crate) mod tests {
         assert!(client_changes >= 5, "{client_changes} for {st:?}");
         assert_eq!(s.stats.frames_missing, 0, "{}", s.status_line());
         assert!(slowest < 0.25, "slowest frame {slowest:.3} s");
+        // The rider stops: this ride was a hundred times faster than any
+        // car, now they come from both sides (a minute and a half).
+        for _ in 0..4500 {
+            let mut out = server.tick();
+            out.extend(
+                server
+                    .take_directed()
+                    .into_iter()
+                    .filter(|(c, _)| *c == conn)
+                    .map(|(_, b)| b),
+            );
+            let mut c = app
+                .world_mut()
+                .resource_mut::<crate::connection::ClientState>();
+            for b in &out {
+                if !matches!(ocw_protocol::decode_server(b), Ok(S::Snapshot(_))) {
+                    c.0.on_server_message(b, 0.0);
+                }
+            }
+        }
+        let s = app.world().resource::<DesktopStream>();
+        // The road traffic went on on every network, and the app has the
+        // server's cars near the rider at the end of the ride, on roads
+        // that came during it.
+        let (grown, _) = server.traffic_grown();
+        assert!(grown >= 5, "{grown} for {st:?}");
+        let sim = server.traffic_sim().expect("road traffic");
+        let snet = server.session().network().unwrap();
+        let cars = app
+            .world()
+            .resource::<crate::connection::ClientState>()
+            .0
+            .vehicles()
+            .positions_at(sim.tick());
+        assert!(!cars.is_empty(), "no cars at the end of the ride");
+        let theirs: std::collections::BTreeMap<u32, [f64; 2]> =
+            sim.views(snet).iter().map(|v| (v.id, v.xz)).collect();
+        for (id, p) in &cars {
+            let q = theirs.get(id).expect("the server's car");
+            assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 2.0, "{id}: {p:?} {q:?}");
+        }
         let line = s.blocks_line().unwrap();
         assert!(
             line.starts_with("road blocks ") && line.contains(" of 7 ("),

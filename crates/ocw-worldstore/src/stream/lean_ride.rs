@@ -67,6 +67,9 @@ pub struct Change {
     /// The blocks held after the change.
     pub held: Vec<GridBlock>,
     pub graph: Arc<RoadGraph>,
+    /// The bare network on it with its indexes (made on the worker:
+    /// [`RoadNetwork::prepared`]).
+    pub fresh: RoadNetwork,
     pub fingerprint: u64,
     pub junctions: Option<JunctionData>,
     pub numbering: Arc<WireNumbering>,
@@ -302,12 +305,12 @@ impl LeanRide {
                 let held: Vec<_> = c.held.iter().map(|b| b.rect_in(&self.frame)).collect();
                 base.drop_block_extras(&gone, &held, &c.graph);
             }
-            last = Some((c.graph, c.fingerprint, c.junctions, c.numbering));
+            last = Some((c.graph, c.fresh, c.fingerprint, c.junctions, c.numbering));
         }
-        let (graph, fp, junctions, numbering) = last?;
-        base.set_part_graph(graph.clone(), fp, junctions);
+        let (graph, fresh, fp, junctions, numbering) = last?;
+        base.set_part_graph(graph, fp, junctions);
         let next = Arc::new(
-            net.regrown(graph, base.base())
+            net.regrown_on(fresh, base.base())
                 .with_wire_numbering(Some(numbering)),
         );
         self.stats.changes += 1;
@@ -424,11 +427,13 @@ impl Worker {
             let g = self.part.graph();
             let fp = g.fingerprint();
             let junctions = self.part.junctions(&g, fp);
+            let g = Arc::new(g);
             Change {
+                fresh: RoadNetwork::prepared(g.clone()),
                 added,
                 dropped,
                 held: self.part.blocks().iter().copied().collect(),
-                graph: Arc::new(g),
+                graph: g,
                 fingerprint: fp,
                 junctions,
                 numbering: Arc::new(self.part.numbering().clone()),
@@ -473,6 +478,10 @@ impl RideFeed {
 }
 
 impl TileFeed for RideFeed {
+    fn whole_order(&self) -> bool {
+        false
+    }
+
     /// The tiles come with the app's own stream (the frame's residency).
     fn around(&self, _places: &[[f64; 2]]) {}
 
