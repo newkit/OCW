@@ -1,8 +1,8 @@
 // The ground detail where its plants are real ones near the camera (spec
 // 4.6.2 *Real plants near the camera*; `ground_plants.rs`): lit, faded,
 // wetted and snowed on like the ground detail in the trees' material
-// (`see_through.wesl`, whose `see_through_keep`, `bayer4` and `sway_offset`
-// are copied here word for word – a test compares them), and split between
+// (`see_through.wesl`, whose `see_through_keep` and `sway_offset` are copied
+// here word for word – a test compares them), and split between
 // the simple bits and the real plants by the distance to the eye, in
 // complementary pixels of an ordered dither.
 
@@ -16,6 +16,7 @@ import bevy_pbr::render::{
 };
 import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
+import ocw_render::tree_path;
 import ocw_render::world_globals::{world, season_snow};
 
 struct GroundPlantFade {
@@ -55,18 +56,6 @@ fn see_through_keep(p: vec3<f32>, eye: vec3<f32>, focus: vec4<f32>, shape: vec4<
         }
     }
     return keep;
-}
-
-// Ordered dither threshold in (0, 1) for a pixel (4 × 4 Bayer matrix).
-fn bayer4(frag_xy: vec2<f32>) -> f32 {
-    var m = array<f32, 16>(
-        0.0, 8.0, 2.0, 10.0,
-        12.0, 4.0, 14.0, 6.0,
-        3.0, 11.0, 1.0, 9.0,
-        15.0, 7.0, 13.0, 5.0,
-    );
-    let c = vec2<u32>(floor(frag_xy)) % 4u;
-    return (m[c.y * 4u + c.x] + 0.5) / 16.0;
 }
 
 fn sway_offset(height: f32, tree: f32, amount: f32, phase: f32) -> f32 {
@@ -129,7 +118,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
             gone = d > r + reach;
         }
         if gone {
-            out.position = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+            out.position = tree_path::NOWHERE;
         }
     }
     out.color = vec4<f32>(vertex.color.rgb, 1.0);
@@ -145,7 +134,7 @@ fn fragment(
     in: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
-    let t = bayer4(in.position.xy);
+    let t = tree_path::bayer4(in.position.xy);
     if in.uv.y > 0.5 {
         // Exactly complementary pixels: the simple bit where its share
         // reaches the pixel's threshold, the real plant where it does not.

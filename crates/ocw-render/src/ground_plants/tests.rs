@@ -292,7 +292,7 @@ fn the_shader_copies_the_tree_shader_and_declares_what_it_calls() {
         let end = from + src[from..].find("\n}").unwrap();
         src[from..end].to_owned()
     };
-    for f in ["see_through_keep", "bayer4", "sway_offset"] {
+    for f in ["see_through_keep", "sway_offset"] {
         assert_eq!(body(own, f), body(trees, f), "{f}");
     }
     const BUILT_IN: [&str; 21] = [

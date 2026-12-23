@@ -31,6 +31,7 @@ use ocw_world::{TileKey, WorldPackage};
 use crate::flora::{Detail, PlantAt};
 use crate::late::LateCommands;
 use crate::package::{Keep, MeshArrays, TileGround, TreeSite};
+use crate::tree_path::TreeArrays;
 
 /// Chunks per tile side (200 m chunks for 1 km tiles).
 pub const CHUNKS: u32 = 5;
@@ -213,8 +214,9 @@ impl NearPlants {
     /// The near mesh (its arrays no longer than needed). Where a plant
     /// has a close model (spec 4.6.1 T2, the desktop), every vertex carries
     /// its plant's foot in the second texture coordinates
-    /// ([`crate::close_plants::add_feet`]), so the shader can hand the
-    /// plant to its close model near the camera.
+    /// ([`crate::tree_path::encode`]), so the shader can hand the plant to
+    /// its close model near the camera, and to the pipeline that tests its
+    /// pixels where it needs that.
     pub fn build(&self) -> MeshArrays {
         let mut m = MeshArrays::default();
         let feet = self.has_close();
@@ -222,24 +224,25 @@ impl NearPlants {
             let from = m.positions.len();
             crate::flora::plant(&mut m, p.sp, &p.at, &p.look, Detail::Near);
             if feet {
-                if crate::close_plants::has_close(p.sp) {
-                    crate::close_plants::add_feet(&mut m, from, p.at.base);
-                } else {
-                    crate::close_plants::no_feet(&mut m, from);
-                }
+                let close = crate::close_plants::has_close(p.sp);
+                crate::tree_path::add_feet(&mut m, from, p.at.base, close);
             }
         }
         for v in &self.vines {
+            let from = m.positions.len();
             crate::flora::vine_row(&mut m, v.a, v.b, v.height, &v.look, v.colour);
+            if feet {
+                crate::tree_path::add_feet(&mut m, from, (v.a + v.b) / 2.0, false);
+            }
         }
         for c in &self.stands {
+            let from = m.positions.len();
             crate::flora::stand_cell(
                 &mut m, c.centre, c.size, c.ys, c.tops, c.shades, c.open, c.colour,
             );
-        }
-        if feet {
-            let n = m.uvs_b.len();
-            crate::close_plants::no_feet(&mut m, n);
+            if feet {
+                crate::tree_path::add_feet(&mut m, from, c.centre, false);
+            }
         }
         m.shrink_to_fit();
         m
@@ -456,7 +459,7 @@ impl LazyPlants {
 
 /// A chunk's near mesh being built on the task pool ([`lazy_plants`]).
 #[derive(Component)]
-pub struct LazyBuild(Task<MeshArrays>);
+pub struct LazyBuild(Task<TreeArrays>);
 
 impl LazyBuild {
     /// Whether its task is done (and the result waits for [`lazy_plants`]).
@@ -587,7 +590,7 @@ pub fn lazy_plants(
             commands.entity(e).try_remove::<LazyBuild>().late_insert(
                 "plants",
                 (
-                    Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), lazy.kind())),
+                    m.components(&mut meshes, lazy.material.clone(), lazy.kind()),
                     MeshMaterial3d(lazy.material.clone()),
                 ),
             );
@@ -648,23 +651,26 @@ pub fn lazy_plants(
     // The chunks in view are built in this frame (a teleport, a new tile:
     // like the urgent tiles), in parallel on the desktop.
     #[cfg(not(target_arch = "wasm32"))]
-    let built: Vec<MeshArrays> = {
-        let tasks: Vec<Task<MeshArrays>> = now
+    let built: Vec<TreeArrays> = {
+        let tasks: Vec<Task<TreeArrays>> = now
             .iter()
             .map(|(_, plants, _)| {
                 let plants = plants.clone();
-                AsyncComputeTaskPool::get().spawn(async move { plants.build() })
+                AsyncComputeTaskPool::get().spawn(async move { TreeArrays::of(plants.build()) })
             })
             .collect();
         tasks.into_iter().map(bevy::tasks::block_on).collect()
     };
     #[cfg(target_arch = "wasm32")]
-    let built: Vec<MeshArrays> = now.iter().map(|(_, plants, _)| plants.build()).collect();
+    let built: Vec<TreeArrays> = now
+        .iter()
+        .map(|(_, plants, _)| TreeArrays::of(plants.build()))
+        .collect();
     for ((e, _, material), m) in now.into_iter().zip(built) {
         commands.entity(e).late_insert(
             "plants",
             (
-                Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), "plants near")),
+                m.components(&mut meshes, material.clone(), "plants near"),
                 MeshMaterial3d(material),
             ),
         );
@@ -694,11 +700,11 @@ fn start_lazy(commands: &mut Commands, e: Entity, lazy: &LazyPlants) {
     let plants = lazy.plants.clone();
     let far = lazy.far;
     let task = AsyncComputeTaskPool::get().spawn(async move {
-        if far {
+        TreeArrays::of(if far {
             plants.build_far()
         } else {
             plants.build()
-        }
+        })
     });
     commands.entity(e).late_insert("plants", LazyBuild(task));
 }
@@ -712,7 +718,7 @@ pub struct TreeChunk {
     /// The far models (built with the tile; left empty when the far
     /// meshes are built near the camera from the recipes,
     /// [`LazyPlants::far`]).
-    pub far: MeshArrays,
+    pub far: TreeArrays,
     /// The plants with a far model (in `far`, or to be built from `near`).
     pub far_plants: usize,
     /// Trees (grid, mapped and orchard trees) in the chunk.
@@ -900,7 +906,7 @@ pub fn tile_plants_with(
         ch.near.plants.push(NearPlant { sp, at, look });
         if !near_only {
             if build_far {
-                crate::flora::plant(&mut ch.far, sp, &at, &look, Detail::Far);
+                crate::flora::plant(&mut ch.far.mesh, sp, &at, &look, Detail::Far);
             }
             ch.far_plants += 1;
         }
@@ -1009,7 +1015,8 @@ pub fn tile_plants_with(
     details.retain(|c| !c.near.is_empty());
     for c in chunks.iter_mut().chain(details.iter_mut()) {
         c.near.shrink_to_fit();
-        c.far.shrink_to_fit();
+        c.far.mesh.shrink_to_fit();
+        c.far = TreeArrays::of(std::mem::take(&mut c.far.mesh));
     }
     TilePlants {
         chunks,
@@ -2089,6 +2096,12 @@ mod tests {
             let x = frame as f32;
             camera(&mut app, x);
             app.update();
+            // Such a frame lasts 16 ms: the builds under way on the task
+            // pool get a part of that (without it a busy machine failed).
+            let w = app.world_mut();
+            if w.query::<&LazyBuild>().iter(w).next().is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
             for (at, e) in &chunks {
                 let d = (at - x).abs();
                 if d <= NEAR_FADE_M.end {

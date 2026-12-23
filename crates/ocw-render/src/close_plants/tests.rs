@@ -198,9 +198,9 @@ fn the_close_model_is_placed_and_tinted_like_the_basic_one() {
             "{sp:?}: stands on its foot"
         );
         assert_eq!(close.uvs_b.len(), close.positions.len());
-        for (p, f) in close.positions.iter().zip(&close.uvs_b) {
-            assert!((p[0] + f[0] - a.base.x).abs() < 1e-3);
-            assert!((p[2] + f[1] - a.base.z).abs() < 1e-3);
+        for f in &close.uvs_b {
+            let f = crate::tree_path::decode(*f);
+            assert!(f.close && f.at.distance(a.base.xz()) < 2e-3);
         }
         for (p, uv) in close.positions.iter().zip(&close.uvs) {
             assert!(
@@ -280,8 +280,8 @@ fn a_bare_crown_draws_the_bark_only() {
     assert!(width(&t) < width(&full));
 }
 
-/// The near mesh of a chunk carries every vertex's foot where a plant has
-/// a close model, and the far mark for the others.
+/// The near mesh of a chunk with a close model in it carries every
+/// vertex's foot, and which plants have one.
 #[test]
 fn near_meshes_carry_the_feet() {
     let plants = NearPlants {
@@ -310,10 +310,11 @@ fn near_meshes_carry_the_feet() {
         Detail::Near,
     );
     let n = beech.positions.len();
-    for (p, f) in m.positions[..n].iter().zip(&m.uvs_b[..n]) {
-        assert!((p[0] + f[0] - 5.0).abs() < 1e-3 && (p[2] + f[1] - 5.0).abs() < 1e-3);
+    for (i, f) in m.uvs_b.iter().enumerate() {
+        let f = crate::tree_path::decode(*f);
+        let x = if i < n { 5.0 } else { -5.0 };
+        assert_eq!((f.at, f.close), (Vec2::new(x, 5.0), i < n));
     }
-    assert!(m.uvs_b[n..].iter().all(|f| *f == NO_FOOT));
     // Only birches: no feet at all.
     let birches = NearPlants {
         plants: vec![plants.plants[1]],
@@ -343,6 +344,7 @@ fn trees_at_30_and_120_m_are_drawn_close_and_basic() {
         .init_asset::<Mesh>()
         .init_asset::<SeeThroughMaterial>()
         .init_resource::<ClosePlants>()
+        .init_resource::<crate::tree_path::TreeMaterials>()
         .init_resource::<crate::world_globals::WorldGlobals>()
         .insert_resource(crate::quality::RenderQuality(QualityPreset::of(
             QualityLevel::High,
