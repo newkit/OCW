@@ -17,7 +17,8 @@ use ocw_world::grid::{GridBlock, GridTile};
 use ocw_world::landuse::LandClass;
 use ocw_world::light::map::{BlockKey, Reach};
 use ocw_world::light::places::{Place, Row, write};
-use ocw_world::light::raster::Around;
+use ocw_world::light::raster::{Around, ColumnsJob};
+use ocw_world::light::shapes::ShapesJob;
 use ocw_world::light::trace::{Light, Lighting, Rng, SIX, SIX_NAMES, Tracer};
 use ocw_world::light::{
     Crowns, HitKind, KeyLight, LightMap, Sky, SurfaceWeather, TileShapes, weather,
@@ -57,6 +58,10 @@ pub struct Args {
     /// Paths per pixel of the view (0: no pictures).
     #[arg(long, default_value_t = 64)]
     view: u32,
+    /// Also write `NAME-wide.map` with the 1 m blocks 500 m around (to ride
+    /// through: `ocw-world`'s example `light_grid`).
+    #[arg(long)]
+    wide: bool,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -92,6 +97,8 @@ struct Entry {
     look: Option<(f64, f64)>,
 }
 
+/// Steps of a piece of a square's columns.
+const PIECE: usize = 20_000;
 /// The map's file keeps the 1 m blocks this far (m).
 const NEAR_M: f32 = 40.0;
 
@@ -262,8 +269,26 @@ fn ms_of<T>(f: impl FnOnce() -> T) -> (T, f64) {
     (v, t.elapsed().as_secs_f64() * 1000.0)
 }
 
+/// The longest piece (ms) of making a square's columns.
+fn in_pieces(around: &Around, mut job: ColumnsJob) -> f64 {
+    let mut most = 0.0f64;
+    loop {
+        let (done, ms) = ms_of(|| job.step(around, PIECE).is_some());
+        most = most.max(ms);
+        if done {
+            return most;
+        }
+    }
+}
+
 /// The map round the place, and what it cost.
-fn build(pkg: &WorldPackage, here: TileKey, p: [f64; 2], look: &LightLook) -> Res<LightMap> {
+fn build(
+    pkg: &WorldPackage,
+    here: TileKey,
+    p: [f64; 2],
+    look: &LightLook,
+    reach: Reach,
+) -> Res<LightMap> {
     let ring: Vec<TileKey> = (-1..=1)
         .flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)))
         .map(|(dx, dz)| TileKey {
@@ -275,6 +300,26 @@ fn build(pkg: &WorldPackage, here: TileKey, p: [f64; 2], look: &LightLook) -> Re
     let mut shapes = Vec::new();
     for k in &ring {
         let (s, ms) = ms_of(|| TileShapes::of(pkg, *k, graph, look));
+        if let Some(mut job) = ShapesJob::new(pkg, *k) {
+            // The longest piece of each stage.
+            let mut most = [0.0f64; 16];
+            loop {
+                let stage = usize::from(job.stage());
+                let (done, ms) = ms_of(|| job.step(pkg, graph, look));
+                most[stage] = most[stage].max(ms);
+                if done {
+                    break;
+                }
+            }
+            println!(
+                "  in pieces, longest per stage (ms): {}",
+                most[..10]
+                    .iter()
+                    .map(|v| format!("{v:.1}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+        }
         if let Some(s) = s {
             let [strips, houses, spans, crowns] = s.counts();
             println!(
@@ -287,14 +332,16 @@ fn build(pkg: &WorldPackage, here: TileKey, p: [f64; 2], look: &LightLook) -> Re
         }
     }
     let get = |k: TileKey| shapes.iter().find(|s| s.key == k);
-    let mut m = LightMap::new(here, pkg.tile_size_m, Reach::BROWSER);
+    let mut m = LightMap::new(here, pkg.tile_size_m, reach);
     let at = m.local([p[0], 0.0, p[1]]);
     m.follow(at);
     let (far, near) = m.missing();
     let (mut far_ms, mut near_ms) = (Vec::new(), Vec::new());
     let (mut far_kb, mut near_kb) = (Vec::new(), Vec::new());
+    let mut piece_ms = [0.0f64; 2];
     for k in far {
         if let Some(s) = get(k) {
+            piece_ms[0] = piece_ms[0].max(in_pieces(&Around::new(s, get), ColumnsJob::far(s)));
             let (c, ms) = ms_of(|| Around::new(s, get).far());
             far_ms.push(ms);
             far_kb.push(c.bytes() as f64 / 1024.0);
@@ -303,6 +350,8 @@ fn build(pkg: &WorldPackage, here: TileKey, p: [f64; 2], look: &LightLook) -> Re
     }
     for k in near {
         if let Some(s) = get(k.tile().0) {
+            let job = ColumnsJob::near(s, k.tile().1);
+            piece_ms[1] = piece_ms[1].max(in_pieces(&Around::new(s, get), job));
             let (c, ms) = ms_of(|| Around::new(s, get).block(k).expect("its tile"));
             near_ms.push(ms);
             near_kb.push(c.bytes() as f64 / 1024.0);
@@ -322,6 +371,10 @@ fn build(pkg: &WorldPackage, here: TileKey, p: [f64; 2], look: &LightLook) -> Re
         mean(&near_kb),
         most(&near_kb),
         m.bytes() / 1024
+    );
+    println!(
+        "  columns in pieces of {PIECE}: longest {:.2} ms far, {:.2} ms near",
+        piece_ms[0], piece_ms[1]
     );
     if m.missing().1.iter().any(|k: &BlockKey| k.tile().0 == here) {
         return Err("blocks of the place's own tile are missing".into());
@@ -460,7 +513,12 @@ fn place(e: &Entry, args: &Args) -> Res<Place> {
         e.utc,
         pkg.landuse.as_ref().and_then(class)
     );
-    let mut m = build(&pkg, here, p, &look.light())?;
+    let mut m = build(&pkg, here, p, &look.light(), Reach::BROWSER)?;
+    if args.wide {
+        let wide = build(&pkg, here, p, &look.light(), Reach { far: 1, near: 4 })?;
+        std::fs::write(args.out.join(format!("{}-wide.map", e.name)), wide.pack())
+            .map_err(|e| e.to_string())?;
+    }
     let light = lighting(e, ms, look.snow);
     // From just over the road under whatever is above it: the lowest open
     // floor there.

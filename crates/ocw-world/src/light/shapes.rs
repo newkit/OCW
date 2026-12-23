@@ -149,6 +149,135 @@ pub struct TileShapes {
     pub(crate) crowns: Vec<Crown>,
 }
 
+/// The pieces of [`ShapesJob`]: rows of land-use cells, buildings, plants.
+const ROWS: usize = 16;
+const HOUSES: usize = 64;
+const PLANTS: usize = 256;
+
+/// [`TileShapes::of`] in pieces, for an app without threads: a piece per
+/// frame.
+pub struct ShapesJob {
+    s: TileShapes,
+    stage: u8,
+    /// Where in the stage.
+    at: usize,
+    satellite: Option<SatelliteMap>,
+    /// The places of the tree grid.
+    sites: Vec<(crate::trees::TreeSite, Option<LandClass>)>,
+    photo: Option<crate::ortho::PhotoSums>,
+}
+
+impl ShapesJob {
+    /// `None`: the tile is not there.
+    pub fn new(pkg: &WorldPackage, key: TileKey) -> Option<Self> {
+        Some(Self {
+            s: TileShapes::empty(pkg, key)?,
+            stage: 0,
+            at: 0,
+            satellite: None,
+            sites: Vec::new(),
+            photo: None,
+        })
+    }
+
+    /// Goes on by a piece, with the same package, graph and look each time;
+    /// true: done.
+    pub fn step(
+        &mut self,
+        pkg: &WorldPackage,
+        graph: Option<&RoadGraph>,
+        look: &LightLook,
+    ) -> bool {
+        let s = &mut self.s;
+        let o = s.key.origin(f64::from(pkg.tile_size_m));
+        match self.stage {
+            0 => {
+                if s.colours(pkg, look, None, self.at) {
+                    self.at += ROWS;
+                    return false;
+                }
+            }
+            1 => self.satellite = SatelliteMap::of_tile(pkg, s.key, &look.season_weights),
+            2 => {
+                if self.satellite.is_some()
+                    && s.colours(pkg, look, self.satellite.as_ref(), self.at)
+                {
+                    self.at += ROWS;
+                    return false;
+                }
+                self.satellite = None;
+            }
+            // A chunk of the photo at a time.
+            3 => {
+                let photo = pkg.look.ortho.as_ref().filter(|_| look.photo);
+                let cells = s.cells;
+                let sums = self
+                    .photo
+                    .get_or_insert_with(|| crate::ortho::PhotoSums::new(cells));
+                match photo.and_then(|o| sums.step(o, s.key, s.size)) {
+                    Some(Ok(true)) => return false,
+                    Some(Ok(false)) => {
+                        let cells = sums.cells();
+                        s.photo(&cells);
+                    }
+                    // Without a photo, or with a broken one: the plain
+                    // colours.
+                    Some(Err(_)) | None => {}
+                }
+                self.photo = None;
+            }
+            4 => s.water(pkg),
+            5 => s.roads(pkg, graph, look, o),
+            6 => {
+                if s.buildings(pkg, look, o, self.at) {
+                    self.at += HOUSES;
+                    return false;
+                }
+            }
+            7 => {
+                let key = s.key;
+                for b in pkg.bridges.iter().filter_map(|b| b.get(&key)).flatten() {
+                    s.bridge(b, look, o);
+                }
+                if let Some(g) = graph {
+                    s.tunnels(pkg, g, look, o);
+                }
+            }
+            8 => {
+                if let Some(tile) = pkg.tiles.get(&s.key) {
+                    self.sites = crate::trees::classed_tree_sites(pkg, tile);
+                }
+            }
+            9 => {
+                if s.plants(pkg, look, o, &self.sites, self.at) {
+                    self.at += PLANTS;
+                    return false;
+                }
+                self.sites = Vec::new();
+            }
+            _ => return true,
+        }
+        self.stage += 1;
+        self.at = 0;
+        self.stage > 9
+    }
+
+    /// The things, once [`ShapesJob::step`] said so.
+    pub fn done(self) -> TileShapes {
+        let mut s = self.s;
+        s.spans.shrink_to_fit();
+        s.strips.shrink_to_fit();
+        s.houses.shrink_to_fit();
+        s.crowns.shrink_to_fit();
+        s
+    }
+
+    /// The piece that is next, for a log.
+    pub fn stage(&self) -> u8 {
+        self.stage
+    }
+}
+
 /// Farthest anything of a tile reaches over its border (m): the neighbours
 /// a square needs.
 pub const REACH_M: f32 = 60.0;
@@ -179,9 +308,14 @@ impl TileShapes {
         graph: Option<&RoadGraph>,
         look: &LightLook,
     ) -> Option<Self> {
+        let mut job = ShapesJob::new(pkg, key)?;
+        while !job.step(pkg, graph, look) {}
+        Some(job.done())
+    }
+
+    fn empty(pkg: &WorldPackage, key: TileKey) -> Option<Self> {
         let tile = pkg.tiles.get(&key)?;
-        let o = key.origin(f64::from(pkg.tile_size_m));
-        let mut s = Self {
+        Some(Self {
             key,
             size: pkg.tile_size_m,
             n: pkg.samples as usize,
@@ -194,22 +328,7 @@ impl TileShapes {
             houses: Vec::new(),
             spans: Vec::new(),
             crowns: Vec::new(),
-        };
-        s.colours(pkg, look);
-        s.roads(pkg, graph, look, o);
-        s.buildings(pkg, look, o);
-        for b in pkg.bridges.iter().filter_map(|b| b.get(&key)).flatten() {
-            s.bridge(b, look, o);
-        }
-        if let Some(g) = graph {
-            s.tunnels(pkg, g, look, o);
-        }
-        s.plants(pkg, look, o);
-        s.spans.shrink_to_fit();
-        s.strips.shrink_to_fit();
-        s.houses.shrink_to_fit();
-        s.crowns.shrink_to_fit();
-        Some(s)
+        })
     }
 
     /// Bytes in memory.
@@ -260,41 +379,65 @@ impl TileShapes {
         }
     }
 
-    fn colours(&mut self, pkg: &WorldPackage, look: &LightLook) {
+    /// Some rows of the ground's colours without the photo, from cell row
+    /// `from` on: near, or far (from the satellite maps, if there are any).
+    /// Whether there are more.
+    fn colours(
+        &mut self,
+        pkg: &WorldPackage,
+        look: &LightLook,
+        satellite: Option<&SatelliteMap>,
+        from: usize,
+    ) -> bool {
         let (Some(tile), Some((lu, cells))) = (
             pkg.tiles.get(&self.key),
             crate::trees::tile_landuse(pkg, self.key),
         ) else {
-            return;
+            return false;
         };
         let n = cells as usize;
         self.cells = n;
-        let satellite = SatelliteMap::of_tile(pkg, self.key, &look.season_weights);
-        let season = look.season.as_deref();
-        let all = |satellite: Option<&SatelliteMap>| -> Vec<[u8; 3]> {
-            let palette = look.palette.as_deref();
-            let mut g = GroundColours::new(pkg, tile, lu, cells, palette, satellite, season)
-                .without_canopy();
-            (0..n * n)
-                .map(|i| g.cell(i % n, i / n).0)
-                .map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8))
-                .collect()
+        let out = match satellite {
+            Some(_) => self.far.get_or_insert_default(),
+            None => &mut self.near,
         };
-        self.near = all(None);
-        self.far = satellite.as_ref().map(|s| all(Some(s)));
-        let photo = pkg.look.ortho.as_ref().filter(|_| look.photo);
-        if let Some(Ok(photo)) = photo.and_then(|o| o.cell_colours(self.key, self.size, n)) {
-            for ground in [Some(&mut self.near), self.far.as_mut()]
-                .into_iter()
-                .flatten()
-            {
-                for (c, (rgb, w)) in ground.iter_mut().zip(&photo) {
-                    if *w > 0.0 {
-                        *c = bytes(mix3(super::weather::linear(*c), *rgb, *w));
-                    }
+        if from == 0 {
+            out.clear();
+            out.reserve_exact(n * n);
+        }
+        let palette = look.palette.as_deref();
+        let season = look.season.as_deref();
+        let mut g =
+            GroundColours::new(pkg, tile, lu, cells, palette, satellite, season).without_canopy();
+        let to = (from + ROWS).min(n);
+        out.extend(
+            (from * n..to * n)
+                .map(|i| g.cell(i % n, i / n).0)
+                .map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)),
+        );
+        to < n
+    }
+
+    /// The photo's colours over the ground's.
+    fn photo(&mut self, photo: &[crate::ortho::PhotoCell]) {
+        for ground in [Some(&mut self.near), self.far.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            for (c, (rgb, w)) in ground.iter_mut().zip(photo) {
+                if *w > 0.0 {
+                    *c = bytes(mix3(super::weather::linear(*c), *rgb, *w));
                 }
             }
         }
+    }
+
+    /// The water levels.
+    fn water(&mut self, pkg: &WorldPackage) {
+        let Some((lu, cells)) = crate::trees::tile_landuse(pkg, self.key) else {
+            return;
+        };
+        let n = cells as usize;
         if lu.water.is_empty() {
             return;
         }
@@ -375,9 +518,16 @@ impl TileShapes {
         }
     }
 
-    fn buildings(&mut self, pkg: &WorldPackage, look: &LightLook, o: [f64; 2]) {
+    /// Some buildings from the `from`-th on; whether there are more.
+    fn buildings(
+        &mut self,
+        pkg: &WorldPackage,
+        look: &LightLook,
+        o: [f64; 2],
+        from: usize,
+    ) -> bool {
         let Some(list) = pkg.buildings.as_ref().and_then(|b| b.get(&self.key)) else {
-            return;
+            return false;
         };
         let none = Vec::new();
         let roofs = pkg
@@ -386,6 +536,10 @@ impl TileShapes {
             .as_ref()
             .and_then(|r| r.get(&self.key))
             .unwrap_or(&none);
+        let to = (from + HOUSES).min(list.len());
+        let more = to < list.len();
+        let list = &list[from..to];
+        let roofs = roofs.get(from..).unwrap_or_default();
         let specs = house_specs(pkg, list, roofs, &look.house);
         for (i, b) in list.iter().enumerate() {
             if !(b.parts.cover && !b.parts.is_empty()) {
@@ -395,6 +549,7 @@ impl TileShapes {
                 self.house(p, s, o);
             }
         }
+        more
     }
 
     fn house(&mut self, b: &Building, s: &HouseSpec, o: [f64; 2]) {
@@ -650,12 +805,18 @@ impl TileShapes {
         }
     }
 
-    fn plants(&mut self, pkg: &WorldPackage, look: &LightLook, o: [f64; 2]) {
+    /// Some plants from the `from`-th place of the tree grid on; whether
+    /// there are more.
+    fn plants(
+        &mut self,
+        pkg: &WorldPackage,
+        look: &LightLook,
+        o: [f64; 2],
+        sites: &[(crate::trees::TreeSite, Option<LandClass>)],
+        from: usize,
+    ) -> bool {
         use crate::flora::GridTrees;
         use crate::trees::hash;
-        let Some(tile) = pkg.tiles.get(&self.key) else {
-            return;
-        };
         let season = look.season.as_deref();
         let gt = GridTrees::of_tile(pkg, self.key);
         let mut put = |sp: Species, scale: f32, foot: [f32; 3]| {
@@ -719,10 +880,14 @@ impl TileShapes {
                 colour: bytes(colour),
             });
         };
-        for ((foot, s), class) in crate::trees::classed_tree_sites(pkg, tile) {
+        let to = (from + PLANTS).min(sites.len());
+        for &((foot, s), class) in &sites[from..to] {
             let foot: [f32; 3] = foot;
             let (sp, scale) = gt.tree(pkg, class, foot, s);
             put(sp, scale, foot);
+        }
+        if to < sites.len() {
+            return true;
         }
         for (foot, t) in crate::plantings::mapped_trees(pkg, self.key) {
             let (sp, scale) = gt.mapped(pkg, foot, &t);
@@ -731,6 +896,7 @@ impl TileShapes {
         for p in crate::plantings::tile_rows(pkg, self.key).1 {
             put(p.species, p.scale * 0.8, p.pos);
         }
+        false
     }
 }
 
