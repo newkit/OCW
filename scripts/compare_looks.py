@@ -42,7 +42,7 @@ import hdr_shot  # noqa: E402
 
 LOOKS = Path(cg.ROOT, "scripts/colour-looks")
 FIT_SCENES = Path(cg.ROOT, "scripts/colour-fit-scenes.toml")
-EDITS = "snow-*,green-hills,dry-summit,village-low-sun"
+EDITS = "snow*,green-hills,dry-summit,village-low-sun"
 MORE = "forest-road,town-noon,coast,teide,rain,golden-hour,night"
 # set: scene file, shots, with textures
 SETS = {"more": (cg.SCENES, MORE, True), "dark": (FIT_SCENES, "moonlight-ride", True),
