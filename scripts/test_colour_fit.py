@@ -117,6 +117,24 @@ class Fit(unittest.TestCase):
         small = np.abs(cg.encode(cf.shown_at(lk, light, 0.01)) - cg.encode(today)).max()
         self.assertLess(small * 255, 2.0)
 
+    def test_the_light_of_a_finished_picture(self):
+        """Back through the tonemapper and forward again: the same picture."""
+        img = np.random.default_rng(8).integers(4, 240, (40, 40, 3)).astype(np.uint8)
+        # Colours the tonemapper makes: it cannot reach every pure one.
+        img = cf.picture(cf.tonemapped(cf.TODAY, np.exp2(img / 32.0 - 5)), dithered=False)
+        again = cf.picture(cf.tonemapped(cf.TODAY, cf.light_from_picture(img)), dithered=False)
+        apart = np.abs(again.astype(int) - img)
+        self.assertLess(apart.mean(), 0.2)
+        self.assertLessEqual(np.percentile(apart, 99), 1)
+
+    def test_only_surfaces_that_look_alike_count(self):
+        light = np.full((64, 64, 3), 0.3, np.float32)
+        other = light.copy()
+        other[:, 32:] = 0.1
+        same = cf.alike(light, (0, 0, 1, 1), other, (0, 0, 1, 1), (64, 64, 3), 8)
+        self.assertTrue(same[:, :32].all())
+        self.assertFalse(same[:, 32:].any())
+
     def test_a_known_grade_is_found_again(self):
         """Three made-up pictures under a known grade and exposures: the
         fitted look is within Delta E 2000 of 0.7 of it."""

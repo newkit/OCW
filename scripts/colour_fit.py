@@ -6,10 +6,12 @@ It works on the light before the tonemapper (`shot.hdr` captures of the
 reference shots, spec 11.4 *HDR capture*) and on the emulator of Bevy's
 tonemapping pass (scripts/hdr_shot.py), so no picture is rendered again.
 
-    colour_fit.py prepare --out DATA.npz [--weight W] RUN[=W]...
-        The fitting samples of the reference shots in each RUN (a folder of
-        `colour_grade.py render --hdr`), lined up with their edits; W is the
-        run's weight in the fit (default 1).
+    colour_fit.py prepare --out DATA.npz [--originals DIR[=W]] [--flat RUN] RUN[=W]...
+        The fitting samples of the reference shots, lined up with their edits:
+        of each RUN (a folder of `colour_grade.py render --hdr`) and of the
+        pictures the user graded (`original` of the scene, in DIR). W is the
+        weight in the fit (default 1). --flat: the same shots without ground
+        and wall textures; of RUN only surfaces that look alike there count.
     colour_fit.py fit DATA.npz --out DIR [--tonemapper T,...] [--key S,...]
             [--carrier table|grading,...] [--exposure free|one] [--loo] [--jobs N]
         One result file per combination, DIR/NAME.json, and the table of them.
@@ -25,6 +27,15 @@ tonemapping pass (scripts/hdr_shot.py), so no picture is rendered again.
         The graded table for Bevy's `BlenderFilmic` slot.
     colour_fit.py test-table OUT.ktx2
         A table with a strong grade, for `make test-hdr-shot`.
+
+**What teaches the grade.** An edit says what a colour should become only
+where the picture shows the surface that was graded. The best teachers are
+therefore the graded pictures themselves: every pixel has its edited one, and
+the light before the tonemapper is found by inverting TonyMcMapface
+(`light_from_picture`). Of today's textured renders the riders, trees, snow
+and sky count; the ground and wall textures do not, because they put another
+surface there (light grey asphalt where the edit has dark blue asphalt), and
+a grade that "learns" this pair would darken every light grey.
 
 **The two carriers.** `grading` (A) sets Bevy's `ColorGrading` fields, which
 act before the tonemapper (all but `post_saturation`). `table` (B) puts the
@@ -376,6 +387,39 @@ def lost_in_target(lost, box, shape):
     return grown == 0
 
 
+def light_from_picture(img):
+    """The light whose TonyMcMapface picture is `img` (uint8 sRGB): the way
+    back through the tonemapper, by iteration."""
+    colours, back = np.unique(img.reshape(-1, 3), axis=0, return_inverse=True)
+    y = np.clip(cg.decode(colours / 255.0), 1e-5, 0.985).astype(np.float32)
+    x = y / (1 - y)
+    # Nearly pure colours take long, the pictures' own are there after 60.
+    for _ in range(200):
+        x = np.clip(x * (y / np.maximum(tonemapped(TODAY, x), 1e-6)) ** 1.3, 1e-6, 60)
+    return x[back.reshape(-1)].reshape(img.shape)
+
+
+def alike(light, box, other, other_box, shape, size):
+    """Where two captures of a shot show the same surface, in the edit's
+    frame (True = alike): squares of `size` pixels whose colours today are
+    closer than Delta E 2000 of 3, grain included."""
+    from PIL import Image
+
+    def small(x, b):
+        img = picture(in_bands(lambda v: tonemapped(TODAY, v), x), dithered=False)
+        h, w = x.shape[:2]
+        n = (shape[1] // size * 4, shape[0] // size * 4)
+        img = np.asarray(Image.fromarray(img).resize(n, Image.BOX, box=(b[0] * w, b[1] * h, b[2] * w, b[3] * h)))
+        return cg.linear_to_lab(cg.decode(img / 255.0))
+    de = cg.ciede2000(small(light, box), small(other, other_box))
+    h, w = de.shape[0] // 4, de.shape[1] // 4
+    same = de.reshape(h, 4, w, 4).mean((1, 3)) < 3
+    out = np.zeros(shape[:2], bool)
+    grown = np.repeat(np.repeat(same, size, 0), size, 1)
+    out[:grown.shape[0], :grown.shape[1]] = grown
+    return out
+
+
 # --- the fitting samples --------------------------------------------------------------------------
 
 BLOCK = 4          # cells along a block: the textures' grain averages out
@@ -400,21 +444,39 @@ def sampled(light, target, mask, box, size, count, per, rng):
     return light[fy, fx].astype(np.float16), cg.linear_to_lab(lin[ys, xs]).astype(np.float32)
 
 
-def prepare(runs):
-    """{"shots": [{name, run, weight, blocks, block_lab, cells, cell_lab, target}]}"""
+def prepare(runs, originals=None, flat=None):
+    """{"shots": [{name, run, weight, blocks, block_lab, cells, cell_lab}]}:
+    `runs` [(folder, weight)], `originals` (folder, weight)."""
     shots = []
+
+    def add(name, run, weight, light, target, mask, box):
+        rng = np.random.default_rng(7)
+        f = max(1, round(max(target.shape[:2]) / cg.CELLS))
+        blocks, block_lab = sampled(light, target, mask, box, f * BLOCK, BLOCKS, BLOCK_PX, rng)
+        cells, cell_lab = sampled(light, target, mask, box, f, CELLS, CELL_PX, rng)
+        shots.append({"name": name, "run": run, "weight": weight, "blocks": blocks, "block_lab": block_lab,
+                      "cells": cells, "cell_lab": cell_lab})
+        print(f"{run}/{name}: {mask.mean():.0%} of the picture counts, {len(blocks)} blocks, box "
+              f"{', '.join(f'{v:.4f}' for v in box)}", flush=True)
+
+    if originals:
+        for scene in cg.load_scenes():
+            ref = scene.get("reference")
+            path = ref and Path(originals[0]) / ref["original"]
+            if not ref or not path.is_file():
+                continue
+            frame, target = cg.load_picture(path), cg.load_picture(cg.ROOT / ref["image"])
+            _, _, mask, box, _ = cg.aligned_pair(frame, target, ref)
+            add(scene["name"], "original", originals[1], light_from_picture(frame), target, mask, box)
     for run, weight in runs:
         for scene in scenes_of(run):
             light, lost, target, mask, box = lined_up(run, scene)
             mask = mask & lost_in_target(lost, box, target.shape)
-            rng = np.random.default_rng(7)
-            f = max(1, round(max(target.shape[:2]) / cg.CELLS))
-            blocks, block_lab = sampled(light, target, mask, box, f * BLOCK, BLOCKS, BLOCK_PX, rng)
-            cells, cell_lab = sampled(light, target, mask, box, f, CELLS, CELL_PX, rng)
-            shots.append({"name": scene["name"], "run": Path(run).name, "weight": weight, "blocks": blocks,
-                          "block_lab": block_lab, "cells": cells, "cell_lab": cell_lab})
-            print(f"{Path(run).name}/{scene['name']}: {int(lost.sum())} lost pixels, box "
-                  f"{', '.join(f'{v:.3f}' for v in box)}", flush=True)
+            if flat:
+                other, _, _, _, other_box = lined_up(flat, scene)
+                size = max(1, round(max(target.shape[:2]) / cg.CELLS)) * BLOCK
+                mask &= alike(light, box, other, other_box, target.shape, size)
+            add(scene["name"], Path(run).name, weight, light, target, mask, box)
     return shots
 
 
@@ -738,8 +800,9 @@ def load_result(path):
 
 
 def cmd_prepare(a):
-    runs = [(r.rsplit("=", 1)[0], float(r.rsplit("=", 1)[1])) if "=" in r else (r, 1.0) for r in a.runs]
-    save_samples(a.out, prepare(runs))
+    def weighted(r):
+        return (r.rsplit("=", 1)[0], float(r.rsplit("=", 1)[1])) if "=" in r else (r, 1.0)
+    save_samples(a.out, prepare([weighted(r) for r in a.runs], a.originals and weighted(a.originals), a.flat))
     print(a.out)
     return 0
 
@@ -884,7 +947,9 @@ def main(argv=None):
         return c
 
     c = cmd("prepare", cmd_prepare, "the fitting samples of runs with HDR captures")
-    c.add_argument("runs", nargs="+", metavar="RUN[=WEIGHT]")
+    c.add_argument("runs", nargs="*", metavar="RUN[=WEIGHT]")
+    c.add_argument("--originals", metavar="DIR[=WEIGHT]", help="the folder of the pictures that were graded")
+    c.add_argument("--flat", metavar="RUN", help="the runs' shots without the ground and wall textures")
     c.add_argument("--out", required=True)
     c = cmd("fit", cmd_fit, "fit looks to the edits")
     c.add_argument("data")
