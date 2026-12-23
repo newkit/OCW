@@ -227,6 +227,7 @@ impl Plugin for WeatherPlugin {
             MaterialPlugin::<precipitation::PrecipMaterial>::default(),
             MaterialPlugin::<spray::SprayMaterial>::default(),
         ))
+        .init_resource::<crate::world_globals::WorldGlobals>()
         .init_resource::<WeatherFx>()
         .init_resource::<SceneLight>()
         .init_resource::<clouds::CloudState>()
@@ -244,61 +245,26 @@ impl Plugin for WeatherPlugin {
     }
 }
 
-/// Hands the weather uniform to every road, terrain, building and tree
-/// material (also to ones created later, e.g. streamed tiles), and the
-/// wind to the trees.
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per asset type
+/// Hands the weather to the roads, the terrain, the houses and the trees,
+/// and the wind to the trees ([`crate::world_globals`]: no material
+/// changes).
 pub fn sync_surfaces(
     view: Option<Res<RideView>>,
-    roads: Option<ResMut<Assets<crate::road_material::RoadMaterial>>>,
-    terrain: Option<ResMut<Assets<crate::ground::TerrainMaterial>>>,
-    buildings: Option<ResMut<Assets<crate::building_material::BuildingMaterial>>>,
-    trees: Option<ResMut<Assets<crate::see_through::SeeThroughMaterial>>>,
+    mut globals: ResMut<crate::world_globals::WorldGlobals>,
 ) {
     let w = view.as_ref().and_then(|v| v.weather.as_ref());
     let u = surface_uniform(w);
-    macro_rules! sync {
-        ($assets:expr, $field:ident) => {
-            if let Some(mut assets) = $assets {
-                let stale: Vec<_> = assets
-                    .iter()
-                    .filter(|(_, m)| m.extension.$field.weather != u)
-                    .map(|(id, _)| id)
-                    .collect();
-                for id in stale {
-                    if let Some(mut m) = assets.get_mut(id) {
-                        m.extension.$field.weather = u;
-                    }
-                }
-            }
-        };
-    }
-    sync!(roads, look);
-    sync!(terrain, look);
-    sync!(buildings, look);
-    // Trees: the uniform and the wind direction (the sway's phase runs on
-    // the shader's clock).
-    if let Some(mut trees) = trees {
-        let dir = w.map_or(Vec2::X, |w| {
-            let v = wind_vector(w, view.as_ref().map_or(0.0, |v| v.grid_north_deg));
-            if v.length() > 1e-3 {
-                v.normalize()
-            } else {
-                Vec2::X
-            }
-        });
-        let want = Vec4::new(dir.x, u.w, dir.y, u.z);
-        let stale: Vec<_> = trees
-            .iter()
-            .filter(|(_, m)| m.extension.wind != want)
-            .map(|(id, _)| id)
-            .collect();
-        for id in stale {
-            if let Some(mut m) = trees.get_mut(id) {
-                m.extension.wind = want;
-            }
+    // The wind's direction (the sway's phase runs on the shader's clock).
+    let dir = w.map_or(Vec2::X, |w| {
+        let v = wind_vector(w, view.as_ref().map_or(0.0, |v| v.grid_north_deg));
+        if v.length() > 1e-3 {
+            v.normalize()
+        } else {
+            Vec2::X
         }
-    }
+    });
+    globals.weather = u;
+    globals.wind = Vec4::new(dir.x, u.w, dir.y, u.z);
 }
 
 fn register_commands(app: &mut App) {
@@ -419,53 +385,29 @@ pub(crate) mod tests {
         assert!(flash_now(&w, 12.0).0 < 1e-3, "over");
     }
 
-    /// Headless: the materials get the weather uniform, also ones added
-    /// later; the console switches the effects.
+    /// Headless: the surfaces and trees get the weather; the console
+    /// switches the effects.
     #[test]
-    fn materials_follow_the_weather_and_the_console_switches_effects() {
+    fn the_globals_follow_the_weather_and_the_console_switches_effects() {
+        use crate::world_globals::WorldGlobals;
         let mut view = RideView::new(ocw_world::Route::test_loop());
         view.weather = Some(view_of("heavy-snow"));
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .init_resource::<Assets<crate::see_through::SeeThroughMaterial>>()
-            .init_resource::<Assets<crate::road_material::RoadMaterial>>()
+            .init_resource::<WorldGlobals>()
             .insert_resource(view)
             .add_plugins(crate::console::ConsoleCorePlugin)
             .init_resource::<WeatherFx>()
             .add_systems(Update, sync_surfaces);
         register_commands(&mut app);
-        let tree = app
-            .world_mut()
-            .resource_mut::<Assets<crate::see_through::SeeThroughMaterial>>()
-            .add(crate::see_through::see_through(StandardMaterial::default()));
         app.update();
-        let m = app
-            .world()
-            .resource::<Assets<crate::see_through::SeeThroughMaterial>>()
-            .get(&tree)
-            .unwrap()
-            .extension
-            .wind;
-        assert_eq!(m.w, 1.0, "snow on the crowns");
-        assert!(m.y > 0.0, "swaying");
-        let road = app
-            .world_mut()
-            .resource_mut::<Assets<crate::road_material::RoadMaterial>>()
-            .add(crate::road_material::RoadMaterial {
-                base: StandardMaterial::default(),
-                extension: crate::road_material::RoadExtension::new(None, &Default::default()),
-            });
+        let g = *app.world().resource::<WorldGlobals>();
+        assert_eq!(g.wind.w, 1.0, "snow on the crowns");
+        assert!(g.wind.y > 0.0, "swaying");
         app.world_mut().resource_mut::<RideView>().weather = Some(view_of("heavy-rain"));
         app.update();
-        let r = app
-            .world()
-            .resource::<Assets<crate::road_material::RoadMaterial>>()
-            .get(&road)
-            .unwrap()
-            .extension
-            .look
-            .weather;
-        assert_eq!(r.x, 1.0, "a wet road");
+        let g = *app.world().resource::<WorldGlobals>();
+        assert_eq!(g.weather.x, 1.0, "a wet road");
         app.world_mut()
             .resource_mut::<crate::console::ConsoleState>()
             .queue("weather.fx particles 5000");

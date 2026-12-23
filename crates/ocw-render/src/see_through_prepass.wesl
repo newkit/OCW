@@ -7,15 +7,12 @@
 // without depth clipping (WebGL 2) for every see-through material.
 
 import bevy_pbr::prepass::io as prepass_io;
+import ocw_render::world_globals::world;
 
 // The material's uniform (`see_through.wesl`).
 struct SeeThroughFade {
-    focus: vec4<f32>,
     shape: vec4<f32>,
-    wind: vec4<f32>,
     sway: vec4<f32>,
-    season: vec4<f32>,
-    close: vec4<f32>,
     close_side: vec4<f32>,
 }
 
@@ -42,8 +39,8 @@ fn close_shadow(in: prepass_io::VertexOutput) {
 @if(VERTEX_UVS_B) {
     let foot = in.world_position.xz + in.uv_b;
     let b = max(see_through.close_side.z, 1e-3);
-    let r = see_through.close.w;
-    let share = clamp((distance(foot, see_through.close.xy) - (r - b)) / b, 0.0, 1.0);
+    let r = world.close.w;
+    let share = clamp((distance(foot, world.close.xy) - (r - b)) / b, 0.0, 1.0);
     let t = bayer4(in.position.xy);
     if see_through.close_side.x > 0.5 {
         if share >= t {

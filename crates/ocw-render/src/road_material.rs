@@ -35,8 +35,9 @@ use ocw_world::road_dress::{CycleLane, LineSpec, MarkingStyle};
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
 
 use crate::materials::MaterialLibrary;
+use crate::world_globals::WithGlobals;
 
-pub type RoadMaterial = ExtendedMaterial<StandardMaterial, RoadExtension>;
+pub type RoadMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<RoadExtension>>;
 
 /// Uniform of `road.wesl`.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect, ShaderType)]
@@ -89,13 +90,6 @@ pub struct RoadLook {
     /// crack pattern, y damage drawn up to (m), z the `road.damage` override
     /// ([`RoadDamageOverride::code`]).
     pub detail: Vec4,
-    /// The weather (spec §14 Phase 9, S4; [`crate::weather::surface_uniform`]):
-    /// x wetness, y puddles, z snow cover, w wind sway.
-    pub weather: Vec4,
-    /// The season (spec §14 Phase 9, S8; [`crate::season::surface_uniform`]):
-    /// x, y the climatological snow ramp over the altitude
-    /// (`clamp(x + y · alt)`), z on.
-    pub season: Vec4,
 }
 
 /// The damage tables of `road.wesl` for the quality preset's share of the
@@ -298,8 +292,6 @@ impl RoadLook {
             cracks: damage_tables(1.0).cracks,
             holes: damage_tables(1.0).holes,
             detail: damage_detail(&crate::quality::QualityPreset::default()),
-            weather: Vec4::ZERO,
-            season: Vec4::ZERO,
         }
     }
 }
@@ -319,9 +311,8 @@ pub struct RoadExtension {
     pub albedo: Option<Handle<Image>>,
     #[texture(103, dimension = "2d_array")]
     pub normal: Option<Handle<Image>>,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
@@ -337,7 +328,6 @@ impl RoadExtension {
                 look,
                 albedo: None,
                 normal: None,
-                terrain_shadow: Default::default(),
                 terrain_shadow_map: None,
             };
         };
@@ -349,7 +339,6 @@ impl RoadExtension {
             look,
             albedo: Some(lib.road_albedo.clone()),
             normal: Some(lib.road_normal.clone()),
-            terrain_shadow: Default::default(),
             terrain_shadow_map: None,
         }
     }
@@ -390,7 +379,7 @@ impl RoadMaterials {
         lib: Option<&MaterialLibrary>,
         style: &MarkingStyle,
     ) -> Self {
-        let ext = RoadExtension::new(lib, style);
+        let ext: WithGlobals<_> = RoadExtension::new(lib, style).into();
         let base = StandardMaterial {
             base_color: Color::WHITE,
             perceptual_roughness: 1.0,
@@ -545,7 +534,7 @@ mod tests {
             .resource_mut::<Assets<RoadMaterial>>()
             .add(RoadMaterial {
                 base: StandardMaterial::default(),
-                extension: RoadExtension::new(None, &MarkingStyle::default()),
+                extension: RoadExtension::new(None, &MarkingStyle::default()).into(),
             });
         app.update();
         let low = QualityPreset::of(QualityLevel::Low);
@@ -580,7 +569,7 @@ mod tests {
             .resource_mut::<Assets<RoadMaterial>>()
             .add(RoadMaterial {
                 base: StandardMaterial::default(),
-                extension: RoadExtension::new(None, &MarkingStyle::default()),
+                extension: RoadExtension::new(None, &MarkingStyle::default()).into(),
             });
         app.update();
         let mats = app.world().resource::<Assets<RoadMaterial>>();

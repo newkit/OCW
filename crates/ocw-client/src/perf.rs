@@ -281,13 +281,14 @@ pub struct FrameSample {
 /// world's time, the render thread's preparation, passes and mesh allocator
 /// (ms; the render thread's last finished frame), the meshes uploaded, their
 /// and the textures' MB, the MB of mesh slabs made or grown and copied for
-/// it, the entities alive.
+/// it, the entities alive, the world materials changed (each is uploaded
+/// again and its entities are specialised again).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LoadSample(pub [f32; LOAD_COLUMNS.len()]);
 
 /// [`LoadSample`]'s values: `frames.json`'s columns after the render
 /// counters'.
-pub const LOAD_COLUMNS: [&str; 10] = [
+pub const LOAD_COLUMNS: [&str; 11] = [
     "main_ms",
     "prepare_ms",
     "passes_ms",
@@ -298,6 +299,7 @@ pub const LOAD_COLUMNS: [&str; 10] = [
     "slab_mb",
     "slab_copied_mb",
     "entities",
+    "materials",
 ];
 
 impl LoadSample {
@@ -1291,7 +1293,7 @@ pub fn perf_json(meta: &PerfMeta, opts: &SummaryOptions, s: &Summary) -> serde_j
 /// `frames.json`'s frame columns: the recorder's, then the render
 /// counters' (`counted` and [`RENDER_COUNTED`], then [`RENDER_ALWAYS`]),
 /// then the load's ([`LOAD_COLUMNS`]).
-pub const FRAME_COLUMNS: [&str; 35] = [
+pub const FRAME_COLUMNS: [&str; 36] = [
     "index",
     "t_s",
     "dt_ms",
@@ -1327,6 +1329,7 @@ pub const FRAME_COLUMNS: [&str; 35] = [
     "slab_mb",
     "slab_copied_mb",
     "entities",
+    "materials",
 ];
 
 /// `frames.json`: every frame and marker kept (columns named once).

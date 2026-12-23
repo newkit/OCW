@@ -11,8 +11,9 @@ use bevy::shader::ShaderRef;
 
 use crate::house_style::{BuildingStyles, LAYERS, Layer, MAX_WINDOW_STYLES};
 use crate::materials::MaterialLibrary;
+use crate::world_globals::WithGlobals;
 
-pub type BuildingMaterial = ExtendedMaterial<StandardMaterial, BuildingExtension>;
+pub type BuildingMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<BuildingExtension>>;
 
 /// Uniform of `building.wesl`.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect, ShaderType)]
@@ -28,13 +29,6 @@ pub struct BuildingLook {
     pub means: [Vec4; 16],
     /// Four vectors per window style.
     pub windows: [Vec4; 64],
-    /// The weather (spec §14 Phase 9, S4; [`crate::weather::surface_uniform`]):
-    /// x wetness, y puddles, z snow cover, w wind sway.
-    pub weather: Vec4,
-    /// The season (spec §14 Phase 9, S8; [`crate::season::surface_uniform`]):
-    /// x, y the climatological snow ramp over the altitude
-    /// (`clamp(x + y · alt)`), z on.
-    pub season: Vec4,
 }
 
 /// Distances (m) over which the textures and the windows fade out.
@@ -128,8 +122,6 @@ impl BuildingLook {
             sizes: [Vec4::splat(2.0); 4],
             means,
             windows,
-            weather: Vec4::ZERO,
-            season: Vec4::ZERO,
         }
     }
 
@@ -160,9 +152,8 @@ pub struct BuildingExtension {
     pub albedo: Option<Handle<Image>>,
     #[texture(103, dimension = "2d_array")]
     pub normal: Option<Handle<Image>>,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
@@ -176,14 +167,12 @@ impl BuildingExtension {
                 look: look.with_library(l),
                 albedo: Some(b.albedo.clone()),
                 normal: Some(b.normal.clone()),
-                terrain_shadow: Default::default(),
                 terrain_shadow_map: None,
             },
             None => Self {
                 look,
                 albedo: None,
                 normal: None,
-                terrain_shadow: Default::default(),
                 terrain_shadow_map: None,
             },
         }
@@ -257,7 +246,7 @@ fn sync_house_material(
                 perceptual_roughness: 0.9,
                 ..default()
             },
-            extension: ext,
+            extension: ext.into(),
         });
         commands.insert_resource(HouseMaterial {
             handle,
@@ -269,7 +258,7 @@ fn sync_house_material(
     if house.textured != textured || (house.night - night).abs() > 0.02 {
         if let Some(mut m) = materials.get_mut(&house.handle) {
             if house.textured != textured {
-                m.extension = BuildingExtension::new(styles, library.as_deref());
+                m.extension = BuildingExtension::new(styles, library.as_deref()).into();
             }
             m.extension.look.set_night(night);
         }

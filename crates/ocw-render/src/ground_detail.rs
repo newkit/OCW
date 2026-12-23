@@ -1830,14 +1830,14 @@ pub fn level(
 }
 
 /// Darkens the ground detail and makes it shine while the road is wet
-/// (spec 4.6.2 Q3; [`wet_look`]), like the wet road of Phase 9: the two
-/// materials' colour factor and roughness, changed only when the
-/// (quantized) wetness changes.
+/// (spec 4.6.2 Q3; [`wet_look`]), like the wet road of Phase 9: the blended
+/// patches' colour factor and roughness, changed only when the (quantized)
+/// wetness changes. The solid bits do it in their shader
+/// (`see_through.wesl`, `sway.zw`).
 pub fn wet_ground_detail(
     view: Option<Res<crate::RideView>>,
     materials: Option<Res<GroundDetailMaterials>>,
     mut last: ResMut<GroundDetailWet>,
-    mut solid: ResMut<Assets<crate::see_through::SeeThroughMaterial>>,
     mut blended: ResMut<Assets<StandardMaterial>>,
 ) {
     let Some(materials) = materials else {
@@ -1850,10 +1850,6 @@ pub fn wet_ground_detail(
     last.0 = wet;
     let (k, rough) = wet_look(wet);
     let c = Color::linear_rgb(k, k, k);
-    if let Some(mut m) = solid.get_mut(&materials.solid) {
-        m.base.base_color = c;
-        m.base.perceptual_roughness = rough;
-    }
     if let Some(mut m) = blended.get_mut(&materials.patches) {
         m.base_color = c;
         m.perceptual_roughness = rough;
@@ -1870,11 +1866,11 @@ fn setup_materials(
         perceptual_roughness: 1.0,
         ..default()
     };
+    let mut bits = crate::see_through::swaying(crate::see_through::see_through(base.clone()), None);
+    bits.extension.sway.z = WET_DARKEN;
+    bits.extension.sway.w = WET_ROUGHNESS;
     commands.insert_resource(GroundDetailMaterials {
-        solid: solid.add(crate::see_through::swaying(
-            crate::see_through::see_through(base.clone()),
-            None,
-        )),
+        solid: solid.add(bits),
         patches: blended.add(StandardMaterial {
             alpha_mode: AlphaMode::Blend,
             reflectance: 0.2,

@@ -40,7 +40,8 @@ pub use ocw_world::looks::ground::*;
 
 /// The terrain's material: standard PBR with the ground materials and the
 /// tunnel tubes cut out.
-pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, GroundExtension>;
+pub type TerrainMaterial =
+    ExtendedMaterial<StandardMaterial, crate::world_globals::WithGlobals<GroundExtension>>;
 
 /// The mix of a regional set: its class overrides (by name, see
 /// `ocw_assets::materials::LAND_CLASS_NAMES`), the default elsewhere.
@@ -79,13 +80,6 @@ pub struct TerrainLook {
     /// tint between these distances (m); z: its share there; w: the tint
     /// strength.
     pub ortho_blend: Vec4,
-    /// The weather (spec §14 Phase 9, S4; [`crate::weather::surface_uniform`]):
-    /// x wetness, y puddles, z snow cover, w wind sway.
-    pub weather: Vec4,
-    /// The season (spec §14 Phase 9, S8; [`crate::season::terrain_uniform`]):
-    /// altitude ramps of the snow, the grass and the degree days, and the
-    /// crop calendars.
-    pub season: [Vec4; 10],
     /// The seasonal ground colours (linear;
     /// [`crate::season::palette_uniform`]).
     pub season_colours: [Vec4; 12],
@@ -106,8 +100,6 @@ impl Default for TerrainLook {
             tile: Vec4::new(1000.0, CANOPY_SHADE, 0.0, 0.0),
             ortho: ortho.0,
             ortho_blend: ortho.1,
-            weather: Vec4::ZERO,
-            season: [Vec4::ZERO; 10],
             season_colours: crate::season::palette_uniform(),
             lod: Vec4::splat(-1.0),
         }
@@ -162,9 +154,8 @@ pub struct GroundExtension {
     #[texture(108)]
     #[sampler(109)]
     pub ortho: Option<Handle<Image>>,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
@@ -182,7 +173,6 @@ impl GroundExtension {
             albedo: None,
             normal: None,
             ortho: None,
-            terrain_shadow: Default::default(),
             terrain_shadow_map: None,
         }
     }
@@ -226,7 +216,7 @@ impl MaterialExtension for GroundExtension {
 pub fn terrain_material(base: StandardMaterial, cut: &TunnelCut) -> TerrainMaterial {
     ExtendedMaterial {
         base,
-        extension: GroundExtension::new(cut),
+        extension: GroundExtension::new(cut).into(),
     }
 }
 

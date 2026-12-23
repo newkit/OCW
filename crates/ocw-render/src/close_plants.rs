@@ -610,14 +610,14 @@ pub fn drawn_radii(state: &ClosePlants, chosen: Option<Vec3>, eye: Vec3) -> (f32
     }
 }
 
-/// Hands this frame's camera and the radii to every tree material that
-/// differs (PostUpdate, after the ride camera has moved).
+/// Hands this frame's camera and the radii to the tree materials
+/// (PostUpdate, after the ride camera has moved).
 pub fn close_view(
     state: Res<ClosePlants>,
     drawn: Option<Res<crate::drawn::DrawnFrame>>,
     mut rebases: Local<u64>,
     follow: Query<&Transform, With<crate::camera::FollowCamera>>,
-    mut materials: ResMut<Assets<SeeThroughMaterial>>,
+    mut globals: ResMut<crate::world_globals::WorldGlobals>,
 ) {
     // The ride frame rebased at a zone seam (spec 4.7.5 E3 part 2): the
     // camera and the trees moved together, no jump.
@@ -631,17 +631,7 @@ pub fn close_view(
         state.eye
     };
     let (r, shadow) = drawn_radii(&state, chosen, eye);
-    let u = uniform(eye, r, shadow);
-    let stale: Vec<_> = materials
-        .iter()
-        .filter(|(_, m)| m.extension.close != u)
-        .map(|(id, _)| id)
-        .collect();
-    for id in stale {
-        if let Some(mut m) = materials.get_mut(id) {
-            m.extension.close = u;
-        }
-    }
+    globals.close = uniform(eye, r, shadow);
 }
 
 /// `plants.close [on|off|auto]`.

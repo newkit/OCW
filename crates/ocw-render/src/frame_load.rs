@@ -36,6 +36,27 @@ pub struct FrameLoad {
     pub slab_copied_bytes: u64,
     /// Entities alive in the main world.
     pub entities: u32,
+    /// World materials changed ([`WorldMaterialChanges`]).
+    pub materials: u32,
+}
+
+/// The world materials (terrain, far terrain, roads, houses, trees, water)
+/// changed since the last frame was counted. A changed material is cloned
+/// into the render world, gets a new uniform buffer and bind group, and
+/// every entity drawn with it is specialised again; a value that every
+/// material shares belongs into [`crate::world_globals`] instead.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WorldMaterialChanges(pub u32);
+
+fn count_changes<M: Asset>(
+    events: Option<MessageReader<AssetEvent<M>>>,
+    mut changes: ResMut<WorldMaterialChanges>,
+) {
+    let Some(mut events) = events else { return };
+    changes.0 += events
+        .read()
+        .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+        .count() as u32;
 }
 
 /// The systems that fill [`FrameLoad`] (Last): the recorder reads it after.
@@ -95,6 +116,20 @@ impl Plugin for FrameLoadPlugin {
         app.init_resource::<FrameLoad>()
             .init_resource::<MainStart>()
             .add_systems(First, |mut s: ResMut<MainStart>| s.0 = Some(Instant::now()))
+            .init_resource::<WorldMaterialChanges>()
+            .add_systems(
+                Last,
+                (
+                    count_changes::<crate::ground::TerrainMaterial>,
+                    count_changes::<crate::far_terrain::FarMaterial>,
+                    count_changes::<crate::road_material::RoadMaterial>,
+                    count_changes::<crate::building_material::BuildingMaterial>,
+                    count_changes::<crate::see_through::SeeThroughMaterial>,
+                    count_changes::<crate::water::WaterMaterial>,
+                )
+                    .in_set(FrameLoadSet)
+                    .before(read_load),
+            )
             .add_systems(Last, read_load.in_set(FrameLoadSet));
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             use bevy::render::{Render, RenderSystems};
@@ -132,6 +167,7 @@ fn read_load(world: &mut World) {
         .map_or(0.0, |t| t.elapsed().as_secs_f32() * 1000.0);
     let ms = |ns: u64| ns as f32 / 1e6;
     let u = upload_count::last();
+    let materials = std::mem::take(&mut world.resource_mut::<WorldMaterialChanges>().0);
     let load = FrameLoad {
         main_ms,
         prepare_ms: ms(PREPARE_NS.load(Relaxed)),
@@ -143,6 +179,7 @@ fn read_load(world: &mut World) {
         slab_bytes: u.slab_bytes,
         slab_copied_bytes: u.slab_copied_bytes,
         entities: world.entities().count_spawned(),
+        materials,
     };
     *world.resource_mut::<FrameLoad>() = load;
 }

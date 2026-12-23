@@ -31,10 +31,10 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::RenderAdapterInfo;
 
-use crate::building_material::BuildingMaterial;
-use crate::gear::GearMaterial;
-use crate::ground::TerrainMaterial;
-use crate::road_material::RoadMaterial;
+use crate::building_material::{BuildingExtension, BuildingMaterial};
+use crate::gear::{GearExtension, GearMaterial};
+use crate::ground::{GroundExtension, TerrainMaterial};
+use crate::road_material::{RoadExtension, RoadMaterial};
 
 /// The two-layer white array for empty `texture_2d_array` slots; `None`
 /// where the GPU API needs none (everything but WebGL 2) or before the
@@ -127,10 +127,12 @@ pub trait ArraySlots {
 /// The materials' array slots are their extension's `albedo` and
 /// `normal`.
 macro_rules! array_slots {
-    ($($m:ty),*) => {$(
+    ($($m:ty: $ext:ty),*) => {$(
         impl ArraySlots for $m {
             fn array_slots(&mut self) -> [&mut Option<Handle<Image>>; 2] {
-                [&mut self.extension.albedo, &mut self.extension.normal]
+                // One borrow through [`crate::world_globals::WithGlobals`].
+                let e: &mut $ext = &mut self.extension;
+                [&mut e.albedo, &mut e.normal]
             }
             fn has_empty_array(&self) -> bool {
                 self.extension.albedo.is_none() || self.extension.normal.is_none()
@@ -140,10 +142,10 @@ macro_rules! array_slots {
 }
 
 array_slots!(
-    RoadMaterial,
-    TerrainMaterial,
-    BuildingMaterial,
-    GearMaterial
+    RoadMaterial: RoadExtension,
+    TerrainMaterial: GroundExtension,
+    BuildingMaterial: BuildingExtension,
+    GearMaterial: GearExtension
 );
 
 /// Fills `slots`' empty ones with `fallback`; whether one was empty.

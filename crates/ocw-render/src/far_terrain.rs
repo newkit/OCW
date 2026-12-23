@@ -36,7 +36,8 @@ use crate::package::{
 
 /// The far terrain's material: its vertex colours with the crowns of the
 /// forests and the stones of the alpine ground (`far.wesl`, v6.58).
-pub type FarMaterial = ExtendedMaterial<StandardMaterial, FarExtension>;
+pub type FarMaterial =
+    ExtendedMaterial<StandardMaterial, crate::world_globals::WithGlobals<FarExtension>>;
 
 /// `far.wesl`'s parameters: x crown contrast, y stand contrast, z stone
 /// contrast, w the backlit canopy's strength ([`FAR_BACKLIGHT`]); `sun`:
@@ -153,9 +154,8 @@ fn sync_far_light(
 pub struct FarExtension {
     #[uniform(100)]
     pub look: FarLook,
-    /// The mountains' shadow (`terrain_shadow`, bindings 120 – 122).
-    #[uniform(120)]
-    pub terrain_shadow: crate::terrain_shadow::TerrainShadowUniform,
+    /// The mountains' shadow (`terrain_shadow`, bindings 121 – 122; its
+    /// transform is in [`crate::world_globals`]).
     #[texture(121)]
     #[sampler(122)]
     pub terrain_shadow_map: Option<Handle<Image>>,
@@ -204,7 +204,7 @@ pub fn far_material() -> FarMaterial {
             double_sided: true,
             ..default()
         },
-        extension: FarExtension::default(),
+        extension: Default::default(),
     }
 }
 

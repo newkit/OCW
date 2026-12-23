@@ -290,6 +290,7 @@ impl Plugin for PackagePlugin {
             .init_resource::<crate::lazy_scan::ChunksCome>()
             .init_resource::<crate::far_terrain::FarTerrain>()
             .init_resource::<crate::far_terrain::FarCull>()
+            .init_resource::<crate::world_globals::WorldGlobals>()
             .add_systems(Startup, setup_materials)
             .add_systems(
                 Update,
