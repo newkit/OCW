@@ -1,0 +1,494 @@
+# Base colours (realism plan TX1c; spec 4.6 *Base colours*), rendered by
+# scripts/base-colour-shots.sh in the trees before and after and without the
+# material library: regular asphalt, forest floor, concrete, and the worn
+# asphalt that must stay as it is. The rider stands; 2560x1440 between two
+# rows of 48 px that the script cuts off (time stamp, build label).
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--power", "0", "--real-weather", "false", "--random-start", "false", "--window", "2560x1536"]
+cmds = ["view auto off", "set display.quality high", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+pick = false
+
+[[scene]]
+name = "bf-road"
+description = "Black Forest: regular asphalt on the Schwarzwaldhochstrasse, at noon, near, wet and at a low sun"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-12902,30167"]
+at = [
+    "1=camera.orbit 200 9 14",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 200 9 14",
+    "34=screenshot test-output/tx1c/raw/bf-road-street.png",
+    "36=camera.orbit 150 14 3",
+    "40=screenshot test-output/tx1c/raw/bf-road-wheel.png",
+    "42=time 2026-06-15 20:15",
+    "42.5=time pause",
+    "42=camera.orbit 200 9 14",
+    "50=screenshot test-output/tx1c/raw/bf-road-low-sun.png",
+    "52=time 2026-06-15 11:00",
+    "52.5=time pause",
+    "52=weather rain",
+    "52=weather wet=1 puddles=0.6",
+    "52=camera.orbit 200 9 14",
+    "60=screenshot test-output/tx1c/raw/bf-road-wet.png",
+]
+video = 1
+warmup = 62
+riders = '''
+active = "Oskar Rhinefeld"
+
+[[rider]]
+name = "Oskar Rhinefeld"
+weight_kg = 88.0
+height_cm = 190.0
+bike = "road-aero"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#212121"
+kit = "band"
+kit_second = "#FFFFFF"
+body_build = "athletic"
+skin = 2
+face = 4
+hair = 1
+hair_color = "#D7A86E"
+glasses = 2
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "tf-gorge"
+description = "Tenerife: regular asphalt on the Masca road"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--route", "Masca - Santiago del Teide"]
+at = [
+    "1=camera.orbit 205 10 5",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 13:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 13:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 205 10 5",
+    "34=screenshot test-output/tx1c/raw/tf-gorge-street.png",
+    "36=camera.orbit 180 8 9",
+    "40=screenshot test-output/tx1c/raw/tf-gorge-along.png",
+]
+video = 1
+warmup = 42
+riders = '''
+active = "Yara Lavasand"
+
+[[rider]]
+name = "Yara Lavasand"
+weight_kg = 57.0
+height_cm = 163.0
+bike = "road"
+frame_color = "#00838F"
+jersey_color = "#D81B60"
+helmet_color = "#FFFFFF"
+kit = "band"
+kit_second = "#FCE4EC"
+body_build = "slim"
+skin = 8
+face = 1
+hair = 4
+hair_color = "#1B1B1B"
+glasses = 2
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "bf-forest"
+description = "Karlsbad, Black Forest north: open ground mapped as forest beside a track (60 % needles, 40 % moss), a slope behind"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=9922,-5069"]
+at = [
+    "1=camera.orbit 155 14 5",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:30",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:30",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 155 14 5",
+    "34=screenshot test-output/tx1c/raw/bf-forest-ground.png",
+    "36=camera.orbit 20 10 16",
+    "40=screenshot test-output/tx1c/raw/bf-forest-slope.png",
+]
+video = 1
+warmup = 42
+riders = '''
+active = "Mila Mosswood"
+
+[[rider]]
+name = "Mila Mosswood"
+weight_kg = 61.0
+height_cm = 167.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#FFB300"
+helmet_color = "#ECEFF1"
+kit = "sash"
+kit_second = "#6A1B9A"
+body_build = "slim"
+skin = 6
+face = 2
+hair = 3
+hair_color = "#4E342E"
+glasses = 1
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "bf-join"
+description = "L 83 above Buehl: worn asphalt meets regular asphalt, forest on both sides"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-11381,23918"]
+at = [
+    "1=camera.orbit 180 14 7",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 180 14 7",
+    "34=screenshot test-output/tx1c/raw/bf-join-near.png",
+    "36=camera.orbit 0 14 7",
+    "40=screenshot test-output/tx1c/raw/bf-join-back.png",
+    "42=camera.orbit 180 45 16",
+    "46=screenshot test-output/tx1c/raw/bf-join-above.png",
+    "48=time 2026-06-15 19:00",
+    "48.5=time pause",
+    "48=camera.orbit 180 14 7",
+    "56=screenshot test-output/tx1c/raw/bf-join-low-sun.png",
+    "58=time 2026-06-15 11:00",
+    "58.5=time pause",
+    "58=weather rain",
+    "58=weather wet=1 puddles=0.6",
+    "58=camera.orbit 180 14 7",
+    "66=screenshot test-output/tx1c/raw/bf-join-wet.png",
+]
+video = 1
+warmup = 68
+riders = '''
+active = "Tilo Chipseal"
+
+[[rider]]
+name = "Tilo Chipseal"
+weight_kg = 74.0
+height_cm = 180.0
+bike = "road-aero"
+frame_color = "#C62828"
+jersey_color = "#7CB342"
+helmet_color = "#E64A19"
+kit = "sash"
+kit_second = "#F1F8E9"
+body_build = "average"
+skin = 4
+face = 3
+hair = 2
+hair_color = "#5D4037"
+glasses = 1
+shorts_color = "#1B5E20"
+'''
+
+[[scene]]
+name = "li-join"
+description = "Triesenberg: the street Grosssteg, worn asphalt meets regular asphalt"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--free-ride", "--start=1876,5208"]
+at = [
+    "1=camera.orbit 180 14 7",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 180 14 7",
+    "34=screenshot test-output/tx1c/raw/li-join-near.png",
+    "36=camera.orbit 0 14 7",
+    "40=screenshot test-output/tx1c/raw/li-join-back.png",
+    "42=camera.orbit 180 45 16",
+    "46=screenshot test-output/tx1c/raw/li-join-above.png",
+]
+video = 1
+warmup = 48
+riders = '''
+active = "Oskar Rhinefeld"
+
+[[rider]]
+name = "Oskar Rhinefeld"
+weight_kg = 88.0
+height_cm = 190.0
+bike = "road-aero"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#212121"
+kit = "band"
+kit_second = "#FFFFFF"
+body_build = "athletic"
+skin = 2
+face = 4
+hair = 1
+hair_color = "#D7A86E"
+glasses = 2
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "bf-meadow"
+description = "Baiersbronn: a meadow slope from afar behind the village street"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-574,41710"]
+at = [
+    "1=camera.orbit 160 9 14",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 160 9 14",
+    "34=screenshot test-output/tx1c/raw/bf-meadow-slope.png",
+    "36=camera.orbit 200 28 45",
+    "40=screenshot test-output/tx1c/raw/bf-meadow-over.png",
+]
+video = 1
+warmup = 42
+riders = '''
+active = "Mila Mosswood"
+
+[[rider]]
+name = "Mila Mosswood"
+weight_kg = 61.0
+height_cm = 167.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#FFB300"
+helmet_color = "#ECEFF1"
+kit = "sash"
+kit_second = "#6A1B9A"
+body_build = "slim"
+skin = 6
+face = 2
+hair = 3
+hair_color = "#4E342E"
+glasses = 1
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "worn-road"
+description = "L 83 above Buehl: worn asphalt, which must not change"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=-11092,23691"]
+at = [
+    "1=camera.orbit 150 14 3",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 150 14 3",
+    "34=screenshot test-output/tx1c/raw/worn-road-wheel.png",
+    "36=camera.orbit 180 8 7",
+    "40=screenshot test-output/tx1c/raw/worn-road-along.png",
+]
+video = 1
+warmup = 42
+riders = '''
+active = "Tilo Chipseal"
+
+[[rider]]
+name = "Tilo Chipseal"
+weight_kg = 74.0
+height_cm = 180.0
+bike = "road-aero"
+frame_color = "#C62828"
+jersey_color = "#7CB342"
+helmet_color = "#E64A19"
+kit = "sash"
+kit_second = "#F1F8E9"
+body_build = "average"
+skin = 4
+face = 3
+hair = 2
+hair_color = "#5D4037"
+glasses = 1
+shorts_color = "#1B5E20"
+'''
+
+[[scene]]
+name = "ad-town"
+description = "An Andorran town from above: flat concrete roofs, regular asphalt"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=-5407,-1554"]
+at = [
+    "1=camera.orbit 20 38 80",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 20 38 80",
+    "34=screenshot test-output/tx1c/raw/ad-town-roofs.png",
+    "36=camera.orbit 160 9 14",
+    "40=screenshot test-output/tx1c/raw/ad-town-street.png",
+]
+video = 1
+warmup = 42
+riders = '''
+active = "Yara Lavasand"
+
+[[rider]]
+name = "Yara Lavasand"
+weight_kg = 57.0
+height_cm = 163.0
+bike = "road"
+frame_color = "#00838F"
+jersey_color = "#D81B60"
+helmet_color = "#FFFFFF"
+kit = "band"
+kit_second = "#FCE4EC"
+body_build = "slim"
+skin = 8
+face = 1
+hair = 4
+hair_color = "#1B1B1B"
+glasses = 2
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "ad-viaduct"
+description = "Andorra: the CG-2's concrete viaduct"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=11212,-475"]
+at = [
+    "1=camera.orbit 90 4 55",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 12:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 12:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 90 4 55",
+    "34=screenshot test-output/tx1c/raw/ad-viaduct-side.png",
+    "36=camera.orbit 200 14 9",
+    "40=screenshot test-output/tx1c/raw/ad-viaduct-road.png",
+]
+video = 1
+warmup = 42
+riders = '''
+active = "Oskar Rhinefeld"
+
+[[rider]]
+name = "Oskar Rhinefeld"
+weight_kg = 88.0
+height_cm = 190.0
+bike = "road-aero"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#212121"
+kit = "band"
+kit_second = "#FFFFFF"
+body_build = "athletic"
+skin = 2
+face = 4
+hair = 1
+hair_color = "#D7A86E"
+glasses = 2
+shorts_color = "#0D47A1"
+'''
+
+[[scene]]
+name = "rhine-flat"
+description = "Karlsruhe, the Rhine plain: flat roofs of the port from above"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json", "--free-ride", "--start=7400,-14247"]
+at = [
+    "1=camera.orbit 200 35 110",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=rider.state",
+    "28=camera.where",
+    "28=materials",
+    "30=camera.orbit 200 35 110",
+    "34=screenshot test-output/tx1c/raw/rhine-flat-roofs.png",
+    "36=camera.orbit 20 35 110",
+    "40=screenshot test-output/tx1c/raw/rhine-flat-roofs2.png",
+]
+video = 1
+warmup = 42
+riders = '''
+active = "Mila Mosswood"
+
+[[rider]]
+name = "Mila Mosswood"
+weight_kg = 61.0
+height_cm = 167.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#FFB300"
+helmet_color = "#ECEFF1"
+kit = "sash"
+kit_second = "#6A1B9A"
+body_build = "slim"
+skin = 6
+face = 2
+hair = 3
+hair_color = "#4E342E"
+glasses = 1
+shorts_color = "#263238"
+'''

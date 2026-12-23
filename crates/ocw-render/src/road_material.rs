@@ -47,6 +47,10 @@ pub struct RoadLook {
     /// Repeat size (m) of the road layers (x of the first vector … w of
     /// the second).
     pub sizes: [Vec4; 2],
+    /// What each layer's picture is multiplied by (rgb; 1 but where the
+    /// library gives the surface another colour than its picture's:
+    /// [`ocw_assets::materials::Material::picture_tint`]).
+    pub tints: [Vec4; 8],
     /// Centre line outside towns: width, dash, gap; w: double-line gap.
     pub centre: Vec4,
     /// Centre line in towns: width, dash, gap; w: edge line inset.
@@ -262,6 +266,7 @@ impl RoadLook {
         Self {
             mode: Vec4::new(0.0, 60.0, 250.0, 0.9),
             sizes: [Vec4::splat(2.0); 2],
+            tints: [Vec4::ONE; 8],
             centre: spec(style.centre, style.double_gap_m),
             centre_town: spec(style.centre_town, style.edge_inset_m),
             lane: spec(style.lane, style.edge_width_m),
@@ -339,6 +344,9 @@ impl RoadExtension {
     pub fn set_library(&mut self, lib: &MaterialLibrary) {
         for (i, s) in lib.road_sizes.iter().enumerate() {
             self.look.sizes[i / 4][i % 4] = *s;
+        }
+        for (slot, [r, g, b]) in self.look.tints.iter_mut().zip(lib.road_tints) {
+            *slot = Vec4::new(r, g, b, 1.0);
         }
         self.look.mode.x = if lib.road.is_some() { 1.0 } else { 0.0 };
         self.albedo = lib.road.as_ref().map(|m| m.albedo.clone());
