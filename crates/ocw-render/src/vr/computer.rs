@@ -350,6 +350,8 @@ fn spawn_screen(s: &mut ChildSpawnerCommands<'_>, map: Option<&Handle<NaviMapMat
                     flex_grow: 1.0,
                     flex_basis: px(0),
                     height: percent(0),
+                    // They overlap a little: no dark line between two.
+                    margin: UiRect::right(px(-3)),
                     ..default()
                 },
                 BackgroundColor(Color::NONE),
@@ -1268,8 +1270,14 @@ fn look_of(slot: Slot, v: &ComputerView, l: &cv::Layout, pictures: &Pictures) ->
             }
             _ => Look::on(false),
         },
-        Slot::CellLabel(i) => Look::text(body.cells.get(i).map_or("", |c| c.label.as_str())),
-        Slot::CellUnit(i) => Look::text(body.cells.get(i).map_or("", |c| c.unit.as_str())),
+        Slot::CellLabel(i) => match body.cells.get(i).zip(l.cells.get(i)) {
+            Some((c, b)) => Look::text(&b.label(c)),
+            None => Look::text(""),
+        },
+        Slot::CellUnit(i) => match body.cells.get(i).zip(l.cells.get(i)) {
+            Some((c, b)) if !b.unit_up => Look::text(&c.unit),
+            _ => Look::text(""),
+        },
         Slot::CellValue(i) => match body.cells.get(i).zip(l.cells.get(i)) {
             Some((c, b)) => Look {
                 font: Some(b.value),

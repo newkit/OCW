@@ -65,13 +65,14 @@ fn check_fits(v: &ComputerView, what: &str) {
     let mut fonts = Vec::new();
     for (c, b) in v.body.cells.iter().zip(&l.cells) {
         let room = b.w - 2.0 * CELL_PAD + 0.5;
-        let unit = c.unit.chars().count() as f32 * MIN_FONT_PX * EM;
-        let gap = if c.unit.is_empty() { 0.0 } else { 6.0 };
+        let beside = if b.unit_up { "" } else { c.unit.as_str() };
+        let unit = beside.chars().count() as f32 * MIN_FONT_PX * EM;
+        let gap = if beside.is_empty() { 0.0 } else { 6.0 };
         let value = c.value.chars().count() as f32 * b.value * EM;
         assert!(value + gap + unit <= room, "{what}: {c:?} in {b:?}");
         let icon = if b.icon { ICON_PX + 8.0 } else { 0.0 };
-        let label = c.label.chars().count() as f32 * MIN_FONT_PX * EM;
-        assert!(label + icon <= room, "{what}: label {:?}", c.label);
+        let label = b.label(c).chars().count() as f32 * MIN_FONT_PX * EM;
+        assert!(label + icon <= room, "{what}: label {:?}", b.label(c));
         assert!(LABEL_H + b.value * LINE_EM <= b.h, "{what}: {c:?} in {b:?}");
         fonts.push(b.value);
     }
@@ -171,6 +172,22 @@ fn every_screen_fits() {
     }
 }
 
+/// On the Ride screen the speed is as large as the power: its long unit
+/// stands behind the label instead of making the number small.
+#[test]
+fn the_speed_is_not_small_on_the_ride_screen() {
+    let v = full_view();
+    let s = show(&v, &NaviScreens::default(), Some(NaviScreen::Ride));
+    let l = layout(&s);
+    let at = |label: &str| {
+        let i = s.body.cells.iter().position(|c| c.label == label).unwrap();
+        (l.cells[i], &s.body.cells[i])
+    };
+    let (speed, cell) = at("Speed");
+    assert_eq!(speed.label(cell), "Speed km/h");
+    assert!(speed.value >= at("Power").0.value * 0.9, "{speed:?}");
+}
+
 /// Every value there is, on own screens of one to eight fields.
 #[test]
 fn every_value_fits_on_an_own_screen() {
@@ -207,7 +224,7 @@ fn the_screens_are_the_riders_own() {
         })
         .unwrap();
     let s = show(&v, &screens, Some(NaviScreen::Own(2)));
-    assert_eq!(s.title, "OWN 2 2/3");
+    assert_eq!(s.title, "OWN 2 · 2/3");
     let labels: Vec<&str> = s.body.cells.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(labels, ["Clock", "Cadence"]);
     assert!(

@@ -164,7 +164,9 @@ pub fn place(mount: &BarMount, eye: Vec3, setup: &ComputerSetup) -> Placement {
     // First guess of the centre (for the aim), then the reach that keeps
     // the tilted unit ahead of the bar, then the aim again from there.
     let base = match mount.aero_tips {
-        Some(t) => t + Vec3::new(0.0, -0.02, 0.0),
+        // High enough that the fingers on the extensions do not cover the
+        // screen's last row.
+        Some(t) => t + Vec3::new(0.0, 0.008, 0.0),
         None => mount.clamp + Vec3::new(0.0, RISE_M, 0.0),
     };
     let mut pivot = base - Vec3::Z * MIN_REACH_M;

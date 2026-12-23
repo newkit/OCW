@@ -407,7 +407,13 @@ pub fn title(screens: &NaviScreens, screen: Option<NaviScreen>, automatic: bool)
     }
     let all = screens.screens();
     let at = all.iter().position(|x| *x == s).unwrap_or(0);
-    format!("{name} {}/{}", at + 1, all.len())
+    // "OWN 1 · 1/3", not "OWN 1 1/3".
+    let dot = if matches!(s, NaviScreen::Own(_)) {
+        "· "
+    } else {
+        ""
+    };
+    format!("{name} {dot}{}/{}", at + 1, all.len())
 }
 
 /// The elevation profile of the HUD in [`BARS`] bars and the rider's place
@@ -580,6 +586,20 @@ pub struct CellBox {
     pub h: f32,
     pub value: f32,
     pub icon: bool,
+    /// The unit stands behind the label ("Speed km/h"), as it would make the
+    /// value small beside it.
+    pub unit_up: bool,
+}
+
+impl CellBox {
+    /// The label as shown.
+    pub fn label(&self, c: &CellView) -> String {
+        if self.unit_up {
+            format!("{} {}", c.label, c.unit)
+        } else {
+            c.label.clone()
+        }
+    }
 }
 
 /// The sizes of the screen's parts.
@@ -639,16 +659,24 @@ pub fn layout(v: &ComputerView) -> Layout {
         let inner = w - 2.0 * CELL_PAD;
         for i in r {
             let c = &b.cells[*i];
-            let label_w = c.label.chars().count() as f32 * MIN_FONT_PX * EM;
+            let most = ((row_h - LABEL_H - 6.0) / LINE_EM).min(VALUE_MAX);
+            let beside = value_font(&c.value, &c.unit, inner, most);
+            let alone = value_font(&c.value, "", inner, most);
+            let line = c.label.chars().count() + 1 + c.unit.chars().count();
+            let unit_up = !c.unit.is_empty()
+                && alone > beside * 1.2
+                && line as f32 * MIN_FONT_PX * EM <= inner + 0.5;
+            let label = if unit_up {
+                line
+            } else {
+                c.label.chars().count()
+            };
+            let label_w = label as f32 * MIN_FONT_PX * EM;
             cells.push(CellBox {
                 w,
                 h: row_h,
-                value: value_font(
-                    &c.value,
-                    &c.unit,
-                    inner,
-                    ((row_h - LABEL_H - 6.0) / LINE_EM).min(VALUE_MAX),
-                ),
+                value: if unit_up { alone } else { beside },
+                unit_up,
                 icon: c.icon.is_some() && ICON_PX + 8.0 + label_w <= inner,
             });
         }
