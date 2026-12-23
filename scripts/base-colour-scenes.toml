@@ -180,9 +180,19 @@ at = [
     "40=screenshot test-output/tx1c/raw/bf-join-back.png",
     "42=camera.orbit 180 45 16",
     "46=screenshot test-output/tx1c/raw/bf-join-above.png",
+    "48=time 2026-06-15 19:00",
+    "48.5=time pause",
+    "48=camera.orbit 180 14 7",
+    "56=screenshot test-output/tx1c/raw/bf-join-low-sun.png",
+    "58=time 2026-06-15 11:00",
+    "58.5=time pause",
+    "58=weather rain",
+    "58=weather wet=1 puddles=0.6",
+    "58=camera.orbit 180 14 7",
+    "66=screenshot test-output/tx1c/raw/bf-join-wet.png",
 ]
 video = 1
-warmup = 48
+warmup = 68
 riders = '''
 active = "Tilo Chipseal"
 
