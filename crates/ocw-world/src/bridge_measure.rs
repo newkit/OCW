@@ -316,6 +316,9 @@ impl Shape {
 
 /// Made-up bridges of every structure, railing and material in every
 /// [`Shape`]: about 48 m long, 9 m above the ground, a pier or two arches.
+/// (No support or arch step lies exactly on a deck point: which of the two
+/// directions there counts would hang on the last bit of the platform's
+/// arithmetic.)
 pub fn samples() -> Vec<(Shape, Bridge)> {
     let mut out = Vec::new();
     for shape in Shape::ALL {
@@ -357,7 +360,7 @@ pub fn samples() -> Vec<(Shape, Bridge)> {
                         points: points.clone(),
                         abutment_foot_y: [104.0, 104.5],
                         piers: vec![Pier {
-                            along_m: 24.0,
+                            along_m: 23.0,
                             foot_y: 100.0,
                         }],
                         arches: Vec::new(),
@@ -365,7 +368,7 @@ pub fn samples() -> Vec<(Shape, Bridge)> {
                     };
                     let len = b.length_m();
                     if structure == BridgeStructure::Arch {
-                        b.arches = [(0.0, len / 2.0), (len / 2.0, len)]
+                        b.arches = [(0.3, len / 2.0 + 0.1), (len / 2.0 + 0.1, len - 0.3)]
                             .map(|(from_m, to_m)| Arch {
                                 from_m,
                                 to_m,
@@ -383,25 +386,6 @@ pub fn samples() -> Vec<(Shape, Bridge)> {
         }
     }
     out
-}
-
-/// A checksum of a mesh rounded to 1/1024 m: the same on every platform.
-pub fn digest(m: &BridgeMesh) -> u64 {
-    let mut h = 0xCBF2_9CE4_8422_2325u64;
-    let mut add = |v: i64| {
-        for b in v.to_le_bytes() {
-            h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01B3);
-        }
-    };
-    let round = |v: f32| (f64::from(v) * 1024.0).round() as i64;
-    for i in 0..m.positions.len() {
-        m.positions[i].iter().for_each(|v| add(round(*v)));
-        m.normals[i].iter().for_each(|v| add(round(*v)));
-        m.uvs[i].iter().for_each(|v| add(round(*v)));
-        add(m.pieces[i] as i64);
-    }
-    m.indices.iter().for_each(|i| add(i64::from(*i)));
-    h
 }
 
 #[cfg(test)]

@@ -8,16 +8,15 @@
 //! ```
 //!
 //! DIR is a folder of tile files (a grid version's `tiles/`) or one of
-//! them. The made-up bridges are always checked and their checksum printed
-//! (the same on every platform). Exit 1 when a check fails or a world has
-//! no bridge.
+//! them. The made-up bridges are always measured. Exit 1 when a world
+//! fails a check or has no bridge.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use ocw_world::bridge_measure::{Measured, Scale, digest, measure, samples, tile_file_bridges};
+use ocw_world::bridge_measure::{Measured, Scale, measure, samples, tile_file_bridges};
 use ocw_world::bridges::{Bridge, BridgePiece, bridge_mesh};
 use ocw_world::package::TileKey;
 
@@ -181,13 +180,10 @@ fn files(dir: &Path) -> Vec<PathBuf> {
 fn main() -> ExitCode {
     let mut ok = true;
     let mut total = Total::default();
-    let mut sum = 0u64;
     for (_, b) in samples() {
         total.add("", TileKey { x: 0, z: 0 }, &b, &measure(&b));
-        sum = sum.rotate_left(5) ^ digest(&bridge_mesh(&b));
     }
     total.print("made-up bridges");
-    println!("   checksum {sum:016x}");
     for arg in std::env::args().skip(1) {
         let (name, dir) = arg.split_once('=').unwrap_or((&arg, &arg));
         let mut total = Total::default();
