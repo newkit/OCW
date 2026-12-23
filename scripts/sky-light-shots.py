@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import look_suite  # noqa: E402
 
 GRID = "https://ocw-files.newk.it/worlds/grid/"
-BF, AD = GRID + "bf-north-20261220-p13/root.json", GRID + "andorra-nogl-20261220/root.json"
+BF = GRID + "bf-north-20261220-p13/root.json"
 LI, TF = GRID + "liechtenstein-nogl-20261220/root.json", GRID + "tenerife-main-20261221/root.json"
 
 # place, what it shows, world, start, camera commands,
@@ -56,11 +56,10 @@ PLACES = [
      ["camera.orbit 165 5 6.5", "camera.aim 8 3"],
      [("noon", "2026-08-25 13:20", ["weather clear"]),
       ("evening", "2026-08-25 19:40", ["weather clear"])]),
-    ("snow", "The snowy Envalira road, Andorra", AD, "8192,-910",
-     # Down a slope: rolling, then the brake.
-     ["camera.orbit 200 8 13", "key.hold Down off"],
-     [("noon", "2027-01-20 13:00", ["weather clear"]),
-      ("full-moon", "2026-12-24 23:50", ["weather clear"])]),
+    ("snow", "The meadow at the Schwarzwaldhochstrasse under snow", BF, "-12902,30167",
+     ["camera.orbit 200 9 14"],
+     [("noon", "2027-01-20 13:00", ["weather clear", "weather snowcover=1"]),
+      ("full-moon", "2026-12-24 23:50", ["weather clear", "weather snowcover=1"])]),
     ("coast", "The coast road at Almaciga, Tenerife", TF, "32079,-31318",
      ["camera.orbit 203 8 7", "camera.aim -6 2"],
      [("noon", "2026-05-15 14:00", ["weather clear"])]),
@@ -81,7 +80,7 @@ def light(local, weather):
 def scene(place, raw):
     name, title, world, start, camera, lights = place
     at = [f"1={c}" for c in camera]
-    at.append("16=key.hold Down on" if "key.hold Down off" in camera else "3=key.hold Down on")
+    at.append("3=key.hold Down on")
     t = 4.0
     for k, (label, local, weather) in enumerate(lights):
         first, then = light(local, weather)
