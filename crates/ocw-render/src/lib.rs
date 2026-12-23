@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod aids_hud;
+pub mod air_lights;
 pub mod aircraft;
 pub mod autoshot;
 pub mod barrier_cut;

@@ -35,7 +35,7 @@ const MOON_NIGHT: f32 = 1.5;
 const MOON_DAY: f32 = 0.55;
 /// Planet sprite size (°) and gain.
 const PLANET_SIZE_DEG: f32 = 0.7;
-const PLANET_GAIN: f32 = 2.5;
+pub const PLANET_GAIN: f32 = 2.5;
 /// Milky Way brightness at full visibility (linear, additive).
 pub const MILKY_WAY_GAIN: f32 = 0.045;
 /// Sky glow at full light pollution (linear, additive).
