@@ -94,7 +94,7 @@ pub struct MaterialLibrary {
     /// only with the desktop's library.
     pub corridor: bool,
     /// The textures were given up for this ride
-    /// ([`crate::material_stream::drop_textures`]).
+    /// ([`crate::material_stream::make_way`]).
     pub flat: bool,
 }
 
@@ -279,6 +279,7 @@ impl Plugin for MaterialsPlugin {
                 Update,
                 (
                     crate::material_stream::take_textures,
+                    crate::material_stream::make_way,
                     sync_maps.run_if(resource_exists_and_changed::<MaterialLibrary>),
                 )
                     .chain(),

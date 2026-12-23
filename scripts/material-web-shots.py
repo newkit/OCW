@@ -145,7 +145,10 @@ def main():
                 pg.goto(root + "?" + urllib.parse.urlencode(q))
 
                 def read():
-                    return json.loads(pg.evaluate(ios.STATE_JS))
+                    try:
+                        return {"heap": None, "gl": None, "canvas": None, **json.loads(pg.evaluate(ios.STATE_JS))}
+                    except Exception:  # noqa: BLE001  (the module is still loading)
+                        return {"heap": None, "gl": None, "canvas": None, "status": "loading"}
 
                 def until(ok, longest):
                     end = time.time() + longest
@@ -173,7 +176,7 @@ def main():
                      "materials": heap.get("materials"), "guard": heap.get("guard"), "canvas": st["canvas"],
                      "mb": {k: round((heap.get(k) or 0) / 1e6, 1) for k in
                             ("wasm", "live", "gpu_buffers", "gpu_textures")}, "gl": st["gl"],
-                     "errors": [x for x in lines if re.search(r"PAGEERROR|panicked|wgpu error|Validation|INVALID_", x)][:5]}
+                     "errors": [x for x in lines if re.search(r"PAGEERROR|panicked|wgpu error|Validation|INVALID_", x) and "openid-configuration" not in x][:5]}
                 r["samplers"] = pg.evaluate("window.__samplers()")
                 if r["samplers"]["programs"] and r["samplers"]["programs"][0][1] > 16:
                     r["errors"].append("a shader program uses more than 16 texture units")

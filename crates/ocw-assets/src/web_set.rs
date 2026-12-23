@@ -12,8 +12,8 @@
 //! Each pack comes in two sizes that take the same memory in every family
 //! (ASTC packs 6 × 6 texels into the 16 bytes the others use for 4 × 4):
 //! 768 / 384 px in ASTC, 512 / 256 px in the others. Phones take the small
-//! size except for the road, which fills the lower half of their picture
-//! ([`Tier`]).
+//! size ([`Tier`]): the iPhone's graphics memory leaves about 9 MB for the
+//! textures of a ride.
 //!
 //! `ocw-assets materials web` writes the folder (`index.json`, the packs
 //! with a piece of their SHA-256 in the name, `CREDITS.md`); the site
@@ -120,8 +120,7 @@ impl Map {
 pub enum Tier {
     /// Desktop browsers: every pack in the full size.
     Full,
-    /// Phones, tablets and headsets: the road in the full size, the rest
-    /// small.
+    /// Phones, tablets and headsets: every pack in the small size.
     Phone,
 }
 
@@ -134,11 +133,11 @@ impl Tier {
     }
 
     /// The size of `pack` (px).
-    pub fn px(self, family: Family, pack: &str) -> u32 {
+    pub fn px(self, family: Family) -> u32 {
         let [full, small] = family.sizes();
         match self {
-            Tier::Phone if pack != ROAD_PACK => small,
-            _ => full,
+            Tier::Phone => small,
+            Tier::Full => full,
         }
     }
 }
@@ -238,7 +237,7 @@ impl WebIndex {
     }
 
     pub fn find(&self, pack: &str, map: Map, family: Family, tier: Tier) -> Option<&WebFile> {
-        let px = tier.px(family, pack);
+        let px = tier.px(family);
         self.files
             .iter()
             .find(|f| f.pack == pack && f.map == map && f.family == family && f.px == px)
@@ -481,12 +480,11 @@ mod tests {
         assert_eq!(p[0].materials.len(), p[1].materials.len());
     }
 
-    /// Phones: the road sharp, the rest small.
     #[test]
-    fn a_phone_takes_the_road_sharp_and_the_rest_small() {
-        assert_eq!(Tier::Phone.px(Family::Astc, "road"), 768);
-        assert_eq!(Tier::Phone.px(Family::Astc, "ground-default"), 384);
-        assert_eq!(Tier::Full.px(Family::Etc2, "gear"), 512);
+    fn a_phone_takes_the_small_sizes() {
+        assert_eq!(Tier::Phone.px(Family::Astc), 384);
+        assert_eq!(Tier::Phone.px(Family::Etc2), 256);
+        assert_eq!(Tier::Full.px(Family::Astc), 768);
         let i = WebIndex {
             version: INDEX_VERSION,
             files: vec![
@@ -498,12 +496,12 @@ mod tests {
         let back = WebIndex::parse(&i.to_json()).unwrap();
         assert_eq!(back, i);
         let f = back.find("road", Map::Albedo, Family::Astc, Tier::Phone);
-        assert_eq!(f.unwrap().px, 768);
+        assert_eq!(f.unwrap().px, 384);
         assert!(
             back.find("road", Map::Albedo, Family::Bc, Tier::Full)
                 .is_none()
         );
-        assert_eq!(back.bytes(&["road"], Family::Astc, Tier::Phone), 200);
+        assert_eq!(back.bytes(&["road"], Family::Astc, Tier::Full), 200);
     }
 
     /// The index names plain files with a hash, nothing outside its folder.

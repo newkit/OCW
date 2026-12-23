@@ -15,9 +15,11 @@ workshop app's budget (150 / 60 MB) is checked by diag-workshop-memory.py.
 `--region` (`make test-ride-phone-textures`; needs the texture set in the
 page, `make materials-web`) rides a streamed world of the files site instead
 (scripts/material-web-shots.json, at 400 W, `--seconds`), once per
-`--materials` value, and reports what the material library adds; with
-`--check` its textures must be there at the end of the ride and the memory
-guard must not have stepped in (4.6 *The browser's texture set*).
+`--materials` value. There `--check` asks for the material library (4.6
+*The browser's texture set*): its textures drawn at the end of the ride, at
+most TEXTURES_MAX_MB of them, and never more than 80 MB of graphics memory
+while they are drawn; what the world alone takes over the budget (before
+the textures come, and the wasm memory) is reported, not failed.
 Pictures (one per file) and samples.json go to --out with index.md lines.
 
 Needs Playwright's WebKit (`make deps-webkit`; a Debian machine: marge, Fedora's
@@ -41,6 +43,8 @@ VENV = os.path.join(os.path.expanduser("~"), ".cache", "ocw", "playwright-venv")
 MB = 1 << 20
 GPU_MAX_MB = 80
 WASM_MAX_MB = 240
+# The library's textures on a phone (the rest of the free room is weights).
+TEXTURES_MAX_MB = 6
 UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 "
       "(KHTML, like Gecko) FxiOS/145.0 Mobile/15E148 Safari/605.1.15")
 SAMPLE_JS = """() => {
@@ -48,7 +52,7 @@ SAMPLE_JS = """() => {
   const j = (f) => { try { return f ? JSON.parse(f()) : null; } catch (e) { return String(e); } };
   const h = j(o.heap) || {};
   return JSON.stringify({materials: h.materials || null, guard: h.guard || null, tiles: h.tiles_meshed, live: h.live,
-    kinds: h.gpu_kinds || null, textures: h.gpu_textures, net: j(o.netStats), wasm: o.wasmMemory ? o.wasmMemory() : null, gpu: j(o.gpuAllocated), frames: window.ocwFrames || 0});
+    kinds: h.gpu_kinds || null, textures: h.gpu_textures, net: j(o.netStats), wasm: o.wasmMemory ? o.wasmMemory() : null, gpu: j(o.gpuAllocated), gpu_largest: j(o.gpuTextures), frames: window.ocwFrames || 0});
 }"""
 
 
@@ -97,8 +101,12 @@ def textures_verdict(samples):
         problems.append(f"the textures went: {m['stopped']}")
     if len(m.get("packs") or []) < 4:
         problems.append(f"only {m.get('packs')} drawn")
-    if g.get("stage"):
-        problems.append(f"the memory guard stepped to {g['stage']}")
+    if (m.get("bytes") or 0) > TEXTURES_MAX_MB * MB:
+        problems.append(f"more than {TEXTURES_MAX_MB} MB of textures")
+    over = [s for s in samples if ((s.get("materials") or {}).get("bytes") or 0) and
+            ((s.get("gpu") or {}).get("total") or 0) > GPU_MAX_MB * MB]
+    if over:
+        problems.append(f"{len(over)} samples over {GPU_MAX_MB} MB of graphics memory with textures drawn")
     text = (f"textures {m.get('family')} {(m.get('bytes') or 0) / MB:.1f} MB, guard at "
             f"{(g.get('used') or 0) / MB:.0f} of {(g.get('budget') or 0) / MB:.0f} MB")
     return not problems, text + ("" if not problems else " - " + "; ".join(problems))
@@ -189,7 +197,8 @@ def ride(sync_playwright, mute_browser, root, label, query, a):
     ok, text = verdict(samples)
     if label and not label.endswith("-off"):
         there, more = textures_verdict(samples)
-        ok, text = ok and there, f"{text}; {more}"
+        text = f"{text}; {more}"
+        ok = there
     if label:
         text = f"{label}: {text}"
     with open(os.path.join(a.out, f"ride-memory-{stamp}-samples.json"), "w") as f:

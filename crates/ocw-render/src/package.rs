@@ -724,6 +724,11 @@ pub struct Splat {
     pub b: Vec<[u8; 4]>,
 }
 
+/// The two weight images of a tile of `cells`² cells (bytes on the GPU).
+pub fn splat_bytes(cells: u64) -> u64 {
+    2 * 4 * (cells + 1).pow(2)
+}
+
 impl Splat {
     fn image(data: Vec<[u8; 4]>, size: u32, label: &'static str) -> Image {
         Image {

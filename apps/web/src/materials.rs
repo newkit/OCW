@@ -11,8 +11,9 @@
 //!   commas, e.g. `materials=phone,etc2`.
 //! - Files are fetched with `fetch(…, {integrity})`: the browser checks
 //!   the SHA-256 of the index off the main thread.
-//! - Phones take the small sizes ([`tier_for`]) and give all textures up
-//!   at the memory guard's first step ([`crate::memory::guard_memory`]).
+//! - Phones take the small sizes ([`tier_for`]) under a limit of their
+//!   graphics memory ([`crate::memory::texture_room`]); after a page died
+//!   twice (`memory=minimal`) the ride stays flat.
 
 use bevy::prelude::*;
 use ocw_assets::web_set::{Family, Tier};
@@ -72,9 +73,18 @@ pub struct MaterialSource {
 /// The stream of this visit (before the render plugins: they ask it for
 /// the look at their first frame), or none.
 pub fn install(app: &mut App, options: &MaterialsOptions, memory: MemoryMode, fetch: FetchFn) {
-    let Some(base) = options.base.clone().filter(|_| !options.off) else {
+    let last_resort = memory == MemoryMode::Minimal && options.tier.is_none();
+    let Some(base) = options
+        .base
+        .clone()
+        .filter(|_| !options.off && !last_resort)
+    else {
         return;
     };
+    if let Some(limit) = crate::memory::gpu_limit(memory) {
+        app.insert_resource(crate::memory::GpuLimit(limit))
+            .add_systems(First, crate::memory::texture_room);
+    }
     let mut stream = MaterialStream::new(tier_for(options, memory));
     stream.only = options.only;
     app.insert_resource(stream)
@@ -166,6 +176,69 @@ mod tests {
             let mut app = App::new();
             install(&mut app, &o, MemoryMode::Saver, no_fetch);
             assert_eq!(app.world().contains_resource::<MaterialStream>(), some);
+        }
+    }
+
+    /// Only a page that died twice in a ride goes without; `phone` asks
+    /// for the textures there too.
+    #[test]
+    fn the_last_memory_mode_stays_flat() {
+        let page = MaterialsOptions {
+            base: Some("materials/".into()),
+            ..default()
+        };
+        for (o, memory, some) in [
+            (page.clone(), MemoryMode::Phone, true),
+            (page.clone(), MemoryMode::Minimal, false),
+            (page.parse("phone").unwrap(), MemoryMode::Minimal, true),
+        ] {
+            let mut app = App::new();
+            install(&mut app, &o, memory, no_fetch);
+            assert_eq!(app.world().contains_resource::<MaterialStream>(), some);
+        }
+    }
+
+    /// The iPhone's graphics memory with the textures (decisions 2026-12-19,
+    /// 10.77: 80 MB for the whole ride, 71 MB of them taken by the Hills
+    /// route without textures): the set of any one place, the weights of
+    /// a full 3 x 3 ring of tiles and the margin the stream keeps fit into
+    /// what is left. A new layer or a larger size that breaks it fails here.
+    #[test]
+    fn a_phones_textures_fit_beside_the_ride() {
+        use ocw_assets::materials::{MaterialManifest, SHIPPED};
+        use ocw_assets::web_set::{BUILDING_PACK, GEAR_PACK, Map, ROAD_PACK, packs};
+        const RIDE: u64 = 71 << 20;
+        let limit = crate::memory::gpu_limit(MemoryMode::Saver).unwrap();
+        let all = packs(&MaterialManifest::parse(SHIPPED).unwrap());
+        let bytes = |id: &str, f: Family| -> u64 {
+            let p = all.iter().find(|p| p.id == id).unwrap();
+            let px = Tier::Phone.px(f);
+            let chain = |m: &Map| -> usize {
+                let levels = 0..ocw_assets::ktx2::full_chain(px, px);
+                levels
+                    .map(|i| m.format(f).level_bytes(px >> i, px >> i))
+                    .sum()
+            };
+            (Map::ALL.iter().map(chain).sum::<usize>() * p.materials.len()) as u64
+        };
+        let weights = 9 * ocw_render::package::splat_bytes(200);
+        for f in Family::ALL {
+            let fixed: u64 = [ROAD_PACK, BUILDING_PACK, GEAR_PACK]
+                .iter()
+                .map(|p| bytes(p, f))
+                .sum();
+            for ground in all.iter().filter(|p| p.id.starts_with("ground-")) {
+                let set = fixed + bytes(&ground.id, f);
+                assert!(set > 3 << 20, "{} {}: {set}", f.name(), ground.id);
+                assert!(
+                    RIDE + set + weights <= limit,
+                    "{} {}: {:.1} MB of textures and {:.1} MB of weights",
+                    f.name(),
+                    ground.id,
+                    set as f64 / 1048576.0,
+                    weights as f64 / 1048576.0
+                );
+            }
         }
     }
 }

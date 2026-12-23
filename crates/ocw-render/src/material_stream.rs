@@ -10,11 +10,13 @@
 //!   ground set of the worlds ridden, the roads, the houses, the gear.
 //! - **When:** from [`MaterialStream::riding`] on, nearest to the rider's
 //!   eye first (road, ground, houses, gear), one request at a time, one
-//!   upload a frame; while a phone's memory guard leaves too little room
-//!   ([`MemoryHeadroom`]) none is asked for.
-//! - **Until then, without them, or after [`drop_textures`]** (the guard
-//!   short of memory) the surfaces are drawn in the materials' mean
-//!   colours; no tile is built again when they come or go
+//!   upload a frame.
+//! - **Under a phone's graphics memory limit** ([`TextureRoom`]): they load
+//!   only when all of them fit below it with [`ROOM_MARGIN`] to spare, and
+//!   then stay for the ride; when the world itself needs the room they
+//!   make way ([`make_way`]) and come back once they fit again.
+//! - **Until then, or without them,** the surfaces are drawn in the
+//!   materials' mean colours; no tile is built again when they come or go
 //!   ([`crate::materials::sync_maps`]).
 //!
 //! No network here: the app asks [`MaterialStream::next`] what to fetch and
@@ -31,15 +33,25 @@ use ocw_assets::web_set::{
 };
 
 use crate::materials::{ANISOTROPY, Maps, MaterialLibrary, pack_image};
-use crate::package::{MemoryHeadroom, PackageWorld};
+use crate::package::PackageWorld;
 
 /// Anisotropic filtering of a phone's textures (each step costs samples).
 pub const PHONE_ANISOTROPY: u16 = 2;
-/// A file is asked for only while the memory guard leaves room for it
-/// twice (the download and the texture) and this much more (bytes).
-pub const ROOM_MARGIN: u64 = 8 << 20;
+/// Textures are asked for only while all that are still missing fit under
+/// the limit with this much to spare (bytes): what the world's own sum
+/// moves while riding along.
+pub const ROOM_MARGIN: u64 = 2 << 20;
+/// How often the textures make way for the world before they stay away for
+/// the rest of the ride (a place that keeps needing the room would switch
+/// the look back and forth).
+pub const MOST_RETURNS: u8 = 3;
 /// How often a file is tried.
 const TRIES: u8 = 2;
+
+/// The graphics memory left under a phone's limit, the textures' own
+/// counted as used (bytes; negative: over it; `None`: no limit).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextureRoom(pub Option<i64>);
 
 /// What the app is to fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +108,8 @@ pub struct MaterialStream {
     asked: Option<Request>,
     index_tries: u8,
     loading: std::collections::BTreeMap<String, Loading>,
+    /// How often they made way.
+    returns: u8,
     /// Why no (more) textures come.
     stopped: Option<String>,
 }
@@ -113,6 +127,7 @@ impl MaterialStream {
             asked: None,
             index_tries: 0,
             loading: Default::default(),
+            returns: 0,
             stopped: None,
         }
     }
@@ -191,8 +206,9 @@ impl MaterialStream {
 
     /// The next thing to fetch for the packs `wanted` (most visible first),
     /// if any now: nothing before the ride is on, while an answer is
-    /// awaited, or without `room` (the memory guard's; `None`: no guard).
-    pub fn next(&mut self, wanted: &[String], room: Option<u64>) -> Option<Request> {
+    /// awaited, or while what is missing does not fit into `room`
+    /// ([`TextureRoom`]).
+    pub fn next(&mut self, wanted: &[String], room: Option<i64>) -> Option<Request> {
         let family = self.family?;
         if !self.riding || self.asked.is_some() || self.stopped.is_some() {
             return None;
@@ -221,7 +237,8 @@ impl MaterialStream {
                     self.loading.entry(pack).or_default().failed = true;
                     return None;
                 };
-                if room.is_some_and(|r| r < 2 * f.bytes + ROOM_MARGIN) {
+                let missing = self.missing(index, family, wanted);
+                if room.is_some_and(|r| r < (missing + ROOM_MARGIN) as i64) {
                     return None;
                 }
                 Request::File(f.clone())
@@ -229,6 +246,28 @@ impl MaterialStream {
         };
         self.asked = Some(request.clone());
         Some(request)
+    }
+
+    /// The bytes of `wanted` that are not on the GPU yet.
+    fn missing(&self, index: &WebIndex, family: Family, wanted: &[String]) -> u64 {
+        let mut sum = 0;
+        for p in wanted {
+            let l = self.loading.get(p);
+            if l.is_some_and(|l| l.done || l.failed) {
+                continue;
+            }
+            for map in Map::ALL {
+                let here = l.is_some_and(|l| match map {
+                    Map::Albedo => l.albedo.is_some(),
+                    Map::Normal => l.normal.is_some(),
+                });
+                if !here {
+                    let f = index.find(p, map, family, self.tier);
+                    sum += f.map_or(0, |f| f.bytes);
+                }
+            }
+        }
+        sum
     }
 
     /// Takes an answer; a pack whose two textures are here is returned.
@@ -329,7 +368,7 @@ pub fn wanted_packs(library: &MaterialLibrary, world: Option<&PackageWorld>) -> 
 pub fn next_request(world: &mut World) -> Option<Request> {
     let library = world.get_resource::<MaterialLibrary>()?;
     let wanted = wanted_packs(library, world.get_resource::<PackageWorld>());
-    let room = world.get_resource::<MemoryHeadroom>().and_then(|h| h.0);
+    let room = world.get_resource::<TextureRoom>().and_then(|h| h.0);
     world
         .get_resource_mut::<MaterialStream>()?
         .bypass_change_detection()
@@ -358,26 +397,37 @@ pub fn take_textures(
     info!("materials: {}", stream.status());
 }
 
-/// Lets go of every texture for the rest of the ride (a phone's memory
-/// guard): the surfaces are drawn in their mean colours again, and tiles
-/// built from now on make no splat weights.
-pub fn drop_textures(world: &mut World, why: &str) {
-    let Some(mut stream) = world.get_resource_mut::<MaterialStream>() else {
+/// Over a phone's graphics memory limit the textures make way for the
+/// world: the surfaces are drawn in their mean colours until the textures
+/// fit again (from the browser's cache then). After [`MOST_RETURNS`] they
+/// stay away, and tiles built from then on make no splat weights.
+pub fn make_way(
+    room: Option<Res<TextureRoom>>,
+    stream: Option<ResMut<MaterialStream>>,
+    library: Option<ResMut<MaterialLibrary>>,
+) {
+    let (Some(mut stream), Some(mut library)) = (stream, library) else {
         return;
     };
-    if stream.stopped.is_some() {
+    let Some(over) = room.and_then(|r| r.0).filter(|r| *r < 0) else {
+        return;
+    };
+    if stream.loading.is_empty() {
         return;
     }
     let bytes = stream.bytes();
-    stream.stopped = Some(why.to_owned());
     stream.loading.clear();
-    if let Some(mut library) = world.get_resource_mut::<MaterialLibrary>() {
-        library.drop_maps();
+    stream.asked = None;
+    stream.returns += 1;
+    library.drop_maps();
+    if stream.returns > MOST_RETURNS {
+        stream.stopped = Some("short of graphics memory".into());
         library.flat = true;
     }
     info!(
-        "materials: {:.1} MB of textures dropped ({why})",
-        bytes as f64 / 1e6
+        "materials: {:.1} MB of textures made way, {:.1} MB over the graphics memory limit",
+        bytes as f64 / 1e6,
+        -over as f64 / 1e6
     );
 }
 
@@ -401,7 +451,7 @@ mod tests {
                     pack: p.id.clone(),
                     map,
                     family,
-                    px: tier.px(family, &p.id),
+                    px: tier.px(family),
                     file: format!("{}.{}.ktx2", p.id, map.name()),
                     bytes: 1000,
                     sha256: "0".repeat(64),
@@ -478,9 +528,10 @@ mod tests {
 
     /// A phone's ride: flat with the library's look first, nothing asked
     /// for before the ride is on; then the road, then the gear, into the
-    /// materials that are already drawn; the guard takes them off again.
+    /// materials that are already drawn; they make way for the world and
+    /// come back, a few times at most.
     #[test]
-    fn a_phone_starts_flat_takes_the_textures_and_drops_them() {
+    fn a_phone_starts_flat_takes_the_textures_and_makes_way() {
         let mut app = app(CompressedImageFormats::ASTC_LDR | CompressedImageFormats::ETC2);
         assert!(matches!(
             app.world().resource::<MaterialState>(),
@@ -511,18 +562,28 @@ mod tests {
         assert_eq!(look(&app), (1.0, true, size));
         let stream = app.world().resource::<MaterialStream>();
         assert_eq!(stream.family(), Some(Family::Astc));
-        assert!(stream.bytes() > 4_000_000 && stream.bytes() < 6_000_000);
+        assert!(stream.bytes() > 1_000_000 && stream.bytes() < 2_500_000);
         assert_eq!(app.world().resource::<Assets<Image>>().len(), 4);
 
-        drop_textures(app.world_mut(), "short of memory");
-        app.update();
-        app.update();
-        assert_eq!(look(&app), (0.0, false, size));
-        assert_eq!(app.world().resource::<Assets<Image>>().len(), 0, "freed");
-        assert_eq!(next_request(app.world_mut()), None, "never again");
+        for turn in 0..=MOST_RETURNS {
+            // Little room left: they stay.
+            app.insert_resource(TextureRoom(Some(0)));
+            app.update();
+            assert_eq!(look(&app), (1.0, true, size));
+            app.insert_resource(TextureRoom(Some(-1)));
+            app.update();
+            app.update();
+            assert_eq!(look(&app), (0.0, false, size));
+            assert_eq!(app.world().resource::<Assets<Image>>().len(), 0, "freed");
+            assert_eq!(next_request(app.world_mut()), None, "over the limit");
+            app.insert_resource(TextureRoom(Some(20 << 20)));
+            let again = serve(&mut app, Family::Astc).len();
+            assert_eq!(again, if turn < MOST_RETURNS { 4 } else { 0 });
+        }
+        assert!(app.world().resource::<MaterialLibrary>().flat);
     }
 
-    /// Short of memory nothing is asked for; with room again it goes on.
+    /// Nothing is asked for before all of it fits.
     #[test]
     fn without_room_nothing_is_loaded() {
         let mut app = app(CompressedImageFormats::ETC2);
@@ -533,9 +594,11 @@ mod tests {
         let json = index(Family::Etc2, Tier::Phone).to_json();
         inbox.put(r, Ok(json.into_bytes()));
         app.update();
-        app.insert_resource(MemoryHeadroom(Some(ROOM_MARGIN)));
+        // Two packs of two files of 1000 bytes.
+        let all = ROOM_MARGIN as i64 + 4000;
+        app.insert_resource(TextureRoom(Some(all - 1)));
         assert_eq!(next_request(app.world_mut()), None);
-        app.insert_resource(MemoryHeadroom(Some(ROOM_MARGIN + 2000)));
+        app.insert_resource(TextureRoom(Some(all)));
         assert!(matches!(
             next_request(app.world_mut()),
             Some(Request::File(f)) if f.pack == ROAD_PACK
