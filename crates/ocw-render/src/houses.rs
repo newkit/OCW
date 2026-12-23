@@ -32,6 +32,10 @@ use ocw_world::roof_skeleton::{Skeleton, skeleton, triangulate_face};
 use crate::house_site::Site;
 use crate::house_style::{BalconySide, Dormer, HouseSpec, Layer, MAX_WINDOW_STYLES, WindowStyle};
 use crate::package::MeshArrays;
+pub use ocw_world::looks::house_style::{
+    TileSpecs, bays, centroid, door_wall, house_specs, house_specs_sited, measure_site,
+    outline_area,
+};
 
 /// Size of the near-detail chunks (m).
 pub const NEAR_CHUNK_M: f32 = 250.0;
@@ -345,28 +349,6 @@ pub fn inset_ring(ring: &[[f32; 2]], d: f32) -> Vec<[f32; 2]> {
             (Vec2::from(ring[i]) - m * d).to_array()
         })
         .collect()
-}
-
-/// Window bays on a wall of `len` metres: (count, u scale).
-pub fn bays(len: f32, bay: f32) -> (u32, f32) {
-    if bay <= 0.0 || len < 0.6 * bay {
-        return (0, 1.0);
-    }
-    let n = (len / bay).round().max(1.0);
-    (n as u32, n * bay / len)
-}
-
-/// The wall that gets the door: the longest outer wall of at least 3 m.
-pub fn door_wall(outline: &[[f32; 2]]) -> Option<usize> {
-    let n = outline.len();
-    (0..n)
-        .map(|i| {
-            let (a, b) = (Vec2::from(outline[i]), Vec2::from(outline[(i + 1) % n]));
-            (i, a.distance(b))
-        })
-        .filter(|(_, l)| *l >= 3.0)
-        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
-        .map(|(i, _)| i)
 }
 
 /// Draws one building at a level of detail into `m` (positions relative
@@ -828,10 +810,6 @@ fn flat_roof(
         .collect();
     let tris = triangulate(outline, holes);
     out.tris(&pts, &tris, true, paint, uv);
-}
-
-fn centroid(ring: &[[f32; 2]]) -> Vec2 {
-    ring.iter().map(|p| Vec2::from(*p)).sum::<Vec2>() / ring.len().max(1) as f32
 }
 
 /// The ledge line between base and wall: height and depth (m).
@@ -2153,11 +2131,6 @@ fn balconies(
     }
 }
 
-/// Footprint area of an outline (m²).
-pub fn outline_area(outline: &[[f32; 2]]) -> f32 {
-    (ocw_world::buildings::signed_area(outline) / 2.0).abs() as f32
-}
-
 /// The visibility ranges of the near, mid and far meshes (from their
 /// origins): near fades out over [`NEAR_END_M`], mid over [`MID_END_M`],
 /// far appears at [`FAR_START_M`]. Coverage: wherever a tile is closer
@@ -2218,153 +2191,6 @@ impl HouseMeshes {
     pub fn is_empty(&self) -> bool {
         self.triangles() == [0, 0, 0]
     }
-}
-
-/// The resolved looks of a tile's buildings and of their parts.
-#[derive(Debug, Clone, Default)]
-pub struct TileSpecs {
-    pub specs: Vec<HouseSpec>,
-    /// Per building the looks of its parts (`Building::parts`, in order).
-    pub parts: Vec<Vec<HouseSpec>>,
-    /// Per building its site (spec 4.8.11; empty or `None`: drawn without
-    /// one).
-    pub sites: Vec<Option<Site>>,
-    /// Per building its parts' sites.
-    pub part_sites: Vec<Vec<Option<Site>>>,
-}
-
-impl TileSpecs {
-    /// The top of building `i`: its own, or its highest part's.
-    pub fn top(&self, i: usize) -> f32 {
-        let own = self.specs.get(i).map_or(f32::MIN, HouseSpec::top);
-        self.parts
-            .get(i)
-            .into_iter()
-            .flatten()
-            .map(HouseSpec::top)
-            .fold(own, f32::max)
-    }
-
-    /// The site of building `i`.
-    pub fn site(&self, i: usize) -> Option<&Site> {
-        self.sites.get(i).and_then(Option::as_ref)
-    }
-
-    /// The site of part `k` of building `i`.
-    pub fn part_site(&self, i: usize, k: usize) -> Option<&Site> {
-        self.part_sites
-            .get(i)
-            .and_then(|v| v.get(k))
-            .and_then(Option::as_ref)
-    }
-}
-
-/// The look of each building of a package tile: the regional style chosen
-/// by the package's time zone, the building's place and elevation
-/// ([`crate::house_style::BuildingStyles::select`]), resolved with its
-/// measured roof colour (`roofs[i]`). Its parts take the building's style
-/// and seed, and the measured roof colour when they cover at least 30 %
-/// of the outline.
-pub fn house_specs(
-    pkg: &ocw_world::package::WorldPackage,
-    buildings: &[Building],
-    roofs: &[Option<ocw_world::look::RoofColour>],
-    look: &crate::house_style::HouseLook,
-) -> TileSpecs {
-    house_specs_sited(pkg, buildings, roofs, look, None)
-}
-
-/// [`house_specs`] on the drawn ground and the roads (spec 4.8.11): each
-/// building's site measured, its ground floor at the ground in front of the
-/// door on the wall facing the nearest road; `None`: as before.
-pub fn house_specs_sited(
-    pkg: &ocw_world::package::WorldPackage,
-    buildings: &[Building],
-    roofs: &[Option<ocw_world::look::RoofColour>],
-    look: &crate::house_style::HouseLook,
-    src: Option<&crate::house_site::SiteSource>,
-) -> TileSpecs {
-    let styles = &*crate::house_style::STYLES;
-    let proj = pkg.projection();
-    let tz = pkg.time_zone.as_deref();
-    let mut out = TileSpecs::default();
-    for (i, b) in buildings.iter().enumerate() {
-        let c = centroid(&b.outline);
-        let ll = proj.unproject([f64::from(c.x), f64::from(c.y)]);
-        let elevation = f64::from(b.base_y + crate::house_style::SINK_M);
-        let style = styles.select(tz, ll, elevation);
-        let measured = roofs.get(i).copied().flatten();
-        let seed = crate::house_style::seed_of(b);
-        let site = src.and_then(|s| measure_site(b, s, styles, style, seed));
-        let spec = crate::house_style::resolve_sited(
-            b,
-            seed,
-            measured,
-            styles,
-            style,
-            look,
-            site.as_ref(),
-            None,
-        );
-        let given = site.as_ref().map(|s| crate::house_style::Given {
-            ground_y: spec.ground_y,
-            mean: s.mean,
-            high: s.high,
-            raise: spec.footing.raise,
-        });
-        let area = outline_area(&b.outline);
-        let mut part_sites = Vec::new();
-        let parts = b
-            .parts
-            .list
-            .iter()
-            .map(|p| {
-                let m = measured.filter(|_| outline_area(&p.outline) >= 0.3 * area);
-                let ps = given
-                    .and(src)
-                    .and_then(|s| measure_site(p, s, styles, style, spec.seed));
-                let h = crate::house_style::resolve_sited(
-                    p,
-                    spec.seed,
-                    m,
-                    styles,
-                    style,
-                    look,
-                    ps.as_ref(),
-                    given,
-                );
-                part_sites.push(ps);
-                h
-            })
-            .collect();
-        out.specs.push(spec);
-        out.parts.push(parts);
-        out.sites.push(site);
-        out.part_sites.push(part_sites);
-    }
-    out
-}
-
-/// The site of `b` (spec 4.8.11): the ground round it measured, and the
-/// drawn ground in front of its door read the way the world check reads it
-/// (`Site::read_door`), so the ground floor and the door's threshold stand
-/// on the ground the rider sees.
-pub fn measure_site(
-    b: &Building,
-    src: &crate::house_site::SiteSource,
-    styles: &crate::house_style::BuildingStyles,
-    style: usize,
-    seed: u64,
-) -> Option<Site> {
-    let mut site = Site::measure(&b.outline, &b.holes, src)?;
-    if !crate::house_site::door_read_on() {
-        return Some(site);
-    }
-    let window = crate::house_style::window_style(b, styles, style);
-    if let Some(spot) = crate::house_style::door_spot(b, &site, window, seed) {
-        site.read_door(&b.outline, spot, src.ground);
-    }
-    Some(site)
 }
 
 /// Parts drawn on top of an outline they do not cover sit this far inside

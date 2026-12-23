@@ -1,7 +1,7 @@
 //! Regional house styles (spec §4.6, §14 Phase 8 T4): the presets of
 //! `assets/building-styles.toml` (built in) and how a building's look –
 //! roof shape and height, eaves, walls, roof, windows – is resolved from its
-//! OSM facts (`ocw_world::buildings::BuildingTags`, section `BTAG`), its
+//! OSM facts (`crate::buildings::BuildingTags`, section `BTAG`), its
 //! measured roof colour (section `ROOF`, T3) and the preset of its region,
 //! kind and use. Pure and deterministic: every choice a preset leaves to
 //! chance is drawn from a hash of the building's position, so a house looks
@@ -14,17 +14,17 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use bevy::color::{Color, LinearRgba, Srgba};
-use ocw_world::buildings::{
+use crate::buildings::{
     Building, BuildingKind, BuildingUse, Roof, RoofMaterial, RoofShape, WallMaterial,
 };
-use ocw_world::look::RoofColour;
+use crate::look::RoofColour;
+use glam::Vec2;
 use serde::Deserialize;
 
-use crate::house_site::{BASEMENT_M, GARAGE_ROAD_M, SHUTTER_ROAD_M, Site};
+use super::house_site::{BASEMENT_M, GARAGE_ROAD_M, SHUTTER_ROAD_M, Site};
 
 /// The shipped style file.
-pub const STYLES_TOML: &str = include_str!("../../../assets/building-styles.toml");
+pub const STYLES_TOML: &str = include_str!("../../../../assets/building-styles.toml");
 /// Window styles the shader holds (window code 15 is the roof windows'
 /// and dormers' detail on roof faces, `building.wesl`).
 pub const MAX_WINDOW_STYLES: usize = 14;
@@ -150,17 +150,7 @@ impl Layer {
     }
 }
 
-/// sRGB (0–1) to linear.
-pub fn linear(c: [f32; 3]) -> [f32; 3] {
-    let l = Color::srgb(c[0], c[1], c[2]).to_linear();
-    [l.red, l.green, l.blue]
-}
-
-/// Linear to sRGB (0–1).
-pub fn srgb(c: [f32; 3]) -> [f32; 3] {
-    let s = Srgba::from(LinearRgba::rgb(c[0], c[1], c[2]));
-    [s.red, s.green, s.blue]
-}
+pub use super::colour::{linear, srgb};
 
 /// Parses `#rgb` / `#rrggbb` (sRGB 0–1).
 pub fn parse_hex(s: &str) -> Option<[f32; 3]> {
@@ -1232,8 +1222,8 @@ pub fn resolve_sited(
     };
     // Walls.
     let natural = |l: Layer| look.natural(l);
-    let big = crate::houses::outline_area(&b.outline) > TIMBER_MAX_AREA_M2
-        && !matches!(b.kind, BuildingKind::Farm);
+    let big =
+        outline_area(&b.outline) > TIMBER_MAX_AREA_M2 && !matches!(b.kind, BuildingKind::Farm);
     let wall_mat = t
         .wall
         .or_else(|| field(&chain, |p| p.walls.as_ref()).and_then(|m| pick(m, r(2))))
@@ -1336,11 +1326,11 @@ pub fn resolve_sited(
     // Measured (ROOF) first, then the tagged roof:colour like an OSM one.
     let measured = measured_roof.or(t.roof_colour.map(|rgb| RoofColour {
         rgb,
-        origin: ocw_world::look::RoofOrigin::Osm,
+        origin: crate::look::RoofOrigin::Osm,
     }));
     let roof = Surface {
         layer: roof_layer,
-        colour: linear(crate::region_look::roof_colour(measured, default_roof)),
+        colour: linear(super::region_look::roof_colour(measured, default_roof)),
     };
     // Storeys and windows.
     let wall_h = (eave_y - ground_y).max(1.0);
@@ -1480,18 +1470,18 @@ pub fn door_spot(
     s: &Site,
     style: Option<&WindowStyle>,
     seed: u64,
-) -> Option<crate::house_site::DoorSpot> {
+) -> Option<super::house_site::DoorSpot> {
     let wall = entrance_wall(b, s).0?;
     let g = s.wall(0, wall)?;
     let st = style?;
-    let (count, scale) = crate::houses::bays(g.len, st.bay_m);
+    let (count, scale) = bays(g.len, st.bay_m);
     if count == 0 {
         return None;
     }
     let k = ((chance(seed, 20) * count as f32) as u32).min(count - 1);
     let c = (k as f32 + 0.5) * g.len / count as f32;
     let half = st.door_width_m / scale / 2.0;
-    Some(crate::house_site::DoorSpot {
+    Some(super::house_site::DoorSpot {
         wall,
         bay: k,
         a: c - half,
@@ -1520,7 +1510,7 @@ pub fn window_style<'a>(
 fn entrance_wall(b: &Building, s: &Site) -> (Option<usize>, Option<f32>) {
     match s.road_wall() {
         Some((w, d)) => (Some(w), Some(d)),
-        None => (crate::houses::door_wall(&b.outline), None),
+        None => (door_wall(&b.outline), None),
     }
 }
 
@@ -1658,7 +1648,7 @@ fn footing(b: &Building, s: &Site, e: &Entry, f: &FootingInput) -> Footing {
     }
     // The entrance by region (Q3 (a)), weighted by what the building is.
     let t = &b.tags;
-    let area = crate::houses::outline_area(&b.outline);
+    let area = outline_area(&b.outline);
     let road = e.road_m.unwrap_or(f32::INFINITY);
     let use_ok = !matches!(
         t.building_use,
@@ -1721,7 +1711,7 @@ fn footing(b: &Building, s: &Site, e: &Entry, f: &FootingInput) -> Footing {
         GarageKind::Sectional => (2.5, 2.15),
         GarageKind::Roller => (2.4, 2.2),
     };
-    let (count, scale) = crate::houses::bays(g.len, st.bay_m);
+    let (count, scale) = bays(g.len, st.bay_m);
     if count < 2 {
         return out;
     }
@@ -1774,10 +1764,171 @@ fn footing(b: &Building, s: &Site, e: &Entry, f: &FootingInput) -> Footing {
     out
 }
 
+/// Window bays on a wall of `len` metres: (count, u scale).
+pub fn bays(len: f32, bay: f32) -> (u32, f32) {
+    if bay <= 0.0 || len < 0.6 * bay {
+        return (0, 1.0);
+    }
+    let n = (len / bay).round().max(1.0);
+    (n as u32, n * bay / len)
+}
+
+/// The wall that gets the door: the longest outer wall of at least 3 m.
+pub fn door_wall(outline: &[[f32; 2]]) -> Option<usize> {
+    let n = outline.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (Vec2::from(outline[i]), Vec2::from(outline[(i + 1) % n]));
+            (i, a.distance(b))
+        })
+        .filter(|(_, l)| *l >= 3.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(i, _)| i)
+}
+
+/// Footprint area of an outline (m²).
+pub fn outline_area(outline: &[[f32; 2]]) -> f32 {
+    (crate::buildings::signed_area(outline) / 2.0).abs() as f32
+}
+
+/// The resolved looks of a tile's buildings and of their parts.
+#[derive(Debug, Clone, Default)]
+pub struct TileSpecs {
+    pub specs: Vec<HouseSpec>,
+    /// Per building the looks of its parts (`Building::parts`, in order).
+    pub parts: Vec<Vec<HouseSpec>>,
+    /// Per building its site (spec 4.8.11; empty or `None`: drawn without
+    /// one).
+    pub sites: Vec<Option<Site>>,
+    /// Per building its parts' sites.
+    pub part_sites: Vec<Vec<Option<Site>>>,
+}
+
+impl TileSpecs {
+    /// The top of building `i`: its own, or its highest part's.
+    pub fn top(&self, i: usize) -> f32 {
+        let own = self.specs.get(i).map_or(f32::MIN, HouseSpec::top);
+        self.parts
+            .get(i)
+            .into_iter()
+            .flatten()
+            .map(HouseSpec::top)
+            .fold(own, f32::max)
+    }
+
+    /// The site of building `i`.
+    pub fn site(&self, i: usize) -> Option<&Site> {
+        self.sites.get(i).and_then(Option::as_ref)
+    }
+
+    /// The site of part `k` of building `i`.
+    pub fn part_site(&self, i: usize, k: usize) -> Option<&Site> {
+        self.part_sites
+            .get(i)
+            .and_then(|v| v.get(k))
+            .and_then(Option::as_ref)
+    }
+}
+
+/// The look of each building of a package tile: the regional style chosen
+/// by the package's time zone, the building's place and elevation
+/// ([`BuildingStyles::select`]), resolved with its
+/// measured roof colour (`roofs[i]`). Its parts take the building's style
+/// and seed, and the measured roof colour when they cover at least 30 %
+/// of the outline.
+pub fn house_specs(
+    pkg: &crate::package::WorldPackage,
+    buildings: &[Building],
+    roofs: &[Option<crate::look::RoofColour>],
+    look: &HouseLook,
+) -> TileSpecs {
+    house_specs_sited(pkg, buildings, roofs, look, None)
+}
+
+/// [`house_specs`] on the drawn ground and the roads (spec 4.8.11): each
+/// building's site measured, its ground floor at the ground in front of the
+/// door on the wall facing the nearest road; `None`: as before.
+pub fn house_specs_sited(
+    pkg: &crate::package::WorldPackage,
+    buildings: &[Building],
+    roofs: &[Option<crate::look::RoofColour>],
+    look: &HouseLook,
+    src: Option<&super::house_site::SiteSource>,
+) -> TileSpecs {
+    let styles = &*STYLES;
+    let proj = pkg.projection();
+    let tz = pkg.time_zone.as_deref();
+    let mut out = TileSpecs::default();
+    for (i, b) in buildings.iter().enumerate() {
+        let c = centroid(&b.outline);
+        let ll = proj.unproject([f64::from(c.x), f64::from(c.y)]);
+        let elevation = f64::from(b.base_y + SINK_M);
+        let style = styles.select(tz, ll, elevation);
+        let measured = roofs.get(i).copied().flatten();
+        let seed = seed_of(b);
+        let site = src.and_then(|s| measure_site(b, s, styles, style, seed));
+        let spec = resolve_sited(b, seed, measured, styles, style, look, site.as_ref(), None);
+        let given = site.as_ref().map(|s| Given {
+            ground_y: spec.ground_y,
+            mean: s.mean,
+            high: s.high,
+            raise: spec.footing.raise,
+        });
+        let area = outline_area(&b.outline);
+        let mut part_sites = Vec::new();
+        let parts = b
+            .parts
+            .list
+            .iter()
+            .map(|p| {
+                let m = measured.filter(|_| outline_area(&p.outline) >= 0.3 * area);
+                let ps = given
+                    .and(src)
+                    .and_then(|s| measure_site(p, s, styles, style, spec.seed));
+                let h = resolve_sited(p, spec.seed, m, styles, style, look, ps.as_ref(), given);
+                part_sites.push(ps);
+                h
+            })
+            .collect();
+        out.specs.push(spec);
+        out.parts.push(parts);
+        out.sites.push(site);
+        out.part_sites.push(part_sites);
+    }
+    out
+}
+
+/// The site of `b` (spec 4.8.11): the ground round it measured, and the
+/// drawn ground in front of its door read the way the world check reads it
+/// (`Site::read_door`), so the ground floor and the door's threshold stand
+/// on the ground the rider sees.
+pub fn measure_site(
+    b: &Building,
+    src: &super::house_site::SiteSource,
+    styles: &BuildingStyles,
+    style: usize,
+    seed: u64,
+) -> Option<Site> {
+    let mut site = Site::measure(&b.outline, &b.holes, src)?;
+    if !super::house_site::door_read_on() {
+        return Some(site);
+    }
+    let window = window_style(b, styles, style);
+    if let Some(spot) = door_spot(b, &site, window, seed) {
+        site.read_door(&b.outline, spot, src.ground);
+    }
+    Some(site)
+}
+
+/// The mean of a ring's points.
+pub fn centroid(ring: &[[f32; 2]]) -> Vec2 {
+    ring.iter().map(|p| Vec2::from(*p)).sum::<Vec2>() / ring.len().max(1) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_world::buildings::BuildingTags;
+    use crate::buildings::BuildingTags;
 
     fn house(kind: BuildingKind, tags: BuildingTags, at: [f32; 2]) -> Building {
         Building {
@@ -2020,7 +2171,7 @@ mod tests {
         let b = house(BuildingKind::House, BuildingTags::default(), [0.0, 0.0]);
         let measured = RoofColour {
             rgb: [90, 90, 90],
-            origin: ocw_world::look::RoofOrigin::Orthophoto,
+            origin: crate::look::RoofOrigin::Orthophoto,
         };
         let h = resolve(&b, Some(measured), s, 0, &LOOK);
         assert_eq!(h.roof.colour, linear([90.0 / 255.0; 3]));
