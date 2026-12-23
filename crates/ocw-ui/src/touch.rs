@@ -50,7 +50,7 @@ use ocw_render::RideView;
 use ocw_render::camera::CameraOrbit;
 use ocw_render::menu::InputContext;
 use ocw_render::safe_area::SafeArea;
-use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, console_button, corner_buttons};
+use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, corner_row};
 
 use crate::settings::UserSettings;
 
@@ -224,13 +224,8 @@ fn button_rects(
     let avoid = boxes
         .map(|b| ocw_render::touch_hud::top_boxes(b, ui_off, k))
         .unwrap_or_default();
-    let two = corner_buttons(ui_size / k, k, &avoid, left_handed);
-    let mut all = two.to_vec();
-    if console {
-        let r = console_button(two[1].1, ui_size / k, k, left_handed);
-        all.push((CornerButton::Console, r));
-    }
-    all.into_iter()
+    corner_row(ui_size / k, k, &avoid, left_handed, console)
+        .into_iter()
         .map(|(b, r)| {
             let (min, max) = (r.min * k + ui_off, r.max * k + ui_off);
             (b, Rect::new(min.x, min.y, max.x, max.y))

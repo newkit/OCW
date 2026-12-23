@@ -232,7 +232,7 @@ pub fn fan_geometry_beside(window: Vec2, ui_scale: f32, left: Option<Rect>) -> F
 }
 
 #[derive(Component)]
-struct Overlay;
+pub(crate) struct Overlay;
 
 #[derive(Component)]
 struct Fan;

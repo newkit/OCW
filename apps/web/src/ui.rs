@@ -944,6 +944,11 @@ pub fn hud_layout_view_json(
         "voice_shape": format!("{:?}", voice.shape).to_lowercase(),
         "voice_rows": voice.rows,
         "profile": boxes.profile,
+        // The small lines in the top panel (the credits) and the lower
+        // left box (the echo test, the voice notices).
+        "credit": boxes.credit,
+        "voice_box": boxes.voice_box,
+        "junction_fan": boxes.junction_fan,
         // The touch steering's first-ride tip, the slot of the page's
         // screen tip (portrait) and the chevrons (spec 3.2.3).
         "touch_tip": boxes.touch_tip,
@@ -951,6 +956,8 @@ pub fn hud_layout_view_json(
         "chevrons": touch.chevrons,
         // The menu button and the hide button (☰, the eye).
         "buttons": touch.buttons,
+        // The console button beside them.
+        "console_button": touch.console,
         // The bands of the faster / slower marks and feedback.
         "zone_bands": touch.zone_bands,
         "big_lines": boxes.big_lines,
