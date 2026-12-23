@@ -110,6 +110,7 @@ fn hello(name: &str) -> Vec<u8> {
         takes_route_edges: false,
         weather_cells: false,
         probes_silent_path: false,
+        traffic_edge_ids: false,
         rides_earth: false,
     })))
 }

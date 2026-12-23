@@ -33,6 +33,12 @@ impl Curves {
         }
     }
 
+    /// For a grown network (spec 4.7.5 E2: every road keeps its index).
+    pub fn grow(&mut self, net: &RoadNetwork) {
+        let n = net.graph().edges.len().max(self.radii.len());
+        self.radii.resize_with(n, OnceLock::new);
+    }
+
     /// Radii at the points of `net.geometry(edge)`.
     pub fn radii(&self, net: &RoadNetwork, edge: usize) -> &[f32] {
         self.radii[edge].get_or_init(|| {

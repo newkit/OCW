@@ -97,7 +97,7 @@ fn a_rider_beyond_the_rooms_bound_is_told_too_far() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn tempfile_dir(name: &str) -> std::path::PathBuf {
+pub(super) fn tempfile_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "ocw-client-{name}-{}-{}",
         std::process::id(),

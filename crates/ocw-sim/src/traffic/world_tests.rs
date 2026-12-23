@@ -210,8 +210,9 @@ fn the_core_drives_by_the_packages_rules() {
             ..Default::default()
         },
     );
+    // The rider a kilometre off: the arms' ends out of sight.
     let bubble = Bubble {
-        center: [0.0, 0.0],
+        center: [800.0, 800.0],
         radius: 1500.0,
     };
     let mut spawned = 0;
