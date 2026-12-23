@@ -2353,7 +2353,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Takes tiles from `svc` until `n` arrived (10 s at most).
+    /// Takes tiles from `svc` until `n` arrived (60 s at most).
     pub(crate) fn take_n(svc: &TileService, n: usize) -> Vec<(TileKey, Result<Vec<u8>, String>)> {
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         let mut out = Vec::new();
