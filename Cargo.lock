@@ -7032,7 +7032,6 @@ name = "ocw-world"
 version = "0.2.16"
 dependencies = [
  "ed25519-dalek",
- "glam",
  "miniz_oxide 0.8.9",
  "ocw-sky",
  "serde",
@@ -7041,7 +7040,6 @@ dependencies = [
  "spade",
  "thiserror 2.0.21",
  "toml",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -11098,19 +11096,15 @@ name = "world-builder"
 version = "0.2.16"
 dependencies = [
  "clap",
- "glam",
- "image",
  "ocw-render",
  "ocw-sim",
  "ocw-sky",
  "ocw-world",
  "ocw-worldgen",
  "ocw-worldstore",
- "serde",
  "serde_json",
  "tempfile",
  "tikv-jemallocator",
- "toml",
 ]
 
 [[package]]
