@@ -208,6 +208,7 @@ pub fn load_sample(l: &ocw_render::frame_load::FrameLoad) -> LoadSample {
         mb(l.slab_bytes),
         mb(l.slab_copied_bytes),
         l.entities as f32,
+        l.materials as f32,
     ])
 }
 
