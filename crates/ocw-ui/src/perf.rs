@@ -28,9 +28,9 @@ use std::path::PathBuf;
 
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
-use clap::{Arg, Command};
 use bevy::render::ExtractSchedule;
 use bevy::render::diagnostic::gpu_frames;
+use clap::{Arg, Command};
 use ocw_client::perf::gpu::GpuState;
 use ocw_client::perf::{
     FrameSample, MarkerKind, PerfApp, PerfMeta, Recorder, RenderSample, SummaryOptions, VrStats,

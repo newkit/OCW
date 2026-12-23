@@ -35,7 +35,13 @@ const NAMES_KEPT: usize = 96;
 pub fn gpu_group(path: &str) -> usize {
     let name = path.rsplit('/').next().unwrap_or(path);
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
-    let group = if has(&["preprocessing", "unpacking", "allocation", "clustering", "sparse"]) {
+    let group = if has(&[
+        "preprocessing",
+        "unpacking",
+        "allocation",
+        "clustering",
+        "sparse",
+    ]) {
         "compute"
     } else if path.contains("shadow") {
         "shadow"
@@ -420,10 +426,7 @@ mod tests {
         assert_eq!(g.total.unwrap().p50, 6.0);
         assert!(!g.groups.contains_key("sky"), "not timed is not 0");
         assert_eq!(g.untimed, ["atmosphere_luts"]);
-        assert_eq!(
-            g.passes["shadow_directional_light_0_cascade_1"].frames,
-            20
-        );
+        assert_eq!(g.passes["shadow_directional_light_0_cascade_1"].frames, 20);
         assert!(g.line().contains("not timed here: atmosphere_luts"));
         let j = frames_json(&rec);
         let row = j["gpu"]["frames"][1].as_array().unwrap();
