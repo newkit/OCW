@@ -863,18 +863,21 @@ pub fn check_model(e: &Entry, m: &Model, bytes: usize) -> Vec<Finding> {
     let (near, far) = kind.budget();
     // A face shape's file (4N Q35 (b): the face with its lips, blink lids,
     // lines and jaw) has its own budget; a rider wears one.
-    let close_plant = kind == Kind::Plant && kinds::is_close_plant(&e.file);
+    let near_plant = (kind == Kind::Plant)
+        .then(|| kinds::near_plant_budget(&e.file))
+        .flatten();
     let near = if kind == Kind::Wearable && e.file.starts_with("wear/face-") {
         crate::rider_split::FACE_BUDGET
-    } else if close_plant {
-        // A close plant model (spec 4.6.1, T1): its far levels are the
-        // basic model's, so it has no `lod1`.
-        kinds::CLOSE_PLANT_BUDGET
+    } else if let Some(budget) = near_plant {
+        // A close plant model (spec 4.6.1, T1) or a ground plant (4.6.2):
+        // its far levels are the basic model's or the simple bit, so it has
+        // no `lod1`.
+        budget
     } else {
         near
     };
     let lod1 = m.node(bike_nodes::LOD1);
-    if kind.needs_lod1() && lod1.is_none() && !close_plant {
+    if kind.needs_lod1() && lod1.is_none() && near_plant.is_none() {
         out.error(
             "lod.missing",
             Target::Node("lod1".into()),

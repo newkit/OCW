@@ -218,6 +218,9 @@ fn merge_by_material(prims: Vec<Primitive>) -> Vec<Primitive> {
             .max()
             .unwrap_or(0);
         q.targets = vec![Vec::new(); n_targets];
+        let has_uv_b = prims
+            .iter()
+            .any(|p| p.material == mat && !p.uvs_b.is_empty());
         for p in prims.iter().filter(|p| p.material == mat) {
             for (k, t) in q.targets.iter_mut().enumerate() {
                 match p.targets.get(k).filter(|t| t.len() == p.positions.len()) {
@@ -236,6 +239,10 @@ fn merge_by_material(prims: Vec<Primitive>) -> Vec<Primitive> {
                 } else {
                     q.colors.extend_from_slice(&p.colors);
                 }
+            }
+            if has_uv_b {
+                q.uvs_b.extend_from_slice(&p.uvs_b);
+                q.uvs_b.resize(base as usize + p.positions.len(), [0.0; 2]);
             }
             if has_uv {
                 if p.uvs.is_empty() {

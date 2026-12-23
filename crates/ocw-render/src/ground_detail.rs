@@ -57,6 +57,7 @@ use ocw_world::{RoadSurface, TileKey, WorldPackage};
 
 use crate::camera::SolidFootprints;
 use crate::console::{ConsoleAppExt, ConsoleCommand, Permission};
+use crate::ground_plants::GroundPlant;
 use crate::late::LateCommands;
 use crate::package::{Keep, MeshArrays, TileGround};
 
@@ -271,6 +272,9 @@ pub struct Bit {
     pub colour: [f32; 3],
     /// On the road surface (spec 4.6.2 Q4; not the edge gravel).
     pub road: bool,
+    /// The real plant drawn instead of it near the camera (spec 4.6.2
+    /// *Real plants near the camera*; `None`: a stone, a leaf …).
+    pub plant: Option<GroundPlant>,
     /// Patches: the rim's points (radius share, height over `pos`, and the
     /// height over `pos` of the inner ring at [`INNER`] of the way).
     pub ring: [[f32; 3]; RING],
@@ -293,6 +297,9 @@ pub struct SeasonFx {
     pub fall: f32,
     /// Climatological snow cover (0 – 1).
     pub snow: f32,
+    /// Meadow flowers in bloom (0 – 1): from late spring to late summer.
+    /// Only the real plants near the camera show them.
+    pub flower: f32,
 }
 
 impl SeasonFx {
@@ -310,6 +317,7 @@ impl SeasonFx {
         autumn: 0.0,
         fall: 0.0,
         snow: 0.0,
+        flower: 1.0,
     };
 
     pub fn of(day: Option<&SeasonDay>, alt_m: f64) -> Self {
@@ -334,6 +342,7 @@ impl SeasonFx {
             // The same leaf fall as the physics of wet leaves (4.6.2 Q6).
             fall: d.leaf_fall(alt_m),
             snow: d.snow(alt_m),
+            flower: crate::ground_plants::bloom(&d.state(alt_m)),
         }
     }
 }
@@ -737,12 +746,19 @@ pub struct Params {
     pub density: f32,
     /// Lying snow: only rocks and shrubs.
     pub snow: bool,
+    /// The plants that have a real model are marked in the mesh (the
+    /// colour's alpha, [`crate::ground_plants::MARK`]), so the shader can
+    /// leave them out where the real ones are drawn. Only for
+    /// [`crate::ground_plants::GroundPlantMaterial`]: in the trees' material
+    /// an alpha below 1 is a see-through crown.
+    pub marked: bool,
 }
 
 impl Params {
     pub const FULL: Params = Params {
         density: 1.0,
         snow: false,
+        marked: false,
     };
 }
 
@@ -1071,6 +1087,12 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 colour: colour(kind, &place, &fx, shade),
                                 ring,
                                 road: false,
+                                plant: crate::ground_plants::plant_of(
+                                    kind,
+                                    &place,
+                                    &fx,
+                                    crate::ground_plants::chance(pos, 0),
+                                ),
                             });
                         }
                     }
@@ -1141,6 +1163,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                                 colour: colour(kind, &place, &fx, shade),
                                 ring: [[0.0; 3]; RING],
                                 road: true,
+                                plant: None,
                             });
                         }
                     }
@@ -1430,11 +1453,17 @@ pub fn add_bit(solid: &mut MeshArrays, patches: &mut MeshArrays, b: &Bit, origin
 }
 
 /// The meshes of `bits` relative to `origin`: the solid one and the
-/// blended patches.
-pub fn meshes(bits: &[Bit], origin: Vec3) -> (MeshArrays, MeshArrays) {
+/// blended patches; `marked`: [`Params::marked`].
+pub fn meshes(bits: &[Bit], origin: Vec3, marked: bool) -> (MeshArrays, MeshArrays) {
     let (mut solid, mut patches) = (MeshArrays::default(), MeshArrays::default());
     for b in bits {
+        let from = solid.colors.len();
         add_bit(&mut solid, &mut patches, b, origin);
+        if marked && b.plant.is_some() {
+            for c in &mut solid.colors[from..] {
+                c[3] = crate::ground_plants::MARK;
+            }
+        }
     }
     solid.shrink_to_fit();
     patches.shrink_to_fit();
@@ -1664,7 +1693,7 @@ impl DetailSource {
         p: &Params,
     ) -> (MeshArrays, MeshArrays, usize) {
         let bits = self.bits(pkg, chunk, p);
-        let (a, b) = meshes(&bits, Vec3::from(chunk.centre));
+        let (a, b) = meshes(&bits, Vec3::from(chunk.centre), p.marked);
         (a, b, bits.len())
     }
 }
@@ -1734,6 +1763,20 @@ pub struct GroundDetailWet(pub f32);
 pub struct BuildKey {
     pub density: f32,
     pub snow: bool,
+    /// Drawn with the real plants near the camera
+    /// ([`crate::ground_plants`]): its plants marked, in their material.
+    pub plants: bool,
+}
+
+impl BuildKey {
+    /// The bits it stands for.
+    pub fn params(self) -> Params {
+        Params {
+            density: self.density,
+            snow: self.snow,
+            marked: self.plants,
+        }
+    }
 }
 
 /// A chunk of ground detail on its entity (placed at its centre).
@@ -1898,7 +1941,11 @@ pub struct GroundScan {
 pub fn lazy_ground(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
-    materials: Option<Res<GroundDetailMaterials>>,
+    (materials, plant_materials, plants): (
+        Option<Res<GroundDetailMaterials>>,
+        Option<Res<crate::ground_plants::GroundPlantMaterials>>,
+        Option<Res<crate::ground_plants::GroundPlants>>,
+    ),
     settings: Res<GroundDetailSettings>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     view: Option<Res<crate::RideView>>,
@@ -1926,7 +1973,11 @@ pub fn lazy_ground(
         .as_ref()
         .and_then(|v| v.weather.as_ref())
         .is_some_and(|w| w.ground.snow_cover() >= SNOW_HIDES_SMALL);
-    let want = BuildKey { density, snow };
+    let want = BuildKey {
+        density,
+        snow,
+        plants: plant_materials.is_some() && plants.is_some_and(|p| p.range(&preset) > 0.0),
+    };
     let range = detail_range(draw_m);
     let eyes: Vec<Vec3> = cameras
         .iter()
@@ -1968,7 +2019,10 @@ pub fn lazy_ground(
                         solid.mesh(),
                         "ground detail",
                     )),
-                    MeshMaterial3d(materials.solid.clone()),
+                    match &plant_materials {
+                        Some(m) if key.plants => SolidMaterial::Plants(m.simple.clone()),
+                        _ => SolidMaterial::Trees(materials.solid.clone()),
+                    },
                 )
             });
             let patches = (!patches.indices.is_empty()).then(|| {
@@ -2033,10 +2087,7 @@ pub fn lazy_ground(
                 GroundStep::Drop => {
                     commands
                         .entity(e)
-                        .try_remove::<(
-                            Mesh3d,
-                            MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
-                        )>()
+                        .try_remove::<SolidPart>()
                         .try_remove::<Drawn>();
                     if let Some(old) = lazy.patches.take() {
                         commands.entity(old).try_despawn();
@@ -2071,7 +2122,7 @@ pub fn lazy_ground(
         };
         busy += 1;
         let chunk = lazy.chunk.clone();
-        let p = Params { density, snow };
+        let p = want.params();
         let task = AsyncComputeTaskPool::get().spawn(async move { src.build(&pkg, &chunk, &p) });
         commands
             .entity(e)
@@ -2126,7 +2177,14 @@ impl Plugin for GroundDetailCommandPlugin {
 type SolidPart = (
     Mesh3d,
     MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
+    MeshMaterial3d<crate::ground_plants::GroundPlantMaterial>,
 );
+/// The material of a chunk's solid mesh: the trees', or the ground plants'
+/// where the real ones are drawn near the camera ([`BuildKey::plants`]).
+enum SolidMaterial {
+    Trees(Handle<crate::see_through::SeeThroughMaterial>),
+    Plants(Handle<crate::ground_plants::GroundPlantMaterial>),
+}
 /// What a chunk carries while it has meshes (a placeholder has none of
 /// it): drawn, at the preset's range, hidden high up like the trees.
 type Drawn = (
@@ -2152,7 +2210,7 @@ fn put_ground(
     mut ew: EntityWorldMut,
     key: BuildKey,
     bits: usize,
-    solid: Option<SolidPart>,
+    solid: Option<(Mesh3d, SolidMaterial)>,
     patches: Option<PatchPart>,
     drawn: (Visibility, VisibilityRange, crate::flight_world::TileDetail),
 ) {
@@ -2166,8 +2224,14 @@ fn put_ground(
         ew.insert(drawn.1);
     }
     match solid {
-        Some(s) => {
-            ew.insert(s);
+        // One of the two materials, never both (it would be drawn twice).
+        Some((mesh, SolidMaterial::Trees(m))) => {
+            ew.remove::<MeshMaterial3d<crate::ground_plants::GroundPlantMaterial>>();
+            ew.insert((mesh, MeshMaterial3d(m)));
+        }
+        Some((mesh, SolidMaterial::Plants(m))) => {
+            ew.remove::<MeshMaterial3d<crate::see_through::SeeThroughMaterial>>();
+            ew.insert((mesh, MeshMaterial3d(m)));
         }
         None => {
             ew.remove::<SolidPart>();
