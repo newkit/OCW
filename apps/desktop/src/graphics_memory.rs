@@ -699,4 +699,31 @@ mod tests {
         assert!(!app.world().contains_resource::<GraphicsCard>());
         assert!(!ocw_ui::quality::gpu_text(app.world()).contains("graphics memory"));
     }
+
+    /// The computer's real cards, each reader's number beside the other –
+    /// to compare with the system's own tools.
+    #[test]
+    #[ignore = "reads the real graphics cards: run by hand with --ignored --nocapture"]
+    fn this_computers_cards() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapters = bevy::tasks::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
+        for a in adapters {
+            let info = a.get_info();
+            let a = RenderAdapter::new(a);
+            println!(
+                "{:?} {:?} pci '{}' {:04x}:{:04x}",
+                info.backend, info.device_type, info.device_pci_bus_id, info.vendor, info.device
+            );
+            let from = std::time::Instant::now();
+            let m = read(&(&info).into(), &system::readers(a.clone()));
+            println!("  {} ({:?}, {:?} bytes)", m.line(), from.elapsed(), m.bytes);
+            for r in system::readers(a) {
+                println!(
+                    "  {}: {:?} bytes",
+                    r.source(),
+                    memory_of(&(&info).into(), &r.cards())
+                );
+            }
+        }
+    }
 }
