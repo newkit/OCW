@@ -93,9 +93,15 @@ keyring = { workspace = true, features = ["sync-secret-service", "crypto-rust"] 
 tikv-jemallocator.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The graphics card's memory (graphics_memory.rs; Zlib OR Apache-2.0 OR MIT,
+# the version wgpu uses).
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 keyring = { workspace = true, features = ["apple-native"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# The graphics card's memory from DXGI (graphics_memory.rs; MIT OR
+# Apache-2.0, the version wgpu uses).
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 keyring = { workspace = true, features = ["windows-native"] }
 # The restarted app dies with the waiting parent (restart.rs).
 win32job.workspace = true
@@ -121,7 +127,8 @@ vr = ["ocw-render/openxr", "dep:ocw-xr-openxr"]
 
 # The workspace forbids unsafe code; here it is denied, and allowed only in
 # `winconsole`'s two kernel32 calls (the Windows console, spec 3.2 *Launch
-# and restart*), as in ocw-devices.
+# and restart*), as in ocw-devices, and in `graphics_memory::system` (the
+# drivers' own numbers for the card's memory, spec 11.4.2).
 [lints.rust]
 unsafe_code = "deny"
 

@@ -180,12 +180,38 @@ impl UvFrame {
         Self { at, u, v, v0: 0.0 }
     }
 
-    /// Flat: world x, z.
+    /// A level face without a direction of its own: world x and z.
     fn flat() -> Self {
         Self {
             at: Vec3::ZERO,
             u: Vec3::X,
             v: Vec3::Z,
+            v0: 0.0,
+        }
+    }
+
+    /// A flat roof over `outline`: along and across its longest wall, from
+    /// that wall's first point, so terrace tiles lie square to the house.
+    fn flat_roof(outline: &[[f32; 2]]) -> Self {
+        let wall = |i: usize| {
+            let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+            Vec2::from(b) - Vec2::from(a)
+        };
+        let longest = (0..outline.len()).max_by(|&i, &j| {
+            wall(i)
+                .length_squared()
+                .total_cmp(&wall(j).length_squared())
+        });
+        let (at, d) = longest.map_or((Vec2::ZERO, Vec2::X), |i| {
+            (
+                Vec2::from(outline[i]),
+                wall(i).try_normalize().unwrap_or(Vec2::X),
+            )
+        });
+        Self {
+            at: Vec3::new(at.x, 0.0, at.y),
+            u: Vec3::new(d.x, 0.0, d.y),
+            v: Vec3::new(-d.y, 0.0, d.x),
             v0: 0.0,
         }
     }
@@ -276,9 +302,8 @@ impl Out<'_> {
     }
 
     /// Triangles by index into `pts` (a flat roof), facing up or down.
-    fn tris(&mut self, pts: &[Vec3], tris: &[[u32; 3]], up: bool, paint: &Paint) {
+    fn tris(&mut self, pts: &[Vec3], tris: &[[u32; 3]], up: bool, paint: &Paint, uv: &UvFrame) {
         let normal = if up { Vec3::Y } else { Vec3::NEG_Y };
-        let uv = UvFrame::flat();
         for t in tris {
             let base = self.m.positions.len() as u32;
             for &j in t {
@@ -584,6 +609,7 @@ fn house_arrays_inset(
         }
     }
     let roof_paint = Paint::plain(h.roof.layer, h.roof.colour);
+    let flat_uv = UvFrame::flat_roof(&b.outline);
     let gable_paint = Paint::plain(h.upper.layer, h.upper.colour);
     // The roof faces' detail in the mid level (dormers, roof windows).
     let detail = (lod == Lod::Mid).then_some(light_seed);
@@ -609,9 +635,9 @@ fn house_arrays_inset(
                     .map(|p| Vec3::new(p[0], eave, p[1]))
                     .collect();
                 let tris = triangulate(&outline, &holes);
-                out.tris(&pts, &tris, true, &roof_paint);
+                out.tris(&pts, &tris, true, &roof_paint, &flat_uv);
                 let under: Vec<Vec3> = pts.iter().map(|p| p.with_y(h.wall_bottom)).collect();
-                out.tris(&under, &tris, false, &gable_paint);
+                out.tris(&under, &tris, false, &gable_paint, &flat_uv);
                 if near {
                     for p in outline.iter().take(12) {
                         let c = Vec2::from(*p)
@@ -620,7 +646,7 @@ fn house_arrays_inset(
                     }
                 }
             } else {
-                flat_roof(&mut out, &outline, &holes, eave, &roof_paint);
+                flat_roof(&mut out, &outline, &holes, eave, &roof_paint, &flat_uv);
                 if parapet > 0.0 {
                     parapets(&mut out, &outline, &holes, eave, parapet, &gable_paint);
                 }
@@ -638,7 +664,7 @@ fn house_arrays_inset(
             let gabled = h.shape == RoofShape::Gabled;
             let Some((full, top)) = roof_skeleton(&base, &base_holes, gabled) else {
                 // No skeleton for this footprint: a flat roof.
-                flat_roof(&mut out, &outline, &holes, eave, &roof_paint);
+                flat_roof(&mut out, &outline, &holes, eave, &roof_paint, &flat_uv);
                 return;
             };
             let slope = h.roof_h / top.max(0.1);
@@ -710,7 +736,7 @@ fn house_arrays_inset(
                     &rows,
                     detail,
                 ),
-                _ => flat_roof(&mut out, &outline, &holes, eave, &roof_paint),
+                _ => flat_roof(&mut out, &outline, &holes, eave, &roof_paint, &flat_uv),
             }
             if near {
                 for (_, row) in &rows {
@@ -775,6 +801,7 @@ fn flat_roof(
     holes: &[Vec<[f32; 2]>],
     eave: f32,
     paint: &Paint,
+    uv: &UvFrame,
 ) {
     let pts: Vec<Vec3> = outline
         .iter()
@@ -782,7 +809,7 @@ fn flat_roof(
         .map(|p| Vec3::new(p[0], eave, p[1]))
         .collect();
     let tris = triangulate(outline, holes);
-    out.tris(&pts, &tris, true, paint);
+    out.tris(&pts, &tris, true, paint, uv);
 }
 
 /// The ledge line between base and wall: height and depth (m).
@@ -2282,7 +2309,7 @@ mod tests {
             wall: s,
             upper: s,
             roof: Surface {
-                layer: Layer::RoofTiles,
+                layer: Layer::RoofInterlock,
                 colour: [0.5, 0.2, 0.1],
             },
             window: Some(0),
@@ -2427,6 +2454,114 @@ mod tests {
                 ..building(Roof::Flat)
             };
             assert_roof_covers(name, &b);
+        }
+    }
+
+    /// A house has one roof (realism stage TX1): the same layer and colour
+    /// near, mid and far, drawn again after streaming, alone or among
+    /// others.
+    #[test]
+    fn a_house_keeps_its_roof_at_every_distance_and_after_streaming() {
+        let styles = &*crate::house_style::STYLES;
+        let look = crate::house_style::HouseLook::default();
+        let at = |i: usize| -> Building {
+            let (x, z) = (i as f32 * 23.0, i as f32 * 5.0);
+            Building {
+                kind: BuildingKind::House,
+                outline: vec![[x, z], [x + 12.0, z], [x + 12.0, z + 9.0], [x, z + 9.0]],
+                ..building(if i.is_multiple_of(3) {
+                    Roof::Flat
+                } else {
+                    Roof::Gabled { height_m: 3.0 }
+                })
+            }
+        };
+        let village: Vec<Building> = (0..40).map(at).collect();
+        let specs = |v: &[Building], st: usize| TileSpecs {
+            specs: v
+                .iter()
+                .map(|b| crate::house_style::resolve(b, None, styles, st, &look))
+                .collect(),
+            ..Default::default()
+        };
+        // The paint of the faces looking up: the roof.
+        let roofs = |m: &MeshArrays| -> std::collections::BTreeSet<(u32, [u32; 3])> {
+            (0..m.positions.len())
+                .filter(|&k| m.normals[k][1] > 0.3)
+                .map(|k| {
+                    let c = m.colors[k];
+                    let layer = decode_uv_b(m.uvs_b[k]).0;
+                    (layer, [c[0], c[1], c[2]].map(f32::to_bits))
+                })
+                .collect()
+        };
+        for st in 0..styles.styles.len() {
+            let all = specs(&village, st);
+            for (i, b) in village.iter().enumerate() {
+                // Without the near details, whose own tops look up too.
+                let bare = HouseSpec {
+                    parapet: 0.0,
+                    chimney: false,
+                    dormers: None,
+                    balcony: None,
+                    ..all.specs[i]
+                };
+                let want = std::collections::BTreeSet::from([(
+                    bare.roof.layer as u32,
+                    bare.roof.colour.map(f32::to_bits),
+                )]);
+                for lod in [Lod::Near, Lod::Mid, Lod::Far] {
+                    assert_eq!(roofs(&draw(b, &bare, lod)), want, "style {st}, house {i}");
+                }
+                // The tile dropped and streamed in again.
+                let again = specs(std::slice::from_ref(&at(i)), st);
+                assert_eq!(again.specs[0], all.specs[i]);
+            }
+        }
+    }
+
+    /// The covering changes the picture, never the shape (TX1); a flat
+    /// roof's tiles lie square to its longest wall.
+    #[test]
+    fn roof_materials_do_not_change_the_geometry() {
+        let mut b = building(Roof::Flat);
+        let (s, c) = 0.4f32.sin_cos();
+        b.outline = [[0.0, 0.0], [14.0, 0.0], [14.0, 8.0], [0.0, 8.0]]
+            .iter()
+            .map(|p: &[f32; 2]| [300.0 + c * p[0] - s * p[1], 500.0 + s * p[0] + c * p[1]])
+            .collect();
+        for shape in RoofShape::ALL.iter().copied() {
+            let h = spec(shape, if shape == RoofShape::Flat { 0.0 } else { 3.0 });
+            for lod in [Lod::Near, Lod::Mid, Lod::Far] {
+                let first = draw(&b, &h, lod);
+                for layer in Layer::TEXTURED {
+                    let mut h = h;
+                    h.roof.layer = layer;
+                    let m = draw(&b, &h, lod);
+                    assert_eq!(m.positions, first.positions);
+                    assert_eq!(m.normals, first.normals);
+                    assert_eq!(m.indices, first.indices);
+                    assert_eq!(m.uvs, first.uvs);
+                }
+            }
+        }
+        let mut h = spec(RoofShape::Flat, 0.0);
+        h.parapet = 0.0;
+        h.roof.layer = Layer::TerraceTiles;
+        let m = draw(&b, &h, Lod::Near);
+        for (uv, p) in m
+            .uvs
+            .iter()
+            .zip(&m.normals)
+            .zip(&m.uvs_b)
+            .filter(|((_, n), l)| n[1] > 0.9 && decode_uv_b(**l).0 == Layer::TerraceTiles as u32)
+            .zip(&m.positions)
+            .map(|(((uv, _), _), p)| (uv, p))
+        {
+            // Every corner of the 14 x 8 m roof at a corner of its picture.
+            let near = |v: f32, ends: [f32; 2]| ends.iter().any(|e| (v - e).abs() < 1e-3);
+            assert!(near(uv[0], [0.0, 14.0]), "{uv:?} at {p:?}");
+            assert!(near(uv[1].abs(), [0.0, 8.0]), "{uv:?} at {p:?}");
         }
     }
 
@@ -2611,7 +2746,7 @@ mod tests {
             .positions
             .iter()
             .zip(&m.uvs_b)
-            .filter(|(_, b)| b[0] == 0.0)
+            .filter(|(_, b)| decode_uv_b(**b).0 == h.roof.layer as u32)
             .map(|(p, _)| *p)
             .collect();
         let zmin = roof.iter().map(|p| p[2]).fold(f32::MAX, f32::min);

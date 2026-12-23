@@ -1082,11 +1082,12 @@ fn register_commands(app: &mut App) {
                     let c = ocw_render::memory::census(world);
                     let slabs = ocw_render::memory::slab_lines(&ocw_render::memory::slab_uses());
                     Ok(format!(
-                        "memory: RSS {}, VRAM {} (this process), GPU VRAM {} (all apps); {}\n{slabs}",
+                        "memory: RSS {}, VRAM {} (this process), GPU VRAM {} (all apps); {}{}\n{slabs}",
                         mb(ram),
                         mb(process),
                         mb(gpu),
-                        ocw_render::memory::census_line(&c)
+                        ocw_render::memory::census_line(&c),
+                        crate::quality::graphics_memory_line(world)
                     ))
                 }
                 "gpu" => {

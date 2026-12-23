@@ -1,0 +1,67 @@
+# Checks of a fitted colour grade in the dark (realism plan C2a, spec 11.4.5
+# *Fitting the grade*): no edit exists of such a picture, so the grade is not
+# fitted to them, only looked at – it must not make them noisy or grey. The
+# scene `night` of colour-reference-scenes.toml is the third one. The format
+# is the scene harness's (scripts/scenes.toml explains the keys).
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--real-weather", "false", "--random-start", "false", "--bots", "0", "--window", "1920x1080"]
+cmds = ["set display.quality high", "hud off", "hud.profile off", "hud.photo_preview off", "traffic road off", "traffic air off", "traffic ufo off", "view auto off"]
+
+[[scene]]
+name = "moonlight"
+description = "Andorra, below Port d'Envalira in the snow at a high full moon, clear sky"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "240"]
+cmds = ["time pause", "weather clear", "time 2026-12-24 23:30", "teleport 23", "camera.orbit 195 9 9"]
+video = 0.04
+warmup = 24
+riders = '''
+active = "Mona Halo"
+
+[[rider]]
+name = "Mona Halo"
+weight_kg = 63.0
+height_cm = 172.0
+bike = "gravel"
+frame_color = "#00838F"
+jersey_color = "#FF8F00"
+helmet_color = "#FAFAFA"
+kit = "band"
+kit_second = "#FAFAFA"
+body_build = "slim"
+skin = 8
+face = 2
+hair = 3
+hair_color = "#3E2723"
+glasses = 0
+shorts_color = "#212121"
+'''
+
+[[scene]]
+name = "tunnel"
+description = "Inside the CG-2 tunnel (Andorra la Vella - Envalira km 5.2) at noon: lamps, vault, the bright exit"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--route", "Andorra la Vella - Port d'Envalira", "--power", "0"]
+cmds = ["time pause", "weather clear", "time 2026-07-02 12:30", "teleport 5.18"]
+video = 0.04
+warmup = 20
+riders = '''
+active = "Tilo Vault"
+
+[[rider]]
+name = "Tilo Vault"
+weight_kg = 77.0
+height_cm = 183.0
+bike = "road"
+frame_color = "#AFB42B"
+jersey_color = "#C62828"
+helmet_color = "#263238"
+kit = "sash"
+kit_second = "#FAFAFA"
+body_build = "athletic"
+skin = 3
+face = 4
+hair = 1
+hair_color = "#6B4426"
+glasses = 1
+shorts_color = "#1E1E22"
+'''

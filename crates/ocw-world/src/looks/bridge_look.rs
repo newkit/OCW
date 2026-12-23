@@ -87,7 +87,7 @@ fn is_member(piece: BridgePiece) -> bool {
 pub fn finish(piece: BridgePiece, material: BridgeMaterial) -> Finish {
     // The roof of a covered bridge: wooden shingles.
     if piece == BridgePiece::Roof {
-        return Finish::Layer(Layer::RoofSlates);
+        return Finish::Layer(Layer::RoofShingles);
     }
     match piece.material(material) {
         BridgeMaterial::Concrete => Finish::Layer(Layer::Concrete),
@@ -280,13 +280,13 @@ mod tests {
                         Finish::Painted
                             | Finish::Galvanised
                             | Finish::Layer(
-                                Layer::Concrete | Layer::Stone | Layer::Timber | Layer::RoofSlates
+                                Layer::Concrete | Layer::Stone | Layer::Timber | Layer::RoofShingles
                             )
                     ),
                     "{p:?} of {m:?}: {f:?}"
                 );
                 assert_eq!(
-                    f == Finish::Layer(Layer::RoofSlates),
+                    f == Finish::Layer(Layer::RoofShingles),
                     p == BridgePiece::Roof
                 );
                 // Whole codes that pack into 16-bit floats.
