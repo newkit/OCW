@@ -40,6 +40,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
+pub mod gpu;
+
 /// Frames kept (five minutes at 60 fps).
 pub const RING_FRAMES: usize = 5 * 60 * 60;
 /// Markers kept.
@@ -139,7 +141,7 @@ pub enum MarkerKind {
     FarTerrain,
     /// A vegetation block taken.
     Vegetation,
-    /// A large mesh or texture upload (value: bytes).
+    /// A large mesh or texture upload (value: bytes; label: which of them).
     Upload,
     /// A pipeline compiled (from the compile log; label: its name).
     Compile,
@@ -471,6 +473,8 @@ pub struct Recorder {
     /// Frames that fell out of the ring.
     pub dropped: u64,
     pub vr: Option<VrStats>,
+    /// The GPU's time per pass (spec 11.4.2 *GPU pass times*).
+    pub gpu: gpu::GpuRecord,
     /// The p50 frame time of every whole minute recorded (ms; for a
     /// soak's drift after its first minutes left the ring).
     minutes: Vec<f64>,
@@ -496,6 +500,7 @@ impl Recorder {
             on: true,
             dropped: 0,
             vr: None,
+            gpu: gpu::GpuRecord::default(),
             minutes: Vec::new(),
         }
     }
@@ -522,6 +527,7 @@ impl Recorder {
         self.t_s = 0.0;
         self.dropped = 0;
         self.vr = None;
+        self.gpu.clear();
         self.minutes.clear();
     }
 
@@ -601,6 +607,30 @@ impl Recorder {
         }
     }
 
+    /// The GPU's times of the frame `index` came back (a few frames after
+    /// it): each pass by its path, the passes that could not be timed, the
+    /// time from the first pass to the last (ms). A frame not kept (any
+    /// more) is dropped.
+    pub fn gpu_times(
+        &mut self,
+        index: u64,
+        passes: &[(String, f32)],
+        untimed: &[String],
+        total: f32,
+    ) {
+        let Some(first) = self.frames.front().map(|f| f.index) else {
+            return;
+        };
+        let at = index
+            .checked_sub(first)
+            .and_then(|i| self.frames.get(i as usize));
+        if let Some(t_s) = at.map(|f| f.t_s) {
+            let warm = t_s > WARMUP_S;
+            self.gpu
+                .push(index, passes, untimed, total, self.frame_cap, warm);
+        }
+    }
+
     /// RAM and VRAM now.
     pub fn memory(&mut self, ram_mb: Option<f64>, vram_mb: Option<f64>) {
         if !self.on || (ram_mb.is_none() && vram_mb.is_none()) {
@@ -635,14 +665,18 @@ impl Recorder {
 
     /// The summary of what is recorded.
     pub fn summary(&self, opts: &SummaryOptions) -> Summary {
-        summarize(
+        let mut s = summarize(
             self.frames.iter().copied(),
             self.markers.iter(),
             self.memory.iter().copied(),
             self.vr,
             Some(&self.minutes),
             opts,
-        )
+        );
+        let mut counted = self.frames.iter().filter(|f| f.t_s > opts.warmup_s);
+        let from = counted.next().map_or(u64::MAX, |f| f.index);
+        s.gpu_times = Some(self.gpu.summary(from));
+        s
     }
 }
 
@@ -736,6 +770,10 @@ pub struct Summary {
     /// max of each over the counted frames ([`render_stats`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub render: BTreeMap<String, CounterStat>,
+    /// The GPU's time per pass, or why there is none (spec 11.4.2 *GPU pass
+    /// times*; `None`: a file from before them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_times: Option<gpu::GpuSummary>,
 }
 
 /// The frame time below which a share `q` of the sorted times lie (ms,
@@ -1262,6 +1300,7 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
         "frames": frames,
         "markers": markers,
         "memory": memory,
+        "gpu": gpu::gpu_json(&rec.gpu),
         "dropped": rec.dropped,
     })
 }
@@ -1387,6 +1426,9 @@ pub fn summary_text(meta: &PerfMeta, opts: &SummaryOptions, s: &Summary) -> Stri
     }
     if let Some(r) = render_line(&s.render, false) {
         lines.push(format!("render (p50): {r}"));
+    }
+    if let Some(g) = s.gpu_times.as_ref().filter(|g| g.status != "not asked") {
+        lines.push(g.line());
     }
     for c in checks.iter().filter(|c| !c.pass) {
         lines.push(c.line());

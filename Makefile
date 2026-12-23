@@ -99,7 +99,7 @@ VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 	clippy check run server materials deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-touch test-web-text-entry test-web-pointer test-web-log test-web-console test-web-bisect test-web-ios test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
-	test-perf test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
+	test-perf test-perf-gpu test-perf-scripts bench-tick perf-baseline test-web-perf test-web-perf-webkit test-soak soak-timer-install soak-timer-uninstall \
 	wasm screenshot screenshot-wayland smoke video video-wayland
 
 help: ## Show this help
@@ -705,6 +705,10 @@ PERF_MACHINE ?= $(or $(MACHINE),$(shell hostname -s))
 test-perf: ## Frame-rate tests on the fixed scenes (spec 11.4.2 S6): 3 runs each with the frame-time recorder, the rules and the baselines (tests/perf-baselines/); into test-output/perf/DATE/; MACHINE=name, PERF_ARGS=...
 	$(CARGO) build --release -p ocw-desktop
 	scripts/test-perf.py --machine $(PERF_MACHINE) $(PERF_ARGS)
+
+test-perf-gpu: ## What the GPU has left (spec 11.4.2 GPU pass times): each scene once for 45 s without the frame cap at 1080p and 1440p, the GPU's ms per pass; waits at most 2 min for a quiet machine, else marks the run; MACHINE=name, PERF_ARGS="--only town"
+	$(CARGO) build --release -p ocw-desktop
+	scripts/test-perf.py --machine $(PERF_MACHINE) --uncapped --size 1920x1080,2560x1440 --runs 1 --seconds 45 --max-wait 120 --beside-work --no-pictures $(PERF_ARGS)
 
 test-colour: ## Colour reference test (spec 11.4.5): the shots the user graded rendered on a GPU machine and measured against the edits; into test-output/colour/RUN/; COLOUR_ARGS="--before DIR --only 'snow-*' --machine M"
 	scripts/test-colour.sh $(COLOUR_ARGS)

@@ -30,6 +30,14 @@ the triangles, draw calls (main view / shadow maps), plants in view and the
 GPU memory per frame (`--perf-log` takes them); `SCENE.txt` lists their
 medians.
 
+The GPU's time per pass (11.4.2 *GPU pass times*) is in every run's
+perf.json (`gpu_times`), or why there is none; `--no-gpu-times` leaves the
+timestamp queries out. `--uncapped --size 1920x1080,2560x1440`
+(`make test-perf-gpu`) shows what the GPU has left: every size is a result
+of its own (`SCENE-WxH`). `--beside-work` keeps and compares the numbers of
+runs on a busy machine too, marked as such: GPU times of a machine whose
+CPU builds are still useful, its frame times are not.
+
 The soak (`--soak`, scene `soak`): one long run (`--seconds`, 1800 nightly
 and 3600 before a release, 11.4.2 Q4 (a)) with the scene's timed weather
 changes and world switch (scaled to the run's length), a screenshot every
@@ -155,6 +163,8 @@ def app_args(scene, data, a, run_dir, seconds, extra_at=(), graph=False):
         # A streamed grid version (its folder with grid.json, spec 4.7.4).
         args = ["--world", grid_dir(scene)] + args
     args += ["--window", a.size, "--perf-log", run_dir]
+    if a.no_gpu_times:
+        args += ["--gpu-times", "off"]
     if a.gpu_kind == "real" and not a.uncapped:
         args += ["--no-vsync", "--max-fps", str(a.target_fps)]
     elif a.gpu_kind == "real":
@@ -238,7 +248,8 @@ def main(argv=None):
     p.add_argument("--only", default="*", help="scene names (glob, comma-separated)")
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--seconds", type=float, default=60.0, help="each run's length (s, with the 20 s warm-up)")
-    p.add_argument("--size", default="1280x720")
+    p.add_argument("--size", default="1280x720", help="the window, or several (1920x1080,2560x1440): each scene in every size")
+    p.add_argument("--no-gpu-times", action="store_true", help="without the GPU's time per pass (what the queries cost)")
     p.add_argument("--preset", default="high")
     p.add_argument("--gpu", choices=["auto", "real", "software"], default="auto")
     p.add_argument("--uncapped", action="store_true", help="no frame cap (A/B comparisons)")
@@ -251,6 +262,7 @@ def main(argv=None):
     p.add_argument("--busy-max", type=float, default=float(os.environ.get("OCW_PERF_BUSY", "1.0")))
     p.add_argument("--max-wait", type=float, default=1800.0, help="give up waiting for a quiet machine after (s)")
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (runs count as busy if it is not)")
+    p.add_argument("--beside-work", action="store_true", help="show the numbers of runs on a busy machine too (marked; never a baseline)")
     p.add_argument("--no-pictures", action="store_true", help="no extra run with the graph on for the screenshot")
     p.add_argument("--soak", action="store_true", help="the soak: the scene's timed events, screenshots, a video")
     p.add_argument("--shot-every", type=float, default=180.0, help="soak: a screenshot every (s)")
@@ -266,11 +278,13 @@ def main(argv=None):
     index_header(index)
     wanted = [g.strip() for g in a.only.split(",")]
     results = []
-    for scene in scenes(a.scenes):
-        name = scene["name"]
-        if not any(fnmatch.fnmatch(name, g) for g in wanted):
+    sizes = [s.strip() for s in a.size.split(",") if s.strip()]
+    for a.size, scene in [(s, x) for x in scenes(a.scenes) for s in sizes]:
+        base_name = scene["name"]
+        name = base_name if len(sizes) == 1 else f"{base_name}-{a.size}"
+        if not any(fnmatch.fnmatch(base_name, g) for g in wanted):
             continue
-        if (name == "soak") != a.soak:
+        if (base_name == "soak") != a.soak:
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):
             print(f"{name}: no package {scene['package']} under {a.data}: skipped")
@@ -300,19 +314,22 @@ def main(argv=None):
                 args += ["--video-dir", a.out]
             t0 = time.time()
             code = run_app(a, args, os.path.join(run_dir, "app.log"), timeout=a.seconds + 240,
-                           riders=scene_riders(name))
+                           riders=scene_riders(base_name))
             perf_path = os.path.join(run_dir, "perf.json")
             if not os.path.exists(perf_path):
                 print(f"{name} run {r}: no perf.json (exit {code}), see {run_dir}/app.log")
                 continue
             run = pb.load(perf_path)
-            run["meta"].update({"machine": a.machine, "scene": name, "busy": not quiet, "exit": code,
+            run["meta"].update({"machine": a.machine, "scene": base_name, "busy": not quiet, "exit": code,
                                 "wall_s": round(time.time() - t0, 1), "capped": a.gpu_kind == "real" and not a.uncapped})
             with open(perf_path, "w") as f:
                 json.dump(run, f, indent=1)
             s = run["summary"]
             print(f"{name} run {r}: p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
                   f"{s['hitches_per_min']:.1f} hitches/min, {run['verdict']}{' (busy)' if not quiet else ''}")
+            gpu = pb.gpu_text(pb.gpu_medians([run]))
+            if gpu:
+                print(f"  {gpu}")
             runs.append(run)
         if not runs:
             results.append((name, "NO RUN"))
@@ -320,10 +337,11 @@ def main(argv=None):
                 f.write(f"- {a.machine} {name}: no run finished\n")
             continue
         meta = runs[0]["meta"]
-        bname = pb.baseline_name(a.machine, meta.get("app", "desktop"), a.preset, name, a.size)
+        bname = pb.baseline_name(a.machine, meta.get("app", "desktop"), a.preset, base_name, a.size,
+                                 uncapped=not meta["capped"] and a.gpu_kind == "real")
         bpath = os.path.join(a.baselines, bname)
         base = pb.load(bpath) if os.path.exists(bpath) else None
-        result = pb.evaluate(runs, base)
+        result = pb.evaluate(runs, base, beside_work=a.beside_work)
         # What the dashboard's Smoothness card groups by (11.4.2 S10).
         result.update(pb.result_meta(a.machine, meta.get("app", "desktop"), name, runs,
                                      "soak" if a.soak else "scene"))
@@ -344,7 +362,7 @@ def main(argv=None):
         if a.write_baseline:
             measured = [r for r in runs if not r["meta"].get("busy")]
             if measured:
-                b = pb.make_baseline(measured, a.machine, name, a.write_baseline)
+                b = pb.make_baseline(measured, a.machine, base_name, a.write_baseline)
                 os.makedirs(a.baselines, exist_ok=True)
                 with open(bpath, "w") as f:
                     json.dump(b, f, indent=1, sort_keys=True)
@@ -356,7 +374,7 @@ def main(argv=None):
             os.makedirs(pic_dir, exist_ok=True)
             secs = 28
             args = app_args(scene, a.data, a, pic_dir, secs, [(secs - 3, f"screenshot {shot}")], graph=True)
-            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(name))
+            run_app(a, args, os.path.join(pic_dir, "app.log"), timeout=secs + 180, riders=scene_riders(base_name))
             if os.path.exists(shot):
                 with open(index, "a") as f:
                     f.write(f"  - [{name}-graph.jpg]({name}-graph.jpg): the scene with the performance graph on (not measured)\n")

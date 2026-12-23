@@ -129,6 +129,52 @@ class Baselines(unittest.TestCase):
         self.assertNotIn("triangles", pb.index_line("marge", "valley", [run()], res))
         self.assertEqual(pb.short_count(45600), "45.6 k")
 
+    def test_the_gpu_times_are_medianed_or_say_why_there_are_none(self):
+        """11.4.2 *GPU pass times*: a run without them never reads as 0 ms."""
+        def timed(shadow, opaque):
+            st = lambda v: {"p50": v, "p95": v * 1.1, "max": v * 2, "frames": 900}  # noqa: E731
+            r = run()
+            r["meta"].update({"gpu": "real", "capped": False})
+            r["summary"]["gpu_times"] = {
+                "status": "measured", "frames": 900, "total": st(shadow + opaque + 1),
+                "groups": {"shadow": st(shadow), "opaque": st(opaque)},
+                "passes": {"main_opaque_pass_3d": {"mean": opaque, "max": 9.0, "frames": 900}},
+                "untimed": ["atmosphere_luts"]}
+            return r
+        runs = [timed(1.0, 4.0), timed(3.0, 5.0), timed(2.0, 9.0)]
+        res = pb.evaluate(runs)
+        self.assertEqual(res["gpu_times"]["groups"]["shadow"]["p50"], 2.0)
+        line = pb.index_line("leela", "town", runs, res)
+        self.assertIn("GPU 9.00 ms (shadow 2.00, opaque 5.00)", line)
+        self.assertIn("uncapped", line)
+        text = pb.report_text("leela", "town", runs, res)
+        self.assertIn("main_opaque_pass_3d 5.00", text)
+        self.assertIn("not timed on this platform: atmosphere_luts", text)
+        none = run()
+        none["summary"]["gpu_times"] = {"status": "not available", "why": "no timestamp queries", "frames": 0}
+        res = pb.evaluate([none])
+        text = pb.report_text("marge", "hills", [none], res)
+        self.assertIn("GPU pass times not available (no timestamp queries)", text)
+        self.assertNotIn("0.00 ms (", text)
+        # Runs of an older app: nothing about the GPU's times.
+        res = pb.evaluate([run()])
+        self.assertEqual(res["gpu_times"], {})
+        self.assertNotIn("GPU pass", pb.report_text("marge", "hills", [run()], res))
+
+    def test_runs_beside_other_work_show_numbers_but_no_verdict(self):
+        busy = run(p50=50.0, fails=("median",))
+        busy["meta"]["busy"] = True
+        self.assertEqual(pb.evaluate([busy])["status"], "NOT MEASURED")
+        res = pb.evaluate([busy], beside_work=True)
+        self.assertEqual((res["status"], res["rules"], res["summary"]["p50_ms"]), ("BESIDE OTHER WORK", [], 50.0))
+        self.assertIn("BESIDE OTHER WORK", pb.index_line("leela", "town", [busy], res))
+        self.assertEqual(pb.evaluate([busy, run()], beside_work=True)["measured"], 1)
+
+    def test_uncapped_runs_have_baselines_of_their_own(self):
+        a = ("leela", "desktop", "high", "town", "2560x1440")
+        self.assertEqual(pb.baseline_name(*a), "leela-desktop-high-town-2560x1440.json")
+        self.assertEqual(pb.baseline_name(*a, uncapped=True), "leela-desktop-high-town-2560x1440-uncapped.json")
+
     def test_the_chart_draws_without_matplotlib(self):
         try:
             import PIL  # noqa: F401

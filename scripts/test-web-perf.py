@@ -256,6 +256,9 @@ def main(argv=None):
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--seconds", type=float, default=60.0, help="riding per run after the ride starts (20 s warm-up)")
     p.add_argument("--size", default="1280x720")
+    p.add_argument("--gpu-times", action="store_true",
+                   help="the GPU's time per pass too (11.4.2 *GPU pass times*; WebGPU, unrounded timestamps; WebGL 2 has none)")
+    p.add_argument("--uncapped", action="store_true", help="no frame cap in Chromium (what the GPU has left)")
     p.add_argument("--query", default="route=hills&bots=4", help="the scene's page options")
     p.add_argument("--scene", default="hills")
     p.add_argument("--dir", default=os.path.join(ROOT, "target/web"))
@@ -274,6 +277,11 @@ def main(argv=None):
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (a busy run is marked, not measured)")
     p.add_argument("--python", default=None, help="WebKit: a Python with Playwright (default: make deps-webkit's venv)")
     a = p.parse_args(argv)
+    # Chromium rounds timestamps to 0.1 ms without its developer features.
+    more = (["--enable-webgpu-developer-features"] if a.gpu_times else []) + (
+        ["--disable-gpu-vsync", "--disable-frame-rate-limit"] if a.uncapped else [])
+    if more:
+        os.environ["OCW_CHROMIUM_FLAGS"] = " ".join([os.environ.get("OCW_CHROMIUM_FLAGS", ""), *more]).strip()
     if a.engine == "webkit":
         try:
             import playwright  # noqa: F401
@@ -315,7 +323,7 @@ def main(argv=None):
     for build in builds:
         opts, target_fps = BUILDS[build]
         label = f"web-{a.engine}-{build}"
-        url = f"{root}?{a.query}&{opts}"
+        url = f"{root}?{a.query}&{opts}" + ("&gputimes=1" if a.gpu_times else "")
         runs = []
         raf_runs = []
         for r in range(1, 0 if a.only_pictures else a.runs + 1):
@@ -341,6 +349,10 @@ def main(argv=None):
             print(f"{label} run {r}: app p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
                   f"{s['hitches_per_min']:.1f} hitches/min, {rec.get('verdict')}; page rAF p50 {raf.get('p50_ms', 0):.1f} ms, "
                   f"p99 {raf.get('p99_ms', 0):.1f} ms{' (busy: not measured)' if not quiet else ''}")
+            rec["meta"]["capped"] = not a.uncapped
+            gpu = pb.gpu_text(pb.gpu_medians([rec])) if a.gpu_times else ""
+            if gpu:
+                print(f"  {gpu}")
             runs.append(rec)
             raf_runs.append(raf)
         if not runs and not a.only_pictures:
@@ -353,9 +365,9 @@ def main(argv=None):
             results.append((label, "PICTURES"))
             continue
         app = runs[0]["meta"].get("app", build)
-        bpath = os.path.join(a.baselines, pb.baseline_name(a.machine, f"{a.engine}-{app}", runs[0]["meta"].get("preset", ""), a.scene, a.size))
+        bpath = os.path.join(a.baselines, pb.baseline_name(a.machine, f"{a.engine}-{app}", runs[0]["meta"].get("preset", ""), a.scene, a.size, uncapped=a.uncapped))
         base = pb.load(bpath) if os.path.exists(bpath) else None
-        result = pb.evaluate(runs, base)
+        result = pb.evaluate(runs, base, beside_work=a.gpu_times)
         result.update(pb.result_meta(a.machine, f"{a.engine}-{app}", a.scene, runs, "web"))
         raf_med = {k: statistics.median([r[k] for r in raf_runs if k in r]) for k in ("p50_ms", "p99_ms", "low1_fps", "hitches_per_min") if raf_runs}
         result["page_raf"] = raf_med

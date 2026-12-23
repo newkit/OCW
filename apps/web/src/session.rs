@@ -98,6 +98,9 @@ pub struct SessionConfig {
     pub bisect: crate::bisect::Bisect,
     /// `vrprofile=`, `noplants=` … (14I *Profiling*).
     pub profile: ocw_client::profile::Options,
+    /// `gputimes=1`: the recorder also takes the GPU's time per pass (a
+    /// perf run; spec 11.4.2 *GPU pass times*).
+    pub gpu_times: bool,
     /// The join info the page rides together by (`together=1`, spec 11.5)
     /// and the world and route it named: a rejoin fetches it again (spec
     /// 6.2 *Rejoin*).
@@ -135,6 +138,7 @@ impl Default for SessionConfig {
             net_reader: Default::default(),
             bisect: Default::default(),
             profile: Default::default(),
+            gpu_times: false,
             join_info: None,
             open: None,
             return_to: None,
