@@ -836,8 +836,8 @@ mod tests {
         assert!(md.contains("ambientCG") && md.contains("Poly Haven"));
     }
 
-    /// The regional roofs and the aged asphalt (realism stage TX1): the
-    /// assets that were looked at, at the size their pages give.
+    /// The regional roofs and the cracked worn asphalt (realism stage
+    /// TX1): the assets that were looked at, at the size their pages give.
     #[test]
     fn the_roof_pictures_are_the_checked_ones() {
         let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
@@ -848,7 +848,8 @@ mod tests {
             // The barrel tile and, despite its name, wooden shingles.
             ("roof_barrel", "polyhaven.com/a/clay_roof_tiles_02", 2.5),
             ("roof_shingles", "polyhaven.com/a/roof_slates_02", 3.0),
-            ("asphalt_worn", "ambientcg.com/view?id=Asphalt031", 2.0),
+            // Decided 2026-12-23: worn roads keep the cracked asphalt.
+            ("asphalt_worn", "polyhaven.com/a/asphalt_02", 3.0),
         ] {
             let x = m.get(id).expect(id);
             assert_eq!(x.source, format!("https://{asset}"), "{id}");

@@ -38,13 +38,6 @@ use crate::materials::MaterialLibrary;
 
 pub type RoadMaterial = ExtendedMaterial<StandardMaterial, RoadExtension>;
 
-/// The road layer of worn asphalt (`RoadSurface::WornAsphalt`).
-pub const WORN_LAYER: usize = ocw_world::RoadSurface::WornAsphalt as usize;
-
-/// How much stronger than in the photo the grain of worn asphalt is drawn
-/// (its stones stand out like those of the picture before it).
-pub const WORN_GRAIN: f32 = 1.5;
-
 /// Uniform of `road.wesl`.
 #[derive(Debug, Clone, Copy, PartialEq, Reflect, ShaderType)]
 pub struct RoadLook {
@@ -75,10 +68,6 @@ pub struct RoadLook {
     pub cycle_colour: Vec4,
     /// Zebra paint; w: width of the kerb stones' top (m).
     pub crossing_colour: Vec4,
-    /// Worn asphalt (layer 1): rgb what its picture is multiplied by to
-    /// get the region's mean colour (`MarkingStyle::worn_asphalt`), w the
-    /// contrast of its grain ([`WORN_GRAIN`]).
-    pub worn: Vec4,
     /// The damage per wear grade ([`damage_tables`],
     /// `ocw_world::road_wear::wear_density`): x transverse, y longitudinal
     /// crack chance, z alligator area, w pothole chance.
@@ -303,7 +292,6 @@ impl RoadLook {
                 style.crossing_colour,
                 ocw_world::road_dress::kerb_used_const(0.15),
             ),
-            worn: Vec4::new(1.0, 1.0, 1.0, WORN_GRAIN),
             damage: damage_tables(1.0).damage,
             repair: damage_tables(1.0).repair,
             loose: damage_tables(1.0).loose,
@@ -356,10 +344,6 @@ impl RoadExtension {
         look.mode.x = 1.0;
         for (i, s) in lib.road_sizes.iter().enumerate() {
             look.sizes[i / 4][i % 4] = *s;
-        }
-        let (to, of) = (style.worn_asphalt, lib.road_means[WORN_LAYER]);
-        for c in 0..3 {
-            look.worn[c] = to[c] / of[c].max(1e-3);
         }
         Self {
             look,
@@ -546,21 +530,6 @@ mod tests {
         );
         assert_eq!(l.holes[7], Vec4::new(d7.filled, d7.cluster, 1.0, 0.0));
         assert_eq!((l.cracks[0], l.holes[0]), (Vec4::ZERO, Vec4::ZERO));
-    }
-
-    /// Worn asphalt: the shader's crack factor is the Rust one, and a road
-    /// without a library is drawn with its flat colour.
-    #[test]
-    fn worn_asphalt_shows_more_cracks_and_the_regions_grey() {
-        let wgsl = include_str!("road.wesl");
-        assert!(wgsl.contains(&format!(
-            "const WORN_LONGITUDINAL: f32 = {:.1};",
-            ocw_world::road_wear::WORN_LONGITUDINAL
-        )));
-        assert!(wgsl.contains(&format!("lay == {WORN_LAYER}u")));
-        assert_eq!(ocw_assets::materials::ROAD_IDS[WORN_LAYER], "asphalt_worn");
-        let l = RoadLook::of_style(&MarkingStyle::default());
-        assert_eq!(l.worn, Vec4::new(1.0, 1.0, 1.0, WORN_GRAIN));
     }
 
     #[test]

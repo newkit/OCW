@@ -1,4 +1,4 @@
-# The right roofs and the aged asphalt (realism plan TX1; spec 4.6), rendered
+# The right roofs and the worn roads (realism plan TX1; spec 4.6), rendered
 # by scripts/roof-shots.sh in the trees before and after: villages and towns
 # of every region from the street and from above their roofs, one wet, one in
 # snow, worn asphalt close to the wheel. The rider stands; 2560x1440 between
@@ -80,8 +80,6 @@ at = [
     "28=perf memory",
     "30=camera.orbit 160 9 14",
     "33=screenshot test-output/tx1/raw/rhine-town-street.png",
-    "35=camera.orbit 200 28 45",
-    "39=screenshot test-output/tx1/raw/rhine-town-roofs.png",
     "41=camera.orbit 20 28 45",
     "45=screenshot test-output/tx1/raw/rhine-town-roofs2.png",
 ]
@@ -361,7 +359,7 @@ shorts_color = "#263238"
 
 [[scene]]
 name = "worn-road-ad"
-description = "A paved track (grade 1) in Andorra: worn asphalt, a lighter grey"
+description = "A paved track (grade 1) in Andorra: cracked worn asphalt"
 args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=558,-3535"]
 at = [
     "1=camera.orbit 150 14 3",

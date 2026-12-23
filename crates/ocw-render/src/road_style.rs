@@ -50,7 +50,6 @@ struct StyleFile {
     line_colour: Option<String>,
     cycle_colour: Option<String>,
     crossing_colour: Option<String>,
-    worn_asphalt: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,12 +154,6 @@ pub fn parse(text: &str) -> Result<Vec<MarkingStyle>, Vec<String>> {
                 e,
                 "crossing_colour",
             ),
-            worn_asphalt: colour(
-                f.worn_asphalt.as_ref(),
-                base.worn_asphalt,
-                e,
-                "worn_asphalt",
-            ),
         };
         out.push(s);
     }
@@ -211,22 +204,6 @@ mod tests {
         assert_eq!(style_for(Some("Atlantic/Canary")).id, "es");
         assert_eq!(style_for(Some("Europe/Andorra")).id, "es", "TX1");
         assert_eq!(style_for(Some("Pacific/Auckland")).id, "de");
-        // Worn asphalt: a neutral mid grey, lighter only where the sun
-        // bleaches it, and everywhere darker than a fifth of the line paint.
-        let worn = |tz| style_for(Some(tz)).worn_asphalt;
-        for tz in [
-            "Europe/Berlin",
-            "Europe/Vaduz",
-            "Europe/Andorra",
-            "Atlantic/Canary",
-        ] {
-            let [r, g, b] = worn(tz);
-            assert!(r / b < 1.1 && b / r < 1.1, "{tz}: {r} {g} {b}");
-            assert!(5.0 * g < style_for(Some(tz)).line_colour[1], "{tz}: {g}");
-        }
-        assert!(worn("Europe/Berlin")[1] < 0.092);
-        assert_eq!(worn("Europe/Vaduz"), worn("Europe/Berlin"));
-        assert!(worn("Europe/Andorra")[1] > 1.3 * worn("Europe/Berlin")[1]);
         // German rules: 12 cm lines, 6 / 12 m outside, 3 / 6 m in towns.
         assert_eq!(s[0].centre, LineSpec::dashed(0.12, 6.0, 12.0));
         assert_eq!(s[0].centre_town, LineSpec::dashed(0.12, 3.0, 6.0));

@@ -772,8 +772,6 @@ pub struct MarkingStyle {
     pub line_colour: [f32; 3],
     pub cycle_colour: [f32; 3],
     pub crossing_colour: [f32; 3],
-    /// The mean colour of worn asphalt (linear).
-    pub worn_asphalt: [f32; 3],
 }
 
 impl Default for MarkingStyle {
@@ -806,7 +804,6 @@ impl Default for MarkingStyle {
             line_colour: white,
             cycle_colour: white,
             crossing_colour: white,
-            worn_asphalt: [0.087, 0.089, 0.093],
         }
     }
 }

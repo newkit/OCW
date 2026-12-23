@@ -23,8 +23,6 @@
 #                          the two dashed lines of a signalled crossing, their
 #                          distance, and the stop lines before them
 #   line_colour, cycle_colour, crossing_colour   sRGB hex
-#   worn_asphalt           the mean colour of worn asphalt (sRGB hex): mid
-#                          grey, lighter where the sun bleaches it
 #
 # Values follow the national rules where we know them (German RMS 1980/93:
 # narrow line 12 cm, broad 25 cm, guide-line dashes 6 m / 12 m outside and
@@ -57,7 +55,6 @@ stop_before = 1.0
 line_colour = "#e0e0da"
 cycle_colour = "#e0e0da"
 crossing_colour = "#e0e0da"
-worn_asphalt = "#535456"
 
 [[style]]
 id = "ch"
@@ -94,4 +91,3 @@ zebra_length = 4.0
 stop = 0.4
 give_way = { width = 0.4, dash = 0.8, gap = 0.4 }
 line_colour = "#e6e6e0"
-worn_asphalt = "#686866"

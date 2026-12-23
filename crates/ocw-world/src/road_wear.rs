@@ -55,10 +55,6 @@ use crate::road_dress::{cell_key, hash2, unit};
 pub const MAX_GRADE: u8 = 7;
 /// Cell length (m) of the transverse cracks.
 pub const TRANSVERSE_CELL_M: f32 = 11.0;
-/// How many more longitudinal and edge cracks worn asphalt shows than its
-/// grade (`road.wesl`; drawn only: no rider feels a crack along the road,
-/// [`crate::road_feel`]).
-pub const WORN_LONGITUDINAL: f32 = 2.0;
 /// Cell length (m) of the longitudinal cracks (three slots per cell: the
 /// middle joint, the left and the right edge zone).
 pub const LONGITUDINAL_CELL_M: f32 = 16.0;

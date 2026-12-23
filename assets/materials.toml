@@ -221,26 +221,18 @@ albedo = { file = "Asphalt015_1K-JPG_Color.jpg", sha256 = "c794cf96fb2f80457a8c8
 normal = { file = "Asphalt015_1K-JPG_NormalGL.jpg", sha256 = "7eb01eac5c5c11ae93f07ff9424dca6023a87fbf6d43d0a1e5c4582a7702af34" }
 roughness = { file = "Asphalt015_1K-JPG_Roughness.jpg", sha256 = "181b4f22619b1ed93b0bb4478b92fb095f8e1372395751845071c0fa8280872a" }
 
-# Weathered asphalt, neutral grey with its stones showing (realism stage TX1;
-# CC0, checked on 2026-12-23; the asset page gives no size: 2 m makes its
-# stones 10 - 14 mm, a usual 0/11 surface). The picture before it (Poly Haven
-# Asphalt 02) had one large crack that came again every 3 m; the road shader
-# draws the cracks. How bright it is laid is the region's
-# (`worn_asphalt` in road-styles.toml).
 [[material]]
 id = "asphalt_worn"
 name = "Worn asphalt"
 group = "road"
-size_m = 2.0
+size_m = 3.0
 license = "CC0-1.0"
-author = "Lennart Demes (ambientCG)"
-title = "Asphalt 031"
-source = "https://ambientcg.com/view?id=Asphalt031"
-archive = "https://ambientcg.com/get?file=Asphalt031_1K-JPG.zip"
-albedo = { file = "Asphalt031_1K-JPG_Color.jpg", sha256 = "d8301ee35f486ba073bdd5fda3ea9ed7e40f768aa1def75c420bcc5c055e3534" }
-normal = { file = "Asphalt031_1K-JPG_NormalGL.jpg", sha256 = "8afb3f4090793dc9055b861220f5ada95fce232c02e3b3095e2bb10e8fc69775" }
-roughness = { file = "Asphalt031_1K-JPG_Roughness.jpg", sha256 = "b6211415277cad253d6d41330ac1b4b8b3edf631ac56561f7193670935e3d200" }
-ao = { file = "Asphalt031_1K-JPG_AmbientOcclusion.jpg", sha256 = "bf8ac1621f095bc99e6456edc7f846ba4ee82f81292d2c74bdd19e3af29cd40b" }
+author = "Rob Tuytel (Poly Haven)"
+title = "Asphalt 02"
+source = "https://polyhaven.com/a/asphalt_02"
+albedo = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_diff_1k.jpg", sha256 = "1aa5ce99f58a625c71d48cfc3e68b65ca85ccb00f39e045c0a928608a0ea25ed" }
+normal = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_nor_gl_1k.jpg", sha256 = "42a1c381b53204e83a982db2864479a30bc127bbdeebb1006f8ee51bff099df3" }
+arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/asphalt_02/asphalt_02_arm_1k.jpg", sha256 = "56bd8e591a3db579846fcb5185f60b0651e0bd4ea85c3529c339e6746243c9cf" }
 
 [[material]]
 id = "gravel_road"
@@ -358,8 +350,9 @@ arm = { file = "https://dl.polyhaven.org/file/ph-assets/Textures/jpg/1k/weathere
 
 # Added with T4 (v2.57; licences checked on 2026-11-13 on each asset's page,
 # Poly Haven: CC0 1.0): wooden shingle roofs (the asset is called "Roof
-# Slates 02" but shows weathered wooden shingles), metal sheet for barns, sheds and halls, brick, rubble stone
-# (churches, Canarian farms) and concrete (flat roofs, apartment blocks).
+# Slates 02" but shows weathered wooden shingles), metal sheet for barns,
+# sheds and halls, brick, rubble stone (churches, Canarian farms) and
+# concrete (flat roofs, apartment blocks).
 
 [[material]]
 id = "roof_shingles"
