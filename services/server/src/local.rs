@@ -459,6 +459,7 @@ mod tests {
                 route_tracks: true,
                 takes_route_edges: false,
                 weather_cells: false,
+                probes_silent_path: false,
                 traffic_edge_ids: false,
                 rides_earth: false,
             }))))
@@ -503,6 +504,7 @@ mod tests {
             route_tracks: true,
             takes_route_edges: false,
             weather_cells: false,
+            probes_silent_path: false,
             traffic_edge_ids: false,
             rides_earth: false,
         }))));
@@ -552,6 +554,7 @@ mod tests {
             route_tracks: true,
             takes_route_edges: false,
             weather_cells: false,
+            probes_silent_path: false,
             traffic_edge_ids: false,
             rides_earth: false,
         })))

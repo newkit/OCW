@@ -114,6 +114,33 @@ pub fn client_unreliable(bytes: &[u8]) -> bool {
     oneof_field(bytes) == Some(CLIENT_SAMPLE_FIELD)
 }
 
+/// The client's first message as its transport sends it: a Hello says
+/// that this side probes a silent path (spec 6.2 *After a drop*).
+pub fn hello_that_probes(bytes: Vec<u8>) -> Vec<u8> {
+    use ocw_protocol::v1::client_message::Msg as C;
+    match ocw_protocol::decode_client(&bytes) {
+        Ok(C::Hello(mut hello)) => {
+            hello.probes_silent_path = true;
+            ocw_protocol::encode(&ocw_protocol::client_message(C::Hello(hello)))
+        }
+        _ => bytes,
+    }
+}
+
+/// Whether a client's first message says that its side probes a silent
+/// path.
+pub fn hello_probes(bytes: &[u8]) -> bool {
+    use ocw_protocol::v1::client_message::Msg as C;
+    matches!(ocw_protocol::decode_client(bytes), Ok(C::Hello(h)) if h.probes_silent_path)
+}
+
+/// Whether a server's message is a Welcome that says that its side probes
+/// a silent path.
+pub fn welcome_probes(bytes: &[u8]) -> bool {
+    use ocw_protocol::v1::server_message::Msg as S;
+    matches!(ocw_protocol::decode_server(bytes), Ok(S::Welcome(w)) if w.probes_silent_path)
+}
+
 /// How long a client stays quiet before it says "still here" (s; spec 6.2
 /// *Silent riders*): a [`heartbeat_message`] goes out when nothing else
 /// was sent for this long – well inside the server's silence timeout
@@ -407,6 +434,36 @@ mod tests {
             display_name: "Web".into(),
             ..Default::default()
         })))
+    }
+
+    /// Spec 6.2 *After a drop*: the transport adds the flag to the app's
+    /// Hello, keeps the rest, and leaves every other message as it is.
+    #[test]
+    fn the_transport_says_in_the_hello_that_it_probes() {
+        assert!(!hello_probes(&hello()), "an app's own Hello says nothing");
+        let marked = hello_that_probes(hello());
+        assert!(hello_probes(&marked));
+        let Ok(C::Hello(h)) = ocw_protocol::decode_client(&marked) else {
+            panic!("still a Hello");
+        };
+        assert_eq!(h.display_name, "Web");
+        assert_eq!(hello_that_probes(sample(1)), sample(1));
+        assert_eq!(hello_that_probes(vec![0xff, 1]), vec![0xff, 1]);
+        assert!(!hello_probes(&sample(1)));
+    }
+
+    #[test]
+    fn a_welcome_says_whether_the_server_probes() {
+        let welcome = |probes_silent_path| {
+            encode(&server_message(S::Welcome(v1::Welcome {
+                probes_silent_path,
+                ..Default::default()
+            })))
+        };
+        assert!(welcome_probes(&welcome(true)));
+        assert!(!welcome_probes(&welcome(false)), "an older server");
+        let snapshot = encode(&server_message(S::Snapshot(v1::Snapshot::default())));
+        assert!(!welcome_probes(&snapshot));
     }
 
     #[test]
