@@ -455,8 +455,12 @@ impl Plugin for ProfilePlugin {
             // Timestamp queries cost a little every frame: only when the
             // profile is asked for at the start.
             if mode != Mode::Off && app.get_sub_app(RenderApp).is_some() {
-                app.add_plugins(bevy::render::diagnostic::RenderDiagnosticsPlugin)
-                    .init_resource::<GpuSamples>();
+                use bevy::render::diagnostic::RenderDiagnosticsPlugin;
+                // The perf log's GPU times use it too.
+                if !app.is_plugin_added::<RenderDiagnosticsPlugin>() {
+                    app.add_plugins(RenderDiagnosticsPlugin);
+                }
+                app.init_resource::<GpuSamples>();
             }
         }
         if let Some(render) = app.get_sub_app_mut(RenderApp) {

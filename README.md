@@ -2082,7 +2082,8 @@ through the same mapping (`ocw_xr`, `ocw_render::vr`):
 | Ride information | the bike computer on the out-front mount (no flat HUD in the eyes), size and tilt: `vr computer size 275`, `vr computer tilt -10` – the same in both | the same |
 | Right stick | rides: forward faster, back stop, left / right steer and pick the junction exit | the same |
 | Left stick | moves through the menu while it is open | sideways = the junction exits, its press = the menu (the Quest's left menu button belongs to the system) |
-| Recentre | both grips held, `C`, `vr recentre` | a grip's squeeze, the headset's own recentre |
+| Left grip, a short press | the bike computer's next screen (as **N** does for the navi) | the same |
+| Recentre | both grips held, `C`, `vr recentre` | both grips held, the headset's own recentre |
 | Quality `auto` | `vr` (shadows, view and trees for two eyes at 72 Hz) | `quest1` on a Quest 1 |
 | The monitor | a mirror: one eye, both, or the chase camera (`vr mirror`) | – (the page shows *Exit VR*) |
 | The trainer | the PC's own (Bluetooth) | the desktop's, over the sensor bridge |
@@ -2181,10 +2182,15 @@ app fresh config and data dirs under DIR (WiVRn keeps the account's own).
 recentres (look straight ahead: that is now the rider's eye on the bike; it
 also recentres by itself after the head stayed half a metre away for 5 s).
 Look down at the **bike computer** on the out-front mount ahead of the bar:
-the clock and the weather, power, speed, cadence, heart rate, gradient,
-distance and time, the next turn, the elevation profile ahead and the
-messages; *Settings → Display → HUD → VR headset → Bike computer size / tilt*
-(`vr computer size 275`, `vr computer tilt -10`). The **Touch controllers**:
+it has the **navi's screens** – Map, Ride, Climb, Totals, Status and your own
+ones, with the fields, the order and the automatic switching of *Settings →
+Display → HUD → Navi screens* – with the clock, the next turn, speed and power
+always there and the messages over the bottom. **A short press of the left
+grip shows the next screen**, after the last one only speed, power and the
+elevation profile, then the first again. *Settings → Display → HUD → VR
+headset → Bike computer size / tilt* (`vr computer size 275`, `vr computer
+tilt -10`; `vr computer` also says how often the screen was drawn: only when
+something on it changes). The **Touch controllers**:
 the **right stick rides** – forward faster, back stop, left / right steer and
 choose the exit at junctions; the **left stick moves through the menu** (☰
 opens it; the stick's click or A confirms, B goes back); A autodrive, B U-turn,
@@ -3190,6 +3196,7 @@ event status | event cancel | event dismiss
 | `--echo-bot` | The voice echo test for this run: your own Echo rider rides beside you and plays your microphone back after 2 s (`voice.echo`, see *Voice chat*) |
 | `--vr` | Ride in a VR headset over OpenXR (the `vr` build; see *Riding in VR*); without a runtime or headset the app runs as before and says why (`vr.enabled`) |
 | `--vr-sim` | VR without a headset: both eye views from a simulated head side by side, with the bike computer (any build) |
+| `--vr-sim-eye WxH` | with `--vr-sim`: each simulated eye's size in pixels; the head keeps still and a screenshot is the left eye (pictures of the bike computer) |
 | `--vr-look-down DEG` | VR: turn the view down (the bike computer in a screenshot; in a worn headset it tilts the world) |
 | `--no-vsync` | Draw as fast as possible instead of waiting for the display's refresh (benchmarks) |
 | `--max-fps N` | Draw at most N frames per second (with `--no-vsync`: a steady rate even where the display gives no refresh, e.g. on a locked screen) |
@@ -3815,7 +3822,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `god.trail on\|off`, `god.invert on\|off` | The rainbow trail; invert the mouse's Y (settings `display.unicorn_trail`, `controls.invert_y`) |
 | **Camera** | |
 | `quality [auto\|low\|medium\|high\|quest1\|vr]` | The graphics preset for this session (`set display.quality` saves it); without an argument: what runs and why (spec §14 Phase 10 B7); `vr` is the PC headset preset (`auto` picks it with `--vr`), `quest1` the Quest 1's in WebXR |
-| `vr [status\|recentre\|mirror [eye\|both\|chase]\|reconnect\|computer size PERCENT\|computer tilt DEG\|look-down DEG]` | VR (spec §14 Phase 11): the session, headset, IPD and frame times; recentre (key `C`); what the monitor shows; reconnect after the runtime went away; the bike computer's size and tilt (also in the browser for WebXR); the view turned down for a screenshot |
+| `vr [status\|recentre\|mirror [eye\|both\|chase]\|reconnect\|computer size PERCENT\|computer tilt DEG\|look-down DEG [NEARER]]` | VR (spec §14 Phase 11): the session, headset, IPD and frame times; recentre (key `C`); what the monitor shows; reconnect after the runtime went away; the bike computer's size and tilt (also in the browser for WebXR); the view turned down for a screenshot, `NEARER` metres closer |
 | `gpu` | The GPU API (the desktop's, WebGPU or WebGL 2), the adapter and the quality preset that runs |
 | `camera.mode chase\|side\|top` | Camera perspective |
 | `camera.orbit YAW PITCH [DISTANCE]` | Orbit the chase camera (degrees; 0 = behind, 180 = in front; metres) |

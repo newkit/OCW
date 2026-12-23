@@ -12,8 +12,11 @@ scripts/measure-fps.sh), at the target's frame cap (`--no-vsync --max-fps
 60`: the app as a rider sees it on a 60 Hz screen; `--uncapped` for A/B
 comparisons), else on Xvfb with software Vulkan (lavapipe), where only the
 relative rules count. Before every run it waits for a quiet machine (no
-cargo / rustc / other ocw-desktop, at most `--busy-max` cores in use); a
-run that still finds it busy after `--max-wait` is marked *not measured*.
+cargo / rustc / other ocw-desktop, at most `--busy-max` cores in use), at
+most `--max-wait` seconds (10 minutes; `OCW_PERF_MAX_WAIT`): a build machine
+is rarely quiet for long, and a waiting run holds its build slot. Then it
+runs anyway and is marked *taken beside other work* (`"busy": true`): shown,
+never a baseline, not measured for the verdict.
 The runs' median against the scene's baseline (tests/perf-baselines/,
 11.4.2 Q7) gives PASS / FAIL / REGRESSION (scripts/perf_baseline.py); the
 frame-rate tests warn only (Q3 (b)), the exit code is 0 unless `--strict`.
@@ -30,6 +33,14 @@ the triangles, draw calls (main view / shadow maps), plants in view and the
 GPU memory per frame (`--perf-log` takes them); `SCENE.txt` lists their
 medians. `--close off|on` forces the close plant level (`plants.close`, spec
 4.6.1 T2) and names the results `SCENE-close-off` / `SCENE-close-on`.
+
+The GPU's time per pass (11.4.2 *GPU pass times*) is in every run's
+perf.json (`gpu_times`), or why there is none; `--no-gpu-times` leaves the
+timestamp queries out. `--uncapped --size 1920x1080,2560x1440`
+(`make test-perf-gpu`) shows what the GPU has left: every size is a result
+of its own (`SCENE-WxH`). `--beside-work` keeps and compares the numbers of
+runs on a busy machine too, marked as such: GPU times of a machine whose
+CPU builds are still useful, its frame times are not.
 
 The soak (`--soak`, scene `soak`): one long run (`--seconds`, 1800 nightly
 and 3600 before a release, 11.4.2 Q4 (a)) with the scene's timed weather
@@ -83,19 +94,28 @@ def others_running():
     return None
 
 
-def wait_quiet(busy_max, max_wait_s, log=print):
-    """Waits for a quiet machine; False if still busy after `max_wait_s`."""
-    t0 = time.time()
+# How long a run waits for a quiet machine by default (s): then it runs
+# beside the other work and is marked so (the user's coordinator, 2026-12-23:
+# runs waited hours for a quiet machine while holding a build slot).
+MAX_WAIT_S = 600.0
+
+
+def wait_quiet(busy_max, max_wait_s, log=print, sleep=time.sleep, clock=time.time):
+    """Waits for a quiet machine, at most `max_wait_s`; False (the run is
+    then taken beside other work) if it is still busy by then."""
+    t0 = clock()
     while True:
         other = others_running()
         busy = busy_cores()
         if not other and busy <= busy_max:
             return True
-        if time.time() - t0 > max_wait_s:
-            log(f"still busy after {max_wait_s:.0f} s ({other or f'{busy:.1f} cores'}): not measured")
+        waited = clock() - t0
+        if waited >= max_wait_s:
+            log(f"still busy after {waited:.0f} s ({other or f'{busy:.1f} cores'}): "
+                "running anyway, taken beside other work (not measured)")
             return False
         log(f"{time.strftime('%T')} busy ({other or f'{busy:.1f} cores in use'}), waiting")
-        time.sleep(30)
+        sleep(min(30.0, max(0.0, max_wait_s - waited)))
 
 
 def scenes(path):
@@ -156,6 +176,8 @@ def app_args(scene, data, a, run_dir, seconds, extra_at=(), graph=False):
         # A streamed grid version (its folder with grid.json, spec 4.7.4).
         args = ["--world", grid_dir(scene)] + args
     args += ["--window", a.size, "--perf-log", run_dir]
+    if a.no_gpu_times:
+        args += ["--gpu-times", "off"]
     if a.gpu_kind == "real" and not a.uncapped:
         args += ["--no-vsync", "--max-fps", str(a.target_fps)]
     elif a.gpu_kind == "real":
@@ -247,7 +269,8 @@ def main(argv=None):
     p.add_argument("--only", default="*", help="scene names (glob, comma-separated)")
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--seconds", type=float, default=60.0, help="each run's length (s, with the 20 s warm-up)")
-    p.add_argument("--size", default="1280x720")
+    p.add_argument("--size", default="1280x720", help="the window, or several (1920x1080,2560x1440): each scene in every size")
+    p.add_argument("--no-gpu-times", action="store_true", help="without the GPU's time per pass (what the queries cost)")
     p.add_argument("--preset", default="high")
     p.add_argument("--gpu", choices=["auto", "real", "software"], default="auto")
     p.add_argument("--uncapped", action="store_true", help="no frame cap (A/B comparisons)")
@@ -260,8 +283,10 @@ def main(argv=None):
     p.add_argument("--baselines", default=os.path.join(ROOT, "tests/perf-baselines"))
     p.add_argument("--write-baseline", metavar="REASON", help="write the runs as the scenes' new baselines")
     p.add_argument("--busy-max", type=float, default=float(os.environ.get("OCW_PERF_BUSY", "1.0")))
-    p.add_argument("--max-wait", type=float, default=1800.0, help="give up waiting for a quiet machine after (s)")
+    p.add_argument("--max-wait", type=float, default=float(os.environ.get("OCW_PERF_MAX_WAIT", MAX_WAIT_S)),
+                   help="wait at most this long for a quiet machine (s, default 600), then run beside the other work")
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (runs count as busy if it is not)")
+    p.add_argument("--beside-work", action="store_true", help="show the numbers of runs on a busy machine too (marked; never a baseline)")
     p.add_argument("--no-pictures", action="store_true", help="no extra run with the graph on for the screenshot")
     p.add_argument("--soak", action="store_true", help="the soak: the scene's timed events, screenshots, a video")
     p.add_argument("--at", action="append", default=[], metavar="S=CMD", help="a console command at S seconds in every run (e.g. 55=perf memory), again and again")
@@ -278,10 +303,12 @@ def main(argv=None):
     index_header(index)
     wanted = [g.strip() for g in a.only.split(",")]
     results = []
-    for scene in scenes(a.scenes):
+    sizes = [s.strip() for s in a.size.split(",") if s.strip()]
+    for a.size, scene in [(s, x) for x in scenes(a.scenes) for s in sizes]:
         if not any(fnmatch.fnmatch(scene["name"], g) for g in wanted):
             continue
-        name = result_name(scene["name"], a.close)
+        base_name = result_name(scene["name"], a.close)
+        name = base_name if len(sizes) == 1 else f"{base_name}-{a.size}"
         if (scene["name"] == "soak") != a.soak:
             continue
         if scene.get("package") and not os.path.exists(os.path.join(a.data, scene["package"])):
@@ -319,13 +346,16 @@ def main(argv=None):
                 print(f"{name} run {r}: no perf.json (exit {code}), see {run_dir}/app.log")
                 continue
             run = pb.load(perf_path)
-            run["meta"].update({"machine": a.machine, "scene": name, "busy": not quiet, "exit": code,
+            run["meta"].update({"machine": a.machine, "scene": base_name, "busy": not quiet, "exit": code,
                                 "wall_s": round(time.time() - t0, 1), "capped": a.gpu_kind == "real" and not a.uncapped})
             with open(perf_path, "w") as f:
                 json.dump(run, f, indent=1)
             s = run["summary"]
             print(f"{name} run {r}: p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
-                  f"{s['hitches_per_min']:.1f} hitches/min, {run['verdict']}{' (busy)' if not quiet else ''}")
+                  f"{s['hitches_per_min']:.1f} hitches/min, {run['verdict']}{' (busy: taken beside other work)' if not quiet else ''}")
+            gpu = pb.gpu_text(pb.gpu_medians([run]))
+            if gpu:
+                print(f"  {gpu}")
             runs.append(run)
         if not runs:
             results.append((name, "NO RUN"))
@@ -333,10 +363,11 @@ def main(argv=None):
                 f.write(f"- {a.machine} {name}: no run finished\n")
             continue
         meta = runs[0]["meta"]
-        bname = pb.baseline_name(a.machine, meta.get("app", "desktop"), a.preset, name, a.size)
+        bname = pb.baseline_name(a.machine, meta.get("app", "desktop"), a.preset, base_name, a.size,
+                                 uncapped=not meta["capped"] and a.gpu_kind == "real")
         bpath = os.path.join(a.baselines, bname)
         base = pb.load(bpath) if os.path.exists(bpath) else None
-        result = pb.evaluate(runs, base)
+        result = pb.evaluate(runs, base, beside_work=a.beside_work)
         # What the dashboard's Smoothness card groups by (11.4.2 S10).
         result.update(pb.result_meta(a.machine, meta.get("app", "desktop"), name, runs,
                                      "soak" if a.soak else "scene"))
@@ -357,7 +388,7 @@ def main(argv=None):
         if a.write_baseline:
             measured = [r for r in runs if not r["meta"].get("busy")]
             if measured:
-                b = pb.make_baseline(measured, a.machine, name, a.write_baseline)
+                b = pb.make_baseline(measured, a.machine, base_name, a.write_baseline)
                 os.makedirs(a.baselines, exist_ok=True)
                 with open(bpath, "w") as f:
                     json.dump(b, f, indent=1, sort_keys=True)

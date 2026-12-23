@@ -164,6 +164,13 @@ pub const CORNER_MARGIN_PX: f32 = 12.0;
 const CHEV_BOTTOM: f32 = 0.36;
 const CHEV_RIGHT: f32 = 36.0;
 
+/// The left and the right chevron's boxes in a UI area of `ui` UI px.
+pub fn chevron_rects(ui: Vec2) -> [Rect; 2] {
+    let top = ui.y * (1.0 - CHEV_BOTTOM) - CHEV_H;
+    let at = |left: f32| Rect::new(left, top, left + CHEV_W, top + CHEV_H);
+    [at(CHEV_LEFT), at(ui.x - CHEV_RIGHT - CHEV_W)]
+}
+
 /// The menu and hide buttons' rectangles (min, max; UI px inside the UI
 /// area `ui` UI px large at `ui_scale`): a row ☰, eye at the top left –
 /// below every rectangle of `avoid` it would overlap (the HUD's top
@@ -1035,7 +1042,7 @@ pub fn zone_label_side(left_handed: bool) -> (Val, Val) {
 }
 
 /// Shows and places the faster / slower zones' marks, glow and feedback.
-#[allow(clippy::type_complexity)] // Bevy queries
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // Bevy queries
 fn place_power(
     hud: Res<TouchHud>,
     layout: Res<crate::hud_fit::HudLayout>,
@@ -1047,10 +1054,16 @@ fn place_power(
     >,
     mut flash: Query<&mut Node, (With<FlashBox>, Without<ZoneTick>, Without<ZoneLabel>)>,
     mut flash_text: Query<&mut Text, With<FlashText>>,
+    navi: Option<Res<crate::navi_map::NaviMapInfo>>,
+    mut navi_was: Local<bool>,
 ) {
-    if !hud.is_changed() && !layout.is_changed() {
+    // On an upright phone the navi (or its slim bar) stands where the
+    // lower zone's word is: the word goes to the left.
+    let navi = layout.narrow && navi.is_some_and(|n| n.rect.is_some() || n.bar.is_some());
+    if !hud.is_changed() && !layout.is_changed() && *navi_was == navi {
         return;
     }
+    *navi_was = navi;
     let show = |on: bool| if on { Display::Flex } else { Display::None };
     let ui = layout.ui_px;
     let marks = hud.hints().then_some(hud.power).flatten();
@@ -1068,7 +1081,7 @@ fn place_power(
         n.display = show(marks.is_some());
         // At the right edge – at the left with left-handed buttons, which
         // sit at the top right over the faster mark's place.
-        let (left, right) = zone_label_side(hud.left_handed);
+        let (left, right) = zone_label_side(hud.left_handed || (navi && l.0 == PowerEdge::Bottom));
         n.left = left;
         n.right = right;
         if let Some(band) = marks {
@@ -1141,22 +1154,8 @@ fn place_tip(
         let size = r.size() * k;
         [min.x, min.y, size.x, size.y]
     };
-    let chev_top = ui.y * (1.0 - CHEV_BOTTOM) - CHEV_H;
     let chevrons = if hud.hints() {
-        vec![
-            window(Rect::new(
-                CHEV_LEFT,
-                chev_top,
-                CHEV_LEFT + CHEV_W,
-                chev_top + CHEV_H,
-            )),
-            window(Rect::new(
-                ui.x - CHEV_RIGHT - CHEV_W,
-                chev_top,
-                ui.x - CHEV_RIGHT,
-                chev_top + CHEV_H,
-            )),
-        ]
+        chevron_rects(ui).map(window).to_vec()
     } else {
         Vec::new()
     };
@@ -1287,19 +1286,6 @@ mod tests {
             fit(Vec2::new(640.0, 360.0)),
             fit(Vec2::new(820.0, 1180.0)),
             fit(Vec2::new(1180.0, 820.0)),
-        ]
-    }
-
-    fn chevron_rects(ui: Vec2) -> [Rect; 2] {
-        let chev_top = ui.y * (1.0 - CHEV_BOTTOM) - CHEV_H;
-        [
-            Rect::new(CHEV_LEFT, chev_top, CHEV_LEFT + CHEV_W, chev_top + CHEV_H),
-            Rect::new(
-                ui.x - CHEV_RIGHT - CHEV_W,
-                chev_top,
-                ui.x - CHEV_RIGHT,
-                chev_top + CHEV_H,
-            ),
         ]
     }
 

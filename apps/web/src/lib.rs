@@ -421,6 +421,12 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
             ("server" | "cert-hash" | "join", _) => {}
             // The server's room (spec 6.2 *Rooms*), read below.
             ("room", _) if room_value(value).is_some() || value == "main" => {}
+            // The GPU's time per pass (11.4.2), read below.
+            ("gputimes", _) => {
+                if !matches!(value.as_str(), "0" | "1") {
+                    bad();
+                }
+            }
             // The bisect switches (10G), read below; the page log's
             // `log=1` (ocw-log.js).
             (k, _) if bisect::KEYS.contains(&k) => {}
@@ -533,6 +539,7 @@ pub fn parse_query(query: &str, dev_page: bool) -> (SessionConfig, Vec<String>) 
     config.room = room_option(&pairs);
     config.remote = remote;
     config.bisect = bisect::Bisect::from_pairs(&pairs, &mut warnings);
+    config.gpu_times = pairs.iter().any(|(k, v)| k == "gputimes" && v == "1");
     for (k, v) in &pairs {
         if ocw_client::profile::KEYS.contains(&k.as_str()) && !config.profile.set(k, v) {
             warnings.push(format!("{k}={v}: ignored"));
@@ -929,6 +936,7 @@ pub fn app_with_settings(
         app.insert_resource(bevy::light::PointLightShadowMap { size });
     }
     let profile_options = config.profile;
+    let gpu_times = config.gpu_times;
     app.add_plugins(plugin::WebSessionPlugin { config });
     // Settings first: audio and voice start with the saved values.
     app.add_plugins((
@@ -944,6 +952,9 @@ pub fn app_with_settings(
     app.add_plugins(webxr::WebXrPlugin);
     // The frame's time by part, in the page log (14I *Profiling*).
     app.add_plugins(profile::plugin(profile_options));
+    if gpu_times {
+        app.add_plugins(ocw_ui::perf::GpuTimesPlugin);
+    }
     app
 }
 
@@ -1832,6 +1843,10 @@ mod tests {
     /// pacing (read by the page).
     #[test]
     fn network_worker_options() {
+        // The GPU's pass times only when asked for (11.4.2).
+        let (c, w) = parse_query("gputimes=1", false);
+        assert!(c.gpu_times && w.is_empty(), "{w:?}");
+        assert!(!parse_query("", false).0.gpu_times);
         let (c, w) = parse_query("net-worker=off&frame-ms=40", false);
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(c.net_reader, netconn::ReaderMode::MainThread);

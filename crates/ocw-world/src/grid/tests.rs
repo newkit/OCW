@@ -1117,6 +1117,7 @@ fn region_package() -> WorldPackage {
             stops: vec![0, 1],
         }],
         parking: Vec::new(),
+        blocks: Default::default(),
     };
     t.sort();
     p.traffic = Some(Arc::new(t));

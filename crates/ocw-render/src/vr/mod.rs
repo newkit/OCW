@@ -36,6 +36,7 @@
 //! is `ocw_xr`'s, unit-tested there.
 
 pub mod computer;
+pub mod computer_view;
 pub mod controllers;
 #[cfg(feature = "openxr")]
 pub mod openxr;
@@ -77,6 +78,10 @@ pub struct VrSession {
     pub link: String,
     /// … and the frame time (14I W3: the in-headset readout).
     pub frame: String,
+    /// The headset's pixels per degree in the middle of an eye (0: not
+    /// known yet): the bike computer's screen is drawn to match
+    /// ([`computer`]; from the eye cameras, both backends).
+    pub px_per_degree: f32,
     /// This frame's controllers (`None`: none, or not focused).
     pub controllers: Option<ControllerState>,
     /// Recentre on the next frame (the controllers' gesture, `vr
@@ -125,6 +130,9 @@ pub struct VrConfig {
     /// The simulated eyes (sim mode; the runtime's own otherwise).
     pub sim_ipd_m: f32,
     pub sim_fov: Fov,
+    /// Pictures from the simulated headset (`--vr-sim-eye`): the head keeps
+    /// still and a screenshot is the left eye, as in a headset session.
+    pub sim_pictures: bool,
 }
 
 impl VrConfig {
@@ -138,6 +146,17 @@ impl VrConfig {
             horizon_lock: true,
             sim_ipd_m: view::DEFAULT_IPD_M,
             sim_fov: view::QUEST1_LEFT_FOV,
+            sim_pictures: false,
+        }
+    }
+
+    /// `--vr-sim --vr-sim-eye 1440x1600`: each simulated eye's pixels, for
+    /// left-eye pictures ([`Self::sim_pictures`]).
+    pub fn sim_with_eye(eye_px: UVec2) -> Self {
+        Self {
+            eye_px,
+            sim_pictures: true,
+            ..Self::sim()
         }
     }
 }
@@ -202,6 +221,9 @@ pub struct VrState {
     /// Look down by this much (degrees) – screenshots of the bike computer
     /// (`--vr-look-down`, `vr look-down`); 0 in a ride.
     pub look_down_deg: f32,
+    /// The looking-down head this much nearer along its view (m; a rider
+    /// leaning in to read, `vr look-down DEG NEARER`).
+    pub look_nearer_m: f32,
     /// Frames shown, empty and failed in the headset (`vr status`).
     pub submitted: ocw_xr::frame::SubmitCounts,
     /// The frame loop's last health line (`ocw_xr::watch`, every 10 s).
@@ -423,6 +445,31 @@ impl Plugin for VrPlugin {
             controllers::plugin,
             pointer::plugin,
         ));
+        app.add_systems(PreUpdate, headset_pixels);
+    }
+}
+
+/// [`VrSession::px_per_degree`] from the eye cameras (OpenXR's, the
+/// simulated ones and WebXR's alike).
+fn headset_pixels(eyes: Query<(&Camera, &Projection)>, mut vr: ResMut<VrSession>) {
+    if !vr.shown {
+        return;
+    }
+    let sharpest = eyes
+        .iter()
+        .filter_map(|(cam, proj)| {
+            let Projection::Custom(c) = proj else {
+                return None;
+            };
+            let fov = c.get::<EyeProjection>()?.fov;
+            let w = cam.physical_viewport_size()?.x;
+            Some(ocw_xr::computer::px_per_degree(
+                w as f32, fov.left, fov.right,
+            ))
+        })
+        .fold(0.0, f32::max);
+    if sharpest > 0.0 && (vr.px_per_degree - sharpest).abs() > 0.1 {
+        vr.px_per_degree = sharpest;
     }
 }
 
@@ -687,7 +734,11 @@ pub fn place_vr(
     // and the bike computer's, 14I Q8).
     let anchor = world_from_anchor(&pose_of(bike), rig.eye_point(0.0), cfg.horizon_lock);
     if cfg.mode == VrMode::Sim {
-        let head = view::sim_head(time.elapsed_secs());
+        let head = if cfg.sim_pictures {
+            ocw_xr::Pose::IDENTITY
+        } else {
+            view::sim_head(time.elapsed_secs())
+        };
         state.views = Some(view::sim_views(&head, cfg.sim_ipd_m, &cfg.sim_fov));
         state.should_render = true;
     }
@@ -709,6 +760,7 @@ pub fn place_vr(
     let mut world = world_eyes(&anchor, &state.recentre, &views);
     if state.look_down_deg != 0.0 {
         world = look_down(&world, &anchor, state.look_down_deg);
+        world = nearer(&world, state.look_nearer_m);
     }
     let render = eyes_render(state.should_render, *mirror);
     for (eye, mut t, mut p, mut cam) in &mut eyes {
@@ -767,6 +819,17 @@ pub fn look_down(eyes: &StereoViews, anchor: &ocw_xr::Pose, deg: f32) -> StereoV
         pose: ocw_xr::Pose::new(
             (q * e.pose.orientation).normalize(),
             head + q * (e.pose.position - head),
+        ),
+        fov: e.fov,
+    })
+}
+
+/// The eyes moved `m` metres along their view (leaning in to read).
+pub fn nearer(eyes: &StereoViews, m: f32) -> StereoViews {
+    eyes.map(|e| EyeView {
+        pose: ocw_xr::Pose::new(
+            e.pose.orientation,
+            e.pose.position + e.pose.orientation * (Vec3::NEG_Z * m),
         ),
         fov: e.fov,
     })
@@ -1081,5 +1144,11 @@ mod tests {
             assert!(fb.y < fa.y - 0.5, "{fa} {fb}");
         }
         assert_eq!(look_down(&eyes, &anchor, 0.0), eyes);
+        // Leaning in: along the view, the eyes' distance kept.
+        let near = nearer(&down, 0.3);
+        assert!((view::ipd(&near) - 0.064).abs() < 1e-5);
+        let ahead = down[0].pose.orientation * Vec3::NEG_Z;
+        let moved = near[0].pose.position - down[0].pose.position;
+        assert!((moved - ahead * 0.3).length() < 1e-5);
     }
 }

@@ -42,6 +42,7 @@ pub mod frame_rate;
 pub mod gear;
 pub mod ground;
 pub mod ground_detail;
+pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
 pub mod house_check;
@@ -53,6 +54,7 @@ pub mod inspect_hud;
 pub mod junction;
 pub mod junction_mesh;
 pub mod late;
+pub mod lazy_scan;
 pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
@@ -61,6 +63,7 @@ pub mod media;
 pub mod memory;
 pub mod menu;
 pub mod mesh_kind;
+pub mod navi_bar;
 pub mod navi_config;
 pub mod navi_map;
 pub mod navi_screens;
@@ -731,6 +734,8 @@ impl Plugin for OcwRenderPlugins {
             // The 3D views wait for Bevy's mesh bindings (the page log of
             // 2026-12-16: "module not found" at the start).
             shader_ready::ShaderLibraryPlugin,
+            // `shot.hdr`: the picture before the tonemapper (spec 11.4).
+            hdr_shot::HdrShotPlugin,
         ));
     }
 }

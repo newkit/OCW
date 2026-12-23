@@ -288,7 +288,9 @@ pub fn open_lean_grid_at(
         .into_iter()
         .map(|(k, t)| (k, t.clone()))
         .collect();
-    let streamed = opened.base.package;
+    let mut streamed = opened.base.package;
+    // The traffic rules block by block only: they go with the blocks.
+    streamed.slim_traffic();
     let details = streamed.carries_tile_details();
     let base = streamed.base();
     let obstacles = Arc::new(
@@ -762,6 +764,11 @@ impl TileFeed for LeanGrid {
             .blocks
             .as_ref()
             .map_or(0.0, |b| b.feed.bound.beyond_m(p))
+    }
+
+    fn whole_order(&self) -> bool {
+        // The wire's numbering is set when opened around a start.
+        self.wire.is_none()
     }
 
     fn status_line(&self) -> Option<String> {

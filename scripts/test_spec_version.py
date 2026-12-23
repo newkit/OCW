@@ -75,6 +75,39 @@ class Renumber(unittest.TestCase):
         self.assertEqual(rows[:2], ["| 10.87 | the branch |", "| 10.86 | landed first |"])
         self.assertIn("Version 10.87 – December 2026", out)
 
+    def test_a_row_that_landed_with_another_branch_is_not_numbered_again(self):
+        """Batches 34-37: a branch built on a branch brought its rows along,
+        and three rows got two to four numbers."""
+        text = with_rows(SPEC, "| next | **New** thing. |", "| next | **Workshop flicker** fixed. |")
+        out, given = sv.renumber(text, D)
+        self.assertEqual(given, ["10.86"])
+        self.assertEqual(out.count("**Workshop flicker** fixed."), 1)
+        self.assertIn("| 10.86 | **New** thing. |\n| 10.85 | **Workshop flicker** fixed. |", out)
+        self.assertEqual(sv.lint(out, strict=True), [])
+
+    def test_a_landed_row_with_its_own_number_in_the_text(self):
+        text = with_rows(SPEC, "| next | **New** thing. |", "| next | **Rule** (11.2 *Rule (v-next)*). |",
+                         "| 10.86 | **Rule** (11.2 *Rule (v10.86)*). |")
+        out, given = sv.renumber(text, D)
+        self.assertEqual(given, ["10.87"])
+        self.assertEqual(out.count("**Rule**"), 1)
+
+    def test_only_landed_rows_leave_no_next_and_no_v_next(self):
+        text = with_rows(SPEC, "| next | **Mac kiosk** (11.6). |").replace("Merge checks.", "Merge checks (v-next).")
+        out, given = sv.renumber(text, D)
+        self.assertEqual(given, [])
+        self.assertIn("Version 10.85 –", out)
+        self.assertIn("Merge checks (v10.84).", out)
+        self.assertEqual(sv.lint(out, strict=True), [])
+
+    def test_repeats_with_two_numbers_keep_the_first_and_no_number_is_reused(self):
+        text = with_rows(SPEC, "| next | **New** thing. |", "| 10.87 | **Mac kiosk** (11.6). |", "| 10.86 | **Other** row. |")
+        out, given = sv.renumber(text, D)
+        self.assertEqual(given, ["10.88"])
+        self.assertNotIn("| 10.87 |", out)
+        self.assertIn("| 10.84 | **Mac kiosk** (11.6). |", out)
+        self.assertIn("| 10.86 | **Other** row. |", out)
+
     def test_header_in_another_month_and_year(self):
         t = with_rows(SPEC, "| next | x |")
         out, _ = sv.renumber(t, datetime.date(2027, 1, 2))
@@ -142,6 +175,11 @@ class Lint(unittest.TestCase):
         self.assertEqual(len(probs), 2)
         self.assertEqual(probs[0][0], 8)
         self.assertIn("renumber --write", probs[0][1])
+
+    def test_a_row_twice_is_a_problem_on_main(self):
+        text = with_rows(SPEC, "| 10.86 | **Mac kiosk** (11.6). |")
+        self.assertEqual(sv.lint(text), [])
+        self.assertEqual([m for _, m in sv.lint(text, strict=True)], ["version row 10.84 repeats row 10.86"])
 
     def test_reference_without_row(self):
         t = SPEC.replace("Merge checks.", "(v-next)")
@@ -327,6 +365,11 @@ class MergeCheckLanding(unittest.TestCase):
         kind, base, _ = mc.decide(mc.tree_hash(self.repo), [(checked, checked)], rdir, self.repo)
         self.assertEqual((kind, base), ("spec-lint", checked))
         self.assertEqual(mc.land_spec(self.repo), [], "nothing left to number")
+        # a branch whose only next row landed with another branch: the row goes
+        (self.repo / "SPECIFICATION.md").write_text(with_rows(text, "| next | **Landing** test. |"), encoding="utf-8")
+        git(self.repo, "commit", "-q", "-am", "stacked branch")
+        self.assertEqual(mc.land_spec(self.repo), ["no new row"])
+        self.assertEqual((self.repo / "SPECIFICATION.md").read_text(encoding="utf-8"), text)
 
     def test_a_passing_merge_check_lands_and_checks_the_landed_tree(self):
         mc = self.mc

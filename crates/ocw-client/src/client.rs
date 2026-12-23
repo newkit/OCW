@@ -36,10 +36,6 @@ pub const STEER_SEND_INTERVAL_S: f64 = 0.05;
 /// off the road) waits for the server before wild mode comes back (3 s at
 /// 10 Hz: the server found no road).
 pub const REJOIN_WAIT_SNAPSHOTS: u32 = 30;
-/// The junction overlay appears within this distance, or within
-/// [`JUNCTION_LOOKAHEAD_S`] of riding, whichever is larger (spec §2.2.1).
-pub const JUNCTION_LOOKAHEAD_M: f64 = 150.0;
-pub const JUNCTION_LOOKAHEAD_S: f64 = 10.0;
 /// The prediction locks a junction this much before the server's lock
 /// point (m, plus [`LOCK_LEAD_S`] of riding), so a choice made at the
 /// last moment still reaches the server before its own lock (spec 2.2.1,
@@ -61,6 +57,8 @@ pub fn lock_lead_m(speed: f64) -> f64 {
 pub const GHOST_LATERAL_M: f64 = 1.0;
 /// Parked cars are drawn up to this far from the rider (m; spec 18B).
 pub const PARKED_VIEW_M: f64 = 400.0;
+/// Spots of parked cars looked at in one frame at most (the nearest first).
+const PARKED_NEW_SPOTS: usize = 8;
 /// "Road closed" signs are drawn up to this far from the rider (m; spec
 /// 18D, 18L): the closure notice starts at 1.5 km.
 pub const CLOSURE_SIGN_VIEW_M: f64 = 1500.0;
@@ -787,18 +785,14 @@ impl ClientCore {
 
     /// The fitted parts of a rider's bike as last told by the server
     /// (empty: the stock bike, or the build not known yet).
-    pub fn rider_parts(&self, id: RiderId) -> Vec<String> {
+    pub fn rider_parts(&self, id: RiderId) -> &[String] {
         if Some(id) == self.rider_id {
-            return self
-                .own_build
-                .as_ref()
-                .map(|b| b.parts.clone())
-                .unwrap_or_default();
+            return self.own_build.as_ref().map_or(&[], |b| &b.parts);
         }
         let hash = self.build_hashes.get(&id).copied().unwrap_or(0);
         match self.builds.get(&id) {
-            Some(b) if hash != 0 && b.hash == hash => b.parts.clone(),
-            _ => Vec::new(),
+            Some(b) if hash != 0 && b.hash == hash => &b.parts,
+            _ => &[],
         }
     }
 
@@ -889,6 +883,9 @@ impl ClientCore {
             takes_route_edges: true,
             // It blends the regional weather's cells (spec 4.7.5 W6 (b)).
             weather_cells: true,
+            // The native transport says so itself (`NetClient`).
+            probes_silent_path: false,
+            traffic_edge_ids: true,
             rides_earth: true,
         })))
     }
@@ -1891,10 +1888,15 @@ impl ClientCore {
     /// offsets: at the playback tick, the near ones moved towards the
     /// present (6.2.1 Q3).
     fn others_drawn(&self, now_s: f64) -> BTreeMap<RiderId, ocw_sim::interpolation::Sampled> {
+        self.others_drawn_list(now_s).into_iter().collect()
+    }
+
+    /// [`Self::others_drawn`] as a list, ordered by rider.
+    fn others_drawn_list(&self, now_s: f64) -> Vec<(RiderId, ocw_sim::interpolation::Sampled)> {
         let p = self.playback.playback_tick(now_s);
         let ahead = self.playback.delay_s(now_s).max(0.0) / ocw_core::SIM_DT;
-        let mut out = self.others_at(p);
-        for (id, s) in out.iter_mut() {
+        let mut out = self.others.sample_list(p, |id| self.guess(id));
+        for (id, s) in &mut out {
             let w = self.weight_at(*id, now_s);
             if w > 0.0
                 && let Some(now) = self
@@ -2098,10 +2100,9 @@ impl ClientCore {
             } else if let Some(g) = god {
                 gods.push((id, g));
             }
-            self.names.insert(
-                id,
-                (u.display_name.clone(), ocw_protocol::update_power_w(u)),
-            );
+            let named = self.names.entry(id).or_default();
+            named.0.clone_from(&u.display_name);
+            named.1 = ocw_protocol::update_power_w(u);
             // Accounts come once a second (spec §7.1.7 Q9): kept between.
             if !u.account_id.is_empty() {
                 self.accounts.insert(id, u.account_id.clone());
@@ -2713,7 +2714,7 @@ impl ClientCore {
     pub fn junction_active(&self) -> bool {
         let st = self.predictor.state();
         self.open_junction().is_some_and(|(j, at, _, chosen)| {
-            at - st.distance <= JUNCTION_LOOKAHEAD_M.max(JUNCTION_LOOKAHEAD_S * st.speed)
+            at - st.distance <= ocw_render::junction::lookahead_m(st.speed)
                 && !self.junction_fixed(&j, at, chosen)
         })
     }
@@ -3029,7 +3030,7 @@ impl ClientCore {
             return Some(junction_view(&fr.net, j, *chosen, at - d, fixed));
         }
         let (j, at) = fr.own.as_ref()?.next_junction()?;
-        if at - d > JUNCTION_LOOKAHEAD_M.max(JUNCTION_LOOKAHEAD_S * st.speed) {
+        if at - d > ocw_render::junction::lookahead_m(st.speed) {
             return None;
         }
         let i = freeride::exit_index(&j, fr.choice.as_ref());
@@ -3371,14 +3372,44 @@ impl ClientCore {
 
     /// Every rider's free-ride path (for rendering).
     pub fn paths(&self) -> BTreeMap<RiderId, Arc<RidePath>> {
-        let Some(fr) = &self.free else {
-            return BTreeMap::new();
-        };
-        let mut out = fr.others.clone();
-        if let (Some(id), Some(own)) = (self.rider_id, &fr.own) {
-            out.insert(id, own.clone());
-        }
+        let mut out = BTreeMap::new();
+        self.paths_into(&mut out);
         out
+    }
+
+    /// [`Self::paths`] into the last frame's `out`: only the paths that
+    /// changed are put, riders without one go.
+    pub fn paths_into(&self, out: &mut BTreeMap<RiderId, Arc<RidePath>>) {
+        let Some(fr) = &self.free else {
+            out.clear();
+            return;
+        };
+        let own = self.rider_id.zip(fr.own.as_ref());
+        let path_of = |id: &RiderId| match own {
+            Some((me, p)) if me == *id => Some(p),
+            _ => fr.others.get(id),
+        };
+        // Those there before: kept, moved on or gone.
+        out.retain(|id, old| {
+            let now = path_of(id);
+            if let Some(p) = now
+                && !Arc::ptr_eq(p, old)
+            {
+                *old = p.clone();
+            }
+            now.is_some()
+        });
+        // The new ones (every id of `out` has a path: equal counts, equal
+        // riders).
+        let own_new = own.is_some_and(|(me, _)| !fr.others.contains_key(&me));
+        if out.len() < fr.others.len() + usize::from(own_new) {
+            let others = fr.others.keys().copied();
+            for id in others.chain(own.map(|(me, _)| me)) {
+                if let Some(p) = path_of(&id) {
+                    out.entry(id).or_insert_with(|| p.clone());
+                }
+            }
+        }
     }
 
     /// One fixed physics tick of the local prediction.
@@ -3690,8 +3721,18 @@ impl ClientCore {
     /// `alpha` (0–1) is how far the frame lies between the last two physics
     /// steps (Bevy's `Time<Fixed>::overstep_fraction`).
     pub fn view(&self, now_s: f64, alpha: f64) -> Vec<RiderView> {
+        let mut out = Vec::new();
+        self.view_into(now_s, alpha, &mut out);
+        out
+    }
+
+    /// [`Self::view`] into the last frame's riders `out`: their names' and
+    /// parts' memory is used again, so a frame allocates nothing for a
+    /// rider who was there before (realism plan O7).
+    pub fn view_into(&self, now_s: f64, alpha: f64, out: &mut Vec<RiderView>) {
+        let mut riders = Refill::new(out);
         let Some(own) = self.rider_id else {
-            return Vec::new();
+            return;
         };
         let tick_now = self.server_tick_now(now_s);
         // With the own visual offset (spec 6.2.1 O4).
@@ -3700,13 +3741,10 @@ impl ClientCore {
             now_s,
         );
         let own_path = self.free.as_ref().and_then(|f| f.own.as_deref());
-        let mut riders = vec![RiderView {
+        let own_name = self.names.get(&own).map_or("", |n| &n.0);
+        riders.push(own_name, self.rider_parts(own), |name, parts| RiderView {
             id: own,
-            name: self
-                .names
-                .get(&own)
-                .map(|n| n.0.clone())
-                .unwrap_or_default(),
+            name,
             state: own_state,
             power_w: self.power_w(),
             cadence_rpm: self.cadence_rpm(),
@@ -3715,7 +3753,7 @@ impl ClientCore {
             // The own bike and look are known locally.
             bike: self.profile.bike,
             look: Some(self.look),
-            parts: self.rider_parts(own),
+            parts,
             crash: self.collisions.crash(own, now_s),
             wobble: self.collisions.wobble(own, tick_now)
                 + self.leaf_lean(now_s, self.track(), &own_state),
@@ -3723,9 +3761,9 @@ impl ClientCore {
             cue: self.anim_cue(own, true, &own_state, own_path, tick_now),
             // The own rider never sees headphones on itself.
             signs: crate::voice::signs_seen(Some(own), &self.status, own, &self.status, false),
-        }];
+        });
         let others_tick = self.playback.playback_tick(now_s);
-        for (id, sampled) in self.others_drawn(now_s) {
+        for (id, sampled) in self.others_drawn_list(now_s) {
             let mut state = sampled.state;
             // The visual offset of a correction (6.2.1 R4).
             if let Some(o) = self.others_offset.get(&id) {
@@ -3758,7 +3796,7 @@ impl ClientCore {
                     }
                 }
             }
-            let (name, power_w) = self.names.get(&id).cloned().unwrap_or_default();
+            let (name, power_w) = self.names.get(&id).map_or(("", 0.0), |n| (&n.0, n.1));
             let (bike, look) = self.looks.get(&id).copied().unwrap_or_default();
             let look = if echo {
                 Some(ocw_core::RiderLook::echo())
@@ -3771,7 +3809,7 @@ impl ClientCore {
                 .and_then(|f| f.others.get(&id))
                 .map(|p| &**p);
             let cue = self.anim_cue(id, false, &state, path, others_tick);
-            riders.push(RiderView {
+            riders.push(name, self.rider_parts(id), |name, parts| RiderView {
                 id,
                 name,
                 state,
@@ -3781,7 +3819,7 @@ impl ClientCore {
                 is_local: false,
                 bike,
                 look,
-                parts: self.rider_parts(id),
+                parts,
                 crash: self.collisions.crash(id, now_s),
                 damage: self.damage.visible(id),
                 // Others are drawn slightly in the past.
@@ -3798,7 +3836,6 @@ impl ClientCore {
                 }),
             });
         }
-        riders
     }
 
     /// What a rider's animation needs beyond its state (spec §2.6): free
@@ -3941,7 +3978,19 @@ impl ClientCore {
                     .as_ref()
                     .is_none_or(|p| !Arc::ptr_eq(p.network(), &net))
                 {
-                    self.parked = ocw_sim::traffic::parked::ParkedCars::new(net).map(Arc::new);
+                    // Road blocks came or went (spec 4.7.5): the cars
+                    // stand where they stood.
+                    let grown = self
+                        .parked
+                        .as_ref()
+                        .filter(|p| p.network().fingerprint() == net.fingerprint())
+                        .map(|p| {
+                            let changed = net.changed_edges(p.network());
+                            p.regrown(net.clone(), &changed)
+                        });
+                    self.parked = grown
+                        .unwrap_or_else(|| ocw_sim::traffic::parked::ParkedCars::new(net))
+                        .map(Arc::new);
                     self.predictor.set_parked_cars(self.parked.clone());
                 }
             }
@@ -3959,7 +4008,7 @@ impl ClientCore {
         let Some(p) = &self.parked else {
             return Vec::new();
         };
-        p.near(centre, PARKED_VIEW_M)
+        p.near_drawn(centre, PARKED_VIEW_M, PARKED_NEW_SPOTS)
             .into_iter()
             .map(|c| ocw_render::traffic::VehicleView {
                 id: c.id,
@@ -3975,6 +4024,7 @@ impl ClientCore {
                 line: 0,
                 doors: false,
                 parked: true,
+                stand: Some(c.stand),
                 road: None,
             })
             .collect()
@@ -4038,7 +4088,8 @@ impl ClientCore {
         for p in fr.jumps.values_mut() {
             *p = re(p);
         }
-        fr.net = net;
+        fr.net = net.clone();
+        self.vehicles.grow(&net);
         true
     }
 
@@ -5329,6 +5380,46 @@ impl ClientCore {
     }
 }
 
+/// A list of riders filled again from its start: what is left of the last
+/// frame beyond the riders pushed goes when it is dropped, the others'
+/// name and parts keep their memory.
+struct Refill<'a> {
+    out: &'a mut Vec<RiderView>,
+    n: usize,
+}
+
+impl<'a> Refill<'a> {
+    fn new(out: &'a mut Vec<RiderView>) -> Self {
+        Self { out, n: 0 }
+    }
+
+    /// The next rider: `make` gets `name` and `parts` as owned values.
+    fn push(
+        &mut self,
+        name: &str,
+        parts: &[String],
+        make: impl FnOnce(String, Vec<String>) -> RiderView,
+    ) {
+        let (mut n, mut p) = self.out.get_mut(self.n).map_or_else(Default::default, |r| {
+            (std::mem::take(&mut r.name), std::mem::take(&mut r.parts))
+        });
+        name.clone_into(&mut n);
+        parts.clone_into(&mut p);
+        let v = make(n, p);
+        match self.out.get_mut(self.n) {
+            Some(r) => *r = v,
+            None => self.out.push(v),
+        }
+        self.n += 1;
+    }
+}
+
+impl Drop for Refill<'_> {
+    fn drop(&mut self) {
+        self.out.truncate(self.n);
+    }
+}
+
 /// Street name or ref of an edge, or its road class.
 fn exit_name(net: &RoadNetwork, edge: usize) -> String {
     let e = net.edge(edge);
@@ -5386,6 +5477,8 @@ mod tests {
     use super::*;
 
     mod freeride_scenarios;
+    #[cfg(not(target_arch = "wasm32"))]
+    mod lean_traffic_tests;
     mod net_tests;
     mod off_road_tests;
     mod parity_tests;
@@ -6575,6 +6668,58 @@ mod tests {
             assert!(bot.state.distance > 0.0);
             assert!(bot.power_w > 0.0);
         }
+    }
+
+    /// The riders and paths filled into the last frame's lists are those
+    /// of a fresh view, frame after frame – with riders who left and came,
+    /// and after someone changed the list in between (the drawn frame moves
+    /// the paths, the character page the own rider's parts; O7).
+    #[test]
+    fn a_view_filled_in_place_is_a_fresh_one() {
+        let mut h = Harness::free(4);
+        let mut riders = Vec::new();
+        let mut paths = BTreeMap::new();
+        let mut sizes = std::collections::BTreeSet::new();
+        for frame in 0..400 {
+            h.ride(220.0, 0.1);
+            match frame {
+                // A rider the client no longer hears of, and one back.
+                100 => h.client.free.as_mut().unwrap().others.pop_first(),
+                200 => {
+                    let me = h.client.rider_id.take();
+                    h.client.view_into(h.time_s, 0.5, &mut riders);
+                    assert!(riders.is_empty(), "nobody before the welcome");
+                    h.client.rider_id = me;
+                    None
+                }
+                _ => None,
+            };
+            h.client.view_into(h.time_s, 0.5, &mut riders);
+            let fresh = h.client.view(h.time_s, 0.5);
+            assert_eq!(format!("{riders:?}"), format!("{fresh:?}"), "{frame}");
+            h.client.paths_into(&mut paths);
+            let now = h.client.paths();
+            assert!(paths.keys().eq(now.keys()), "{frame}");
+            assert!(
+                paths
+                    .values()
+                    .zip(now.values())
+                    .all(|(a, b)| Arc::ptr_eq(a, b)),
+                "{frame}"
+            );
+            sizes.insert((riders.len(), paths.len()));
+            if frame % 7 == 0 {
+                riders[0].parts.push("helmet.off".into());
+                riders[0].name.push('!');
+                let copy = Arc::new((**paths.values().next().unwrap()).clone());
+                *paths.values_mut().next().unwrap() = copy;
+            }
+        }
+        assert!(sizes.len() > 1, "riders left or came: {sizes:?}");
+        // No free ride (or no welcome) any more: no paths.
+        h.client.free = None;
+        h.client.paths_into(&mut paths);
+        assert!(paths.is_empty());
     }
 
     /// Restart on a server (spec 6.1 *Restart on a server*): the server

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 
+use crate::hdr_shot::HdrShotDone;
 use crate::hud::VersionLabel;
 use crate::stamp::{MediaNow, ShotMeta, save_shot};
 
@@ -18,6 +19,9 @@ pub struct AutoScreenshot {
     pub path: PathBuf,
     /// Seconds of real time after the start.
     pub delay_s: f64,
+    /// Also the picture before the tonemapper, next to it as `.ocwhdr`
+    /// ([`crate::hdr_shot`]); the run fails when the view is not HDR.
+    pub hdr: bool,
 }
 
 /// Takes the [`AutoScreenshot`] and exits (add it only with one).
@@ -26,7 +30,8 @@ pub struct AutoScreenshotPlugin;
 impl Plugin for AutoScreenshotPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ScreenshotRun>()
-            .add_systems(Update, take_screenshot_and_exit);
+            .add_systems(Update, take_screenshot_and_exit)
+            .add_observer(hdr_shot_done);
     }
 }
 
@@ -35,6 +40,35 @@ struct ScreenshotRun {
     requested: bool,
     /// Frames since the screenshot was captured.
     frames_since_capture: Option<u32>,
+}
+
+/// Asks for the screenshot with its HDR capture; without an HDR view the
+/// run ends with an error (never a wrong or missing file unnoticed).
+fn take_hdr(world: &mut World, picture: &std::path::Path) {
+    let hdr = picture.with_extension(crate::hdr_shot::EXTENSION);
+    if let Err(e) = crate::hdr_shot::request(world, &hdr, picture) {
+        error!("no HDR capture: {e}");
+        world.write_message(AppExit::error());
+    }
+}
+
+fn hdr_shot_done(
+    done: On<HdrShotDone>,
+    shot: Option<Res<AutoScreenshot>>,
+    mut run: ResMut<ScreenshotRun>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    // Not a `shot.hdr` of the same run.
+    let ours = shot
+        .is_some_and(|s| s.hdr && s.path.with_extension(crate::hdr_shot::EXTENSION) == done.path);
+    if !ours {
+        return;
+    }
+    if done.result.is_ok() {
+        run.frames_since_capture = Some(0);
+    } else {
+        exit.write(AppExit::error());
+    }
 }
 
 /// The primary window, when it has a surface the renderer can draw to.
@@ -47,7 +81,7 @@ type ShownWindow = (
 /// take it from: the left eye in a headset session (v4.68: the first run on
 /// the Quest 1 saved the window, the monitor's chase mirror), or when the
 /// window has no surface; the window otherwise (`--vr-sim` shows both
-/// eyes there).
+/// eyes there; with `--vr-sim-eye` the left eye too).
 #[derive(bevy::ecs::system::SystemParam)]
 struct ShotSource<'w, 's> {
     now: Res<'w, MediaNow>,
@@ -94,12 +128,17 @@ fn take_screenshot_and_exit(
     } = src;
     if !run.requested && time.elapsed_secs_f64() >= shot.delay_s {
         run.requested = true;
-        info!(path = %shot.path.display(), "taking screenshot");
+        info!(path = %shot.path.display(), hdr = shot.hdr, "taking screenshot");
+        if shot.hdr {
+            let picture = shot.path.clone();
+            commands.queue(move |world: &mut World| take_hdr(world, &picture));
+            return;
+        }
         // VR on a GPU that cannot present to the window (the desktop's
         // surface guard, `Verdict::Headless`): the window has no surface, so
         // the left eye is the picture (else the capture never comes and the
         // app waits).
-        let headset = vr.is_some_and(|c| c.mode == crate::vr::VrMode::Headset);
+        let headset = vr.is_some_and(|c| c.mode == crate::vr::VrMode::Headset || c.sim_pictures);
         let source = match (&eyes, shot_from(eyes.is_some(), headset, !shown.is_empty())) {
             (Some(eyes), ShotFrom::LeftEye) => {
                 info!("screenshot of the left eye");

@@ -66,13 +66,19 @@ OCW_PACKAGE=ocw-studio .claude/skills/run-ocw/drive.sh video-wayland /tmp/glide.
 # Show the console overlay in the screenshot:
 .claude/skills/run-ocw/drive.sh shot /tmp/ocw.jpg 6 -- --cmd "help" --cmd "console open"
 
+# The screenshot plus the picture before the tonemapper (spec 11.4 *HDR
+# capture*; HUD off, real GPU on Wayland): /tmp/ocw.png + /tmp/ocw.ocwhdr
+OCW_HDR=1 .claude/skills/run-ocw/drive.sh shot-wayland /tmp/ocw.png 8
+scripts/hdr_shot.py info /tmp/ocw.ocwhdr     # header and value range
+scripts/hdr_shot.py compare /tmp/ocw.ocwhdr  # emulated against the screenshot
+
 # Headless game server with test riders, simulated as fast as possible:
 .claude/skills/run-ocw/drive.sh server --bots 3 --seconds 10 --fast
 ```
 
 Useful console commands (`help` lists all): `sim.power <W>`, `teleport <km>`,
 `camera.mode chase|side|top`, `fps on`, `net.stats`, `rider.state`,
-`screenshot <path>`, `console open`, `exec <file>`, `quit`.
+`screenshot <path>`, `shot.hdr <path>`, `console open`, `exec <file>`, `quit`.
 Other desktop flags: `--bots N` (default 4), `--power W` (default 200),
 `--window 1920x1080`, `--fullscreen`, `--exec FILE`, `--capture DIR` (with
 `--capture-fps`, `--capture-seconds`, `--capture-warmup`).

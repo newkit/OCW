@@ -80,16 +80,18 @@ impl Plugin for NaviMapPlugin {
             app.add_plugins(TexturePatchPlugin);
         }
         add_logic(app);
-        app.add_systems(Startup, spawn_device).add_systems(
-            Update,
-            (
-                fit_device.in_set(MapFitSet),
-                crate::navi_screens::update_screens,
-                crate::navi_screens::draw_screens,
-                update_map,
-            )
-                .chain(),
-        );
+        app.add_systems(Startup, (spawn_device, crate::navi_bar::spawn))
+            .add_systems(
+                Update,
+                (
+                    fit_device.in_set(MapFitSet),
+                    crate::navi_screens::update_screens,
+                    crate::navi_bar::draw,
+                    crate::navi_screens::draw_screens,
+                    update_map,
+                )
+                    .chain(),
+            );
     }
 }
 
@@ -105,13 +107,18 @@ pub fn add_logic(app: &mut App) {
         .init_resource::<MapZoom>()
         .init_resource::<NaviMapLabels>()
         .init_resource::<NaviMapInfo>()
+        .init_resource::<NaviMapFrame>()
+        .init_resource::<MapViewer>()
         .init_resource::<MapAvoidRects>();
     crate::navi_screens::add(app);
 }
 
-/// The layout system for the field screens' system test.
-#[cfg(test)]
-pub(crate) fn add_fit(app: &mut App) {
+/// The layout system alone with a bare device, for headless tests (no
+/// images, no drawing).
+pub fn add_fit(app: &mut App) {
+    app.add_systems(Startup, |mut commands: Commands| {
+        commands.spawn((Node::default(), Device));
+    });
     app.add_systems(Update, fit_device.in_set(MapFitSet));
 }
 
@@ -146,6 +153,9 @@ pub struct NaviMapInfo {
     /// The hidden navi's tab on a touch screen (window px, as `rect`):
     /// a tap on it shows the navi again (spec 3.2 H2).
     pub tab: Option<[f32; 4]>,
+    /// The slim bar in the navi's place (an upright phone whose junction
+    /// picker takes the navi's room; `rect` is `None` then).
+    pub bar: Option<NaviBar>,
     /// The banner as text ("↱ 250 m Street name").
     pub banner: String,
     /// The zoom: the level shown (1 … 7) and whether auto.
@@ -167,6 +177,79 @@ pub struct NaviMapInfo {
     /// The widest a field screen may grow to the left (UI px; the Status
     /// screen).
     pub max_w: f32,
+}
+
+/// A second screen that draws this map (the bike computer in VR, spec 3.2
+/// *VR (H4)*): it needs the ring textures for a map of this size, also
+/// while the navi itself is hidden.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct MapViewer {
+    /// The other screen's map (map points); `None`: no other screen.
+    pub size: Option<[f32; 2]>,
+    /// The texels per map point × 4 it wants (4 to 6).
+    pub density4: u32,
+}
+
+/// The map as drawn this frame, for a second screen ([`MapViewer`]): the
+/// ring textures and where they are, the pose, the look.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct NaviMapFrame {
+    pub base: Handle<Image>,
+    pub route: Handle<Image>,
+    /// Changes when the textures' content does.
+    pub rev: u64,
+    /// The rider (or unicorn) and the map's up; the arrow's bearing (rad).
+    pub at: [f64; 2],
+    pub heading: f64,
+    pub arrow: f64,
+    pub anchor_uv: [f32; 2],
+    pub m_per_px: f64,
+    pub shade: Shade,
+    /// The ring: metres per texel, its side (texels) and the window of
+    /// tiles it holds (absolute texels: min, max; `None`: empty yet).
+    pub m_per_texel: f64,
+    pub ring_texels: f64,
+    pub window: Option<([f64; 2], [f64; 2])>,
+    /// The passes the route crosses (indices into [`NaviMapLabels`]).
+    pub crossed: std::collections::BTreeSet<usize>,
+}
+
+impl NaviMapFrame {
+    /// The material's uniform that draws the ring textures in `view`.
+    pub fn params(&self, view: &NaviView) -> NaviMapParams {
+        let mt = self.m_per_texel.max(1e-6);
+        let (ax, ay) = view.texel_axes(mt);
+        let ring = self.ring_texels.max(1.0);
+        let rt = [view.rider[0] / mt, view.rider[1] / mt];
+        let (lo, hi) = self.window.unwrap_or((rt, rt));
+        let g = Palette::of(self.shade).ground;
+        let ground = Color::srgb_u8(g[0], g[1], g[2]).to_linear();
+        NaviMapParams {
+            ring: Vec4::new(
+                rt[0].rem_euclid(ring) as f32,
+                rt[1].rem_euclid(ring) as f32,
+                ring as f32,
+                1.0,
+            ),
+            axes: Vec4::new(ax[0] as f32, ax[1] as f32, ay[0] as f32, ay[1] as f32),
+            anchor: Vec4::new(
+                view.anchor_uv[0],
+                view.anchor_uv[1],
+                (lo[0] - rt[0]) as f32,
+                (lo[1] - rt[1]) as f32,
+            ),
+            window: Vec4::new((hi[0] - rt[0]) as f32, (hi[1] - rt[1]) as f32, 0.0, 0.0),
+            ground: Vec4::new(ground.red, ground.green, ground.blue, 1.0),
+        }
+    }
+}
+
+/// The slim bar's place ([`crate::navi_bar`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NaviBar {
+    /// On the window (logical px: left, top, width, height).
+    pub screen: [f32; 4],
+    pub fit: crate::navi_bar::BarFit,
 }
 
 /// Marks a HUD node the map keeps clear of (the top panel, the top-right
@@ -227,7 +310,7 @@ pub fn bezel_extra() -> Vec2 {
 
 /// Where the boxes of `above` end over the column from `left` to `right`
 /// (UI px, with the gap).
-fn top_limit(above: &[Rect], left: f32, right: f32, bottom: f32) -> f32 {
+pub(crate) fn top_limit(above: &[Rect], left: f32, right: f32, bottom: f32) -> f32 {
     above
         .iter()
         .filter(|r| r.max.x + GAP_PX > left && r.min.x < right && r.min.y < bottom)
@@ -418,6 +501,15 @@ fn icon_image(px: u32, rgba: Vec<u8>) -> Image {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     )
+}
+
+/// The rider's arrow and the compass needle for the bike computer in VR.
+pub fn arrow_icon() -> Image {
+    icon_image(ICON_PX, rider_arrow(ICON_PX, [255, 120, 30, 255]))
+}
+
+pub fn compass_icon() -> Image {
+    icon_image(ICON_PX, compass(ICON_PX))
 }
 
 /// The patch that puts `tile` (`None`: nothing) into its slot of the
@@ -781,9 +873,11 @@ fn fit_device(
     view: Option<Res<RideView>>,
     mut info: ResMut<NaviMapInfo>,
     mut rects: ResMut<MapAvoidRects>,
-    (layout, touch): (
+    (layout, touch, time, mut calm): (
         Option<Res<crate::hud_fit::HudLayout>>,
         Option<Res<crate::touch_hud::TouchHud>>,
+        Res<Time>,
+        Local<crate::navi_bar::Calm>,
     ),
     mut tab: Query<
         &mut Node,
@@ -825,16 +919,42 @@ fn fit_device(
     let want =
         show.0 && hud.as_ref().is_none_or(|h| h.0) && view.as_deref().is_some_and(map_wanted);
     // A phone (the compact HUD): the smaller navi (spec 3.2 H2).
-    let compact = layout.is_some_and(|l| l.compact);
-    let fit = want
-        .then(|| {
-            if compact {
-                fit_map_compact(win, fan_rect(win, left), left, &above)
+    let compact = layout.as_ref().is_some_and(|l| l.compact);
+    let upright = layout.is_some_and(|l| l.narrow) && win.y > win.x;
+    let mut bar = None;
+    let fit = match view.as_deref().filter(|_| want) {
+        None => None,
+        Some(_) if !compact => fit_map(win, fan_rect(win, left), left, &above),
+        Some(v) => {
+            let fan = fan_rect(win, left);
+            let fit = fit_map_compact(win, fan, left, &above);
+            if fit.is_some() || !upright {
+                fit
+            } else if calm.step(
+                v.junction.is_some(),
+                || crate::navi_bar::picker_in_s(v),
+                time.delta_secs_f64(),
+            ) {
+                bar = crate::navi_bar::fit_bar(win, fan, &above);
+                None
             } else {
-                fit_map(win, fan_rect(win, left), left, &above)
+                // No picker: its place is free.
+                fit_map_compact(win, Rect::from_corners(win, win), left, &above)
             }
-        })
-        .flatten();
+        }
+    };
+    let bar = bar.map(|fit| NaviBar {
+        screen: [
+            fit.rect.min.x * scale + off.x,
+            fit.rect.min.y * scale + off.y,
+            fit.rect.width() * scale,
+            fit.rect.height() * scale,
+        ],
+        fit,
+    });
+    if info.bar != bar {
+        info.bar = bar;
+    }
     // Hidden on a touch screen: its tab, where the navi's corner is.
     let tab_on = !show.0
         && hud.is_none_or(|h| h.0)
@@ -1189,6 +1309,7 @@ fn update_map(
         Query<&mut Text, (With<ScaleText>, Without<Label>)>,
         Query<&mut Text, (With<ZoomText>, Without<Label>)>,
     )>,
+    (viewer, mut frame): (Res<MapViewer>, ResMut<NaviMapFrame>),
     (mut banner_bg, banner_icon, arrow_image, mut scale_ink): (
         Query<&mut BackgroundColor, (With<BannerBox>, Without<Dot>, Without<Label>)>,
         Query<(&ImageNode, &ChildOf), With<BannerIcon>>,
@@ -1197,7 +1318,8 @@ fn update_map(
     ),
 ) {
     let Some(view) = view else { return };
-    if info.rect.is_none() {
+    let on_navi = info.rect.is_some();
+    if !on_navi && viewer.size.is_none() {
         return;
     }
     let Ok(mat_node) = screen.single() else {
@@ -1210,7 +1332,13 @@ fn update_map(
     let (rider, rider_bearing) = (pose.at, pose.arrow);
     let Some(local) = view.local() else { return };
     let dt = time.delta_secs_f64();
-    let size = Vec2::new(info.map[0].max(1.0), info.map[1].max(1.0));
+    // The navi's map, or the other screen's while the navi is hidden; the
+    // textures reach as far as the larger one needs.
+    let own = Vec2::from(info.map).max(Vec2::ONE);
+    let size = match viewer.size {
+        Some(v) if !on_navi => Vec2::from(v).max(Vec2::ONE),
+        _ => own,
+    };
     let imperial = units.is_some_and(|u| *u == Units::Imperial);
     // The source (the world set's loaded packages).
     let key = cache.source.as_ref().and_then(|s| s.0);
@@ -1292,11 +1420,16 @@ fn update_map(
         size: [size.x, size.y],
         anchor_uv,
     };
-    let d4 = density4(
+    let mut d4 = density4(
         windows.single().ok(),
         ui_scale.as_ref().map_or(1.0, |s| s.0),
     );
-    let reach_pts = f64::from(nview.reach_px());
+    let mut reach_pts = f64::from(nview.reach_px());
+    if let Some(v) = viewer.size {
+        d4 = d4.max(viewer.density4.clamp(4, 6));
+        let other = NaviView { size: v, ..nview };
+        reach_pts = reach_pts.max(f64::from(other.reach_px()));
+    }
     let n = slots_for(reach_pts * f64::from(d4) / 4.0 * 1.25);
     let want = Look {
         level,
@@ -1366,6 +1499,7 @@ fn update_map(
     if drawn > 0 {
         crate::frame_load::note_work("map tiles", start.elapsed());
     }
+    let mut rev = frame.rev + drawn;
     // Swap when the back buffer has what the map shows.
     if let Some(b) = &cache.back
         && b.ring.complete_within(rider, reach_for(b, mpp) + 2.0)
@@ -1408,6 +1542,7 @@ fn update_map(
         // A full redraw: a new ring misses every slot, and each is written
         // below (an empty one cleared).
         cache.route_dirty = false;
+        rev += 1;
     }
     let Cache {
         route_ring,
@@ -1420,6 +1555,9 @@ fn update_map(
         rring.m_per_texel = fring.m_per_texel;
         let stale = rring.follow(rider);
         let missing = rring.missing(rider);
+        if !stale.is_empty() || !missing.is_empty() {
+            rev += 1;
+        }
         for s in stale {
             if std::mem::take(&mut filled[s]) {
                 patches.push(slot_patch(h.id(), rring, s, None));
@@ -1443,32 +1581,22 @@ fn update_map(
     }
     drop(route_work);
     // The material: the front texture turned heading-up.
-    let mt = flook.m_per_texel();
-    let (ax, ay) = nview.texel_axes(mt);
-    let ring_size = f64::from(fring.size_texels());
-    let rt = [rider[0] / mt, rider[1] / mt];
-    let (lo, hi) = fring
-        .window_texels()
-        .unwrap_or(([rt[0], rt[1]], [rt[0], rt[1]]));
-    let g = pal.ground;
-    let ground = Color::srgb_u8(g[0], g[1], g[2]).to_linear();
-    let params = NaviMapParams {
-        ring: Vec4::new(
-            rt[0].rem_euclid(ring_size) as f32,
-            rt[1].rem_euclid(ring_size) as f32,
-            ring_size as f32,
-            1.0,
-        ),
-        axes: Vec4::new(ax[0] as f32, ax[1] as f32, ay[0] as f32, ay[1] as f32),
-        anchor: Vec4::new(
-            anchor_uv[0],
-            anchor_uv[1],
-            (lo[0] - rt[0]) as f32,
-            (lo[1] - rt[1]) as f32,
-        ),
-        window: Vec4::new((hi[0] - rt[0]) as f32, (hi[1] - rt[1]) as f32, 0.0, 0.0),
-        ground: Vec4::new(ground.red, ground.green, ground.blue, 1.0),
+    *frame = NaviMapFrame {
+        base: fimage.clone(),
+        route: cache.route_image.clone().unwrap_or_default(),
+        rev,
+        at: rider,
+        heading,
+        arrow: rider_bearing,
+        anchor_uv,
+        m_per_px: cache.mpp,
+        shade,
+        m_per_texel: flook.m_per_texel(),
+        ring_texels: f64::from(fring.size_texels()),
+        window: fring.window_texels(),
+        crossed: cache.route_passes.clone(),
     };
+    let params = frame.params(&nview);
     if let Some(mut m) = materials.get_mut(&mat_node.0) {
         m.params = params;
         if m.base != fimage {
