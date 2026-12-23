@@ -451,7 +451,7 @@ fn stream_ortho(
         streamer.images.clear();
         streamer.building.clear();
     }
-    let on = settings.enabled && library.is_some();
+    let on = settings.enabled && library.is_some_and(|l| l.corridor);
     let focus = crate::flight_world::stream_focus(&view).map(|f| f.centre);
     // The loaded tiles that want the photo.
     let wanted: Vec<TileId> = match (on, focus) {

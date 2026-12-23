@@ -58,6 +58,7 @@ pub mod lazy_scan;
 pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
+pub mod material_stream;
 pub mod materials;
 pub mod media;
 pub mod memory;
@@ -640,6 +641,7 @@ impl Plugin for OcwRenderPlugins {
         // Q12), used by the far, terrain, road, house, water and
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
+        bevy::shader::load_shader_library!(app, "maps.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
         // The values every world material shares (11.4.2 *World globals*):
         // before any of them too.

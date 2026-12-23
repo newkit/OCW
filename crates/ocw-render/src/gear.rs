@@ -842,6 +842,13 @@ impl GearTextures {
         m.extension.look.layers = self.layers;
         m.extension.look.set_flag(FLAG_TEXTURED, true);
     }
+
+    /// Takes the textures off again: the procedural detail is back.
+    pub fn remove(m: &mut GearMaterial) {
+        m.extension.albedo = None;
+        m.extension.normal = None;
+        m.extension.look.set_flag(FLAG_TEXTURED, false);
+    }
 }
 
 pub struct GearMaterialPlugin;
@@ -855,7 +862,8 @@ impl Plugin for GearMaterialPlugin {
 }
 
 /// Gives every gear material the library's layers once they are loaded
-/// (materials made before and after).
+/// (materials made before and after), and takes them off when they go
+/// (a phone short of memory, `material_stream`).
 fn sync_gear_textures(
     mut commands: Commands,
     library: Option<Res<MaterialLibrary>>,
@@ -863,21 +871,33 @@ fn sync_gear_textures(
     mut materials: ResMut<Assets<GearMaterial>>,
     mut events: MessageReader<AssetEvent<GearMaterial>>,
 ) {
-    let Some(textures) = textures else {
-        if let Some(g) = library.as_ref().and_then(|l| l.gear.as_ref()) {
-            let t = GearTextures {
-                albedo: g.albedo.clone(),
-                normal: g.normal.clone(),
-                layers: std::array::from_fn(|i| {
-                    let m = g.means[i];
-                    Vec4::new(m[0], m[1], m[2], g.sizes[i])
-                }),
-            };
+    let gear = library.as_ref().and_then(|l| l.gear.as_ref());
+    let maps = gear.and_then(|g| Some((g, g.maps.as_ref()?)));
+    let have = textures.as_ref().map(|t| &t.albedo);
+    if have != maps.map(|(_, m)| &m.albedo) {
+        events.clear();
+        let Some((g, m)) = maps else {
             for (_, m) in materials.iter_mut() {
-                t.apply(m);
+                GearTextures::remove(m);
             }
-            commands.insert_resource(t);
+            commands.remove_resource::<GearTextures>();
+            return;
+        };
+        let t = GearTextures {
+            albedo: m.albedo.clone(),
+            normal: m.normal.clone(),
+            layers: std::array::from_fn(|i| {
+                let m = g.means[i];
+                Vec4::new(m[0], m[1], m[2], g.sizes[i])
+            }),
+        };
+        for (_, m) in materials.iter_mut() {
+            t.apply(m);
         }
+        commands.insert_resource(t);
+        return;
+    }
+    let Some(textures) = textures else {
         events.clear();
         return;
     };
@@ -889,9 +909,10 @@ fn sync_gear_textures(
         })
         .collect();
     for id in added {
+        // (By the handle: WebGL 2 fills empty slots with a placeholder.)
         let bare = materials
             .get(id)
-            .is_some_and(|m| m.extension.albedo.is_none());
+            .is_some_and(|m| m.extension.albedo.as_ref() != Some(&textures.albedo));
         if bare && let Some(mut m) = materials.get_mut(id) {
             textures.apply(&mut m);
         }

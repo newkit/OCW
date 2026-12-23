@@ -41,6 +41,7 @@ import bevy_pbr::render::{
 import ocw_render::terrain_shadow;
 import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
+import ocw_render::maps;
 
 // The vertex colour's alpha is the half width over this (m; ocw-render
 // `package::ROAD_HALF_SCALE`).
@@ -838,7 +839,7 @@ fn fragment(
         let s = look.sizes[lay / 4u][lay % 4u];
         let uv = in.uv / s;
         let a = textureSampleGrad(albedo_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s);
-        let nt = textureSampleGrad(normal_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s).xy * 2.0 - 1.0;
+        let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, i32(lay), duv1 / s, duv2 / s));
         // GL normal maps: green up = image up = -v.
         let nw = normalize(geo_n + look.mode.w * (T * nt.x - B * nt.y));
         let t = smoothstep(look.mode.y, look.mode.z, dist);

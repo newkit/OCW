@@ -228,8 +228,18 @@ def run_scene(scene: dict, world: Path | None, out: Path, mode: str) -> bool:
             else:
                 target = out / f"{scene['name']}.mp4"
                 extra = ["--capture-warmup", f"{scene['warmup']:g}"] if "warmup" in scene else []
-                cmd = [str(DRIVE), f"video{suffix}", str(target), f"{scene['video']:g}", "--",
-                       *extra, *args]
+                seconds = scene["video"]
+                # OCW_SCENES_HDR=1: also the picture before the tonemapper at
+                # the end of the warm-up, hdr/NAME.ocwhdr with its screenshot
+                # hdr/NAME.png (spec 11.4 *HDR capture*). The run goes on for
+                # a second, or it would end before the file is written.
+                if os.environ.get("OCW_SCENES_HDR") == "1" and "warmup" in scene:
+                    hdr = out / "hdr" / scene["name"]
+                    hdr.parent.mkdir(parents=True, exist_ok=True)
+                    extra += ["--at", f"{scene['warmup']:g}=shot.hdr {hdr}"]
+                    seconds += 1.0
+                cmd = [str(DRIVE), f"video{suffix}", str(target), f"{seconds:g}", "--",
+                       *args, *extra]
             print(f"== {scene['name']} ({kind}): {shlex.join(cmd[1:])}", flush=True)
             started = time.monotonic()
             r = subprocess.run(cmd, cwd=ROOT, env=env)

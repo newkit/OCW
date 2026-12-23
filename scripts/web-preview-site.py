@@ -160,6 +160,20 @@ def place(src, dst):
         shutil.copyfile(src, dst)
 
 
+def materials(build, out):
+    """The material library's texture set of the build (spec 4.6; its
+    index.json and packs) under OUT/materials/; returns the folder for
+    config.json, or None (flat surfaces)."""
+    src = os.path.join(build, "materials")
+    if not os.path.isfile(os.path.join(src, "index.json")):
+        print(f"note: {src}/index.json missing: flat surfaces (scripts/fetch-materials.sh --web)")
+        return None
+    names = [f["file"] for f in json.load(open(os.path.join(src, "index.json")))["files"]]
+    for f in ["index.json", "CREDITS.md", *names]:
+        place(os.path.join(src, f), os.path.join(out, "materials", f))
+    return "materials/"
+
+
 def worlds(index_dir, out):
     """Places the world assets; returns the worlds of preview-worlds.json
     with their manifests."""
@@ -275,6 +289,9 @@ def xr_site(xr_build, found, out, build_id="", info=None):
         "build": (build_id + " · WebXR").strip(" ·"),
         "start": rides,
     }
+    # The site's texture set, if it has one.
+    if os.path.isfile(os.path.join(out, "materials", "index.json")):
+        config["materials"] = "../materials/"
     with open(os.path.join(xr, "config.json"), "w") as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
         f.write("\n")
@@ -499,9 +516,9 @@ images or tile servers are used. Each world names its sources:</p>
 Authors), SIL Open Font License 1.1 – <a href="licenses/Oswald-OFL.txt">licence text</a>. Where the
 brand font Gobold Uplow (Situjuh Nazara, commercial licence) is served by the public server, the headings use it
 instead; it is not part of this site or of the code.</li>
-<li><b>Textures:</b> the browser preview draws the ground and roads in flat colours; the desktop app's
-texture library is CC0 (ambientCG, Poly Haven):
-<details><summary>The textures of the desktop app</summary><table>
+<li><b>Textures</b> of the ground, roads, houses, bikes and clothes: CC0 (ambientCG, Poly Haven), converted by
+OCW:
+<details><summary>The textures</summary><table>
 <tr><th>Material</th><th>Title</th><th>Author</th><th>Licence</th><th></th></tr>{mats}</table></details></li>
 <li><b>Voice chat:</b> LiveKit's JavaScript SDK (<code>livekit-client</code>, LiveKit, Inc., Apache-2.0) –
 <a href="livekit-client.LICENSE.txt">licence text</a>.</li>
@@ -581,6 +598,9 @@ def main():
                  " (scripts/build-web.sh --preview fetches it)")
     info = release_info(a.commit, a.version, a.build_id)
     config = page_config(found, server, a.build_id, start_rides(found, app_bytes(a.build), server))
+    textures = materials(a.build, a.out)
+    if textures:
+        config["materials"] = textures
     config["version"] = info["version"]
     config["commit"] = info["commit"]
     config["commit_full"] = info["commit_full"]

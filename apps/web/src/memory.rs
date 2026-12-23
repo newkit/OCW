@@ -246,6 +246,38 @@ pub fn headroom(world: &mut World) {
     }
 }
 
+/// The graphics memory of a whole ride, textures included (bytes; `None`:
+/// no limit): 80 MB on an iPhone, which rides in the saver mode (spec 10.77,
+/// 10G *Phone memory budget*). The phone mode (Android, headsets) meshes
+/// the whole 3 × 3 ring, 120 – 134 MB of it on Andorra before any texture.
+pub fn gpu_limit(mode: MemoryMode) -> Option<u64> {
+    let mb = match mode {
+        MemoryMode::Normal => return None,
+        MemoryMode::Phone => 140,
+        MemoryMode::Saver | MemoryMode::Minimal => 80,
+    };
+    Some(mb << 20)
+}
+
+/// [`gpu_limit`] of this visit.
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct GpuLimit(pub u64);
+
+/// The graphics memory left under the limit, every frame: the material
+/// library's textures load and stay by it, not by the guard's steps – they
+/// are a small fixed part (about 1 % of what the guard counts) and cutting
+/// them would not save a ride that is over its budget by its world
+/// (`ocw_render::material_stream::TextureRoom`; spec 4.6 *The browser's
+/// texture set*).
+pub fn texture_room(world: &mut World) {
+    let Some(limit) = world.get_resource::<GpuLimit>().map(|l| l.0) else {
+        return;
+    };
+    let used = bevy::render::render_resource::gpu_allocated().total_bytes();
+    let room = ocw_render::material_stream::TextureRoom(Some(limit as i64 - used as i64));
+    world.insert_resource(room);
+}
+
 /// The guard's system: every [`GUARD_INTERVAL_S`] the live heap and the
 /// GPU sums with the tile builds running against the budget
 /// ([`projected_now`]) – so it steps down before what a crossing builds

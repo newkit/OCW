@@ -660,7 +660,7 @@ impl TileLook {
         Self {
             palette: Some(palette.into_iter().map(|(_, c)| c).collect()),
             road_colours: Some(lib.road_means.to_vec()),
-            mix: Some(Arc::new(set.mix)),
+            mix: lib.splat_mix(set),
             near_tint: None,
             season_weights: Vec::new(),
             house: crate::house_style::HouseLook {
@@ -728,6 +728,11 @@ pub struct Splat {
     pub cells: u32,
     pub a: Vec<[u8; 4]>,
     pub b: Vec<[u8; 4]>,
+}
+
+/// The two weight images of a tile of `cells`² cells (bytes on the GPU).
+pub fn splat_bytes(cells: u64) -> u64 {
+    2 * 4 * (cells + 1).pow(2)
 }
 
 impl Splat {
@@ -2847,7 +2852,7 @@ fn upload_tile(
     if let (Some(lib), Some(splat)) = (library, t.splat.take()) {
         let e = &mut terrain_mat.extension;
         let ground = lib.set_for(member.package().and_then(|p| p.time_zone.as_deref()));
-        e.look = ground.look;
+        e.look = ground.look_now();
         if let Some(tint) = t.near_tint {
             for (slot, c) in e.look.material_tint.iter_mut().zip(tint) {
                 *slot = Vec4::new(c[0], c[1], c[2], 1.0);
@@ -2858,8 +2863,9 @@ fn upload_tile(
         let (a, b) = splat.images();
         e.splat_a = Some(images.add(a));
         e.splat_b = Some(images.add(b));
-        e.albedo = Some(ground.albedo.clone());
-        e.normal = Some(ground.normal.clone());
+        // (Later ones: `materials::sync_maps`.)
+        e.albedo = ground.maps.as_ref().map(|m| m.albedo.clone());
+        e.normal = ground.maps.as_ref().map(|m| m.normal.clone());
     }
     let terrain_mat = terrain.add(terrain_mat);
     let old_terrain = streamer.terrain.insert(id, terrain_mat.clone());
@@ -4542,6 +4548,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The browser's textures come while riding (realism plan E1): the
+    /// tiles already drawn take them in place – not one is built again –
+    /// and lose them, with their weights, when a phone runs short of
+    /// memory; a tile built after that makes no weights.
+    #[test]
+    fn late_ground_textures_reach_the_drawn_tiles_without_a_rebuild() {
+        use crate::materials::{Maps, MaterialLibrary, sync_maps};
+        use ocw_assets::materials::{MaterialManifest, SHIPPED, UNKNOWN_MEAN};
+        let manifest = MaterialManifest::parse(SHIPPED).unwrap();
+        let lib =
+            MaterialLibrary::look_only(&manifest, |m| m.mean.unwrap_or(UNKNOWN_MEAN)).unwrap();
+        let mut app = stream_app(landuse_row(3));
+        app.insert_resource(lib);
+        app.add_systems(
+            Update,
+            sync_maps.run_if(resource_exists_and_changed::<MaterialLibrary>),
+        );
+        settled(&mut app, "flat");
+        let drawn = |app: &App| {
+            let w = app.world();
+            let terrain = w.resource::<Assets<TerrainMaterial>>();
+            let mut v: Vec<_> = w
+                .resource::<TileStreamer>()
+                .terrain
+                .iter()
+                .map(|(id, h)| {
+                    let e = &terrain.get(h).unwrap().extension;
+                    let maps = e.albedo.is_some() && e.normal.is_some();
+                    (*id, h.id(), e.look.textured(), maps, e.splat_a.is_some())
+                })
+                .collect();
+            v.sort_by_key(|t| t.0);
+            v
+        };
+        let flat = drawn(&app);
+        assert!(flat.len() >= 2, "{flat:?}");
+        assert!(flat.iter().all(|t| (t.2, t.3, t.4) == (false, false, true)));
+
+        let maps = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            Maps {
+                albedo: images.add(Image::default()),
+                normal: images.add(Image::default()),
+            }
+        };
+        let mut lib = app.world_mut().resource_mut::<MaterialLibrary>();
+        *lib.maps_mut("ground-default").unwrap() = Some(maps);
+        app.update();
+        let textured = drawn(&app);
+        assert!(
+            textured
+                .iter()
+                .all(|t| (t.2, t.3, t.4) == (true, true, true))
+        );
+        let ids = |v: &[(TileId, AssetId<TerrainMaterial>, bool, bool, bool)]| {
+            v.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&flat), ids(&textured), "a tile was built again");
+
+        let mut lib = app.world_mut().resource_mut::<MaterialLibrary>();
+        lib.drop_maps();
+        lib.flat = true;
+        app.update();
+        let dropped = drawn(&app);
+        assert!(
+            dropped
+                .iter()
+                .all(|t| (t.2, t.3, t.4) == (false, false, false))
+        );
+        assert_eq!(ids(&flat), ids(&dropped), "a tile was built again");
+        let lib = app.world().resource::<MaterialLibrary>();
+        let set = lib.set_for(None);
+        assert!(TileLook::of_library(lib, set).mix.is_none());
     }
 
     #[test]

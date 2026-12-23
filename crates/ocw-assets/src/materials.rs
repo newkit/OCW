@@ -61,15 +61,18 @@ pub const ROAD_IDS: [&str; 7] = [
 
 /// Building materials (Phase 8 T4), in the order of the renderer's
 /// building layers (`ocw_render::house_style::Layer`).
-pub const BUILDING_IDS: [&str; 8] = [
-    "roof_tiles",
+pub const BUILDING_IDS: [&str; 11] = [
+    "roof_barrel",
     "plaster",
     "timber",
-    "roof_slates",
+    "roof_shingles",
     "metal_sheet",
     "brick",
     "stone_wall",
     "concrete",
+    "roof_interlock",
+    "roof_slate",
+    "terrace_tiles",
 ];
 
 /// Rider and bike materials (Phase 8 T6), in the order of the gear
@@ -137,6 +140,11 @@ pub struct Material {
     /// Packed ambient occlusion (R), roughness (G), metalness (B).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arm: Option<SourceFile>,
+    /// Mean albedo (linear RGB, occlusion applied) as the converter
+    /// computes it: the far colour, also known where no texture is (the
+    /// browser before its textures arrive). `materials fetch` checks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean: Option<[f32; 3]>,
 }
 
 impl Material {
@@ -185,7 +193,8 @@ impl Material {
 pub const TEXTURE_SIZE: u32 = 1024;
 /// Version of the conversion ([`crate::convert`] when built with the
 /// `tools` feature); a change re-converts every material.
-pub const CONVERTER_VERSION: u32 = 1;
+/// (2: the albedo in BC7, realism plan E1.)
+pub const CONVERTER_VERSION: u32 = 2;
 /// KTX2 metadata key of the mean albedo ("r g b", linear).
 pub const META_MEAN: &str = "OCWmeanLinearRGB";
 /// KTX2 metadata key of the material id.
@@ -363,6 +372,11 @@ impl MaterialManifest {
                 (None, None) => errors.push(format!("{id}: needs `roughness` or `arm`")),
                 (Some(_), Some(_)) => errors.push(format!("{id}: `roughness` and `arm` both set")),
                 _ => {}
+            }
+            if m.mean
+                .is_some_and(|c| c.iter().any(|v| !(0.0..=1.0).contains(v)))
+            {
+                errors.push(format!("{id}: `mean` is no linear colour"));
             }
             if m.ao.is_some() && m.arm.is_some() {
                 errors.push(format!("{id}: `ao` and `arm` both set"));
@@ -585,11 +599,11 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
     let mut materials = Vec::new();
     for m in &manifest.materials {
         let load = |name: String,
-                    want: crate::ktx2::TexFormat|
+                    want: &[crate::ktx2::TexFormat]|
          -> Result<crate::ktx2::Texture, String> {
             let bytes = std::fs::read(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
             let t = crate::ktx2::read(&bytes).map_err(|e| format!("{name}: {e}"))?;
-            if t.format != want {
+            if !want.contains(&t.format) || t.layers != 1 {
                 return Err(format!("{name}: {:?}, expected {want:?}", t.format));
             }
             if (t.width, t.height) != (TEXTURE_SIZE, TEXTURE_SIZE)
@@ -604,11 +618,13 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
             }
             Ok(t)
         };
-        let albedo = load(m.albedo_file(), crate::ktx2::TexFormat::Bc3Srgb);
-        let normal = load(m.normal_file(), crate::ktx2::TexFormat::Bc5);
+        // BC7; BC3 in a library of before realism plan E1.
+        use crate::ktx2::TexFormat::{Bc3Srgb, Bc5, Bc7Srgb};
+        let albedo = load(m.albedo_file(), &[Bc7Srgb, Bc3Srgb]);
+        let normal = load(m.normal_file(), &[Bc5]);
         match (albedo, normal) {
             (Ok(albedo), Ok(normal)) => {
-                let mean = mean_of(&albedo).unwrap_or([0.2, 0.2, 0.2]);
+                let mean = mean_of(&albedo).or(m.mean).unwrap_or(UNKNOWN_MEAN);
                 materials.push(Loaded {
                     material: m.clone(),
                     albedo,
@@ -632,6 +648,9 @@ pub fn load_library(dir: &Path) -> Result<Library, Vec<String>> {
         Err(errors)
     }
 }
+
+/// The far colour of a material without a known mean.
+pub const UNKNOWN_MEAN: [f32; 3] = [0.2, 0.2, 0.2];
 
 /// The mean albedo stored by the converter.
 pub fn mean_of(t: &crate::ktx2::Texture) -> Option<[f32; 3]> {
@@ -831,6 +850,27 @@ mod tests {
         let md = credits_markdown(&m);
         assert_eq!(md.matches("| CC0-1.0 |").count(), m.materials.len());
         assert!(md.contains("ambientCG") && md.contains("Poly Haven"));
+    }
+
+    /// The regional roofs and the cracked worn asphalt (realism stage
+    /// TX1): the assets that were looked at, at the size their pages give.
+    #[test]
+    fn the_roof_pictures_are_the_checked_ones() {
+        let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));
+        for (id, asset, size) in [
+            ("roof_interlock", "polyhaven.com/a/clay_roof_tiles_03", 2.6),
+            ("roof_slate", "polyhaven.com/a/grey_roof_tiles_02", 1.5),
+            ("terrace_tiles", "polyhaven.com/a/patio_tiles", 2.15),
+            // The barrel tile and, despite its name, wooden shingles.
+            ("roof_barrel", "polyhaven.com/a/clay_roof_tiles_02", 2.5),
+            ("roof_shingles", "polyhaven.com/a/roof_slates_02", 3.0),
+            // Decided 2026-12-23: worn roads keep the cracked asphalt.
+            ("asphalt_worn", "polyhaven.com/a/asphalt_02", 3.0),
+        ] {
+            let x = m.get(id).expect(id);
+            assert_eq!(x.source, format!("https://{asset}"), "{id}");
+            assert_eq!(x.size_m, size, "{id}");
+        }
     }
 
     /// The rider and bike textures (Phase 8 T6) are pinned CC0 sources

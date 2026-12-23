@@ -21,6 +21,7 @@ import bevy_pbr::render::{
 import ocw_render::terrain_shadow;
 import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
+import ocw_render::maps;
 
 struct BuildingLook {
     // x: textured; y, z: texture fade start, end (m); w: normal strength.
@@ -151,7 +152,7 @@ fn fragment(
         let g1 = duv1 * flip / s;
         let g2 = duv2 * flip / s;
         let a = textureSampleGrad(albedo_array, array_sampler, uv, i32(layer), g1, g2);
-        let nt = textureSampleGrad(normal_array, array_sampler, uv, i32(layer), g1, g2).xy * 2.0 - 1.0;
+        let nt = maps::normal_xy(textureSampleGrad(normal_array, array_sampler, uv, i32(layer), g1, g2));
         // The texture takes the face's colour: divided by its own mean.
         let mean = max(look.means[layer].rgb, vec3<f32>(0.02));
         let tinted = clamp(a.rgb * tone / mean, vec3<f32>(0.0), vec3<f32>(1.0));
