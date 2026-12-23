@@ -428,6 +428,11 @@ pub struct Args {
     /// Seconds of riding before the screenshot is taken.
     #[arg(long, default_value_t = 5.0)]
     pub screenshot_delay: f64,
+    /// With --screenshot: also save the picture before grading and
+    /// tonemapping (linear 16-bit floats, spec 11.4 *HDR capture*) next to
+    /// it as .ocwhdr. Fails when the view is not HDR (simple sky).
+    #[arg(long, requires = "screenshot")]
+    pub screenshot_hdr: bool,
     /// Frame capture: save every frame as DIR/frame_NNNNN.png with game time
     /// advancing exactly 1/--capture-fps per frame (smooth videos even when
     /// rendering is slow), then exit. The server runs stepped, in-process.

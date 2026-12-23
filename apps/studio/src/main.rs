@@ -291,6 +291,7 @@ fn main() -> AppExit {
         app.insert_resource(ocw_render::autoshot::AutoScreenshot {
             path,
             delay_s: args.screenshot_delay,
+            hdr: false,
         })
         .add_plugins(ocw_render::autoshot::AutoScreenshotPlugin);
     }

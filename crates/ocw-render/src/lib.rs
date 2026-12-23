@@ -42,6 +42,7 @@ pub mod frame_rate;
 pub mod gear;
 pub mod ground;
 pub mod ground_detail;
+pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
 pub mod house_check;
@@ -732,6 +733,8 @@ impl Plugin for OcwRenderPlugins {
             // The 3D views wait for Bevy's mesh bindings (the page log of
             // 2026-12-16: "module not found" at the start).
             shader_ready::ShaderLibraryPlugin,
+            // `shot.hdr`: the picture before the tonemapper (spec 11.4).
+            hdr_shot::HdrShotPlugin,
         ));
     }
 }
