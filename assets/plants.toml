@@ -49,8 +49,8 @@ id = "beech_bark"
 name = "Beech"
 kind = "bark"
 size_m = 1.4
-# No size on the page: a guess.
-mean = [0.089, 0.0941, 0.0572]
+# No size on the page: a guess by eye on a 40 cm trunk.
+mean = [0.0891, 0.0942, 0.0572]
 colour = [0.2, 0.195, 0.17]
 species = ["beech", "sycamore_maple", "fruit_tree"]
 recipe = { make = "photo", saturation = 0.25, flatten = 1.0, heal = [[0.475, 0.920, 0.070, 0.160, 0.001, 0.318], [0.635, 0.875, 0.130, 0.220, 0.993, 0.742], [0.275, 0.865, 0.110, 0.130, 0.997, 0.354], [0.855, 0.970, 0.130, 0.160, 0.967, 0.322]] }
@@ -91,7 +91,7 @@ id = "oak_bark"
 name = "Oak"
 kind = "bark"
 size_m = 1.4
-# No size on the page.
+# No size on the page: a guess by eye on a 40 cm trunk.
 mean = [0.2421, 0.1868, 0.0836]
 colour = [0.135, 0.113, 0.087]
 species = ["oak", "ash", "lime", "alder", "willow", "chestnut"]
@@ -123,7 +123,7 @@ id = "larch_bark"
 name = "Larch"
 kind = "bark"
 size_m = 1.1
-# No size on the page.
+# No size on the page: a guess by eye on a 40 cm trunk.
 mean = [0.2007, 0.1682, 0.1117]
 colour = [0.146, 0.11, 0.088]
 species = ["larch"]

@@ -6886,6 +6886,7 @@ dependencies = [
  "ttf-parser",
  "web-time",
  "wgpu",
+ "wgsl-parse",
 ]
 
 [[package]]

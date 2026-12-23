@@ -287,6 +287,28 @@ fn sheet_level(l: &Img, chain: &[Img], want: &[f32]) -> Plane {
     out
 }
 
+/// Colour (linear) with roughness or coverage as stored, RGBA8. In `f64`,
+/// unlike [`convert::stored_albedo`]: `powf` of an `f32` is not the same on
+/// Linux and macOS, and a texel would change by one step.
+fn stored_colour(p: &Plane) -> Vec<u8> {
+    let byte = |v: f64| (v * 255.0).round() as u8;
+    let srgb = |v: f32| {
+        let v = f64::from(v.clamp(0.0, 1.0));
+        byte(if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        })
+    };
+    p.data
+        .chunks(4)
+        .flat_map(|t| {
+            let a = byte(f64::from(t[3].clamp(0.0, 1.0)));
+            [srgb(t[0]), srgb(t[1]), srgb(t[2]), a]
+        })
+        .collect()
+}
+
 /// A picture as textures of `family`: albedo with roughness or coverage,
 /// and the normals.
 pub fn textures(
@@ -306,7 +328,7 @@ pub fn textures(
         meta.push((META_COVERAGE.into(), format!("{c:.4}")));
     }
     Ok((
-        convert::encode_levels(&l.colour, family.albedo(), meta, convert::stored_albedo)?,
+        convert::encode_levels(&l.colour, family.albedo(), meta, stored_colour)?,
         convert::encode_levels(
             &l.normal,
             family.normal(),
@@ -341,7 +363,7 @@ pub fn stamp(m: &PlantManifest, p: &Plant) -> String {
 /// other bytes on another processor, the picture must not.
 pub fn fingerprint(p: &Plant, img: &Img, px: u32) -> String {
     let l = levels(p.kind, img, px);
-    let mut bytes = convert::stored_albedo(&l.colour[0]);
+    let mut bytes = stored_colour(&l.colour[0]);
     bytes.extend(convert::stored_normals(&l.normal[0]));
     sha256_hex(&bytes)
 }
