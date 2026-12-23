@@ -79,9 +79,6 @@ const MAX_PER_STEP: u32 = 12;
 pub const BUILD_MARGIN_M: f32 = 30.0;
 /// … and dropped beyond the draw distance and this one.
 pub const DROP_MARGIN_M: f32 = 70.0;
-/// [`lazy_ground`] looks at every chunk only every this many frames while
-/// nothing is being built.
-pub const SCAN_EVERY: u32 = 4;
 /// Chunk meshes being built at a time.
 pub const MAX_TASKS: usize = 6;
 /// Points of a patch's rim.
@@ -1741,6 +1738,7 @@ pub struct BuildKey {
 
 /// A chunk of ground detail on its entity (placed at its centre).
 #[derive(Component)]
+#[component(on_add = crate::lazy_scan::ground_came)]
 pub struct LazyGround {
     pub src: Arc<DetailSource>,
     pub chunk: DetailChunk,
@@ -1885,9 +1883,21 @@ fn setup_materials(
     });
 }
 
+/// What [`lazy_ground`] keeps between frames.
+#[derive(Default)]
+pub struct GroundScan {
+    scan: crate::lazy_scan::Scan<(BuildKey, f32)>,
+    /// The chunks to build, nearest first (as the last pass over all chunks
+    /// saw them).
+    todo: std::collections::VecDeque<Entity>,
+}
+
 /// Builds the chunks' meshes near a camera on the task pool (nearest
 /// first, at most [`MAX_TASKS`] at a time), again when the preset's share
-/// or the snow changes, and drops them far away.
+/// or the snow changes, and drops them far away. All chunks (some 20,000
+/// with the tiles of a world set) are looked at when a camera has moved,
+/// chunks came or the settings changed ([`crate::lazy_scan`]); the frames
+/// between take finished builds and start waiting ones.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn lazy_ground(
     mut commands: Commands,
@@ -1898,17 +1908,18 @@ pub fn lazy_ground(
     view: Option<Res<crate::RideView>>,
     world: Option<Res<crate::package::PackageWorld>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
-    building: Query<(), With<GroundBuild>>,
+    come: Option<Res<crate::lazy_scan::ChunksCome>>,
     hold: Option<Res<crate::late::HoldResults>>,
     mut budget: Option<ResMut<crate::stream_budget::FrameBudget>>,
-    mut last: Local<(u32, Option<BuildKey>)>,
+    mut kept: Local<GroundScan>,
     mut chunks: Query<(
         Entity,
         Ref<GlobalTransform>,
         &mut LazyGround,
-        Option<&mut GroundBuild>,
+        Has<GroundBuild>,
         Option<&mut VisibilityRange>,
     )>,
+    mut tasks: Query<(Entity, &GlobalTransform, &mut GroundBuild)>,
 ) {
     let Some(materials) = materials else {
         return;
@@ -1920,134 +1931,155 @@ pub fn lazy_ground(
         .and_then(|v| v.weather.as_ref())
         .is_some_and(|w| w.ground.snow_cover() >= SNOW_HIDES_SMALL);
     let want = BuildKey { density, snow };
-    // A full pass over the chunks (some 20,000 with the tiles of a world
-    // set) every [`SCAN_EVERY`] frames while nothing is being built and
-    // nothing changed: at 40 km/h the rider moves less than a metre.
-    last.0 = last.0.wrapping_add(1);
-    if last.1 == Some(want) && building.is_empty() && !last.0.is_multiple_of(SCAN_EVERY) {
-        return;
-    }
-    last.1 = Some(want);
     let range = detail_range(draw_m);
     let eyes: Vec<Vec3> = cameras
         .iter()
         .filter(|(c, _)| c.is_active)
         .map(|(_, g)| g.translation())
         .collect();
-    let mut todo: Vec<(f32, Entity)> = Vec::new();
-    let mut busy = 0;
-    for (e, g, mut lazy, task, vr) in &mut chunks {
-        if g.is_added() {
-            continue;
-        }
-        if let Some(mut vr) = vr
-            && *vr != range
-        {
-            *vr = range.clone();
-        }
-        let at = g.translation();
-        let d = eyes
-            .iter()
+    let distance = |at: Vec3| {
+        eyes.iter()
             .map(|p| p.distance(at))
-            .fold(f32::INFINITY, f32::min);
-        if let Some(mut task) = task {
-            if d > draw_m + DROP_MARGIN_M || task.1 != want {
-                commands.entity(e).try_remove::<GroundBuild>();
-            } else if hold.is_none()
-                // A finished chunk waits while this frame's streaming
-                // budget is used up (spec 11.4.2 S4).
-                && (!task.0.is_finished()
-                    || budget.as_deref_mut().is_none_or(|b| {
-                        b.allows(crate::stream_budget::StreamKind::GroundDetail, false)
-                    }))
-                && let Some((solid, patches, n)) = check_ready(&mut task.0)
-            {
-                let started = bevy::platform::time::Instant::now();
-                // The meshes go on the chunk when the commands are applied –
-                // unless a world switch despawned it in between: then the
-                // result is dropped (`late`; it panicked once, 2026-11-27).
-                let key = task.1;
-                let solid = (!solid.indices.is_empty()).then(|| {
-                    (
-                        Mesh3d(crate::mesh_kind::add(
-                            &mut meshes,
-                            solid.mesh(),
-                            "ground detail",
-                        )),
-                        MeshMaterial3d(materials.solid.clone()),
-                    )
-                });
-                let patches = (!patches.indices.is_empty()).then(|| {
-                    (
-                        Mesh3d(crate::mesh_kind::add(
-                            &mut meshes,
-                            patches.mesh(),
-                            "ground detail",
-                        )),
-                        MeshMaterial3d(materials.patches.clone()),
-                        Transform::IDENTITY,
-                        Visibility::default(),
-                        NotShadowCaster,
-                        range.clone(),
-                        GroundPatches,
-                    )
-                });
-                let drawn = (
+            .fold(f32::INFINITY, f32::min)
+    };
+    // The builds under way: taken when done, given up far away or when the
+    // settings changed.
+    let mut busy = 0;
+    let mut given_up = false;
+    for (e, g, mut task) in &mut tasks {
+        let d = distance(g.translation());
+        if d > draw_m + DROP_MARGIN_M || task.1 != want {
+            commands.entity(e).try_remove::<GroundBuild>();
+            given_up = true;
+        } else if hold.is_none()
+            // A finished chunk waits while this frame's streaming
+            // budget is used up (spec 11.4.2 S4).
+            && (!task.0.is_finished()
+                || budget.as_deref_mut().is_none_or(|b| {
+                    b.allows(crate::stream_budget::StreamKind::GroundDetail, false)
+                }))
+            && let Some((solid, patches, n)) = check_ready(&mut task.0)
+        {
+            let started = bevy::platform::time::Instant::now();
+            // The meshes go on the chunk when the commands are applied –
+            // unless a world switch despawned it in between: then the
+            // result is dropped (`late`; it panicked once, 2026-11-27).
+            let key = task.1;
+            let solid = (!solid.indices.is_empty()).then(|| {
+                (
+                    Mesh3d(crate::mesh_kind::add(
+                        &mut meshes,
+                        solid.mesh(),
+                        "ground detail",
+                    )),
+                    MeshMaterial3d(materials.solid.clone()),
+                )
+            });
+            let patches = (!patches.indices.is_empty()).then(|| {
+                (
+                    Mesh3d(crate::mesh_kind::add(
+                        &mut meshes,
+                        patches.mesh(),
+                        "ground detail",
+                    )),
+                    MeshMaterial3d(materials.patches.clone()),
+                    Transform::IDENTITY,
                     Visibility::default(),
+                    NotShadowCaster,
                     range.clone(),
-                    crate::flight_world::TileDetail,
+                    GroundPatches,
+                )
+            });
+            let drawn = (
+                Visibility::default(),
+                range.clone(),
+                crate::flight_world::TileDetail,
+            );
+            commands.entity(e).late("ground detail", move |ew| {
+                put_ground(ew, key, n, solid, patches, drawn)
+            });
+            if let Some(b) = budget.as_deref_mut() {
+                b.spent(
+                    crate::stream_budget::StreamKind::GroundDetail,
+                    started.elapsed().as_secs_f32() * 1000.0,
+                    false,
                 );
-                commands.entity(e).late("ground detail", move |ew| {
-                    put_ground(ew, key, n, solid, patches, drawn)
-                });
-                if let Some(b) = budget.as_deref_mut() {
-                    b.spent(
-                        crate::stream_budget::StreamKind::GroundDetail,
-                        started.elapsed().as_secs_f32() * 1000.0,
-                        false,
-                    );
-                }
-            } else {
-                busy += 1;
             }
-            continue;
-        }
-        let built = lazy.built.is_some();
-        match ground_step(d, draw_m, built, lazy.built == Some(want)) {
-            GroundStep::Build => todo.push((d, e)),
-            GroundStep::Drop => {
-                commands
-                    .entity(e)
-                    .try_remove::<(
-                        Mesh3d,
-                        MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
-                    )>()
-                    .try_remove::<Drawn>();
-                if let Some(old) = lazy.patches.take() {
-                    commands.entity(old).try_despawn();
-                }
-                lazy.built = None;
-                lazy.bits = 0;
-            }
-            GroundStep::Keep => {}
+        } else {
+            busy += 1;
         }
     }
-    todo.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for &(_, e) in todo.iter().take(MAX_TASKS.saturating_sub(busy)) {
-        if let Ok((_, _, lazy, _, _)) = chunks.get(e) {
-            let src = lazy.src.clone();
-            // The tile is no longer resident: nothing to build.
-            let Some(pkg) = src.package(world.as_deref()) else {
+    // (A world whose packages changed may have a chunk's tile again.)
+    let changed = world.as_ref().is_some_and(|w| w.is_changed());
+    if changed {
+        kept.scan.again();
+    }
+    if kept.scan.due(&eyes, come.map(|c| c.ground), (want, draw_m)) {
+        let mut todo: Vec<(f32, Entity)> = Vec::new();
+        let mut placeless = false;
+        for (e, g, mut lazy, building, vr) in &mut chunks {
+            if g.is_added() {
+                placeless = true;
                 continue;
-            };
-            let chunk = lazy.chunk.clone();
-            let p = Params { density, snow };
-            let task =
-                AsyncComputeTaskPool::get().spawn(async move { src.build(&pkg, &chunk, &p) });
-            commands
-                .entity(e)
-                .late_insert("ground detail", GroundBuild(task, want));
+            }
+            if let Some(mut vr) = vr
+                && *vr != range
+            {
+                *vr = range.clone();
+            }
+            if building {
+                continue;
+            }
+            let d = distance(g.translation());
+            let built = lazy.built.is_some();
+            match ground_step(d, draw_m, built, lazy.built == Some(want)) {
+                GroundStep::Build => todo.push((d, e)),
+                GroundStep::Drop => {
+                    commands
+                        .entity(e)
+                        .try_remove::<(
+                            Mesh3d,
+                            MeshMaterial3d<crate::see_through::SeeThroughMaterial>,
+                        )>()
+                        .try_remove::<Drawn>();
+                    if let Some(old) = lazy.patches.take() {
+                        commands.entity(old).try_despawn();
+                    }
+                    lazy.built = None;
+                    lazy.bits = 0;
+                }
+                GroundStep::Keep => {}
+            }
         }
+        todo.sort_by(|a, b| a.0.total_cmp(&b.0));
+        kept.todo.clear();
+        kept.todo.extend(todo.into_iter().map(|(_, e)| e));
+        if placeless {
+            kept.scan.again();
+        }
+    }
+    // The next pass sees the chunks given up now as waiting.
+    if given_up {
+        kept.scan.again();
+    }
+    while busy < MAX_TASKS
+        && let Some(e) = kept.todo.pop_front()
+    {
+        let Ok((_, _, lazy, ..)) = chunks.get(e) else {
+            continue;
+        };
+        let src = lazy.src.clone();
+        // The tile is no longer resident: nothing to build.
+        let Some(pkg) = src.package(world.as_deref()) else {
+            continue;
+        };
+        busy += 1;
+        let chunk = lazy.chunk.clone();
+        let p = Params { density, snow };
+        let task = AsyncComputeTaskPool::get().spawn(async move { src.build(&pkg, &chunk, &p) });
+        commands
+            .entity(e)
+            .late_insert("ground detail", GroundBuild(task, want));
     }
 }
 

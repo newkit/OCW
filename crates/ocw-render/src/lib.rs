@@ -55,6 +55,7 @@ pub mod junction;
 pub mod junction_mesh;
 pub mod late;
 pub mod light_look;
+pub mod lazy_scan;
 pub mod lod;
 pub mod lod_blend;
 pub mod materials;
