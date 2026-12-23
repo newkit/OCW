@@ -12,8 +12,11 @@ scripts/measure-fps.sh), at the target's frame cap (`--no-vsync --max-fps
 60`: the app as a rider sees it on a 60 Hz screen; `--uncapped` for A/B
 comparisons), else on Xvfb with software Vulkan (lavapipe), where only the
 relative rules count. Before every run it waits for a quiet machine (no
-cargo / rustc / other ocw-desktop, at most `--busy-max` cores in use); a
-run that still finds it busy after `--max-wait` is marked *not measured*.
+cargo / rustc / other ocw-desktop, at most `--busy-max` cores in use), at
+most `--max-wait` seconds (10 minutes; `OCW_PERF_MAX_WAIT`): a build machine
+is rarely quiet for long, and a waiting run holds its build slot. Then it
+runs anyway and is marked *taken beside other work* (`"busy": true`): shown,
+never a baseline, not measured for the verdict.
 The runs' median against the scene's baseline (tests/perf-baselines/,
 11.4.2 Q7) gives PASS / FAIL / REGRESSION (scripts/perf_baseline.py); the
 frame-rate tests warn only (Q3 (b)), the exit code is 0 unless `--strict`.
@@ -91,19 +94,28 @@ def others_running():
     return None
 
 
-def wait_quiet(busy_max, max_wait_s, log=print):
-    """Waits for a quiet machine; False if still busy after `max_wait_s`."""
-    t0 = time.time()
+# How long a run waits for a quiet machine by default (s): then it runs
+# beside the other work and is marked so (the user's coordinator, 2026-12-23:
+# runs waited hours for a quiet machine while holding a build slot).
+MAX_WAIT_S = 600.0
+
+
+def wait_quiet(busy_max, max_wait_s, log=print, sleep=time.sleep, clock=time.time):
+    """Waits for a quiet machine, at most `max_wait_s`; False (the run is
+    then taken beside other work) if it is still busy by then."""
+    t0 = clock()
     while True:
         other = others_running()
         busy = busy_cores()
         if not other and busy <= busy_max:
             return True
-        if time.time() - t0 > max_wait_s:
-            log(f"still busy after {max_wait_s:.0f} s ({other or f'{busy:.1f} cores'}): not measured")
+        waited = clock() - t0
+        if waited >= max_wait_s:
+            log(f"still busy after {waited:.0f} s ({other or f'{busy:.1f} cores'}): "
+                "running anyway, taken beside other work (not measured)")
             return False
         log(f"{time.strftime('%T')} busy ({other or f'{busy:.1f} cores in use'}), waiting")
-        time.sleep(30)
+        sleep(min(30.0, max(0.0, max_wait_s - waited)))
 
 
 def scenes(path):
@@ -271,7 +283,8 @@ def main(argv=None):
     p.add_argument("--baselines", default=os.path.join(ROOT, "tests/perf-baselines"))
     p.add_argument("--write-baseline", metavar="REASON", help="write the runs as the scenes' new baselines")
     p.add_argument("--busy-max", type=float, default=float(os.environ.get("OCW_PERF_BUSY", "1.0")))
-    p.add_argument("--max-wait", type=float, default=1800.0, help="give up waiting for a quiet machine after (s)")
+    p.add_argument("--max-wait", type=float, default=float(os.environ.get("OCW_PERF_MAX_WAIT", MAX_WAIT_S)),
+                   help="wait at most this long for a quiet machine (s, default 600), then run beside the other work")
     p.add_argument("--no-wait", action="store_true", help="do not wait for a quiet machine (runs count as busy if it is not)")
     p.add_argument("--beside-work", action="store_true", help="show the numbers of runs on a busy machine too (marked; never a baseline)")
     p.add_argument("--no-pictures", action="store_true", help="no extra run with the graph on for the screenshot")
@@ -339,7 +352,7 @@ def main(argv=None):
                 json.dump(run, f, indent=1)
             s = run["summary"]
             print(f"{name} run {r}: p50 {s['p50_ms']:.1f} ms, p99 {s['p99_ms']:.1f} ms, 1 % low {s['low1_fps']:.0f} fps, "
-                  f"{s['hitches_per_min']:.1f} hitches/min, {run['verdict']}{' (busy)' if not quiet else ''}")
+                  f"{s['hitches_per_min']:.1f} hitches/min, {run['verdict']}{' (busy: taken beside other work)' if not quiet else ''}")
             gpu = pb.gpu_text(pb.gpu_medians([run]))
             if gpu:
                 print(f"  {gpu}")
