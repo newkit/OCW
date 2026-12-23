@@ -280,7 +280,10 @@ mod tests {
                         Finish::Painted
                             | Finish::Galvanised
                             | Finish::Layer(
-                                Layer::Concrete | Layer::Stone | Layer::Timber | Layer::RoofShingles
+                                Layer::Concrete
+                                    | Layer::Stone
+                                    | Layer::Timber
+                                    | Layer::RoofShingles
                             )
                     ),
                     "{p:?} of {m:?}: {f:?}"

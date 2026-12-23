@@ -51,13 +51,23 @@ fn unit(v: u32) -> f32 {
     return f32(v >> 8u) / 16777216.0;
 }
 
-// Smooth noise, 0 … 1, one cell per unit.
+// Smooth noise, 0 … 1, one cell per unit. Its hash is the cheapest that
+// still looks random at this size: six multiplications for four corners.
+fn corner(h: u32) -> f32 {
+    let g = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    return f32(g >> 16u) / 65535.0;
+}
+
 fn noise(p: vec2<f32>) -> f32 {
     let c = floor(p);
     let f = p - c;
     let w = f * f * (3.0 - 2.0 * f);
-    let a = mix(unit(cell_hash(c)), unit(cell_hash(c + vec2<f32>(1.0, 0.0))), w.x);
-    let b = mix(unit(cell_hash(c + vec2<f32>(0.0, 1.0))), unit(cell_hash(c + vec2<f32>(1.0, 1.0))), w.x);
+    let x = bitcast<u32>(i32(c.x)) * 0x9E3779B1u;
+    let y = bitcast<u32>(i32(c.y)) * 0x85EBCA77u;
+    let x1 = x + 0x9E3779B1u;
+    let y1 = y + 0x85EBCA77u;
+    let a = mix(corner(x ^ y), corner(x1 ^ y), w.x);
+    let b = mix(corner(x ^ y1), corner(x1 ^ y1), w.x);
     return mix(a, b, w.y);
 }
 
@@ -69,9 +79,11 @@ fn lay(layer: u32, beam: bool, uv: vec2<f32>, m: vec2<f32>) -> Laid {
     l.uv2 = uv;
     l.side = vec2<f32>(1.0);
     l.other = 0.0;
-    // Lighter and darker places of 5 to 10 m.
-    l.tone = 0.93 + 0.14 * noise(m / 7.0);
-    if layer == CONCRETE {
+    // Lighter and darker places of 5 to 10 m; on concrete stains, longer
+    // down than along.
+    let concrete = layer == CONCRETE;
+    l.tone = 0.92 + 0.16 * noise(m * select(vec2<f32>(0.14), vec2<f32>(0.4, 0.13), concrete));
+    if concrete {
         // One of the four panels, half of them mirrored.
         let p = (uv - PANEL_JOINT) * 2.0;
         let cell = floor(p);
@@ -83,8 +95,6 @@ fn lay(layer: u32, beam: bool, uv: vec2<f32>, m: vec2<f32>) -> Laid {
         }
         l.uv = PANEL_JOINT + (q + vec2<f32>(f32(h & 1u), f32((h >> 1u) & 1u))) * 0.5;
         l.tone = l.tone * (0.965 + 0.07 * unit(pcg(h)));
-        // Wide weak stains, longer down than along.
-        l.tone = l.tone * (0.95 + 0.1 * noise(m * vec2<f32>(0.55, 0.16) + 31.0));
     } else if layer == TIMBER && beam {
         // One piece of wood: the inside of a single board, mirrored to and
         // fro round the member, no joint.
@@ -142,6 +152,9 @@ fn edge(layer: u32, coping: bool, at: f32, m: vec2<f32>, aa: f32) -> Edge {
     e.tone = 1.0;
     if layer == CONCRETE {
         // Water runs down a deck's side and hangs at its lower edge.
+        if at > 1.1 {
+            return e;
+        }
         let far = smoothstep(0.08, 0.35, aa);
         let streak = mix(noise(vec2<f32>(m.x * 3.1, m.y * 0.4)), 0.5, far);
         e.tone = 1.0 - 0.36 * (1.0 - smoothstep(0.0, 0.15 + 0.95 * streak, at));

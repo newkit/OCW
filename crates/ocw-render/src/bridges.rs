@@ -6,7 +6,7 @@
 //! [`ocw_world::looks::bridge_look`]; without a material library the same
 //! meshes show the plain colours.
 
-use ocw_world::bridges::{Bridge, bridge_mesh};
+use ocw_world::bridges::{Bridge, BridgePiece, bridge_mesh};
 use ocw_world::looks::bridge_look;
 use ocw_world::package::{TileKey, WorldPackage};
 
@@ -47,7 +47,17 @@ pub fn bridge_arrays(bridges: &[(&Bridge, [f32; 3])]) -> MeshArrays {
         }
         m.positions.extend_from_slice(&g.positions);
         m.normals.extend_from_slice(&g.normals);
-        m.indices.extend(g.indices.iter().map(|i| i + base));
+        // The deck's top (nearly all under the road) and underside last:
+        // the sides and parapets drawn before hide most of them, and the
+        // GPU shades only what is seen.
+        let late = |t: &[u32; 3]| {
+            let piece = g.pieces[t[0] as usize];
+            matches!(piece, BridgePiece::DeckTop | BridgePiece::Underside)
+        };
+        let (triangles, _) = g.indices.as_chunks::<3>();
+        let first = triangles.iter().filter(|t| !late(t));
+        let ordered = first.chain(triangles.iter().filter(|t| late(t))).flatten();
+        m.indices.extend(ordered.map(|i| i + base));
     }
     m
 }
@@ -544,6 +554,22 @@ mod tests {
         let one = bridge_arrays(&[(&a, PAINT)]);
         assert_eq!(m.indices.len(), 2 * one.indices.len());
         assert_eq!(m.uvs[..one.uvs.len()], one.uvs[..]);
+        // Every triangle of the mesh once, the deck's top and underside
+        // after what hides them.
+        let g = bridge_mesh(&a);
+        let sorted = |i: &[u32]| {
+            let mut t = i.as_chunks::<3>().0.to_vec();
+            t.sort_unstable();
+            t
+        };
+        assert_eq!(sorted(&one.indices), sorted(&g.indices));
+        let hidden = |t: &[u32; 3]| {
+            let piece = g.pieces[t[0] as usize];
+            matches!(piece, BridgePiece::DeckTop | BridgePiece::Underside)
+        };
+        let triangles = one.indices.as_chunks::<3>().0;
+        let order: Vec<bool> = triangles.iter().map(hidden).collect();
+        assert!(order.is_sorted() && order.contains(&true) && order.contains(&false));
     }
 
     /// The shader knows the codes; it takes no texture of its own (WebGL 2:
