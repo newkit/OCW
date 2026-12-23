@@ -5,9 +5,9 @@
     make materials-web web && scripts/material-web-shots.py
         [--engine webkit|chromium] [--only GLOB,...] [--materials on]
         [--size 402x874] [--out DIR] [--frames SECONDS] [--memory phone]
-        [--no-landscape] [--dir target/web]
+        [--no-landscape] [--dir target/web] [--gpu webgl2]
 
-Rides every scene of scripts/material-web-shots.json twice on WebGL 2 at Low
+Rides every scene of scripts/material-web-shots.json twice at Low
 in the phone's memory mode: with `materials=off` (the flat colours of
 before) and with `--materials`; saves SCENE-{flat,textured}[-land].jpg from
 the same place, camera, time and rider, and OUT/report.json: the format
@@ -101,6 +101,7 @@ def main():
     p.add_argument("--out", default="test-output/material-web")
     p.add_argument("--frames", type=float, default=0.0)
     p.add_argument("--memory", default="phone")
+    p.add_argument("--gpu", default="webgl2", choices=["webgl2", "webgpu"], help="webgpu: chromium only")
     p.add_argument("--quality", default="low")
     p.add_argument("--no-landscape", action="store_true")
     p.add_argument("--settle", type=float, default=15.0)
@@ -125,7 +126,7 @@ def main():
             browser = web_browser.mute_browser(pw.chromium.launch(
                 executable_path=web_browser.find(), env=web_browser.browser_env(),
                 args=["--ignore-gpu-blocklist", "--enable-gpu-rasterization", "--use-angle=vulkan",
-                      "--enable-features=Vulkan", "--disable-frame-rate-limit", "--disable-gpu-vsync",
+                      "--enable-features=Vulkan", "--enable-unsafe-webgpu", "--disable-frame-rate-limit", "--disable-gpu-vsync",
                       *web_browser.MUTE_FLAGS]))
         device = {k: v for k, v in pw.devices["iPhone 15"].items() if k != "default_browser_type"}
         device.update(viewport={"width": w, "height": h}, screen={"width": w, "height": h})
@@ -138,7 +139,7 @@ def main():
                 lines = []
                 pg.on("console", lambda m, lines=lines: lines.append(f"{m.type}: {m.text[:600]}"))
                 pg.on("pageerror", lambda e, lines=lines: lines.append(f"PAGEERROR {e}"))
-                q = {"gpu": "webgl2", "quality": a.quality, "memory": a.memory, "bots": 0, "power": 0,
+                q = {"gpu": a.gpu, "quality": a.quality, "memory": a.memory, "bots": 0, "power": 0,
                      "world": conf["worlds"][s["world"]], "trust-root": root_key, "materials": option,
                      "name": RIDERS[s["rider"]]}
                 q.update({"route": s["route"]} if "route" in s else {"free": 1, "near": s["near"]})
