@@ -23,6 +23,10 @@
 #   scripts/remote-gc.sh --help           the rules and their thresholds
 #                                         (OCW_GC_* environment variables)
 #
+# A branch is finished when it is contained in an integration branch on origin
+# (main, realism; OCW_GC_INTEGRATION_BRANCHES). Those branches themselves never
+# are, and --branch refuses them.
+#
 # Besides <repo>-* the rules cover "loose" checkouts: folders remote.sh made
 # next to the main one under another name (OCW_REMOTE_TREE, e.g.
 # swipe-before-HEAD; proof: .ocw-sync/ and no .git). Only their target/ goes,

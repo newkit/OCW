@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 import cleanup_rules as r
+import janitor
 
 GB = 10 ** 9
 NOW = 1_800_000_000
@@ -518,6 +519,21 @@ class TargetIdleTest(unittest.TestCase):
 
 # the former 24 h window: low-disk mode matters for checkouts synced within it
 DAY = r.limits({"OCW_GC_TARGET_IDLE_H": "24"})
+
+
+class DiskEmergencyTest(unittest.TestCase):
+    def test_above_90_takes_open_and_realism_targets_idle_an_hour(self):
+        facts = r.make_facts(["main", "open-one", "done", "just"], merged=["main", "done", "just"],
+                             own=["done", "just"], into={"done": "realism", "just": "realism"})
+        inv = {"now": NOW, "disk": {"used": 490 * GB, "free": 10 * GB},
+               "checkouts": [co("done", idle=2 * H, gb=40), co("open-one", idle=3 * H, gb=70),
+                             co("just", idle=600, gb=78)]}
+        p = janitor.plan_machine(inv, facts, NOW, LIM)
+        self.assertEqual(p["level"], 92)
+        got = {a["path"]: a["reason"] for a in p["actions"]}
+        self.assertEqual(sorted(got), ["OCW-done/target", "OCW-open-one/target"])  # synced 10 min ago stays
+        self.assertEqual(got["OCW-done/target"], "merged into realism")
+        self.assertIn("least recently used", got["OCW-open-one/target"])
 
 
 class LowDiskTest(unittest.TestCase):
@@ -1248,6 +1264,87 @@ class ParserTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
+class IntegrationTest(unittest.TestCase):
+    """Work that lands on `realism` (only on origin, as here: no local branch)."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp(prefix="ocw-gc-git-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.repo = tmp / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        (self.repo / "Cargo.toml").write_text('version = "0.2.0"\n')
+        self.git("add", "Cargo.toml")
+        self.git("commit", "-q", "-m", "one")
+        self.git("init", "-q", "--bare", str(tmp / "origin.git"))
+        self.git("remote", "add", "origin", str(tmp / "origin.git"))
+        self.git("push", "-q", "origin", "main", "main:realism", "main:other-line")
+        # a topic landed with a merge commit
+        self.work("topic")
+        self.land("land", "topic")
+        # a branch made at what is realism's tip now, without commits
+        self.git("branch", "idle-old", "origin/realism")
+        # a landing branch that realism was fast-forwarded to
+        self.work("more")
+        self.land("land-two", "more")
+        # realism moves on by a branch that merged it in: idle-old's tip leaves the first-parent line
+        self.work("third")
+        self.git("checkout", "-q", "third")
+        self.git("merge", "-q", "--no-ff", "-m", "realism into third", "origin/realism")
+        self.git("push", "-q", "origin", "third:realism")
+        self.git("branch", "idle-new", "origin/realism")
+        self.work("still-open")
+        self.work("elsewhere")
+        self.git("push", "-q", "origin", "elsewhere:other-line")
+        self.git("checkout", "-q", "main")
+
+    def git(self, *a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"]
+                       + list(a), cwd=self.repo, check=True, capture_output=True)
+
+    def work(self, branch):
+        self.git("checkout", "-q", "--no-track", "-b", branch, "origin/realism")
+        self.git("commit", "-q", "--allow-empty", "-m", branch)
+
+    def land(self, landing, topic):
+        self.git("checkout", "-q", "--no-track", "-b", landing, "origin/realism")
+        self.git("merge", "-q", "--no-ff", "-m", "merge " + topic, topic)
+        self.git("push", "-q", "origin", landing + ":realism")
+
+    def test_merged_into_realism(self):
+        f = r.git_facts(self.repo, integration=("main", "realism"))
+        state = {s: r.branch_state(s, f) for s in ("topic", "land", "more", "land-two", "third", "idle-old",
+                                                     "idle-new", "still-open", "elsewhere", "realism", "main")}
+        self.assertEqual(state, {
+            "topic": "merged-own", "land": "merged-own", "more": "merged-own", "land-two": "merged-own",
+            "third": "merged-own", "idle-old": "merged-fresh", "idle-new": "merged-fresh", "still-open": "open",
+            "elsewhere": "open",  # only on origin/other-line, which is no integration branch
+            "realism": "integration", "main": "integration"})
+        d = r.decide(co("topic", idle=2 * H), f, LIM, NOW)
+        self.assertEqual((d["action"], d["reason"]), ("target", "merged into realism"))
+        d = r.decide(co("topic", idle=60), f, LIM, NOW)
+        self.assertEqual((d["action"], d["reason"]), ("keep", "merged into realism, but synced 1m ago"))
+        self.assertEqual(r.decide(co("idle-old", idle=2 * D), f, LIM, NOW)["action"], "keep")
+        for suffix in ("realism", "main"):
+            self.assertEqual(r.decide(co(suffix, idle=60 * D), f, LIM, NOW)["action"], "keep")
+
+    def test_the_list_is_configurable(self):
+        f = r.git_facts(self.repo, integration=("other-line",))  # main always counts
+        self.assertEqual(r.branch_state("elsewhere", f), "merged-own")
+        self.assertEqual(r.merged_into("elsewhere", f), "other-line")
+        self.assertEqual(r.branch_state("still-open", f), "open")
+        self.assertEqual(r.integration_branches({}), ("main", "realism"))
+        self.assertEqual(r.integration_branches({"OCW_GC_INTEGRATION_BRANCHES": "a, b main"}), ("main", "a", "b"))
+        self.assertIn("OCW_GC_INTEGRATION_BRANCHES", r.limits_help())
+        # a name origin does not have is skipped
+        self.assertEqual(r.branch_state("topic", r.git_facts(self.repo, integration=("nothing",))), "open")
+
+    def test_cleanup_on_merge_refuses_an_integration_branch(self):
+        for name in ("main", "realism"):
+            with self.assertRaises(ValueError):
+                r.branch_item("OCW", name)
+
+
 class GitFactsTest(unittest.TestCase):
     def test_scratch_repository(self):
         tmp = Path(tempfile.mkdtemp(prefix="ocw-gc-git-"))
@@ -1280,7 +1377,7 @@ class GitFactsTest(unittest.TestCase):
         state = lambda s: r.branch_state(s, f)  # noqa: E731
         self.assertEqual(state("worktree-agent-done"), "merged-own")   # merged with a merge commit
         self.assertEqual(state("worktree-agent-new"), "merged-fresh")  # a new agent's branch looks merged
-        self.assertEqual(state("merge-hud"), "merged-fresh")           # main was fast-forwarded to it
+        self.assertEqual(state("merge-hud"), "merged-own")             # it made the commit main was fast-forwarded to
         self.assertEqual(state("worktree-agent-open"), "open")
         self.assertEqual(state("worktree-agent-gone"), "gone")
         self.assertEqual(f["worktrees"], {"main", "worktree-agent-new"})

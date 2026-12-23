@@ -840,7 +840,7 @@ impl FieldSource<'_> {
     fn height(&self, m: Option<f64>) -> (String, &'static str) {
         m.map_or((NONE.into(), ""), |m| {
             let (h, u) = self.units.height(m);
-            (format!("{h:.0}"), u)
+            (ocw_core::rounded(h, 0), u)
         })
     }
 
@@ -875,7 +875,7 @@ impl FieldSource<'_> {
         let f = |icon: Icon, value: String, unit: &str| {
             NaviField::new(v.label(), Some(icon), value, unit)
         };
-        let whole = |x: Option<f64>| x.map_or(NONE.into(), |x| format!("{x:.0}"));
+        let whole = |x: Option<f64>| x.map_or(NONE.into(), |x| ocw_core::rounded(x, 0));
         // A bump is no climb: dashes.
         let climb = self.climb.filter(|c| c.gain_m >= 5.0);
         let workout = view.workout.as_ref();
@@ -911,7 +911,7 @@ impl FieldSource<'_> {
                 let x = local.zip(kg).map(|(l, kg)| l.power_w / kg);
                 f(
                     Icon::Power,
-                    x.map_or(NONE.into(), |x| format!("{x:.1}")),
+                    x.map_or(NONE.into(), |x| ocw_core::rounded(x, 1)),
                     "W/kg",
                 )
             }
@@ -937,13 +937,12 @@ impl FieldSource<'_> {
             V::HeartAvg => f(Icon::Heart, whole(totals.average_heart_rate_bpm()), "bpm"),
             V::Energy => f(Icon::Energy, whole(Some(totals.energy_j / 1000.0)), "kJ"),
             V::Gradient => {
-                let g = local.zip(self.track).map(|(l, t)| {
-                    let g = t.sample(l.state.distance).grade * 100.0;
-                    if g.abs() < 0.05 { 0.0 } else { g }
-                });
+                let g = local
+                    .zip(self.track)
+                    .map(|(l, t)| t.sample(l.state.distance).grade * 100.0);
                 f(
                     Icon::Grade,
-                    g.map_or(NONE.into(), |g| format!("{g:.1}")),
+                    g.map_or(NONE.into(), |g| ocw_core::rounded(g, 1)),
                     "%",
                 )
             }
@@ -1019,7 +1018,7 @@ impl FieldSource<'_> {
             Units::Metric => (w.state.temperature_c, "°C"),
             Units::Imperial => (w.state.temperature_c * 1.8 + 32.0, "°F"),
         };
-        NaviField::new(label, Some(icon), format!("{t:.0}"), u)
+        NaviField::new(label, Some(icon), ocw_core::rounded(t, 0), u)
     }
 
     /// The wind at the rider with its arrow relative to the heading.
@@ -1653,6 +1652,12 @@ pub fn draw_screens(
     let Some(mut sv) = screen_view(screen, screens.config(), &from) else {
         return;
     };
+    // The size of the values goes by the fields the screen has, also where
+    // the column is too short for all of them.
+    let fields = sv.fields.len();
+    if screen != NaviScreen::Status {
+        sv.fit(w, info.max_h.max(h));
+    }
     if screen == NaviScreen::Status {
         let chars = sv.device.as_ref().map_or(0, |d| d.chars().count());
         let parts = StatusParts::fitting(w, info.max_h.max(h), view.damage.as_ref(), chars);
@@ -1669,14 +1674,9 @@ pub fn draw_screens(
         }
     }
     // The sizes follow the navi's width (smaller on a phone).
-    let k = (w / crate::navi_map::MAP_W).clamp(0.55, 1.2);
-    let (cols, cell_w) = grid(w, sv.columns);
-    let value_font = if sv.columns >= 3 && cols < 3 {
-        // Three columns put in two (a narrow navi).
-        VALUE_FONT
-    } else {
-        value_font(sv.fields.len(), cols)
-    } * k;
+    let k = navi_scale(w);
+    let (_, cell_w) = grid(w, sv.columns);
+    let value_font = screen_value_font(w, sv.columns, fields);
     for (c, mut n) in &mut nodes.p5() {
         let on = c.0 < sv.fields.len();
         set_display(&mut n, on);
@@ -1686,7 +1686,7 @@ pub fn draw_screens(
     }
     for mut n in &mut nodes.p2() {
         set_display(&mut n, !sv.bars.is_empty());
-        let bh = px((96.0 * k).round());
+        let bh = px(profile_height(w));
         if n.height != bh {
             n.height = bh;
         }
@@ -1784,7 +1784,13 @@ pub fn draw_screens(
 /// (three only where they are wide enough) and a cell's width.
 pub fn grid(w: f32, columns: usize) -> (usize, f32) {
     let inner = w - 10.0;
-    let cell = |c: usize| ((inner - 4.0 * (c as f32 - 1.0)) / c as f32).floor();
+    // Never the whole width exactly: with a pixel ratio like 2.625 the
+    // layout's sum came out a hair over it, the two columns became one and
+    // the lower values were cut (a phone held sideways, 2026-12-23).
+    let cell = |c: usize| {
+        let room = (inner - 4.0 * (c as f32 - 1.0)) / c as f32;
+        room.floor().min(room - 0.05)
+    };
     let c = columns.max(1);
     if c >= 3 && cell(c) < 60.0 {
         (2, cell(2))
@@ -1955,14 +1961,82 @@ pub fn status_height(
     10.0 + widget + row + device
 }
 
-/// The height (UI px) of a screen of `fields` fields `width` wide – for the
-/// fit test (the panel grows where the map's height is too little).
+/// The scale of what a navi screen `width` UI px wide shows (1 at the
+/// navi's full width).
+fn navi_scale(width: f32) -> f32 {
+    (width / crate::navi_map::MAP_W).clamp(0.55, 1.2)
+}
+
+/// The values' font on a screen `width` wide with `fields` fields in
+/// `columns` columns.
+fn screen_value_font(width: f32, columns: usize, fields: usize) -> f32 {
+    let (cols, _) = grid(width, columns);
+    let font = if columns >= 3 && cols < 3 {
+        // Three columns put in two (a narrow navi).
+        VALUE_FONT
+    } else {
+        value_font(fields, cols)
+    };
+    font * navi_scale(width)
+}
+
+/// The height of the Climb screen's profile on a screen `width` wide.
+fn profile_height(width: f32) -> f32 {
+    (96.0 * navi_scale(width)).round()
+}
+
+/// The height (UI px) of a screen of `fields` fields `width` wide (the
+/// panel grows where the map's height is too little).
 pub fn fields_height(width: f32, fields: usize) -> f32 {
-    let k = (width / crate::navi_map::MAP_W).clamp(0.55, 1.2);
     let columns = if fields <= 2 { 1 } else { 2 };
-    let rows = fields.div_ceil(columns) as f32;
-    let cell = 6.0 + LABEL_FONT * 1.2 + value_font(fields, columns) * k * 1.2;
-    10.0 + rows * cell + (rows - 1.0) * 4.0
+    grid_height(width, columns, fields, fields)
+}
+
+/// The height (UI px) of the first `shown` of `fields` fields in `columns`
+/// columns, with the panel's padding.
+fn grid_height(width: f32, columns: usize, fields: usize, shown: usize) -> f32 {
+    let (cols, _) = grid(width, columns);
+    let rows = shown.div_ceil(cols) as f32;
+    let name = (LABEL_FONT * 1.2).max(CELL_ICON);
+    let cell = 6.0 + name + screen_value_font(width, columns, fields) * 1.2;
+    10.0 + rows * cell + (rows - 1.0).max(0.0) * 4.0
+}
+
+impl ScreenView {
+    /// The height (UI px) of this field screen (not the Status screen:
+    /// [`status_height`]) `width` wide, its values as large as with
+    /// `fields` fields.
+    fn height(&self, width: f32, fields: usize) -> f32 {
+        let profile = if self.bars.is_empty() {
+            0.0
+        } else {
+            profile_height(width) + 4.0
+        };
+        profile + grid_height(width, self.columns, fields, self.fields.len())
+    }
+
+    /// Leaves out as a whole what has no room in `room` UI px of height (a
+    /// phone), as [`StatusParts`] does for the Status screen: on Climb the
+    /// gradient first (the status line and the lights at the top show it),
+    /// so the way and the time to the top share a row, then the profile; on
+    /// a screen of fields its last row, then the one before.
+    pub fn fit(&mut self, width: f32, room: f32) {
+        let fields = self.fields.len();
+        let (cols, _) = grid(width, self.columns);
+        if !self.bars.is_empty() && self.height(width, fields) > room {
+            if fields > cols {
+                self.fields
+                    .retain(|f| f.label != NaviValue::Gradient.label());
+            }
+            if self.height(width, fields) > room {
+                self.bars.clear();
+            }
+        }
+        while self.fields.len() > cols && self.height(width, fields) > room {
+            let rows = self.fields.len().div_ceil(cols);
+            self.fields.truncate((rows - 1) * cols);
+        }
+    }
 }
 
 /// Adds the navi screens' resources and systems (the drawing only where
@@ -2684,6 +2758,57 @@ pub(crate) mod tests {
             units: Units::Metric,
         };
         assert_eq!(from.field(NaviValue::Riders, 190).text(), "Riders 1 near");
+    }
+
+    /// A short column on a phone: parts leave as a whole, in order.
+    #[test]
+    fn a_short_field_screen_leaves_parts_out() {
+        let field = |v: NaviValue| NaviField::new(v.label(), None, "7.6".into(), "");
+        let climb = || ScreenView {
+            fields: [NaviValue::Gradient, NaviValue::ToTop, NaviValue::TopIn]
+                .map(field)
+                .to_vec(),
+            columns: 3,
+            bars: vec![(0.5, GradeBand::Hard); BARS],
+            ..Default::default()
+        };
+        let names = |s: &ScreenView| s.fields.iter().map(|f| f.label).collect::<Vec<_>>();
+        for w in [121.0, 139.0, 156.0] {
+            let full = climb().height(w, 3);
+            let mut last = 4;
+            for room in (90..400).rev().map(|r| r as f32) {
+                let mut s = climb();
+                s.fit(w, room);
+                assert!(s.height(w, 3) <= room, "{w} in {room}: {s:?}");
+                let parts = s.fields.len() + usize::from(!s.bars.is_empty());
+                assert_eq!(parts == 4, room >= full, "{w} in {room}");
+                assert!(parts <= last);
+                last = parts;
+                if parts < 4 {
+                    assert_eq!(names(&s), ["To the top", "Top in"], "{w} in {room}");
+                }
+            }
+            assert_eq!(last, 2, "{w}: the profile left last");
+        }
+        // The desktop's three side by side: no row to save, the profile goes.
+        let mut s = climb();
+        s.fit(240.0, 100.0);
+        assert_eq!((s.fields.len(), s.bars.len()), (3, 0));
+        // Eight fields: whole rows from the end.
+        let all = || ScreenView {
+            fields: NaviValue::ALL[..8].iter().map(|v| field(*v)).collect(),
+            columns: 2,
+            ..Default::default()
+        };
+        for room in (90..400).map(|r| r as f32) {
+            let mut s = all();
+            s.fit(156.0, room);
+            assert!(
+                s.fields.len() % 2 == 0 && s.height(156.0, 8) <= room,
+                "{room}"
+            );
+            assert_eq!(s.fields[..], all().fields[..s.fields.len()]);
+        }
     }
 
     #[test]

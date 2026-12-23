@@ -958,6 +958,8 @@ pub fn hud_layout_view_json(
         "buttons": touch.buttons,
         // The console button beside them.
         "console_button": touch.console,
+        // The slot of the page's Devices button after it.
+        "devices_slot": touch.devices,
         // The bands of the faster / slower marks and feedback.
         "zone_bands": touch.zone_bands,
         "big_lines": boxes.big_lines,

@@ -573,9 +573,13 @@ def main():
               and not (hud().get("chevrons") or []) and sc.get("controls_hidden"),
               {k: st.get(k) for k in ("controls_hidden", "hints_drawn", "buttons", "shown")})
         check(f"{label}: … with the note the first time", st.get("toast") == "Controls hidden – they still work", st.get("toast"))
-        opacity = pg.evaluate("getComputedStyle(document.getElementById('ocw-devices-show')).opacity")
-        check(f"{label}: … the page's Devices button is not drawn either, no screen tip",
-              opacity == "0" and not sc.get("tip"), {"opacity": opacity, "tip": sc.get("tip")})
+        # The page's Devices button is one of the row's now: it stays, like
+        # the console button (spec 3.2.3 *The Devices button in the row*).
+        dev, con = dom_box("#ocw-devices-show"), st.get("console_button")
+        check(f"{label}: … the page's Devices button stays in the row, no screen tip",
+              dev and con and abs(dev[1] - con[1]) < 0.6 and pg.evaluate(
+                  "getComputedStyle(document.getElementById('ocw-devices-show')).opacity") == "1"
+              and not sc.get("tip"), {"devices": dev, "console": con, "tip": sc.get("tip")})
         check(f"{label}: … and the zones are still on", st.get("power") and st.get("active"), st)
         shot("controls-hidden-note")
         pg.wait_for_timeout(4300)

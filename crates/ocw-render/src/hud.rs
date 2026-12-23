@@ -329,7 +329,8 @@ pub fn top_panel_left(ui_w: f32, panel_w: f32, room: f32) -> f32 {
 /// narrow compact HUD (a phone in portrait, [`crate::hud_fit`]) the panel
 /// takes the whole width and the column moves below it, on the right.
 /// While the page's log is open, what stands where its buttons go moves
-/// below the row ([`below_log_buttons`]).
+/// below the row ([`below_log_buttons`]); for the page's Devices button
+/// after the row the panel moves aside ([`beside_devices`]).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: disjoint UI queries
 fn fit_top_panel(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
@@ -381,33 +382,41 @@ fn fit_top_panel(
         let pw = (p.size().x * p.inverse_scale_factor()).min(max);
         top_panel_left(ui_px, pw, room).round()
     });
-    // The console button while the page's log is open (UI px).
-    let log_open = touch
-        .as_deref()
-        .filter(|t| t.console == Some(true) && !t.menu_open);
-    let console = log_open
-        .zip(touch_layout.as_deref().and_then(|l| l.console))
-        .map(|(t, [x, y, bw, bh])| {
-            let k = scale.as_deref().map_or(1.0, |s| s.0).max(0.1);
-            let min = (Vec2::new(x, y) - crate::safe_area::ui_offset(Some(w), safe.as_deref())) / k;
-            (
-                Rect::from_corners(min, min + Vec2::new(bw, bh) / k),
-                k,
-                t.left_handed,
-            )
-        });
-    let make_room = |home: Rect| {
-        console
-            .and_then(|(c, k, left_handed)| below_log_buttons(home, c, k, left_handed))
-            .unwrap_or(home.min.y)
+    let k = scale.as_deref().map_or(1.0, |s| s.0).max(0.1);
+    let off = crate::safe_area::ui_offset(Some(w), safe.as_deref());
+    let in_ui = |[x, y, bw, bh]: [f32; 4]| {
+        let min = (Vec2::new(x, y) - off) / k;
+        Rect::from_corners(min, min + Vec2::new(bw, bh) / k)
     };
-    let panel_top = match panel_size.single() {
+    let touch = touch.as_deref().filter(|t| !t.menu_open);
+    let left_handed = touch.is_some_and(|t| t.left_handed);
+    let at = touch.and(touch_layout.as_deref());
+    let console = at.and_then(|l| l.console).map(in_ui);
+    let devices = at.and_then(|l| l.devices).map(in_ui);
+    // The console button while the page's log is open (UI px).
+    let log = console.filter(|_| touch.is_some_and(|t| t.console == Some(true)));
+    let make_room = |home: Rect| {
+        let below_log = log.and_then(|c| below_log_buttons(home, c, k, left_handed));
+        let below_devices = || {
+            let (c, d) = console.zip(devices)?;
+            let hit = clear_of_row(home, c, left_handed) && !d.intersect(home).is_empty();
+            hit.then_some(d.max.y + 6.0)
+        };
+        below_log.or_else(below_devices).unwrap_or(home.min.y)
+    };
+    let (left, panel_top) = match panel_size.single() {
         Ok(p) if !narrow => {
             let size = p.size() * p.inverse_scale_factor();
             let min = Vec2::new(left, TOP_MARGIN_PX);
-            make_room(Rect::from_corners(min, min + size)).round()
+            let home = Rect::from_corners(min, min + size);
+            let left = match console.zip(devices) {
+                Some((c, d)) => beside_devices(home, c, d, room, left_handed).round(),
+                None => left,
+            };
+            let home = Rect::new(left, home.min.y, left + size.x, home.max.y);
+            (left, make_room(home).round())
         }
-        _ => TOP_MARGIN_PX,
+        _ => (left, TOP_MARGIN_PX),
     };
     for mut n in &mut panel {
         let want = Val::Px(max);
@@ -438,6 +447,46 @@ fn fit_top_panel(
             n.top = want;
         }
     }
+}
+
+/// `home` lies beyond the row's own buttons, on the far side of the console
+/// button: the row's place ([`crate::touch_hud::corner_row`]) does not
+/// depend on it, whatever its height.
+fn clear_of_row(home: Rect, console: Rect, left_handed: bool) -> bool {
+    if left_handed {
+        home.max.x <= console.min.x
+    } else {
+        home.min.x >= console.max.x
+    }
+}
+
+/// The left edge (UI px) of the top panel `home` with the page's Devices
+/// button at `devices`, right after the console button (a phone held
+/// sideways, the panel beside the row): it moves on just enough to stand
+/// clear of the button, a gap apart, where its room (`room`:
+/// [`top_panel_max_px`] from the left margin) allows, else it stays (and
+/// goes below the row). A panel over the row's own buttons stays too: the
+/// row stands below that one.
+pub fn beside_devices(
+    home: Rect,
+    console: Rect,
+    devices: Rect,
+    room: f32,
+    left_handed: bool,
+) -> f32 {
+    let gap = 6.0;
+    let in_line = home.min.y < devices.max.y && home.max.y > devices.min.y;
+    if !in_line || !clear_of_row(home, console, left_handed) {
+        return home.min.x;
+    }
+    let (left, fits) = if left_handed {
+        let left = home.min.x.min(devices.min.x - gap - home.width());
+        (left, left >= TOP_MARGIN_PX)
+    } else {
+        let left = home.min.x.max(devices.max.x + gap);
+        (left, left + home.width() <= TOP_MARGIN_PX + room)
+    };
+    if fits { left } else { home.min.x }
 }
 
 /// The top (UI px) of a box of the HUD that moves below the button row
@@ -702,8 +751,8 @@ fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead>) {
 #[derive(Component)]
 struct HudText;
 
-#[derive(Component)]
-struct HudSmallText;
+#[derive(Component, Clone, Copy)]
+pub(crate) struct HudSmallText;
 
 /// The "REC" indicator row (top right, only while recording).
 #[derive(Component)]
@@ -914,7 +963,11 @@ pub fn profile_bars(profile: &ElevationProfile) -> Vec<Option<ProfileBarView>> {
 /// descending ahead).
 pub fn profile_caption(profile: &ElevationProfile, ahead_m: f64) -> String {
     let (up, down) = profile.ahead_gain_loss();
-    format!("next {:.1} km  +{up:.0} m  -{down:.0} m", ahead_m / 1000.0)
+    format!(
+        "next {:.1} km  +{up:.0} m  {} m",
+        ahead_m / 1000.0,
+        ocw_core::rounded(-down, 0)
+    )
 }
 
 fn spawn_profile(parent: &mut ChildSpawnerCommands) {
@@ -1322,10 +1375,10 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64) -> String {
         format!("{:.5}° {h}", r.abs())
     }
     format!(
-        "{}  {}  {:.0} m",
+        "{}  {}  {} m",
         coord(lat, 'N', 'S'),
         coord(lon, 'E', 'W'),
-        altitude_m
+        ocw_core::rounded(altitude_m, 0)
     )
 }
 
@@ -1514,9 +1567,9 @@ pub fn flight_line(f: &crate::FlightView, units: Units) -> String {
     let (speed, unit) = units.speed(mps_to_kmh(f.speed_mps));
     let heading = ocw_sim::god::heading_deg(f.yaw);
     format!(
-        "{}  {:.0} m  ({:.0} m above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
+        "{}  {} m  ({:.0} m above ground)   {speed:.0} {unit}   x{:.2}   {heading:03.0}° {}",
         if f.leaving { "Landing" } else { "Flying" },
-        f.pos[1],
+        ocw_core::rounded(f.pos[1], 0),
         f.height_m.max(0.0),
         f.scale,
         compass(heading)
@@ -1701,9 +1754,9 @@ fn update_hud(
     mut small: Query<(&mut Text, &mut Node), (With<HudSmallText>, Without<HudText>)>,
 ) {
     let compact = layout.is_some_and(|l| l.compact);
-    // The keys are left out while the touch hints show: the rider steers
-    // by touch (a phone has no keys; a key brings them back).
-    let touching = touch.is_some_and(|t| t.shown);
+    // The keys are left out while the rider steers by touch and on a phone
+    // without a keyboard in use (a key brings them back).
+    let key_hints = touch.is_none_or(|t| t.key_hints());
     let details = details.is_some_and(|d| d.0);
     let (Ok((mut big, mut big_node)), Ok((mut small, mut small_node))) =
         (big.single_mut(), small.single_mut())
@@ -1768,7 +1821,7 @@ fn update_hud(
     } else {
         rk.plain.as_str()
     };
-    let keys = (help_shown && !touching).then(|| {
+    let keys = (help_shown && key_hints).then(|| {
         if rk.pad_active {
             // A pad is the active device: its camera line (spec 3.2.6 C4).
             rk.pad.clone()

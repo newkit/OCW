@@ -2,6 +2,15 @@
 set used by both `scripts/remote-gc.sh` (remote_gc.py) and the dashboard's
 janitor (janitor.py).
 
+A branch counts as merged when it is fully contained in one of the
+integration branches: `main` and `realism` (env `OCW_GC_INTEGRATION_BRANCHES`,
+names separated by spaces or commas; `main` always counts), as they are on
+origin (`main` also as the local branch). The reason names the branch it landed
+on. The integration branches themselves are never finished. "Commits of its
+own": the branch's tip is no state of an integration branch (not on a
+first-parent line, never in origin's reflog), or the branch's own reflog shows
+that it made that commit; a branch just made from an older state has neither.
+
 A build machine holds the main checkout and, next to it, one checkout per
 branch that was ever built there (`<repo>-<branch, "/" as "-">`, made by
 `scripts/remote.sh`). Each is sorted into a class by its name; the rule of
@@ -21,16 +30,16 @@ goes too:
   used or synced within the last hour (`target_idle_h`, env
   `OCW_GC_TARGET_IDLE_H`, default 1; user 2026-12-19, was 24 h) – except an agent checkout whose
   branch is gone;
-* agent (`worktree-agent-*`): branch gone → at once; merged into main with
-  its local worktree removed; merged into main with commits of its own (so
+* agent (`worktree-agent-*`): branch gone → at once; merged with
+  its local worktree removed; merged with commits of its own (so
   not a fresh agent, whose branch also looks merged) and not synced for
   2 days (`agent_days`), even while the local worktree exists;
-* merge (`merge-*`, branch `merge/…`; not `<repo>-merge` itself): branch gone or merged into main, or
+* merge (`merge-*`, branch `merge/…`; not `<repo>-merge` itself): branch gone or merged, or
   not synced for 3 days (`merge_days`);
 * release (`release-X.Y.Z`): the newest release (the highest version among
   the tags, Cargo.toml and the checkouts there) stays; older ones go when
   not synced for 7 days (`release_days`);
-* other (`fix-*`, `strava-*`, `agent-*`, …): merged into main with commits
+* other (`fix-*`, `strava-*`, `agent-*`, …): merged with commits
   of its own; no branch of that name (gone, or a name given by hand) → when
   not synced for 14 days (`other_days`); an open branch stays.
 
@@ -52,7 +61,7 @@ is listed. A checkout whose copy failed is not deleted.
 
 Low-disk mode (`low_free_gb`, default 15 GB): when the checkouts' disk has
 less free space than that, the target/ of every agent, merge and other
-checkout whose branch is merged into main (or gone) is deleted too, even
+checkout whose branch is merged (or gone) is deleted too, even
 when it was synced within `target_idle_h`, oldest first, until the free space,
 with what the plan already frees, is back above the threshold; each
 deletion says "low disk (X free, below Y)". Open (unmerged) branches, the
@@ -116,6 +125,9 @@ import subprocess
 from pathlib import Path
 
 AGENT_PREFIX = "worktree-agent-"
+# Long-lived branches that work lands on (spec 11.2); `main` always counts.
+INTEGRATION_ENV = "OCW_GC_INTEGRATION_BRANCHES"
+INTEGRATION_DEFAULT = ("main", "realism")
 HEAD_NAME = "HEAD"
 # Fixed checkouts reused by many branches (remote.sh OCW_REMOTE_CHECKOUT /
 # OCW_REMOTE_MERGE): kept warm, never cleaned (class "warm").
@@ -147,7 +159,7 @@ LIMITS = {
     "target_idle_h": (1.0, 3600, "never touch a checkout used or synced within this many hours (except agent, branch gone); "
                                  "a finished checkout's target/ goes once it was idle this long (was 24 h until 2026-12-19; "
                                  "OCW_GC_RECENT_H still works as a fallback)"),
-    "agent_days": (2.0, 86400, "agent checkout merged into main with its own commits: not synced for this many days"),
+    "agent_days": (2.0, 86400, "agent checkout merged with its own commits: not synced for this many days"),
     "merge_days": (3.0, 86400, "merge checkout: not synced for this many days (whatever its branch)"),
     "release_days": (7.0, 86400, "release checkout / release output folder older than the newest release: idle days"),
     "other_days": (14.0, 86400, "other checkout without a branch of its name: not synced for this many days"),
@@ -194,11 +206,21 @@ def limits(env=None) -> dict:
     return out
 
 
+def integration_branches(env=None) -> tuple:
+    """The branches that finished work lands on: `main` first, then those of
+    OCW_GC_INTEGRATION_BRANCHES (default: realism)."""
+    env = os.environ if env is None else env
+    names = [n for n in re.split(r"[\s,]+", env.get(INTEGRATION_ENV) or "") if n] or list(INTEGRATION_DEFAULT)
+    return tuple(dict.fromkeys(["main"] + names))
+
+
 def limits_help(lim: dict | None = None) -> str:
     lim = limits() if lim is None else lim
     rows = []
     for key, (default, unit, what) in LIMITS.items():
         rows.append("  %-22s %-5g (default %g)  %s" % (env_name(key), lim[key] / unit, default, what))
+    rows.append("  %s  %s (default %s)  a branch contained in one of these on origin counts as merged; main always does" % (
+        INTEGRATION_ENV, " ".join(integration_branches()), " ".join(INTEGRATION_DEFAULT)))
     return "\n".join(rows)
 
 
@@ -281,9 +303,13 @@ def gb(n) -> str:
 
 
 def branch_state(suffix: str, facts: dict) -> str:
-    """"gone" (no branch gives this directory name), "merged-own" (merged
-    into main, with commits of its own), "merged-fresh" (its tip is a commit
-    of main's own line: a branch just made, or fast-forwarded) or "open"."""
+    """"integration" (main, realism, …: never finished), "gone" (no branch
+    gives this directory name), "merged-own" (merged into an integration
+    branch, with commits of its own), "merged-fresh" (its tip is a state of
+    an integration branch that it did not make: a branch just made, or
+    fast-forwarded) or "open"."""
+    if suffix in facts.get("integration", ()):
+        return "integration"
     if suffix not in facts.get("branches", ()):
         return "gone"
     if suffix in facts.get("own", ()):
@@ -293,10 +319,17 @@ def branch_state(suffix: str, facts: dict) -> str:
     return "open"
 
 
-def make_facts(branches, merged=(), own=(), worktrees=(), release=None) -> dict:
+def merged_into(suffix: str, facts: dict) -> str:
+    """The integration branch a merged branch landed on (for the reason)."""
+    return facts.get("into", {}).get(suffix, "main")
+
+
+def make_facts(branches, merged=(), own=(), worktrees=(), release=None, into=None, integration=None) -> dict:
     """Facts from branch names; two branches with one directory name
-    (a/b and a-b) count as the more careful state of the two."""
+    (a/b and a-b) count as the more careful state of the two. `into`: merged
+    branch -> the integration branch it is in (main when not named)."""
     branches, merged, own = set(branches), set(merged), set(own)
+    integration = integration_branches() if integration is None else integration
     by = {}
     for b in branches:
         by.setdefault(dir_suffix(b), []).append(b)
@@ -304,19 +337,32 @@ def make_facts(branches, merged=(), own=(), worktrees=(), release=None) -> dict:
         "branches": set(by),
         "merged": {s for s, bs in by.items() if all(b in merged for b in bs)},
         "own": {s for s, bs in by.items() if all(b in own for b in bs)},
+        "into": {s: next((into[b] for b in bs if into[b] != "main"), "main")
+                 for s, bs in by.items() if into and all(b in into for b in bs)},
+        "integration": {dir_suffix(b) for b in integration},
         "worktrees": {dir_suffix(b) for b in worktrees},
         "release": release,
     }
 
 
-def git_facts(repo: Path, main: str = "main") -> dict:
-    """The facts of the repository at `repo`: its branches, those merged
-    into main, those merged with commits of their own (the tip is not on
-    main's first-parent line), the branches of live worktrees and the newest
-    release (tags vX.Y.Z and main's Cargo.toml)."""
+# Reflog subjects of entries that made a commit (not "branch: Created from",
+# "reset:", a fast-forward or a rebase, which can all end on another's commit).
+_COMMITTED = ("commit", "cherry-pick", "revert", "am:")
+
+
+def git_facts(repo: Path, main: str = "main", integration=None) -> dict:
+    """The facts of the repository at `repo`: its branches, those contained
+    in an integration branch (integration_branches(): on origin, main also as
+    the local branch), those of them with commits of their own, the branches
+    of live worktrees and the newest release (tags vX.Y.Z and main's
+    Cargo.toml). A branch has commits of its own when its tip is no state of
+    an integration branch (on none's first-parent line, not in origin's
+    reflog) or its reflog shows that it made that commit."""
     def git(*a):
         return subprocess.run(["git", "-C", str(repo)] + list(a), capture_output=True, text=True,
                               timeout=60).stdout
+    integration = integration_branches() if integration is None else tuple(integration)
+    integration = tuple(dict.fromkeys((main,) + tuple(b for b in integration if b != "main")))
     tips = {}
     for l in git("for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads").splitlines():
         sha, _, name = l.partition(" ")
@@ -325,18 +371,37 @@ def git_facts(repo: Path, main: str = "main") -> dict:
     if main not in tips:
         # Without the branch list every checkout would look like "branch gone".
         raise RuntimeError("no branch %r in %s: no git facts, nothing is decided" % (main, repo))
-    merged = set(git("for-each-ref", "--merged", main, "--format=%(refname:short)", "refs/heads").split())
-    line = set(git("rev-list", "--first-parent", main).split())
-    if tips[main] not in line or main not in merged:
+    into, states = {}, set()
+    for name in integration:
+        remote = "refs/remotes/origin/" + name
+        refs = [remote, "refs/heads/" + name] if name == main else [remote]
+        for ref in refs:
+            if not git("rev-parse", "--verify", "--quiet", ref).strip():
+                continue  # no such branch there (e.g. another tree without realism)
+            merged = git("for-each-ref", "--merged", ref, "--format=%(refname:short)", "refs/heads").split()
+            line = set(git("rev-list", "--first-parent", ref).split())
+            if ref == "refs/heads/" + main and (tips[main] not in line or main not in merged):
+                raise RuntimeError("git gave no history of %r in %s: nothing is decided" % (main, repo))
+            for b in merged:
+                into.setdefault(b, name)
+            states |= line
+        states |= set(git("reflog", "show", "--format=%H", remote, "--").split())
+    if main not in into:
         raise RuntimeError("git gave no history of %r in %s: nothing is decided" % (main, repo))
-    own = {b for b in merged if tips.get(b) not in line}
+
+    def committed(branch):
+        log = git("reflog", "show", "--format=%H %gs", "refs/heads/" + branch, "--")
+        return any(sha == tips[branch] and (what.startswith(_COMMITTED) or "Merge made by" in what)
+                   for sha, _, what in (l.partition(" ") for l in log.splitlines()))
+
+    own = {b for b in into if b not in integration and (tips.get(b) not in states or committed(b))}
     wt = {l[len("branch refs/heads/"):] for l in git("worktree", "list", "--porcelain").splitlines()
           if l.startswith("branch refs/heads/")}
     versions = [v for v in (version_of(t) for t in git("tag", "--list", "v[0-9]*").split()) if v]
     m = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"', git("show", main + ":Cargo.toml"), re.M)
     if m:
         versions.append(version_of(m.group(1)))
-    return make_facts(tips, merged, own, wt, max(versions) if versions else None)
+    return make_facts(tips, set(into), own, wt, max(versions) if versions else None, into, integration)
 
 
 # --------------------------------------------------------------------------
@@ -398,18 +463,21 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
         if idle < lim["loose_idle_h"]:
             return keep("%s, idle for only %s" % (why, ago), idle >= lim["target_idle_h"])
         return dict(out, action="target", reason="%s, idle for %s" % (why, ago))
+    if state == "integration":
+        return keep("integration branch (never treated as finished)")
     recent = idle < lim["target_idle_h"]
+    landed = "merged into %s" % merged_into(suffix, facts)
     why, final = None, False  # final: the reason cannot end (the whole checkout may go)
     if cls == "agent":
         if state == "gone":
             why, final, recent = "branch gone", True, False
         elif state.startswith("merged") and not live:
-            why, final = "merged into main, worktree removed", True
+            why, final = landed + ", worktree removed", True
         elif state == "merged-own":
             if idle >= lim["agent_days"]:
-                why = "merged into main (with its own commits), not synced for %s" % ago
+                why = "%s (with its own commits), not synced for %s" % (landed, ago)
             else:
-                return keep("merged into main, synced %s ago (worktree exists)" % ago, True)
+                return keep("%s, synced %s ago (worktree exists)" % (landed, ago), True)
         elif state == "merged-fresh":
             if idle < lim["other_days"]:
                 return keep("new agent branch (no commits of its own yet)")
@@ -420,7 +488,7 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
         if state == "gone":
             why, final = "branch gone", True
         elif state.startswith("merged"):
-            why, final = "merged into main", True
+            why, final = landed, True
         elif idle >= lim["merge_days"]:
             why = "merge checkout not synced for %s" % ago
         else:
@@ -434,15 +502,15 @@ def decide(c: dict, facts: dict, lim: dict, now: float, newest_release=None) -> 
         why, final = "older release (newest: %s), not synced for %s" % (fmt_version(newest_release), ago), True
     else:
         if state == "merged-own":
-            why, final = "merged into main", True
+            why, final = landed, True
         elif state == "gone":
             if idle < lim["other_days"]:
                 return keep("no branch of this name, synced %s ago" % ago)
             why, final = "no branch of this name, not synced for %s" % ago, True
         elif state == "merged-fresh":
             if idle < lim["other_days"]:
-                return keep("branch without commits of its own (new, or main fast-forwarded to it), synced %s ago" % ago)
-            why = "branch without commits of its own (new, or main fast-forwarded to it), not synced for %s" % ago
+                return keep("branch without commits of its own (new, or fast-forwarded), synced %s ago" % ago)
+            why = "branch without commits of its own (new, or fast-forwarded), not synced for %s" % ago
         else:
             return keep("branch open")
     if recent:
@@ -535,7 +603,8 @@ def branch_item(base: str, branch: str) -> dict:
     rules say (the coordinator names the branch it merged or abandoned)."""
     name = base + "-" + dir_suffix(branch)
     cls, _ = classify(name, base)
-    if cls in (None, "main", "head", "warm") or not _SAFE_NAME.match(name):
+    if (cls in (None, "main", "head", "warm") or dir_suffix(branch) in {dir_suffix(b) for b in integration_branches()}
+            or not _SAFE_NAME.match(name)):
         raise ValueError("refusing branch %r" % branch)
     return {"kind": "branchco", "cls": cls, "name": name, "op": "branchco|" + name, "path": name,
             "bytes": 0, "delete": True, "reason": "cleanup on merge (--branch %s)" % branch, "note": None}

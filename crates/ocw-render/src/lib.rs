@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod aids_hud;
+pub mod air_lights;
 pub mod aircraft;
 pub mod autoshot;
 pub mod barrier_cut;
@@ -90,6 +91,7 @@ pub mod safe_area;
 pub mod season;
 pub mod see_through;
 pub mod shader_ready;
+pub mod shadow_fit;
 pub mod sharing;
 pub mod sky;
 pub mod stamp;
@@ -716,6 +718,8 @@ impl Plugin for OcwRenderPlugins {
             ufo::UfoPlugin,
             // The mountains' shadows from the height field (spec 4.5).
             terrain_shadow::TerrainShadowPlugin,
+            // The sun's one shadow map on a wide phone (spec 4.5).
+            shadow_fit::ShadowFitPlugin,
             // The pipelines compiled under the start cover (10G).
             warmup::PipelineWarmupPlugin,
             // The 3D views wait for Bevy's mesh bindings (the page log of

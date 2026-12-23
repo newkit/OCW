@@ -50,7 +50,7 @@ use ocw_render::RideView;
 use ocw_render::camera::CameraOrbit;
 use ocw_render::menu::InputContext;
 use ocw_render::safe_area::SafeArea;
-use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, corner_row};
+use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, page_row};
 
 use crate::settings::UserSettings;
 
@@ -117,6 +117,11 @@ pub struct ConsoleButton {
     pub request: bool,
     /// The taps so far (tests, `touch` state).
     pub taps: u32,
+    /// The page has a *Devices* button for the row's next slot (HTML: the
+    /// browser's Bluetooth chooser wants a click on the page). Its touches
+    /// never reach the app; one that lands in the slot all the same does
+    /// not steer.
+    pub devices: bool,
 }
 
 /// The ride's touch state (shared by both apps).
@@ -218,13 +223,14 @@ fn button_rects(
     ui_scale: f32,
     boxes: Option<&ocw_render::hud::HudBoxes>,
     left_handed: bool,
-    console: bool,
+    page: &ConsoleButton,
 ) -> Vec<(CornerButton, Rect)> {
     let k = ui_scale.max(0.1);
     let avoid = boxes
         .map(|b| ocw_render::touch_hud::top_boxes(b, ui_off, k))
         .unwrap_or_default();
-    corner_row(ui_size / k, k, &avoid, left_handed, console)
+    let (console, devices) = (page.available, page.devices);
+    page_row(ui_size / k, k, &avoid, left_handed, console, devices)
         .into_iter()
         .map(|(b, r)| {
             let (min, max) = (r.min * k + ui_off, r.max * k + ui_off);
@@ -430,7 +436,7 @@ fn touch_steer(world: &mut World) {
     // The menu and hide buttons are tap targets, not steering: where
     // they were drawn in the last frame.
     let buttons_on = world.resource::<RideTouch>().buttons;
-    let console_on = world.resource::<ConsoleButton>().available;
+    let page_buttons = world.resource::<ConsoleButton>().clone();
     // (Below the HUD's boxes as they were before the menu opened, as the
     // renderer draws them: `ButtonAnchor`.)
     let boxes = match world.get_resource::<ocw_render::touch_hud::ButtonAnchor>() {
@@ -444,7 +450,7 @@ fn touch_steer(world: &mut World) {
             ui_scale,
             boxes.as_ref(),
             left_handed,
-            console_on,
+            &page_buttons,
         )
     } else {
         Vec::new()
@@ -552,6 +558,8 @@ fn touch_steer(world: &mut World) {
                     c.taps += 1;
                 }
             }
+            // (Pressed on the page.)
+            CornerButton::Devices => {}
             CornerButton::Hide => {
                 hidden = !hidden;
                 let word = if hidden { "hidden" } else { "shown" };
@@ -745,6 +753,7 @@ fn touch_steer(world: &mut World) {
     };
     let hud = TouchHud {
         shown,
+        no_keyboard: presence.no_keyboard(),
         hidden,
         dimmed: presence.dimmed(now) && setting != TouchSetting::On,
         left_held: frame.left_held && !frame.right_held,
@@ -761,6 +770,7 @@ fn touch_steer(world: &mut World) {
             let c = world.resource::<ConsoleButton>();
             c.available.then_some(c.open)
         },
+        devices: page_buttons.available && page_buttons.devices,
         button_held: touch.button_fingers.last().map(|(_, b)| *b),
         power: power_band.map(|(a, b)| (share(a), share(b))),
         power_held: power.held.map(edge),
@@ -778,7 +788,7 @@ fn touch_steer(world: &mut World) {
             ui_scale,
             boxes.as_ref(),
             left_handed,
-            console_on,
+            &page_buttons,
         )
     } else {
         Vec::new()
@@ -1069,6 +1079,11 @@ mod tests {
     /// A ride on the in-memory server with the shared touch steering, at
     /// 50 frames a second.
     fn app() -> App {
+        app_with(|_| {})
+    }
+
+    /// [`app`] with more in it from the start.
+    fn app_with(more: impl FnOnce(&mut App)) -> App {
         let route = Route::test_loop();
         let core = ClientCore::new(route.clone(), "Ada Rider", Default::default());
         let mut server = FrameServer::new(route.clone(), 0, 0.0);
@@ -1097,6 +1112,7 @@ mod tests {
             })
             .add_systems(Update, step_ride.in_set(crate::RideViewSet))
             .add_plugins((crate::settings::SettingsPlugin, TouchSteerPlugin));
+        more(&mut app);
         for _ in 0..200 {
             app.update();
             if client(&app).rider_id().is_some() {
@@ -1481,6 +1497,22 @@ mod tests {
         }
         app.update();
         assert_eq!(app.world().resource::<TouchHud>().console, Some(true));
+        // The page's Devices button has the next square; a touch the page
+        // did not take there does nothing in the ride.
+        app.world_mut().resource_mut::<ConsoleButton>().devices = true;
+        app.update();
+        assert!(app.world().resource::<TouchHud>().devices);
+        let (dx, dy) = button(&app, CornerButton::Devices);
+        assert!(
+            ((dx - x) - (x - hx)).abs() < 0.1 && dy == y,
+            "{hx} {x} {dx}"
+        );
+        let l0 = line(&app);
+        take(&mut app);
+        hold(&mut app, 2, dx, dy, 2);
+        app.update();
+        assert_eq!(line(&app), l0, "the slot never steers");
+        assert_eq!(take(&mut app), ThrottleKeys::default());
         // Left-handed: console, eye, ☰ from the left.
         crate::settings::save_setting(app.world_mut(), "controls.touch_hand", "left");
         app.update();
@@ -1930,6 +1962,97 @@ mod tests {
         hold(&mut app, 6, 1000.0, 400.0, 1);
         assert_eq!(felt(&mut app), Vec::<u32>::new(), "haptics off");
         assert!(state_json(app.world()).contains("\"haptics\": false"));
+    }
+
+    /// Bug of 2026-12-23: "Del/Q < exit > PgDn/E" stood at a junction on a
+    /// phone. Through the shared touch system and the drawn picker: a phone
+    /// shows no exit keys – at the start, after a touch, with the touch
+    /// hints gone after a click and with the touch steering off –, only once
+    /// a key is pressed; the next touch takes them away. A desktop has them.
+    #[test]
+    fn a_phone_shows_no_exit_keys_without_a_keyboard() {
+        use bevy::input::ButtonState;
+        let phone_app = |phone: bool| {
+            let mut app = app_with(|app| {
+                app.insert_resource(crate::quality::QualityContext {
+                    device: ocw_client::quality::DeviceInfo {
+                        mobile: phone,
+                        coarse_pointer: phone,
+                        max_touch_points: if phone { 5 } else { 0 },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .init_resource::<ocw_render::hud::RideKeys>()
+                .add_plugins(ocw_render::junction::JunctionPlugin);
+            });
+            let exit = |a: f64| ocw_render::ExitView {
+                angle_deg: a,
+                name: "Test road".into(),
+                dead_end: false,
+                unpaved: false,
+                steep: false,
+                not_built: false,
+            };
+            app.world_mut().resource_mut::<RideView>().junction = Some(ocw_render::JunctionView {
+                distance_m: 80.0,
+                exits: vec![exit(-90.0), exit(0.0)],
+                selected: 1,
+                default: 1,
+                locked: false,
+                route: None,
+            });
+            app
+        };
+        let keys_shown = |app: &mut App| {
+            app.update();
+            app.update();
+            let mut q = app.world_mut().query::<&Text>();
+            q.iter(app.world()).any(|t| t.0.contains("exit"))
+        };
+        // As the window sends them (the input systems clear a press that
+        // was only written into `ButtonInput`).
+        let press = |app: &mut App, key_code: KeyCode| {
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut()
+                    .write_message(bevy::input::keyboard::KeyboardInput {
+                        key_code,
+                        logical_key: bevy::input::keyboard::Key::Character("a".into()),
+                        state,
+                        text: None,
+                        repeat: false,
+                        window: Entity::PLACEHOLDER,
+                    });
+                app.update();
+            }
+        };
+        let mut app = phone_app(true);
+        assert!(!keys_shown(&mut app), "a phone at the start");
+        hold(&mut app, 1, 1000.0, 400.0, 1);
+        assert!(!keys_shown(&mut app), "after a touch");
+        // (Later than the mouse a touch emulates.)
+        for _ in 0..200 {
+            app.update();
+        }
+        app.world_mut()
+            .write_message(bevy::input::mouse::MouseButtonInput {
+                button: MouseButton::Left,
+                state: ButtonState::Pressed,
+                window: Entity::PLACEHOLDER,
+            });
+        app.update();
+        assert!(!app.world().resource::<TouchHud>().shown, "a click");
+        assert!(!keys_shown(&mut app), "a click is no keyboard");
+        crate::settings::save_setting(app.world_mut(), "controls.touch_steer", "off");
+        assert!(!keys_shown(&mut app), "touch steering off");
+        press(&mut app, KeyCode::KeyA);
+        assert!(keys_shown(&mut app), "a keyboard in use");
+        crate::settings::save_setting(app.world_mut(), "controls.touch_steer", "auto");
+        assert!(keys_shown(&mut app), "still");
+        hold(&mut app, 2, 1000.0, 400.0, 1);
+        assert!(!keys_shown(&mut app), "touched again");
+        let mut desktop = phone_app(false);
+        assert!(keys_shown(&mut desktop), "the desktop");
     }
 
     /// TS6: the junction's choice locking pulses 20 ms, once, on a touch

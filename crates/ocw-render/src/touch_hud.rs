@@ -42,6 +42,9 @@ pub struct TouchHud {
     /// Touch is in use (a touch device, or after a touch): the HUD is in
     /// its touch form and the hints are drawn unless [`Self::hidden`].
     pub shown: bool,
+    /// A phone or tablet without a keyboard in use, whether or not the
+    /// hints show: no hint names a key ([`Self::key_hints`]).
+    pub no_keyboard: bool,
     /// The rider hid the on-screen controls (the eye button): chevrons,
     /// zone marks and tips are not drawn; the touch areas still work.
     pub hidden: bool,
@@ -67,6 +70,10 @@ pub struct TouchHud {
     /// The console button (the page's log panel): `None` where the app
     /// has none (the desktop), else whether the panel is open now.
     pub console: Option<bool>,
+    /// The page has a *Devices* button of its own for the row (the browser
+    /// app): its slot after the console button stays free
+    /// ([`devices_slot`]).
+    pub devices: bool,
     /// The button a finger is on (drawn darker).
     pub button_held: Option<CornerButton>,
     /// The faster / slower zones are on (the power is the virtual
@@ -92,6 +99,12 @@ impl TouchHud {
     /// not under the open menu.
     pub fn hints(&self) -> bool {
         self.shown && !self.hidden && !self.menu_open
+    }
+
+    /// Hints that name keys (the key help, the exit keys at a junction)
+    /// make sense: the rider does not steer by touch and has a keyboard.
+    pub fn key_hints(&self) -> bool {
+        !self.shown && !self.no_keyboard
     }
 
     /// Anything of the hints' layer is drawn (the hints or the feedback
@@ -144,6 +157,10 @@ pub enum CornerButton {
     /// browser page's log panel. Only where the app offers it
     /// ([`TouchHud::console`], the browser app); [`corner_row`] places it.
     Console,
+    /// The page's *Devices* button after it ([`TouchHud::devices`]): only
+    /// its slot is ours ([`devices_slot`]); the button is HTML, drawn and
+    /// pressed on the page.
+    Devices,
 }
 
 impl CornerButton {
@@ -228,6 +245,26 @@ pub fn corner_row(
     ]
 }
 
+/// [`corner_row`] with the page's *Devices* button after the console
+/// button (`devices`, [`devices_slot`]).
+pub fn page_row(
+    ui: Vec2,
+    ui_scale: f32,
+    avoid: &[Rect],
+    left_handed: bool,
+    console: bool,
+    devices: bool,
+) -> Vec<(CornerButton, Rect)> {
+    let mut row = corner_row(ui, ui_scale, avoid, left_handed, console);
+    if devices && let Some((CornerButton::Console, c)) = row.last().copied() {
+        row.push((
+            CornerButton::Devices,
+            devices_slot(c, ui_scale, left_handed),
+        ));
+    }
+    row
+}
+
 /// Three squares of a row of `n` buttons that keeps clear of `avoid`
 /// (right-handed).
 fn row_of(ui: Vec2, ui_scale: f32, avoid: &[Rect], n: u8) -> [Rect; 3] {
@@ -258,6 +295,18 @@ fn row_of(ui: Vec2, ui_scale: f32, avoid: &[Rect], n: u8) -> [Rect; 3] {
         let x = left + i * (side + gap);
         Rect::new(x, top, x + side, top + side)
     })
+}
+
+/// The slot of the page's *Devices* button (UI px): the next square of the
+/// row after the console button, away from the corner. It never decides
+/// where the row stands ([`corner_row`]): what the HUD has there makes room
+/// ([`crate::hud::beside_devices`]). While the page's log is open its
+/// buttons stand there and the Devices button steps aside: a phone's width
+/// has no room for both.
+pub fn devices_slot(console: Rect, ui_scale: f32, left_handed: bool) -> Rect {
+    let step = (CORNER_BUTTON_PX + CORNER_GAP_PX) / ui_scale.max(0.1);
+    let by = Vec2::new(if left_handed { -step } else { step }, 0.0);
+    Rect::from_corners(console.min + by, console.max + by)
 }
 
 /// The least the page's log buttons take beside the console button (CSS
@@ -334,7 +383,8 @@ pub const BANNER_PX: f32 = 44.0;
 /// in landscape between the chevrons and right of the two buttons (the
 /// banner goes to the bottom there, the page places it) – above the
 /// rider in the middle, clear of the chevrons, the buttons and the
-/// panels.
+/// panels, and out of the band of the *faster* mark and its feedback
+/// ([`ZONE_BAND_H`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TipPlace {
     /// The tip's top edge and its horizontal span (it is centred in it).
@@ -348,12 +398,16 @@ pub struct TipPlace {
 /// [`TipPlace`] in the UI area `ui` (UI px at `ui_scale`), below the
 /// boxes of `avoid` (the top panel and the top-right column, UI px,
 /// [`top_boxes`]) and clear of the corner buttons `buttons` (while
-/// shown).
+/// shown). `text` is the tip, `faster` the line of the *faster* zone (UI px
+/// from the top) while its mark shows: what would lie on the mark goes
+/// below the line.
 pub fn tip_place(
     ui: Vec2,
     ui_scale: f32,
     avoid: &[Rect],
     buttons: Option<&[(CornerButton, Rect)]>,
+    text: &str,
+    faster: Option<f32>,
 ) -> TipPlace {
     let k = ui_scale.max(0.1);
     let gap = TIP_GAP_PX / k;
@@ -381,17 +435,46 @@ pub fn tip_place(
             }
         }
     }
+    // Below the line where a box `h` high at `y` would lie on the mark.
+    let clear = |y: f32, h: f32| match faster {
+        Some(line) if y < line + TICK_H && y + h > line - ZONE_BAND_H => line + gap,
+        _ => y,
+    };
     let banner = portrait.then(|| {
-        let r = Rect::new(left, top, right, top + BANNER_PX / k);
-        top = r.max.y + gap;
-        r
+        let h = BANNER_PX / k;
+        let y = clear(top, h);
+        top = y + h + gap;
+        Rect::new(left, y, right, y + h)
     });
+    top = clear(top, tip_height(text, right - left));
     TipPlace {
         top,
         left,
         right: right.max(left + 1.0),
         banner,
     }
+}
+
+/// The first-ride tip's padding (UI px, a side) and font.
+const TIP_PAD: Vec2 = Vec2::new(12.0, 6.0);
+const TIP_FONT: f32 = 20.0;
+
+/// The height (UI px) of the first-ride tip `text` in a band `width` wide:
+/// its words fill the lines, as the text layout breaks them.
+pub fn tip_height(text: &str, width: f32) -> f32 {
+    let room = ((width - 2.0 * TIP_PAD.x) / (TIP_FONT * crate::navi_unit::EM))
+        .floor()
+        .max(1.0) as usize;
+    let (mut lines, mut used) = (1, 0);
+    for w in text.split_whitespace().map(|w| w.chars().count()) {
+        if used > 0 && used + 1 + w > room {
+            lines += 1;
+            used = w;
+        } else {
+            used += w + usize::from(used > 0);
+        }
+    }
+    2.0 * TIP_PAD.y + lines as f32 * TIP_FONT * 1.2
 }
 
 /// The touch layout for the page (window px, logical – CSS px in the
@@ -407,6 +490,9 @@ pub struct TouchLayout {
     pub buttons: Vec<[f32; 4]>,
     /// The console button beside them (while it shows).
     pub console: Option<[f32; 4]>,
+    /// The slot of the page's Devices button after it (while the page has
+    /// one).
+    pub devices: Option<[f32; 4]>,
     /// The bands of the faster / slower zones' marks and feedback (just
     /// inside each zone's line, over the width; while the marks show):
     /// the page keeps its banner out of them.
@@ -438,8 +524,8 @@ struct ToastText;
 #[derive(Component)]
 struct ZoneTick(PowerEdge);
 
-#[derive(Component)]
-struct ZoneLabel(PowerEdge);
+#[derive(Component, Clone, Copy)]
+pub(crate) struct ZoneLabel(PowerEdge);
 
 /// The glow along the top / bottom edge while its zone is held or just
 /// stepped.
@@ -459,6 +545,9 @@ const TICK_H: f32 = 3.0;
 pub const ZONE_MARK_ALPHA: f32 = 0.35;
 const FLASH_W: f32 = 180.0;
 const FLASH_H: f32 = 40.0;
+/// The band just inside a power zone's line that its mark and its feedback
+/// take (UI px).
+pub const ZONE_BAND_H: f32 = FLASH_H + 10.0;
 
 /// The chevrons' opacity: shown, dimmed, flashing.
 pub const CHEVRON_ALPHA: f32 = 0.4;
@@ -603,7 +692,7 @@ fn spawn(mut commands: Commands) {
             .with_children(|row| {
                 row.spawn((
                     Node {
-                        padding: UiRect::axes(px(12), px(6)),
+                        padding: UiRect::axes(px(TIP_PAD.x), px(TIP_PAD.y)),
                         border_radius: BorderRadius::all(px(8)),
                         max_width: percent(100),
                         ..default()
@@ -615,7 +704,7 @@ fn spawn(mut commands: Commands) {
                 .with_child((
                     Text::new(""),
                     TextFont {
-                        font_size: 20.0.into(),
+                        font_size: TIP_FONT.into(),
                         ..default()
                     },
                     TextColor(Color::WHITE),
@@ -878,8 +967,7 @@ fn spawn(mut commands: Commands) {
 /// The corner buttons' rectangles of this frame (UI px) and the UI's
 /// offset and scale.
 fn buttons_now(
-    left_handed: bool,
-    console: bool,
+    hud: &TouchHud,
     layout: &crate::hud_fit::HudLayout,
     scale: Option<&UiScale>,
     boxes: Option<&crate::hud::HudBoxes>,
@@ -890,7 +978,14 @@ fn buttons_now(
     let off = crate::safe_area::ui_offset(window, safe);
     let avoid = boxes.map(|b| top_boxes(b, off, k)).unwrap_or_default();
     (
-        corner_row(layout.ui_px, k, &avoid, left_handed, console),
+        page_row(
+            layout.ui_px,
+            k,
+            &avoid,
+            hud.left_handed,
+            hud.console.is_some(),
+            hud.devices,
+        ),
         avoid,
         off,
         k,
@@ -951,8 +1046,7 @@ fn place_buttons(
         return;
     }
     let (rects, _, _, k) = buttons_now(
-        hud.left_handed,
-        hud.console.is_some(),
+        &hud,
         &layout,
         scale.as_deref(),
         boxes.0.as_ref(),
@@ -1191,8 +1285,7 @@ fn place_tip(
         return;
     }
     let (rects, avoid, off, k) = buttons_now(
-        hud.left_handed,
-        hud.console.is_some(),
+        &hud,
         &layout,
         scale.as_deref(),
         boxes.0.as_ref(),
@@ -1201,7 +1294,15 @@ fn place_tip(
     );
     let ui = layout.ui_px;
     let buttons = hud.buttons.then_some(&rects[..]);
-    let place = tip_place(ui, k, &avoid, buttons);
+    let marks = hud.hints().then_some(hud.power).flatten();
+    let place = tip_place(
+        ui,
+        k,
+        &avoid,
+        buttons,
+        hud.tip.as_deref().unwrap_or_default(),
+        marks.map(|band| band.0 * ui.y),
+    );
     for mut n in &mut tip_box {
         let (top, left, width) = (px(place.top), px(place.left), px(place.right - place.left));
         if n.top != top || n.left != left || n.width != width {
@@ -1233,12 +1334,13 @@ fn place_tip(
             .and_then(|b| b.get(2))
             .filter(|_| !hud.menu_open)
             .map(|(_, r)| window(*r)),
-        zone_bands: hud
-            .hints()
-            .then_some(hud.power)
-            .flatten()
+        devices: buttons
+            .and_then(|b| b.get(3))
+            .filter(|_| !hud.menu_open)
+            .map(|(_, r)| window(*r)),
+        zone_bands: marks
             .map(|band| {
-                let h = FLASH_H + 10.0;
+                let h = ZONE_BAND_H;
                 vec![
                     window(Rect::new(0.0, band.0 * ui.y - h, ui.x, band.0 * ui.y)),
                     window(Rect::new(0.0, band.1 * ui.y, ui.x, band.1 * ui.y + h)),
@@ -1335,6 +1437,10 @@ mod tests {
         assert_eq!(chevron_alpha(&hud, false), CHEVRON_FLASH_ALPHA);
     }
 
+    /// The tip with the power zones on (`ocw_ui::touch::TIP_POWER`).
+    const TIP: &str =
+        "Sides: steer \u{2013} top: faster \u{2013} bottom: slower \u{2013} two fingers: camera";
+
     /// The UI sizes of the cases below: (UI px, scale) of a desktop
     /// window, an iPhone 15 Pro Max (430 × 932 CSS px less the insets) in
     /// portrait and landscape, a small Android phone both ways and a
@@ -1386,6 +1492,45 @@ mod tests {
                 };
                 assert!((gap - CORNER_GAP_PX).abs() < 0.01, "{ui} {left}: {gap}");
                 assert!(c.min.x >= 0.0 && c.max.x <= ui.x + 0.01, "{ui}: {c:?}");
+            }
+        }
+    }
+
+    /// The page's Devices button is fourth, the next square after the
+    /// console button (left of it for the left hand), inside the UI area on
+    /// every phone from 320 px; it never moves the three before it, and
+    /// without a console button (the desktop) it has no slot.
+    #[test]
+    fn the_devices_slot_is_fourth_in_the_row_and_moves_nothing() {
+        for (w, h) in [
+            (320.0, 568.0),
+            (390.0, 844.0),
+            (430.0, 932.0),
+            (568.0, 320.0),
+        ] {
+            for size in [0.75, 1.0, 1.5] {
+                let l = crate::hud_fit::HudLayout::of(Vec2::new(w, h), size);
+                let (ui, k) = (l.ui_px, l.ui_scale(size));
+                for left in [false, true] {
+                    let case = format!("{w} x {h} at {size}, left {left}");
+                    let avoid = [top_panel(ui, 0.2)];
+                    let three = corner_row(ui, k, &avoid, left, true);
+                    let r = page_row(ui, k, &avoid, left, true, true);
+                    assert_eq!(r[..3], three[..], "{case}");
+                    let (b, d) = r[3];
+                    assert_eq!(b, CornerButton::Devices);
+                    assert!((d.width() * k - CORNER_BUTTON_PX).abs() < 0.01, "{case}");
+                    assert_eq!((d.min.y, d.max.y), (r[2].1.min.y, r[2].1.max.y));
+                    let gap = if left {
+                        r[2].1.min.x - d.max.x
+                    } else {
+                        d.min.x - r[2].1.max.x
+                    };
+                    assert!((gap * k - CORNER_GAP_PX).abs() < 0.01, "{case}: {gap}");
+                    assert!(d.min.x >= 0.0 && d.max.x <= ui.x, "{case}: {d:?}");
+                }
+                let none = page_row(ui, k, &[], false, false, true);
+                assert_eq!(none.len(), 2, "no page, no slot");
             }
         }
     }
@@ -1484,10 +1629,19 @@ mod tests {
                 if portrait { 175.0 } else { 40.0 },
             );
             let avoid = [panel, column];
-            for left_handed in [false, true] {
+            for (left_handed, faster) in [
+                (false, None),
+                (true, None),
+                (false, Some(ui.y * 0.25)),
+                (true, Some(ui.y * 0.25)),
+            ] {
                 let buttons = corner_buttons(ui, k, &avoid, left_handed);
-                let t = tip_place(ui, k, &avoid, Some(&buttons));
-                let tip = Rect::new(t.left, t.top, t.right, t.top + 60.0 / k);
+                let t = tip_place(ui, k, &avoid, Some(&buttons), TIP, faster);
+                let tip = Rect::new(t.left, t.top, t.right, t.top + 60.0);
+                if let Some(line) = faster {
+                    let mark = Rect::new(0.0, line - ZONE_BAND_H, ui.x, line);
+                    assert!(tip.intersect(mark).is_empty(), "{css}: {t:?} {mark:?}");
+                }
                 assert!(t.right - t.left > 150.0 / k, "{css}: {t:?}");
                 assert!(tip.max.y <= ui.y * 0.5, "{css}: above the rider {t:?}");
                 for r in avoid.iter().chain(buttons.iter().map(|(_, r)| r)) {
@@ -1511,7 +1665,7 @@ mod tests {
         }
         // Without the buttons the tip takes the width below the panel.
         let ui = Vec2::new(390.0, 751.0) / 0.75;
-        let t = tip_place(ui, 0.75, &[], None);
+        let t = tip_place(ui, 0.75, &[], None, "", None);
         assert!((t.right - (ui.x - TIP_GAP_PX / 0.75)).abs() < 0.01, "{t:?}");
         assert!((t.left - TIP_GAP_PX / 0.75).abs() < 0.01, "{t:?}");
     }

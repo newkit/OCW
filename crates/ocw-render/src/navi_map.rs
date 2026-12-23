@@ -901,9 +901,10 @@ fn fit_device(
     view: Option<Res<RideView>>,
     mut info: ResMut<NaviMapInfo>,
     mut rects: ResMut<MapAvoidRects>,
-    (layout, touch, time, mut calm): (
+    (layout, touch, keys, time, mut calm): (
         Option<Res<crate::hud_fit::HudLayout>>,
         Option<Res<crate::touch_hud::TouchHud>>,
+        Option<Res<crate::hud::RideKeys>>,
         Res<Time>,
         Local<crate::navi_bar::Calm>,
     ),
@@ -954,7 +955,13 @@ fn fit_device(
         None => None,
         Some(_) if !compact => fit_map(win, fan_rect(win, left), left, &above),
         Some(v) => {
-            let fan = fan_rect(win, left);
+            // With the exit keys over it, where a keyboard is in use (also
+            // while they do not show: the navi keeps its place).
+            let mut fan = fan_rect(win, left);
+            fan.min.y -= crate::junction::hint_height(crate::junction::exit_keys(
+                keys.as_deref(),
+                touch.as_deref(),
+            ));
             let fit = fit_map_compact(win, fan, left, &above);
             if fit.is_some() || !upright {
                 fit
@@ -1935,6 +1942,10 @@ pub fn off_road_banner(view: &RideView, junction_m: Option<f64>, imperial: bool)
 }
 
 #[cfg(test)]
+#[path = "phone_hud_tests.rs"]
+mod phone_hud_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{ExitView, JunctionView};
@@ -2451,7 +2462,7 @@ mod tests {
         }
     }
 
-    fn junction_view(distance_m: f64, selected: usize) -> JunctionView {
+    pub(super) fn junction_view(distance_m: f64, selected: usize) -> JunctionView {
         let exit = |angle_deg: f64, name: &str| ExitView {
             angle_deg,
             name: name.into(),
