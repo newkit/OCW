@@ -10,6 +10,7 @@
 // The headphones per viewer (spec §7.1.7 Q17).
 pub mod botpower;
 pub mod compact;
+mod fanout;
 pub mod headphones;
 // The plain headless server's options and game loop (`ocw-server`), with
 // the hooks a hosted server plugs its extras into (sign-in, credits,
@@ -582,6 +583,8 @@ pub struct GameServer {
     /// Compact and split snapshots, `RiderInfo` and the inputs' ack
     /// (spec 6.2.1 T1, T2, O1, O2).
     compact: compact::Compact,
+    /// The scratch the compact snapshots are made in.
+    fanout: fanout::Fanout,
     /// A room's scheduled event and what became of it (spec 6.2 *Rooms*,
     /// [`GameServer::set_scheduled_event`]).
     scheduled: Option<scheduled::Scheduled>,
@@ -882,6 +885,7 @@ impl GameServer {
             out_of_bound: Default::default(),
             bound_checked_s: f64::NEG_INFINITY,
             compact: compact::Compact::default(),
+            fanout: Default::default(),
             scheduled: None,
             organiser: None,
         }
@@ -3387,11 +3391,10 @@ impl GameServer {
         let changed = self.session.take_damage_changes();
         let all = self.session.tick().is_multiple_of(DAMAGE_TICKS);
         let tick = self.session.tick();
+        let states = self.session.snapshot();
         let snapshot = v1::Snapshot {
             server_tick: tick,
-            riders: self
-                .session
-                .snapshot()
+            riders: states
                 .iter()
                 .filter(|r| echoes.iter().all(|(e, _)| *e != r.id))
                 .map(|r| v1::RiderUpdate {
@@ -3435,7 +3438,7 @@ impl GameServer {
         // its rider's weather.
         let own_weather = self.own_weather_messages(snapshot.weather.as_ref());
         if self.compact.any() {
-            self.compact_snapshots(&snapshot, &echoes, &own_weather, &mut out);
+            self.compact_snapshots(snapshot, &states, &echoes, &own_weather, &mut out);
             return out;
         }
         if echoes.is_empty() && own_weather.is_empty() {
@@ -3444,14 +3447,13 @@ impl GameServer {
         }
         // Echo riders (spec 7 *Echo bot*): each only in its owner's
         // snapshot, so with any on the road every rider gets its own.
-        let all = self.session.snapshot();
         let base = encode(&server_message(S::Snapshot(snapshot.clone())));
         let mut directed = Vec::new();
         for (conn, rider) in &self.riders {
             let mine: Vec<v1::RiderUpdate> = echoes
                 .iter()
                 .filter(|(_, owner)| owner == rider)
-                .filter_map(|(e, _)| all.iter().find(|r| r.id == *e))
+                .filter_map(|(e, _)| states.iter().find(|r| r.id == *e))
                 .map(|r| v1::RiderUpdate {
                     echo: true,
                     // Its owner's restarts (spec 6.1): drawn at the start
@@ -3480,18 +3482,26 @@ impl GameServer {
     /// 6.2.1 T1 / T2): each connection's own, directed – the full one for
     /// older clients, the compact one (split when large, nearest first)
     /// with the `RiderInfo` changes before it for the others; the own
-    /// Echo rider in its owner's only, as always.
+    /// Echo rider in its owner's only, as always. `states`: every rider
+    /// now. What is the same for several connections is made once
+    /// ([`fanout`]).
     fn compact_snapshots(
         &mut self,
-        snapshot: &v1::Snapshot,
+        mut snapshot: v1::Snapshot,
+        states: &[ocw_sim::RiderSnapshot],
         echoes: &[(RiderId, RiderId)],
         own_weather: &BTreeMap<ConnectionId, v1::SessionWeather>,
         out: &mut Vec<Vec<u8>>,
     ) {
         let tick = snapshot.server_tick;
+        let accounts: BTreeMap<RiderId, &str> = self
+            .riders
+            .iter()
+            .filter_map(|(c, r)| self.accounts.get(c).map(|a| (*r, a.account_id.as_str())))
+            .collect();
         let infos: Vec<Vec<u8>> = self
             .compact
-            .changed_infos(&self.rider_updates(true))
+            .changed_infos(&snapshot.riders, |id| accounts.get(&id).copied())
             .into_iter()
             .map(|i| encode(&server_message(S::RiderInfo(i))))
             .collect();
@@ -3501,104 +3511,110 @@ impl GameServer {
             snapshot.weather.as_ref(),
         );
         let own_due = self.compact.own_weather_due(own_weather);
+        #[cfg(test)]
+        let inputs = fanout::reference::Inputs {
+            snapshot: snapshot.clone(),
+            echoes,
+            own_weather,
+            infos: infos.clone(),
+            clock_due,
+            weather_due,
+            own_due: own_due.clone(),
+        };
+        #[cfg(test)]
+        let before = (out.len(), self.directed.len());
+
+        let older = self.riders.keys().any(|c| !self.compact.is_compact(*c));
+        let riders = std::mem::take(&mut snapshot.riders);
+        let mut full = fanout::Records::default();
+        if older {
+            riders.iter().for_each(|u| full.push(u));
+        }
         let compact_base = v1::Snapshot {
             riders: Vec::new(),
             clock: snapshot.clock.filter(|_| clock_due),
             weather: snapshot.weather.clone().filter(|_| weather_due),
-            ..snapshot.clone()
+            ..snapshot
         };
-        let compact_riders: Vec<v1::RiderUpdate> = snapshot
-            .riders
-            .iter()
-            .cloned()
-            .map(ocw_protocol::compact_update)
-            .collect();
+        self.fanout.begin(&compact_base);
+        for u in riders {
+            self.fanout.rider(&ocw_protocol::compact_update(u));
+        }
+        let state = fanout::state_bytes(compact_base.clone());
         // Only compact clients, no Echo rider and one piece: the same
         // snapshot for everyone, broadcast (one encoding).
-        if echoes.is_empty()
-            && (own_weather.is_empty() || (!weather_due && own_due.is_empty()))
-            && self.riders.keys().all(|c| self.compact.is_compact(*c))
-        {
-            let whole = v1::Snapshot {
-                riders: compact_riders.clone(),
-                ..compact_base.clone()
-            };
-            if prost::Message::encoded_len(&whole) + 4 <= compact::MAX_PART_BYTES {
-                out.extend(infos);
-                out.push(encode(&server_message(S::Snapshot(whole))));
-                return;
-            }
-        }
-        let all = self.session.snapshot();
-        let full = echoes
-            .is_empty()
-            .then(|| encode(&server_message(S::Snapshot(snapshot.clone()))));
-        let place = |id: u32| -> Option<[f64; 2]> {
-            let r = all.iter().find(|r| r.id.0 == id)?;
-            let p = self.session.track(r.id).sample(r.state.distance).position;
-            Some([p[0], p[2]])
-        };
-        let mut directed = Vec::new();
-        for (conn, rider) in &self.riders {
-            let mine: Vec<v1::RiderUpdate> = echoes
+        let common = (!older
+            && echoes.is_empty()
+            && (own_weather.is_empty() || (!weather_due && own_due.is_empty())))
+        .then(|| self.fanout.whole(&state))
+        .flatten();
+        if let Some(whole) = common {
+            out.extend(infos);
+            out.push(whole);
+        } else {
+            let session = &self.session;
+            let seen = states
                 .iter()
-                .filter(|(_, owner)| owner == rider)
-                .filter_map(|(e, _)| all.iter().find(|r| r.id == *e))
-                .map(|r| v1::RiderUpdate {
-                    echo: true,
-                    // Its owner's restarts (spec 6.1).
-                    restarts: self.session.restarts(r.id),
-                    ..ocw_protocol::quantize(r)
+                .filter(|r| echoes.iter().all(|(e, _)| *e != r.id));
+            self.fanout.places(
+                tick,
+                seen.map(|r| {
+                    let p = session.track(r.id).sample(r.state.distance).position;
+                    [p[0], p[2]]
+                }),
+            );
+            // The state after the riders for a connection with a weather
+            // of its own.
+            let with_weather = |base: &v1::Snapshot, w: &v1::SessionWeather| {
+                fanout::state_bytes(v1::Snapshot {
+                    weather: Some(w.clone()),
+                    ..base.clone()
                 })
-                .collect();
-            let weather = own_weather.get(conn);
-            if !self.compact.is_compact(*conn) {
-                match &full {
-                    Some(bytes) if mine.is_empty() && weather.is_none() => {
-                        directed.push((*conn, bytes.clone()))
-                    }
-                    _ => {
-                        let mut own = snapshot.clone();
-                        own.riders.extend(mine);
-                        if let Some(w) = weather {
-                            own.weather = Some(w.clone());
-                        }
-                        directed.push((*conn, encode(&server_message(S::Snapshot(own)))));
-                    }
-                }
-                continue;
-            }
-            directed.extend(infos.iter().map(|b| (*conn, b.clone())));
-            // The receiver's own rider and Echo first, then by distance.
-            let me = place(rider.0);
-            let mut riders = compact_riders.clone();
-            riders.extend(mine);
-            let dist = |u: &v1::RiderUpdate| -> f64 {
-                if u.rider_id == rider.0 || u.echo {
-                    return -1.0;
-                }
-                match (me, place(u.rider_id)) {
-                    (Some(a), Some(b)) => (a[0] - b[0]).hypot(a[1] - b[1]),
-                    _ => f64::MAX,
-                }
             };
-            // The connection's own weather, when it is due.
-            let own_base;
-            let base = match weather {
-                Some(w) if weather_due || own_due.contains(conn) => {
-                    own_base = v1::Snapshot {
-                        weather: Some(w.clone()),
-                        ..compact_base.clone()
-                    };
-                    &own_base
+            let full_state = older.then(|| fanout::state_bytes(snapshot.clone()));
+            for (conn, rider) in &self.riders {
+                let mine: Vec<v1::RiderUpdate> = echoes
+                    .iter()
+                    .filter(|(_, owner)| owner == rider)
+                    .filter_map(|(e, _)| states.iter().find(|r| r.id == *e))
+                    .map(|r| v1::RiderUpdate {
+                        echo: true,
+                        // Its owner's restarts (spec 6.1).
+                        restarts: session.restarts(r.id),
+                        ..ocw_protocol::quantize(r)
+                    })
+                    .collect();
+                let weather = own_weather.get(conn);
+                if let Some(full_state) = &full_state
+                    && !self.compact.is_compact(*conn)
+                {
+                    let own = weather.map(|w| with_weather(&snapshot, w));
+                    let n = full.len();
+                    mine.iter().for_each(|u| full.push(u));
+                    let bytes = self.fanout.full(&full, own.as_ref().unwrap_or(full_state));
+                    full.truncate(n);
+                    self.directed.push((*conn, bytes));
+                    continue;
                 }
-                _ => &compact_base,
-            };
-            for part in compact::split(base, riders, dist) {
-                directed.push((*conn, encode(&server_message(S::Snapshot(part)))));
+                self.directed
+                    .extend(infos.iter().map(|b| (*conn, b.clone())));
+                // The connection's own weather, when it is due.
+                let own = weather
+                    .filter(|_| weather_due || own_due.contains(conn))
+                    .map(|w| with_weather(&compact_base, w));
+                let directed = &mut self.directed;
+                self.fanout
+                    .receiver(*rider, &mine, own.as_ref().unwrap_or(&state), |bytes| {
+                        directed.push((*conn, bytes));
+                    });
             }
         }
-        self.directed.extend(directed);
+        #[cfg(test)]
+        {
+            let directed = self.directed.split_off(before.1);
+            fanout::reference::check(self, &inputs, &out[before.0..], &directed);
+            self.directed.extend(directed);
+        }
     }
 
     /// Every rider's full update as a snapshot carries it, without the Echo
