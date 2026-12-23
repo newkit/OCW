@@ -44,9 +44,10 @@ inside() { # RUN_DIR FRESH JOBS FIT: on the build machine
     $fit fit "$o/samples.npz" --names "$names" --exposure one --start "$o/fits" --out "$o/one" --jobs "$jobs" | grep -v ' step '
     echo; echo "== each shot left out in turn (with it > without it)"
     $fit fit "$o/samples.npz" --names "$names" --loo --start "$o/fits" --out "$o/left-out" --jobs "$jobs" | grep -v ' step '
+    # From scratch: started from the full fit they would stay next to it.
     echo; echo "== fitted without road and ground, and with today's textured road and ground alone: how far the look moves"
-    $fit fit "$o/samples.npz" --names "$names" --without road,ground --start "$o/fits" --out "$o/no-ground" --jobs "$jobs" >/dev/null
-    $fit fit "$o/samples-textured-ground.npz" --names "$names" --start "$o/fits" --out "$o/textured-ground" --jobs "$jobs" >/dev/null
+    $fit fit "$o/samples.npz" --names "$names" --without road,ground --out "$o/no-ground" --jobs "$jobs" >/dev/null
+    $fit fit "$o/samples-textured-ground.npz" --names "$names" --out "$o/textured-ground" --jobs "$jobs" >/dev/null
     for n in ${names//,/ }; do
       $fit distance "$o/samples.npz" "$o/fits/$n.json" "$o/no-ground/$n.json" "$o/textured-ground/$n.json"
     done
