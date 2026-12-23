@@ -891,6 +891,14 @@ where
 
         slab.buffer = Some(new_buffer.clone());
 
+        // OCW (spec 11.4.2 *Upload pacing*): counted for the frame recorder.
+        crate::mesh::upload_count::note_slab(
+            new_buffer.size(),
+            old_buffer.as_ref().map_or(0, |_| {
+                slab_to_grow.old_slot_capacity as u64 * slab.element_layout.slot_size()
+            }),
+        );
+
         let Some(old_buffer) = old_buffer else { return };
 
         // In order to do buffer copies, we need a command encoder.
@@ -984,6 +992,32 @@ where
     /// Get the total size of all allocated slabs
     pub fn slabs_size(&self) -> u64 {
         self.slabs.iter().map(|slab| slab.1.buffer_size()).sum()
+    }
+
+    /// OCW (spec 11.4.2 *Upload pacing*): every slab's layout, size and
+    /// the bytes its allocations use, largest first.
+    pub fn slab_uses(&self) -> Vec<(&I::Layout, u64, u64)> {
+        let mut out: Vec<_> = self
+            .slabs
+            .values()
+            .map(|slab| {
+                let size = slab.buffer_size();
+                let used = match slab {
+                    Slab::General(s) => {
+                        s.resident_allocations
+                            .values()
+                            .chain(s.pending_allocations.values())
+                            .map(|a| u64::from(a.slot_count))
+                            .sum::<u64>()
+                            * s.element_layout.slot_size()
+                    }
+                    Slab::LargeObject(_) => size,
+                };
+                (slab.element_layout(), size, used)
+            })
+            .collect();
+        out.sort_by_key(|&(_, size, _)| core::cmp::Reverse(size));
+        out
     }
 
     /// Copies data into an allocated slab.

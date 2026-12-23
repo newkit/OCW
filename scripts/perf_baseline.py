@@ -113,6 +113,18 @@ def gpu_medians(runs):
     }
 
 
+def upload_medians(runs):
+    """What the frames sent to the GPU (`summary.uploads`), the median of the
+    runs, with the MB a second; {} for older runs."""
+    got = [(r["summary"]["uploads"], r["summary"].get("counted_s") or 0) for r in runs if (r.get("summary") or {}).get("uploads")]
+    if not got:
+        return {}
+    out = {k: statistics.median(u[k] for u, _ in got) for k in ("frames", "mesh_mb", "texture_mb", "max_mb", "max_new_entities")}
+    for k in ("mesh", "texture"):
+        out[f"{k}_mb_s"] = statistics.median(u[f"{k}_mb"] / s if s else 0.0 for u, s in got)
+    return out
+
+
 def gpu_text(gpu):
     """`GPU 7.90 ms (shadow 1.20, opaque 4.10 …)`, or why there is none."""
     if not gpu:
@@ -192,7 +204,7 @@ def evaluate(runs, baseline=None, beside_work=False):
     measured = [r for r in runs if not r.get("meta", {}).get("busy")]
     if not measured and beside_work and runs:
         return {"status": "BESIDE OTHER WORK", "runs": len(runs), "measured": len(runs), "rules": [], "regressions": [],
-                "summary": median_summary(runs), "render": render_medians(runs), "gpu_times": gpu_medians(runs),
+                "summary": median_summary(runs), "render": render_medians(runs), "gpu_times": gpu_medians(runs), "uploads": upload_medians(runs),
                 "baseline": False}
     if not measured:
         return {"status": "NOT MEASURED", "runs": len(runs), "measured": 0, "rules": [], "regressions": [], "summary": {}}
@@ -212,6 +224,7 @@ def evaluate(runs, baseline=None, beside_work=False):
         "summary": median_summary(measured),
         "render": render_medians(measured),
         "gpu_times": gpu_medians(measured),
+        "uploads": upload_medians(measured),
         "baseline": bool(baseline),
     }
 
@@ -302,6 +315,10 @@ def report_text(machine, scene, runs, result, baseline=None):
         lines.append("  render counters (median of the runs' p50 / p95, the largest max):")
         for k, st in render.items():
             lines.append(f"    {k:14} {st['p50']:12.0f} {st['p95']:12.0f} {st['max']:12.0f}")
+    up = result.get("uploads") or {}
+    if up:
+        lines.append(f"  uploads: meshes {up['mesh_mb_s']:.2f} MB/s, textures {up['texture_mb_s']:.2f} MB/s, largest frame {up['max_mb']:.1f} MB, "
+                     f"{up['frames']:.0f} frames over 0.25 MB; at most {up['max_new_entities']:.0f} new entities in a frame")
     gpu = result.get("gpu_times") or {}
     if gpu.get("total"):
         lines.append("  GPU ms per pass (median of the runs' p50 / p95, the largest max):")

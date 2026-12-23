@@ -436,6 +436,30 @@ mod tests {
     }
 
     #[test]
+    fn the_uploads_are_summed_after_the_warm_up() {
+        let opts = SummaryOptions::for_app(PerfApp::Desktop, false);
+        let at = |name: &str| LOAD_COLUMNS.iter().position(|c| *c == name).unwrap();
+        let mut rec = Recorder::new(100, 100);
+        for i in 0..60 {
+            let mut load = LoadSample::default();
+            load.0[at("mesh_mb")] = if i % 10 == 0 { 4.0 } else { 0.0 };
+            load.0[at("image_mb")] = 0.1;
+            load.0[at("entities")] = if i < 50 { 1000.0 } else { 1300.0 };
+            rec.frame(FrameSample {
+                dt_ms: 1000.0,
+                load,
+                ..FrameSample::default()
+            });
+        }
+        let u = rec.summary(&opts).uploads.unwrap();
+        // The frames 20 – 59.
+        assert_eq!((u.frames, u.max_new_entities), (4, 300));
+        assert!((u.mesh_mb - 16.0).abs() < 1e-4 && (u.texture_mb - 4.0).abs() < 1e-4);
+        assert!((u.max_mb - 4.1).abs() < 1e-4);
+        assert!(upload_summary(&[]).is_none());
+    }
+
+    #[test]
     fn without_times_the_summary_says_why_and_has_no_zero() {
         let opts = SummaryOptions::for_app(PerfApp::WebGl2, false);
         let of = |state| recorder(state).summary(&opts).gpu_times.unwrap();

@@ -161,6 +161,15 @@ class Baselines(unittest.TestCase):
         self.assertEqual(res["gpu_times"], {})
         self.assertNotIn("GPU pass", pb.report_text("marge", "hills", [run()], res))
 
+    def test_the_uploads_are_shown_per_second(self):
+        r = run()
+        r["summary"].update({"counted_s": 40.0, "uploads": {
+            "frames": 12, "mesh_mb": 80.0, "texture_mb": 20.0, "max_mb": 11.0, "max_new_entities": 420}})
+        res = pb.evaluate([r])
+        self.assertEqual(res["uploads"]["mesh_mb_s"], 2.0)
+        self.assertIn("meshes 2.00 MB/s, textures 0.50 MB/s, largest frame 11.0 MB", pb.report_text("leela", "town", [r], res))
+        self.assertEqual(pb.evaluate([run()])["uploads"], {})
+
     def test_runs_beside_other_work_show_numbers_but_no_verdict(self):
         busy = run(p50=50.0, fails=("median",))
         busy["meta"]["busy"] = True

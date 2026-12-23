@@ -272,6 +272,75 @@ pub struct FrameSample {
     pub stream_urgent: bool,
     /// What the frame drew (spec 11.4.2 *Render counters*).
     pub render: RenderSample,
+    /// What it cost besides drawing (spec 11.4.2 *Upload pacing*).
+    pub load: LoadSample,
+}
+
+/// A frame's load (spec 11.4.2 *Upload pacing*; taken by
+/// `ocw_render::frame_load`), one value per [`LOAD_COLUMNS`] name: the main
+/// world's time, the render thread's preparation, passes and mesh allocator
+/// (ms; the render thread's last finished frame), the meshes uploaded, their
+/// and the textures' MB, the MB of mesh slabs made or grown and copied for
+/// it, the entities alive.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LoadSample(pub [f32; LOAD_COLUMNS.len()]);
+
+/// [`LoadSample`]'s values: `frames.json`'s columns after the render
+/// counters'.
+pub const LOAD_COLUMNS: [&str; 10] = [
+    "main_ms",
+    "prepare_ms",
+    "passes_ms",
+    "alloc_ms",
+    "meshes_up",
+    "mesh_mb",
+    "image_mb",
+    "slab_mb",
+    "slab_copied_mb",
+    "entities",
+];
+
+impl LoadSample {
+    /// A value by its [`LOAD_COLUMNS`] name.
+    pub fn get(&self, name: &str) -> f64 {
+        let i = LOAD_COLUMNS.iter().position(|c| *c == name);
+        i.map_or(0.0, |i| f64::from(self.0[i]))
+    }
+}
+
+/// A frame that sends more than this to the GPU counts as an upload frame
+/// (MB; the *upload* marker's limit).
+pub const UPLOAD_FRAME_MB: f64 = 0.25;
+
+/// What the counted frames sent to the GPU (from [`LoadSample`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct UploadSummary {
+    /// Frames that sent more than [`UPLOAD_FRAME_MB`].
+    pub frames: u64,
+    pub mesh_mb: f64,
+    pub texture_mb: f64,
+    /// The largest frame's meshes and textures.
+    pub max_mb: f64,
+    /// The most entities that appeared from one frame to the next.
+    pub max_new_entities: u64,
+}
+
+/// The uploads of `frames` (`None`: no frame has a load, an older file).
+pub fn upload_summary(frames: &[&Frame]) -> Option<UploadSummary> {
+    let mut u = UploadSummary::default();
+    let mut before = None;
+    for f in frames {
+        let (mesh, image) = (f.s.load.get("mesh_mb"), f.s.load.get("image_mb"));
+        u.mesh_mb += mesh;
+        u.texture_mb += image;
+        u.max_mb = u.max_mb.max(mesh + image);
+        u.frames += u64::from(mesh + image > UPLOAD_FRAME_MB);
+        let entities = f.s.load.get("entities") as u64;
+        let new = entities.saturating_sub(before.unwrap_or(entities));
+        u.max_new_entities = u.max_new_entities.max(new);
+        before = Some(entities);
+    }
+    before.is_some_and(|e| e > 0).then_some(u)
 }
 
 /// What a frame drew (spec 11.4.2 *Render counters*; counted by
@@ -774,6 +843,9 @@ pub struct Summary {
     /// times*; `None`: a file from before them).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_times: Option<gpu::GpuSummary>,
+    /// What the frames sent to the GPU (`None`: a file from before it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uploads: Option<UploadSummary>,
 }
 
 /// The frame time below which a share `q` of the sorted times lie (ms,
@@ -930,6 +1002,7 @@ pub fn summarize<'a>(
     hitches.truncate(WORST_LISTED);
     s.worst = hitches;
     s.render = render_stats(counted.iter().copied());
+    s.uploads = upload_summary(&counted);
     // Drift: a long ride's last five minutes against its minutes 1 – 5
     // (the mean of the whole minutes' p50).
     let own;
@@ -1216,8 +1289,9 @@ pub fn perf_json(meta: &PerfMeta, opts: &SummaryOptions, s: &Summary) -> serde_j
 }
 
 /// `frames.json`'s frame columns: the recorder's, then the render
-/// counters' (`counted` and [`RENDER_COUNTED`], then [`RENDER_ALWAYS`]).
-pub const FRAME_COLUMNS: [&str; 25] = [
+/// counters' (`counted` and [`RENDER_COUNTED`], then [`RENDER_ALWAYS`]),
+/// then the load's ([`LOAD_COLUMNS`]).
+pub const FRAME_COLUMNS: [&str; 35] = [
     "index",
     "t_s",
     "dt_ms",
@@ -1243,6 +1317,16 @@ pub const FRAME_COLUMNS: [&str; 25] = [
     "draws_shadow",
     "draws_other",
     "gpu_mb",
+    "main_ms",
+    "prepare_ms",
+    "passes_ms",
+    "alloc_ms",
+    "meshes_up",
+    "mesh_mb",
+    "image_mb",
+    "slab_mb",
+    "slab_copied_mb",
+    "entities",
 ];
 
 /// `frames.json`: every frame and marker kept (columns named once).
@@ -1250,7 +1334,7 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
     let frames: Vec<serde_json::Value> = rec
         .frames()
         .map(|f| {
-            serde_json::json!([
+            let mut row = serde_json::json!([
                 f.index,
                 (f.t_s * 1000.0).round() / 1000.0,
                 round2(f.s.dt_ms),
@@ -1276,7 +1360,11 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
                 f.s.render.draws_shadow,
                 f.s.render.draws_other,
                 round2(f.s.render.gpu_mb),
-            ])
+            ]);
+            if let Some(row) = row.as_array_mut() {
+                row.extend(f.s.load.0.iter().map(|&v| round2(v).into()));
+            }
+            row
         })
         .collect();
     let markers: Vec<serde_json::Value> = rec
@@ -1295,7 +1383,7 @@ pub fn frames_json(rec: &Recorder) -> serde_json::Value {
     let memory: Vec<&MemorySample> = rec.memory_samples().collect();
     serde_json::json!({
         "schema": 1,
-        "frame_columns": FRAME_COLUMNS,
+        "frame_columns": &FRAME_COLUMNS[..],
         "marker_columns": ["frame", "kind", "ms", "value", "urgent", "label"],
         "frames": frames,
         "markers": markers,
@@ -1350,6 +1438,9 @@ pub fn read_frames_json(
                     }
                     r
                 },
+                load: LoadSample(std::array::from_fn(|i| {
+                    f(a, FRAME_COLUMNS.len() - LOAD_COLUMNS.len() + i) as f32
+                })),
             },
         })
         .collect();
