@@ -161,7 +161,10 @@ pub struct PartStats {
 /// A part of a zone's graph, grown block by block (see the module).
 #[derive(Debug, Clone, Default)]
 pub struct GraphPart {
-    graph: RoadGraph,
+    /// Shared with the ride's package and network ([`Self::graph`]): one
+    /// copy while nothing changes. A block added or dropped copies it once
+    /// (the ride keeps the graph it is on until the new network is there).
+    graph: Arc<RoadGraph>,
     numbering: WireNumbering,
     /// `OCWBLK02`: whole vertices owned by a loaded block (their every
     /// edge is here).
@@ -240,6 +243,14 @@ impl GraphPart {
         &self.numbering
     }
 
+    /// The part's edge with the stable id `id` (keyed), and where it starts
+    /// and ends (x, z).
+    pub fn edge_ends(&self, id: crate::graph::EdgeId) -> Option<[[f64; 2]; 2]> {
+        let e = &self.graph.edges[*self.edge_by_id.get(&id.0)? as usize];
+        let at = |v: VertexId| self.graph.vertices.get(v.0 as usize).copied();
+        Some([at(e.from)?, at(e.to)?])
+    }
+
     /// Whether the part's blocks are keyed (`OCWBLK03`).
     pub fn is_keyed(&self) -> bool {
         self.numbering.keyed
@@ -279,8 +290,16 @@ impl GraphPart {
             // The network tells a block's cut from the edge of the built
             // world by it (spec 4.7.5 E5).
             self.numbering.frontier = self.frontier().into_iter().map(|v| v.0).collect();
+            self.mark_boundary();
         }
         Ok(added)
+    }
+
+    /// The graph's boundary vertices: the blocks' own and the frontier.
+    fn mark_boundary(&mut self) {
+        let mut b = self.boundary.clone();
+        b.extend(self.frontier());
+        Arc::make_mut(&mut self.graph).boundary_vertices = b;
     }
 
     fn add_block(
@@ -424,12 +443,12 @@ impl GraphPart {
                     let v = match self.retired_vertices.remove(&key) {
                         // Back in its old slot (spec 4.7.5 E2).
                         Some(v) => {
-                            self.graph.vertices[v as usize] = g.vertices[lv];
+                            Arc::make_mut(&mut self.graph).vertices[v as usize] = g.vertices[lv];
                             v
                         }
                         None => {
                             let v = self.graph.vertices.len() as u32;
-                            self.graph.vertices.push(g.vertices[lv]);
+                            Arc::make_mut(&mut self.graph).vertices.push(g.vertices[lv]);
                             self.numbering.keys.push(key);
                             self.degree.push(0);
                             self.have.push(0);
@@ -469,11 +488,11 @@ impl GraphPart {
             }
             let i = match self.retired_edges.remove(&e.id.0) {
                 Some(i) => {
-                    self.graph.edges[i as usize] = edge;
+                    Arc::make_mut(&mut self.graph).edges[i as usize] = edge;
                     i
                 }
                 None => {
-                    self.graph.edges.push(edge);
+                    Arc::make_mut(&mut self.graph).edges.push(edge);
                     self.edge_refs.push(0);
                     (self.graph.edges.len() - 1) as u32
                 }
@@ -525,7 +544,7 @@ impl GraphPart {
             if *r > 0 {
                 continue;
             }
-            let e = &mut self.graph.edges[i as usize];
+            let e = &mut Arc::make_mut(&mut self.graph).edges[i as usize];
             let (f, t) = (e.from, e.to);
             let id = e.id;
             *e = crate::graph::Edge::tombstone(id, sink);
@@ -556,6 +575,7 @@ impl GraphPart {
         self.junctions.retain(|r| r.block != *b);
         self.generation += 1;
         self.dropped += 1;
+        self.mark_boundary();
         Ok(true)
     }
 
@@ -566,7 +586,7 @@ impl GraphPart {
             return VertexId(v);
         }
         let v = self.graph.vertices.len() as u32;
-        self.graph.vertices.push([0.0, 0.0]);
+        Arc::make_mut(&mut self.graph).vertices.push([0.0, 0.0]);
         self.numbering.keys.push(0);
         self.degree.push(0);
         self.have.push(0);
@@ -631,7 +651,7 @@ impl GraphPart {
             return VertexId(v);
         }
         let v = self.graph.vertices.len() as u32;
-        self.graph.vertices.push(at);
+        Arc::make_mut(&mut self.graph).vertices.push(at);
         self.numbering.vertices.push(w);
         self.numbering.vertex_of.insert(w, v);
         VertexId(v)
@@ -639,7 +659,7 @@ impl GraphPart {
 
     fn push_edge(&mut self, w: u32, e: crate::graph::Edge) {
         let n = self.graph.edges.len() as u32;
-        self.graph.edges.push(e);
+        Arc::make_mut(&mut self.graph).edges.push(e);
         self.numbering.edges.push(w);
         self.numbering.edge_of.insert(w, n);
     }
@@ -664,11 +684,8 @@ impl GraphPart {
 
     /// The part's graph: its vertices and edges in local numbering, the
     /// blocks' boundary vertices and the frontier as boundary vertices.
-    pub fn graph(&self) -> RoadGraph {
-        let mut g = self.graph.clone();
-        g.boundary_vertices = self.boundary.clone();
-        g.boundary_vertices.extend(self.frontier());
-        g
+    pub fn graph(&self) -> Arc<RoadGraph> {
+        self.graph.clone()
     }
 
     /// The blocks' stored junction rules, places and mini-roundabouts

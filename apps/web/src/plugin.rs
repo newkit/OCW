@@ -2018,6 +2018,119 @@ mod tests {
         );
     }
 
+    /// A phone's Tenerife ride of 2026-12-23 (spec 10G *Where a phone's
+    /// memory goes*): `?route=` on a grid read all 64 graph blocks before
+    /// the ride began, 800 MB of memory for a climb through a few. The page
+    /// opens with the route's blocks, rides the whole route and holds them.
+    #[test]
+    fn a_grid_route_ride_opens_with_its_routes_blocks_only() {
+        use crate::world::{NativeGridDriver, RoadsToOpen, WorldStream};
+        use ocw_world::RouteStep;
+        use ocw_world::grid::files::{GridIndex, INDEX_FORMAT, grid_files};
+        use ocw_world::grid::root;
+        use ocw_world::manifest::{RootKeyPair, SigningKeyPair};
+        let now = ocw_server::unix_now_ms() / 1000;
+        let rk = RootKeyPair::from_seed("Route blocks test root", [77; 32]);
+        let cert = rk.certify(
+            "route blocks",
+            SigningKeyPair::public_key_of([78; 32]),
+            now - 3600,
+            now + 86_400,
+        );
+        let key = SigningKeyPair::new([78; 32], cert).unwrap();
+        // Seven blocks in a row; the route rides 10 km in the middle.
+        let mut pkg = ocw_worldstore::stream::made_up::package(400.0, 1);
+        let g = pkg.graph.clone().unwrap();
+        pkg.routes = vec![ocw_world::GraphRoute {
+            name: "Ada's Mile".into(),
+            steps: g.edges[50..75]
+                .iter()
+                .map(|e| RouteStep::Edge {
+                    id: e.id,
+                    from_m: 0.0,
+                    to_m: e.length_m(),
+                })
+                .collect(),
+            is_loop: false,
+            off_road: Default::default(),
+        }];
+        let (zone, files) = grid_files(&pkg).unwrap();
+        let total = zone.blocks.len();
+        let version = "2026.12.23";
+        let site_url = format!("https://grid.invalid/worlds/grid/{version}/");
+        let index = GridIndex {
+            format: INDEX_FORMAT,
+            version: version.into(),
+            source: pkg.name.clone(),
+            zones: vec![zone],
+        };
+        let built = root::build(Some(&index), None, version, now).unwrap();
+        let mut site_files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .chain(&built.files)
+            .map(|(p, b)| (format!("{site_url}{p}"), b.clone()))
+            .collect();
+        site_files.push((
+            format!("{site_url}{}", root::ROOT_FILE),
+            root::to_signed_json(&built.root, &key).into_bytes(),
+        ));
+        let site = || ocw_worldstore::stream::MemoryFetch::with(site_files.clone());
+        let opts = crate::world::WorldOptions {
+            trust_roots: vec![rk.public().public_key.0],
+            route: Some("Ada's Mile".into()),
+            residency: ocw_worldstore::stream::resident::Residency {
+                fetch_radius: 1,
+                keep_radius: 2,
+                budget_bytes: u64::MAX,
+            },
+            ..crate::world::WorldOptions::new(&format!("{site_url}root.json#32N"))
+        };
+        for remote in [false, true] {
+            assert_eq!(
+                opts.roads_to_open(remote),
+                RoadsToOpen::Along("Ada's Mile".into())
+            );
+        }
+        // An uploaded route's name says nothing: the whole zone.
+        let uploaded = crate::world::WorldOptions {
+            route_from_server: true,
+            ..opts.clone()
+        };
+        assert_eq!(uploaded.roads_to_open(true), RoadsToOpen::Whole);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin, ConsoleCorePlugin))
+            .insert_resource(Time::<Fixed>::from_hz(f64::from(ocw_core::SIM_TICK_HZ)))
+            .insert_resource(RideView::new(ocw_world::Route::test_hills()))
+            .add_plugins(WebSessionPlugin {
+                config: SessionConfig {
+                    world: Some(opts.clone()),
+                    bots: 0,
+                    power_w: 200.0,
+                    ..SessionConfig::default()
+                },
+            });
+        let shared = app.world().resource::<WorldStream>().shared.clone();
+        let store = std::sync::Arc::new(ocw_worldstore::stream::MemoryStore::default());
+        let driver = NativeGridDriver::open(site, store, &opts, false, &shared).unwrap();
+        app.insert_resource(driver);
+        let start = std::time::Instant::now();
+        while !app.world().contains_resource::<Session>() {
+            assert!(start.elapsed().as_secs() < 20, "the ride never started");
+            app.update();
+        }
+        let (held, all) = app.world().resource::<WorldStream>().lean_blocks().unwrap();
+        assert_eq!(all, total);
+        assert!(held < total && held <= 4, "{held} of {total} blocks");
+        let session = &app.world().resource::<Session>().0;
+        let plan = session.client.route_plan().expect("a route ride");
+        assert!(
+            (plan.length_m() - 10_000.0).abs() < 100.0,
+            "{} m",
+            plan.length_m()
+        );
+        assert_eq!(session.client.route_edges().len(), plan.steps.len());
+    }
+
     /// The browser on a grid zone (spec 4.7.4 *The browser's lean grid
     /// ride*; the user's logs of 2026-12-14: the page loaded all 42 graph
     /// blocks of the Black Forest zone – 413 MB, a minute in Chrome, more
@@ -2168,6 +2281,10 @@ mod tests {
             let p = &s.shared.lock().unwrap().progress;
             assert!(p.tiles_wanted > 0 && p.tiles_done >= p.tiles_wanted);
         }
+        let first = {
+            let s = app.world().resource::<WorldStream>();
+            std::sync::Arc::downgrade(&s.road_network().unwrap().shared_graph())
+        };
         // The next block (within reach of the rider): fetched, checked,
         // joined; the ride takes the grown network.
         let start = std::time::Instant::now();
@@ -2175,6 +2292,20 @@ mod tests {
             assert!(start.elapsed().as_secs() < 20, "the next block never came");
             app.update();
         }
+        // The graph it left goes (until 2026-12-23 the opened grid kept it
+        // for the whole ride, spec 10G *Where a phone's memory goes*).
+        let start = std::time::Instant::now();
+        while first.strong_count() > 0 {
+            assert!(
+                start.elapsed().as_secs() < 20,
+                "the first road graph stays: {} hold it",
+                first.strong_count()
+            );
+            app.update();
+        }
+        // The world's own graph – the map draws its roads – grew too.
+        let set = &app.world().resource::<ocw_render::package::PackageWorld>().set;
+        assert_eq!(set.graph().map(|g| g.edges.len()), Some(3));
         let s = app.world().resource::<WorldStream>();
         let net = s.road_network().unwrap().clone();
         // The road cut at the block line (two pieces) and the spur.
@@ -2245,7 +2376,7 @@ mod tests {
                 "no {want:?} in {stages:?}"
             );
         }
-        let pw = app.world().resource::<PackageWorld>();
+        let pw = app.world().resource::<ocw_render::package::PackageWorld>();
         assert!(
             pw.home().traffic.is_none(),
             "no road traffic in the browser"
@@ -2288,7 +2419,7 @@ mod tests {
             );
             assert!(r.peak_bytes() >= r.resident_bytes());
         }
-        let home = app.world().resource::<PackageWorld>().home().clone();
+        let home = app.world().resource::<ocw_render::package::PackageWorld>().home().clone();
         assert!(home.tiles.contains_key(&ocw_world::TileKey { x: 4, z: 0 }));
         app.world_mut()
             .resource_mut::<ConsoleState>()

@@ -142,7 +142,7 @@ fn a_ride_crosses_a_block_line_when_the_next_block_comes() {
         .iter()
         .position(|e| e.points[0] == [-1800.0, -500.0])
         .unwrap();
-    let ride = |g: RoadGraph| {
+    let ride = |g: Arc<RoadGraph>| {
         let net = Arc::new(RoadNetwork::new(g));
         let mut p = RidePath::start(net, start, 10.0, true, 0.0, 0);
         for d in [1000.0, 2000.0, 3000.0, 4000.0] {
