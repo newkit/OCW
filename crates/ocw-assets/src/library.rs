@@ -175,14 +175,27 @@ impl ModelLibrary {
         None
     }
 
+    /// The model `id` without keeping it: for a file another model is built
+    /// from once (the rider's body, hair and helmets lay in the library and
+    /// in the rider made of them, 4 MB twice; spec 14 Phase 10, 10G *Where a
+    /// phone's memory goes*). One [`Self::get`] has kept is given as it is.
+    pub fn read(&self, id: &str) -> Result<Arc<Model>, LibraryError> {
+        if let Some(c) = self.cache.lock().expect("library lock").get(id) {
+            return Ok(c.model.clone());
+        }
+        let bytes = self.bytes(id)?;
+        glb::read(&bytes)
+            .map(Arc::new)
+            .map_err(|e| LibraryError(format!("{id}: {e}")))
+    }
+
     /// The model `id`, parsed once.
     pub fn get(&self, id: &str) -> Result<Arc<Model>, LibraryError> {
         if let Some(c) = self.cache.lock().expect("library lock").get(id) {
             return Ok(c.model.clone());
         }
         let stamp = self.stamp(id);
-        let bytes = self.bytes(id)?;
-        let model = Arc::new(glb::read(&bytes).map_err(|e| LibraryError(format!("{id}: {e}")))?);
+        let model = self.read(id)?;
         self.cache.lock().expect("library lock").insert(
             id.to_owned(),
             Cached {
@@ -267,6 +280,20 @@ mod tests {
             unpacked(raw, false).unwrap(),
             std::borrow::Cow::Borrowed(b) if std::ptr::eq(b, raw)
         ));
+    }
+
+    /// A file read to build another model from it is not kept; a kept one
+    /// is shared.
+    #[test]
+    fn a_source_model_is_not_kept() {
+        let lib = ModelLibrary::embedded();
+        let id = lib.manifest().assets[0].id().to_owned();
+        let m = lib.read(&id).unwrap();
+        assert!(lib.cache.lock().unwrap().is_empty());
+        assert_eq!(Arc::strong_count(&m), 1);
+        let kept = lib.get(&id).unwrap();
+        assert_eq!(kept.triangles(), m.triangles());
+        assert!(Arc::ptr_eq(&lib.read(&id).unwrap(), &kept));
     }
 
     /// Every manifest entry is embedded, loads and passes its kind's
