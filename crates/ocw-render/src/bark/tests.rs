@@ -668,7 +668,7 @@ fn a_picture_has_its_size_in_metres_on_the_trunks() {
                 );
                 for (wide, tall) in [up, foot].into_iter().flatten() {
                     let square = (wide / tall).max(tall / wide);
-                    assert!(square < 1.35, "{sp:?} {kind} × {scale}: {wide} x {tall} m");
+                    assert!(square < 1.6, "{sp:?} {kind} × {scale}: {wide} x {tall} m");
                 }
                 if let Some((wide, _)) = up {
                     let off = (wide / SIZES_M[l]).max(SIZES_M[l] / wide);

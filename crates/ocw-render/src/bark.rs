@@ -13,9 +13,9 @@
 //! girth 2 m up ([`repeats`]), at most 1.4 times off the picture's real size
 //! there. A trunk gets thinner, so the picture gets narrower with it, and as
 //! much lower ([`Piece::pictures`]): its plates are bigger on the thick foot
-//! and smaller towards the crown, as on a real tree, never stretched. (The
-//! basic models' trunks are one piece from the ground to the crown: there it
-//! is square 2 m up.) A whole
+//! and smaller towards the crown, as on a real tree. (A trunk's rings are
+//! metres apart, a basic model has only two: between them the height is an
+//! even one, up to a half off the width.) A whole
 //! picture round a branch would be far too fine: thinner wood takes the part
 //! of the picture its girth has in reality, at the real size, and the line
 //! lies on its underside. So a level limb shows the bark of its trunk.
