@@ -312,3 +312,95 @@ hair_color = "#6B4426"
 glasses = 1
 shorts_color = "#212121"
 '''
+
+[[scene]]
+name = "worn-road-tf"
+description = "Worn asphalt on the TF-82 in the west of Tenerife: a lighter grey, the lines clear"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/tenerife-main-20261221/root.json", "--free-ride", "--start=-26510,-6590"]
+at = [
+    "1=camera.orbit 150 14 3",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 150 14 3",
+    "33=screenshot test-output/tx1/raw/worn-road-tf-wheel.png",
+    "35=camera.orbit 180 8 7",
+    "38=screenshot test-output/tx1/raw/worn-road-tf-along.png",
+]
+video = 1
+warmup = 40
+riders = '''
+active = "Mila Mosswood"
+
+[[rider]]
+name = "Mila Mosswood"
+weight_kg = 61.0
+height_cm = 167.0
+bike = "road"
+frame_color = "#6A1B9A"
+jersey_color = "#FFB300"
+helmet_color = "#ECEFF1"
+kit = "sash"
+kit_second = "#6A1B9A"
+body_build = "slim"
+skin = 6
+face = 2
+hair = 3
+hair_color = "#4E342E"
+glasses = 1
+shorts_color = "#263238"
+'''
+
+[[scene]]
+name = "worn-road-ad"
+description = "A paved track (grade 1) in Andorra: worn asphalt, a lighter grey"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json", "--free-ride", "--start=558,-3535"]
+at = [
+    "1=camera.orbit 150 14 3",
+    "3=key.hold Down on",
+    "4=time 2026-06-15 11:00",
+    "4.5=time pause",
+    "4.5=weather clear",
+    "8=time 2026-06-15 11:00",
+    "8.5=time pause",
+    "8.5=weather clear",
+    "28=rider.gps",
+    "28=camera.where",
+    "28=materials",
+    "28=perf memory",
+    "30=camera.orbit 150 14 3",
+    "33=screenshot test-output/tx1/raw/worn-road-ad-wheel.png",
+    "35=camera.orbit 180 8 7",
+    "38=screenshot test-output/tx1/raw/worn-road-ad-along.png",
+]
+video = 1
+warmup = 40
+riders = '''
+active = "Oskar Rhinefeld"
+
+[[rider]]
+name = "Oskar Rhinefeld"
+weight_kg = 88.0
+height_cm = 190.0
+bike = "road-aero"
+frame_color = "#EF6C00"
+jersey_color = "#0277BD"
+helmet_color = "#212121"
+kit = "band"
+kit_second = "#FFFFFF"
+body_build = "athletic"
+skin = 2
+face = 4
+hair = 1
+hair_color = "#D7A86E"
+glasses = 2
+shorts_color = "#0D47A1"
+'''

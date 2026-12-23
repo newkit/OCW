@@ -83,6 +83,14 @@ pub fn is_clay(rgb: [u8; 3]) -> bool {
     r >= 60.0 && r > g && g + 6.0 >= b && (r - b.min(g)) / r > 0.3 && g - b <= 0.53 * (r - b)
 }
 
+/// Whether a measured roof colour (sRGB bytes) has some terracotta in it: a
+/// pale pink to orange tint, as a block of roof terraces and white coatings
+/// measured together has.
+pub fn is_warm(rgb: [u8; 3]) -> bool {
+    let [r, g, b] = rgb.map(f32::from);
+    r > g && g >= b && r - b > 0.12 * r && g - b <= 0.6 * (r - b)
+}
+
 /// The far colour of rock and scree (sRGB): their class colour with half
 /// its chroma (the measured colour of the imagery's "rock" is lichen, turf
 /// and haze on it; the satellite map laid over brings the real hue back);

@@ -44,6 +44,12 @@ import ocw_render::wet;
 // The vertex colour's alpha is the half width over this (m; ocw-render
 // `package::ROAD_HALF_SCALE`).
 const ROAD_HALF_SCALE: f32 = 64.0;
+// How many more longitudinal and edge cracks worn asphalt shows than its
+// grade (ocw_world::road_wear::WORN_LONGITUDINAL; drawn only).
+const WORN_LONGITUDINAL: f32 = 2.0;
+// Its photo is of a polished surface: this much rougher, so that a dry
+// worn road does not shine against the sun.
+const WORN_ROUGHER: f32 = 0.25;
 
 struct RoadLook {
     // x: textured; y, z: fade start, end (m); w: normal strength.
@@ -71,6 +77,8 @@ struct RoadLook {
     cycle_colour: vec4<f32>,
     // rgb; w: kerb stones' top width (m).
     crossing_colour: vec4<f32>,
+    // Worn asphalt (layer 1): rgb to the region's colour; w grain contrast.
+    worn: vec4<f32>,
     // The wear per grade (ocw_world::road_wear::wear_density; index =
     // grade, 0 draws nothing): x transverse, y longitudinal crack chance,
     // z alligator area chance, w pothole chance.
@@ -846,8 +854,16 @@ fn fragment(
         // GL normal maps: green up = image up = -v.
         let nw = normalize(geo_n + look.mode.w * (T * nt.x - B * nt.y));
         let t = smoothstep(look.mode.y, look.mode.z, dist);
-        albedo = mix(a.rgb, albedo, t);
-        rough = mix(clamp(a.a, 0.3, 1.0), rough, t);
+        var tex = a.rgb;
+        var tex_rough = clamp(a.a, 0.3, 1.0);
+        if lay == 1u {
+            // Worn asphalt in the region's grey (the vertex colour is its
+            // mean), its grain a little stronger than in the photo.
+            tex = max(mix(albedo, tex * look.worn.rgb, look.worn.w), 0.2 * albedo);
+            tex_rough = clamp(a.a + WORN_ROUGHER, 0.6, 0.95);
+        }
+        albedo = mix(tex, albedo, t);
+        rough = mix(tex_rough, rough, t);
         N = normalize(mix(nw, N, t));
     }
 
@@ -900,7 +916,8 @@ fn fragment(
             var lc = vec2<f32>(0.0);
             if fpx < 0.3 {
                 tc = transverse(u, du, v, dv, half, dmg.x, rep.y, crk.z, seed);
-                lc = longitudinal(u, du, v, dv, half, dmg.y, rep.y, crk.y, seed);
+                let lch = min(dmg.y * select(1.0, WORN_LONGITUDINAL, layer == 1u), 0.7);
+                lc = longitudinal(u, du, v, dv, half, lch, rep.y, crk.y, seed);
             }
             if concrete {
                 // Slabs: a sealed joint every 5 m and along the middle,

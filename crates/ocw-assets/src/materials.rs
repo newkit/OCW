@@ -848,7 +848,7 @@ mod tests {
             // The barrel tile and, despite its name, wooden shingles.
             ("roof_barrel", "polyhaven.com/a/clay_roof_tiles_02", 2.5),
             ("roof_shingles", "polyhaven.com/a/roof_slates_02", 3.0),
-            ("asphalt_worn", "ambientcg.com/view?id=Asphalt023S", 1.25),
+            ("asphalt_worn", "ambientcg.com/view?id=Asphalt031", 2.0),
         ] {
             let x = m.get(id).expect(id);
             assert_eq!(x.source, format!("https://{asset}"), "{id}");

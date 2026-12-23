@@ -378,11 +378,13 @@ impl FlatRoof {
     }
 
     /// The covering that fits a roof colour measured in the orthophoto:
-    /// terracotta on clay-coloured roofs only, no pale coating there.
+    /// no terracotta on white and grey roofs, no pale coating on roofs the
+    /// colour of clay.
     fn fitting(self, measured: Option<RoofColour>) -> Self {
         let clay = measured_clay(measured);
+        let warm = measured.is_some_and(|m| crate::region_look::is_warm(m.rgb));
         match (self, clay) {
-            (FlatRoof::Terrace, Some(false)) => FlatRoof::Coating,
+            (FlatRoof::Terrace, Some(false)) if !warm => FlatRoof::Coating,
             (FlatRoof::Coating, Some(true)) => FlatRoof::Terrace,
             (f, _) => f,
         }
@@ -2312,6 +2314,9 @@ mod tests {
             assert_eq!(red.colour, linear([168.0, 98.0, 72.0].map(|v| v / 255.0)));
             let white = on(&flat, pale, "canary").layer;
             assert!(matches!(white, Layer::Plaster | Layer::Concrete));
+            // A pale pink block keeps its region's choice, in its colour.
+            let pink = on(&flat, photo([214, 186, 170]), "canary");
+            assert_eq!(pink.layer, on(&flat, None, "canary").layer);
             let church = house(BuildingKind::Religious, BuildingTags::default(), at);
             assert_eq!(on(&church, clay, "central").layer, Layer::RoofInterlock);
         }

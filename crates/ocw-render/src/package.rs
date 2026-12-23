@@ -647,6 +647,17 @@ impl TileLook {
         self.palette.is_some()
     }
 
+    /// The worn asphalt of the marking style of a time zone
+    /// (`MarkingStyle::worn_asphalt`): the roads' vertex colour, as their
+    /// material draws it near. Without a library nothing changes.
+    pub fn with_worn_asphalt(mut self, time_zone: Option<&str>) -> Self {
+        if let Some(c) = &mut self.road_colours {
+            c[crate::road_material::WORN_LAYER] =
+                crate::road_style::style_for(time_zone).worn_asphalt;
+        }
+        self
+    }
+
     /// The look for a loaded material library and the ground set of a
     /// package's region (class tint neutral).
     pub fn of_library(lib: &MaterialLibrary, set: &crate::materials::GroundSet) -> Self {
@@ -2543,7 +2554,7 @@ fn stream_tiles(
             let tz = m.package().and_then(|p| p.time_zone.as_deref());
             let ground = library.as_deref().map(|lib| lib.set_for(tz));
             let base = match (library.as_deref(), ground) {
-                (Some(lib), Some(g)) => TileLook::of_library(lib, g),
+                (Some(lib), Some(g)) => TileLook::of_library(lib, g).with_worn_asphalt(tz),
                 _ => TileLook::default(),
             };
             match m.package() {

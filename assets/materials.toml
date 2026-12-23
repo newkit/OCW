@@ -221,24 +221,26 @@ albedo = { file = "Asphalt015_1K-JPG_Color.jpg", sha256 = "c794cf96fb2f80457a8c8
 normal = { file = "Asphalt015_1K-JPG_NormalGL.jpg", sha256 = "7eb01eac5c5c11ae93f07ff9424dca6023a87fbf6d43d0a1e5c4582a7702af34" }
 roughness = { file = "Asphalt015_1K-JPG_Roughness.jpg", sha256 = "181b4f22619b1ed93b0bb4478b92fb095f8e1372395751845071c0fa8280872a" }
 
-# Aged, light mountain asphalt with pale chippings (realism stage TX1; the
-# asset page: 1.25 x 1.25 m, CC0, checked on 2026-12-23). The picture before
-# it (Poly Haven Asphalt 02) had one large crack that came again every 3 m;
-# the road shader draws the cracks.
+# Weathered asphalt, neutral grey with its stones showing (realism stage TX1;
+# CC0, checked on 2026-12-23; the asset page gives no size: 2 m makes its
+# stones 10 - 14 mm, a usual 0/11 surface). The picture before it (Poly Haven
+# Asphalt 02) had one large crack that came again every 3 m; the road shader
+# draws the cracks. How bright it is laid is the region's
+# (`worn_asphalt` in road-styles.toml).
 [[material]]
 id = "asphalt_worn"
-name = "Worn asphalt (aged, light)"
+name = "Worn asphalt"
 group = "road"
-size_m = 1.25
+size_m = 2.0
 license = "CC0-1.0"
 author = "Lennart Demes (ambientCG)"
-title = "Asphalt 023 S"
-source = "https://ambientcg.com/view?id=Asphalt023S"
-archive = "https://ambientcg.com/get?file=Asphalt023S_1K-JPG.zip"
-albedo = { file = "Asphalt023S_1K-JPG_Color.jpg", sha256 = "1f8dd25d2b68a0b96e2d1129bdee3c772c0f3bbf608e5340f8c3bd62b9ba3285" }
-normal = { file = "Asphalt023S_1K-JPG_NormalGL.jpg", sha256 = "845394a166e4502bf9c83e15c89463d5890f0b7007c24e47f4b52106ebd5713e" }
-roughness = { file = "Asphalt023S_1K-JPG_Roughness.jpg", sha256 = "3556c73c63df811f1fab3eab1583c3fd6e79ee7b3a79b1000d6ffdb4a4a0e0bf" }
-ao = { file = "Asphalt023S_1K-JPG_AmbientOcclusion.jpg", sha256 = "4078acd7b5bf2726c15abb8b73ff138cd3225554a06471c3d8db926a76597073" }
+title = "Asphalt 031"
+source = "https://ambientcg.com/view?id=Asphalt031"
+archive = "https://ambientcg.com/get?file=Asphalt031_1K-JPG.zip"
+albedo = { file = "Asphalt031_1K-JPG_Color.jpg", sha256 = "d8301ee35f486ba073bdd5fda3ea9ed7e40f768aa1def75c420bcc5c055e3534" }
+normal = { file = "Asphalt031_1K-JPG_NormalGL.jpg", sha256 = "8afb3f4090793dc9055b861220f5ada95fce232c02e3b3095e2bb10e8fc69775" }
+roughness = { file = "Asphalt031_1K-JPG_Roughness.jpg", sha256 = "b6211415277cad253d6d41330ac1b4b8b3edf631ac56561f7193670935e3d200" }
+ao = { file = "Asphalt031_1K-JPG_AmbientOcclusion.jpg", sha256 = "bf8ac1621f095bc99e6456edc7f846ba4ee82f81292d2c74bdd19e3af29cd40b" }
 
 [[material]]
 id = "gravel_road"

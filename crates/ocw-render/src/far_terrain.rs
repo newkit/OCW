@@ -811,7 +811,7 @@ pub(crate) fn far_looks(
             let tz = m.package().or(m.far()).and_then(|p| p.time_zone.as_deref());
             let ground = library.map(|lib| lib.set_for(tz));
             let base = match (library, ground) {
-                (Some(lib), Some(g)) => TileLook::of_library(lib, g),
+                (Some(lib), Some(g)) => TileLook::of_library(lib, g).with_worn_asphalt(tz),
                 _ => TileLook::default(),
             };
             match m.package().or(m.far()) {

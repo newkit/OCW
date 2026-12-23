@@ -44,7 +44,7 @@
 #   flat_roofs     what untagged flat roofs are covered with: concrete,
 #                  terrace (terracotta tiles) or coating (a pale paint),
 #                  weights (none: concrete). Where the roof's colour was
-#                  measured, terracotta is only for clay-coloured roofs
+#                  measured, terracotta is only for clay-coloured and pinkish roofs
 #   terrace_colours, coating_colours   their colours, one per building
 #   window         window style (below; "none": no windows)
 #   chimney        probability of a chimney on a pitched roof
@@ -604,7 +604,7 @@ upper = { stone = 0.6, timber = 0.15 }
 wall_colours = ["#e8e2d6", "#ddd5c5", "#d6c9b0", "#cfc6b8"]
 roof_materials = { slate = 0.9, metal = 0.1 }
 slate_colours = ["#4f5459", "#474c52", "#5a5e62", "#52504d"]
-metal_colours = ["#565a5d", "#676b6c", "#54463e"]
+metal_colours = ["#565a5d", "#676b6c", "#4d5257"]
 roof_colours = ["#5a3a30", "#6b3e2e"]
 window = "alpine"
 chimney = 0.6
