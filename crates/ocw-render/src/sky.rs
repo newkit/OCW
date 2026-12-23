@@ -213,12 +213,14 @@ impl Plugin for SkyPlugin {
                 (
                     detect_atmosphere_support,
                     apply_sky,
+                    crate::hemisphere::update,
                     atmosphere,
                     add_bike_lamps,
                     bike_lamps,
                 )
                     .chain(),
             );
+        crate::hemisphere::register(app);
         register_commands(app);
     }
 }
@@ -328,6 +330,7 @@ fn apply_sky(
     support: Res<AtmosphereSupport>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     air_fog: Option<ResMut<AirFog>>,
+    mut hemisphere: ResMut<crate::hemisphere::HemisphereLight>,
 ) {
     let Some(sky) = view.as_ref().and_then(|v| v.sky.as_ref()) else {
         return;
@@ -501,12 +504,29 @@ fn apply_sky(
     if exposure.0 != Some(ev) {
         exposure.0 = Some(ev);
     }
+    let (key_lux, key_rgb) = if key.moon {
+        (moonlight.lux, Vec3::from(moonlight.rgb))
+    } else {
+        (light.sun_lux, Vec3::from(light.sun_rgb))
+    };
+    // The same ambient light by where it comes from: the sky above, the
+    // ground below (spec 4.6.7).
+    {
+        use crate::hemisphere::{Sources, night_floor, on_level, sky_colour};
+        let flat = Vec3::from(ambient_rgb);
+        let sky_rgb = Vec3::from(greyed(sky_colour(light.ambient_rgb), grey, 0.0));
+        let flash = flash * crate::weather::FLASH_AMBIENT;
+        let want = Some(Sources {
+            flat: flat * (ambient_now + flash),
+            sky: sky_rgb * ambient_now + flat * flash,
+            sun: on_level(key_lux * daylight * direct, key_rgb, key.towards.y),
+            floor: flat * night_floor(settings.night_floor, light.ev100) * diffuse,
+        });
+        if hemisphere.sources != want {
+            hemisphere.sources = want;
+        }
+    }
     if let Some(scene) = scene.as_deref_mut() {
-        let (key_lux, key_rgb) = if key.moon {
-            (moonlight.lux, Vec3::from(moonlight.rgb))
-        } else {
-            (light.sun_lux, Vec3::from(light.sun_rgb))
-        };
         let want = crate::weather::SceneLight {
             towards: key.towards,
             key_lux: key_lux * daylight,

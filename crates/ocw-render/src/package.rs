@@ -544,6 +544,9 @@ pub struct TileMeshes {
     pub terrain: MeshArrays,
     /// Terrain colours from the land use (`None`: vertex colours only).
     pub colour_map: Option<ColourMap>,
+    /// The ground's mean colours for the light it sends back
+    /// ([`crate::hemisphere`]).
+    pub ground_colours: Option<crate::hemisphere::GroundColours>,
     /// Splat weights at the cell corners (with a material library).
     pub splat: Option<Splat>,
     pub roads: MeshArrays,
@@ -1703,20 +1706,24 @@ pub fn build_tile_meshes_with(
     let obstacles = crate::obstacles::tile_obstacle_meshes(pkg, key, keep, &ground);
     let ground_detail =
         crate::ground_detail::tile_detail(pkg, key, keep, &terrain, &solid, look.season.clone());
+    let colour_map = lu.map(|(lu, cells)| {
+        colour_map_seasonal(
+            pkg,
+            tile,
+            lu,
+            cells,
+            look.palette.as_deref(),
+            satellite.as_ref(),
+            look.season.as_deref(),
+        )
+    });
     Some(TileMeshes {
         key,
         terrain,
-        colour_map: lu.map(|(lu, cells)| {
-            colour_map_seasonal(
-                pkg,
-                tile,
-                lu,
-                cells,
-                look.palette.as_deref(),
-                satellite.as_ref(),
-                look.season.as_deref(),
-            )
-        }),
+        ground_colours: colour_map
+            .as_ref()
+            .and_then(|m| crate::hemisphere::GroundColours::of(pkg, tile, m)),
+        colour_map,
         splat: lu.filter(|_| look.textured()).map(|(_, cells)| {
             let mix = look
                 .mix
@@ -2869,6 +2876,7 @@ fn upload_tile(
     let obstacles = std::mem::take(&mut t.obstacles);
     let ground_detail = std::mem::take(&mut t.ground_detail);
     let detail_pkg = member.package().cloned();
+    let ground_colours = t.ground_colours.take();
     let parent = commands
         .spawn((
             frame_transform(&frame),
@@ -3175,6 +3183,9 @@ fn upload_tile(
             }
         })
         .id();
+    if let Some(c) = ground_colours {
+        commands.entity(parent).insert(c);
+    }
     if let Some(old) = streamer.loaded.insert(id, parent) {
         if both {
             commands.entity(parent).insert((
@@ -4083,6 +4094,17 @@ mod tests {
         assert!(m.terrain.colors.iter().all(|c| *c == [1.0; 4]));
         assert_eq!(m.terrain.uvs.len(), m.terrain.positions.len());
         assert_eq!(m.terrain.uvs[120], [1.0, 1.0]);
+        // The light the ground sends back: the forest's darker, under
+        // trees; the meadow's green.
+        let light = m.ground_colours.as_ref().unwrap();
+        let wood = light.around([10.0, 80.0]).unwrap();
+        let open = light.around([95.0, 95.0]).unwrap();
+        assert!(wood.trees > open.trees + 0.1, "{wood:?} {open:?}");
+        assert!(
+            open.albedo.y > open.albedo.z && open.albedo.y < 0.4,
+            "{open:?}"
+        );
+        assert_eq!(light.around([900.0, 50.0]), None);
         // Colour map: 20 × 20 with mips 10, 5, 2, 1.
         let map = m.colour_map.unwrap();
         assert_eq!((map.size, map.levels), (20, 5));

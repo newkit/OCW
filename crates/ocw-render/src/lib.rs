@@ -45,6 +45,7 @@ pub mod ground_detail;
 pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
+pub mod hemisphere;
 pub mod house_check;
 pub mod houses;
 pub mod hud;
