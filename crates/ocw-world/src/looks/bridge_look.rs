@@ -88,6 +88,9 @@ pub fn paint(seed: u64) -> [f32; 3] {
     super::colour::lin3(r, g, b)
 }
 
+/// A concrete parapet's tone beside the deck's.
+pub const PARAPET_TONE: f32 = 1.18;
+
 /// The colour (linear) of a piece: its material's, where a texture is drawn
 /// its mean; painted steel takes `paint`.
 pub fn colour(piece: BridgePiece, material: BridgeMaterial, paint: [f32; 3]) -> [f32; 3] {
@@ -99,8 +102,12 @@ pub fn colour(piece: BridgePiece, material: BridgeMaterial, paint: [f32; 3]) -> 
         Finish::Painted => paint,
         // As the railings of a concrete bridge always were.
         Finish::Galvanised => c(BridgeMaterial::Concrete, BridgePart::Railing),
-        // A solid parapet is the bridge's own, not its railing's.
-        Finish::Layer(_) if piece == BridgePiece::Parapet => c(material, BridgePart::Deck),
+        // A solid parapet is the bridge's own, not its railing's; one of
+        // concrete is cast later than the deck and stays lighter.
+        Finish::Layer(l) if piece == BridgePiece::Parapet => {
+            let lighter = if l == Layer::Concrete { PARAPET_TONE } else { 1.0 };
+            c(material, BridgePart::Deck).map(|x| x * lighter)
+        }
         Finish::Layer(_) => c(piece.material(material), piece.part()),
     }
 }
@@ -271,7 +278,11 @@ mod tests {
     #[test]
     fn a_concrete_parapet_is_concrete_and_its_rails_are_steel() {
         let c = |p| colour(p, BridgeMaterial::Concrete, [0.0; 3]);
-        assert_eq!(c(BridgePiece::Parapet), c(BridgePiece::DeckSide));
+        let (parapet, deck) = (c(BridgePiece::Parapet), c(BridgePiece::DeckSide));
+        for i in 0..3 {
+            assert!((parapet[i] / deck[i] - PARAPET_TONE).abs() < 1e-3);
+            assert!(parapet[i] < 1.0, "it packs");
+        }
         assert_ne!(c(BridgePiece::Rail), c(BridgePiece::Parapet));
         // Only painted steel takes the paint.
         let red = [1.0, 0.0, 0.0];

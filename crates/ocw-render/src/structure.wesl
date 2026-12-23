@@ -92,8 +92,8 @@ fn lay(layer: u32, beam: bool, uv: vec2<f32>, m: vec2<f32>) -> Laid {
     } else if layer == TIMBER {
         // Every board from another place of its row.
         let row = floor(uv.y * BOARDS - BOARD_JOINT);
-        let from = uv.x / BOARD_LENGTH + unit(cell_hash(vec2<f32>(row, 7.0)));
-        let h = cell_hash(vec2<f32>(floor(from), row));
+        let start = uv.x / BOARD_LENGTH + unit(cell_hash(vec2<f32>(row, 7.0)));
+        let h = cell_hash(vec2<f32>(floor(start), row));
         l.uv.x = uv.x + unit(h);
         l.tone = l.tone * (0.92 + 0.16 * unit(pcg(h)));
     } else if layer == STONE {

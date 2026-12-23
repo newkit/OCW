@@ -32,7 +32,7 @@ world = "https://ocw-files.newk.it/worlds/grid/andorra-nogl-20261220/root.json"
 start = "11212,-475"
 date = "2026-06-15"
 camera = "70 4 38"
-at = ["25=camera.where", "25=rider.state"]
+at = ["25=camera.path add", "25.5=camera.path list"]
 presets = ["noon"]
 
 [[region]]
@@ -62,7 +62,7 @@ world = "https://ocw-files.newk.it/worlds/grid/bf-north-20261220-p13/root.json"
 start = "22826,1020"
 date = "2026-06-15"
 camera = "75 3 26"
-at = ["25=camera.where", "25=rider.state"]
+at = ["25=camera.path add", "25.5=camera.path list"]
 presets = ["noon"]
 
 [[region]]
