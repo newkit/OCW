@@ -1037,8 +1037,8 @@ fn main() -> AppExit {
             weather::WeatherPlugin,
             workshop::WorkshopPlugin,
         ))
-        // The streamed world (spec 4.7.4 S-1).
         .add_plugins(graphics_memory::GraphicsMemoryPlugin)
+        // The streamed world (spec 4.7.4 S-1).
         .add_plugins(world_stream::WorldStreamPlugin)
         // The workshop's photo wall (spec 14 Phase 4, 4P W-P4).
         .add_plugins(photo_wall::PhotoWallPlugin)
