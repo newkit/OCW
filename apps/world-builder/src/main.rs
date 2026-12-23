@@ -3027,6 +3027,21 @@ fn prepared_graph(
         });
         if log {
             println!("{}", dips.summary());
+            for s in &dips.list {
+                let (lat, lon) = proj.unproject(s.at);
+                let (u, l) = (&graph.edges[s.upper], &graph.edges[s.lower]);
+                println!(
+                    "  dip {lat:.6},{lon:.6} (x {:.1} z {:.1}): way {} {:?} under way {} {:?}{}, {:.2} m apart",
+                    s.at[0],
+                    s.at[1],
+                    l.osm_way,
+                    l.class,
+                    u.osm_way,
+                    u.class,
+                    u.name.as_deref().map_or(String::new(), |n| format!(" {n}")),
+                    s.gap_m
+                );
+            }
             for s in dips.short.iter().take(20) {
                 let (lat, lon) = proj.unproject(s.at);
                 let (u, l) = (&graph.edges[s.upper], &graph.edges[s.lower]);
