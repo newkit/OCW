@@ -219,7 +219,7 @@ def cmd_report(a):
                 if ref:
                     target = cg.load_picture(cg.ROOT / ref["image"])
                     # Every look at the place found with the first one.
-                    img, _, mask, box, _ = cg.aligned_pair(full, target, {**ref, "crop": box or ref.get("crop")},
+                    img, _, mask, box, _ = cg.aligned_pair(full, target, {**ref, "crop": box} if box else ref,
                                                            search=box is None and not textured)
                     kinds = cf.areas(scene, target.shape)
                     d = cg.score(img, target, mask)

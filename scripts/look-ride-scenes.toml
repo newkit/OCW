@@ -1,0 +1,46 @@
+# The ride video of the colour looks (spec 11.4.5 *Looks in the app*),
+# rendered by scripts/look-ride.sh: out of the forest into Triesenberg,
+# 15 s, 1920x1080 between two rows of 48 px that the script cuts off (time
+# stamp, build label). The format is the scene harness's (scripts/scenes.toml).
+
+[defaults]
+args = ["--no-args-file", "--virtual", "--no-audio", "--bots", "0", "--real-weather", "false", "--random-start", "false", "--window", "1920x1176"]
+cmds = ["set display.quality high", "view auto off", "traffic road off", "traffic air off", "traffic ufo off", "hud off", "hud.profile off", "hud.photo_preview off"]
+
+[[scene]]
+name = "forest-to-village"
+description = "Vaduz - Malbun from km 4.1: the last trees, then the houses of Triesenberg, a July afternoon"
+args = ["--world", "https://ocw-files.newk.it/worlds/grid/liechtenstein-nogl-20261220/root.json", "--route", "Vaduz - Malbun", "--power", "1100"]
+at = [
+    "3=teleport 4.1",
+    "4=time 2026-07-05 16:30",
+    "5=time pause",
+    "5=weather clear",
+    "20=teleport 4.1",
+    "21=weather clear",
+]
+video = 15
+warmup = 23
+max_video_mb = 40
+riders = '''
+active = "Juna Larch"
+
+[[rider]]
+name = "Juna Larch"
+weight_kg = 60.0
+height_cm = 169.0
+bike = "road"
+frame_color = "#FDD835"
+jersey_color = "#1565C0"
+helmet_color = "#FAFAFA"
+kit = "chevrons"
+kit_second = "#FDD835"
+kit_third = "#FAFAFA"
+body_build = "athletic"
+skin = 6
+face = 4
+hair = 7
+hair_color = "#4E342E"
+glasses = 2
+shorts_color = "#15151A"
+'''
