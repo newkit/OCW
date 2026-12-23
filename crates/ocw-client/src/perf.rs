@@ -560,9 +560,19 @@ impl Default for Recorder {
 impl Recorder {
     /// A recorder keeping `frames` frames and `markers` markers (on).
     pub fn new(frames: usize, markers: usize) -> Self {
+        // The rings whole from the start, so a frame never waits for them to
+        // grow; in a browser as they fill (3 MB of a phone's page that the
+        // ride's start, its fullest moment, has no use for).
+        let room = |n: usize| {
+            if cfg!(target_arch = "wasm32") {
+                0
+            } else {
+                n.max(1)
+            }
+        };
         Self {
-            frames: VecDeque::with_capacity(frames.max(1)),
-            markers: VecDeque::with_capacity(markers.max(1)),
+            frames: VecDeque::with_capacity(room(frames)),
+            markers: VecDeque::with_capacity(room(markers)),
             memory: VecDeque::with_capacity(RING_MEMORY),
             frame_cap: frames.max(1),
             marker_cap: markers.max(1),

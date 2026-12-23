@@ -222,6 +222,11 @@ pub struct TileBuildPace {
     /// and the next build's most came on top (spec 10G *Where a phone's
     /// memory goes*).
     pub settle_frames: u32,
+    /// The near meshes of a new tile's houses come in the frames after the
+    /// rest of the tile, so many bytes a frame (`None`: with it): each mesh
+    /// is on the heap twice in its upload's frame. The houses' mid and far
+    /// meshes come with the tile.
+    pub later_bytes: Option<usize>,
 }
 
 impl Default for TileBuildPace {
@@ -231,6 +236,7 @@ impl Default for TileBuildPace {
             max_pending: MAX_PENDING_TILES,
             keep_margin: 1,
             settle_frames: 0,
+            later_bytes: None,
         }
     }
 }
@@ -243,6 +249,7 @@ impl TileBuildPace {
         max_pending: 1,
         keep_margin: 0,
         settle_frames: 4,
+        later_bytes: Some(4 << 20),
     };
 }
 
@@ -1896,6 +1903,8 @@ pub(crate) struct TileStreamer {
     /// Frames until the next tile may start
     /// ([`TileBuildPace::settle_frames`]).
     settle: u32,
+    /// Meshes still to come ([`TileBuildPace::later_bytes`]).
+    later: VecDeque<(AssetId<Mesh>, MeshArrays)>,
 }
 
 /// What a phone's memory guard leaves for new world content (bytes the
@@ -2487,7 +2496,7 @@ fn stream_tiles(
         .chain(streamer.ready.iter().map(|(id, _)| *id))
         .collect();
     // The last tile's upload still on the heap: only urgent ones start.
-    let settling = streamer.settle > 0;
+    let settling = streamer.settle > 0 || !streamer.later.is_empty();
     streamer.settle = streamer.settle.saturating_sub(1);
     let start = tiles_to_build(
         &rings,
@@ -2763,6 +2772,17 @@ pub(crate) fn upload_tiles(
     // time, the next ones wait here; where memory is short, at once.
     let both = crate::tile_swap::room_for_both(headroom.and_then(|h| h.0), streamer.tile_cost);
     let pace = pace.as_deref().copied().unwrap_or_default();
+    // What the last tile left for these frames.
+    let mut room = pace.later_bytes.unwrap_or(usize::MAX);
+    while let Some((mesh, arrays)) = streamer.later.pop_front() {
+        room = room.saturating_sub(arrays.bytes());
+        // (Refused when its tile is gone.)
+        let _ = meshes.insert(mesh, arrays.mesh());
+        streamer.settle = pace.settle_frames;
+        if room == 0 {
+            break;
+        }
+    }
     let max_swaps = crate::tile_swap::MAX_SWAPS.min(pace.max_pending);
     for i in 0..urgent.max(1) {
         let is_urgent = i < urgent;
@@ -2807,6 +2827,8 @@ pub(crate) fn upload_tiles(
                 })
                 .clone()
         });
+        // A tile the camera may be in, or one that replaces another, whole.
+        let later = pace.later_bytes.is_some() && !is_urgent && !streamer.loaded.contains_key(&id);
         upload_tile(
             &mut commands,
             &world,
@@ -2819,6 +2841,7 @@ pub(crate) fn upload_tiles(
             lamps.as_deref().map(|l| &l.heads),
             quality.as_deref().map(|q| q.0).unwrap_or_default(),
             both,
+            later,
             id,
             t,
         );
@@ -2860,6 +2883,8 @@ fn upload_tile(
     preset: crate::quality::QualityPreset,
     // Keep the tile it replaces until this one's lazy meshes are there.
     both: bool,
+    // The near houses in the next frames ([`TileBuildPace::later_bytes`]).
+    later: bool,
     id: TileId,
     mut t: TileMeshes,
 ) {
@@ -2945,6 +2970,7 @@ fn upload_tile(
     let obstacles = std::mem::take(&mut t.obstacles);
     let ground_detail = std::mem::take(&mut t.ground_detail);
     let detail_pkg = member.package().cloned();
+    let waiting = &mut streamer.later;
     let parent = commands
         .spawn((
             frame_transform(&frame),
@@ -2987,7 +3013,14 @@ fn upload_tile(
             for (part, lod, shadows) in parts {
                 let range = ranges[usize::from(lod)].clone();
                 let kind = ["houses near", "houses mid", "houses far"][usize::from(lod)];
-                let mesh = Mesh3d(crate::mesh_kind::add(meshes, part.mesh.mesh(), kind));
+                let mesh = Mesh3d(if later && lod == 0 {
+                    let h = meshes.reserve_handle();
+                    crate::mesh_kind::tag(h.id(), kind);
+                    waiting.push_back((h.id(), part.mesh));
+                    h
+                } else {
+                    crate::mesh_kind::add(meshes, part.mesh.mesh(), kind)
+                });
                 let at = Transform::from_translation(Vec3::from(part.origin));
                 let mut e = match house {
                     Some(h) => c.spawn((mesh, MeshMaterial3d(h.clone()))),
@@ -5136,6 +5169,57 @@ mod tests {
                 s.loaded.len() + on_its_way >= 2
             });
             assert!(quiet >= frames && (frames > 0 || quiet == 0), "{quiet}");
+        }
+    }
+
+    /// A phone's next tile arrives with its houses' mid and far meshes; the
+    /// near ones come in the frames after it, all of them. The rider's own
+    /// tile and every tile of a desktop arrive whole.
+    #[test]
+    fn a_phone_s_next_tile_gets_its_near_houses_in_the_next_frames() {
+        let mut pkg = forest_row(3);
+        let b = pkg.buildings.as_mut().unwrap();
+        let houses = b[&TileKey { x: 0, z: 0 }].clone();
+        for x in 1..3 {
+            b.insert(TileKey { x, z: 0 }, houses.clone());
+        }
+        // Per level: houses drawn, and those still without a mesh.
+        let count = |app: &mut App| {
+            let w = app.world_mut();
+            let all: Vec<(u8, AssetId<Mesh>)> = w
+                .query::<(&crate::quality::HouseLod, &Mesh3d)>()
+                .iter(w)
+                .map(|(l, m)| (l.0, m.0.id()))
+                .collect();
+            let meshes = w.resource::<Assets<Mesh>>();
+            let mut n = [[0usize; 2]; 3];
+            for (l, m) in all {
+                n[usize::from(l)][0] += 1;
+                n[usize::from(l)][1] += usize::from(!meshes.contains(m));
+            }
+            n
+        };
+        for (pace, waits) in [
+            (TileBuildPace::PHONE, true),
+            (TileBuildPace::default(), false),
+        ] {
+            let mut app = stream_app(pkg.clone());
+            app.insert_resource(StreamRadius(1)).insert_resource(pace);
+            ride_to(&mut app, 50.0);
+            let mut waited = 0;
+            let mut first = true;
+            until(&mut app, "both tiles whole", |app| {
+                let n = count(app);
+                let loaded = app.world().resource::<TileStreamer>().loaded.len();
+                if first && loaded == 1 {
+                    first = false;
+                    assert_eq!(n[0][1], 0, "the rider's tile whole");
+                }
+                assert_eq!((n[1][1], n[2][1]), (0, 0), "mid and far with the tile");
+                waited += n[0][1];
+                loaded == 2 && n[0][1] == 0 && n[0][0] == 2
+            });
+            assert_eq!(waited > 0, waits, "{waited}");
         }
     }
 

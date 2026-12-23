@@ -2304,7 +2304,10 @@ mod tests {
             app.update();
         }
         // The world's own graph – the map draws its roads – grew too.
-        let set = &app.world().resource::<ocw_render::package::PackageWorld>().set;
+        let set = &app
+            .world()
+            .resource::<ocw_render::package::PackageWorld>()
+            .set;
         assert_eq!(set.graph().map(|g| g.edges.len()), Some(3));
         let s = app.world().resource::<WorldStream>();
         let net = s.road_network().unwrap().clone();
@@ -2418,7 +2421,11 @@ mod tests {
             );
             assert!(r.peak_bytes() >= r.resident_bytes());
         }
-        let home = app.world().resource::<ocw_render::package::PackageWorld>().home().clone();
+        let home = app
+            .world()
+            .resource::<ocw_render::package::PackageWorld>()
+            .home()
+            .clone();
         assert!(home.tiles.contains_key(&ocw_world::TileKey { x: 4, z: 0 }));
         app.world_mut()
             .resource_mut::<ConsoleState>()
