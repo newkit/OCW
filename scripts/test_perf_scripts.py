@@ -224,13 +224,26 @@ class Scenes(unittest.TestCase):
         self.assertEqual(self.tp.result_name("hills"), "hills")
         self.assertEqual(self.tp.result_name("hills", "off"), "hills-close-off")
         scene = next(s for s in self.scenes if s["name"] == "hills")
-        a = types.SimpleNamespace(uncapped=False, size="1280x720", gpu_kind="real", target_fps=60, preset="high", close="auto")
+        a = types.SimpleNamespace(uncapped=False, size="1280x720", gpu_kind="real", target_fps=60, preset="high", close="auto",
+                                  no_gpu_times=False)
         self.assertFalse(any("plants.close" in x for x in self.tp.app_args(scene, "/data", a, "/out/r1", 60)))
         a.close = "off"
         args = self.tp.app_args(scene, "/data", a, "/out/r1", 60)
         # At the start, and again once the settings' start values are applied.
         self.assertEqual(args[args.index("plants.close off") - 1], "--cmd")
         self.assertIn("2=plants.close off", args)
+
+    def test_the_gpu_times_can_be_left_out(self):
+        import types
+        scene = next(s for s in self.scenes if s["name"] == "hills")
+        a = types.SimpleNamespace(uncapped=True, size="2560x1440", gpu_kind="real", target_fps=60, preset="high",
+                                  no_gpu_times=False)
+        args = self.tp.app_args(scene, "/data", a, "/out/r1", 60)
+        self.assertNotIn("--gpu-times", args)
+        self.assertNotIn("--max-fps", args)
+        a.no_gpu_times = True
+        args = self.tp.app_args(scene, "/data", a, "/out/r1", 60)
+        self.assertEqual(args[args.index("--gpu-times") + 1], "off")
 
     def test_the_soak_events_scale_with_the_length(self):
         soak = next(s for s in self.scenes if s["name"] == "soak")
