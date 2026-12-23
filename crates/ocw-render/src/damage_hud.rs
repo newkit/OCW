@@ -95,9 +95,26 @@ pub struct DamageHudPlugin;
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct WidgetRoom(pub f32);
 
+/// The widget without its line of part groups (the navi's Status screen on
+/// a phone held sideways has no height for it; the notes under it name
+/// every damaged part).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct WidgetBrief(pub bool);
+
+impl DamageWidgetView {
+    /// The view as drawn while [`WidgetBrief`] is on.
+    pub fn brief(&self) -> Self {
+        Self {
+            groups: Vec::new(),
+            ..self.clone()
+        }
+    }
+}
+
 impl Plugin for DamageHudPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WidgetRoom>()
+            .init_resource::<WidgetBrief>()
             .add_systems(Startup, make_icons)
             .add_systems(Update, (show_icons, update_widget));
     }
@@ -714,7 +731,7 @@ fn update_widget(
     mut texts: Query<(&Line, &mut Text, &mut TextColor)>,
     mut spans: Query<(&GroupSpan, &mut TextSpan, &mut TextColor), Without<Line>>,
     access: Option<Res<crate::access::Accessibility>>,
-    room: Option<Res<WidgetRoom>>,
+    (room, brief): (Option<Res<WidgetRoom>>, Option<Res<WidgetBrief>>),
     shown: Option<Res<crate::navi_screens::NaviShown>>,
 ) {
     // On the navi's Status screen (spec 3.2 H2); a widget without the
@@ -722,7 +739,12 @@ fn update_widget(
     let open = shown.is_none_or(|s| s.screen == Some(crate::navi_screens::NaviScreen::Status));
     // Reduced motion (spec 3.2.1 M9): no flashing after a hit.
     let still = access.is_some_and(|a| a.reduced_motion);
-    let w = view.damage.as_ref();
+    let short = view
+        .damage
+        .as_ref()
+        .filter(|_| brief.is_some_and(|b| b.0))
+        .map(DamageWidgetView::brief);
+    let w = short.as_ref().or(view.damage.as_ref());
     // The room the navi's screen leaves (0 before its first layout: as
     // wide as needed).
     let room = room.map_or(0.0, |r| r.0);

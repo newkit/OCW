@@ -860,7 +860,8 @@ pub fn map_json() -> String {
 /// flight (north-up round the unicorn, spec 3.2 Q7) and the point it is
 /// centred on; the workout panel's box beside it (CSS px, spec 3.2 Q1;
 /// `null` without a workout); the navi's screen (`null` hidden), whether
-/// it switched to it by itself, and a field screen's text (3.2 H2); the
+/// it switched to it by itself, and a field screen's text (3.2 H2); the row
+/// over it (title, clock, lights of the gradient lit; 3.2 *One device*); the
 /// slim bar's box in the navi's place and its values (an upright phone at
 /// a junction).
 pub fn map_view_json(
@@ -883,6 +884,9 @@ pub fn map_view_json(
         "screen": navi.and_then(|n| n.screen).map(|s| s.word()),
         "screen_auto": navi.is_some_and(|n| n.automatic),
         "screen_text": navi.map_or("", |n| n.text.as_str()),
+        "title": navi.map_or("", |n| n.top.title.as_str()),
+        "clock": navi.map_or("", |n| n.top.clock.as_str()),
+        "lights": navi.map_or(0, |n| n.top.lights.lit),
         "bar": info.bar.map(|b| b.screen),
         "bar_text": navi.map_or_else(String::new, |n| {
             let fields: Vec<String> = n.bar.iter().map(|f| f.text()).collect();
@@ -1710,6 +1714,20 @@ mod tests {
         assert_eq!(none["flight"], true);
         assert_eq!(none["centre"], serde_json::json!([12.5, -40.0]));
         assert!(none["workout"].is_null());
+        // The row over the screen.
+        let navi = ocw_render::navi_screens::NaviShown {
+            top: ocw_render::navi_unit::TopRow {
+                title: "MAP 1/5".into(),
+                clock: "☼ 14:00".into(),
+                lights: ocw_render::navi_unit::Lights::at(Some(0.05)),
+            },
+            ..Default::default()
+        };
+        let top: serde_json::Value =
+            serde_json::from_str(&map_view_json(&info, Some(&navi), None)).unwrap();
+        assert_eq!(top["title"], "MAP 1/5");
+        assert_eq!(top["clock"], "☼ 14:00");
+        assert_eq!(top["lights"], 3);
         let w = ocw_render::workout::WorkoutPanelInfo {
             screen: Some([12.0, 200.0, 320.0, 190.0]),
             ..Default::default()
