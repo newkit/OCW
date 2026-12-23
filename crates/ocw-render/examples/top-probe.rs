@@ -51,6 +51,7 @@ fn main() {
     for k in &keys {
         let own = ocw_render::bridges::own_bridges(&pkg, *k, None);
         let m = if std::env::var_os("OCW_RAW_BRIDGES").is_some() {
+            let own: Vec<_> = own.iter().map(|b| (*b, [0.0; 3])).collect();
             ocw_render::bridges::bridge_arrays(&own)
         } else {
             ocw_render::bridges::tile_bridge_arrays(&pkg, pj.as_ref(), *k, &own)
